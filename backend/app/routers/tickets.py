@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.db.session import get_db
@@ -6,13 +6,17 @@ from app.models.ticket import Ticket, TicketStatus
 from app.models.form_schema import FormSchema
 from app.schemas.ticket import TicketCreate, TicketRead
 from app.services.schema_service import SchemaValidationService
-from app.worker import send_new_ticket_notification
+from app.services.notification_service import NotificationService
 from jsonschema import ValidationError
 
 router = APIRouter(prefix="/tickets", tags=["tickets"])
 
 @router.post("/", response_model=TicketRead)
-async def create_ticket(ticket_in: TicketCreate, db: AsyncSession = Depends(get_db)):
+async def create_ticket(
+    ticket_in: TicketCreate, 
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db)
+):
     # 1. Find the latest schema for this company and logic
     # Assume 'schema_type' is implied as 'TICKET' for now, or derived from ticket_type logic if needed.
     # For simplicity, we just look for 'TICKET' schema type for the company.
@@ -46,6 +50,6 @@ async def create_ticket(ticket_in: TicketCreate, db: AsyncSession = Depends(get_
     await db.refresh(new_ticket)
     
     # 4. Trigger background Task
-    send_new_ticket_notification.delay(str(new_ticket.id))
+    background_tasks.add_task(NotificationService.send_ticket_notification, str(new_ticket.id))
     
     return new_ticket
