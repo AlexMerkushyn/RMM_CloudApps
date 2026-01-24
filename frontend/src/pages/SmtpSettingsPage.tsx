@@ -16,6 +16,9 @@ export const SmtpSettingsPage = () => {
     useEffect(() => {
         if (id) {
             api.getSmtp(id).then(setConfig).catch(() => console.log("No config yet"));
+        } else {
+            // Global mode
+            api.getGlobalSmtp().then(setConfig).catch(() => console.log("No global config yet"));
         }
     }, [id]);
 
@@ -23,9 +26,11 @@ export const SmtpSettingsPage = () => {
         try {
             if (id) {
                 await api.saveSmtp(id, config);
-                enqueueSnackbar("הגדרות נשמרו בהצלחה", { variant: 'success' });
-                navigate('/companies');
+            } else {
+                await api.saveGlobalSmtp(config);
             }
+            enqueueSnackbar("הגדרות נשמרו בהצלחה", { variant: 'success' });
+            navigate('/companies');
         } catch (e) {
             enqueueSnackbar("שגיאה בשמירת הגדרות", { variant: 'error' });
         }
@@ -33,11 +38,13 @@ export const SmtpSettingsPage = () => {
 
     const handleTest = async () => {
         try {
+            enqueueSnackbar("בודק חיבור...", { variant: 'info' });
             if (id) {
-                enqueueSnackbar("בודק חיבור...", { variant: 'info' });
                 await api.testSmtp(id, config);
-                enqueueSnackbar("החיבור תקין - מייל נשלח בהצלחה", { variant: 'success' });
+            } else {
+                await api.testGlobalSmtp(config);
             }
+            enqueueSnackbar("החיבור תקין - מייל נשלח בהצלחה", { variant: 'success' });
         } catch (e: any) {
             const msg = e.response?.data?.detail || "שגיאה בחיבור";
             enqueueSnackbar("כישלון בחיבור: " + msg, { variant: 'error' });
@@ -46,7 +53,7 @@ export const SmtpSettingsPage = () => {
 
     return (
         <Box p={3} maxWidth={600} mx="auto">
-            <Typography variant="h4" mb={3}>הגדרות SMTP</Typography>
+            <Typography variant="h4" mb={3}>{id ? "הגדרות SMTP" : "הגדרות SMTP כלליות (ברירת מחדל)"}</Typography>
             <Paper sx={{ p: 3 }}>
                 <Grid container spacing={2}>
                     <Grid size={8}>

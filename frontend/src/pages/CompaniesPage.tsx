@@ -80,7 +80,10 @@ export const CompaniesPage = () => {
         <Box p={3}>
             <Box display="flex" justifyContent="space-between" mb={2}>
                 <Typography variant="h4">ניהול חברות</Typography>
-                <Button variant="contained" onClick={() => setOpen(true)}>הוסף חברה</Button>
+                <Box gap={2} display="flex">
+                    <Button variant="outlined" onClick={() => navigate('/global-smtp')}>הגדרות SMTP כלליות</Button>
+                    <Button variant="contained" onClick={() => setOpen(true)}>הוסף חברה</Button>
+                </Box>
             </Box>
             <div style={{ height: 600, width: '100%' }}>
                 <DataGrid rows={companies} columns={columns} />

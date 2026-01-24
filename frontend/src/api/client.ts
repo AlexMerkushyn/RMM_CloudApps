@@ -48,6 +48,11 @@ export const api = {
     saveSmtp: (companyId: string, data: any) => client.put<SmtpConfig>(`/companies/${companyId}/smtp`, data).then(r => r.data),
     testSmtp: (companyId: string, data: any) => client.post<{ ok: boolean, message: string }>(`/companies/${companyId}/smtp/test`, data).then(r => r.data),
 
+    // Global SMTP
+    getGlobalSmtp: () => client.get<SmtpConfig>('/smtp/global').then(r => r.data),
+    saveGlobalSmtp: (data: any) => client.put<SmtpConfig>('/smtp/global', data).then(r => r.data),
+    testGlobalSmtp: (data: any) => client.post<{ ok: boolean, message: string }>('/smtp/global/test', data).then(r => r.data),
+
     // Forms
     getSchema: (companyId: string) => client.get<FormSchema>(`/forms/schema/${companyId}`).then(r => r.data),
     saveSchema: (companyId: string, data: any) => client.put<FormSchema>(`/forms/schema/${companyId}`, data).then(r => r.data),

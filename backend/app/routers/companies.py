@@ -48,6 +48,22 @@ async def delete_company(company_id: UUID, db: AsyncSession = Depends(get_db)):
     if not db_company:
         raise HTTPException(status_code=404, detail="Company not found")
     
+    # Manual Cascade Delete
+    from app.models.smtp import SmtpConfig
+    from app.models.ticket import Ticket
+    from app.models.form_schema import FormSchema
+    from sqlalchemy import delete
+
+    # 1. Delete SMTP Config
+    await db.execute(delete(SmtpConfig).where(SmtpConfig.company_id == company_id))
+    
+    # 2. Delete Tickets
+    await db.execute(delete(Ticket).where(Ticket.company_id == company_id))
+
+    # 3. Delete Form Schemas
+    await db.execute(delete(FormSchema).where(FormSchema.company_id == company_id))
+    
+    # 4. Delete Company
     await db.delete(db_company)
     await db.commit()
     return {"ok": True}

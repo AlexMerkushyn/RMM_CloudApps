@@ -49,6 +49,7 @@ function App() {
                   <Route path="/" element={<TicketSubmissionPage />} />
                   <Route path="/new-ticket" element={<TicketSubmissionPage />} />
                   <Route path="/companies" element={<CompaniesPage />} />
+                  <Route path="/global-smtp" element={<SmtpSettingsPage />} />
                   <Route path="/companies/:id/smtp" element={<SmtpSettingsPage />} />
                   <Route path="/companies/:id/form" element={<FormBuilderPage />} />
                 </Routes>

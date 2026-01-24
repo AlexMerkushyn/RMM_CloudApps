@@ -7,6 +7,7 @@ app = FastAPI(title="Service Desk API")
 
 app.include_router(companies.router, prefix="/api")
 app.include_router(smtp_config.router, prefix="/api")
+app.include_router(smtp_config.global_router, prefix="/api")
 app.include_router(forms.router, prefix="/api")
 app.include_router(tickets.router, prefix="/api")
 

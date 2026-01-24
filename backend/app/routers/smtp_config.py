@@ -7,6 +7,7 @@ from app.models.company import Company
 from app.schemas.smtp import SmtpConfigCreate, SmtpConfigUpdate, SmtpConfigRead
 from app.core.security import encrypt_password
 from uuid import UUID
+import uuid
 
 router = APIRouter(prefix="/companies", tags=["smtp"])
 
@@ -132,6 +133,128 @@ async def test_smtp(
             temp_config, 
             "SMTP Test Connection", 
             "Success! Your SMTP connection is configured correctly.", 
+            plain_password=plain_pass
+        )
+        return {"ok": True, "message": "Test email sent successfully"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Connection failed: {str(e)}")
+
+# Global Router
+global_router = APIRouter(prefix="/smtp", tags=["smtp"])
+
+@global_router.get("/global", response_model=SmtpConfigRead)
+async def get_global_smtp(db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(SmtpConfig).where(SmtpConfig.company_id == None))
+    smtp_config = result.scalars().first()
+    
+    if not smtp_config:
+        # Return empty default instead of 404 to allow easy creating
+        return SmtpConfigRead(
+            host="", port=587, username="", use_tls=True, sender_email="", recipients="", 
+            is_password_set=False,
+            id=uuid.uuid4(), company_id=None
+        )
+    
+    return SmtpConfigRead(
+        host=smtp_config.host,
+        port=smtp_config.port,
+        username=smtp_config.username,
+        use_tls=smtp_config.use_tls,
+        sender_email=smtp_config.sender_email,
+        recipients=smtp_config.recipients,
+        is_password_set=True,
+        id=smtp_config.id,
+        company_id=None
+    )
+
+@global_router.put("/global", response_model=SmtpConfigRead)
+async def upsert_global_smtp(
+    config_in: SmtpConfigCreate | SmtpConfigUpdate, 
+    db: AsyncSession = Depends(get_db)
+):
+    result = await db.execute(select(SmtpConfig).where(SmtpConfig.company_id == None))
+    smtp_config = result.scalars().first()
+
+    if not smtp_config:
+        # Create new
+        if isinstance(config_in, SmtpConfigUpdate):
+             # For global, we allow update schema to create if not exists for usability
+             pass
+        
+        smtp_config = SmtpConfig(
+            company_id=None,
+            host=config_in.host,
+            port=config_in.port,
+            username=config_in.username,
+            password_enc=encrypt_password(config_in.password or "dummy"), # Handle empty if not provided better?
+            use_tls=config_in.use_tls,
+            sender_email=config_in.sender_email,
+            recipients=config_in.recipients
+        )
+        if config_in.password:
+             smtp_config.password_enc = encrypt_password(config_in.password)
+        db.add(smtp_config)
+    else:
+        # Update existing
+        update_data = config_in.model_dump(exclude_unset=True)
+        if 'password' in update_data and update_data['password']:
+            smtp_config.password_enc = encrypt_password(update_data['password'])
+        
+        for field in ['host', 'port', 'username', 'use_tls', 'verify_certs', 'sender_email', 'recipients']:
+            if field in update_data:
+                setattr(smtp_config, field, update_data[field])
+
+    await db.commit()
+    await db.refresh(smtp_config)
+    
+    return SmtpConfigRead(
+        host=smtp_config.host,
+        port=smtp_config.port,
+        username=smtp_config.username,
+        use_tls=smtp_config.use_tls,
+        sender_email=smtp_config.sender_email,
+        recipients=smtp_config.recipients,
+        is_password_set=True,
+        id=smtp_config.id,
+        company_id=None
+    )
+
+@global_router.post("/global/test")
+async def test_global_smtp(
+    config_in: SmtpConfigUpdate, 
+    db: AsyncSession = Depends(get_db)
+):
+    from app.services.email_service import EmailService
+
+    result = await db.execute(select(SmtpConfig).where(SmtpConfig.company_id == None))
+    db_config = result.scalars().first()
+    
+    if not db_config and not config_in.password:
+         raise HTTPException(status_code=400, detail="Must provide full config including password for initial test")
+
+    temp_config = SmtpConfig(
+        host=config_in.host or (db_config.host if db_config else None),
+        port=config_in.port or (db_config.port if db_config else None),
+        username=config_in.username or (db_config.username if db_config else None),
+        use_tls=config_in.use_tls if config_in.use_tls is not None else (db_config.use_tls if db_config else True),
+        verify_certs=config_in.verify_certs if config_in.verify_certs is not None else (db_config.verify_certs if db_config else True),
+        sender_email=config_in.sender_email or (db_config.sender_email if db_config else None),
+        recipients=config_in.recipients or (db_config.recipients if db_config else None),
+        password_enc=db_config.password_enc if db_config else "dummy"
+    )
+
+    if not temp_config.host or not temp_config.username:
+         raise HTTPException(status_code=400, detail="Missing required SMTP fields")
+
+    plain_pass = config_in.password
+    if not plain_pass and not db_config:
+        raise HTTPException(status_code=400, detail="Password required")
+
+    try:
+        EmailService.send_email(
+            temp_config, 
+            "Global SMTP Test", 
+            "Success! Global SMTP connection is configured correctly.", 
             plain_password=plain_pass
         )
         return {"ok": True, "message": "Test email sent successfully"}
