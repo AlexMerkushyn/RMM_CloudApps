@@ -59,6 +59,28 @@ export const CompaniesPage = () => {
         }
     };
 
+    const [editId, setEditId] = useState<string | null>(null);
+    const [editCompany, setEditCompany] = useState({ name: '', slug: '' });
+
+    const handleEditClick = (company: Company) => {
+        setEditId(company.id);
+        setEditCompany({ name: company.name, slug: company.slug });
+    };
+
+    const handleUpdate = async () => {
+        if (editId) {
+            try {
+                await api.updateCompany(editId, editCompany);
+                setEditId(null);
+                setEditCompany({ name: '', slug: '' });
+                load();
+                enqueueSnackbar("החברה עודכנה בהצלחה", { variant: 'success' });
+            } catch (e) {
+                enqueueSnackbar("שגיאה בעדכון חברה", { variant: 'error' });
+            }
+        }
+    };
+
     const columns: GridColDef[] = [
         { field: 'name', headerName: 'שם חברה', flex: 1 },
         { field: 'slug', headerName: 'מזהה (Slug)', width: 150 },
@@ -68,6 +90,7 @@ export const CompaniesPage = () => {
             width: 180,
             renderCell: (params) => (
                 <>
+                    <IconButton onClick={() => handleEditClick(params.row as Company)} color="primary"><EditIcon /></IconButton>
                     <IconButton onClick={() => navigate(`/companies/${params.id}/smtp`)} color="primary"><SettingsIcon /></IconButton>
                     <IconButton onClick={() => navigate(`/companies/${params.id}/form`)} color="primary"><ViewListIcon /></IconButton>
                     <IconButton onClick={() => handleDeleteClick(params.id as string)} color="error"><DeleteIcon /></IconButton>
@@ -98,6 +121,18 @@ export const CompaniesPage = () => {
                 <DialogActions>
                     <Button onClick={() => setOpen(false)}>ביטול</Button>
                     <Button onClick={handleCreate}>צור</Button>
+                </DialogActions>
+            </Dialog>
+
+            <Dialog open={!!editId} onClose={() => setEditId(null)}>
+                <DialogTitle>ערוך חברה</DialogTitle>
+                <DialogContent>
+                    <TextField autoFocus margin="dense" label="שם חברה" fullWidth value={editCompany.name} onChange={e => setEditCompany({ ...editCompany, name: e.target.value })} />
+                    <TextField margin="dense" label="מזהה (Slug)" fullWidth value={editCompany.slug} onChange={e => setEditCompany({ ...editCompany, slug: e.target.value })} />
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setEditId(null)}>ביטול</Button>
+                    <Button onClick={handleUpdate}>עדכן</Button>
                 </DialogActions>
             </Dialog>
 

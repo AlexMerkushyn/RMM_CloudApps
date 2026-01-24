@@ -18,3 +18,7 @@ class FormSchemaRead(FormSchemaBase):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+class FormSchemaCopy(BaseModel):
+    source_company_id: UUID
+    schema_type: str = "TICKET"

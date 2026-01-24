@@ -4,7 +4,7 @@ from sqlalchemy import select
 from app.db.session import get_db
 from app.models.form_schema import FormSchema
 from app.models.company import Company
-from app.schemas.form import FormSchemaCreate, FormSchemaRead
+from app.schemas.form import FormSchemaCreate, FormSchemaRead, FormSchemaCopy
 from uuid import UUID
 
 router = APIRouter(prefix="/forms", tags=["forms"])
@@ -53,6 +53,60 @@ async def save_form_schema(
         schema_type=schema_in.schema_type,
         json_schema=schema_in.json_schema,
         ui_schema=schema_in.ui_schema,
+        version=new_version
+    )
+    
+    db.add(new_schema)
+    await db.commit()
+    await db.refresh(new_schema)
+    
+    return new_schema
+
+@router.post("/schema/{target_company_id}/copy", response_model=FormSchemaRead)
+async def copy_form_schema(
+    target_company_id: UUID,
+    copy_in: FormSchemaCopy, # Import this!
+    db: AsyncSession = Depends(get_db)
+):
+    # Verify target company exists
+    if not await db.get(Company, target_company_id):
+        raise HTTPException(status_code=404, detail="Target Company not found")
+
+    # Verify source company exists
+    if not await db.get(Company, copy_in.source_company_id):
+        raise HTTPException(status_code=404, detail="Source Company not found")
+
+    # Fetch latest schema of source
+    result = await db.execute(
+        select(FormSchema)
+        .where(FormSchema.company_id == copy_in.source_company_id)
+        .where(FormSchema.schema_type == copy_in.schema_type)
+        .order_by(FormSchema.version.desc())
+    )
+    source_schema = result.scalars().first()
+
+    if not source_schema:
+        raise HTTPException(status_code=404, detail="No schema found for source company")
+
+    # Check for existing latest version of target to bump
+    result_target = await db.execute(
+        select(FormSchema)
+        .where(FormSchema.company_id == target_company_id)
+        .where(FormSchema.schema_type == copy_in.schema_type)
+        .order_by(FormSchema.version.desc())
+    )
+    latest_target_schema = result_target.scalars().first()
+    
+    new_version = 1
+    if latest_target_schema:
+        new_version = latest_target_schema.version + 1
+
+    # Create new schema for target
+    new_schema = FormSchema(
+        company_id=target_company_id,
+        schema_type=copy_in.schema_type,
+        json_schema=source_schema.json_schema,
+        ui_schema=source_schema.ui_schema,
         version=new_version
     )
     
