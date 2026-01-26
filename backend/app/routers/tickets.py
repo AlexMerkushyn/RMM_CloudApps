@@ -51,5 +51,48 @@ async def create_ticket(
     
     # 4. Trigger background Task
     background_tasks.add_task(NotificationService.send_ticket_notification, str(new_ticket.id))
+
+    # 5. Trigger Excel Export (if configured)
+    if schema_obj.excel_export_config:
+        from app.services.excel_service import ExcelService
+        
+        def get_nested_value(data, key):
+            """Recursively find a key in a nested dictionary."""
+            if key in data:
+                return data[key]
+            for v in data.values():
+                if isinstance(v, dict):
+                    res = get_nested_value(v, key)
+                    if res is not None:
+                        return res
+            return None
+
+        # Check each rule
+        print(f"DEBUG: Checking {len(schema_obj.excel_export_config)} export rules.")
+        for i, rule in enumerate(schema_obj.excel_export_config):
+            # rule structure: { "filename": "x.xlsx", "trigger_field": "type", "trigger_value": "HW", "mapping": [...] }
+            trigger_field = rule.get("trigger_field")
+            trigger_value = rule.get("trigger_value")
+            
+            print(f"DEBUG: Rule {i}: Trigger={trigger_field} Value={trigger_value}")
+
+            should_export = True
+            if trigger_field and trigger_value:
+                # Check for match (case insensitive string comparison for MVP)
+                actual_value = get_nested_value(ticket_in.form_data, trigger_field)
+                print(f"DEBUG: Rule {i}: Actual Value found for '{trigger_field}' = '{actual_value}'")
+                
+                if str(actual_value or "").lower() != str(trigger_value).lower():
+                    print(f"DEBUG: Rule {i}: Mismatch. Skipping.")
+                    should_export = False
+                else:
+                    print(f"DEBUG: Rule {i}: Match!")
+
+            if should_export:
+                filename = rule.get("filename", "export.xlsx")
+                mapping = rule.get("mapping", [])
+                print(f"DEBUG: Rule {i}: Exprting to {filename} with mapping {mapping}")
+                if mapping:
+                     background_tasks.add_task(ExcelService.append_to_excel, filename, ticket_in.form_data, mapping)
     
     return new_ticket

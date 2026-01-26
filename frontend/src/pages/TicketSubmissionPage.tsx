@@ -14,8 +14,10 @@ export const TicketSubmissionPage = () => {
     const { enqueueSnackbar } = useSnackbar();
 
     const loadOptions = (inputValue: string, callback: (options: Company[]) => void) => {
-        // Simple client-side filtering for MVP since our getAll returns everything
-        // Ideally backend should support ?search=
+        if (!inputValue || inputValue.length < 1) {
+            callback([]);
+            return;
+        }
         api.getCompanies().then(companies => {
             const filtered = companies.filter(c => c.name.toLowerCase().includes(inputValue.toLowerCase()));
             callback(filtered);
@@ -72,15 +74,15 @@ export const TicketSubmissionPage = () => {
                         <Typography gutterBottom>בחר ארגון:</Typography>
                         <AsyncSelect
                             cacheOptions
-                            defaultOptions
                             loadOptions={loadOptions as any}
                             getOptionLabel={(c: Company) => c.name}
                             getOptionValue={(c: Company) => c.id}
                             onChange={(val) => setSelectedCompany(val as Company)}
                             value={selectedCompany}
                             placeholder="חפש או בחר..."
-                            noOptionsMessage={() => "לא נמצאו תוצאות"}
+                            noOptionsMessage={({ inputValue }: { inputValue: string }) => inputValue.length < 1 ? "הקלד לחיפוש..." : "לא נמצאו תוצאות"}
                             loadingMessage={() => "טוען..."}
+                            components={{ DropdownIndicator: () => null, IndicatorSeparator: () => null }}
                         />
                     </Box>
 

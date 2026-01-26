@@ -53,6 +53,7 @@ async def save_form_schema(
         schema_type=schema_in.schema_type,
         json_schema=schema_in.json_schema,
         ui_schema=schema_in.ui_schema,
+        excel_export_config=schema_in.excel_export_config,
         version=new_version
     )
     
@@ -107,6 +108,7 @@ async def copy_form_schema(
         schema_type=copy_in.schema_type,
         json_schema=source_schema.json_schema,
         ui_schema=source_schema.ui_schema,
+        excel_export_config=source_schema.excel_export_config,
         version=new_version
     )
     

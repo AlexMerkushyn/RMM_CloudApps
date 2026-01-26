@@ -13,6 +13,7 @@ class FormSchema(Base):
     
     json_schema = Column(JSONB, nullable=False)
     ui_schema = Column(JSONB, nullable=False, default={})
+    excel_export_config = Column(JSONB, nullable=False, default=[]) # List of rules
     
     version = Column(Integer, default=1)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

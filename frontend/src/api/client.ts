@@ -28,11 +28,19 @@ export interface SmtpConfig {
     is_password_set: boolean;
 }
 
+export interface ExcelExportRule {
+    filename: string;
+    trigger_field?: string;
+    trigger_value?: string;
+    mapping: { form_field: string; excel_header: string }[];
+}
+
 export interface FormSchema {
     id: string;
     schema_type: string;
     json_schema: any;
     ui_schema: any;
+    excel_export_config?: ExcelExportRule[];
     version: number;
 }
 
