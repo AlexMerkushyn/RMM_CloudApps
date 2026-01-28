@@ -5,6 +5,7 @@ import EditIcon from '@mui/icons-material/Edit';
 import SettingsIcon from '@mui/icons-material/Settings';
 import ViewListIcon from '@mui/icons-material/ViewList';
 import DeleteIcon from '@mui/icons-material/Delete';
+import PeopleIcon from '@mui/icons-material/People';
 import { api, Company } from '../api/client';
 import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
@@ -93,6 +94,7 @@ export const CompaniesPage = () => {
                     <IconButton onClick={() => handleEditClick(params.row as Company)} color="primary"><EditIcon /></IconButton>
                     <IconButton onClick={() => navigate(`/companies/${params.id}/smtp`)} color="primary"><SettingsIcon /></IconButton>
                     <IconButton onClick={() => navigate(`/companies/${params.id}/form`)} color="primary"><ViewListIcon /></IconButton>
+                    <IconButton onClick={() => navigate(`/companies/${params.id}/employees`)} color="primary"><PeopleIcon /></IconButton>
                     <IconButton onClick={() => handleDeleteClick(params.id as string)} color="error"><DeleteIcon /></IconButton>
                 </>
             )

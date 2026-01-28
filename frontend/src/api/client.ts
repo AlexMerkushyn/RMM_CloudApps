@@ -13,6 +13,16 @@ export interface Company {
     slug: string;
     is_active: boolean;
     created_at: string;
+    employee_settings?: {
+        labels?: Record<string, string>;
+        hidden?: string[]; // field keys
+        custom_fields?: string[]; // keys of extra_data to show as columns
+    };
+    portfolio_data?: {
+        general?: { label: string; value: string }[];
+        services_location?: { label: string; value: string }[];
+        used_services?: { label: string; value: string }[];
+    };
 }
 
 export interface SmtpConfig {
@@ -44,6 +54,44 @@ export interface FormSchema {
     version: number;
 }
 
+export interface Employee {
+    id: string;
+    company_id: string;
+    full_name: string;
+    email?: string;
+    work_phone?: string;
+    mobile_phone?: string;
+    position?: string;
+    username?: string;
+    extra_data?: Record<string, any>;
+}
+
+export interface KnowledgeArticle {
+    id: string;
+    company_id: string;
+    title: string;
+    content: string;
+    tags: string[];
+    created_at: string;
+    updated_at?: string;
+}
+
+export interface ArticleSearchResult extends KnowledgeArticle {
+    company_name: string;
+}
+
+export interface ArticleCreate {
+    title: string;
+    content?: string;
+    tags?: string[];
+}
+
+export interface ArticleUpdate {
+    title?: string;
+    content?: string;
+    tags?: string[];
+}
+
 export const api = {
     // Companies
     getCompanies: () => client.get<Company[]>('/companies/').then(r => r.data),
@@ -61,10 +109,56 @@ export const api = {
     saveGlobalSmtp: (data: any) => client.put<SmtpConfig>('/smtp/global', data).then(r => r.data),
     testGlobalSmtp: (data: any) => client.post<{ ok: boolean, message: string }>('/smtp/global/test', data).then(r => r.data),
 
+    // Employees
+    getEmployees: (companyId: string) =>
+        client.get<Employee[]>(`/companies/${companyId}/employees/`).then(r => r.data),
+
+    createEmployee: (companyId: string, employee: Partial<Employee>) =>
+        client.post<Employee>(`/companies/${companyId}/employees/`, employee).then(r => r.data),
+
+    updateEmployee: (companyId: string, employeeId: string, employee: Partial<Employee>) =>
+        client.put<Employee>(`/companies/${companyId}/employees/${employeeId}`, employee).then(r => r.data),
+
+    deleteEmployee: (companyId: string, employeeId: string) =>
+        client.delete(`/companies/${companyId}/employees/${employeeId}`).then(r => r.data),
+
     // Forms
     getSchema: (companyId: string) => client.get<FormSchema>(`/forms/schema/${companyId}`).then(r => r.data),
     saveSchema: (companyId: string, data: any) => client.put<FormSchema>(`/forms/schema/${companyId}`, data).then(r => r.data),
     copySchema: (targetCompanyId: string, sourceCompanyId: string) => client.post<FormSchema>(`/forms/schema/${targetCompanyId}/copy`, { source_company_id: sourceCompanyId }).then(r => r.data),
+
+    // Knowledge Base
+    getArticles: async (companyId: string) => {
+        const response = await client.get<KnowledgeArticle[]>(`/companies/${companyId}/articles`);
+        return response.data;
+    },
+    getArticle: async (companyId: string, articleId: string) => {
+        const response = await client.get<KnowledgeArticle>(`/companies/${companyId}/articles/${articleId}`);
+        return response.data;
+    },
+    createArticle: async (companyId: string, data: ArticleCreate) => {
+        const response = await client.post<KnowledgeArticle>(`/companies/${companyId}/articles`, data);
+        return response.data;
+    },
+    updateArticle: async (companyId: string, articleId: string, data: ArticleUpdate) => {
+        const response = await client.put<KnowledgeArticle>(`/companies/${companyId}/articles/${articleId}`, data);
+        return response.data;
+    },
+    deleteArticle: async (companyId: string, articleId: string) => {
+        await client.delete(`/companies/${companyId}/articles/${articleId}`);
+    },
+    uploadFile: async (file: File) => {
+        const formData = new FormData();
+        formData.append('file', file);
+        const response = await client.post<{ url: string }>('/upload', formData, {
+            headers: { 'Content-Type': 'multipart/form-data' }
+        });
+        return response.data;
+    },
+    searchArticles: async (query: string) => {
+        const response = await client.get<ArticleSearchResult[]>('/search', { params: { q: query } });
+        return response.data;
+    },
 
     // Tickets
     submitTicket: (data: any) => client.post('/tickets/', data).then(r => r.data),

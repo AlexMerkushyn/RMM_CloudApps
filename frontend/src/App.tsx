@@ -1,10 +1,14 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, Link } from 'react-router-dom';
-import { AppBar, Toolbar, Typography, Button, Box, createTheme, ThemeProvider } from '@mui/material';
+import './App.css';
+import { Header } from './components/Header';
+import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { Box, createTheme, ThemeProvider } from '@mui/material';
 import { SnackbarProvider } from 'notistack';
 import { CompaniesPage } from './pages/CompaniesPage';
 import { SmtpSettingsPage } from './pages/SmtpSettingsPage';
 import { FormBuilderPage } from './pages/FormBuilderPage';
+import { EmployeesPage } from './pages/EmployeesPage';
+import { PortfolioPage } from './pages/PortfolioPage';
 import { TicketSubmissionPage } from './pages/TicketSubmissionPage';
 import rtlPlugin from 'stylis-plugin-rtl';
 import { CacheProvider } from '@emotion/react';
@@ -34,15 +38,7 @@ function App() {
       <ThemeProvider theme={theme}>
         <SnackbarProvider maxSnack={3} anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}>
           <BrowserRouter>
-            <AppBar position="static">
-              <Toolbar>
-                <Typography variant="h6" component="div" sx={{ flexGrow: 1 }}>
-                  <Link to="/" style={{ color: 'white', textDecoration: 'none' }}>Service Desk</Link>
-                </Typography>
-                <Button color="inherit" component={Link} to="/companies">ניהול</Button>
-                <Button color="inherit" component={Link} to="/new-ticket">פתיחת קריאה</Button>
-              </Toolbar>
-            </AppBar>
+            <Header />
             <Box sx={{ width: '100%', p: 3 }}>
               <Box mt={4}>
                 <Routes>
@@ -52,6 +48,13 @@ function App() {
                   <Route path="/global-smtp" element={<SmtpSettingsPage />} />
                   <Route path="/companies/:id/smtp" element={<SmtpSettingsPage />} />
                   <Route path="/companies/:id/form" element={<FormBuilderPage />} />
+                  <Route path="/companies/:id/employees" element={<EmployeesPage />} />
+
+                  {/* Portfolio Module */}
+                  <Route path="/portfolio" element={<PortfolioPage />} />
+                  <Route path="/portfolio/:id/home" element={<PortfolioPage />} />
+                  <Route path="/portfolio/:id/employees" element={<PortfolioPage />} />
+                  <Route path="/portfolio/:id/kb" element={<PortfolioPage />} />
                 </Routes>
               </Box>
             </Box>
