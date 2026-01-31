@@ -1,11 +1,51 @@
 import axios from 'axios';
 
+// Interfaces
+export interface Token {
+    access_token: string;
+    token_type: string;
+}
+
+export interface User {
+    id: string;
+    username: string;
+    email: string;
+    full_name: string;
+    role: 'admin' | 'technician' | 'helpdesk';
+    is_active: boolean;
+}
+
+export interface UserCreate {
+    username: string;
+    email: string;
+    password: string;
+    full_name?: string;
+    role: 'admin' | 'technician' | 'helpdesk';
+    is_active?: boolean;
+}
+
+export interface UserUpdate {
+    full_name?: string;
+    email?: string;
+    password?: string;
+    role?: 'admin' | 'technician' | 'helpdesk';
+    is_active?: boolean;
+}
+
 const client = axios.create({
     baseURL: '/api',
     headers: {
         'Content-Type': 'application/json',
     },
 });
+
+export const setAuthToken = (token: string | null) => {
+    if (token) {
+        client.defaults.headers.common['Authorization'] = `Bearer ${token}`;
+    } else {
+        delete client.defaults.headers.common['Authorization'];
+    }
+};
 
 export interface Company {
     id: string;
@@ -162,4 +202,21 @@ export const api = {
 
     // Tickets
     submitTicket: (data: any) => client.post('/tickets/', data).then(r => r.data),
+
+    // Auth
+    login: (username: string, password: string) => {
+        const formData = new URLSearchParams();
+        formData.append('username', username);
+        formData.append('password', password);
+        return client.post<Token>('/auth/token', formData, {
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+        }).then(r => r.data);
+    },
+    getMe: () => client.get<User>('/auth/me').then(r => r.data),
+
+    // Users (Admin)
+    getUsers: () => client.get<User[]>('/users/').then(r => r.data),
+    createUser: (data: UserCreate) => client.post<User>('/users/', data).then(r => r.data),
+    updateUser: (id: string, data: UserUpdate) => client.put<User>(`/users/${id}`, data).then(r => r.data),
+    deleteUser: (id: string) => client.delete(`/users/${id}`).then(r => r.data),
 };

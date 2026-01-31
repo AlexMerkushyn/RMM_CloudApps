@@ -11,6 +11,11 @@ import uuid
 from app.db.session import get_db
 from app.models.knowledge_article import KnowledgeArticle
 from app.schemas.knowledge_article import ArticleCreate, ArticleRead, ArticleUpdate
+from app.models.company import Company
+from app.schemas.knowledge_article import ArticleSearchResult
+from sqlalchemy import or_
+from app.dependencies import get_current_privileged_user
+from app.models.user import User
 
 router = APIRouter()
 
@@ -18,7 +23,13 @@ UPLOAD_DIR = "data/uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 @router.post("/upload")
-async def upload_file(file: UploadFile = File(...)):
+async def upload_file(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_privileged_user)
+):
+    # Validate file type
+    if not file.content_type.startswith(('image/', 'video/')):
+        raise HTTPException(status_code=400, detail="Only image and video files are allowed.")
     try:
         # Generate safe filename
         timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
@@ -34,9 +45,7 @@ async def upload_file(file: UploadFile = File(...)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not upload file: {str(e)}")
 
-from app.models.company import Company
-from app.schemas.knowledge_article import ArticleSearchResult
-from sqlalchemy import or_
+
 
 @router.get("/search", response_model=List[ArticleSearchResult])
 async def search_articles(q: str, db: AsyncSession = Depends(get_db)):
@@ -93,7 +102,12 @@ async def get_articles(company_id: UUID, db: AsyncSession = Depends(get_db)):
     return result.scalars().all()
 
 @router.post("/companies/{company_id}/articles", response_model=ArticleRead)
-async def create_article(company_id: UUID, article: ArticleCreate, db: AsyncSession = Depends(get_db)):
+async def create_article(
+    company_id: UUID, 
+    article: ArticleCreate, 
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_privileged_user)
+):
     new_id = uuid.uuid4()
     db_article = KnowledgeArticle(
         id=new_id,
@@ -114,7 +128,13 @@ async def get_article(company_id: UUID, article_id: UUID, db: AsyncSession = Dep
     return db_article
 
 @router.put("/companies/{company_id}/articles/{article_id}", response_model=ArticleRead)
-async def update_article(company_id: UUID, article_id: UUID, article_update: ArticleUpdate, db: AsyncSession = Depends(get_db)):
+async def update_article(
+    company_id: UUID, 
+    article_id: UUID, 
+    article_update: ArticleUpdate, 
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_privileged_user)
+):
     db_article = await db.get(KnowledgeArticle, article_id)
     if not db_article or db_article.company_id != company_id:
         raise HTTPException(status_code=404, detail="Article not found")
@@ -128,7 +148,12 @@ async def update_article(company_id: UUID, article_id: UUID, article_update: Art
     return db_article
 
 @router.delete("/companies/{company_id}/articles/{article_id}")
-async def delete_article(company_id: UUID, article_id: UUID, db: AsyncSession = Depends(get_db)):
+async def delete_article(
+    company_id: UUID, 
+    article_id: UUID, 
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_privileged_user)
+):
     db_article = await db.get(KnowledgeArticle, article_id)
     if not db_article or db_article.company_id != company_id:
         raise HTTPException(status_code=404, detail="Article not found")

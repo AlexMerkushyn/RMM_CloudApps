@@ -1,5 +1,5 @@
-from pydantic import BaseModel
-from typing import Optional, List, Any
+from pydantic import BaseModel, ConfigDict
+from typing import Optional, List
 from uuid import UUID
 from datetime import datetime
 
@@ -22,8 +22,7 @@ class ArticleRead(ArticleBase):
     created_at: datetime
     updated_at: Optional[datetime] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class ArticleSearchResult(ArticleRead):
     company_name: str

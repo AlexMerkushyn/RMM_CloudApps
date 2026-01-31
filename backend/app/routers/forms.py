@@ -9,6 +9,9 @@ from uuid import UUID
 
 router = APIRouter(prefix="/forms", tags=["forms"])
 
+from app.dependencies import get_current_privileged_user
+from app.models.user import User
+
 @router.get("/schema/{company_id}", response_model=FormSchemaRead)
 async def get_form_schema(company_id: UUID, schema_type: str = "TICKET", db: AsyncSession = Depends(get_db)):
     result = await db.execute(

@@ -8,11 +8,14 @@ import { EmployeesPage } from './EmployeesPage';
 import { KnowledgeBasePage } from './KnowledgeBasePage';
 import { CompanyHome } from './CompanyHome';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { useAuth } from '../contexts/AuthContext';
 
 export const PortfolioPage = () => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
     const location = useLocation();
+    const { user } = useAuth();
+    const canCreate = user?.role === 'admin';
 
     const [companies, setCompanies] = useState<Company[]>([]);
     const [createOpen, setCreateOpen] = useState(false);
@@ -99,14 +102,16 @@ export const PortfolioPage = () => {
                     </Box>
                     <Divider />
                     <Box p={1}>
-                        <Button
-                            fullWidth
-                            variant="contained"
-                            size="small"
-                            onClick={() => setCreateOpen(true)}
-                        >
-                            + הוסף חברה
-                        </Button>
+                        {canCreate && (
+                            <Button
+                                fullWidth
+                                variant="contained"
+                                size="small"
+                                onClick={() => setCreateOpen(true)}
+                            >
+                                + הוסף חברה
+                            </Button>
+                        )}
                     </Box>
                     <Divider />
                 </Box>

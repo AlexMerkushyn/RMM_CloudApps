@@ -6,10 +6,13 @@ import AddIcon from '@mui/icons-material/Add';
 import { FormBuilder } from '@ginkgo-bioworks/react-json-schema-form-builder';
 import { api, ExcelExportRule } from '../api/client';
 import { useSnackbar } from 'notistack';
+import { useAuth } from '../contexts/AuthContext';
 
 export const FormBuilderPage = () => {
     const { id } = useParams<{ id: string }>();
     const { enqueueSnackbar } = useSnackbar();
+    const { user } = useAuth();
+    const canEdit = user?.role === 'admin' || user?.role === 'technician';
 
     // Default schema
     const [schema, setSchema] = useState<any>({
@@ -201,14 +204,16 @@ export const FormBuilderPage = () => {
         <Box p={3} height="100vh" display="flex" flexDirection="column">
             <Box display="flex" justifyContent="space-between" mb={2}>
                 <Typography variant="h4">בונה טפסים</Typography>
-                <Box>
-                    <Button variant="outlined" onClick={() => setExcelDialogOpen(true)} sx={{ mr: 2 }}>
-                        הגדרות Excel
-                    </Button>
-                    <Button variant="outlined" onClick={handleOpenCopy} sx={{ mr: 2 }}>
-                        יבא תבנית מחברה אחרת
-                    </Button>
-                </Box>
+                {canEdit && (
+                    <Box>
+                        <Button variant="outlined" onClick={() => setExcelDialogOpen(true)} sx={{ mr: 2 }}>
+                            הגדרות Excel
+                        </Button>
+                        <Button variant="outlined" onClick={handleOpenCopy} sx={{ mr: 2 }}>
+                            יבא תבנית מחברה אחרת
+                        </Button>
+                    </Box>
+                )}
             </Box>
             <Card sx={{ flex: 1, overflow: 'hidden' }}>
                 <CardContent sx={{ height: '100%', overflow: 'auto' }}>
@@ -244,11 +249,13 @@ export const FormBuilderPage = () => {
                     />
                 </CardContent>
             </Card>
-            <Box mt={2} display="flex" justifyContent="flex-end">
-                <Button variant="contained" color="primary" onClick={() => handleSave(JSON.stringify(schema), JSON.stringify(uiSchema))}>
-                    שמור תצורה
-                </Button>
-            </Box>
+            {canEdit && (
+                <Box mt={2} display="flex" justifyContent="flex-end">
+                    <Button variant="contained" color="primary" onClick={() => handleSave(JSON.stringify(schema), JSON.stringify(uiSchema))}>
+                        שמור תצורה
+                    </Button>
+                </Box>
+            )}
 
             <Dialog open={copyOpen} onClose={() => setCopyOpen(false)}>
                 <DialogTitle>יבוא תבנית</DialogTitle>

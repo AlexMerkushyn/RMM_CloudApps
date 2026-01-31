@@ -6,6 +6,7 @@ import AddIcon from '@mui/icons-material/Add';
 import DeleteIcon from '@mui/icons-material/Delete';
 import { Company, api } from '../api/client';
 import { useSnackbar } from 'notistack';
+import { useAuth } from '../contexts/AuthContext';
 
 interface BlockItem {
     label: string;
@@ -40,10 +41,14 @@ const getDefaultServices = () => [
     { label: 'Antispam', value: '' },
 ];
 
-// ...
+interface Props {
+    company: Company;
+    onUpdate: () => void;
+}
 
 export const CompanyHome = ({ company, onUpdate }: Props) => {
     const { enqueueSnackbar } = useSnackbar();
+    const { user } = useAuth();
     const [isEditing, setIsEditing] = useState(false);
     const [data, setData] = useState<PortfolioData>({
         general: [],
@@ -148,14 +153,16 @@ export const CompanyHome = ({ company, onUpdate }: Props) => {
         <Box p={3}>
             <Box display="flex" justifyContent="space-between" alignItems="center" mb={3}>
                 <Typography variant="h5">דף הבית - {company.name}</Typography>
-                <Button
-                    variant="contained"
-                    startIcon={isEditing ? <SaveIcon /> : <EditIcon />}
-                    onClick={isEditing ? handleSave : () => setIsEditing(true)}
-                    color={isEditing ? 'success' : 'primary'}
-                >
-                    {isEditing ? 'שמור שינויים' : 'ערוך פרטים'}
-                </Button>
+                {user?.role !== 'helpdesk' && (
+                    <Button
+                        variant="contained"
+                        startIcon={isEditing ? <SaveIcon /> : <EditIcon />}
+                        onClick={isEditing ? handleSave : () => setIsEditing(true)}
+                        color={isEditing ? 'success' : 'primary'}
+                    >
+                        {isEditing ? 'שמור שינויים' : 'ערוך פרטים'}
+                    </Button>
+                )}
             </Box>
 
             <Box display="flex" flexWrap="wrap" gap={3}>

@@ -5,10 +5,10 @@ import EditIcon from '@mui/icons-material/Edit';
 import SettingsIcon from '@mui/icons-material/Settings';
 import ViewListIcon from '@mui/icons-material/ViewList';
 import DeleteIcon from '@mui/icons-material/Delete';
-import PeopleIcon from '@mui/icons-material/People';
 import { api, Company } from '../api/client';
 import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
+import { useAuth } from '../contexts/AuthContext';
 
 export const CompaniesPage = () => {
     const [companies, setCompanies] = useState<Company[]>([]);
@@ -16,6 +16,11 @@ export const CompaniesPage = () => {
     const [newCompany, setNewCompany] = useState({ name: '', slug: '' });
     const navigate = useNavigate();
     const { enqueueSnackbar } = useSnackbar();
+    const { user } = useAuth();
+    const isAdmin = user?.role === 'admin';
+    const isTech = user?.role === 'technician';
+    const canCreateDelete = isAdmin;
+    const canEdit = isAdmin || isTech;
 
     const load = async () => {
         try {
@@ -91,11 +96,14 @@ export const CompaniesPage = () => {
             width: 180,
             renderCell: (params) => (
                 <>
-                    <IconButton onClick={() => handleEditClick(params.row as Company)} color="primary"><EditIcon /></IconButton>
+                    {canEdit && (
+                        <IconButton onClick={() => handleEditClick(params.row as Company)} color="primary"><EditIcon /></IconButton>
+                    )}
                     <IconButton onClick={() => navigate(`/companies/${params.id}/smtp`)} color="primary"><SettingsIcon /></IconButton>
                     <IconButton onClick={() => navigate(`/companies/${params.id}/form`)} color="primary"><ViewListIcon /></IconButton>
-                    <IconButton onClick={() => navigate(`/companies/${params.id}/employees`)} color="primary"><PeopleIcon /></IconButton>
-                    <IconButton onClick={() => handleDeleteClick(params.id as string)} color="error"><DeleteIcon /></IconButton>
+                    {canCreateDelete && (
+                        <IconButton onClick={() => handleDeleteClick(params.id as string)} color="error"><DeleteIcon /></IconButton>
+                    )}
                 </>
             )
         }
@@ -106,8 +114,12 @@ export const CompaniesPage = () => {
             <Box display="flex" justifyContent="space-between" mb={2}>
                 <Typography variant="h4">ניהול חברות</Typography>
                 <Box gap={2} display="flex">
-                    <Button variant="outlined" onClick={() => navigate('/global-smtp')}>הגדרות SMTP כלליות</Button>
-                    <Button variant="contained" onClick={() => setOpen(true)}>הוסף חברה</Button>
+                    {isAdmin && (
+                        <Button variant="outlined" onClick={() => navigate('/global-smtp')}>הגדרות SMTP כלליות</Button>
+                    )}
+                    {canCreateDelete && (
+                        <Button variant="contained" onClick={() => setOpen(true)}>הוסף חברה</Button>
+                    )}
                 </Box>
             </Box>
             <div style={{ height: 600, width: '100%' }}>

@@ -9,6 +9,9 @@ from app.core.security import encrypt_password
 from uuid import UUID
 import uuid
 
+from app.dependencies import get_current_admin_user
+from app.models.user import User
+
 router = APIRouter(prefix="/companies", tags=["smtp"])
 
 @router.get("/{company_id}/smtp", response_model=SmtpConfigRead)
@@ -39,7 +42,8 @@ async def get_company_smtp(company_id: UUID, db: AsyncSession = Depends(get_db))
 async def upsert_company_smtp(
     company_id: UUID, 
     config_in: SmtpConfigCreate | SmtpConfigUpdate, 
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin_user)
 ):
     # Verify company exists
     if not await db.get(Company, company_id):

@@ -10,6 +10,7 @@ import EditIcon from '@mui/icons-material/Edit';
 import SaveIcon from '@mui/icons-material/Save';
 import { api, KnowledgeArticle, Company } from '../api/client';
 import { useSnackbar } from 'notistack';
+import { useAuth } from '../contexts/AuthContext';
 
 import QuillBetterTable from 'quill-better-table';
 import 'quill-better-table/dist/quill-better-table.css';
@@ -32,6 +33,9 @@ interface KnowledgeBasePageProps {
 export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
     const { enqueueSnackbar } = useSnackbar();
     const location = useLocation();
+    const { user } = useAuth();
+    const canEdit = user?.role === 'admin' || user?.role === 'technician';
+
     const [articles, setArticles] = useState<KnowledgeArticle[]>([]);
     const [selectedArticle, setSelectedArticle] = useState<KnowledgeArticle | null>(null);
     const [isEditing, setIsEditing] = useState(false);
@@ -287,9 +291,11 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
             {/* Article List Sidebar */}
             <Paper elevation={1} sx={{ width: 300, display: 'flex', flexDirection: 'column', borderRight: 1, borderColor: 'divider', borderRadius: 0 }}>
                 <Box p={2} borderBottom={1} borderColor="divider">
-                    <Button variant="contained" startIcon={<AddIcon />} fullWidth onClick={handleCreateNew}>
-                        מאמר חדש
-                    </Button>
+                    {canEdit && (
+                        <Button variant="contained" startIcon={<AddIcon />} fullWidth onClick={handleCreateNew}>
+                            מאמר חדש
+                        </Button>
+                    )}
                 </Box>
                 <List sx={{ overflow: 'auto', flex: 1 }}>
                     {articles.map(article => (
@@ -323,9 +329,11 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                             </IconButton>
                             <Typography variant="h6">{selectedArticle ? 'עריכת מאמר' : 'מאמר חדש'}</Typography>
                             <Box flexGrow={1} />
-                            <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
-                                שמור
-                            </Button>
+                            {canEdit && (
+                                <Button variant="contained" startIcon={<SaveIcon />} onClick={handleSave}>
+                                    שמור
+                                </Button>
+                            )}
                         </Box>
 
                         <TextField
@@ -376,12 +384,16 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                     <Box>
                         <Box display="flex" alignItems="center" mb={2}>
                             <Typography variant="h4" sx={{ flexGrow: 1 }}>{selectedArticle.title}</Typography>
-                            <Button startIcon={<EditIcon />} onClick={handleEditCurrent}>
-                                ערוך
-                            </Button>
-                            <IconButton color="error" onClick={handleDelete}>
-                                <DeleteIcon />
-                            </IconButton>
+                            {canEdit && (
+                                <>
+                                    <Button startIcon={<EditIcon />} onClick={handleEditCurrent}>
+                                        ערוך
+                                    </Button>
+                                    <IconButton color="error" onClick={handleDelete}>
+                                        <DeleteIcon />
+                                    </IconButton>
+                                </>
+                            )}
                         </Box>
                         <Box mb={2} display="flex" gap={1}>
                             {selectedArticle.tags?.map((tag, idx) => (

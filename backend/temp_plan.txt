@@ -1,0 +1,2 @@
+# Temporary endpoint to reset admin password forcefully
+# Add this to auth.py via search/replace if needed, but for now I will just look at debug_db output.

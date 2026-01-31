@@ -8,8 +8,15 @@ from uuid import UUID
 
 router = APIRouter(prefix="/companies", tags=["companies"])
 
+from app.dependencies import get_current_admin_user, get_current_privileged_user
+from app.models.user import User
+
 @router.post("/", response_model=CompanyRead)
-async def create_company(company: CompanyCreate, db: AsyncSession = Depends(get_db)):
+async def create_company(
+    company: CompanyCreate, 
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin_user)
+):
     db_company = Company(**company.model_dump())
     db.add(db_company)
     await db.commit()
@@ -29,7 +36,12 @@ async def get_company(company_id: UUID, db: AsyncSession = Depends(get_db)):
     return db_company
 
 @router.put("/{company_id}", response_model=CompanyRead)
-async def update_company(company_id: UUID, company_update: CompanyUpdate, db: AsyncSession = Depends(get_db)):
+async def update_company(
+    company_id: UUID, 
+    company_update: CompanyUpdate, 
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_privileged_user)
+):
     db_company = await db.get(Company, company_id)
     if not db_company:
         raise HTTPException(status_code=404, detail="Company not found")
@@ -43,7 +55,11 @@ async def update_company(company_id: UUID, company_update: CompanyUpdate, db: As
     return db_company
 
 @router.delete("/{company_id}")
-async def delete_company(company_id: UUID, db: AsyncSession = Depends(get_db)):
+async def delete_company(
+    company_id: UUID, 
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin_user)
+):
     db_company = await db.get(Company, company_id)
     if not db_company:
         raise HTTPException(status_code=404, detail="Company not found")

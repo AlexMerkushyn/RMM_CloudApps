@@ -1,24 +1,38 @@
 # Service Support System
 
 A comprehensive Service Desk and Company Management application built with **FastAPI** and **React**.
-This project is designed to manage client companies, their configurations (including SMTP settings), and support tickets.
+This project is designed to manage client companies, their configurations (including SMTP settings), support tickets, and knowledge base.
 
-![Version](https://img.shields.io/badge/version-0.9-blue.svg)
+![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ## 🚀 Features
 
 ### Core Functionality
-- **Company Management**: centralized dashboard to manage client companies.
-- **SMTP Configuration**: Per-company SMTP settings for email notifications.
-- **Connection Testing**: Built-in tool to verify SMTP credentials with real-time feedback.
-- **SSL Flexibility**: Option to ignore SSL certificate errors (useful for local/self-signed servers).
+- **Company Management**: Centralized dashboard to manage client companies
+- **User Management**: Role-based access control with Admin, Technician, and Helpdesk roles
+- **SMTP Configuration**: Per-company SMTP settings for email notifications
+- **Connection Testing**: Built-in tool to verify SMTP credentials with real-time feedback
+- **SSL Flexibility**: Option to ignore SSL certificate errors (useful for local/self-signed servers)
+- **Customer Portfolio**: Employee management and knowledge base per company
+- **Dynamic Form Builder**: Customizable ticket submission forms
+- **Excel Export**: Automated export of ticket data based on configurable rules
+
+### Security & Access Control
+- **Role-Based Access Control (RBAC)**:
+  - **Admin**: Full system access including user and company management
+  - **Technician**: Read/write access except user and company management
+  - **Helpdesk**: Read-only access with restricted UI
+- **User Deactivation**: Soft delete functionality preserving user data
+- **JWT Authentication**: Secure token-based authentication
+- **Password Encryption**: Argon2 hashing for secure password storage
 
 ### User Interface
-- **Modern UI**: Built with React and Material UI (MUI).
-- **Localization**: Full **Hebrew (RTL)** support.
-- **Responsive Design**: Optimized for various screen sizes.
-- **Secure Handling**: Passwords are encrypted in the database; "Set but hidden" status in UI.
+- **Modern UI**: Built with React and Material UI (MUI)
+- **Localization**: Full **Hebrew (RTL)** support
+- **Responsive Design**: Optimized for various screen sizes
+- **Rich Text Editor**: Advanced article creation with table support
+- **Secure Handling**: Passwords are encrypted; "Set but hidden" status in UI
 
 ## 🛠️ Tech Stack
 
@@ -27,21 +41,42 @@ This project is designed to manage client companies, their configurations (inclu
 - **Database**: PostgreSQL (Async SQLAlchemy + Alembic)
 - **Security**: PassLib (Argon2), Jose (JWT)
 - **Validation**: Pydantic v2
+- **Background Tasks**: Celery with Redis
 
 ### Frontend
 - **Framework**: React (Vite)
 - **UI Library**: Material UI (MUI) v5/v6
 - **State/API**: Axios, React Router
+- **Form Builder**: React JSON Schema Form Builder
+- **Rich Text**: React Quill with table support
 
 ## 📦 Installation & Setup
 
 ### Prerequisites
 - Python 3.10+
 - Node.js 18+
-- PostgreSQL
+- PostgreSQL 14+
+- Docker (optional, for containerized deployment)
 - Git
 
-### Backend Setup
+### Quick Start with Docker
+
+```bash
+# Clone the repository
+git clone <repository-url>
+cd Service
+
+# Start all services
+docker-compose up -d
+
+# Access the application
+# Frontend: http://localhost:3000
+# Backend API: http://localhost:8000
+```
+
+### Manual Setup
+
+#### Backend Setup
 1. Navigate to the backend directory:
    ```bash
    cd backend
@@ -60,14 +95,24 @@ This project is designed to manage client companies, their configurations (inclu
    ```
 4. Configure database in `.env`:
    ```env
-   DATABASE_URL=postgresql+asyncpg://user:pass@localhost/servicedesk
+   DATABASE_URL=postgresql+asyncpg://user:pass@127.0.0.1/servicedesk
+   SECRET_KEY=your-secret-key-here
+   ACCESS_TOKEN_EXPIRE_MINUTES=30
    ```
-5. Run migrations (if applicable) or start the server:
+5. Run database migrations:
    ```bash
-   uvicorn app.main:app --reload
+   alembic upgrade head
+   ```
+6. Seed admin user (optional):
+   ```bash
+   python scripts/seed_admin.py
+   ```
+7. Start the server:
+   ```bash
+   python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
    ```
 
-### Frontend Setup
+#### Frontend Setup
 1. Navigate to the frontend directory:
    ```bash
    cd frontend
@@ -83,47 +128,70 @@ This project is designed to manage client companies, their configurations (inclu
 
 ## 📝 Usage
 
-1. Open the application at `http://localhost:3000`.
-2. Navigate to **Companies** to add or manage clients.
-3. Configure **SMTP** settings for a company.
-4. Use the **Test Connection** button to verify settings before saving.
-   - If using a self-signed certificate, uncheck "Verify SSL Certificate".
+### First Login
+Default admin credentials (if using seed script):
+- Username: `admin`
+- Password: `admin123`
+
+**Important**: Change the default password immediately after first login.
+
+### Common Tasks
+
+1. **Managing Companies**:
+   - Navigate to "ניהול" (Management) → Companies
+   - Add new companies with unique slugs
+   - Configure SMTP settings per company
+   - Test SMTP connection before saving
+
+2. **Managing Users** (Admin only):
+   - Navigate to "משתמשים" (Users)
+   - Create users and assign roles
+   - Deactivate users instead of deleting to preserve data
+
+3. **Customer Portfolio**:
+   - Select a company from the portfolio dropdown
+   - Manage employees, knowledge base articles, and tickets
+   - Customize employee fields and labels per company
+
+4. **Form Builder**:
+   - Navigate to company form settings
+   - Design custom ticket submission forms
+   - Configure Excel export rules
+
+## 🔒 Security Best Practices
+
+- Always use HTTPS in production
+- Change default admin password immediately
+- Use strong passwords for all users
+- Regularly update dependencies
+- Enable SSL verification for SMTP in production
+- Keep database credentials secure in `.env` file
+- Never commit `.env` files to version control
+
+## 📊 Database Migrations
+
+Create a new migration after model changes:
+```bash
+cd backend
+alembic revision --autogenerate -m "Description of changes"
+alembic upgrade head
+```
+
+## 🤝 Contributing
+
+This is a private project. For questions or support, contact the development team.
 
 ## 🛡️ License
+
 This project is open-source and available under the MIT License.
 
-## 📅 Changelog
+## 📅 Version History
 
-### [0.9.0] - 2026-01-28
+See [CHANGELOG.md](CHANGELOG.md) for detailed release notes.
 
-#### Added
-- **Company Home Tab**:
-    - Dedicated dashboard for each company.
-    - Customizable fields for General Info, Services Location, and Used Services.
-    - Data isolation per company.
-- **Knowledge Base Tables**:
-    - Added table support to the article editor (`quill-better-table`).
-    - Support for copying and pasting tables from Excel.
-    - Added "Table" button to the toolbar.
-
-#### Fixed
-- **Editor**: Fixed "Cannot register format" errors in `KnowledgeBasePage`.
-- **UI**: Improved layout stability in `CompanyHome` by replacing `Grid` with `Box`.
-
-### [0.7.0] - 2026-01-28
-
-#### Added
-- **Customer Portfolio Module**:
-    - **Employees Management**: View, add, edit, and delete company employees.
-    - **Knowledge Base**: Create, read, update, and delete rich-text articles with image support.
-- **Rich Text Editor**: Integrated `react-quill-new` for article editing.
-- **File Uploads**: Backend support for uploading images to `data/uploads`.
-
-#### Fixed
-- **Routing**: Flattened Portfolio module routes to resolve white page errors.
-- **Performance**: Implemented lazy loading for `react-quill-new` to prevent bundle load failures.
-- **Backend Stability**:
-    - Fixed `IndentationError` and `ModuleNotFoundError` in `knowledge.py`.
-    - Fixed async/sync session mismatch in database queries.
-    - Fixed `created_at` validation errors by generating defaults on save.
-- **Static Files**: Configured Vite proxy to correctly serve uploaded images from `/static`.
+### Latest Release - v1.0.0 (2026-01-31)
+- Complete RBAC implementation
+- User deactivation functionality
+- Enhanced authentication and authorization
+- PostgreSQL stability improvements
+- UI enhancements and accessibility improvements

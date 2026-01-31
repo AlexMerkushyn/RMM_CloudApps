@@ -7,6 +7,7 @@ import AddIcon from '@mui/icons-material/Add';
 import SettingsIcon from '@mui/icons-material/Settings';
 import { api, Employee, Company } from '../api/client';
 import { useSnackbar } from 'notistack';
+import { useAuth } from '../contexts/AuthContext';
 
 interface EmployeesPageProps {
     company?: Company;
@@ -16,6 +17,8 @@ interface EmployeesPageProps {
 export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) => {
     const { enqueueSnackbar } = useSnackbar();
     const [employees, setEmployees] = useState<Employee[]>([]);
+    const { user } = useAuth();
+    const canEdit = user?.role === 'admin' || user?.role === 'technician';
 
     // Dialogs
     const [openEmployee, setOpenEmployee] = useState(false);
@@ -192,8 +195,12 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
             width: 120,
             renderCell: (params: GridRenderCellParams) => (
                 <>
-                    <IconButton onClick={() => handleOpenEmployee(params.row as Employee)} color="primary"><EditIcon /></IconButton>
-                    <IconButton onClick={() => handleDeleteEmployee(params.row.id)} color="error"><DeleteIcon /></IconButton>
+                    {canEdit && (
+                        <>
+                            <IconButton onClick={() => handleOpenEmployee(params.row as Employee)} color="primary"><EditIcon /></IconButton>
+                            <IconButton onClick={() => handleDeleteEmployee(params.row.id)} color="error"><DeleteIcon /></IconButton>
+                        </>
+                    )}
                 </>
             )
         }
@@ -205,12 +212,16 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
         <Box p={3}>
             <Box display="flex" alignItems="center" mb={2} gap={2}>
                 <Typography variant="h5" sx={{ flexGrow: 1 }}>{getLabel('page_title', 'ניהול עובדים')}</Typography>
-                <Button variant="outlined" startIcon={<SettingsIcon />} onClick={() => setOpenSettings(true)}>
-                    הגדרות שדות
-                </Button>
-                <Button variant="contained" startIcon={<AddIcon />} onClick={() => handleOpenEmployee()}>
-                    הוסף עובד
-                </Button>
+                {user?.role !== 'helpdesk' && (
+                    <Button variant="outlined" startIcon={<SettingsIcon />} onClick={() => setOpenSettings(true)}>
+                        הגדרות שדות
+                    </Button>
+                )}
+                {canEdit && (
+                    <Button variant="contained" startIcon={<AddIcon />} onClick={() => handleOpenEmployee()}>
+                        הוסף עובד
+                    </Button>
+                )}
             </Box>
 
             <div style={{ height: 600, width: '100%' }}>
