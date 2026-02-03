@@ -45,7 +45,7 @@ export const Footer = () => {
                     boxShadow: '0 1px 3px rgba(0, 168, 232, 0.2)',
                 }}
             >
-                ver 1.0
+                ver 1.1
             </Typography>
 
             {/* Separator */}
