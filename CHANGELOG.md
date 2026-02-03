@@ -2,6 +2,62 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.0] - 2026-02-03
+
+### Added
+- **Notes Board Feature**:
+  - Google Keep-style interactive notes board for each company
+  - Accessible from Portfolio → Company → Home tab
+  - Masonry grid layout (4/2/1 columns for desktop/tablet/mobile)
+  - 8 color themes for note organization
+  - Inline editing with double-click activation
+  - Auto-save functionality with 500ms debounce
+  - Smooth animations using Framer Motion
+  - FAB button for quick note creation
+  - Color picker menu with visual swatches
+  - Company-specific notes isolation
+- **Backend Notes API**:
+  - New `CompanyNote` model with full CRUD support
+  - Async database operations using `AsyncSession`
+  - Database migration for `company_notes` table
+  - REST API endpoints: GET, POST, PATCH, DELETE
+- **Knowledge Base Enhancements**:
+  - One-click code copy button in code blocks
+  - Visual feedback (icon changes to checkmark)
+  - Minimalist design with glassmorphism effects
+  - Improved inline event handlers for React compatibility
+
+### Changed
+- **UI Spacing Optimization**:
+  - Reduced global padding from `p: 3` to `p: 1`
+  - Reduced margin-top from `mt: 4` to `mt: 1`
+  - Better content density across all pages
+- **Backend Architecture**:
+  - Removed blocking startup event that caused server hangs
+  - All database operations use async/await pattern
+  - Improved error handling in API routes
+
+### Fixed
+- **Backend Startup Issues**:
+  - Fixed server hanging on `engine.begin()` in startup event
+  - Removed blocking database connection check
+- **Import Path Corrections**:
+  - Fixed `get_db` import path: `app.db.session` (was `app.core.database`)
+  - Fixed `get_current_user` import path: `app.dependencies` (was `app.core.security`)
+- **Async/Sync Mismatch**:
+  - Converted all `company_notes` endpoints to async
+  - Fixed `Session` vs `AsyncSession` conflicts
+  - Proper use of `await` for all database operations
+- **Login Functionality**:
+  - Resolved backend startup blocking that prevented login
+  - Fixed authentication flow after async migration
+
+### Technical Improvements
+- Consistent use of `AsyncSession` throughout backend
+- Proper async/await patterns in all database queries
+- Optimized database connection handling
+- Better code organization in routers
+
 ## [1.0.0] - 2026-01-31
 
 ### Added

@@ -15,6 +15,7 @@ class ArticleUpdate(ArticleBase):
     title: Optional[str] = None
     content: Optional[str] = None
     tags: Optional[List[str]] = None
+    change_summary: Optional[str] = None
 
 class ArticleRead(ArticleBase):
     id: UUID
@@ -23,6 +24,13 @@ class ArticleRead(ArticleBase):
     updated_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+class ArticleImportResponse(ArticleRead):
+    images_count: int
+
+class BatchExportRequest(BaseModel):
+    article_ids: List[UUID]
+    format: str = "word"  # "word" or "pdf"
 
 class ArticleSearchResult(ArticleRead):
     company_name: str

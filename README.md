@@ -3,7 +3,7 @@
 A comprehensive Service Desk and Company Management application built with **FastAPI** and **React**.
 This project is designed to manage client companies, their configurations (including SMTP settings), support tickets, and knowledge base.
 
-![Version](https://img.shields.io/badge/version-1.0.0-blue.svg)
+![Version](https://img.shields.io/badge/version-1.1.0-blue.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 ## 🚀 Features
@@ -15,8 +15,22 @@ This project is designed to manage client companies, their configurations (inclu
 - **Connection Testing**: Built-in tool to verify SMTP credentials with real-time feedback
 - **SSL Flexibility**: Option to ignore SSL certificate errors (useful for local/self-signed servers)
 - **Customer Portfolio**: Employee management and knowledge base per company
+- **Notes Board**: Google Keep-style interactive notes board for each company (NEW in v1.1)
 - **Dynamic Form Builder**: Customizable ticket submission forms
 - **Excel Export**: Automated export of ticket data based on configurable rules
+
+### Notes Board (New in v1.1)
+- **Masonry Grid Layout**: Responsive 4/2/1 column layout for desktop/tablet/mobile
+- **8 Color Themes**: Organize notes by color (yellow, orange, pink, purple, blue, green, gray, white)
+- **Inline Editing**: Double-click to edit note content
+- **Auto-Save**: Changes saved automatically with 500ms debounce
+- **Rich UI**: Smooth animations, FAB button, color picker menu
+- **Company-Specific**: Each company has its own notes board
+
+### Knowledge Base Enhancements (v1.1)
+- **Code Copy Button**: One-click code copying from code blocks with visual feedback
+- **Minimalist Design**: Clean, modern UI with glassmorphism effects
+- **RTL Table Support**: Automatic alignment for Hebrew content
 
 ### Security & Access Control
 - **Role-Based Access Control (RBAC)**:
@@ -33,6 +47,7 @@ This project is designed to manage client companies, their configurations (inclu
 - **Responsive Design**: Optimized for various screen sizes
 - **Rich Text Editor**: Advanced article creation with table support
 - **Secure Handling**: Passwords are encrypted; "Set but hidden" status in UI
+- **Optimized Spacing**: Reduced padding for better content density (v1.1)
 
 ## 🛠️ Tech Stack
 
@@ -49,6 +64,7 @@ This project is designed to manage client companies, their configurations (inclu
 - **State/API**: Axios, React Router
 - **Form Builder**: React JSON Schema Form Builder
 - **Rich Text**: React Quill with table support
+- **Animations**: Framer Motion
 
 ## 📦 Installation & Setup
 
@@ -152,8 +168,16 @@ Default admin credentials (if using seed script):
    - Select a company from the portfolio dropdown
    - Manage employees, knowledge base articles, and tickets
    - Customize employee fields and labels per company
+   - Use the Notes Board on the Home tab for quick notes
 
-4. **Form Builder**:
+4. **Notes Board** (New):
+   - Navigate to Portfolio → Company → "דום" (Home) tab
+   - Click the "+" FAB button to create a note
+   - Double-click any note to edit
+   - Use the color palette icon to change note colors
+   - Notes auto-save after 500ms of inactivity
+
+5. **Form Builder**:
    - Navigate to company form settings
    - Design custom ticket submission forms
    - Configure Excel export rules
@@ -189,7 +213,14 @@ This project is open-source and available under the MIT License.
 
 See [CHANGELOG.md](CHANGELOG.md) for detailed release notes.
 
-### Latest Release - v1.0.0 (2026-01-31)
+### Latest Release - v1.1.0 (2026-02-03)
+- **Notes Board**: Google Keep-style notes for each company
+- **Code Copy Button**: One-click code copying in Knowledge Base
+- **UI Improvements**: Reduced padding, better spacing
+- **Bug Fixes**: Backend startup issues, async database operations
+- **Performance**: Optimized async operations throughout
+
+### Previous Release - v1.0.0 (2026-01-31)
 - Complete RBAC implementation
 - User deactivation functionality
 - Enhanced authentication and authorization

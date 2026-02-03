@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, ForeignKey
+from sqlalchemy import Column, String, ForeignKey, DateTime
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 import uuid
@@ -19,5 +19,11 @@ class Employee(Base):
     
     # Flexible field for any other data (Birthday, Office #, etc.)
     extra_data = Column(JSONB, default=dict)
+    terminated_date = Column(DateTime(timezone=True), nullable=True)
 
     company = relationship("Company", back_populates="employees")
+    
+    @property
+    def is_terminated(self):
+        """Check if employee is terminated"""
+        return self.terminated_date is not None

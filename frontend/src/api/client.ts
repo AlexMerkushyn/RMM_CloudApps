@@ -104,6 +104,7 @@ export interface Employee {
     position?: string;
     username?: string;
     extra_data?: Record<string, any>;
+    terminated_date?: string;
 }
 
 export interface KnowledgeArticle {
@@ -114,10 +115,27 @@ export interface KnowledgeArticle {
     tags: string[];
     created_at: string;
     updated_at?: string;
+    images_count?: number;
 }
 
 export interface ArticleSearchResult extends KnowledgeArticle {
     company_name: string;
+}
+
+export interface ArticleVersionList {
+    id: string;
+    version_number: number;
+    created_at: string;
+    created_by_name: string;
+    change_summary: string;
+}
+
+export interface ArticleVersion extends ArticleVersionList {
+    article_id: string;
+    title: string;
+    content: string;
+    tags: string[];
+    created_by?: string;
 }
 
 export interface ArticleCreate {
@@ -130,6 +148,41 @@ export interface ArticleUpdate {
     title?: string;
     content?: string;
     tags?: string[];
+    change_summary?: string;
+}
+
+export interface BatchExportRequest {
+    article_ids: string[];
+    format: 'word' | 'pdf';
+}
+
+export interface CompanyNote {
+    id: string;
+    company_id: string;
+    title: string;
+    content: string;
+    color: string;
+    position_x: number;
+    position_y: number;
+    created_at: string;
+    updated_at?: string;
+    created_by?: string;
+}
+
+export interface NoteCreate {
+    title?: string;
+    content?: string;
+    color?: string;
+    position_x?: number;
+    position_y?: number;
+}
+
+export interface NoteUpdate {
+    title?: string;
+    content?: string;
+    color?: string;
+    position_x?: number;
+    position_y?: number;
 }
 
 export const api = {
@@ -161,6 +214,33 @@ export const api = {
 
     deleteEmployee: (companyId: string, employeeId: string) =>
         client.delete(`/companies/${companyId}/employees/${employeeId}`).then(r => r.data),
+
+    importEmployees: async (companyId: string, file: File) => {
+        const formData = new FormData();
+        formData.append('file', file);
+        const response = await client.post<{ created: number, errors: any[], message: string }>(
+            `/companies/${companyId}/employees/import`,
+            formData,
+            { headers: { 'Content-Type': 'multipart/form-data' } }
+        );
+        return response.data;
+    },
+
+    exportEmployees: async (companyId: string, format: 'excel' | 'csv' = 'excel') => {
+        const response = await client.get(`/companies/${companyId}/employees/export`, {
+            params: { format },
+            responseType: 'blob'
+        });
+        // Create download link
+        const url = window.URL.createObjectURL(new Blob([response.data]));
+        const link = document.createElement('a');
+        link.href = url;
+        link.setAttribute('download', `employees_${companyId}.${format === 'csv' ? 'csv' : 'xlsx'}`);
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.URL.revokeObjectURL(url);
+    },
 
     // Forms
     getSchema: (companyId: string) => client.get<FormSchema>(`/forms/schema/${companyId}`).then(r => r.data),
@@ -199,6 +279,55 @@ export const api = {
         const response = await client.get<ArticleSearchResult[]>('/search', { params: { q: query } });
         return response.data;
     },
+    getArticleVersions: (companyId: string, articleId: string) =>
+        client.get<ArticleVersionList[]>(`/companies/${companyId}/articles/${articleId}/versions`).then(r => r.data),
+    getArticleVersion: (companyId: string, articleId: string, versionId: string) =>
+        client.get<ArticleVersion>(`/companies/${companyId}/articles/${articleId}/versions/${versionId}`).then(r => r.data),
+    restoreArticleVersion: (companyId: string, articleId: string, versionId: string) =>
+        client.post<KnowledgeArticle>(`/companies/${companyId}/articles/${articleId}/versions/${versionId}/restore`).then(r => r.data),
+    exportArticle: async (companyId: string, articleId: string, format: 'word' | 'pdf', title: string) => {
+        const response = await client.get(`/companies/${companyId}/articles/${articleId}/export`, {
+            params: { format },
+            responseType: 'blob'
+        });
+        const url = window.URL.createObjectURL(new Blob([response.data]));
+        const link = document.createElement('a');
+        link.href = url;
+        link.setAttribute('download', `${title}.${format === 'word' ? 'docx' : 'pdf'}`);
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.URL.revokeObjectURL(url);
+    },
+    importArticle: async (companyId: string, file: File, format: 'word' | 'pdf') => {
+        const formData = new FormData();
+        formData.append('file', file);
+        const response = await client.post<KnowledgeArticle>(
+            `/companies/${companyId}/articles/import`,
+            formData,
+            {
+                params: { format },
+                headers: { 'Content-Type': 'multipart/form-data' }
+            }
+        );
+        return response.data;
+    },
+
+    batchExportArticles: async (companyId: string, articleIds: string[], format: 'word' | 'pdf'): Promise<void> => {
+        const response = await client.post<Blob>(
+            `/companies/${companyId}/articles/batch-export`,
+            { article_ids: articleIds, format },
+            { responseType: 'blob' }
+        );
+        const url = window.URL.createObjectURL(new Blob([response.data]));
+        const link = document.createElement('a');
+        link.href = url;
+        link.setAttribute('download', `kb_export_${new Date().getTime()}.zip`);
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.URL.revokeObjectURL(url);
+    },
 
     // Tickets
     submitTicket: (data: any) => client.post('/tickets/', data).then(r => r.data),
@@ -219,4 +348,17 @@ export const api = {
     createUser: (data: UserCreate) => client.post<User>('/users/', data).then(r => r.data),
     updateUser: (id: string, data: UserUpdate) => client.put<User>(`/users/${id}`, data).then(r => r.data),
     deleteUser: (id: string) => client.delete(`/users/${id}`).then(r => r.data),
+
+    // Company Notes
+    getNotes: (companyId: string) =>
+        client.get<CompanyNote[]>(`/companies/${companyId}/notes`).then(r => r.data),
+
+    createNote: (companyId: string, data: NoteCreate) =>
+        client.post<CompanyNote>(`/companies/${companyId}/notes`, data).then(r => r.data),
+
+    updateNote: (companyId: string, noteId: string, data: NoteUpdate) =>
+        client.patch<CompanyNote>(`/companies/${companyId}/notes/${noteId}`, data).then(r => r.data),
+
+    deleteNote: (companyId: string, noteId: string) =>
+        client.delete(`/companies/${companyId}/notes/${noteId}`).then(r => r.data),
 };

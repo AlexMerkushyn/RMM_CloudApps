@@ -60,38 +60,63 @@ export const GlobalSearch = () => {
                 position: 'relative',
                 display: 'flex',
                 alignItems: 'center',
-                backgroundColor: 'rgba(255, 255, 255, 0.15)',
-                borderRadius: '4px',
-                padding: '4px 8px',
-                width: '300px',
-                transition: 'background-color 0.2s ease'
+                backgroundColor: '#E1F5FE',
+                border: '2px solid #B3E5FC',
+                borderRadius: '8px',
+                padding: '6px 12px',
+                width: '320px',
+                transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
+                boxShadow: '0 2px 4px rgba(0, 168, 232, 0.1)'
             }}
-                onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.25)'}
-                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.15)'}
+                onMouseEnter={(e) => {
+                    e.currentTarget.style.backgroundColor = '#FFFFFF';
+                    e.currentTarget.style.borderColor = '#00A8E8';
+                    e.currentTarget.style.boxShadow = '0 4px 12px rgba(0, 168, 232, 0.15)';
+                }}
+                onMouseLeave={(e) => {
+                    e.currentTarget.style.backgroundColor = '#E1F5FE';
+                    e.currentTarget.style.borderColor = '#B3E5FC';
+                    e.currentTarget.style.boxShadow = '0 2px 4px rgba(0, 168, 232, 0.1)';
+                }}
             >
-                <SearchIcon style={{ color: 'rgba(255, 255, 255, 0.7)', marginLeft: '8px' }} />
+                <SearchIcon style={{ color: '#00A8E8', marginLeft: '4px', fontSize: '20px' }} />
 
                 <input
                     type="text"
                     placeholder="חיפוש בבסיס ידע..."
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    onFocus={() => {
+                    onFocus={(e) => {
                         if (searchTerm.length > 2 && results.length > 0) setShowResults(true);
+                        const parent = e.currentTarget.parentElement;
+                        if (parent) {
+                            parent.style.backgroundColor = '#FFFFFF';
+                            parent.style.borderColor = '#00A8E8';
+                            parent.style.boxShadow = '0 0 0 3px rgba(0, 168, 232, 0.1)';
+                        }
+                    }}
+                    onBlur={(e) => {
+                        const parent = e.currentTarget.parentElement;
+                        if (parent && !parent.matches(':hover')) {
+                            parent.style.backgroundColor = '#E1F5FE';
+                            parent.style.borderColor = '#B3E5FC';
+                            parent.style.boxShadow = '0 2px 4px rgba(0, 168, 232, 0.1)';
+                        }
                     }}
                     style={{
                         flex: 1,
                         background: 'transparent',
                         border: 'none',
-                        color: 'white',
+                        color: '#1A2332',
                         fontSize: '14px',
                         outline: 'none',
-                        fontFamily: 'inherit',
-                        padding: '4px 0'
+                        fontFamily: 'Rubik, inherit',
+                        padding: '4px 8px',
+                        fontWeight: 500
                     }}
                 />
 
-                {loading && <CircularProgress size={16} style={{ color: 'white', marginRight: '4px' }} />}
+                {loading && <CircularProgress size={18} style={{ color: '#00A8E8', marginRight: '4px' }} />}
             </div>
 
             {/* Results Dropdown */}

@@ -7,6 +7,7 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import { Company, api } from '../api/client';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
+import { NotesBoard } from '../components/NotesBoard';
 
 interface BlockItem {
     label: string;
@@ -150,8 +151,9 @@ export const CompanyHome = ({ company, onUpdate }: Props) => {
     );
 
     return (
-        <Box p={3}>
-            <Box display="flex" justifyContent="space-between" alignItems="center" mb={3}>
+        <Box p={1} display="flex" flexDirection="column" height="calc(100vh - 140px)">
+            {/* Header */}
+            <Box display="flex" justifyContent="space-between" alignItems="center" mb={2} flexShrink={0}>
                 <Typography variant="h5">דף הבית - {company.name}</Typography>
                 {user?.role !== 'helpdesk' && (
                     <Button
@@ -165,16 +167,22 @@ export const CompanyHome = ({ company, onUpdate }: Props) => {
                 )}
             </Box>
 
-            <Box display="flex" flexWrap="wrap" gap={3}>
-                <Box flexBasis={{ xs: '100%', md: '32%' }} flexGrow={1}>
+            {/* Top 3 blocks */}
+            <Box display="flex" gap={2} mb={2} flexShrink={0} flexWrap={{ xs: 'wrap', md: 'nowrap' }}>
+                <Box flex={1} minWidth={{ xs: '100%', md: '30%' }}>
                     {renderBlock('מידע כללי', 'general')}
                 </Box>
-                <Box flexBasis={{ xs: '100%', md: '32%' }} flexGrow={1}>
+                <Box flex={1} minWidth={{ xs: '100%', md: '30%' }}>
                     {renderBlock('מיקום שירותים', 'services_location')}
                 </Box>
-                <Box flexBasis={{ xs: '100%', md: '32%' }} flexGrow={1}>
+                <Box flex={1} minWidth={{ xs: '100%', md: '30%' }}>
                     {renderBlock('שירותים בשימוש', 'used_services')}
                 </Box>
+            </Box>
+
+            {/* Notes Board - занимает оставшееся пространство */}
+            <Box flex={1} overflow="hidden">
+                <NotesBoard companyId={company.id} />
             </Box>
         </Box>
     );

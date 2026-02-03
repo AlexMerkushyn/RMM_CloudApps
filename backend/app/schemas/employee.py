@@ -1,24 +1,36 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 from uuid import UUID
 from typing import Optional, Dict, Any
+from datetime import datetime
 
 class EmployeeBase(BaseModel):
-    full_name: str
+    full_name: Optional[str] = None
     email: Optional[str] = None
     work_phone: Optional[str] = None
     mobile_phone: Optional[str] = None
     position: Optional[str] = None
     username: Optional[str] = None
     extra_data: Optional[Dict[str, Any]] = {}
+    terminated_date: Optional[datetime] = None
 
 class EmployeeCreate(EmployeeBase):
-    pass
+    @model_validator(mode='after')
+    def check_at_least_one_field(self):
+        """Ensure at least one field is provided"""
+        fields = [
+            self.full_name, self.email, self.work_phone,
+            self.mobile_phone, self.position, self.username
+        ]
+        if not any(fields) and not self.extra_data:
+            raise ValueError('At least one field must be provided')
+        return self
 
 class EmployeeUpdate(EmployeeBase):
-    full_name: Optional[str] = None # Optional in update
+    pass
 
 class EmployeeRead(EmployeeBase):
     id: UUID
     company_id: UUID
+    full_name: str  # Ensure full_name is always present in response
 
     model_config = ConfigDict(from_attributes=True)

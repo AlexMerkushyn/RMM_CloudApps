@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from app.db.session import engine
 
-from app.routers import companies, smtp_config, forms, tickets, employees, knowledge, auth, users
+from app.routers import companies, smtp_config, forms, tickets, employees, knowledge, auth, users, company_notes
 from fastapi.staticfiles import StaticFiles
 import os
 
@@ -20,12 +20,7 @@ app.include_router(forms.router, prefix="/api")
 app.include_router(tickets.router, prefix="/api")
 app.include_router(employees.router, prefix="/api")
 app.include_router(knowledge.router, prefix="/api")
-
-@app.on_event("startup")
-async def startup():
-    # Check DB connection
-    async with engine.begin() as conn:
-        print("Database connection established")
+app.include_router(company_notes.router, prefix="/api")
 
 @app.get("/")
 async def root():

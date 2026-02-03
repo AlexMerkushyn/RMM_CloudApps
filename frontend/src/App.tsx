@@ -1,8 +1,10 @@
 import React from 'react';
 import './App.css';
+import './styles/animations.css';
 import { Header } from './components/Header';
+import { Footer } from './components/Footer';
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
-import { Box, createTheme, ThemeProvider } from '@mui/material';
+import { Box, ThemeProvider } from '@mui/material';
 import { SnackbarProvider } from 'notistack';
 import { CompaniesPage } from './pages/CompaniesPage';
 import { SmtpSettingsPage } from './pages/SmtpSettingsPage';
@@ -18,18 +20,12 @@ import rtlPlugin from 'stylis-plugin-rtl';
 import { CacheProvider } from '@emotion/react';
 import createCache from '@emotion/cache';
 import { prefixer } from 'stylis';
+import { theme } from './theme';
 
 // Create rtl cache
 const cacheRtl = createCache({
   key: 'muirtl',
   stylisPlugins: [prefixer, rtlPlugin],
-});
-
-const theme = createTheme({
-  direction: 'rtl',
-  typography: {
-    fontFamily: 'Rubik, Arial, sans-serif',
-  },
 });
 
 function App() {
@@ -44,8 +40,8 @@ function App() {
           <BrowserRouter>
             <AuthProvider>
               <Header />
-              <Box sx={{ width: '100%', p: 3 }}>
-                <Box mt={4}>
+              <Box sx={{ width: '100%', p: 1 }}>
+                <Box mt={1}>
                   <Routes>
                     {/* Public Routes */}
                     <Route path="/login" element={<LoginPage />} />
@@ -68,6 +64,7 @@ function App() {
                   </Routes>
                 </Box>
               </Box>
+              <Footer />
             </AuthProvider>
           </BrowserRouter>
         </SnackbarProvider>
