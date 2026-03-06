@@ -309,6 +309,22 @@ export const FormBuilderPage = () => {
                                         </Select>
                                     </FormControl>
                                 </Grid>
+
+                                <Grid size={{ xs: 12, sm: 4 }}>
+                                    <FormControl fullWidth size="small">
+                                        <InputLabel>שדה טריגר (אופציונלי)</InputLabel>
+                                        <Select
+                                            value={rule.trigger_field || ''}
+                                            label="שדה טריגר (אופציונלי)"
+                                            onChange={(e) => updateRule(idx, 'trigger_field', e.target.value)}
+                                        >
+                                            <MenuItem value=""><em>ללא (תמיד ייצא)</em></MenuItem>
+                                            {formFields.map(f => (
+                                                <MenuItem key={f} value={f}>{f}</MenuItem>
+                                            ))}
+                                        </Select>
+                                    </FormControl>
+                                </Grid>
                                 <Grid size={{ xs: 12, sm: 4 }}>
                                     {renderTriggerValueInput(rule, idx)}
                                 </Grid>
