@@ -58,6 +58,7 @@ All notable changes to this project will be documented in this file.
 - **Login Functionality**:
   - Resolved backend startup blocking that prevented login
   - Fixed authentication flow after async migration
+- **KB Code Copy Button**: Fixed icon scaling and placement
 
 ### Technical Improvements
 - Consistent use of `AsyncSession` throughout backend
