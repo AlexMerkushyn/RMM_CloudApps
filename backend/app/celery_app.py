@@ -1,0 +1,24 @@
+from celery import Celery
+from app.core.config import settings
+
+celery_app = Celery("service_desk")
+celery_app.conf.broker_url = settings.REDIS_URL
+celery_app.conf.result_backend = settings.REDIS_URL
+celery_app.conf.task_serializer = 'json'
+celery_app.conf.result_serializer = 'json'
+celery_app.conf.accept_content = ['json']
+celery_app.conf.timezone = 'UTC'
+celery_app.conf.enable_utc = True
+
+celery_app.conf.broker_transport_options = {
+    'visibility_timeout': 3600,
+    'socket_timeout': 30,
+    'socket_connect_timeout': 30,
+}
+celery_app.conf.result_backend_transport_options = {
+    'socket_timeout': 30,
+    'socket_connect_timeout': 30,
+}
+
+# Explicitly include the task modules here
+celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.worker'])
