@@ -12,7 +12,7 @@ import uuid
 
 from app.db.session import get_db
 from app.models.knowledge_article import KnowledgeArticle
-from app.schemas.knowledge_article import ArticleCreate, ArticleRead, ArticleUpdate, ArticleImportResponse, BatchExportRequest
+from app.schemas.knowledge_article import ArticleCreate, ArticleRead, ArticleUpdate, ArticleImportResponse, BatchExportRequest, ArticleOrderUpdate
 from app.models.company import Company
 from app.schemas.knowledge_article import ArticleSearchResult
 from sqlalchemy import or_
@@ -59,9 +59,10 @@ async def search_articles(q: str, db: AsyncSession = Depends(get_db)):
         return []
     
     # Advanced search using search_vector (GIN index)
-    # We use 'plainto_tsquery' to handle the Hebrew query safely
-    # and rank results by relevance
-    search_query = func.plainto_tsquery('simple', q)
+    # We append ':*' to each word in the query for prefix matching
+    # and use 'to_tsquery' with 'simple' configuration
+    search_q = " & ".join(f"{word}:*" for word in q.split() if word)
+    search_query = func.to_tsquery('simple', search_q)
     
     query = select(
         KnowledgeArticle, 
@@ -99,7 +100,11 @@ async def get_articles(company_id: UUID, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
         select(KnowledgeArticle)
         .filter(KnowledgeArticle.company_id == company_id)
-        .order_by(desc(KnowledgeArticle.updated_at))
+        .order_by(
+            desc(KnowledgeArticle.is_pinned),
+            KnowledgeArticle.order,
+            desc(KnowledgeArticle.updated_at)
+        )
     )
     return result.scalars().all()
 
@@ -121,6 +126,31 @@ async def create_article(
     await db.commit()
     await db.refresh(db_article)
     return db_article
+
+@router.put("/companies/{company_id}/articles/reorder")
+async def reorder_articles(
+    company_id: UUID,
+    updates: List[ArticleOrderUpdate],
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_privileged_user)
+):
+    # Fetch all articles to ensure they belong to the company
+    article_ids = [u.article_id for u in updates]
+    result = await db.execute(
+        select(KnowledgeArticle)
+        .filter(
+            KnowledgeArticle.company_id == company_id,
+            KnowledgeArticle.id.in_(article_ids)
+        )
+    )
+    articles_db = {a.id: a for a in result.scalars().all()}
+    
+    for update in updates:
+        if update.article_id in articles_db:
+            articles_db[update.article_id].order = update.order
+            
+    await db.commit()
+    return {"ok": True}
 
 @router.get("/companies/{company_id}/articles/{article_id}", response_model=ArticleRead)
 async def get_article(company_id: UUID, article_id: UUID, db: AsyncSession = Depends(get_db)):
@@ -363,16 +393,19 @@ async def import_article_endpoint(
         if format == "word":
             suggested_title, html_content, images_count = knowledge_utils.import_from_docx(content, UPLOAD_DIR)
         elif format == "pdf":
-            suggested_title, html_content = knowledge_utils.import_from_pdf(content)
+            suggested_title, html_content, images_count = knowledge_utils.import_from_pdf(content, UPLOAD_DIR)
         else:
             raise HTTPException(status_code=400, detail="Invalid format. Use 'word' or 'pdf'.")
             
+        # Use filename as title, strip extension
+        article_title = os.path.splitext(file.filename)[0] if file.filename else suggested_title
+        
         # Create a new article with the imported content
         new_id = uuid.uuid4()
         db_article = KnowledgeArticle(
             id=new_id,
             company_id=company_id,
-            title=f"{suggested_title} (Imported)",
+            title=article_title,
             content=html_content,
             tags=["imported"],
             created_at=datetime.now(timezone.utc)
