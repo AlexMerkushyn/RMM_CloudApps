@@ -7,7 +7,12 @@ from fastapi.staticfiles import StaticFiles
 import os
 
 import app.celery_app
-app = FastAPI(title="Service Desk API", debug=True)
+app = FastAPI(
+    title="Service Desk API",
+    debug=True,
+    docs_url="/api/docs",
+    openapi_url="/api/openapi.json"
+)
 
 # Configure CORS
 app.add_middleware(
