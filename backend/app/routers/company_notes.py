@@ -53,7 +53,7 @@ async def get_company_notes(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Получить все заметки компании"""
+    """Get all company notes"""
     result = await db.execute(
         select(CompanyNote)
         .where(CompanyNote.company_id == company_id)
@@ -70,7 +70,7 @@ async def create_note(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Создать новую заметку"""
+    """Create a new note"""
     db_note = CompanyNote(
         company_id=company_id,
         title=note.title,
@@ -94,7 +94,7 @@ async def update_note(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Обновить заметку"""
+    """Update a note"""
     result = await db.execute(
         select(CompanyNote).where(
             and_(
@@ -108,7 +108,6 @@ async def update_note(
     if not db_note:
         raise HTTPException(status_code=404, detail="Note not found")
     
-    # Update only provided fields
     update_data = note_update.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         setattr(db_note, field, value)
@@ -126,7 +125,7 @@ async def delete_note(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    """Удалить заметку"""
+    """Delete a note"""
     result = await db.execute(
         select(CompanyNote).where(
             and_(

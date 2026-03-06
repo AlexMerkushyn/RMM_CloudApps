@@ -6,11 +6,10 @@ from app.models.form_schema import FormSchema
 from app.models.company import Company
 from app.schemas.form import FormSchemaCreate, FormSchemaRead, FormSchemaCopy
 from uuid import UUID
-
-router = APIRouter(prefix="/forms", tags=["forms"])
-
 from app.dependencies import get_current_privileged_user
 from app.models.user import User
+
+router = APIRouter(prefix="/forms", tags=["forms"])
 
 @router.get("/schema/{company_id}", response_model=FormSchemaRead)
 async def get_form_schema(company_id: UUID, schema_type: str = "TICKET", db: AsyncSession = Depends(get_db)):
@@ -69,7 +68,7 @@ async def save_form_schema(
 @router.post("/schema/{target_company_id}/copy", response_model=FormSchemaRead)
 async def copy_form_schema(
     target_company_id: UUID,
-    copy_in: FormSchemaCopy, # Import this!
+    copy_in: FormSchemaCopy,
     db: AsyncSession = Depends(get_db)
 ):
     # Verify target company exists

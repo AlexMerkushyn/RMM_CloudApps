@@ -45,22 +45,15 @@ async def upload_file(
         with open(file_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
             
-        # Return relative URL/path for frontend to use
-        # Assuming we will serve /static/ from data/uploads
         return {"url": f"/static/{filename}"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not upload file: {str(e)}")
-
-
 
 @router.get("/search", response_model=List[ArticleSearchResult])
 async def search_articles(q: str, db: AsyncSession = Depends(get_db)):
     if not q:
         return []
     
-    # Advanced search using search_vector (GIN index)
-    # We append ':*' to each word in the query for prefix matching
-    # and use 'to_tsquery' with 'simple' configuration
     search_q = " & ".join(f"{word}:*" for word in q.split() if word)
     search_query = func.to_tsquery('simple', search_q)
     
@@ -134,7 +127,6 @@ async def reorder_articles(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_privileged_user)
 ):
-    # Fetch all articles to ensure they belong to the company
     article_ids = [u.article_id for u in updates]
     result = await db.execute(
         select(KnowledgeArticle)
@@ -172,13 +164,11 @@ async def update_article(
         raise HTTPException(status_code=404, detail="Article not found")
     
     # Create a version before updating
-    # 1. Get current max version number
     version_count_result = await db.execute(
         select(func.count(ArticleVersion.id)).filter(ArticleVersion.article_id == article_id)
     )
     next_version = version_count_result.scalar() + 1
     
-    # 2. Save current state as version
     version = ArticleVersion(
         id=uuid.uuid4(),
         article_id=db_article.id,
@@ -210,7 +200,6 @@ async def get_article_versions(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_privileged_user)
 ):
-    # Verify article belongs to company
     article = await db.get(KnowledgeArticle, article_id)
     if not article or article.company_id != company_id:
         raise HTTPException(status_code=404, detail="Article not found")
@@ -247,7 +236,6 @@ async def get_article_version(
     if not version or version.article_id != article_id:
         raise HTTPException(status_code=404, detail="Version not found")
     
-    # Check company ownership
     article = await db.get(KnowledgeArticle, article_id)
     if not article or article.company_id != company_id:
         raise HTTPException(status_code=404, detail="Article not found")
@@ -270,7 +258,6 @@ async def restore_article_version(
     if not article or article.company_id != company_id:
         raise HTTPException(status_code=404, detail="Article not found")
 
-    # Create a version of the CURRENT state before restoring
     version_count_result = await db.execute(
         select(func.count(ArticleVersion.id)).filter(ArticleVersion.article_id == article_id)
     )
@@ -289,7 +276,6 @@ async def restore_article_version(
     )
     db.add(current_state_ver)
 
-    # Restore values
     article.title = version.title
     article.content = version.content
     article.tags = version.tags
@@ -317,7 +303,7 @@ async def delete_article(
 async def export_article(
     company_id: UUID,
     article_id: UUID,
-    format: str, # "word" or "pdf"
+    format: str, 
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_privileged_user)
 ):
@@ -349,7 +335,6 @@ async def batch_export_articles(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_privileged_user)
 ):
-    # Fetch articles
     query = select(KnowledgeArticle).filter(
         KnowledgeArticle.company_id == company_id,
         KnowledgeArticle.id.in_(request.article_ids)
@@ -381,7 +366,7 @@ async def batch_export_articles(
 @router.post("/companies/{company_id}/articles/import", response_model=ArticleImportResponse)
 async def import_article_endpoint(
     company_id: UUID,
-    format: str, # "word" or "pdf"
+    format: str, 
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_privileged_user)
@@ -397,10 +382,8 @@ async def import_article_endpoint(
         else:
             raise HTTPException(status_code=400, detail="Invalid format. Use 'word' or 'pdf'.")
             
-        # Use filename as title, strip extension
         article_title = os.path.splitext(file.filename)[0] if file.filename else suggested_title
         
-        # Create a new article with the imported content
         new_id = uuid.uuid4()
         db_article = KnowledgeArticle(
             id=new_id,
@@ -414,10 +397,7 @@ async def import_article_endpoint(
         await db.commit()
         await db.refresh(db_article)
         
-        # Add property to match ArticleImportResponse
         db_article.images_count = images_count
         return db_article
     except Exception as e:
-        import traceback
-        traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"Import failed: {str(e)}")
