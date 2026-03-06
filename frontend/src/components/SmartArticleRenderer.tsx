@@ -69,7 +69,7 @@ export const SmartArticleRenderer: React.FC<SmartArticleRendererProps> = ({ cont
                 wrapper.appendChild(btn);
             }
 
-            console.log(\`[KB] Added wrapper and button to PRE #\${idx}\`);
+            console.log(`[KB] Added wrapper and button to PRE #${idx}`);
         });
 
         return tempDiv.innerHTML;
@@ -175,7 +175,7 @@ export const SmartArticleRenderer: React.FC<SmartArticleRendererProps> = ({ cont
         <>
             <div
                 ref={containerRef}
-                className={`smart-article-renderer \${className || ''}`}
+                className={`smart-article-renderer ${className || ''}`}
                 dangerouslySetInnerHTML={{ __html: processedContent }}
                 role="article"
                 aria-label="Article content"
