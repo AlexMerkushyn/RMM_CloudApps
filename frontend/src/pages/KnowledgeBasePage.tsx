@@ -23,15 +23,34 @@ import {
     PictureAsPdf as PictureAsPdfIcon,
     Close as CloseIcon,
     Menu as MenuIcon,
-    Toc as TocIcon
+    Toc as TocIcon,
+    PushPin as PushPinIcon
 } from '@mui/icons-material';
 import { motion, AnimatePresence } from 'framer-motion';
+import {
+    DndContext,
+    closestCenter,
+    KeyboardSensor,
+    PointerSensor,
+    useSensor,
+    useSensors,
+    DragEndEvent
+} from '@dnd-kit/core';
+import {
+    arrayMove,
+    SortableContext,
+    sortableKeyboardCoordinates,
+    verticalListSortingStrategy,
+    useSortable
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { api, KnowledgeArticle, Company, ArticleVersion, ArticleVersionList } from '../api/client';
 import ReactDiffViewer from 'react-diff-viewer';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
 import { SmartArticleRenderer } from '../components/SmartArticleRenderer';
 import { ArticleTableOfContents } from '../components/ArticleTableOfContents';
+import { ArticleAttachments } from '../components/ArticleAttachments';
 import QuillBetterTable from 'quill-better-table';
 import 'quill-better-table/dist/quill-better-table.css';
 
@@ -52,11 +71,76 @@ interface KnowledgeBasePageProps {
 
 const MotionBox = motion(Box);
 
+const SortableArticleItem = ({ article, selected, onSelect, isMobile, setMobileSidebarOpen }: any) => {
+    const {
+        attributes,
+        listeners,
+        setNodeRef,
+        transform,
+        transition,
+    } = useSortable({ id: article.id });
+
+    const style = {
+        transform: CSS.Transform.toString(transform),
+        transition,
+    };
+
+    return (
+        <div ref={setNodeRef} style={style} {...attributes}>
+            <ListItemButton
+                {...listeners}
+                selected={selected}
+                onClick={() => {
+                    onSelect(article);
+                    if (isMobile) setMobileSidebarOpen(false);
+                }}
+                sx={{
+                    mx: 1, my: 0.5, borderRadius: 1,
+                    bgcolor: article.is_pinned ? 'action.selected' : 'transparent',
+                    '&.Mui-selected': {
+                        bgcolor: 'primary.light',
+                        color: 'white',
+                        '&:hover': { bgcolor: 'primary.main' }
+                    }
+                }}
+            >
+                <ListItemText
+                    primary={
+                        <Box display="flex" alignItems="center" gap={1}>
+                            <Typography sx={{ fontWeight: selected ? 700 : 400, fontSize: '0.9rem' }}>
+                                {article.title}
+                            </Typography>
+                            {article.is_pinned && <PushPinIcon fontSize="small" color="secondary" />}
+                        </Box>
+                    }
+                    secondary={new Date(article.created_at).toLocaleDateString()}
+                    secondaryTypographyProps={{ sx: { fontSize: '0.75rem', color: selected ? 'rgba(255,255,255,0.7)' : 'text.disabled' } }}
+                />
+            </ListItemButton>
+        </div>
+    );
+};
+
+// Helper to sort articles based on pin status and order
+const sortArticles = (list: KnowledgeArticle[]) => {
+    return [...list].sort((a, b) => {
+        if (a.is_pinned !== b.is_pinned) {
+            return a.is_pinned ? -1 : 1;
+        }
+        if (a.order && b.order && a.order !== b.order) {
+            return a.order - b.order;
+        }
+        const dateA = new Date(a.updated_at || a.created_at).getTime();
+        const dateB = new Date(b.updated_at || b.created_at).getTime();
+        return dateB - dateA;
+    });
+};
+
 export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
     const { enqueueSnackbar } = useSnackbar();
     const location = useLocation();
     const { user } = useAuth();
-    const canEdit = user?.role === 'admin' || user?.role === 'technician';
+    const canEdit = user?.role === 'ADMIN' || user?.role === 'TECHNICIAN';
 
     const [articles, setArticles] = useState<KnowledgeArticle[]>([]);
     const [selectedArticle, setSelectedArticle] = useState<KnowledgeArticle | null>(null);
@@ -109,7 +193,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
     // Live Search Logic (Debounced)
     useEffect(() => {
         const timer = setTimeout(async () => {
-            if (searchTerm.trim().length > 2) {
+            if (searchTerm.trim().length > 1) {
                 setIsSearching(true);
                 try {
                     const results = await api.searchArticles(searchTerm);
@@ -142,6 +226,48 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
             }
         }
     }, [location.search, articles]);
+
+    const sensors = useSensors(
+        useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+        useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
+    );
+
+    const handleDragEnd = async (event: DragEndEvent) => {
+        const { active, over } = event;
+        if (over && active.id !== over.id) {
+            const activeArticle = articles.find(a => a.id === active.id);
+            const overArticle = articles.find(a => a.id === over.id);
+
+            if (!activeArticle || !overArticle) return;
+
+            // Restriction: Can only move within the same group (pinned or unpinned)
+            if (activeArticle.is_pinned !== overArticle.is_pinned) {
+                enqueueSnackbar(activeArticle.is_pinned ? "ניתן להזיז מאמרים נעוצים רק בתוך קבוצת הנעוצים" : "ניתן להזיז מאמרים רגילים רק בתוך קבוצת המאמרים הרגילה", { variant: 'info' });
+                return;
+            }
+
+            const oldIndex = articles.findIndex(a => a.id === active.id);
+            const newIndex = articles.findIndex(a => a.id === over.id);
+
+            const newArticles = arrayMove(articles, oldIndex, newIndex);
+
+            // Re-assign order based on new positions to ensure global absolute order
+            const updatedArticles = newArticles.map((a, i) => ({ ...a, order: i }));
+            setArticles(updatedArticles); // Optimistic update
+
+            try {
+                if (company) {
+                    const updates = updatedArticles.map((a, i) => ({ article_id: a.id, order: i }));
+                    await api.reorderArticles(company.id, updates);
+                }
+            } catch (err) {
+                console.error("Failed to reorder", err);
+                enqueueSnackbar("שגיאה בשמירת סדר המאמרים", { variant: 'error' });
+                // Revert or reload? Maybe just reload for safety if it fails
+                loadArticles();
+            }
+        }
+    };
 
     // Handle Code Block Copy Buttons
     useEffect(() => {
@@ -184,7 +310,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
         if (!company) return;
         try {
             const data = await api.getArticles(company.id);
-            setArticles(data);
+            setArticles(sortArticles(data));
 
             // Check for auto-open param
             const params = new URLSearchParams(location.search);
@@ -239,19 +365,26 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                     tags: editTags,
                     change_summary: changeSummary || "עריכת תוכן"
                 });
-                setArticles(prev => prev.map(a => a.id === updated.id ? updated : a));
+                setArticles(prev => sortArticles(prev.map(a => a.id === updated.id ? updated : a)));
                 setSelectedArticle(updated);
                 enqueueSnackbar("מאמר עודכן", { variant: 'success' });
             } else {
-                // Create
+                // Create - Add to the very end
                 const created = await api.createArticle(company.id, {
                     title: editTitle,
                     content: editContent,
-                    tags: editTags
+                    tags: editTags,
+                    order: articles.length // Add to end
                 });
-                setArticles([created, ...articles]);
+                const newArticles = [...articles, created];
+                // We don't really need sortArticles here if we force order, but it helps maintain consistency
+                setArticles(sortArticles(newArticles));
                 setSelectedArticle(created);
                 enqueueSnackbar("מאמר נוצר", { variant: 'success' });
+
+                // Optional: Persist order for everyone
+                const updates = sortArticles(newArticles).map((a, i) => ({ article_id: a.id, order: i }));
+                await api.reorderArticles(company.id, updates);
             }
             setIsEditing(false);
             setChangeSummary('');
@@ -310,6 +443,51 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
             enqueueSnackbar("מאמר נמחק", { variant: 'success' });
         } catch (e) {
             enqueueSnackbar("שגיאה במחיקה", { variant: 'error' });
+        }
+    };
+
+    const handleTogglePin = async () => {
+        if (!company || !selectedArticle) return;
+        try {
+            const isNowPinned = !selectedArticle.is_pinned;
+
+            // Refined Logic for order:
+            let newArticles = [...articles];
+            const currentIndex = newArticles.findIndex(a => a.id === selectedArticle.id);
+
+            // 1. Remove from current position
+            const [item] = newArticles.splice(currentIndex, 1);
+            item.is_pinned = isNowPinned;
+
+            if (isNowPinned) {
+                // Move to after the last pinned article
+                const lastPinnedIndex = newArticles.reduce((acc, a, idx) => a.is_pinned ? idx : acc, -1);
+                newArticles.splice(lastPinnedIndex + 1, 0, item);
+            } else {
+                // Move to the very end
+                newArticles.push(item);
+            }
+
+            // Update order for everyone globally
+            const updatedList = newArticles.map((a, i) => ({ ...a, order: i }));
+            setArticles(updatedList);
+
+            // Persist to backend
+            const updated = await api.updateArticle(company.id, selectedArticle.id, {
+                is_pinned: isNowPinned,
+                order: updatedList.find(a => a.id === selectedArticle.id)?.order,
+                change_summary: isNowPinned ? "הצמדת מאמר" : "ביטול הצמדה"
+            });
+
+            const reorderUpdates = updatedList.map((a, i) => ({ article_id: a.id, order: i }));
+            await api.reorderArticles(company.id, reorderUpdates);
+
+            setSelectedArticle(updated);
+            enqueueSnackbar(updated.is_pinned ? "מאמר הוצמד" : "הצמדה בוטלה", { variant: 'success' });
+        } catch (e) {
+            console.error(e);
+            enqueueSnackbar("שגיאה בעדכון מצב ההצמדה", { variant: 'error' });
+            loadArticles();
         }
     };
 
@@ -554,51 +732,34 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                         sx={{ bgcolor: 'background.paper', borderRadius: 1 }}
                                     />
                                 </Box>
-                                <List sx={{ overflow: 'auto', flex: 1, p: 0 }} component="nav" aria-label="Article list">
-                                    {(searchTerm.trim().length > 2 && remoteSearchResults.length > 0 ? remoteSearchResults : filteredArticles).map(article => (
-                                        <React.Fragment key={article.id}>
-                                            <ListItemButton
-                                                selected={selectedArticle?.id === article.id}
-                                                onClick={() => {
-                                                    handleSelectArticle(article);
-                                                    if (isMobile) setMobileSidebarOpen(false);
-                                                }}
-                                                aria-current={selectedArticle?.id === article.id ? 'page' : undefined}
-                                                sx={{
-                                                    mx: 1, my: 0.5, borderRadius: 1,
-                                                    '&.Mui-selected': {
-                                                        bgcolor: 'primary.light',
-                                                        color: 'white',
-                                                        '&:hover': { bgcolor: 'primary.main' }
-                                                    }
-                                                }}
-                                            >
-                                                <ListItemText
-                                                    primary={article.title}
-                                                    secondary={new Date(article.created_at).toLocaleDateString()}
-                                                    primaryTypographyProps={{
-                                                        sx: {
-                                                            fontWeight: selectedArticle?.id === article.id ? 700 : 400,
-                                                            fontSize: '0.9rem'
-                                                        }
-                                                    }}
-                                                    secondaryTypographyProps={{ sx: { fontSize: '0.75rem', color: selectedArticle?.id === article.id ? 'rgba(255,255,255,0.7)' : 'text.disabled' } }}
-                                                />
-                                            </ListItemButton>
-                                            <Divider variant="middle" component="li" />
-                                        </React.Fragment>
-                                    ))}
-                                    {filteredArticles.length === 0 && remoteSearchResults.length === 0 && (
-                                        <Box p={4} textAlign="center">
-                                            <Typography variant="body2" color="textSecondary">אין מאמרים תואמים</Typography>
-                                        </Box>
-                                    )}
-                                    {isSearching && (
-                                        <Box p={2} textAlign="center" aria-live="polite">
-                                            <CircularProgress size={20} />
-                                        </Box>
-                                    )}
-                                </List>
+                                <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+                                    <List sx={{ overflow: 'auto', flex: 1, p: 0 }} component="nav" aria-label="Article list">
+                                        <SortableContext items={(searchTerm.trim().length > 2 && remoteSearchResults.length > 0 ? remoteSearchResults : filteredArticles).map(a => a.id)} strategy={verticalListSortingStrategy}>
+                                            {(searchTerm.trim().length > 2 && remoteSearchResults.length > 0 ? remoteSearchResults : filteredArticles).map(article => (
+                                                <React.Fragment key={article.id}>
+                                                    <SortableArticleItem
+                                                        article={article}
+                                                        selected={selectedArticle?.id === article.id}
+                                                        onSelect={(a: KnowledgeArticle) => handleSelectArticle(a)}
+                                                        isMobile={isMobile}
+                                                        setMobileSidebarOpen={setMobileSidebarOpen}
+                                                    />
+                                                    <Divider variant="middle" component="li" />
+                                                </React.Fragment>
+                                            ))}
+                                        </SortableContext>
+                                        {filteredArticles.length === 0 && remoteSearchResults.length === 0 && (
+                                            <Box p={4} textAlign="center">
+                                                <Typography variant="body2" color="textSecondary">אין מאמרים תואמים</Typography>
+                                            </Box>
+                                        )}
+                                        {isSearching && (
+                                            <Box p={2} textAlign="center" aria-live="polite">
+                                                <CircularProgress size={20} />
+                                            </Box>
+                                        )}
+                                    </List>
+                                </DndContext>
                             </Box>
                         </Paper>
                     </motion.div>
@@ -627,17 +788,19 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                 role="main"
             >
                 {/* Mobile Header Toggle */}
-                {isMobile && !mobileSidebarOpen && (
-                    <Box sx={{ position: 'absolute', top: 10, right: 10, zIndex: 100 }}>
-                        <IconButton
-                            onClick={() => setMobileSidebarOpen(true)}
-                            className="glass-panel"
-                            aria-label="Open article list"
-                        >
-                            <MenuIcon />
-                        </IconButton>
-                    </Box>
-                )}
+                {
+                    isMobile && !mobileSidebarOpen && (
+                        <Box sx={{ position: 'absolute', top: 10, right: 10, zIndex: 100 }}>
+                            <IconButton
+                                onClick={() => setMobileSidebarOpen(true)}
+                                className="glass-panel"
+                                aria-label="Open article list"
+                            >
+                                <MenuIcon />
+                            </IconButton>
+                        </Box>
+                    )
+                }
 
                 <Box flex={1} overflow="auto" p={isMobile ? 2 : 4} ref={articleViewRef}>
                     {isEditing ? (
@@ -723,6 +886,13 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                         style={{ height: isMobile ? '250px' : '350px' }}
                                     />
                                 </Box>
+
+                                {/* Article Attachments - Only show for existing articles */}
+                                {selectedArticle && (
+                                    <Box sx={{ mt: 3 }}>
+                                        <ArticleAttachments articleId={selectedArticle.id} />
+                                    </Box>
+                                )}
                             </Box>
                         </motion.div>
                     ) : selectedArticle ? (
@@ -760,6 +930,12 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                                         <ListItemIcon><DownloadIcon fontSize="small" /></ListItemIcon>
                                                         <ListItemText>ייצוא</ListItemText>
                                                     </MenuItem>
+                                                    {canEdit && (
+                                                        <MenuItem onClick={() => { handleTogglePin(); setMobileActionsAnchorEl(null); }}>
+                                                            <ListItemIcon><PushPinIcon fontSize="small" color={selectedArticle.is_pinned ? "secondary" : "inherit"} /></ListItemIcon>
+                                                            <ListItemText>{selectedArticle.is_pinned ? "ביטול הצמדה" : "הצמדה"}</ListItemText>
+                                                        </MenuItem>
+                                                    )}
                                                     <MenuItem onClick={() => { handleOpenHistory(); setMobileActionsAnchorEl(null); }}>
                                                         <ListItemIcon><HistoryIcon fontSize="small" /></ListItemIcon>
                                                         <ListItemText>היסטוריה</ListItemText>
@@ -794,6 +970,17 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                                         <HistoryIcon />
                                                     </IconButton>
                                                 </Tooltip>
+                                                {canEdit && (
+                                                    <Tooltip title={selectedArticle.is_pinned ? "ביטול הצמדה" : "הצמדה"}>
+                                                        <IconButton
+                                                            onClick={handleTogglePin}
+                                                            sx={{ border: 1, borderColor: 'divider', bgcolor: selectedArticle.is_pinned ? 'action.selected' : 'transparent' }}
+                                                            aria-label="Toggle pin"
+                                                        >
+                                                            <PushPinIcon color={selectedArticle.is_pinned ? "secondary" : "inherit"} />
+                                                        </IconButton>
+                                                    </Tooltip>
+                                                )}
                                                 {canEdit && (
                                                     <>
                                                         <IconButton
@@ -833,8 +1020,12 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                 <Divider sx={{ mb: 4 }} />
 
                                 <SmartArticleRenderer content={selectedArticle.content || ''} />
-                            </motion.div>
-                        </Box>
+
+                                <Box mt={6}>
+                                    <ArticleAttachments articleId={selectedArticle.id} readOnly={true} />
+                                </Box>
+                            </motion.div >
+                        </Box >
                     ) : (
                         <Box display="flex" flexDirection="column" alignItems="center" justifyContent="center" height="100%" gap={2}>
                             <motion.div animate={{ rotate: [0, 10, -10, 0] }} transition={{ repeat: Infinity, duration: 4 }}>
@@ -843,9 +1034,10 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                             <Typography variant="h6" color="textSecondary">בחר מאמר לצפייה או צור חדש</Typography>
                             <Button variant="outlined" startIcon={<AddIcon />} onClick={handleCreateNew}>צור מאמר ראשון</Button>
                         </Box>
-                    )}
-                </Box>
-            </MotionBox>
+                    )
+                    }
+                </Box >
+            </MotionBox >
 
             {/* Menus */}
             < Menu anchorEl={importAnchorEl} open={Boolean(importAnchorEl)} onClose={() => setImportAnchorEl(null)}>
@@ -1008,7 +1200,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                         ) : (
                             <Box display="flex" flexDirection="column" alignItems="center" justifyContent="center" height="100%">
                                 <HistoryIcon sx={{ fontSize: 60, color: 'action.disabled', mb: 2 }} />
-                                <Typography color="textSecondary">בחר גרסה מהрשימה כדי לצפות בפרטים או להשוות שינויים</Typography>
+                                <Typography color="textSecondary">בחר גרסה מהרשימה כדי לצפות בפרטים או להשוות שינויים</Typography>
                             </Box>
                         )}
                     </Box>
@@ -1017,5 +1209,3 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
         </Box >
     );
 };
-
-// Add this useEffect inside the component (need to find the right place, so sticking to replace approach might be tricky for insertion, using view first to be safe, but I will try to use the hook I see typically at top)
