@@ -1,19 +1,12 @@
-from celery import Celery
-from app.core.config import settings
+from app.celery_app import celery_app
 import asyncio
 from sqlalchemy import select
-
-celery = Celery(__name__)
-celery.conf.broker_url = settings.REDIS_URL
-celery.conf.result_backend = settings.REDIS_URL
+celery = celery_app
 
 async def _get_ticket_and_send_email(ticket_id: str):
-    # Need to create a new session here manually since we are outside of FastAPI request scop
+    # Need to create a new session here manually since we are outside of FastAPI request scope
     # BUT, we are in a synchronous Celery worker.
     # To use async SQLAlchemy code here we need a sync wrapper or run in a loop.
-    # Simpler approach for Celery: Use a separate Sync Session or a wrapper.
-    # Given we set up AsyncSession, we'll run a mini event loop.
-    
     from app.db.session import AsyncSessionLocal
     from app.models.ticket import Ticket
     from app.models.company import Company
@@ -42,18 +35,36 @@ async def _get_ticket_and_send_email(ticket_id: str):
         subject = f"New Ticket: {ticket.ticket_type}"
         body = f"A new ticket has been created.\n\nData:\n{ticket.form_data}"
         
-        # Send Email (Synchronous operation wrapped in async def? No, send_email is sync mostly)
-        # Actually our EmailService uses smtplib which IS blocking/sync.
-        # So we can just call it.
         EmailService.send_email(smtp_config, subject, body)
 
 
 @celery.task(name="send_new_ticket_notification")
 def send_new_ticket_notification(ticket_id: str):
     import asyncio
-    loop = asyncio.get_event_loop()
-    if loop.is_closed():
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
     
     loop.run_until_complete(_get_ticket_and_send_email(ticket_id))
+
+
+@celery.task(name="check_all_domains_periodic")
+def check_all_domains_task():
+    """Periodic task to check all domains for SSL and registration expiry"""
+    from app.tasks.domain_tasks import check_all_domains_periodic
+    check_all_domains_periodic()
+
+# Tasks from backup_tasks are auto-discovered by celery_app.autodiscover_tasks(['app.tasks'])
+
+# Configure Celery Beat schedule
+from celery.schedules import crontab
+
+celery.conf.beat_schedule = {
+    'check-domains-every-5-hours': {
+        'task': 'check_all_domains_periodic',
+        'schedule': crontab(minute=0, hour='*/5'),  # Every 5 hours
+    },
+}
+celery.conf.timezone = 'UTC'
