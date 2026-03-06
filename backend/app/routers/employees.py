@@ -11,11 +11,10 @@ from app.models.employee import Employee
 from app.models.company import Company
 from app.schemas.employee import EmployeeCreate, EmployeeRead, EmployeeUpdate
 from app.utils.excel_utils import parse_employee_excel, generate_employee_excel, generate_employee_csv
-
-router = APIRouter(prefix="/companies/{company_id}/employees", tags=["employees"])
-
 from app.dependencies import get_current_privileged_user
 from app.models.user import User
+
+router = APIRouter(prefix="/companies/{company_id}/employees", tags=["employees"])
 
 @router.get("/", response_model=List[EmployeeRead])
 async def get_employees(company_id: UUID, db: AsyncSession = Depends(get_db)):

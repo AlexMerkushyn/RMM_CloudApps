@@ -5,11 +5,10 @@ from app.db.session import get_db
 from app.models.company import Company
 from app.schemas.company import CompanyCreate, CompanyRead, CompanyUpdate
 from uuid import UUID
-
-router = APIRouter(prefix="/companies", tags=["companies"])
-
 from app.dependencies import get_current_admin_user, get_current_privileged_user
 from app.models.user import User
+
+router = APIRouter(prefix="/companies", tags=["companies"])
 
 @router.post("/", response_model=CompanyRead)
 async def create_company(

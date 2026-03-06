@@ -8,7 +8,6 @@ from app.schemas.smtp import SmtpConfigCreate, SmtpConfigUpdate, SmtpConfigRead
 from app.core.security import encrypt_password
 from uuid import UUID
 import uuid
-
 from app.dependencies import get_current_admin_user
 from app.models.user import User
 

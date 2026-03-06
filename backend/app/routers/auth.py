@@ -10,10 +10,6 @@ from app.core import security
 from app.core.config import settings
 from app.models.user import User
 from pydantic import BaseModel
-# Circular import avoidance: access get_current_user inside path op or via local import if needed, 
-# but dependencies.py imports auth.py? NO, I just moved it.
-# Now dependencies.py does NOT import auth.py. 
-# So auth.py CAN import dependencies.py.
 from app.dependencies import get_current_user
 
 router = APIRouter(tags=["auth"])
@@ -31,8 +27,6 @@ class UserRead(BaseModel):
     full_name: str | None = None
     role: str
     is_active: bool
-
-# get_current_user is now in dependencies.py
 
 @router.post("/auth/token", response_model=Token)
 async def login_for_access_token(
