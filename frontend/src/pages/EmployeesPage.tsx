@@ -13,6 +13,8 @@ import DownloadIcon from '@mui/icons-material/Download';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { DatePicker } from '@mui/x-date-pickers/DatePicker';
+import SearchIcon from '@mui/icons-material/Search';
+import { Autocomplete, InputAdornment } from '@mui/material';
 import { api, Employee, Company } from '../api/client';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
@@ -26,13 +28,14 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
     const { enqueueSnackbar } = useSnackbar();
     const [employees, setEmployees] = useState<Employee[]>([]);
     const { user } = useAuth();
-    const canEdit = user?.role === 'admin' || user?.role === 'technician';
+    const canEdit = user?.role === 'ADMIN' || user?.role === 'TECHNICIAN';
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     // Dialogs
     const [openEmployee, setOpenEmployee] = useState(false);
     const [openSettings, setOpenSettings] = useState(false);
     const [exportAnchor, setExportAnchor] = useState<null | HTMLElement>(null);
+    const [searchQuery, setSearchQuery] = useState('');
 
     // Employee Form State
     const [currentEmployee, setCurrentEmployee] = useState<Partial<Employee>>({});
@@ -66,6 +69,19 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
             enqueueSnackbar("שגיאה בטעינת עובדים", { variant: 'error' });
         }
     };
+
+    const filteredEmployees = React.useMemo(() => {
+        if (searchQuery.length < 2) return employees;
+        const q = searchQuery.toLowerCase();
+        return employees.filter(emp =>
+            emp.full_name?.toLowerCase().includes(q) ||
+            emp.email?.toLowerCase().includes(q) ||
+            emp.username?.toLowerCase().includes(q) ||
+            emp.work_phone?.includes(q) ||
+            emp.mobile_phone?.includes(q) ||
+            Object.values(emp.extra_data || {}).some(val => String(val).toLowerCase().includes(q))
+        );
+    }, [employees, searchQuery]);
 
     useEffect(() => {
         if (company) {
@@ -283,8 +299,32 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
     return (
         <LocalizationProvider dateAdapter={AdapterDateFns}>
             <Box p={3}>
-                <Box display="flex" alignItems="center" mb={2} gap={2}>
-                    <Typography variant="h5" sx={{ flexGrow: 1 }}>{getLabel('page_title', 'ניהול עובדים')}</Typography>
+                <Box display="flex" alignItems="center" mb={2} gap={2} flexWrap="wrap">
+                    <Typography variant="h5" sx={{ flexGrow: 1, minWidth: '200px' }}>
+                        {getLabel('page_title', 'ניהול עובדים')}
+                    </Typography>
+
+                    <Autocomplete
+                        freeSolo
+                        options={searchQuery.length >= 2 ? employees.map(e => e.full_name || e.email || e.username || '') : []}
+                        onInputChange={(_, value) => setSearchQuery(value)}
+                        renderInput={(params) => (
+                            <TextField
+                                {...params}
+                                label="חיפוש עובד..."
+                                size="small"
+                                sx={{ width: 250 }}
+                                InputProps={{
+                                    ...params.InputProps,
+                                    startAdornment: (
+                                        <InputAdornment position="start">
+                                            <SearchIcon color="action" />
+                                        </InputAdornment>
+                                    ),
+                                }}
+                            />
+                        )}
+                    />
 
                     {canEdit && (
                         <>
@@ -320,7 +360,7 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
                         </>
                     )}
 
-                    {user?.role !== 'helpdesk' && (
+                    {user?.role !== 'HELPDESK' && (
                         <Button variant="outlined" startIcon={<SettingsIcon />} onClick={() => setOpenSettings(true)}>
                             הגדרות שדות
                         </Button>
@@ -335,7 +375,7 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
 
                 <div style={{ height: 600, width: '100%' }}>
                     <DataGrid
-                        rows={employees}
+                        rows={filteredEmployees}
                         columns={columns}
                         getRowClassName={(params) =>
                             params.row.terminated_date ? 'terminated-employee' : ''
@@ -359,7 +399,7 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
                             {/* Standard Fields */}
                             {standardFields.map(f => (
                                 !settingsState.hidden.includes(f.key) && (
-                                    <Grid item xs={6} key={f.key}>
+                                    <Grid size={6} key={f.key}>
                                         <TextField
                                             label={getLabel(f.key, f.defaultLabel)}
                                             fullWidth
@@ -374,7 +414,7 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
 
                             {/* Auto-display all custom fields */}
                             {settingsState.custom_fields.map(field => (
-                                <Grid item xs={6} key={field}>
+                                <Grid size={6} key={field}>
                                     <TextField
                                         label={getLabel(field, field)}
                                         fullWidth
@@ -391,7 +431,7 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
                             ))}
 
                             {/* Termination Section */}
-                            <Grid item xs={12}>
+                            <Grid size={12}>
                                 <Divider sx={{ my: 2 }} />
                                 <FormControlLabel
                                     control={
@@ -411,7 +451,7 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
                             </Grid>
 
                             {isTerminated && (
-                                <Grid item xs={6}>
+                                <Grid size={6}>
                                     <DatePicker
                                         label="תאריך פיטורין"
                                         value={terminationDate}

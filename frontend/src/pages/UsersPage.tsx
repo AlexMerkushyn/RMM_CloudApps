@@ -23,7 +23,7 @@ export const UsersPage = () => {
         email: '',
         password: '',
         full_name: '',
-        role: 'helpdesk',
+        role: 'HELPDESK',
         is_active: true
     });
 
@@ -59,7 +59,7 @@ export const UsersPage = () => {
                 email: '',
                 password: '',
                 full_name: '',
-                role: 'helpdesk',
+                role: 'HELPDESK',
                 is_active: true
             });
         }
@@ -133,7 +133,7 @@ export const UsersPage = () => {
                                 <TableCell>
                                     <Chip
                                         label={user.role}
-                                        color={user.role === 'admin' ? 'primary' : 'default'}
+                                        color={user.role === 'ADMIN' ? 'primary' : 'default'}
                                         size="small"
                                     />
                                 </TableCell>
@@ -186,9 +186,10 @@ export const UsersPage = () => {
                                 label="תפקיד"
                                 onChange={(e) => setFormData({ ...formData, role: e.target.value as any })}
                             >
-                                <MenuItem value="admin">אדמין</MenuItem>
-                                <MenuItem value="technician">טכנאי</MenuItem>
-                                <MenuItem value="helpdesk">הלפדסק</MenuItem>
+                                <MenuItem value="ADMIN">אדמין</MenuItem>
+                                <MenuItem value="TECHNICIAN">טכנאי</MenuItem>
+                                <MenuItem value="HELPDESK">הלפדסק</MenuItem>
+                                <MenuItem value="SYSTEM">סיסטם</MenuItem>
                             </Select>
                         </FormControl>
                         <TextField
