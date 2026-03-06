@@ -1,4 +1,4 @@
-# Глобальное руководство по деплою Service Support (Ubuntu Server) - v1.2.0
+# Подробное руководство по деплою Service Support (Ubuntu Server)
 
 Это руководство поможет тебе развернуть проект на чистой виртуальной машине с Ubuntu Server 24.04 LTS.
 
@@ -38,6 +38,8 @@ source venv/bin/activate
 pip install -r requirements.txt
 
 # Настрой .env
+cp .env.example .env # Если есть пример, или создай новый
+# Обязательно укажи:
 # DATABASE_URL=postgresql+asyncpg://serviceuser:your_password@localhost/servicedesk
 # REDIS_URL=redis://localhost:6379/0
 # SECRET_KEY=сгенерируй_длинную_строку
@@ -49,14 +51,76 @@ pip install -r requirements.txt
 cd ../frontend
 npm install
 npm run build
+# Это создаст папку 'dist', которую будет раздавать Nginx
 ```
 
-## 5. Настройка Nginx
+## 5. Настройка Nginx (Reverse Proxy)
 
-Создай конфиг в `/etc/nginx/sites-available/servicedesk`.
+Создай конфиг `/etc/nginx/sites-available/servicedesk`:
 
-## 6. Настройка Systemd
+```nginx
+server {
+    listen 80;
+    server_name your_domain_or_ip;
 
-Создай службы для uvicorn и celery.
+    # Раздача фронтенда
+    location / {
+        root /path/to/serviceSupport/frontend/dist;
+        try_files $uri $uri/ /index.html;
+    }
 
-Подробности в README.md.
+    # Прокси для API
+    location /api {
+        proxy_pass http://localhost:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+    }
+
+    # Прокси для статических файлов (uploads)
+    location /static {
+        alias /path/to/serviceSupport/backend/data/uploads;
+    }
+}
+```
+
+Активируй конфиг:
+```bash
+sudo ln -s /etc/nginx/sites-available/servicedesk /etc/nginx/sites-enabled/
+sudo nginx -t
+sudo systemctl restart nginx
+```
+
+## 6. Настройка системных служб (Systemd)
+
+Создай файлы служб в `/etc/systemd/system/`:
+
+1. `servicedesk-api.service` (для FastAPI)
+2. `servicedesk-worker.service` (для Celery)
+
+Пример для API:
+```ini
+[Unit]
+Description=Service Desk API
+After=network.target postgresql.service redis.service
+
+[Service]
+User=your_user
+Group=your_user
+WorkingDirectory=/path/to/serviceSupport/backend
+Environment="PATH=/path/to/serviceSupport/backend/venv/bin"
+ExecStart=/path/to/serviceSupport/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Запусти службы:
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable servicedesk-api servicedesk-worker
+sudo systemctl start servicedesk-api servicedesk-worker
+```
+
+## 7. Установка Google Antigravity
+
+На новой VM установи расширение или CLI версию Google Antigravity, чтобы я мог подключиться и помогать тебе в реальном времени!
