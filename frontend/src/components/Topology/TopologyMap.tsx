@@ -176,7 +176,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
         if (!window.confirm(`Are you sure you want to delete ${selectedNodeIds.length} devices?`)) return;
 
         try {
-            await axios.post(`http://localhost:8005/api/topology/company/${companyId}/devices/bulk-delete`, {
+            await axios.post(`/api/topology/company/${companyId}/devices/bulk-delete`, {
                 device_ids: selectedNodeIds.map(id => parseInt(id))
             });
 
@@ -194,7 +194,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
         setLoading(true);
         setError(null);
         try {
-            const response = await axios.get(`http://localhost:8005/api/topology/company/${companyId}`);
+            const response = await axios.get(`/api/topology/company/${companyId}`);
             const data = response.data;
 
             if (!data || !data.devices) {
@@ -283,6 +283,9 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
                 );
                 setNodes(layoutedNodes);
                 setEdges(layoutedEdges);
+
+                // Optionally save these initial layout positions back to the DB so they persist
+                // but let's avoid 50 API calls on load. The user can drag to save.
             } else {
                 setNodes(initialNodes);
                 setEdges(initialEdges);
@@ -369,7 +372,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
 
         setLoading(true);
         try {
-            await axios.delete(`http://localhost:8005/api/topology/company/${companyId}/clear`);
+            await axios.delete(`/api/topology/company/${companyId}/clear`);
             enqueueSnackbar('Topology cleared successfully', { variant: 'success' });
             fetchTopology();
         } catch (error) {
@@ -393,7 +396,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
                 const formData = new FormData();
                 formData.append('file', file);
 
-                await axios.post(`http://localhost:8005/api/topology/company/${companyId}/upload_file`, formData, {
+                await axios.post(`/api/topology/company/${companyId}/upload_file`, formData, {
                     headers: { 'Content-Type': 'multipart/form-data' }
                 });
                 successCount++;
@@ -433,7 +436,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
 
             if (startNode && endNode) {
                 try {
-                    const response = await axios.post(`http://localhost:8005/api/topology/link?company_id=${companyId}`, {
+                    const response = await axios.post(`/api/topology/link?company_id=${companyId}`, {
                         source_ip: startNode.id,
                         target_ip: endNode.id,
                         link_type: 'physical'
@@ -447,7 +450,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
                         style: { strokeWidth: 2, stroke: '#b1b1b7' },
                         interactionWidth: 40,
                         data: { dbId: response.data.id, linkType: 'physical' }
-                    } as Edge, eds));
+                    }, eds));
                 } catch (e) {
                     console.error('Failed to create link', e);
                     enqueueSnackbar('Failed to save link to DB', { variant: 'error' });
@@ -463,7 +466,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
             for (const edge of edgesToDelete) {
                 if (edge.data?.dbId) {
                     try {
-                        await axios.delete(`http://localhost:8005/api/topology/link/${edge.data.dbId}`);
+                        await axios.delete(`/api/topology/link/${edge.data.dbId}`);
                         enqueueSnackbar('Link deleted', { variant: 'success' });
                     } catch (e) {
                         console.error('Failed to delete link', e);
@@ -489,7 +492,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
     const handleSaveEdge = async () => {
         if (!selectedEdge || !selectedEdge.data?.dbId) return;
         try {
-            await axios.patch(`http://localhost:8005/api/topology/link/${selectedEdge.data.dbId}`, {
+            await axios.patch(`/api/topology/link/${selectedEdge.data.dbId}`, {
                 link_type: editLinkType
             });
             enqueueSnackbar('Link updated', { variant: 'success' });
@@ -616,7 +619,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
             if (Object.keys(updatePayload).length === 0) return;
             setLoading(true);
 
-            await axios.patch(`http://localhost:8005/api/topology/company/${companyId}/devices/bulk-update`, {
+            await axios.patch(`/api/topology/company/${companyId}/devices/bulk-update`, {
                 device_ids: selectedNodeIds.map(id => parseInt(id)),
                 update_data: updatePayload
             });
@@ -641,14 +644,12 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
         } catch (err) {
             console.error("Error bulk updating:", err);
             alert("Failed to update devices");
-        } finally {
-            setLoading(false);
         }
     };
     const onNodeDragStop = useCallback(
         async (event: React.MouseEvent, node: Node) => {
             try {
-                await axios.patch(`http://localhost:8005/api/topology/device/${node.id}`, {
+                await axios.patch(`/api/topology/device/${node.id}`, {
                     position_x: Math.round(node.position.x),
                     position_y: Math.round(node.position.y)
                 });
@@ -799,35 +800,45 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
                             variant="contained"
                             component="span"
                             color="primary"
-                            size="small"
-                            startIcon={uploading ? <CircularProgress size={16} color="inherit" /> : <CloudUploadIcon fontSize="small" />}
+                            startIcon={uploading ? <CircularProgress size={20} color="inherit" /> : <CloudUploadIcon />}
                             disabled={uploading}
-                            sx={{ height: '100%' }}
                         >
-                            Upload
+                            {uploading ? 'Processing...' : 'Import'}
                         </Button>
                     </label>
                 </>
 
-                <IconButton size="small" onClick={handleExportPng} title="Export PNG" color="primary">
-                    <DownloadIcon fontSize="small" />
-                </IconButton>
-                <Button size="small" variant="text" onClick={handleExportSvg} sx={{ minWidth: 'auto', p: 1 }} title="Export SVG">
-                    SVG
-                </Button>
-                <Button size="small" color="error" variant="outlined" onClick={handleClearTopology} sx={{ ml: 1 }}>
+                <Box sx={{ ml: 1 }}>
+                    <Button
+                        variant="contained"
+                        color="secondary"
+                        onClick={() => setAddModalOpen(true)}
+                        startIcon={<AddIcon />}
+                    >
+                        Device
+                    </Button>
+                </Box>
+
+                <Box sx={{ ml: 1 }}>
+                    <Button
+                        variant="outlined"
+                        onClick={handleExportPng}
+                        startIcon={<DownloadIcon />}
+                    >
+                        Export
+                    </Button>
+                </Box>
+
+                <Button
+                    variant="text"
+                    color="error"
+                    size="small"
+                    onClick={handleClearTopology}
+                    sx={{ ml: 1 }}
+                >
                     Clear Map
                 </Button>
             </Box>
-
-            <Fab
-                color="primary"
-                aria-label="add"
-                sx={{ position: 'absolute', bottom: 20, right: 60, zIndex: 5 }}
-                onClick={() => setAddModalOpen(true)}
-            >
-                <AddIcon />
-            </Fab>
 
             <DeviceSidebar
                 device={selectedDevice}
@@ -845,11 +856,11 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
                 onDeviceAdded={handleNewDeviceAdded}
             />
 
-            <Dialog open={edgeModalOpen} onClose={() => setEdgeModalOpen(false)} maxWidth="xs" fullWidth>
-                <DialogTitle>Edit Link Connectivity</DialogTitle>
+            <Dialog open={edgeModalOpen} onClose={() => setEdgeModalOpen(false)}>
+                <DialogTitle>Edit Link</DialogTitle>
                 <DialogContent>
-                    <Box sx={{ pt: 1 }}>
-                        <FormControl fullWidth size="small">
+                    <Box sx={{ minWidth: 250, pt: 1 }}>
+                        <FormControl fullWidth>
                             <InputLabel>Link Type</InputLabel>
                             <Select
                                 value={editLinkType}
@@ -859,71 +870,56 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
                                 <MenuItem value="physical">Physical (Solid)</MenuItem>
                                 <MenuItem value="wireless">Wireless (Dashed)</MenuItem>
                                 <MenuItem value="virtual">Virtual (Dashed)</MenuItem>
-                                <MenuItem value="active">Active Monitor (Animated Solid)</MenuItem>
-                                <MenuItem value="wireless active">Wireless Active (Animated Dashed)</MenuItem>
+                                <MenuItem value="active">Active/Monitor (Animated)</MenuItem>
                             </Select>
                         </FormControl>
                     </Box>
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setEdgeModalOpen(false)}>Cancel</Button>
-                    <Button variant="contained" onClick={handleSaveEdge}>Save</Button>
+                    <Button onClick={handleSaveEdge} variant="contained">Save</Button>
                 </DialogActions>
             </Dialog>
-            <Dialog open={bulkEditOpen} onClose={() => setBulkEditOpen(false)} maxWidth="xs" fullWidth>
-                <DialogTitle>Bulk Edit Devices ({selectedNodeIds.length})</DialogTitle>
-                <DialogContent>
-                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 1 }}>
-                        <TextField
-                            label="Device Type"
-                            select
-                            value={bulkUpdateData.device_type}
-                            onChange={(e) => setBulkUpdateData({ ...bulkUpdateData, device_type: e.target.value })}
-                            variant="outlined"
-                            fullWidth
-                        >
-                            <MenuItem value=""><em>No change</em></MenuItem>
-                            <MenuItem value="Gateway">Gateway</MenuItem>
-                            <MenuItem value="Switch">Switch</MenuItem>
-                            <MenuItem value="Router">Router</MenuItem>
-                            <MenuItem value="Access Point">Access Point</MenuItem>
-                            <MenuItem value="Server">Server</MenuItem>
-                            <MenuItem value="Workstation">Workstation</MenuItem>
-                        </TextField>
 
+            <Dialog open={bulkEditOpen} onClose={() => setBulkEditOpen(false)}>
+                <DialogTitle>Bulk Edit {selectedNodeIds.length} Devices</DialogTitle>
+                <DialogContent>
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, pt: 1, minWidth: 300 }}>
+                        <FormControl fullWidth>
+                            <InputLabel>Device Type</InputLabel>
+                            <Select
+                                value={bulkUpdateData.device_type}
+                                label="Device Type"
+                                onChange={(e) => setBulkUpdateData({ ...bulkUpdateData, device_type: e.target.value })}
+                            >
+                                <MenuItem value=""><em>No Change</em></MenuItem>
+                                <MenuItem value="Router">Router</MenuItem>
+                                <MenuItem value="Switch">Switch</MenuItem>
+                                <MenuItem value="PC">PC</MenuItem>
+                                <MenuItem value="Server">Server</MenuItem>
+                                <MenuItem value="VM">Virtual Machine</MenuItem>
+                                <MenuItem value="Firewall">Firewall</MenuItem>
+                                <MenuItem value="Printer">Printer</MenuItem>
+                                <MenuItem value="WiFi">WiFi AP</MenuItem>
+                            </Select>
+                        </FormControl>
                         <TextField
                             label="Vendor"
                             value={bulkUpdateData.vendor}
                             onChange={(e) => setBulkUpdateData({ ...bulkUpdateData, vendor: e.target.value })}
-                            variant="outlined"
-                            fullWidth
-                            placeholder="e.g. Cisco, MikroTik"
+                            placeholder="e.g. Cisco, HP"
                         />
-
                         <TextField
                             label="VLAN"
                             value={bulkUpdateData.vlan}
                             onChange={(e) => setBulkUpdateData({ ...bulkUpdateData, vlan: e.target.value })}
-                            variant="outlined"
-                            fullWidth
-                            placeholder="e.g. 10"
+                            placeholder="e.g. VLAN10"
                         />
-
-                        <Typography variant="caption" color="text.secondary">
-                            Empty fields will not be updated.
-                        </Typography>
                     </Box>
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setBulkEditOpen(false)}>Cancel</Button>
-                    <Button
-                        onClick={handleBulkUpdate}
-                        variant="contained"
-                        color="primary"
-                        disabled={!bulkUpdateData.device_type && !bulkUpdateData.vendor && !bulkUpdateData.vlan}
-                    >
-                        Apply Changes
-                    </Button>
+                    <Button onClick={handleBulkUpdate} variant="contained">Apply Changes</Button>
                 </DialogActions>
             </Dialog>
         </Box>

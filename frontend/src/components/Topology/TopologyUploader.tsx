@@ -27,7 +27,7 @@ const TopologyUploader: React.FC<TopologyUploaderProps> = ({ companyId, onUpload
                 throw new Error("Invalid scan result format");
             }
 
-            await axios.post(`http://localhost:8005/api/topology/company/${companyId}/upload`, jsonData);
+            await axios.post(`/api/topology/company/${companyId}/upload`, jsonData);
 
             enqueueSnackbar('Topology uploaded successfully!', { variant: 'success' });
             onUploadSuccess(); // Refresh the map

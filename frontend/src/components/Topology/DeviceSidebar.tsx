@@ -66,7 +66,7 @@ const DeviceSidebar: React.FC<DeviceSidebarProps> = ({ device, open, onClose, on
         if (!device) return;
         setLoading(true);
         try {
-            await axios.patch(`http://localhost:8005/api/topology/device/${device.id}`, {
+            await axios.patch(`/api/topology/device/${device.id}`, {
                 display_name: displayName,
                 device_type: deviceType,
                 ip_address: ipAddress || null,
@@ -78,7 +78,7 @@ const DeviceSidebar: React.FC<DeviceSidebarProps> = ({ device, open, onClose, on
 
             let savedColor = undefined;
             if (vlan && vlan.trim() !== '') {
-                const colorRes = await axios.post(`http://localhost:8005/api/topology/company/${companyId}/vlan-color`, {
+                const colorRes = await axios.post(`/api/topology/company/${companyId}/vlan-color`, {
                     vlan_name: vlan,
                     color: vlanColor
                 });
@@ -105,7 +105,7 @@ const DeviceSidebar: React.FC<DeviceSidebarProps> = ({ device, open, onClose, on
         if (!device || !window.confirm("Are you sure you want to delete this device? This cannot be undone.")) return;
         setLoading(true);
         try {
-            await axios.delete(`http://localhost:8005/api/topology/device/${device.id}`);
+            await axios.delete(`/api/topology/device/${device.id}`);
             enqueueSnackbar('Device deleted', { variant: 'success' });
             onUpdate({ id: device.id, _deleted: true });
             onClose();

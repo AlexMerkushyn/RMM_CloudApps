@@ -41,7 +41,7 @@ const AddDeviceModal: React.FC<AddDeviceModalProps> = ({ open, onClose, companyI
 
         setLoading(true);
         try {
-            const response = await axios.post(`http://localhost:8005/api/topology/device?company_id=${companyId}`, {
+            const response = await axios.post(`/api/topology/device?company_id=${companyId}`, {
                 display_name: displayName,
                 device_type: deviceType,
                 ip_address: ipAddress || null,
