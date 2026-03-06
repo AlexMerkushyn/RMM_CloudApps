@@ -34,7 +34,7 @@ def upgrade() -> None:
     )
     op.create_index(op.f('ix_users_email'), 'users', ['email'], unique=True)
     op.create_index(op.f('ix_users_username'), 'users', ['username'], unique=True)
-    op.drop_table('knowledge_articles')
+    op.execute('DROP TABLE IF EXISTS knowledge_articles CASCADE')
     # ### end Alembic commands ###
 
 
