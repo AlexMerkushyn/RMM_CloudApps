@@ -11,7 +11,7 @@ export interface User {
     username: string;
     email: string;
     full_name: string;
-    role: 'admin' | 'technician' | 'helpdesk';
+    role: 'ADMIN' | 'TECHNICIAN' | 'HELPDESK' | 'SYSTEM';
     is_active: boolean;
 }
 
@@ -20,7 +20,7 @@ export interface UserCreate {
     email: string;
     password: string;
     full_name?: string;
-    role: 'admin' | 'technician' | 'helpdesk';
+    role: 'ADMIN' | 'TECHNICIAN' | 'HELPDESK' | 'SYSTEM';
     is_active?: boolean;
 }
 
@@ -28,15 +28,12 @@ export interface UserUpdate {
     full_name?: string;
     email?: string;
     password?: string;
-    role?: 'admin' | 'technician' | 'helpdesk';
+    role?: 'ADMIN' | 'TECHNICIAN' | 'HELPDESK' | 'SYSTEM';
     is_active?: boolean;
 }
 
 const client = axios.create({
     baseURL: '/api',
-    headers: {
-        'Content-Type': 'application/json',
-    },
 });
 
 export const setAuthToken = (token: string | null) => {
@@ -113,6 +110,8 @@ export interface KnowledgeArticle {
     title: string;
     content: string;
     tags: string[];
+    is_pinned?: boolean;
+    order?: number;
     created_at: string;
     updated_at?: string;
     images_count?: number;
@@ -142,12 +141,15 @@ export interface ArticleCreate {
     title: string;
     content?: string;
     tags?: string[];
+    order?: number;
 }
 
 export interface ArticleUpdate {
     title?: string;
     content?: string;
     tags?: string[];
+    is_pinned?: boolean;
+    order?: number;
     change_summary?: string;
 }
 
@@ -183,6 +185,49 @@ export interface NoteUpdate {
     color?: string;
     position_x?: number;
     position_y?: number;
+}
+
+export interface ArticleAttachment {
+    id: string;
+    article_id: string;
+    filename: string;
+    file_size: number;
+    mime_type: string;
+    uploaded_at: string;
+    uploaded_by?: string;
+}
+
+// Domain Monitoring Types
+export interface Domain {
+    id: string;
+    url: string;
+    ssl_expiry_date: string | null;
+    domain_expiry_date: string | null;
+    registrar_name: string | null;
+    last_check_at: string | null;
+    last_check_status: 'success' | 'error' | 'pending';
+    error_message: string | null;
+    created_at: string;
+    updated_at: string;
+}
+
+export interface DomainSettings {
+    id: string;
+    smtp_host: string | null;
+    smtp_port: number | null;
+    smtp_username: string | null;
+    smtp_password?: string | null;
+    sender_email: string | null;
+    email_template: string | null;
+    notify_days_before: number[];
+    updated_at: string;
+}
+
+export interface DomainRecipient {
+    id: string;
+    email: string;
+    is_active: boolean;
+    created_at: string;
 }
 
 export const api = {
@@ -266,6 +311,10 @@ export const api = {
     },
     deleteArticle: async (companyId: string, articleId: string) => {
         await client.delete(`/companies/${companyId}/articles/${articleId}`);
+    },
+    reorderArticles: async (companyId: string, updates: { article_id: string; order: number }[]) => {
+        const response = await client.put(`/companies/${companyId}/articles/reorder`, updates);
+        return response.data;
     },
     uploadFile: async (file: File) => {
         const formData = new FormData();
@@ -361,4 +410,99 @@ export const api = {
 
     deleteNote: (companyId: string, noteId: string) =>
         client.delete(`/companies/${companyId}/notes/${noteId}`).then(r => r.data),
+
+    // Article Attachments
+    uploadAttachment: (articleId: string, file: File) => {
+        const formData = new FormData();
+        formData.append('file', file);
+        return client.post<ArticleAttachment>(`/articles/${articleId}/attachments`, formData, {
+            headers: { 'Content-Type': 'multipart/form-data' }
+        }).then(r => r.data);
+    },
+
+    getAttachments: (articleId: string) =>
+        client.get<ArticleAttachment[]>(`/articles/${articleId}/attachments`).then(r => r.data),
+
+    downloadAttachment: (attachmentId: string) =>
+        client.get(`/attachments/${attachmentId}/download`, {
+            responseType: 'blob'
+        }).then(r => r.data),
+
+    deleteAttachment: (attachmentId: string) =>
+        client.delete(`/attachments/${attachmentId}`).then(r => r.data),
+
+    // Domains
+    getDomains: () =>
+        client.get<Domain[]>('/domains').then(r => r.data),
+
+    createDomains: (urls: string[]) =>
+        client.post<Domain[]>('/domains', { urls }).then(r => r.data),
+
+    getDomain: (domainId: string) =>
+        client.get<Domain>(`/domains/${domainId}`).then(r => r.data),
+
+    deleteDomain: (domainId: string) =>
+        client.delete(`/domains/${domainId}`).then(r => r.data),
+
+    updateDomain: (domainId: string, data: { url: string }) =>
+        client.put<Domain>(`/domains/${domainId}`, data).then(r => r.data),
+
+    checkDomain: (domainId: string) =>
+        client.post<Domain>(`/domains/${domainId}/check`).then(r => r.data),
+
+    notifyDomain: (domainId: string) =>
+        client.post(`/domains/${domainId}/notify`).then(r => r.data),
+
+    importDomainsFromExcel: (file: File) => {
+        const formData = new FormData();
+        formData.append('file', file);
+        return client.post('/domains/import', formData, {
+            headers: { 'Content-Type': 'multipart/form-data' }
+        }).then(r => r.data);
+    },
+
+    // Domain Settings
+    getDomainSettings: () =>
+        client.get<DomainSettings>('/domain-settings').then(r => r.data),
+
+    updateDomainSettings: (settings: Partial<DomainSettings>) =>
+        client.put<DomainSettings>('/domain-settings', settings).then(r => r.data),
+
+    testDomainSmtp: () =>
+        client.post('/domain-settings/test-smtp').then(r => r.data),
+
+    // Domain Recipients
+    getDomainRecipients: () =>
+        client.get<DomainRecipient[]>('/domain-recipients').then(r => r.data),
+
+    createDomainRecipient: (email: string) =>
+        client.post<DomainRecipient>('/domain-recipients', { email }).then(r => r.data),
+
+    deleteDomainRecipient: (recipientId: string) =>
+        client.delete(`/domain-recipients/${recipientId}`).then(r => r.data),
+
+    toggleDomainRecipient: (recipientId: string) =>
+        client.patch<DomainRecipient>(`/domain-recipients/${recipientId}/toggle`).then(r => r.data),
+
+    // Backup & Restore
+    getBackupSettings: () =>
+        client.get<{ id: number, backup_path: string }>('/backup/settings').then(r => r.data),
+
+    updateBackupSettings: (data: { backup_path: string }) =>
+        client.put<{ id: number, backup_path: string }>('/backup/settings', data).then(r => r.data),
+
+    createBackup: () =>
+        client.post<{ task_id: string, message: string }>('/backup/create').then(r => r.data),
+
+    getBackupStatus: (taskId: string) =>
+        client.get<{ task_id: string, status: string, result: any }>(`/backup/status/${taskId}`).then(r => r.data),
+
+    listBackups: () =>
+        client.get<{ filename: string, size: number, created_at: string }[]>('/backup/list').then(r => r.data),
+
+    exploreDirectory: (path: string = '') =>
+        client.get<{ current: string, parent: string, directories: { name: string, path: string }[], is_root: boolean }>(`/backup/explore?path=${encodeURIComponent(path)}`).then(r => r.data),
+
+    restoreBackup: (filename: string) =>
+        client.post<{ task_id: string, message: string }>(`/backup/restore/${filename}`).then(r => r.data),
 };

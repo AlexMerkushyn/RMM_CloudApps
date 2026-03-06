@@ -14,6 +14,7 @@ import { UsersPage } from './pages/UsersPage';
 import { PortfolioPage } from './pages/PortfolioPage';
 import { TicketSubmissionPage } from './pages/TicketSubmissionPage';
 import { LoginPage } from './pages/LoginPage';
+import DomainsPage from './pages/DomainsPage';
 import { AuthProvider } from './contexts/AuthContext';
 import { RequireAuth } from './components/RequireAuth';
 import rtlPlugin from 'stylis-plugin-rtl';
@@ -61,6 +62,10 @@ function App() {
                     <Route path="/portfolio/:id/home" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
                     <Route path="/portfolio/:id/employees" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
                     <Route path="/portfolio/:id/kb" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
+                    <Route path="/portfolio/:id/topology" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
+
+                    {/* Domain Monitoring Module - Protected */}
+                    <Route path="/domains" element={<RequireAuth><DomainsPage /></RequireAuth>} />
                   </Routes>
                 </Box>
               </Box>
