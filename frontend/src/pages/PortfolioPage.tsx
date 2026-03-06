@@ -176,7 +176,7 @@ export const PortfolioPage = () => {
                                 {currentTab === 3 && (
                                     <Box flex={1} height="100%">
                                         <ReactFlowProvider>
-                                            <TopologyMap companyId={id} />
+                                            <TopologyMap key={topologyKey} companyId={id} />
                                         </ReactFlowProvider>
                                     </Box>
                                 )}
