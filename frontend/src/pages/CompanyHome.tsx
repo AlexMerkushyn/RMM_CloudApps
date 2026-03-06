@@ -155,7 +155,7 @@ export const CompanyHome = ({ company, onUpdate }: Props) => {
             {/* Header */}
             <Box display="flex" justifyContent="space-between" alignItems="center" mb={2} flexShrink={0}>
                 <Typography variant="h5">דף הבית - {company.name}</Typography>
-                {user?.role !== 'helpdesk' && (
+                {user?.role !== 'HELPDESK' && (
                     <Button
                         variant="contained"
                         startIcon={isEditing ? <SaveIcon /> : <EditIcon />}
