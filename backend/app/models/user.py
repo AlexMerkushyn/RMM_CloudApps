@@ -7,9 +7,10 @@ from datetime import datetime
 from sqlalchemy import DateTime
 
 class UserRole(str, Enum):
-    ADMIN = "admin"
-    TECHNICIAN = "technician"
-    HELPDESK = "helpdesk"
+    ADMIN = "ADMIN"
+    TECHNICIAN = "TECHNICIAN"
+    HELPDESK = "HELPDESK"
+    SYSTEM = "SYSTEM"
 
 class User(Base):
     __tablename__ = "users"

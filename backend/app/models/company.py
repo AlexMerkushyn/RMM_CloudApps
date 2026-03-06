@@ -11,6 +11,7 @@ class Company(Base):
     name = Column(String(255), nullable=False, index=True)
     slug = Column(String(50), unique=True, nullable=False)
     employees = relationship("Employee", back_populates="company", cascade="all, delete-orphan")
+    network_topologies = relationship("NetworkTopology", back_populates="company", cascade="all, delete-orphan")
     employee_settings = Column(JSONB, default=dict) # { "labels": {...}, "hidden": [...] }
     portfolio_data = Column(JSONB, default=dict) # General info, locations, services
     created_at = Column(DateTime(timezone=True), server_default=func.now())
