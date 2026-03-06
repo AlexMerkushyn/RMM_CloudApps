@@ -46,7 +46,7 @@ class NetworkLink(Base):
     target_ip = Column(String(50))
     link_type = Column(String(50)) # e.g. ethernet
 
-    topology = relationship("NetworkLink", back_populates="links")
+    topology = relationship("NetworkTopology", back_populates="links")
 
 class VlanColor(Base):
     __tablename__ = "vlan_colors"
