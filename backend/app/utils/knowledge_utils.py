@@ -254,7 +254,7 @@ def import_from_docx(file_bytes: bytes, upload_dir: str = "data/uploads") -> Tup
             
             images_extracted += 1
             return {
-                "src": f"/api/static/{filename}"
+                "src": f"/static/{filename}"
             }
 
     result = mammoth.convert_to_html(
@@ -274,12 +274,18 @@ def import_from_docx(file_bytes: bytes, upload_dir: str = "data/uploads") -> Tup
     
     return suggested_title, html, images_extracted
 
-def import_from_pdf(file_bytes: bytes) -> Tuple[str, str]:
-    """Extract text from a PDF file and wrap in basic HTML."""
+def import_from_pdf(file_bytes: bytes, upload_dir: str = "data/uploads") -> Tuple[str, str, int]:
+    """Extract text and images from a PDF file and wrap in basic HTML."""
     try:
         reader = PdfReader(io.BytesIO(file_bytes))
         html_parts = []
-        for page in reader.pages:
+        images_extracted = 0
+        
+        if not os.path.exists(upload_dir):
+            os.makedirs(upload_dir, exist_ok=True)
+
+        for page_idx, page in enumerate(reader.pages):
+            # Extract text
             t = page.extract_text()
             if t:
                 # Basic RTL detection for PDF lines
@@ -290,10 +296,29 @@ def import_from_pdf(file_bytes: bytes) -> Tuple[str, str]:
                             html_parts.append(f'<p dir="rtl" style="text-align: right;">{line.strip()}</p>')
                         else:
                             html_parts.append(f'<p>{line.strip()}</p>')
+            
+            # Extract images
+            for img_idx, image in enumerate(page.images):
+                try:
+                    ext = image.name.split('.')[-1] if '.' in image.name else 'png'
+                    if ext.lower() not in ['jpg', 'jpeg', 'png', 'gif']: ext = 'png'
+                    
+                    filename = f"imported_pdf_{uuid.uuid4().hex}_{page_idx}_{img_idx}.{ext}"
+                    filepath = os.path.join(upload_dir, filename)
+                    
+                    with open(filepath, "wb") as f:
+                        f.write(image.data)
+                    
+                    images_extracted += 1
+                    html_parts.append(f'<div style="text-align:center; margin:10px 0;"><img src="/static/{filename}" style="max-width:100%; border-radius:8px;" /></div>')
+                except Exception as img_err:
+                    print(f"Error extracting image from PDF page {page_idx}: {img_err}")
                             
         html = "".join(html_parts)
-        return "Imported PDF Article", html
+        return "Imported PDF Article", html, images_extracted
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         raise Exception(f"PDF Parsing error: {str(e)}")
 
 def create_batch_export_zip(articles_data: List[Dict]) -> io.BytesIO:

@@ -79,6 +79,60 @@ def parse_employee_excel(file_content: bytes, custom_fields: Optional[List[str]]
     return employees
 
 
+def parse_domain_excel(file_content: bytes) -> List[str]:
+    """
+    Parse Excel file to a list of domain URLs
+    
+    Args:
+        file_content: Excel file bytes
+        
+    Returns:
+        List of unique domain URLs
+    """
+    workbook = openpyxl.load_workbook(io.BytesIO(file_content))
+    sheet = workbook.active
+    
+    # Read headers from first row
+    headers = []
+    for cell in sheet[1]:
+        if cell.value:
+            headers.append(str(cell.value).strip().lower())
+    
+    if not headers:
+        # Fallback: if no headers, just take first column of all rows
+        urls = []
+        for row in sheet.iter_rows(min_row=1, values_only=True):
+            if row[0]:
+                urls.append(str(row[0]).strip())
+        return list(set(urls))
+    
+    # Map domain-related header variations
+    domain_variations = ['url', 'domain', 'address', 'דומיין', 'כתובת', 'כתובת אתר']
+    
+    # Find matching column index
+    url_col_idx = -1
+    for idx, header in enumerate(headers):
+        if any(v in header for v in domain_variations):
+            url_col_idx = idx
+            break
+            
+    if url_col_idx == -1:
+        # If no header matches, assume first column
+        url_col_idx = 0
+        
+    urls = []
+    # Process each row (skip header row if we found one)
+    for row in sheet.iter_rows(min_row=2, values_only=True):
+        if row[url_col_idx]:
+            url = str(row[url_col_idx]).strip()
+            # Basic cleanup: remove http(s):// and trailing slashes
+            url = url.replace("https://", "").replace("http://", "").split('/')[0]
+            if url:
+                urls.append(url)
+                
+    return list(set(urls))
+
+
 def generate_employee_excel(employees: List[Dict[str, Any]], 
                             custom_fields: Optional[List[str]] = None,
                             labels: Optional[Dict[str, str]] = None) -> bytes:
