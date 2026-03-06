@@ -19,20 +19,10 @@ class ExcelService:
         :param form_data: The data submitted in the form
         :param column_mapping: List of mappings, e.g., [{"form_field": "name", "excel_header": "Employee Name"}]
         """
-        cls.ensure_export_dir()
+        cls.ensure_dir()
         filepath = os.path.join(cls.EXPORT_DIR, filename)
         
         # Prepare row data
-        # We need to ensure columns are consistent.
-        # Strategy:
-        # 1. If file doesn't exist, create it with headers from mapping.
-        # 2. If file exists, read headers. If headers match mapping, append. 
-        #    If headers are missing some new fields, strictly following mapping might misalign if order changes.
-        #    For this MVP, we will rely on the order of 'column_mapping' config.
-        #    Ideally, we should map by header name, but that requires reading the header row and finding indices.
-        
-        # Simpler MVP approach: Always write headers if new. If exists, just append based on mapping order.
-        
         headers = [m["excel_header"] for m in column_mapping]
         
         def get_nested_value(data, key):
@@ -62,12 +52,7 @@ class ExcelService:
             try:
                 wb = load_workbook(filepath)
                 ws = wb.active
-                # Optional: Verify headers? 
-                # existing_headers = [cell.value for cell in ws[1]]
-                # ... skipping verification for MVP speed, verify manual alignment.
-                
                 ws.append(row_data)
                 wb.save(filepath)
             except Exception as e:
                 print(f"Error appending to Excel: {e}")
-                # Fallback or log error
