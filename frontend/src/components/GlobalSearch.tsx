@@ -26,7 +26,7 @@ export const GlobalSearch = () => {
     // Debounced Search
     useEffect(() => {
         const timer = setTimeout(async () => {
-            if (searchTerm.length > 2) {
+            if (searchTerm.length > 1) {
                 setLoading(true);
                 try {
                     const data = await api.searchArticles(searchTerm);
@@ -83,11 +83,11 @@ export const GlobalSearch = () => {
 
                 <input
                     type="text"
-                    placeholder="חיפוש בבסיס ידע..."
+                    placeholder="חיפוש במאגר מידע..."
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                     onFocus={(e) => {
-                        if (searchTerm.length > 2 && results.length > 0) setShowResults(true);
+                        if (searchTerm.length > 1 && results.length > 0) setShowResults(true);
                         const parent = e.currentTarget.parentElement;
                         if (parent) {
                             parent.style.backgroundColor = '#FFFFFF';

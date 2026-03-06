@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { Box, List, ListItemButton, ListItemText, Typography, Paper, Divider, Tabs, Tab, Button, Dialog, DialogTitle, DialogContent, TextField, DialogActions, IconButton } from '@mui/material';
 import MenuIcon from '@mui/icons-material/Menu';
@@ -9,19 +9,31 @@ import { KnowledgeBasePage } from './KnowledgeBasePage';
 import { CompanyHome } from './CompanyHome';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { useAuth } from '../contexts/AuthContext';
+import { ReactFlowProvider } from '@xyflow/react';
+import TopologyMap from '../components/Topology/TopologyMap';
 
 export const PortfolioPage = () => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
     const location = useLocation();
     const { user } = useAuth();
-    const canCreate = user?.role === 'admin';
+    const canCreate = user?.role === 'ADMIN';
 
     const [companies, setCompanies] = useState<Company[]>([]);
+    const [companySearch, setCompanySearch] = useState('');
     const [createOpen, setCreateOpen] = useState(false);
     const [newCompany, setNewCompany] = useState({ name: '', slug: '' });
 
+    // Topology key to force refresh
+    const [topologyKey, setTopologyKey] = useState(0);
+
     const loadCompanies = () => api.getCompanies().then(setCompanies).catch(console.error);
+
+    const filteredCompanies = useMemo(() => {
+        return companies.filter(c =>
+            c.name.toLowerCase().includes(companySearch.toLowerCase())
+        );
+    }, [companies, companySearch]);
 
     useEffect(() => {
         loadCompanies();
@@ -38,32 +50,33 @@ export const PortfolioPage = () => {
         }
     };
 
-    const currentTab = location.pathname.includes('/kb') ? 2 : location.pathname.includes('/employees') ? 1 : 0;
+    let currentTab = 0;
+    if (location.pathname.includes('/employees')) currentTab = 1;
+    else if (location.pathname.includes('/kb')) currentTab = 2;
+    else if (location.pathname.includes('/topology')) currentTab = 3;
 
     const handleTabChange = (event: React.SyntheticEvent, newValue: number) => {
         if (!id) return;
         if (newValue === 0) navigate(`/portfolio/${id}/home`);
         else if (newValue === 1) navigate(`/portfolio/${id}/employees`);
-        else navigate(`/portfolio/${id}/kb`);
+        else if (newValue === 2) navigate(`/portfolio/${id}/kb`);
+        else navigate(`/portfolio/${id}/topology`);
     };
 
+    const handleTopologyUploadSuccess = () => {
+        setTopologyKey(prev => prev + 1); // Cause Map to remount and fetch
+    };
 
     const [sidebarOpen, setSidebarOpen] = useState(true);
 
     // Auto-collapse sidebar when switching to Knowledge Base or Employees
     useEffect(() => {
-        if (location.pathname.includes('/kb') || location.pathname.includes('/employees') || location.pathname.includes('/home')) {
+        if (location.pathname.includes('/kb') || location.pathname.includes('/employees') || location.pathname.includes('/home') || location.pathname.includes('/topology')) {
             setSidebarOpen(false);
         } else {
             setSidebarOpen(true);
         }
     }, [location.pathname]);
-
-    // ...
-
-    // Update link in list
-    // onClick={() => navigate(`/portfolio/${c.id}/employees`)} -> onClick={() => navigate(`/portfolio/${c.id}/home`)}
-
 
     const handleToggleSidebar = () => setSidebarOpen(!sidebarOpen);
 
@@ -92,11 +105,23 @@ export const PortfolioPage = () => {
                 {/* Expanded Content */}
                 <Box sx={{ opacity: sidebarOpen ? 1 : 0, transition: 'opacity 0.2s', visibility: sidebarOpen ? 'visible' : 'hidden', height: sidebarOpen ? 'auto' : 0 }}>
                     <Box p={2} display="flex" justifyContent="space-between" alignItems="center">
-                        <Box>
-                            <Typography variant="h6">תיק לקוח</Typography>
-                            <Typography variant="caption" color="textSecondary">בחר חברה לצפייה</Typography>
+                        <Box sx={{ flex: 1, minWidth: 0 }}>
+                            <Typography variant="h6" noWrap>תיק לקוח</Typography>
+                            <TextField
+                                fullWidth
+                                size="small"
+                                placeholder="חיפוש חברה..."
+                                variant="standard"
+                                value={companySearch}
+                                onChange={(e) => setCompanySearch(e.target.value)}
+                                sx={{
+                                    mt: 0.5,
+                                    '& .MuiInput-placeholder': { fontSize: '0.8rem' },
+                                    '& .MuiInput-input': { fontSize: '0.9rem' }
+                                }}
+                            />
                         </Box>
-                        <IconButton size="small" onClick={handleToggleSidebar}>
+                        <IconButton size="small" onClick={handleToggleSidebar} sx={{ ml: 1 }}>
                             <ChevronRightIcon />
                         </IconButton>
                     </Box>
@@ -118,20 +143,11 @@ export const PortfolioPage = () => {
 
                 {sidebarOpen && (
                     <List sx={{ overflow: 'auto', flex: 1 }}>
-                        {companies.map((c) => (
+                        {filteredCompanies.map((c) => (
                             <ListItemButton
                                 key={c.id}
                                 selected={c.id === id}
                                 onClick={() => navigate(`/portfolio/${c.id}/home`)}
-                            // Actually user might want to switch company while in KB. 
-                            // Let's keep logic simple: clicking a company navigates to employees usually, 
-                            // but if we are in KB we might want to stay in KB? 
-                            // The original code was `onClick={() => navigate(/portfolio/${c.id}/employees)}`
-                            // Let's respect current tab if possible? 
-                            // For now keep original behavior or update? 
-                            // Original was explicitly /employees. Let's keep it but ideally we should preserve view.
-                            // Actually if sidebar is expanded, user selects company, maybe they expect to see employees.
-                            // Let's keep /employees for now as seen in original code.
                             >
                                 <ListItemText primary={c.name} />
                             </ListItemButton>
@@ -148,7 +164,8 @@ export const PortfolioPage = () => {
                             <Tabs value={currentTab} onChange={handleTabChange} aria-label="portfolio tabs">
                                 <Tab label="בית" />
                                 <Tab label="עובדים" />
-                                <Tab label="בסיס ידע" />
+                                <Tab label="מאגר מידע" />
+                                <Tab label="מפת רשת" />
                             </Tabs>
                         </Box>
                         <Box flex={1} overflow="auto" p={0}>
@@ -156,6 +173,13 @@ export const PortfolioPage = () => {
                                 {currentTab === 0 && <CompanyHome company={companies.find(c => c.id === id)} onUpdate={loadCompanies} />}
                                 {currentTab === 1 && <EmployeesPage company={companies.find(c => c.id === id)} onCompanyUpdate={loadCompanies} />}
                                 {currentTab === 2 && <KnowledgeBasePage company={companies.find(c => c.id === id)} />}
+                                {currentTab === 3 && (
+                                    <Box flex={1} height="100%">
+                                        <ReactFlowProvider>
+                                            <TopologyMap companyId={id} />
+                                        </ReactFlowProvider>
+                                    </Box>
+                                )}
                             </ErrorBoundary>
                         </Box>
 
