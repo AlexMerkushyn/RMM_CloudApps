@@ -9,16 +9,18 @@ import { api, Company } from '../api/client';
 import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
+import { BackupRestoreDialog } from '../components/BackupRestoreDialog';
 
 export const CompaniesPage = () => {
     const [companies, setCompanies] = useState<Company[]>([]);
     const [open, setOpen] = useState(false);
+    const [backupOpen, setBackupOpen] = useState(false);
     const [newCompany, setNewCompany] = useState({ name: '', slug: '' });
     const navigate = useNavigate();
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
-    const isAdmin = user?.role === 'admin';
-    const isTech = user?.role === 'technician';
+    const isAdmin = user?.role === 'ADMIN';
+    const isTech = user?.role === 'TECHNICIAN';
     const canCreateDelete = isAdmin;
     const canEdit = isAdmin || isTech;
 
@@ -115,7 +117,10 @@ export const CompaniesPage = () => {
                 <Typography variant="h4">ניהול חברות</Typography>
                 <Box gap={2} display="flex">
                     {isAdmin && (
-                        <Button variant="outlined" onClick={() => navigate('/global-smtp')}>הגדרות SMTP כלליות</Button>
+                        <>
+                            <Button variant="outlined" color="secondary" onClick={() => setBackupOpen(true)}>גיבוי ושחזור</Button>
+                            <Button variant="outlined" onClick={() => navigate('/global-smtp')}>הגדרות SMTP כלליות</Button>
+                        </>
                     )}
                     {canCreateDelete && (
                         <Button variant="contained" onClick={() => setOpen(true)}>הוסף חברה</Button>
@@ -160,6 +165,10 @@ export const CompaniesPage = () => {
                     <Button onClick={handleDeleteConfirm} color="error" autoFocus>מחק</Button>
                 </DialogActions>
             </Dialog>
+
+            {isAdmin && (
+                <BackupRestoreDialog open={backupOpen} onClose={() => setBackupOpen(false)} />
+            )}
         </Box>
     );
 };

@@ -89,7 +89,7 @@ export const Header = () => {
 
                     {user ? (
                         <>
-                            {user.role !== 'helpdesk' && (
+                            {user.role !== 'HELPDESK' && user.role !== 'SYSTEM' && (
                                 <Button
                                     component={Link}
                                     to="/companies"
@@ -117,7 +117,7 @@ export const Header = () => {
                             >
                                 תיק לקוח
                             </Button>
-                            {user.role === 'admin' && (
+                            {user.role === 'ADMIN' && (
                                 <Button
                                     component={Link}
                                     to="/users"
@@ -130,6 +130,21 @@ export const Header = () => {
                                     }}
                                 >
                                     משתמשים
+                                </Button>
+                            )}
+                            {user && (
+                                <Button
+                                    component={Link}
+                                    to="/domains"
+                                    sx={{
+                                        color: location.pathname === '/domains' ? '#FFFFFF' : 'rgba(255,255,255,0.9)',
+                                        fontWeight: location.pathname === '/domains' ? 'bold' : 'normal',
+                                        borderBottom: location.pathname === '/domains' ? '2px solid #00D4FF' : 'none',
+                                        borderRadius: 0,
+                                        '&:hover': { color: '#FFFFFF', background: 'rgba(255,255,255,0.1)' }
+                                    }}
+                                >
+                                    מעקב דומיינים
                                 </Button>
                             )}
                         </>
