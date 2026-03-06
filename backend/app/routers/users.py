@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.db.session import get_db
 from app.models.user import User, UserRole
@@ -49,7 +49,7 @@ async def read_users(
     skip: int = 0, 
     limit: int = 100, 
     current_user: User = Depends(get_current_active_admin),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     result = await db.execute(select(User).offset(skip).limit(limit))
     return result.scalars().all()
@@ -58,7 +58,7 @@ async def read_users(
 async def create_user(
     user: UserCreate, 
     current_user: User = Depends(get_current_active_admin),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     # Check if user exists
     res = await db.execute(select(User).where((User.username == user.username) | (User.email == user.email)))
@@ -82,7 +82,7 @@ async def create_user(
 async def delete_user(
     user_id: UUID, 
     current_user: User = Depends(get_current_active_admin),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     res = await db.execute(select(User).where(User.id == user_id))
     user = res.scalars().first()
@@ -98,7 +98,7 @@ async def update_user(
     user_id: UUID,
     user_in: UserUpdate,
     current_user: User = Depends(get_current_active_admin),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     res = await db.execute(select(User).where(User.id == user_id))
     user = res.scalars().first()
