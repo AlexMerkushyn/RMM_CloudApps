@@ -97,7 +97,7 @@ sudo systemctl restart nginx
 1. `servicedesk-api.service` (для FastAPI)
 2. `servicedesk-worker.service` (для Celery)
 
-Пример для API:
+Пример для API (`/etc/systemd/system/servicedesk-api.service`):
 ```ini
 [Unit]
 Description=Service Desk API
@@ -107,8 +107,26 @@ After=network.target postgresql.service redis.service
 User=your_user
 Group=your_user
 WorkingDirectory=/path/to/serviceSupport/backend
-Environment="PATH=/path/to/serviceSupport/backend/venv/bin"
+# Важно: Включаем системные пути, чтобы были доступны pg_dump, git и др.
+Environment="PATH=/path/to/serviceSupport/backend/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ExecStart=/path/to/serviceSupport/backend/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Пример для Worker (`/etc/systemd/system/servicedesk-worker.service`):
+```ini
+[Unit]
+Description=Service Desk Celery Worker
+After=network.target postgresql.service redis.service
+
+[Service]
+User=your_user
+Group=your_user
+WorkingDirectory=/path/to/serviceSupport/backend
+Environment="PATH=/path/to/serviceSupport/backend/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+ExecStart=/path/to/serviceSupport/backend/venv/bin/celery -A app.worker worker --loglevel=info
 
 [Install]
 WantedBy=multi-user.target

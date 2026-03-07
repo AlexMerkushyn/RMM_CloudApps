@@ -51,7 +51,6 @@ def get_db_container_name():
 def backup_db_task(backup_dir: str):
     """
     Executes pg_dump to backup the database to the specified directory.
-    Returns the filename of the created backup.
     """
     import traceback
     try:
@@ -66,7 +65,7 @@ def backup_db_task(backup_dir: str):
         db_name = os.getenv("POSTGRES_DB", "postgres")
         host = get_db_host()
 
-        # Try local pg_dump first
+        # 1. Try local pg_dump
         local_tool = True
         try:
             subprocess.run(["pg_dump", "--version"], check=True, capture_output=True)
@@ -76,31 +75,38 @@ def backup_db_task(backup_dir: str):
         if local_tool:
             os.environ["PGPASSWORD"] = password
             try:
-                cmd = [
-                    "pg_dump", "-h", host, "-U", user, "-F", "c", "-f", filepath, db_name
-                ]
+                cmd = ["pg_dump", "-h", host, "-U", user, "-F", "c", "-f", filepath, db_name]
                 subprocess.run(cmd, check=True, capture_output=True, text=True)
                 return {"status": "success", "filename": filename, "filepath": filepath}
             except subprocess.CalledProcessError as e:
                 return {"status": "error", "message": f"Local pg_dump failed: {e.stderr}"}
-        else:
-            # Fallback to docker exec
+        
+        # 2. Try Docker fallback only if docker is available
+        docker_available = False
+        try:
+            subprocess.run(["docker", "--version"], check=True, capture_output=True)
+            docker_available = True
+        except Exception:
+            docker_available = False
+
+        if docker_available:
             container = get_db_container_name()
             try:
-                # Command on host: docker exec -i {container} pg_dump -U postgres -F c servicedesk > filepath
                 cmd = f'docker exec -i {container} pg_dump -U {user} -F c {db_name} > "{filepath}"'
-                print(f"Executing: {cmd}")
-                res = subprocess.run(cmd, shell=True, check=True, capture_output=True, text=True, timeout=300)
+                subprocess.run(cmd, shell=True, check=True, capture_output=True, text=True, timeout=300)
                 if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
                     return {"status": "success", "filename": filename, "filepath": filepath}
-                else:
-                    return {"status": "error", "message": f"Backup file not created or empty. Stderr: {res.stderr}"}
-            except subprocess.TimeoutExpired:
-                return {"status": "error", "message": "Docker backup timed out (5 minutes). Is Docker responding?"}
-            except subprocess.CalledProcessError as e:
-                return {"status": "error", "message": f"Docker fallback pg_dump failed (container: {container}): {e.stderr}"}
+                return {"status": "error", "message": "Docker backup failed: file not created or empty"}
             except Exception as e:
                 return {"status": "error", "message": f"Docker fallback failed: {str(e)}"}
+        
+        # 3. No tools found
+        return {
+            "status": "error", 
+            "message": "Neither 'pg_dump' nor 'docker' were found in the system PATH. "
+                       "Please ensure 'postgresql-client' is installed and its path is included in the service configuration."
+        }
+
     except Exception as e:
         return {"status": "error", "message": f"General task error: {str(e)}", "traceback": traceback.format_exc()}
 
@@ -120,7 +126,7 @@ def restore_db_task(filepath: str):
         db_name = os.getenv("POSTGRES_DB", "postgres")
         host = get_db_host()
 
-        # Try local pg_restore first
+        # 1. Try local pg_restore
         local_tool = True
         try:
             subprocess.run(["pg_restore", "--version"], check=True, capture_output=True, timeout=10)
@@ -130,28 +136,33 @@ def restore_db_task(filepath: str):
         if local_tool:
             os.environ["PGPASSWORD"] = password
             try:
-                cmd = [
-                    "pg_restore", "-h", host, "-U", user, "-d", db_name, "-c", "-1", filepath
-                ]
+                cmd = ["pg_restore", "-h", host, "-U", user, "-d", db_name, "-c", "-1", filepath]
                 subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=600)
                 return {"status": "success", "message": "Restore completed successfully"}
-            except subprocess.TimeoutExpired:
-                return {"status": "error", "message": "Local restore timed out (10 minutes)."}
-            except subprocess.CalledProcessError as e:
-                return {"status": "error", "message": f"Local pg_restore failed: {e.stderr}"}
-        else:
-            # Fallback to docker exec
+            except Exception as e:
+                return {"status": "error", "message": f"Local pg_restore failed: {str(e)}"}
+
+        # 2. Try Docker fallback
+        docker_available = False
+        try:
+            subprocess.run(["docker", "--version"], check=True, capture_output=True)
+            docker_available = True
+        except Exception:
+            docker_available = False
+
+        if docker_available:
             container = get_db_container_name()
             try:
-                # Command on host: docker exec -i {container} pg_restore -U postgres -d postgres -c -1 < filepath
                 cmd = f'docker exec -i {container} pg_restore -U {user} -d {db_name} -c -1 < "{filepath}"'
                 subprocess.run(cmd, shell=True, check=True, capture_output=True, text=True, timeout=600)
-                return {"status": "success", "message": f"Docker fallback restore completed successfully (container: {container})"}
-            except subprocess.TimeoutExpired:
-                return {"status": "error", "message": "Docker restore timed out (10 minutes)."}
-            except subprocess.CalledProcessError as e:
-                return {"status": "error", "message": f"Docker fallback pg_restore failed (container: {container}): {e.stderr}"}
+                return {"status": "success", "message": "Docker restore completed successfully"}
             except Exception as e:
-                return {"status": "error", "message": f"Docker fallback failed: {str(e)}"}
+                return {"status": "error", "message": f"Docker restore failed: {str(e)}"}
+
+        return {
+            "status": "error", 
+            "message": "Neither 'pg_restore' nor 'docker' were found in the system PATH."
+        }
+
     except Exception as e:
         return {"status": "error", "message": f"General task error: {str(e)}", "traceback": traceback.format_exc()}
