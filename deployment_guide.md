@@ -121,6 +121,34 @@ sudo systemctl enable servicedesk-api servicedesk-worker
 sudo systemctl start servicedesk-api servicedesk-worker
 ```
 
-## 7. Установка Google Antigravity
+## 8. Настройка SSL (HTTPS) с Let's Encrypt
+
+Для получения бесплатного SSL-сертификата используй **Certbot**. Это безопасно, бесплатно и признано стандартом индустрии.
+
+### Требования:
+- У тебя должно быть доменное имя (например, `service.yourcompany.com`).
+- Домен должен быть направлен (A-запись) на IP-адрес твоего сервера.
+
+### Шаги:
+
+1. **Установи Certbot:**
+   ```bash
+   sudo apt install certbot python3-certbot-nginx -y
+   ```
+
+2. **Получи и настрой сертификат:**
+   Certbot сам проверит домен и обновит конфиг Nginx:
+   ```bash
+   sudo certbot --nginx -d your_domain_name
+   ```
+   *Следуй инструкциям на экране (введи почту и согласись с условиями).*
+
+3. **Проверь авто-продление:**
+   Сертификаты выдаются на 90 дней, но Certbot обновляет их автоматически. Проверить это можно командой:
+   ```bash
+   sudo certbot renew --dry-run
+   ```
+
+## 9. Установка Google Antigravity
 
 На новой VM установи расширение или CLI версию Google Antigravity, чтобы я мог подключиться и помогать тебе в реальном времени!
