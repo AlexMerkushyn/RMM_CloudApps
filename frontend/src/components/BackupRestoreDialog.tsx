@@ -7,7 +7,11 @@ import {
 } from '@mui/material';
 import RestoreIcon from '@mui/icons-material/Restore';
 import BackupIcon from '@mui/icons-material/Backup';
+import DeleteIcon from '@mui/icons-material/Delete';
 import FolderOpenIcon from '@mui/icons-material/FolderOpen';
+import { 
+    Switch, FormControlLabel, Select, MenuItem, FormControl, InputLabel
+} from '@mui/material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
 import { FolderBrowserDialog } from './FolderBrowserDialog';
@@ -16,6 +20,10 @@ export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose:
     const { enqueueSnackbar } = useSnackbar();
 
     const [backupPath, setBackupPath] = useState('');
+    const [autoBackupEnabled, setAutoBackupEnabled] = useState(false);
+    const [autoBackupDay, setAutoBackupDay] = useState(7);
+    const [autoBackupHour, setAutoBackupHour] = useState(3);
+    
     const [loadingPath, setLoadingPath] = useState(false);
 
     const [backups, setBackups] = useState<any[]>([]);
@@ -30,6 +38,9 @@ export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose:
             setLoadingPath(true);
             const settings = await api.getBackupSettings();
             setBackupPath(settings.backup_path);
+            setAutoBackupEnabled(settings.auto_backup_enabled);
+            setAutoBackupDay(settings.auto_backup_day);
+            setAutoBackupHour(settings.auto_backup_hour);
         } catch (e) {
             enqueueSnackbar("שגיאה בטעינת הגדרות גיבוי", { variant: 'error' });
         } finally {
@@ -59,11 +70,16 @@ export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose:
     const handleSavePath = async () => {
         try {
             setLoadingPath(true);
-            await api.updateBackupSettings({ backup_path: backupPath });
-            enqueueSnackbar("נתיב גיבוי עודכן בהצלחה", { variant: 'success' });
+            await api.updateBackupSettings({ 
+                backup_path: backupPath,
+                auto_backup_enabled: autoBackupEnabled,
+                auto_backup_day: autoBackupDay,
+                auto_backup_hour: autoBackupHour
+            });
+            enqueueSnackbar("הגדרות גיבוי עודכנו בהצלחה", { variant: 'success' });
             loadBackups(); // Reload list from new path
         } catch (e) {
-            enqueueSnackbar("שגיאה בעדכון נתיב", { variant: 'error' });
+            enqueueSnackbar("שגיאה בעדכון הגדרות", { variant: 'error' });
         } finally {
             setLoadingPath(false);
         }
@@ -91,6 +107,19 @@ export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose:
             enqueueSnackbar("השחזור התחיל בהצלחה", { variant: 'info' });
         } catch (e) {
             enqueueSnackbar("שגיאה בהתחלת השחזור", { variant: 'error' });
+        }
+    };
+
+    const handleDelete = async (filename: string) => {
+        if (!window.confirm(`האם אתה בטוח שברצונך למחוק את הגיבוי ${filename}?`)) {
+            return;
+        }
+        try {
+            await api.deleteBackup(filename);
+            enqueueSnackbar("הגיבוי נמחק בהצלחה", { variant: 'success' });
+            loadBackups();
+        } catch (e) {
+            enqueueSnackbar("שגיאה במחיקת הגיבוי", { variant: 'error' });
         }
     };
 
@@ -136,7 +165,7 @@ export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose:
                     <Typography variant="h6" gutterBottom>הגדרות גיבוי</Typography>
                     <Box display="flex" gap={2} alignItems="flex-start">
                         <TextField
-                            label="נתיב שמירת גיבוי (מקומי/כונן רשת בתוך ה-Container)"
+                            label="נתיв שמירת גיבוי (מקומי/כונן רשת בתוך ה-Container)"
                             value={backupPath}
                             onChange={e => setBackupPath(e.target.value)}
                             fullWidth
@@ -156,8 +185,52 @@ export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose:
                             </span>
                         </Tooltip>
                         <Button variant="outlined" onClick={handleSavePath} disabled={loadingPath || !!activeTaskId}>
-                            שמור נתיב
+                            שמור הגדרות
                         </Button>
+                    </Box>
+
+                    <Box mt={2} display="flex" gap={3} alignItems="center" flexWrap="wrap">
+                        <FormControlLabel
+                            control={
+                                <Switch 
+                                    checked={autoBackupEnabled} 
+                                    onChange={e => setAutoBackupEnabled(e.target.checked)} 
+                                    color="primary" 
+                                />
+                            }
+                            label="גיבוי אוטומטי"
+                        />
+                        
+                        <FormControl size="small" sx={{ minWidth: 150 }} disabled={!autoBackupEnabled}>
+                            <InputLabel>יום בשבוע</InputLabel>
+                            <Select
+                                value={autoBackupDay}
+                                label="יום בשבוע"
+                                onChange={e => setAutoBackupDay(Number(e.target.value))}
+                            >
+                                <MenuItem value={7}>כל יום</MenuItem>
+                                <MenuItem value={0}>יום שני</MenuItem>
+                                <MenuItem value={1}>יום שלישי</MenuItem>
+                                <MenuItem value={2}>יום רביעי</MenuItem>
+                                <MenuItem value={3}>יום חמישי</MenuItem>
+                                <MenuItem value={4}>יום שישי</MenuItem>
+                                <MenuItem value={5}>יום שבת</MenuItem>
+                                <MenuItem value={6}>יום ראשון</MenuItem>
+                            </Select>
+                        </FormControl>
+
+                        <FormControl size="small" sx={{ minWidth: 100 }} disabled={!autoBackupEnabled}>
+                            <InputLabel>שעה (UTC)</InputLabel>
+                            <Select
+                                value={autoBackupHour}
+                                label="שעה (UTC)"
+                                onChange={e => setAutoBackupHour(Number(e.target.value))}
+                            >
+                                {Array.from({ length: 24 }).map((_, i) => (
+                                    <MenuItem key={i} value={i}>{String(i).padStart(2, '0')}:00</MenuItem>
+                                ))}
+                            </Select>
+                        </FormControl>
                     </Box>
                 </Box>
 
@@ -215,15 +288,26 @@ export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose:
                                             <TableCell>{new Date(b.created_at).toLocaleString('he-IL')}</TableCell>
                                             <TableCell>{formatSize(b.size)}</TableCell>
                                             <TableCell>
-                                                <Button
-                                                    size="small"
-                                                    color="error"
-                                                    startIcon={<RestoreIcon />}
-                                                    onClick={() => handleRestore(b.filename)}
-                                                    disabled={!!activeTaskId}
-                                                >
-                                                    שחזר
-                                                </Button>
+                                                <Box display="flex" gap={1}>
+                                                    <Button
+                                                        size="small"
+                                                        color="primary"
+                                                        variant="outlined"
+                                                        startIcon={<RestoreIcon />}
+                                                        onClick={() => handleRestore(b.filename)}
+                                                        disabled={!!activeTaskId}
+                                                    >
+                                                        שחזור
+                                                    </Button>
+                                                    <IconButton
+                                                        size="small"
+                                                        color="error"
+                                                        onClick={() => handleDelete(b.filename)}
+                                                        disabled={!!activeTaskId}
+                                                    >
+                                                        <DeleteIcon />
+                                                    </IconButton>
+                                                </Box>
                                             </TableCell>
                                         </TableRow>
                                     ))

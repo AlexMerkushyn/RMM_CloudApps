@@ -1,495 +1,132 @@
 import axios from 'axios';
 
-// Interfaces
-export interface Token {
-    access_token: string;
-    token_type: string;
-}
-
-export interface User {
-    id: string;
-    username: string;
-    email: string;
-    full_name: string;
-    role: 'ADMIN' | 'TECHNICIAN' | 'HELPDESK' | 'SYSTEM';
-    is_active: boolean;
-}
-
-export interface UserCreate {
-    username: string;
-    email: string;
-    password: string;
-    full_name?: string;
-    role: 'ADMIN' | 'TECHNICIAN' | 'HELPDESK' | 'SYSTEM';
-    is_active?: boolean;
-}
-
-export interface UserUpdate {
-    full_name?: string;
-    email?: string;
-    password?: string;
-    role?: 'ADMIN' | 'TECHNICIAN' | 'HELPDESK' | 'SYSTEM';
-    is_active?: boolean;
-}
+// Get token from localStorage
+const getToken = () => localStorage.getItem('token');
 
 const client = axios.create({
-    baseURL: '/api',
+    baseURL: process.env.REACT_APP_API_URL || '/api',
 });
 
-export const setAuthToken = (token: string | null) => {
+// Add auth header to every request if token exists
+client.interceptors.request.use((config) => {
+    const token = getToken();
     if (token) {
-        client.defaults.headers.common['Authorization'] = `Bearer ${token}`;
-    } else {
-        delete client.defaults.headers.common['Authorization'];
+        config.headers.Authorization = `Bearer ${token}`;
     }
-};
-
-export interface Company {
-    id: string;
-    name: string;
-    slug: string;
-    is_active: boolean;
-    created_at: string;
-    employee_settings?: {
-        labels?: Record<string, string>;
-        hidden?: string[]; // field keys
-        custom_fields?: string[]; // keys of extra_data to show as columns
-    };
-    portfolio_data?: {
-        general?: { label: string; value: string }[];
-        services_location?: { label: string; value: string }[];
-        used_services?: { label: string; value: string }[];
-    };
-}
-
-export interface SmtpConfig {
-    id: string;
-    company_id?: string;
-    host: string;
-    port: number;
-    username: string;
-    use_tls: boolean;
-    verify_certs: boolean;
-    sender_email: string;
-    recipients?: string;
-    is_password_set: boolean;
-}
-
-export interface ExcelExportRule {
-    filename: string;
-    trigger_field?: string;
-    trigger_value?: string;
-    mapping: { form_field: string; excel_header: string }[];
-}
-
-export interface FormSchema {
-    id: string;
-    schema_type: string;
-    json_schema: any;
-    ui_schema: any;
-    excel_export_config?: ExcelExportRule[];
-    version: number;
-}
-
-export interface Employee {
-    id: string;
-    company_id: string;
-    full_name: string;
-    email?: string;
-    work_phone?: string;
-    mobile_phone?: string;
-    position?: string;
-    username?: string;
-    extra_data?: Record<string, any>;
-    terminated_date?: string;
-}
-
-export interface KnowledgeArticle {
-    id: string;
-    company_id: string;
-    title: string;
-    content: string;
-    tags: string[];
-    is_pinned?: boolean;
-    order?: number;
-    created_at: string;
-    updated_at?: string;
-    images_count?: number;
-}
-
-export interface ArticleSearchResult extends KnowledgeArticle {
-    company_name: string;
-}
-
-export interface ArticleVersionList {
-    id: string;
-    version_number: number;
-    created_at: string;
-    created_by_name: string;
-    change_summary: string;
-}
-
-export interface ArticleVersion extends ArticleVersionList {
-    article_id: string;
-    title: string;
-    content: string;
-    tags: string[];
-    created_by?: string;
-}
-
-export interface ArticleCreate {
-    title: string;
-    content?: string;
-    tags?: string[];
-    order?: number;
-}
-
-export interface ArticleUpdate {
-    title?: string;
-    content?: string;
-    tags?: string[];
-    is_pinned?: boolean;
-    order?: number;
-    change_summary?: string;
-}
-
-export interface BatchExportRequest {
-    article_ids: string[];
-    format: 'word' | 'pdf';
-}
-
-export interface CompanyNote {
-    id: string;
-    company_id: string;
-    title: string;
-    content: string;
-    color: string;
-    position_x: number;
-    position_y: number;
-    created_at: string;
-    updated_at?: string;
-    created_by?: string;
-}
-
-export interface NoteCreate {
-    title?: string;
-    content?: string;
-    color?: string;
-    position_x?: number;
-    position_y?: number;
-}
-
-export interface NoteUpdate {
-    title?: string;
-    content?: string;
-    color?: string;
-    position_x?: number;
-    position_y?: number;
-}
-
-export interface ArticleAttachment {
-    id: string;
-    article_id: string;
-    filename: string;
-    file_size: number;
-    mime_type: string;
-    uploaded_at: string;
-    uploaded_by?: string;
-}
-
-// Domain Monitoring Types
-export interface Domain {
-    id: string;
-    url: string;
-    ssl_expiry_date: string | null;
-    domain_expiry_date: string | null;
-    registrar_name: string | null;
-    last_check_at: string | null;
-    last_check_status: 'success' | 'error' | 'pending';
-    error_message: string | null;
-    created_at: string;
-    updated_at: string;
-}
-
-export interface DomainSettings {
-    id: string;
-    smtp_host: string | null;
-    smtp_port: number | null;
-    smtp_username: string | null;
-    smtp_password?: string | null;
-    sender_email: string | null;
-    email_template: string | null;
-    notify_days_before: number[];
-    updated_at: string;
-}
-
-export interface DomainRecipient {
-    id: string;
-    email: string;
-    is_active: boolean;
-    created_at: string;
-}
+    return config;
+});
 
 export const api = {
+    // Auth
+    login: (credentials: any) => client.post('/auth/token', new URLSearchParams(credentials)).then(r => r.data),
+    getMe: () => client.get('/users/me').then(r => r.data),
+
+    // Users
+    getUsers: () => client.get('/users/').then(r => r.data),
+    createUser: (data: any) => client.post('/users/', data).then(r => r.data),
+    updateUser: (id: number, data: any) => client.put(`/users/${id}`, data).then(r => r.data),
+    deleteUser: (id: number) => client.delete(`/users/${id}`).then(r => r.data),
+
     // Companies
-    getCompanies: () => client.get<Company[]>('/companies/').then(r => r.data),
-    createCompany: (data: Partial<Company>) => client.post<Company>('/companies/', data).then(r => r.data),
-    updateCompany: (id: string, data: Partial<Company>) => client.put<Company>(`/companies/${id}`, data).then(r => r.data),
-    deleteCompany: (id: string) => client.delete(`/companies/${id}`).then(r => r.data),
+    getCompanies: () => client.get('/companies/').then(r => r.data),
+    createCompany: (data: any) => client.post('/companies/', data).then(r => r.data),
+    updateCompany: (id: number, data: any) => client.put(`/companies/${id}`, data).then(r => r.data),
+    deleteCompany: (id: number) => client.delete(`/companies/${id}`).then(r => r.data),
 
-    // SMTP
-    getSmtp: (companyId: string) => client.get<SmtpConfig>(`/companies/${companyId}/smtp`).then(r => r.data),
-    saveSmtp: (companyId: string, data: any) => client.put<SmtpConfig>(`/companies/${companyId}/smtp`, data).then(r => r.data),
-    testSmtp: (companyId: string, data: any) => client.post<{ ok: boolean, message: string }>(`/companies/${companyId}/smtp/test`, data).then(r => r.data),
-
-    // Global SMTP
-    getGlobalSmtp: () => client.get<SmtpConfig>('/smtp/global').then(r => r.data),
-    saveGlobalSmtp: (data: any) => client.put<SmtpConfig>('/smtp/global', data).then(r => r.data),
-    testGlobalSmtp: (data: any) => client.post<{ ok: boolean, message: string }>('/smtp/global/test', data).then(r => r.data),
-
-    // Employees
-    getEmployees: (companyId: string) =>
-        client.get<Employee[]>(`/companies/${companyId}/employees/`).then(r => r.data),
-
-    createEmployee: (companyId: string, employee: Partial<Employee>) =>
-        client.post<Employee>(`/companies/${companyId}/employees/`, employee).then(r => r.data),
-
-    updateEmployee: (companyId: string, employeeId: string, employee: Partial<Employee>) =>
-        client.put<Employee>(`/companies/${companyId}/employees/${employeeId}`, employee).then(r => r.data),
-
-    deleteEmployee: (companyId: string, employeeId: string) =>
-        client.delete(`/companies/${companyId}/employees/${employeeId}`).then(r => r.data),
-
-    importEmployees: async (companyId: string, file: File) => {
-        const formData = new FormData();
-        formData.append('file', file);
-        const response = await client.post<{ created: number, errors: any[], message: string }>(
-            `/companies/${companyId}/employees/import`,
-            formData,
-            { headers: { 'Content-Type': 'multipart/form-data' } }
-        );
-        return response.data;
-    },
-
-    exportEmployees: async (companyId: string, format: 'excel' | 'csv' = 'excel') => {
-        const response = await client.get(`/companies/${companyId}/employees/export`, {
-            params: { format },
-            responseType: 'blob'
-        });
-        // Create download link
-        const url = window.URL.createObjectURL(new Blob([response.data]));
-        const link = document.createElement('a');
-        link.href = url;
-        link.setAttribute('download', `employees_${companyId}.${format === 'csv' ? 'csv' : 'xlsx'}`);
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        window.URL.revokeObjectURL(url);
-    },
+    // SMTP Config
+    getSmtpConfig: () => client.get('/smtp-config/').then(r => r.data),
+    updateSmtpConfig: (data: any) => client.put('/smtp-config/', data).then(r => r.data),
+    getGlobalSmtpConfig: () => client.get('/smtp-config/global').then(r => r.data),
+    updateGlobalSmtpConfig: (data: any) => client.put('/smtp-config/global', data).then(r => r.data),
 
     // Forms
-    getSchema: (companyId: string) => client.get<FormSchema>(`/forms/schema/${companyId}`).then(r => r.data),
-    saveSchema: (companyId: string, data: any) => client.put<FormSchema>(`/forms/schema/${companyId}`, data).then(r => r.data),
-    copySchema: (targetCompanyId: string, sourceCompanyId: string) => client.post<FormSchema>(`/forms/schema/${targetCompanyId}/copy`, { source_company_id: sourceCompanyId }).then(r => r.data),
-
-    // Knowledge Base
-    getArticles: async (companyId: string) => {
-        const response = await client.get<KnowledgeArticle[]>(`/companies/${companyId}/articles`);
-        return response.data;
-    },
-    getArticle: async (companyId: string, articleId: string) => {
-        const response = await client.get<KnowledgeArticle>(`/companies/${companyId}/articles/${articleId}`);
-        return response.data;
-    },
-    createArticle: async (companyId: string, data: ArticleCreate) => {
-        const response = await client.post<KnowledgeArticle>(`/companies/${companyId}/articles`, data);
-        return response.data;
-    },
-    updateArticle: async (companyId: string, articleId: string, data: ArticleUpdate) => {
-        const response = await client.put<KnowledgeArticle>(`/companies/${companyId}/articles/${articleId}`, data);
-        return response.data;
-    },
-    deleteArticle: async (companyId: string, articleId: string) => {
-        await client.delete(`/companies/${companyId}/articles/${articleId}`);
-    },
-    reorderArticles: async (companyId: string, updates: { article_id: string; order: number }[]) => {
-        const response = await client.put(`/companies/${companyId}/articles/reorder`, updates);
-        return response.data;
-    },
-    uploadFile: async (file: File) => {
-        const formData = new FormData();
-        formData.append('file', file);
-        const response = await client.post<{ url: string }>('/upload', formData, {
-            headers: { 'Content-Type': 'multipart/form-data' }
-        });
-        return response.data;
-    },
-    searchArticles: async (query: string) => {
-        const response = await client.get<ArticleSearchResult[]>('/search', { params: { q: query } });
-        return response.data;
-    },
-    getArticleVersions: (companyId: string, articleId: string) =>
-        client.get<ArticleVersionList[]>(`/companies/${companyId}/articles/${articleId}/versions`).then(r => r.data),
-    getArticleVersion: (companyId: string, articleId: string, versionId: string) =>
-        client.get<ArticleVersion>(`/companies/${companyId}/articles/${articleId}/versions/${versionId}`).then(r => r.data),
-    restoreArticleVersion: (companyId: string, articleId: string, versionId: string) =>
-        client.post<KnowledgeArticle>(`/companies/${companyId}/articles/${articleId}/versions/${versionId}/restore`).then(r => r.data),
-    exportArticle: async (companyId: string, articleId: string, format: 'word' | 'pdf', title: string) => {
-        const response = await client.get(`/companies/${companyId}/articles/${articleId}/export`, {
-            params: { format },
-            responseType: 'blob'
-        });
-        const url = window.URL.createObjectURL(new Blob([response.data]));
-        const link = document.createElement('a');
-        link.href = url;
-        link.setAttribute('download', `${title}.${format === 'word' ? 'docx' : 'pdf'}`);
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        window.URL.revokeObjectURL(url);
-    },
-    importArticle: async (companyId: string, file: File, format: 'word' | 'pdf') => {
-        const formData = new FormData();
-        formData.append('file', file);
-        const response = await client.post<KnowledgeArticle>(
-            `/companies/${companyId}/articles/import`,
-            formData,
-            {
-                params: { format },
-                headers: { 'Content-Type': 'multipart/form-data' }
-            }
-        );
-        return response.data;
-    },
-
-    batchExportArticles: async (companyId: string, articleIds: string[], format: 'word' | 'pdf'): Promise<void> => {
-        const response = await client.post<Blob>(
-            `/companies/${companyId}/articles/batch-export`,
-            { article_ids: articleIds, format },
-            { responseType: 'blob' }
-        );
-        const url = window.URL.createObjectURL(new Blob([response.data]));
-        const link = document.createElement('a');
-        link.href = url;
-        link.setAttribute('download', `kb_export_${new Date().getTime()}.zip`);
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        window.URL.revokeObjectURL(url);
-    },
+    getForms: (companyId: number) => client.get(`/forms/company/${companyId}`).then(r => r.data),
+    createForm: (data: any) => client.post('/forms/', data).then(r => r.data),
+    updateForm: (id: number, data: any) => client.put(`/forms/${id}`, data).then(r => r.data),
+    deleteForm: (id: number) => client.delete(`/forms/${id}`).then(r => r.data),
 
     // Tickets
-    submitTicket: (data: any) => client.post('/tickets/', data).then(r => r.data),
+    getTickets: (filters: any = {}) => client.get('/tickets/', { params: filters }).then(r => r.data),
+    getTicket: (id: number) => client.get(`/tickets/${id}`).then(r => r.data),
+    createTicket: (data: any) => client.post('/tickets/', data).then(r => r.data),
+    updateTicket: (id: number, data: any) => client.put(`/tickets/${id}`, data).then(r => r.data),
+    deleteTicket: (id: number) => client.delete(`/tickets/${id}`).then(r => r.data),
+    getTicketHistory: (id: number) => client.get(`/tickets/${id}/history`).then(r => r.data),
+    addTicketComment: (id: number, data: any) => client.post(`/tickets/${id}/comments`, data).then(r => r.data),
 
-    // Auth
-    login: (username: string, password: string) => {
-        const formData = new URLSearchParams();
-        formData.append('username', username);
-        formData.append('password', password);
-        return client.post<Token>('/auth/token', formData, {
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+    // Employees
+    getEmployees: (companyId: number) => client.get(`/employees/company/${companyId}`).then(r => r.data),
+    createEmployee: (data: any) => client.post('/employees/', data).then(r => r.data),
+    updateEmployee: (id: number, data: any) => client.put(`/employees/${id}`, data).then(r => r.data),
+    deleteEmployee: (id: number) => client.delete(`/employees/${id}`).then(r => r.data),
+
+    // Knowledge Base
+    getArticles: (filters: any = {}) => client.get('/knowledge/', { params: filters }).then(r => r.data),
+    getArticle: (id: number) => client.get(`/knowledge/${id}`).then(r => r.data),
+    createArticle: (data: any) => client.post('/knowledge/', data).then(r => r.data),
+    updateArticle: (id: number, data: any) => client.put(`/knowledge/${id}`, data).then(r => r.data),
+    deleteArticle: (id: number) => client.delete(`/knowledge/${id}`).then(r => r.data),
+    importArticles: (companyId: number, files: File[]) => {
+        const formData = new FormData();
+        files.forEach(file => formData.append('files', file));
+        return client.post(`/knowledge/import/${companyId}`, formData, {
+            headers: { 'Content-Type': 'multipart/form-data' }
         }).then(r => r.data);
     },
-    getMe: () => client.get<User>('/auth/me').then(r => r.data),
-
-    // Users (Admin)
-    getUsers: () => client.get<User[]>('/users/').then(r => r.data),
-    createUser: (data: UserCreate) => client.post<User>('/users/', data).then(r => r.data),
-    updateUser: (id: string, data: UserUpdate) => client.put<User>(`/users/${id}`, data).then(r => r.data),
-    deleteUser: (id: string) => client.delete(`/users/${id}`).then(r => r.data),
+    getArticleAttachments: (articleId: number) => client.get(`/article-attachments/article/${articleId}`).then(r => r.data),
+    uploadArticleAttachment: (articleId: number, file: File) => {
+        const formData = new FormData();
+        formData.append('file', file);
+        return client.post(`/article-attachments/upload/${articleId}`, formData, {
+            headers: { 'Content-Type': 'multipart/form-data' }
+        }).then(r => r.data);
+    },
+    deleteArticleAttachment: (id: number) => client.delete(`/article-attachments/${id}`).then(r => r.data),
 
     // Company Notes
-    getNotes: (companyId: string) =>
-        client.get<CompanyNote[]>(`/companies/${companyId}/notes`).then(r => r.data),
-
-    createNote: (companyId: string, data: NoteCreate) =>
-        client.post<CompanyNote>(`/companies/${companyId}/notes`, data).then(r => r.data),
-
-    updateNote: (companyId: string, noteId: string, data: NoteUpdate) =>
-        client.patch<CompanyNote>(`/companies/${companyId}/notes/${noteId}`, data).then(r => r.data),
-
-    deleteNote: (companyId: string, noteId: string) =>
-        client.delete(`/companies/${companyId}/notes/${noteId}`).then(r => r.data),
-
-    // Article Attachments
-    uploadAttachment: (articleId: string, file: File) => {
-        const formData = new FormData();
-        formData.append('file', file);
-        return client.post<ArticleAttachment>(`/articles/${articleId}/attachments`, formData, {
-            headers: { 'Content-Type': 'multipart/form-data' }
-        }).then(r => r.data);
-    },
-
-    getAttachments: (articleId: string) =>
-        client.get<ArticleAttachment[]>(`/articles/${articleId}/attachments`).then(r => r.data),
-
-    downloadAttachment: (attachmentId: string) =>
-        client.get(`/attachments/${attachmentId}/download`, {
-            responseType: 'blob'
-        }).then(r => r.data),
-
-    deleteAttachment: (attachmentId: string) =>
-        client.delete(`/attachments/${attachmentId}`).then(r => r.data),
+    getCompanyNotes: (companyId: number) => client.get(`/company-notes/company/${companyId}`).then(r => r.data),
+    createCompanyNote: (data: any) => client.post('/company-notes/', data).then(r => r.data),
+    updateCompanyNote: (id: number, data: any) => client.put(`/company-notes/${id}`, data).then(r => r.data),
+    deleteCompanyNote: (id: number) => client.delete(`/company-notes/${id}`).then(r => r.data),
 
     // Domains
-    getDomains: () =>
-        client.get<Domain[]>('/domains').then(r => r.data),
+    getDomains: (companyId: number) => client.get(`/domains/company/${companyId}`).then(r => r.data),
+    createDomain: (data: any) => client.post('/domains/', data).then(r => r.data),
+    updateDomain: (id: number, data: any) => client.put(`/domains/${id}`, data).then(r => r.data),
+    deleteDomain: (id: number) => client.delete(`/domains/${id}`).then(r => r.data),
+    refreshDomain: (id: number) => client.post(`/domains/${id}/refresh`).then(r => r.data),
+    getDomainSettings: (domainId: number) => client.get(`/domain-settings/domain/${domainId}`).then(r => r.data),
+    updateDomainSettings: (id: number, data: any) => client.put(`/domain-settings/${id}`, data).then(r => r.data),
+    getDomainRecipients: (domainId: number) => client.get(`/domain-recipients/domain/${domainId}`).then(r => r.data),
+    addDomainRecipient: (data: any) => client.post('/domain-recipients/', data).then(r => r.data),
+    deleteDomainRecipient: (id: number) => client.delete(`/domain-recipients/${id}`).then(r => r.data),
 
-    createDomains: (urls: string[]) =>
-        client.post<Domain[]>('/domains', { urls }).then(r => r.data),
-
-    getDomain: (domainId: string) =>
-        client.get<Domain>(`/domains/${domainId}`).then(r => r.data),
-
-    deleteDomain: (domainId: string) =>
-        client.delete(`/domains/${domainId}`).then(r => r.data),
-
-    updateDomain: (domainId: string, data: { url: string }) =>
-        client.put<Domain>(`/domains/${domainId}`, data).then(r => r.data),
-
-    checkDomain: (domainId: string) =>
-        client.post<Domain>(`/domains/${domainId}/check`).then(r => r.data),
-
-    notifyDomain: (domainId: string) =>
-        client.post(`/domains/${domainId}/notify`).then(r => r.data),
-
-    importDomainsFromExcel: (file: File) => {
-        const formData = new FormData();
-        formData.append('file', file);
-        return client.post('/domains/import', formData, {
-            headers: { 'Content-Type': 'multipart/form-data' }
-        }).then(r => r.data);
-    },
-
-    // Domain Settings
-    getDomainSettings: () =>
-        client.get<DomainSettings>('/domain-settings').then(r => r.data),
-
-    updateDomainSettings: (settings: Partial<DomainSettings>) =>
-        client.put<DomainSettings>('/domain-settings', settings).then(r => r.data),
-
-    testDomainSmtp: () =>
-        client.post('/domain-settings/test-smtp').then(r => r.data),
-
-    // Domain Recipients
-    getDomainRecipients: () =>
-        client.get<DomainRecipient[]>('/domain-recipients').then(r => r.data),
-
-    createDomainRecipient: (email: string) =>
-        client.post<DomainRecipient>('/domain-recipients', { email }).then(r => r.data),
-
-    deleteDomainRecipient: (recipientId: string) =>
-        client.delete(`/domain-recipients/${recipientId}`).then(r => r.data),
-
-    toggleDomainRecipient: (recipientId: string) =>
-        client.patch<DomainRecipient>(`/domain-recipients/${recipientId}/toggle`).then(r => r.data),
+    // Topology
+    getTopology: (companyId: number) => client.get(`/topology/${companyId}`).then(r => r.data),
+    saveTopology: (companyId: number, data: any) => client.post(`/topology/${companyId}`, data).then(r => r.data),
 
     // Backup & Restore
     getBackupSettings: () =>
-        client.get<{ id: number, backup_path: string }>('/backup/settings').then(r => r.data),
-
-    updateBackupSettings: (data: { backup_path: string }) =>
-        client.put<{ id: number, backup_path: string }>('/backup/settings', data).then(r => r.data),
+        client.get<{ 
+            id: number, 
+            backup_path: string,
+            auto_backup_enabled: boolean,
+            auto_backup_day: number,
+            auto_backup_hour: number
+        }>('/backup/settings').then(r => r.data),
+    updateBackupSettings: (data: { 
+        backup_path: string,
+        auto_backup_enabled: boolean,
+        auto_backup_day: number,
+        auto_backup_hour: number
+    }) =>
+        client.put<{ 
+            id: number, 
+            backup_path: string,
+            auto_backup_enabled: boolean,
+            auto_backup_day: number,
+            auto_backup_hour: number
+        }>('/backup/settings', data).then(r => r.data),
 
     createBackup: () =>
         client.post<{ task_id: string, message: string }>('/backup/create').then(r => r.data),
@@ -498,11 +135,13 @@ export const api = {
         client.get<{ task_id: string, status: string, result: any }>(`/backup/status/${taskId}`).then(r => r.data),
 
     listBackups: () =>
-        client.get<{ filename: string, size: number, created_at: string }[]>('/backup/list').then(r => r.data),
+        client.get<{ filename: string, size: number, created_at: string }[]>(`/backup/list`).then(r => r.data),
 
     exploreDirectory: (path: string = '') =>
         client.get<{ current: string, parent: string, directories: { name: string, path: string }[], is_root: boolean }>(`/backup/explore?path=${encodeURIComponent(path)}`).then(r => r.data),
 
     restoreBackup: (filename: string) =>
         client.post<{ task_id: string, message: string }>(`/backup/restore/${filename}`).then(r => r.data),
+    deleteBackup: (filename: string) =>
+        client.delete<{ message: string }>(`/backup/${filename}`).then(r => r.data),
 };

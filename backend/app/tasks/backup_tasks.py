@@ -9,43 +9,13 @@ def get_db_host():
     Extracts the database host from DATABASE_URL or defaults to localhost.
     Works for both native (localhost) and Docker (db) setups.
     """
-    db_url = os.getenv("DATABASE_URL", "")
-    if "@" in db_url:
-        try:
-            # Handle postgresql+asyncpg://user:pass@host:port/db
-            host_part = db_url.split("@")[1].split("/")[0]
-            if ":" in host_part:
-                return host_part.split(":")[0]
-            return host_part
-        except Exception:
-            pass
-    return os.getenv("POSTGRES_HOST", "localhost")
+    from app.core.config import settings
+    url = urlparse(settings.DATABASE_URL)
+    return url.hostname or "localhost"
 
 def get_db_container_name():
-    """
-    Tries to find the database container name.
-    """
-    try:
-        # Check if a container named 'db' exists
-        res = subprocess.run(["docker", "ps", "--filter", "name=db", "--format", "{{.Names}}"], capture_output=True, text=True)
-        names = res.stdout.strip().split("\n")
-        if names and "db" in names:
-            return "db"
-        
-        # Try service-db-1 or service_db_1
-        for name in names:
-            if "db" in name:
-                return name
-        
-        # Fallback to search all running containers for something like db
-        res = subprocess.run(["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True)
-        names = res.stdout.strip().split("\n")
-        for name in names:
-            if "db" in name.lower():
-                return name
-    except Exception:
-        pass
-    return "db" # Final fallback
+    """Returns the expected name of the postgres container in Docker setups."""
+    return "servicedesk-db-1"
 
 @shared_task(name="backup_db_task")
 def backup_db_task(backup_dir: str):
@@ -53,59 +23,71 @@ def backup_db_task(backup_dir: str):
     Executes pg_dump to backup the database to the specified directory.
     """
     import traceback
+    from app.core.config import settings
+    
     try:
-        os.makedirs(backup_dir, exist_ok=True)
-        
+        if not os.path.exists(backup_dir):
+            os.makedirs(backup_dir, exist_ok=True)
+
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filename = f"backup_{timestamp}.dump"
         filepath = os.path.join(backup_dir, filename)
 
-        user = os.getenv("POSTGRES_USER", "postgres")
-        password = os.getenv("POSTGRES_PASSWORD", "postgres")
-        db_name = os.getenv("POSTGRES_DB", "postgres")
-        host = get_db_host()
+        # Parse DATABASE_URL
+        url = urlparse(settings.DATABASE_URL)
+        db_name = url.path.lstrip('/')
+        user = url.username
+        password = url.password
+        host = url.hostname or "localhost"
+        port = url.port or 5432
 
-        # 1. Try local pg_dump
-        local_tool = True
+        # Try to use local pg_dump first
         try:
-            subprocess.run(["pg_dump", "--version"], check=True, capture_output=True)
-        except (subprocess.CalledProcessError, FileNotFoundError):
-            local_tool = False
-
-        if local_tool:
-            os.environ["PGPASSWORD"] = password
+            # We set PGPASSWORD environment variable for the command
+            env = os.environ.copy()
+            if password:
+                env["PGPASSWORD"] = password
+            
+            cmd = [
+                "pg_dump",
+                "-h", host,
+                "-p", str(port),
+                "-U", user,
+                "-F", "c", # Custom format (best for pg_restore)
+                "-f", filepath,
+                db_name
+            ]
+            
+            subprocess.run(cmd, env=env, check=True, capture_output=True, text=True, timeout=300)
+            return {"status": "success", "filename": filename, "path": filepath}
+        except (subprocess.CalledProcessError, FileNotFoundError) as e:
+            # If local pg_dump fails or is not found, try via Docker
+            print(f"Local pg_dump failed or not found, trying Docker... Error: {str(e)}")
+            
+            # Check if docker is available
             try:
-                cmd = ["pg_dump", "-h", host, "-U", user, "-F", "c", "-f", filepath, db_name]
-                subprocess.run(cmd, check=True, capture_output=True, text=True)
-                return {"status": "success", "filename": filename, "filepath": filepath}
-            except subprocess.CalledProcessError as e:
-                return {"status": "error", "message": f"Local pg_dump failed: {e.stderr}"}
-        
-        # 2. Try Docker fallback only if docker is available
-        docker_available = False
-        try:
-            subprocess.run(["docker", "--version"], check=True, capture_output=True)
-            docker_available = True
-        except Exception:
-            docker_available = False
+                subprocess.run(["docker", "--version"], capture_output=True, check=True)
+                docker_available = True
+            except Exception:
+                docker_available = False
 
-        if docker_available:
-            container = get_db_container_name()
-            try:
-                cmd = f'docker exec -i {container} pg_dump -U {user} -F c {db_name} > "{filepath}"'
-                subprocess.run(cmd, shell=True, check=True, capture_output=True, text=True, timeout=300)
-                if os.path.exists(filepath) and os.path.getsize(filepath) > 0:
-                    return {"status": "success", "filename": filename, "filepath": filepath}
-                return {"status": "error", "message": "Docker backup failed: file not created or empty"}
-            except Exception as e:
-                return {"status": "error", "message": f"Docker fallback failed: {str(e)}"}
-        
-        # 3. No tools found
-        return {
-            "status": "error", 
-            "message": "Neither 'pg_dump' nor 'docker' were found in the system PATH. "
-                       "Please ensure 'postgresql-client' is installed and its path is included in the service configuration."
-        }
+            if docker_available:
+                container = get_db_container_name()
+                try:
+                    # In Docker, we use the container's internal network to reach DB
+                    # but we execute the command ON the container
+                    cmd = f"docker exec {container} pg_dump -U {user} -F c {db_name} > \"{filepath}\""
+                    # Note: redirection > happens on the HOST machine
+                    subprocess.run(cmd, shell=True, check=True, capture_output=True, text=True, timeout=300)
+                    return {"status": "success", "filename": filename, "path": filepath, "method": "docker"}
+                except Exception as de:
+                    return {"status": "error", "message": f"Docker pg_dump failed: {str(de)}"}
+            else:
+                return {
+                    "status": "error", 
+                    "message": "Neither 'pg_dump' nor 'docker' were found in the system PATH. "
+                               "Please install postgresql-client on the server."
+                }
 
     except Exception as e:
         return {"status": "error", "message": f"General task error: {str(e)}", "traceback": traceback.format_exc()}
@@ -114,41 +96,49 @@ def backup_db_task(backup_dir: str):
 @shared_task(name="restore_db_task")
 def restore_db_task(filepath: str):
     """
-    Executes pg_restore to restore the database from the specified file.
+    Restores the database from a given dump file.
+    DANGEROUS: Replacies current data.
     """
     import traceback
+    from app.core.config import settings
+
+    if not os.path.exists(filepath):
+        return {"status": "error", "message": "Backup file not found"}
+
     try:
-        if not os.path.exists(filepath):
-            return {"status": "error", "message": f"File not found: {filepath}"}
+        url = urlparse(settings.DATABASE_URL)
+        db_name = url.path.lstrip('/')
+        user = url.username
+        password = url.password
+        host = url.hostname or "localhost"
+        port = url.port or 5432
 
-        user = os.getenv("POSTGRES_USER", "postgres")
-        password = os.getenv("POSTGRES_PASSWORD", "postgres")
-        db_name = os.getenv("POSTGRES_DB", "postgres")
-        host = get_db_host()
-
-        # 1. Try local pg_restore
-        local_tool = True
+        # Try local pg_restore
         try:
-            subprocess.run(["pg_restore", "--version"], check=True, capture_output=True, timeout=10)
-        except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
-            local_tool = False
-
-        if local_tool:
-            os.environ["PGPASSWORD"] = password
+            env = os.environ.copy()
+            if password:
+                env["PGPASSWORD"] = password
+            
+            # -c = clean (drop objects), -1 = single transaction
+            cmd = [
+                "pg_restore",
+                "-h", host,
+                "-p", str(port),
+                "-U", user,
+                "-d", db_name,
+                "-c",
+                "-1",
+                filepath
+            ]
+            subprocess.run(cmd, env=env, check=True, capture_output=True, text=True, timeout=600)
+            return {"status": "success", "message": "Local restore completed successfully"}
+        except (subprocess.CalledProcessError, FileNotFoundError):
+            # Try Docker fallback
             try:
-                cmd = ["pg_restore", "-h", host, "-U", user, "-d", db_name, "-c", "-1", filepath]
-                subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=600)
-                return {"status": "success", "message": "Restore completed successfully"}
-            except Exception as e:
-                return {"status": "error", "message": f"Local pg_restore failed: {str(e)}"}
-
-        # 2. Try Docker fallback
-        docker_available = False
-        try:
-            subprocess.run(["docker", "--version"], check=True, capture_output=True)
-            docker_available = True
-        except Exception:
-            docker_available = False
+                subprocess.run(["docker", "--version"], capture_output=True, check=True)
+                docker_available = True
+            except Exception:
+                docker_available = False
 
         if docker_available:
             container = get_db_container_name()
@@ -166,3 +156,57 @@ def restore_db_task(filepath: str):
 
     except Exception as e:
         return {"status": "error", "message": f"General task error: {str(e)}", "traceback": traceback.format_exc()}
+
+
+@shared_task(name="check_auto_backup")
+def check_auto_backup():
+    """
+    Scheduled task to check if an auto-backup should be performed.
+    """
+    from datetime import datetime
+    import os
+    import asyncio
+    from app.models.system_settings import SystemSettings
+    from sqlalchemy import select
+
+    async def run_check():
+        from app.db.session import AsyncSessionLocal
+        async with AsyncSessionLocal() as db:
+            result = await db.execute(select(SystemSettings).order_by(SystemSettings.id))
+            settings = result.scalars().first()
+            if not settings or not settings.auto_backup_enabled:
+                return "Auto-backup disabled"
+
+            now = datetime.now() # System time (should be UTC if server set to UTC)
+            
+            # Check hour
+            if now.hour != settings.auto_backup_hour:
+                return f"Not the right hour: current {now.hour}, target {settings.auto_backup_hour}"
+
+            # Check day: 0-6 (Mon-Sun), 7 (Daily)
+            if settings.auto_backup_day != 7:
+                if now.weekday() != settings.auto_backup_day:
+                    return f"Not the right day: current {now.weekday()}, target {settings.auto_backup_day}"
+
+            # Check if backup for this hour/day already exists to avoid duplicates
+            # (Simple check by filename prefix backup_YYYYMMDD_HH)
+            prefix = now.strftime("backup_%Y%m%d_%H")
+            backup_dir = settings.backup_path
+            if not os.path.isabs(backup_dir):
+                backup_dir = os.path.abspath(os.path.join(os.getcwd(), backup_dir))
+            
+            if os.path.exists(backup_dir):
+                for filename in os.listdir(backup_dir):
+                    if filename.startswith(prefix):
+                        return "Backup for this slot already exists"
+
+            # Trigger backup
+            backup_db_task.delay(backup_dir)
+            return "Auto-backup triggered"
+
+    try:
+        # Since this is a sync Celery task calling async logic
+        loop = asyncio.get_event_loop()
+        return loop.run_until_complete(run_check())
+    except Exception as e:
+        return f"Error in check_auto_backup: {str(e)}"
