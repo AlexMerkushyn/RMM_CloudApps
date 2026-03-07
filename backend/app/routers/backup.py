@@ -40,6 +40,9 @@ async def update_backup_settings(
 ):
     settings = await get_or_create_settings(db)
     settings.backup_path = update_data.backup_path
+    settings.auto_backup_enabled = update_data.auto_backup_enabled
+    settings.auto_backup_day = update_data.auto_backup_day
+    settings.auto_backup_hour = update_data.auto_backup_hour
     db.add(settings)
     await db.commit()
     await db.refresh(settings)
@@ -146,6 +149,28 @@ async def list_backups(
                 "created_at": datetime.fromtimestamp(stats.st_mtime).isoformat()
             })
     return sorted(backups, key=lambda x: x["created_at"], reverse=True)
+
+@router.delete("/{filename}")
+async def delete_backup(
+    filename: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_admin_user)
+):
+    settings = await get_or_create_settings(db)
+    filepath = os.path.join(settings.backup_path, filename)
+    
+    # Security check: ensure the file is within the backup directory and has .dump extension
+    if not filename.endswith(".dump") or ".." in filename or "/" in filename or "\\" in filename:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+        
+    if not os.path.exists(filepath):
+        raise HTTPException(status_code=404, detail="Backup file not found")
+        
+    try:
+        os.remove(filepath)
+        return {"message": f"Backup {filename} deleted successfully"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to delete backup: {str(e)}")
 
 @router.post("/restore/{filename}")
 async def restore_backup(
