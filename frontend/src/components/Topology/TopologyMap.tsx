@@ -485,7 +485,8 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
 
     const onEdgeClick = (event: React.MouseEvent, edge: Edge) => {
         setSelectedEdge(edge);
-        setEditLinkType(edge.data?.linkType || 'physical');
+        const linkType = (edge.data?.linkType as string) || 'physical';
+        setEditLinkType(linkType);
         setEdgeModalOpen(true);
     };
 

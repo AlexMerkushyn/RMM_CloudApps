@@ -10,8 +10,16 @@ def get_db_host():
     Works for both native (localhost) and Docker (db) setups.
     """
     from app.core.config import settings
-    url = urlparse(settings.DATABASE_URL)
-    return url.hostname or "localhost"
+    db_url = settings.DATABASE_URL
+    if "@" in db_url:
+        try:
+            host_part = db_url.split("@")[1].split("/")[0]
+            if ":" in host_part:
+                return host_part.split(":")[0]
+            return host_part
+        except Exception:
+            pass
+    return "localhost"
 
 def get_db_container_name():
     """Returns the expected name of the postgres container in Docker setups."""
@@ -33,13 +41,21 @@ def backup_db_task(backup_dir: str):
         filename = f"backup_{timestamp}.dump"
         filepath = os.path.join(backup_dir, filename)
 
-        # Parse DATABASE_URL
-        url = urlparse(settings.DATABASE_URL)
-        db_name = url.path.lstrip('/')
-        user = url.username
-        password = url.password
-        host = url.hostname or "localhost"
-        port = url.port or 5432
+        # Parse DATABASE_URL safely
+        db_name = os.getenv("POSTGRES_DB", "postgres")
+        user = os.getenv("POSTGRES_USER", "postgres")
+        password = os.getenv("POSTGRES_PASSWORD", "postgres")
+        host = get_db_host()
+        port = 5432
+        
+        db_url = settings.DATABASE_URL
+        if "@" in db_url:
+            try:
+                host_part = db_url.split("@")[1].split("/")[0]
+                if ":" in host_part:
+                    port = int(host_part.split(":")[1])
+            except Exception:
+                pass
 
         # Try to use local pg_dump first
         try:
@@ -106,12 +122,21 @@ def restore_db_task(filepath: str):
         return {"status": "error", "message": "Backup file not found"}
 
     try:
-        url = urlparse(settings.DATABASE_URL)
-        db_name = url.path.lstrip('/')
-        user = url.username
-        password = url.password
-        host = url.hostname or "localhost"
-        port = url.port or 5432
+        # safely parse URL
+        db_name = os.getenv("POSTGRES_DB", "postgres")
+        user = os.getenv("POSTGRES_USER", "postgres")
+        password = os.getenv("POSTGRES_PASSWORD", "postgres")
+        host = get_db_host()
+        port = 5432
+        
+        db_url = settings.DATABASE_URL
+        if "@" in db_url:
+            try:
+                host_part = db_url.split("@")[1].split("/")[0]
+                if ":" in host_part:
+                    port = int(host_part.split(":")[1])
+            except Exception:
+                pass
 
         # Try local pg_restore
         try:

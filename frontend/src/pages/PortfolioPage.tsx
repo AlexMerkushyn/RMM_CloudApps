@@ -11,6 +11,9 @@ import { ErrorBoundary } from '../components/ErrorBoundary';
 import { useAuth } from '../contexts/AuthContext';
 import { ReactFlowProvider } from '@xyflow/react';
 import TopologyMap from '../components/Topology/TopologyMap';
+import { DiagramList } from '../components/InfraDiagram/DiagramList';
+import InfraDiagramEditor from '../components/InfraDiagram/InfraDiagramEditor';
+import { DiagramListItem } from '../types/diagram';
 
 export const PortfolioPage = () => {
     const { id } = useParams<{ id: string }>();
@@ -26,6 +29,10 @@ export const PortfolioPage = () => {
 
     // Topology key to force refresh
     const [topologyKey, setTopologyKey] = useState(0);
+
+    // Diagram editor state
+    const [activeDiagram, setActiveDiagram] = useState<DiagramListItem | null>(null);
+    const [diagramListKey, setDiagramListKey] = useState(0);
 
     const loadCompanies = () => api.getCompanies().then(setCompanies).catch(console.error);
 
@@ -54,13 +61,20 @@ export const PortfolioPage = () => {
     if (location.pathname.includes('/employees')) currentTab = 1;
     else if (location.pathname.includes('/kb')) currentTab = 2;
     else if (location.pathname.includes('/topology')) currentTab = 3;
+    else if (location.pathname.includes('/diagram')) currentTab = 4;
 
     const handleTabChange = (event: React.SyntheticEvent, newValue: number) => {
         if (!id) return;
         if (newValue === 0) navigate(`/portfolio/${id}/home`);
         else if (newValue === 1) navigate(`/portfolio/${id}/employees`);
         else if (newValue === 2) navigate(`/portfolio/${id}/kb`);
-        else navigate(`/portfolio/${id}/topology`);
+        else if (newValue === 3) navigate(`/portfolio/${id}/topology`);
+        else {
+            // Reset diagram view when switching to diagram tab
+            setActiveDiagram(null);
+            setDiagramListKey(k => k + 1);
+            navigate(`/portfolio/${id}/diagram`);
+        }
     };
 
     const handleTopologyUploadSuccess = () => {
@@ -71,7 +85,7 @@ export const PortfolioPage = () => {
 
     // Auto-collapse sidebar when switching to Knowledge Base or Employees
     useEffect(() => {
-        if (location.pathname.includes('/kb') || location.pathname.includes('/employees') || location.pathname.includes('/home') || location.pathname.includes('/topology')) {
+        if (location.pathname.includes('/kb') || location.pathname.includes('/employees') || location.pathname.includes('/home') || location.pathname.includes('/topology') || location.pathname.includes('/diagram')) {
             setSidebarOpen(false);
         } else {
             setSidebarOpen(true);
@@ -166,6 +180,13 @@ export const PortfolioPage = () => {
                                 <Tab label="עובדים" />
                                 <Tab label="מאגר מידע" />
                                 <Tab label="מפת רשת" />
+                                <Tab label="דיאגרמה" onClick={() => {
+                                    if (currentTab === 4) {
+                                        setActiveDiagram(null);
+                                        setDiagramListKey(k => k + 1);
+                                        navigate(`/portfolio/${id}/diagram`);
+                                    }
+                                }} />
                             </Tabs>
                         </Box>
                         <Box flex={1} overflow="auto" p={0}>
@@ -178,6 +199,24 @@ export const PortfolioPage = () => {
                                         <ReactFlowProvider>
                                             <TopologyMap key={topologyKey} companyId={id} />
                                         </ReactFlowProvider>
+                                    </Box>
+                                )}
+                                {currentTab === 4 && (
+                                    <Box flex={1} height="100%" display="flex" flexDirection="column" overflow="auto">
+                                        {activeDiagram ? (
+                                            <ReactFlowProvider>
+                                                <InfraDiagramEditor
+                                                    diagramId={activeDiagram.id}
+                                                    diagramName={activeDiagram.name}
+                                                />
+                                            </ReactFlowProvider>
+                                        ) : (
+                                            <DiagramList
+                                                key={diagramListKey}
+                                                companyId={id}
+                                                onOpen={(d) => setActiveDiagram(d)}
+                                            />
+                                        )}
                                     </Box>
                                 )}
                             </ErrorBoundary>

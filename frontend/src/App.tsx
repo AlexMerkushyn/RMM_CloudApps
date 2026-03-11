@@ -63,6 +63,7 @@ function App() {
                     <Route path="/portfolio/:id/employees" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
                     <Route path="/portfolio/:id/kb" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
                     <Route path="/portfolio/:id/topology" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
+                    <Route path="/portfolio/:id/diagram" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
 
                     {/* Domain Monitoring Module - Protected */}
                     <Route path="/domains" element={<RequireAuth><DomainsPage /></RequireAuth>} />
