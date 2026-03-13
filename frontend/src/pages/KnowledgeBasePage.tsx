@@ -491,16 +491,28 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
         }
     };
 
-    const handleImportFile = async (format: 'word' | 'pdf') => {
-        setImportAnchorEl(null);
+    const handleImportFile = async () => {
         if (!company) return;
 
         const input = document.createElement('input');
         input.type = 'file';
-        input.accept = format === 'word' ? '.docx' : '.pdf';
+        input.accept = '.docx, .pdf, .txt, .xlsx, .xls';
         input.onchange = async (e) => {
             const file = (e.target as HTMLInputElement).files?.[0];
             if (file) {
+                const ext = file.name.split('.').pop()?.toLowerCase();
+                let format: 'word' | 'pdf' | 'txt' | 'excel' | null = null;
+                
+                if (ext === 'docx') format = 'word';
+                else if (ext === 'pdf') format = 'pdf';
+                else if (ext === 'txt') format = 'txt';
+                else if (['xlsx', 'xls'].includes(ext || '')) format = 'excel';
+
+                if (!format) {
+                    enqueueSnackbar("פורמט קובץ לא נתמך", { variant: 'error' });
+                    return;
+                }
+
                 try {
                     enqueueSnackbar("מייבא מאמר...", { variant: 'info' });
                     const imported = await api.importArticle(company.id, file, format);
@@ -508,7 +520,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                     setSelectedArticle(imported);
                     const msg = imported.images_count
                         ? `מאמר יובא בהצלחה עם ${imported.images_count} תמונות`
-                        : "מאמר יובא בהצלחה";
+                        : "מאמר יובа בהצלחה";
                     enqueueSnackbar(msg, { variant: 'success' });
                 } catch (err) {
                     console.error(err);
@@ -676,7 +688,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                 overflow: 'hidden'
                             }}
                         >
-                            <Box p={2} borderBottom={1} borderColor="divider">
+                            <Box p={2} borderBottom={1} borderColor="divider" sx={{ flexShrink: 0 }}>
                                 <Box display="flex" gap={1} mb={2}>
                                     {canEdit && (
                                         <>
@@ -690,9 +702,9 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                             >
                                                 חדש
                                             </Button>
-                                            <Tooltip title="ייבוא מאמר">
+                                            <Tooltip title="ייבוא מאמר (Word, PDF, TXT, Excel)">
                                                 <IconButton
-                                                    onClick={(e) => setImportAnchorEl(e.currentTarget)}
+                                                    onClick={handleImportFile}
                                                     color="primary"
                                                     size="small"
                                                     sx={{ bgcolor: 'action.hover' }}
@@ -732,6 +744,8 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                         sx={{ bgcolor: 'background.paper', borderRadius: 1 }}
                                     />
                                 </Box>
+                            </Box>
+                            <Box sx={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
                                 <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
                                     <List sx={{ overflow: 'auto', flex: 1, p: 0 }} component="nav" aria-label="Article list">
                                         <SortableContext items={(searchTerm.trim().length > 2 && remoteSearchResults.length > 0 ? remoteSearchResults : filteredArticles).map(a => a.id)} strategy={verticalListSortingStrategy}>
@@ -840,7 +854,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                     size="small"
                                     value={changeSummary}
                                     onChange={e => setChangeSummary(e.target.value)}
-                                    placeholder="מה השתנה בגרסה זו? (למשл: עדכון כתובות השרתים)"
+                                    placeholder="מה השתנה בגרסה זו? (למשל: עדכון כתובות השרתים)"
                                     sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2 } }}
                                 />
 
@@ -1040,10 +1054,6 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
             </MotionBox >
 
             {/* Menus */}
-            < Menu anchorEl={importAnchorEl} open={Boolean(importAnchorEl)} onClose={() => setImportAnchorEl(null)}>
-                <MenuItem onClick={() => handleImportFile('word')}><DescriptionIcon sx={{ mr: 1, fontSize: 18 }} /> ייבוא מ-Word (.docx)</MenuItem>
-                <MenuItem onClick={() => handleImportFile('pdf')}><PictureAsPdfIcon sx={{ mr: 1, fontSize: 18 }} /> ייבוא מ-PDF (.pdf)</MenuItem>
-            </Menu >
 
             <Menu anchorEl={exportAnchorEl} open={Boolean(exportAnchorEl)} onClose={() => setExportAnchorEl(null)}>
                 <MenuItem onClick={() => handleExportFile('word')}><DescriptionIcon sx={{ mr: 1, fontSize: 18 }} /> ייצוא ל-Word (.docx)</MenuItem>

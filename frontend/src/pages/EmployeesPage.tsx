@@ -73,14 +73,18 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
     const filteredEmployees = React.useMemo(() => {
         if (searchQuery.length < 2) return employees;
         const q = searchQuery.toLowerCase();
-        return employees.filter(emp =>
-            emp.full_name?.toLowerCase().includes(q) ||
-            emp.email?.toLowerCase().includes(q) ||
-            emp.username?.toLowerCase().includes(q) ||
-            emp.work_phone?.includes(q) ||
-            emp.mobile_phone?.includes(q) ||
-            Object.values(emp.extra_data || {}).some(val => String(val).toLowerCase().includes(q))
-        );
+        return employees.filter(emp => {
+            const searchTargets = [
+                emp.full_name,
+                emp.email,
+                emp.username,
+                emp.work_phone,
+                emp.mobile_phone,
+                emp.position,
+                ...Object.values(emp.extra_data || {})
+            ].map(v => String(v || '').toLowerCase());
+            return searchTargets.some(target => target.includes(q));
+        });
     }, [employees, searchQuery]);
 
     useEffect(() => {
@@ -142,13 +146,39 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
     };
 
     const handleDeleteEmployee = async (employeeId: string) => {
-        if (!company || !window.confirm("האם למחוק עובד זה?")) return;
+        if (!company || !window.confirm("האם למחוק עובד это?")) return;
         try {
             await api.deleteEmployee(company.id, employeeId);
             enqueueSnackbar("עובד נמחק בהצלחה", { variant: 'success' });
             loadEmployees();
         } catch (e) {
             enqueueSnackbar("שגיאה במחיקה", { variant: 'error' });
+        }
+    };
+
+    const [selectionModel, setSelectionModel] = useState<any>({ type: 'include', ids: new Set() });
+
+    const handleBulkDelete = async () => {
+        let selectedIds: string[] = [];
+        if (selectionModel.type === 'exclude') {
+            const excludedIds = selectionModel.ids || new Set();
+            selectedIds = employees
+                .map(e => e.id)
+                .filter(id => !excludedIds.has(id));
+        } else {
+            selectedIds = Array.from(selectionModel.ids || []) as string[];
+        }
+
+        if (!company || selectedIds.length === 0) return;
+        if (!window.confirm(`האם למחוק ${selectedIds.length} עובדים?`)) return;
+        
+        try {
+            await api.bulkDeleteEmployees(company.id, selectedIds);
+            enqueueSnackbar("עובדים נמחקו בהצלחה", { variant: 'success' });
+            setSelectionModel({ type: 'include', ids: new Set() });
+            loadEmployees();
+        } catch (e) {
+            enqueueSnackbar("שגיאה במחיקה המונית", { variant: 'error' });
         }
     };
 
@@ -256,7 +286,7 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
             headerName: getLabel(field, field),
             width: 150,
             flex: 1,
-            valueGetter: (value: any, row: Employee) => row.extra_data?.[field] || ''
+            valueGetter: (_value: any, row: any) => row?.extra_data?.[field] || ''
         })),
         // Status column for terminated employees
         {
@@ -264,8 +294,10 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
             headerName: 'סטטוס',
             width: 120,
             renderCell: (params: GridRenderCellParams) => {
-                if (params.row.terminated_date) {
-                    const date = new Date(params.row.terminated_date).toLocaleDateString('he-IL');
+                const row = params.row;
+                if (!row) return null;
+                if (row.terminated_date) {
+                    const date = new Date(row.terminated_date).toLocaleDateString('he-IL');
                     return <Chip label={`פוטר - ${date}`} color="error" size="small" />;
                 }
                 return <Chip label="פעיל" color="success" size="small" />;
@@ -279,7 +311,7 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
             sortable: false,
             renderCell: (params: GridRenderCellParams) => (
                 <>
-                    {canEdit && (
+                    {canEdit && params.row && (
                         <>
                             <IconButton onClick={() => handleOpenEmployee(params.row as Employee)} color="primary">
                                 <EditIcon />
@@ -367,6 +399,26 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
                     )}
 
                     {canEdit && (
+                        <Button 
+                            variant="contained" 
+                            color="error" 
+                            startIcon={<DeleteIcon />} 
+                            onClick={handleBulkDelete}
+                            disabled={
+                                selectionModel.type === 'exclude' 
+                                    ? (employees.length - (selectionModel.ids?.size || 0) === 0)
+                                    : (!selectionModel.ids || selectionModel.ids.size === 0)
+                            }
+                        >
+                            מחק נבחרים ({
+                                selectionModel.type === 'exclude'
+                                    ? employees.length - (selectionModel.ids?.size || 0)
+                                    : (selectionModel.ids?.size || 0)
+                            })
+                        </Button>
+                    )}
+
+                    {canEdit && (
                         <Button variant="contained" startIcon={<AddIcon />} onClick={() => handleOpenEmployee()}>
                             הוסף עובד
                         </Button>
@@ -377,6 +429,11 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
                     <DataGrid
                         rows={filteredEmployees}
                         columns={columns}
+                        checkboxSelection={canEdit}
+                        onRowSelectionModelChange={(newSelectionModel: any) => {
+                            setSelectionModel(newSelectionModel);
+                        }}
+                        rowSelectionModel={selectionModel}
                         getRowClassName={(params) =>
                             params.row.terminated_date ? 'terminated-employee' : ''
                         }

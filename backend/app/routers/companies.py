@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.db.session import get_db
@@ -7,8 +7,60 @@ from app.schemas.company import CompanyCreate, CompanyRead, CompanyUpdate
 from uuid import UUID
 from app.dependencies import get_current_admin_user, get_current_privileged_user
 from app.models.user import User
+from app.utils.excel_utils import parse_company_excel
+import logging
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/companies", tags=["companies"])
+
+@router.post("/import-excel")
+async def import_companies_excel(
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_admin_user)
+):
+    """Import companies from Excel file"""
+    try:
+        content = await file.read()
+        companies_data = parse_company_excel(content)
+        
+        if not companies_data:
+            # Re-read to get headers for debugging
+            await file.seek(0)
+            import openpyxl, io
+            wb = openpyxl.load_workbook(io.BytesIO(await file.read()))
+            headers = [str(cell.value) for cell in wb.active[1] if cell.value]
+            raise HTTPException(status_code=400, detail=f"No valid companies found. Detected headers: {headers}. Required: 'name' and 'slug' (or Hebrew equivalents).")
+            
+        imported_count = 0
+        skipped_count = 0
+        
+        # Check for existing slugs to avoid duplicates
+        result = await db.execute(select(Company.slug))
+        existing_slugs = set(result.scalars().all())
+        
+        for data in companies_data:
+            if data['slug'] in existing_slugs:
+                skipped_count += 1
+                continue
+                
+            db_company = Company(**data)
+            db.add(db_company)
+            existing_slugs.add(data['slug'])
+            imported_count += 1
+            
+        await db.commit()
+        return {
+            "message": f"Successfully imported {imported_count} companies",
+            "imported": imported_count,
+            "skipped": skipped_count
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error importing companies: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")
 
 @router.post("/", response_model=CompanyRead)
 async def create_company(

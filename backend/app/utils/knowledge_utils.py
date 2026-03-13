@@ -14,6 +14,7 @@ from pypdf import PdfReader
 from bs4 import BeautifulSoup, NavigableString
 from typing import Tuple, Optional, List, Dict
 import arabic_reshaper
+import openpyxl
 from bidi.algorithm import get_display
 
 def reshape_hebrew_text(text: str) -> str:
@@ -320,6 +321,50 @@ def import_from_pdf(file_bytes: bytes, upload_dir: str = "data/uploads") -> Tupl
         import traceback
         traceback.print_exc()
         raise Exception(f"PDF Parsing error: {str(e)}")
+
+def import_from_txt(file_bytes: bytes) -> Tuple[str, str, int]:
+    """Import a plain text file and wrap in basic HTML."""
+    try:
+        content = file_bytes.decode('utf-8', errors='replace')
+        # Basic conversion: replace newlines with <p> tags
+        lines = content.split('\n')
+        html_parts = []
+        for line in lines:
+            if line.strip():
+                if re.search('[\u0590-\u05FF]', line):
+                    html_parts.append(f'<p dir="rtl" style="text-align: right;">{line.strip()}</p>')
+                else:
+                    html_parts.append(f'<p>{line.strip()}</p>')
+        
+        return "Imported Text Article", "".join(html_parts), 0
+    except Exception as e:
+        raise Exception(f"Text parsing failed: {str(e)}")
+
+def import_from_excel(file_bytes: bytes) -> Tuple[str, str, int]:
+    """
+    Import an Excel file as a single article with an HTML table.
+    """
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
+        sheet = wb.active
+        
+        html_table = '<div class="table-container"><table style="border-collapse: collapse; width: 100%;" border="1">'
+        
+        for row in sheet.iter_rows(values_only=True):
+            if not any(row): continue # Skip empty rows
+            html_table += '<tr>'
+            for cell in row:
+                val = str(cell) if cell is not None else ""
+                # Basic RTL detection for cells
+                dir_attr = 'dir="rtl" style="text-align: right; border: 1px solid #ccc; padding: 8px;"' if re.search('[\u0590-\u05FF]', val) else 'style="border: 1px solid #ccc; padding: 8px;"'
+                html_table += f'<td {dir_attr}>{val}</td>'
+            html_table += '</tr>'
+        
+        html_table += '</table></div>'
+        
+        return "Imported Excel Table", html_table, 0
+    except Exception as e:
+        raise Exception(f"Excel parsing failed: {str(e)}")
 
 def create_batch_export_zip(articles_data: List[Dict]) -> io.BytesIO:
     """

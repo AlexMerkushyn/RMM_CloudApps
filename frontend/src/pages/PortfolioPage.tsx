@@ -37,9 +37,31 @@ export const PortfolioPage = () => {
     const loadCompanies = () => api.getCompanies().then(setCompanies).catch(console.error);
 
     const filteredCompanies = useMemo(() => {
-        return companies.filter(c =>
-            c.name.toLowerCase().includes(companySearch.toLowerCase())
-        );
+        const query = companySearch.toLowerCase().trim();
+        if (!query) return companies;
+
+        return companies.filter(c => {
+            // Search in name
+            if (c.name.toLowerCase().includes(query)) return true;
+
+            // Search in portfolio data
+            const pd = c.portfolio_data;
+            if (pd) {
+                const searchInBlock = (block?: { label: string; value: string }[]) => {
+                    if (!block) return false;
+                    return block.some(item => 
+                        item.label.toLowerCase().includes(query) || 
+                        item.value.toLowerCase().includes(query)
+                    );
+                };
+
+                if (searchInBlock(pd.general)) return true;
+                if (searchInBlock(pd.services_location)) return true;
+                if (searchInBlock(pd.used_services)) return true;
+            }
+
+            return false;
+        });
     }, [companies, companySearch]);
 
     useEffect(() => {

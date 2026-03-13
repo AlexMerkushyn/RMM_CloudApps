@@ -257,14 +257,30 @@ export const api = {
     updateEmployee: (companyId: string, employeeId: string, employee: Partial<Employee>) =>
         client.put<Employee>(`/companies/${companyId}/employees/${employeeId}`, employee).then(r => r.data),
 
-    deleteEmployee: (companyId: string, employeeId: string) =>
-        client.delete(`/companies/${companyId}/employees/${employeeId}`).then(r => r.data),
+    async deleteEmployee(companyId: string, employeeId: string): Promise<void> {
+        await client.delete(`/companies/${companyId}/employees/${employeeId}`);
+    },
+
+    async bulkDeleteEmployees(companyId: string, employeeIds: string[]): Promise<void> {
+        await client.post(`/companies/${companyId}/employees/bulk-delete/`, { ids: employeeIds });
+    },
 
     importEmployees: async (companyId: string, file: File) => {
         const formData = new FormData();
         formData.append('file', file);
         const response = await client.post<{ created: number, errors: any[], message: string }>(
             `/companies/${companyId}/employees/import`,
+            formData,
+            { headers: { 'Content-Type': 'multipart/form-data' } }
+        );
+        return response.data;
+    },
+
+    importCompaniesExcel: async (file: File) => {
+        const formData = new FormData();
+        formData.append('file', file);
+        const response = await client.post<{ imported: number, skipped: number, message: string }>(
+            '/companies/import-excel',
             formData,
             { headers: { 'Content-Type': 'multipart/form-data' } }
         );
@@ -348,7 +364,7 @@ export const api = {
         link.remove();
         window.URL.revokeObjectURL(url);
     },
-    importArticle: async (companyId: string, file: File, format: 'word' | 'pdf') => {
+    importArticle: async (companyId: string, file: File, format: 'word' | 'pdf' | 'txt' | 'excel') => {
         const formData = new FormData();
         formData.append('file', file);
         const response = await client.post<KnowledgeArticle>(

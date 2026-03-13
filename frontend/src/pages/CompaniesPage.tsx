@@ -120,6 +120,13 @@ export const CompaniesPage = () => {
                         <>
                             <Button variant="outlined" color="secondary" onClick={() => setBackupOpen(true)}>גיבוי ושחזור</Button>
                             <Button variant="outlined" onClick={() => navigate('/global-smtp')}>הגדרות SMTP כלליות</Button>
+                            <Button 
+                                variant="outlined" 
+                                color="primary" 
+                                onClick={() => document.getElementById('excel-import-input')?.click()}
+                            >
+                                יבוא מאקסל
+                            </Button>
                         </>
                     )}
                     {canCreateDelete && (
@@ -130,6 +137,27 @@ export const CompaniesPage = () => {
             <div style={{ height: 600, width: '100%' }}>
                 <DataGrid rows={companies} columns={columns} />
             </div>
+
+            <input
+                type="file"
+                id="excel-import-input"
+                style={{ display: 'none' }}
+                accept=".xlsx, .xls"
+                onChange={async (e) => {
+                    if (e.target.files && e.target.files[0]) {
+                        const file = e.target.files[0];
+                        try {
+                            const res = await api.importCompaniesExcel(file);
+                            enqueueSnackbar(res.message, { variant: 'success' });
+                            load();
+                        } catch (err: any) {
+                            const errorMsg = err.response?.data?.detail || "שגיאה בייבוא מהאקסל";
+                            enqueueSnackbar(errorMsg, { variant: 'error', autoHideDuration: 6000 });
+                        }
+                        e.target.value = '';
+                    }
+                }}
+            />
 
             <Dialog open={open} onClose={() => setOpen(false)}>
                 <DialogTitle>חברה חדשה</DialogTitle>

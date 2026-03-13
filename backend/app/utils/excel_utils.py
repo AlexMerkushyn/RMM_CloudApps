@@ -133,6 +133,72 @@ def parse_domain_excel(file_content: bytes) -> List[str]:
     return list(set(urls))
 
 
+def parse_company_excel(file_content: bytes) -> List[Dict[str, Any]]:
+    """
+    Parse Excel file to a list of company dictionaries
+    
+    Args:
+        file_content: Excel file bytes
+        
+    Returns:
+        List of company dictionaries ready for database insertion
+    """
+    workbook = openpyxl.load_workbook(io.BytesIO(file_content))
+    sheet = workbook.active
+    
+    # Read headers from first row
+    headers = []
+    for cell in sheet[1]:
+        if cell.value:
+            headers.append(str(cell.value).strip())
+    
+    if not headers:
+        raise ValueError("Excel file has no headers")
+    
+    # Map common header variations to standard fields
+    header_mapping = {
+        'name': ['שם חברה', 'שם', 'name', 'company_name', 'company name', 'שם ארגון', 'ארגון'],
+        'slug': ['מזהה', 'סלאג', 'slug', 'identifier', 'id', 'מזהה (slug)', 'company slug'],
+    }
+    
+    companies = []
+    
+    # Process each row (skip header row)
+    for row in sheet.iter_rows(min_row=2, values_only=True):
+        if not any(row):  # Skip empty rows
+            continue
+            
+        company = {
+            'is_active': True,
+            'employee_settings': {},
+            'portfolio_data': {}
+        }
+        
+        # Map each cell to appropriate field
+        for col_idx, value in enumerate(row):
+            if col_idx >= len(headers) or value is None:
+                continue
+                
+            header = headers[col_idx].lower().strip()
+            
+            # Try to match to standard field
+            for field, variations in header_mapping.items():
+                match_found = False
+                for v in variations:
+                    if v.lower() in header or header in v.lower():
+                        match_found = True
+                        break
+                if match_found:
+                    company[field] = str(value).strip() if value else None
+                    break
+        
+        # Only add if name and slug are present
+        if company.get('name') and company.get('slug'):
+            companies.append(company)
+            
+    return companies
+
+
 def generate_employee_excel(employees: List[Dict[str, Any]], 
                             custom_fields: Optional[List[str]] = None,
                             labels: Optional[Dict[str, str]] = None) -> bytes:

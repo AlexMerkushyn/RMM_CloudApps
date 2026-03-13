@@ -1,6 +1,6 @@
 from pydantic import BaseModel, ConfigDict, model_validator
 from uuid import UUID
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from datetime import datetime
 
 class EmployeeBase(BaseModel):
@@ -34,3 +34,6 @@ class EmployeeRead(EmployeeBase):
     full_name: str  # Ensure full_name is always present in response
 
     model_config = ConfigDict(from_attributes=True)
+
+class EmployeeBulkDelete(BaseModel):
+    ids: List[UUID]

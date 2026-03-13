@@ -9,7 +9,7 @@ import io
 from app.db.session import get_db
 from app.models.employee import Employee
 from app.models.company import Company
-from app.schemas.employee import EmployeeCreate, EmployeeRead, EmployeeUpdate
+from app.schemas.employee import EmployeeCreate, EmployeeRead, EmployeeUpdate, EmployeeBulkDelete
 from app.utils.excel_utils import parse_employee_excel, generate_employee_excel, generate_employee_csv
 from app.dependencies import get_current_privileged_user
 from app.models.user import User
@@ -82,6 +82,21 @@ async def delete_employee(
         raise HTTPException(status_code=404, detail="Employee not found")
 
     await db.delete(employee)
+    await db.commit()
+
+@router.post("/bulk-delete/", status_code=status.HTTP_204_NO_CONTENT)
+async def bulk_delete_employees(
+    company_id: UUID,
+    bulk_data: EmployeeBulkDelete,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_privileged_user)
+):
+    from sqlalchemy import delete
+    stmt = delete(Employee).where(
+        Employee.id.in_(bulk_data.ids),
+        Employee.company_id == company_id
+    )
+    await db.execute(stmt)
     await db.commit()
 
 @router.post("/import", status_code=status.HTTP_201_CREATED)

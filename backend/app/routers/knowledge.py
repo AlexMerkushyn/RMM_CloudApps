@@ -379,8 +379,12 @@ async def import_article_endpoint(
             suggested_title, html_content, images_count = knowledge_utils.import_from_docx(content, UPLOAD_DIR)
         elif format == "pdf":
             suggested_title, html_content, images_count = knowledge_utils.import_from_pdf(content, UPLOAD_DIR)
+        elif format == "txt":
+            suggested_title, html_content, images_count = knowledge_utils.import_from_txt(content)
+        elif format == "excel":
+            suggested_title, html_content, images_count = knowledge_utils.import_from_excel(content)
         else:
-            raise HTTPException(status_code=400, detail="Invalid format. Use 'word' or 'pdf'.")
+            raise HTTPException(status_code=400, detail="Invalid format. Use 'word', 'pdf', 'txt', or 'excel'.")
             
         article_title = os.path.splitext(file.filename)[0] if file.filename else suggested_title
         
