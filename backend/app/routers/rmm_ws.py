@@ -15,34 +15,51 @@ router = APIRouter()
 
 class ConnectionManager:
     def __init__(self):
-        # Maps device_id to WebSocket
-        self.active_connections: Dict[str, WebSocket] = {}
+        # Maps device_id to Agent WebSocket
+        self.agent_connections: Dict[str, WebSocket] = {}
+        # Maps device_id to Frontend User WebSocket (Terminal)
+        self.terminal_connections: Dict[str, WebSocket] = {}
 
-    async def connect(self, device_id: str, websocket: WebSocket):
+    async def connect_agent(self, device_id: str, websocket: WebSocket):
         await websocket.accept()
-        self.active_connections[device_id] = websocket
+        self.agent_connections[device_id] = websocket
         logger.info(f"Agent {device_id} connected via WebSocket.")
 
-    def disconnect(self, device_id: str):
-        if device_id in self.active_connections:
-            del self.active_connections[device_id]
+    def disconnect_agent(self, device_id: str):
+        if device_id in self.agent_connections:
+            del self.agent_connections[device_id]
             logger.info(f"Agent {device_id} disconnected.")
 
-    async def send_command(self, device_id: str, command: dict):
-        if device_id in self.active_connections:
-            ws = self.active_connections[device_id]
-            await ws.send_json(command)
+    async def connect_terminal(self, device_id: str, websocket: WebSocket):
+        await websocket.accept()
+        self.terminal_connections[device_id] = websocket
+        logger.info(f"Frontend Terminal connected to {device_id}.")
+        # Tell agent to start shell
+        await self.send_to_agent(device_id, {"type": "start_terminal"})
+
+    def disconnect_terminal(self, device_id: str):
+        if device_id in self.terminal_connections:
+            del self.terminal_connections[device_id]
+            logger.info(f"Frontend Terminal disconnected from {device_id}.")
+
+    async def send_to_agent(self, device_id: str, payload: dict):
+        if device_id in self.agent_connections:
+            await self.agent_connections[device_id].send_json(payload)
+
+    async def send_to_terminal(self, device_id: str, data: str):
+        if device_id in self.terminal_connections:
+            await self.terminal_connections[device_id].send_text(data)
 
 manager = ConnectionManager()
+
 
 @router.websocket("/rmm/{device_id}")
 async def rmm_websocket_endpoint(websocket: WebSocket, device_id: str, db: AsyncSession = Depends(get_db)):
     """
     WebSocket endpoint for RMM Agents.
     The agent connects here after registering via HTTPS.
-    In production, Nginx handles the mTLS verification and passes headers to this endpoint.
     """
-    await manager.connect(device_id, websocket)
+    await manager.connect_agent(device_id, websocket)
     
     # Update device status to online
     result = await db.execute(select(RMMDevice).where(RMMDevice.id == device_id))
@@ -61,7 +78,6 @@ async def rmm_websocket_endpoint(websocket: WebSocket, device_id: str, db: Async
                 
                 if type_ == "telemetry":
                     metrics = data.get("metrics", {})
-                    
                     # Store telemetry in TimescaleDB
                     if device:
                         new_metric = SystemMetric(
@@ -75,18 +91,33 @@ async def rmm_websocket_endpoint(websocket: WebSocket, device_id: str, db: Async
                             bytes_recv=metrics.get("bytes_recv")
                         )
                         db.add(new_metric)
-                        
                         device.last_seen = datetime.datetime.utcnow()
                         await db.commit()
                 
-                # Handle other types like PTY output here
-                
+                elif type_ == "terminal_output":
+                    output_data = data.get("data", "")
+                    await manager.send_to_terminal(device_id, output_data)
+
             except json.JSONDecodeError:
                 logger.error("Received invalid JSON from agent")
                 
     except WebSocketDisconnect:
-        manager.disconnect(device_id)
+        manager.disconnect_agent(device_id)
         if device:
             device.status = "offline"
             device.last_seen = datetime.datetime.utcnow()
             await db.commit()
+
+@router.websocket("/rmm/{device_id}/terminal")
+async def terminal_websocket_endpoint(websocket: WebSocket, device_id: str):
+    """
+    WebSocket endpoint for Frontend UI remote terminal.
+    """
+    await manager.connect_terminal(device_id, websocket)
+    try:
+        while True:
+            # Receive raw keystrokes from xterm.js
+            data = await websocket.receive_text()
+            await manager.send_to_agent(device_id, {"type": "terminal_input", "data": data})
+    except WebSocketDisconnect:
+        manager.disconnect_terminal(device_id)
