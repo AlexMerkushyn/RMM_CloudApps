@@ -1,4 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+import os
+import shutil
+import tempfile
+import zipfile
+from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, Request
+from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 import uuid
@@ -112,3 +117,108 @@ async def get_company_devices(
     result = await db.execute(select(RMMDevice).where(RMMDevice.company_id == company_id))
     devices = result.scalars().all()
     return devices
+
+@router.get("/download-installer/{company_id}")
+async def download_installer(
+    company_id: str, 
+    background_tasks: BackgroundTasks,
+    request: Request,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Generates a pre-configured ZIP installer for a specific company.
+    Includes the agent binaries and a customized install.bat.
+    """
+    from app.models.company import Company
+    res = await db.execute(select(Company).where(Company.id == company_id))
+    company = res.scalar_one_or_none()
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    
+    token = create_rmm_installation_token(company_id=str(company.id), company_name=company.name)
+    
+    # 2. Paths
+    template_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "static", "rmm_template")
+    
+    # 3. Create temporary ZIP
+    temp_dir = tempfile.mkdtemp()
+    zip_filename = f"rmm_installer_{company_id}.zip"
+    zip_path = os.path.join(temp_dir, zip_filename)
+    
+    # Dynamically get server address from request
+    server_addr = str(request.base_url).rstrip('/')
+    
+    try:
+        with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as rmm_zip:
+            # Add template files if they exist
+            if os.path.exists(template_dir):
+                for root, dirs, files in os.walk(template_dir):
+                    for file in files:
+                        file_path = os.path.join(root, file)
+                        arcname = os.path.relpath(file_path, template_dir)
+                        rmm_zip.write(file_path, arcname)
+            
+            # Create customized install_preconfigured.bat
+            bat_content = f"""@echo off
+setlocal
+echo ==========================================
+echo    RMM Agent Auto-Installer
+echo ==========================================
+
+:: PRE-CONFIGURED SETTINGS
+set "SERVER_URL={server_addr}"
+set "INSTALL_TOKEN={token}"
+set "INSTALL_DIR=C:\\Program Files\\RMM_Agent"
+
+:: Request Admin Privileges
+net session >nul 2>&1
+if %errorLevel% NEQ 0 (
+    echo Requesting Administrator privileges...
+    powershell -Command "Start-Process '%~dpnx0' -Verb RunAs"
+    exit /b
+)
+
+echo Installing for %SERVER_URL%...
+mkdir "%INSTALL_DIR%" 2>nul
+mkdir "%INSTALL_DIR%\\app_A" 2>nul
+mkdir "%INSTALL_DIR%\\app_B" 2>nul
+mkdir "%INSTALL_DIR%\\certs" 2>nul
+
+echo app_A > "%INSTALL_DIR%\\active_partition.txt"
+
+echo Copying binaries...
+:: Assuming the ZIP contains rmm_agent and watchdog folders
+if exist "rmm_agent" (
+    xcopy /y /e /i "rmm_agent\\*" "%INSTALL_DIR%\\app_A\\"
+)
+if exist "watchdog" (
+    xcopy /y /e /i "watchdog\\*" "%INSTALL_DIR%\\app_A\\"
+)
+
+echo Registering service...
+:: Fallback to Scheduled Task
+schtasks /create /f /tn "RMMAgentService" /ru "SYSTEM" /tr "'%INSTALL_DIR%\\app_A\\rmm_agent.exe' --server '%SERVER_URL%' --token '%INSTALL_TOKEN%'" /sc onstart
+
+echo Starting service...
+schtasks /run /tn "RMMAgentService"
+
+echo.
+echo ==========================================
+echo RMM Agent Installed successfully!
+echo ==========================================
+pause
+"""
+            rmm_zip.writestr("install_preconfigured.bat", bat_content)
+
+        background_tasks.add_task(shutil.rmtree, temp_dir)
+        
+        return FileResponse(
+            path=zip_path,
+            filename=zip_filename,
+            media_type='application/zip'
+        )
+        
+    except Exception as e:
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+        raise HTTPException(status_code=500, detail=str(e))

@@ -5,6 +5,8 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import DesktopWindowsIcon from '@mui/icons-material/DesktopWindows';
 import TerminalIcon from '@mui/icons-material/Terminal';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import GetAppIcon from '@mui/icons-material/GetApp';
+import AddIcon from '@mui/icons-material/Add';
 import { api } from '../../api/client';
 import { useSnackbar } from 'notistack';
 import { DeviceModal } from './DeviceModal';
@@ -28,10 +30,14 @@ export const RmmDashboard: React.FC<RmmDashboardProps> = ({ companyId }) => {
             const data = await api.getRmmDevices(companyId);
             setDevices(data);
         } catch (error) {
-            enqueueSnackbar('שגיאה בטעינת מכשירים', { variant: 'error' });
+            enqueueSnackbar('שגיאה в טעינת מכשירים', { variant: 'error' });
         } finally {
             setLoading(false);
         }
+    };
+
+    const handleDownloadInstaller = () => {
+        window.open(`/api/rmm/download-installer/${companyId}`, '_blank');
     };
 
     useEffect(() => {
@@ -100,13 +106,24 @@ export const RmmDashboard: React.FC<RmmDashboardProps> = ({ companyId }) => {
     return (
         <Box p={2} height="100%" display="flex" flexDirection="column">
             <Box display="flex" justifyContent="space-between" alignItems="center" mb={2}>
-                <Typography variant="h6">ניהול התקני קצה (RMM)</Typography>
-                <Box>
+                <Typography variant="h5">ניהול מכשירי RMM</Typography>
+                <Box sx={{ display: 'flex', gap: 2 }}>
                     <IconButton onClick={loadDevices} sx={{ mr: 1 }}>
                         <RefreshIcon />
                     </IconButton>
-                    <Button variant="contained" onClick={handleGenerateToken}>
-                        + הוסף מכשיר
+                    <Button 
+                        variant="outlined" 
+                        startIcon={<GetAppIcon />}
+                        onClick={handleDownloadInstaller}
+                    >
+                        הורד אינסטלר מוגדר מראש
+                    </Button>
+                    <Button 
+                        variant="contained" 
+                        startIcon={<AddIcon />} 
+                        onClick={handleGenerateToken}
+                    >
+                        הוסף מכשיר חדש
                     </Button>
                 </Box>
             </Box>
