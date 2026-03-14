@@ -44,8 +44,10 @@ app.include_router(domain_recipients.router, prefix="/api")
 app.include_router(network_topology.router, prefix="/api/topology", tags=["topology"])
 app.include_router(infrastructure_diagram.router, prefix="/api/infra-diagrams", tags=["infrastructure-diagrams"])
 
-from app.routers import backup
+from app.routers import backup, rmm, rmm_ws
 app.include_router(backup.router, prefix="/api")
+app.include_router(rmm.router, prefix="/api/rmm", tags=["RMM"])
+app.include_router(rmm_ws.router, prefix="/api/ws", tags=["RMM-WS"])
 
 @app.get("/")
 async def root():

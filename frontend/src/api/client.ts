@@ -555,4 +555,11 @@ export const api = {
 
     deleteDiagram: (diagramId: string) =>
         client.delete(`/infra-diagrams/${diagramId}`).then(r => r.data),
+
+    // RMM
+    generateRmmInstallToken: (companyId: string) =>
+        client.post<{ install_token: string, expires_in_hours: number }>(`/rmm/install-token/${companyId}`).then(r => r.data),
+        
+    getRmmDevices: (companyId: string) =>
+        client.get<any[]>(`/rmm/company/${companyId}/devices`).then(r => r.data),
 };

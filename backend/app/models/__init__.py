@@ -16,3 +16,4 @@ from .domain_notification_log import DomainNotificationLog
 from .network_topology import NetworkTopology, NetworkDevice, NetworkLink
 from .infrastructure_diagram import InfrastructureDiagram
 from .system_settings import SystemSettings
+from .rmm import RMMDevice, SystemMetric

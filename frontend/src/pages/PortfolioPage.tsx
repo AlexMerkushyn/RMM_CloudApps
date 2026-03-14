@@ -14,6 +14,7 @@ import TopologyMap from '../components/Topology/TopologyMap';
 import { DiagramList } from '../components/InfraDiagram/DiagramList';
 import InfraDiagramEditor from '../components/InfraDiagram/InfraDiagramEditor';
 import { DiagramListItem } from '../types/diagram';
+import { RmmDashboard } from '../components/Rmm/RmmDashboard';
 
 export const PortfolioPage = () => {
     const { id } = useParams<{ id: string }>();
@@ -82,15 +83,17 @@ export const PortfolioPage = () => {
     let currentTab = 0;
     if (location.pathname.includes('/employees')) currentTab = 1;
     else if (location.pathname.includes('/kb')) currentTab = 2;
-    else if (location.pathname.includes('/topology')) currentTab = 3;
-    else if (location.pathname.includes('/diagram')) currentTab = 4;
+    else if (location.pathname.includes('/rmm')) currentTab = 3;
+    else if (location.pathname.includes('/topology')) currentTab = 4;
+    else if (location.pathname.includes('/diagram')) currentTab = 5;
 
     const handleTabChange = (event: React.SyntheticEvent, newValue: number) => {
         if (!id) return;
         if (newValue === 0) navigate(`/portfolio/${id}/home`);
         else if (newValue === 1) navigate(`/portfolio/${id}/employees`);
         else if (newValue === 2) navigate(`/portfolio/${id}/kb`);
-        else if (newValue === 3) navigate(`/portfolio/${id}/topology`);
+        else if (newValue === 3) navigate(`/portfolio/${id}/rmm`);
+        else if (newValue === 4) navigate(`/portfolio/${id}/topology`);
         else {
             // Reset diagram view when switching to diagram tab
             setActiveDiagram(null);
@@ -107,7 +110,7 @@ export const PortfolioPage = () => {
 
     // Auto-collapse sidebar when switching to Knowledge Base or Employees
     useEffect(() => {
-        if (location.pathname.includes('/kb') || location.pathname.includes('/employees') || location.pathname.includes('/home') || location.pathname.includes('/topology') || location.pathname.includes('/diagram')) {
+        if (location.pathname.includes('/kb') || location.pathname.includes('/employees') || location.pathname.includes('/home') || location.pathname.includes('/topology') || location.pathname.includes('/diagram') || location.pathname.includes('/rmm')) {
             setSidebarOpen(false);
         } else {
             setSidebarOpen(true);
@@ -201,9 +204,10 @@ export const PortfolioPage = () => {
                                 <Tab label="בית" />
                                 <Tab label="עובדים" />
                                 <Tab label="מאגר מידע" />
+                                <Tab label="RMM" />
                                 <Tab label="מפת רשת" />
                                 <Tab label="דיאגרמה" onClick={() => {
-                                    if (currentTab === 4) {
+                                    if (currentTab === 5) {
                                         setActiveDiagram(null);
                                         setDiagramListKey(k => k + 1);
                                         navigate(`/portfolio/${id}/diagram`);
@@ -216,14 +220,15 @@ export const PortfolioPage = () => {
                                 {currentTab === 0 && <CompanyHome company={companies.find(c => c.id === id)} onUpdate={loadCompanies} />}
                                 {currentTab === 1 && <EmployeesPage company={companies.find(c => c.id === id)} onCompanyUpdate={loadCompanies} />}
                                 {currentTab === 2 && <KnowledgeBasePage company={companies.find(c => c.id === id)} />}
-                                {currentTab === 3 && (
+                                {currentTab === 3 && <RmmDashboard companyId={id} />}
+                                {currentTab === 4 && (
                                     <Box flex={1} height="100%">
                                         <ReactFlowProvider>
                                             <TopologyMap key={topologyKey} companyId={id} />
                                         </ReactFlowProvider>
                                     </Box>
                                 )}
-                                {currentTab === 4 && (
+                                {currentTab === 5 && (
                                     <Box flex={1} height="100%" display="flex" flexDirection="column" overflow="auto">
                                         {activeDiagram ? (
                                             <ReactFlowProvider>

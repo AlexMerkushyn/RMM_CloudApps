@@ -62,6 +62,7 @@ function App() {
                     <Route path="/portfolio/:id/home" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
                     <Route path="/portfolio/:id/employees" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
                     <Route path="/portfolio/:id/kb" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
+                    <Route path="/portfolio/:id/rmm" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
                     <Route path="/portfolio/:id/topology" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
                     <Route path="/portfolio/:id/diagram" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
 
