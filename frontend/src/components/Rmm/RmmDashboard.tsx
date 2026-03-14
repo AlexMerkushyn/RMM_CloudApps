@@ -7,7 +7,7 @@ import TerminalIcon from '@mui/icons-material/Terminal';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import { api } from '../../api/client';
 import { useSnackbar } from 'notistack';
-import { TerminalModal } from './TerminalModal';
+import { DeviceModal } from './DeviceModal';
 
 interface RmmDashboardProps {
     companyId: string;
@@ -157,7 +157,7 @@ export const RmmDashboard: React.FC<RmmDashboardProps> = ({ companyId }) => {
                 </DialogActions>
             </Dialog>
 
-            <TerminalModal 
+            <DeviceModal 
                 open={terminalOpen} 
                 onClose={() => setTerminalOpen(false)} 
                 deviceId={selectedDevice?.id || ''} 

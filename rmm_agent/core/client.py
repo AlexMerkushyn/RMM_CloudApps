@@ -145,6 +145,28 @@ class AgentClient:
                 updater = OTAUpdater(os.path.abspath(__file__))
                 asyncio.create_task(updater.update(url, signature))
                 
+            elif msg_type == "get_software":
+                from .software import get_installed_software
+                logger.info("Collecting software inventory...")
+                software = get_installed_software()
+                await ws.send(json.dumps({
+                    "device_id": self.device_id,
+                    "type": "software_inventory",
+                    "data": software
+                }))
+
+            elif msg_type == "check_updates":
+                from .patches import get_missing_patches
+                logger.info("Checking for Windows updates...")
+                # Run sync COM call in executor to avoid blocking the event loop
+                loop = asyncio.get_running_loop()
+                updates = await loop.run_in_executor(None, get_missing_patches)
+                await ws.send(json.dumps({
+                    "device_id": self.device_id,
+                    "type": "missing_patches",
+                    "data": updates
+                }))
+
             elif msg_type == "command":
                 logger.info(f"Received command: {data}")
                 # TODO: Implement background execution

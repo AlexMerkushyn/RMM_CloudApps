@@ -19,6 +19,8 @@ class ConnectionManager:
         self.agent_connections: Dict[str, WebSocket] = {}
         # Maps device_id to Frontend User WebSocket (Terminal)
         self.terminal_connections: Dict[str, WebSocket] = {}
+        # Maps device_id to Frontend User WebSockets (UI/Data)
+        self.ui_connections: Dict[str, list[WebSocket]] = {}
 
     async def connect_agent(self, device_id: str, websocket: WebSocket):
         await websocket.accept()
@@ -42,6 +44,17 @@ class ConnectionManager:
             del self.terminal_connections[device_id]
             logger.info(f"Frontend Terminal disconnected from {device_id}.")
 
+    async def connect_ui(self, device_id: str, websocket: WebSocket):
+        await websocket.accept()
+        if device_id not in self.ui_connections:
+            self.ui_connections[device_id] = []
+        self.ui_connections[device_id].append(websocket)
+        logger.info(f"UI connected to {device_id}.")
+
+    def disconnect_ui(self, device_id: str, websocket: WebSocket):
+        if device_id in self.ui_connections and websocket in self.ui_connections[device_id]:
+            self.ui_connections[device_id].remove(websocket)
+
     async def send_to_agent(self, device_id: str, payload: dict):
         if device_id in self.agent_connections:
             await self.agent_connections[device_id].send_json(payload)
@@ -49,6 +62,11 @@ class ConnectionManager:
     async def send_to_terminal(self, device_id: str, data: str):
         if device_id in self.terminal_connections:
             await self.terminal_connections[device_id].send_text(data)
+
+    async def send_to_ui(self, device_id: str, payload: dict):
+        if device_id in self.ui_connections:
+            for ws in self.ui_connections[device_id]:
+                await ws.send_json(payload)
 
 manager = ConnectionManager()
 
@@ -98,6 +116,9 @@ async def rmm_websocket_endpoint(websocket: WebSocket, device_id: str, db: Async
                     output_data = data.get("data", "")
                     await manager.send_to_terminal(device_id, output_data)
 
+                elif type_ in ("software_inventory", "missing_patches"):
+                    await manager.send_to_ui(device_id, data)
+
             except json.JSONDecodeError:
                 logger.error("Received invalid JSON from agent")
                 
@@ -121,3 +142,17 @@ async def terminal_websocket_endpoint(websocket: WebSocket, device_id: str):
             await manager.send_to_agent(device_id, {"type": "terminal_input", "data": data})
     except WebSocketDisconnect:
         manager.disconnect_terminal(device_id)
+
+@router.websocket("/rmm/{device_id}/ui")
+async def ui_websocket_endpoint(websocket: WebSocket, device_id: str):
+    """
+    WebSocket endpoint for Frontend UI remote dashboard (software, patches, commands).
+    """
+    await manager.connect_ui(device_id, websocket)
+    try:
+        while True:
+            # Receive commands from UI and send to agent
+            data = await websocket.receive_json()
+            await manager.send_to_agent(device_id, data)
+    except WebSocketDisconnect:
+        manager.disconnect_ui(device_id, websocket)
