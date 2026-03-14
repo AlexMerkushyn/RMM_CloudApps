@@ -7,6 +7,7 @@ import TerminalIcon from '@mui/icons-material/Terminal';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import { api } from '../../api/client';
 import { useSnackbar } from 'notistack';
+import { TerminalModal } from './TerminalModal';
 
 interface RmmDashboardProps {
     companyId: string;
@@ -17,14 +18,15 @@ export const RmmDashboard: React.FC<RmmDashboardProps> = ({ companyId }) => {
     const [loading, setLoading] = useState(false);
     const [tokenDialogOpen, setTokenDialogOpen] = useState(false);
     const [installCommand, setInstallCommand] = useState('');
+    const [terminalOpen, setTerminalOpen] = useState(false);
+    const [selectedDevice, setSelectedDevice] = useState<{ id: string, name: string } | null>(null);
     const { enqueueSnackbar } = useSnackbar();
 
     const loadDevices = async () => {
         setLoading(true);
         try {
-            // TODO: implement API for fetching company devices
-            // const data = await api.getRmmDevices(companyId);
-            // setDevices(data);
+            const data = await api.getRmmDevices(companyId);
+            setDevices(data);
         } catch (error) {
             enqueueSnackbar('שגיאה בטעינת מכשירים', { variant: 'error' });
         } finally {
@@ -79,7 +81,8 @@ export const RmmDashboard: React.FC<RmmDashboardProps> = ({ companyId }) => {
                 <Box>
                     <Tooltip title="Terminal">
                         <IconButton size="small" onClick={() => {
-                            // TODO: Open terminal dialog or page
+                            setSelectedDevice({ id: params.row.id || params.row.device_id, name: params.row.hostname });
+                            setTerminalOpen(true);
                         }}>
                             <TerminalIcon fontSize="small" />
                         </IconButton>
@@ -153,6 +156,13 @@ export const RmmDashboard: React.FC<RmmDashboardProps> = ({ companyId }) => {
                     <Button onClick={() => setTokenDialogOpen(false)}>סגור</Button>
                 </DialogActions>
             </Dialog>
+
+            <TerminalModal 
+                open={terminalOpen} 
+                onClose={() => setTerminalOpen(false)} 
+                deviceId={selectedDevice?.id || ''} 
+                deviceName={selectedDevice?.name || ''} 
+            />
         </Box>
     );
 };

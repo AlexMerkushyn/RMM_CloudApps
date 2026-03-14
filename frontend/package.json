@@ -41,6 +41,8 @@
     "react-select": "^5.10.2",
     "stylis": "^4.3.6",
     "stylis-plugin-rtl": "^2.1.1",
+    "xterm": "^5.3.0",
+    "xterm-addon-fit": "^0.8.0",
     "yet-another-react-lightbox": "^3.28.0"
   },
   "devDependencies": {

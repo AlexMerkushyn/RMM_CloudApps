@@ -7,6 +7,7 @@ import os
 
 from .crypto import generate_csr, save_certificates, get_ssl_context
 from .telemetry import get_system_info, get_telemetry
+from .pty_handler import PTYHandler
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +16,7 @@ class AgentClient:
         self.server_url = server_url.rstrip("/")
         self.install_token = install_token
         self.device_id = None
+        self.pty = None
         
         # Load ID if exists
         self.id_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "certs", "device_id.txt")
@@ -83,6 +85,8 @@ class AgentClient:
                 async with websockets.connect(ws_url, ssl=ssl_context) as ws:
                     logger.info("Connected to Server WebSocket.")
                     
+                    self.pty = PTYHandler(ws, self.device_id)
+                    
                     # Start telemetry sender task
                     telemetry_task = asyncio.create_task(self._send_telemetry(ws))
                     
@@ -93,6 +97,8 @@ class AgentClient:
                         logger.warning("WebSocket connection closed by server.")
                     finally:
                         telemetry_task.cancel()
+                        if self.pty:
+                            await self.pty.stop()
             except Exception as e:
                 logger.error(f"Connection error: {e}")
             
@@ -119,8 +125,28 @@ class AgentClient:
         """Handles commands sent from the server."""
         try:
             data = json.loads(message)
-            if data.get("type") == "command":
+            msg_type = data.get("type")
+            
+            if msg_type == "start_terminal":
+                logger.info("Starting terminal session...")
+                if self.pty:
+                    await self.pty.start()
+                    
+            elif msg_type == "terminal_input":
+                input_data = data.get("data", "")
+                if self.pty:
+                    await self.pty.write(input_data)
+                    
+            elif msg_type == "ota_update":
+                url = data.get("url")
+                signature = data.get("signature")
+                logger.info(f"Received OTA update signal. URL: {url}")
+                from .updater import OTAUpdater
+                updater = OTAUpdater(os.path.abspath(__file__))
+                asyncio.create_task(updater.update(url, signature))
+                
+            elif msg_type == "command":
                 logger.info(f"Received command: {data}")
-                # TODO: Implement PTY/shell command execution
+                # TODO: Implement background execution
         except Exception as e:
             logger.error(f"Error handling message: {e}")
