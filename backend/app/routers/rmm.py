@@ -2,6 +2,7 @@ import os
 import shutil
 import tempfile
 import zipfile
+import json
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks, Request
 from fastapi.responses import FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -145,29 +146,51 @@ async def download_installer(
     zip_filename = f"rmm_installer_{company_id}.zip"
     zip_path = os.path.join(temp_dir, zip_filename)
     
-    # Dynamically get server address from request
-    server_addr = str(request.base_url).rstrip('/')
+    # Dynamically get server address from request and convert to WS/WSS
+    base_url = str(request.base_url).rstrip('/')
+    server_addr = base_url.replace('https://', 'wss://').replace('http://', 'ws://')
+    
+    # If it was just an IP or localhost without scheme, default to ws://
+    if not server_addr.startswith('ws'):
+        server_addr = f"ws://{server_addr}"
     
     try:
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as rmm_zip:
             # Add template files if they exist
+            files_added = []
             if os.path.exists(template_dir):
                 for root, dirs, files in os.walk(template_dir):
                     for file in files:
                         file_path = os.path.join(root, file)
                         arcname = os.path.relpath(file_path, template_dir)
                         rmm_zip.write(file_path, arcname)
+                        files_added.append(arcname)
             
             # Create customized install_preconfigured.bat
+            # 1. config.json
+            config_data = {
+                "server_url": server_addr,
+                "install_token": token
+            }
+            rmm_zip.writestr("config.json", json.dumps(config_data, indent=4))
+
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.info(f"Generated ZIP for company {company_id}. Added {len(files_added)} files from template. Binary present: {'rmm_agent/rmm_agent.exe' in files_added}")
+
+            # 2. install_preconfigured.bat
+            # Check if rmm_agent.exe was actually added to the zip
+            has_binaries = any("rmm_agent.exe" in f for f in files_added) or os.path.exists(os.path.join(template_dir, "rmm_agent", "rmm_agent.exe"))
+            
             bat_content = f"""@echo off
-setlocal
+setlocal enabledelayedexpansion
 echo ==========================================
 echo    RMM Agent Auto-Installer
 echo ==========================================
 
-:: PRE-CONFIGURED SETTINGS
-set "SERVER_URL={server_addr}"
-set "INSTALL_TOKEN={token}"
+:: Crucial: Change to the directory where the script is located
+cd /d "%~dp0"
+
 set "INSTALL_DIR=C:\\Program Files\\RMM_Agent"
 
 :: Request Admin Privileges
@@ -178,7 +201,14 @@ if %errorLevel% NEQ 0 (
     exit /b
 )
 
-echo Installing for %SERVER_URL%...
+echo.
+echo [1/4] Stopping existing services...
+schtasks /stop /tn "RMMAgentService" >nul 2>&1
+taskkill /f /im rmm_agent.exe >nul 2>&1
+taskkill /f /im watchdog.exe >nul 2>&1
+timeout /t 2 /nobreak >nul
+
+echo [2/4] Preparing directories...
 mkdir "%INSTALL_DIR%" 2>nul
 mkdir "%INSTALL_DIR%\\app_A" 2>nul
 mkdir "%INSTALL_DIR%\\app_B" 2>nul
@@ -186,25 +216,32 @@ mkdir "%INSTALL_DIR%\\certs" 2>nul
 
 echo app_A > "%INSTALL_DIR%\\active_partition.txt"
 
-echo Copying binaries...
-:: Assuming the ZIP contains rmm_agent and watchdog folders
-if exist "rmm_agent" (
-    xcopy /y /e /i "rmm_agent\\*" "%INSTALL_DIR%\\app_A\\"
-)
-if exist "watchdog" (
-    xcopy /y /e /i "watchdog\\*" "%INSTALL_DIR%\\app_A\\"
+echo [3/4] Copying binaries and configuration...
+:: Safety check for binaries using absolute paths relative to script
+if not exist "%~dp0rmm_agent\\rmm_agent.exe" (
+    echo [ERROR] Binaries missing in archive! 
+    echo Please make sure you EXTRATED the ZIP file completely before running this script.
+    echo Expected: %~dp0rmm_agent\\rmm_agent.exe
+    pause
+    exit /b
 )
 
-echo Registering service...
-:: Fallback to Scheduled Task
-schtasks /create /f /tn "RMMAgentService" /ru "SYSTEM" /tr "'%INSTALL_DIR%\\app_A\\rmm_agent.exe' --server '%SERVER_URL%' --token '%INSTALL_TOKEN%'" /sc onstart
+xcopy /y /e /i "%~dp0rmm_agent\\*" "%INSTALL_DIR%\\app_A\\" >nul
+xcopy /y /e /i "%~dp0watchdog\\*" "%INSTALL_DIR%\\app_A\\" >nul
+copy /y "%~dp0config.json" "%INSTALL_DIR%\\app_A\\" >nul
 
-echo Starting service...
+echo [4/4] Registering and starting service...
+schtasks /create /f /tn "RMMAgentService" /ru "SYSTEM" /tr "'%INSTALL_DIR%\\app_A\\rmm_agent.exe'" /sc onstart
 schtasks /run /tn "RMMAgentService"
 
 echo.
 echo ==========================================
 echo RMM Agent Installed successfully!
+echo.
+echo Verification:
+echo 1. Check Task Scheduler for 'RMMAgentService' (should be Running).
+echo 2. Wait 30 seconds and check the RMM Dashboard on the portal.
+echo 3. Logs are located at: %INSTALL_DIR%\\app_A\\agent.log
 echo ==========================================
 pause
 """

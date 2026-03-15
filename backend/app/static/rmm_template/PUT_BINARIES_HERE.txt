@@ -1,0 +1,21 @@
+# Инструкция по наполнению шаблона инсталлятора
+
+Для того чтобы кнопка «Скачать инсталлятор» на сайте выдавала работающий агент, вам необходимо загрузить скомпилированные файлы агента в этот каталог на сервере.
+
+## Что нужно сделать:
+1. Соберите агент на Windows (используя `python build.py` в папке `rmm_agent`).
+2. После сборки у вас появится папка `dist`.
+3. Скопируйте содержимое `dist/rmm_agent/*` в `/home/alex/Project/serviceSupport/backend/app/static/rmm_template/rmm_agent/` на сервере.
+4. Скопируйте содержимое `dist/watchdog/*` в `/home/alex/Project/serviceSupport/backend/app/static/rmm_template/watchdog/` на сервере.
+
+## Структура должна быть такой:
+rmm_template/
+  rmm_agent/
+    rmm_agent.exe  <-- САМЫЙ ВАЖНЫЙ ФАЙЛ
+    ... (другие .pyd и .dll файлы)
+  watchdog/
+    watchdog.exe
+    ...
+  PUT_BINARIES_HERE.txt (этот файл)
+
+Если в этих папках пусто, инсталлятор будет скачиваться без самого агента, и установка не произойдет.
