@@ -54,18 +54,33 @@ class OTAUpdater:
             # 4. Start watchdog and exit current process
             logger.info("Update extracted. Starting watchdog for partition swap...")
             
-            watchdog_script = os.path.join(self.base_dir, "watchdog.py")
-            if not os.path.exists(watchdog_script):
-                logger.error("Watchdog script not found. Cannot swap partitions.")
-                return False
+            is_frozen = getattr(sys, 'frozen', False)
+            if is_frozen:
+                watchdog_bin = os.path.join(self.base_dir, "watchdog.exe")
+                if not os.path.exists(watchdog_bin):
+                    logger.error(f"Watchdog binary not found at {watchdog_bin}. Cannot swap partitions.")
+                    return False
                 
-            subprocess.Popen([
-                sys.executable, 
-                watchdog_script, 
-                self.current_partition, 
-                self.next_partition,
-                str(os.getpid())
-            ], close_fds=True)
+                logger.info(f"Launching watchdog binary: {watchdog_bin}")
+                subprocess.Popen([
+                    watchdog_bin,
+                    self.current_partition,
+                    self.next_partition,
+                    str(os.getpid())
+                ], close_fds=True, creationflags=subprocess.CREATE_NEW_CONSOLE if sys.platform == "win32" else 0)
+            else:
+                watchdog_script = os.path.join(self.base_dir, "watchdog.py")
+                if not os.path.exists(watchdog_script):
+                    logger.error(f"Watchdog script not found. Cannot swap partitions.")
+                    return False
+                    
+                subprocess.Popen([
+                    sys.executable, 
+                    watchdog_script, 
+                    self.current_partition, 
+                    self.next_partition,
+                    str(os.getpid())
+                ], close_fds=True)
             
             sys.exit(0)
 

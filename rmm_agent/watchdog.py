@@ -62,12 +62,25 @@ def main():
             logger.error(f"Failed to kill old agent: {e}")
 
     # Start new partition
-    new_agent_script = os.path.join(base_dir, new_partition, "agent.py")
-    logger.info(f"Starting new agent from {new_agent_script}...")
+    is_frozen = getattr(sys, 'frozen', False)
+    if is_frozen:
+        new_agent_bin = os.path.join(base_dir, new_partition, "rmm_agent.exe")
+        logger.info(f"Starting new agent binary from {new_agent_bin}...")
+        try:
+            new_process = subprocess.Popen([new_agent_bin], creationflags=subprocess.CREATE_NEW_CONSOLE if sys.platform == "win32" else 0)
+        except Exception as e:
+            logger.error(f"Failed to start new agent binary: {e}")
+            # Rollback logic
+            old_agent_bin = os.path.join(base_dir, old_partition, "rmm_agent.exe")
+            logger.info(f"Starting old agent binary from {old_agent_bin}...")
+            subprocess.Popen([old_agent_bin], creationflags=subprocess.CREATE_NEW_CONSOLE if sys.platform == "win32" else 0)
+            sys.exit(1)
+    else:
+        new_agent_script = os.path.join(base_dir, new_partition, "agent.py")
+        logger.info(f"Starting new agent script from {new_agent_script}...")
+        new_process = subprocess.Popen([sys.executable, new_agent_script])
     
     try:
-        new_process = subprocess.Popen([sys.executable, new_agent_script])
-        
         # Wait 15 seconds to see if it crashes (e.g. syntax error or immediate failure)
         time.sleep(15)
         
@@ -76,10 +89,14 @@ def main():
             exit_code = new_process.returncode
             logger.error(f"New agent crashed with exit code {exit_code}. Initiating ROLLBACK.")
             
-            # Rollback to old
-            old_agent_script = os.path.join(base_dir, old_partition, "agent.py")
-            logger.info(f"Starting old agent from {old_agent_script}...")
-            subprocess.Popen([sys.executable, old_agent_script])
+            if is_frozen:
+                old_agent_bin = os.path.join(base_dir, old_partition, "rmm_agent.exe")
+                logger.info(f"Rolling back to old agent binary: {old_agent_bin}...")
+                subprocess.Popen([old_agent_bin], creationflags=subprocess.CREATE_NEW_CONSOLE if sys.platform == "win32" else 0)
+            else:
+                old_agent_script = os.path.join(base_dir, old_partition, "agent.py")
+                logger.info(f"Rolling back to old agent script: {old_agent_script}...")
+                subprocess.Popen([sys.executable, old_agent_script])
             sys.exit(1)
             
         else:

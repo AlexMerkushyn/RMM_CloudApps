@@ -182,8 +182,28 @@ export const DeviceModal: React.FC<DeviceModalProps> = ({ open, onClose, deviceI
             }}
         >
             <DialogTitle sx={{ m: 0, p: 2, display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #333' }}>
-                <Box>
-                    {deviceName} {uiConnected ? '(מחובר)' : '(מנותק)'}
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                    <Box>
+                        {deviceName} {uiConnected ? '(מחובר)' : '(מנותק)'}
+                    </Box>
+                    <Button 
+                        size="small" 
+                        variant="outlined" 
+                        color="primary" 
+                        disabled={!uiConnected}
+                        onClick={async () => {
+                            if (window.confirm('האם אתה בטוח שברצונך לעדכן את הסוכן? הוא יתנתק לכמה שניות.')) {
+                                try {
+                                    await fetch(`/api/rmm/device/${deviceId}/trigger-update`, { method: 'POST' });
+                                    alert('עדכון נשלח לסוכן.');
+                                } catch (e) {
+                                    alert('שגיאה בשליחת עדכון.');
+                                }
+                            }
+                        }}
+                    >
+                        עדכן סוכן (Update)
+                    </Button>
                 </Box>
                 <IconButton aria-label="close" onClick={onClose} sx={{ color: 'grey.500' }}>
                     <CloseIcon />

@@ -70,12 +70,14 @@ class AgentClient:
             return
 
         ws_url = f"{self.server_url}/api/ws/rmm/{self.device_id}"
-        ssl_context = get_ssl_context()
-        if not ssl_context:
-            # If server is using ws:// (local dev without SSL but CA installed), we bypass ssl context
-            if ws_url.startswith("ws://"):
-                ssl_context = None
-            else:
+        
+        # Determine SSL context based on URL scheme
+        if ws_url.startswith("ws://"):
+            ssl_context = None
+            logger.info("Using plain WebSocket (ws://) without SSL context.")
+        else:
+            ssl_context = get_ssl_context()
+            if not ssl_context:
                 logger.error("SSL context is missing but wss:// requested.")
                 return
 

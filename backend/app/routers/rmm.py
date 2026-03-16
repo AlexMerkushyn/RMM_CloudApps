@@ -119,6 +119,26 @@ async def get_company_devices(
     devices = result.scalars().all()
     return devices
 
+@router.post("/device/{device_id}/trigger-update")
+async def trigger_agent_update(device_id: str):
+    """
+    Sends a signal to the agent to perform an OTA update.
+    The agent will download the latest binary from the server and swap partitions.
+    """
+    from .rmm_ws import manager
+    
+    # In a real scenario, this URL would point to a specific version or latest.zip
+    # For now, we point to the master template ZIP on the server
+    update_url = "http://getupway.com/static/rmm_template/rmm_agent.zip"
+    
+    await manager.send_to_agent(device_id, {
+        "type": "ota_update",
+        "url": update_url,
+        "signature": "dev_mode_bypass"
+    })
+    
+    return {"status": "success", "message": "Update signal sent to agent"}
+
 @router.get("/download-installer/{company_id}")
 async def download_installer(
     company_id: str, 
