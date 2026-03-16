@@ -1,18 +1,22 @@
 import psutil
 import socket
 import platform
+import uuid
 
 # Precalculate network stats for delta
 _last_net_io = psutil.net_io_counters()
 
 def get_system_info():
     """Information gathered only once at startup."""
+    # Get MAC address using uuid
+    mac_num = uuid.getnode()
+    mac_address = ':'.join(['{:02x}'.format((mac_num >> i) & 0xff) for i in range(0, 8*6, 8)][::-1])
+    
     return {
         "hostname": socket.gethostname(),
         "os_info": f"{platform.system()} {platform.release()} ({platform.version()})",
         "ip_address": socket.gethostbyname(socket.gethostname()),
-        # Fallback to empty mac address if getting node fails
-        "mac_address": ":".join(["{:02x}".format((platform.node() >> elements) & 0xff) for elements in range(0,2*6,2)][::-1]) if hasattr(platform, 'node') else ""
+        "mac_address": mac_address
     }
 
 def get_telemetry():

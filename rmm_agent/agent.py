@@ -60,3 +60,6 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         print("Agent stopped by user.")
+    except Exception as e:
+        logging.critical(f"FATAL ERROR: {e}", exc_info=True)
+        sys.exit(1)
