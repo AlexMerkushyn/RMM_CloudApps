@@ -35,7 +35,8 @@ async def main():
     
     # Try to load from config.json in the same directory
     config = {}
-    config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+    config_path = os.path.join(base_dir, "config.json")
+    logging.info(f"Searching for configuration file at: {config_path}")
     if os.path.exists(config_path):
         try:
             with open(config_path, "r") as f:
