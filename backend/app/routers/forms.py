@@ -6,7 +6,7 @@ from app.models.form_schema import FormSchema
 from app.models.company import Company
 from app.schemas.form import FormSchemaCreate, FormSchemaRead, FormSchemaCopy
 from uuid import UUID
-from app.dependencies import get_current_privileged_user
+from app.dependencies import get_current_user
 from app.models.user import User
 
 router = APIRouter(prefix="/forms", tags=["forms"])

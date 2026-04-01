@@ -15,7 +15,8 @@ import { PortfolioPage } from './pages/PortfolioPage';
 import { TicketSubmissionPage } from './pages/TicketSubmissionPage';
 import { LoginPage } from './pages/LoginPage';
 import DomainsPage from './pages/DomainsPage';
-import { AuthProvider } from './contexts/AuthContext';
+import { AuthProvider, useAuth } from './contexts/AuthContext';
+import { SettingsProvider } from './contexts/SettingsContext';
 import { RequireAuth } from './components/RequireAuth';
 import rtlPlugin from 'stylis-plugin-rtl';
 import { CacheProvider } from '@emotion/react';
@@ -29,6 +30,18 @@ const cacheRtl = createCache({
   stylisPlugins: [prefixer, rtlPlugin],
 });
 
+import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal';
+
+const ForceChangeHandler = () => {
+  const { user, refreshUser } = useAuth();
+  return (
+    <ForcePasswordChangeModal 
+      open={!!user?.force_password_change} 
+      onSuccess={refreshUser} 
+    />
+  );
+};
+
 function App() {
   React.useLayoutEffect(() => {
     document.dir = 'rtl';
@@ -40,38 +53,41 @@ function App() {
         <SnackbarProvider maxSnack={3} anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}>
           <BrowserRouter>
             <AuthProvider>
-              <Header />
-              <Box sx={{ width: '100%', p: 1 }}>
-                <Box mt={1}>
-                  <Routes>
-                    {/* Public Routes */}
-                    <Route path="/login" element={<LoginPage />} />
-                    <Route path="/" element={<TicketSubmissionPage />} />
-                    <Route path="/new-ticket" element={<TicketSubmissionPage />} />
+              <SettingsProvider>
+                <Header />
+                <ForceChangeHandler />
+                <Box sx={{ width: '100%', p: 1 }}>
+                  <Box mt={1}>
+                    <Routes>
+                      {/* Public Routes */}
+                      <Route path="/login" element={<LoginPage />} />
+                      <Route path="/" element={<TicketSubmissionPage />} />
+                      <Route path="/new-ticket" element={<TicketSubmissionPage />} />
 
-                    {/* Protected Routes */}
-                    <Route path="/companies" element={<RequireAuth><CompaniesPage /></RequireAuth>} />
-                    <Route path="/global-smtp" element={<RequireAuth><SmtpSettingsPage /></RequireAuth>} />
-                    <Route path="/companies/:id/smtp" element={<RequireAuth><SmtpSettingsPage /></RequireAuth>} />
-                    <Route path="/companies/:id/form" element={<RequireAuth><FormBuilderPage /></RequireAuth>} />
-                    <Route path="/companies/:id/employees" element={<RequireAuth><EmployeesPage /></RequireAuth>} />
-                    <Route path="/users" element={<RequireAuth><UsersPage /></RequireAuth>} />
+                      {/* Protected Routes */}
+                      <Route path="/companies" element={<RequireAuth><CompaniesPage /></RequireAuth>} />
+                      <Route path="/global-smtp" element={<RequireAuth><SmtpSettingsPage /></RequireAuth>} />
+                      <Route path="/companies/:id/smtp" element={<RequireAuth><SmtpSettingsPage /></RequireAuth>} />
+                      <Route path="/companies/:id/form" element={<RequireAuth><FormBuilderPage /></RequireAuth>} />
+                      <Route path="/companies/:id/employees" element={<RequireAuth><EmployeesPage /></RequireAuth>} />
+                      <Route path="/users" element={<RequireAuth><UsersPage /></RequireAuth>} />
 
-                    {/* Portfolio Module - Protected */}
-                    <Route path="/portfolio" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
-                    <Route path="/portfolio/:id/home" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
-                    <Route path="/portfolio/:id/employees" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
-                    <Route path="/portfolio/:id/kb" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
-                    <Route path="/portfolio/:id/rmm" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
-                    <Route path="/portfolio/:id/topology" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
-                    <Route path="/portfolio/:id/diagram" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
+                      {/* Portfolio Module - Protected */}
+                      <Route path="/portfolio" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/home" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/employees" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/kb" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/rmm" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/topology" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/diagram" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
 
-                    {/* Domain Monitoring Module - Protected */}
-                    <Route path="/domains" element={<RequireAuth><DomainsPage /></RequireAuth>} />
-                  </Routes>
+                      {/* Domain Monitoring Module - Protected */}
+                      <Route path="/domains" element={<RequireAuth><DomainsPage /></RequireAuth>} />
+                    </Routes>
+                  </Box>
                 </Box>
-              </Box>
-              <Footer />
+                <Footer />
+              </SettingsProvider>
             </AuthProvider>
           </BrowserRouter>
         </SnackbarProvider>

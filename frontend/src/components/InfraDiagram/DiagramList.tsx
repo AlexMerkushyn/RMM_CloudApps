@@ -15,6 +15,8 @@ import SettingsEthernetIcon from '@mui/icons-material/SettingsEthernet';
 import { api } from '../../api/client';
 import { useSnackbar } from 'notistack';
 import { DiagramListItem } from '../../types/diagram';
+import { PermissionGuard, checkPermission } from '../PermissionGuard';
+import { useAuth } from '../../contexts/AuthContext';
 
 interface DiagramListProps {
     companyId: string;
@@ -47,6 +49,9 @@ export const DiagramList: React.FC<DiagramListProps> = ({ companyId, onOpen }) =
     const [createOpen, setCreateOpen] = useState(false);
     const [newName, setNewName] = useState('');
     const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+
+    const { user } = useAuth();
+    const canEdit = checkPermission(user, 'portfolio.diagram', 'write');
 
     const loadDiagrams = useCallback(async () => {
         setLoading(true);
@@ -116,7 +121,11 @@ export const DiagramList: React.FC<DiagramListProps> = ({ companyId, onOpen }) =
                     <Box sx={{ width: { xs: '100%', sm: '50%', md: '33.333%', lg: '25%' }, p: 1.5 }}>
                         <Card 
                             elevation={0}
-                            onClick={() => { setNewName(''); setCreateOpen(true); }}
+                            onClick={() => {
+                                if (!canEdit) return;
+                                setNewName(''); 
+                                setCreateOpen(true); 
+                            }}
                             sx={{
                                 height: 280,
                                 border: '2px dashed',
@@ -125,21 +134,23 @@ export const DiagramList: React.FC<DiagramListProps> = ({ companyId, onOpen }) =
                                 flexDirection: 'column',
                                 alignItems: 'center',
                                 justifyContent: 'center',
-                                cursor: 'pointer',
+                                cursor: canEdit ? 'pointer' : 'default',
                                 bgcolor: 'transparent',
                                 transition: 'all 0.2s',
-                                '&:hover': {
+                                opacity: canEdit ? 1 : 0.6,
+                                filter: canEdit ? 'none' : 'grayscale(1)',
+                                '&:hover': canEdit ? {
                                     bgcolor: 'action.hover',
                                     borderColor: 'primary.main',
                                     '& .plus-icon': { transform: 'scale(1.2)', color: 'primary.main' }
-                                }
+                                } : {}
                             }}
                         >
                             <Box className="plus-icon" sx={{ width: 64, height: 64, borderRadius: '50%', bgcolor: 'background.paper', display: 'flex', alignItems: 'center', justifyContent: 'center', mb: 2, color: 'text.secondary', transition: 'all 0.2s', boxShadow: 1 }}>
                                 <AddIcon fontSize="large" />
                             </Box>
                             <Typography variant="h6" color="text.secondary" fontWeight={600}>
-                                צור דיאגרמה חדשה
+                                {canEdit ? 'צור דיאגרמה חדשה' : 'אין הרשאה ליצירה'}
                             </Typography>
                         </Card>
                     </Box>
@@ -163,7 +174,7 @@ export const DiagramList: React.FC<DiagramListProps> = ({ companyId, onOpen }) =
                                         '&:hover': { transform: 'translateY(-6px)', boxShadow: 8 }
                                     }}
                                 >
-                                    <CardActionArea sx={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'stretch' }} onClick={() => onOpen(d)}>
+                                    <CardActionArea className="allow-read" sx={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'stretch' }} onClick={() => onOpen(d)}>
                                         {/* Fake "Preview" Background */}
                                         <Box sx={{
                                             height: 140,
@@ -189,14 +200,16 @@ export const DiagramList: React.FC<DiagramListProps> = ({ companyId, onOpen }) =
                                     </CardActionArea>
 
                                     <CardActions sx={{ justifyContent: 'space-between', borderTop: '1px solid', borderColor: 'divider', px: 2, py: 1.5, bgcolor: '#fbfbfb' }}>
-                                        <Button size="small" startIcon={<EditIcon />} onClick={() => onOpen(d)} sx={{ fontWeight: 600 }}>
-                                            ערוך
+                                        <Button size="small" className="allow-read" startIcon={<EditIcon />} onClick={() => onOpen(d)} sx={{ fontWeight: 600 }}>
+                                            פתח
                                         </Button>
-                                        <Tooltip title="מחק דיאגרמה">
-                                            <IconButton size="small" color="error" onClick={() => setDeleteTarget(d.id)} sx={{ '&:hover': { bgcolor: 'error.lighter' } }}>
-                                                <DeleteIcon fontSize="small" />
-                                            </IconButton>
-                                        </Tooltip>
+                                        {canEdit && (
+                                            <Tooltip title="מחק דיאגרמה">
+                                                <IconButton size="small" color="error" onClick={() => setDeleteTarget(d.id)} sx={{ '&:hover': { bgcolor: 'error.lighter' } }}>
+                                                    <DeleteIcon fontSize="small" />
+                                                </IconButton>
+                                            </Tooltip>
+                                        )}
                                     </CardActions>
                                 </Card>
                             </Box>

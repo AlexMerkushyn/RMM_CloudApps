@@ -46,6 +46,7 @@ import { api, Domain, DomainSettings, DomainRecipient } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
 import { format, formatDistanceToNow, differenceInDays } from 'date-fns';
 import { he } from 'date-fns/locale';
+import { PermissionGuard, checkPermission } from '../components/PermissionGuard';
 
 type ViewMode = 'grid' | 'list';
 type SortField = 'url' | 'ssl_expiry' | 'domain_expiry' | 'status';
@@ -313,40 +314,42 @@ export default function DomainsPage() {
                     מעקב דומיינים
                 </Typography>
                 <Box sx={{ display: 'flex', gap: 1 }}>
-                    <Button
-                        variant="outlined"
-                        startIcon={<PeopleIcon />}
-                        onClick={handleOpenRecipients}
-                    >
-                        נמענים
-                    </Button>
-                    <Button
-                        variant="outlined"
-                        startIcon={<SettingsIcon />}
-                        onClick={handleOpenSettings}
-                    >
-                        הגדרות
-                    </Button>
-                    <Button
-                        variant="outlined"
-                        startIcon={<FileUploadIcon />}
-                        component="label"
-                    >
-                        ייבוא מאקסל
-                        <input
-                            type="file"
-                            hidden
-                            accept=".xlsx, .xls"
-                            onChange={handleImportExcel}
-                        />
-                    </Button>
-                    <Button
-                        variant="contained"
-                        startIcon={<AddIcon />}
-                        onClick={() => setAddDialogOpen(true)}
-                    >
-                        הוסף דומיינים
-                    </Button>
+                    <PermissionGuard module="domain_tracking">
+                        <Button
+                            variant="outlined"
+                            startIcon={<PeopleIcon />}
+                            onClick={handleOpenRecipients}
+                        >
+                            נמענים
+                        </Button>
+                        <Button
+                            variant="outlined"
+                            startIcon={<SettingsIcon />}
+                            onClick={handleOpenSettings}
+                        >
+                            הגדרות
+                        </Button>
+                        <Button
+                            variant="outlined"
+                            startIcon={<FileUploadIcon />}
+                            component="label"
+                        >
+                            ייבוא מאקסל
+                            <input
+                                type="file"
+                                hidden
+                                accept=".xlsx, .xls"
+                                onChange={handleImportExcel}
+                            />
+                        </Button>
+                        <Button
+                            variant="contained"
+                            startIcon={<AddIcon />}
+                            onClick={() => setAddDialogOpen(true)}
+                        >
+                            הוסף דומיינים
+                        </Button>
+                    </PermissionGuard>
                 </Box>
             </Box>
 
@@ -434,14 +437,14 @@ export default function DomainsPage() {
                                             <EmailIcon />
                                         </IconButton>
                                     </Tooltip>
-                                    {user?.role === 'ADMIN' && (
+                                    {checkPermission(user, 'domain_tracking', 'write') && (
                                         <Tooltip title="ערוך">
                                             <IconButton size="small" onClick={() => handleEditClick(domain)}>
                                                 <EditIcon />
                                             </IconButton>
                                         </Tooltip>
                                     )}
-                                    {(user?.role === 'ADMIN' || user?.role === 'TECHNICIAN') && (
+                                    {checkPermission(user, 'domain_tracking', 'write') && (
                                         <Tooltip title="מחק">
                                             <IconButton size="small" onClick={() => handleDeleteDomain(domain.id)} color="error">
                                                 <DeleteIcon />
@@ -495,12 +498,12 @@ export default function DomainsPage() {
                                         <IconButton size="small" onClick={() => handleNotifyDomain(domain.id)}>
                                             <EmailIcon />
                                         </IconButton>
-                                        {user?.role === 'ADMIN' && (
+                                        {checkPermission(user, 'domain_tracking', 'write') && (
                                             <IconButton size="small" onClick={() => handleEditClick(domain)}>
                                                 <EditIcon />
                                             </IconButton>
                                         )}
-                                        {(user?.role === 'ADMIN' || user?.role === 'TECHNICIAN') && (
+                                        {checkPermission(user, 'domain_tracking', 'write') && (
                                             <IconButton size="small" onClick={() => handleDeleteDomain(domain.id)} color="error">
                                                 <DeleteIcon />
                                             </IconButton>
@@ -540,37 +543,37 @@ export default function DomainsPage() {
                     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 2 }}>
                         <TextField
                             label="SMTP Host"
-                            disabled={user?.role === 'HELPDESK' || user?.role === 'SYSTEM'}
+                            disabled={!checkPermission(user, 'domain_tracking', 'write')}
                             value={settingsForm.smtp_host || ''}
                             onChange={(e) => setSettingsForm({ ...settingsForm, smtp_host: e.target.value })}
                         />
                         <TextField
                             label="SMTP Port"
                             type="number"
-                            disabled={user?.role === 'HELPDESK' || user?.role === 'SYSTEM'}
+                            disabled={!checkPermission(user, 'domain_tracking', 'write')}
                             value={settingsForm.smtp_port || ''}
                             onChange={(e) => setSettingsForm({ ...settingsForm, smtp_port: parseInt(e.target.value) })}
                         />
                         <TextField
                             label="SMTP Username"
-                            disabled={user?.role === 'HELPDESK' || user?.role === 'SYSTEM'}
+                            disabled={!checkPermission(user, 'domain_tracking', 'write')}
                             value={settingsForm.smtp_username || ''}
                             onChange={(e) => setSettingsForm({ ...settingsForm, smtp_username: e.target.value })}
                         />
                         <TextField
                             label="SMTP Password"
                             type="password"
-                            disabled={user?.role === 'HELPDESK' || user?.role === 'SYSTEM'}
+                            disabled={!checkPermission(user, 'domain_tracking', 'write')}
                             value={settingsForm.smtp_password || ''}
                             onChange={(e) => setSettingsForm({ ...settingsForm, smtp_password: e.target.value })}
                         />
                         <TextField
                             label="Sender Email"
-                            disabled={user?.role === 'HELPDESK' || user?.role === 'SYSTEM'}
+                            disabled={!checkPermission(user, 'domain_tracking', 'write')}
                             value={settingsForm.sender_email || ''}
                             onChange={(e) => setSettingsForm({ ...settingsForm, sender_email: e.target.value })}
                         />
-                        {(user?.role === 'ADMIN' || user?.role === 'TECHNICIAN') && (
+                        {checkPermission(user, 'domain_tracking', 'write') && (
                             <Button onClick={handleTestSmtp} variant="outlined">
                                 שלח מייל בדיקה
                             </Button>
@@ -579,7 +582,7 @@ export default function DomainsPage() {
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setSettingsDialogOpen(false)}>ביטול</Button>
-                    {(user?.role === 'ADMIN' || user?.role === 'TECHNICIAN') && (
+                    {checkPermission(user, 'domain_tracking', 'write') && (
                         <Button onClick={handleSaveSettings} variant="contained">שמור</Button>
                     )}
                 </DialogActions>
@@ -589,7 +592,7 @@ export default function DomainsPage() {
             <Dialog open={recipientsDialogOpen} onClose={() => setRecipientsDialogOpen(false)} maxWidth="sm" fullWidth>
                 <DialogTitle>ניהול נמענים</DialogTitle>
                 <DialogContent>
-                    {(user?.role === 'ADMIN' || user?.role === 'TECHNICIAN') && (
+                    {checkPermission(user, 'domain_tracking', 'write') && (
                         <Box sx={{ display: 'flex', gap: 1, mt: 2, mb: 2 }}>
                             <TextField
                                 size="small"
@@ -605,7 +608,7 @@ export default function DomainsPage() {
                         {recipients.map(r => (
                             <Box key={r.id} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', p: 1, border: '1px solid #ddd', borderRadius: 1 }}>
                                 <Typography>{r.email}</Typography>
-                                {(user?.role === 'ADMIN' || user?.role === 'TECHNICIAN') && (
+                                {checkPermission(user, 'domain_tracking', 'write') && (
                                     <IconButton size="small" onClick={() => handleDeleteRecipient(r.id)} color="error">
                                         <DeleteIcon />
                                     </IconButton>

@@ -7,9 +7,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.db.session import get_db
-from app.models.user import User, UserRole
 from app.routers.auth import get_current_user
-from app.dependencies import get_current_admin_user
+from app.dependencies import check_permission
+from app.models.user import User
 from app.models.system_settings import SystemSettings
 from app.schemas.system_settings import SystemSettingsResponse, SystemSettingsUpdate
 
@@ -28,21 +28,33 @@ async def get_or_create_settings(db: AsyncSession) -> SystemSettings:
 @router.get("/settings", response_model=SystemSettingsResponse)
 async def get_backup_settings(
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_admin_user)
+    user: User = Depends(get_current_user)
 ):
+    # Allow if has 'management' read OR 'portfolio' read
+    # We can check permissions manually here for simplicity in this specific endpoint
+    from app.dependencies import check_permission
+    try:
+        await (check_permission("management", "read"))(user)
+    except HTTPException:
+        try:
+            await (check_permission("portfolio", "read"))(user)
+        except HTTPException:
+             raise HTTPException(status_code=403, detail="Permission denied")
+             
     return await get_or_create_settings(db)
 
 @router.put("/settings", response_model=SystemSettingsResponse)
 async def update_backup_settings(
     update_data: SystemSettingsUpdate,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_admin_user)
+    user: dict = Depends(check_permission("management", "write"))
 ):
     settings = await get_or_create_settings(db)
-    settings.backup_path = update_data.backup_path
-    settings.auto_backup_enabled = update_data.auto_backup_enabled
-    settings.auto_backup_day = update_data.auto_backup_day
-    settings.auto_backup_hour = update_data.auto_backup_hour
+    
+    update_dict = update_data.model_dump(exclude_unset=True)
+    for key, value in update_dict.items():
+        setattr(settings, key, value)
+        
     db.add(settings)
     await db.commit()
     await db.refresh(settings)
@@ -54,7 +66,7 @@ from celery.result import AsyncResult
 @router.post("/create")
 async def create_backup(
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_admin_user)
+    user: dict = Depends(check_permission("management", "write"))
 ):
     try:
         settings = await get_or_create_settings(db)
@@ -104,7 +116,7 @@ from celery.result import AsyncResult
 @router.get("/status/{task_id}")
 async def get_task_status(
     task_id: str,
-    user: User = Depends(get_current_admin_user)
+    user: dict = Depends(check_permission("management", "read"))
 ):
     task_result = AsyncResult(task_id, app=celery_app)
     result = None
@@ -123,7 +135,7 @@ async def get_task_status(
 @router.get("/list")
 async def list_backups(
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_admin_user)
+    user: dict = Depends(check_permission("management", "read"))
 ):
     settings = await get_or_create_settings(db)
     if not os.path.exists(settings.backup_path):
@@ -154,7 +166,7 @@ async def list_backups(
 async def delete_backup(
     filename: str,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_admin_user)
+    user: dict = Depends(check_permission("management", "write"))
 ):
     settings = await get_or_create_settings(db)
     filepath = os.path.join(settings.backup_path, filename)
@@ -176,7 +188,7 @@ async def delete_backup(
 async def restore_backup(
     filename: str,
     db: AsyncSession = Depends(get_db),
-    user: User = Depends(get_current_admin_user)
+    user: dict = Depends(check_permission("management", "write"))
 ):
     settings = await get_or_create_settings(db)
     filepath = os.path.join(settings.backup_path, filename)
@@ -189,7 +201,7 @@ async def restore_backup(
 @router.get("/explore")
 async def explore_directory(
     path: str = "",
-    user: User = Depends(get_current_admin_user)
+    user: dict = Depends(check_permission("management", "read"))
 ):
     if not path:
         if os.name == 'nt':

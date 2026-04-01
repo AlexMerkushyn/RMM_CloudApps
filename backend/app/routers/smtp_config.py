@@ -8,7 +8,7 @@ from app.schemas.smtp import SmtpConfigCreate, SmtpConfigUpdate, SmtpConfigRead
 from app.core.security import encrypt_password
 from uuid import UUID
 import uuid
-from app.dependencies import get_current_admin_user
+from app.dependencies import get_current_user
 from app.models.user import User
 
 router = APIRouter(prefix="/companies", tags=["smtp"])
@@ -42,7 +42,7 @@ async def upsert_company_smtp(
     company_id: UUID, 
     config_in: SmtpConfigCreate | SmtpConfigUpdate, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_admin_user)
+    current_user: User = Depends(get_current_user)
 ):
     # Verify company exists
     if not await db.get(Company, company_id):

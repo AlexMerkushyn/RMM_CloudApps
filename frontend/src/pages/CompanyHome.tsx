@@ -7,6 +7,7 @@ import DeleteIcon from '@mui/icons-material/Delete';
 import { Company, api } from '../api/client';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
+import { checkPermission } from '../components/PermissionGuard';
 import { NotesBoard } from '../components/NotesBoard';
 
 interface BlockItem {
@@ -155,7 +156,7 @@ export const CompanyHome = ({ company, onUpdate }: Props) => {
             {/* Header */}
             <Box display="flex" justifyContent="space-between" alignItems="center" mb={2} flexShrink={0}>
                 <Typography variant="h5">דף הבית - {company.name}</Typography>
-                {user?.role !== 'HELPDESK' && (
+                {checkPermission(user, 'portfolio', 'write') && (
                     <Button
                         variant="contained"
                         startIcon={isEditing ? <SaveIcon /> : <EditIcon />}

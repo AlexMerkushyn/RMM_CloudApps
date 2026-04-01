@@ -16,7 +16,7 @@ from app.db.session import get_db
 from app.models.user import User
 from app.models.company import Company
 from app.models.rmm import RMMDevice
-from app.dependencies import get_current_admin_user
+from app.dependencies import get_current_user
 from app.utils.rmm_tokens import create_rmm_installation_token, verify_rmm_installation_token
 from app.utils.mtls_ca import sign_agent_csr, load_ca
 from cryptography.hazmat.primitives import serialization
@@ -44,7 +44,7 @@ class RegisterResponse(BaseModel):
 @router.post("/install-token/{company_id}", response_model=TokenResponse)
 async def generate_install_token(
     company_id: str, 
-    current_user: User = Depends(get_current_admin_user), 
+    current_user: User = Depends(get_current_user), 
     db: AsyncSession = Depends(get_db)
 ):
     """Generates a short-lived installation JWT token for deploying agents to a specific company."""
@@ -111,7 +111,7 @@ async def register_agent(
 @router.get("/company/{company_id}/devices")
 async def get_company_devices(
     company_id: str,
-    current_user: User = Depends(get_current_admin_user),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """Returns a list of registered RMM devices for a specific company."""
@@ -223,7 +223,7 @@ if %errorLevel% NEQ 0 (
 
 echo.
 echo [1/4] Stopping existing services...
-schtasks /stop /tn "RMMAgentService" >nul 2>&1
+schtasks /delete /tn "RMMAgentService" /f >nul 2>&1
 taskkill /f /im rmm_agent.exe >nul 2>&1
 taskkill /f /im watchdog.exe >nul 2>&1
 timeout /t 2 /nobreak >nul
@@ -251,7 +251,11 @@ xcopy /y /e /i "%~dp0watchdog\\*" "%INSTALL_DIR%\\app_A\\" >nul
 copy /y "%~dp0config.json" "%INSTALL_DIR%\\app_A\\" >nul
 
 echo [4/4] Registering and starting service...
-schtasks /create /f /tn "RMMAgentService" /ru "SYSTEM" /tr "'%INSTALL_DIR%\\app_A\\rmm_agent.exe'" /sc onstart
+:: Create task for system startup
+schtasks /create /f /tn "RMMAgentService" /ru "SYSTEM" /tr "'%INSTALL_DIR%\\app_A\\rmm_agent.exe'" /sc onstart /rl HIGHEST /IT
+:: Add a backup trigger for user logon, runs every 15 minutes for 24 hours if not already running
+schtasks /create /f /tn "RMMAgentService_OnLogon" /ru "SYSTEM" /tr "'%INSTALL_DIR%\\app_A\\rmm_agent.exe'" /sc onlogon /ri 15 /du 24:00 /IT /rl HIGHEST
+:: Run the main service task immediately
 schtasks /run /tn "RMMAgentService"
 
 echo.

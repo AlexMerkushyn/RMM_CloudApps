@@ -6,13 +6,22 @@ export interface Token {
     token_type: string;
 }
 
+export interface UserGroup {
+    id: string;
+    name: string;
+    is_system: boolean;
+    permissions: Record<string, any>;
+}
+
 export interface User {
     id: string;
     username: string;
     email: string;
     full_name: string;
-    role: 'ADMIN' | 'TECHNICIAN' | 'HELPDESK' | 'SYSTEM';
+    group_id?: string;
+    group?: UserGroup;
     is_active: boolean;
+    force_password_change: boolean;
 }
 
 export interface UserCreate {
@@ -20,16 +29,18 @@ export interface UserCreate {
     email: string;
     password: string;
     full_name?: string;
-    role: 'ADMIN' | 'TECHNICIAN' | 'HELPDESK' | 'SYSTEM';
+    group_id?: string;
     is_active?: boolean;
+    force_password_change?: boolean;
 }
 
 export interface UserUpdate {
     full_name?: string;
     email?: string;
     password?: string;
-    role?: 'ADMIN' | 'TECHNICIAN' | 'HELPDESK' | 'SYSTEM';
+    group_id?: string;
     is_active?: boolean;
+    force_password_change?: boolean;
 }
 
 const client = axios.create({
@@ -50,6 +61,7 @@ export interface Company {
     slug: string;
     is_active: boolean;
     created_at: string;
+    parent_id?: string;
     employee_settings?: {
         labels?: Record<string, string>;
         hidden?: string[]; // field keys
@@ -115,6 +127,7 @@ export interface KnowledgeArticle {
     created_at: string;
     updated_at?: string;
     images_count?: number;
+    attachments_count?: number;
 }
 
 export interface ArticleSearchResult extends KnowledgeArticle {
@@ -413,6 +426,7 @@ export const api = {
     createUser: (data: UserCreate) => client.post<User>('/users/', data).then(r => r.data),
     updateUser: (id: string, data: UserUpdate) => client.put<User>(`/users/${id}`, data).then(r => r.data),
     deleteUser: (id: string) => client.delete(`/users/${id}`).then(r => r.data),
+    changePassword: (data: { old_password: string; new_password: string }) => client.post('/users/change-password', data).then(r => r.data),
 
     // Company Notes
     getNotes: (companyId: string) =>
@@ -507,20 +521,23 @@ export const api = {
             backup_path: string,
             auto_backup_enabled: boolean,
             auto_backup_day: number,
-            auto_backup_hour: number
+            auto_backup_hour: number,
+            module_settings?: any
         }>('/backup/settings').then(r => r.data),
     updateBackupSettings: (data: { 
-        backup_path: string,
-        auto_backup_enabled: boolean,
-        auto_backup_day: number,
-        auto_backup_hour: number
+        backup_path?: string,
+        auto_backup_enabled?: boolean,
+        auto_backup_day?: number,
+        auto_backup_hour?: number,
+        module_settings?: any
     }) =>
         client.put<{ 
             id: number, 
             backup_path: string,
             auto_backup_enabled: boolean,
             auto_backup_day: number,
-            auto_backup_hour: number
+            auto_backup_hour: number,
+            module_settings?: any
         }>('/backup/settings', data).then(r => r.data),
 
     createBackup: () =>
@@ -562,4 +579,14 @@ export const api = {
         
     getRmmDevices: (companyId: string) =>
         client.get<any[]>(`/rmm/company/${companyId}/devices`).then(r => r.data),
+
+    // RBAC
+    getGroups: () =>
+        client.get<UserGroup[]>('/rbac/groups').then(r => r.data),
+    createGroup: (data: Omit<UserGroup, 'id'>) =>
+        client.post<UserGroup>('/rbac/groups', data).then(r => r.data),
+    updateGroup: (id: string, data: Partial<UserGroup>) =>
+        client.put<UserGroup>(`/rbac/groups/${id}`, data).then(r => r.data),
+    deleteGroup: (id: string) =>
+        client.delete(`/rbac/groups/${id}`).then(r => r.data),
 };

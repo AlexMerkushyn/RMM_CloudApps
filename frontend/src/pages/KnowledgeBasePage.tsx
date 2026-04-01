@@ -24,7 +24,8 @@ import {
     Close as CloseIcon,
     Menu as MenuIcon,
     Toc as TocIcon,
-    PushPin as PushPinIcon
+    PushPin as PushPinIcon,
+    AttachFile as AttachFileIcon
 } from '@mui/icons-material';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -48,6 +49,7 @@ import { api, KnowledgeArticle, Company, ArticleVersion, ArticleVersionList } fr
 import ReactDiffViewer from 'react-diff-viewer';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
+import { checkPermission } from '../components/PermissionGuard';
 import { SmartArticleRenderer } from '../components/SmartArticleRenderer';
 import { ArticleTableOfContents } from '../components/ArticleTableOfContents';
 import { ArticleAttachments } from '../components/ArticleAttachments';
@@ -71,52 +73,84 @@ interface KnowledgeBasePageProps {
 
 const MotionBox = motion(Box);
 
-const SortableArticleItem = ({ article, selected, onSelect, isMobile, setMobileSidebarOpen }: any) => {
+const SortableArticleItem = ({ article, selected, onSelect, isMobile, setMobileSidebarOpen, canEdit }: any) => {
+    // If user cannot edit, don't even use the useSortable hook
+    const sortable = useSortable({ 
+        id: article.id, 
+        disabled: !canEdit 
+    });
+
     const {
         attributes,
         listeners,
         setNodeRef,
         transform,
         transition,
-    } = useSortable({ id: article.id });
+    } = sortable;
 
     const style = {
         transform: CSS.Transform.toString(transform),
         transition,
+        cursor: 'pointer'
     };
+
+    const itemContent = (
+        <ListItemButton
+            className="allow-read"
+            {...(canEdit ? listeners : {})}
+            selected={selected}
+            onClick={() => {
+                onSelect(article);
+                if (isMobile) setMobileSidebarOpen(false);
+            }}
+            sx={{
+                mx: 1, my: 0.5, borderRadius: 1,
+                bgcolor: article.is_pinned ? 'rgba(255, 247, 64, 0.1)' : 'transparent',
+                border: article.is_pinned ? '1px dashed rgba(0,0,0,0.1)' : 'none',
+                cursor: 'pointer !important',
+                '&.Mui-selected': {
+                    bgcolor: 'primary.main',
+                    color: 'white',
+                    '&:hover': { bgcolor: 'primary.dark' },
+                    '& .MuiListItemText-secondary': { color: 'rgba(255,255,255,0.7)' }
+                },
+                '&:hover': {
+                    bgcolor: selected ? 'primary.main' : 'action.hover'
+                }
+            }}
+        >
+            <ListItemText
+                primary={
+                    <Box display="flex" alignItems="center" gap={1}>
+                        <Typography sx={{ 
+                            fontWeight: selected ? 700 : 500, 
+                            fontSize: '0.9rem', 
+                            color: selected ? 'inherit' : 'text.primary'
+                        }}>
+                            {article.title}
+                        </Typography>
+                        {article.is_pinned && <PushPinIcon fontSize="small" sx={{ color: selected ? 'white' : 'secondary.main', transform: 'rotate(45deg)', fontSize: '0.8rem' }} />}
+                        {article.attachments_count > 0 && <AttachFileIcon fontSize="small" sx={{ color: selected ? 'white' : 'text.secondary', fontSize: '0.8rem', transform: 'rotate(45deg)' }} />}
+                    </Box>
+                }
+                secondary={new Date(article.created_at).toLocaleDateString('he-IL')}
+                secondaryTypographyProps={{ 
+                    sx: { 
+                        fontSize: '0.7rem', 
+                        color: selected ? 'rgba(255,255,255,0.7)' : 'text.secondary' 
+                    } 
+                }}
+            />
+        </ListItemButton>
+    );
+
+    if (!canEdit) {
+        return <Box sx={{ width: '100%', cursor: 'pointer' }}>{itemContent}</Box>;
+    }
 
     return (
         <div ref={setNodeRef} style={style} {...attributes}>
-            <ListItemButton
-                {...listeners}
-                selected={selected}
-                onClick={() => {
-                    onSelect(article);
-                    if (isMobile) setMobileSidebarOpen(false);
-                }}
-                sx={{
-                    mx: 1, my: 0.5, borderRadius: 1,
-                    bgcolor: article.is_pinned ? 'action.selected' : 'transparent',
-                    '&.Mui-selected': {
-                        bgcolor: 'primary.light',
-                        color: 'white',
-                        '&:hover': { bgcolor: 'primary.main' }
-                    }
-                }}
-            >
-                <ListItemText
-                    primary={
-                        <Box display="flex" alignItems="center" gap={1}>
-                            <Typography sx={{ fontWeight: selected ? 700 : 400, fontSize: '0.9rem' }}>
-                                {article.title}
-                            </Typography>
-                            {article.is_pinned && <PushPinIcon fontSize="small" color="secondary" />}
-                        </Box>
-                    }
-                    secondary={new Date(article.created_at).toLocaleDateString()}
-                    secondaryTypographyProps={{ sx: { fontSize: '0.75rem', color: selected ? 'rgba(255,255,255,0.7)' : 'text.disabled' } }}
-                />
-            </ListItemButton>
+            {itemContent}
         </div>
     );
 };
@@ -140,7 +174,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
     const { enqueueSnackbar } = useSnackbar();
     const location = useLocation();
     const { user } = useAuth();
-    const canEdit = user?.role === 'ADMIN' || user?.role === 'TECHNICIAN';
+    const canEdit = checkPermission(user, 'portfolio.kb', 'write');
 
     const [articles, setArticles] = useState<KnowledgeArticle[]>([]);
     const [selectedArticle, setSelectedArticle] = useState<KnowledgeArticle | null>(null);
@@ -280,7 +314,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                     if (block.querySelector('.copy-code-btn')) return;
 
                     const button = document.createElement('button');
-                    button.className = 'copy-code-btn';
+                    button.className = 'copy-code-btn allow-read';
                     button.innerText = 'Copy';
                     button.onclick = async () => {
                         try {
@@ -730,7 +764,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                         </>
                                     )}
                                     {isMobile && (
-                                        <IconButton onClick={() => setMobileSidebarOpen(false)} aria-label="Close sidebar">
+                                        <IconButton onClick={() => setMobileSidebarOpen(false)} aria-label="Close sidebar" className="allow-read">
                                             <CloseIcon />
                                         </IconButton>
                                     )}
@@ -746,22 +780,51 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                 </Box>
                             </Box>
                             <Box sx={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-                                <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+                                {canEdit ? (
+                                    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+                                        <List sx={{ overflow: 'auto', flex: 1, p: 0 }} component="nav" aria-label="Article list">
+                                            <SortableContext items={(searchTerm.trim().length > 2 && remoteSearchResults.length > 0 ? remoteSearchResults : filteredArticles).map(a => a.id)} strategy={verticalListSortingStrategy}>
+                                                {(searchTerm.trim().length > 2 && remoteSearchResults.length > 0 ? remoteSearchResults : filteredArticles).map(article => (
+                                                    <React.Fragment key={article.id}>
+                                                        <SortableArticleItem
+                                                            article={article}
+                                                            selected={selectedArticle?.id === article.id}
+                                                            onSelect={(a: KnowledgeArticle) => handleSelectArticle(a)}
+                                                            isMobile={isMobile}
+                                                            setMobileSidebarOpen={setMobileSidebarOpen}
+                                                            canEdit={canEdit}
+                                                        />
+                                                        <Divider variant="middle" component="li" />
+                                                    </React.Fragment>
+                                                ))}
+                                            </SortableContext>
+                                            {filteredArticles.length === 0 && remoteSearchResults.length === 0 && (
+                                                <Box p={4} textAlign="center">
+                                                    <Typography variant="body2" color="textSecondary">אין מאמרים תואמים</Typography>
+                                                </Box>
+                                            )}
+                                            {isSearching && (
+                                                <Box p={2} textAlign="center" aria-live="polite">
+                                                    <CircularProgress size={20} />
+                                                </Box>
+                                            )}
+                                        </List>
+                                    </DndContext>
+                                ) : (
                                     <List sx={{ overflow: 'auto', flex: 1, p: 0 }} component="nav" aria-label="Article list">
-                                        <SortableContext items={(searchTerm.trim().length > 2 && remoteSearchResults.length > 0 ? remoteSearchResults : filteredArticles).map(a => a.id)} strategy={verticalListSortingStrategy}>
-                                            {(searchTerm.trim().length > 2 && remoteSearchResults.length > 0 ? remoteSearchResults : filteredArticles).map(article => (
-                                                <React.Fragment key={article.id}>
-                                                    <SortableArticleItem
-                                                        article={article}
-                                                        selected={selectedArticle?.id === article.id}
-                                                        onSelect={(a: KnowledgeArticle) => handleSelectArticle(a)}
-                                                        isMobile={isMobile}
-                                                        setMobileSidebarOpen={setMobileSidebarOpen}
-                                                    />
-                                                    <Divider variant="middle" component="li" />
-                                                </React.Fragment>
-                                            ))}
-                                        </SortableContext>
+                                        {(searchTerm.trim().length > 2 && remoteSearchResults.length > 0 ? remoteSearchResults : filteredArticles).map(article => (
+                                            <React.Fragment key={article.id}>
+                                                <SortableArticleItem
+                                                    article={article}
+                                                    selected={selectedArticle?.id === article.id}
+                                                    onSelect={(a: KnowledgeArticle) => handleSelectArticle(a)}
+                                                    isMobile={isMobile}
+                                                    setMobileSidebarOpen={setMobileSidebarOpen}
+                                                    canEdit={canEdit}
+                                                />
+                                                <Divider variant="middle" component="li" />
+                                            </React.Fragment>
+                                        ))}
                                         {filteredArticles.length === 0 && remoteSearchResults.length === 0 && (
                                             <Box p={4} textAlign="center">
                                                 <Typography variant="body2" color="textSecondary">אין מאמרים תואמים</Typography>
@@ -773,7 +836,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                             </Box>
                                         )}
                                     </List>
-                                </DndContext>
+                                )}
                             </Box>
                         </Paper>
                     </motion.div>
@@ -807,7 +870,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                         <Box sx={{ position: 'absolute', top: 10, right: 10, zIndex: 100 }}>
                             <IconButton
                                 onClick={() => setMobileSidebarOpen(true)}
-                                className="glass-panel"
+                                className="glass-panel allow-read"
                                 aria-label="Open article list"
                             >
                                 <MenuIcon />
@@ -904,7 +967,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                 {/* Article Attachments - Only show for existing articles */}
                                 {selectedArticle && (
                                     <Box sx={{ mt: 3 }}>
-                                        <ArticleAttachments articleId={selectedArticle.id} />
+                                        <ArticleAttachments articleId={selectedArticle.id} readOnly={!canEdit} />
                                     </Box>
                                 )}
                             </Box>
@@ -932,6 +995,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                                 <IconButton
                                                     onClick={(e) => setMobileActionsAnchorEl(e.currentTarget)}
                                                     aria-label="More actions"
+                                                    className="allow-read"
                                                 >
                                                     <MoreVertIcon />
                                                 </IconButton>
@@ -972,6 +1036,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                                     onClick={(e) => setExportAnchorEl(e.currentTarget)}
                                                     sx={{ border: 1, borderColor: 'divider' }}
                                                     aria-label="Export options"
+                                                    className="allow-read"
                                                 >
                                                     <DownloadIcon />
                                                 </IconButton>
@@ -980,6 +1045,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                                         onClick={handleOpenHistory}
                                                         sx={{ border: 1, borderColor: 'divider' }}
                                                         aria-label="Version history"
+                                                        className="allow-read"
                                                     >
                                                         <HistoryIcon />
                                                     </IconButton>
@@ -1046,7 +1112,9 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                 <DescriptionIcon sx={{ fontSize: 100, color: 'action.disabled' }} />
                             </motion.div>
                             <Typography variant="h6" color="textSecondary">בחר מאמר לצפייה או צור חדש</Typography>
-                            <Button variant="outlined" startIcon={<AddIcon />} onClick={handleCreateNew}>צור מאמר ראשון</Button>
+                            {canEdit && (
+                                <Button variant="outlined" startIcon={<AddIcon />} onClick={handleCreateNew}>צור מאמר ראשון</Button>
+                            )}
                         </Box>
                     )
                     }
@@ -1056,13 +1124,16 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
             {/* Menus */}
 
             <Menu anchorEl={exportAnchorEl} open={Boolean(exportAnchorEl)} onClose={() => setExportAnchorEl(null)}>
-                <MenuItem onClick={() => handleExportFile('word')}><DescriptionIcon sx={{ mr: 1, fontSize: 18 }} /> ייצוא ל-Word (.docx)</MenuItem>
-                <MenuItem onClick={() => handleExportFile('pdf')}><PictureAsPdfIcon sx={{ mr: 1, fontSize: 18 }} /> ייצוא ל-PDF (.pdf)</MenuItem>
+                <MenuItem onClick={() => handleExportFile('word')} className="allow-read"><DescriptionIcon sx={{ mr: 1, fontSize: 18 }} /> ייצוא ל-Word (.docx)</MenuItem>
+                <MenuItem onClick={() => handleExportFile('pdf')} className="allow-read"><PictureAsPdfIcon sx={{ mr: 1, fontSize: 18 }} /> ייצוא ל-PDF (.pdf)</MenuItem>
                 <Divider />
-                <MenuItem onClick={() => {
-                    setExportAnchorEl(null);
-                    setBatchExportDialogOpen(true);
-                }}>
+                <MenuItem 
+                    onClick={() => {
+                        setExportAnchorEl(null);
+                        setBatchExportDialogOpen(true);
+                    }}
+                    className="allow-read"
+                >
                     <FolderZipIcon sx={{ mr: 1, fontSize: 18 }} /> ייצוא מרובה ל-ZIP
                 </MenuItem>
             </Menu>
@@ -1105,6 +1176,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                             startIcon={<DescriptionIcon />}
                             disabled={selectedForBatch.length === 0}
                             onClick={() => handleBatchExportConfirm('word')}
+                            className="allow-read"
                         >
                             ייצא ל-Word (ZIP)
                         </Button>
@@ -1114,6 +1186,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                             startIcon={<PictureAsPdfIcon />}
                             disabled={selectedForBatch.length === 0}
                             onClick={() => handleBatchExportConfirm('pdf')}
+                            className="allow-read"
                         >
                             ייצא ל-PDF (ZIP)
                         </Button>
@@ -1133,7 +1206,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                     <HistoryIcon color="primary" />
                     <Typography variant="h6" fontWeight={700}>היסטוריית גרסאות: {selectedArticle?.title}</Typography>
                     <Box flexGrow={1} />
-                    <IconButton onClick={() => setVersionDialogOpen(false)}><CloseIcon /></IconButton>
+                    <IconButton onClick={() => setVersionDialogOpen(false)} className="allow-read"><CloseIcon /></IconButton>
                 </DialogTitle>
                 <Box display="flex" height="70vh" overflow="hidden">
                     {/* Versions List */}
@@ -1145,6 +1218,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                     selected={selectedVersion?.id === v.id || compareVersion?.id === v.id}
                                     onClick={() => handleSelectVersion(v.id)}
                                     sx={{ borderBottom: 1, borderColor: 'divider' }}
+                                    className="allow-read"
                                 >
                                     <ListItemText
                                         primary={`גרסה ${v.version_number}`}
@@ -1181,7 +1255,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                         color="primary"
                                         startIcon={<ArrowBackIcon sx={{ transform: 'rotate(180deg)' }} />}
                                         onClick={() => handleRestoreVersion(selectedVersion.id)}
-                                        disabled={isRestoring}
+                                        disabled={isRestoring || !canEdit}
                                     >
                                         {isRestoring ? <CircularProgress size={20} /> : 'שחזר גרסה זו'}
                                     </Button>

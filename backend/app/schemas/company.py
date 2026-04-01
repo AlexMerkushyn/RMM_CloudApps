@@ -7,6 +7,7 @@ class CompanyBase(BaseModel):
     name: str
     slug: str
     is_active: bool = True
+    parent_id: Optional[UUID] = None
     employee_settings: Optional[Dict[str, Any]] = {}
     portfolio_data: Optional[Dict[str, Any]] = {}
 
@@ -17,6 +18,7 @@ class CompanyUpdate(BaseModel):
     name: Optional[str] = None
     slug: Optional[str] = None
     is_active: Optional[bool] = None
+    parent_id: Optional[UUID] = None
     employee_settings: Optional[Dict[str, Any]] = None
     portfolio_data: Optional[Dict[str, Any]] = None
 

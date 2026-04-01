@@ -234,3 +234,16 @@ button:focus-visible {
   outline: 2px solid var(--color-primary-main);
   outline-offset: 2px;
 }
+
+/* RBAC Permission Guard Readonly Enforcement */
+.permission-guard-readonly button:not(.allow-read, .MuiTab-root),
+.permission-guard-readonly input:not(.allow-read),
+.permission-guard-readonly textarea:not(.allow-read),
+.permission-guard-readonly select:not(.allow-read),
+.permission-guard-readonly .MuiSwitch-root:not(.allow-read),
+.permission-guard-readonly .MuiButtonBase-root:not(.allow-read, .MuiTab-root) {
+    pointer-events: none !important;
+    opacity: 0.65 !important;
+    cursor: not-allowed !important;
+}
+

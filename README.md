@@ -1,4 +1,4 @@
-# RMM CloudApps (v1.3.0)
+# RMM CloudApps (v1.3.10)
 
 A comprehensive Remote Monitoring & Management (RMM) and Service Support application providing features such as:
 - IT Infrastructure Diagrams (draw.io-like tool)
@@ -80,4 +80,13 @@ npm run build
 Copy the contents of the `frontend/dist` directory to your web server's documented root (e.g. `/var/www/html` for Nginx). Configure Nginx to proxy API requests to your FastAPI backend on port 8000.
 
 ## Versioning
-Current application version: **1.3.0**. Updates are visible in the application footer and include newly introduced IT diagram modules and enhanced network topology mappings.
+Current application version: **1.3.10**. This release focuses on granular RBAC, security protection for core roles, and UI/UX improvements in the Knowledge Base and other modules.
+
+### Recent Changes (v1.3.10)
+- **Granular RBAC System**: Full migration from static roles to dynamic group-based permissions.
+- **Creator Protection**: Added security guards for the 'Creator' group, preventing unauthorized modifications.
+- **Permission Inheritance**: Improved logic where sub-modules correctly inherit permissions from parent modules.
+- **Knowledge Base Attachments**: Visual indicator (paperclip icon) in the article list for articles with files.
+- **Knowledge Base Security**: Article version restoration is now restricted to users with write access.
+- **UI Consistency**: Updated `PermissionGuard` to use `display: contents`, fixing layout and spacing issues in Read-Only mode.
+- **Domains Page Fix**: Corrected the action toolbar layout from vertical to horizontal for read-only users.

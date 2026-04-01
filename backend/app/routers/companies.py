@@ -5,7 +5,7 @@ from app.db.session import get_db
 from app.models.company import Company
 from app.schemas.company import CompanyCreate, CompanyRead, CompanyUpdate
 from uuid import UUID
-from app.dependencies import get_current_admin_user, get_current_privileged_user
+from app.dependencies import get_current_user, get_current_user
 from app.models.user import User
 from app.utils.excel_utils import parse_company_excel
 import logging
@@ -18,7 +18,7 @@ router = APIRouter(prefix="/companies", tags=["companies"])
 async def import_companies_excel(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_admin_user)
+    current_user: User = Depends(get_current_user)
 ):
     """Import companies from Excel file"""
     try:
@@ -66,9 +66,11 @@ async def import_companies_excel(
 async def create_company(
     company: CompanyCreate, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_admin_user)
+    current_user: User = Depends(get_current_user)
 ):
-    db_company = Company(**company.model_dump())
+    data = company.model_dump()
+    logger.info(f"Creating company with data: {data}")
+    db_company = Company(**data)
     db.add(db_company)
     await db.commit()
     await db.refresh(db_company)
@@ -91,13 +93,14 @@ async def update_company(
     company_id: UUID, 
     company_update: CompanyUpdate, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     db_company = await db.get(Company, company_id)
     if not db_company:
         raise HTTPException(status_code=404, detail="Company not found")
     
     update_data = company_update.model_dump(exclude_unset=True)
+    logger.info(f"Updating company {company_id} with data: {update_data}")
     for key, value in update_data.items():
         setattr(db_company, key, value)
     
@@ -109,7 +112,7 @@ async def update_company(
 async def delete_company(
     company_id: UUID, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_admin_user)
+    current_user: User = Depends(get_current_user)
 ):
     db_company = await db.get(Company, company_id)
     if not db_company:

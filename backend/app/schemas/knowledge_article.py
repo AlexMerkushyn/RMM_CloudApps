@@ -24,6 +24,7 @@ class ArticleUpdate(ArticleBase):
 class ArticleRead(ArticleBase):
     id: UUID
     company_id: UUID
+    attachments_count: int = 0
     created_at: datetime
     updated_at: Optional[datetime] = None
 

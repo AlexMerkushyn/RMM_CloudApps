@@ -3,7 +3,7 @@ from .company import Company
 from .smtp import SmtpConfig
 from .form_schema import FormSchema
 from .ticket import Ticket
-from .user import User, UserRole
+from .user import User
 from .employee import Employee
 from .knowledge_article import KnowledgeArticle
 from .article_version import ArticleVersion
@@ -17,3 +17,4 @@ from .network_topology import NetworkTopology, NetworkDevice, NetworkLink
 from .infrastructure_diagram import InfrastructureDiagram
 from .system_settings import SystemSettings
 from .rmm import RMMDevice, SystemMetric
+from .user_group import UserGroup

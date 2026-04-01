@@ -28,6 +28,8 @@ import { ShapeLibrary } from './ShapeLibrary';
 import { PropertiesPanel } from './PropertiesPanel';
 import { DiagramToolbar } from './DiagramToolbar';
 import { api } from '../../api/client';
+import { useAuth } from '../../contexts/AuthContext';
+import { checkPermission } from '../PermissionGuard';
 
 const nodeTypes = { infrastructure: InfrastructureNode, group: GroupNode };
 
@@ -108,57 +110,72 @@ const InfraDiagramEditorInner: React.FC<InfraDiagramEditorProps> = ({ diagramId,
         }
     }, [diagramId, markClean, setIsSaving, enqueueSnackbar]);
 
+    const { user } = useAuth();
+    const canEdit = checkPermission(user, 'portfolio.diagram', 'write');
+    const readOnly = !canEdit;
+
     // Node changes handler
     const onNodesChange: OnNodesChange = useCallback((changes: NodeChange[]) => {
+        if (readOnly) return;
         const isDrag = changes.some((c) => c.type === 'position' && c.dragging);
         if (!isDrag) {
             const hasSignificant = changes.some((c) => c.type === 'remove' || c.type === 'add');
             if (hasSignificant) pushHistory();
         }
         setNodes(applyNodeChanges(changes, useDiagramStore.getState().nodes));
-    }, [setNodes, pushHistory]);
+    }, [setNodes, pushHistory, readOnly]);
 
     const onEdgesChange: OnEdgesChange = useCallback((changes: EdgeChange[]) => {
+        if (readOnly) return;
         const removals = changes.filter((c) => c.type === 'remove');
         if (removals.length > 0) pushHistory();
         setEdges(applyEdgeChanges(changes, useDiagramStore.getState().edges));
-    }, [setEdges, pushHistory]);
+    }, [setEdges, pushHistory, readOnly]);
 
     const onConnect = useCallback((params: Connection) => {
+        if (readOnly) return;
         pushHistory();
         setEdges(addEdge({
             ...params,
             style: { strokeWidth: 2, stroke: '#90a4ae' },
             markerEnd: undefined,
         }, useDiagramStore.getState().edges));
-    }, [setEdges, pushHistory]);
+    }, [setEdges, pushHistory, readOnly]);
 
     const onNodeDragStop = useCallback((_: React.MouseEvent, node: Node) => {
+        if (readOnly) return;
         // Commit final position after drag
         setNodes(useDiagramStore.getState().nodes.map((n) =>
             n.id === node.id ? { ...n, position: node.position } : n
         ));
-    }, [setNodes]);
+    }, [setNodes, readOnly]);
 
     // Update label from inline editing
     const handleLabelChange = useCallback((nodeId: string, newLabel: string) => {
+        if (readOnly) return;
         setNodes(useDiagramStore.getState().nodes.map((n) =>
             n.id === nodeId ? { ...n, data: { ...n.data, label: newLabel } } : n
         ));
-    }, [setNodes]);
+    }, [setNodes, readOnly]);
 
     // Drag from sidebar
     const onDragStart = useCallback((e: React.DragEvent, shapeData: any) => {
+        if (readOnly) {
+            e.preventDefault();
+            return;
+        }
         dragNodeDataRef.current = shapeData;
         e.dataTransfer.effectAllowed = 'move';
-    }, []);
+    }, [readOnly]);
 
     const onDragOver = useCallback((e: React.DragEvent) => {
+        if (readOnly) return;
         e.preventDefault();
         e.dataTransfer.dropEffect = 'move';
-    }, []);
+    }, [readOnly]);
 
     const onDrop = useCallback((e: React.DragEvent) => {
+        if (readOnly) return;
         e.preventDefault();
         const shapeData = dragNodeDataRef.current;
         if (!shapeData) return;
@@ -183,7 +200,7 @@ const InfraDiagramEditorInner: React.FC<InfraDiagramEditorProps> = ({ diagramId,
         pushHistory();
         setNodes([...useDiagramStore.getState().nodes, newNode]);
         dragNodeDataRef.current = null;
-    }, [screenToFlowPosition, setNodes, pushHistory, handleLabelChange]);
+    }, [screenToFlowPosition, setNodes, pushHistory, handleLabelChange, readOnly]);
 
     const onNodeClick = useCallback((_: React.MouseEvent, node: Node) => {
         setSelectedNode(node);
@@ -194,14 +211,16 @@ const InfraDiagramEditorInner: React.FC<InfraDiagramEditorProps> = ({ diagramId,
     }, []);
 
     const handleAutoLayout = useCallback(() => {
+        if (readOnly) return;
         pushHistory();
         const layouted = getAutoLayout(useDiagramStore.getState().nodes, useDiagramStore.getState().edges);
         setNodes(layouted);
-    }, [setNodes, pushHistory]);
+    }, [setNodes, pushHistory, readOnly]);
 
     // Keyboard shortcuts
     useEffect(() => {
         const handle = (e: KeyboardEvent) => {
+            if (readOnly) return;
             if ((e.ctrlKey || e.metaKey) && e.key === 'z' && !e.shiftKey) {
                 e.preventDefault();
                 useDiagramStore.getState().undo();
@@ -217,7 +236,7 @@ const InfraDiagramEditorInner: React.FC<InfraDiagramEditorProps> = ({ diagramId,
         };
         window.addEventListener('keydown', handle);
         return () => window.removeEventListener('keydown', handle);
-    }, [handleSave]);
+    }, [handleSave, readOnly]);
 
     // Sync onChange callback after nodes reload (so labels update correctly)
     // and apply search filtering styling
@@ -239,12 +258,12 @@ const InfraDiagramEditorInner: React.FC<InfraDiagramEditorProps> = ({ diagramId,
                 style: {
                     ...n.style,
                     opacity: isMatch ? 1 : 0.15,
-                    pointerEvents: isMatch ? 'auto' : 'none',
+                    pointerEvents: (isMatch && !readOnly) ? 'auto' : (isMatch ? 'auto' : 'none'),
                     transition: 'opacity 0.2s'
                 } as any
             };
         });
-    }, [nodes, handleLabelChange, searchQuery]);
+    }, [nodes, handleLabelChange, searchQuery, readOnly]);
 
     // Sync selected node state
     const syncedSelectedNode = useMemo(() => {
@@ -258,9 +277,10 @@ const InfraDiagramEditorInner: React.FC<InfraDiagramEditorProps> = ({ diagramId,
                 diagramName={diagramName}
                 onSave={handleSave}
                 onAutoLayout={handleAutoLayout}
+                readOnly={readOnly}
             />
             <Box sx={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
-                <ShapeLibrary onDragStart={onDragStart} />
+                <ShapeLibrary onDragStart={onDragStart} readOnly={readOnly} />
 
                 <Box sx={{ 
                     flex: 1, position: 'relative', bgcolor: '#f9fafb',
@@ -285,7 +305,10 @@ const InfraDiagramEditorInner: React.FC<InfraDiagramEditorProps> = ({ diagramId,
                         onDrop={onDrop}
                         onMoveEnd={(_, viewport) => setViewport(viewport)}
                         fitView
-                        deleteKeyCode={['Backspace', 'Delete']}
+                        deleteKeyCode={readOnly ? null : ['Backspace', 'Delete']}
+                        nodesDraggable={!readOnly}
+                        nodesConnectable={!readOnly}
+                        elementsSelectable={true}
                         panOnScroll
                         attributionPosition="bottom-right"
                     >
@@ -313,6 +336,7 @@ const InfraDiagramEditorInner: React.FC<InfraDiagramEditorProps> = ({ diagramId,
                 <PropertiesPanel
                     node={syncedSelectedNode}
                     onClose={() => setSelectedNode(null)}
+                    readOnly={readOnly}
                 />
             </Box>
         </Box>

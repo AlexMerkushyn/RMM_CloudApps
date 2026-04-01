@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.models.user import User
 from pydantic import BaseModel
 from app.dependencies import get_current_user
+from app.schemas.user_group import UserGroupResponse
 
 router = APIRouter(tags=["auth"])
 
@@ -25,8 +26,10 @@ class UserRead(BaseModel):
     username: str
     email: str
     full_name: str | None = None
-    role: str
+    group_id: UUID | None = None
+    group: UserGroupResponse | None = None
     is_active: bool
+    force_password_change: bool
 
 @router.post("/auth/token", response_model=Token)
 async def login_for_access_token(
@@ -53,7 +56,7 @@ async def login_for_access_token(
         
     access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = security.create_access_token(
-        data={"sub": user.username, "role": user.role.value},
+        data={"sub": user.username},
         expires_delta=access_token_expires
     )
     return {"access_token": access_token, "token_type": "bearer"}

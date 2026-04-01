@@ -95,9 +95,10 @@ const COLOR_PRESETS = [
 interface PropertiesPanelProps {
     node: Node | null;
     onClose: () => void;
+    readOnly?: boolean;
 }
 
-export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ node, onClose }) => {
+export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ node, onClose, readOnly = false }) => {
     const { nodes, setNodes, pushHistory } = useDiagramStore();
 
     const updateNodeData = useCallback((field: string, value: string) => {
@@ -204,6 +205,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ node, onClose 
                     value={data.label || ''}
                     onChange={(e) => updateNodeData('label', e.target.value)}
                     inputProps={{ dir: 'rtl' }}
+                    disabled={readOnly}
                 />
 
                 <TextField
@@ -213,6 +215,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ node, onClose 
                     value={data.ip || ''}
                     onChange={(e) => updateNodeData('ip', e.target.value)}
                     placeholder="192.168.1.1"
+                    disabled={readOnly}
                 />
 
                 <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
@@ -223,6 +226,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ node, onClose 
                         value={data.vlan || ''}
                         onChange={(e) => handleVlanChange(e.target.value)}
                         placeholder="לדוגמא: VLAN10"
+                        disabled={readOnly}
                     />
                     {data.vlan && (
                         <Tooltip title="צבע מזהה ל-VLAN">
@@ -231,14 +235,16 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ node, onClose 
                                 type="color"
                                 value={data.vlanColor || '#1976d2'}
                                 onChange={(e: any) => handleVlanColorChange(e.target.value)}
+                                disabled={readOnly}
                                 sx={{
                                     width: 36,
                                     height: 38,
                                     padding: 0,
                                     border: '1px solid #ccc',
                                     borderRadius: 1,
-                                    cursor: 'pointer',
+                                    cursor: readOnly ? 'default' : 'pointer',
                                     flexShrink: 0,
+                                    opacity: readOnly ? 0.6 : 1
                                 }}
                             />
                         </Tooltip>
@@ -251,6 +257,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ node, onClose 
                         value={data.deviceType || ''}
                         label="סוג התקן"
                         onChange={(e) => updateNodeData('deviceType', e.target.value)}
+                        disabled={readOnly}
                     >
                         {DEVICE_TYPES.map((t) => (
                             <MenuItem key={t.value} value={t.value}>{t.label}</MenuItem>
@@ -267,6 +274,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ node, onClose 
                     value={data.description || ''}
                     onChange={(e) => updateNodeData('description', e.target.value)}
                     inputProps={{ dir: 'rtl' }}
+                    disabled={readOnly}
                 />
 
                 <Divider />
@@ -278,16 +286,17 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ node, onClose 
                     {COLOR_PRESETS.map((color) => (
                         <Tooltip key={color} title={color}>
                             <Box
-                                onClick={() => updateNodeData('color', color)}
+                                onClick={() => !readOnly && updateNodeData('color', color)}
                                 sx={{
                                     width: 24,
                                     height: 24,
                                     borderRadius: 0.75,
                                     bgcolor: color,
                                     border: data.color === color ? '2px solid #1976d2' : '1px solid #bbb',
-                                    cursor: 'pointer',
-                                    '&:hover': { transform: 'scale(1.2)' },
+                                    cursor: readOnly ? 'default' : 'pointer',
+                                    '&:hover': { transform: readOnly ? 'none' : 'scale(1.2)' },
                                     transition: 'transform 0.15s',
+                                    opacity: readOnly ? 0.6 : 1
                                 }}
                             />
                         </Tooltip>
@@ -303,6 +312,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({ node, onClose 
                     startIcon={<DeleteIcon />}
                     size="small"
                     onClick={handleDelete}
+                    disabled={readOnly}
                 >
                     מחק רכיב
                 </Button>

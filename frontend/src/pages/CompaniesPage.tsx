@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { DataGrid, GridColDef, GridActionsCellItem } from '@mui/x-data-grid';
-import { Box, Button, Dialog, DialogTitle, DialogContent, TextField, DialogActions, Typography, IconButton } from '@mui/material';
+import { Box, Button, Dialog, DialogTitle, DialogContent, TextField, DialogActions, Typography, IconButton, FormControl, InputLabel, Select, MenuItem } from '@mui/material';
 import EditIcon from '@mui/icons-material/Edit';
 import SettingsIcon from '@mui/icons-material/Settings';
 import ViewListIcon from '@mui/icons-material/ViewList';
@@ -9,20 +9,23 @@ import { api, Company } from '../api/client';
 import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
+import { checkPermission } from '../components/PermissionGuard';
 import { BackupRestoreDialog } from '../components/BackupRestoreDialog';
+import { ModuleManagementModal } from '../components/ModuleManagementModal';
 
 export const CompaniesPage = () => {
     const [companies, setCompanies] = useState<Company[]>([]);
     const [open, setOpen] = useState(false);
     const [backupOpen, setBackupOpen] = useState(false);
-    const [newCompany, setNewCompany] = useState({ name: '', slug: '' });
+    const [modulesOpen, setModulesOpen] = useState(false);
+    const [newCompany, setNewCompany] = useState<Partial<Company>>({ name: '', slug: '', parent_id: null });
     const navigate = useNavigate();
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
-    const isAdmin = user?.role === 'ADMIN';
-    const isTech = user?.role === 'TECHNICIAN';
-    const canCreateDelete = isAdmin;
-    const canEdit = isAdmin || isTech;
+    const canCreateDelete = checkPermission(user, 'management', 'write');
+    const canEdit = checkPermission(user, 'management', 'write');
+    const isAdmin = checkPermission(user, 'management', 'write');
+    const isTech = checkPermission(user, 'management', 'write');
 
     const load = async () => {
         try {
@@ -39,7 +42,7 @@ export const CompaniesPage = () => {
         try {
             await api.createCompany({ ...newCompany, is_active: true });
             setOpen(false);
-            setNewCompany({ name: '', slug: '' });
+            setNewCompany({ name: '', slug: '', parent_id: null });
             load();
             enqueueSnackbar("החברה נוצרה בהצלחה", { variant: 'success' });
         } catch (e) {
@@ -68,11 +71,11 @@ export const CompaniesPage = () => {
     };
 
     const [editId, setEditId] = useState<string | null>(null);
-    const [editCompany, setEditCompany] = useState({ name: '', slug: '' });
+    const [editCompany, setEditCompany] = useState<Partial<Company>>({ name: '', slug: '', parent_id: null });
 
     const handleEditClick = (company: Company) => {
         setEditId(company.id);
-        setEditCompany({ name: company.name, slug: company.slug });
+        setEditCompany({ name: company.name, slug: company.slug, parent_id: company.parent_id || null });
     };
 
     const handleUpdate = async () => {
@@ -80,7 +83,7 @@ export const CompaniesPage = () => {
             try {
                 await api.updateCompany(editId, editCompany);
                 setEditId(null);
-                setEditCompany({ name: '', slug: '' });
+                setEditCompany({ name: '', slug: '', parent_id: null });
                 load();
                 enqueueSnackbar("החברה עודכנה בהצלחה", { variant: 'success' });
             } catch (e) {
@@ -91,6 +94,10 @@ export const CompaniesPage = () => {
 
     const columns: GridColDef[] = [
         { field: 'name', headerName: 'שם חברה', flex: 1 },
+        { field: 'parent_id', headerName: 'חברת אם', width: 200, valueGetter: (params) => {
+            const parent = companies.find(c => c.id === params);
+            return parent ? parent.name : '-';
+        }},
         { field: 'slug', headerName: 'מזהה (Slug)', width: 150 },
         {
             field: 'actions',
@@ -127,6 +134,13 @@ export const CompaniesPage = () => {
                             >
                                 יבוא מאקסל
                             </Button>
+                            <Button
+                                variant="outlined"
+                                color="info"
+                                onClick={() => setModulesOpen(true)}
+                            >
+                                ניהול מודולים
+                            </Button>
                         </>
                     )}
                     {canCreateDelete && (
@@ -159,27 +173,59 @@ export const CompaniesPage = () => {
                 }}
             />
 
-            <Dialog open={open} onClose={() => setOpen(false)}>
+            <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="sm">
                 <DialogTitle>חברה חדשה</DialogTitle>
                 <DialogContent>
-                    <TextField autoFocus margin="dense" label="שם חברה" fullWidth value={newCompany.name} onChange={e => setNewCompany({ ...newCompany, name: e.target.value })} />
-                    <TextField margin="dense" label="מזהה (Slug)" fullWidth value={newCompany.slug} onChange={e => setNewCompany({ ...newCompany, slug: e.target.value })} />
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 1 }}>
+                        <TextField autoFocus label="שם חברה" fullWidth value={newCompany.name || ''} onChange={e => setNewCompany({ ...newCompany, name: e.target.value })} />
+                        <TextField label="מזהה (Slug)" fullWidth value={newCompany.slug || ''} onChange={e => setNewCompany({ ...newCompany, slug: e.target.value })} />
+                        
+                        <FormControl fullWidth>
+                            <InputLabel>חברת אם (Parent)</InputLabel>
+                            <Select
+                                value={newCompany.parent_id || ''}
+                                label="חברת אם (Parent)"
+                                onChange={(e) => setNewCompany({ ...newCompany, parent_id: e.target.value || null })}
+                            >
+                                <MenuItem value=""><em>ללא (חברת אם)</em></MenuItem>
+                                {companies.map(c => (
+                                    <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>
+                                ))}
+                            </Select>
+                        </FormControl>
+                    </Box>
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setOpen(false)}>ביטול</Button>
-                    <Button onClick={handleCreate}>צור</Button>
+                    <Button onClick={handleCreate} variant="contained">צור</Button>
                 </DialogActions>
             </Dialog>
 
-            <Dialog open={!!editId} onClose={() => setEditId(null)}>
+            <Dialog open={!!editId} onClose={() => setEditId(null)} fullWidth maxWidth="sm">
                 <DialogTitle>ערוך חברה</DialogTitle>
                 <DialogContent>
-                    <TextField autoFocus margin="dense" label="שם חברה" fullWidth value={editCompany.name} onChange={e => setEditCompany({ ...editCompany, name: e.target.value })} />
-                    <TextField margin="dense" label="מזהה (Slug)" fullWidth value={editCompany.slug} onChange={e => setEditCompany({ ...editCompany, slug: e.target.value })} />
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 1 }}>
+                        <TextField autoFocus label="שם חברה" fullWidth value={editCompany.name || ''} onChange={e => setEditCompany({ ...editCompany, name: e.target.value })} />
+                        <TextField label="מזהה (Slug)" fullWidth value={editCompany.slug || ''} onChange={e => setEditCompany({ ...editCompany, slug: e.target.value })} />
+                        
+                        <FormControl fullWidth>
+                            <InputLabel>חברת אם (Parent)</InputLabel>
+                            <Select
+                                value={editCompany.parent_id || ''}
+                                label="חברת אם (Parent)"
+                                onChange={(e) => setEditCompany({ ...editCompany, parent_id: e.target.value || null })}
+                            >
+                                <MenuItem value=""><em>ללא (חברת אם)</em></MenuItem>
+                                {companies.filter(c => c.id !== editId).map(c => (
+                                    <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>
+                                ))}
+                            </Select>
+                        </FormControl>
+                    </Box>
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setEditId(null)}>ביטול</Button>
-                    <Button onClick={handleUpdate}>עדכן</Button>
+                    <Button onClick={handleUpdate} variant="contained">עדכן</Button>
                 </DialogActions>
             </Dialog>
 
@@ -196,6 +242,9 @@ export const CompaniesPage = () => {
 
             {isAdmin && (
                 <BackupRestoreDialog open={backupOpen} onClose={() => setBackupOpen(false)} />
+            )}
+            {isAdmin && (
+                <ModuleManagementModal open={modulesOpen} onClose={() => setModulesOpen(false)} />
             )}
         </Box>
     );

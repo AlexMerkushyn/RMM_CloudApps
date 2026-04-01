@@ -7,12 +7,13 @@ import { FormBuilder } from '@ginkgo-bioworks/react-json-schema-form-builder';
 import { api, ExcelExportRule } from '../api/client';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
+import { checkPermission } from '../components/PermissionGuard';
 
 export const FormBuilderPage = () => {
     const { id } = useParams<{ id: string }>();
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
-    const canEdit = user?.role === 'ADMIN' || user?.role === 'TECHNICIAN';
+    const canEdit = checkPermission(user, 'management', 'write');
 
     // Default schema
     const [schema, setSchema] = useState<any>({

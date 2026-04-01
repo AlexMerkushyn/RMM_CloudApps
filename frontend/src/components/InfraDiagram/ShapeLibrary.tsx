@@ -209,9 +209,10 @@ const CATEGORIES: { title: string; id: string; items: ShapeItem[] }[] = [
 
 interface ShapeLibraryProps {
     onDragStart: (event: React.DragEvent, nodeData: { label: string; iconKey: string; deviceType: string; color?: string }) => void;
+    readOnly?: boolean;
 }
 
-export const ShapeLibrary: React.FC<ShapeLibraryProps> = ({ onDragStart }) => {
+export const ShapeLibrary: React.FC<ShapeLibraryProps> = ({ onDragStart, readOnly = false }) => {
     const [expanded, setExpanded] = useState<string | false>('basic');
 
     const handleChange = (panel: string) => (event: React.SyntheticEvent, isExpanded: boolean) => {
@@ -240,73 +241,81 @@ export const ShapeLibrary: React.FC<ShapeLibraryProps> = ({ onDragStart }) => {
             </Box>
 
             <Box sx={{ flex: 1, overflowY: 'auto' }}>
-                {CATEGORIES.map((category) => (
-                    <Accordion
-                        key={category.id}
-                        expanded={expanded === category.id}
-                        onChange={handleChange(category.id)}
-                        disableGutters
-                        elevation={0}
-                        square
-                        sx={{
-                            borderBottom: '1px solid',
-                            borderColor: 'divider',
-                            '&:before': { display: 'none' },
-                            '& .MuiAccordionSummary-root': {
-                                minHeight: '32px !important',
-                                height: 32,
-                                bgcolor: 'grey.50',
-                                flexDirection: 'row-reverse',
-                                px: 1,
-                                gap: 1,
-                            },
-                            '& .MuiAccordionSummary-content': { m: '0 !important' },
-                            '& .MuiAccordionDetails-root': { p: 0, bgcolor: 'white' }
-                        }}
-                    >
-                        <AccordionSummary expandIcon={<ExpandMoreIcon sx={{ fontSize: 16 }} />}>
-                            <Typography variant="caption" color="text.secondary" fontWeight={600}>
-                                {category.title}
-                            </Typography>
-                        </AccordionSummary>
-                        <AccordionDetails>
-                            <Box sx={{ display: 'flex', flexWrap: 'wrap', p: 1, gap: 0.5 }}>
-                                {category.items.map((item) => (
-                                    <Tooltip key={item.iconKey} title={`גרור "${item.label}" אל הבד`} placement="top">
-                                        <Box
-                                            draggable
-                                            onDragStart={(e) => onDragStart(e, {
-                                                label: item.label,
-                                                iconKey: item.iconKey,
-                                                deviceType: item.deviceType,
-                                                color: item.color,
-                                            })}
-                                            sx={{
-                                                width: 38,
-                                                height: 38,
-                                                display: 'flex',
-                                                alignItems: 'center',
-                                                justifyContent: 'center',
-                                                cursor: 'grab',
-                                                border: '1px solid transparent',
-                                                borderRadius: 1,
-                                                color: 'text.secondary',
-                                                '&:hover': {
-                                                    bgcolor: 'action.hover',
-                                                    borderColor: '#ccc',
-                                                },
-                                                '&:active': { cursor: 'grabbing' },
-                                                '& > svg': { fontSize: 24 }
-                                            }}
-                                        >
-                                            {item.icon}
-                                        </Box>
-                                    </Tooltip>
-                                ))}
-                            </Box>
-                        </AccordionDetails>
-                    </Accordion>
-                ))}
+                {readOnly ? (
+                    <Box sx={{ p: 3, textAlign: 'center' }}>
+                        <Typography variant="body2" color="text.secondary" sx={{ fontStyle: 'italic' }}>
+                            מצב תצוגה בלבד. לא ניתן להוסיף רכיבים חדשים.
+                        </Typography>
+                    </Box>
+                ) : (
+                    CATEGORIES.map((category) => (
+                        <Accordion
+                            key={category.id}
+                            expanded={expanded === category.id}
+                            onChange={handleChange(category.id)}
+                            disableGutters
+                            elevation={0}
+                            square
+                            sx={{
+                                borderBottom: '1px solid',
+                                borderColor: 'divider',
+                                '&:before': { display: 'none' },
+                                '& .MuiAccordionSummary-root': {
+                                    minHeight: '32px !important',
+                                    height: 32,
+                                    bgcolor: 'grey.50',
+                                    flexDirection: 'row-reverse',
+                                    px: 1,
+                                    gap: 1,
+                                },
+                                '& .MuiAccordionSummary-content': { m: '0 !important' },
+                                '& .MuiAccordionDetails-root': { p: 0, bgcolor: 'white' }
+                            }}
+                        >
+                            <AccordionSummary expandIcon={<ExpandMoreIcon sx={{ fontSize: 16 }} />}>
+                                <Typography variant="caption" color="text.secondary" fontWeight={600}>
+                                    {category.title}
+                                </Typography>
+                            </AccordionSummary>
+                            <AccordionDetails>
+                                <Box sx={{ display: 'flex', flexWrap: 'wrap', p: 1, gap: 0.5 }}>
+                                    {category.items.map((item) => (
+                                        <Tooltip key={item.iconKey} title={`גרור "${item.label}" אל הבד`} placement="top">
+                                            <Box
+                                                draggable
+                                                onDragStart={(e) => onDragStart(e, {
+                                                    label: item.label,
+                                                    iconKey: item.iconKey,
+                                                    deviceType: item.deviceType,
+                                                    color: item.color,
+                                                })}
+                                                sx={{
+                                                    width: 38,
+                                                    height: 38,
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    cursor: 'grab',
+                                                    border: '1px solid transparent',
+                                                    borderRadius: 1,
+                                                    color: 'text.secondary',
+                                                    '&:hover': {
+                                                        bgcolor: 'action.hover',
+                                                        borderColor: '#ccc',
+                                                    },
+                                                    '&:active': { cursor: 'grabbing' },
+                                                    '& > svg': { fontSize: 24 }
+                                                }}
+                                            >
+                                                {item.icon}
+                                            </Box>
+                                        </Tooltip>
+                                    ))}
+                                </Box>
+                            </AccordionDetails>
+                        </Accordion>
+                    ))
+                )}
             </Box>
         </Paper>
     );

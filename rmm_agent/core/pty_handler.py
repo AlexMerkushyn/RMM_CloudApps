@@ -16,16 +16,23 @@ class PTYHandler:
         if self.process:
             return
 
-        shell = "powershell.exe" if platform.system() == "Windows" else "bash"
+        shell = "cmd.exe" if platform.system() == "Windows" else "bash"
         logger.info(f"Starting remote shell: {shell}")
-
+        
         try:
+            # For Windows, we need to use creationflags to avoid a popup console if running as exe
+            creationflags = 0
+            if platform.system() == "Windows":
+                # CREATE_NO_WINDOW = 0x08000000
+                creationflags = 0x08000000
+
             self.process = await asyncio.create_subprocess_exec(
                 shell,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
                 cwd="C:\\" if platform.system() == "Windows" else "/",
+                creationflags=creationflags
             )
             self._read_task = asyncio.create_task(self._read_output())
         except Exception as e:

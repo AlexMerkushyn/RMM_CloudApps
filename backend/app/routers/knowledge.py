@@ -21,7 +21,8 @@ from app.models.article_version import ArticleVersion
 from app.schemas.article_version import ArticleVersionRead, ArticleVersionList
 from sqlalchemy import func
 from app.models.user import User
-from app.dependencies import get_current_privileged_user
+from app.dependencies import get_current_user, check_permission
+from app.models.article_attachment import ArticleAttachment
 
 router = APIRouter()
 
@@ -31,7 +32,7 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 @router.post("/upload")
 async def upload_file(
     file: UploadFile = File(...),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     # Validate file type
     if not file.content_type.startswith(('image/', 'video/')):
@@ -57,12 +58,20 @@ async def search_articles(q: str, db: AsyncSession = Depends(get_db)):
     search_q = " & ".join(f"{word}:*" for word in q.split() if word)
     search_query = func.to_tsquery('simple', search_q)
     
+    # Subquery for count
+    subq = select(
+        ArticleAttachment.article_id, 
+        func.count(ArticleAttachment.id).label("attachments_count")
+    ).group_by(ArticleAttachment.article_id).subquery()
+    
     query = select(
         KnowledgeArticle, 
         Company.name.label("company_name"),
-        func.ts_rank(KnowledgeArticle.search_vector, search_query).label("rank")
+        func.ts_rank(KnowledgeArticle.search_vector, search_query).label("rank"),
+        subq.c.attachments_count
     )\
     .join(Company, KnowledgeArticle.company_id == Company.id)\
+    .outerjoin(subq, KnowledgeArticle.id == subq.c.article_id)\
     .filter(KnowledgeArticle.search_vector.bool_op("@@")(search_query))\
     .order_by(desc("rank"))\
     .limit(50)
@@ -74,6 +83,7 @@ async def search_articles(q: str, db: AsyncSession = Depends(get_db)):
     for row in rows:
         article = row[0]
         c_name = row[1]
+        a_count = row[3] or 0
         article_dict = {
             "id": article.id,
             "company_id": article.company_id,
@@ -82,7 +92,8 @@ async def search_articles(q: str, db: AsyncSession = Depends(get_db)):
             "tags": article.tags,
             "created_at": article.created_at,
             "updated_at": article.updated_at,
-            "company_name": c_name
+            "company_name": c_name,
+            "attachments_count": a_count
         }
         response.append(article_dict)
         
@@ -90,8 +101,15 @@ async def search_articles(q: str, db: AsyncSession = Depends(get_db)):
 
 @router.get("/companies/{company_id}/articles", response_model=List[ArticleRead])
 async def get_articles(company_id: UUID, db: AsyncSession = Depends(get_db)):
+    # Subquery for count
+    subq = select(
+        ArticleAttachment.article_id, 
+        func.count(ArticleAttachment.id).label("attachments_count")
+    ).group_by(ArticleAttachment.article_id).subquery()
+    
     result = await db.execute(
-        select(KnowledgeArticle)
+        select(KnowledgeArticle, subq.c.attachments_count)
+        .outerjoin(subq, KnowledgeArticle.id == subq.c.article_id)
         .filter(KnowledgeArticle.company_id == company_id)
         .order_by(
             desc(KnowledgeArticle.is_pinned),
@@ -99,14 +117,19 @@ async def get_articles(company_id: UUID, db: AsyncSession = Depends(get_db)):
             desc(KnowledgeArticle.updated_at)
         )
     )
-    return result.scalars().all()
+    
+    articles = []
+    for article, count in result.all():
+        article.attachments_count = count or 0
+        articles.append(article)
+    return articles
 
 @router.post("/companies/{company_id}/articles", response_model=ArticleRead)
 async def create_article(
     company_id: UUID, 
     article: ArticleCreate, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     new_id = uuid.uuid4()
     db_article = KnowledgeArticle(
@@ -118,6 +141,7 @@ async def create_article(
     db.add(db_article)
     await db.commit()
     await db.refresh(db_article)
+    db_article.attachments_count = 0
     return db_article
 
 @router.put("/companies/{company_id}/articles/reorder")
@@ -125,7 +149,7 @@ async def reorder_articles(
     company_id: UUID,
     updates: List[ArticleOrderUpdate],
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     article_ids = [u.article_id for u in updates]
     result = await db.execute(
@@ -146,10 +170,24 @@ async def reorder_articles(
 
 @router.get("/companies/{company_id}/articles/{article_id}", response_model=ArticleRead)
 async def get_article(company_id: UUID, article_id: UUID, db: AsyncSession = Depends(get_db)):
-    db_article = await db.get(KnowledgeArticle, article_id)
-    if not db_article or db_article.company_id != company_id:
+    # Get subquery for attachment count
+    subq = select(
+        ArticleAttachment.article_id, 
+        func.count(ArticleAttachment.id).label("attachments_count")
+    ).filter(ArticleAttachment.article_id == article_id).group_by(ArticleAttachment.article_id).subquery()
+
+    result = await db.execute(
+        select(KnowledgeArticle, subq.c.attachments_count)
+        .outerjoin(subq, KnowledgeArticle.id == subq.c.article_id)
+        .filter(KnowledgeArticle.id == article_id)
+    )
+    row = result.first()
+    if not row or row[0].company_id != company_id:
         raise HTTPException(status_code=404, detail="Article not found")
-    return db_article
+    
+    article = row[0]
+    article.attachments_count = row[1] or 0
+    return article
 
 @router.put("/companies/{company_id}/articles/{article_id}", response_model=ArticleRead)
 async def update_article(
@@ -157,7 +195,7 @@ async def update_article(
     article_id: UUID, 
     article_update: ArticleUpdate, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     db_article = await db.get(KnowledgeArticle, article_id)
     if not db_article or db_article.company_id != company_id:
@@ -191,6 +229,10 @@ async def update_article(
     
     await db.commit()
     await db.refresh(db_article)
+    
+    # Get current attachment count for the response
+    count_result = await db.execute(select(func.count(ArticleAttachment.id)).filter(ArticleAttachment.article_id == article_id))
+    db_article.attachments_count = count_result.scalar() or 0
     return db_article
 
 @router.get("/companies/{company_id}/articles/{article_id}/versions", response_model=List[ArticleVersionList])
@@ -198,7 +240,7 @@ async def get_article_versions(
     company_id: UUID,
     article_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     article = await db.get(KnowledgeArticle, article_id)
     if not article or article.company_id != company_id:
@@ -230,7 +272,7 @@ async def get_article_version(
     article_id: UUID,
     version_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     version = await db.get(ArticleVersion, version_id)
     if not version or version.article_id != article_id:
@@ -248,7 +290,7 @@ async def restore_article_version(
     article_id: UUID,
     version_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(check_permission("portfolio.kb", "write"))
 ):
     version = await db.get(ArticleVersion, version_id)
     if not version or version.article_id != article_id:
@@ -282,6 +324,10 @@ async def restore_article_version(
     
     await db.commit()
     await db.refresh(article)
+    
+    # Get current attachment count for the response
+    count_result = await db.execute(select(func.count(ArticleAttachment.id)).filter(ArticleAttachment.article_id == article_id))
+    article.attachments_count = count_result.scalar() or 0
     return article
 
 @router.delete("/companies/{company_id}/articles/{article_id}")
@@ -289,7 +335,7 @@ async def delete_article(
     company_id: UUID, 
     article_id: UUID, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     db_article = await db.get(KnowledgeArticle, article_id)
     if not db_article or db_article.company_id != company_id:
@@ -305,7 +351,7 @@ async def export_article(
     article_id: UUID,
     format: str, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     db_article = await db.get(KnowledgeArticle, article_id)
     if not db_article or db_article.company_id != company_id:
@@ -322,10 +368,15 @@ async def export_article(
     else:
         raise HTTPException(status_code=400, detail="Invalid format. Use 'word' or 'pdf'.")
     
+    import urllib.parse
+    encoded_filename = urllib.parse.quote(filename)
+    
     return StreamingResponse(
         file_stream,
         media_type=media_type,
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}"
+        }
     )
 
 @router.post("/companies/{company_id}/articles/batch-export")
@@ -333,7 +384,7 @@ async def batch_export_articles(
     company_id: UUID,
     request: BatchExportRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     query = select(KnowledgeArticle).filter(
         KnowledgeArticle.company_id == company_id,
@@ -369,7 +420,7 @@ async def import_article_endpoint(
     format: str, 
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     content = await file.read()
     images_count = 0

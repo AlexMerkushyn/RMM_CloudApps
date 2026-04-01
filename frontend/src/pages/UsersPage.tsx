@@ -8,14 +8,22 @@ import {
 import DeleteIcon from '@mui/icons-material/Delete';
 import EditIcon from '@mui/icons-material/Edit';
 import AddIcon from '@mui/icons-material/Add';
-import { api, User, UserCreate, UserUpdate } from '../api/client';
+import { api, User, UserCreate, UserUpdate, UserGroup } from '../api/client';
 import { useSnackbar } from 'notistack';
+import RbacManagementModal from '../components/RbacManagementModal';
+import { useAuth } from '../contexts/AuthContext';
 
 export const UsersPage = () => {
     const [users, setUsers] = useState<User[]>([]);
     const [open, setOpen] = useState(false);
     const [editingUser, setEditingUser] = useState<User | null>(null);
     const { enqueueSnackbar } = useSnackbar();
+    const { user: currentUser } = useAuth();
+    const isCurrentUserCreator = currentUser?.group?.name === 'Creator';
+    
+    // RBAC logic
+    const [rbacOpen, setRbacOpen] = useState(false);
+    const [groups, setGroups] = useState<UserGroup[]>([]);
 
     // Form State
     const [formData, setFormData] = useState<UserCreate>({
@@ -23,8 +31,8 @@ export const UsersPage = () => {
         email: '',
         password: '',
         full_name: '',
-        role: 'HELPDESK',
-        is_active: true
+        is_active: true,
+        force_password_change: false
     });
 
     const fetchUsers = async () => {
@@ -37,8 +45,18 @@ export const UsersPage = () => {
         }
     };
 
+    const fetchGroups = async () => {
+        try {
+            const data = await api.getGroups();
+            setGroups(data);
+        } catch (error) {
+            console.error('Failed to fetch groups', error);
+        }
+    };
+
     useEffect(() => {
         fetchUsers();
+        fetchGroups();
     }, []);
 
     const handleOpen = (user?: User) => {
@@ -49,8 +67,9 @@ export const UsersPage = () => {
                 email: user.email,
                 password: '', // Password empty on edit
                 full_name: user.full_name || '',
-                role: user.role,
-                is_active: user.is_active
+                group_id: user.group_id || '',
+                is_active: user.is_active,
+                force_password_change: user.force_password_change
             });
         } else {
             setEditingUser(null);
@@ -59,8 +78,9 @@ export const UsersPage = () => {
                 email: '',
                 password: '',
                 full_name: '',
-                role: 'HELPDESK',
-                is_active: true
+                group_id: '',
+                is_active: true,
+                force_password_change: false
             });
         }
         setOpen(true);
@@ -73,8 +93,9 @@ export const UsersPage = () => {
             if (editingUser) {
                 const updateData: UserUpdate = {
                     full_name: formData.full_name,
-                    role: formData.role,
+                    group_id: formData.group_id === '' ? undefined : formData.group_id,
                     is_active: formData.is_active,
+                    force_password_change: formData.force_password_change,
                     // Only send password if provided
                     ...(formData.password ? { password: formData.password } : {})
                 };
@@ -107,9 +128,14 @@ export const UsersPage = () => {
         <React.Fragment>
             <Box display="flex" justifyContent="space-between" alignItems="center" mb={3}>
                 <Typography variant="h4">ניהול משתמשים</Typography>
-                <Button variant="contained" startIcon={<AddIcon />} onClick={() => handleOpen()}>
-                    הוסף משתמש
-                </Button>
+                <Box>
+                    <Button variant="outlined" sx={{ mr: 2 }} onClick={() => setRbacOpen(true)}>
+                        ניהול קטגוריות
+                    </Button>
+                    <Button variant="contained" startIcon={<AddIcon />} onClick={() => handleOpen()}>
+                        הוסף משתמש
+                    </Button>
+                </Box>
             </Box>
 
             <TableContainer component={Paper}>
@@ -119,7 +145,7 @@ export const UsersPage = () => {
                             <TableCell>שם משתמש</TableCell>
                             <TableCell>שם מלא</TableCell>
                             <TableCell>אימייל</TableCell>
-                            <TableCell>תפקיד</TableCell>
+                            <TableCell>קבוצת הרשאות</TableCell>
                             <TableCell>סטטוס</TableCell>
                             <TableCell>פעולות</TableCell>
                         </TableRow>
@@ -132,8 +158,8 @@ export const UsersPage = () => {
                                 <TableCell>{user.email}</TableCell>
                                 <TableCell>
                                     <Chip
-                                        label={user.role}
-                                        color={user.role === 'ADMIN' ? 'primary' : 'default'}
+                                        label={user.group ? user.group.name : "ללא קבוצה"}
+                                        color={user.group ? 'primary' : 'default'}
                                         size="small"
                                     />
                                 </TableCell>
@@ -146,8 +172,12 @@ export const UsersPage = () => {
                                     />
                                 </TableCell>
                                 <TableCell>
-                                    <IconButton onClick={() => handleOpen(user)}><EditIcon /></IconButton>
-                                    <IconButton onClick={() => handleDelete(user.id)} color="error"><DeleteIcon /></IconButton>
+                                    {!(user.group?.name === 'Creator' && !isCurrentUserCreator) && (
+                                        <>
+                                            <IconButton onClick={() => handleOpen(user)}><EditIcon /></IconButton>
+                                            <IconButton onClick={() => handleDelete(user.id)} color="error"><DeleteIcon /></IconButton>
+                                        </>
+                                    )}
                                 </TableCell>
                             </TableRow>
                         ))}
@@ -180,16 +210,16 @@ export const UsersPage = () => {
                             fullWidth
                         />
                         <FormControl fullWidth>
-                            <InputLabel>תפקיד</InputLabel>
+                            <InputLabel>קבוצת הרשאות (RBAC)</InputLabel>
                             <Select
-                                value={formData.role}
-                                label="תפקיד"
-                                onChange={(e) => setFormData({ ...formData, role: e.target.value as any })}
+                                value={formData.group_id || ''}
+                                label="קבוצת הרשאות (RBAC)"
+                                onChange={(e) => setFormData({ ...formData, group_id: e.target.value as string })}
                             >
-                                <MenuItem value="ADMIN">אדמין</MenuItem>
-                                <MenuItem value="TECHNICIAN">טכנאי</MenuItem>
-                                <MenuItem value="HELPDESK">הלפדסק</MenuItem>
-                                <MenuItem value="SYSTEM">סיסטם</MenuItem>
+                                <MenuItem value=""><em>ללא סיווג</em></MenuItem>
+                                {groups.filter(g => isCurrentUserCreator || g.name !== 'Creator').map((g) => (
+                                    <MenuItem key={g.id} value={g.id}>{g.name}</MenuItem>
+                                ))}
                             </Select>
                         </FormControl>
                         <TextField
@@ -209,6 +239,16 @@ export const UsersPage = () => {
                             }
                             label={formData.is_active ? "משתמש פעיל" : "משתמש לא פעיל"}
                         />
+                        <FormControlLabel
+                            control={
+                                <Switch
+                                    checked={formData.force_password_change}
+                                    onChange={(e) => setFormData({ ...formData, force_password_change: e.target.checked })}
+                                    color="warning"
+                                />
+                            }
+                            label="דרוש החלפת סיסמה בכניסה הבאה"
+                        />
                     </Box>
                 </DialogContent>
                 <DialogActions>
@@ -216,6 +256,7 @@ export const UsersPage = () => {
                     <Button onClick={handleSubmit} variant="contained">שמור</Button>
                 </DialogActions>
             </Dialog>
+            <RbacManagementModal open={rbacOpen} onClose={() => { setRbacOpen(false); fetchGroups(); fetchUsers(); }} />
         </React.Fragment>
     );
 };

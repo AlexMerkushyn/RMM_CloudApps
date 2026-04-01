@@ -3,6 +3,8 @@ import { AppBar, Toolbar, Typography, Button, Box, Menu, MenuItem } from '@mui/m
 import { Link, useLocation } from 'react-router-dom';
 import { GlobalSearch } from './GlobalSearch';
 import { useAuth } from '../contexts/AuthContext';
+import { useSettings } from '../contexts/SettingsContext';
+import { checkPermission } from './PermissionGuard';
 import AccountCircleIcon from '@mui/icons-material/AccountCircle';
 import AddIcon from '@mui/icons-material/Add';
 
@@ -11,7 +13,9 @@ import logo from '../assets/logo.png';
 export const Header = () => {
     const location = useLocation();
     const { user, logout } = useAuth();
-    const showSearch = location.pathname.startsWith('/portfolio') && !!user;
+    const { isModuleEnabled } = useSettings();
+    const hasPortfolioRead = checkPermission(user, 'portfolio', 'read');
+    const showSearch = location.pathname.startsWith('/portfolio') && !!user && isModuleEnabled('portfolio') && hasPortfolioRead;
 
     // Menu state
     const [anchorEl, setAnchorEl] = React.useState<null | HTMLElement>(null);
@@ -70,26 +74,28 @@ export const Header = () => {
 
                 {/* Navigation Buttons - Updated for Dark Header */}
                 <Box sx={{ flexGrow: 1, display: 'flex', gap: 1, alignItems: 'center' }}>
-                    <Button
-                        component={Link}
-                        to="/new-ticket"
-                        sx={{
-                            color: location.pathname === '/new-ticket' ? '#FFFFFF' : 'rgba(255,255,255,0.9)',
-                            fontWeight: location.pathname === '/new-ticket' ? 'bold' : 'normal',
-                            borderBottom: location.pathname === '/new-ticket' ? '2px solid #00D4FF' : 'none',
-                            borderRadius: 0,
-                            '&:hover': {
-                                color: '#FFFFFF',
-                                background: 'rgba(255,255,255,0.1)'
-                            }
-                        }}
-                    >
-                        פתיחת קריאה
-                    </Button>
+                    {isModuleEnabled('open_ticket') && checkPermission(user, 'open_ticket', 'read') && (
+                        <Button
+                            component={Link}
+                            to="/new-ticket"
+                            sx={{
+                                color: location.pathname === '/new-ticket' ? '#FFFFFF' : 'rgba(255,255,255,0.9)',
+                                fontWeight: location.pathname === '/new-ticket' ? 'bold' : 'normal',
+                                borderBottom: location.pathname === '/new-ticket' ? '2px solid #00D4FF' : 'none',
+                                borderRadius: 0,
+                                '&:hover': {
+                                    color: '#FFFFFF',
+                                    background: 'rgba(255,255,255,0.1)'
+                                }
+                            }}
+                        >
+                            פתיחת קריאה
+                        </Button>
+                    )}
 
                     {user ? (
                         <>
-                            {user.role !== 'HELPDESK' && user.role !== 'SYSTEM' && (
+                            {checkPermission(user, 'management', 'read') && (
                                 <Button
                                     component={Link}
                                     to="/companies"
@@ -104,20 +110,22 @@ export const Header = () => {
                                     ניהול
                                 </Button>
                             )}
-                            <Button
-                                component={Link}
-                                to="/portfolio"
-                                sx={{
-                                    color: location.pathname.startsWith('/portfolio') ? '#FFFFFF' : 'rgba(255,255,255,0.9)',
-                                    fontWeight: location.pathname.startsWith('/portfolio') ? 'bold' : 'normal',
-                                    borderBottom: location.pathname.startsWith('/portfolio') ? '2px solid #00D4FF' : 'none',
-                                    borderRadius: 0,
-                                    '&:hover': { color: '#FFFFFF', background: 'rgba(255,255,255,0.1)' }
-                                }}
-                            >
-                                תיק לקוח
-                            </Button>
-                            {user.role === 'ADMIN' && (
+                            {isModuleEnabled('portfolio') && hasPortfolioRead && (
+                                <Button
+                                    component={Link}
+                                    to="/portfolio"
+                                    sx={{
+                                        color: location.pathname.startsWith('/portfolio') ? '#FFFFFF' : 'rgba(255,255,255,0.9)',
+                                        fontWeight: location.pathname.startsWith('/portfolio') ? 'bold' : 'normal',
+                                        borderBottom: location.pathname.startsWith('/portfolio') ? '2px solid #00D4FF' : 'none',
+                                        borderRadius: 0,
+                                        '&:hover': { color: '#FFFFFF', background: 'rgba(255,255,255,0.1)' }
+                                    }}
+                                >
+                                    תיק לקוח
+                                </Button>
+                            )}
+                            {checkPermission(user, 'users', 'read') && (
                                 <Button
                                     component={Link}
                                     to="/users"
@@ -132,8 +140,9 @@ export const Header = () => {
                                     משתמשים
                                 </Button>
                             )}
-                            {user && (
+                            {user && isModuleEnabled('domain_tracking') && checkPermission(user, 'domain_tracking', 'read') && (
                                 <Button
+
                                     component={Link}
                                     to="/domains"
                                     sx={{

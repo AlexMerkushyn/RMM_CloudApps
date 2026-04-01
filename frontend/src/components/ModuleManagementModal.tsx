@@ -1,0 +1,208 @@
+import React, { useState, useEffect } from 'react';
+import { 
+    Dialog, DialogTitle, DialogContent, DialogActions, 
+    Button, Checkbox, FormControlLabel, List, ListItem, 
+    ListItemText, Collapse, IconButton, Typography, Box
+} from '@mui/material';
+import ExpandLess from '@mui/icons-material/ExpandLess';
+import ExpandMore from '@mui/icons-material/ExpandMore';
+import { api } from '../api/client';
+import { useSettings, ModuleSettings } from '../contexts/SettingsContext';
+import { useSnackbar } from 'notistack';
+
+interface Props {
+    open: boolean;
+    onClose: () => void;
+}
+
+export const ModuleManagementModal: React.FC<Props> = ({ open, onClose }) => {
+    const { settings, refreshSettings } = useSettings();
+    const { enqueueSnackbar } = useSnackbar();
+    const [localSettings, setLocalSettings] = useState<ModuleSettings | null>(null);
+    const [portfolioExpanded, setPortfolioExpanded] = useState(true);
+
+    useEffect(() => {
+        if (open && settings) {
+            setLocalSettings(JSON.parse(JSON.stringify(settings)));
+        }
+    }, [open, settings]);
+
+    const handleSave = async () => {
+        if (!localSettings) return;
+        try {
+            await api.updateBackupSettings({ module_settings: localSettings });
+            await refreshSettings();
+            enqueueSnackbar('הגדרות המודולים עודכנו בהצלחה', { variant: 'success' });
+            onClose();
+        } catch (e) {
+            enqueueSnackbar('שגיאה בעדכון הגדרות המודולים', { variant: 'error' });
+        }
+    };
+
+    const toggleRoot = (key: keyof Pick<ModuleSettings, 'open_ticket' | 'domain_tracking'>) => {
+        if (!localSettings) return;
+        setLocalSettings({
+            ...localSettings,
+            [key]: !localSettings[key]
+        });
+    };
+
+    const togglePortfolio = () => {
+        if (!localSettings) return;
+        setLocalSettings({
+            ...localSettings,
+            portfolio: {
+                ...localSettings.portfolio,
+                enabled: !localSettings.portfolio.enabled
+            }
+        });
+    };
+
+    const toggleSubmodule = (key: keyof ModuleSettings['portfolio']['submodules']) => {
+        if (!localSettings) return;
+        setLocalSettings({
+            ...localSettings,
+            portfolio: {
+                ...localSettings.portfolio,
+                submodules: {
+                    ...localSettings.portfolio.submodules,
+                    [key]: !localSettings.portfolio.submodules[key]
+                }
+            }
+        });
+    };
+
+    if (!localSettings) return null;
+
+    return (
+        <Dialog open={open} onClose={onClose} fullWidth maxWidth="xs">
+            <DialogTitle sx={{ fontWeight: 'bold' }}>ניהול מודולים</DialogTitle>
+            <DialogContent dividers>
+                <Typography variant="body2" color="textSecondary" mb={2}>
+                    בחר אילו מודולים יהיו פעילים במערכת. מודול שאינו מסומן יוסתר מכל המשתמשים.
+                </Typography>
+                <List disablePadding>
+                    {/* Open Ticket */}
+                    <ListItem disablePadding>
+                        <FormControlLabel
+                            control={
+                                <Checkbox 
+                                    checked={localSettings.open_ticket} 
+                                    onChange={() => toggleRoot('open_ticket')} 
+                                />
+                            }
+                            label="פתיחת קריאה"
+                        />
+                    </ListItem>
+
+                    {/* Domain Tracking */}
+                    <ListItem disablePadding>
+                        <FormControlLabel
+                            control={
+                                <Checkbox 
+                                    checked={localSettings.domain_tracking} 
+                                    onChange={() => toggleRoot('domain_tracking')} 
+                                />
+                            }
+                            label="מעקב דומיינים"
+                        />
+                    </ListItem>
+
+                    {/* Portfolio */}
+                    <ListItem 
+                        disablePadding 
+                        secondaryAction={
+                            <IconButton edge="end" onClick={() => setPortfolioExpanded(!portfolioExpanded)}>
+                                {portfolioExpanded ? <ExpandLess /> : <ExpandMore />}
+                            </IconButton>
+                        }
+                    >
+                        <FormControlLabel
+                            control={
+                                <Checkbox 
+                                    checked={localSettings.portfolio.enabled} 
+                                    onChange={togglePortfolio} 
+                                />
+                            }
+                            label={<strong>תיק לקוח</strong>}
+                        />
+                    </ListItem>
+                    
+                    <Collapse in={portfolioExpanded} timeout="auto" unmountOnExit>
+                        <List component="div" disablePadding sx={{ pl: 4 }}>
+                            <ListItem disablePadding>
+                                <FormControlLabel
+                                    disabled={!localSettings.portfolio.enabled}
+                                    control={
+                                        <Checkbox 
+                                            size="small"
+                                            checked={localSettings.portfolio.submodules.employees} 
+                                            onChange={() => toggleSubmodule('employees')} 
+                                        />
+                                    }
+                                    label="עובדים"
+                                />
+                            </ListItem>
+                            <ListItem disablePadding>
+                                <FormControlLabel
+                                    disabled={!localSettings.portfolio.enabled}
+                                    control={
+                                        <Checkbox 
+                                            size="small"
+                                            checked={localSettings.portfolio.submodules.kb} 
+                                            onChange={() => toggleSubmodule('kb')} 
+                                        />
+                                    }
+                                    label="מאגר מידע"
+                                />
+                            </ListItem>
+                            <ListItem disablePadding>
+                                <FormControlLabel
+                                    disabled={!localSettings.portfolio.enabled}
+                                    control={
+                                        <Checkbox 
+                                            size="small"
+                                            checked={localSettings.portfolio.submodules.rmm} 
+                                            onChange={() => toggleSubmodule('rmm')} 
+                                        />
+                                    }
+                                    label="RMM"
+                                />
+                            </ListItem>
+                            <ListItem disablePadding>
+                                <FormControlLabel
+                                    disabled={!localSettings.portfolio.enabled}
+                                    control={
+                                        <Checkbox 
+                                            size="small"
+                                            checked={localSettings.portfolio.submodules.network_map} 
+                                            onChange={() => toggleSubmodule('network_map')} 
+                                        />
+                                    }
+                                    label="מפת רשת"
+                                />
+                            </ListItem>
+                            <ListItem disablePadding>
+                                <FormControlLabel
+                                    disabled={!localSettings.portfolio.enabled}
+                                    control={
+                                        <Checkbox 
+                                            size="small"
+                                            checked={localSettings.portfolio.submodules.diagram} 
+                                            onChange={() => toggleSubmodule('diagram')} 
+                                        />
+                                    }
+                                    label="דיאגרמה"
+                                />
+                            </ListItem>
+                        </List>
+                    </Collapse>
+                </List>
+            </DialogContent>
+            <DialogActions>
+                <Button onClick={onClose} color="inherit">ביטול</Button>
+                <Button onClick={handleSave} variant="contained" color="primary">שמור שינויים</Button>
+            </DialogActions>
+        </Dialog>
+    );
+};

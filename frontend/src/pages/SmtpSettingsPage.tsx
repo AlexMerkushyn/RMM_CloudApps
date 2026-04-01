@@ -4,13 +4,14 @@ import { Box, Button, TextField, Typography, Paper, Grid, FormControlLabel, Chec
 import { api, SmtpConfig } from '../api/client';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
+import { checkPermission } from '../components/PermissionGuard';
 
 export const SmtpSettingsPage = () => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
-    const isAdmin = user?.role === 'ADMIN';
+    const isAdmin = checkPermission(user, 'management', 'write');
 
     const [config, setConfig] = useState<Partial<SmtpConfig>>({
         host: '', port: 587, username: '', sender_email: '', recipients: '', use_tls: true, verify_certs: true, password: '' // password field for input

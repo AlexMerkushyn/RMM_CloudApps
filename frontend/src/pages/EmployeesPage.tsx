@@ -18,6 +18,7 @@ import { Autocomplete, InputAdornment } from '@mui/material';
 import { api, Employee, Company } from '../api/client';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
+import { checkPermission } from '../components/PermissionGuard';
 
 interface EmployeesPageProps {
     company?: Company;
@@ -28,7 +29,7 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
     const { enqueueSnackbar } = useSnackbar();
     const [employees, setEmployees] = useState<Employee[]>([]);
     const { user } = useAuth();
-    const canEdit = user?.role === 'ADMIN' || user?.role === 'TECHNICIAN';
+    const canEdit = checkPermission(user, 'portfolio.employees', 'write');
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     // Dialogs
@@ -392,7 +393,7 @@ export const EmployeesPage = ({ company, onCompanyUpdate }: EmployeesPageProps) 
                         </>
                     )}
 
-                    {user?.role !== 'HELPDESK' && (
+                    {checkPermission(user, 'portfolio.employees', 'read') && (
                         <Button variant="outlined" startIcon={<SettingsIcon />} onClick={() => setOpenSettings(true)}>
                             הגדרות שדות
                         </Button>

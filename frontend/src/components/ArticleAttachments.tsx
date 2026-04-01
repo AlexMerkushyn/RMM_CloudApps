@@ -184,6 +184,7 @@ export const ArticleAttachments: React.FC<Props> = ({ articleId, readOnly = fals
                                 <ListItemSecondaryAction>
                                     <IconButton
                                         edge="end"
+                                        className="allow-read"
                                         onClick={() => handleDownload(attachment)}
                                         sx={{ mr: 1 }}
                                     >

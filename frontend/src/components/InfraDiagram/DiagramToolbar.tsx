@@ -16,9 +16,15 @@ interface DiagramToolbarProps {
     diagramName: string;
     onSave: () => void;
     onAutoLayout: () => void;
+    readOnly?: boolean;
 }
 
-export const DiagramToolbar: React.FC<DiagramToolbarProps> = ({ diagramName, onSave, onAutoLayout }) => {
+export const DiagramToolbar: React.FC<DiagramToolbarProps> = ({ 
+    diagramName, 
+    onSave, 
+    onAutoLayout,
+    readOnly = false
+}) => {
     const { past, future, undo, redo, isDirty, isSaving, nodes, searchQuery, setSearchQuery } = useDiagramStore();
 
     const handleExportPng = useCallback(() => {
@@ -75,44 +81,48 @@ export const DiagramToolbar: React.FC<DiagramToolbarProps> = ({ diagramName, onS
                         height: 32
                     } 
                 }}
-                inputProps={{ dir: 'rtl' }}
+                inputProps={{ className: 'allow-read', dir: 'rtl' }}
             />
 
             <Divider orientation="vertical" flexItem />
 
-            {/* Undo/Redo */}
-            <Tooltip title="בטל (Ctrl+Z)">
-                <span>
-                    <IconButton size="small" onClick={undo} disabled={past.length === 0}>
-                        <UndoIcon fontSize="small" />
-                    </IconButton>
-                </span>
-            </Tooltip>
-            <Tooltip title="חזור (Ctrl+Y)">
-                <span>
-                    <IconButton size="small" onClick={redo} disabled={future.length === 0}>
-                        <RedoIcon fontSize="small" />
-                    </IconButton>
-                </span>
-            </Tooltip>
+            {!readOnly && (
+                <>
+                    {/* Undo/Redo */}
+                    <Tooltip title="בטל (Ctrl+Z)">
+                        <span>
+                            <IconButton size="small" onClick={undo} disabled={past.length === 0}>
+                                <UndoIcon fontSize="small" />
+                            </IconButton>
+                        </span>
+                    </Tooltip>
+                    <Tooltip title="חזור (Ctrl+Y)">
+                        <span>
+                            <IconButton size="small" onClick={redo} disabled={future.length === 0}>
+                                <RedoIcon fontSize="small" />
+                            </IconButton>
+                        </span>
+                    </Tooltip>
 
-            <Divider orientation="vertical" flexItem />
+                    <Divider orientation="vertical" flexItem />
 
-            {/* Auto layout */}
-            <Tooltip title="סידור אוטומטי של רכיבים">
-                <span>
-                    <IconButton size="small" onClick={onAutoLayout} disabled={nodes.length === 0}>
-                        <AutoFixHighIcon fontSize="small" />
-                    </IconButton>
-                </span>
-            </Tooltip>
+                    {/* Auto layout */}
+                    <Tooltip title="סידור אוטומטי של רכיבים">
+                        <span>
+                            <IconButton size="small" onClick={onAutoLayout} disabled={nodes.length === 0}>
+                                <AutoFixHighIcon fontSize="small" />
+                            </IconButton>
+                        </span>
+                    </Tooltip>
 
-            <Divider orientation="vertical" flexItem />
+                    <Divider orientation="vertical" flexItem />
+                </>
+            )}
 
             {/* Export PNG */}
             <Tooltip title="ייצוא PNG">
                 <span>
-                    <IconButton size="small" onClick={handleExportPng} disabled={nodes.length === 0}>
+                    <IconButton className="allow-read" size="small" onClick={handleExportPng} disabled={nodes.length === 0}>
                         <DownloadIcon fontSize="small" />
                     </IconButton>
                 </span>
@@ -122,35 +132,39 @@ export const DiagramToolbar: React.FC<DiagramToolbarProps> = ({ diagramName, onS
 
             {/* Save status */}
             <Box sx={{ ml: 'auto', display: 'flex', alignItems: 'center', gap: 1 }}>
-                {isSaving ? (
-                    <Chip
-                        icon={<SyncIcon sx={{ animation: 'spin 1s linear infinite', '@keyframes spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } } }} />}
-                        label="שומר..."
-                        size="small"
-                        variant="outlined"
-                        color="default"
-                    />
-                ) : isDirty ? (
-                    <Chip label="לא נשמר" size="small" variant="outlined" color="warning" />
-                ) : (
-                    <Chip
-                        icon={<CheckCircleOutlineIcon sx={{ fontSize: 14 }} />}
-                        label="נשמר"
-                        size="small"
-                        variant="outlined"
-                        color="success"
-                    />
-                )}
+                {!readOnly && (
+                    <>
+                        {isSaving ? (
+                            <Chip
+                                icon={<SyncIcon sx={{ animation: 'spin 1s linear infinite', '@keyframes spin': { from: { transform: 'rotate(0deg)' }, to: { transform: 'rotate(360deg)' } } }} />}
+                                label="שומר..."
+                                size="small"
+                                variant="outlined"
+                                color="default"
+                            />
+                        ) : isDirty ? (
+                            <Chip label="לא נשמר" size="small" variant="outlined" color="warning" />
+                        ) : (
+                            <Chip
+                                icon={<CheckCircleOutlineIcon sx={{ fontSize: 14 }} />}
+                                label="נשמר"
+                                size="small"
+                                variant="outlined"
+                                color="success"
+                            />
+                        )}
 
-                <Button
-                    size="small"
-                    variant="contained"
-                    startIcon={<SaveIcon />}
-                    onClick={onSave}
-                    disabled={isSaving || !isDirty}
-                >
-                    שמור
-                </Button>
+                        <Button
+                            size="small"
+                            variant="contained"
+                            startIcon={<SaveIcon />}
+                            onClick={onSave}
+                            disabled={isSaving || !isDirty}
+                        >
+                            שמור
+                        </Button>
+                    </>
+                )}
             </Box>
         </Box>
     );

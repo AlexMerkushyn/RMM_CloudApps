@@ -11,7 +11,7 @@ from app.models.employee import Employee
 from app.models.company import Company
 from app.schemas.employee import EmployeeCreate, EmployeeRead, EmployeeUpdate, EmployeeBulkDelete
 from app.utils.excel_utils import parse_employee_excel, generate_employee_excel, generate_employee_csv
-from app.dependencies import get_current_privileged_user
+from app.dependencies import get_current_user
 from app.models.user import User
 
 router = APIRouter(prefix="/companies/{company_id}/employees", tags=["employees"])
@@ -30,7 +30,7 @@ async def create_employee(
     company_id: UUID, 
     employee: EmployeeCreate, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     if not await db.get(Company, company_id):
         raise HTTPException(status_code=404, detail="Company not found")
@@ -50,7 +50,7 @@ async def update_employee(
     employee_id: UUID, 
     employee_update: EmployeeUpdate, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     stmt = select(Employee).where(Employee.id == employee_id, Employee.company_id == company_id)
     result = await db.execute(stmt)
@@ -72,7 +72,7 @@ async def delete_employee(
     company_id: UUID, 
     employee_id: UUID, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     stmt = select(Employee).where(Employee.id == employee_id, Employee.company_id == company_id)
     result = await db.execute(stmt)
@@ -89,7 +89,7 @@ async def bulk_delete_employees(
     company_id: UUID,
     bulk_data: EmployeeBulkDelete,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     from sqlalchemy import delete
     stmt = delete(Employee).where(
@@ -104,7 +104,7 @@ async def import_employees(
     company_id: UUID,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_privileged_user)
+    current_user: User = Depends(get_current_user)
 ):
     """Import employees from Excel file"""
     # Verify company exists

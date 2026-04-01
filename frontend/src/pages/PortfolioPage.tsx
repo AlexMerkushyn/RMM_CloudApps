@@ -1,32 +1,39 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Box, List, ListItemButton, ListItemText, Typography, Paper, Divider, Tabs, Tab, Button, Dialog, DialogTitle, DialogContent, TextField, DialogActions, IconButton } from '@mui/material';
+import { Box, List, ListItemButton, ListItemText, Typography, Paper, Divider, Tabs, Tab, Button, Dialog, DialogTitle, DialogContent, TextField, DialogActions, IconButton, Collapse, MenuItem, Select, FormControl, InputLabel } from '@mui/material';
 import MenuIcon from '@mui/icons-material/Menu';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
+import ExpandLess from '@mui/icons-material/ExpandLess';
+import ExpandMore from '@mui/icons-material/ExpandMore';
+import AddCircleOutlineIcon from '@mui/icons-material/AddCircleOutline';
 import { api, Company } from '../api/client';
 import { EmployeesPage } from './EmployeesPage';
 import { KnowledgeBasePage } from './KnowledgeBasePage';
 import { CompanyHome } from './CompanyHome';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { useAuth } from '../contexts/AuthContext';
+import { useSettings } from '../contexts/SettingsContext';
 import { ReactFlowProvider } from '@xyflow/react';
 import TopologyMap from '../components/Topology/TopologyMap';
 import { DiagramList } from '../components/InfraDiagram/DiagramList';
 import InfraDiagramEditor from '../components/InfraDiagram/InfraDiagramEditor';
 import { DiagramListItem } from '../types/diagram';
 import { RmmDashboard } from '../components/Rmm/RmmDashboard';
+import { PermissionGuard, checkPermission } from '../components/PermissionGuard';
 
 export const PortfolioPage = () => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
     const location = useLocation();
     const { user } = useAuth();
-    const canCreate = user?.role === 'ADMIN';
+    const { isModuleEnabled } = useSettings();
+    const canCreate = checkPermission(user, 'management', 'write');
 
     const [companies, setCompanies] = useState<Company[]>([]);
     const [companySearch, setCompanySearch] = useState('');
     const [createOpen, setCreateOpen] = useState(false);
-    const [newCompany, setNewCompany] = useState({ name: '', slug: '' });
+    const [newCompany, setNewCompany] = useState<Partial<Company>>({ name: '', slug: '', parent_id: null });
+    const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
     // Topology key to force refresh
     const [topologyKey, setTopologyKey] = useState(0);
@@ -73,33 +80,43 @@ export const PortfolioPage = () => {
         try {
             await api.createCompany({ ...newCompany, is_active: true });
             setCreateOpen(false);
-            setNewCompany({ name: '', slug: '' });
+            setNewCompany({ name: '', slug: '', parent_id: null });
             loadCompanies();
         } catch (e) {
             console.error(e);
         }
     };
 
-    let currentTab = 0;
-    if (location.pathname.includes('/employees')) currentTab = 1;
-    else if (location.pathname.includes('/kb')) currentTab = 2;
-    else if (location.pathname.includes('/rmm')) currentTab = 3;
-    else if (location.pathname.includes('/topology')) currentTab = 4;
-    else if (location.pathname.includes('/diagram')) currentTab = 5;
+    // Define all possible tabs and their routes
+    const hasPortfolioRead = checkPermission(user, 'portfolio', 'read');
+
+    const allTabs = [
+        { label: 'בית', path: 'home', enabled: hasPortfolioRead && checkPermission(user, 'portfolio.home', 'read') },
+        { label: 'עובדים', path: 'employees', enabled: isModuleEnabled('employees') && hasPortfolioRead && checkPermission(user, 'portfolio.employees', 'read') },
+        { label: 'מאגר מידע', path: 'kb', enabled: isModuleEnabled('kb') && hasPortfolioRead && checkPermission(user, 'portfolio.kb', 'read') },
+        { label: 'RMM', path: 'rmm', enabled: isModuleEnabled('rmm') && hasPortfolioRead && checkPermission(user, 'portfolio.rmm', 'read') },
+        { label: 'מפת רשת', path: 'topology', enabled: isModuleEnabled('network_map') && hasPortfolioRead && checkPermission(user, 'portfolio.network_map', 'read') },
+        { label: 'דיאגרמה', path: 'diagram', enabled: isModuleEnabled('diagram') && hasPortfolioRead && checkPermission(user, 'portfolio.diagram', 'read') },
+    ];
+
+    const visibleTabs = allTabs.filter(t => t.enabled);
+    
+    // Find current active tab index based on path
+    const currentPath = location.pathname.split('/').pop() || 'home';
+    const currentTabIndex = visibleTabs.findIndex(t => t.path === currentPath);
+    // If path not found or module disabled, fallback to home (index 0)
+    const effectiveTabIndex = currentTabIndex === -1 ? 0 : currentTabIndex;
 
     const handleTabChange = (event: React.SyntheticEvent, newValue: number) => {
         if (!id) return;
-        if (newValue === 0) navigate(`/portfolio/${id}/home`);
-        else if (newValue === 1) navigate(`/portfolio/${id}/employees`);
-        else if (newValue === 2) navigate(`/portfolio/${id}/kb`);
-        else if (newValue === 3) navigate(`/portfolio/${id}/rmm`);
-        else if (newValue === 4) navigate(`/portfolio/${id}/topology`);
-        else {
-            // Reset diagram view when switching to diagram tab
+        const targetTab = visibleTabs[newValue];
+        if (!targetTab) return;
+
+        if (targetTab.path === 'diagram') {
             setActiveDiagram(null);
             setDiagramListKey(k => k + 1);
-            navigate(`/portfolio/${id}/diagram`);
         }
+        navigate(`/portfolio/${id}/${targetTab.path}`);
     };
 
     const handleTopologyUploadSuccess = () => {
@@ -108,9 +125,10 @@ export const PortfolioPage = () => {
 
     const [sidebarOpen, setSidebarOpen] = useState(true);
 
-    // Auto-collapse sidebar when switching to Knowledge Base or Employees
+    // Auto-collapse sidebar when switching to functional pages
     useEffect(() => {
-        if (location.pathname.includes('/kb') || location.pathname.includes('/employees') || location.pathname.includes('/home') || location.pathname.includes('/topology') || location.pathname.includes('/diagram') || location.pathname.includes('/rmm')) {
+        const functionalPaths = ['/kb', '/employees', '/home', '/topology', '/diagram', '/rmm'];
+        if (functionalPaths.some(path => location.pathname.includes(path))) {
             setSidebarOpen(false);
         } else {
             setSidebarOpen(true);
@@ -182,15 +200,72 @@ export const PortfolioPage = () => {
 
                 {sidebarOpen && (
                     <List sx={{ overflow: 'auto', flex: 1 }}>
-                        {filteredCompanies.map((c) => (
-                            <ListItemButton
-                                key={c.id}
-                                selected={c.id === id}
-                                onClick={() => navigate(`/portfolio/${c.id}/home`)}
-                            >
-                                <ListItemText primary={c.name} />
-                            </ListItemButton>
-                        ))}
+                        {(() => {
+                            if (companySearch.trim()) {
+                                return filteredCompanies.map((c) => (
+                                    <ListItemButton
+                                        key={c.id}
+                                        selected={c.id === id}
+                                        onClick={() => navigate(`/portfolio/${c.id}/home`)}
+                                    >
+                                        <ListItemText primary={c.name} />
+                                    </ListItemButton>
+                                ));
+                            }
+
+                            // Build Tree
+                            const map: Record<string, Company & { children: any[] }> = {};
+                            companies.forEach(c => map[c.id] = { ...c, children: [] });
+                            const roots: any[] = [];
+                            companies.forEach(c => {
+                                if (c.parent_id && map[c.parent_id]) {
+                                    map[c.parent_id].children.push(map[c.id]);
+                                } else {
+                                    roots.push(map[c.id]);
+                                }
+                            });
+                            
+                            const renderCompanyItem = (c: any, depth: number = 0) => {
+                                const hasChildren = c.children.length > 0;
+                                const isExpanded = expanded[c.id];
+
+                                return (
+                                    <Box key={c.id}>
+                                        <ListItemButton
+                                            selected={c.id === id}
+                                            onClick={() => navigate(`/portfolio/${c.id}/home`)}
+                                            sx={{ pl: 2 + depth * 2 }}
+                                        >
+                                            <Box
+                                                sx={{ mr: 1, display: 'flex', alignItems: 'center' }}
+                                                onClick={(e) => {
+                                                    if (hasChildren) {
+                                                        e.stopPropagation();
+                                                        setExpanded(prev => ({ ...prev, [c.id]: !prev[c.id] }));
+                                                    }
+                                                }}
+                                            >
+                                                {hasChildren ? (
+                                                    isExpanded ? <ExpandLess fontSize="small" /> : <ExpandMore fontSize="small" />
+                                                ) : (
+                                                    <Box sx={{ width: 20 }} />
+                                                )}
+                                            </Box>
+                                            <ListItemText primary={c.name} />
+                                        </ListItemButton>
+                                        {hasChildren && (
+                                            <Collapse in={isExpanded} timeout="auto" unmountOnExit>
+                                                <List component="div" disablePadding>
+                                                    {c.children.map((child: any) => renderCompanyItem(child, depth + 1))}
+                                                </List>
+                                            </Collapse>
+                                        )}
+                                    </Box>
+                                );
+                            };
+
+                            return roots.map(root => renderCompanyItem(root));
+                        })()}
                     </List>
                 )}
             </Paper>
@@ -200,51 +275,58 @@ export const PortfolioPage = () => {
                 {id ? (
                     <>
                         <Box sx={{ borderBottom: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>
-                            <Tabs value={currentTab} onChange={handleTabChange} aria-label="portfolio tabs">
-                                <Tab label="בית" />
-                                <Tab label="עובדים" />
-                                <Tab label="מאגר מידע" />
-                                <Tab label="RMM" />
-                                <Tab label="מפת רשת" />
-                                <Tab label="דיאגרמה" onClick={() => {
-                                    if (currentTab === 5) {
-                                        setActiveDiagram(null);
-                                        setDiagramListKey(k => k + 1);
-                                        navigate(`/portfolio/${id}/diagram`);
-                                    }
-                                }} />
+                            <Tabs value={effectiveTabIndex} onChange={handleTabChange} aria-label="portfolio tabs">
+                                {visibleTabs.map((tab) => (
+                                    <Tab key={tab.path} label={tab.label} />
+                                ))}
                             </Tabs>
                         </Box>
                         <Box flex={1} overflow="auto" p={0}>
                             <ErrorBoundary>
-                                {currentTab === 0 && <CompanyHome company={companies.find(c => c.id === id)} onUpdate={loadCompanies} />}
-                                {currentTab === 1 && <EmployeesPage company={companies.find(c => c.id === id)} onCompanyUpdate={loadCompanies} />}
-                                {currentTab === 2 && <KnowledgeBasePage company={companies.find(c => c.id === id)} />}
-                                {currentTab === 3 && <RmmDashboard companyId={id} />}
-                                {currentTab === 4 && (
-                                    <Box flex={1} height="100%">
-                                        <ReactFlowProvider>
-                                            <TopologyMap key={topologyKey} companyId={id} />
-                                        </ReactFlowProvider>
-                                    </Box>
+                                {currentPath === 'home' && <CompanyHome company={companies.find(c => c.id === id)} onUpdate={loadCompanies} />}
+                                {currentPath === 'employees' && isModuleEnabled('employees') && (
+                                    <PermissionGuard module="portfolio.employees">
+                                        <EmployeesPage company={companies.find(c => c.id === id)} onCompanyUpdate={loadCompanies} />
+                                    </PermissionGuard>
                                 )}
-                                {currentTab === 5 && (
-                                    <Box flex={1} height="100%" display="flex" flexDirection="column" overflow="auto">
-                                        {activeDiagram ? (
+                                {currentPath === 'kb' && isModuleEnabled('kb') && (
+                                    <PermissionGuard module="portfolio.kb">
+                                        <KnowledgeBasePage company={companies.find(c => c.id === id)} />
+                                    </PermissionGuard>
+                                )}
+                                {currentPath === 'rmm' && isModuleEnabled('rmm') && (
+                                    <PermissionGuard module="portfolio.rmm">
+                                        <RmmDashboard companyId={id} />
+                                    </PermissionGuard>
+                                )}
+                                {currentPath === 'topology' && isModuleEnabled('network_map') && (
+                                    <PermissionGuard module="portfolio.network_map">
+                                        <Box flex={1} height="100%">
                                             <ReactFlowProvider>
-                                                <InfraDiagramEditor
-                                                    diagramId={activeDiagram.id}
-                                                    diagramName={activeDiagram.name}
-                                                />
+                                                <TopologyMap key={topologyKey} companyId={id} />
                                             </ReactFlowProvider>
-                                        ) : (
-                                            <DiagramList
-                                                key={diagramListKey}
-                                                companyId={id}
-                                                onOpen={(d) => setActiveDiagram(d)}
-                                            />
-                                        )}
-                                    </Box>
+                                        </Box>
+                                    </PermissionGuard>
+                                )}
+                                {currentPath === 'diagram' && isModuleEnabled('diagram') && (
+                                    <PermissionGuard module="portfolio.diagram">
+                                        <Box flex={1} height="100%" display="flex" flexDirection="column" overflow="auto">
+                                            {activeDiagram ? (
+                                                <ReactFlowProvider>
+                                                    <InfraDiagramEditor
+                                                        diagramId={activeDiagram.id}
+                                                        diagramName={activeDiagram.name}
+                                                    />
+                                                </ReactFlowProvider>
+                                            ) : (
+                                                <DiagramList
+                                                    key={diagramListKey}
+                                                    companyId={id}
+                                                    onOpen={(d) => setActiveDiagram(d)}
+                                                />
+                                            )}
+                                        </Box>
+                                    </PermissionGuard>
                                 )}
                             </ErrorBoundary>
                         </Box>
@@ -257,15 +339,31 @@ export const PortfolioPage = () => {
                 )}
             </Box>
 
-            <Dialog open={createOpen} onClose={() => setCreateOpen(false)}>
+            <Dialog open={createOpen} onClose={() => setCreateOpen(false)} fullWidth maxWidth="sm">
                 <DialogTitle>חברה חדשה</DialogTitle>
                 <DialogContent>
-                    <TextField autoFocus margin="dense" label="שם חברה" fullWidth value={newCompany.name} onChange={e => setNewCompany({ ...newCompany, name: e.target.value })} />
-                    <TextField margin="dense" label="מזהה (Slug)" fullWidth value={newCompany.slug} onChange={e => setNewCompany({ ...newCompany, slug: e.target.value })} />
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 1 }}>
+                        <TextField autoFocus label="שם חברה" fullWidth value={newCompany.name || ''} onChange={e => setNewCompany({ ...newCompany, name: e.target.value })} />
+                        <TextField label="מזהה (Slug)" fullWidth value={newCompany.slug || ''} onChange={e => setNewCompany({ ...newCompany, slug: e.target.value })} />
+                        
+                        <FormControl fullWidth>
+                            <InputLabel>חברת אם (Parent)</InputLabel>
+                            <Select
+                                value={newCompany.parent_id || ''}
+                                label="חברת אם (Parent)"
+                                onChange={(e) => setNewCompany({ ...newCompany, parent_id: e.target.value || null })}
+                            >
+                                <MenuItem value=""><em>ללא (חברת אם)</em></MenuItem>
+                                {companies.map(c => (
+                                    <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>
+                                ))}
+                            </Select>
+                        </FormControl>
+                    </Box>
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setCreateOpen(false)}>ביטול</Button>
-                    <Button onClick={handleCreate}>צור</Button>
+                    <Button onClick={handleCreate} variant="contained">צור</Button>
                 </DialogActions>
             </Dialog>
         </Box >
