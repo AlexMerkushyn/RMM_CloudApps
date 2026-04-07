@@ -29,6 +29,7 @@ __pycache__/
 *$py.class
 venv/
 .env
+backend/.env
 .venv
 env/
 build/
@@ -59,3 +60,10 @@ backend/data/uploads/*
 
 # Env
 .env
+backend/.env
+
+# Temporary and Sensitive files
+*.pid
+uvicorn.pid
+SECTION_2_TESTS_RESULT.md
+SECURITY_FIX_PLAN.md
