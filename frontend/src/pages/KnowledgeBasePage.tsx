@@ -6,8 +6,11 @@ import {
     Box, Typography, Button, Paper, List, ListItemButton, ListItemText,
     Divider, TextField, Chip, IconButton, useTheme, useMediaQuery,
     Menu, MenuItem, Tooltip, Dialog, DialogTitle, Checkbox, ListItem,
-    CircularProgress, Fade, Collapse, ListItemIcon, Fab, Drawer
+    CircularProgress, Fade, Collapse, ListItemIcon, Fab, Drawer, InputAdornment,
+    DialogActions, DialogContent, Select, FormControl, Autocomplete,
+    Card, CardContent, CardActionArea
 } from '@mui/material';
+import { ArticlePreviewPopover } from '../components/ArticlePreviewPopover';
 import {
     Add as AddIcon,
     ArrowBack as ArrowBackIcon,
@@ -21,16 +24,24 @@ import {
     History as HistoryIcon,
     Description as DescriptionIcon,
     PictureAsPdf as PictureAsPdfIcon,
+    Search as SearchIcon,
     Close as CloseIcon,
     Menu as MenuIcon,
     Toc as TocIcon,
     PushPin as PushPinIcon,
-    AttachFile as AttachFileIcon
+    AttachFile as AttachFileIcon,
+    CreateNewFolder as CreateNewFolderIcon,
+    Folder as FolderIcon,
+    FolderOpen as FolderOpenIcon,
+    ArrowDropDown as ArrowDropDownIcon,
+    ExpandMore as ExpandMoreIcon,
+    ChevronLeft as ChevronLeftIcon
 } from '@mui/icons-material';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     DndContext,
     closestCenter,
+    closestCorners,
     KeyboardSensor,
     PointerSensor,
     useSensor,
@@ -45,7 +56,7 @@ import {
     useSortable
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { api, KnowledgeArticle, Company, ArticleVersion, ArticleVersionList } from '../api/client';
+import { api, KnowledgeArticle, KnowledgeFolder, KBItemOrderUpdate, Company, ArticleVersion, ArticleVersionList } from '../api/client';
 import ReactDiffViewer from 'react-diff-viewer';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
@@ -73,12 +84,24 @@ interface KnowledgeBasePageProps {
 
 const MotionBox = motion(Box);
 
-const SortableArticleItem = ({ article, selected, onSelect, isMobile, setMobileSidebarOpen, canEdit }: any) => {
-    // If user cannot edit, don't even use the useSortable hook
-    const sortable = useSortable({ 
-        id: article.id, 
-        disabled: !canEdit 
-    });
+const KBTreeItem = ({ 
+    item, 
+    type,
+    depth = 0, 
+    selected, 
+    onSelect, 
+    onToggle, 
+    onTogglePin,
+    expandedFolders,
+    isMobile, 
+    setMobileSidebarOpen, 
+    canEdit,
+    onEditFolder,
+    allArticles,
+    allFolders
+}: any) => {
+    const isFolder = type === 'folder';
+    const isExpanded = isFolder && expandedFolders?.has(item.id);
 
     const {
         attributes,
@@ -86,71 +109,163 @@ const SortableArticleItem = ({ article, selected, onSelect, isMobile, setMobileS
         setNodeRef,
         transform,
         transition,
-    } = sortable;
+        isDragging,
+        isOver
+    } = useSortable({ 
+        id: item.id, 
+        disabled: !canEdit,
+        data: { type, item }
+    });
+
+    useEffect(() => {
+        if (isOver && isFolder && !isExpanded && !isDragging) {
+            const timer = setTimeout(() => {
+                onToggle(item.id);
+            }, 600);
+            return () => clearTimeout(timer);
+        }
+    }, [isOver, isFolder, isExpanded, isDragging, onToggle, item.id]);
 
     const style = {
-        transform: CSS.Transform.toString(transform),
+        transform: CSS.Translate.toString(transform),
         transition,
-        cursor: 'pointer'
+        opacity: isDragging ? 0.3 : 1,
+        position: 'relative' as const,
+        zIndex: isDragging ? 1000 : 1,
+        touchAction: canEdit ? 'none' : 'auto',
+        // Prevent folder from shifting when an article is being dragged over it for nesting
+        ...(isOver && isFolder && !isDragging ? { transform: 'none' } : {})
     };
 
-    const itemContent = (
-        <ListItemButton
-            className="allow-read"
-            {...(canEdit ? listeners : {})}
-            selected={selected}
-            onClick={() => {
-                onSelect(article);
-                if (isMobile) setMobileSidebarOpen(false);
-            }}
-            sx={{
-                mx: 1, my: 0.5, borderRadius: 1,
-                bgcolor: article.is_pinned ? 'rgba(255, 247, 64, 0.1)' : 'transparent',
-                border: article.is_pinned ? '1px dashed rgba(0,0,0,0.1)' : 'none',
-                cursor: 'pointer !important',
-                '&.Mui-selected': {
-                    bgcolor: 'primary.main',
-                    color: 'white',
-                    '&:hover': { bgcolor: 'primary.dark' },
-                    '& .MuiListItemText-secondary': { color: 'rgba(255,255,255,0.7)' }
-                },
-                '&:hover': {
-                    bgcolor: selected ? 'primary.main' : 'action.hover'
-                }
-            }}
-        >
-            <ListItemText
-                primary={
-                    <Box display="flex" alignItems="center" gap={1}>
-                        <Typography sx={{ 
-                            fontWeight: selected ? 700 : 500, 
-                            fontSize: '0.9rem', 
-                            color: selected ? 'inherit' : 'text.primary'
-                        }}>
-                            {article.title}
-                        </Typography>
-                        {article.is_pinned && <PushPinIcon fontSize="small" sx={{ color: selected ? 'white' : 'secondary.main', transform: 'rotate(45deg)', fontSize: '0.8rem' }} />}
-                        {article.attachments_count > 0 && <AttachFileIcon fontSize="small" sx={{ color: selected ? 'white' : 'text.secondary', fontSize: '0.8rem', transform: 'rotate(45deg)' }} />}
-                    </Box>
-                }
-                secondary={new Date(article.created_at).toLocaleDateString('he-IL')}
-                secondaryTypographyProps={{ 
-                    sx: { 
-                        fontSize: '0.7rem', 
-                        color: selected ? 'rgba(255,255,255,0.7)' : 'text.secondary' 
-                    } 
-                }}
-            />
-        </ListItemButton>
-    );
-
-    if (!canEdit) {
-        return <Box sx={{ width: '100%', cursor: 'pointer' }}>{itemContent}</Box>;
-    }
+    const childrenFolders = allFolders?.filter((f: any) => f.parent_id === item.id) || [];
+    const childrenArticles = allArticles?.filter((a: any) => a.folder_id === item.id) || [];
 
     return (
-        <div ref={setNodeRef} style={style} {...attributes}>
-            {itemContent}
+        <div ref={setNodeRef} style={style}>
+            <ListItemButton
+                selected={selected}
+                className="allow-read"
+                onClick={(e) => {
+                    if (isFolder) onToggle(item.id);
+                    else {
+                        onSelect(item);
+                        if (isMobile) setMobileSidebarOpen(false);
+                    }
+                }}
+                sx={{
+                    pl: 2 + depth * 2,
+                    py: 1,
+                    mx: 1,
+                    borderRadius: 1,
+                    mb: 0.5,
+                    bgcolor: selected ? 'primary.main' : (item?.is_pinned ? '#f0f9ff' : 'transparent'),
+                    border: isOver && isFolder ? '2px dashed' : 'none',
+                    borderColor: 'primary.main',
+                    boxShadow: item?.is_pinned && !selected ? '0 1px 3px rgba(14, 165, 233, 0.1)' : 'none',
+                    '&.Mui-selected': {
+                        bgcolor: 'primary.main',
+                        color: 'white',
+                        '&:hover': { bgcolor: 'primary.dark' },
+                        '& .MuiListItemIcon-root': { color: 'white' }
+                    },
+                    '&:hover': {
+                        bgcolor: selected ? 'primary.dark' : (item?.is_pinned ? '#e0f2fe' : 'rgba(0,0,0,0.04)')
+                    }
+                }}
+                {...(canEdit ? listeners : {})}
+                {...attributes}
+            >
+                <ListItemIcon sx={{ minWidth: 32, color: selected ? 'white' : 'inherit' }}>
+                    {isFolder ? (
+                        isExpanded ? <FolderOpenIcon fontSize="small" /> : <FolderIcon fontSize="small" />
+                    ) : (
+                        <DescriptionIcon fontSize="small" />
+                    )}
+                </ListItemIcon>
+                <ListItemText 
+                    primary={isFolder ? item.name : item.title} 
+                    primaryTypographyProps={{ 
+                        variant: 'body2', 
+                        fontWeight: isFolder ? 700 : 500,
+                        noWrap: true 
+                    }} 
+                />
+                <Box display="flex" alignItems="center">
+                    {canEdit && (
+                        <IconButton 
+                            size="small" 
+                            onClick={(e) => { e.stopPropagation(); onTogglePin(item.id, type); }}
+                            sx={{ 
+                                opacity: item.is_pinned ? 1 : 0.4, 
+                                '&:hover': { opacity: 1 }, 
+                                color: selected ? 'white' : (item.is_pinned ? 'primary.main' : 'inherit'), 
+                                mr: 0.5 
+                            }}
+                        >
+                            <PushPinIcon fontSize="inherit" sx={{ transform: item.is_pinned ? 'rotate(45deg)' : 'none' }} />
+                        </IconButton>
+                    )}
+                    {isFolder && (
+                        <>
+                            {canEdit && (
+                                <IconButton 
+                                    size="small" 
+                                    onClick={(e) => { e.stopPropagation(); onEditFolder(item); }}
+                                    sx={{ opacity: 0.5, '&:hover': { opacity: 1 }, color: selected ? 'white' : 'inherit' }}
+                                >
+                                    <EditIcon fontSize="inherit" />
+                                </IconButton>
+                            )}
+                            <ExpandMoreIcon 
+                                fontSize="small" 
+                                sx={{ 
+                                    transition: '0.2s', 
+                                    transform: isExpanded ? 'rotate(0deg)' : 'rotate(-90deg)',
+                                    color: selected ? 'white' : 'inherit'
+                                }} 
+                            />
+                        </>
+                    )}
+                </Box>
+            </ListItemButton>
+            
+            {isFolder && isExpanded && (
+                <Box>
+                    {childrenFolders.map((f: any) => (
+                        <KBTreeItem
+                            key={f.id}
+                            item={f}
+                            type="folder"
+                            depth={depth + 1}
+                            selected={selected}
+                            expandedFolders={expandedFolders}
+                            onToggle={onToggle}
+                            onSelect={onSelect}
+                            onEditFolder={onEditFolder}
+                            onTogglePin={onTogglePin}
+                            canEdit={canEdit}
+                            isMobile={isMobile}
+                            setMobileSidebarOpen={setMobileSidebarOpen}
+                            allArticles={allArticles}
+                            allFolders={allFolders}
+                        />
+                    ))}
+                    {childrenArticles.map((a: any) => (
+                        <KBTreeItem
+                            key={a.id}
+                            item={a}
+                            type="article"
+                            depth={depth + 1}
+                            selected={selected}
+                            onSelect={onSelect}
+                            onTogglePin={onTogglePin}
+                            canEdit={canEdit}
+                            isMobile={isMobile}
+                            setMobileSidebarOpen={setMobileSidebarOpen}
+                        />
+                    ))}
+                </Box>
+            )}
         </div>
     );
 };
@@ -177,17 +292,38 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
     const canEdit = checkPermission(user, 'portfolio.kb', 'write');
 
     const [articles, setArticles] = useState<KnowledgeArticle[]>([]);
+    const [folders, setFolders] = useState<KnowledgeFolder[]>([]);
     const [selectedArticle, setSelectedArticle] = useState<KnowledgeArticle | null>(null);
     const [isEditing, setIsEditing] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
     const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
+    // Folder Management State
+    const [folderDialogOpen, setFolderDialogOpen] = useState(false);
+    const [editingFolder, setEditingFolder] = useState<KnowledgeFolder | null>(null);
+    const [folderName, setFolderName] = useState('');
+    const [folderParentId, setFolderParentId] = useState<string | null>(null);
+    const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
+    const [newMenuAnchorEl, setNewMenuAnchorEl] = useState<null | HTMLElement>(null);
+
     // Editor State
     const [editTitle, setEditTitle] = useState('');
     const [editContent, setEditContent] = useState('');
     const [editTags, setEditTags] = useState<string[]>([]);
+    const [editFolderId, setEditFolderId] = useState<string | null>(null);
+    const [editRelatedArticleIds, setEditRelatedArticleIds] = useState<string[]>([]);
     const [newTag, setNewTag] = useState('');
     const [changeSummary, setChangeSummary] = useState('');
+
+    // Wiki/Link State
+    const [articleSearchDialogOpen, setArticleSearchDialogOpen] = useState(false);
+    const [linkSearchTerm, setLinkSearchTerm] = useState('');
+    const [linkSearchResults, setLinkSearchResults] = useState<KnowledgeArticle[]>([]);
+    const [selectedArticleForLink, setSelectedArticleForLink] = useState<KnowledgeArticle | null>(null);
+    const [selectionRange, setSelectionRange] = useState<any>(null);
+    const [previewAnchorEl, setPreviewAnchorEl] = useState<HTMLElement | null>(null);
+    const [previewArticleId, setPreviewArticleId] = useState<string | null>(null);
+    const hoverTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
     // Search Results (Remote)
     const [remoteSearchResults, setRemoteSearchResults] = useState<KnowledgeArticle[]>([]);
@@ -224,6 +360,26 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
         }
     }, [company]);
 
+    const loadArticles = async () => {
+        if (!company) return;
+        try {
+            const data = await api.getKbTree(company.id);
+            setArticles(data.articles);
+            setFolders(data.folders);
+
+            // Check for auto-open param
+            const params = new URLSearchParams(location.search);
+            const openId = params.get('open');
+            if (openId) {
+                const target = data.articles.find(a => a.id === openId);
+                if (target) setSelectedArticle(target);
+            }
+        } catch (e) {
+            console.error(e);
+            enqueueSnackbar("שגיאה בטעינת מאגר הידע", { variant: 'error' });
+        }
+    };
+
     // Live Search Logic (Debounced)
     useEffect(() => {
         const timer = setTimeout(async () => {
@@ -245,9 +401,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
         return () => clearTimeout(timer);
     }, [searchTerm, company?.id]);
 
-    // ... (keep useEffects for deep linking and copy buttons)
-
-    // Handle URL query params for deep linking (e.g. from Global Search)
+    // Handle URL query params for deep linking
     useEffect(() => {
         const params = new URLSearchParams(location.search);
         const openId = params.get('open');
@@ -259,105 +413,122 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                 setIsEditing(false);
             }
         }
-    }, [location.search, articles]);
+    }, [location.search, articles.length > 0]); // articles.length > 0 ensures we only trigger when list is loaded
+
+    // Link Interceptor & Hover Preview Logic
+    useEffect(() => {
+        const container = articleViewRef.current;
+        if (!container || isEditing) return;
+
+        const handleMouseOver = (e: MouseEvent) => {
+            const target = (e.target as HTMLElement).closest('a');
+            if (!target) return;
+            
+            const href = target.getAttribute('href');
+            if (href && href.startsWith('/portfolio/kb/article/')) {
+                const id = href.split('/').pop();
+                if (id) {
+                    if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
+                    hoverTimeoutRef.current = setTimeout(() => {
+                        setPreviewAnchorEl(target as HTMLElement);
+                        setPreviewArticleId(id);
+                    }, 500);
+                }
+            }
+        };
+
+        const handleMouseOut = () => {
+            if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
+            // We only close if moving away from both link AND popover
+            setPreviewAnchorEl(null);
+            setPreviewArticleId(null);
+        };
+
+        const handleClick = (e: MouseEvent) => {
+            const target = (e.target as HTMLElement).closest('a');
+            if (target) {
+                const href = target.getAttribute('href');
+                if (href && href.startsWith('/portfolio/kb/article/')) {
+                    e.preventDefault();
+                    const id = href.split('/').pop();
+                    if (id) {
+                        const article = articles.find(a => a.id === id);
+                        if (article) handleSelectArticle(article);
+                    }
+                }
+            }
+        };
+
+        container.addEventListener('mouseover', handleMouseOver);
+        container.addEventListener('mouseout', handleMouseOut);
+        container.addEventListener('click', handleClick);
+
+        return () => {
+            container.removeEventListener('mouseover', handleMouseOver);
+            container.removeEventListener('mouseout', handleMouseOut);
+            container.removeEventListener('click', handleClick);
+        };
+    }, [articles, selectedArticle, isEditing]);
 
     const sensors = useSensors(
         useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
         useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
     );
 
-    const handleDragEnd = async (event: DragEndEvent) => {
-        const { active, over } = event;
-        if (over && active.id !== over.id) {
-            const activeArticle = articles.find(a => a.id === active.id);
-            const overArticle = articles.find(a => a.id === over.id);
+    const toggleFolder = (folderId: string) => {
+        setExpandedFolders(prev => {
+            const next = new Set(prev);
+            if (next.has(folderId)) next.delete(folderId);
+            else next.add(folderId);
+            return next;
+        });
+    };
 
-            if (!activeArticle || !overArticle) return;
+    const handleCreateFolder = (parentId: string | null = null) => {
+        setEditingFolder(null);
+        setFolderName('');
+        setFolderParentId(parentId);
+        setFolderDialogOpen(true);
+        setNewMenuAnchorEl(null);
+    };
 
-            // Restriction: Can only move within the same group (pinned or unpinned)
-            if (activeArticle.is_pinned !== overArticle.is_pinned) {
-                enqueueSnackbar(activeArticle.is_pinned ? "ניתן להזיז מאמרים נעוצים רק בתוך קבוצת הנעוצים" : "ניתן להזיז מאמרים רגילים רק בתוך קבוצת המאמרים הרגילה", { variant: 'info' });
-                return;
+    const handleEditFolder = (folder: KnowledgeFolder) => {
+        setEditingFolder(folder);
+        setFolderName(folder.name);
+        setFolderParentId(folder.parent_id || null);
+        setFolderDialogOpen(true);
+    };
+
+    const handleSaveFolder = async () => {
+        if (!company) return;
+        try {
+            if (editingFolder) {
+                const updated = await api.updateFolder(company.id, editingFolder.id, { name: folderName });
+                setFolders(prev => prev.map(f => f.id === updated.id ? updated : f));
+            } else {
+                const created = await api.createFolder(company.id, { 
+                    name: folderName, 
+                    parent_id: folderParentId || undefined,
+                    company_id: company.id
+                });
+                setFolders(prev => [...prev, created]);
+                if (folderParentId) setExpandedFolders(prev => new Set(prev).add(folderParentId));
             }
-
-            const oldIndex = articles.findIndex(a => a.id === active.id);
-            const newIndex = articles.findIndex(a => a.id === over.id);
-
-            const newArticles = arrayMove(articles, oldIndex, newIndex);
-
-            // Re-assign order based on new positions to ensure global absolute order
-            const updatedArticles = newArticles.map((a, i) => ({ ...a, order: i }));
-            setArticles(updatedArticles); // Optimistic update
-
-            try {
-                if (company) {
-                    const updates = updatedArticles.map((a, i) => ({ article_id: a.id, order: i }));
-                    await api.reorderArticles(company.id, updates);
-                }
-            } catch (err) {
-                console.error("Failed to reorder", err);
-                enqueueSnackbar("שגיאה בשמירת סדר המאמרים", { variant: 'error' });
-                // Revert or reload? Maybe just reload for safety if it fails
-                loadArticles();
-            }
+            setFolderDialogOpen(false);
+        } catch (error) {
+            enqueueSnackbar('שגיאה בשמירת תיקייה', { variant: 'error' });
         }
     };
 
-    // Handle Code Block Copy Buttons
-    useEffect(() => {
-        if (!isEditing && selectedArticle) {
-            // Small timeout to ensure DOM is ready
-            const timer = setTimeout(() => {
-                const codeBlocks = document.querySelectorAll('.article-content pre');
-                codeBlocks.forEach((block) => {
-                    // Check if button already exists
-                    if (block.querySelector('.copy-code-btn')) return;
-
-                    const button = document.createElement('button');
-                    button.className = 'copy-code-btn allow-read';
-                    button.innerText = 'Copy';
-                    button.onclick = async () => {
-                        try {
-                            const code = block.querySelector('code')?.innerText || (block as HTMLElement).innerText;
-                            // Safe copy: clone, remove button, get text
-                            const clone = block.cloneNode(true) as HTMLElement;
-                            const btn = clone.querySelector('.copy-code-btn');
-                            if (btn) btn.remove();
-                            const textToCopy = clone.innerText;
-
-                            await navigator.clipboard.writeText(textToCopy);
-                            button.innerText = 'Copied!';
-                            setTimeout(() => button.innerText = 'Copy', 2000);
-                        } catch (err) {
-                            console.error('Failed to copy', err);
-                        }
-                    };
-                    block.appendChild(button);
-                });
-            }, 100);
-            return () => clearTimeout(timer);
-        }
-    }, [selectedArticle, isEditing]);
-
-
-    const loadArticles = async () => {
+    const handleDeleteFolder = async (folder: KnowledgeFolder) => {
         if (!company) return;
+        if (!window.confirm(`האם אתה בטוח שברצונך למחוק את התיקייה "${folder.name}"? כל התתי-תיקיות והמאמרים בתוכה יועברו לרמה העליונה.`)) return;
         try {
-            const data = await api.getArticles(company.id);
-            setArticles(sortArticles(data));
-
-            // Check for auto-open param
-            const params = new URLSearchParams(location.search);
-            const openId = params.get('open');
-            if (openId) {
-                const target = data.find(a => a.id === openId);
-                if (target) {
-                    setSelectedArticle(target);
-                }
-            }
-        } catch (e) {
-            console.error(e);
-            enqueueSnackbar("שגיאה בטעינת מאמרים", { variant: 'error' });
+            await api.deleteFolder(company.id, folder.id);
+            setFolders(prev => prev.filter(f => f.id !== folder.id));
+            loadArticles();
+        } catch (error) {
+            enqueueSnackbar('שגיאה במחיקת תיקייה', { variant: 'error' });
         }
     };
 
@@ -366,11 +537,129 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
         setIsEditing(false);
     };
 
+    const handleDragEnd = async (event: DragEndEvent) => {
+        const { active, over } = event;
+        if (!over || !company) return;
+
+        const activeId = active.id as string;
+        const overId = over.id as string;
+
+        if (activeId === overId) return;
+
+        const activeData = active.data.current;
+        const overData = over.data.current;
+        if (!activeData || !overData) return;
+
+        // Restriction: Pin zones are separate
+        if (!!activeData.item.is_pinned !== !!overData.item.is_pinned) {
+            enqueueSnackbar("לא ניתן להעביר פריטים בין אזור הנעוצים לאזור הרגיל", { variant: 'info' });
+            return;
+        }
+
+        const isPinned = !!activeData.item.is_pinned;
+        const activeType = activeData.type;
+        const overType = overData.type;
+
+        let newParentId: string | undefined = undefined;
+
+        // If we drop onto a folder and the active item is NOT that folder itself, nest it
+        if (overType === 'folder' && activeId !== overId) {
+            newParentId = overId;
+        } else {
+            // Reordering at same level (drop onto an article or same-folder)
+            newParentId = overData.item.folder_id || overData.item.parent_id;
+        }
+
+        // Prepare updates for API
+        const sameLevelFolders = folders.filter(f => (f.parent_id || undefined) === newParentId && (!!f.is_pinned === isPinned) && f.id !== activeId);
+        const sameLevelArticles = articles.filter(a => (a.folder_id || undefined) === newParentId && (!!a.is_pinned === isPinned) && a.id !== activeId);
+        
+        let combined = [...sameLevelFolders, ...sameLevelArticles].sort((a, b) => (a.order || 0) - (b.order || 0));
+        const overIdx = combined.findIndex(i => i.id === overId);
+        
+        const movedItem = activeType === 'folder' 
+            ? { ...folders.find(f => f.id === activeId)!, parent_id: newParentId }
+            : { ...articles.find(a => a.id === activeId)!, folder_id: newParentId };
+
+        if (overIdx === -1) combined.push(movedItem as any);
+        else combined.splice(overIdx, 0, movedItem as any);
+
+        const updates: KBItemOrderUpdate[] = combined.map((item, index) => ({
+            id: item.id,
+            item_type: 'name' in item ? 'folder' : 'article',
+            order: index,
+            parent_id: newParentId,
+            is_pinned: isPinned
+        }));
+
+        // Optimistic update
+        if (activeType === 'folder') {
+            setFolders(prev => prev.map(f => f.id === active.id ? { ...f, parent_id: newParentId, order: updates.find(u => u.id === active.id)!.order } : f));
+        } else {
+            setArticles(prev => prev.map(a => a.id === active.id ? { ...a, folder_id: newParentId, order: updates.find(u => u.id === active.id)!.order } : a));
+        }
+
+        try {
+            await api.reorderKbItems(company.id, updates);
+            loadArticles();
+        } catch (error) {
+            console.error("jn: error reordering", error);
+            enqueueSnackbar('שגיאה בעדכון סדר המאמרים', { variant: 'error' });
+            loadArticles();
+        }
+    };
+
+    const renderKBTree = (parent_id: string | null = null, isPinned: boolean = false) => {
+        const currentFolders = folders.filter(f => (f.parent_id || null) === parent_id && (!!f.is_pinned === isPinned));
+        const currentArticles = articles.filter(a => (a.folder_id || null) === parent_id && (!!a.is_pinned === isPinned));
+
+        return (
+            <>
+                {currentFolders.filter(Boolean).map(f => (
+                    <KBTreeItem
+                        key={f.id}
+                        item={f}
+                        type="folder"
+                        onTogglePin={handleTogglePin}
+                        depth={0}
+                        selected={selectedArticle?.id === f.id}
+                        onSelect={handleSelectArticle}
+                        onToggle={toggleFolder}
+                        expandedFolders={expandedFolders}
+                        isMobile={isMobile}
+                        setMobileSidebarOpen={setMobileSidebarOpen}
+                        canEdit={canEdit}
+                        onEditFolder={handleEditFolder}
+                        allArticles={articles}
+                        allFolders={folders}
+                    />
+                ))}
+                {currentArticles.filter(Boolean).map(a => (
+                    <KBTreeItem
+                        key={a.id}
+                        item={a}
+                        type="article"
+                        onTogglePin={handleTogglePin}
+                        depth={0}
+                        selected={selectedArticle?.id === a.id}
+                        onSelect={handleSelectArticle}
+                        isMobile={isMobile}
+                        setMobileSidebarOpen={setMobileSidebarOpen}
+                        canEdit={canEdit}
+                    />
+                ))}
+            </>
+        );
+    };
+
+    const pinnedItemsCount = articles.filter(a => a.is_pinned).length + folders.filter(f => f.is_pinned).length;
+
     const handleCreateNew = () => {
         setSelectedArticle(null);
         setEditTitle('');
         setEditContent('');
         setEditTags([]);
+        setEditFolderId(null);
         setIsEditing(true);
     };
 
@@ -379,6 +668,8 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
             setEditTitle(selectedArticle.title);
             setEditContent(selectedArticle.content || '');
             setEditTags(selectedArticle.tags || []);
+            setEditFolderId(selectedArticle.folder_id || null);
+            setEditRelatedArticleIds(selectedArticle.related_articles?.map(a => a.id) || []);
             setIsEditing(true);
         }
     };
@@ -392,38 +683,34 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
 
         try {
             if (selectedArticle && selectedArticle.id) {
-                // Update
                 const updated = await api.updateArticle(company.id, selectedArticle.id, {
                     title: editTitle,
                     content: editContent,
                     tags: editTags,
-                    change_summary: changeSummary || "עריכת תוכן"
+                    folder_id: editFolderId || undefined,
+                    change_summary: changeSummary || "עריכת תוכן",
+                    related_article_ids: editRelatedArticleIds
                 });
-                setArticles(prev => sortArticles(prev.map(a => a.id === updated.id ? updated : a)));
+                setArticles(prev => prev.map(a => a.id === updated.id ? updated : a));
                 setSelectedArticle(updated);
                 enqueueSnackbar("מאמר עודכן", { variant: 'success' });
             } else {
-                // Create - Add to the very end
                 const created = await api.createArticle(company.id, {
                     title: editTitle,
                     content: editContent,
                     tags: editTags,
-                    order: articles.length // Add to end
+                    folder_id: editFolderId || undefined,
+                    related_article_ids: editRelatedArticleIds,
+                    order: articles.length
                 });
-                const newArticles = [...articles, created];
-                // We don't really need sortArticles here if we force order, but it helps maintain consistency
-                setArticles(sortArticles(newArticles));
+                setArticles(prev => [...prev, created]);
                 setSelectedArticle(created);
                 enqueueSnackbar("מאמר נוצר", { variant: 'success' });
-
-                // Optional: Persist order for everyone
-                const updates = sortArticles(newArticles).map((a, i) => ({ article_id: a.id, order: i }));
-                await api.reorderArticles(company.id, updates);
             }
             setIsEditing(false);
             setChangeSummary('');
         } catch (e) {
-            console.error(e);
+            console.error("jn: error saving", e);
             enqueueSnackbar("שגיאה בשמירה", { variant: 'error' });
         }
     };
@@ -480,46 +767,43 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
         }
     };
 
-    const handleTogglePin = async () => {
-        if (!company || !selectedArticle) return;
+    const handleTogglePin = async (id?: string, type?: 'folder' | 'article') => {
+        if (!company) return;
+        
+        // If called without arguments, use selectedArticle
+        const targetId = id || selectedArticle?.id;
+        const targetType = type || 'article';
+        
+        if (!targetId) return;
+
         try {
-            const isNowPinned = !selectedArticle.is_pinned;
-
-            // Refined Logic for order:
-            let newArticles = [...articles];
-            const currentIndex = newArticles.findIndex(a => a.id === selectedArticle.id);
-
-            // 1. Remove from current position
-            const [item] = newArticles.splice(currentIndex, 1);
-            item.is_pinned = isNowPinned;
-
-            if (isNowPinned) {
-                // Move to after the last pinned article
-                const lastPinnedIndex = newArticles.reduce((acc, a, idx) => a.is_pinned ? idx : acc, -1);
-                newArticles.splice(lastPinnedIndex + 1, 0, item);
+            if (targetType === 'article') {
+                const article = articles.find(a => a.id === targetId);
+                if (!article) return;
+                
+                const isNowPinned = !article.is_pinned;
+                const updated = await api.updateArticle(company.id, targetId, {
+                    is_pinned: isNowPinned,
+                    change_summary: isNowPinned ? "הצמדת מאמר" : "ביטול הצמדה"
+                });
+                
+                if (selectedArticle?.id === targetId) setSelectedArticle(updated);
+                enqueueSnackbar(updated.is_pinned ? "מאמר הוצמד" : "הצמדה בוטלה", { variant: 'success' });
             } else {
-                // Move to the very end
-                newArticles.push(item);
+                const folder = folders.find(f => f.id === targetId);
+                if (!folder) return;
+                
+                const isNowPinned = !folder.is_pinned;
+                const updated = await api.updateFolder(company.id, targetId, {
+                    is_pinned: isNowPinned
+                });
+                enqueueSnackbar(updated.is_pinned ? "תיקייה הוצמדה" : "הצמדה בוטלה", { variant: 'success' });
             }
-
-            // Update order for everyone globally
-            const updatedList = newArticles.map((a, i) => ({ ...a, order: i }));
-            setArticles(updatedList);
-
-            // Persist to backend
-            const updated = await api.updateArticle(company.id, selectedArticle.id, {
-                is_pinned: isNowPinned,
-                order: updatedList.find(a => a.id === selectedArticle.id)?.order,
-                change_summary: isNowPinned ? "הצמדת מאמר" : "ביטול הצמדה"
-            });
-
-            const reorderUpdates = updatedList.map((a, i) => ({ article_id: a.id, order: i }));
-            await api.reorderArticles(company.id, reorderUpdates);
-
-            setSelectedArticle(updated);
-            enqueueSnackbar(updated.is_pinned ? "מאמר הוצמד" : "הצמדה בוטלה", { variant: 'success' });
+            
+            // Just reload to get correct order from backend
+            loadArticles();
         } catch (e) {
-            console.error(e);
+            console.error("jn: error toggling pin", e);
             enqueueSnackbar("שגיאה בעדכון מצב ההצמדה", { variant: 'error' });
             loadArticles();
         }
@@ -552,12 +836,9 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                     const imported = await api.importArticle(company.id, file, format);
                     setArticles([imported, ...articles]);
                     setSelectedArticle(imported);
-                    const msg = imported.images_count
-                        ? `מאמר יובא בהצלחה עם ${imported.images_count} תמונות`
-                        : "מאמר יובа בהצלחה";
-                    enqueueSnackbar(msg, { variant: 'success' });
+                    enqueueSnackbar("מאמר יובא בהצלחה", { variant: 'success' });
                 } catch (err) {
-                    console.error(err);
+                    console.error("jn: error importing", err);
                     enqueueSnackbar("שגיאה בייבוא מאמר", { variant: 'error' });
                 }
             }
@@ -573,7 +854,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
             await api.exportArticle(company.id, selectedArticle.id, format, selectedArticle.title);
             enqueueSnackbar("מאמר יוצא בהצלחה", { variant: 'success' });
         } catch (err) {
-            console.error(err);
+            console.error("jn: error exporting", err);
             enqueueSnackbar("שגיאה בייצוא מאמר", { variant: 'error' });
         }
     };
@@ -586,7 +867,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
             enqueueSnackbar("הייצוא הושלם", { variant: 'success' });
             setBatchExportDialogOpen(false);
         } catch (err) {
-            console.error(err);
+            console.error("jn: error batch exporting", err);
             enqueueSnackbar("שגיאה בייצוא מאמרים", { variant: 'error' });
         }
     };
@@ -615,29 +896,42 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
         };
     };
 
+    // Link Interceptor
+    useEffect(() => {
+        const quill = quillRef.current?.getEditor();
+        if (!quill) return;
+
+        const handleLinkClick = (e: MouseEvent) => {
+            const target = e.target as HTMLElement;
+            if (target.tagName === 'A' && target.getAttribute('href')?.startsWith('/portfolio/kb/article/')) {
+                e.preventDefault();
+                const articleId = target.getAttribute('href')?.split('/').pop();
+                if (articleId) {
+                    const article = articles.find(a => a.id === articleId);
+                    if (article) handleSelectArticle(article);
+                }
+            }
+        };
+
+        quill.root.addEventListener('click', handleLinkClick);
+        return () => quill.root.removeEventListener('click', handleLinkClick);
+    }, [articles]);
+
     // Table Handler
     const tableHandler = () => {
         const quill = quillRef.current?.getEditor();
-        console.log('Quill instance:', quill);
         if (quill) {
             const module = quill.getModule('better-table') as any;
-            console.log('Better Table Module:', module);
             if (module) {
                 module.insertTable(3, 3);
             } else {
                 enqueueSnackbar("Error: Table module not loaded", { variant: 'error' });
             }
-        } else {
-            console.error('Quill instance not found');
         }
     };
 
-    useEffect(() => {
-        console.log('Quill Version:', Quill.version);
-    }, []);
-
     const modules = useMemo(() => ({
-        table: false, // Disable native table module
+        table: false,
         'better-table': {
             operationMenu: {
                 items: {
@@ -669,15 +963,73 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                 [{ 'align': [] }],
                 [{ 'color': [] }, { 'background': [] }],
                 ['link', 'image', 'video'],
-                ['table'], // Add table button
+                ['table'],
                 ['clean']
             ],
             handlers: {
                 image: imageHandler,
-                table: tableHandler
+                table: tableHandler,
+                link: function(value: any) {
+                    if (value) {
+                        const quill = (this as any).quill;
+                        const range = quill.getSelection();
+                        setSelectionRange(range);
+                        setArticleSearchDialogOpen(true);
+                    } else {
+                        (this as any).quill.format('link', false);
+                    }
+                }
             }
         }
-    }), [isMobile, isTablet, fontSizeArr]);
+    }), [isMobile, fontSizeArr]);
+
+    const handleInsertWikiLink = (article?: KnowledgeArticle) => {
+        const targetArticle = article || selectedArticleForLink;
+        if (!targetArticle) return;
+
+        const quill = (quillRef.current as any)?.getEditor();
+        const range = selectionRange;
+        
+        if (quill) {
+            const url = `/portfolio/kb/article/${targetArticle.id}`;
+            if (range) {
+                if (range.length > 0) {
+                    // Wrap existing selection
+                    quill.formatText(range.index, range.length, 'link', url);
+                } else {
+                    // Insert title as link
+                    quill.insertText(range.index, targetArticle.title, 'link', url);
+                    quill.setSelection(range.index + targetArticle.title.length);
+                }
+            } else {
+                // No range saved, try to get current or just append
+                const currentRange = quill.getSelection();
+                const index = currentRange ? currentRange.index : quill.getLength();
+                quill.insertText(index, targetArticle.title, 'link', url);
+            }
+        }
+        
+        setArticleSearchDialogOpen(false);
+        setLinkSearchTerm('');
+        setLinkSearchResults([]);
+        setSelectedArticleForLink(null);
+        setSelectionRange(null);
+    };
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            if (linkSearchTerm.trim().length > 1) {
+                const results = articles.filter(a => 
+                    a.title.toLowerCase().includes(linkSearchTerm.toLowerCase()) ||
+                    a.tags?.some(t => t.toLowerCase().includes(linkSearchTerm.toLowerCase()))
+                );
+                setLinkSearchResults(results);
+            } else {
+                setLinkSearchResults([]);
+            }
+        }, 200);
+        return () => clearTimeout(timer);
+    }, [linkSearchTerm, articles]);
 
 
 
@@ -687,6 +1039,10 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
             a.tags?.some(tag => tag.toLowerCase().includes(searchTerm.toLowerCase()))
         );
     }, [articles, searchTerm]);
+
+    const sortableItemIds = useMemo(() => {
+        return [...folders.map(f => f.id), ...articles.map(a => a.id)];
+    }, [folders, articles]);
 
     return (
         <Box display="flex" height="calc(100vh - 120px)" overflow="hidden" sx={{ p: isMobile ? 0 : 0.5 }}>
@@ -722,121 +1078,113 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                 overflow: 'hidden'
                             }}
                         >
-                            <Box p={2} borderBottom={1} borderColor="divider" sx={{ flexShrink: 0 }}>
-                                <Box display="flex" gap={1} mb={2}>
+                            <Box sx={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+                                <Box p={1.5} borderBottom={1} borderColor="divider">
+                                    {/* Row 1: Search + Tools */}
+                                    <Box display="flex" gap={1} mb={1.5} alignItems="center">
+                                        <TextField
+                                            size="small"
+                                            placeholder="חיפוש..."
+                                            value={searchTerm}
+                                            onChange={(e) => setSearchTerm(e.target.value)}
+                                            InputProps={{
+                                                startAdornment: (
+                                                    <InputAdornment position="start">
+                                                        <SearchIcon fontSize="small" />
+                                                    </InputAdornment>
+                                                ),
+                                                sx: { borderRadius: 2, height: 36, bgcolor: 'rgba(0,0,0,0.02)' }
+                                            }}
+                                            sx={{ flex: 1 }}
+                                        />
+                                        <Tooltip title="ייצוא מרובה ל-ZIP">
+                                            <IconButton size="small" onClick={() => setBatchExportDialogOpen(true)} className="allow-read" sx={{ border: 1, borderColor: 'divider', borderRadius: 2, width: 36, height: 36 }}>
+                                                <FolderZipIcon fontSize="small" />
+                                            </IconButton>
+                                        </Tooltip>
+                                        <Tooltip title="ייבוא מאמר">
+                                            <IconButton size="small" onClick={handleImportFile} sx={{ border: 1, borderColor: 'divider', borderRadius: 2, width: 36, height: 36 }}>
+                                                <UploadFileIcon fontSize="small" />
+                                            </IconButton>
+                                        </Tooltip>
+                                    </Box>
+
+                                    {/* Row 2: New Button */}
                                     {canEdit && (
-                                        <>
+                                        <Box>
                                             <Button
                                                 variant="contained"
                                                 startIcon={<AddIcon />}
+                                                onClick={(e) => setNewMenuAnchorEl(e.currentTarget)}
                                                 fullWidth
-                                                onClick={handleCreateNew}
-                                                sx={{ flex: 1 }}
-                                                aria-label="Create new article"
+                                                sx={{ borderRadius: 2, height: 40, fontWeight: 700 }}
                                             >
                                                 חדש
                                             </Button>
-                                            <Tooltip title="ייבוא מאמר (Word, PDF, TXT, Excel)">
-                                                <IconButton
-                                                    onClick={handleImportFile}
-                                                    color="primary"
-                                                    size="small"
-                                                    sx={{ bgcolor: 'action.hover' }}
-                                                    aria-label="Import article"
-                                                >
-                                                    <UploadFileIcon fontSize="small" />
-                                                </IconButton>
-                                            </Tooltip>
-                                            <Tooltip title="ייצוא מרובה (ZIP)">
-                                                <IconButton
-                                                    onClick={() => {
-                                                        setSelectedForBatch(articles.slice(0, 10).map(a => a.id));
-                                                        setBatchExportDialogOpen(true);
-                                                    }}
-                                                    color="secondary"
-                                                    size="small"
-                                                    sx={{ bgcolor: 'action.hover' }}
-                                                    aria-label="Batch export articles"
-                                                >
-                                                    <FolderZipIcon fontSize="small" />
-                                                </IconButton>
-                                            </Tooltip>
-                                        </>
+                                            <Menu
+                                                anchorEl={newMenuAnchorEl}
+                                                open={Boolean(newMenuAnchorEl)}
+                                                onClose={() => setNewMenuAnchorEl(null)}
+                                            >
+                                                <MenuItem onClick={() => { handleCreateNew(); setNewMenuAnchorEl(null); }}>
+                                                    <ListItemIcon><DescriptionIcon fontSize="small" /></ListItemIcon>
+                                                    <ListItemText>מאמר חדש</ListItemText>
+                                                </MenuItem>
+                                                <MenuItem onClick={() => { handleCreateFolder(null); setNewMenuAnchorEl(null); }}>
+                                                    <ListItemIcon><CreateNewFolderIcon fontSize="small" /></ListItemIcon>
+                                                    <ListItemText>תיקייה חדשה</ListItemText>
+                                                </MenuItem>
+                                            </Menu>
+                                        </Box>
                                     )}
-                                    {isMobile && (
-                                        <IconButton onClick={() => setMobileSidebarOpen(false)} aria-label="Close sidebar" className="allow-read">
-                                            <CloseIcon />
-                                        </IconButton>
-                                    )}
-                                    <TextField
-                                        fullWidth
-                                        size="small"
-                                        placeholder="חיפוש מאמר..."
-                                        value={searchTerm}
-                                        onChange={e => setSearchTerm(e.target.value)}
-                                        inputProps={{ 'aria-label': 'Search articles' }}
-                                        sx={{ bgcolor: 'background.paper', borderRadius: 1 }}
-                                    />
                                 </Box>
-                            </Box>
-                            <Box sx={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-                                {canEdit ? (
-                                    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-                                        <List sx={{ overflow: 'auto', flex: 1, p: 0 }} component="nav" aria-label="Article list">
-                                            <SortableContext items={(searchTerm.trim().length > 2 && remoteSearchResults.length > 0 ? remoteSearchResults : filteredArticles).map(a => a.id)} strategy={verticalListSortingStrategy}>
-                                                {(searchTerm.trim().length > 2 && remoteSearchResults.length > 0 ? remoteSearchResults : filteredArticles).map(article => (
-                                                    <React.Fragment key={article.id}>
-                                                        <SortableArticleItem
-                                                            article={article}
-                                                            selected={selectedArticle?.id === article.id}
-                                                            onSelect={(a: KnowledgeArticle) => handleSelectArticle(a)}
-                                                            isMobile={isMobile}
-                                                            setMobileSidebarOpen={setMobileSidebarOpen}
-                                                            canEdit={canEdit}
-                                                        />
-                                                        <Divider variant="middle" component="li" />
-                                                    </React.Fragment>
-                                                ))}
-                                            </SortableContext>
-                                            {filteredArticles.length === 0 && remoteSearchResults.length === 0 && (
-                                                <Box p={4} textAlign="center">
-                                                    <Typography variant="body2" color="textSecondary">אין מאמרים תואמים</Typography>
-                                                </Box>
-                                            )}
-                                            {isSearching && (
-                                                <Box p={2} textAlign="center" aria-live="polite">
-                                                    <CircularProgress size={20} />
-                                                </Box>
-                                            )}
-                                        </List>
-                                    </DndContext>
-                                ) : (
-                                    <List sx={{ overflow: 'auto', flex: 1, p: 0 }} component="nav" aria-label="Article list">
-                                        {(searchTerm.trim().length > 2 && remoteSearchResults.length > 0 ? remoteSearchResults : filteredArticles).map(article => (
-                                            <React.Fragment key={article.id}>
-                                                <SortableArticleItem
-                                                    article={article}
+
+                                <Box sx={{ flex: 1, overflowY: 'auto', p: 1 }}>
+                                    {searchTerm.trim() ? (
+                                        <List>
+                                            {filteredArticles.map(article => (
+                                                <KBTreeItem
+                                                    key={article.id}
+                                                    item={article}
+                                                    type="article"
                                                     selected={selectedArticle?.id === article.id}
-                                                    onSelect={(a: KnowledgeArticle) => handleSelectArticle(a)}
+                                                    onSelect={handleSelectArticle}
                                                     isMobile={isMobile}
                                                     setMobileSidebarOpen={setMobileSidebarOpen}
                                                     canEdit={canEdit}
                                                 />
-                                                <Divider variant="middle" component="li" />
-                                            </React.Fragment>
-                                        ))}
-                                        {filteredArticles.length === 0 && remoteSearchResults.length === 0 && (
-                                            <Box p={4} textAlign="center">
-                                                <Typography variant="body2" color="textSecondary">אין מאמרים תואמים</Typography>
-                                            </Box>
-                                        )}
-                                        {isSearching && (
-                                            <Box p={2} textAlign="center" aria-live="polite">
-                                                <CircularProgress size={20} />
-                                            </Box>
-                                        )}
-                                    </List>
-                                )}
+                                            ))}
+                                        </List>
+                                    ) : (
+                                        <DndContext 
+                                            sensors={sensors} 
+                                            collisionDetection={closestCorners} 
+                                            onDragEnd={handleDragEnd}
+                                        >
+                                            <SortableContext 
+                                                items={sortableItemIds} 
+                                                strategy={verticalListSortingStrategy}
+                                            >
+                                                {/* Pinned Zone */}
+                                                {(articles.some(a => a.is_pinned) || folders.some(f => f.is_pinned)) && (
+                                                    <>
+                                                        <Typography variant="overline" sx={{ px: 2, mt: 2, display: 'block', color: 'secondary.main', fontWeight: 700 }}>
+                                                            מוצמדים
+                                                        </Typography>
+                                                        {renderKBTree(null, true)}
+                                                        <Divider sx={{ my: 1, mx: 2 }} />
+                                                    </>
+                                                )}
+
+                                                {/* Regular Zone */}
+                                                <Typography variant="overline" sx={{ px: 2, mt: 1, display: 'block', color: 'text.secondary', fontWeight: 700 }}>
+                                                    מאגר מידע
+                                                </Typography>
+                                                {renderKBTree(null, false)}
+                                            </SortableContext>
+                                        </DndContext>
+                                    )}
+                                </Box>
                             </Box>
                         </Paper>
                     </motion.div>
@@ -953,16 +1301,50 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                     ))}
                                 </Box>
 
-                                <Box sx={{ minHeight: isMobile ? 300 : 400 }}>
-                                    <ReactQuill
-                                        ref={quillRef}
-                                        theme="snow"
-                                        value={editContent}
-                                        onChange={setEditContent}
-                                        modules={modules}
-                                        style={{ height: isMobile ? '250px' : '350px' }}
+                                <Box mb={3}>
+                                    <Typography variant="subtitle2" gutterBottom>שיוך לתיקייה:</Typography>
+                                    <Select
+                                        fullWidth
+                                        size="small"
+                                        value={editFolderId || 'root'}
+                                        onChange={(e) => setEditFolderId(e.target.value === 'root' ? null : e.target.value as string)}
+                                        sx={{ borderRadius: 2, mb: 2 }}
+                                    >
+                                        <MenuItem value="root">תיקייה ראשית (Root)</MenuItem>
+                                        {folders.map(f => (
+                                            <MenuItem key={f.id} value={f.id}>{f.name}</MenuItem>
+                                        ))}
+                                    </Select>
+
+                                    <Typography variant="subtitle2" gutterBottom>מאמרים קשורים (See Also):</Typography>
+                                    <Autocomplete
+                                        multiple
+                                        options={articles.filter(a => a.id !== (selectedArticle?.id || 'new'))}
+                                        getOptionLabel={(option) => option.title}
+                                        value={articles.filter(a => editRelatedArticleIds.includes(a.id))}
+                                        onChange={(_, newValue) => {
+                                            setEditRelatedArticleIds(newValue.map(v => v.id));
+                                        }}
+                                        renderInput={(params) => (
+                                            <TextField {...params} size="small" placeholder="חפש מאמרים לקישור..." />
+                                        )}
+                                        sx={{ 
+                                            '& .MuiOutlinedInput-root': { borderRadius: 2 },
+                                            mb: 3
+                                        }}
                                     />
                                 </Box>
+
+                            <Box sx={{ minHeight: isMobile ? 300 : 400 }}>
+                                <ReactQuill
+                                    ref={quillRef}
+                                    theme="snow"
+                                    value={editContent}
+                                    onChange={setEditContent}
+                                    modules={modules}
+                                    style={{ height: isMobile ? '250px' : '350px' }}
+                                />
+                            </Box>
 
                                 {/* Article Attachments - Only show for existing articles */}
                                 {selectedArticle && (
@@ -1053,7 +1435,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                                 {canEdit && (
                                                     <Tooltip title={selectedArticle.is_pinned ? "ביטול הצמדה" : "הצמדה"}>
                                                         <IconButton
-                                                            onClick={handleTogglePin}
+                                                            onClick={() => handleTogglePin()}
                                                             sx={{ border: 1, borderColor: 'divider', bgcolor: selectedArticle.is_pinned ? 'action.selected' : 'transparent' }}
                                                             aria-label="Toggle pin"
                                                         >
@@ -1104,6 +1486,42 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                 <Box mt={6}>
                                     <ArticleAttachments articleId={selectedArticle.id} readOnly={true} />
                                 </Box>
+
+                                {selectedArticle.related_articles && selectedArticle.related_articles.length > 0 && (
+                                    <Box mt={6} pb={4} sx={{ dir: 'rtl' }}>
+                                        <Typography variant="h5" fontWeight={700} gutterBottom sx={{ color: 'primary.main', display: 'flex', alignItems: 'center', gap: 1 }}>
+                                            <TocIcon />
+                                            מאמרים קשורים
+                                        </Typography>
+                                        <Divider sx={{ mb: 3 }} />
+                                        <Box display="grid" gridTemplateColumns="repeat(auto-fill, minmax(280px, 1fr))" gap={2}>
+                                            {selectedArticle.related_articles.map(rel => (
+                                                <Card key={rel.id} variant="outlined" sx={{ borderRadius: 3, transition: '0.3s', '&:hover': { boxShadow: 6, transform: 'translateY(-4px)', borderColor: 'primary.main' } }}>
+                                                    <CardActionArea 
+                                                        className="allow-read"
+                                                        onClick={() => {
+                                                        const target = articles.find(a => a.id === rel.id);
+                                                        if (target) handleSelectArticle(target);
+                                                    }}>
+                                                        <CardContent>
+                                                            <Box display="flex" alignItems="center" gap={1.5}>
+                                                                <DescriptionIcon sx={{ color: 'primary.main' }} />
+                                                                <Box overflow="hidden">
+                                                                    <Typography variant="subtitle1" fontWeight={700} noWrap>
+                                                                        {rel.title}
+                                                                    </Typography>
+                                                                    <Typography variant="caption" color="text.secondary">
+                                                                        עודכן: {new Date(rel.updated_at).toLocaleDateString()}
+                                                                    </Typography>
+                                                                </Box>
+                                                            </Box>
+                                                        </CardContent>
+                                                    </CardActionArea>
+                                                </Card>
+                                            ))}
+                                        </Box>
+                                    </Box>
+                                )}
                             </motion.div >
                         </Box >
                     ) : (
@@ -1152,7 +1570,9 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                     <List sx={{ maxHeight: 300, overflow: 'auto', mt: 2, border: 1, borderColor: 'divider', borderRadius: 2 }}>
                         {articles.map(article => (
                             <ListItem key={article.id} disablePadding>
-                                <ListItemButton onClick={() => {
+                                <ListItemButton 
+                                    className="allow-read"
+                                    onClick={() => {
                                     if (selectedForBatch.includes(article.id)) {
                                         setSelectedForBatch(selectedForBatch.filter(id => id !== article.id));
                                     } else {
@@ -1160,6 +1580,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                     }
                                 }}>
                                     <Checkbox
+                                        className="allow-read"
                                         checked={selectedForBatch.includes(article.id)}
                                         edge="start"
                                     />
@@ -1192,6 +1613,46 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                         </Button>
                     </Box>
                 </Box>
+            </Dialog>
+
+            {/* Folder Dialog */}
+            <Dialog 
+                open={folderDialogOpen} 
+                onClose={() => setFolderDialogOpen(false)}
+                PaperProps={{ sx: { borderRadius: 3, width: '100%', maxWidth: 400 } }}
+            >
+                <DialogTitle sx={{ fontWeight: 700 }}>
+                    {editingFolder ? 'עריכת תיקייה' : 'תיקייה חדשה'}
+                </DialogTitle>
+                <DialogContent>
+                    <Box sx={{ pt: 1 }}>
+                        <TextField
+                            fullWidth
+                            label="שם התיקייה"
+                            value={folderName}
+                            onChange={(e) => setFolderName(e.target.value)}
+                            autoFocus
+                        />
+                    </Box>
+                </DialogContent>
+                <DialogActions sx={{ p: 2, pt: 0 }}>
+                    <Button onClick={() => setFolderDialogOpen(false)}>ביטול</Button>
+                    {editingFolder && (
+                        <Button 
+                            color="error" 
+                            onClick={() => handleDeleteFolder(editingFolder)}
+                        >
+                            מחק
+                        </Button>
+                    )}
+                    <Button 
+                        variant="contained" 
+                        onClick={handleSaveFolder}
+                        disabled={!folderName.trim()}
+                    >
+                        שמור
+                    </Button>
+                </DialogActions>
             </Dialog>
 
             {/* Version History Dialog */}
@@ -1290,6 +1751,82 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                     </Box>
                 </Box>
             </Dialog>
+
+            {/* Wiki Link Search Dialog */}
+            <Dialog 
+                open={articleSearchDialogOpen} 
+                onClose={() => setArticleSearchDialogOpen(false)}
+                PaperProps={{ sx: { borderRadius: 3, width: '100%', maxWidth: 500 } }}
+            >
+                <DialogTitle sx={{ fontWeight: 700 }}>הוספת קישור למאמר פנימי</DialogTitle>
+                <DialogContent>
+                    <Box sx={{ pt: 1 }}>
+                        <TextField
+                            fullWidth
+                            label="חפש מאמר..."
+                            value={linkSearchTerm}
+                            onChange={(e) => setLinkSearchTerm(e.target.value)}
+                            InputProps={{
+                                startAdornment: (
+                                    <InputAdornment position="start">
+                                        <SearchIcon />
+                                    </InputAdornment>
+                                ),
+                            }}
+                            autoFocus
+                            sx={{ mb: 2 }}
+                        />
+                        <List sx={{ maxHeight: 300, overflow: 'auto', border: 1, borderColor: 'divider', borderRadius: 2 }}>
+                            {linkSearchResults.length > 0 ? (
+                                linkSearchResults.map(article => (
+                                    <ListItem key={article.id} disablePadding>
+                                        <ListItemButton 
+                                            selected={selectedArticleForLink?.id === article.id}
+                                            onClick={() => setSelectedArticleForLink(article)}
+                                            onDoubleClick={() => handleInsertWikiLink(article)}
+                                        >
+                                            <ListItemIcon><DescriptionIcon fontSize="small" /></ListItemIcon>
+                                            <ListItemText 
+                                                primary={article.title} 
+                                                secondary={article.tags?.join(', ')} 
+                                            />
+                                        </ListItemButton>
+                                    </ListItem>
+                                ))
+                            ) : (
+                                <Box p={3} textAlign="center">
+                                    <Typography color="textSecondary">
+                                        {linkSearchTerm.length > 1 ? 'לא נמצאו מאמרים' : 'הקלד לפחות 2 אותיות לחיפוש'}
+                                    </Typography>
+                                </Box>
+                            )}
+                        </List>
+                    </Box>
+                </DialogContent>
+                <DialogActions sx={{ p: 2 }}>
+                    <Button onClick={() => {
+                        setArticleSearchDialogOpen(false);
+                        setSelectedArticleForLink(null);
+                        setLinkSearchTerm('');
+                    }}>
+                        ביטול
+                    </Button>
+                    <Button 
+                        variant="contained" 
+                        disabled={!selectedArticleForLink}
+                        onClick={() => handleInsertWikiLink()}
+                    >
+                        הוסף קישור
+                    </Button>
+                </DialogActions>
+            </Dialog>
+
+            {/* Hover Preview Popover */}
+            <ArticlePreviewPopover 
+                articleId={previewArticleId}
+                anchorEl={previewAnchorEl}
+                onClose={() => { setPreviewAnchorEl(null); setPreviewArticleId(null); }}
+            />
         </Box >
     );
 };

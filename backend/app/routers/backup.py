@@ -30,18 +30,48 @@ async def get_backup_settings(
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user)
 ):
-    # Allow if has 'management' read OR 'portfolio' read
-    # We can check permissions manually here for simplicity in this specific endpoint
-    from app.dependencies import check_permission
-    try:
-        await (check_permission("management", "read"))(user)
-    except HTTPException:
+    # Allow access if user is Creator OR has management or portfolio read access
+    if user.group and user.group.name == "Creator":
+        return await get_or_create_settings(db)
+    
+    if not user.group:
+        raise HTTPException(status_code=403, detail="Permission denied")
+    
+    # Check permissions directly from group permissions dict
+    perms = user.group.permissions or {}
+    
+    def has_access(module_path: str) -> bool:
         try:
-            await (check_permission("portfolio", "read"))(user)
-        except HTTPException:
-             raise HTTPException(status_code=403, detail="Permission denied")
-             
-    return await get_or_create_settings(db)
+            parts = module_path.split('.')
+            level = perms
+            access = "none"
+            
+            if isinstance(level, dict):
+                access = level.get('_access', 'none')
+            elif isinstance(level, str):
+                access = level
+                
+            for part in parts:
+                if isinstance(level, dict) and part in level:
+                    level = level[part]
+                    if isinstance(level, dict):
+                        if '_access' in level and level['_access'] != 'inherit':
+                            access = level['_access']
+                    elif isinstance(level, str) and level != 'inherit':
+                        access = level
+                else:
+                    break
+            return access in ['read', 'write']
+        except Exception as e:
+            import logging
+            logging.error(f"Error checking permission for {module_path}: {str(e)}")
+            return False
+    
+    if has_access('management') or has_access('portfolio'):
+        return await get_or_create_settings(db)
+    
+    raise HTTPException(status_code=403, detail="Permission denied")
+
 
 @router.put("/settings", response_model=SystemSettingsResponse)
 async def update_backup_settings(

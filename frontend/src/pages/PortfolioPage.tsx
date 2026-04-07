@@ -277,7 +277,16 @@ export const PortfolioPage = () => {
                         <Box sx={{ borderBottom: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>
                             <Tabs value={effectiveTabIndex} onChange={handleTabChange} aria-label="portfolio tabs">
                                 {visibleTabs.map((tab) => (
-                                    <Tab key={tab.path} label={tab.label} />
+                                    <Tab 
+                                        key={tab.path} 
+                                        label={tab.label} 
+                                        onClick={() => {
+                                            if (tab.path === 'diagram') {
+                                                setActiveDiagram(null);
+                                                setDiagramListKey(k => k + 1);
+                                            }
+                                        }}
+                                    />
                                 ))}
                             </Tabs>
                         </Box>
@@ -309,7 +318,7 @@ export const PortfolioPage = () => {
                                     </PermissionGuard>
                                 )}
                                 {currentPath === 'diagram' && isModuleEnabled('diagram') && (
-                                    <PermissionGuard module="portfolio.diagram">
+                                    <PermissionGuard module="portfolio.diagram" interactiveReadOnly={true}>
                                         <Box flex={1} height="100%" display="flex" flexDirection="column" overflow="auto">
                                             {activeDiagram ? (
                                                 <ReactFlowProvider>

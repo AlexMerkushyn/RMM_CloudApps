@@ -8,12 +8,14 @@ const GroupNode = ({ data, selected, width, height }: NodeProps) => {
     
     return (
         <Box sx={{ width, height, minWidth: 200, minHeight: 150, position: 'relative' }}>
-            <NodeResizer 
-                color={color} 
-                isVisible={selected} 
-                minWidth={200} 
-                minHeight={150} 
-            />
+            {!data.readOnly && (
+                <NodeResizer 
+                    color={color} 
+                    isVisible={selected} 
+                    minWidth={200} 
+                    minHeight={150} 
+                />
+            )}
             <Box
                 className="custom-node-group"
                 sx={{

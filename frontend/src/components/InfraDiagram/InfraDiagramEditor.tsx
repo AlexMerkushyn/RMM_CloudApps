@@ -254,7 +254,7 @@ const InfraDiagramEditorInner: React.FC<InfraDiagramEditorProps> = ({ diagramId,
 
             return {
                 ...n,
-                data: { ...n.data, onChange: handleLabelChange },
+                data: { ...n.data, onChange: handleLabelChange, readOnly },
                 style: {
                     ...n.style,
                     opacity: isMatch ? 1 : 0.15,
@@ -308,6 +308,8 @@ const InfraDiagramEditorInner: React.FC<InfraDiagramEditorProps> = ({ diagramId,
                         deleteKeyCode={readOnly ? null : ['Backspace', 'Delete']}
                         nodesDraggable={!readOnly}
                         nodesConnectable={!readOnly}
+                        edgesReconnectable={!readOnly}
+                        edgesFocusable={!readOnly}
                         elementsSelectable={true}
                         panOnScroll
                         attributionPosition="bottom-right"

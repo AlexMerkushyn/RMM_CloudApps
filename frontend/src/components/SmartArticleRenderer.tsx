@@ -5,6 +5,7 @@ import Zoom from "yet-another-react-lightbox/plugins/zoom";
 import Captions from "yet-another-react-lightbox/plugins/captions";
 import "yet-another-react-lightbox/styles.css";
 import "yet-another-react-lightbox/plugins/captions.css";
+import DOMPurify from 'dompurify';
 
 interface SmartArticleRendererProps {
     content: string;
@@ -21,8 +22,13 @@ export const SmartArticleRenderer: React.FC<SmartArticleRendererProps> = ({ cont
     const processedContent = useMemo(() => {
         if (!content) return '';
 
+        const cleanHtml = DOMPurify.sanitize(content, {
+            ADD_TAGS: ['img', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'pre', 'code', 'b', 'i', 'u', 'em', 'strong', 'a', 'p', 'div', 'span', 'br', 'hr', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote'],
+            ADD_ATTR: ['class', 'style', 'dir', 'align', 'href', 'title', 'target', 'src', 'alt', 'width', 'height']
+        });
+
         const tempDiv = document.createElement('div');
-        tempDiv.innerHTML = content;
+        tempDiv.innerHTML = cleanHtml;
 
         // Add copy buttons to all PRE elements
         const pres = tempDiv.querySelectorAll('pre');

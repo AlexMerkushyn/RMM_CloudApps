@@ -61,9 +61,16 @@ interface PermissionGuardProps {
     children: React.ReactNode;
     fallback?: React.ReactNode;
     style?: React.CSSProperties;
+    interactiveReadOnly?: boolean;
 }
 
-export const PermissionGuard: React.FC<PermissionGuardProps> = ({ module, children, fallback = null, style = {} }) => {
+export const PermissionGuard: React.FC<PermissionGuardProps> = ({ 
+    module, 
+    children, 
+    fallback = null, 
+    style = {},
+    interactiveReadOnly = false
+}) => {
     const { user } = useAuth();
     
     const hasRead = checkPermission(user, module, 'read');
@@ -88,7 +95,7 @@ export const PermissionGuard: React.FC<PermissionGuardProps> = ({ module, childr
                         style: { 
                             ...existingStyle, 
                             opacity: 0.85, 
-                            pointerEvents: 'none' 
+                            pointerEvents: interactiveReadOnly ? 'auto' : 'none' 
                         }
                     });
                 })}

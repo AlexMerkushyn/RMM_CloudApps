@@ -6,6 +6,7 @@ from .ticket import Ticket
 from .user import User
 from .employee import Employee
 from .knowledge_article import KnowledgeArticle
+from .knowledge_folder import KnowledgeFolder
 from .article_version import ArticleVersion
 from .company_note import CompanyNote
 from .article_attachment import ArticleAttachment
@@ -18,3 +19,4 @@ from .infrastructure_diagram import InfrastructureDiagram
 from .system_settings import SystemSettings
 from .rmm import RMMDevice, SystemMetric
 from .user_group import UserGroup
+from .audit_log import AuditLog

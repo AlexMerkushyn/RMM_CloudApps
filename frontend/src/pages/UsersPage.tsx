@@ -11,7 +11,9 @@ import AddIcon from '@mui/icons-material/Add';
 import { api, User, UserCreate, UserUpdate, UserGroup } from '../api/client';
 import { useSnackbar } from 'notistack';
 import RbacManagementModal from '../components/RbacManagementModal';
+import AuditLogModal from '../components/AuditLogModal';
 import { useAuth } from '../contexts/AuthContext';
+import HistoryIcon from '@mui/icons-material/History';
 
 export const UsersPage = () => {
     const [users, setUsers] = useState<User[]>([]);
@@ -23,6 +25,7 @@ export const UsersPage = () => {
     
     // RBAC logic
     const [rbacOpen, setRbacOpen] = useState(false);
+    const [auditOpen, setAuditOpen] = useState(false);
     const [groups, setGroups] = useState<UserGroup[]>([]);
 
     // Form State
@@ -129,6 +132,17 @@ export const UsersPage = () => {
             <Box display="flex" justifyContent="space-between" alignItems="center" mb={3}>
                 <Typography variant="h4">ניהול משתמשים</Typography>
                 <Box>
+                    {(isCurrentUserCreator || currentUser?.group?.permissions?.users === 'write') && (
+                        <Button 
+                            variant="outlined" 
+                            color="info" 
+                            startIcon={<HistoryIcon />} 
+                            sx={{ mr: 2 }} 
+                            onClick={() => setAuditOpen(true)}
+                        >
+                            יומן ביקורת
+                        </Button>
+                    )}
                     <Button variant="outlined" sx={{ mr: 2 }} onClick={() => setRbacOpen(true)}>
                         ניהול קטגוריות
                     </Button>
@@ -257,6 +271,7 @@ export const UsersPage = () => {
                 </DialogActions>
             </Dialog>
             <RbacManagementModal open={rbacOpen} onClose={() => { setRbacOpen(false); fetchGroups(); fetchUsers(); }} />
+            <AuditLogModal open={auditOpen} onClose={() => setAuditOpen(false)} />
         </React.Fragment>
     );
 };

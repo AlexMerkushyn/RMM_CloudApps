@@ -9,6 +9,7 @@ from app.db.session import AsyncSessionLocal
 from app.models.user import User
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
+from app.utils.audit_logger import log_audit_event
 
 # A mapping from URL prefixes to the corresponding RBAC module
 # LONGER/MORE SPECIFIC PREFIXES MUST GO FIRST
@@ -31,6 +32,8 @@ MODULE_ROUTE_MAPPING = [
     ("/api/portfolio", "portfolio"),
     ("/api/domain-tracking", "portfolio.domain_tracking"),
     ("/api/open-ticket", "open_ticket"),
+    ("/api/rbac", "management"),
+    ("/api/forms", "management"),
 ]
 
 # The methods that constitute a "WRITE" action for access control
@@ -74,64 +77,98 @@ class RBACMiddleware(BaseHTTPMiddleware):
         except security.jwt.JWTError:
             return await call_next(request)
 
-        async with AsyncSessionLocal() as db:
-            result = await db.execute(select(User).options(selectinload(User.group)).where(User.username == username))
-            user = result.scalars().first()
-            if not user or not user.group:
-                return await call_next(request)
-            if user.group.name == "Creator":
-                # Superuser bypass: The "Creator" role always has full access to everything.
-                return await call_next(request)
-                
-            group_id = str(user.group.id)
-            permissions = None
-            try:
-                r = await aioredis.from_url(settings.REDIS_URL)
-                cached = await r.get(f"group_perms:{group_id}")
-                if cached:
-                    permissions = json.loads(cached)
-                await r.aclose()
-            except Exception:
-                pass
-            if permissions is None:
-                permissions = user.group.permissions
+        try:
+            async with AsyncSessionLocal() as db:
+                result = await db.execute(select(User).options(selectinload(User.group)).where(User.username == username))
+                user = result.scalars().first()
+                if not user or not user.group:
+                    return await call_next(request)
+                if user.group.name == "Creator":
+                    # Superuser bypass: The "Creator" role always has full access to everything.
+                    return await call_next(request)
+                    
+                group_id = str(user.group.id)
+                permissions = None
+                try:
+                    r = await aioredis.from_url(settings.REDIS_URL)
+                    cached = await r.get(f"group_perms:{group_id}")
+                    if cached:
+                        permissions = json.loads(cached)
+                    await r.aclose()
+                except Exception:
+                    pass
+                if permissions is None:
+                    permissions = user.group.permissions or {}
 
-        path_parts = target_module.split('.')
-        current_level = permissions
-        access_found = "none"
-        if isinstance(current_level, dict):
-            access_found = current_level.get('_access', 'none')
-        elif isinstance(current_level, str):
-            access_found = current_level
-            
-        for part in path_parts:
-            if isinstance(current_level, dict) and part in current_level:
-                current_level = current_level[part]
-                if isinstance(current_level, dict):
-                    if '_access' in current_level:
-                        access_found = current_level['_access']
-                elif isinstance(current_level, str):
-                    access_found = current_level
-            else:
-                break
-        
-        # Special case: allow listing companies for Portfolio users even if they don't have Management access
-        if target_module == "management" and path.rstrip("/") == "/api/companies" and request.method == "GET":
-            portfolio_access = "none"
-            if "portfolio" in permissions:
-                if isinstance(permissions["portfolio"], dict):
-                    portfolio_access = permissions["portfolio"].get("_access", "none")
-                else:
-                    portfolio_access = permissions["portfolio"]
-            
-            if portfolio_access != "none":
-                access_found = portfolio_access
+            path_parts = target_module.split('.')
+            current_level = permissions
+            access_found = "none"
+            if isinstance(current_level, dict):
+                access_found = current_level.get('_access', 'none')
+            elif isinstance(current_level, str):
+                access_found = current_level
                 
-        if access_found == "none":
-            return JSONResponse(status_code=403, content={"detail": f"Access denied for module: {target_module}"})
+            for part in path_parts:
+                if isinstance(current_level, dict) and part in current_level:
+                    current_level = current_level[part]
+                    if isinstance(current_level, dict):
+                        if '_access' in current_level and current_level['_access'] != "inherit":
+                            access_found = current_level['_access']
+                    elif isinstance(current_level, str):
+                        if current_level != "inherit":
+                            access_found = current_level
+                else:
+                    break
+                    
+            if access_found == "inherit":
+                access_found = "none"
             
-        if request.method in WRITE_METHODS and access_found != "write":
-            return JSONResponse(status_code=403, content={"detail": f"Write permission required for module: {target_module}"})
-             
-        return await call_next(request)
+            # Special case: allow listing companies for Portfolio users even if they don't have Management access
+            if target_module == "management" and path.rstrip("/") == "/api/companies" and request.method == "GET":
+                portfolio_access = "none"
+                if "portfolio" in permissions:
+                    if isinstance(permissions["portfolio"], dict):
+                        portfolio_access = permissions["portfolio"].get("_access", "none")
+                    else:
+                        portfolio_access = permissions["portfolio"]
+                
+                if portfolio_access != "none":
+                    access_found = portfolio_access
+                    
+            if access_found == "none":
+                await log_audit_event(
+                    user_id=user.id,
+                    user_name=user.username,
+                    action=f"{request.method} {path}",
+                    module=target_module,
+                    status=403,
+                    ip_address=request.client.host if request.client else None
+                )
+                return JSONResponse(status_code=403, content={"detail": f"Access denied for module: {target_module}"})
+                
+            if request.method in WRITE_METHODS and access_found != "write":
+                await log_audit_event(
+                    user_id=user.id,
+                    user_name=user.username,
+                    action=f"{request.method} {path}",
+                    module=target_module,
+                    status=403,
+                    ip_address=request.client.host if request.client else None
+                )
+                return JSONResponse(status_code=403, content={"detail": f"Write permission required for module: {target_module}"})
+                 
+            # Successful access
+            await log_audit_event(
+                user_id=user.id,
+                user_name=user.username,
+                action=f"{request.method} {path}",
+                module=target_module,
+                status=200,
+                ip_address=request.client.host if request.client else None
+            )
+            return await call_next(request)
+        except Exception as e:
+            import logging
+            logging.error(f"RBAC Middleware Error: {str(e)}")
+            return await call_next(request)
 

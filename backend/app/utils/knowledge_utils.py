@@ -16,6 +16,30 @@ from typing import Tuple, Optional, List, Dict
 import arabic_reshaper
 import openpyxl
 from bidi.algorithm import get_display
+import ipaddress
+import socket
+from urllib.parse import urlparse
+
+def is_safe_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ('http', 'https'): return False
+        hostname = parsed.hostname
+        if not hostname: return False
+        
+        # Block literal localhost
+        if hostname.lower() in ('localhost', '127.0.0.1', '::1'): return False
+        
+        # Resolve IP
+        ip_addr = socket.gethostbyname(hostname)
+        ip = ipaddress.ip_address(ip_addr)
+        
+        if ip.is_private or ip.is_loopback or ip.is_reserved or ip.is_link_local or ip.is_multicast:
+            return False
+            
+        return True
+    except Exception:
+        return False
 
 def reshape_hebrew_text(text: str) -> str:
     """Reshape and reorder Hebrew text for environments like xhtml2pdf."""
@@ -90,7 +114,8 @@ def export_to_docx(title: str, html_content: str) -> io.BytesIO:
                         except: pass
                     elif src.startswith('http'):
                         try:
-                            img_data = requests.get(src, timeout=10).content
+                            if is_safe_url(src):
+                                img_data = requests.get(src, timeout=10).content
                         except: pass
                     else:
                         path = src

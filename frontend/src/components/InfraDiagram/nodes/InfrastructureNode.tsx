@@ -156,6 +156,7 @@ interface InfraNodeData {
   iconKey?: string;
   vlan?: string;
   vlanColor?: string;
+  readOnly?: boolean;
   onChange?: (id: string, newLabel: string) => void;
   [key: string]: unknown;
 }
@@ -167,9 +168,10 @@ const InfrastructureNode = memo(({ id, data, selected }: NodeProps) => {
   const [hovered, setHovered] = useState(false);
 
   const handleDoubleClick = useCallback(() => {
+    if (nodeData.readOnly) return;
     setEditValue(nodeData.label || '');
     setIsEditing(true);
-  }, [nodeData.label]);
+  }, [nodeData.label, nodeData.readOnly]);
 
   const handleBlur = useCallback(() => {
     setIsEditing(false);
@@ -224,7 +226,7 @@ const InfrastructureNode = memo(({ id, data, selected }: NodeProps) => {
         userSelect: 'none',
       }}
     >
-      {/* Connection handles — visible on hover */}
+      {/* Connection handles — visible on hover (or selected) but hidden in read-only mode */}
       {(['top', 'bottom', 'left', 'right'] as const).map((pos) => (
         <Handle
           key={pos}
@@ -232,12 +234,13 @@ const InfrastructureNode = memo(({ id, data, selected }: NodeProps) => {
           position={Position[pos.charAt(0).toUpperCase() + pos.slice(1) as keyof typeof Position]}
           id={pos}
           style={{
-            opacity: hovered || selected ? 1 : 0,
+            opacity: (!nodeData.readOnly && (hovered || selected)) ? 1 : 0,
             transition: 'opacity 0.2s',
             width: 10,
             height: 10,
             background: '#1976d2',
             border: '2px solid #fff',
+            pointerEvents: nodeData.readOnly ? 'none' : 'auto'
           }}
         />
       ))}

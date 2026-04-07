@@ -1,4 +1,4 @@
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.db.session import get_db
@@ -9,6 +9,7 @@ from uuid import UUID
 import json
 import redis.asyncio as aioredis
 from typing import Optional
+from app.utils.audit_logger import log_audit_event
 
 async def get_current_user(token: str = Depends(security.oauth2_scheme), db: AsyncSession = Depends(get_db)):
     credentials_exception = HTTPException(
@@ -40,7 +41,10 @@ def check_permission(module: str, required_access: str = "read"):
     Dependency to check if the user has the required access level to the specified module.
     Levels: 'write' includes 'read'. 'none' means no access.
     """
-    async def permission_dependency(current_user: User = Depends(get_current_user)):
+    async def permission_dependency(
+        request: Request,
+        current_user: User = Depends(get_current_user)
+    ):
         # Creator bypass
         if current_user.group and current_user.group.name == "Creator":
             return current_user
@@ -83,21 +87,50 @@ def check_permission(module: str, required_access: str = "read"):
                 
                 # Update inheritance at each step if explicit access is defined
                 if isinstance(current_level, dict):
-                    if '_access' in current_level:
+                    if '_access' in current_level and current_level['_access'] != "inherit":
                         access_found = current_level['_access']
                 elif isinstance(current_level, str):
-                    access_found = current_level
+                    if current_level != "inherit":
+                        access_found = current_level
             else:
                 # Path stops here implicitly, keep the last inherited 'access_found'
                 break
 
+        if access_found == "inherit":
+            access_found = "none"
+
             
         if required_access == "write" and access_found != "write":
+             await log_audit_event(
+                 user_id=current_user.id,
+                 user_name=current_user.username,
+                 action=f"{request.method} {request.url.path} (Manual check)",
+                 module=module,
+                 status=403,
+                 ip_address=request.client.host if request.client else None
+             )
              raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Write permission required")
              
         if required_access == "read" and access_found not in ["read", "write"]:
+             await log_audit_event(
+                 user_id=current_user.id,
+                 user_name=current_user.username,
+                 action=f"{request.method} {request.url.path} (Manual check)",
+                 module=module,
+                 status=403,
+                 ip_address=request.client.host if request.client else None
+             )
              raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Read permission required")
              
+        # Success log
+        await log_audit_event(
+            user_id=current_user.id,
+            user_name=current_user.username,
+            action=f"{request.method} {request.url.path} (Manual check)",
+            module=module,
+            status=200,
+            ip_address=request.client.host if request.client else None
+        )
         return current_user
     return permission_dependency
 

@@ -55,7 +55,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 setSettings(defaultSettings);
             }
         } catch (e) {
-            console.error('Failed to fetch module settings', e);
+            console.error('[SettingsContext] Failed to fetch module settings:', e);
             setSettings(defaultSettings);
         } finally {
             setIsLoading(false);

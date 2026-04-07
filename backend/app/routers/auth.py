@@ -12,6 +12,9 @@ from app.models.user import User
 from pydantic import BaseModel
 from app.dependencies import get_current_user
 from app.schemas.user_group import UserGroupResponse
+from app.core.limiter import limiter
+from fastapi import Request
+from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(tags=["auth"])
 
@@ -32,7 +35,9 @@ class UserRead(BaseModel):
     force_password_change: bool
 
 @router.post("/auth/token", response_model=Token)
+@limiter.limit("5/minute")
 async def login_for_access_token(
+    request: Request,
     form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
     db: AsyncSession = Depends(get_db)
 ):
@@ -41,6 +46,14 @@ async def login_for_access_token(
     user = result.scalars().first()
     
     if not user or not security.verify_password(form_data.password, user.hashed_password):
+        await log_audit_event(
+            user_id=user.id if user else None,
+            user_name=form_data.username,
+            action="LOGIN",
+            module="AUTH",
+            status=401,
+            ip_address=request.client.host if request.client else None
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
@@ -48,6 +61,14 @@ async def login_for_access_token(
         )
         
     if not user.is_active:
+         await log_audit_event(
+             user_id=user.id,
+             user_name=user.username,
+             action="LOGIN",
+             module="AUTH",
+             status=401,
+             ip_address=request.client.host if request.client else None
+         )
          raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User is inactive",
@@ -58,6 +79,15 @@ async def login_for_access_token(
     access_token = security.create_access_token(
         data={"sub": user.username},
         expires_delta=access_token_expires
+    )
+    
+    await log_audit_event(
+        user_id=user.id,
+        user_name=user.username,
+        action="LOGIN",
+        module="AUTH",
+        status=200,
+        ip_address=request.client.host if request.client else None
     )
     return {"access_token": access_token, "token_type": "bearer"}
 

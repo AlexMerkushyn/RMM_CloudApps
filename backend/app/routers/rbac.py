@@ -5,7 +5,7 @@ from app.db.session import get_db
 from app.models.user import User
 from app.models.user_group import UserGroup
 from app.schemas.user_group import UserGroupCreate, UserGroupUpdate, UserGroupResponse
-from app.dependencies import get_current_user, get_current_user
+from app.dependencies import get_current_user, check_permission
 from uuid import UUID
 import json
 import redis.asyncio as aioredis
@@ -33,10 +33,11 @@ async def get_groups(
 async def create_group(
     group_data: UserGroupCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("management", "write"))
 ):
-    if current_user.group and current_user.group.name != "Creator" and group_data.name == "Creator":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав для изменения привилегированного пользователя")
+    if group_data.name == "Creator":
+        if not current_user.group or current_user.group.name != "Creator":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Недостаточно прав для назначения роли Creator")
 
     result = await db.execute(select(UserGroup).where(UserGroup.name == group_data.name))
     if result.scalars().first():
@@ -57,7 +58,7 @@ async def update_group(
     group_id: UUID,
     group_data: UserGroupUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("management", "write"))
 ):
     result = await db.execute(select(UserGroup).where(UserGroup.id == group_id))
     group = result.scalars().first()
@@ -67,11 +68,9 @@ async def update_group(
     if group.is_system and group_data.name and group_data.name != group.name:
          raise HTTPException(status_code=400, detail="Cannot rename a system group")
          
-    if group.name == "Creator":
+    if group.name == "Creator" or group_data.name == "Creator":
          if not current_user.group or current_user.group.name != "Creator":
-             raise HTTPException(status_code=403, detail="Недостаточно прав для изменения привилегированного пользователя")
-         # Even for Creator, we might want to block some changes but the request was "protect" Creator
-         # raise HTTPException(status_code=403, detail="The 'Creator' group is immutable and cannot be updated.")
+             raise HTTPException(status_code=403, detail="Недостаточно прав для изменения привилегированной группы")
 
     if group_data.name is not None:
         group.name = group_data.name
@@ -87,7 +86,7 @@ async def update_group(
 async def delete_group(
     group_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("management", "write"))
 ):
     result = await db.execute(select(UserGroup).where(UserGroup.id == group_id))
     group = result.scalars().first()

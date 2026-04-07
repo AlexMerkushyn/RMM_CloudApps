@@ -21,7 +21,7 @@ celery_app.conf.result_backend_transport_options = {
 }
 
 # Explicitly include the task modules here
-celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.worker'])
+celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.worker'])
 
 from celery.schedules import crontab
 
@@ -29,5 +29,9 @@ celery_app.conf.beat_schedule = {
     'check-backup-every-hour': {
         'task': 'check_auto_backup',
         'schedule': crontab(minute=0),
+    },
+    'auto-cleanup-audit-logs-midnight': {
+        'task': 'auto_cleanup_audit_logs',
+        'schedule': crontab(hour=0, minute=0),
     },
 }

@@ -24,6 +24,18 @@ export interface User {
     force_password_change: boolean;
 }
 
+export interface AuditLog {
+    id: string;
+    timestamp: string;
+    user_id?: string;
+    user_name?: string;
+    action: string;
+    module?: string;
+    target_id?: string;
+    status: number;
+    ip_address?: string;
+}
+
 export interface UserCreate {
     username: string;
     email: string;
@@ -116,9 +128,21 @@ export interface Employee {
     terminated_date?: string;
 }
 
+export interface KnowledgeFolder {
+    id: string;
+    company_id: string;
+    parent_id?: string;
+    name: string;
+    is_pinned: boolean;
+    order: number;
+    created_at: string;
+    updated_at?: string;
+}
+
 export interface KnowledgeArticle {
     id: string;
     company_id: string;
+    folder_id?: string;
     title: string;
     content: string;
     tags: string[];
@@ -128,6 +152,7 @@ export interface KnowledgeArticle {
     updated_at?: string;
     images_count?: number;
     attachments_count?: number;
+    related_articles?: { id: string; title: string; updated_at: string }[];
 }
 
 export interface ArticleSearchResult extends KnowledgeArticle {
@@ -155,6 +180,8 @@ export interface ArticleCreate {
     content?: string;
     tags?: string[];
     order?: number;
+    folder_id?: string;
+    related_article_ids?: string[];
 }
 
 export interface ArticleUpdate {
@@ -163,12 +190,27 @@ export interface ArticleUpdate {
     tags?: string[];
     is_pinned?: boolean;
     order?: number;
+    folder_id?: string;
     change_summary?: string;
+    related_article_ids?: string[];
 }
 
 export interface BatchExportRequest {
     article_ids: string[];
     format: 'word' | 'pdf';
+}
+
+export interface KBTreeResponse {
+    folders: KnowledgeFolder[];
+    articles: KnowledgeArticle[];
+}
+
+export interface KBItemOrderUpdate {
+    id: string;
+    item_type: 'article' | 'folder';
+    order: number;
+    parent_id?: string;
+    is_pinned?: boolean;
 }
 
 export interface CompanyNote {
@@ -345,6 +387,25 @@ export const api = {
         const response = await client.put(`/companies/${companyId}/articles/reorder`, updates);
         return response.data;
     },
+    getKbTree: async (companyId: string) => {
+        const response = await client.get<KBTreeResponse>(`/companies/${companyId}/kb`);
+        return response.data;
+    },
+    createFolder: async (companyId: string, data: Partial<KnowledgeFolder>) => {
+        const response = await client.post<KnowledgeFolder>(`/companies/${companyId}/folders`, data);
+        return response.data;
+    },
+    updateFolder: async (companyId: string, folderId: string, data: Partial<KnowledgeFolder>) => {
+        const response = await client.put<KnowledgeFolder>(`/companies/${companyId}/folders/${folderId}`, data);
+        return response.data;
+    },
+    deleteFolder: async (companyId: string, folderId: string) => {
+        await client.delete(`/companies/${companyId}/folders/${folderId}`);
+    },
+    reorderKbItems: async (companyId: string, updates: KBItemOrderUpdate[]) => {
+        const response = await client.put(`/companies/${companyId}/kb/reorder`, updates);
+        return response.data;
+    },
     uploadFile: async (file: File) => {
         const formData = new FormData();
         formData.append('file', file);
@@ -355,6 +416,10 @@ export const api = {
     },
     searchArticles: async (query: string) => {
         const response = await client.get<ArticleSearchResult[]>('/search', { params: { q: query } });
+        return response.data;
+    },
+    getArticlePreview: async (articleId: string) => {
+        const response = await client.get<{ id: string; title: string; updated_at: string; summary: string }>(`/articles/${articleId}/preview`);
         return response.data;
     },
     getArticleVersions: (companyId: string, articleId: string) =>
@@ -589,4 +654,10 @@ export const api = {
         client.put<UserGroup>(`/rbac/groups/${id}`, data).then(r => r.data),
     deleteGroup: (id: string) =>
         client.delete(`/rbac/groups/${id}`).then(r => r.data),
+    
+    // Audit Logs
+    getAuditLogs: (params: { limit?: number; offset?: number; status?: number; user_name?: string } = {}) =>
+        client.get<AuditLog[]>('/audit-logs', { params }).then(r => r.data),
+    cleanupAuditLogs: (days: number) =>
+        client.post<{ deleted_count: number }>('/audit/cleanup', null, { params: { days } }).then(r => r.data),
 };

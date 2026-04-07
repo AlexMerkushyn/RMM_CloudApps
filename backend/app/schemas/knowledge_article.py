@@ -9,6 +9,8 @@ class ArticleBase(BaseModel):
     tags: List[str] = []
     is_pinned: Optional[bool] = False
     order: Optional[int] = 0
+    folder_id: Optional[UUID] = None
+    related_article_ids: Optional[List[UUID]] = []
 
 class ArticleCreate(ArticleBase):
     pass
@@ -19,7 +21,21 @@ class ArticleUpdate(ArticleBase):
     tags: Optional[List[str]] = None
     is_pinned: Optional[bool] = None
     order: Optional[int] = None
+    folder_id: Optional[UUID] = None
     change_summary: Optional[str] = None
+    related_article_ids: Optional[List[UUID]] = None
+
+class ArticleShort(BaseModel):
+    id: UUID
+    title: str
+    updated_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+
+class ArticlePreview(BaseModel):
+    id: UUID
+    title: str
+    updated_at: datetime
+    summary: str
 
 class ArticleRead(ArticleBase):
     id: UUID
@@ -27,6 +43,7 @@ class ArticleRead(ArticleBase):
     attachments_count: int = 0
     created_at: datetime
     updated_at: Optional[datetime] = None
+    related_articles: List[ArticleShort] = []
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -43,3 +60,38 @@ class ArticleOrderUpdate(BaseModel):
 
 class ArticleSearchResult(ArticleRead):
     company_name: str
+
+# Folder Schemas
+class FolderBase(BaseModel):
+    name: str
+    parent_id: Optional[UUID] = None
+    is_pinned: Optional[bool] = False
+    order: Optional[int] = 0
+
+class FolderCreate(FolderBase):
+    pass
+
+class FolderUpdate(FolderBase):
+    name: Optional[str] = None
+    parent_id: Optional[UUID] = None
+    is_pinned: Optional[bool] = None
+    order: Optional[int] = None
+
+class FolderRead(FolderBase):
+    id: UUID
+    company_id: UUID
+    created_at: datetime
+    updated_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+class KBTreeResponse(BaseModel):
+    folders: List[FolderRead]
+    articles: List[ArticleRead]
+
+class KBItemOrderUpdate(BaseModel):
+    id: UUID
+    item_type: str # "article" or "folder"
+    order: int
+    parent_id: Optional[UUID] = None
+    is_pinned: Optional[bool] = False

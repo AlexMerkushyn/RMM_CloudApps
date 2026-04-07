@@ -1,10 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, status
+from app.dependencies import get_current_user, check_permission
 from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid import UUID
 
 from app.db.session import get_db
-from app.dependencies import get_current_user
 from app.models.user import User
 from app.models.infrastructure_diagram import InfrastructureDiagram
 from app.schemas.infrastructure_diagram import DiagramCreate, DiagramUpdate, DiagramRead, DiagramListItem
@@ -17,7 +17,8 @@ router = APIRouter()
 async def list_diagrams(
     company_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    _: None = Depends(check_permission("portfolio.diagram", "read"))
 ):
     """Список диаграмм компании."""
     stmt = select(InfrastructureDiagram).where(
@@ -31,7 +32,8 @@ async def list_diagrams(
 async def create_diagram(
     data: DiagramCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    _: None = Depends(check_permission("portfolio.diagram", "write"))
 ):
     """Создать новую диаграмму."""
     diagram = InfrastructureDiagram(
@@ -51,7 +53,8 @@ async def create_diagram(
 async def get_diagram(
     diagram_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    _: None = Depends(check_permission("portfolio.diagram", "read"))
 ):
     """Получить диаграмму по ID."""
     stmt = select(InfrastructureDiagram).where(InfrastructureDiagram.id == diagram_id)
@@ -67,7 +70,8 @@ async def update_diagram(
     diagram_id: UUID,
     data: DiagramUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    _: None = Depends(check_permission("portfolio.diagram", "write"))
 ):
     """Обновить диаграмму (полная замена графа)."""
     stmt = select(InfrastructureDiagram).where(InfrastructureDiagram.id == diagram_id)
@@ -89,7 +93,8 @@ async def update_diagram(
 async def delete_diagram(
     diagram_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    _: None = Depends(check_permission("portfolio.diagram", "write"))
 ):
     """Удалить диаграмму."""
     stmt = select(InfrastructureDiagram).where(InfrastructureDiagram.id == diagram_id)
