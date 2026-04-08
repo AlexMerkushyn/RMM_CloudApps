@@ -1,0 +1,15 @@
+name: Deploy to Production
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    runs-on: self-hosted
+    steps:
+      - name: Run update script
+        run: |
+          cd /opt/servicedesk
+          bash update.sh
