@@ -5,6 +5,7 @@ import { useAuth } from './AuthContext';
 export interface ModuleSettings {
     open_ticket: boolean;
     domain_tracking: boolean;
+    internal_kms: boolean;
     portfolio: {
         enabled: boolean;
         submodules: {
@@ -29,6 +30,7 @@ const SettingsContext = createContext<SettingsContextType | null>(null);
 const defaultSettings: ModuleSettings = {
     open_ticket: true,
     domain_tracking: true,
+    internal_kms: true,
     portfolio: {
         enabled: true,
         submodules: {
@@ -76,6 +78,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         if (path === 'open_ticket') return settings.open_ticket;
         if (path === 'domain_tracking') return settings.domain_tracking;
+        if (path === 'internal_kms') return settings.internal_kms;
         if (path === 'portfolio') return settings.portfolio.enabled;
         if (path === 'employees') return settings.portfolio.enabled && settings.portfolio.submodules.employees;
         if (path === 'kb') return settings.portfolio.enabled && settings.portfolio.submodules.kb;

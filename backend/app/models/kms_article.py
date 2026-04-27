@@ -1,0 +1,45 @@
+import uuid
+from sqlalchemy import Column, String, Text, DateTime, ForeignKey, Boolean, Integer
+from sqlalchemy.dialects.postgresql import UUID, JSONB, TSVECTOR
+from sqlalchemy.sql import func
+from sqlalchemy.orm import relationship
+from app.models.base import Base
+
+
+class KmsArticle(Base):
+    __tablename__ = "kms_articles"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # 'personal' or 'general'
+    zone = Column(String(10), nullable=False, index=True)
+    # Owner (for personal zone — only this user has access)
+    owner_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    folder_id = Column(UUID(as_uuid=True), ForeignKey("kms_folders.id", ondelete="SET NULL"), nullable=True)
+
+    title = Column(String, nullable=False)
+    content = Column(Text, nullable=True)     # Rich-text HTML (sanitized via bleach)
+    tags = Column(JSONB, default=list)
+    is_pinned = Column(Boolean, default=False)
+    order = Column(Integer, default=0)
+
+    # Compliance: mandatory read confirmation
+    requires_read_confirmation = Column(Boolean, default=False)
+
+    # Audit
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+    # Soft Delete: NULL = active, NOT NULL = in trash
+    deleted_at = Column(DateTime(timezone=True), nullable=True, index=True)
+
+    # Full-text search vector (maintained by DB trigger — see migration)
+    search_vector = Column(TSVECTOR)
+
+    # Relationships
+    folder = relationship("KmsFolder", back_populates="articles")
+    owner = relationship("User", foreign_keys=[owner_id])
+    creator = relationship("User", foreign_keys=[created_by])
+    versions = relationship("KmsArticleVersion", back_populates="article", cascade="all, delete-orphan")
+    attachments = relationship("KmsAttachment", back_populates="article", cascade="all, delete-orphan")
+    read_confirmations = relationship("KmsReadConfirmation", back_populates="article", cascade="all, delete-orphan")

@@ -15,6 +15,7 @@ import { PortfolioPage } from './pages/PortfolioPage';
 import { TicketSubmissionPage } from './pages/TicketSubmissionPage';
 import { LoginPage } from './pages/LoginPage';
 import DomainsPage from './pages/DomainsPage';
+import { InternalKmsPage } from './pages/InternalKmsPage';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { SettingsProvider } from './contexts/SettingsContext';
 import { RequireAuth } from './components/RequireAuth';
@@ -83,6 +84,7 @@ function App() {
 
                       {/* Domain Monitoring Module - Protected */}
                       <Route path="/domains" element={<RequireAuth><DomainsPage /></RequireAuth>} />
+                      <Route path="/internal-kms" element={<RequireAuth><InternalKmsPage /></RequireAuth>} />
                     </Routes>
                   </Box>
                 </Box>

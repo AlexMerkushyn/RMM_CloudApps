@@ -41,19 +41,23 @@ def backup_db_task(backup_dir: str):
         filename = f"backup_{timestamp}.dump"
         filepath = os.path.join(backup_dir, filename)
 
-        # Parse DATABASE_URL safely
-        db_name = os.getenv("POSTGRES_DB", "postgres")
-        user = os.getenv("POSTGRES_USER", "postgres")
-        password = os.getenv("POSTGRES_PASSWORD", "postgres")
-        host = get_db_host()
-        port = 5432
+        # Safely get variables from settings instead of parsing the URL manually
+        db_name = settings.POSTGRES_DB
+        user = settings.POSTGRES_USER
+        password = settings.POSTGRES_PASSWORD
         
-        db_url = settings.DATABASE_URL
-        if "@" in db_url:
+        # Get host and port from DATABASE_URL manually as urlparse fails on unescaped #
+        host = "localhost"
+        port = 5432
+        db_url_str = str(settings.DATABASE_URL)
+        if "@" in db_url_str:
             try:
-                host_part = db_url.split("@")[1].split("/")[0]
+                host_part = db_url_str.split("@")[1].split("/")[0]
                 if ":" in host_part:
+                    host = host_part.split(":")[0]
                     port = int(host_part.split(":")[1])
+                else:
+                    host = host_part
             except Exception:
                 pass
 
@@ -122,19 +126,23 @@ def restore_db_task(filepath: str):
         return {"status": "error", "message": "Backup file not found"}
 
     try:
-        # safely parse URL
-        db_name = os.getenv("POSTGRES_DB", "postgres")
-        user = os.getenv("POSTGRES_USER", "postgres")
-        password = os.getenv("POSTGRES_PASSWORD", "postgres")
-        host = get_db_host()
-        port = 5432
+        # Safely get variables from settings
+        db_name = settings.POSTGRES_DB
+        user = settings.POSTGRES_USER
+        password = settings.POSTGRES_PASSWORD
         
-        db_url = settings.DATABASE_URL
-        if "@" in db_url:
+        # Get host and port
+        host = "localhost"
+        port = 5432
+        db_url_str = str(settings.DATABASE_URL)
+        if "@" in db_url_str:
             try:
-                host_part = db_url.split("@")[1].split("/")[0]
+                host_part = db_url_str.split("@")[1].split("/")[0]
                 if ":" in host_part:
+                    host = host_part.split(":")[0]
                     port = int(host_part.split(":")[1])
+                else:
+                    host = host_part
             except Exception:
                 pass
 
