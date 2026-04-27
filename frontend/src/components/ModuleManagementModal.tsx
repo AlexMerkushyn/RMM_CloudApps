@@ -117,7 +117,7 @@ export const ModuleManagementModal: React.FC<Props> = ({ open, onClose }) => {
                                     onChange={() => toggleRoot('internal_kms')} 
                                 />
                             }
-                            label="בסיס ידע פנימי"
+                            label="מאגר ידע פנימי (KMS)"
                         />
                     </ListItem>
 
