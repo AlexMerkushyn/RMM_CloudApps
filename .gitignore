@@ -67,3 +67,4 @@ backend/.env
 uvicorn.pid
 SECTION_2_TESTS_RESULT.md
 SECURITY_FIX_PLAN.md
+backend/celerybeat-schedule
