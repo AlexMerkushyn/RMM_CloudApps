@@ -156,30 +156,7 @@ export const Header = () => {
                                     מעקב דומיינים
                                 </Button>
                             )}
-                            {isModuleEnabled('internal_kms') && (
-                                <Button
-                                    color="inherit"
-                                    component={Link}
-                                    to="/internal-kms"
-                                    sx={{
-                                        mx: 1,
-                                        fontSize: '1rem',
-                                        color: location.pathname.startsWith('/internal-kms') ? '#FFFFFF' : 'rgba(255,255,255,0.9)',
-                                        fontWeight: location.pathname.startsWith('/internal-kms') ? 'bold' : 'normal',
-                                        borderBottom: location.pathname.startsWith('/internal-kms') ? '2px solid #00D4FF' : 'none',
-                                        borderRadius: 0,
-                                        pb: 0.5,
-                                        textTransform: 'none',
-                                        fontFamily: '"Rubik", "Heebo", "Assistant", sans-serif',
-                                        '&:hover': {
-                                            color: '#FFFFFF',
-                                            backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                                        }
-                                    }}
-                                >
-                                    מאגר ידע (KMS)
-                                </Button>
-                            )}
+
                         </>
                     ) : null}
                     {showSearch && <GlobalSearch />}
@@ -214,6 +191,11 @@ export const Header = () => {
                             open={Boolean(anchorEl)}
                             onClose={handleClose}
                         >
+                            {isModuleEnabled('internal_kms') && (
+                                <MenuItem onClick={handleClose} component={Link} to="/internal-kms">
+                                    מאגר ידע (KMS)
+                                </MenuItem>
+                            )}
                             <MenuItem onClick={handleLogout}>יציאה</MenuItem>
                         </Menu>
                     </Box>
