@@ -10,6 +10,17 @@ import json
 import redis.asyncio as aioredis
 from typing import Optional
 from app.utils.audit_logger import log_audit_event
+from app.models.system_settings import SystemSettings
+
+async def check_kms_enabled(
+    request: Request,
+    db: AsyncSession = Depends(get_db)
+):
+    result = await db.execute(select(SystemSettings).where(SystemSettings.id == 1))
+    settings = result.scalars().first()
+    if not settings or not settings.module_settings.get("internal_kms", False):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="KMS module is disabled")
+    return settings
 
 async def get_current_user(token: str = Depends(security.oauth2_scheme), db: AsyncSession = Depends(get_db)):
     credentials_exception = HTTPException(

@@ -39,7 +39,7 @@ export const ModuleManagementModal: React.FC<Props> = ({ open, onClose }) => {
         }
     };
 
-    const toggleRoot = (key: keyof Pick<ModuleSettings, 'open_ticket' | 'domain_tracking'>) => {
+    const toggleRoot = (key: keyof Pick<ModuleSettings, 'open_ticket' | 'domain_tracking' | 'internal_kms'>) => {
         if (!localSettings) return;
         setLocalSettings({
             ...localSettings,
@@ -105,6 +105,19 @@ export const ModuleManagementModal: React.FC<Props> = ({ open, onClose }) => {
                                 />
                             }
                             label="מעקב דומיינים"
+                        />
+                    </ListItem>
+
+                    {/* Internal KMS */}
+                    <ListItem disablePadding>
+                        <FormControlLabel
+                            control={
+                                <Checkbox 
+                                    checked={localSettings.internal_kms} 
+                                    onChange={() => toggleRoot('internal_kms')} 
+                                />
+                            }
+                            label="בסיס ידע פנימי"
                         />
                     </ListItem>
 

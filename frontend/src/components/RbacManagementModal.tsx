@@ -22,6 +22,7 @@ const MODULES = [
     { id: 'users', label: 'משתמשים' },
     { id: 'open_ticket', label: 'פתיחת קריאה' },
     { id: 'domain_tracking', label: 'מעקב דומיינים' },
+    { id: 'internal_kms', label: 'בסיס ידע פנימי (KMS)' },
     {
         id: 'portfolio', label: 'תיק לקוח', children: [
             { id: 'portfolio.home', label: 'בית' },

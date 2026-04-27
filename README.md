@@ -1,4 +1,4 @@
-# RMM CloudApps (v1.3.12)
+# RMM CloudApps (v1.3.13)
 
 A comprehensive Remote Monitoring & Management (RMM) and Service Support application providing features such as:
 - IT Infrastructure Diagrams (draw.io-like tool)

@@ -21,6 +21,7 @@ class SystemSettings(Base):
     module_settings = Column(JSONB, default=lambda: {
         "open_ticket": True,
         "domain_tracking": True,
+        "internal_kms": True,
         "portfolio": {
             "enabled": True,
             "submodules": {

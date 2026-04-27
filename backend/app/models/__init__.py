@@ -20,3 +20,8 @@ from .system_settings import SystemSettings
 from .rmm import RMMDevice, SystemMetric
 from .user_group import UserGroup
 from .audit_log import AuditLog
+from .kms_folder import KmsFolder
+from .kms_article import KmsArticle
+from .kms_article_version import KmsArticleVersion
+from .kms_attachment import KmsAttachment
+from .kms_read_confirmation import KmsReadConfirmation

@@ -660,4 +660,37 @@ export const api = {
         client.get<AuditLog[]>('/audit-logs', { params }).then(r => r.data),
     cleanupAuditLogs: (days: number) =>
         client.post<{ deleted_count: number }>('/audit/cleanup', null, { params: { days } }).then(r => r.data),
+
+    // Internal KMS
+    getKmsTree: (zone: string) => client.get(`/kms/tree?zone=${zone}`).then(r => r.data),
+    reorderKmsItems: (zone: string, data: any[]) => client.put(`/kms/reorder?zone=${zone}`, data).then(r => r.data),
+    createKmsFolder: (data: any) => client.post('/kms/folders', data).then(r => r.data),
+    updateKmsFolder: (id: string, data: any) => client.put(`/kms/folders/${id}`, data).then(r => r.data),
+    deleteKmsFolder: (id: string) => client.delete(`/kms/folders/${id}`).then(r => r.data),
+    createKmsArticle: (data: any) => client.post('/kms/articles', data).then(r => r.data),
+    getKmsArticle: (id: string) => client.get(`/kms/articles/${id}`).then(r => r.data),
+    updateKmsArticle: (id: string, data: any) => client.put(`/kms/articles/${id}`, data).then(r => r.data),
+    deleteKmsArticle: (id: string) => client.delete(`/kms/articles/${id}`).then(r => r.data),
+    searchKmsArticles: (zone: string, q: string) => client.get(`/kms/search?zone=${zone}&q=${q}`).then(r => r.data),
+    
+    getKmsTrash: () => client.get('/kms/trash').then(r => r.data),
+    restoreKmsTrash: (id: string) => client.post(`/kms/trash/${id}/restore`).then(r => r.data),
+    deleteKmsTrash: (id: string) => client.delete(`/kms/trash/${id}`).then(r => r.data),
+    
+    getKmsArticleVersions: (articleId: string) => client.get(`/kms/articles/${articleId}/versions`).then(r => r.data),
+    getKmsArticleVersion: (articleId: string, versionId: string) => client.get(`/kms/articles/${articleId}/versions/${versionId}`).then(r => r.data),
+    restoreKmsArticleVersion: (articleId: string, versionId: string) => client.post(`/kms/articles/${articleId}/versions/${versionId}/restore`).then(r => r.data),
+    
+    uploadKmsAttachment: (articleId: string, file: File) => {
+        const formData = new FormData();
+        formData.append('file', file);
+        return client.post(`/kms/articles/${articleId}/attachments`, formData).then(r => r.data);
+    },
+    getKmsAttachments: (articleId: string) => client.get(`/kms/articles/${articleId}/attachments`).then(r => r.data),
+    deleteKmsAttachment: (id: string) => client.delete(`/kms/attachments/${id}`).then(r => r.data),
+    downloadKmsAttachmentUrl: (id: string) => `/api/kms/attachments/${id}/download`,
+    
+    getKmsConfirmations: (articleId: string) => client.get(`/kms/articles/${articleId}/confirmations`).then(r => r.data),
+    confirmKmsRead: (articleId: string) => client.post(`/kms/articles/${articleId}/confirmations/confirm`).then(r => r.data),
+    getKmsMyStatus: (articleId: string) => client.get(`/kms/articles/${articleId}/my-status`).then(r => r.data),
 };
