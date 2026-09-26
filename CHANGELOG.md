@@ -6,6 +6,9 @@ All notable changes to this project will be documented in this file.
 
 Major release that bundles everything below dated 2026-09-26: RMM removal, security fixes, new KB editor (TipTap) and document import, OCR, and the RBAC rework. Breaking: the permission format changed (migration `f1a2b3c4d5e6`), everyone must log in again, and the API refuses to start without a proper `SECRET_KEY`.
 
+### 2026-09-26: Diagram module analysis (docs only)
+- `docs/DIAGRAM_EVALUATION.md`: how the infrastructure diagram editor works, bugs D1–D14 (autosave can lose edits, device type does not change the icon, fixed connection directions, no edge labels/arrows, groups do not contain nodes, export PNG is clipped), and options: self-hosted draw.io embed (recommended) vs. extending React Flow.
+
 ### 2026-09-26: Git history cleaned of secrets
 - History rewritten with `git filter-repo`:
   - `backend/.env.bak` (contained the current Fernet `ENCRYPTION_KEY`), `backend/app/rmm_ca/ca.key`, `backend/test.db` and `backend/scripts/add_alex.py` (contained a real server password) were removed from every commit;

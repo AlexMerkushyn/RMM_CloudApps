@@ -354,7 +354,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - ⚠ Операции над device и link по id не проверяют company_id (IDOR внутри модуля).
 
 ### 5.12 Инфраструктурные диаграммы: `infrastructure_diagram.py`, префикс `/api/infra-diagrams`
-Таблица `infrastructure_diagrams` хранит nodes, edges и viewport в JSONB (формат React Flow). CRUD под perm(`portfolio.diagram`). Работает штатно.
+Таблица `infrastructure_diagrams` хранит nodes, edges и viewport в JSONB (формат React Flow). CRUD под perm(`portfolio.diagram`). Редактор — `frontend/src/components/InfraDiagram/` (@xyflow/react, dagre, zustand `store/diagramStore.ts`). ⚠ Анализ 2026-09-26 (`docs/DIAGRAM_EVALUATION.md`): 13 проблем, главная — автосохранение теряет правки (D1); предложена замена на встроенный draw.io, ждёт решения владельца.
 
 ---
 
