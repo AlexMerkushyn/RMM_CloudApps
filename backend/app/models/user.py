@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Boolean, ForeignKey, DateTime
+from sqlalchemy import Column, String, Boolean, ForeignKey, DateTime, Integer
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID
 import uuid
@@ -17,5 +17,7 @@ class User(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
     last_login = Column(DateTime, nullable=True)
     force_password_change = Column(Boolean, default=False)
-    group_id = Column(UUID(as_uuid=True), ForeignKey("user_groups.id"), nullable=True)
+    group_id = Column(UUID(as_uuid=True), ForeignKey("user_groups.id"), nullable=False)
+    # Bumped on password change/reset, deactivation and "log out everywhere": older JWTs (claim "ver") stop working
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
     group = relationship("UserGroup", back_populates="users")

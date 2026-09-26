@@ -109,7 +109,7 @@ export function KmsArticleView({ articleId, zone, onEdit, onDelete }: Props) {
                 
                 <Box sx={{ display: 'flex', gap: 1 }}>
                     {zone === 'general' ? (
-                        <PermissionGuard module="internal_kms">
+                        <PermissionGuard module="kms.general">
                             <Button startIcon={<HistoryIcon />} onClick={fetchVersions} size="small">היסטוריה</Button>
                             <Button startIcon={<EditIcon />} onClick={onEdit} variant="outlined" size="small">ערוך</Button>
                             <Button startIcon={<DeleteIcon />} onClick={handleDelete} color="error" size="small">מחק</Button>

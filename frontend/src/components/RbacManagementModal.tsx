@@ -1,333 +1,289 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
     Dialog, DialogTitle, DialogContent, DialogActions, Button,
     Box, Typography, FormControl, InputLabel, Select, MenuItem,
-    List, ListItem, ListItemText, Collapse, ToggleButtonGroup, ToggleButton,
-    TextField, IconButton, Tooltip, Switch, FormControlLabel
+    ToggleButtonGroup, ToggleButton, TextField, IconButton, Tooltip, Alert, Chip, Paper, Divider,
 } from '@mui/material';
 import DeleteIcon from '@mui/icons-material/Delete';
-import ExpandLess from '@mui/icons-material/ExpandLess';
-import ExpandMore from '@mui/icons-material/ExpandMore';
+import LockIcon from '@mui/icons-material/Lock';
 import { useSnackbar } from 'notistack';
-import { api, UserGroup } from '../api/client';
+import { api, UserGroup, PermissionCategory, PermissionLevel } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
+import { apiErrorText } from '../utils/passwords';
 
 interface RbacManagementModalProps {
     open: boolean;
     onClose: () => void;
 }
 
-const MODULES = [
-    { id: 'management', label: 'ניהול' },
-    { id: 'users', label: 'משתמשים' },
-    { id: 'open_ticket', label: 'פתיחת קריאה' },
-    { id: 'domain_tracking', label: 'מעקב דומיינים' },
-    { id: 'internal_kms', label: 'בסיס ידע פנימי (KMS)' },
-    {
-        id: 'portfolio', label: 'תיק לקוח', children: [
-            { id: 'portfolio.home', label: 'בית' },
-            { id: 'portfolio.employees', label: 'עובדים' },
-            { id: 'portfolio.kb', label: 'מאגר מידע' },
-            { id: 'portfolio.rmm', label: 'RMM' },
-            { id: 'portfolio.network_map', label: 'מפת רשת' },
-            { id: 'portfolio.diagram', label: 'דיאגרמה' },
-        ]
-    }
-];
+const LEVEL_LABELS: Record<PermissionLevel, string> = { none: 'אין', read: 'צפייה', write: 'עריכה' };
+const RANK: Record<PermissionLevel, number> = { none: 0, read: 1, write: 2 };
 
-// Helper to find module recursively
-const findModule = (id: string, modules = MODULES): any => {
-    for (const m of modules) {
-        if (m.id === id) return m;
-        if (m.children) {
-            const found = findModule(id, m.children);
-            if (found) return found;
-        }
-    }
-    return null;
-};
-
-// Helper to deeply set a value in an object (e.g. "portfolio.employees" -> obj.portfolio.employees)
-const setDeepValue = (obj: any, path: string, value: string) => {
-    if (value === 'inherit') {
-        const parts = path.split('.');
-        let current = obj;
-        for (let i = 0; i < parts.length - 1; i++) {
-            if (!current[parts[i]]) return obj;
-            current = current[parts[i]];
-        }
-        delete current[parts[parts.length - 1]];
-        return { ...obj };
-    }
-
-    const parts = path.split('.');
-    let current = obj;
-    for (let i = 0; i < parts.length - 1; i++) {
-        if (!current[parts[i]] || typeof current[parts[i]] !== 'object') {
-            current[parts[i]] = {};
-        }
-        current = current[parts[i]];
-    }
-    const finalKey = parts[parts.length - 1];
-    
-    // Check if it's a parent module
-    const mod = findModule(path);
-    const isParent = mod && mod.children;
-
-    if (isParent) {
-        if (!current[finalKey] || typeof current[finalKey] !== 'object') {
-            current[finalKey] = {};
-        }
-        current[finalKey]['_access'] = value;
-    } else {
-        current[finalKey] = value;
-    }
-    return { ...obj };
-};
-
-// Helper to deep get
-const getDeepValue = (obj: any, path: string): string => {
-    const parts = path.split('.');
-    let current = obj;
-    for (let i = 0; i < parts.length; i++) {
-        if (!current || typeof current !== 'object') return 'inherit';
-        current = current[parts[i]];
-    }
-    
-    const mod = findModule(path);
-    const isParent = mod && mod.children;
-
-    if (isParent) {
-        return (current && typeof current === 'object' ? current['_access'] : current) || 'inherit';
-    }
-    return current || 'inherit';
-};
-
+/**
+ * Groups ("categories" of users) and their permissions, built from the backend catalog
+ * (GET /api/rbac/catalog). The UI mirrors the backend rules, which are the real boundary:
+ * a non-Creator cannot edit their own group, system groups, or grant more than they have.
+ */
 export default function RbacManagementModal({ open, onClose }: RbacManagementModalProps) {
+    const [catalog, setCatalog] = useState<PermissionCategory[]>([]);
     const [groups, setGroups] = useState<UserGroup[]>([]);
     const [selectedGroupId, setSelectedGroupId] = useState<string>('');
-    const [permissions, setPermissions] = useState<Record<string, any>>({});
-    const [isSystem, setIsSystem] = useState(false);
-    
+    const [permissions, setPermissions] = useState<Record<string, PermissionLevel>>({});
     const [editingName, setEditingName] = useState('');
-    const [newGroupName, setNewGroupName] = useState('');
     const [isCreating, setIsCreating] = useState(false);
-    
-    const [expanded, setExpanded] = useState<Record<string, boolean>>({ portfolio: true });
-    
+    const [saving, setSaving] = useState(false);
+
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
+    const isSuperuser = !!user?.is_superuser;
+    const myLevels = user?.permissions || {};
+
+    const allKeys = useMemo(() => catalog.flatMap(c => c.permissions), [catalog]);
+    const emptyPermissions = () => Object.fromEntries(allKeys.map(p => [p.key, 'none' as PermissionLevel]));
 
     const fetchGroups = async () => {
         try {
-            const data = await api.getGroups();
-            setGroups(data);
-        } catch (e: any) {
-            enqueueSnackbar('Error loading groups', { variant: 'error' });
+            setGroups(await api.getGroups());
+        } catch (e) {
+            enqueueSnackbar(apiErrorText(e, 'שגיאה בטעינת הקבוצות'), { variant: 'error' });
         }
     };
 
     useEffect(() => {
-        if (open) {
-            fetchGroups();
-            setIsCreating(false);
-            setNewGroupName('');
-            setEditingName('');
-            setSelectedGroupId('');
-            setPermissions({});
-        }
+        if (!open) return;
+        api.getPermissionCatalog().then(setCatalog).catch(() => enqueueSnackbar('שגיאה בטעינת רשימת ההרשאות', { variant: 'error' }));
+        fetchGroups();
+        setIsCreating(false);
+        setEditingName('');
+        setSelectedGroupId('');
+        setPermissions({});
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [open]);
 
-    const handleGroupChange = (e: any) => {
-        const id = e.target.value;
+    const selected = groups.find(g => g.id === selectedGroupId) || null;
+
+    const selectGroup = (id: string) => {
         setSelectedGroupId(id);
+        setIsCreating(false);
         const group = groups.find(g => g.id === id);
         if (group) {
-            // Deep clone permissions to avoid direct mutation
-            setPermissions(JSON.parse(JSON.stringify(group.permissions || {})));
-            setIsSystem(group.is_system || false);
+            setPermissions({ ...emptyPermissions(), ...group.permissions });
             setEditingName(group.name);
         }
     };
 
-    const handleToggleExpand = (id: string) => {
-        setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
+    const startCreate = () => {
+        setIsCreating(true);
+        setSelectedGroupId('');
+        setEditingName('');
+        setPermissions(emptyPermissions());
     };
 
-    const handlePermissionChange = (moduleId: string, newAccess: string) => {
-        if (!newAccess) return;
+    // Why the selected group cannot be edited (null = editable)
+    const lockReason = (() => {
+        if (isCreating || !selected) return null;
+        if (selected.is_superuser) return 'לקבוצת Creator יש תמיד את כל ההרשאות, ואין צורך להגדיר אותן.';
+        if (isSuperuser) return null;
+        if (selected.is_system) return 'רק Creator יכול לערוך קבוצת מערכת.';
+        if (user?.group_id === selected.id) return 'לא ניתן לערוך את הקבוצה שלך.';
+        const over = Object.entries(selected.permissions).some(([k, lv]) => RANK[lv] > RANK[myLevels[k] || 'none']);
+        if (over) return 'לקבוצה זו הרשאות גבוהות משלך.';
+        return null;
+    })();
+    const editable = (isCreating || !!selected) && !lockReason;
+
+    // A non-Creator cannot grant a level above their own
+    const levelAllowed = (key: string, level: PermissionLevel) => isSuperuser || RANK[level] <= RANK[myLevels[key] || 'none'];
+
+    const setLevel = (key: string, level: PermissionLevel | null) => {
+        if (!level) return;
+        setPermissions(prev => ({ ...prev, [key]: level }));
+    };
+
+    const setCategory = (category: PermissionCategory, level: PermissionLevel) => {
         setPermissions(prev => {
-            const updated = setDeepValue({ ...prev }, moduleId, newAccess);
-            // If parent is set to none, we might want to cascade? For now, our checkPermission handles it.
-            return updated;
+            const next = { ...prev };
+            for (const p of category.permissions) {
+                // highest allowed level of this key not above the requested one
+                const candidates = p.levels.filter(lv => RANK[lv] <= RANK[level] && levelAllowed(p.key, lv));
+                next[p.key] = candidates[candidates.length - 1] || 'none';
+            }
+            return next;
         });
     };
 
+    const changedCount = selected
+        ? allKeys.filter(p => (selected.permissions[p.key] || 'none') !== (permissions[p.key] || 'none')).length
+        : 0;
+
     const handleSave = async () => {
+        setSaving(true);
         try {
             if (isCreating) {
-                if (!newGroupName.trim()) {
-                    enqueueSnackbar('Name required', { variant: 'error' });
+                if (!editingName.trim()) {
+                    enqueueSnackbar('יש להזין שם קבוצה', { variant: 'error' });
                     return;
                 }
-                await api.createGroup({ name: newGroupName, is_system: false, permissions });
-                enqueueSnackbar('Group created', { variant: 'success' });
-            } else {
-                if (!selectedGroupId) return;
-                const updatePayload: any = { permissions };
-                if (editingName && editingName.trim() !== '') {
-                     updatePayload.name = editingName.trim();
-                }
-                await api.updateGroup(selectedGroupId, updatePayload);
-                enqueueSnackbar('Permissions updated', { variant: 'success' });
-            }
-            await fetchGroups();
-            if (isCreating) {
+                const created = await api.createGroup({ name: editingName.trim(), permissions });
+                enqueueSnackbar('הקבוצה נוצרה', { variant: 'success' });
+                await fetchGroups();
                 setIsCreating(false);
+                setSelectedGroupId(created.id);
+            } else if (selected) {
+                const payload: { name?: string; permissions?: Record<string, PermissionLevel> } = { permissions };
+                if (!selected.is_system && editingName.trim() && editingName.trim() !== selected.name) payload.name = editingName.trim();
+                await api.updateGroup(selected.id, payload);
+                enqueueSnackbar('ההרשאות עודכנו', { variant: 'success' });
+                await fetchGroups();
             }
-        } catch (e: any) {
-            enqueueSnackbar(e.response?.data?.detail || 'Error saving', { variant: 'error' });
+        } catch (e) {
+            enqueueSnackbar(apiErrorText(e, 'שגיאה בשמירה'), { variant: 'error' });
+        } finally {
+            setSaving(false);
         }
     };
 
     const handleDelete = async () => {
-        if (!selectedGroupId || isSystem) return;
-        if (window.confirm('Delete this group?')) {
-            try {
-                await api.deleteGroup(selectedGroupId);
-                enqueueSnackbar('Group deleted', { variant: 'success' });
-                setSelectedGroupId('');
-                setPermissions({});
-                fetchGroups();
-            } catch (e: any) {
-                enqueueSnackbar(e.response?.data?.detail || 'Error deleting group', { variant: 'error' });
-            }
+        if (!selected) return;
+        if (!window.confirm(`למחוק את הקבוצה "${selected.name}"?`)) return;
+        try {
+            await api.deleteGroup(selected.id);
+            enqueueSnackbar('הקבוצה נמחקה', { variant: 'success' });
+            setSelectedGroupId('');
+            setPermissions({});
+            fetchGroups();
+        } catch (e) {
+            enqueueSnackbar(apiErrorText(e, 'שגיאה במחיקת הקבוצה'), { variant: 'error' });
         }
     };
-    
-    const isSelectedCreator = selectedGroupId && groups.find(g => g.id === selectedGroupId)?.name === 'Creator';
-    const disableEditing = isSelectedCreator || (selectedGroupId && isSystem && user?.group?.name !== 'Creator');
 
-    const renderModuleRow = (mod: { id: string, label: string, children?: any[] }, depth = 0) => {
-        const currentVal = getDeepValue(permissions, mod.id);
-        const hasChildren = !!mod.children;
-        const disabledUi = disableEditing;
-
-        return (
-            <React.Fragment key={mod.id}>
-                <ListItem sx={{ pl: depth * 4 + 2, borderBottom: '1px solid #eee' }}>
-                    <ListItemText primary={mod.label} sx={{ display: 'flex', alignItems: 'center', gap: 1 }} />
-                    <Box display="flex" alignItems="center" gap={2}>
-                        <ToggleButtonGroup
-                            value={currentVal}
-                            exclusive
-                            onChange={(e, val) => handlePermissionChange(mod.id, val)}
-                            size="small"
-                            disabled={disabledUi}
-                            sx={{ direction: 'ltr' }}
-                        >
-                            <ToggleButton value="inherit" sx={{ px: 1, minWidth: 60, fontSize: '0.65rem' }}>Inherit</ToggleButton>
-                            <ToggleButton value="none" color="error" sx={{ px: 2 }}>None</ToggleButton>
-                            <ToggleButton value="read" color="primary" sx={{ px: 2 }}>Read</ToggleButton>
-                            <ToggleButton value="write" color="success" sx={{ px: 2 }}>Write</ToggleButton>
-                        </ToggleButtonGroup>
-                        {hasChildren && (
-                            <IconButton onClick={() => handleToggleExpand(mod.id)} size="small">
-                                {expanded[mod.id] ? <ExpandLess /> : <ExpandMore />}
-                            </IconButton>
-                        )}
-                    </Box>
-                </ListItem>
-                {hasChildren && (
-                    <Collapse in={expanded[mod.id]} timeout="auto" unmountOnExit>
-                        <List component="div" disablePadding>
-                            {mod.children!.map(child => renderModuleRow(child, depth + 1))}
-                        </List>
-                    </Collapse>
-                )}
-            </React.Fragment>
-        );
-    };
+    const canDelete = !!selected && !selected.is_system && !selected.is_superuser && !lockReason && !selected.user_count;
 
     return (
         <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
-            <DialogTitle>ניהול קטגוריות והרשאות (RBAC)</DialogTitle>
+            <DialogTitle>קבוצות והרשאות</DialogTitle>
             <DialogContent dividers>
-                <Box display="flex" gap={2} mb={3} alignItems="center">
-                    {!isCreating ? (
-                        <>
-                            <FormControl sx={{ flex: 1, minWidth: 250 }}>
-                                <InputLabel>בחר קטגוריה לעריכה</InputLabel>
-                                <Select
-                                    value={selectedGroupId}
-                                    label="בחר קטגוריה לעריכה"
-                                    onChange={handleGroupChange}
-                                >
-                                    {groups.filter(g => (user?.group?.name === 'Creator') || g.name !== 'Creator').map(g => (
-                                        <MenuItem key={g.id} value={g.id}>
-                                            {g.name} {g.is_system ? '(מערכת)' : ''}
-                                        </MenuItem>
-                                    ))}
-                                </Select>
-                            </FormControl>
-                            {selectedGroupId && !isSystem && (
-                                <TextField
-                                    label="שם קבוצה"
-                                    size="small"
-                                    value={editingName}
-                                    onChange={(e) => setEditingName(e.target.value)}
-                                    sx={{ minWidth: 200 }}
-                                />
-                            )}
-                            <Button variant="outlined" onClick={() => { setIsCreating(true); setSelectedGroupId(''); setPermissions({}); setEditingName(''); }}>
-                                צור קבוצה חדשה
-                            </Button>
-                            {selectedGroupId && !isSystem && (
-                                <Tooltip title="מחק קבוצה"><IconButton color="error" onClick={handleDelete}><DeleteIcon /></IconButton></Tooltip>
-                            )}
-                        </>
+                <Box display="flex" gap={2} mb={2} alignItems="center" flexWrap="wrap">
+                    <FormControl sx={{ flex: 1, minWidth: 240 }} size="small">
+                        <InputLabel>קבוצה</InputLabel>
+                        <Select
+                            value={isCreating ? '' : selectedGroupId}
+                            label="קבוצה"
+                            onChange={(e) => selectGroup(e.target.value as string)}
+                        >
+                            {groups.map(g => (
+                                <MenuItem key={g.id} value={g.id}>
+                                    <Box display="flex" gap={1} alignItems="center" width="100%">
+                                        <span>{g.name}</span>
+                                        {g.is_superuser && <Chip size="small" color="primary" label="מנהל-על" />}
+                                        {g.is_system && !g.is_superuser && <Chip size="small" label="מערכת" />}
+                                        <Typography variant="caption" color="text.secondary" sx={{ mr: 'auto' }}>
+                                            {g.user_count ?? 0} משתמשים
+                                        </Typography>
+                                    </Box>
+                                </MenuItem>
+                            ))}
+                        </Select>
+                    </FormControl>
+                    {(isCreating || (selected && !selected.is_system)) && (
+                        <TextField
+                            label={isCreating ? 'שם הקבוצה החדשה' : 'שם קבוצה'}
+                            size="small"
+                            value={editingName}
+                            onChange={(e) => setEditingName(e.target.value)}
+                            disabled={!editable}
+                            sx={{ minWidth: 200 }}
+                            autoFocus={isCreating}
+                        />
+                    )}
+                    {isCreating ? (
+                        <Button color="inherit" onClick={() => setIsCreating(false)}>ביטול</Button>
                     ) : (
-                        <>
-                            <TextField
-                                label="שם הקבוצה החדשה"
-                                value={newGroupName}
-                                onChange={e => setNewGroupName(e.target.value)}
-                                style={{ flex: 1 }}
-                            />
-                            <Button variant="outlined" color="error" onClick={() => { setIsCreating(false); newGroupName && setSelectedGroupId(''); }}>
-                                ביטול
-                            </Button>
-                        </>
+                        <Button variant="outlined" onClick={startCreate}>קבוצה חדשה</Button>
+                    )}
+                    {selected && !selected.is_system && (
+                        <Tooltip title={selected.user_count ? 'לא ניתן למחוק קבוצה שיש בה משתמשים' : 'מחק קבוצה'}>
+                            <span>
+                                <IconButton color="error" onClick={handleDelete} disabled={!canDelete}><DeleteIcon /></IconButton>
+                            </span>
+                        </Tooltip>
                     )}
                 </Box>
 
-                <Typography variant="h6" gutterBottom>הרשאות מודולים</Typography>
-                {(selectedGroupId || isCreating) ? (
-                    <Box border="1px solid #ccc" borderRadius={1} overflow="hidden">
-                        <List disablePadding>
-                            {MODULES.map(m => renderModuleRow(m, 0))}
-                        </List>
+                {lockReason && (
+                    <Alert severity={selected?.is_superuser ? 'info' : 'warning'} icon={<LockIcon />} sx={{ mb: 2 }}>
+                        {lockReason}
+                    </Alert>
+                )}
+                {!isSuperuser && editable && (
+                    <Alert severity="info" sx={{ mb: 2 }}>
+                        ניתן להעניק רק הרשאות שיש לך בעצמך. איפוס סיסמאות, שחזור גיבוי וניקוי יומן הביקורת שמורים ל-Creator.
+                    </Alert>
+                )}
+
+                {(selected || isCreating) && !selected?.is_superuser ? (
+                    <Box display="flex" flexDirection="column" gap={2}>
+                        {catalog.map(category => (
+                            <Paper key={category.key} variant="outlined">
+                                <Box display="flex" alignItems="center" px={2} py={1} bgcolor="action.hover">
+                                    <Typography fontWeight="bold" sx={{ flex: 1 }}>{category.label}</Typography>
+                                    {editable && (
+                                        <Box display="flex" gap={0.5}>
+                                            {(['none', 'read', 'write'] as PermissionLevel[]).map(lv => (
+                                                <Button key={lv} size="small" onClick={() => setCategory(category, lv)}>
+                                                    הכל: {LEVEL_LABELS[lv]}
+                                                </Button>
+                                            ))}
+                                        </Box>
+                                    )}
+                                </Box>
+                                <Divider />
+                                {category.permissions.map(p => (
+                                    <Box key={p.key} display="flex" alignItems="center" gap={2} px={2} py={1}
+                                        sx={{ '&:not(:last-child)': { borderBottom: 1, borderColor: 'divider' } }}>
+                                        <Box flex={1} minWidth={0}>
+                                            <Typography variant="body2">{p.label}</Typography>
+                                            {p.description && (
+                                                <Typography variant="caption" color="text.secondary">{p.description}</Typography>
+                                            )}
+                                        </Box>
+                                        <ToggleButtonGroup
+                                            value={permissions[p.key] || 'none'}
+                                            exclusive
+                                            size="small"
+                                            onChange={(_, val) => setLevel(p.key, val)}
+                                            disabled={!editable}
+                                        >
+                                            {p.levels.map(lv => (
+                                                <ToggleButton
+                                                    key={lv}
+                                                    value={lv}
+                                                    color={lv === 'none' ? 'error' : lv === 'read' ? 'primary' : 'success'}
+                                                    disabled={!editable || !levelAllowed(p.key, lv)}
+                                                    sx={{ px: 1.5, minWidth: 64 }}
+                                                >
+                                                    {LEVEL_LABELS[lv]}
+                                                </ToggleButton>
+                                            ))}
+                                        </ToggleButtonGroup>
+                                    </Box>
+                                ))}
+                            </Paper>
+                        ))}
                     </Box>
-                ) : (
-                    <Typography color="textSecondary">אנא בחר קבוצה או צור חדשה כדי לראות את ההרשאות.</Typography>
-                )}
-                
-                {isSelectedCreator && (
-                    <Typography color="primary" variant="caption" sx={{ mt: 1, display: 'block', fontWeight: 'bold' }}>
-                        קבוצת Creator היא קבוצת מערכת מוגנת עם גישת-על (Superuser). לא ניתן לשנות את הרשאותיה.
-                    </Typography>
-                )}
-                
-                {disableEditing && !isSelectedCreator && (
-                    <Typography color="error" variant="caption" sx={{ mt: 1, display: 'block' }}>
-                        אין לך הרשאות לשנות קבוצת מערכת מוגנת.
-                    </Typography>
-                )}
+                ) : !selected && !isCreating ? (
+                    <Typography color="text.secondary">בחרו קבוצה או צרו קבוצה חדשה.</Typography>
+                ) : null}
             </DialogContent>
             <DialogActions>
+                {selected && changedCount > 0 && (
+                    <Typography variant="caption" color="warning.main" sx={{ ml: 'auto', px: 2 }}>
+                        {changedCount} שינויים · ישפיעו על {selected.user_count ?? 0} משתמשים מיד
+                    </Typography>
+                )}
                 <Button onClick={onClose}>סגור</Button>
-                <Button onClick={handleSave} variant="contained" disabled={(!selectedGroupId && !isCreating) || disableEditing}>
-                    שמור שינויים
+                <Button onClick={handleSave} variant="contained" disabled={!editable || saving || (!!selected && changedCount === 0 && editingName.trim() === selected.name)}>
+                    שמור
                 </Button>
             </DialogActions>
         </Dialog>

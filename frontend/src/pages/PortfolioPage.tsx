@@ -18,8 +18,7 @@ import TopologyMap from '../components/Topology/TopologyMap';
 import { DiagramList } from '../components/InfraDiagram/DiagramList';
 import InfraDiagramEditor from '../components/InfraDiagram/InfraDiagramEditor';
 import { DiagramListItem } from '../types/diagram';
-import { RmmDashboard } from '../components/Rmm/RmmDashboard';
-import { PermissionGuard, checkPermission } from '../components/PermissionGuard';
+import { PermissionGuard, checkPermission, checkAnyPermission } from '../components/PermissionGuard';
 
 export const PortfolioPage = () => {
     const { id } = useParams<{ id: string }>();
@@ -27,7 +26,7 @@ export const PortfolioPage = () => {
     const location = useLocation();
     const { user } = useAuth();
     const { isModuleEnabled } = useSettings();
-    const canCreate = checkPermission(user, 'management', 'write');
+    const canCreate = checkPermission(user, 'companies', 'write');
 
     const [companies, setCompanies] = useState<Company[]>([]);
     const [companySearch, setCompanySearch] = useState('');
@@ -91,15 +90,16 @@ export const PortfolioPage = () => {
     const hasPortfolioRead = checkPermission(user, 'portfolio', 'read');
 
     const allTabs = [
-        { label: 'בית', path: 'home', enabled: hasPortfolioRead && checkPermission(user, 'portfolio.home', 'read') },
+        { label: 'בית', path: 'home', enabled: checkAnyPermission(user, ['portfolio.home', 'portfolio.notes'], 'read') },
         { label: 'עובדים', path: 'employees', enabled: isModuleEnabled('employees') && hasPortfolioRead && checkPermission(user, 'portfolio.employees', 'read') },
         { label: 'מאגר מידע', path: 'kb', enabled: isModuleEnabled('kb') && hasPortfolioRead && checkPermission(user, 'portfolio.kb', 'read') },
-        { label: 'RMM', path: 'rmm', enabled: isModuleEnabled('rmm') && hasPortfolioRead && checkPermission(user, 'portfolio.rmm', 'read') },
         { label: 'מפת רשת', path: 'topology', enabled: isModuleEnabled('network_map') && hasPortfolioRead && checkPermission(user, 'portfolio.network_map', 'read') },
         { label: 'דיאגרמה', path: 'diagram', enabled: isModuleEnabled('diagram') && hasPortfolioRead && checkPermission(user, 'portfolio.diagram', 'read') },
     ];
 
     const visibleTabs = allTabs.filter(t => t.enabled);
+    // Opening a company lands on the first tab the user may see
+    const defaultTabPath = visibleTabs[0]?.path || 'home';
     
     // Find current active tab index based on path
     const currentPath = location.pathname.split('/').pop() || 'home';
@@ -127,7 +127,7 @@ export const PortfolioPage = () => {
 
     // Auto-collapse sidebar when switching to functional pages
     useEffect(() => {
-        const functionalPaths = ['/kb', '/employees', '/home', '/topology', '/diagram', '/rmm'];
+        const functionalPaths = ['/kb', '/employees', '/home', '/topology', '/diagram'];
         if (functionalPaths.some(path => location.pathname.includes(path))) {
             setSidebarOpen(false);
         } else {
@@ -206,7 +206,7 @@ export const PortfolioPage = () => {
                                     <ListItemButton
                                         key={c.id}
                                         selected={c.id === id}
-                                        onClick={() => navigate(`/portfolio/${c.id}/home`)}
+                                        onClick={() => navigate(`/portfolio/${c.id}/${defaultTabPath}`)}
                                     >
                                         <ListItemText primary={c.name} />
                                     </ListItemButton>
@@ -233,7 +233,7 @@ export const PortfolioPage = () => {
                                     <Box key={c.id}>
                                         <ListItemButton
                                             selected={c.id === id}
-                                            onClick={() => navigate(`/portfolio/${c.id}/home`)}
+                                            onClick={() => navigate(`/portfolio/${c.id}/${defaultTabPath}`)}
                                             sx={{ pl: 2 + depth * 2 }}
                                         >
                                             <Box
@@ -292,7 +292,7 @@ export const PortfolioPage = () => {
                         </Box>
                         <Box flex={1} overflow="auto" p={0}>
                             <ErrorBoundary>
-                                {currentPath === 'home' && <CompanyHome company={companies.find(c => c.id === id)} onUpdate={loadCompanies} />}
+                                {currentPath === 'home' && visibleTabs.some(t => t.path === 'home') && <CompanyHome company={companies.find(c => c.id === id)} onUpdate={loadCompanies} />}
                                 {currentPath === 'employees' && isModuleEnabled('employees') && (
                                     <PermissionGuard module="portfolio.employees">
                                         <EmployeesPage company={companies.find(c => c.id === id)} onCompanyUpdate={loadCompanies} />
@@ -301,11 +301,6 @@ export const PortfolioPage = () => {
                                 {currentPath === 'kb' && isModuleEnabled('kb') && (
                                     <PermissionGuard module="portfolio.kb">
                                         <KnowledgeBasePage company={companies.find(c => c.id === id)} />
-                                    </PermissionGuard>
-                                )}
-                                {currentPath === 'rmm' && isModuleEnabled('rmm') && (
-                                    <PermissionGuard module="portfolio.rmm">
-                                        <RmmDashboard companyId={id} />
                                     </PermissionGuard>
                                 )}
                                 {currentPath === 'topology' && isModuleEnabled('network_map') && (

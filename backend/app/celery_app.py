@@ -34,6 +34,10 @@ celery_app.conf.beat_schedule = {
         'task': 'auto_cleanup_audit_logs',
         'schedule': crontab(hour=0, minute=0),
     },
+    'check-domains-every-5-hours': {
+        'task': 'check_all_domains_periodic',
+        'schedule': crontab(minute=0, hour='*/5'),
+    },
     'purge-deleted-kms-articles-daily': {
         'task': 'purge_deleted_kms_articles',
         'schedule': crontab(hour=3, minute=0),

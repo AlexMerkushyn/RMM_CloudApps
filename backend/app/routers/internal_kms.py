@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 
 from app.db.session import get_db
 from app.models.user import User
-from app.dependencies import get_current_user, check_permission, check_kms_enabled
+from app.dependencies import get_current_user, check_permission, check_kms_enabled, user_can
 from app.models.kms_folder import KmsFolder
 from app.models.kms_article import KmsArticle
 from app.models.kms_article_version import KmsArticleVersion
@@ -34,45 +34,50 @@ UPLOAD_DIR = Path("data/uploads/kms_attachments")
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 MAX_FILE_SIZE = 600 * 1024 * 1024
 
-import bleach
-ALLOWED_TAGS = ['b', 'i', 'u', 'em', 'strong', 'a', 'p', 'div', 'span', 'br', 'hr', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'img', 'code', 'pre', 'blockquote']
-ALLOWED_ATTRS = {
-    '*': ['class', 'style', 'dir', 'align'],
-    'a': ['href', 'title', 'target', 'class', 'data-id'],
-    'img': ['src', 'alt', 'width', 'height']
-}
-
-def sanitize_html(html_str: str) -> str:
-    if not html_str: return ""
-    return bleach.clean(html_str, tags=ALLOWED_TAGS, attributes=ALLOWED_ATTRS, strip=True)
+from app.utils.kb_html import prepare_article_html
 
 # -----------------
 # Helper functions
 # -----------------
-async def _check_zone_read(zone: str, current_user: User, db: AsyncSession, request_check=None):
-    if zone == "personal":
-        return True
-    elif zone == "general":
-        # We need to call the dependency manually since it returns an async func
-        # Actually it's easier to just use the logic from check_permission
-        # But wait, check_permission is a dependency that returns a callable.
-        # Instead of doing that, we can just rely on the router endpoints.
-        pass
+ZONES = ("personal", "general")
 
-def require_general_read(current_user: User = Depends(check_permission("internal_kms", "read"))):
-    return current_user
 
-def require_general_write(current_user: User = Depends(check_permission("internal_kms", "write"))):
-    return current_user
-
-async def verify_zone_access(zone: str, action: str, current_user: User, request_user_from_dep: Optional[User] = None):
+def kms_general_access(level: str):
     """
-    If zone is 'personal', check is implicit (handled in query by owner_id).
-    If zone is 'general', require request_user_from_dep (which is the output of check_permission)
+    Whether the user has kms.general at `level`, without raising: the personal zone is open to
+    every signed-in user (own items only), the general zone needs the permission.
     """
-    if zone == "general" and request_user_from_dep is None:
-        raise HTTPException(status_code=403, detail="General zone requires specific permissions")
-    return True
+    async def dependency(current_user: User = Depends(get_current_user)) -> bool:
+        return user_can(current_user, "kms.general", level)
+    return dependency
+
+
+def require_zone(zone: str, allowed_general: bool):
+    if zone not in ZONES:
+        raise HTTPException(status_code=400, detail="Unknown zone")
+    if zone == "general" and not allowed_general:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+
+def require_item_access(item, current_user: User, allowed_general: bool):
+    """Personal items: owner only. General items: kms.general at the endpoint's level."""
+    if item.zone == "personal" and item.owner_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Access denied")
+    if item.zone == "general" and not allowed_general:
+        raise HTTPException(status_code=403, detail="Access denied")
+
+
+async def remove_attachment_files(db: AsyncSession, article_ids) -> None:
+    """Delete attachment files of articles that are about to be hard-deleted (DB rows cascade)."""
+    ids = list(article_ids)
+    if not ids:
+        return
+    names = (await db.execute(select(KmsAttachment.stored_filename).where(KmsAttachment.article_id.in_(ids)))).scalars().all()
+    for name in names:
+        try:
+            (UPLOAD_DIR / name).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 # -----------------
@@ -84,10 +89,9 @@ async def get_folders(
     zone: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    general_read_user: Optional[User] = Depends(check_permission("internal_kms", "read"))
+    can_read_general: bool = Depends(kms_general_access("read"))
 ):
-    if zone == "general" and general_read_user is None:
-        pass # The dependency already raises 403 if no read permission
+    require_zone(zone, can_read_general)
 
     query = select(KmsFolder).where(KmsFolder.zone == zone)
     if zone == "personal":
@@ -103,10 +107,9 @@ async def create_folder(
     folder: KmsFolderCreate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    general_write_user: Optional[User] = Depends(check_permission("internal_kms", "write"))
+    can_write_general: bool = Depends(kms_general_access("write"))
 ):
-    if folder.zone == "general" and general_write_user is None:
-         pass # Dependency raises 403
+    require_zone(folder.zone, can_write_general)
 
     db_folder = KmsFolder(
         **folder.model_dump(),
@@ -124,7 +127,7 @@ async def update_folder(
     folder_update: KmsFolderUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    general_write_user: Optional[User] = Depends(check_permission("internal_kms", "write"))
+    can_write_general: bool = Depends(kms_general_access("write"))
 ):
     folder = await db.get(KmsFolder, folder_id)
     if not folder:
@@ -132,7 +135,7 @@ async def update_folder(
         
     if folder.zone == "personal" and folder.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
-    if folder.zone == "general" and general_write_user is None:
+    if folder.zone == "general" and not can_write_general:
         raise HTTPException(status_code=403, detail="Access denied")
 
     update_data = folder_update.model_dump(exclude_unset=True)
@@ -149,7 +152,7 @@ async def delete_folder(
     folder_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    general_write_user: Optional[User] = Depends(check_permission("internal_kms", "write"))
+    can_write_general: bool = Depends(kms_general_access("write"))
 ):
     folder = await db.get(KmsFolder, folder_id)
     if not folder:
@@ -157,7 +160,7 @@ async def delete_folder(
         
     if folder.zone == "personal" and folder.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
-    if folder.zone == "general" and general_write_user is None:
+    if folder.zone == "general" and not can_write_general:
         raise HTTPException(status_code=403, detail="Access denied")
 
     # If general zone, articles inside should be soft-deleted. Personal zone = hard delete.
@@ -165,8 +168,9 @@ async def delete_folder(
         await db.execute(update(KmsArticle).where(KmsArticle.folder_id == folder_id).values(deleted_at=datetime.now(timezone.utc)))
     else:
         # Personal zone articles are hard deleted via DB cascade ideally or here
-        await db.execute(select(KmsArticle).where(KmsArticle.folder_id == folder_id)) # CASCADE takes care of it if set, but folder_id is SET NULL in model
-        # We must explicitly delete them
+        # folder_id is SET NULL in the model, so personal articles are deleted explicitly
+        ids = (await db.execute(select(KmsArticle.id).where(KmsArticle.folder_id == folder_id))).scalars().all()
+        await remove_attachment_files(db, ids)
         await db.execute(KmsArticle.__table__.delete().where(KmsArticle.folder_id == folder_id))
 
     await db.delete(folder)
@@ -183,8 +187,9 @@ async def get_tree(
     zone: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    general_read_user: Optional[User] = Depends(check_permission("internal_kms", "read"))
+    can_read_general: bool = Depends(kms_general_access("read"))
 ):
+    require_zone(zone, can_read_general)
     # Retrieve folders and articles for tree view
     folder_query = select(KmsFolder).where(KmsFolder.zone == zone).order_by(KmsFolder.order)
     article_query = select(KmsArticle).where(KmsArticle.zone == zone, KmsArticle.deleted_at.is_(None)).order_by(KmsArticle.order)
@@ -204,10 +209,9 @@ async def reorder_items(
     zone: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    general_write_user: Optional[User] = Depends(check_permission("internal_kms", "write"))
+    can_write_general: bool = Depends(kms_general_access("write"))
 ):
-    if zone == "general" and general_write_user is None:
-        raise HTTPException(status_code=403, detail="Write permission required")
+    require_zone(zone, can_write_general)
 
     article_ids = [u.id for u in updates if u.item_type == "article"]
     folder_ids = [u.id for u in updates if u.item_type == "folder"]
@@ -242,10 +246,9 @@ async def create_article(
     article: KmsArticleCreate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    general_write_user: Optional[User] = Depends(check_permission("internal_kms", "write"))
+    can_write_general: bool = Depends(kms_general_access("write"))
 ):
-    if article.zone == "general" and general_write_user is None:
-        raise HTTPException(status_code=403, detail="Write permission required")
+    require_zone(article.zone, can_write_general)
         
     db_article = KmsArticle(
         id=uuid.uuid4(),
@@ -253,7 +256,7 @@ async def create_article(
         owner_id=current_user.id if article.zone == "personal" else None,
         created_by=current_user.id,
         title=article.title,
-        content=sanitize_html(article.content) if article.content else None,
+        content=prepare_article_html(article.content) if article.content else None,
         tags=article.tags,
         is_pinned=article.is_pinned,
         order=article.order,
@@ -283,7 +286,7 @@ async def get_article(
     article_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    general_read_user: Optional[User] = Depends(check_permission("internal_kms", "read"))
+    can_read_general: bool = Depends(kms_general_access("read"))
 ):
     article = await db.get(KmsArticle, article_id)
     if not article or article.deleted_at is not None:
@@ -291,7 +294,7 @@ async def get_article(
         
     if article.zone == "personal" and article.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
-    if article.zone == "general" and general_read_user is None:
+    if article.zone == "general" and not can_read_general:
         raise HTTPException(status_code=403, detail="Access denied")
         
     count_res = await db.execute(select(func.count(KmsAttachment.id)).filter(KmsAttachment.article_id == article.id))
@@ -304,7 +307,7 @@ async def update_article(
     update_data: KmsArticleUpdate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    general_write_user: Optional[User] = Depends(check_permission("internal_kms", "write"))
+    can_write_general: bool = Depends(kms_general_access("write"))
 ):
     article = await db.get(KmsArticle, article_id)
     if not article or article.deleted_at is not None:
@@ -312,7 +315,7 @@ async def update_article(
         
     if article.zone == "personal" and article.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
-    if article.zone == "general" and general_write_user is None:
+    if article.zone == "general" and not can_write_general:
         raise HTTPException(status_code=403, detail="Access denied")
 
     # Snapshot version for general zone
@@ -332,7 +335,7 @@ async def update_article(
 
     data = update_data.model_dump(exclude_unset=True, exclude={'change_summary', 'assignees'})
     if 'content' in data:
-        data['content'] = sanitize_html(data['content'])
+        data['content'] = prepare_article_html(data['content'])
         
     for k, v in data.items():
         setattr(article, k, v)
@@ -357,7 +360,7 @@ async def delete_article(
     article_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    general_write_user: Optional[User] = Depends(check_permission("internal_kms", "write"))
+    can_write_general: bool = Depends(kms_general_access("write"))
 ):
     article = await db.get(KmsArticle, article_id)
     if not article or article.deleted_at is not None:
@@ -365,13 +368,14 @@ async def delete_article(
         
     if article.zone == "personal" and article.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="Access denied")
-    if article.zone == "general" and general_write_user is None:
+    if article.zone == "general" and not can_write_general:
         raise HTTPException(status_code=403, detail="Access denied")
         
     if article.zone == "general":
         article.deleted_at = datetime.now(timezone.utc)
         await db.commit()
     else:
+        await remove_attachment_files(db, [article.id])
         await db.delete(article)
         await db.commit()
     return {"ok": True}
@@ -385,15 +389,11 @@ async def search_articles(
     zone: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    general_read_user: Optional[User] = Depends(check_permission("internal_kms", "read"))
+    can_read_general: bool = Depends(kms_general_access("read"))
 ):
     if not q:
         return []
-    if zone == "general" and general_read_user is None:
-        return [] # Safe return or exception? Dependency raises 403 anyway normally, but we made it Optional for the sake of personal logic.
-                  # Actually since check_permission raises HTTPException, the endpoint won't be reached if no access!
-                  # Wait, Dependency injected with Depends() will raise HTTP exception directly.
-                  
+    require_zone(zone, can_read_general)
     search_q = " & ".join(f"{word}:*" for word in q.split() if word)
     search_query = func.to_tsquery('simple', search_q)
     
@@ -418,7 +418,7 @@ async def search_articles(
 @router.get("/trash", response_model=List[KmsArticleShort])
 async def get_trash(
     db: AsyncSession = Depends(get_db),
-    general_write_user: User = Depends(check_permission("internal_kms", "write"))
+    general_write_user: User = Depends(check_permission("kms.general", "write"))
 ):
     query = select(KmsArticle).where(KmsArticle.zone == "general", KmsArticle.deleted_at.is_not(None)).order_by(desc(KmsArticle.deleted_at))
     return (await db.execute(query)).scalars().all()
@@ -427,7 +427,7 @@ async def get_trash(
 async def restore_trash(
     article_id: UUID,
     db: AsyncSession = Depends(get_db),
-    general_write_user: User = Depends(check_permission("internal_kms", "write"))
+    general_write_user: User = Depends(check_permission("kms.general", "write"))
 ):
     article = await db.get(KmsArticle, article_id)
     if not article or article.zone != "general":
@@ -442,11 +442,12 @@ async def restore_trash(
 async def hard_delete_trash(
     article_id: UUID,
     db: AsyncSession = Depends(get_db),
-    general_write_user: User = Depends(check_permission("internal_kms", "write"))
+    general_write_user: User = Depends(check_permission("kms.general", "write"))
 ):
     article = await db.get(KmsArticle, article_id)
     if not article or article.zone != "general" or article.deleted_at is None:
         raise HTTPException(status_code=404)
+    await remove_attachment_files(db, [article.id])
     await db.delete(article)
     await db.commit()
     return {"ok": True}
@@ -458,7 +459,7 @@ async def hard_delete_trash(
 async def get_versions(
     article_id: UUID,
     db: AsyncSession = Depends(get_db),
-    general_read_user: User = Depends(check_permission("internal_kms", "read"))
+    general_read_user: User = Depends(check_permission("kms.general", "read"))
 ):
     result = await db.execute(
         select(KmsArticleVersion, User.full_name)
@@ -481,7 +482,7 @@ async def get_versions(
 async def get_version(
     article_id: UUID, version_id: UUID,
     db: AsyncSession = Depends(get_db),
-    general_read_user: User = Depends(check_permission("internal_kms", "read"))
+    general_read_user: User = Depends(check_permission("kms.general", "read"))
 ):
     ver = await db.get(KmsArticleVersion, version_id)
     if not ver or ver.article_id != article_id:
@@ -492,14 +493,14 @@ async def get_version(
 async def restore_version(
     article_id: UUID, version_id: UUID,
     db: AsyncSession = Depends(get_db),
-    general_write_user: User = Depends(check_permission("internal_kms", "write")),
+    general_write_user: User = Depends(check_permission("kms.general", "write")),
     current_user: User = Depends(get_current_user)
 ):
     article = await db.get(KmsArticle, article_id)
     ver = await db.get(KmsArticleVersion, version_id)
-    if not article or not ver or ver.article_id != article_id:
+    if not article or not ver or ver.article_id != article_id or article.zone != "general":
         raise HTTPException(status_code=404)
-        
+
     # Snapshot current
     v_count = (await db.execute(select(func.count(KmsArticleVersion.id)).filter(KmsArticleVersion.article_id == article.id))).scalar()
     snap = KmsArticleVersion(
@@ -529,7 +530,7 @@ async def restore_version(
 async def get_confirmations(
     article_id: UUID,
     db: AsyncSession = Depends(get_db),
-    general_write_user: User = Depends(check_permission("internal_kms", "write"))
+    general_write_user: User = Depends(check_permission("kms.general", "write"))
 ):
     result = await db.execute(
         select(KmsReadConfirmation, User.full_name)
@@ -581,7 +582,7 @@ async def upload_attachment(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    general_write_user: Optional[User] = Depends(check_permission("internal_kms", "write"))
+    can_write_general: bool = Depends(kms_general_access("write"))
 ):
     article = await db.get(KmsArticle, article_id)
     if not article or article.deleted_at is not None:
@@ -589,7 +590,7 @@ async def upload_attachment(
         
     if article.zone == "personal" and article.owner_id != current_user.id:
         raise HTTPException(status_code=403)
-    if article.zone == "general" and general_write_user is None:
+    if article.zone == "general" and not can_write_general:
         raise HTTPException(status_code=403)
         
     file.file.seek(0, 2)
@@ -627,7 +628,7 @@ async def get_attachments(
     article_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    general_read_user: Optional[User] = Depends(check_permission("internal_kms", "read"))
+    can_read_general: bool = Depends(kms_general_access("read"))
 ):
     article = await db.get(KmsArticle, article_id)
     if not article or article.deleted_at is not None:
@@ -635,7 +636,7 @@ async def get_attachments(
         
     if article.zone == "personal" and article.owner_id != current_user.id:
         raise HTTPException(status_code=403)
-    if article.zone == "general" and general_read_user is None:
+    if article.zone == "general" and not can_read_general:
         raise HTTPException(status_code=403)
         
     return (await db.execute(
@@ -646,12 +647,17 @@ async def get_attachments(
 async def download_attachment(
     attachment_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    can_read_general: bool = Depends(kms_general_access("read"))
 ):
     att = await db.get(KmsAttachment, attachment_id)
     if not att:
         raise HTTPException(status_code=404)
-        
+    article = await db.get(KmsArticle, att.article_id)
+    if not article:
+        raise HTTPException(status_code=404)
+    require_item_access(article, current_user, can_read_general)
+
     file_path = UPLOAD_DIR / att.stored_filename
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="File not found on disk")
@@ -663,7 +669,7 @@ async def delete_attachment(
     attachment_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
-    general_write_user: Optional[User] = Depends(check_permission("internal_kms", "write"))
+    can_write_general: bool = Depends(kms_general_access("write"))
 ):
     att = await db.get(KmsAttachment, attachment_id)
     if not att:
@@ -672,7 +678,7 @@ async def delete_attachment(
     article = await db.get(KmsArticle, att.article_id)
     if article.zone == "personal" and article.owner_id != current_user.id:
         raise HTTPException(status_code=403)
-    if article.zone == "general" and general_write_user is None:
+    if article.zone == "general" and not can_write_general:
         raise HTTPException(status_code=403)
         
     file_path = UPLOAD_DIR / att.stored_filename

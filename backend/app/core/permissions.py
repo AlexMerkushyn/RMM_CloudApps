@@ -1,0 +1,223 @@
+"""
+Permission catalog: the single source of truth for RBAC keys.
+
+A group's `permissions` is a flat JSON object {permission_key: level}, level in LEVELS.
+Keys missing from a group mean "none". The frontend builds the group editor from
+GET /api/rbac/catalog and receives each user's effective permissions from /api/auth/me,
+so this module is the only place where keys are defined.
+
+Some actions are not in the catalog and belong to the superuser (Creator) only:
+restoring or browsing backups, resetting other users' passwords, audit cleanup,
+assigning the Creator group and editing system groups.
+"""
+from typing import Any, Dict, Iterable, List, Optional
+
+LEVELS = ("none", "read", "write")
+_RANK = {level: i for i, level in enumerate(LEVELS)}
+
+# Each category: key, Hebrew label, permissions (key, label, allowed levels, module flag).
+# `module` names the switch in system_settings.module_settings that must be on (see module_enabled).
+CATALOG: List[Dict[str, Any]] = [
+    {
+        "key": "companies", "label": "חברות",
+        "permissions": [
+            {"key": "companies", "label": "חברות", "description": "צפייה ברשימת החברות; עריכה: יצירה, עריכה, מחיקה וייבוא"},
+        ],
+    },
+    {
+        "key": "portfolio", "label": "תיק לקוח",
+        "permissions": [
+            {"key": "portfolio.home", "label": "דף הבית של החברה", "description": "כרטיס החברה ונתוני התיק"},
+            {"key": "portfolio.employees", "label": "עובדים", "module": "employees"},
+            {"key": "portfolio.kb", "label": "מאגר מידע", "module": "kb", "description": "מאמרים, תיקיות, קבצים מצורפים, ייבוא וייצוא"},
+            {"key": "portfolio.notes", "label": "פתקים"},
+            {"key": "portfolio.network_map", "label": "מפת רשת", "module": "network_map"},
+            {"key": "portfolio.diagram", "label": "דיאגרמת תשתית", "module": "diagram"},
+        ],
+    },
+    {
+        "key": "tickets", "label": "קריאות שירות",
+        "permissions": [
+            {"key": "tickets.submit", "label": "פתיחת קריאה", "module": "open_ticket", "description": "צפייה: טופס הקריאה; עריכה: שליחת קריאה"},
+            {"key": "tickets.forms", "label": "עורך טפסים", "levels": ["none", "write"], "description": "עריכת טופס הקריאה של החברות"},
+        ],
+    },
+    {
+        "key": "domains", "label": "ניטור דומיינים",
+        "permissions": [
+            {"key": "domains", "label": "דומיינים", "module": "domain_tracking", "description": "כולל נמענים והגדרות התראה"},
+        ],
+    },
+    {
+        "key": "kms", "label": "בסיס ידע פנימי",
+        "permissions": [
+            {"key": "kms.general", "label": "האזור הכללי", "module": "internal_kms",
+             "description": "האזור האישי זמין לכל משתמש ורק לבעליו"},
+        ],
+    },
+    {
+        "key": "users", "label": "משתמשים והרשאות",
+        "permissions": [
+            {"key": "users", "label": "משתמשים", "description": "עריכה: יצירה, עריכה והשבתה של משתמשים עם הרשאות שאינן גבוהות משלך. איפוס סיסמאות – רק Creator"},
+            {"key": "users.groups", "label": "קבוצות והרשאות", "description": "עריכה: קבוצות עם הרשאות שאינן גבוהות משלך"},
+            {"key": "users.audit", "label": "יומן ביקורת", "levels": ["none", "read"]},
+        ],
+    },
+    {
+        "key": "system", "label": "מערכת",
+        "permissions": [
+            {"key": "system.smtp", "label": "הגדרות SMTP"},
+            {"key": "system.modules", "label": "ניהול מודולים", "levels": ["none", "write"]},
+            {"key": "system.backup", "label": "גיבויים", "description": "יצירה ומחיקה של גיבויים. שחזור – רק Creator"},
+        ],
+    },
+]
+
+for _cat in CATALOG:
+    for _p in _cat["permissions"]:
+        _p.setdefault("levels", list(LEVELS))
+        _p.setdefault("description", "")
+        _p.setdefault("module", None)
+
+PERMISSIONS: Dict[str, Dict[str, Any]] = {p["key"]: p for c in CATALOG for p in c["permissions"]}
+PERMISSION_KEYS = tuple(PERMISSIONS)
+
+
+class InvalidPermissions(ValueError):
+    """Invalid permission document (unknown key or level)."""
+
+
+def validate_key(key: str) -> str:
+    if key not in PERMISSIONS:
+        raise KeyError(f"Unknown permission key: {key}")
+    return key
+
+
+def normalize_permissions(raw: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    """
+    Validate a group's permissions against the catalog and return the full flat map
+    (every key present). Raises InvalidPermissions on unknown keys or levels.
+    A write-only permission ("none"/"write") given as "read" is rejected, not rounded.
+    """
+    raw = raw or {}
+    if not isinstance(raw, dict):
+        raise InvalidPermissions("permissions must be an object")
+    unknown = [k for k in raw if k not in PERMISSIONS]
+    if unknown:
+        raise InvalidPermissions(f"Unknown permission keys: {', '.join(sorted(unknown))}")
+    result: Dict[str, str] = {}
+    for key, meta in PERMISSIONS.items():
+        level = raw.get(key, "none")
+        if level not in meta["levels"]:
+            raise InvalidPermissions(f"Invalid level '{level}' for {key}")
+        result[key] = level
+    return result
+
+
+def stored_level(permissions: Optional[Dict[str, Any]], key: str) -> str:
+    """Level of `key` in a stored (already validated) permission map; anything unexpected is 'none'."""
+    level = (permissions or {}).get(key, "none")
+    return level if level in _RANK else "none"
+
+
+def level_allows(level: str, required: str) -> bool:
+    return _RANK.get(level, 0) >= _RANK[required]
+
+
+def all_levels(level: str) -> Dict[str, str]:
+    """Every key at the highest allowed level not above `level` (used for the superuser)."""
+    out = {}
+    for key, meta in PERMISSIONS.items():
+        allowed = [lv for lv in meta["levels"] if _RANK[lv] <= _RANK[level]]
+        out[key] = allowed[-1]
+    return out
+
+
+def exceeding_keys(candidate: Dict[str, Any], ceiling: Dict[str, Any]) -> List[str]:
+    """Keys where `candidate` grants more than `ceiling` (anti-escalation check)."""
+    return [
+        key for key in PERMISSION_KEYS
+        if _RANK[stored_level(candidate, key)] > _RANK[stored_level(ceiling, key)]
+    ]
+
+
+def module_enabled(module_settings: Optional[Dict[str, Any]], module: Optional[str]) -> bool:
+    """Whether a module switch from system_settings.module_settings is on (missing means on)."""
+    if not module:
+        return True
+    ms = module_settings or {}
+    portfolio_modules = ("employees", "kb", "network_map", "diagram")
+    if module in portfolio_modules:
+        portfolio = ms.get("portfolio") or {}
+        if portfolio.get("enabled", True) is False:
+            return False
+        return (portfolio.get("submodules") or {}).get(module, True) is not False
+    return ms.get(module, True) is not False
+
+
+def catalog_for_client() -> List[Dict[str, Any]]:
+    return [
+        {"key": c["key"], "label": c["label"], "permissions": [
+            {k: p[k] for k in ("key", "label", "description", "levels")} for p in c["permissions"]
+        ]}
+        for c in CATALOG
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Legacy (pre-2026-09-26) tree format, used only by the Alembic migration
+# ---------------------------------------------------------------------------
+
+def _legacy_resolve(permissions: Any, path: str) -> str:
+    current = permissions
+    found = "none"
+    if isinstance(current, dict):
+        found = current.get("_access", "none")
+    elif isinstance(current, str):
+        found = current
+    for part in path.split("."):
+        if isinstance(current, dict) and part in current:
+            current = current[part]
+            value = current.get("_access") if isinstance(current, dict) else current
+            if isinstance(value, str) and value != "inherit":
+                found = value
+        else:
+            break
+    return found if found in _RANK else "none"
+
+
+# new key -> legacy path whose resolved level it takes
+_LEGACY_SOURCES = {
+    "companies": "management",
+    "portfolio.home": "portfolio.home",
+    "portfolio.employees": "portfolio.employees",
+    "portfolio.kb": "portfolio.kb",
+    "portfolio.notes": "portfolio",
+    "portfolio.network_map": "portfolio.network_map",
+    "portfolio.diagram": "portfolio.diagram",
+    "tickets.submit": "open_ticket",
+    "tickets.forms": "management",
+    "domains": "domain_tracking",
+    "kms.general": "internal_kms",
+    "users": "users",
+    "users.groups": None,     # was part of management:write; granted explicitly now
+    "users.audit": "users",
+    "system.smtp": "management",
+    "system.modules": None,   # same
+    "system.backup": "management",
+}
+
+
+def convert_legacy(permissions: Any) -> Dict[str, str]:
+    out = {}
+    for key, meta in PERMISSIONS.items():
+        source = _LEGACY_SOURCES[key]
+        level = _legacy_resolve(permissions, source) if source else "none"
+        if key == "users.audit":
+            # the audit log used to need users:write
+            level = "read" if level == "write" else "none"
+        if level not in meta["levels"]:
+            level = "write" if level == "write" and "write" in meta["levels"] else "none"
+        out[key] = level
+    return out
+

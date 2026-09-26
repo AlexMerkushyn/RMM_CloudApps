@@ -3,6 +3,7 @@ from typing import Optional, Union
 from jose import jwt
 from passlib.context import CryptContext
 from app.core.config import settings
+import uuid
 
 from fastapi.security import OAuth2PasswordBearer
 
@@ -19,13 +20,15 @@ def get_password_hash(password: str) -> str:
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     to_encode = data.copy()
-    if expires_delta:
-        expire = datetime.utcnow() + expires_delta
-    else:
-        expire = datetime.utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    to_encode.update({"exp": expire})
-    encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
+    now = datetime.utcnow()
+    expire = now + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
+    to_encode.update({"exp": expire, "iat": now, "jti": uuid.uuid4().hex})
+    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=ALGORITHM)
+
+
+def create_user_token(user) -> str:
+    """Session token: sub = user id, ver = users.token_version (see dependencies.get_current_user)."""
+    return create_access_token({"sub": str(user.id), "ver": user.token_version or 0})
 
 # Keep existing encryption for SMTP passwords if needed (Fernet)
 from cryptography.fernet import Fernet

@@ -47,8 +47,16 @@ def upgrade() -> None:
     sa.ForeignKeyConstraint(['device_id'], ['rmm_devices.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('time', 'device_id')
     )
-    # Create TimescaleDB hypertable
-    op.execute("SELECT create_hypertable('rmm_system_metrics', 'time', if_not_exists => TRUE);")
+    # Create TimescaleDB hypertable (only if the extension is installed;
+    # the RMM module was removed in e9e815634f18, so plain PostgreSQL is fine)
+    op.execute("""
+        DO $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') THEN
+                PERFORM create_hypertable('rmm_system_metrics', 'time', if_not_exists => TRUE);
+            END IF;
+        END $$;
+    """)
     # ### end Alembic commands ###
 
 

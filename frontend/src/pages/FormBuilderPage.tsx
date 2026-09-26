@@ -13,7 +13,7 @@ export const FormBuilderPage = () => {
     const { id } = useParams<{ id: string }>();
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
-    const canEdit = checkPermission(user, 'management', 'write');
+    const canEdit = checkPermission(user, 'tickets.forms', 'write');
 
     // Default schema
     const [schema, setSchema] = useState<any>({

@@ -1,0 +1,52 @@
+"""
+Fail-closed guard: every API route must depend on get_current_user (directly or through
+check_permission / check_any_permission / require_module_access / require_superuser).
+A new endpoint without an authorization dependency fails this test.
+"""
+import os
+
+import pytest
+
+os.environ.setdefault("POSTGRES_USER", "x")
+
+from fastapi.routing import APIRoute  # noqa: E402
+
+from app import dependencies as D  # noqa: E402
+from app.main import app  # noqa: E402
+
+PUBLIC = {("POST", "/api/auth/token"), ("GET", "/")}
+
+
+def _depends_on_user(dependant) -> bool:
+    for dep in dependant.dependencies:
+        if dep.call in (D.get_current_user, D.get_token_payload):
+            return True
+        if _depends_on_user(dep):
+            return True
+    return False
+
+
+def _routes():
+    for route in app.routes:
+        if isinstance(route, APIRoute):
+            for method in route.methods:
+                yield method, route.path, route
+
+
+@pytest.mark.parametrize("method,path,route", list(_routes()), ids=lambda v: v if isinstance(v, str) else "")
+def test_route_requires_authentication(method, path, route):
+    if (method, path) in PUBLIC:
+        return
+    assert _depends_on_user(route.dependant), f"{method} {path} has no authorization dependency"
+
+
+def test_public_routes_are_only_the_expected_ones():
+    unauthenticated = {(m, p) for m, p, r in _routes() if not _depends_on_user(r.dependant)}
+    assert unauthenticated == PUBLIC
+
+
+def test_no_unknown_permission_keys_in_code():
+    # check_permission validates keys at import time; importing the app above already proves it,
+    # this asserts the validation itself works.
+    with pytest.raises(KeyError):
+        D.check_permission("management", "read")

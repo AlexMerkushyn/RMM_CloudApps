@@ -18,7 +18,8 @@ import DomainsPage from './pages/DomainsPage';
 import { InternalKmsPage } from './pages/InternalKmsPage';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { SettingsProvider } from './contexts/SettingsContext';
-import { RequireAuth } from './components/RequireAuth';
+import { RequireAuth, HomeRedirect } from './components/RequireAuth';
+import { MANAGEMENT_KEYS } from './components/PermissionGuard';
 import rtlPlugin from 'stylis-plugin-rtl';
 import { CacheProvider } from '@emotion/react';
 import createCache from '@emotion/cache';
@@ -31,16 +32,11 @@ const cacheRtl = createCache({
   stylisPlugins: [prefixer, rtlPlugin],
 });
 
-import { ForcePasswordChangeModal } from './components/ForcePasswordChangeModal';
+import { ChangePasswordDialog } from './components/ChangePasswordDialog';
 
 const ForceChangeHandler = () => {
-  const { user, refreshUser } = useAuth();
-  return (
-    <ForcePasswordChangeModal 
-      open={!!user?.force_password_change} 
-      onSuccess={refreshUser} 
-    />
-  );
+  const { user } = useAuth();
+  return <ChangePasswordDialog open={!!user?.force_password_change} forced />;
 };
 
 function App() {
@@ -60,31 +56,29 @@ function App() {
                 <Box sx={{ width: '100%', p: 1 }}>
                   <Box mt={1}>
                     <Routes>
-                      {/* Public Routes */}
                       <Route path="/login" element={<LoginPage />} />
-                      <Route path="/" element={<TicketSubmissionPage />} />
-                      <Route path="/new-ticket" element={<TicketSubmissionPage />} />
+                      <Route path="/" element={<HomeRedirect />} />
+                      <Route path="/new-ticket" element={<RequireAuth permission="tickets.submit" module="open_ticket"><TicketSubmissionPage /></RequireAuth>} />
 
-                      {/* Protected Routes */}
-                      <Route path="/companies" element={<RequireAuth><CompaniesPage /></RequireAuth>} />
-                      <Route path="/global-smtp" element={<RequireAuth><SmtpSettingsPage /></RequireAuth>} />
-                      <Route path="/companies/:id/smtp" element={<RequireAuth><SmtpSettingsPage /></RequireAuth>} />
-                      <Route path="/companies/:id/form" element={<RequireAuth><FormBuilderPage /></RequireAuth>} />
-                      <Route path="/companies/:id/employees" element={<RequireAuth><EmployeesPage /></RequireAuth>} />
-                      <Route path="/users" element={<RequireAuth><UsersPage /></RequireAuth>} />
+                      {/* Management */}
+                      <Route path="/companies" element={<RequireAuth permission={MANAGEMENT_KEYS}><CompaniesPage /></RequireAuth>} />
+                      <Route path="/global-smtp" element={<RequireAuth permission="system.smtp"><SmtpSettingsPage /></RequireAuth>} />
+                      <Route path="/companies/:id/smtp" element={<RequireAuth permission="system.smtp"><SmtpSettingsPage /></RequireAuth>} />
+                      <Route path="/companies/:id/form" element={<RequireAuth permission="tickets.forms" level="write"><FormBuilderPage /></RequireAuth>} />
+                      <Route path="/companies/:id/employees" element={<RequireAuth permission="portfolio.employees" module="employees"><EmployeesPage /></RequireAuth>} />
+                      <Route path="/users" element={<RequireAuth permission={['users', 'users.groups', 'users.audit']}><UsersPage /></RequireAuth>} />
 
-                      {/* Portfolio Module - Protected */}
-                      <Route path="/portfolio" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
-                      <Route path="/portfolio/:id/home" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
-                      <Route path="/portfolio/:id/employees" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
-                      <Route path="/portfolio/:id/kb" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
-                      <Route path="/portfolio/:id/rmm" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
-                      <Route path="/portfolio/:id/topology" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
-                      <Route path="/portfolio/:id/diagram" element={<RequireAuth><PortfolioPage /></RequireAuth>} />
+                      {/* Portfolio (each tab checks its own permission inside PortfolioPage) */}
+                      <Route path="/portfolio" element={<RequireAuth permission="portfolio" module="portfolio"><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/home" element={<RequireAuth permission="portfolio" module="portfolio"><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/employees" element={<RequireAuth permission="portfolio.employees" module="employees"><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/kb" element={<RequireAuth permission="portfolio.kb" module="kb"><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/topology" element={<RequireAuth permission="portfolio.network_map" module="network_map"><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/diagram" element={<RequireAuth permission="portfolio.diagram" module="diagram"><PortfolioPage /></RequireAuth>} />
 
-                      {/* Domain Monitoring Module - Protected */}
-                      <Route path="/domains" element={<RequireAuth><DomainsPage /></RequireAuth>} />
-                      <Route path="/internal-kms" element={<RequireAuth><InternalKmsPage /></RequireAuth>} />
+                      <Route path="/domains" element={<RequireAuth permission="domains" module="domain_tracking"><DomainsPage /></RequireAuth>} />
+                      {/* KMS personal zone is open to every user; the general zone checks kms.general inside */}
+                      <Route path="/internal-kms" element={<RequireAuth module="internal_kms"><InternalKmsPage /></RequireAuth>} />
                     </Routes>
                   </Box>
                 </Box>

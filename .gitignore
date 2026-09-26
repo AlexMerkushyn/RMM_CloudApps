@@ -68,3 +68,6 @@ uvicorn.pid
 SECTION_2_TESTS_RESULT.md
 SECURITY_FIX_PLAN.md
 backend/celerybeat-schedule
+
+# Customer documents used as local test fixtures (never commit)
+backend/tests/fixtures/private/

@@ -1,12 +1,17 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { api, User, setAuthToken } from '../api/client';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { api, apiClient, User, setAuthToken } from '../api/client';
 import { useNavigate } from 'react-router-dom';
 
 interface AuthContextType {
     user: User | null;
     isLoading: boolean;
     login: (token: string) => Promise<void>;
-    logout: () => void;
+    /** Ends this session on the server too (the token is revoked) */
+    logout: () => Promise<void>;
+    /** Ends the sessions on every device */
+    logoutEverywhere: () => Promise<void>;
+    /** Replace the session token (after a password change) and reload the user */
+    applyToken: (token: string) => Promise<void>;
     refreshUser: () => Promise<void>;
 }
 
@@ -16,6 +21,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [user, setUser] = useState<User | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const navigate = useNavigate();
+    const navigateRef = useRef(navigate);
+    navigateRef.current = navigate;
+
+    const clearSession = () => {
+        localStorage.removeItem('token');
+        setAuthToken(null);
+        setUser(null);
+    };
+
+    // An expired, revoked or superseded token (password change elsewhere, deactivation) → login page
+    useEffect(() => {
+        const id = apiClient.interceptors.response.use(undefined, (error) => {
+            const url: string = error?.config?.url || '';
+            if (error?.response?.status === 401 && localStorage.getItem('token') && !url.includes('/auth/token')) {
+                clearSession();
+                navigateRef.current('/login', { replace: true });
+            }
+            return Promise.reject(error);
+        });
+        return () => apiClient.interceptors.response.eject(id);
+    }, []);
 
     // Check for existing token on mount
     useEffect(() => {
@@ -28,8 +54,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                     setUser(userData);
                 } catch (e) {
                     console.error('Failed to restore session', e);
-                    localStorage.removeItem('token');
-                    setAuthToken(null);
+                    clearSession();
                 }
             }
             setIsLoading(false);
@@ -37,19 +62,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         initAuth();
     }, []);
 
-    const login = async (token: string) => {
+    const applyToken = async (token: string) => {
         localStorage.setItem('token', token);
         setAuthToken(token);
-        const userData = await api.getMe();
-        setUser(userData);
+        setUser(await api.getMe());
+    };
+
+    const login = async (token: string) => {
+        await applyToken(token);
         navigate('/');
     };
 
-    const logout = () => {
-        localStorage.removeItem('token');
-        setAuthToken(null);
-        setUser(null);
+    const logout = async () => {
+        try {
+            await api.logout();
+        } catch {
+            // the session is dropped locally either way
+        }
+        clearSession();
         navigate('/login');
+    };
+
+    const logoutEverywhere = async () => {
+        try {
+            await api.logoutEverywhere();
+        } finally {
+            clearSession();
+            navigate('/login');
+        }
     };
 
     const refreshUser = async () => {
@@ -62,7 +102,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     return (
-        <AuthContext.Provider value={{ user, isLoading, login, logout, refreshUser }}>
+        <AuthContext.Provider value={{ user, isLoading, login, logout, logoutEverywhere, applyToken, refreshUser }}>
             {children}
         </AuthContext.Provider>
     );

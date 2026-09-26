@@ -12,11 +12,16 @@ from fastapi.staticfiles import StaticFiles
 import os
 
 import app.celery_app
-from app.core.rbac_middleware import RBACMiddleware
+from app.core.config import settings
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+# A default or short JWT key would let anyone forge tokens: refuse to start
+if settings.SECRET_KEY in ("default_secret", "") or len(settings.SECRET_KEY) < 32:
+    raise RuntimeError("SECRET_KEY is not set (or shorter than 32 characters) in backend/.env")
 
 app = FastAPI(
     title="Service Desk API",
-    debug=True,
+    debug=settings.DEBUG,
     docs_url="/api/docs",
     openapi_url="/api/openapi.json"
 )
@@ -66,15 +71,28 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 app.add_middleware(SecurityHeadersMiddleware)
 
-# Add Custom Middleware
-app.add_middleware(RBACMiddleware)
+# Authorization is enforced by endpoint dependencies only (app/dependencies.py);
+# the former URL-prefix RBACMiddleware was removed on 2026-09-26.
 
 # Ensure directories exist
 os.makedirs("data/uploads", exist_ok=True)
-os.makedirs("app/static/rmm_template", exist_ok=True)
 
-app.mount("/static", StaticFiles(directory="data/uploads"), name="static")
-app.mount("/rmm-bin", StaticFiles(directory="app/static/rmm_template"), name="rmm_binaries")
+
+class PublicUploads(StaticFiles):
+    """
+    Article images and videos (/static/<name>). Attachments live in subfolders of the same
+    directory and are served only through their permission-checked download endpoints.
+    """
+    PRIVATE_DIRS = ("attachments", "kms_attachments")
+
+    async def get_response(self, path, scope):
+        first = path.replace("\\", "/").lstrip("/").split("/", 1)[0]
+        if first in self.PRIVATE_DIRS:
+            raise StarletteHTTPException(status_code=404)
+        return await super().get_response(path, scope)
+
+
+app.mount("/static", PublicUploads(directory="data/uploads"), name="static")
 
 app.include_router(auth.router, prefix="/api")
 app.include_router(users.router, prefix="/api")
@@ -93,14 +111,12 @@ app.include_router(domain_recipients.router, prefix="/api")
 app.include_router(network_topology.router, prefix="/api/topology", tags=["topology"])
 app.include_router(infrastructure_diagram.router, prefix="/api/infra-diagrams", tags=["infrastructure-diagrams"])
 
-from app.routers import backup, rmm, rmm_ws, rbac, audit
+from app.routers import backup, rbac, audit, system
 app.include_router(backup.router, prefix="/api")
 app.include_router(rbac.router, prefix="/api")
 app.include_router(audit.router, prefix="/api")
+app.include_router(system.router, prefix="/api")
 app.include_router(internal_kms.router, prefix="/api/kms", tags=["Internal-KMS"])
-app.include_router(rmm.router, prefix="/api/rmm", tags=["RMM"])
-
-app.include_router(rmm_ws.router, prefix="/api/ws", tags=["RMM-WS"])
 
 @app.get("/")
 async def root():

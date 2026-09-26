@@ -1,7 +1,5 @@
 import React, { useEffect, useState, useMemo, useRef, lazy, Suspense } from 'react';
 import { useLocation } from 'react-router-dom';
-import ReactQuill, { Quill } from 'react-quill-new';
-import 'react-quill-new/dist/quill.snow.css';
 import {
     Box, Typography, Button, Paper, List, ListItemButton, ListItemText,
     Divider, TextField, Chip, IconButton, useTheme, useMediaQuery,
@@ -64,19 +62,10 @@ import { checkPermission } from '../components/PermissionGuard';
 import { SmartArticleRenderer } from '../components/SmartArticleRenderer';
 import { ArticleTableOfContents } from '../components/ArticleTableOfContents';
 import { ArticleAttachments } from '../components/ArticleAttachments';
-import QuillBetterTable from 'quill-better-table';
-import 'quill-better-table/dist/quill-better-table.css';
+import { RichTextEditor, type RichTextEditorHandle } from '../components/RichTextEditor/RichTextEditor';
+import { normalizeNbsp } from '../utils/articleHtml';
 
-// Register Custom Font Sizes ensuring they are applied as inline styles
-const Size = Quill.import('attributors/style/size') as any;
-const fontSizeArr = ['10px', '12px', '14px', '16px', '18px', '20px', '24px', '30px', '36px', '48px'];
-Size.whitelist = fontSizeArr;
-Quill.register(Size, true);
-
-// Register modules
-Quill.register({
-    'modules/better-table': QuillBetterTable
-}, true);
+const IMPORT_ACCEPT = '.docx,.doc,.odt,.rtf,.pdf,.txt,.md,.html,.htm,.xlsx,.xls,.ods,.csv';
 
 interface KnowledgeBasePageProps {
     company?: Company;
@@ -320,7 +309,6 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
     const [linkSearchTerm, setLinkSearchTerm] = useState('');
     const [linkSearchResults, setLinkSearchResults] = useState<KnowledgeArticle[]>([]);
     const [selectedArticleForLink, setSelectedArticleForLink] = useState<KnowledgeArticle | null>(null);
-    const [selectionRange, setSelectionRange] = useState<any>(null);
     const [previewAnchorEl, setPreviewAnchorEl] = useState<HTMLElement | null>(null);
     const [previewArticleId, setPreviewArticleId] = useState<string | null>(null);
     const hoverTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -351,7 +339,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
     const isMobile = useMediaQuery(theme.breakpoints.down('md'));
     const isTablet = useMediaQuery(theme.breakpoints.down('lg'));
 
-    const quillRef = useRef<ReactQuill>(null);
+    const editorRef = useRef<RichTextEditorHandle>(null);
     const articleViewRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
@@ -685,7 +673,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
             if (selectedArticle && selectedArticle.id) {
                 const updated = await api.updateArticle(company.id, selectedArticle.id, {
                     title: editTitle,
-                    content: editContent,
+                    content: normalizeNbsp(editContent),
                     tags: editTags,
                     folder_id: editFolderId || undefined,
                     change_summary: changeSummary || "עריכת תוכן",
@@ -697,7 +685,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
             } else {
                 const created = await api.createArticle(company.id, {
                     title: editTitle,
-                    content: editContent,
+                    content: normalizeNbsp(editContent),
                     tags: editTags,
                     folder_id: editFolderId || undefined,
                     related_article_ids: editRelatedArticleIds,
@@ -814,33 +802,27 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
 
         const input = document.createElement('input');
         input.type = 'file';
-        input.accept = '.docx, .pdf, .txt, .xlsx, .xls';
+        input.accept = IMPORT_ACCEPT;
         input.onchange = async (e) => {
             const file = (e.target as HTMLInputElement).files?.[0];
-            if (file) {
-                const ext = file.name.split('.').pop()?.toLowerCase();
-                let format: 'word' | 'pdf' | 'txt' | 'excel' | null = null;
-                
-                if (ext === 'docx') format = 'word';
-                else if (ext === 'pdf') format = 'pdf';
-                else if (ext === 'txt') format = 'txt';
-                else if (['xlsx', 'xls'].includes(ext || '')) format = 'excel';
-
-                if (!format) {
-                    enqueueSnackbar("פורמט קובץ לא נתמך", { variant: 'error' });
-                    return;
-                }
-
-                try {
-                    enqueueSnackbar("מייבא מאמר...", { variant: 'info' });
-                    const imported = await api.importArticle(company.id, file, format);
-                    setArticles([imported, ...articles]);
-                    setSelectedArticle(imported);
-                    enqueueSnackbar("מאמר יובא בהצלחה", { variant: 'success' });
-                } catch (err) {
-                    console.error("jn: error importing", err);
-                    enqueueSnackbar("שגיאה בייבוא מאמר", { variant: 'error' });
-                }
+            if (!file) return;
+            try {
+                enqueueSnackbar(`מייבא את "${file.name}"...`, { variant: 'info' });
+                const imported = await api.importArticle(company.id, file);
+                setArticles([imported, ...articles]);
+                setSelectedArticle(imported);
+                const images = imported.images_count ? ` (${imported.images_count} תמונות)` : '';
+                enqueueSnackbar(`המאמר יובא בהצלחה${images}`, { variant: 'success' });
+                (imported.warnings || []).forEach(w => enqueueSnackbar(w, { variant: 'warning' }));
+            } catch (err: any) {
+                console.error("KB import failed", err);
+                const status = err?.response?.status;
+                const detail = err?.response?.data?.detail;
+                const message = typeof detail === 'string' ? detail
+                    : status === 413 ? 'הקובץ גדול מדי להעלאה לשרת'
+                    : status === 504 || err?.code === 'ECONNABORTED' ? 'הייבוא נמשך זמן רב מדי – נסו קובץ קטן יותר'
+                    : 'שגיאה בייבוא מאמר';
+                enqueueSnackbar(message, { variant: 'error' });
             }
         };
         input.click();
@@ -872,148 +854,16 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
         }
     };
 
-    // Image Handler for Quill
-    const imageHandler = () => {
-        const input = document.createElement('input');
-        input.setAttribute('type', 'file');
-        input.setAttribute('accept', 'image/*');
-        input.click();
-
-        input.onchange = async () => {
-            const file = input.files ? input.files[0] : null;
-            if (file) {
-                try {
-                    const res = await api.uploadFile(file);
-                    const quill = quillRef.current?.getEditor();
-                    const range = quill?.getSelection();
-                    if (quill && range) {
-                        quill.insertEmbed(range.index, 'image', res.url);
-                    }
-                } catch (e) {
-                    enqueueSnackbar("שגיאה בהעלאת תמונה", { variant: 'error' });
-                }
-            }
-        };
-    };
-
-    // Link Interceptor
-    useEffect(() => {
-        const quill = quillRef.current?.getEditor();
-        if (!quill) return;
-
-        const handleLinkClick = (e: MouseEvent) => {
-            const target = e.target as HTMLElement;
-            if (target.tagName === 'A' && target.getAttribute('href')?.startsWith('/portfolio/kb/article/')) {
-                e.preventDefault();
-                const articleId = target.getAttribute('href')?.split('/').pop();
-                if (articleId) {
-                    const article = articles.find(a => a.id === articleId);
-                    if (article) handleSelectArticle(article);
-                }
-            }
-        };
-
-        quill.root.addEventListener('click', handleLinkClick);
-        return () => quill.root.removeEventListener('click', handleLinkClick);
-    }, [articles]);
-
-    // Table Handler
-    const tableHandler = () => {
-        const quill = quillRef.current?.getEditor();
-        if (quill) {
-            const module = quill.getModule('better-table') as any;
-            if (module) {
-                module.insertTable(3, 3);
-            } else {
-                enqueueSnackbar("Error: Table module not loaded", { variant: 'error' });
-            }
-        }
-    };
-
-    const modules = useMemo(() => ({
-        table: false,
-        'better-table': {
-            operationMenu: {
-                items: {
-                    unmergeCells: {
-                        text: 'Unmerge Cells'
-                    }
-                },
-                color: {
-                    text: 'Background Color'
-                }
-            }
-        },
-        toolbar: {
-            container: isMobile ? [
-                [{ 'header': [1, 2, 3, false] }],
-                ['bold', 'italic', 'underline'],
-                [{ 'list': 'ordered' }, { 'list': 'bullet' }],
-                [{ 'direction': 'rtl' }],
-                ['link', 'image'],
-                ['clean']
-            ] : [
-                [{ 'header': [1, 2, 3, 4, 5, 6, false] }],
-                [{ 'size': fontSizeArr }],
-                ['bold', 'italic', 'underline', 'strike', 'blockquote', 'code-block'],
-                [{ 'list': 'ordered' }, { 'list': 'bullet' }],
-                [{ 'script': 'sub' }, { 'script': 'super' }],
-                [{ 'indent': '-1' }, { 'indent': '+1' }],
-                [{ 'direction': 'rtl' }],
-                [{ 'align': [] }],
-                [{ 'color': [] }, { 'background': [] }],
-                ['link', 'image', 'video'],
-                ['table'],
-                ['clean']
-            ],
-            handlers: {
-                image: imageHandler,
-                table: tableHandler,
-                link: function(value: any) {
-                    if (value) {
-                        const quill = (this as any).quill;
-                        const range = quill.getSelection();
-                        setSelectionRange(range);
-                        setArticleSearchDialogOpen(true);
-                    } else {
-                        (this as any).quill.format('link', false);
-                    }
-                }
-            }
-        }
-    }), [isMobile, fontSizeArr]);
+    const uploadEditorImage = async (file: File) => (await api.uploadFile(file)).url;
 
     const handleInsertWikiLink = (article?: KnowledgeArticle) => {
         const targetArticle = article || selectedArticleForLink;
         if (!targetArticle) return;
-
-        const quill = (quillRef.current as any)?.getEditor();
-        const range = selectionRange;
-        
-        if (quill) {
-            const url = `/portfolio/kb/article/${targetArticle.id}`;
-            if (range) {
-                if (range.length > 0) {
-                    // Wrap existing selection
-                    quill.formatText(range.index, range.length, 'link', url);
-                } else {
-                    // Insert title as link
-                    quill.insertText(range.index, targetArticle.title, 'link', url);
-                    quill.setSelection(range.index + targetArticle.title.length);
-                }
-            } else {
-                // No range saved, try to get current or just append
-                const currentRange = quill.getSelection();
-                const index = currentRange ? currentRange.index : quill.getLength();
-                quill.insertText(index, targetArticle.title, 'link', url);
-            }
-        }
-        
+        editorRef.current?.insertLink(`/portfolio/kb/article/${targetArticle.id}`, targetArticle.title);
         setArticleSearchDialogOpen(false);
         setLinkSearchTerm('');
         setLinkSearchResults([]);
         setSelectedArticleForLink(null);
-        setSelectionRange(null);
     };
 
     useEffect(() => {
@@ -1335,16 +1185,17 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                     />
                                 </Box>
 
-                            <Box sx={{ minHeight: isMobile ? 300 : 400 }}>
-                                <ReactQuill
-                                    ref={quillRef}
-                                    theme="snow"
-                                    value={editContent}
-                                    onChange={setEditContent}
-                                    modules={modules}
-                                    style={{ height: isMobile ? '250px' : '350px' }}
-                                />
-                            </Box>
+                            <RichTextEditor
+                                key={selectedArticle?.id || 'new'}
+                                ref={editorRef}
+                                value={editContent}
+                                onChange={setEditContent}
+                                uploadImage={uploadEditorImage}
+                                onRequestWikiLink={() => setArticleSearchDialogOpen(true)}
+                                onError={msg => enqueueSnackbar(msg, { variant: 'error' })}
+                                minHeight={isMobile ? 280 : 420}
+                                compact={isMobile}
+                            />
 
                                 {/* Article Attachments - Only show for existing articles */}
                                 {selectedArticle && (

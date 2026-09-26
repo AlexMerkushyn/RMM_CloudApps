@@ -6,7 +6,7 @@ from app.models.form_schema import FormSchema
 from app.models.company import Company
 from app.schemas.form import FormSchemaCreate, FormSchemaRead, FormSchemaCopy
 from uuid import UUID
-from app.dependencies import get_current_user
+from app.dependencies import check_any_permission, check_permission
 from app.models.user import User
 
 router = APIRouter(prefix="/forms", tags=["forms"])
@@ -16,7 +16,7 @@ async def get_form_schema(
     company_id: UUID, 
     schema_type: str = "TICKET", 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_any_permission(["tickets.submit", "tickets.forms"], "read"))
 ):
     result = await db.execute(
         select(FormSchema)
@@ -36,7 +36,7 @@ async def save_form_schema(
     company_id: UUID, 
     schema_in: FormSchemaCreate, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("tickets.forms", "write"))
 ):
     # Verify company exists
     if not await db.get(Company, company_id):
@@ -76,7 +76,7 @@ async def copy_form_schema(
     target_company_id: UUID,
     copy_in: FormSchemaCopy,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("tickets.forms", "write"))
 ):
     # Verify target company exists
     if not await db.get(Company, target_company_id):

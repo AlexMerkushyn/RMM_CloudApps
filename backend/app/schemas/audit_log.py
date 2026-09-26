@@ -1,7 +1,7 @@
 from pydantic import BaseModel
 from uuid import UUID
 from datetime import datetime
-from typing import Optional
+from typing import Any, Dict, Optional
 
 class AuditLogRead(BaseModel):
     id: UUID
@@ -13,6 +13,7 @@ class AuditLogRead(BaseModel):
     target_id: Optional[str] = None
     status: int
     ip_address: Optional[str] = None
+    details: Optional[Dict[str, Any]] = None
 
     class Config:
         from_attributes = True

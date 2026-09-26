@@ -73,7 +73,7 @@ export function KmsArticleList({ zone, folderId, refreshTrigger, onSelectArticle
                 />
                 
                 {zone === 'general' ? (
-                    <PermissionGuard module="internal_kms">
+                    <PermissionGuard module="kms.general">
                         <Button variant="contained" startIcon={<AddIcon />} onClick={onCreateArticle}>
                             מאמר חדש
                         </Button>

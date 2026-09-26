@@ -1,28 +1,49 @@
+"""
+Authentication and authorization dependencies. This is the only authorization layer:
+every endpoint must depend on one of the guards below (tests/test_rbac_inventory.py enforces it).
+
+- get_current_user            any signed-in, active user
+- check_permission(key, lvl)  a catalog permission (app/core/permissions.py)
+- check_any_permission(...)   at least one of several permissions
+- require_module_access(key)  router level: GET needs read, mutating methods need write
+- require_superuser           Creator only
+Superusers (group.is_superuser) pass every permission check; module switches apply to everyone.
+"""
+import uuid as uuid_lib
+
 from fastapi import Depends, HTTPException, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 from app.db.session import get_db
-from app.core import security
+from app.core import security, sessions
 from app.core.config import settings
+from app.core.permissions import (
+    PERMISSIONS, validate_key, stored_level, level_allows, all_levels, module_enabled,
+)
 from app.models.user import User
-from uuid import UUID
-import json
-import redis.asyncio as aioredis
-from typing import Optional
 from app.utils.audit_logger import log_audit_event
 from app.models.system_settings import SystemSettings
 
-async def check_kms_enabled(
-    request: Request,
-    db: AsyncSession = Depends(get_db)
-):
-    result = await db.execute(select(SystemSettings).where(SystemSettings.id == 1))
-    settings = result.scalars().first()
-    if not settings or not settings.module_settings.get("internal_kms", False):
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="KMS module is disabled")
-    return settings
+WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
-async def get_current_user(token: str = Depends(security.oauth2_scheme), db: AsyncSession = Depends(get_db)):
+
+def client_ip(request: Request) -> str | None:
+    return request.client.host if request.client else None
+
+
+async def get_module_settings(db: AsyncSession) -> dict:
+    result = await db.execute(select(SystemSettings.module_settings).order_by(SystemSettings.id).limit(1))
+    return result.scalar() or {}
+
+
+async def check_kms_enabled(db: AsyncSession = Depends(get_db)):
+    if not module_enabled(await get_module_settings(db), "internal_kms"):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="KMS module is disabled")
+    return True
+
+
+async def get_token_payload(token: str = Depends(security.oauth2_scheme)) -> dict:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
@@ -30,118 +51,112 @@ async def get_current_user(token: str = Depends(security.oauth2_scheme), db: Asy
     )
     try:
         payload = security.jwt.decode(token, settings.SECRET_KEY, algorithms=[security.ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None:
-            raise credentials_exception
-    except security.jwt.JWTError:
+        uuid_lib.UUID(str(payload.get("sub")))
+    except (security.jwt.JWTError, ValueError, TypeError):
         raise credentials_exception
-        
-    # Async DB fetch with joined/selectin load for group
-    from sqlalchemy.orm import selectinload
-    result = await db.execute(select(User).options(selectinload(User.group)).where(User.username == username))
+    if await sessions.is_token_revoked(payload.get("jti")):
+        raise credentials_exception
+    return payload
+
+
+async def get_current_user(payload: dict = Depends(get_token_payload), db: AsyncSession = Depends(get_db)):
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    result = await db.execute(
+        select(User).options(selectinload(User.group)).where(User.id == uuid_lib.UUID(payload["sub"]))
+    )
     user = result.scalars().first()
-    
-    if user is None:
+    # Deactivated users and tokens issued before a password change/reset lose access immediately
+    if user is None or not user.is_active or payload.get("ver") != (user.token_version or 0):
         raise credentials_exception
     return user
 
 
+def is_superuser(user: User | None) -> bool:
+    return bool(user and user.group and user.group.is_superuser)
+
+
+def effective_permissions(user: User) -> dict:
+    """Flat {key: level} for every catalog key, as the frontend and the checks see it."""
+    if is_superuser(user):
+        return all_levels("write")
+    stored = user.group.permissions if user.group else {}
+    return {key: stored_level(stored, key) for key in PERMISSIONS}
+
+
+def user_can(user: User, key: str, level: str = "read") -> bool:
+    """Permission check without module switches (use inside endpoints for zone/ownership logic)."""
+    validate_key(key)
+    return is_superuser(user) or level_allows(effective_permissions(user)[key], level)
+
 
 def check_permission(module: str, required_access: str = "read"):
-    """
-    Dependency to check if the user has the required access level to the specified module.
-    Levels: 'write' includes 'read'. 'none' means no access.
-    """
+    """Dependency: the user needs `required_access` ('read' | 'write') on catalog key `module`."""
+    return check_any_permission([module], required_access)
+
+
+def check_any_permission(modules: list[str], required_access: str = "read"):
+    """Dependency: passes if the user has the level on at least one enabled module."""
+    for key in modules:
+        validate_key(key)  # a typo fails at import time, not silently at runtime
+    audit_module = ",".join(modules)
+
     async def permission_dependency(
         request: Request,
-        current_user: User = Depends(get_current_user)
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
     ):
-        # Creator bypass
-        if current_user.group and current_user.group.name == "Creator":
-            return current_user
+        module_settings = await get_module_settings(db)
+        enabled = [k for k in modules if module_enabled(module_settings, PERMISSIONS[k]["module"])]
+        allowed = bool(enabled) and any(user_can(current_user, k, required_access) for k in enabled)
 
-        if not current_user.group:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="No group assigned")
-
-        group_id = str(current_user.group.id)
-        
-        # Redis Caching logic
-        permissions = None
-        try:
-            r = await aioredis.from_url(settings.REDIS_URL)
-            cached_perms = await r.get(f"group_perms:{group_id}")
-            if cached_perms:
-                permissions = json.loads(cached_perms)
-            await r.aclose()
-        except:
-            pass # fallback to DB if Redis fails
-            
-        if permissions is None:
-            permissions = current_user.group.permissions
-
-        # Parse module path (e.g. "portfolio.rmm")
-        path_parts = module.split('.')
-        
-        current_level = permissions
-        
-        # Track inherited access, defaulting to whatever the root specifies or 'none'
-        access_found = "none"
-        if isinstance(current_level, dict):
-            access_found = current_level.get('_access', 'none')
-        elif isinstance(current_level, str):
-            access_found = current_level
-            
-        # Determine access by traversing the permission JSON tree
-        for part in path_parts:
-            if isinstance(current_level, dict) and part in current_level:
-                current_level = current_level[part]
-                
-                # Update inheritance at each step if explicit access is defined
-                if isinstance(current_level, dict):
-                    if '_access' in current_level and current_level['_access'] != "inherit":
-                        access_found = current_level['_access']
-                elif isinstance(current_level, str):
-                    if current_level != "inherit":
-                        access_found = current_level
-            else:
-                # Path stops here implicitly, keep the last inherited 'access_found'
-                break
-
-        if access_found == "inherit":
-            access_found = "none"
-
-            
-        if required_access == "write" and access_found != "write":
-             await log_audit_event(
-                 user_id=current_user.id,
-                 user_name=current_user.username,
-                 action=f"{request.method} {request.url.path} (Manual check)",
-                 module=module,
-                 status=403,
-                 ip_address=request.client.host if request.client else None
-             )
-             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Write permission required")
-             
-        if required_access == "read" and access_found not in ["read", "write"]:
-             await log_audit_event(
-                 user_id=current_user.id,
-                 user_name=current_user.username,
-                 action=f"{request.method} {request.url.path} (Manual check)",
-                 module=module,
-                 status=403,
-                 ip_address=request.client.host if request.client else None
-             )
-             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Read permission required")
-             
-        # Success log
-        await log_audit_event(
-            user_id=current_user.id,
-            user_name=current_user.username,
-            action=f"{request.method} {request.url.path} (Manual check)",
-            module=module,
-            status=200,
-            ip_address=request.client.host if request.client else None
-        )
+        # Denials and changes are audited; successful reads are not (they were 2+ rows per request)
+        if not allowed or request.method in WRITE_METHODS:
+            await log_audit_event(
+                user_id=current_user.id,
+                user_name=current_user.username,
+                action=f"{request.method} {request.url.path}",
+                module=audit_module,
+                status=200 if allowed else 403,
+                ip_address=client_ip(request),
+            )
+        if not enabled:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Module is disabled")
+        if not allowed:
+            detail = "Write permission required" if required_access == "write" else "Read permission required"
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
         return current_user
     return permission_dependency
 
+
+def require_module_access(module: str):
+    """
+    Router-level dependency: GET/HEAD/OPTIONS need 'read', mutating methods need 'write'.
+    Use as APIRouter(dependencies=[Depends(require_module_access("portfolio.network_map"))]).
+    """
+    read_check = check_permission(module, "read")
+    write_check = check_permission(module, "write")
+
+    async def dependency(
+        request: Request,
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ):
+        check = write_check if request.method in WRITE_METHODS else read_check
+        return await check(request, current_user, db)
+
+    return dependency
+
+
+async def require_superuser(request: Request, current_user: User = Depends(get_current_user)):
+    if not is_superuser(current_user):
+        await log_audit_event(
+            user_id=current_user.id, user_name=current_user.username,
+            action=f"{request.method} {request.url.path}", module="superuser",
+            status=403, ip_address=client_ip(request),
+        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Creator can do this")
+    return current_user

@@ -140,9 +140,5 @@ async def _check_and_notify_domains():
 
 def check_all_domains_periodic():
     """Celery task wrapper for domain checking"""
-    loop = asyncio.get_event_loop()
-    if loop.is_closed():
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-    
-    loop.run_until_complete(_check_and_notify_domains())
+    from app.tasks.async_runner import run_async
+    run_async(_check_and_notify_domains())

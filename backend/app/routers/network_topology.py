@@ -1,5 +1,4 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
-from sqlalchemy.orm import Session
 from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List
@@ -12,6 +11,7 @@ from bs4 import BeautifulSoup
 import traceback
 
 from app.db.session import get_db
+from app.dependencies import require_module_access
 from app.models.company import Company
 from app.models.network_topology import NetworkTopology, NetworkDevice, NetworkLink, VlanColor
 from app.schemas.network_topology import (
@@ -21,7 +21,7 @@ from app.schemas.network_topology import (
     BulkUpdateDevicesRequest, BulkDeleteDevicesRequest, BulkCreateLinksRequest
 )
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_module_access("portfolio.network_map"))])
 
 @router.patch("/company/{company_id}/devices/bulk-update")
 async def bulk_update_devices(company_id: UUID, data: BulkUpdateDevicesRequest, db: AsyncSession = Depends(get_db)):
@@ -118,17 +118,6 @@ async def bulk_create_links(company_id: UUID, data: BulkCreateLinksRequest, db: 
     except Exception as e:
         await db.rollback()
         raise HTTPException(status_code=500, detail=str(e))
-
-@router.post("/company/{company_id}/upload_raw")
-async def upload_topology_raw(company_id: UUID, request: Request):
-    try:
-        body = await request.json()
-        print(f"Received body: {body}")
-        # Try to parse with Pydantic
-        data = ScannerUploadRequest(**body)
-        return {"status": "parsed ok"}
-    except Exception as e:
-        return {"error_type": str(type(e)), "error_msg": str(e)}
 
 @router.post("/company/{company_id}/upload", response_model=NetworkTopologyRead)
 async def upload_topology(company_id: UUID, data: ScannerUploadRequest, db: AsyncSession = Depends(get_db)):

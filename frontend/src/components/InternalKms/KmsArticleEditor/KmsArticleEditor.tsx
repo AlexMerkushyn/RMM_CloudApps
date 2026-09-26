@@ -1,23 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Box, Button, TextField, Typography, FormControlLabel, Checkbox, Chip, Stack } from '@mui/material';
-import ReactQuill from 'react-quill-new';
-import 'react-quill-new/dist/quill.snow.css';
 import { api } from '../../../api/client';
 import { useSnackbar } from 'notistack';
 import { KmsReadConfirmSelect } from './KmsReadConfirmSelect';
 import { PermissionGuard } from '../../PermissionGuard';
-
-const modules = {
-    toolbar: [
-        [{ 'header': [1, 2, 3, 4, 5, 6, false] }],
-        ['bold', 'italic', 'underline', 'strike', 'blockquote', 'code-block'],
-        [{ 'list': 'ordered' }, { 'list': 'bullet' }, { 'indent': '-1' }, { 'indent': '+1' }],
-        ['link', 'image', 'video'],
-        [{ 'color': [] }, { 'background': [] }],
-        [{ 'align': [] }],
-        ['clean']
-    ],
-};
+import { RichTextEditor } from '../../RichTextEditor/RichTextEditor';
+import { normalizeNbsp } from '../../../utils/articleHtml';
 
 interface Props {
     zone: 'personal' | 'general';
@@ -35,6 +23,8 @@ export function KmsArticleEditor({ zone, articleId, folderId, onSave, onCancel }
     const [requiresReadConf, setRequiresReadConf] = useState(false);
     const [assignees, setAssignees] = useState<string[]>([]);
     const [changeSummary, setChangeSummary] = useState('');
+    // The editor is uncontrolled: remount it once the article has been loaded
+    const [loadedVersion, setLoadedVersion] = useState(0);
     
     const { enqueueSnackbar } = useSnackbar();
 
@@ -49,6 +39,7 @@ export function KmsArticleEditor({ zone, articleId, folderId, onSave, onCancel }
             const data = await api.getKmsArticle(articleId!);
             setTitle(data.title);
             setContent(data.content || '');
+            setLoadedVersion(v => v + 1);
             setTags(data.tags || []);
             setRequiresReadConf(data.requires_read_confirmation);
             
@@ -83,7 +74,7 @@ export function KmsArticleEditor({ zone, articleId, folderId, onSave, onCancel }
 
         const payload = {
             title,
-            content,
+            content: normalizeNbsp(content),
             tags,
             folder_id: folderId,
             requires_read_confirmation: requiresReadConf,
@@ -135,15 +126,14 @@ export function KmsArticleEditor({ zone, articleId, folderId, onSave, onCancel }
                 />
             )}
 
-            <Box sx={{ border: '1px solid #ddd', borderRadius: 1, p: 1, minHeight: 300, display: 'flex', flexDirection: 'column' }}>
-                <ReactQuill 
-                    theme="snow" 
-                    value={content} 
-                    onChange={setContent} 
-                    modules={modules}
-                    style={{ flex: 1, display: 'flex', flexDirection: 'column' }}
-                />
-            </Box>
+            <RichTextEditor
+                key={`${articleId || 'new'}-${loadedVersion}`}
+                value={content}
+                onChange={setContent}
+                uploadImage={async file => (await api.uploadFile(file)).url}
+                onError={msg => enqueueSnackbar(msg, { variant: 'error' })}
+                minHeight={320}
+            />
 
             <Box>
                 <TextField
@@ -162,7 +152,7 @@ export function KmsArticleEditor({ zone, articleId, folderId, onSave, onCancel }
             </Box>
 
             {zone === 'general' && (
-                <PermissionGuard module="internal_kms">
+                <PermissionGuard module="kms.general">
                     <Box sx={{ p: 2, bgcolor: 'background.default', borderRadius: 1 }}>
                         <FormControlLabel
                             control={

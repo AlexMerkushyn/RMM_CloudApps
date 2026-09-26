@@ -4,7 +4,8 @@ import { Link, useLocation } from 'react-router-dom';
 import { GlobalSearch } from './GlobalSearch';
 import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
-import { checkPermission } from './PermissionGuard';
+import { checkPermission, checkAnyPermission, MANAGEMENT_KEYS } from './PermissionGuard';
+import { ChangePasswordDialog } from './ChangePasswordDialog';
 import AccountCircleIcon from '@mui/icons-material/AccountCircle';
 import AddIcon from '@mui/icons-material/Add';
 
@@ -12,7 +13,8 @@ import logo from '../assets/logo.png';
 
 export const Header = () => {
     const location = useLocation();
-    const { user, logout } = useAuth();
+    const { user, logout, logoutEverywhere } = useAuth();
+    const [passwordOpen, setPasswordOpen] = React.useState(false);
     const { isModuleEnabled } = useSettings();
     const hasPortfolioRead = checkPermission(user, 'portfolio', 'read');
     const showSearch = location.pathname.startsWith('/portfolio') && !!user && isModuleEnabled('portfolio') && hasPortfolioRead;
@@ -74,7 +76,7 @@ export const Header = () => {
 
                 {/* Navigation Buttons - Updated for Dark Header */}
                 <Box sx={{ flexGrow: 1, display: 'flex', gap: 1, alignItems: 'center' }}>
-                    {isModuleEnabled('open_ticket') && checkPermission(user, 'open_ticket', 'read') && (
+                    {isModuleEnabled('open_ticket') && checkPermission(user, 'tickets.submit', 'read') && (
                         <Button
                             component={Link}
                             to="/new-ticket"
@@ -95,7 +97,7 @@ export const Header = () => {
 
                     {user ? (
                         <>
-                            {checkPermission(user, 'management', 'read') && (
+                            {checkAnyPermission(user, MANAGEMENT_KEYS, 'read') && (
                                 <Button
                                     component={Link}
                                     to="/companies"
@@ -125,7 +127,7 @@ export const Header = () => {
                                     תיק לקוח
                                 </Button>
                             )}
-                            {checkPermission(user, 'users', 'read') && (
+                            {checkAnyPermission(user, ['users', 'users.groups', 'users.audit'], 'read') && (
                                 <Button
                                     component={Link}
                                     to="/users"
@@ -140,7 +142,7 @@ export const Header = () => {
                                     משתמשים
                                 </Button>
                             )}
-                            {user && isModuleEnabled('domain_tracking') && checkPermission(user, 'domain_tracking', 'read') && (
+                            {user && isModuleEnabled('domain_tracking') && checkPermission(user, 'domains', 'read') && (
                                 <Button
 
                                     component={Link}
@@ -196,8 +198,11 @@ export const Header = () => {
                                     מאגר ידע (KMS)
                                 </MenuItem>
                             )}
+                            <MenuItem onClick={() => { handleClose(); setPasswordOpen(true); }}>שינוי סיסמה</MenuItem>
+                            <MenuItem onClick={() => { handleClose(); logoutEverywhere(); }}>יציאה מכל המכשירים</MenuItem>
                             <MenuItem onClick={handleLogout}>יציאה</MenuItem>
                         </Menu>
+                        <ChangePasswordDialog open={passwordOpen} onClose={() => setPasswordOpen(false)} />
                     </Box>
                 ) : (
                     <Button

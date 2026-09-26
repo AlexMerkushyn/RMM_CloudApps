@@ -29,7 +29,7 @@ export function InternalKmsPage() {
                 <Typography variant="h5" sx={{ fontWeight: 'bold', mr: 2 }}>בסיס ידע פנימי</Typography>
                 <Tabs value={activeZone} onChange={handleZoneChange}>
                     <Tab label="אישי" value="personal" />
-                    <PermissionGuard module="internal_kms">
+                    <PermissionGuard module="kms.general">
                         <Tab label="כללי" value="general" />
                     </PermissionGuard>
                 </Tabs>
@@ -37,7 +37,7 @@ export function InternalKmsPage() {
 
             {/* Check if trying to view general without permission, fallback to personal */}
             {activeZone === 'general' ? (
-                <PermissionGuard module="internal_kms" fallback={
+                <PermissionGuard module="kms.general" fallback={
                     <Box p={3}><Typography color="error">אין לך הרשאה לאזור הכללי.</Typography></Box>
                 }>
                     <KmsLayout zone={activeZone} />

@@ -1,22 +1,8 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { api } from '../api/client';
+import { api, ModuleSettings } from '../api/client';
 import { useAuth } from './AuthContext';
 
-export interface ModuleSettings {
-    open_ticket: boolean;
-    domain_tracking: boolean;
-    internal_kms: boolean;
-    portfolio: {
-        enabled: boolean;
-        submodules: {
-            employees: boolean;
-            kb: boolean;
-            rmm: boolean;
-            network_map: boolean;
-            diagram: boolean;
-        }
-    }
-}
+export type { ModuleSettings };
 
 interface SettingsContextType {
     settings: ModuleSettings | null;
@@ -36,7 +22,6 @@ const defaultSettings: ModuleSettings = {
         submodules: {
             employees: true,
             kb: true,
-            rmm: true,
             network_map: true,
             diagram: true
         }
@@ -50,12 +35,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     const fetchSettings = async () => {
         try {
-            const data = await api.getBackupSettings();
-            if (data.module_settings) {
-                setSettings(data.module_settings);
-            } else {
-                setSettings(defaultSettings);
-            }
+            setSettings(await api.getModules());
         } catch (e) {
             console.error('[SettingsContext] Failed to fetch module settings:', e);
             setSettings(defaultSettings);
@@ -66,6 +46,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     useEffect(() => {
         if (user) {
+            setIsLoading(true);
             fetchSettings();
         } else {
             setSettings(null);
@@ -82,7 +63,6 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (path === 'portfolio') return settings.portfolio.enabled;
         if (path === 'employees') return settings.portfolio.enabled && settings.portfolio.submodules.employees;
         if (path === 'kb') return settings.portfolio.enabled && settings.portfolio.submodules.kb;
-        if (path === 'rmm') return settings.portfolio.enabled && settings.portfolio.submodules.rmm;
         if (path === 'network_map') return settings.portfolio.enabled && settings.portfolio.submodules.network_map;
         if (path === 'diagram') return settings.portfolio.enabled && settings.portfolio.submodules.diagram;
 

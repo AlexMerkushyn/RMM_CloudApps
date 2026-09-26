@@ -7,14 +7,17 @@ from app.models.company import Company
 from app.schemas.smtp import SmtpConfigCreate, SmtpConfigUpdate, SmtpConfigRead
 from app.core.security import encrypt_password
 from uuid import UUID
-import uuid
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, check_permission
 from app.models.user import User
 
 router = APIRouter(prefix="/companies", tags=["smtp"])
 
 @router.get("/{company_id}/smtp", response_model=SmtpConfigRead)
-async def get_company_smtp(company_id: UUID, db: AsyncSession = Depends(get_db)):
+async def get_company_smtp(
+    company_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(check_permission("system.smtp", "read")),
+):
     # Verify company exists
     if not await db.get(Company, company_id):
         raise HTTPException(status_code=404, detail="Company not found")
@@ -42,7 +45,7 @@ async def upsert_company_smtp(
     company_id: UUID, 
     config_in: SmtpConfigCreate | SmtpConfigUpdate, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("system.smtp", "write"))
 ):
     # Verify company exists
     if not await db.get(Company, company_id):
@@ -96,7 +99,8 @@ async def upsert_company_smtp(
 async def test_smtp(
     company_id: UUID, 
     config_in: SmtpConfigUpdate, 
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(check_permission("system.smtp", "write")),
 ):
     from app.services.email_service import EmailService
 
@@ -146,17 +150,16 @@ async def test_smtp(
 global_router = APIRouter(prefix="/smtp", tags=["smtp"])
 
 @global_router.get("/global", response_model=SmtpConfigRead)
-async def get_global_smtp(db: AsyncSession = Depends(get_db)):
+async def get_global_smtp(
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(check_permission("system.smtp", "read")),
+):
     result = await db.execute(select(SmtpConfig).where(SmtpConfig.company_id == None))
     smtp_config = result.scalars().first()
     
     if not smtp_config:
-        # Return empty default instead of 404 to allow easy creating
-        return SmtpConfigRead(
-            host="", port=587, username="", use_tls=True, sender_email="", recipients="", 
-            is_password_set=False,
-            id=uuid.uuid4(), company_id=None
-        )
+        # The UI falls back to an empty form on 404 (an empty placeholder failed EmailStr validation -> 500)
+        raise HTTPException(status_code=404, detail="Global SMTP config not set")
     
     return SmtpConfigRead(
         host=smtp_config.host,
@@ -173,7 +176,8 @@ async def get_global_smtp(db: AsyncSession = Depends(get_db)):
 @global_router.put("/global", response_model=SmtpConfigRead)
 async def upsert_global_smtp(
     config_in: SmtpConfigCreate | SmtpConfigUpdate, 
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(check_permission("system.smtp", "write")),
 ):
     result = await db.execute(select(SmtpConfig).where(SmtpConfig.company_id == None))
     smtp_config = result.scalars().first()
@@ -225,7 +229,8 @@ async def upsert_global_smtp(
 @global_router.post("/global/test")
 async def test_global_smtp(
     config_in: SmtpConfigUpdate, 
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(check_permission("system.smtp", "write")),
 ):
     from app.services.email_service import EmailService
 

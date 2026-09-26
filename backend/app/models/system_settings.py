@@ -27,7 +27,6 @@ class SystemSettings(Base):
             "submodules": {
                 "employees": True,
                 "kb": True,
-                "rmm": True,
                 "network_map": True,
                 "diagram": True
             }

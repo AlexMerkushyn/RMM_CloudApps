@@ -1,4 +1,4 @@
-# RMM CloudApps (v1.3.13)
+# RMM CloudApps (v2.0.0)
 
 Service Support Platform.
 

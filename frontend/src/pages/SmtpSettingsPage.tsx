@@ -11,7 +11,7 @@ export const SmtpSettingsPage = () => {
     const navigate = useNavigate();
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
-    const isAdmin = checkPermission(user, 'management', 'write');
+    const isAdmin = checkPermission(user, 'system.smtp', 'write');
 
     const [config, setConfig] = useState<Partial<SmtpConfig>>({
         host: '', port: 587, username: '', sender_email: '', recipients: '', use_tls: true, verify_certs: true, password: '' // password field for input

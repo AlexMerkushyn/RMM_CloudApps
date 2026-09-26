@@ -168,7 +168,7 @@ export function KmsSidebar({ zone, selectedFolderId, onSelectFolder, refreshTrig
             </Box>
 
             {zone === 'general' && (
-                <PermissionGuard module="internal_kms">
+                <PermissionGuard module="kms.general">
                     <Box sx={{ p: 2, borderTop: 1, borderColor: 'divider' }}>
                         <Button 
                             variant="outlined" 

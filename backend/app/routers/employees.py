@@ -11,13 +11,17 @@ from app.models.employee import Employee
 from app.models.company import Company
 from app.schemas.employee import EmployeeCreate, EmployeeRead, EmployeeUpdate, EmployeeBulkDelete
 from app.utils.excel_utils import parse_employee_excel, generate_employee_excel, generate_employee_csv
-from app.dependencies import get_current_user
+from app.dependencies import check_permission
 from app.models.user import User
 
 router = APIRouter(prefix="/companies/{company_id}/employees", tags=["employees"])
 
 @router.get("/", response_model=List[EmployeeRead])
-async def get_employees(company_id: UUID, db: AsyncSession = Depends(get_db)):
+async def get_employees(
+    company_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(check_permission("portfolio.employees", "read"))
+):
     # Verify company exists
     if not await db.get(Company, company_id):
         raise HTTPException(status_code=404, detail="Company not found")
@@ -30,7 +34,7 @@ async def create_employee(
     company_id: UUID, 
     employee: EmployeeCreate, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("portfolio.employees", "write"))
 ):
     if not await db.get(Company, company_id):
         raise HTTPException(status_code=404, detail="Company not found")
@@ -50,7 +54,7 @@ async def update_employee(
     employee_id: UUID, 
     employee_update: EmployeeUpdate, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("portfolio.employees", "write"))
 ):
     stmt = select(Employee).where(Employee.id == employee_id, Employee.company_id == company_id)
     result = await db.execute(stmt)
@@ -72,7 +76,7 @@ async def delete_employee(
     company_id: UUID, 
     employee_id: UUID, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("portfolio.employees", "write"))
 ):
     stmt = select(Employee).where(Employee.id == employee_id, Employee.company_id == company_id)
     result = await db.execute(stmt)
@@ -89,7 +93,7 @@ async def bulk_delete_employees(
     company_id: UUID,
     bulk_data: EmployeeBulkDelete,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("portfolio.employees", "write"))
 ):
     from sqlalchemy import delete
     stmt = delete(Employee).where(
@@ -104,7 +108,7 @@ async def import_employees(
     company_id: UUID,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("portfolio.employees", "write"))
 ):
     """Import employees from Excel file"""
     # Verify company exists
@@ -166,7 +170,8 @@ async def import_employees(
 async def export_employees(
     company_id: UUID,
     format: str = "excel",  # excel or csv
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(check_permission("portfolio.employees", "read"))
 ):
     """Export employees to Excel or CSV"""
     # Verify company exists

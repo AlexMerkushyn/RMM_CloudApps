@@ -12,7 +12,8 @@ async def log_audit_event(
     module=None,
     target_id=None,
     status=200,
-    ip_address=None
+    ip_address=None,
+    details=None
 ):
     """
     Asynchronously log an audit event to the database.
@@ -27,7 +28,8 @@ async def log_audit_event(
                 module=module,
                 target_id=target_id,
                 status=status,
-                ip_address=ip_address
+                ip_address=ip_address,
+                details=details
             )
             db.add(audit_entry)
             await db.commit()

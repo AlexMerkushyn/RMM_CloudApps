@@ -1,4 +1,4 @@
-import asyncio
+from app.tasks.async_runner import run_async
 from datetime import datetime, timedelta
 from sqlalchemy import delete
 from app.celery_app import celery_app
@@ -24,7 +24,7 @@ def auto_cleanup_audit_logs():
     logger.info("Starting automatic audit log cleanup (older than 6 months)...")
     try:
         # 6 months is approximately 180 days
-        deleted_count = asyncio.run(_cleanup_logs(180))
+        deleted_count = run_async(_cleanup_logs(180))
         logger.info(f"Automatic cleanup completed. Deleted {deleted_count} logs.")
         return deleted_count
     except Exception as e:

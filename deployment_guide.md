@@ -37,19 +37,29 @@ source venv/bin/activate
 # Установи зависимости
 pip install -r requirements.txt
 
+# Опционально: импорт .doc/.odt/.rtf/.xls/.ods в базу знаний конвертируется через LibreOffice
+sudo apt install -y libreoffice-writer-nogui libreoffice-calc-nogui
+# Опционально: OCR для сканов и PDF с повреждённым текстовым слоем (иврит + английский)
+sudo apt install -y tesseract-ocr tesseract-ocr-heb tesseract-ocr-eng
+
 # Настрой .env
 cp .env.example .env # Если есть пример, или создай новый
 # Обязательно укажи:
 # DATABASE_URL=postgresql+asyncpg://serviceuser:your_password@localhost/servicedesk
 # REDIS_URL=redis://localhost:6379/0
-# SECRET_KEY=сгенерируй_длинную_строку
+# SECRET_KEY=сгенерируй_длинную_строку   # минимум 32 символа, иначе API не стартует:
+#   python -c "import secrets; print(secrets.token_urlsafe(48))"
+# ENCRYPTION_KEY=ключ_Fernet             # для SMTP-паролей:
+#   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+# ACCESS_TOKEN_EXPIRE_MINUTES=720        # срок сессии, 12 часов
+# DEBUG и SQL_ECHO не включать на production
 ```
 
 ## 4. Сборка Frontend (Production Build)
 
 ```bash
 cd ../frontend
-npm install
+npm install --legacy-peer-deps
 npm run build
 # Это создаст папку 'dist', которую будет раздавать Nginx
 ```
@@ -69,14 +79,29 @@ server {
         try_files $uri $uri/ /index.html;
     }
 
+    # Вложения базы знаний до 600 МБ, импорт документов до 50 МБ (по умолчанию nginx принимает только 1 МБ)
+    client_max_body_size 600m;
+
     # Прокси для API
     location /api {
         proxy_pass http://localhost:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # Импорт PDF с OCR / конвертация LibreOffice могут идти несколько минут
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
     }
 
-    # Прокси для статических файлов (uploads)
+    # Вложения KB и KMS отдаются только через API с проверкой прав
+    location ^~ /static/attachments/ { return 404; }
+    location ^~ /static/kms_attachments/ { return 404; }
+
+    # Прокси для статических файлов (uploads: картинки в статьях)
     location /static {
         alias /path/to/serviceSupport/backend/data/uploads;
     }
@@ -126,17 +151,27 @@ User=your_user
 Group=your_user
 WorkingDirectory=/path/to/serviceSupport/backend
 Environment="PATH=/path/to/serviceSupport/backend/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-ExecStart=/path/to/serviceSupport/backend/venv/bin/celery -A app.worker worker --loglevel=info
+ExecStart=/path/to/serviceSupport/backend/venv/bin/celery -A app.celery_app worker --loglevel=info
 
 [Install]
 WantedBy=multi-user.target
 ```
 
+3. `servicedesk-beat.service` (планировщик Celery: автобэкап, очистка аудита и корзины KMS, проверка доменов). Файл такой же, как у Worker, но с командой
+   `ExecStart=/path/to/serviceSupport/backend/venv/bin/celery -A app.celery_app beat --loglevel=info`
+
+Во всех трёх юнитах рекомендуется `EnvironmentFile=/path/to/serviceSupport/backend/.env`.
+
+Перед первым запуском и после каждого обновления примени миграции:
+```bash
+cd /path/to/serviceSupport/backend && venv/bin/alembic upgrade head
+```
+
 Запусти службы:
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable servicedesk-api servicedesk-worker
-sudo systemctl start servicedesk-api servicedesk-worker
+sudo systemctl enable servicedesk-api servicedesk-worker servicedesk-beat
+sudo systemctl start servicedesk-api servicedesk-worker servicedesk-beat
 ```
 
 ## 8. Настройка SSL (HTTPS) с Let's Encrypt

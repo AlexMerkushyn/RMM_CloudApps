@@ -22,7 +22,7 @@ import DownloadIcon from '@mui/icons-material/Download';
 import FormatListBulletedIcon from '@mui/icons-material/FormatListBulleted';
 import AccountTreeIcon from '@mui/icons-material/AccountTree';
 import CloudUploadIcon from '@mui/icons-material/CloudUpload';
-import axios from 'axios';
+import { apiClient } from '../../api/client';
 import dagre from 'dagre';
 import { useSnackbar } from 'notistack';
 import { toPng, toSvg } from 'html-to-image';
@@ -176,7 +176,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
         if (!window.confirm(`Are you sure you want to delete ${selectedNodeIds.length} devices?`)) return;
 
         try {
-            await axios.post(`/api/topology/company/${companyId}/devices/bulk-delete`, {
+            await apiClient.post(`/topology/company/${companyId}/devices/bulk-delete`, {
                 device_ids: selectedNodeIds.map(id => parseInt(id))
             });
 
@@ -194,7 +194,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
         setLoading(true);
         setError(null);
         try {
-            const response = await axios.get(`/api/topology/company/${companyId}`);
+            const response = await apiClient.get(`/topology/company/${companyId}`);
             const data = response.data;
 
             if (!data || !data.devices) {
@@ -372,7 +372,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
 
         setLoading(true);
         try {
-            await axios.delete(`/api/topology/company/${companyId}/clear`);
+            await apiClient.delete(`/topology/company/${companyId}/clear`);
             enqueueSnackbar('Topology cleared successfully', { variant: 'success' });
             fetchTopology();
         } catch (error) {
@@ -396,7 +396,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
                 const formData = new FormData();
                 formData.append('file', file);
 
-                await axios.post(`/api/topology/company/${companyId}/upload_file`, formData, {
+                await apiClient.post(`/topology/company/${companyId}/upload_file`, formData, {
                     headers: { 'Content-Type': 'multipart/form-data' }
                 });
                 successCount++;
@@ -436,7 +436,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
 
             if (startNode && endNode) {
                 try {
-                    const response = await axios.post(`/api/topology/link?company_id=${companyId}`, {
+                    const response = await apiClient.post(`/topology/link?company_id=${companyId}`, {
                         source_ip: startNode.id,
                         target_ip: endNode.id,
                         link_type: 'physical'
@@ -466,7 +466,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
             for (const edge of edgesToDelete) {
                 if (edge.data?.dbId) {
                     try {
-                        await axios.delete(`/api/topology/link/${edge.data.dbId}`);
+                        await apiClient.delete(`/topology/link/${edge.data.dbId}`);
                         enqueueSnackbar('Link deleted', { variant: 'success' });
                     } catch (e) {
                         console.error('Failed to delete link', e);
@@ -493,7 +493,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
     const handleSaveEdge = async () => {
         if (!selectedEdge || !selectedEdge.data?.dbId) return;
         try {
-            await axios.patch(`/api/topology/link/${selectedEdge.data.dbId}`, {
+            await apiClient.patch(`/topology/link/${selectedEdge.data.dbId}`, {
                 link_type: editLinkType
             });
             enqueueSnackbar('Link updated', { variant: 'success' });
@@ -620,7 +620,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
             if (Object.keys(updatePayload).length === 0) return;
             setLoading(true);
 
-            await axios.patch(`/api/topology/company/${companyId}/devices/bulk-update`, {
+            await apiClient.patch(`/topology/company/${companyId}/devices/bulk-update`, {
                 device_ids: selectedNodeIds.map(id => parseInt(id)),
                 update_data: updatePayload
             });
@@ -650,7 +650,7 @@ const TopologyMap: React.FC<TopologyMapProps> = ({ companyId }) => {
     const onNodeDragStop = useCallback(
         async (event: React.MouseEvent, node: Node) => {
             try {
-                await axios.patch(`/api/topology/device/${node.id}`, {
+                await apiClient.patch(`/topology/device/${node.id}`, {
                     position_x: Math.round(node.position.x),
                     position_y: Math.round(node.position.y)
                 });

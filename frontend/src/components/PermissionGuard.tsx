@@ -2,59 +2,29 @@ import React from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { User } from '../api/client';
 
-export const checkPermission = (user: User | null, modulePath: string, requiredAccess: 'read' | 'write' | 'none'): boolean => {
+const RANK: Record<string, number> = { none: 0, read: 1, write: 2 };
+
+/**
+ * Whether the user has `requiredAccess` on a permission key from the backend catalog
+ * (GET /api/rbac/catalog, e.g. 'portfolio.kb'). A category prefix ('portfolio') matches if any
+ * key inside it does. The levels come precomputed from /api/auth/me — no inheritance logic here,
+ * so the UI always agrees with the backend (which enforces them anyway).
+ */
+export const checkPermission = (user: User | null, key: string, requiredAccess: 'read' | 'write' | 'none'): boolean => {
     if (!user) return false;
-    if (user.group?.name === 'Creator') {
-        // Superuser bypass: 'Creator' group always has full access to all modules,
-        // even if not explicitly defined in permissions.
-        return true;
-    }
-    
-    const permissions = user.group?.permissions || {};
-    const parts = modulePath.split('.');
-    let current: any = permissions;
-    let foundAccess = 'none';
-
-    // Get the base access level of the top-level module first
-    if (current && typeof current === 'object') {
-        const rootPart = parts[0];
-        if (rootPart in current) {
-            const rootModule = current[rootPart];
-            if (typeof rootModule === 'object') {
-                foundAccess = rootModule._access || 'none';
-            } else if (typeof rootModule === 'string') {
-                foundAccess = rootModule;
-            }
-            
-            // Now attempt to traverse deeper
-            current = rootModule;
-            for (let i = 1; i < parts.length; i++) {
-                const part = parts[i];
-                if (current && typeof current === 'object' && part in current) {
-                    current = current[part];
-                    if (typeof current === 'object') {
-                        // Only update if explicit access is defined (inherit parent otherwise)
-                        if (current._access) {
-                            foundAccess = current._access;
-                        }
-                    } else if (typeof current === 'string') {
-                        foundAccess = current;
-                    }
-                } else {
-                    // Logic: If the submodule key is not found, it implicitly INHERITS 
-                    // the foundAccess from its parent (last stored value).
-                    break;
-                }
-            }
-        }
-    }
-
-    if (requiredAccess === 'write' && foundAccess !== 'write') return false;
-    if (requiredAccess === 'read' && foundAccess !== 'read' && foundAccess !== 'write') return false;
-    if (requiredAccess === 'none' && foundAccess === 'none') return true;
-    
-    return true;
+    if (requiredAccess === 'none') return true;
+    if (user.is_superuser) return true;
+    const perms = user.permissions || {};
+    const need = RANK[requiredAccess];
+    if (key in perms) return RANK[perms[key]] >= need;
+    return Object.entries(perms).some(([k, level]) => k.startsWith(`${key}.`) && RANK[level] >= need);
 };
+
+export const checkAnyPermission = (user: User | null, keys: string[], requiredAccess: 'read' | 'write'): boolean =>
+    keys.some(k => checkPermission(user, k, requiredAccess));
+
+/** Keys that open the "ניהול" (management) area */
+export const MANAGEMENT_KEYS = ['companies', 'tickets.forms', 'system.smtp', 'system.modules', 'system.backup'];
 
 interface PermissionGuardProps {
     module: string;

@@ -3,55 +3,74 @@ import {
     Box, Typography, Paper, Button, Table, TableBody, TableCell,
     TableContainer, TableHead, TableRow, IconButton, Chip, Dialog,
     DialogTitle, DialogContent, DialogActions, TextField,
-    Select, MenuItem, FormControl, InputLabel, Alert, Switch, FormControlLabel
+    Select, MenuItem, FormControl, InputLabel, Alert, Switch, FormControlLabel, Tooltip
 } from '@mui/material';
 import DeleteIcon from '@mui/icons-material/Delete';
 import EditIcon from '@mui/icons-material/Edit';
 import AddIcon from '@mui/icons-material/Add';
-import { api, User, UserCreate, UserUpdate, UserGroup } from '../api/client';
+import KeyIcon from '@mui/icons-material/Key';
+import LogoutIcon from '@mui/icons-material/Logout';
+import HistoryIcon from '@mui/icons-material/History';
+import { api, User, UserGroup } from '../api/client';
 import { useSnackbar } from 'notistack';
 import RbacManagementModal from '../components/RbacManagementModal';
 import AuditLogModal from '../components/AuditLogModal';
 import { useAuth } from '../contexts/AuthContext';
-import HistoryIcon from '@mui/icons-material/History';
+import { checkPermission } from '../components/PermissionGuard';
+import { apiErrorText, PASSWORD_HINT, PASSWORD_MIN_LENGTH } from '../utils/passwords';
 
+const RANK: Record<string, number> = { none: 0, read: 1, write: 2 };
+
+interface FormState {
+    username: string;
+    email: string;
+    password: string;
+    full_name: string;
+    group_id: string;
+    is_active: boolean;
+    force_password_change: boolean;
+}
+
+const EMPTY_FORM: FormState = {
+    username: '', email: '', password: '', full_name: '', group_id: '', is_active: true, force_password_change: true,
+};
+
+/**
+ * Users administration. Mirrors the backend rules (app/routers/users.py): users:write manages
+ * accounts whose group does not exceed the admin's own permissions, never their own account;
+ * only Creator resets passwords. Everyone changes their own password from the header menu.
+ */
 export const UsersPage = () => {
     const [users, setUsers] = useState<User[]>([]);
     const [open, setOpen] = useState(false);
     const [editingUser, setEditingUser] = useState<User | null>(null);
+    const [resetUser, setResetUser] = useState<User | null>(null);
+    const [resetPassword, setResetPassword] = useState('');
     const { enqueueSnackbar } = useSnackbar();
     const { user: currentUser } = useAuth();
-    const isCurrentUserCreator = currentUser?.group?.name === 'Creator';
-    
-    // RBAC logic
+    const isSuperuser = !!currentUser?.is_superuser;
+    const canReadUsers = checkPermission(currentUser, 'users', 'read');
+    const canWriteUsers = checkPermission(currentUser, 'users', 'write');
+    const canGroups = checkPermission(currentUser, 'users.groups', 'read');
+    const canAudit = checkPermission(currentUser, 'users.audit', 'read');
+
     const [rbacOpen, setRbacOpen] = useState(false);
     const [auditOpen, setAuditOpen] = useState(false);
     const [groups, setGroups] = useState<UserGroup[]>([]);
-
-    // Form State
-    const [formData, setFormData] = useState<UserCreate>({
-        username: '',
-        email: '',
-        password: '',
-        full_name: '',
-        is_active: true,
-        force_password_change: false
-    });
+    const [formData, setFormData] = useState<FormState>(EMPTY_FORM);
 
     const fetchUsers = async () => {
+        if (!canReadUsers) return;
         try {
-            const data = await api.getUsers();
-            setUsers(data);
+            setUsers(await api.getUsers());
         } catch (error) {
-            console.error('Failed to fetch users', error);
-            enqueueSnackbar('Error loading users', { variant: 'error' });
+            enqueueSnackbar(apiErrorText(error, 'שגיאה בטעינת המשתמשים'), { variant: 'error' });
         }
     };
 
     const fetchGroups = async () => {
         try {
-            const data = await api.getGroups();
-            setGroups(data);
+            setGroups(await api.getGroups());
         } catch (error) {
             console.error('Failed to fetch groups', error);
         }
@@ -60,155 +79,202 @@ export const UsersPage = () => {
     useEffect(() => {
         fetchUsers();
         fetchGroups();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
-    const handleOpen = (user?: User) => {
-        if (user) {
-            setEditingUser(user);
+    /** Group grants nothing beyond the current user's permissions (Creator: any group) */
+    const groupWithinMine = (g?: UserGroup | null) => {
+        if (isSuperuser) return true;
+        if (!g || g.is_superuser) return false;
+        const mine = currentUser?.permissions || {};
+        return Object.entries(g.permissions).every(([k, lv]) => RANK[lv] <= RANK[mine[k] || 'none']);
+    };
+    const assignableGroups = groups.filter(g => groupWithinMine(g));
+
+    const canManage = (u: User) =>
+        canWriteUsers && (isSuperuser || (u.id !== currentUser?.id && groupWithinMine(u.group)));
+
+    const handleOpen = (u?: User) => {
+        if (u) {
+            setEditingUser(u);
             setFormData({
-                username: user.username,
-                email: user.email,
-                password: '', // Password empty on edit
-                full_name: user.full_name || '',
-                group_id: user.group_id || '',
-                is_active: user.is_active,
-                force_password_change: user.force_password_change
+                username: u.username, email: u.email, password: '', full_name: u.full_name || '',
+                group_id: u.group_id || '', is_active: u.is_active, force_password_change: u.force_password_change,
             });
         } else {
             setEditingUser(null);
-            setFormData({
-                username: '',
-                email: '',
-                password: '',
-                full_name: '',
-                group_id: '',
-                is_active: true,
-                force_password_change: false
-            });
+            setFormData(EMPTY_FORM);
         }
         setOpen(true);
     };
 
-    const handleClose = () => setOpen(false);
-
     const handleSubmit = async () => {
+        if (!formData.group_id) {
+            enqueueSnackbar('יש לבחור קבוצה', { variant: 'error' });
+            return;
+        }
         try {
             if (editingUser) {
-                const updateData: UserUpdate = {
+                await api.updateUser(editingUser.id, {
                     full_name: formData.full_name,
-                    group_id: formData.group_id === '' ? undefined : formData.group_id,
+                    email: formData.email,
+                    group_id: formData.group_id,
                     is_active: formData.is_active,
                     force_password_change: formData.force_password_change,
-                    // Only send password if provided
-                    ...(formData.password ? { password: formData.password } : {})
-                };
-                await api.updateUser(editingUser.id, updateData);
-                enqueueSnackbar('User updated', { variant: 'success' });
+                });
+                enqueueSnackbar('המשתמש עודכן', { variant: 'success' });
             } else {
-                await api.createUser(formData);
-                enqueueSnackbar('User created', { variant: 'success' });
+                if (formData.password.length < PASSWORD_MIN_LENGTH) {
+                    enqueueSnackbar(`הסיסמה הזמנית חייבת להכיל לפחות ${PASSWORD_MIN_LENGTH} תווים`, { variant: 'error' });
+                    return;
+                }
+                await api.createUser({
+                    username: formData.username, email: formData.email, password: formData.password,
+                    full_name: formData.full_name, group_id: formData.group_id,
+                });
+                enqueueSnackbar('המשתמש נוצר. בכניסה הראשונה יתבקש להחליף את הסיסמה', { variant: 'success' });
             }
-            handleClose();
+            setOpen(false);
             fetchUsers();
-        } catch (error: any) {
-            enqueueSnackbar(error.response?.data?.detail || 'Operation failed', { variant: 'error' });
+            fetchGroups();
+        } catch (error) {
+            enqueueSnackbar(apiErrorText(error, 'הפעולה נכשלה'), { variant: 'error' });
         }
     };
 
-    const handleDelete = async (id: string) => {
-        if (window.confirm('Are you sure you want to delete this user?')) {
-            try {
-                await api.deleteUser(id);
-                enqueueSnackbar('User deleted', { variant: 'success' });
-                fetchUsers();
-            } catch (error) {
-                enqueueSnackbar('Failed to delete user', { variant: 'error' });
-            }
+    const handleDelete = async (u: User) => {
+        if (!window.confirm(`למחוק את המשתמש ${u.username}? מומלץ להשבית במקום למחוק — ההיסטוריה נשמרת בכל מקרה.`)) return;
+        try {
+            await api.deleteUser(u.id);
+            enqueueSnackbar('המשתמש נמחק', { variant: 'success' });
+            fetchUsers();
+            fetchGroups();
+        } catch (error) {
+            enqueueSnackbar(apiErrorText(error, 'מחיקת המשתמש נכשלה'), { variant: 'error' });
         }
     };
+
+    const handleLogoutEverywhere = async (u: User) => {
+        if (!window.confirm(`לנתק את ${u.username} מכל המכשירים?`)) return;
+        try {
+            await api.logoutUserEverywhere(u.id);
+            enqueueSnackbar('כל החיבורים של המשתמש נותקו', { variant: 'success' });
+        } catch (error) {
+            enqueueSnackbar(apiErrorText(error, 'הפעולה נכשלה'), { variant: 'error' });
+        }
+    };
+
+    const handleReset = async () => {
+        if (!resetUser) return;
+        try {
+            await api.resetPassword(resetUser.id, resetPassword);
+            enqueueSnackbar(`הסיסמה של ${resetUser.username} אופסה. עליו להחליף אותה בכניסה הבאה`, { variant: 'success' });
+            setResetUser(null);
+            setResetPassword('');
+            fetchUsers();
+        } catch (error) {
+            enqueueSnackbar(apiErrorText(error, 'איפוס הסיסמה נכשל'), { variant: 'error' });
+        }
+    };
+
+    const editingSelf = !!editingUser && editingUser.id === currentUser?.id;
 
     return (
         <React.Fragment>
-            <Box display="flex" justifyContent="space-between" alignItems="center" mb={3}>
+            <Box display="flex" justifyContent="space-between" alignItems="center" mb={3} flexWrap="wrap" gap={1}>
                 <Typography variant="h4">ניהול משתמשים</Typography>
-                <Box>
-                    {(isCurrentUserCreator || currentUser?.group?.permissions?.users === 'write') && (
-                        <Button 
-                            variant="outlined" 
-                            color="info" 
-                            startIcon={<HistoryIcon />} 
-                            sx={{ mr: 2 }} 
-                            onClick={() => setAuditOpen(true)}
-                        >
+                <Box display="flex" gap={2}>
+                    {canAudit && (
+                        <Button variant="outlined" color="info" startIcon={<HistoryIcon />} onClick={() => setAuditOpen(true)}>
                             יומן ביקורת
                         </Button>
                     )}
-                    <Button variant="outlined" sx={{ mr: 2 }} onClick={() => setRbacOpen(true)}>
-                        ניהול קטגוריות
-                    </Button>
-                    <Button variant="contained" startIcon={<AddIcon />} onClick={() => handleOpen()}>
-                        הוסף משתמש
-                    </Button>
+                    {canGroups && (
+                        <Button variant="outlined" onClick={() => setRbacOpen(true)}>קבוצות והרשאות</Button>
+                    )}
+                    {canWriteUsers && (
+                        <Button variant="contained" startIcon={<AddIcon />} onClick={() => handleOpen()}>הוסף משתמש</Button>
+                    )}
                 </Box>
             </Box>
 
-            <TableContainer component={Paper}>
-                <Table>
-                    <TableHead>
-                        <TableRow>
-                            <TableCell>שם משתמש</TableCell>
-                            <TableCell>שם מלא</TableCell>
-                            <TableCell>אימייל</TableCell>
-                            <TableCell>קבוצת הרשאות</TableCell>
-                            <TableCell>סטטוס</TableCell>
-                            <TableCell>פעולות</TableCell>
-                        </TableRow>
-                    </TableHead>
-                    <TableBody>
-                        {users.map((user) => (
-                            <TableRow key={user.id}>
-                                <TableCell>{user.username}</TableCell>
-                                <TableCell>{user.full_name}</TableCell>
-                                <TableCell>{user.email}</TableCell>
-                                <TableCell>
-                                    <Chip
-                                        label={user.group ? user.group.name : "ללא קבוצה"}
-                                        color={user.group ? 'primary' : 'default'}
-                                        size="small"
-                                    />
-                                </TableCell>
-                                <TableCell>
-                                    <Chip
-                                        label={user.is_active ? 'פעיל' : 'לא פעיל'}
-                                        color={user.is_active ? 'success' : 'error'}
-                                        size="small"
-                                        variant="outlined"
-                                    />
-                                </TableCell>
-                                <TableCell>
-                                    {!(user.group?.name === 'Creator' && !isCurrentUserCreator) && (
-                                        <>
-                                            <IconButton onClick={() => handleOpen(user)}><EditIcon /></IconButton>
-                                            <IconButton onClick={() => handleDelete(user.id)} color="error"><DeleteIcon /></IconButton>
-                                        </>
-                                    )}
-                                </TableCell>
+            {canReadUsers ? (
+                <TableContainer component={Paper}>
+                    <Table>
+                        <TableHead>
+                            <TableRow>
+                                <TableCell>שם משתמש</TableCell>
+                                <TableCell>שם מלא</TableCell>
+                                <TableCell>אימייל</TableCell>
+                                <TableCell>קבוצה</TableCell>
+                                <TableCell>סטטוס</TableCell>
+                                <TableCell>פעולות</TableCell>
                             </TableRow>
-                        ))}
-                    </TableBody>
-                </Table>
-            </TableContainer>
+                        </TableHead>
+                        <TableBody>
+                            {users.map((u) => (
+                                <TableRow key={u.id}>
+                                    <TableCell>
+                                        {u.username}
+                                        {u.id === currentUser?.id && <Chip size="small" label="את/ה" sx={{ mr: 1 }} />}
+                                    </TableCell>
+                                    <TableCell>{u.full_name}</TableCell>
+                                    <TableCell>{u.email}</TableCell>
+                                    <TableCell>
+                                        <Chip label={u.group?.name || '—'} color={u.group?.is_superuser ? 'secondary' : 'primary'} size="small" />
+                                    </TableCell>
+                                    <TableCell>
+                                        <Box display="flex" gap={0.5} flexWrap="wrap">
+                                            <Chip
+                                                label={u.is_active ? 'פעיל' : 'לא פעיל'}
+                                                color={u.is_active ? 'success' : 'error'}
+                                                size="small"
+                                                variant="outlined"
+                                            />
+                                            {u.force_password_change && <Chip label="סיסמה זמנית" color="warning" size="small" variant="outlined" />}
+                                        </Box>
+                                    </TableCell>
+                                    <TableCell>
+                                        {canManage(u) && (
+                                            <>
+                                                <Tooltip title="עריכה"><IconButton onClick={() => handleOpen(u)}><EditIcon /></IconButton></Tooltip>
+                                                <Tooltip title="ניתוק מכל המכשירים">
+                                                    <IconButton onClick={() => handleLogoutEverywhere(u)}><LogoutIcon /></IconButton>
+                                                </Tooltip>
+                                            </>
+                                        )}
+                                        {isSuperuser && u.id !== currentUser?.id && (
+                                            <Tooltip title="איפוס סיסמה">
+                                                <IconButton color="warning" onClick={() => { setResetUser(u); setResetPassword(''); }}><KeyIcon /></IconButton>
+                                            </Tooltip>
+                                        )}
+                                        {canManage(u) && u.id !== currentUser?.id && (
+                                            <Tooltip title="מחיקה">
+                                                <IconButton onClick={() => handleDelete(u)} color="error"><DeleteIcon /></IconButton>
+                                            </Tooltip>
+                                        )}
+                                    </TableCell>
+                                </TableRow>
+                            ))}
+                        </TableBody>
+                    </Table>
+                </TableContainer>
+            ) : (
+                <Alert severity="info">אין לך הרשאה לצפות ברשימת המשתמשים.</Alert>
+            )}
 
-            <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth>
+            <Dialog open={open} onClose={() => setOpen(false)} maxWidth="sm" fullWidth>
                 <DialogTitle>{editingUser ? 'עריכת משתמש' : 'משתמש חדש'}</DialogTitle>
                 <DialogContent>
                     <Box display="flex" flexDirection="column" gap={2} mt={1}>
                         <TextField
                             label="שם משתמש"
                             value={formData.username}
-                            onChange={(e) => setFormData({ ...formData, username: e.target.value })}
-                            disabled={!!editingUser} // Cannot change username
+                            onChange={(e) => setFormData({ ...formData, username: e.target.value.toLowerCase() })}
+                            disabled={!!editingUser}
+                            helperText={editingUser ? undefined : 'אותיות לטיניות קטנות, ספרות, נקודה, מקף או קו תחתון'}
                             fullWidth
+                            inputProps={{ dir: 'ltr' }}
                         />
                         <TextField
                             label="שם מלא"
@@ -220,58 +286,106 @@ export const UsersPage = () => {
                             label="אימייל"
                             value={formData.email}
                             onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                            disabled={!!editingUser}
                             fullWidth
+                            inputProps={{ dir: 'ltr' }}
                         />
                         <FormControl fullWidth>
-                            <InputLabel>קבוצת הרשאות (RBAC)</InputLabel>
+                            <InputLabel>קבוצה</InputLabel>
                             <Select
                                 value={formData.group_id || ''}
-                                label="קבוצת הרשאות (RBAC)"
+                                label="קבוצה"
                                 onChange={(e) => setFormData({ ...formData, group_id: e.target.value as string })}
                             >
-                                <MenuItem value=""><em>ללא סיווג</em></MenuItem>
-                                {groups.filter(g => isCurrentUserCreator || g.name !== 'Creator').map((g) => (
+                                {assignableGroups.map((g) => (
                                     <MenuItem key={g.id} value={g.id}>{g.name}</MenuItem>
                                 ))}
                             </Select>
                         </FormControl>
+                        {!isSuperuser && (
+                            <Typography variant="caption" color="text.secondary">
+                                מוצגות רק קבוצות שהרשאותיהן אינן גבוהות משלך.
+                            </Typography>
+                        )}
+                        {!editingUser && (
+                            <TextField
+                                label="סיסמה זמנית"
+                                type="password"
+                                value={formData.password}
+                                onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                                helperText={`${PASSWORD_HINT}. המשתמש יחליף אותה בכניסה הראשונה`}
+                                fullWidth
+                                autoComplete="new-password"
+                            />
+                        )}
+                        {editingUser && (
+                            <>
+                                <FormControlLabel
+                                    control={
+                                        <Switch
+                                            checked={formData.is_active}
+                                            onChange={(e) => setFormData({ ...formData, is_active: e.target.checked })}
+                                            color="success"
+                                            disabled={editingSelf}
+                                        />
+                                    }
+                                    label={formData.is_active ? 'משתמש פעיל' : 'משתמש לא פעיל (כל החיבורים ינותקו)'}
+                                />
+                                <FormControlLabel
+                                    control={
+                                        <Switch
+                                            checked={formData.force_password_change}
+                                            onChange={(e) => setFormData({ ...formData, force_password_change: e.target.checked })}
+                                            color="warning"
+                                        />
+                                    }
+                                    label="דרוש החלפת סיסמה בכניסה הבאה"
+                                />
+                                <Alert severity="info">
+                                    {isSuperuser
+                                        ? 'לאיפוס סיסמה השתמשו בכפתור המפתח ברשימה.'
+                                        : 'רק Creator יכול לאפס סיסמה של משתמש אחר.'}
+                                </Alert>
+                            </>
+                        )}
+                    </Box>
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setOpen(false)}>ביטול</Button>
+                    <Button onClick={handleSubmit} variant="contained">שמור</Button>
+                </DialogActions>
+            </Dialog>
+
+            <Dialog open={!!resetUser} onClose={() => setResetUser(null)} maxWidth="xs" fullWidth>
+                <DialogTitle>איפוס סיסמה: {resetUser?.username}</DialogTitle>
+                <DialogContent>
+                    <Box display="flex" flexDirection="column" gap={2} mt={1}>
+                        <Alert severity="warning">
+                            המשתמש ינותק מכל המכשירים ויתבקש להחליף את הסיסמה הזמנית בכניסה הבאה.
+                        </Alert>
                         <TextField
-                            label={editingUser ? "סיסמה חדשה (השאר ריק כדי לא לשנות)" : "סיסמה"}
+                            label="סיסמה זמנית"
                             type="password"
-                            value={formData.password}
-                            onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                            value={resetPassword}
+                            onChange={(e) => setResetPassword(e.target.value)}
+                            helperText={PASSWORD_HINT}
                             fullWidth
-                        />
-                        <FormControlLabel
-                            control={
-                                <Switch
-                                    checked={formData.is_active}
-                                    onChange={(e) => setFormData({ ...formData, is_active: e.target.checked })}
-                                    color="success"
-                                />
-                            }
-                            label={formData.is_active ? "משתמש פעיל" : "משתמש לא פעיל"}
-                        />
-                        <FormControlLabel
-                            control={
-                                <Switch
-                                    checked={formData.force_password_change}
-                                    onChange={(e) => setFormData({ ...formData, force_password_change: e.target.checked })}
-                                    color="warning"
-                                />
-                            }
-                            label="דרוש החלפת סיסמה בכניסה הבאה"
+                            autoFocus
+                            autoComplete="new-password"
                         />
                     </Box>
                 </DialogContent>
                 <DialogActions>
-                    <Button onClick={handleClose}>ביטול</Button>
-                    <Button onClick={handleSubmit} variant="contained">שמור</Button>
+                    <Button onClick={() => setResetUser(null)}>ביטול</Button>
+                    <Button onClick={handleReset} variant="contained" color="warning" disabled={resetPassword.length < PASSWORD_MIN_LENGTH}>
+                        אפס סיסמה
+                    </Button>
                 </DialogActions>
             </Dialog>
-            <RbacManagementModal open={rbacOpen} onClose={() => { setRbacOpen(false); fetchGroups(); fetchUsers(); }} />
-            <AuditLogModal open={auditOpen} onClose={() => setAuditOpen(false)} />
+
+            {canGroups && (
+                <RbacManagementModal open={rbacOpen} onClose={() => { setRbacOpen(false); fetchGroups(); fetchUsers(); }} />
+            )}
+            {canAudit && <AuditLogModal open={auditOpen} onClose={() => setAuditOpen(false)} />}
         </React.Fragment>
     );
 };

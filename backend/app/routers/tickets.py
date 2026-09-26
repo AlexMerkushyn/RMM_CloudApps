@@ -8,6 +8,8 @@ from app.schemas.ticket import TicketCreate, TicketRead
 from app.services.schema_service import SchemaValidationService
 from app.services.notification_service import NotificationService
 from jsonschema import ValidationError
+from app.dependencies import check_permission
+from app.models.user import User
 
 router = APIRouter(prefix="/tickets", tags=["tickets"])
 
@@ -15,7 +17,8 @@ router = APIRouter(prefix="/tickets", tags=["tickets"])
 async def create_ticket(
     ticket_in: TicketCreate, 
     background_tasks: BackgroundTasks,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(check_permission("tickets.submit", "write"))
 ):
     # 1. Find the latest schema for this company and logic
     result = await db.execute(

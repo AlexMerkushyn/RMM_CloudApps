@@ -15,9 +15,15 @@ import {
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
 import { FolderBrowserDialog } from './FolderBrowserDialog';
+import { useAuth } from '../contexts/AuthContext';
+import { checkPermission } from './PermissionGuard';
 
 export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose: () => void }) => {
     const { enqueueSnackbar } = useSnackbar();
+    const { user } = useAuth();
+    // Restore replaces the whole database and the directory decides where the server writes: Creator only
+    const isSuperuser = !!user?.is_superuser;
+    const canWrite = checkPermission(user, 'system.backup', 'write');
 
     const [backupPath, setBackupPath] = useState('');
     const [autoBackupEnabled, setAutoBackupEnabled] = useState(false);
@@ -171,20 +177,20 @@ export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose:
                             fullWidth
                             size="small"
                             helperText="לדוגמה: /app/data/backups או נתיב רשת שמופה ב-Docker"
-                            disabled={loadingPath || !!activeTaskId}
+                            disabled={loadingPath || !!activeTaskId || !isSuperuser}
                         />
-                        <Tooltip title="עיון בתיקיות השרת">
+                        <Tooltip title={isSuperuser ? "עיון בתיקיות השרת" : "רק Creator יכול לשנות את נתיב הגיבוי"}>
                             <span>
                                 <IconButton
                                     onClick={() => setFolderBrowserOpen(true)}
-                                    disabled={loadingPath || !!activeTaskId}
+                                    disabled={loadingPath || !!activeTaskId || !isSuperuser}
                                     color="primary"
                                 >
                                     <FolderOpenIcon />
                                 </IconButton>
                             </span>
                         </Tooltip>
-                        <Button variant="outlined" onClick={handleSavePath} disabled={loadingPath || !!activeTaskId}>
+                        <Button variant="outlined" onClick={handleSavePath} disabled={loadingPath || !!activeTaskId || !canWrite}>
                             שמור הגדרות
                         </Button>
                     </Box>
@@ -246,7 +252,7 @@ export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose:
                         color="primary"
                         startIcon={activeTaskId && taskType === 'backup' ? <CircularProgress size={20} color="inherit" /> : <BackupIcon />}
                         onClick={handleCreateBackup}
-                        disabled={!!activeTaskId || loadingPath}
+                        disabled={!!activeTaskId || loadingPath || !canWrite}
                     >
                         צור גיבוי עכשיו
                     </Button>
@@ -255,7 +261,7 @@ export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose:
                 <Divider sx={{ my: 3 }} />
 
                 <Box mb={2}>
-                    <Typography variant="h6" gutterBottom>שחזור מגיבוי</Typography>
+                    <Typography variant="h6" gutterBottom>{isSuperuser ? 'שחזור מגיבוי' : 'גיבויים קיימים'}</Typography>
                     {activeTaskId && taskType === 'restore' && (
                         <Alert severity="warning" sx={{ mb: 2 }}>
                             מבצע שחזור, אנא המתן... לא לרענן את העמוד.
@@ -289,21 +295,23 @@ export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose:
                                             <TableCell>{formatSize(b.size)}</TableCell>
                                             <TableCell>
                                                 <Box display="flex" gap={1}>
-                                                    <Button
-                                                        size="small"
-                                                        color="primary"
-                                                        variant="outlined"
-                                                        startIcon={<RestoreIcon />}
-                                                        onClick={() => handleRestore(b.filename)}
-                                                        disabled={!!activeTaskId}
-                                                    >
-                                                        שחזור
-                                                    </Button>
+                                                    {isSuperuser && (
+                                                        <Button
+                                                            size="small"
+                                                            color="primary"
+                                                            variant="outlined"
+                                                            startIcon={<RestoreIcon />}
+                                                            onClick={() => handleRestore(b.filename)}
+                                                            disabled={!!activeTaskId}
+                                                        >
+                                                            שחזור
+                                                        </Button>
+                                                    )}
                                                     <IconButton
                                                         size="small"
                                                         color="error"
                                                         onClick={() => handleDelete(b.filename)}
-                                                        disabled={!!activeTaskId}
+                                                        disabled={!!activeTaskId || !canWrite}
                                                     >
                                                         <DeleteIcon />
                                                     </IconButton>

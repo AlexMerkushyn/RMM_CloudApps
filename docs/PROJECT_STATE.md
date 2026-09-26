@@ -1,0 +1,545 @@
+# Service Support / RMM CloudApps: фактическое состояние проекта
+
+> Документ описывает то, что **реально реализовано в коде** (ветка `beta`, версия v2.0.0). Последнее обновление: 2026-09-26.
+> **Правило:** любое изменение кода сопровождается обновлением этого файла и записью в `CHANGELOG.md`. Первоначальные планы и ТЗ (`rrr.md.txt`, `CHANGELOG.md`) расходятся с кодом; при конфликте источником истины считается этот документ и сам код.
+> Ссылки вида `file:line` даны относительно корня репозитория `serviceSupport/`.
+
+---
+
+## 1. Что это за продукт
+
+Внутренний портал MSP-компании (cloudapps) для техподдержки клиентов. Интерфейс на иврите (RTL). Состав:
+
+| Модуль | Назначение | Флаг в `module_settings` | RBAC-ключ |
+|---|---|---|---|
+| Открытие заявки | Форма тикета по JSON-схеме компании, письмо и выгрузка в Excel | `open_ticket` | `tickets.submit`; конструктор форм — `tickets.forms` |
+| Управление (ניהול) | Компании, SMTP, бэкапы, модули | — | `companies`, `system.smtp`, `system.backup`, `system.modules` |
+| Пользователи | Пользователи, группы, журнал аудита | — | `users`, `users.groups`, `users.audit` |
+| Портфель клиента (תיק לקוח) | Карточка компании, заметки, сотрудники, KB, сетевая карта, инфраструктурные диаграммы | `portfolio.enabled` + `portfolio.submodules.*` | `portfolio.home/notes/employees/kb/network_map/diagram` |
+| Мониторинг доменов | Отслеживание сроков SSL и WHOIS, email-уведомления | `domain_tracking` | `domains` |
+| Внутренняя KMS | Личная (любой пользователь, только свои) и общая база техников | `internal_kms` | `kms.general` (общая зона) |
+
+> **RMM-модуль удалён целиком 2026-09-26** (агент, backend, UI, таблицы, CA). См. CHANGELOG. Название репозитория и продукта «RMM CloudApps» сохранилось исторически.
+
+---
+
+## 2. Стек и структура репозитория
+
+```
+serviceSupport/
+├── backend/            FastAPI + async SQLAlchemy 2 + asyncpg + PostgreSQL + Celery/Redis
+│   ├── app/
+│   │   ├── main.py             сборка приложения, CORS, security headers, `/static` без папок вложений, монтирование роутеров
+│   │   ├── core/               config (pydantic-settings), security (JWT/argon2/Fernet), permissions (каталог прав), passwords (политика), sessions (отзыв токенов, блокировка входа), limiter (slowapi)
+│   │   ├── db/session.py       async engine (echo=True!) и get_db
+│   │   ├── dependencies.py     get_current_user, check_permission(module, level), check_kms_enabled
+│   │   ├── models/             ORM-модели (~27 таблиц)
+│   │   ├── schemas/            Pydantic-схемы
+│   │   ├── routers/            23 роутера (см. §5)
+│   │   ├── services/           email, excel, schema, ssl/whois checkers, notification
+│   │   ├── utils/              kb_html (санитизация статей), kb_import + kb_pdf + kb_ocr (импорт документов), knowledge_utils (экспорт), excel_utils, audit_logger
+│   │   ├── tasks/              Celery-задачи: backup, domain, audit, kms + async_runner.run_async
+│   │   ├── assets/fonts/       DejaVu Sans (иврит) для PDF-экспорта
+│   │   ├── celery_app.py       Celery + ЕДИНСТВЕННОЕ место beat_schedule (см. §8)
+│   │   └── worker.py           Celery-задача check_all_domains_periodic
+│   ├── alembic/versions/       38 миграций, одна линейная цепочка, head = e9e815634f18
+│   ├── tests/                  2 файла, фактически smoke-тесты
+│   ├── scripts/ + *.py в корне  разовые debug- и seed-скрипты (мусор, см. §11)
+│   └── data/{uploads,backups,exports}
+├── frontend/           React 19 + TS 5.9 + Vite 6 + MUI 7, RTL через stylis-plugin-rtl
+│   └── src/{pages,components,api/client.ts,contexts,store,theme,utils,types}
+├── .github/workflows/deploy.yml   self-hosted runner: `cd /opt/servicedesk && bash update.sh` (update.sh в репо нет)
+└── deployment_guide.md, README.md, CHANGELOG.md (устарел, последняя запись 1.2.0)
+```
+
+**Объём:** backend ~8k строк Python, фронтенд ~13.7k строк TS/TSX.
+
+### Ключевые зависимости
+- **Backend** (`backend/requirements.txt`): fastapi 0.115.6, sqlalchemy 2.0.36, asyncpg, alembic 1.14, pydantic 2.10, celery 5.4, redis 5.2, python-jose, passlib[argon2], cryptography, openpyxl, jsonschema, python-docx, xhtml2pdf, mammoth, pypdf, bs4, lxml, arabic-reshaper, python-bidi, python-whois.
+  - Также: bleach + tinycss2, slowapi, requests, pdfplumber/pdfminer.six/pypdfium2/pillow (импорт PDF). Dev: `requirements-dev.txt` (pytest, pyflakes).
+  - Опционально на сервере: LibreOffice (`libreoffice-writer-nogui`, `libreoffice-calc-nogui`) для импорта `.doc/.odt/.rtf/.xls/.ods`; Tesseract (`tesseract-ocr tesseract-ocr-heb`) для OCR сканов и PDF с повреждённым текстовым слоем. Без них соответствующие страницы импортируются картинкой с предупреждением.
+- **Frontend**: MUI 7 (+x-data-grid 8, x-date-pickers 8), react-router 7, axios, **TipTap 3** (`@tiptap/*`, ProseMirror; редактор статей), lowlight + highlight.js (подсветка кода), dompurify, react-diff-viewer, @xyflow/react 12 + dagre, html-to-image, @dnd-kit, @rjsf 6 + ginkgo form-builder, notistack, framer-motion. Dev: vitest + happy-dom (unit), playwright-core 1.47 (e2e, совместим с Node 18). Quill, react-quill-new и quill-better-table удалены 2026-09-26.
+  - `npm install` требует `--legacy-peer-deps` (react-diff-viewer 3 объявляет peer React ≤18).
+  - ⚠ `zustand` и `@emotion/cache` импортируются, но не объявлены в `package.json` (приходят транзитивно).
+
+---
+
+## 3. Окружения и запуск
+
+### Текущая машина (dev-хост, 10.0.0.12)
+Работает из `/home/alex/Project/serviceSupport` под пользователем `alex`:
+- systemd: `servicedesk-api` (uvicorn `127.0.0.1:8000`, **1 воркер**), `servicedesk-worker` (`celery -A app.celery_app worker`), `servicedesk-beat` (`celery -A app.celery_app beat`). Все читают `EnvironmentFile=backend/.env`.
+- nginx (`/etc/nginx/sites-enabled/servicedesk`, `server_name localhost getupway.com`):
+  - `/` отдаёт `frontend/dist`;
+  - `/api` проксирует на `:8000` с заголовками Upgrade/Connection, поэтому WebSocket работает;
+  - `/static` раздаётся как `alias backend/data/uploads`.
+  - `client_max_body_size 600m`: вложения KB до 600 МБ, импорт до 50 МБ. Раньше действовал дефолт nginx в 1 МБ, и импорт PDF больше 1 МБ падал с 413 ещё до API. Тот же лимит молча ломал крупные вложения и картинки.
+  - `proxy_read_timeout` и `proxy_send_timeout` — 300 с, потому что импорт с OCR или LibreOffice бывает долгим.
+  - Резервная копия прежнего конфига: `/etc/nginx/servicedesk.bak-20260926`.
+- PostgreSQL `127.0.0.1:5432` и Redis `127.0.0.1:6379`. TimescaleDB больше не нужен: старая миграция RMM создаёт hypertable, только если расширение установлено.
+- Состояние БД: `alembic current` = `e9e815634f18 (head)`.
+- LibreOffice (`/usr/bin/soffice`) и Tesseract 5.3 с `heb`/`eng` установлены, так что импорт `.doc/.odt/.rtf/.xls` и OCR на этой машине работают.
+- `sudo` требует пароль, поэтому перезапуск systemd-сервисов делает пользователь. Для проверок агент может поднять второй uvicorn на `:8010` из того же кода.
+
+### Production
+Отдельный сервер `/opt/servicedesk`. Деплой идёт через GitHub Actions: push в `main` запускает self-hosted runner, тот выполняет `update.sh`. Сам скрипт в репозитории отсутствует. Лог деплоя: `/var/log/servicedesk/deploy.log`. Домен в коде: `getupway.com`.
+
+### Git
+- Remote: `github.com/AlexMerkushyn/RMM_CloudApps`.
+- Ветки `main` и `beta`. `beta` опережает `origin/main` на один коммит (удаление Docker-файлов).
+- Теги v0.5 … v1.3.13, v2.0.0 (2026-09-26: удаление RMM, новый редактор и импорт KB, переработка RBAC).
+- Remote переведён на URL без токена (2026-09-26). Ранее вшитый токен `ghp_…` **должен быть отозван на GitHub** (пользователь). Для push нужен credential helper или `gh auth`.
+
+### Локальная разработка
+```bash
+# backend
+cd backend && source venv/bin/activate
+uvicorn app.main:app --reload --port 8000          # API docs: /api/docs
+celery -A app.celery_app worker -l info
+celery -A app.celery_app beat -l info
+alembic upgrade head
+
+# frontend
+cd frontend && npm install
+npm run dev        # :3000, прокси /api и /static → 127.0.0.1:8000 (ws-прокси не включён)
+npm run build      # tsc -b && vite build → dist/ (раздаётся nginx)
+npm run lint       # около 350 старых проблем (no-explicit-any, unused-vars, …); новые файлы чистые
+API_TARGET=http://127.0.0.1:8010 PORT=3010 npm run dev   # dev-сервер против второго (тестового) backend
+npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без ошибок (strict: false)
+```
+
+### Переменные окружения (`backend/.env`)
+`DATABASE_URL` (postgresql+asyncpg://…), `REDIS_URL`, `SECRET_KEY`, `ENCRYPTION_KEY` (Fernet, для SMTP-паролей), `ACCESS_TOKEN_EXPIRE_MINUTES` (по умолчанию 720 = 12 часов; на этом хосте 720), `DEBUG` (по умолчанию false: трейсбеки клиенту не уходят), `SQL_ECHO` (по умолчанию false), `POSTGRES_USER/PASSWORD/DB` (обязательны в `Settings`).
+- **API не стартует**, если `SECRET_KEY` не задан, равен `default_secret` или короче 32 символов (`app/main.py`).
+- `ENCRYPTION_KEY` обязан быть валидным ключом Fernet (`Fernet.generate_key()`), иначе сохранение SMTP-пароля падает. 2026-09-26 ключ скопирован в `backend/.env` из корневого `.env` (раньше его не было, и шифрование падало). **Проверить на production.**
+- ⚠ При отсутствии `DATABASE_URL` приложение молча переключается на SQLite `test.db`.
+- ⚠ `alembic.ini` содержит захардкоженный `postgres:postgres@localhost`.
+
+---
+
+## 4. Аутентификация и авторизация
+
+Переработано 2026-09-26: аудит — `docs/RBAC_AUDIT.md`, решения и план — `docs/RBAC_REWORK_PLAN.md` (выполнен).
+
+### Аутентификация и сессии
+- `POST /api/auth/token` (OAuth2 password form): имя пользователя без учёта регистра; лимит 5/мин с IP (slowapi; реальный IP приходит от nginx через `X-Forwarded-For`, uvicorn ему доверяет по умолчанию для 127.0.0.1).
+  - Блокировка учётной записи: 10 неудачных входов за 15 минут → вход закрыт на 15 минут (429), счётчики в Redis (`app/core/sessions.py`). Сбрасывается успешным входом и сбросом пароля Creator.
+  - Неактивный пользователь получает тот же ответ, что и при неверном пароле. Все входы, неудачи и блокировки пишутся в аудит.
+- JWT HS256: `sub` = id пользователя, `ver` = `users.token_version`, `jti`, срок 12 часов. `get_current_user` (`app/dependencies.py`) отклоняет токен, если пользователь неактивен, `ver` не совпадает или `jti` отозван.
+  - `token_version` увеличивается при смене и сбросе пароля, деактивации, «выйти на всех устройствах» (`/auth/logout-all`, `/users/{id}/logout-all`) — все старые токены сразу перестают работать.
+  - `POST /api/auth/logout` отзывает текущий токен (`revoked_jti:*` в Redis до истечения срока). Если Redis недоступен, отзыв и блокировка не работают (пишется ошибка в лог), `token_version` и лимит по IP действуют.
+- `GET /api/auth/me`: пользователь, группа, `is_superuser` и `permissions` — эффективные права `{ключ: уровень}`, посчитанные backend.
+- Frontend (`contexts/AuthContext.tsx`): токен в `localStorage['token']`; интерсептор 401 чистит сессию и уводит на `/login`; `logout` вызывает API; после смены пароля новый токен ставится через `applyToken`.
+- Токены старого формата (sub=username) после выката недействительны: всем нужно войти заново.
+
+### Пароли
+- Политика (`app/core/passwords.py`, дублирована подсказкой во frontend `utils/passwords.ts`): 10–128 символов, без пробелов по краям, не содержит имя пользователя, не из списка частых, минимум 4 разных символа. Применяется при создании, смене и сбросе.
+- **Свой пароль** меняет любой пользователь: `POST /api/users/change-password` (нужен старый пароль; ответ содержит новый токен, остальные сессии завершаются). В UI: меню пользователя → «שינוי סיסמה».
+- **Чужой пароль** меняет только Creator: `POST /api/users/{id}/reset-password` → временный пароль, `force_password_change=True`, все сессии пользователя завершаются. В `PUT /users/{id}` поля пароля нет.
+- Новый пользователь (создаёт `users:write` или Creator) получает временный пароль и обязан сменить его при первом входе (`ChangePasswordDialog forced`).
+- Первый Creator на новой установке или восстановление доступа: `venv/bin/python -m scripts.create_superuser <username> <email>` (пароль спрашивается интерактивно). Старые `seed_*.py` с паролями в коде удалены.
+
+### Модель прав
+- **Каталог** `backend/app/core/permissions.py` — единственный источник ключей. Frontend получает его через `GET /api/rbac/catalog` и строит по нему редактор групп. Ключи:
+
+| Категория | Ключ | Уровни |
+|---|---|---|
+| Компании | `companies` | none/read/write |
+| Портфель клиента | `portfolio.home`, `portfolio.employees`, `portfolio.kb`, `portfolio.notes`, `portfolio.network_map`, `portfolio.diagram` | none/read/write |
+| Заявки | `tickets.submit` (read — форма, write — отправка), `tickets.forms` | `tickets.forms`: none/write |
+| Домены | `domains` | none/read/write |
+| KMS | `kms.general` (общая зона) | none/read/write |
+| Пользователи | `users`, `users.groups`, `users.audit` | `users.audit`: none/read |
+| Система | `system.smtp`, `system.modules`, `system.backup` | `system.modules`: none/write |
+
+- `user_groups.permissions` — плоский JSON `{ключ: уровень}`, проверяется по каталогу (неизвестный ключ или уровень → 422). `inherit` и дерево больше не используются; старое дерево сохранено в `legacy_permissions` (миграция `f1a2b3c4d5e6`).
+- `write` включает `read`. Отсутствующий ключ = `none`.
+- **Суперпользователь**: группа с `is_superuser=true` (Creator). Флаг ставит только миграция; проверка — `is_superuser(user)`, по имени группы больше ничего не решается. Creator проходит все проверки прав (флаги модулей действуют и на него).
+- **Только Creator**: восстановление и обзор бэкапов (`/backup/restore`, `/backup/explore`), смена `backup_path`, сброс чужих паролей, очистка аудита, назначение группы Creator, правка системных групп.
+- Системные группы: `Creator` (superuser) и `ללא הרשאות` (все `none`; в неё попали пользователи без группы). `users.group_id` NOT NULL.
+- Кеш прав в Redis убран: группа загружается вместе с пользователем.
+
+### Правила против повышения прав (backend, `routers/users.py`, `routers/rbac.py`)
+- Не-Creator не редактирует и не удаляет **себя** через управление пользователями и не редактирует **свою группу**.
+- Назначать группу и управлять пользователем можно, только если права группы **не превышают собственные** по каждому ключу (`exceeding_keys`).
+- Создавать/менять группы можно только с правами не выше собственных; системные группы — только Creator; `is_system`/`is_superuser` клиент не задаёт.
+- Нельзя удалить, деактивировать или перевести в другую группу последнего активного Creator; никто не удаляет и не деактивирует себя.
+- Удалить группу с пользователями нельзя. Удаление пользователя не ломается на истории: FK из `audit_logs`, `company_notes`, `article_attachments` — `ON DELETE SET NULL`.
+- Все изменения пользователей и групп пишутся в аудит с `details` (до/после).
+
+### Где проверяется
+- **Только зависимости FastAPI** (`app/dependencies.py`): `get_current_user`, `check_permission(key, level)`, `check_any_permission([keys], level)`, `require_module_access(key)` (уровень роутера: GET → read, остальное → write), `require_superuser`, `user_can(user, key, level)` для логики внутри эндпоинтов. Ключ проверяется при импорте: опечатка роняет старт, а не молча запрещает.
+- `RBACMiddleware` **удалён**: он был fail-open и из-за префиксов URL ломал доступ (форма заявки, список групп, карточка компании).
+- **Тест `tests/test_rbac_inventory.py`** проходит по всем маршрутам и падает, если у маршрута нет зависимости авторизации (публичны только `POST /api/auth/token` и `GET /`).
+- Флаги модулей проверяются в `check_permission` для ключей с модулем (`employees`, `kb`, `network_map`, `diagram`, `open_ticket`, `domain_tracking`, `internal_kms`): выключенный модуль → 403 «Module is disabled», KMS-роутер → 503.
+- Аудит пишется для отказов (403) и изменений (POST/PUT/PATCH/DELETE); успешные чтения не пишутся.
+- Особые случаи: `GET /companies` и `/companies/{id}` доступны любому ключу, работающему с компаниями (`COMPANY_READERS` в `routers/companies.py`); `PUT /companies/{id}` без `companies:write` разрешает менять только `portfolio_data` (`portfolio.home:write`) и `employee_settings` (`portfolio.employees:write`). `POST /upload` — `portfolio.kb:write` или включённый KMS (личная зона). Личная зона KMS доступна любому пользователю, только свои объекты; вложения KMS скачиваются с проверкой зоны и владельца.
+- Вложения KB и KMS (`data/uploads/attachments`, `kms_attachments`) не отдаются через `/static` в FastAPI (`PublicUploads` в `main.py`). **В nginx закрытие этих путей нужно добавить** (см. §10, P0) — пока nginx раздаёт их без входа.
+
+**Frontend:** `checkPermission(user, key, level)` / `checkAnyPermission` в `components/PermissionGuard.tsx` читают `user.permissions` из `/auth/me` (префикс категории, например `portfolio`, совпадает с любым ключом внутри). Роуты в `App.tsx` защищены `RequireAuth permission=… module=…` (прямой переход — экран «אין הרשאה»); `/` ведёт в первый доступный раздел (`HomeRedirect`). Редактор групп — `RbacManagementModal` (строится из каталога, недоступные уровни заблокированы). Пользователи — `UsersPage` (кнопки по правам, сброс пароля и ключ только у Creator).
+
+### Включение и выключение модулей
+Флаги в `system_settings.module_settings` (JSONB, строка id=1). Читаются любым вошедшим пользователем через `GET /api/system/modules`, меняются `PUT /api/system/modules` (право `system.modules`, с аудитом). `/backup/settings` модули больше не меняет. UI — `ModuleManagementModal`, контекст `SettingsContext`.
+
+---
+
+## 5. Backend: модули и API
+
+Все роутеры смонтированы с префиксом `/api`. Для краткости ниже «auth» означает `get_current_user`, «perm(x)» — `check_permission`, «**нет**» — эндпоинт без авторизации.
+
+### 5.1 Компании: `routers/companies.py`, таблица `companies`
+- Поля: `name`, уникальный `slug`, `parent_id` (иерархия, SET NULL), `employee_settings` JSONB (метки и скрытые поля сотрудников), `portfolio_data` JSONB (карточка компании), `is_active`.
+- `GET /companies/`, `GET /companies/{id}` — `check_any_permission(["management","portfolio","open_ticket"], "read")`.
+- `POST`, `PUT`, `DELETE`, `POST /companies/import-excel` (заголовки на иврите и английском) — perm(`management`, write). Правка `portfolio_data` из CompanyHome тоже идёт через `PUT /companies/{id}`, поэтому требует `management:write`.
+
+### 5.2 Заметки компании: `company_notes.py`, таблица `company_notes`
+Стикеры в стиле Google Keep: title, content, color, x/y. CRUD по `/companies/{id}/notes`, защита — auth.
+
+### 5.3 Сотрудники: `employees.py`, таблица `employees`
+- Стандартные поля, `extra_data` JSONB для кастомных колонок, `terminated_date`.
+- Эндпоинты `/companies/{id}/employees/`: CRUD, `bulk-delete/`, `import` (Excel с алиасами заголовков), `export?format=excel|csv` (уволенные подсвечиваются).
+- Защита: GET и export требуют perm(`portfolio.employees`, read), остальные эндпоинты — write.
+- ⚠ Формат `.xls` принимается, но openpyxl его не читает.
+
+### 5.4 База знаний компании (KB): `knowledge.py`, `article_attachments.py`
+- Таблицы: `knowledge_articles` (HTML content, tags, is_pinned, order, `search_vector` поддерживается триггером), `kb_folders` (дерево), `kb_article_relations` (связанные статьи), `article_versions`, `article_attachments`.
+- Защита: perm(`portfolio.kb`).
+- Функции:
+  - дерево папок и статей, reorder и pin;
+  - версии: снапшот при каждом PUT, просмотр, восстановление;
+  - связанные статьи;
+  - FTS-поиск `GET /search?q=` (по всем компаниям, без фильтра по компании);
+  - превью `GET /articles/{id}/preview`;
+  - загрузка картинок `POST /upload` в `data/uploads`, отдаются через `/static`;
+  - вложения до 600 МБ в `data/uploads/attachments/`.
+- Экспорт одной статьи в docx (python-docx) или pdf (xhtml2pdf + arabic_reshaper + bidi, встроенный шрифт `backend/app/assets/fonts/DejaVuSans*.ttf`), пакетный экспорт в ZIP.
+
+#### Хранение HTML статьи: `backend/app/utils/kb_html.py`
+`prepare_article_html()` — единая точка для create, update и import в KB и KMS:
+1. `data:image/*` (вставленные в редактор скриншоты) сохраняются в `data/uploads/pasted_*.ext`, в HTML остаётся ссылка `/static/...`. Раньше bleach просто вырезал `src`.
+2. bleach с `CSSSanitizer`: inline-стили (цвет, размер, фон, рамки) сохраняются, `script`, `style`, `iframe` удаляются вместе с содержимым, `on*`, `javascript:` и `data:` в ссылках отбрасываются. Раньше без CSS-санитайзера все `style` становились пустыми.
+3. Разрешены атрибуты редактора: TipTap (`data-type`, `data-checked`, `data-variant`, `data-color`, `data-colwidth`) и старого quill-better-table (`data-row`, `data-cell`, `data-rowspan`, `data-colspan`, `colgroup/col[width]`). Без них таблицы, чек-листы и callout ломались бы при сохранении.
+4. `normalize_nbsp`: одиночный `&nbsp;` между словами заменяется обычным пробелом. Старый Quill 2 писал все пробелы как `&nbsp;`, из-за чего текст не переносился по словам; внутри `pre` и `code` пробелы сохраняются. Для старых статей нормализация применяется и при отображении.
+
+#### Импорт документов: `backend/app/utils/kb_import.py` + `kb_pdf.py`
+`POST /companies/{id}/articles/import`:
+- **Параметры:** `file`, опционально `folder_id`. Старый `format=` принимается как подсказка, но формат определяется по расширению.
+- **Ответ:** `ArticleRead` + `images_count` + `warnings[]`.
+- **Ошибки:** 422 с сообщением на иврите для пользователя (неподдерживаемый формат, пустой файл, битый PDF), лимит 50 МБ.
+- Разбор идёт в `run_in_threadpool`. Заголовок статьи — имя файла, если оно осмысленное; иначе первый `h1/h2`. Первый заголовок, совпадающий с названием, удаляется. `updated_at` заполняется.
+
+| Формат | Как |
+|---|---|
+| `.docx` | mammoth + style map (Title, Quote, «כותרת 1..4», Code). Абзацы, где весь текст моноширинный, превращаются в `<pre>` (предобработка python-docx). В таблицах распаковываются одиночные `<p>`, первая строка целиком жирная становится `thead/th`. BMP и TIFF конвертируются в PNG, EMF/WMF пропускаются с предупреждением |
+| `.doc` `.odt` `.rtf` | LibreOffice (`soffice --headless`, отдельный профиль) → docx → как выше. Если LibreOffice не установлен, возвращается 422 с просьбой сохранить файл как docx |
+| `.pdf` | `kb_pdf.py`: pdfplumber (MIT) даёт каждый глиф с координатами (подробности ниже). Строки собираются по геометрии, visual→logical для иврита делается упрощённым bidi-алгоритмом (нейтральные символы, числа, смешанные строки). Восстанавливаются: абзацы (склейка перенесённых строк), заголовки по размеру шрифта (h1–h3), жирный, курсив и `code` по шрифту, моноширинный код → `<pre>`, маркированные и нумерованные списки **с вложенностью**, таблицы (`find_tables`, для RTL порядок колонок справа налево, заголовок по жирности), картинки на своих местах (рендер фрагмента страницы через pypdfium2). Удаляются номера страниц и колонтитулы, повторяющиеся на ≥50% страниц. Сканы и страницы с повреждённым текстовым слоем распознаются через OCR (см. ниже) |
+| `.txt` `.md` `.log` | Кодировки: BOM, UTF-8, **cp1255** (частая для иврита), latin-1. Пустая строка разделяет абзацы, одиночный перевод строки даёт `<br>`, строки `=====`/`-----` превращаются в `<hr>`, URL становятся ссылками. Текст экранируется |
+| `.html` `.htm` | `<body>`, без `script/style/head`, теги Office вида `o:p` распаковываются; дальше общая санитизация |
+| `.xlsx` | Все видимые листы (у каждого `h2` с названием листа, если листов больше одного), первая строка → `th`, даты в формате `dd/mm/yyyy`, лимит 5000 строк на лист (с предупреждением) |
+| `.xls` `.ods` | LibreOffice → xlsx |
+| `.csv` | Автоопределение разделителя `, ; \t |` |
+
+Особенности разных генераторов PDF (покрыты тестами, фикстуры в `backend/tests/fixtures/kb_import/`):
+- **Скобки.** LibreOffice и Word хранят в PDF логический код скобок, Chrome/Skia — визуальный. Направление определяется по каждой строке: если закрывающая идёт раньше открывающей, скобки зеркалятся.
+- **Маркеры списков.** Chrome рисует маркеры векторными кружками (ищутся маленькие фигуры у начального края строки), LibreOffice — отдельными глифами, собственный экспорт системы (xhtml2pdf) — у дальнего края.
+- **Дубли глифов.** Дублем считается только глиф, перекрывающий предыдущий более чем на 65% ширины: две одинаковые соседние буквы («וו» в «לצוות») не схлопываются.
+- **Скобки, разорванные переносом строки.** Строка только с одной скобкой не даёт информации о направлении. Для неё применяется решение, принятое голосованием по строкам документа, где пара скобок есть (`_detect_bracket_mirroring`).
+
+Особенности документов Word (регрессионный тест на 27-страничном руководстве, приватная фикстура `word2016_hebrew_manual.pdf`):
+- **Оглавление.** Точки-заполнители считаются разделителем сегментов в bidi, а `_strip_toc_leader` на визуальной строке убирает точки и номер страницы: он у левого края в RTL-документе и у правого в LTR.
+- **Рамки-примечания.** Абзацы с рамкой или заливкой `find_tables` видит как таблицу. «Таблица», где в каждой строке не больше одной непустой ячейки, становится `div.kb-callout[data-variant=info]`.
+- **Картинки шаблона страницы.** Логотипы и полосы в колонтитулах, повторяющиеся на том же месте на половине страниц и больше (минимум 3 страницы), пропускаются. Колонтитулы-тексты сравниваются без учёта цифр (`_edge_key`).
+- **Маркеры второго уровня.** Word рисует их символом «o» шрифтом Courier New или глифами Wingdings/Symbol; они распознаются как маркеры.
+- **Нумерация.** Номер заголовка («1. כללי», «4.1») сохраняется. Ивритская буквенная нумерация («א.», «ב.») даёт `ol style="list-style-type: hebrew"` с `start` по букве.
+- **Строки-продолжения.** Строка почти без иврита, продолжающая RTL-строку выше (тот же правый край, не доходит до левого поля), считается RTL: «...Windows Server / 2003.».
+
+##### Три режима страницы PDF (`_PageText` в `kb_pdf.py`)
+| Режим | Когда | Откуда текст |
+|---|---|---|
+| `normal` | текстовый слой исправен | глифы PDF |
+| `broken` | `_text_layer_broken`: больше 5% глифов с пустым текстом или больше 2% глифов, которым сопоставлена целая фраза. Так бывает у **WeasyPrint** с ивритом: ToUnicode отдаёт ивритским кластерам пустой текст, а пробелам — целые строки. Пример — `tests/fixtures/private/weasyprint_broken_tounicode.pdf` | слова OCR (`kb_ocr.py`, Tesseract `heb+eng`, 300 DPI), сверенные со слоем PDF (см. ниже) |
+| `scanned` | почти нет текста, и картинка занимает больше 40% страницы | только OCR; если текста нет совсем, страница импортируется картинкой |
+
+Сверка OCR со слоем PDF в режиме `broken`, по каждому слову (`_ocr_segments`, `_word_text`):
+- **Исправное слово PDF побеждает OCR.** Если под словом OCR лежит целиком исправное слово PDF, берётся точный текст из PDF: чипы кода, версии, английские термины.
+- **Письменность определяется по шрифту.** Латиница набрана шрифтами, у которых есть исправные латинские глифы (Noto), иврит набран другим шрифтом (DejaVu).
+- **Когда OCR принимается как есть.** Уверенность не ниже 70, все исправные символы PDF входят в текст OCR, и под «ивритскими» глифами OCR прочитал иврит. Цифры и пунктуация от письменности не зависят.
+- **Повторное распознавание.** Иначе фрагмент распознаётся заново по вырезке в 400 DPI: `-l heb` для иврита, `-l eng` для латиницы. Смешанные слова («ה-UUID») распознаются по частям.
+- **Шум отбрасывается.** Слова OCR, под которыми в PDF нет ни одного глифа (иконки, рамки), удаляются.
+- **Порядок чтения строится геометрически.** Внутри строки работает bidi на уровне слов (`_reading_order`); порядку Tesseract в смешанных строках доверять нельзя, он пропускает слова рядом с жирными. Пунктуация английской вставки переносится в её конец («של Duo,»).
+- **Сегменты одной строки склеиваются.** Tesseract иногда выделяет жирное слово в отдельную строку (`_merge_same_line`), а границы колонок и ячеек определяются по большим промежуткам по x.
+- **Нумерованные заголовки.** Жирная короткая строка с номером («1. שם השלב») становится `<h3>1. …</h3>`, у настоящих списков сохраняется `<ol start>`.
+
+⚠ Ограничения импорта:
+- многоколоночные PDF;
+- таблицы без линий сетки (в PDF они выглядят как обычный текст);
+- жирный текст на иврите в DOCX без `w:bCs`;
+- вложенность нумерации в DOCX только через уровни списков Word (`ilvl`), а не через стили «List Number 2»;
+- OCR даёт ошибки на низкокачественных сканах; результат OCR всегда помечается предупреждением, и статью стоит проверить глазами. Мелкий шум возможен, например лишняя точка после иконки.
+- Импорт PDF с OCR занимает около 10–15 с на 2 страницы, а 27-страничный документ Word без OCR около 10 с.
+- Последовательность чисел через запятую внутри английской вставки в RTL-строке («Windows Server 2008, 2012») может выйти в обратном порядке: упрощённый bidi не моделирует правила EN/CS полностью.
+
+⚠ Прочие известные проблемы:
+- При экспорте в PDF bidi применяется к каждому текстовому узлу отдельно, поэтому при смешении inline-тегов в одной строке порядок фрагментов может перепутаться.
+- `paragraph_format.rtl` в python-docx ничего не делает: экспортированный docx только выровнен вправо.
+- `to_tsquery` на сырых словах: символы `:()'!` дают 500.
+
+### 5.5 Внутренняя KMS: `internal_kms.py`, префикс `/api/kms`
+Реализация ТЗ из `rrr.md.txt`. Статус выполнения по пунктам:
+
+| Пункт ТЗ | Статус |
+|---|---|
+| Глобальный рубильник | ✅ `check_kms_enabled` на всём роутере плюс флаг в UI |
+| Точка входа в профиле | ✅ меню профиля в Header |
+| Зоны «Личная» и «Общая» | ✅ личная — любой пользователь при включённом модуле, только свои объекты (`require_item_access`); общая — `kms.general` через `kms_general_access(level)` (с 2026-09-26) |
+| Soft delete и корзина | ✅ `deleted_at`, `/kms/trash`, restore и hard delete; автоочистка через 30 дней, ежедневно в 03:00 UTC. Файлы вложений удаляются при hard delete, удалении личной папки и автоочистке (`remove_attachment_files`, с 2026-09-26) |
+| История версий | ✅ только для общей зоны |
+| Дерево папок и DnD | ✅ `/kms/tree`, `/kms/reorder` |
+| Закреплённые | ❌ не реализовано |
+| Теги | ✅ хранятся; цветовая фильтрация минимальная |
+| Поиск по зонам | ⚠ эндпоинт есть, но `search_vector` **всегда NULL**: миграция `ad04ea9908ed` создала GIN-индекс без триггера, поэтому поиск ничего не находит |
+| Rich text, блоки кода с копированием | ✅ TipTap (`RichTextEditor`) и SmartArticleRenderer, подсветка синтаксиса |
+| Вложения | ✅ `data/uploads/kms_attachments/`; download проверяет зону и владельца. UI скачивает blob через `api.downloadKmsAttachment` с токеном |
+| Fork и Promote | ❌ отдельных эндпоинтов и кнопок нет |
+| Подтверждение прочтения | ✅ `requires_read_confirmation`, выбор исполнителей, «קראתי והבנתי», статистика для автора. Уведомлений (email) нет |
+
+Таблицы: `kms_folders`, `kms_articles`, `kms_article_versions`, `kms_attachments`, `kms_read_confirmations`. Все с полями `zone` (`personal|general`) и `owner_id`.
+
+### 5.6 Формы и тикеты: `forms.py`, `tickets.py`
+- `form_schemas`: JSON Schema, UI Schema, `excel_export_config`, версионирование (каждый PUT создаёт новую версию).
+- `POST /forms/schema/{target}/copy` копирует схему из другой компании. `GET` схемы — `tickets.submit` или `tickets.forms`; `PUT` и copy — `tickets.forms:write`.
+- `POST /tickets/` — perm(`tickets.submit`, write). Анонимная подача тикетов не поддерживается: роуты `/` и `/new-ticket` закрыты `RequireAuth`, а схема формы и раньше требовала логина.
+  - валидирует данные jsonschema и сохраняет со статусом NEW;
+  - отправляет письмо через FastAPI BackgroundTasks, SMTP берётся из настроек компании, при их отсутствии — глобальный;
+  - дописывает строку в Excel по правилам export config.
+- Excel-выгрузка пишет в `data/exports/<basename>.xlsx`: имя файла из правила очищается от путей, и добавляется `.xlsx`.
+- Списка и обработки тикетов нет, статусы PENDING и CLOSED не используются.
+
+### 5.7 Мониторинг доменов: `domains.py`, `domain_settings.py`, `domain_recipients.py`
+- Таблицы: `domains` (ssl_expiry, domain_expiry, registrar, статус проверки), `domain_settings` (SMTP, шаблон, `notify_days_before` = {1,2,7}), `domain_recipients`, `domain_notification_logs` (дедупликация).
+- Эндпоинты под perm(`domains`): CRUD, импорт из Excel, ручная проверка `POST /domains/{id}/check` (SSL через сокет на 443 и python-whois), ручное уведомление, тест SMTP.
+- Celery `check_all_domains_periodic` раз в 5 часов шлёт письма, когда до окончания остаётся ровно N дней.
+- `DELETE /domains/{id}` удаляет через Core `delete()`, логи уходят каскадом в БД; для несуществующего id возвращается 404.
+- ⚠ `domain_settings.smtp_password` хранится открытым текстом.
+- ⚠ Если совпали оба срока (SSL и домен), уходит только письмо про домен.
+- ⚠ При ошибке логина SMTP отправка продолжается.
+
+### 5.8 SMTP: `smtp_config.py`, таблица `smtp_configs`
+Пароль шифруется Fernet. `company_id=NULL` означает глобальную конфигурацию.
+- Все эндпоинты требуют perm(`system.smtp`): GET — read, PUT и test — write.
+- `GET /smtp/global` возвращает 404, если конфигурация не задана; UI в этом случае показывает пустую форму.
+
+### 5.9 Бэкапы и системные настройки: `backup.py`, `tasks/backup_tasks.py`
+- `system_settings` (id=1): `backup_path`, `auto_backup_enabled/day/hour`, `module_settings`.
+- Создание бэкапа: Celery-задача `pg_dump -Fc`. Восстановление: `pg_restore -c -1`. Статус задачи опрашивается по task_id.
+- Права: настройки, список, статус, health — `system.backup:read`; создание, удаление, настройки расписания — `system.backup:write`; **восстановление, `explore` и смена `backup_path` — только Creator**. Имя файла в restore и delete валидируется (`*.dump`, без путей).
+- Fallback через `docker exec` выполняется без shell (dump/restore через stdin/stdout-файл), с 2026-09-26 — command injection через путь закрыт.
+- `GET /backup/explore?path=` показывает любую директорию сервера, но доступен только Creator.
+- Время автобэкапа и имена файлов считаются в UTC.
+
+### 5.10 Пользователи и аудит: `users.py`, `rbac.py`, `audit.py`
+- Users: `GET/POST/PUT/DELETE /users` (perm `users`), `PUT /users/me` (своё имя и email), `POST /users/change-password` (свой), `POST /users/{id}/reset-password` (Creator), `POST /users/{id}/logout-all`. Правила — §4.
+- RBAC: `GET /rbac/catalog` (любой вошедший), `GET /rbac/groups` (`users` или `users.groups`, с `user_count`), `POST/PUT/DELETE /rbac/groups` (`users.groups:write`, правила §4).
+- Аудит: `GET /audit-logs` (`users.audit:read`), `POST /audit/cleanup?days=` — только Creator, `days ≥ 90`; автоочистка старше 180 дней (Celery, полночь). Колонка `details` (JSONB) — до/после для изменений пользователей, групп, модулей.
+
+### 5.11 Сетевая карта: `network_topology.py`, префикс `/api/topology`
+- Таблицы: `network_topologies`, `network_devices`, `network_links` (связи по IP), `vlan_colors`.
+- Функции:
+  - загрузка результатов сканера (`upload_file`: .json/.csv/.html, авто-построение звезды от `.1`/`.254`);
+  - CRUD устройств и связей, bulk-update и bulk-delete;
+  - цвета VLAN, позиции узлов.
+- Весь роутер защищён `require_module_access("portfolio.network_map")`. Фронтенд вызывает эндпоинты через `apiClient` (экспорт из `frontend/src/api/client.ts`) с токеном. Debug-эндпоинт `upload_raw` удалён.
+- ⚠ Операции над device и link по id не проверяют company_id (IDOR внутри модуля).
+
+### 5.12 Инфраструктурные диаграммы: `infrastructure_diagram.py`, префикс `/api/infra-diagrams`
+Таблица `infrastructure_diagrams` хранит nodes, edges и viewport в JSONB (формат React Flow). CRUD под perm(`portfolio.diagram`). Работает штатно.
+
+---
+
+## 6. Frontend
+
+### Каркас
+- Провайдеры в `frontend/src/App.tsx`: CacheProvider(RTL) → ThemeProvider → Snackbar → BrowserRouter → AuthProvider → SettingsProvider.
+- `document.dir='rtl'`. Тема «cloudapps Cloud Professional», только светлая, шрифты Rubik и Heebo.
+- API: `frontend/src/api/client.ts`, axios с baseURL `/api`, около 100 функций. Для прямых вызовов используется `apiClient` из того же файла; голый `axios` с `/api/...` применять нельзя, он не передаёт токен.
+
+### Маршруты
+| Путь | Страница | Защита |
+|---|---|---|
+| `/login` | LoginPage (на английском) | публичный |
+| `/`, `/new-ticket` | TicketSubmissionPage | RequireAuth |
+| `/companies` | CompaniesPage: компании, бэкапы, глобальный SMTP, модули, импорт | RequireAuth |
+| `/global-smtp`, `/companies/:id/smtp` | SmtpSettingsPage | RequireAuth |
+| `/companies/:id/form` | FormBuilderPage | RequireAuth |
+| `/companies/:id/employees` | EmployeesPage | ⚠ сломан: не передаётся проп `company`, страница бесконечно показывает «загрузка»; ссылок на неё нет |
+| `/users` | UsersPage + RbacManagementModal + AuditLogModal | RequireAuth |
+| `/portfolio[/:id/{home,employees,kb,topology,diagram}]` | PortfolioPage (сайдбар-дерево компаний, вкладки) | RequireAuth, гейтинг вкладок внутри |
+| `/domains` | DomainsPage | RequireAuth |
+| `/internal-kms` | InternalKmsPage → KmsLayout | RequireAuth + флаг модуля |
+
+Header показывает пункты меню по правам и флагам модулей. GlobalSearch (поиск по KB) виден только на `/portfolio*`.
+
+### Отображение и редактирование статей (KB и KMS)
+**Редактор: TipTap 3** (`src/components/RichTextEditor/`), общий для KB и KMS. Quill удалён 2026-09-26; причины и PoC миграции описаны в `docs/EDITOR_EVALUATION.md`.
+- **`RichTextEditor.tsx`** — неуправляемый компонент. `value` используется как начальный HTML, поэтому для сброса компонент перемонтируется через `key`.
+  - `onChange(html)` получает пустую строку для пустого документа.
+  - Методы через ref: `insertLink(href, title)` для вики-ссылок из диалога поиска статей и `focus()`.
+  - В dev-сборке экземпляр доступен как `window.__kbEditor` (нужен e2e).
+- **`EditorToolbar.tsx`** — панель на иврите:
+  - отмена и повтор, тип блока (текст, H1–H4);
+  - жирный, курсив, подчёркнутый, зачёркнутый, код, надстрочный и подстрочный, цвет и выделение, очистка;
+  - выравнивание, направление RTL / LTR / авто;
+  - списки (маркированный, нумерованный, чек-лист), отступы;
+  - цитата, callout (info / warning / success / danger), блок кода, разделитель;
+  - ссылка, вики-ссылка, картинка, таблица, HTML-блок.
+  Контекстные строки: для таблицы (строки и колонки, объединение ячеек, строка заголовка, удаление) и для блока кода (язык).
+- **`extensions.ts`:**
+  - StarterKit (включая Link и Underline), CodeBlockLowlight, TableKit (`resizable`), TextAlign, Image (`allowBase64` + resize), TextStyleKit, Highlight, Sub/Sup, TaskList/TaskItem, Placeholder.
+  - **`TextDirection`** — направление блока по доле иврита (≥30%). В редакторе это декорации, в HTML они не сохраняются. Явное направление с панели сохраняется как `dir`. Пункты списков и ячейки наследуют направление от списка или таблицы, как в режиме просмотра.
+  - **`Callout`** — `div.kb-callout[data-variant]`.
+  - **`HtmlBlock`** — atom `div.kb-html-block` с NodeView `HtmlBlockView.tsx`: превью, редактирование, удаление, двойной клик открывает `HtmlBlockDialog`.
+  - **`ImageUpload`** — вставка и перетаскивание файлов картинок загружают их через `/api/upload`. Вставка HTML из буфера идёт как HTML, base64 выносится в файлы на backend.
+  - **`PasteCleanup`** — чистит вставку из Word: комментарии, `o:p`, `Mso*`, `mso-*`.
+  - **`DocumentNavigation`** — Ctrl+Home и Ctrl+End.
+  - **`insertImage`** — после вставки ставит курсор за картинкой; вставка поверх выделенного узла идёт после него.
+- **`src/utils/lowlight.ts`** — языки подсветки (PowerShell, CMD, Bash, SQL, JSON, XML, YAML, INI, Python, JS), общие для редактора и просмотра.
+- **`src/utils/articleHtml.ts`:**
+  - `sanitizeArticleHtml` — DOMPurify;
+  - `normalizeNbsp`;
+  - `blockDirection`;
+  - `prepareHtmlForEditor` — перед загрузкой в TipTap конвертирует разметку Quill (`ql-align-*` → `text-align`, `ql-direction-rtl` → `dir`, `ql-code-block-container` → `pre>code`, better-table → обычная таблица, `ol>li[data-list=bullet]` → `ul`). То, чего нет в схеме TipTap (стилизованные `div`, `details`, `figure`, вложенные таблицы), заворачивается в HTML-блоки;
+  - `renderArticleHtml` — режим просмотра: направление по блокам (абзацы внутри `li/td/th` наследуют), подсветка кода lowlight → `hljs-*`, кнопка копирования, прокрутка таблиц, `target=_blank` у внешних ссылок.
+- **`SmartArticleRenderer`** использует `renderArticleHtml`, копирование и лайтбокс работают через делегирование событий.
+- **Стили:**
+  - `src/styles/article.css` — контент статьи (просмотр и редактор с одинаковой типографикой): callout, чек-листы (в просмотре флажок рисуется по `data-checked`, `<input>` не сохраняется), токены подсветки, таблицы, классы старого Quill для нетронутых статей;
+  - `src/components/RichTextEditor/editor.css` — оболочка редактора: панель, выделение ячеек, ручки ресайза, NodeView HTML-блока.
+- **Импорт в UI:**
+  - принимает `.docx,.doc,.odt,.rtf,.pdf,.txt,.md,.html,.htm,.xlsx,.xls,.ods,.csv`;
+  - `api.importArticle(companyId, file, folderId?)` отправляет и старую подсказку `format` для совместимости со старым API;
+  - показывает `warnings` и текст ошибки.
+
+### Крупные фичи UI
+- **KnowledgeBasePage** (около 1750 строк, главный кандидат на рефакторинг): дерево с dnd-kit, редактор `RichTextEditor`, вики-ссылки с hover-превью, теги, связанные статьи, оглавление, вложения, версии с diff-viewer, импорт, экспорт, ZIP.
+- **TopologyMap** (930 строк): React Flow + dagre, логический вид и вид диаграммы, bulk-редактирование, экспорт в PNG.
+- **InfraDiagramEditor**: библиотека фигур, группы-VLAN, undo/redo на 50 шагов, Ctrl+S, автосохранение через 2 с, zustand store.
+- **Internal KMS**: `components/InternalKms/*`.
+- **NotesBoard**: UI на **русском** (остальное на иврите). ⚠ Debounce теряет правки: при быстрой смене полей сохраняется только последнее.
+
+### Качество
+- `strict: false`. Около 168 `any`, из них в `client.ts` не типизированы диаграммы и KMS.
+- **Тесты фронтенда:**
+  - `npm test` запускает vitest: `utils/rtlDetection.test.ts` и `utils/articleHtml.test.ts` (happy-dom; конвертация Quill, HTML-блоки, направление, подсветка, санитизация).
+  - **e2e редактора:** `frontend/e2e/editor.e2e.cjs`, 43 проверки в настоящем Chrome. Покрывает старый контент, ввод на иврите и английском, направления, списки, callout, код, чек-лист, таблицу, вставку из Word, загрузку картинки, HTML-блок, сохранение, повторное открытие и режим просмотра. Статью создаёт и удаляет сам. Запуск:
+    ```
+    API_TARGET=http://127.0.0.1:8000 PORT=3010 npm run dev
+    E2E_TOKEN=<JWT> E2E_COMPANY=<uuid> node e2e/editor.e2e.cjs
+    ```
+    JWT можно выпустить так: `venv/bin/python -c "from app.core.security import create_access_token; print(create_access_token({'sub':'<user>'}))"` с загруженным `.env`.
+- ⚠ Мобильная ширина (390px): страница портфеля переполняется по горизонтали (`scrollWidth` 1122px из-за контейнера `PortfolioPage` шириной 806px). Проблема существовала и до изменений KB.
+- Смешение языков в строках: кириллица внутри иврита в `AuditLogModal.tsx:49`, `BackupRestoreDialog.tsx:168`, `EmployeesPage.tsx:150`.
+- Вместо MUI-диалогов местами используются `alert/confirm/prompt`.
+- Версия захардкожена в `frontend/src/components/Footer.tsx:48` (`v2.0.0`).
+- Мёртвый код: `handleExportSvg`, 7 неиспользуемых API-функций.
+
+---
+
+## 7. RMM-подсистема (удалена)
+
+Удалена 2026-09-26 по решению владельца: была небезопасна (удалённый shell от SYSTEM без авторизации, приватный ключ CA в git) и недоделана (OTA и установка патчей не работали).
+
+Что удалено:
+- каталог `rmm_agent/`;
+- backend: `routers/rmm.py`, `routers/rmm_ws.py`, `models/rmm.py`, `utils/rmm_tokens.py`, `utils/mtls_ca.py`, `app/rmm_ca/`, `app/static/rmm_template/`, mount `/rmm-bin`, WebSocket `/api/ws/*`;
+- frontend: `components/Rmm/`, вкладка и роут `/portfolio/:id/rmm`, чекбокс в ModuleManagementModal, узел в RBAC-модалке, API-функции, зависимости `xterm` и `xterm-addon-fit`;
+- БД: миграция `e9e815634f18` удаляет `rmm_devices` и `rmm_system_metrics` и убирает ключ `rmm` из `system_settings.module_settings` и `user_groups.permissions`. Downgrade пересоздаёт только пустые таблицы.
+
+Бэкап БД до удаления: `backend/data/backups/pre_rmm_removal_20260926_074932.dump`.
+
+⚠ `ca.key` остаётся в истории git. Переписывать историю не стали. Ключ больше ничем не используется, но уже установленные агенты (одно устройство в БД) доверяют этому CA: их нужно удалить с машин вручную (задачи планировщика `RMMAgentService*`, папка `C:\Program Files\RMM_Agent`).
+
+---
+
+## 8. Фоновые задачи (Celery)
+
+`backend/app/celery_app.py` объявляет:
+| Задача | Расписание |
+|---|---|
+| `check_auto_backup` | каждый час |
+| `auto_cleanup_audit_logs` (180 дней) | 00:00 UTC |
+| `purge_deleted_kms_articles` (30 дней) | 03:00 UTC |
+
+Плюс `check-domains-every-5-hours` → `check_all_domains_periodic`, `crontab(minute=0, hour='*/5')`.
+
+- Расписание задаётся **только** в `celery_app.py`. Раньше `worker.py` перезаписывал `beat_schedule`, и автобэкап, очистка аудита и корзины KMS не запускались ни разу; исправлено 2026-09-26.
+- Sync-задачи вызывают async-код через `app.tasks.async_runner.run_async`: один event loop на процесс, совместимый с общим asyncpg-пулом. `asyncio.run` в задачах не использовать.
+- Запуск: `celery -A app.celery_app worker|beat`.
+- Тикеты шлют почту через FastAPI BackgroundTasks, не через Celery.
+
+---
+
+## 9. Модель данных (кратко)
+
+- **Ядро:** `users`, `user_groups`, `companies` (самоссылка parent), `system_settings` (id=1), `audit_logs`.
+- **Портфель:** `employees`, `company_notes`, `knowledge_articles`, `kb_folders`, `kb_article_relations`, `article_versions`, `article_attachments`, `network_topologies`, `network_devices`, `network_links`, `vlan_colors`, `infrastructure_diagrams`.
+- **Тикеты:** `form_schemas`, `tickets`, `smtp_configs`.
+- **Домены:** `domains`, `domain_settings`, `domain_recipients`, `domain_notification_logs`.
+- **KMS:** `kms_folders`, `kms_articles`, `kms_article_versions`, `kms_attachments`, `kms_read_confirmations`.
+
+Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
+
+**Миграции:** одна линейная цепочка из 38 ревизий, head `e9e815634f18` (remove RMM). Аномалии:
+- `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
+- `0b7ca5414a94` пустая;
+- `a2efa3ac4dc5` названа «topology», но меняет домены;
+- downgrade у `ad04ea9908ed` и `6c6d96a407b9` нерабочие;
+- `91a0ab03ea57` (add RMM) и `cc89c87cbca5` доработаны 2026-09-26, чтобы работать на обычном PostgreSQL без TimescaleDB.
+
+---
+
+## 10. Сводка проблем по приоритету
+
+### Сделано 2026-09-26 (подробности в CHANGELOG)
+- Токен убран из git remote. RMM удалён целиком.
+- Авторизация добавлена на SMTP, компании, сотрудников, топологию, `/backup/health`, тикеты. `is_active` проверяется в `get_current_user`.
+- Починены: расписание Celery, event loop в задачах, UTC в автобэкапе, удаление доменов, Excel-выгрузка тикетов, смена пароля без `users:write`, маппинг KB-дерева, иврит в PDF, скачивание KMS-вложений, 500 на незаданном глобальном SMTP.
+- KB: новый импорт (PDF, DOCX и другие форматы с корректным ивритом), HTML-блоки, новый рендерер и стили. Починены: потеря стилей, вставленных картинок и таблиц при сохранении, `&nbsp;`, санитизация импорта, `updated_at` у импорта, зависание запросов в RBAC-middleware.
+- **RBAC переработан** (§4, `docs/RBAC_REWORK_PLAN.md`): каталог прав, разделение «Управления», защита от повышения прав, пароли (свой — сам, чужие — только Creator), политика паролей, `token_version`/logout/блокировка входа, fail-closed зависимости с тестом-инвентаризацией, удалён middleware. Заодно: `shell=True` в бэкапах, restore/explore только Creator, `/upload` без SVG и со случайными именами, `DEBUG`/`SQL_ECHO` выключены, API не стартует без `SECRET_KEY`, `ENCRYPTION_KEY` в `backend/.env`, вложения KMS с проверкой владельца, файлы вложений удаляются вместе со статьями, личная зона KMS без RBAC.
+
+### P0: безопасность
+1. **nginx раздаёт вложения KB и KMS без входа** (`location /static` → `data/uploads`, включая `attachments/` и `kms_attachments/`; проверено: `.ovpn`-файл клиента скачивается анонимно). Нужно добавить в сайт nginx перед `location /static` (sudo):
+   `location ^~ /static/attachments/ { return 404; }` и `location ^~ /static/kms_attachments/ { return 404; }`. То же на production. FastAPI уже не отдаёт эти папки.
+2. **Пользователь:** отозвать старый GitHub-токен на github.com. **Сменить пароль sudo на хосте** (и везде, где он повторяется): он был захардкожен в удалённом `backend/scripts/add_alex.py` и остаётся в истории git (репозиторий приватный).
+3. На production проверить `SECRET_KEY` (≥ 32 символов, иначе API не стартует) и валидный `ENCRYPTION_KEY` в `backend/.env`.
+4. IDOR: операции над device и link в топологии, KB reorder и связи между компаниями (права проверяются, но не принадлежность объекта компании).
+5. Удалить установленный RMM-агент с клиентской машины (см. §7).
+6. Опционально: хранить токен в httpOnly-cookie вместо `localStorage` (нужна CSRF-защита), 2FA для Creator.
+
+### P1: функциональные баги
+1. Поиск KMS не работает: нужен триггер для `kms_articles.search_vector` и backfill.
+3. У статей, импортированных до 2026-09-26, `updated_at=NULL`. Это может ломать `ArticleShort` в связанных статьях, так что нужен backfill.
+4. `to_tsquery` падает на спецсимволах.
+5. Frontend: сломан роут `/companies/:id/employees`, NotesBoard теряет правки.
+6. Экспорт: bidi в PDF при смешанных inline-тегах; docx без реального RTL (`w:bidi`).
+
+### P2: техдолг
+- Тесты: `backend/tests/test_kb_import.py` (включая OCR; тест на приватной фикстуре пропускается, если файла нет), `test_kb_html.py`, `test_kb_export.py` , RBAC: `test_permissions.py` (каталог, миграция старых прав, политика паролей), `test_rbac_inventory.py` (у каждого маршрута есть авторизация), `test_rbac_api.py` (правила доступа через приложение на настоящей БД с временными пользователями `rbactest_*`, удаляются после теста) — всего 204 теста, запуск `venv/bin/python -m pytest tests -q --ignore=tests/test_kb_search.py`, dev-зависимости в `requirements-dev.txt` (включая `httpx` для TestClient). `test_kb_search.py` бьёт в живой сервер по несуществующему URL и проходит вхолостую. Нужны тесты доменов.
+- `tests/fixtures/private/` исключена из git: там лежат документы клиентов для локальных тестов.
+- Устранить дублирование: KB и KMS, три пути отправки email, SSL/WHOIS-проверка в двух местах.
+- Разбить KnowledgeBasePage и TopologyMap, типизировать `client.ts`, включить `strict`.
+- Убрать мусор из репозитория: `backend/*.log`, `test.db`, `celerybeat-schedule`, `debug_*.py`, `test_exports*`, `.env.bak`, `post.docx`, `post_content.html`, `post_text.txt`, `ICONS.png`.
+- Обновить README.
+
+---
+
+## 11. Рабочие соглашения на будущее
+
+- Ветка разработки `beta`; релиз — merge в `main` (запускает автодеплой в prod!). Версия меняется в `frontend/package.json`, `Footer.tsx`, `README.md`, плюс git-тег.
+- Каждое изменение схемы оформляется Alembic-миграцией (`alembic revision --autogenerate`, затем ручная проверка).
+- Новый эндпоинт обязан иметь `check_permission(...)`, `check_any_permission(...)`, `require_superuser` или роутер с `require_module_access(...)` — других слоёв защиты нет, `tests/test_rbac_inventory.py` это проверяет. Новое право — только в каталог `app/core/permissions.py` (плюс Alembic-миграция, если существующим группам нужен уровень).
+- Во фронтенде все запросы к backend идут через `api`/`apiClient` из `frontend/src/api/client.ts`. Файлы скачиваются как blob, а не через `window.open`.
+- HTML статей сохраняется только через `prepare_article_html()` (backend), показывается только через `SmartArticleRenderer`, а в редакторе используется только `RichTextEditor`, который сам вызывает `prepareHtmlForEditor()`. Новые узлы TipTap требуют трёх вещей: разрешить их атрибуты в `kb_html.py`, добавить стиль в `article.css` и проверку в `e2e/editor.e2e.cjs`. Новые стили контента добавляются в `src/styles/article.css`, а не в глобальный CSS.
+- Новый формат импорта добавляется в `EXTENSIONS` в `kb_import.py`, в `IMPORT_ACCEPT` в `KnowledgeBasePage.tsx` и тестом в `tests/test_kb_import.py`.
+- **Каждое изменение документируется:** обновить этот файл и добавить запись в `CHANGELOG.md` (раздел Unreleased).
+- Строки UI пишутся на иврите.
+- **Порядок выкладки:** сначала backend (миграции + перезапуск API), потом `npm run build`. Собранный `dist` nginx отдаёт сразу, и новый фронтенд со старым API может ломаться (так было с импортом 2026-09-26).
+- После изменений фронтенда нужен `npm run build`, иначе nginx на dev-хосте отдаёт старый `dist`. После изменений backend — `sudo systemctl restart servicedesk-api servicedesk-worker servicedesk-beat`.

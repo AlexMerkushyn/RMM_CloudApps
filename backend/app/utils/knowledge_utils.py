@@ -3,18 +3,14 @@ import re
 import os
 import requests
 import base64
-import mammoth
 import zipfile
-import uuid
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import Pt, Inches
 from xhtml2pdf import pisa
-from pypdf import PdfReader
 from bs4 import BeautifulSoup, NavigableString
-from typing import Tuple, Optional, List, Dict
+from typing import List, Dict
 import arabic_reshaper
-import openpyxl
 from bidi.algorithm import get_display
 import ipaddress
 import socket
@@ -163,16 +159,12 @@ def export_to_pdf(title: str, html_content: str) -> io.BytesIO:
     Export HTML content to a PDF document with Hebrew support.
     """
     import os
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
-    
-    font_path = os.path.normpath("C:/Windows/Fonts/arial.ttf")
-    if not os.path.exists(font_path):
-        font_path = os.path.normpath("C:/Windows/Fonts/times.ttf")
 
-    try:
-        pdfmetrics.registerFont(TTFont('Arial', font_path))
-    except: pass
+    # Bundled DejaVu Sans (Hebrew + Latin + Cyrillic) so export does not depend on OS fonts.
+    # xhtml2pdf only picks up fonts declared via @font-face in the CSS below.
+    fonts_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "fonts")
+    font_regular = os.path.join(fonts_dir, "DejaVuSans.ttf").replace("\\", "/")
+    font_bold = os.path.join(fonts_dir, "DejaVuSans-Bold.ttf").replace("\\", "/")
 
     soup = BeautifulSoup(html_content, 'html.parser')
     
@@ -206,8 +198,10 @@ def export_to_pdf(title: str, html_content: str) -> io.BytesIO:
     <head>
         <meta charset="UTF-8">
         <style>
+            @font-face {{ font-family: 'HebrewSans'; src: url('{font_regular}'); }}
+            @font-face {{ font-family: 'HebrewSans'; src: url('{font_bold}'); font-weight: bold; }}
             body {{
-                font-family: 'Arial', sans-serif;
+                font-family: 'HebrewSans';
                 text-align: right;
             }}
             h1 {{ color: #333; border-bottom: 1px solid #ccc; text-align: right; }}
@@ -257,139 +251,7 @@ def export_to_pdf(title: str, html_content: str) -> io.BytesIO:
     result.seek(0)
     return result
 
-def import_from_docx(file_bytes: bytes, upload_dir: str = "data/uploads") -> Tuple[str, str, int]:
-    """
-    Import a Word Document, convert to HTML, and extract images.
-    Returns: (suggested_title, html_content, image_count)
-    """
-    images_extracted = 0
-    
-    def convert_image(image):
-        nonlocal images_extracted
-        with image.open() as image_bytes:
-            ext = image.content_type.split("/")[-1]
-            if ext == 'jpeg': ext = 'jpg'
-            filename = f"imported_{uuid.uuid4().hex}.{ext}"
-            
-            if not os.path.exists(upload_dir):
-                os.makedirs(upload_dir, exist_ok=True)
-                
-            filepath = os.path.join(upload_dir, filename)
-            with open(filepath, "wb") as f:
-                f.write(image_bytes.read())
-            
-            images_extracted += 1
-            return {
-                "src": f"/static/{filename}"
-            }
-
-    result = mammoth.convert_to_html(
-        io.BytesIO(file_bytes),
-        convert_image=mammoth.images.img_element(convert_image)
-    )
-    html = result.value
-    suggested_title = "Imported Article"
-    
-    # Try to extract title from first heading
-    try:
-        soup = BeautifulSoup(html, 'html.parser')
-        first_h = soup.find(['h1', 'h2'])
-        if first_h:
-            suggested_title = first_h.get_text().strip()
-    except: pass
-    
-    return suggested_title, html, images_extracted
-
-def import_from_pdf(file_bytes: bytes, upload_dir: str = "data/uploads") -> Tuple[str, str, int]:
-    """Extract text and images from a PDF file and wrap in basic HTML."""
-    try:
-        reader = PdfReader(io.BytesIO(file_bytes))
-        html_parts = []
-        images_extracted = 0
-        
-        if not os.path.exists(upload_dir):
-            os.makedirs(upload_dir, exist_ok=True)
-
-        for page_idx, page in enumerate(reader.pages):
-            # Extract text
-            t = page.extract_text()
-            if t:
-                # Basic RTL detection for PDF lines
-                lines = t.split("\n")
-                for line in lines:
-                    if line.strip():
-                        if re.search('[\u0590-\u05FF]', line):
-                            html_parts.append(f'<p dir="rtl" style="text-align: right;">{line.strip()}</p>')
-                        else:
-                            html_parts.append(f'<p>{line.strip()}</p>')
-            
-            # Extract images
-            for img_idx, image in enumerate(page.images):
-                try:
-                    ext = image.name.split('.')[-1] if '.' in image.name else 'png'
-                    if ext.lower() not in ['jpg', 'jpeg', 'png', 'gif']: ext = 'png'
-                    
-                    filename = f"imported_pdf_{uuid.uuid4().hex}_{page_idx}_{img_idx}.{ext}"
-                    filepath = os.path.join(upload_dir, filename)
-                    
-                    with open(filepath, "wb") as f:
-                        f.write(image.data)
-                    
-                    images_extracted += 1
-                    html_parts.append(f'<div style="text-align:center; margin:10px 0;"><img src="/static/{filename}" style="max-width:100%; border-radius:8px;" /></div>')
-                except Exception as img_err:
-                    print(f"Error extracting image from PDF page {page_idx}: {img_err}")
-                            
-        html = "".join(html_parts)
-        return "Imported PDF Article", html, images_extracted
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        raise Exception(f"PDF Parsing error: {str(e)}")
-
-def import_from_txt(file_bytes: bytes) -> Tuple[str, str, int]:
-    """Import a plain text file and wrap in basic HTML."""
-    try:
-        content = file_bytes.decode('utf-8', errors='replace')
-        # Basic conversion: replace newlines with <p> tags
-        lines = content.split('\n')
-        html_parts = []
-        for line in lines:
-            if line.strip():
-                if re.search('[\u0590-\u05FF]', line):
-                    html_parts.append(f'<p dir="rtl" style="text-align: right;">{line.strip()}</p>')
-                else:
-                    html_parts.append(f'<p>{line.strip()}</p>')
-        
-        return "Imported Text Article", "".join(html_parts), 0
-    except Exception as e:
-        raise Exception(f"Text parsing failed: {str(e)}")
-
-def import_from_excel(file_bytes: bytes) -> Tuple[str, str, int]:
-    """
-    Import an Excel file as a single article with an HTML table.
-    """
-    try:
-        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
-        sheet = wb.active
-        
-        html_table = '<div class="table-container"><table style="border-collapse: collapse; width: 100%;" border="1">'
-        
-        for row in sheet.iter_rows(values_only=True):
-            if not any(row): continue # Skip empty rows
-            html_table += '<tr>'
-            for cell in row:
-                val = str(cell) if cell is not None else ""
-                # Basic RTL detection for cells
-                dir_attr = 'dir="rtl" style="text-align: right; border: 1px solid #ccc; padding: 8px;"' if re.search('[\u0590-\u05FF]', val) else 'style="border: 1px solid #ccc; padding: 8px;"'
-                html_table += f'<td {dir_attr}>{val}</td>'
-            html_table += '</tr>'
-        
-        html_table += '</table></div>'
-        
-        return "Imported Excel Table", html_table, 0
-    except Exception as e:
-        raise Exception(f"Excel parsing failed: {str(e)}")
+# Document import lives in app/utils/kb_import.py
 
 def create_batch_export_zip(articles_data: List[Dict]) -> io.BytesIO:
     """

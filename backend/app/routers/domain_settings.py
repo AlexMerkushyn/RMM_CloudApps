@@ -15,7 +15,7 @@ router = APIRouter(prefix="/domain-settings", tags=["domain-settings"])
 @router.get("", response_model=SettingsResponse)
 async def get_settings(
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domain_tracking", "read"))
+    current_user=Depends(check_permission("domains", "read"))
 ):
     """Get domain monitoring settings"""
     result = await db.execute(select(DomainSettings))
@@ -35,7 +35,7 @@ async def get_settings(
 async def update_settings(
     settings_data: SettingsUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domain_tracking", "write"))
+    current_user=Depends(check_permission("domains", "write"))
 ):
     """Update domain monitoring settings"""
     print(f"DEBUG: UPDATE settings by user: {current_user.get('username') if isinstance(current_user, dict) else getattr(current_user, 'username', 'Unknown')}")
@@ -59,7 +59,7 @@ async def update_settings(
 @router.post("/test-smtp")
 async def test_smtp(
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domain_tracking", "write"))
+    current_user=Depends(check_permission("domains", "write"))
 ):
     """Test SMTP configuration"""
     result = await db.execute(select(DomainSettings))

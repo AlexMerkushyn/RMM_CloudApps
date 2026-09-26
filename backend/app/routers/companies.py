@@ -5,7 +5,7 @@ from app.db.session import get_db
 from app.models.company import Company
 from app.schemas.company import CompanyCreate, CompanyRead, CompanyUpdate
 from uuid import UUID
-from app.dependencies import get_current_user, get_current_user
+from app.dependencies import check_permission, check_any_permission, user_can
 from app.models.user import User
 from app.utils.excel_utils import parse_company_excel
 import logging
@@ -14,11 +14,17 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/companies", tags=["companies"])
 
+# Everyone who works with a company's data needs its name and settings
+COMPANY_READERS = ["companies", "portfolio.home", "portfolio.employees", "portfolio.kb", "portfolio.notes", "portfolio.network_map", "portfolio.diagram", "tickets.submit", "tickets.forms", "system.smtp"]
+
+# Fields a portfolio editor may change without companies:write
+PORTFOLIO_FIELDS = {"portfolio_data": "portfolio.home", "employee_settings": "portfolio.employees"}
+
 @router.post("/import-excel")
 async def import_companies_excel(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("companies", "write"))
 ):
     """Import companies from Excel file"""
     try:
@@ -66,7 +72,7 @@ async def import_companies_excel(
 async def create_company(
     company: CompanyCreate, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("companies", "write"))
 ):
     data = company.model_dump()
     logger.info(f"Creating company with data: {data}")
@@ -77,12 +83,20 @@ async def create_company(
     return db_company
 
 @router.get("/", response_model=list[CompanyRead])
-async def get_companies(skip: int = 0, limit: int = 100, db: AsyncSession = Depends(get_db)):
+async def get_companies(
+    skip: int = 0, limit: int = 100,
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(check_any_permission(COMPANY_READERS, "read"))
+):
     result = await db.execute(select(Company).offset(skip).limit(limit))
     return result.scalars().all()
 
 @router.get("/{company_id}", response_model=CompanyRead)
-async def get_company(company_id: UUID, db: AsyncSession = Depends(get_db)):
+async def get_company(
+    company_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    _user: User = Depends(check_any_permission(COMPANY_READERS, "read"))
+):
     db_company = await db.get(Company, company_id)
     if not db_company:
         raise HTTPException(status_code=404, detail="Company not found")
@@ -93,13 +107,19 @@ async def update_company(
     company_id: UUID, 
     company_update: CompanyUpdate, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_any_permission(["companies", "portfolio.home", "portfolio.employees"], "write"))
 ):
     db_company = await db.get(Company, company_id)
     if not db_company:
         raise HTTPException(status_code=404, detail="Company not found")
     
     update_data = company_update.model_dump(exclude_unset=True)
+    if not user_can(current_user, "companies", "write"):
+        # Portfolio editors change only their own section of the company record
+        for field in update_data:
+            key = PORTFOLIO_FIELDS.get(field)
+            if not key or not user_can(current_user, key, "write"):
+                raise HTTPException(status_code=403, detail=f"Write permission required for {field}")
     logger.info(f"Updating company {company_id} with data: {update_data}")
     for key, value in update_data.items():
         setattr(db_company, key, value)
@@ -112,7 +132,7 @@ async def update_company(
 async def delete_company(
     company_id: UUID, 
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("companies", "write"))
 ):
     db_company = await db.get(Company, company_id)
     if not db_company:

@@ -56,8 +56,20 @@ export function KmsAttachmentsList({ articleId, zone }: Props) {
         }
     };
 
-    const handleDownload = (id: string) => {
-        window.open(api.downloadKmsAttachmentUrl(id), '_blank');
+    const handleDownload = async (id: string, filename: string) => {
+        try {
+            const blob = await api.downloadKmsAttachment(id);
+            const url = window.URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            window.URL.revokeObjectURL(url);
+        } catch (err) {
+            enqueueSnackbar('שגיאה בהורדת קובץ', { variant: 'error' });
+        }
     };
 
     return (
@@ -66,7 +78,7 @@ export function KmsAttachmentsList({ articleId, zone }: Props) {
                 <Typography variant="h6">קבצים מצורפים ({attachments.length})</Typography>
                 
                 {zone === 'general' ? (
-                    <PermissionGuard module="internal_kms">
+                    <PermissionGuard module="kms.general">
                         <Button variant="outlined" component="label" disabled={uploading}>
                             {uploading ? <CircularProgress size={20} /> : 'הוסף קובץ'}
                             <input type="file" hidden onChange={handleUpload} />
@@ -90,11 +102,11 @@ export function KmsAttachmentsList({ articleId, zone }: Props) {
                             primary={att.filename} 
                             secondary={`${(att.file_size / 1024).toFixed(1)} KB | ${new Date(att.uploaded_at).toLocaleString('he-IL')}`} 
                         />
-                        <IconButton size="small" onClick={() => handleDownload(att.id)}>
+                        <IconButton size="small" onClick={() => handleDownload(att.id, att.filename)}>
                             <DownloadIcon fontSize="small" />
                         </IconButton>
                         {zone === 'general' ? (
-                            <PermissionGuard module="internal_kms">
+                            <PermissionGuard module="kms.general">
                                 <IconButton size="small" color="error" onClick={() => handleDelete(att.id)}>
                                     <DeleteIcon fontSize="small" />
                                 </IconButton>

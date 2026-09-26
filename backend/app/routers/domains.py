@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, delete
 from typing import List
 from uuid import UUID
 
@@ -23,7 +23,7 @@ router = APIRouter(prefix="/domains", tags=["domains"])
 @router.get("", response_model=List[DomainResponse])
 async def list_domains(
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domain_tracking", "read"))
+    current_user=Depends(check_permission("domains", "read"))
 ):
     """List all domains"""
     result = await db.execute(select(Domain).order_by(Domain.created_at.desc()))
@@ -35,7 +35,7 @@ async def list_domains(
 async def create_domains(
     domain_data: DomainCreate,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domain_tracking", "write"))
+    current_user=Depends(check_permission("domains", "write"))
 ):
     """Create multiple domains (bulk)"""
     created_domains = []
@@ -66,7 +66,7 @@ async def create_domains(
 async def import_domains(
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domain_tracking", "write"))
+    current_user=Depends(check_permission("domains", "write"))
 ):
     """Import domains from Excel file"""
     if not file.filename.endswith(('.xlsx', '.xls')):
@@ -105,7 +105,7 @@ async def import_domains(
 async def get_domain(
     domain_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domain_tracking", "read"))
+    current_user=Depends(check_permission("domains", "read"))
 ):
     """Get domain details"""
     domain = await db.get(Domain, domain_id)
@@ -118,10 +118,14 @@ async def get_domain(
 async def delete_domain(
     domain_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domain_tracking", "write"))
+    current_user=Depends(check_permission("domains", "write"))
 ):
-    """Delete a domain"""
-    print(f"DEBUG: Domain {domain_id} deleted successfully by {current_user.username}")
+    """Delete a domain (notification logs are removed by ON DELETE CASCADE)"""
+    # Core DELETE instead of db.delete(): ORM cascade would lazy-load `logs`, which fails under AsyncSession
+    result = await db.execute(delete(Domain).where(Domain.id == domain_id))
+    if result.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Domain not found")
+    await db.commit()
     return {"message": "Domain deleted successfully"}
 
 
@@ -130,7 +134,7 @@ async def update_domain(
     domain_id: UUID,
     domain_update: DomainUpdate,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domain_tracking", "write"))
+    current_user=Depends(check_permission("domains", "write"))
 ):
     """Update a domain"""
     domain = await db.get(Domain, domain_id)
@@ -154,7 +158,7 @@ async def update_domain(
 async def check_domain(
     domain_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domain_tracking", "write"))
+    current_user=Depends(check_permission("domains", "write"))
 ):
     """Manually trigger domain check"""
     domain = await db.get(Domain, domain_id)
@@ -191,7 +195,7 @@ async def check_domain(
 async def notify_domain(
     domain_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domain_tracking", "write"))
+    current_user=Depends(check_permission("domains", "write"))
 ):
     """Manually send notification for a domain"""
     domain = await db.get(Domain, domain_id)

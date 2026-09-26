@@ -49,6 +49,7 @@ class ArticleRead(ArticleBase):
 
 class ArticleImportResponse(ArticleRead):
     images_count: int
+    warnings: List[str] = []
 
 class BatchExportRequest(BaseModel):
     article_ids: List[UUID]

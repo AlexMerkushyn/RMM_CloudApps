@@ -1,6 +1,6 @@
 import os
 import subprocess
-from datetime import datetime
+from datetime import datetime, timezone
 from celery import shared_task
 from urllib.parse import urlparse
 
@@ -37,7 +37,7 @@ def backup_db_task(backup_dir: str):
         if not os.path.exists(backup_dir):
             os.makedirs(backup_dir, exist_ok=True)
 
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         filename = f"backup_{timestamp}.dump"
         filepath = os.path.join(backup_dir, filename)
 
@@ -96,9 +96,10 @@ def backup_db_task(backup_dir: str):
                 try:
                     # In Docker, we use the container's internal network to reach DB
                     # but we execute the command ON the container
-                    cmd = f"docker exec {container} pg_dump -U {user} -F c {db_name} > \"{filepath}\""
-                    # Note: redirection > happens on the HOST machine
-                    subprocess.run(cmd, shell=True, check=True, capture_output=True, text=True, timeout=300)
+                    # The dump is streamed into the host file; no shell, so paths cannot inject commands
+                    with open(filepath, "wb") as out:
+                        subprocess.run(["docker", "exec", container, "pg_dump", "-U", user, "-F", "c", db_name],
+                                       stdout=out, stderr=subprocess.PIPE, check=True, timeout=300)
                     return {"status": "success", "filename": filename, "path": filepath, "method": "docker"}
                 except Exception as de:
                     return {"status": "error", "message": f"Docker pg_dump failed: {str(de)}"}
@@ -176,8 +177,9 @@ def restore_db_task(filepath: str):
         if docker_available:
             container = get_db_container_name()
             try:
-                cmd = f'docker exec -i {container} pg_restore -U {user} -d {db_name} -c -1 < "{filepath}"'
-                subprocess.run(cmd, shell=True, check=True, capture_output=True, text=True, timeout=600)
+                with open(filepath, "rb") as dump:
+                    subprocess.run(["docker", "exec", "-i", container, "pg_restore", "-U", user, "-d", db_name, "-c", "-1"],
+                                   stdin=dump, capture_output=True, check=True, timeout=600)
                 return {"status": "success", "message": "Docker restore completed successfully"}
             except Exception as e:
                 return {"status": "error", "message": f"Docker restore failed: {str(e)}"}
@@ -196,9 +198,8 @@ def check_auto_backup():
     """
     Scheduled task to check if an auto-backup should be performed.
     """
-    from datetime import datetime
+    from datetime import datetime, timezone
     import os
-    import asyncio
     from app.models.system_settings import SystemSettings
     from sqlalchemy import select
 
@@ -210,7 +211,7 @@ def check_auto_backup():
             if not settings or not settings.auto_backup_enabled:
                 return "Auto-backup disabled"
 
-            now = datetime.now() # System time (should be UTC if server set to UTC)
+            now = datetime.now(timezone.utc)  # auto_backup_hour is configured in UTC
             
             # Check hour
             if now.hour != settings.auto_backup_hour:
@@ -239,7 +240,7 @@ def check_auto_backup():
 
     try:
         # Since this is a sync Celery task calling async logic
-        loop = asyncio.get_event_loop()
-        return loop.run_until_complete(run_check())
+        from app.tasks.async_runner import run_async
+        return run_async(run_check())
     except Exception as e:
         return f"Error in check_auto_backup: {str(e)}"

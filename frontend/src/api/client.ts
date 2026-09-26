@@ -6,11 +6,30 @@ export interface Token {
     token_type: string;
 }
 
+export type PermissionLevel = 'none' | 'read' | 'write';
+
 export interface UserGroup {
     id: string;
     name: string;
     is_system: boolean;
-    permissions: Record<string, any>;
+    /** The Creator group: every permission, fixed */
+    is_superuser: boolean;
+    /** Flat {permission_key: level}, keys from GET /rbac/catalog */
+    permissions: Record<string, PermissionLevel>;
+    user_count?: number | null;
+}
+
+export interface PermissionDef {
+    key: string;
+    label: string;
+    description: string;
+    levels: PermissionLevel[];
+}
+
+export interface PermissionCategory {
+    key: string;
+    label: string;
+    permissions: PermissionDef[];
 }
 
 export interface User {
@@ -22,6 +41,19 @@ export interface User {
     group?: UserGroup;
     is_active: boolean;
     force_password_change: boolean;
+    /** Only on /auth/me: computed by the backend, read with checkPermission() */
+    is_superuser?: boolean;
+    permissions?: Record<string, PermissionLevel>;
+}
+
+export interface ModuleSettings {
+    open_ticket: boolean;
+    domain_tracking: boolean;
+    internal_kms: boolean;
+    portfolio: {
+        enabled: boolean;
+        submodules: { employees: boolean; kb: boolean; network_map: boolean; diagram: boolean };
+    };
 }
 
 export interface AuditLog {
@@ -34,22 +66,22 @@ export interface AuditLog {
     target_id?: string;
     status: number;
     ip_address?: string;
+    details?: Record<string, any> | null;
 }
 
 export interface UserCreate {
     username: string;
     email: string;
+    /** Temporary: the user must change it at first login */
     password: string;
     full_name?: string;
-    group_id?: string;
-    is_active?: boolean;
-    force_password_change?: boolean;
+    group_id: string;
 }
 
+/** No password here: own password via changePassword, others' via resetPassword (Creator only) */
 export interface UserUpdate {
     full_name?: string;
     email?: string;
-    password?: string;
     group_id?: string;
     is_active?: boolean;
     force_password_change?: boolean;
@@ -58,6 +90,9 @@ export interface UserUpdate {
 const client = axios.create({
     baseURL: '/api',
 });
+
+// Shared instance carrying the Authorization header; use it for every backend call
+export const apiClient = client;
 
 export const setAuthToken = (token: string | null) => {
     if (token) {
@@ -151,6 +186,7 @@ export interface KnowledgeArticle {
     created_at: string;
     updated_at?: string;
     images_count?: number;
+    warnings?: string[]; // import only
     attachments_count?: number;
     related_articles?: { id: string; title: string; updated_at: string }[];
 }
@@ -442,15 +478,23 @@ export const api = {
         link.remove();
         window.URL.revokeObjectURL(url);
     },
-    importArticle: async (companyId: string, file: File, format: 'word' | 'pdf' | 'txt' | 'excel') => {
+    /** Import a document as a new article; the backend picks the parser from the file extension. */
+    importArticle: async (companyId: string, file: File, folderId?: string | null) => {
         const formData = new FormData();
         formData.append('file', file);
+        // Legacy `format` hint: older backends require it; the current one detects the format by extension
+        const ext = file.name.split('.').pop()?.toLowerCase() || '';
+        const format = ['docx', 'doc', 'odt', 'rtf'].includes(ext) ? 'word'
+            : ext === 'pdf' ? 'pdf'
+            : ['xlsx', 'xls', 'ods', 'csv'].includes(ext) ? 'excel'
+            : 'txt';
         const response = await client.post<KnowledgeArticle>(
             `/companies/${companyId}/articles/import`,
             formData,
             {
-                params: { format },
-                headers: { 'Content-Type': 'multipart/form-data' }
+                params: folderId ? { format, folder_id: folderId } : { format },
+                headers: { 'Content-Type': 'multipart/form-data' },
+                timeout: 5 * 60 * 1000,
             }
         );
         return response.data;
@@ -491,7 +535,19 @@ export const api = {
     createUser: (data: UserCreate) => client.post<User>('/users/', data).then(r => r.data),
     updateUser: (id: string, data: UserUpdate) => client.put<User>(`/users/${id}`, data).then(r => r.data),
     deleteUser: (id: string) => client.delete(`/users/${id}`).then(r => r.data),
-    changePassword: (data: { old_password: string; new_password: string }) => client.post('/users/change-password', data).then(r => r.data),
+    /** Returns a fresh token: every other session of the user ends */
+    changePassword: (data: { old_password: string; new_password: string }) =>
+        client.post<{ access_token: string; token_type: string }>('/users/change-password', data).then(r => r.data),
+    updateProfile: (data: { full_name?: string; email?: string }) => client.put<User>('/users/me', data).then(r => r.data),
+    resetPassword: (id: string, newPassword: string) =>
+        client.post(`/users/${id}/reset-password`, { new_password: newPassword }).then(r => r.data),
+    logoutUserEverywhere: (id: string) => client.post(`/users/${id}/logout-all`).then(r => r.data),
+    logout: () => client.post('/auth/logout').then(r => r.data),
+    logoutEverywhere: () => client.post('/auth/logout-all').then(r => r.data),
+
+    // Module switches
+    getModules: () => client.get<ModuleSettings>('/system/modules').then(r => r.data),
+    updateModules: (data: ModuleSettings) => client.put<ModuleSettings>('/system/modules', data).then(r => r.data),
 
     // Company Notes
     getNotes: (companyId: string) =>
@@ -587,14 +643,12 @@ export const api = {
             auto_backup_enabled: boolean,
             auto_backup_day: number,
             auto_backup_hour: number,
-            module_settings?: any
         }>('/backup/settings').then(r => r.data),
     updateBackupSettings: (data: { 
         backup_path?: string,
         auto_backup_enabled?: boolean,
         auto_backup_day?: number,
         auto_backup_hour?: number,
-        module_settings?: any
     }) =>
         client.put<{ 
             id: number, 
@@ -602,7 +656,6 @@ export const api = {
             auto_backup_enabled: boolean,
             auto_backup_day: number,
             auto_backup_hour: number,
-            module_settings?: any
         }>('/backup/settings', data).then(r => r.data),
 
     createBackup: () =>
@@ -638,19 +691,14 @@ export const api = {
     deleteDiagram: (diagramId: string) =>
         client.delete(`/infra-diagrams/${diagramId}`).then(r => r.data),
 
-    // RMM
-    generateRmmInstallToken: (companyId: string) =>
-        client.post<{ install_token: string, expires_in_hours: number }>(`/rmm/install-token/${companyId}`).then(r => r.data),
-        
-    getRmmDevices: (companyId: string) =>
-        client.get<any[]>(`/rmm/company/${companyId}/devices`).then(r => r.data),
-
     // RBAC
+    getPermissionCatalog: () =>
+        client.get<PermissionCategory[]>('/rbac/catalog').then(r => r.data),
     getGroups: () =>
         client.get<UserGroup[]>('/rbac/groups').then(r => r.data),
-    createGroup: (data: Omit<UserGroup, 'id'>) =>
+    createGroup: (data: { name: string; permissions: Record<string, PermissionLevel> }) =>
         client.post<UserGroup>('/rbac/groups', data).then(r => r.data),
-    updateGroup: (id: string, data: Partial<UserGroup>) =>
+    updateGroup: (id: string, data: { name?: string; permissions?: Record<string, PermissionLevel> }) =>
         client.put<UserGroup>(`/rbac/groups/${id}`, data).then(r => r.data),
     deleteGroup: (id: string) =>
         client.delete(`/rbac/groups/${id}`).then(r => r.data),
@@ -688,7 +736,8 @@ export const api = {
     },
     getKmsAttachments: (articleId: string) => client.get(`/kms/articles/${articleId}/attachments`).then(r => r.data),
     deleteKmsAttachment: (id: string) => client.delete(`/kms/attachments/${id}`).then(r => r.data),
-    downloadKmsAttachmentUrl: (id: string) => `/api/kms/attachments/${id}/download`,
+    downloadKmsAttachment: (id: string) =>
+        client.get(`/kms/attachments/${id}/download`, { responseType: 'blob' }).then(r => r.data as Blob),
     
     getKmsConfirmations: (articleId: string) => client.get(`/kms/articles/${articleId}/confirmations`).then(r => r.data),
     confirmKmsRead: (articleId: string) => client.post(`/kms/articles/${articleId}/confirmations/confirm`).then(r => r.data),

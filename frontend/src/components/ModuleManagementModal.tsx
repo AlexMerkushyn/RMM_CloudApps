@@ -30,7 +30,7 @@ export const ModuleManagementModal: React.FC<Props> = ({ open, onClose }) => {
     const handleSave = async () => {
         if (!localSettings) return;
         try {
-            await api.updateBackupSettings({ module_settings: localSettings });
+            await api.updateModules(localSettings);
             await refreshSettings();
             enqueueSnackbar('הגדרות המודולים עודכנו בהצלחה', { variant: 'success' });
             onClose();
@@ -167,19 +167,6 @@ export const ModuleManagementModal: React.FC<Props> = ({ open, onClose }) => {
                                         />
                                     }
                                     label="מאגר מידע"
-                                />
-                            </ListItem>
-                            <ListItem disablePadding>
-                                <FormControlLabel
-                                    disabled={!localSettings.portfolio.enabled}
-                                    control={
-                                        <Checkbox 
-                                            size="small"
-                                            checked={localSettings.portfolio.submodules.rmm} 
-                                            onChange={() => toggleSubmodule('rmm')} 
-                                        />
-                                    }
-                                    label="RMM"
                                 />
                             </ListItem>
                             <ListItem disablePadding>

@@ -15,7 +15,7 @@ router = APIRouter(prefix="/domain-recipients", tags=["domain-recipients"])
 @router.get("", response_model=List[RecipientResponse])
 async def list_recipients(
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domain_tracking", "read"))
+    current_user=Depends(check_permission("domains", "read"))
 ):
     """List all email recipients"""
     result = await db.execute(select(DomainRecipient).order_by(DomainRecipient.created_at.desc()))
@@ -27,7 +27,7 @@ async def list_recipients(
 async def create_recipient(
     recipient_data: RecipientCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(check_permission("domain_tracking", "write"))
+    current_user: dict = Depends(check_permission("domains", "write"))
 ):
     """Add a new email recipient"""
     print(f"DEBUG: CREATE recipient by user: {current_user.get('username') if isinstance(current_user, dict) else getattr(current_user, 'username', 'Unknown')}")
@@ -50,7 +50,7 @@ async def create_recipient(
 async def delete_recipient(
     recipient_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domain_tracking", "write"))
+    current_user=Depends(check_permission("domains", "write"))
 ):
     """Delete an email recipient"""
     print(f"DEBUG: DELETE recipient by user: {current_user.get('username') if isinstance(current_user, dict) else getattr(current_user, 'username', 'Unknown')}")
@@ -67,7 +67,7 @@ async def delete_recipient(
 async def toggle_recipient(
     recipient_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domain_tracking", "write"))
+    current_user=Depends(check_permission("domains", "write"))
 ):
     """Toggle recipient active status"""
     print(f"DEBUG: TOGGLE recipient by user: {current_user.get('username') if isinstance(current_user, dict) else getattr(current_user, 'username', 'Unknown')}")

@@ -3,8 +3,9 @@ import {
     Dialog, DialogTitle, DialogContent, Table, TableBody, TableCell,
     TableContainer, TableHead, TableRow, Paper, Typography, Box,
     TextField, MenuItem, Select, FormControl, InputLabel, CircularProgress,
-    Chip, Button, DialogActions
+    Chip, Button, DialogActions, Tooltip
 } from '@mui/material';
+import { useAuth } from '../contexts/AuthContext';
 import { api, AuditLog } from '../api/client';
 import { format } from 'date-fns';
 import SecurityIcon from '@mui/icons-material/Security';
@@ -22,6 +23,10 @@ const AuditLogModal: React.FC<AuditLogModalProps> = ({ open, onClose }) => {
     const [filterUser, setFilterUser] = useState<string>('');
     const [cleanupDays, setCleanupDays] = useState<number>(180);
     const [cleaning, setCleaning] = useState(false);
+    // Only Creator may delete audit history, and never the last 90 days (backend: routers/audit.py)
+    const { user } = useAuth();
+    const canCleanup = !!user?.is_superuser;
+    const MIN_RETENTION_DAYS = 90;
 
     const fetchLogs = async () => {
         setLoading(true);
@@ -103,12 +108,15 @@ const AuditLogModal: React.FC<AuditLogModalProps> = ({ open, onClose }) => {
                         רענן
                     </Button>
                     <Box sx={{ flexGrow: 1 }} />
+                    {canCleanup && (
                     <Box display="flex" gap={1} alignItems="center" sx={{ border: '1px dashed #ccc', p: 1, borderRadius: 1 }}>
                         <TextField
                             size="small"
                             type="number"
                             label="ימים לשמור"
                             value={cleanupDays}
+                            inputProps={{ min: MIN_RETENTION_DAYS }}
+                            helperText={`מינימום ${MIN_RETENTION_DAYS}`}
                             onChange={(e) => setCleanupDays(parseInt(e.target.value))}
                             sx={{ width: 100 }}
                         />
@@ -117,11 +125,12 @@ const AuditLogModal: React.FC<AuditLogModalProps> = ({ open, onClose }) => {
                             color="error" 
                             size="small"
                             onClick={handleCleanup} 
-                            disabled={cleaning || isNaN(cleanupDays)}
+                            disabled={cleaning || isNaN(cleanupDays) || cleanupDays < MIN_RETENTION_DAYS}
                         >
                             {cleaning ? 'מנקה...' : 'ניקוי לוגים'}
                         </Button>
                     </Box>
+                    )}
                 </Box>
 
                 {loading ? (
@@ -156,7 +165,11 @@ const AuditLogModal: React.FC<AuditLogModalProps> = ({ open, onClose }) => {
                                             </Typography>
                                         </TableCell>
                                         <TableCell sx={{ maxWidth: 250, overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                            {log.action}
+                                            {log.details ? (
+                                                <Tooltip title={<pre style={{ margin: 0, direction: 'ltr', whiteSpace: 'pre-wrap' }}>{JSON.stringify(log.details, null, 2)}</pre>}>
+                                                    <span style={{ textDecoration: 'underline dotted' }}>{log.action}</span>
+                                                </Tooltip>
+                                            ) : log.action}
                                         </TableCell>
                                         <TableCell>
                                             <Chip label={log.module || '-'} size="small" variant="outlined" />

@@ -1,4 +1,0 @@
-psutil
-websockets
-httpx
-cryptography

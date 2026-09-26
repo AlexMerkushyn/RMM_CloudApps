@@ -11,7 +11,7 @@ from pathlib import Path
 from datetime import datetime
 
 from app.db.session import get_db
-from app.dependencies import get_current_user
+from app.dependencies import check_permission
 from app.models.user import User
 from app.models.article_attachment import ArticleAttachment
 from app.models.knowledge_article import KnowledgeArticle
@@ -45,7 +45,7 @@ async def upload_attachment(
     article_id: UUID,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("portfolio.kb", "write"))
 ):
     """Upload a file attachment to an article"""
     result = await db.execute(select(KnowledgeArticle).where(KnowledgeArticle.id == article_id))
@@ -100,7 +100,7 @@ async def upload_attachment(
 async def get_article_attachments(
     article_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("portfolio.kb", "read"))
 ):
     """Get all attachments for an article"""
     result = await db.execute(
@@ -116,7 +116,7 @@ async def get_article_attachments(
 async def download_attachment(
     attachment_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("portfolio.kb", "read"))
 ):
     """Download an attachment file"""
     result = await db.execute(
@@ -143,7 +143,7 @@ async def download_attachment(
 async def delete_attachment(
     attachment_id: UUID,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(check_permission("portfolio.kb", "write"))
 ):
     """Delete an attachment"""
     result = await db.execute(

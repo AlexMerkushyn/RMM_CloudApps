@@ -2,6 +2,266 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.0] - 2026-09-26
+
+Major release that bundles everything below dated 2026-09-26: RMM removal, security fixes, new KB editor (TipTap) and document import, OCR, and the RBAC rework. Breaking: the permission format changed (migration `f1a2b3c4d5e6`), everyone must log in again, and the API refuses to start without a proper `SECRET_KEY`.
+
+### 2026-09-26: RBAC rework (users, groups, permissions, sessions)
+
+Implements `docs/RBAC_REWORK_PLAN.md` (owner's decisions recorded there); fixes `docs/RBAC_AUDIT.md` V1–V14 and F1–F8.
+
+Deploy steps (order matters):
+1. Backend: `alembic upgrade head` (migration `f1a2b3c4d5e6`), then restart `servicedesk-api`, `servicedesk-worker` and `servicedesk-beat`.
+2. `backend/.env` needs a `SECRET_KEY` of at least 32 characters (the API refuses to start otherwise) and a valid Fernet `ENCRYPTION_KEY`.
+3. nginx: add `location ^~ /static/attachments/ { return 404; }` and the same for `/static/kms_attachments/` before `location /static` (see `deployment_guide.md`), then reload nginx.
+4. Then `npm run build`.
+
+Everyone has to log in again: the token format changed.
+
+### Security
+- **Permission catalog** in `app/core/permissions.py` is the single source of truth.
+  - Groups store a flat, validated map `{key: none|read|write}`.
+  - "Management" is split into `companies`, `tickets.forms`, `system.smtp`, `system.modules` and `system.backup`.
+  - Users is split into `users`, `users.groups` and `users.audit`.
+  - Portfolio gains `portfolio.notes` and a real `portfolio.home`.
+  - `GET /api/rbac/catalog` serves the catalog to the UI.
+- **No privilege escalation.**
+  - Non-Creators cannot edit their own account or group.
+  - Groups can only be assigned or edited within the actor's own permissions.
+  - System groups are editable only by Creator, and `is_system` is no longer client-settable.
+  - The last active Creator is protected, and nobody deletes or deactivates themselves.
+  - Creator is identified by `user_groups.is_superuser`, not by the group name.
+- **Passwords.**
+  - Users change only their own password (old password required; other sessions end; a new token is returned).
+  - Only Creator resets others' passwords (`POST /users/{id}/reset-password`), which sets a temporary password and forces a change.
+  - The `password` field was removed from `PUT /users/{id}`.
+  - New users get a temporary password that must be changed at first login.
+  - Policy: 10–128 characters, no username, not a common password.
+- **Sessions.**
+  - JWT carries the user id, `ver` (`users.token_version`) and `jti`; the lifetime is 12 hours instead of 8 days.
+  - Password change or reset, deactivation and "log out everywhere" invalidate old tokens.
+  - `POST /auth/logout` revokes the current token; `/auth/logout-all` and `/users/{id}/logout-all` end all of a user's sessions.
+  - An account is locked for 15 minutes after 10 failed logins.
+  - Usernames and emails are case-insensitive, with unique lower-case indexes.
+- **Fail-closed authorization.**
+  - The fail-open `RBACMiddleware` was removed; every route has its own dependency.
+  - `tests/test_rbac_inventory.py` fails on an unguarded route.
+  - Module switches are enforced on the backend for all modules.
+  - Users without a group were moved to the system group "ללא הרשאות".
+- **Audit.**
+  - Only denials and changes are logged, with before/after `details` for users, groups and modules.
+  - Cleanup is Creator-only and keeps at least 90 days.
+- **Backups.**
+  - Restore, directory browsing and `backup_path` changes are Creator-only.
+  - Restore validates the file name.
+  - The Docker fallback no longer uses `shell=True` (command injection through the path).
+- **Files.**
+  - KMS attachment download checks zone and owner.
+  - FastAPI no longer serves `attachments/` or `kms_attachments/` under `/static`; nginx still needs the rule from step 3.
+  - `/upload` accepts only PNG/JPEG/GIF/WebP/BMP/MP4/WebM (no SVG), up to 50 MB, with random file names.
+- `DEBUG` and `SQL_ECHO` settings are off by default (tracebacks no longer reach clients, SQL is no longer logged).
+- `backend/.env` got the Fernet `ENCRYPTION_KEY`; before this, saving SMTP passwords failed.
+- Removed `backend/scripts/add_alex.py`, `seed_alex.py` and `seed_admin.py`: they no longer ran (`UserRole` is gone) and hard-coded passwords (one of them is a real server password and remains in git history, so it must be changed). Replaced by `scripts/create_superuser.py`, which prompts for the password and applies the policy.
+
+### Fixed
+- Users with only ticket submission can open the ticket form (it used to need "management").
+- A users admin can list groups.
+- Portfolio editors can save the company card and employee field settings without `companies:write`.
+- KMS users can paste images.
+- The KMS personal zone works without the general-zone permission.
+- Deleting a user no longer fails on audit rows, notes or attachments (FKs are now `ON DELETE SET NULL`).
+- KB/KMS attachment files are deleted from disk together with their articles, personal folders and the 30-day KMS purge.
+
+### Frontend
+- `checkPermission` reads `/auth/me.permissions` (no own inheritance logic).
+- Routes are guarded by permission and module; `/` redirects to the first allowed section; there is a "no access" screen.
+- The group editor is rebuilt from the catalog (Hebrew levels, whole-category buttons, locked levels above your own, change counter).
+- The users page:
+  - buttons by permission;
+  - Creator-only password reset;
+  - "log out everywhere";
+  - no password field when editing.
+- Everyone gets "שינוי סיסמה" and "יציאה מכל המכשירים" in the user menu; the forced change dialog accepts the new token.
+- A 401 interceptor sends the user to the login page.
+- Module switches moved to `GET/PUT /api/system/modules`.
+
+### Tests
+- `tests/test_permissions.py` and `tests/test_rbac_inventory.py`.
+- `tests/test_rbac_api.py`: 22 end-to-end rule checks on the real DB with temporary `rbactest_*` users.
+- 204 backend tests pass; editor e2e passes 43/43.
+
+### 2026-09-26: RBAC audit and rework proposal (docs only)
+
+### Added
+- `docs/RBAC_AUDIT.md`: audit of users, groups and permissions, with vulnerabilities V1–V14 and permission bugs F1–F8. The file had been truncated mid-section and is now complete.
+- `docs/RBAC_REWORK_PLAN.md`: proposed rework, awaiting the owner's decision. It covers:
+  - a permission catalog in code, and splitting "management" into separate categories;
+  - anti-escalation rules;
+  - passwords: users change only their own, Creator resets anyone's;
+  - fail-closed guards, session revocation and protected attachments;
+  - migration of existing groups, done in three stages.
+- No code changed. Verified during the audit: `ENCRYPTION_KEY` is missing from `backend/.env`, so `encrypt_password()` raises `ValueError` (saving an SMTP password would return 500).
+
+### 2026-09-26: Large PDF import (nginx) and Word-manual fidelity
+
+### Fixed
+- **Importing PDFs larger than 1 MB failed.** nginx rejected them with 413 before the API, because of its default `client_max_body_size` of 1 MB. The same limit silently broke KB attachments over 1 MB (advertised limit is 600 MB). The nginx site now sets `client_max_body_size 600m` and `proxy_read_timeout/proxy_send_timeout 300s` for long OCR/LibreOffice imports; `deployment_guide.md` is updated.
+- **Import error messages:** the import UI now shows a Hebrew message for 413 (file too large) and 504/timeout instead of a generic error.
+- **PDF import of Word manuals:**
+  - **Table of contents:** dot leaders and page numbers are removed, and the leader acts as a bidi segment separator ("של iTest", not "של 4 ...... iTest").
+  - **Bordered/shaded note boxes** are no longer imported as broken tables; they become info callouts.
+  - **Repeated template images** (footer bands and logos on most pages) are skipped: 73 → 47 images on the test manual. Running footers are compared without page numbers.
+  - **Brackets split across lines** follow a document-level mirroring vote.
+  - **Headings keep their numbers** ("1. כללי").
+  - **Lists:**
+    - Word sub-bullets ("o" in Courier New, Wingdings) are recognised;
+    - Hebrew letter numbering (א. ב.) is rendered with `list-style-type: hebrew` and the correct `start`;
+    - English continuation lines of RTL list items stay in the item.
+- **Tests:** added a regression test on a private 27-page Word 2016 manual (23 backend tests).
+
+### 2026-09-26: New article editor (TipTap) and OCR for broken/scanned PDFs
+
+Deploy steps:
+- Backend:
+  - `pip install -r requirements.txt`;
+  - optional `apt install tesseract-ocr tesseract-ocr-heb` (OCR);
+  - restart the API.
+- Frontend: `npm install --legacy-peer-deps && npm run build`. Quill packages are removed.
+- No DB migration: existing Quill-era articles are converted when opened in the editor and render as before.
+
+### Changed
+- **Article editor replaced: Quill 2 + quill-better-table → TipTap 3 (ProseMirror, MIT)** for the portfolio KB and the internal KMS (`src/components/RichTextEditor/`).
+  - **Hebrew:** per-paragraph direction by the share of Hebrew letters, the same rule as read mode. Automatic direction is not stored; toolbar RTL/LTR buttons store `dir`.
+  - **Tables:** real tables with a header row, merge/split and column resize.
+  - **Blocks:** callouts (info/warning/success/danger), task lists, code blocks with syntax highlighting (PowerShell, CMD, Bash, SQL, …).
+  - **Media and links:** image upload on toolbar, paste and drop, with resize; links and wiki links to other articles.
+  - **HTML blocks:** raw HTML is now a proper node with preview, edit and delete.
+  - **Paste from Word:** cleaned up on paste.
+  - **Toolbar:** in Hebrew.
+- Quill-era HTML is converted on load (`prepareHtmlForEditor`): `ql-align-*`, `ql-direction-rtl`, Quill code blocks, better-table tables, bullet `ol`.
+- Read mode highlights code blocks with lowlight/highlight.js, and styles callouts and task lists.
+
+### Added
+- **PDF import with OCR** (`app/utils/kb_ocr.py`, Tesseract `heb+eng`):
+  - pages with a broken text layer are recognised with OCR, for example WeasyPrint PDFs where Hebrew glyphs map to empty text and spaces to whole phrases;
+  - scanned pages are recognised with OCR instead of being imported as an image.
+- **OCR words are cross-checked with the PDF layer:**
+  - intact English terms, versions and code chips come from the PDF;
+  - script is inferred from the glyph font;
+  - low-confidence words are re-recognised per script from a 400-DPI crop;
+  - icon and border noise is dropped;
+  - geometric word-level reading order, merged same-line segments, numbered headings.
+- `<ol start>` is kept for numbered lists split by paragraphs.
+- **Tests:**
+  - backend: OCR tests (a generated Hebrew scan, and a private customer fixture in the git-ignored `tests/fixtures/private/`) and a sanitizer test for TipTap attributes — 22 backend tests;
+  - frontend: vitest unit tests for `articleHtml.ts` (happy-dom) and a Playwright e2e test of the editor, `frontend/e2e/editor.e2e.cjs` (43 checks).
+
+### Fixed
+- **Import from the UI failed with 422.** The rebuilt frontend was served while the API still ran old code. The API was restarted, and the client keeps sending the legacy `format` hint.
+- **Editor, found by e2e:**
+  - an image inserted and still selected was replaced by the next insert;
+  - Ctrl+Home and Ctrl+End did not move the cursor.
+- **Read mode:** paragraphs inside list items got their own direction; they now follow the list.
+
+### Removed
+- `quill`, `react-quill-new`, `quill-better-table`, the Quill `kbHtml` blot, the `quill-better-table` type stub, `.ql-*` CSS in `App.css` and the Vite `optimizeDeps` for Quill.
+
+### 2026-09-26: Knowledge base import, HTML blocks, Hebrew rendering
+
+Deploy steps:
+- `pip install -r requirements.txt`: new packages pdfplumber, pdfminer.six, pypdfium2, pillow, tinycss2, plus bleach, slowapi and requests, which were used but not pinned before.
+- Optional: install LibreOffice on the server for `.doc/.odt/.rtf/.xls/.ods` import.
+- Frontend: `npm install --legacy-peer-deps && npm run build`.
+- No DB migration.
+
+### Added
+- **Document import rewritten.** `app/utils/kb_import.py` dispatches by file extension; PDF lives in `app/utils/kb_pdf.py`.
+  - **PDF:** glyph-level layout reconstruction with pdfplumber. It produces correct Hebrew logical order with spaces and punctuation, paragraphs from wrapped lines, headings by font size, bold/italic/code runs, `<pre>` for monospace lines, bullet and numbered lists with nesting, RTL tables with header detection, and images at their position.
+  - **PDF clean-up:** page numbers and running headers/footers are dropped. Scanned pages are imported as images with a warning.
+  - **PDF producers handled:** LibreOffice/Word (logical brackets) and Chrome/Skia (mirrored brackets, vector bullets), as well as the app's own xhtml2pdf export.
+  - **DOCX:** monospace paragraphs become `<pre>`; Hebrew and English style maps; header rows become `thead/th`; single `<p>` in cells is unwrapped; BMP/TIFF images are converted, EMF/WMF are skipped with a warning.
+  - **New formats:** `.doc/.odt/.rtf` and `.xls/.ods` via LibreOffice; `.html/.htm`; `.csv`; `.md/.log`.
+  - **TXT:** encoding detection including Windows-1255, escaping, links, `=====` becomes `<hr>`.
+  - **XLSX:** all sheets, header row, date formatting.
+  - **Endpoint:** returns `warnings[]` and `images_count`, and accepts `folder_id`. Parsing runs in a threadpool. User-facing errors in Hebrew come back as 422. Size limit 50 MB. `updated_at` is set.
+- **HTML blocks in the KB editor.** Toolbar button `</>` opens a dialog with the code on one side and a live preview on the other. The block is stored as `<div class="kb-html-block">`, and double-clicking it edits or removes it. Markup Quill cannot represent (`hr`, styled `div`, `details`, figures, nested tables) is wrapped into such blocks automatically when an article is opened for editing, so it is no longer silently dropped. KMS editor keeps them too.
+- **Shared article HTML pipeline (`app/utils/kb_html.py`, KB and KMS):**
+  - bleach with a CSS sanitizer;
+  - quill-better-table attributes are allowed;
+  - pasted base64 images are saved to `/static`;
+  - `&nbsp;` is normalized.
+- **Tests:** `tests/test_kb_import.py` and `tests/test_kb_html.py` (19 passing together with `test_kb_export.py`), with fixture files in `tests/fixtures/kb_import/`. `requirements-dev.txt` added.
+- `vite.config.ts`: `API_TARGET` and `PORT` env overrides for running the dev server against a second backend.
+
+### Fixed
+- **Inline styles were wiped on every save.** bleach allowed `style` without a CSS sanitizer, so colours, font sizes and backgrounds were emptied.
+- **Tables created in the editor were corrupted after one save/reopen.** better-table `data-*` attributes were stripped; a 3×3 table came back as 3×1 and cell contents were lost.
+- **Pasted screenshots lost their `src` on save** (`data:` URIs were stripped).
+- **Text did not wrap by words.** Quill 2 writes every space as `&nbsp;`, and a CSS workaround (`word-break: break-word`, `white-space: pre-wrap`) broke Hebrew words mid-word. Now `&nbsp;` is normalized on save and on render, and the workaround is removed.
+- **Imported HTML was stored unsanitized** (stored XSS). Import now goes through the same pipeline.
+- **Import response crashed** with `MissingGreenlet` (lazy `related_articles`).
+- **RBAC middleware re-ran `call_next` when an endpoint raised,** which hung the request forever because the body was already consumed. It also held a DB session for the whole request.
+- **Read-mode direction.** Per-block direction now comes from the share of Hebrew letters (≥30%), not the first letter. URLs and commands in Hebrew articles render LTR, and Hebrew sentences starting with an English term stay RTL. List items and table cells follow their list or table.
+- **Read-mode styling:**
+  - Quill alignment and indent classes, `li[data-list=bullet]` and Quill 2 code blocks are now styled outside the editor;
+  - tables have borders, a header and horizontal scroll;
+  - code blocks are dark LTR with a copy button, using event delegation instead of inline `onclick`.
+
+### Fixed after first rollout
+- Import failed with 422 when the rebuilt frontend was served while the API still ran the old code: the old endpoint requires `?format=`. The client sends the legacy `format` hint again; it is harmless for the new API. Even with the hint, the **old** API still hangs on import (MissingGreenlet plus the middleware retry, both fixed here), so the API must be restarted with the new code.
+
+### Changed
+- `SmartArticleRenderer` now uses `utils/articleHtml.renderArticleHtml`. All article content CSS moved to `src/styles/article.css`; global `pre`, `code`, `.copy-code-btn` and article `img` rules with `!important` were removed.
+- Old import functions were removed from `knowledge_utils.py`, which now only handles export.
+
+### 2026-09-26: RMM removal, security and bug fixes
+
+Before this release run `alembic upgrade head`, then `npm install --legacy-peer-deps && npm run build`, and restart `servicedesk-api`, `servicedesk-worker` and `servicedesk-beat`.
+
+### Removed
+- **RMM module removed completely**, by owner decision: it was insecure and unfinished. Removed:
+  - `rmm_agent/`;
+  - backend routers `rmm.py` and `rmm_ws.py` (`/api/rmm/*`, `/api/ws/*`), `models/rmm.py`, `utils/rmm_tokens.py`, `utils/mtls_ca.py`;
+  - `app/rmm_ca/` (CA key), `app/static/rmm_template/` and the `/rmm-bin` mount;
+  - frontend `components/Rmm/`, the `/portfolio/:id/rmm` tab, the module toggle, the RBAC node and the `xterm` deps.
+- Migration `e9e815634f18` drops `rmm_devices` and `rmm_system_metrics`, and strips the `rmm` key from `system_settings.module_settings` and `user_groups.permissions`.
+- DB backup taken before removal: `backend/data/backups/pre_rmm_removal_20260926_074932.dump`.
+- Debug endpoint `POST /api/topology/company/{id}/upload_raw`.
+- Dead Celery task `send_new_ticket_notification`.
+- Unused `TopologyUploader.tsx`.
+
+### Security
+- Git remote no longer embeds a GitHub token. **The old token must be revoked on GitHub.**
+- Added authorization to endpoints that had none:
+  - `/api/smtp/global*` and `/api/companies/{id}/smtp[/test]`: `management` (GET read, PUT/test write);
+  - `GET /api/companies[/{id}]`: read on `management`, `portfolio` or `open_ticket`; company create/update/delete/import: `management` write;
+  - `/api/companies/{id}/employees/*` incl. export: `portfolio.employees` (read/write);
+  - all of `/api/topology/*`: `portfolio.network_map`, via the new router-level `require_module_access` (GET read, mutations write);
+  - `GET /api/backup/health`: authenticated;
+  - `POST /api/tickets/`: `open_ticket` write. Frontend `/` and `/new-ticket` now require login; anonymous submission never worked, because the form schema already required auth.
+- `get_current_user` rejects deactivated users (`is_active=False`) immediately.
+- Ticket Excel export filename is reduced to a basename inside `data/exports` (path traversal).
+
+### Fixed
+- **Celery beat**: `worker.py` overwrote `beat_schedule`, so only the domain check ever ran. Auto-backup, audit-log cleanup and KMS trash purge now run as well; the schedule lives only in `celery_app.py`.
+- Celery tasks use `app.tasks.async_runner.run_async` (one event loop per process) instead of `asyncio.run`, which breaks the shared asyncpg pool on the second run.
+- Auto-backup hour check and backup filenames use UTC, matching the UI.
+- `DELETE /api/domains/{id}` actually deletes (it previously only printed); returns 404 for an unknown id.
+- Ticket Excel export crashed on every ticket (`ensure_dir` → `ensure_export_dir`).
+- `POST /api/users/change-password` was blocked by the RBAC middleware for users without `users:write`, which broke forced password change.
+- KB tree endpoints (`/companies/{id}/kb`, `/folders`) were mapped to `management` in the RBAC middleware; they are now `portfolio.kb`.
+- PDF export renders Hebrew on Linux, using bundled DejaVu Sans (`backend/app/assets/fonts`) via `@font-face` instead of `C:/Windows/Fonts/arial.ttf`.
+- KMS attachment download used `window.open` without a token (401); it now downloads a blob through the API client.
+- Topology UI used bare `axios` without the auth header; it now uses the exported `apiClient`.
+- `GET /api/smtp/global` returned 500 when not configured (empty placeholder failed `EmailStr`); it now returns 404 and the UI shows an empty form.
+- Old migrations `91a0ab03ea57` and `cc89c87cbca5` no longer require TimescaleDB.
+
+### Changed
+- RBAC access-tree resolution is unified in `dependencies.resolve_access` (it was copy-pasted in three places). Added `check_any_permission` and `require_module_access`.
+
+### Docs
+- Added `docs/PROJECT_STATE.md` (as-built description, kept up to date with every change) and `CLAUDE.md`.
+
 ## [1.2.0] - 2026-03-06
 
 ### Added

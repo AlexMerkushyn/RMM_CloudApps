@@ -7,8 +7,7 @@ class ExcelService:
 
     @classmethod
     def ensure_export_dir(cls):
-        if not os.path.exists(cls.EXPORT_DIR):
-            os.makedirs(cls.EXPORT_DIR)
+        os.makedirs(cls.EXPORT_DIR, exist_ok=True)
 
     @classmethod
     def append_to_excel(cls, filename: str, form_data: Dict[str, Any], column_mapping: List[Dict[str, str]]):
@@ -19,8 +18,14 @@ class ExcelService:
         :param form_data: The data submitted in the form
         :param column_mapping: List of mappings, e.g., [{"form_field": "name", "excel_header": "Employee Name"}]
         """
-        cls.ensure_dir()
-        filepath = os.path.join(cls.EXPORT_DIR, filename)
+        cls.ensure_export_dir()
+        # filename comes from the admin-editable excel_export_config: keep it inside EXPORT_DIR
+        safe_name = os.path.basename(filename or "").strip()
+        if not safe_name or safe_name in (".", ".."):
+            raise ValueError(f"Invalid export filename: {filename!r}")
+        if not safe_name.lower().endswith(".xlsx"):
+            safe_name += ".xlsx"
+        filepath = os.path.join(cls.EXPORT_DIR, safe_name)
         
         # Prepare row data
         headers = [m["excel_header"] for m in column_mapping]

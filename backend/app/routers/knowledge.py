@@ -3,14 +3,14 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import desc, select
 from sqlalchemy.orm import selectinload
-from typing import List
+from typing import List, Optional
 from uuid import UUID
 import shutil
 import os
 import json
 from datetime import datetime, timezone
 import uuid
-import bleach
+from app.utils.kb_html import prepare_article_html
 
 from app.db.session import get_db
 from app.models.knowledge_article import KnowledgeArticle, kb_article_relations
@@ -23,12 +23,15 @@ from app.schemas.knowledge_article import (
 from app.models.company import Company
 from app.schemas.knowledge_article import ArticleSearchResult
 from sqlalchemy import or_
-from app.utils import knowledge_utils
+from app.utils import knowledge_utils, kb_import
+from starlette.concurrency import run_in_threadpool
+import logging
 from app.models.article_version import ArticleVersion
 from app.schemas.article_version import ArticleVersionRead, ArticleVersionList
 from sqlalchemy import func
 from app.models.user import User
-from app.dependencies import get_current_user, check_permission
+from app.dependencies import get_current_user, check_permission, get_module_settings, user_can
+from app.core.permissions import module_enabled
 from app.models.article_attachment import ArticleAttachment
 
 router = APIRouter()
@@ -36,34 +39,39 @@ router = APIRouter()
 UPLOAD_DIR = "data/uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-ALLOWED_TAGS = ['b', 'i', 'u', 'em', 'strong', 'a', 'p', 'div', 'span', 'br', 'hr', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'img', 'code', 'pre', 'blockquote']
-ALLOWED_ATTRS = {
-    '*': ['class', 'style', 'dir', 'align'],
-    'a': ['href', 'title', 'target', 'class', 'data-id'],
-    'img': ['src', 'alt', 'width', 'height']
-}
 
-def sanitize_html(html_str: str) -> str:
-    if not html_str: return ""
-    return bleach.clean(html_str, tags=ALLOWED_TAGS, attributes=ALLOWED_ATTRS, strip=True)
+# Inline media for article editors. SVG/HTML are refused: /static is same-origin, so they could run script
+UPLOAD_TYPES = {
+    "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp",
+    "image/bmp": ".bmp", "video/mp4": ".mp4", "video/webm": ".webm",
+}
+MAX_UPLOAD_SIZE = 50 * 1024 * 1024
+
 
 @router.post("/upload")
 async def upload_file(
     file: UploadFile = File(...),
-    current_user: User = Depends(check_permission("portfolio.kb", "write"))
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
-    # Validate file type
-    if not file.content_type.startswith(('image/', 'video/')):
-        raise HTTPException(status_code=400, detail="Only image and video files are allowed.")
+    """Images/videos pasted into KB or KMS articles (KMS personal zone: every user when the module is on)."""
+    module_settings = await get_module_settings(db)
+    kb_writer = module_enabled(module_settings, "kb") and user_can(current_user, "portfolio.kb", "write")
+    if not kb_writer and not module_enabled(module_settings, "internal_kms"):
+        raise HTTPException(status_code=403, detail="Write permission required")
+
+    ext = UPLOAD_TYPES.get((file.content_type or "").lower())
+    if not ext:
+        raise HTTPException(status_code=400, detail="Only PNG, JPEG, GIF, WebP, BMP images and MP4/WebM videos are allowed.")
+    file.file.seek(0, 2)
+    size = file.file.tell()
+    file.file.seek(0)
+    if size > MAX_UPLOAD_SIZE:
+        raise HTTPException(status_code=413, detail="File too large (max 50 MB)")
     try:
-        # Generate safe filename
-        timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
-        filename = f"{timestamp}_{file.filename}"
-        file_path = os.path.join(UPLOAD_DIR, filename)
-        
-        with open(file_path, "wb") as buffer:
+        filename = f"{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex}{ext}"
+        with open(os.path.join(UPLOAD_DIR, filename), "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-            
         return {"url": f"/static/{filename}"}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not upload file: {str(e)}")
@@ -249,7 +257,7 @@ async def create_article(
     db_article = KnowledgeArticle(
         id=uuid.uuid4(),
         title=article.title,
-        content=sanitize_html(article.content) if article.content else None,
+        content=prepare_article_html(article.content) if article.content else None,
         tags=article.tags,
         is_pinned=article.is_pinned,
         order=article.order,
@@ -429,7 +437,7 @@ async def update_article(
     # Update fields
     update_data = article_update.model_dump(exclude_unset=True, exclude={'related_article_ids', 'change_summary'})
     if 'content' in update_data:
-        update_data['content'] = sanitize_html(update_data['content'])
+        update_data['content'] = prepare_article_html(update_data['content'])
         
     for key, value in update_data.items():
         setattr(db_article, key, value)
@@ -560,9 +568,17 @@ async def delete_article(
     db_article = await db.get(KnowledgeArticle, article_id)
     if not db_article or db_article.company_id != company_id:
         raise HTTPException(status_code=404, detail="Article not found")
-    
+
+    # Attachment rows cascade in the DB; their files are removed here
+    from app.routers.article_attachments import UPLOAD_DIR as ATTACHMENT_DIR
+    names = (await db.execute(select(ArticleAttachment.stored_filename).where(ArticleAttachment.article_id == article_id))).scalars().all()
     await db.delete(db_article)
     await db.commit()
+    for name in names:
+        try:
+            (ATTACHMENT_DIR / name).unlink(missing_ok=True)
+        except OSError:
+            pass
     return {"ok": True}
 
 @router.get("/companies/{company_id}/articles/{article_id}/export")
@@ -637,42 +653,47 @@ async def batch_export_articles(
 @router.post("/companies/{company_id}/articles/import", response_model=ArticleImportResponse)
 async def import_article_endpoint(
     company_id: UUID,
-    format: str, 
+    format: Optional[str] = None,  # legacy hint; the file extension decides
+    folder_id: Optional[UUID] = None,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(check_permission("portfolio.kb", "write"))
 ):
-    content = await file.read()
-    images_count = 0
-    
+    content = await file.read(kb_import.MAX_IMPORT_BYTES + 1)
+    if folder_id is not None:
+        folder = await db.get(KnowledgeFolder, folder_id)
+        if folder is None or folder.company_id != company_id:
+            raise HTTPException(status_code=404, detail="Folder not found")
+
     try:
-        if format == "word":
-            suggested_title, html_content, images_count = knowledge_utils.import_from_docx(content, UPLOAD_DIR)
-        elif format == "pdf":
-            suggested_title, html_content, images_count = knowledge_utils.import_from_pdf(content, UPLOAD_DIR)
-        elif format == "txt":
-            suggested_title, html_content, images_count = knowledge_utils.import_from_txt(content)
-        elif format == "excel":
-            suggested_title, html_content, images_count = knowledge_utils.import_from_excel(content)
-        else:
-            raise HTTPException(status_code=400, detail="Invalid format. Use 'word', 'pdf', 'txt', or 'excel'.")
-            
-        article_title = os.path.splitext(file.filename)[0] if file.filename else suggested_title
-        
-        new_id = uuid.uuid4()
-        db_article = KnowledgeArticle(
-            id=new_id,
-            company_id=company_id,
-            title=article_title,
-            content=html_content,
-            tags=["imported"],
-            created_at=datetime.now(timezone.utc)
-        )
-        db.add(db_article)
-        await db.commit()
-        await db.refresh(db_article)
-        
-        db_article.images_count = images_count
-        return db_article
+        # PDF layout analysis and LibreOffice conversion are CPU/IO heavy: keep them off the event loop
+        result = await run_in_threadpool(kb_import.import_document, file.filename or "", content, UPLOAD_DIR, format)
+        html_content = await run_in_threadpool(prepare_article_html, result.html)
+    except kb_import.ImportFailed as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Import failed: {str(e)}")
+        logging.getLogger(__name__).exception("KB import failed for %s", file.filename)
+        raise HTTPException(status_code=500, detail=f"Import failed: {e}")
+
+    now = datetime.now(timezone.utc)
+    db_article = KnowledgeArticle(
+        id=uuid.uuid4(),
+        company_id=company_id,
+        folder_id=folder_id,
+        title=result.title,
+        content=html_content,
+        tags=["imported"],
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(db_article)
+    await db.commit()
+
+    # Reload with relations: lazy loading them during response serialization fails under AsyncSession
+    loaded = await db.execute(
+        select(KnowledgeArticle).options(selectinload(KnowledgeArticle.related_articles)).where(KnowledgeArticle.id == db_article.id)
+    )
+    db_article = loaded.scalars().one()
+    db_article.images_count = result.images
+    db_article.warnings = result.warnings
+    return db_article

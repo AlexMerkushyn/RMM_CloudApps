@@ -12,7 +12,7 @@ import {
     MenuItem,
     Box
 } from '@mui/material';
-import axios from 'axios';
+import { apiClient } from '../../api/client';
 import { useSnackbar } from 'notistack';
 
 interface AddDeviceModalProps {
@@ -41,7 +41,7 @@ const AddDeviceModal: React.FC<AddDeviceModalProps> = ({ open, onClose, companyI
 
         setLoading(true);
         try {
-            const response = await axios.post(`/api/topology/device?company_id=${companyId}`, {
+            const response = await apiClient.post(`/topology/device?company_id=${companyId}`, {
                 display_name: displayName,
                 device_type: deviceType,
                 ip_address: ipAddress || null,

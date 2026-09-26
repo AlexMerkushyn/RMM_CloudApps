@@ -156,7 +156,7 @@ export const CompanyHome = ({ company, onUpdate }: Props) => {
             {/* Header */}
             <Box display="flex" justifyContent="space-between" alignItems="center" mb={2} flexShrink={0}>
                 <Typography variant="h5">דף הבית - {company.name}</Typography>
-                {checkPermission(user, 'portfolio', 'write') && (
+                {checkPermission(user, 'portfolio.home', 'write') && (
                     <Button
                         variant="contained"
                         startIcon={isEditing ? <SaveIcon /> : <EditIcon />}
@@ -168,7 +168,8 @@ export const CompanyHome = ({ company, onUpdate }: Props) => {
                 )}
             </Box>
 
-            {/* Top 3 blocks */}
+            {/* Top 3 blocks (company card data: portfolio.home) */}
+            {checkPermission(user, 'portfolio.home', 'read') && (
             <Box display="flex" gap={2} mb={2} flexShrink={0} flexWrap={{ xs: 'wrap', md: 'nowrap' }}>
                 <Box flex={1} minWidth={{ xs: '100%', md: '30%' }}>
                     {renderBlock('מידע כללי', 'general')}
@@ -180,11 +181,14 @@ export const CompanyHome = ({ company, onUpdate }: Props) => {
                     {renderBlock('שירותים בשימוש', 'used_services')}
                 </Box>
             </Box>
+            )}
 
             {/* Notes Board - занимает оставшееся пространство */}
-            <Box flex={1} overflow="hidden">
-                <NotesBoard companyId={company.id} />
-            </Box>
+            {checkPermission(user, 'portfolio.notes', 'read') && (
+                <Box flex={1} overflow="hidden">
+                    <NotesBoard companyId={company.id} />
+                </Box>
+            )}
         </Box>
     );
 };

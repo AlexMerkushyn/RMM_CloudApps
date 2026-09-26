@@ -1,5 +1,5 @@
 import logging
-import asyncio
+from app.tasks.async_runner import run_async
 from datetime import datetime, timedelta, timezone
 from app.db.session import AsyncSessionLocal
 from app.models.kms_article import KmsArticle
@@ -21,6 +21,8 @@ async def _purge_deleted_articles():
             count = len(articles_to_delete)
             if count > 0:
                 logger.info(f"Found {count} articles to permanently delete.")
+                from app.routers.internal_kms import remove_attachment_files
+                await remove_attachment_files(db, [a.id for a in articles_to_delete])
                 for article in articles_to_delete:
                     await db.delete(article)
                 await db.commit()
@@ -38,4 +40,4 @@ def purge_deleted_kms_articles():
     Physically deletes KMS articles from the trash that are older than 30 days.
     """
     logger.info("Starting purge of deleted KMS articles...")
-    asyncio.run(_purge_deleted_articles())
+    run_async(_purge_deleted_articles())

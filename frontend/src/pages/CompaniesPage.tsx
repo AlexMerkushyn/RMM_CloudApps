@@ -22,10 +22,12 @@ export const CompaniesPage = () => {
     const navigate = useNavigate();
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
-    const canCreateDelete = checkPermission(user, 'management', 'write');
-    const canEdit = checkPermission(user, 'management', 'write');
-    const isAdmin = checkPermission(user, 'management', 'write');
-    const isTech = checkPermission(user, 'management', 'write');
+    const canCreateDelete = checkPermission(user, 'companies', 'write');
+    const canEdit = canCreateDelete;
+    const canSmtp = checkPermission(user, 'system.smtp', 'read');
+    const canForms = checkPermission(user, 'tickets.forms', 'write');
+    const canBackup = checkPermission(user, 'system.backup', 'read');
+    const canModules = checkPermission(user, 'system.modules', 'write');
 
     const load = async () => {
         try {
@@ -108,8 +110,12 @@ export const CompaniesPage = () => {
                     {canEdit && (
                         <IconButton onClick={() => handleEditClick(params.row as Company)} color="primary"><EditIcon /></IconButton>
                     )}
-                    <IconButton onClick={() => navigate(`/companies/${params.id}/smtp`)} color="primary"><SettingsIcon /></IconButton>
-                    <IconButton onClick={() => navigate(`/companies/${params.id}/form`)} color="primary"><ViewListIcon /></IconButton>
+                    {canSmtp && (
+                        <IconButton onClick={() => navigate(`/companies/${params.id}/smtp`)} color="primary"><SettingsIcon /></IconButton>
+                    )}
+                    {canForms && (
+                        <IconButton onClick={() => navigate(`/companies/${params.id}/form`)} color="primary"><ViewListIcon /></IconButton>
+                    )}
                     {canCreateDelete && (
                         <IconButton onClick={() => handleDeleteClick(params.id as string)} color="error"><DeleteIcon /></IconButton>
                     )}
@@ -123,25 +129,29 @@ export const CompaniesPage = () => {
             <Box display="flex" justifyContent="space-between" mb={2}>
                 <Typography variant="h4">ניהול חברות</Typography>
                 <Box gap={2} display="flex">
-                    {isAdmin && (
-                        <>
-                            <Button variant="outlined" color="secondary" onClick={() => setBackupOpen(true)}>גיבוי ושחזור</Button>
-                            <Button variant="outlined" onClick={() => navigate('/global-smtp')}>הגדרות SMTP כלליות</Button>
-                            <Button 
-                                variant="outlined" 
-                                color="primary" 
-                                onClick={() => document.getElementById('excel-import-input')?.click()}
-                            >
-                                יבוא מאקסל
-                            </Button>
-                            <Button
-                                variant="outlined"
-                                color="info"
-                                onClick={() => setModulesOpen(true)}
-                            >
-                                ניהול מודולים
-                            </Button>
-                        </>
+                    {canBackup && (
+                        <Button variant="outlined" color="secondary" onClick={() => setBackupOpen(true)}>גיבוי ושחזור</Button>
+                    )}
+                    {canSmtp && (
+                        <Button variant="outlined" onClick={() => navigate('/global-smtp')}>הגדרות SMTP כלליות</Button>
+                    )}
+                    {canCreateDelete && (
+                        <Button
+                            variant="outlined"
+                            color="primary"
+                            onClick={() => document.getElementById('excel-import-input')?.click()}
+                        >
+                            יבוא מאקסל
+                        </Button>
+                    )}
+                    {canModules && (
+                        <Button
+                            variant="outlined"
+                            color="info"
+                            onClick={() => setModulesOpen(true)}
+                        >
+                            ניהול מודולים
+                        </Button>
                     )}
                     {canCreateDelete && (
                         <Button variant="contained" onClick={() => setOpen(true)}>הוסף חברה</Button>
@@ -240,10 +250,10 @@ export const CompaniesPage = () => {
                 </DialogActions>
             </Dialog>
 
-            {isAdmin && (
+            {canBackup && (
                 <BackupRestoreDialog open={backupOpen} onClose={() => setBackupOpen(false)} />
             )}
-            {isAdmin && (
+            {canModules && (
                 <ModuleManagementModal open={modulesOpen} onClose={() => setModulesOpen(false)} />
             )}
         </Box>
