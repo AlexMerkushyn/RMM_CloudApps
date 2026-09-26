@@ -88,7 +88,7 @@ serviceSupport/
 - Remote: `github.com/AlexMerkushyn/RMM_CloudApps`.
 - Ветки `main` и `beta`. `beta` опережает `origin/main` на один коммит (удаление Docker-файлов).
 - Теги v0.5 … v1.3.13, v2.0.0 (2026-09-26: удаление RMM, новый редактор и импорт KB, переработка RBAC).
-- Remote переведён на URL без токена (2026-09-26). Ранее вшитый токен `ghp_…` **должен быть отозван на GitHub** (пользователь). Для push нужен credential helper или `gh auth`.
+- Remote переведён на URL без токена (2026-09-26). Ранее вшитый токен `ghp_…` **должен быть отозван на GitHub** (пользователь). Push с этого хоста идёт через GitHub CLI: владелец выполнил `gh auth login` (fine-grained token в keyring пользователя alex), `gh auth setup-git` подключил его к git (2026-09-26). Токен в remote и в файлах проекта не хранится.
 
 ### Локальная разработка
 ```bash
