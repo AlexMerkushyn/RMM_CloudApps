@@ -87,6 +87,8 @@ serviceSupport/
 ### Git
 - Remote: `github.com/AlexMerkushyn/RMM_CloudApps`.
 - Ветки `main` и `beta`. `beta` опережает `origin/main` на один коммит (удаление Docker-файлов).
+- **История переписана 2026-09-26** (`git filter-repo`): из всех коммитов удалены `backend/.env.bak`, `backend/app/rmm_ca/ca.key`, `backend/test.db`, `backend/scripts/add_alex.py`; пароль sudo и слабые пароли из seed-скриптов заменены на `***REMOVED***`; force-push `main`, `beta` и тегов. Хеши всех коммитов сменились — старые клоны нужно пересоздать (`git clone` заново). Проверка после: gitleaks — «no leaks found». Резервная копия прежней истории (содержит секреты!): `/home/alex/repo-backups/RMM_CloudApps-before-rewrite-20260926.bundle` (права 600); удалить, когда станет не нужна.
+- `celerybeat-schedule`, `*.env.bak`, `backend/test.db` в `.gitignore`.
 - Теги v0.5 … v1.3.13, v2.0.0 (2026-09-26: удаление RMM, новый редактор и импорт KB, переработка RBAC).
 - Remote переведён на URL без токена (2026-09-26). Ранее вшитый токен `ghp_…` **должен быть отозван на GitHub** (пользователь). Push с этого хоста идёт через GitHub CLI: владелец выполнил `gh auth login` (fine-grained token в keyring пользователя alex), `gh auth setup-git` подключил его к git (2026-09-26). Токен в remote и в файлах проекта не хранится.
 
@@ -508,7 +510,7 @@ Header показывает пункты меню по правам и флаг�
 ### P0: безопасность
 1. **nginx раздаёт вложения KB и KMS без входа** (`location /static` → `data/uploads`, включая `attachments/` и `kms_attachments/`; проверено: `.ovpn`-файл клиента скачивается анонимно). Нужно добавить в сайт nginx перед `location /static` (sudo):
    `location ^~ /static/attachments/ { return 404; }` и `location ^~ /static/kms_attachments/ { return 404; }`. То же на production. FastAPI уже не отдаёт эти папки.
-2. **Пользователь:** отозвать старый GitHub-токен на github.com. **Сменить пароль sudo на хосте** (и везде, где он повторяется): он был захардкожен в удалённом `backend/scripts/add_alex.py` и остаётся в истории git (репозиторий приватный).
+2. **Пользователь:** отозвать старый GitHub-токен; **сменить пароль sudo** (он был в `backend/scripts/add_alex.py`) и **`ENCRYPTION_KEY`** (был в `backend/.env.bak`; на этом хосте SMTP-конфигураций нет, на production — перевнести SMTP-пароли после смены). История git очищена 2026-09-26 (см. §3 Git), но секреты, побывавшие в репозитории, считаются скомпрометированными. Для удаления кэша старых коммитов на стороне GitHub — обращение в поддержку GitHub.
 3. На production проверить `SECRET_KEY` (≥ 32 символов, иначе API не стартует) и валидный `ENCRYPTION_KEY` в `backend/.env`.
 4. IDOR: операции над device и link в топологии, KB reorder и связи между компаниями (права проверяются, но не принадлежность объекта компании).
 5. Удалить установленный RMM-агент с клиентской машины (см. §7).

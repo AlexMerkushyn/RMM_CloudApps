@@ -71,3 +71,9 @@ backend/celerybeat-schedule
 
 # Customer documents used as local test fixtures (never commit)
 backend/tests/fixtures/private/
+
+# Local secrets/runtime files (removed from history 2026-09-26)
+*.env.bak
+.env.*.bak
+backend/test.db
+backend/celerybeat-schedule*

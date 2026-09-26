@@ -6,6 +6,15 @@ All notable changes to this project will be documented in this file.
 
 Major release that bundles everything below dated 2026-09-26: RMM removal, security fixes, new KB editor (TipTap) and document import, OCR, and the RBAC rework. Breaking: the permission format changed (migration `f1a2b3c4d5e6`), everyone must log in again, and the API refuses to start without a proper `SECRET_KEY`.
 
+### 2026-09-26: Git history cleaned of secrets
+- History rewritten with `git filter-repo`:
+  - `backend/.env.bak` (contained the current Fernet `ENCRYPTION_KEY`), `backend/app/rmm_ca/ca.key`, `backend/test.db` and `backend/scripts/add_alex.py` (contained a real server password) were removed from every commit;
+  - hard-coded seed passwords were replaced with `***REMOVED***`.
+- All branches and tags were force-pushed, so every commit hash changed and existing clones must be re-cloned.
+- gitleaks reports no leaks afterwards.
+- `celerybeat-schedule`, `*.env.bak` and `backend/test.db` are now git-ignored.
+- The leaked secrets still have to be rotated: the sudo password and `ENCRYPTION_KEY`.
+
 ### 2026-09-26: RBAC rework (users, groups, permissions, sessions)
 
 Implements `docs/RBAC_REWORK_PLAN.md` (owner's decisions recorded there); fixes `docs/RBAC_AUDIT.md` V1–V14 and F1–F8.
