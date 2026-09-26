@@ -6,6 +6,36 @@ All notable changes to this project will be documented in this file.
 
 Major release that bundles everything below dated 2026-09-26: RMM removal, security fixes, new KB editor (TipTap) and document import, OCR, and the RBAC rework. Breaking: the permission format changed (migration `f1a2b3c4d5e6`), everyone must log in again, and the API refuses to start without a proper `SECRET_KEY`.
 
+### 2026-09-26: Diagram editor replaced with self-hosted draw.io
+Implements option A of `docs/DIAGRAM_EVALUATION.md` and fixes D1–D13 there. Deploy: backend first (`alembic upgrade head` → migration `b7d4e2a9c1f0`, restart API), then `npm run build`. The build runs `scripts/install_drawio.sh` first; the nginx block `location ^~ /drawio/` is in `deployment_guide.md`.
+
+- **Editor.**
+  - draw.io 31.5.3 (Apache-2.0) is served from our own host (`vendor/drawio`, pinned version and checksum) and embedded with the JSON protocol.
+  - It runs in a sandboxed iframe without `allow-same-origin`, so it cannot read the app token.
+  - The UI is in Hebrew and gets real shapes, connectors with labels and arrows, containers, layers, alignment, copy/paste, PNG/SVG/PDF export and Visio (.vsdx) import/export.
+  - Libraries: our "CloudApps MSP" (37 MSP devices with IP/VLAN/description fields) plus Network, Active Directory, Office, Azure, Rack and flowcharts; Cisco, AWS, GCP and more via "more shapes".
+- **Saving.**
+  - Debounced autosave with `base_version`: a concurrent save by someone else returns 409 and a choice ("load latest" / "save mine as a copy") instead of a silent overwrite.
+  - Edits made during a save are queued, and edits are no longer lost when leaving the tab.
+  - Documents are stored as uncompressed XML (defusedxml validation, 10 MB limit).
+- **History.**
+  - Version snapshots (at most one per 10 minutes per user, always before a restore) with read-only view and restore.
+- **List.**
+  - Real SVG previews (inert `<img>`; the endpoint sends `CSP default-src 'none'`), generated on first open for converted diagrams.
+  - Rename, duplicate, import `.drawio`, author and version shown.
+  - "Link to article" copies a KB article URL to put on a shape.
+- **Migration.**
+  - The 6 existing diagrams were converted: positions, labels, IP/VLAN/description, colors, groups → containers, edges with the same connection points.
+  - The old graph is kept in `legacy_json` for downgrade.
+- **Removed.**
+  - The React Flow editor (InfraDiagramEditor, ShapeLibrary, PropertiesPanel, DiagramToolbar, nodes) and zustand. React Flow and dagre stay for the network map.
+- **Fixed on the way.**
+  - The global security-headers middleware no longer overwrites a stricter CSP set by an endpoint.
+  - API tests share one TestClient (`tests/conftest.py`): separate event loops broke the DB pool when several API test modules ran together.
+- **Tests.**
+  - `tests/test_diagrams.py` (conversion, XML validation, conflicts, versions, previews, permissions): 220 backend tests pass.
+  - `e2e/diagram.e2e.cjs`: 15 checks, including sandbox isolation, conflict handling and uncompressed storage; passes against both the dev server and the nginx production build.
+
 ### 2026-09-26: Diagram module analysis (docs only)
 - `docs/DIAGRAM_EVALUATION.md`: how the infrastructure diagram editor works, bugs D1–D14 (autosave can lose edits, device type does not change the icon, fixed connection directions, no edge labels/arrows, groups do not contain nodes, export PNG is clipped), and options: self-hosted draw.io embed (recommended) vs. extending React Flow.
 

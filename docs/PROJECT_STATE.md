@@ -354,7 +354,37 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - ⚠ Операции над device и link по id не проверяют company_id (IDOR внутри модуля).
 
 ### 5.12 Инфраструктурные диаграммы: `infrastructure_diagram.py`, префикс `/api/infra-diagrams`
-Таблица `infrastructure_diagrams` хранит nodes, edges и viewport в JSONB (формат React Flow). CRUD под perm(`portfolio.diagram`). Редактор — `frontend/src/components/InfraDiagram/` (@xyflow/react, dagre, zustand `store/diagramStore.ts`). ⚠ Анализ 2026-09-26 (`docs/DIAGRAM_EVALUATION.md`): 13 проблем, главная — автосохранение теряет правки (D1); предложена замена на встроенный draw.io, ждёт решения владельца.
+С 2026-09-26 редактор — **draw.io (diagrams.net, Apache-2.0) на нашем сервере**, встроенный через embed-протокол (анализ и причины: `docs/DIAGRAM_EVALUATION.md`).
+- **Установка draw.io:** `scripts/install_drawio.sh` (версия и sha256 зашиты, сейчас 31.5.3) ставит web-приложение в `vendor/drawio/` (не в git, ≈150 МБ) и копирует наши переопределения `scripts/drawio/PostConfig.js` (панели на экранах ≤1024 px, несжатый XML). Скрипт вызывается `npm run build` (`prebuild`) и идемпотентен.
+- **Раздача:** nginx `location ^~ /drawio/` → `vendor/drawio/` с `Access-Control-Allow-Origin: *`; в dev — middleware в `frontend/vite.config.ts`. В `dist` не копируется.
+- **Безопасность:** iframe `sandbox` **без** `allow-same-origin` — редактор работает в непрозрачном origin и не может читать токен и `localStorage` приложения; сообщения принимаются только от этого iframe. Поэтому draw.io не запоминает свои личные настройки интерфейса (ошибки `localStorage` в консоли фрейма ожидаемы). Внешние сервисы отключены (`stealth=1`, всё с нашего сервера).
+- **Хранение:** таблица `infrastructure_diagrams`:
+  - `xml` — документ draw.io, несжатый (`<mxfile compressed="false">`), проверяется `validate_xml` через defusedxml: без DTD и сущностей, ≤10 МБ;
+  - `preview_svg` — SVG с вшитыми картинками, экспортируется редактором и показывается только через `<img>`/blob; эндпоинт `preview.svg` отдаёт его с `CSP default-src 'none'`;
+  - `version` — оптимистическая блокировка, `updated_by`, `legacy_json` (старый граф React Flow для downgrade).
+- **История:** `infrastructure_diagram_versions`: снимок прежнего содержимого перед перезаписью — не чаще раза в 10 минут от одного пользователя, всегда при восстановлении и при смене автора. Хранится до 100 снимков.
+- **API** (`routers/infrastructure_diagram.py`, всё под `portfolio.diagram`):
+  - `GET /library` — библиотека «CloudApps MSP» и список библиотек draw.io по умолчанию;
+  - `GET /company/{id}` — список с `has_preview`, `version`, автором;
+  - `POST /` — создание, опционально с `xml` для импорта `.drawio`;
+  - `GET /{id}`;
+  - `PUT /{id}` — `name` и/или `xml` с обязательным `base_version`: при несовпадении **409** с автором и временем; `preview_svg` можно отдельно;
+  - `GET /{id}/preview.svg`, `POST /{id}/duplicate`;
+  - `GET /{id}/versions`, `GET /{id}/versions/{vid}`, `POST /{id}/versions/{vid}/restore`;
+  - `DELETE /{id}`.
+- **Фигуры:** единый реестр `app/utils/diagram_shapes.py`: 37 фигур MSP на встроенных стенсилах draw.io (Network 2018, Active Directory) с полями `ip`, `vlan`, `description` (редактирование — Ctrl+M в draw.io). Из него строятся и библиотека редактора, и конвертер. Библиотеки по умолчанию: CloudApps MSP, общие, блок-схемы, Network 2025, Active Directory, Office, Azure, Rack; остальные (Cisco, AWS, GCP, Veeam и др.) — через «צורות נוספות».
+- **Frontend** (`components/InfraDiagram/`):
+  - `DrawioEditor` — iframe, протокол, режим только для чтения `chrome=0`;
+  - `DiagramWorkspace` — панель: имя и переименование, состояние сохранения, история с просмотром и восстановлением, «קישור למאמר» (копирует ссылку на статью KB для Alt+Shift+L);
+  - `DiagramList` — карточки с превью, импорт `.drawio`, дублирование, удаление.
+- **Автосохранение:** через 1,5 с после правки редактор экспортирует SVG, затем `PUT` с XML из события `autosave` (экспорт SVG отдаёт XML сжатым) и `base_version`. Правки во время сохранения ставятся в очередь; уход со страницы сохраняет последнюю версию без превью; закрытие вкладки предупреждает. При 409 автосохранение останавливается, пользователь выбирает «загрузить актуальную» или «сохранить мои изменения копией».
+- Если у диаграммы нет превью, оно создаётся при первом открытии пользователем с правом записи, без новой версии.
+- **Миграция `b7d4e2a9c1f0`** перевела 6 существующих диаграмм конвертером `app/utils/diagram_convert.reactflow_to_mxfile`:
+  - позиции, подписи, IP, VLAN, описания и цвета сохранены;
+  - группы стали контейнерами, связи — ортогональными соединителями из тех же точек;
+  - две «висячие» связи на удалённые узлы в «test1234» отброшены.
+
+  Бэкап БД перед миграцией: `backend/data/backups/pre_drawio_20260926.dump`. Visio `.vsdx` импортируется внутри редактора: קובץ ← ייבוא.
 
 ---
 
@@ -423,7 +453,7 @@ Header показывает пункты меню по правам и флаг�
 ### Крупные фичи UI
 - **KnowledgeBasePage** (около 1750 строк, главный кандидат на рефакторинг): дерево с dnd-kit, редактор `RichTextEditor`, вики-ссылки с hover-превью, теги, связанные статьи, оглавление, вложения, версии с diff-viewer, импорт, экспорт, ZIP.
 - **TopologyMap** (930 строк): React Flow + dagre, логический вид и вид диаграммы, bulk-редактирование, экспорт в PNG.
-- **InfraDiagramEditor**: библиотека фигур, группы-VLAN, undo/redo на 50 шагов, Ctrl+S, автосохранение через 2 с, zustand store.
+- **Диаграммы**: встроенный draw.io, см. §5.12. Прежний редактор на React Flow (InfraDiagramEditor, ShapeLibrary, PropertiesPanel, zustand) удалён 2026-09-26; React Flow и dagre остаются для TopologyMap.
 - **Internal KMS**: `components/InternalKms/*`.
 - **NotesBoard**: UI на **русском** (остальное на иврите). ⚠ Debounce теряет правки: при быстрой смене полей сохраняется только последнее.
 
@@ -506,6 +536,8 @@ Header показывает пункты меню по правам и флаг�
 - Починены: расписание Celery, event loop в задачах, UTC в автобэкапе, удаление доменов, Excel-выгрузка тикетов, смена пароля без `users:write`, маппинг KB-дерева, иврит в PDF, скачивание KMS-вложений, 500 на незаданном глобальном SMTP.
 - KB: новый импорт (PDF, DOCX и другие форматы с корректным ивритом), HTML-блоки, новый рендерер и стили. Починены: потеря стилей, вставленных картинок и таблиц при сохранении, `&nbsp;`, санитизация импорта, `updated_at` у импорта, зависание запросов в RBAC-middleware.
 - **RBAC переработан** (§4, `docs/RBAC_REWORK_PLAN.md`): каталог прав, разделение «Управления», защита от повышения прав, пароли (свой — сам, чужие — только Creator), политика паролей, `token_version`/logout/блокировка входа, fail-closed зависимости с тестом-инвентаризацией, удалён middleware. Заодно: `shell=True` в бэкапах, restore/explore только Creator, `/upload` без SVG и со случайными именами, `DEBUG`/`SQL_ECHO` выключены, API не стартует без `SECRET_KEY`, `ENCRYPTION_KEY` в `backend/.env`, вложения KMS с проверкой владельца, файлы вложений удаляются вместе со статьями, личная зона KMS без RBAC.
+
+- **Диаграммы переведены на draw.io** на своём сервере (§5.12): изолированный iframe, версии и защита от одновременной перезаписи, превью, библиотека MSP, перенос 6 диаграмм.
 
 ### P0: безопасность
 1. **nginx раздаёт вложения KB и KMS без входа** (`location /static` → `data/uploads`, включая `attachments/` и `kms_attachments/`; проверено: `.ovpn`-файл клиента скачивается анонимно). Нужно добавить в сайт nginx перед `location /static` (sudo):

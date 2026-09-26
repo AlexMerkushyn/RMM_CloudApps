@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "test": "vitest run",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "prebuild": "bash ../scripts/install_drawio.sh"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.1.0",

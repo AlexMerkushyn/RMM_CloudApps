@@ -61,7 +61,9 @@ cp .env.example .env # Если есть пример, или создай но�
 cd ../frontend
 npm install --legacy-peer-deps
 npm run build
-# Это создаст папку 'dist', которую будет раздавать Nginx
+# Это создаст папку 'dist', которую будет раздавать Nginx.
+# Перед сборкой (prebuild) scripts/install_drawio.sh ставит редактор диаграмм draw.io в vendor/drawio
+# (скачивание ≈50 МБ с GitHub при первом запуске, затем проверка версии). Вручную: bash scripts/install_drawio.sh
 ```
 
 ## 5. Настройка Nginx (Reverse Proxy)
@@ -100,6 +102,15 @@ server {
     # Вложения KB и KMS отдаются только через API с проверкой прав
     location ^~ /static/attachments/ { return 404; }
     location ^~ /static/kms_attachments/ { return 404; }
+
+    # Редактор диаграмм draw.io (scripts/install_drawio.sh). CORS * нужен: редактор работает
+    # в изолированном iframe (sandbox без allow-same-origin) и загружает свои файлы как чужой origin
+    location ^~ /drawio/ {
+        alias /path/to/serviceSupport/vendor/drawio/;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        expires 7d;
+    }
 
     # Прокси для статических файлов (uploads: картинки в статьях)
     location /static {

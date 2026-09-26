@@ -66,7 +66,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "connect-src 'self' *; "
             "frame-src 'none';"
         )
-        response.headers["Content-Security-Policy"] = csp
+        # Endpoints may set a stricter policy (e.g. diagram previews)
+        if "content-security-policy" not in response.headers:
+            response.headers["Content-Security-Policy"] = csp
         return response
 
 app.add_middleware(SecurityHeadersMiddleware)

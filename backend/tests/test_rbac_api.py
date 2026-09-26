@@ -6,14 +6,11 @@ Skipped when the database is not reachable.
 import uuid
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, text
 
 from app.core import security
-from app.core.limiter import limiter
 from app.core.permissions import normalize_permissions
 from app.db.session import AsyncSessionLocal
-from app.main import app
 from app.models.audit_log import AuditLog
 from app.models.kms_article import KmsArticle
 from app.models.user import User
@@ -83,30 +80,28 @@ async def _db_alive():
 
 
 @pytest.fixture(scope="module")
-def env():
-    limiter.enabled = False
-    with TestClient(app) as client:
-        e = Env(client)
-        try:
-            e.run(_db_alive)
-        except Exception as exc:  # pragma: no cover
-            pytest.skip(f"database not available: {exc}")
-        e.run(_cleanup)
-        g = e.groups
-        g["root"] = e.run(_make_group, "root", {}, True, True)
-        g["useradmin"] = e.run(_make_group, "useradmin", {"users": "write", "companies": "read"})
-        g["groupadmin"] = e.run(_make_group, "groupadmin", {"users.groups": "write", "companies": "write"})
-        g["reader"] = e.run(_make_group, "reader", {"companies": "read"})
-        g["full"] = e.run(_make_group, "full", {"users": "write", "companies": "write", "system.backup": "write"})
-        g["system"] = e.run(_make_group, "system", {}, False, True)
-        g["nothing"] = e.run(_make_group, "nothing", {})
-        for name, group in [("root", "root"), ("root2", "root"), ("useradmin", "useradmin"),
-                            ("groupadmin", "groupadmin"), ("reader", "reader"), ("reader2", "reader"),
-                            ("full", "full"), ("nothing", "nothing"), ("nothing2", "nothing")]:
-            e.users[name] = e.run(_make_user, name, g[group].id)
-        yield e
-        e.run(_cleanup)
-    limiter.enabled = True
+def env(app_client):
+    client = app_client
+    e = Env(client)
+    try:
+        e.run(_db_alive)
+    except Exception as exc:  # pragma: no cover
+        pytest.skip(f"database not available: {exc}")
+    e.run(_cleanup)
+    g = e.groups
+    g["root"] = e.run(_make_group, "root", {}, True, True)
+    g["useradmin"] = e.run(_make_group, "useradmin", {"users": "write", "companies": "read"})
+    g["groupadmin"] = e.run(_make_group, "groupadmin", {"users.groups": "write", "companies": "write"})
+    g["reader"] = e.run(_make_group, "reader", {"companies": "read"})
+    g["full"] = e.run(_make_group, "full", {"users": "write", "companies": "write", "system.backup": "write"})
+    g["system"] = e.run(_make_group, "system", {}, False, True)
+    g["nothing"] = e.run(_make_group, "nothing", {})
+    for name, group in [("root", "root"), ("root2", "root"), ("useradmin", "useradmin"),
+                        ("groupadmin", "groupadmin"), ("reader", "reader"), ("reader2", "reader"),
+                        ("full", "full"), ("nothing", "nothing"), ("nothing2", "nothing")]:
+        e.users[name] = e.run(_make_user, name, g[group].id)
+    yield e
+    e.run(_cleanup)
 
 
 def _put_user(env, actor, target, body):

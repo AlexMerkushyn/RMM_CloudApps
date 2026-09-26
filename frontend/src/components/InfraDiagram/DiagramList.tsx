@@ -1,21 +1,17 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-    Box, Typography, Button, Dialog, DialogTitle, DialogContent, DialogActions,
-    TextField, IconButton, Chip, CircularProgress, Tooltip, Grid, Card, CardContent, CardActions, CardActionArea
+    Box, Typography, Button, Dialog, DialogTitle, DialogContent, DialogActions, TextField, IconButton,
+    Chip, CircularProgress, Tooltip, Card, CardContent, CardActions, CardActionArea,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
-import EditIcon from '@mui/icons-material/Edit';
 import DeleteIcon from '@mui/icons-material/Delete';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
+import UploadFileIcon from '@mui/icons-material/UploadFile';
 import AccountTreeIcon from '@mui/icons-material/AccountTree';
-import CloudQueueIcon from '@mui/icons-material/CloudQueue';
-import DnsIcon from '@mui/icons-material/Dns';
-import StorageIcon from '@mui/icons-material/Storage';
-import SettingsEthernetIcon from '@mui/icons-material/SettingsEthernet';
-
-import { api } from '../../api/client';
 import { useSnackbar } from 'notistack';
-import { DiagramListItem } from '../../types/diagram';
-import { PermissionGuard, checkPermission } from '../PermissionGuard';
+import { api } from '../../api/client';
+import type { DiagramListItem } from '../../types/diagram';
+import { checkPermission } from '../PermissionGuard';
 import { useAuth } from '../../contexts/AuthContext';
 
 interface DiagramListProps {
@@ -23,24 +19,44 @@ interface DiagramListProps {
     onOpen: (diagram: DiagramListItem) => void;
 }
 
-// Background gradients for placeholder previews
-const PREVIEW_GRADIENTS = [
-    ['#4facfe', '#00f2fe'],
-    ['#43e97b', '#38f9d7'],
-    ['#fa709a', '#fee140'],
-    ['#667eea', '#764ba2'],
-    ['#89f7fe', '#66a6ff'],
-    ['#ff0844', '#ffb199'],
-];
+const formatDate = (iso: string) => new Date(iso).toLocaleString('he-IL', {
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+});
 
-// Icons for placeholder previews
-const PREVIEW_ICONS = [
-    AccountTreeIcon,
-    CloudQueueIcon,
-    DnsIcon,
-    StorageIcon,
-    SettingsEthernetIcon
-];
+/** Preview SVG exported by the editor, fetched with the auth token and shown as an <img> (inert) */
+const DiagramPreview: React.FC<{ diagram: DiagramListItem }> = ({ diagram }) => {
+    const [url, setUrl] = useState<string | null>(null);
+    useEffect(() => {
+        if (!diagram.has_preview) return;
+        let objectUrl: string | null = null;
+        let cancelled = false;
+        api.getDiagramPreview(diagram.id).then(blob => {
+            if (cancelled) return;
+            objectUrl = URL.createObjectURL(blob);
+            setUrl(objectUrl);
+        }).catch(() => undefined);
+        return () => {
+            cancelled = true;
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+    }, [diagram.id, diagram.has_preview, diagram.version]);
+
+    return (
+        <Box sx={{ height: 160, bgcolor: '#f7f9fb', display: 'flex', alignItems: 'center', justifyContent: 'center',
+            borderBottom: 1, borderColor: 'divider', overflow: 'hidden', p: 1 }}>
+            {url ? (
+                <img src={url} alt={diagram.name} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
+            ) : (
+                <Box textAlign="center" color="text.disabled">
+                    <AccountTreeIcon sx={{ fontSize: 56 }} />
+                    <Typography variant="caption" display="block">
+                        {diagram.has_preview ? '' : 'התצוגה המקדימה תיווצר בשמירה הבאה'}
+                    </Typography>
+                </Box>
+            )}
+        </Box>
+    );
+};
 
 export const DiagramList: React.FC<DiagramListProps> = ({ companyId, onOpen }) => {
     const { enqueueSnackbar } = useSnackbar();
@@ -48,7 +64,9 @@ export const DiagramList: React.FC<DiagramListProps> = ({ companyId, onOpen }) =
     const [loading, setLoading] = useState(true);
     const [createOpen, setCreateOpen] = useState(false);
     const [newName, setNewName] = useState('');
-    const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+    const [importXml, setImportXml] = useState<string | null>(null);
+    const [deleteTarget, setDeleteTarget] = useState<DiagramListItem | null>(null);
+    const fileRef = useRef<HTMLInputElement>(null);
 
     const { user } = useAuth();
     const canEdit = checkPermission(user, 'portfolio.diagram', 'write');
@@ -56,8 +74,7 @@ export const DiagramList: React.FC<DiagramListProps> = ({ companyId, onOpen }) =
     const loadDiagrams = useCallback(async () => {
         setLoading(true);
         try {
-            const data = await api.getDiagrams(companyId);
-            setDiagrams(data);
+            setDiagrams(await api.getDiagrams(companyId));
         } catch {
             enqueueSnackbar('שגיאה בטעינת דיאגרמות', { variant: 'error' });
         } finally {
@@ -65,26 +82,53 @@ export const DiagramList: React.FC<DiagramListProps> = ({ companyId, onOpen }) =
         }
     }, [companyId, enqueueSnackbar]);
 
-    useEffect(() => {
-        loadDiagrams();
-    }, [loadDiagrams]);
+    useEffect(() => { loadDiagrams(); }, [loadDiagrams]);
+
+    const openCreate = (xml: string | null = null, name = '') => {
+        setImportXml(xml);
+        setNewName(name);
+        setCreateOpen(true);
+    };
 
     const handleCreate = async () => {
         if (!newName.trim()) return;
         try {
-            const diagram = await api.createDiagram({ name: newName.trim(), company_id: companyId });
-            enqueueSnackbar('הדיאגרמה נוצרה', { variant: 'success' });
+            const diagram = await api.createDiagram({ name: newName.trim(), company_id: companyId, ...(importXml ? { xml: importXml } : {}) });
             setCreateOpen(false);
-            setNewName('');
-            onOpen(diagram as DiagramListItem);
-        } catch {
-            enqueueSnackbar('שגיאה ביצירת דיאגרמה', { variant: 'error' });
+            onOpen({ ...diagram, has_preview: false });
+        } catch (e: unknown) {
+            const status = (e as { response?: { status?: number } }).response?.status;
+            enqueueSnackbar(status === 422 ? 'הקובץ אינו דיאגרמת draw.io תקינה' : 'שגיאה ביצירת דיאגרמה', { variant: 'error' });
         }
     };
 
-    const handleDelete = async (id: string) => {
+    // .drawio / .xml files from diagrams.net (Visio .vsdx: open a diagram and use File → Import)
+    const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        const text = await file.text();
+        if (!/<mxfile|<mxGraphModel/.test(text)) {
+            enqueueSnackbar('הקובץ אינו דיאגרמת draw.io. קבצי Visio ניתן לייבא מתוך העורך (קובץ ← ייבוא)', { variant: 'warning' });
+            return;
+        }
+        openCreate(text, file.name.replace(/\.(drawio|xml)$/i, ''));
+    };
+
+    const handleDuplicate = async (d: DiagramListItem) => {
         try {
-            await api.deleteDiagram(id);
+            await api.duplicateDiagram(d.id);
+            enqueueSnackbar('הדיאגרמה שוכפלה', { variant: 'success' });
+            loadDiagrams();
+        } catch {
+            enqueueSnackbar('השכפול נכשל', { variant: 'error' });
+        }
+    };
+
+    const handleDelete = async () => {
+        if (!deleteTarget) return;
+        try {
+            await api.deleteDiagram(deleteTarget.id);
             enqueueSnackbar('הדיאגרמה נמחקה', { variant: 'success' });
             setDeleteTarget(null);
             loadDiagrams();
@@ -93,166 +137,84 @@ export const DiagramList: React.FC<DiagramListProps> = ({ companyId, onOpen }) =
         }
     };
 
-    const formatDate = (iso: string) => new Date(iso).toLocaleDateString('he-IL', {
-        day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
-    });
-
     return (
-        <Box sx={{ p: 4, width: '100%', mb: 4, dir: 'rtl' }}>
-            {/* Header */}
-            <Box display="flex" justifyContent="space-between" alignItems="center" mb={4}>
-                <Box display="flex" alignItems="center" gap={2}>
-                    <Box sx={{ width: 40, height: 40, borderRadius: 2, bgcolor: 'primary.light', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'primary.contrastText' }}>
-                        <AccountTreeIcon />
-                    </Box>
-                    <Typography variant="h5" fontWeight={700} color="text.primary">
-                        דיאגרמות תשתית IT
-                    </Typography>
+        <Box sx={{ p: 3, width: '100%' }}>
+            <Box display="flex" justifyContent="space-between" alignItems="center" mb={3} flexWrap="wrap" gap={1}>
+                <Box display="flex" alignItems="center" gap={1.5}>
+                    <AccountTreeIcon color="primary" />
+                    <Typography variant="h5" fontWeight={700}>דיאגרמות תשתית IT</Typography>
                 </Box>
+                {canEdit && (
+                    <Box display="flex" gap={1}>
+                        <Button variant="outlined" startIcon={<UploadFileIcon />} onClick={() => fileRef.current?.click()}>
+                            ייבוא קובץ draw.io
+                        </Button>
+                        <Button variant="contained" startIcon={<AddIcon />} onClick={() => openCreate()}>דיאגרמה חדשה</Button>
+                        <input ref={fileRef} type="file" hidden accept=".drawio,.xml" onChange={handleFile} />
+                    </Box>
+                )}
             </Box>
 
             {loading ? (
-                <Box display="flex" justifyContent="center" alignItems="center" minHeight="50vh">
-                    <CircularProgress size={60} thickness={4} />
+                <Box display="flex" justifyContent="center" p={6}><CircularProgress /></Box>
+            ) : diagrams.length === 0 ? (
+                <Box textAlign="center" color="text.secondary" p={6} border="2px dashed" borderColor="divider" borderRadius={2}>
+                    <Typography variant="h6">אין עדיין דיאגרמות לחברה זו</Typography>
+                    {canEdit && <Button sx={{ mt: 2 }} variant="contained" startIcon={<AddIcon />} onClick={() => openCreate()}>צור דיאגרמה</Button>}
                 </Box>
             ) : (
-                <Box sx={{ display: 'flex', flexWrap: 'wrap', margin: -1.5 }}>
-                    {/* Create New Diagram Card */}
-                    <Box sx={{ width: { xs: '100%', sm: '50%', md: '33.333%', lg: '25%' }, p: 1.5 }}>
-                        <Card 
-                            elevation={0}
-                            onClick={() => {
-                                if (!canEdit) return;
-                                setNewName(''); 
-                                setCreateOpen(true); 
-                            }}
-                            sx={{
-                                height: 280,
-                                border: '2px dashed',
-                                borderColor: 'divider',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                cursor: canEdit ? 'pointer' : 'default',
-                                bgcolor: 'transparent',
-                                transition: 'all 0.2s',
-                                opacity: canEdit ? 1 : 0.6,
-                                filter: canEdit ? 'none' : 'grayscale(1)',
-                                '&:hover': canEdit ? {
-                                    bgcolor: 'action.hover',
-                                    borderColor: 'primary.main',
-                                    '& .plus-icon': { transform: 'scale(1.2)', color: 'primary.main' }
-                                } : {}
-                            }}
-                        >
-                            <Box className="plus-icon" sx={{ width: 64, height: 64, borderRadius: '50%', bgcolor: 'background.paper', display: 'flex', alignItems: 'center', justifyContent: 'center', mb: 2, color: 'text.secondary', transition: 'all 0.2s', boxShadow: 1 }}>
-                                <AddIcon fontSize="large" />
-                            </Box>
-                            <Typography variant="h6" color="text.secondary" fontWeight={600}>
-                                {canEdit ? 'צור דיאגרמה חדשה' : 'אין הרשאה ליצירה'}
-                            </Typography>
+                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 2 }}>
+                    {diagrams.map(d => (
+                        <Card key={d.id} variant="outlined" sx={{ display: 'flex', flexDirection: 'column', borderRadius: 2,
+                            transition: 'box-shadow .2s', '&:hover': { boxShadow: 4 } }}>
+                            <CardActionArea onClick={() => onOpen(d)} sx={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'stretch' }}>
+                                <DiagramPreview diagram={d} />
+                                <CardContent sx={{ p: 1.5 }}>
+                                    <Typography fontWeight={700} noWrap title={d.name}>{d.name}</Typography>
+                                    <Typography variant="caption" color="text.secondary" display="block" noWrap>
+                                        עודכן {formatDate(d.updated_at)}{d.updated_by_name ? ` · ${d.updated_by_name}` : ''}
+                                    </Typography>
+                                </CardContent>
+                            </CardActionArea>
+                            <CardActions sx={{ justifyContent: 'space-between', borderTop: 1, borderColor: 'divider', px: 1.5 }}>
+                                <Chip size="small" variant="outlined" label={`גרסה ${d.version}`} />
+                                {canEdit && (
+                                    <Box>
+                                        <Tooltip title="שכפול">
+                                            <IconButton size="small" onClick={() => handleDuplicate(d)}><ContentCopyIcon fontSize="small" /></IconButton>
+                                        </Tooltip>
+                                        <Tooltip title="מחיקה">
+                                            <IconButton size="small" color="error" onClick={() => setDeleteTarget(d)}><DeleteIcon fontSize="small" /></IconButton>
+                                        </Tooltip>
+                                    </Box>
+                                )}
+                            </CardActions>
                         </Card>
-                    </Box>
-
-                    {/* Existing Diagrams */}
-                    {diagrams.map((d, index) => {
-                        const gradient = PREVIEW_GRADIENTS[index % PREVIEW_GRADIENTS.length];
-                        const PreviewIcon = PREVIEW_ICONS[index % PREVIEW_ICONS.length];
-
-                        return (
-                            <Box key={d.id} sx={{ width: { xs: '100%', sm: '50%', md: '33.333%', lg: '25%' }, p: 1.5 }}>
-                                <Card 
-                                    elevation={2} 
-                                    sx={{ 
-                                        height: 280, 
-                                        display: 'flex', 
-                                        flexDirection: 'column',
-                                        transition: 'transform 0.2s, box-shadow 0.2s',
-                                        borderRadius: 3,
-                                        overflow: 'hidden',
-                                        '&:hover': { transform: 'translateY(-6px)', boxShadow: 8 }
-                                    }}
-                                >
-                                    <CardActionArea className="allow-read" sx={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'stretch' }} onClick={() => onOpen(d)}>
-                                        {/* Fake "Preview" Background */}
-                                        <Box sx={{
-                                            height: 140,
-                                            background: `linear-gradient(135deg, ${gradient[0]} 0%, ${gradient[1]} 100%)`,
-                                            display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                            position: 'relative', overflow: 'hidden'
-                                        }}>
-                                            <PreviewIcon sx={{ fontSize: 72, color: 'white', opacity: 0.8 }} />
-                                            {/* Decorative abstract elements */}
-                                            <Box sx={{ position: 'absolute', top: 15, right: 15, width: 8, height: 8, borderRadius: '50%', bgcolor: 'white', opacity: 0.6 }} />
-                                            <Box sx={{ position: 'absolute', bottom: 25, left: 20, width: 12, height: 12, borderRadius: '50%', bgcolor: 'white', opacity: 0.4 }} />
-                                            <Box sx={{ position: 'absolute', top: 40, left: '20%', width: 50, height: 3, borderRadius: 2, bgcolor: 'white', opacity: 0.3 }} />
-                                        </Box>
-                                        
-                                        <CardContent sx={{ flex: 1, p: 2 }}>
-                                            <Typography variant="h6" fontWeight={700} noWrap gutterBottom>
-                                                {d.name}
-                                            </Typography>
-                                            <Box display="flex" gap={1} alignItems="center">
-                                                <Chip label={`עודכן: ${formatDate(d.updated_at)}`} size="small" variant="outlined" sx={{ fontSize: 11, color: 'text.secondary' }} />
-                                            </Box>
-                                        </CardContent>
-                                    </CardActionArea>
-
-                                    <CardActions sx={{ justifyContent: 'space-between', borderTop: '1px solid', borderColor: 'divider', px: 2, py: 1.5, bgcolor: '#fbfbfb' }}>
-                                        <Button size="small" className="allow-read" startIcon={<EditIcon />} onClick={() => onOpen(d)} sx={{ fontWeight: 600 }}>
-                                            פתח
-                                        </Button>
-                                        {canEdit && (
-                                            <Tooltip title="מחק דיאגרמה">
-                                                <IconButton size="small" color="error" onClick={() => setDeleteTarget(d.id)} sx={{ '&:hover': { bgcolor: 'error.lighter' } }}>
-                                                    <DeleteIcon fontSize="small" />
-                                                </IconButton>
-                                            </Tooltip>
-                                        )}
-                                    </CardActions>
-                                </Card>
-                            </Box>
-                        );
-                    })}
+                    ))}
                 </Box>
             )}
 
-            {/* Create dialog */}
-            <Dialog open={createOpen} onClose={() => setCreateOpen(false)} maxWidth="xs" fullWidth dir="rtl">
-                <DialogTitle sx={{ fontWeight: 700 }}>דיאגרמה חדשה</DialogTitle>
+            <Dialog open={createOpen} onClose={() => setCreateOpen(false)} maxWidth="xs" fullWidth>
+                <DialogTitle>{importXml ? 'ייבוא דיאגרמה' : 'דיאגרמה חדשה'}</DialogTitle>
                 <DialogContent>
-                    <TextField
-                        autoFocus
-                        fullWidth
-                        label="שם הדיאגרמה"
-                        value={newName}
-                        onChange={(e) => setNewName(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === 'Enter') handleCreate(); }}
-                        sx={{ mt: 2 }}
-                        placeholder="לדוגמה: תשתית ענן 2026"
-                        inputProps={{ dir: 'rtl' }}
-                    />
+                    <TextField autoFocus fullWidth label="שם הדיאגרמה" value={newName} sx={{ mt: 1 }}
+                        onChange={e => setNewName(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') handleCreate(); }}
+                        placeholder="לדוגמה: רשת משרד ראשי" inputProps={{ maxLength: 255 }} />
                 </DialogContent>
-                <DialogActions sx={{ px: 3, pb: 3 }}>
+                <DialogActions>
                     <Button onClick={() => setCreateOpen(false)}>ביטול</Button>
-                    <Button variant="contained" onClick={handleCreate} disabled={!newName.trim()} sx={{ px: 4 }}>
-                        צור
-                    </Button>
+                    <Button variant="contained" onClick={handleCreate} disabled={!newName.trim()}>{importXml ? 'ייבא' : 'צור'}</Button>
                 </DialogActions>
             </Dialog>
 
-            {/* Confirm delete dialog */}
-            <Dialog open={!!deleteTarget} onClose={() => setDeleteTarget(null)} maxWidth="xs" dir="rtl">
-                <DialogTitle sx={{ fontWeight: 700, color: 'error.main' }}>למחוק את הדיאגרמה?</DialogTitle>
+            <Dialog open={!!deleteTarget} onClose={() => setDeleteTarget(null)} maxWidth="xs">
+                <DialogTitle sx={{ color: 'error.main' }}>למחוק את הדיאגרמה?</DialogTitle>
                 <DialogContent>
-                    <Typography>פעולה זו למחוק את הדיאגרמה לחלוטין. לא ניתן לבטל פעולה זו.</Typography>
+                    <Typography>הדיאגרמה "{deleteTarget?.name}" וכל הגרסאות שלה יימחקו לצמיתות.</Typography>
                 </DialogContent>
-                <DialogActions sx={{ px: 3, pb: 3 }}>
-                    <Button onClick={() => setDeleteTarget(null)} color="inherit">ביטול</Button>
-                    <Button color="error" variant="contained" onClick={() => deleteTarget && handleDelete(deleteTarget)} sx={{ px: 3 }}>
-                        מחק צמיתות
-                    </Button>
+                <DialogActions>
+                    <Button onClick={() => setDeleteTarget(null)}>ביטול</Button>
+                    <Button color="error" variant="contained" onClick={handleDelete}>מחק</Button>
                 </DialogActions>
             </Dialog>
         </Box>

@@ -16,7 +16,7 @@ import { useSettings } from '../contexts/SettingsContext';
 import { ReactFlowProvider } from '@xyflow/react';
 import TopologyMap from '../components/Topology/TopologyMap';
 import { DiagramList } from '../components/InfraDiagram/DiagramList';
-import InfraDiagramEditor from '../components/InfraDiagram/InfraDiagramEditor';
+import { DiagramWorkspace } from '../components/InfraDiagram/DiagramWorkspace';
 import { DiagramListItem } from '../types/diagram';
 import { PermissionGuard, checkPermission, checkAnyPermission } from '../components/PermissionGuard';
 
@@ -313,15 +313,14 @@ export const PortfolioPage = () => {
                                     </PermissionGuard>
                                 )}
                                 {currentPath === 'diagram' && isModuleEnabled('diagram') && (
-                                    <PermissionGuard module="portfolio.diagram" interactiveReadOnly={true}>
-                                        <Box flex={1} height="100%" display="flex" flexDirection="column" overflow="auto">
+                                    // DiagramWorkspace / DiagramList handle read-only themselves (draw.io viewer mode)
+                                    <Box flex={1} height="100%" display="flex" flexDirection="column" overflow="auto">
                                             {activeDiagram ? (
-                                                <ReactFlowProvider>
-                                                    <InfraDiagramEditor
-                                                        diagramId={activeDiagram.id}
-                                                        diagramName={activeDiagram.name}
-                                                    />
-                                                </ReactFlowProvider>
+                                                <DiagramWorkspace
+                                                    diagramId={activeDiagram.id}
+                                                    companyId={id}
+                                                    onBack={() => { setActiveDiagram(null); setDiagramListKey(k => k + 1); }}
+                                                />
                                             ) : (
                                                 <DiagramList
                                                     key={diagramListKey}
@@ -329,8 +328,7 @@ export const PortfolioPage = () => {
                                                     onOpen={(d) => setActiveDiagram(d)}
                                                 />
                                             )}
-                                        </Box>
-                                    </PermissionGuard>
+                                    </Box>
                                 )}
                             </ErrorBoundary>
                         </Box>

@@ -20,6 +20,7 @@ MSP service portal: FastAPI + async SQLAlchemy + PostgreSQL + Celery/Redis backe
 - The RMM module was removed on purpose (2026-09-26) — do not reintroduce it.
 - Article HTML: store via `app/utils/kb_html.prepare_article_html`, render via `SmartArticleRenderer`, edit only with `RichTextEditor` (TipTap; it calls `prepareHtmlForEditor`). Content CSS: `src/styles/article.css`; editor chrome: `RichTextEditor/editor.css`. A new TipTap node needs: its attributes allowed in `kb_html.py`, styles in `article.css`, a check in `e2e/editor.e2e.cjs`.
 - KB import: `app/utils/kb_import.py` (dispatcher, Office/text), `kb_pdf.py` (PDF layout, broken/scanned page modes), `kb_ocr.py` (Tesseract); every behaviour change needs a case in `tests/test_kb_import.py`. Customer documents used as fixtures go to git-ignored `backend/tests/fixtures/private/`.
+- Diagrams (docs/PROJECT_STATE.md §5.12): self-hosted draw.io (`scripts/install_drawio.sh` → `vendor/drawio`, overrides in `scripts/drawio/PostConfig.js`) in a sandboxed iframe **without allow-same-origin** — never add it. Shapes live only in `app/utils/diagram_shapes.py`; content saves must send `base_version`; check with `node e2e/diagram.e2e.cjs` and `tests/test_diagrams.py`.
 - Deploy order on this host: backend first (migrations + restart services), then `npm run build` — nginx serves `dist` immediately, so a new frontend against the old API can break (happened with KB import).
 - Schema changes go through Alembic migrations.
 - UI strings in Hebrew.

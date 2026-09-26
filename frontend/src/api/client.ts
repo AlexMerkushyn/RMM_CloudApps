@@ -1,4 +1,7 @@
 import axios from 'axios';
+import type {
+    DiagramListItem, DiagramRecord, DiagramSaveResult, DiagramVersionItem, DiagramVersionRecord, DiagramLibrary,
+} from '../types/diagram';
 
 // Interfaces
 export interface Token {
@@ -675,19 +678,28 @@ export const api = {
     deleteBackup: (filename: string) =>
         client.delete<{ message: string }>(`/backup/${filename}`).then(r => r.data),
 
-    // Infrastructure Diagrams
+    // Infrastructure Diagrams (draw.io editor)
     getDiagrams: (companyId: string) =>
-        client.get<any[]>(`/infra-diagrams/company/${companyId}`).then(r => r.data),
-
-    createDiagram: (data: { name: string; company_id: string }) =>
-        client.post<any>('/infra-diagrams/', data).then(r => r.data),
-
+        client.get<DiagramListItem[]>(`/infra-diagrams/company/${companyId}`).then(r => r.data),
+    createDiagram: (data: { name: string; company_id: string; xml?: string }) =>
+        client.post<DiagramRecord>('/infra-diagrams/', data).then(r => r.data),
     getDiagram: (diagramId: string) =>
-        client.get<any>(`/infra-diagrams/${diagramId}`).then(r => r.data),
-
-    updateDiagram: (diagramId: string, data: { name?: string; nodes?: any[]; edges?: any[]; viewport?: any }) =>
-        client.put<any>(`/infra-diagrams/${diagramId}`, data).then(r => r.data),
-
+        client.get<DiagramRecord>(`/infra-diagrams/${diagramId}`).then(r => r.data),
+    /** Content saves need base_version; 409 = someone else saved in between */
+    updateDiagram: (diagramId: string, data: { name?: string; xml?: string; preview_svg?: string; base_version?: number }) =>
+        client.put<DiagramSaveResult>(`/infra-diagrams/${diagramId}`, data).then(r => r.data),
+    duplicateDiagram: (diagramId: string) =>
+        client.post<DiagramRecord>(`/infra-diagrams/${diagramId}/duplicate`).then(r => r.data),
+    getDiagramPreview: (diagramId: string) =>
+        client.get<Blob>(`/infra-diagrams/${diagramId}/preview.svg`, { responseType: 'blob' }).then(r => r.data),
+    getDiagramVersions: (diagramId: string) =>
+        client.get<DiagramVersionItem[]>(`/infra-diagrams/${diagramId}/versions`).then(r => r.data),
+    getDiagramVersion: (diagramId: string, versionId: string) =>
+        client.get<DiagramVersionRecord>(`/infra-diagrams/${diagramId}/versions/${versionId}`).then(r => r.data),
+    restoreDiagramVersion: (diagramId: string, versionId: string) =>
+        client.post<DiagramSaveResult>(`/infra-diagrams/${diagramId}/versions/${versionId}/restore`).then(r => r.data),
+    getDiagramLibrary: () =>
+        client.get<DiagramLibrary>('/infra-diagrams/library').then(r => r.data),
     deleteDiagram: (diagramId: string) =>
         client.delete(`/infra-diagrams/${diagramId}`).then(r => r.data),
 

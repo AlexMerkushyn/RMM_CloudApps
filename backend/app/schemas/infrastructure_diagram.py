@@ -1,41 +1,62 @@
-from pydantic import BaseModel
-from typing import Any, List, Optional
+from pydantic import BaseModel, Field
+from typing import Optional
 from datetime import datetime
 from uuid import UUID
 
 
 class DiagramCreate(BaseModel):
-    name: str
+    name: str = Field(min_length=1, max_length=255)
     company_id: UUID
+    # Optional initial document (import of a .drawio file); empty diagram otherwise
+    xml: Optional[str] = None
 
 
 class DiagramUpdate(BaseModel):
-    name: Optional[str] = None
-    nodes: Optional[Any] = None
-    edges: Optional[Any] = None
-    viewport: Optional[Any] = None
+    name: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    xml: Optional[str] = None
+    preview_svg: Optional[str] = None
+    # Required with `xml`: the version the client edited; a mismatch returns 409
+    base_version: Optional[int] = None
 
 
 class DiagramRead(BaseModel):
     id: UUID
     company_id: UUID
     name: str
-    nodes: Any
-    edges: Any
-    viewport: Any
+    xml: str
+    version: int
+    has_preview: bool = False
+    updated_by_name: Optional[str] = None
     created_at: datetime
     updated_at: datetime
-
-    class Config:
-        from_attributes = True
 
 
 class DiagramListItem(BaseModel):
     id: UUID
     company_id: UUID
     name: str
+    version: int
+    has_preview: bool
+    updated_by_name: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        from_attributes = True
+
+class DiagramSaveResult(BaseModel):
+    id: UUID
+    name: str
+    version: int
+    updated_at: datetime
+
+
+class DiagramVersionItem(BaseModel):
+    id: UUID
+    version: int
+    name: str
+    reason: str
+    created_by_name: Optional[str] = None
+    created_at: datetime
+
+
+class DiagramVersionRead(DiagramVersionItem):
+    xml: str
