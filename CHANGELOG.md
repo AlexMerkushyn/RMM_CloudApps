@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### 2026-09-27: Domain monitoring analysis
+- Added `docs/DOMAIN_EVALUATION.md`: review of the domain tracking module (13 bugs, M1–M13, verified on the 44 live domains), what DNS/WHOIS/RDAP/crt.sh data is actually obtainable, and the plan to keep the tables and API while rewriting the check engine and adding a per-domain page. No code changed yet.
+
 ## [2.1.0] - 2026-09-27
 
 Production was updated to this version on 2026-09-27 by the Claude agent on the production server; `update.sh` now uses `git fetch` + `reset --hard origin/main`, so it works with the rewritten history.

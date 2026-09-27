@@ -331,6 +331,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - ⚠ `domain_settings.smtp_password` хранится открытым текстом.
 - ⚠ Если совпали оба срока (SSL и домен), уходит только письмо про домен.
 - ⚠ При ошибке логина SMTP отправка продолжается.
+- ⚠ **Полный разбор ошибок (M1–M13) и план расширения — `docs/DOMAIN_EVALUATION.md` (2026-09-27, ждёт решения владельца).** Главное: просроченный или неверный сертификат не даёт даты и письма (M1); домены без A-записи на корне ложно помечены ошибкой (M2); WHOIS `.il` без срока падает на `'N/A'` (M3); ручная проверка блокирует весь API (M4).
 
 ### 5.8 SMTP: `smtp_config.py`, таблица `smtp_configs`
 Пароль шифруется Fernet. `company_id=NULL` означает глобальную конфигурацию.
@@ -567,7 +568,7 @@ Header показывает пункты меню по правам и флаг�
 6. Экспорт: bidi в PDF при смешанных inline-тегах; docx без реального RTL (`w:bidi`).
 
 ### P2: техдолг
-- Тесты: `backend/tests/test_kb_import.py` (включая OCR; тест на приватной фикстуре пропускается, если файла нет), `test_kb_html.py`, `test_kb_export.py` , RBAC: `test_permissions.py` (каталог, миграция старых прав, политика паролей), `test_rbac_inventory.py` (у каждого маршрута есть авторизация), `test_rbac_api.py` (правила доступа через приложение на настоящей БД с временными пользователями `rbactest_*`, удаляются после теста) — всего 204 теста, запуск `venv/bin/python -m pytest tests -q --ignore=tests/test_kb_search.py`, dev-зависимости в `requirements-dev.txt` (включая `httpx` для TestClient). `test_kb_search.py` бьёт в живой сервер по несуществующему URL и проходит вхолостую. Нужны тесты доменов.
+- Тесты: `backend/tests/test_kb_import.py` (включая OCR; тест на приватной фикстуре пропускается, если файла нет), `test_kb_html.py`, `test_kb_export.py` , RBAC: `test_permissions.py` (каталог, миграция старых прав, политика паролей), `test_rbac_inventory.py` (у каждого маршрута есть авторизация), `test_rbac_api.py` (правила доступа через приложение на настоящей БД с временными пользователями `rbactest_*`, удаляются после теста) — всего 204 теста, запуск `venv/bin/python -m pytest tests -q --ignore=tests/test_kb_search.py`, dev-зависимости в `requirements-dev.txt` (включая `httpx` для TestClient). `test_kb_search.py` бьёт в живой сервер по несуществующему URL и проходит вхолостую. Нужны тесты доменов (план — `docs/DOMAIN_EVALUATION.md` §5.3).
 - `tests/fixtures/private/` исключена из git: там лежат документы клиентов для локальных тестов.
 - Устранить дублирование: KB и KMS, три пути отправки email, SSL/WHOIS-проверка в двух местах.
 - Разбить KnowledgeBasePage и TopologyMap, типизировать `client.ts`, включить `strict`.
