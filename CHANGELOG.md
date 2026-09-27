@@ -2,9 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-## [2.0.0] - 2026-09-26
+## [2.1.0] - 2026-09-27
 
-Major release that bundles everything below dated 2026-09-26: RMM removal, security fixes, new KB editor (TipTap) and document import, OCR, and the RBAC rework. Breaking: the permission format changed (migration `f1a2b3c4d5e6`), everyone must log in again, and the API refuses to start without a proper `SECRET_KEY`.
+Diagram module rebuilt on self-hosted draw.io, and diagrams linked to knowledge-base articles. Deploy: `alembic upgrade head` (migrations `b7d4e2a9c1f0`, `c3e8f1a2d4b6`), then `npm run build`. The build installs draw.io into `vendor/drawio` and needs internet access the first time. nginx needs the `location ^~ /drawio/` block from `deployment_guide.md`.
 
 ### 2026-09-27: Diagrams linked to KB articles
 - Update: diagrams open in a new tab, both from the linked-diagrams block and from links in the article text, so the article stays open.
@@ -53,6 +53,10 @@ Implements option A of `docs/DIAGRAM_EVALUATION.md` and fixes D1–D13 there. De
 - **Tests.**
   - `tests/test_diagrams.py` (conversion, XML validation, conflicts, versions, previews, permissions): 220 backend tests pass.
   - `e2e/diagram.e2e.cjs`: 15 checks, including sandbox isolation, conflict handling and uncompressed storage; passes against both the dev server and the nginx production build.
+
+## [2.0.0] - 2026-09-26
+
+Major release that bundles everything below dated 2026-09-26: RMM removal, security fixes, new KB editor (TipTap) and document import, OCR, and the RBAC rework. Breaking: the permission format changed (migration `f1a2b3c4d5e6`), everyone must log in again, and the API refuses to start without a proper `SECRET_KEY`.
 
 ### 2026-09-26: Diagram module analysis (docs only)
 - `docs/DIAGRAM_EVALUATION.md`: how the infrastructure diagram editor works, bugs D1–D14 (autosave can lose edits, device type does not change the icon, fixed connection directions, no edge labels/arrows, groups do not contain nodes, export PNG is clipped), and options: self-hosted draw.io embed (recommended) vs. extending React Flow.
