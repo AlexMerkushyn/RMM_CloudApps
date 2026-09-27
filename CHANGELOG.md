@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-27: Tabs no longer jump on hover (whole app)
+- The global `button` / `button:hover` / `button:focus` rules in `frontend/src/index.css` hit every MUI component, because MUI renders `<button>` too. On hover a tab was filled blue with unreadable text and shifted 1px (`translateY`); after a click it kept a 2px focus outline.
+- The rules now apply only to plain buttons (`button:not(.MuiButtonBase-root)`). MUI components use their own theme styles, so the intended 1px lift of `MuiButton` from `theme/index.ts` stays.
+
 ### 2026-09-27: Domain monitoring — Excel export
 - "ייצוא לאקסל" on the domain list exports everything into one workbook; the same button on a domain page exports that domain only. Endpoints: `GET /api/domains/export.xlsx` and `GET /api/domains/{id}/export.xlsx`, both need `domains:read`.
 - Built by `app/services/domain_export.py` from the latest full scan of each domain.

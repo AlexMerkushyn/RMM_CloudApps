@@ -662,5 +662,6 @@ Header показывает пункты меню по правам и флаг�
 - Новый формат импорта добавляется в `EXTENSIONS` в `kb_import.py`, в `IMPORT_ACCEPT` в `KnowledgeBasePage.tsx` и тестом в `tests/test_kb_import.py`.
 - **Каждое изменение документируется:** обновить этот файл и добавить запись в `CHANGELOG.md` (раздел Unreleased).
 - Строки UI пишутся на иврите.
+- Глобальные стили `button` в `src/index.css` действуют только на обычные кнопки (`:not(.MuiButtonBase-root)`). Внешний вид MUI-компонентов меняется только через тему `src/theme/index.ts`, не глобальным CSS по тегам: MUI тоже рендерит `<button>`, и такой CSS ломал вкладки.
 - **Порядок выкладки:** сначала backend (миграции + перезапуск API), потом `npm run build`. Собранный `dist` nginx отдаёт сразу, и новый фронтенд со старым API может ломаться (так было с импортом 2026-09-26).
 - После изменений фронтенда нужен `npm run build`, иначе nginx на dev-хосте отдаёт старый `dist`. После изменений backend — `sudo systemctl restart servicedesk-api servicedesk-worker servicedesk-beat`.
