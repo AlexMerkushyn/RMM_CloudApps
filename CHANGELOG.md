@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [2.1.0] - 2026-09-27
 
+Production was updated to this version on 2026-09-27 by the Claude agent on the production server; `update.sh` now uses `git fetch` + `reset --hard origin/main`, so it works with the rewritten history.
+
 Diagram module rebuilt on self-hosted draw.io, and diagrams linked to knowledge-base articles. Deploy: `alembic upgrade head` (migrations `b7d4e2a9c1f0`, `c3e8f1a2d4b6`), then `npm run build`. The build installs draw.io into `vendor/drawio` and needs internet access the first time. nginx needs the `location ^~ /drawio/` block from `deployment_guide.md`.
 
 ### 2026-09-27: Diagrams linked to KB articles

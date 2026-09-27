@@ -83,6 +83,12 @@ serviceSupport/
 
 ### Production
 Отдельный сервер `/opt/servicedesk`. Деплой идёт через GitHub Actions: push в `main` запускает self-hosted runner, тот выполняет `update.sh`. Сам скрипт в репозитории отсутствует. Лог деплоя: `/var/log/servicedesk/deploy.log`. Домен в коде: `getupway.com`.
+- **2026-09-27: production обновлён до v2.1.0** агентом Claude на сервере production по промпту владельца. По словам владельца, сделано:
+  - git синхронизирован с переписанной историей;
+  - проверены `.env`, зависимости, миграции до `c3e8f1a2d4b6`, draw.io, блоки nginx (`/drawio/`, закрытие `/static/attachments/` и `/static/kms_attachments/`, лимиты загрузки);
+  - `update.sh` исправлен: `git fetch` + `reset --hard origin/main` вместо `git pull`.
+
+  С dev-хоста production недоступен (ни `getupway.com`, ни 172.22.15.120), поэтому результат отсюда не проверялся. Успешного запуска «Deploy to Production» после исправления в Actions пока нет: подтвердить, что автодеплой работает, можно следующим push в `main` или кнопкой Re-run.
 
 ### Git
 - Remote: `github.com/AlexMerkushyn/RMM_CloudApps`.
@@ -546,10 +552,9 @@ Header показывает пункты меню по правам и флаг�
 - **Диаграммы переведены на draw.io** на своём сервере (§5.12): изолированный iframe, версии и защита от одновременной перезаписи, превью, библиотека MSP, перенос 6 диаграмм.
 
 ### P0: безопасность
-1. **nginx раздаёт вложения KB и KMS без входа** (`location /static` → `data/uploads`, включая `attachments/` и `kms_attachments/`; проверено: `.ovpn`-файл клиента скачивается анонимно). Нужно добавить в сайт nginx перед `location /static` (sudo):
-   `location ^~ /static/attachments/ { return 404; }` и `location ^~ /static/kms_attachments/ { return 404; }`. То же на production. FastAPI уже не отдаёт эти папки.
+1. ~~nginx раздаёт вложения KB и KMS без входа~~ — закрыто на dev-хосте (2026-09-26) и, по словам владельца, на production (2026-09-27).
 2. **Пользователь:** отозвать старый GitHub-токен; **сменить пароль sudo** (он был в `backend/scripts/add_alex.py`) и **`ENCRYPTION_KEY`** (был в `backend/.env.bak`; на этом хосте SMTP-конфигураций нет, на production — перевнести SMTP-пароли после смены). История git очищена 2026-09-26 (см. §3 Git), но секреты, побывавшие в репозитории, считаются скомпрометированными. Для удаления кэша старых коммитов на стороне GitHub — обращение в поддержку GitHub.
-3. На production проверить `SECRET_KEY` (≥ 32 символов, иначе API не стартует) и валидный `ENCRYPTION_KEY` в `backend/.env`.
+3. ~~На production проверить `SECRET_KEY` и `ENCRYPTION_KEY`~~ — сделано при обновлении до v2.1.0 (2026-09-27, по словам владельца).
 4. IDOR: операции над device и link в топологии, KB reorder и связи между компаниями (права проверяются, но не принадлежность объекта компании).
 5. Удалить установленный RMM-агент с клиентской машины (см. §7).
 6. Опционально: хранить токен в httpOnly-cookie вместо `localStorage` (нужна CSRF-защита), 2FA для Creator.
