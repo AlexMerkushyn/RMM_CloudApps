@@ -4,7 +4,7 @@ import {
     TableCell, TableHead, TableRow, Tabs, Tooltip, Typography,
 } from '@mui/material';
 import {
-    ArrowForward as BackIcon, Email as EmailIcon, ManageSearch as ScanIcon, OpenInNew as OpenIcon, Refresh as RefreshIcon,
+    ArrowForward as BackIcon, Download as ExportIcon, Email as EmailIcon, ManageSearch as ScanIcon, OpenInNew as OpenIcon, Refresh as RefreshIcon,
 } from '@mui/icons-material';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
@@ -161,6 +161,8 @@ export default function DomainDetailPage() {
                     </Tooltip>
                 )}
                 <Box sx={{ flexGrow: 1 }} />
+                <Button variant="outlined" startIcon={<ExportIcon />} onClick={() => api.exportDomainsExcel(id, domain.url)
+                    .catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה בייצוא לאקסל'), { variant: 'error' }))}>ייצוא לאקסל</Button>
                 {canWrite && (
                     <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
                         <Button variant="outlined" startIcon={<EmailIcon />} onClick={notify}>שלח התראה</Button>

@@ -8,7 +8,7 @@ import {
     Add as AddIcon, Delete as DeleteIcon, Edit as EditIcon, Email as EmailIcon, ExpandLess, ExpandMore,
     FileUpload as FileUploadIcon, Hub as IntegrationsIcon, ManageSearch as ScanIcon, People as PeopleIcon,
     Refresh as RefreshIcon, Search as SearchIcon, Settings as SettingsIcon, ViewList as ListViewIcon,
-    ViewModule as GridViewIcon, TravelExplore as ScanAllIcon,
+    ViewModule as GridViewIcon, TravelExplore as ScanAllIcon, Download as ExportIcon,
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
@@ -71,6 +71,7 @@ export default function DomainsPage() {
     const [settingsOpen, setSettingsOpen] = useState(false);
     const [recipientsOpen, setRecipientsOpen] = useState(false);
     const [integrationsOpen, setIntegrationsOpen] = useState(false);
+    const [exporting, setExporting] = useState(false);
     const fileRef = useRef<HTMLInputElement>(null);
 
     const loadDomains = useCallback(async (quiet = false) => {
@@ -201,6 +202,17 @@ export default function DomainsPage() {
         }
     };
 
+    const handleExport = async () => {
+        setExporting(true);
+        try {
+            await api.exportDomainsExcel();
+        } catch (e) {
+            enqueueSnackbar(apiErrorText(e, 'שגיאה בייצוא לאקסל'), { variant: 'error' });
+        } finally {
+            setExporting(false);
+        }
+    };
+
     const counts = useMemo(() => ({
         all: domains.length,
         fail: domains.filter(d => d.health === 'fail' || BAD_SSL.has(d.ssl_status || '')).length,
@@ -292,6 +304,10 @@ export default function DomainsPage() {
                     <Button variant="outlined" startIcon={<PeopleIcon />} onClick={() => setRecipientsOpen(true)}>נמענים</Button>
                     <Button variant="outlined" startIcon={<SettingsIcon />} onClick={() => setSettingsOpen(true)}>הגדרות</Button>
                     <Button variant="outlined" startIcon={<IntegrationsIcon />} onClick={() => setIntegrationsOpen(true)}>אינטגרציות</Button>
+                    <Tooltip title="כל הדומיינים וכל נתוני הבדיקה האחרונה: ממצאים, רישום ובעלים, DNS, דואר, SSL, שרתי שמות, IP ושינויים">
+                        <span><Button variant="outlined" startIcon={exporting ? <CircularProgress size={16} /> : <ExportIcon />}
+                            onClick={handleExport} disabled={exporting || !domains.length}>ייצוא לאקסל</Button></span>
+                    </Tooltip>
                     {canWrite && (
                         <>
                             <Button variant="outlined" startIcon={<ScanAllIcon />} onClick={handleScanAll} disabled={!domains.length}>בדיקה מלאה לכולם</Button>

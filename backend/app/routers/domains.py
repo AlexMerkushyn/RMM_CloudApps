@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import List
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,6 +21,7 @@ from app.schemas.domain import (
     ScanDetail, ScanSummary, SkippedDomain,
 )
 from app.services import domain_service as svc
+from app.services.domain_export import build_workbook
 from app.services.domain_email_service import SmtpNotConfigured, render_template, resolve_smtp, send_html
 from app.services.domain_intel.common import InvalidDomain, normalize_domain
 from app.utils.excel_utils import parse_domain_excel
@@ -118,6 +119,37 @@ async def recent_changes(days: int = Query(7, ge=1, le=90), limit: int = Query(2
     return out
 
 
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+async def _latest_reports(db: AsyncSession, domain_ids: list) -> dict:
+    """domain_id -> latest DomainScan (one query, DISTINCT ON)."""
+    if not domain_ids:
+        return {}
+    rows = (await db.execute(
+        select(DomainScan).where(DomainScan.domain_id.in_(domain_ids))
+        .distinct(DomainScan.domain_id).order_by(DomainScan.domain_id, DomainScan.started_at.desc()))).scalars().all()
+    return {s.domain_id: s for s in rows}
+
+
+def _xlsx(content: bytes, filename: str) -> Response:
+    return Response(content=content, media_type=XLSX,
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.get("/export.xlsx")
+async def export_all(db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "read"))):
+    """Everything in one workbook: list, findings, registration, DNS, mail, SSL, name servers, IPs, changes (90 days)."""
+    domains = (await db.execute(select(Domain).order_by(Domain.url))).scalars().all()
+    scans = await _latest_reports(db, [d.id for d in domains])
+    since = datetime.utcnow() - timedelta(days=90)
+    changes = (await db.execute(
+        select(DomainChange, Domain.url).join(Domain, Domain.id == DomainChange.domain_id)
+        .where(DomainChange.detected_at >= since).order_by(Domain.url, DomainChange.detected_at.desc()))).all()
+    items = [(d, scans[d.id].result if d.id in scans else None, scans[d.id].started_at if d.id in scans else None) for d in domains]
+    return _xlsx(build_workbook(items, list(changes)), f"domains_{datetime.utcnow():%Y-%m-%d}.xlsx")
+
+
 @router.post("/scan-all")
 async def scan_all(_user=Depends(check_permission("domains", "write"))):
     """Queue a full scan of every domain (the same job as the nightly schedule)."""
@@ -211,6 +243,18 @@ async def latest_report(domain_id: UUID, db: AsyncSession = Depends(get_db), _us
     await _get(db, domain_id)
     return (await db.execute(select(DomainScan).where(DomainScan.domain_id == domain_id)
                              .order_by(DomainScan.started_at.desc()).limit(1))).scalars().first()
+
+
+@router.get("/{domain_id}/export.xlsx")
+async def export_one(domain_id: UUID, db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "read"))):
+    """The latest full report of one domain and its whole change history as a workbook."""
+    domain = await _get(db, domain_id)
+    scan = (await _latest_reports(db, [domain.id])).get(domain.id)
+    changes = (await db.execute(select(DomainChange).where(DomainChange.domain_id == domain.id)
+                                .order_by(DomainChange.detected_at.desc()))).scalars().all()
+    content = build_workbook([(domain, scan.result if scan else None, scan.started_at if scan else None)],
+                             [(c, domain.url) for c in changes])
+    return _xlsx(content, f"{domain.url}_{datetime.utcnow():%Y-%m-%d}.xlsx")
 
 
 @router.get("/{domain_id}/scans", response_model=List[ScanSummary])

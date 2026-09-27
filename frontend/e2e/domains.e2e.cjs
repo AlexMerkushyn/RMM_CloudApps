@@ -7,7 +7,7 @@
  *     E2E_BASE=http://127.0.0.1:3010 E2E_API=http://127.0.0.1:8000 node e2e/domains.e2e.cjs
  * Optional: E2E_CHROME=/usr/bin/google-chrome, E2E_SHOTS=<dir for screenshots>.
  *
- * Adds a temporary domain "zz-e2e-<ts>.example" through the UI and deletes it. Exit code 1 on failure.
+ * Downloads the Excel export. Adds a temporary domain "zz-e2e-<ts>.example" through the UI and deletes it. Exit code 1 on failure.
  */
 const { chromium } = require('playwright-core');
 
@@ -58,6 +58,13 @@ const TEMP = `zz-e2e-${Date.now()}.example`;
         await page.getByRole('button', { name: 'רשם' }).click();
         const lastRegistrar = await page.locator('tbody tr').first().locator('td').nth(5).innerText();
         check('column sort toggles', firstRegistrar !== lastRegistrar || rows < 2, `${firstRegistrar} / ${lastRegistrar}`);
+
+        // Excel export of everything
+        const [download] = await Promise.all([
+            page.waitForEvent('download', { timeout: 30000 }),
+            page.getByRole('button', { name: 'ייצוא לאקסל' }).click(),
+        ]);
+        check('Excel export downloads', /\.xlsx$/.test(download.suggestedFilename()), download.suggestedFilename());
 
         // add a domain through the dialog: the URL is normalized
         await page.getByRole('button', { name: 'הוסף דומיינים' }).click();

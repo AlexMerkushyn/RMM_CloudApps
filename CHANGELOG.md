@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-27: Domain monitoring — Excel export
+- "ייצוא לאקסל" on the domain list exports everything into one workbook; the same button on a domain page exports that domain only. Endpoints: `GET /api/domains/export.xlsx` and `GET /api/domains/{id}/export.xlsx`, both need `domains:read`.
+- Built by `app/services/domain_export.py` from the latest full scan of each domain.
+- 16 right-to-left sheets with filters and a frozen header: domains, findings (coloured by level), registration and owner, contacts, DNS names, DNS records, names that no longer exist, MX, SPF/DMARC/DKIM, blacklists, SSL certificates, web, name servers, IP addresses, changes (last 90 days, or the whole history for one domain), and data sources.
+- Values that start with `=` are written as text, never as formulas. All 44 domains take about 2 s and 200 KB.
+
 ### 2026-09-27: Domain monitoring rebuilt
 Migration `d4a6c8e0f2b1` (tables `domain_scans`, `domain_changes`, `domain_integrations`; new columns in `domains` and `domain_settings`; the module SMTP password is moved to `smtp_password_enc`, Fernet). New Python deps: `dnspython`, `httpx`, `tldextract` (`python-whois` removed). Deploy: `pip install -r requirements.txt`, `alembic upgrade head`, restart **api, worker and beat** (new tasks `scan_domain`, `scan_all_domains_periodic`), then `npm run build`.
 

@@ -614,6 +614,19 @@ export const api = {
         }).then(r => r.data);
     },
 
+    /** Excel with everything (list, findings, registration, DNS, mail, SSL, NS, IPs, changes); one domain if id given */
+    exportDomainsExcel: async (domainId?: string, name = 'domains') => {
+        const response = await client.get(domainId ? `/domains/${domainId}/export.xlsx` : '/domains/export.xlsx', { responseType: 'blob' });
+        const url = window.URL.createObjectURL(new Blob([response.data]));
+        const link = document.createElement('a');
+        link.href = url;
+        link.setAttribute('download', `${name}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.URL.revokeObjectURL(url);
+    },
+
     // Domain Settings
     getDomainSettings: () =>
         client.get<DomainSettings>('/domain-settings').then(r => r.data),

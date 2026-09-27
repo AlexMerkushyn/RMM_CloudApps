@@ -447,3 +447,30 @@ def test_findings_nameserver_partial_outage_and_dnssec_without_ds():
     f = _by_id(_report(nameservers=ns))
     assert "ns.dead" not in f and f["ns.dead_address"].severity == "warn"
     assert f["dnssec.no_ds"].severity == "warn" and "dnssec.invalid" not in f
+
+
+def test_domain_excel_export(ctx):
+    client, h = ctx
+    d = client.post("/api/domains", headers=h["w"], json={"urls": [f"xls{SUFFIX}"]}).json()["created"][0]
+    for path in ("/api/domains/export.xlsx", f"/api/domains/{d['id']}/export.xlsx"):
+        r = client.get(path, headers=h["r"])
+        assert r.status_code == 200 and r.headers["content-type"].startswith("application/vnd.openxmlformats")
+        wb = openpyxl.load_workbook(io.BytesIO(r.content))
+        assert {"דומיינים", "ממצאים", "רשומות DNS", "MX", "תעודות SSL", "שינויים"} <= set(wb.sheetnames)
+        assert wb["דומיינים"].sheet_view.rightToLeft
+        urls = [row[0] for row in wb["דומיינים"].iter_rows(min_row=2, values_only=True)]
+        assert f"xls{SUFFIX}" in urls
+    assert client.get("/api/domains/export.xlsx", headers=h["n"]).status_code == 403
+
+
+def test_build_workbook_with_report_and_formula_guard():
+    from app.services.domain_export import build_workbook
+    report = _report()
+    report["dns"] = {**report["dns"], "records": [{"name": "example.co.il", "type": "TXT", "value": "=HYPERLINK(\"x\")", "ttl": 60, "sources": ["dns"]}],
+                     "hosts": [{"name": "www.example.co.il", "a": ["1.2.3.4"], "aaaa": [], "cname": [], "sources": ["common"]}]}
+    report["findings"] = [f.as_dict() for f in build_findings(report).items]
+    d = Domain(url="example.co.il", health="warn", health_counts={"fail": 0, "warn": 1})
+    wb = openpyxl.load_workbook(io.BytesIO(build_workbook([(d, report, datetime.utcnow())], [])))
+    cell = wb["רשומות DNS"]["D2"]
+    assert cell.value == '=HYPERLINK("x")' and cell.data_type == "s"
+    assert wb["ממצאים"].max_row > 1 and wb["שמות DNS"]["B2"].value == "www.example.co.il"
