@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useRef, lazy, Suspense } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
     Box, Typography, Button, Paper, List, ListItemButton, ListItemText,
     Divider, TextField, Chip, IconButton, useTheme, useMediaQuery,
@@ -62,6 +62,9 @@ import { checkPermission } from '../components/PermissionGuard';
 import { SmartArticleRenderer } from '../components/SmartArticleRenderer';
 import { ArticleTableOfContents } from '../components/ArticleTableOfContents';
 import { ArticleAttachments } from '../components/ArticleAttachments';
+import { ArticleDiagrams, DiagramPicker } from '../components/ArticleDiagrams';
+import { useSettings } from '../contexts/SettingsContext';
+import { diagramHref, DIAGRAM_HREF_RE, type DiagramListItem } from '../types/diagram';
 import { RichTextEditor, type RichTextEditorHandle } from '../components/RichTextEditor/RichTextEditor';
 import { normalizeNbsp } from '../utils/articleHtml';
 
@@ -278,6 +281,23 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
     const { enqueueSnackbar } = useSnackbar();
     const location = useLocation();
     const { user } = useAuth();
+    const navigateTo = useNavigate();
+    const { isModuleEnabled } = useSettings();
+    // Links to company diagrams inside the article text (toolbar button "קישור לדיאגרמה")
+    const canLinkDiagrams = isModuleEnabled('diagram') && checkPermission(user, 'portfolio.diagram', 'read');
+    const [diagramLinkOpen, setDiagramLinkOpen] = useState(false);
+    const [diagramLinkTarget, setDiagramLinkTarget] = useState<DiagramListItem | null>(null);
+    const [diagramLinkText, setDiagramLinkText] = useState('');
+    const openDiagramLinkDialog = () => {
+        setDiagramLinkTarget(null);
+        setDiagramLinkText(editorRef.current?.getSelectedText() || '');
+        setDiagramLinkOpen(true);
+    };
+    const insertDiagramLink = () => {
+        if (!diagramLinkTarget || !company) return;
+        editorRef.current?.insertLinkText(diagramHref(company.id, diagramLinkTarget.id), diagramLinkText.trim() || diagramLinkTarget.name);
+        setDiagramLinkOpen(false);
+    };
     const canEdit = checkPermission(user, 'portfolio.kb', 'write');
 
     const [articles, setArticles] = useState<KnowledgeArticle[]>([]);
@@ -436,6 +456,12 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
             const target = (e.target as HTMLElement).closest('a');
             if (target) {
                 const href = target.getAttribute('href');
+                if (href && DIAGRAM_HREF_RE.test(href)) {
+                    // Diagram link: open it in the app instead of reloading the page
+                    e.preventDefault();
+                    navigateTo(href);
+                    return;
+                }
                 if (href && href.startsWith('/portfolio/kb/article/')) {
                     e.preventDefault();
                     const id = href.split('/').pop();
@@ -1192,6 +1218,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                 onChange={setEditContent}
                                 uploadImage={uploadEditorImage}
                                 onRequestWikiLink={() => setArticleSearchDialogOpen(true)}
+                                onRequestDiagramLink={canLinkDiagrams ? openDiagramLinkDialog : undefined}
                                 onError={msg => enqueueSnackbar(msg, { variant: 'error' })}
                                 minHeight={isMobile ? 280 : 420}
                                 compact={isMobile}
@@ -1201,6 +1228,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                 {selectedArticle && (
                                     <Box sx={{ mt: 3 }}>
                                         <ArticleAttachments articleId={selectedArticle.id} readOnly={!canEdit} />
+                                        {company && <ArticleDiagrams articleId={selectedArticle.id} companyId={company.id} readOnly={!canEdit} />}
                                     </Box>
                                 )}
                             </Box>
@@ -1336,6 +1364,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
 
                                 <Box mt={6}>
                                     <ArticleAttachments articleId={selectedArticle.id} readOnly={true} />
+                                    {company && <ArticleDiagrams articleId={selectedArticle.id} companyId={company.id} readOnly />}
                                 </Box>
 
                                 {selectedArticle.related_articles && selectedArticle.related_articles.length > 0 && (
@@ -1602,6 +1631,28 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                     </Box>
                 </Box>
             </Dialog>
+
+            {/* Diagram link dialog (toolbar "קישור לדיאגרמה") */}
+            {diagramLinkOpen && company && (
+                <DiagramPicker
+                    companyId={company.id}
+                    title="הוספת קישור לדיאגרמה"
+                    selectedId={diagramLinkTarget?.id}
+                    onClose={() => setDiagramLinkOpen(false)}
+                    onPick={(d) => {
+                        setDiagramLinkTarget(d);
+                        setDiagramLinkText(t => (t && t !== diagramLinkTarget?.name ? t : d.name));
+                    }}
+                >
+                    <Box display="flex" gap={1} mt={2} alignItems="center">
+                        <TextField fullWidth size="small" label="טקסט הקישור" value={diagramLinkText}
+                            onChange={e => setDiagramLinkText(e.target.value)}
+                            helperText={diagramLinkTarget ? `יקשר אל: ${diagramLinkTarget.name}` : 'בחרו דיאגרמה מהרשימה'}
+                            onKeyDown={e => { if (e.key === 'Enter') insertDiagramLink(); }} />
+                        <Button variant="contained" onClick={insertDiagramLink} disabled={!diagramLinkTarget}>הוסף</Button>
+                    </Box>
+                </DiagramPicker>
+            )}
 
             {/* Wiki Link Search Dialog */}
             <Dialog 

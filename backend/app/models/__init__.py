@@ -15,7 +15,7 @@ from .domain_settings import DomainSettings
 from .domain_recipient import DomainRecipient
 from .domain_notification_log import DomainNotificationLog
 from .network_topology import NetworkTopology, NetworkDevice, NetworkLink
-from .infrastructure_diagram import InfrastructureDiagram, InfrastructureDiagramVersion
+from .infrastructure_diagram import InfrastructureDiagram, InfrastructureDiagramVersion, ArticleDiagramLink
 from .system_settings import SystemSettings
 from .user_group import UserGroup
 from .audit_log import AuditLog

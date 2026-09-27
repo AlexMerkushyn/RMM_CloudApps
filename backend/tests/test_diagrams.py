@@ -11,6 +11,7 @@ from app.core import security
 from app.core.permissions import normalize_permissions
 from app.db.session import AsyncSessionLocal
 from app.models.company import Company
+from app.models.knowledge_article import KnowledgeArticle
 from app.models.user import User
 from app.models.user_group import UserGroup
 from app.utils.diagram_convert import (
@@ -93,8 +94,8 @@ async def _setup():
     async with AsyncSessionLocal() as db:
         await db.execute(text("SELECT 1"))
         company = Company(name=PREFIX, slug=PREFIX)
-        writer_g = UserGroup(name=PREFIX + "_w", permissions=normalize_permissions({"portfolio.diagram": "write"}))
-        reader_g = UserGroup(name=PREFIX + "_r", permissions=normalize_permissions({"portfolio.diagram": "read"}))
+        writer_g = UserGroup(name=PREFIX + "_w", permissions=normalize_permissions({"portfolio.diagram": "write", "portfolio.kb": "write"}))
+        reader_g = UserGroup(name=PREFIX + "_r", permissions=normalize_permissions({"portfolio.diagram": "read", "portfolio.kb": "read"}))
         db.add_all([company, writer_g, reader_g])
         await db.flush()
         users = {}
@@ -109,7 +110,7 @@ async def _setup():
 
 async def _cleanup():
     async with AsyncSessionLocal() as db:
-        await db.execute(delete(Company).where(Company.name == PREFIX))
+        await db.execute(delete(Company).where(Company.name.like(PREFIX + "%")))
         await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
         await db.execute(delete(UserGroup).where(UserGroup.name.like(PREFIX + "%")))
         await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": PREFIX + "%"})
@@ -171,7 +172,9 @@ def test_diagram_lifecycle(ctx):
     # preview: SVG only, served inert
     assert client.put(f"/api/infra-diagrams/{did}", json={"preview_svg": "<html/>"}, headers=h["w"]).status_code == 422
     svg = '<svg xmlns="http://www.w3.org/2000/svg"><text>ok</text></svg>'
+    before = client.get(f"/api/infra-diagrams/{did}", headers=h["r"]).json()["updated_at"]
     assert client.put(f"/api/infra-diagrams/{did}", json={"preview_svg": svg}, headers=h["w"]).status_code == 200
+    assert client.get(f"/api/infra-diagrams/{did}", headers=h["r"]).json()["updated_at"] == before
     r = client.get(f"/api/infra-diagrams/{did}/preview.svg", headers=h["r"])
     assert r.status_code == 200 and r.headers["content-type"].startswith("image/svg+xml")
     assert "default-src 'none'" in r.headers["content-security-policy"]
@@ -196,3 +199,52 @@ def test_diagram_permissions(ctx):
     assert client.post("/api/infra-diagrams/", json={"name": "q", "company_id": company}, headers=h["r"]).status_code == 403
     assert client.post("/api/infra-diagrams/", json={"name": "q", "company_id": "00000000-0000-0000-0000-000000000000"},
                        headers=h["w"]).status_code == 404
+
+
+async def _make_article(company_id: str, title: str) -> str:
+    async with AsyncSessionLocal() as db:
+        a = KnowledgeArticle(company_id=company_id, title=title, content="<p>x</p>")
+        db.add(a)
+        await db.commit()
+        return str(a.id)
+
+
+async def _make_company(name: str) -> str:
+    async with AsyncSessionLocal() as db:
+        c = Company(name=name, slug=name)
+        db.add(c)
+        await db.commit()
+        return str(c.id)
+
+
+async def _delete_article(article_id: str):
+    async with AsyncSessionLocal() as db:
+        await db.execute(delete(KnowledgeArticle).where(KnowledgeArticle.id == article_id))
+        await db.commit()
+
+
+def test_article_diagram_links(ctx):
+    client, company, h = ctx
+    did = client.post("/api/infra-diagrams/", json={"name": "מקושרת", "company_id": company}, headers=h["w"]).json()["id"]
+    art = client.portal.call(_make_article, company, "מאמר רשת")
+
+    r = client.post(f"/api/infra-diagrams/{did}/articles", json={"article_id": art}, headers=h["w"])
+    assert r.status_code == 201 and [a["title"] for a in r.json()] == ["מאמר רשת"]
+    # idempotent
+    assert len(client.post(f"/api/infra-diagrams/{did}/articles", json={"article_id": art}, headers=h["w"]).json()) == 1
+    linked = client.get(f"/api/infra-diagrams/by-article/{art}", headers=h["r"]).json()
+    assert [d["name"] for d in linked] == ["מקושרת"]
+    assert client.get(f"/api/infra-diagrams/{did}/articles", headers=h["r"]).json()[0]["id"] == art
+
+    # readers cannot link; articles of another company cannot be linked
+    assert client.post(f"/api/infra-diagrams/{did}/articles", json={"article_id": art}, headers=h["r"]).status_code == 403
+    other_company = client.portal.call(_make_company, PREFIX + "_other")
+    foreign = client.portal.call(_make_article, other_company, "זר")
+    assert client.post(f"/api/infra-diagrams/{did}/articles", json={"article_id": foreign}, headers=h["w"]).status_code == 400
+
+    # unlink, and links disappear with the article
+    assert client.delete(f"/api/infra-diagrams/{did}/articles/{art}", headers=h["w"]).status_code == 204
+    assert client.get(f"/api/infra-diagrams/by-article/{art}", headers=h["r"]).json() == []
+    client.post(f"/api/infra-diagrams/{did}/articles", json={"article_id": art}, headers=h["w"])
+    client.portal.call(_delete_article, art)
+    assert client.get(f"/api/infra-diagrams/{did}/articles", headers=h["r"]).json() == []

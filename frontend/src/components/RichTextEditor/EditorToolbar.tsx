@@ -37,6 +37,7 @@ import DataObjectIcon from '@mui/icons-material/DataObject';
 import HorizontalRuleIcon from '@mui/icons-material/HorizontalRule';
 import LinkIcon from '@mui/icons-material/Link';
 import ArticleIcon from '@mui/icons-material/Article';
+import AccountTreeIcon from '@mui/icons-material/AccountTree';
 import ImageIcon from '@mui/icons-material/Image';
 import TableChartIcon from '@mui/icons-material/TableChart';
 import HtmlIcon from '@mui/icons-material/Html';
@@ -58,6 +59,7 @@ interface ToolbarProps {
     editor: Editor;
     uploadImage?: (file: File) => Promise<string>;
     onRequestWikiLink?: () => void;
+    onRequestDiagramLink?: () => void;
     onError?: (message: string) => void;
     compact?: boolean;
 }
@@ -82,7 +84,7 @@ const Btn: React.FC<{ title: string; active?: boolean; disabled?: boolean; onCli
 
 const Sep = () => <Divider orientation="vertical" flexItem sx={{ mx: 0.5, my: 0.5 }} />;
 
-export const EditorToolbar: React.FC<ToolbarProps> = ({ editor, uploadImage, onRequestWikiLink, onError, compact }) => {
+export const EditorToolbar: React.FC<ToolbarProps> = ({ editor, uploadImage, onRequestWikiLink, onRequestDiagramLink, onError, compact }) => {
     const s = useEditorState({
         editor,
         selector: ({ editor: e }) => ({
@@ -190,6 +192,7 @@ export const EditorToolbar: React.FC<ToolbarProps> = ({ editor, uploadImage, onR
                 <Sep />
                 <Btn title="קישור (Ctrl+K)" active={s.link} onClick={openLink}><LinkIcon fontSize="small" /></Btn>
                 {onRequestWikiLink && <Btn title="קישור למאמר אחר" onClick={onRequestWikiLink}><ArticleIcon fontSize="small" /></Btn>}
+                {onRequestDiagramLink && <Btn title="קישור לדיאגרמה" onClick={onRequestDiagramLink}><AccountTreeIcon fontSize="small" /></Btn>}
                 {uploadImage && <Btn title="הוספת תמונה" onClick={() => fileRef.current?.click()}><ImageIcon fontSize="small" /></Btn>}
                 <Btn title="הוספת טבלה" onClick={() => chain().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()}><TableChartIcon fontSize="small" /></Btn>
                 <Btn title="בלוק HTML" onClick={() => setHtmlOpen(true)}><HtmlIcon fontSize="small" /></Btn>

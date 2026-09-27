@@ -51,6 +51,26 @@ export interface DiagramLibrary {
   entries: { xml: string; w: number; h: number; title: string; aspect?: string }[];
 }
 
+/** A KB article linked to a diagram */
+export interface LinkedArticle {
+  id: string;
+  title: string;
+}
+
+/** A diagram linked to a KB article (block under the article) */
+export interface LinkedDiagram {
+  id: string;
+  company_id: string;
+  name: string;
+  version: number;
+  has_preview: boolean;
+  updated_at: string;
+}
+
+/** Link inside article text that opens a diagram */
+export const diagramHref = (companyId: string, diagramId: string) => `/portfolio/${companyId}/diagram?open=${diagramId}`;
+export const DIAGRAM_HREF_RE = /^\/portfolio\/[0-9a-f-]+\/diagram\?open=[0-9a-f-]+$/i;
+
 /** 409 body of a content save when someone else saved in between */
 export interface DiagramConflict {
   message: string;

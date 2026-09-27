@@ -12,13 +12,16 @@ from typing import List
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.db.session import get_db
-from app.dependencies import check_permission
+from app.dependencies import check_permission, user_can
 from app.models.company import Company
-from app.models.infrastructure_diagram import InfrastructureDiagram, InfrastructureDiagramVersion
+from app.models.infrastructure_diagram import ArticleDiagramLink, InfrastructureDiagram, InfrastructureDiagramVersion
+from app.models.knowledge_article import KnowledgeArticle
 from app.models.user import User
 from app.schemas.infrastructure_diagram import (
     DiagramCreate, DiagramListItem, DiagramRead, DiagramSaveResult, DiagramUpdate,
@@ -158,6 +161,7 @@ async def get_preview(diagram_id: UUID, db: AsyncSession = Depends(get_db), _use
 async def update_diagram(diagram_id: UUID, data: DiagramUpdate, db: AsyncSession = Depends(get_db),
                          current_user: User = Depends(WRITE)):
     diagram = await _get(db, diagram_id)
+    previous_updated_at = diagram.updated_at
     if data.name is not None:
         diagram.name = data.name.strip()
     if data.xml is not None:
@@ -182,6 +186,10 @@ async def update_diagram(diagram_id: UUID, data: DiagramUpdate, db: AsyncSession
             diagram.preview_svg = validate_preview(data.preview_svg) if data.preview_svg else None
         except InvalidDiagram as e:
             raise HTTPException(status_code=422, detail=str(e))
+        if data.name is None and data.xml is None:
+            # A new preview alone is not an edit: keep "updated" as it was
+            diagram.updated_at = previous_updated_at
+            flag_modified(diagram, "updated_at")  # sent explicitly, so onupdate=now() is not applied
     await db.commit()
     await db.refresh(diagram)
     return DiagramSaveResult(id=diagram.id, name=diagram.name, version=diagram.version, updated_at=diagram.updated_at)
@@ -250,4 +258,92 @@ async def delete_diagram(diagram_id: UUID, db: AsyncSession = Depends(get_db), _
     diagram = await _get(db, diagram_id)
     await db.delete(diagram)
     await db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Links between KB articles and diagrams (shown under the article)
+# Linking changes what the article shows, so it needs portfolio.kb:write; viewing a link list needs
+# read on both modules (a side without permission just gets an empty list).
+# ---------------------------------------------------------------------------
+
+class ArticleLinkCreate(BaseModel):
+    article_id: UUID
+
+
+class LinkedArticle(BaseModel):
+    id: UUID
+    title: str
+
+
+class LinkedDiagram(BaseModel):
+    id: UUID
+    company_id: UUID
+    name: str
+    version: int
+    has_preview: bool
+    updated_at: datetime
+
+
+def _require_kb_write(user: User):
+    if not user_can(user, "portfolio.kb", "write"):
+        raise HTTPException(status_code=403, detail="Write permission required for the knowledge base")
+
+
+@router.get("/{diagram_id}/articles", response_model=List[LinkedArticle])
+async def list_linked_articles(diagram_id: UUID, db: AsyncSession = Depends(get_db), current_user: User = Depends(READ)):
+    await _get(db, diagram_id)
+    if not user_can(current_user, "portfolio.kb", "read"):
+        return []
+    rows = (await db.execute(
+        select(KnowledgeArticle.id, KnowledgeArticle.title)
+        .join(ArticleDiagramLink, ArticleDiagramLink.article_id == KnowledgeArticle.id)
+        .where(ArticleDiagramLink.diagram_id == diagram_id)
+        .order_by(KnowledgeArticle.title)
+    )).all()
+    return [LinkedArticle(id=r.id, title=r.title) for r in rows]
+
+
+@router.post("/{diagram_id}/articles", response_model=List[LinkedArticle], status_code=201)
+async def link_article(diagram_id: UUID, data: ArticleLinkCreate, db: AsyncSession = Depends(get_db),
+                       current_user: User = Depends(READ)):
+    _require_kb_write(current_user)
+    diagram = await _get(db, diagram_id)
+    article = await db.get(KnowledgeArticle, data.article_id)
+    if not article:
+        raise HTTPException(status_code=404, detail="Article not found")
+    if article.company_id != diagram.company_id:
+        raise HTTPException(status_code=400, detail="המאמר והדיאגרמה שייכים לחברות שונות")
+    exists = (await db.execute(select(ArticleDiagramLink.id).where(
+        ArticleDiagramLink.article_id == article.id, ArticleDiagramLink.diagram_id == diagram.id))).first()
+    if not exists:
+        db.add(ArticleDiagramLink(article_id=article.id, diagram_id=diagram.id, created_by=current_user.id))
+        await db.commit()
+    return await list_linked_articles(diagram_id, db, current_user)
+
+
+@router.delete("/{diagram_id}/articles/{article_id}", status_code=204)
+async def unlink_article(diagram_id: UUID, article_id: UUID, db: AsyncSession = Depends(get_db),
+                         current_user: User = Depends(READ)):
+    _require_kb_write(current_user)
+    await db.execute(delete(ArticleDiagramLink).where(
+        ArticleDiagramLink.diagram_id == diagram_id, ArticleDiagramLink.article_id == article_id))
+    await db.commit()
+
+
+@router.get("/by-article/{article_id}", response_model=List[LinkedDiagram])
+async def diagrams_of_article(article_id: UUID, db: AsyncSession = Depends(get_db),
+                              current_user: User = Depends(check_permission("portfolio.kb", "read"))):
+    """Diagrams linked to an article (for the block under the article)."""
+    if not user_can(current_user, "portfolio.diagram", "read"):
+        return []
+    rows = (await db.execute(
+        select(InfrastructureDiagram.id, InfrastructureDiagram.company_id, InfrastructureDiagram.name,
+               InfrastructureDiagram.version, InfrastructureDiagram.updated_at,
+               (InfrastructureDiagram.preview_svg.is_not(None)).label("has_preview"))
+        .join(ArticleDiagramLink, ArticleDiagramLink.diagram_id == InfrastructureDiagram.id)
+        .where(ArticleDiagramLink.article_id == article_id)
+        .order_by(InfrastructureDiagram.name)
+    )).all()
+    return [LinkedDiagram(id=r.id, company_id=r.company_id, name=r.name, version=r.version,
+                          has_preview=r.has_preview, updated_at=r.updated_at) for r in rows]
 

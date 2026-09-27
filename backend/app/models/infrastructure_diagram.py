@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, DateTime, ForeignKey, Integer, Text, func
+from sqlalchemy import Column, String, DateTime, ForeignKey, Integer, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import relationship
 import uuid
@@ -52,3 +52,17 @@ class InfrastructureDiagramVersion(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
     diagram = relationship("InfrastructureDiagram", back_populates="versions")
+
+
+class ArticleDiagramLink(Base):
+    """A company KB article linked to a diagram (shown under the article as "linked diagrams")."""
+    __tablename__ = "kb_article_diagram_links"
+    __table_args__ = (UniqueConstraint("article_id", "diagram_id", name="uq_kb_article_diagram"),)
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    article_id = Column(UUID(as_uuid=True), ForeignKey("knowledge_articles.id", ondelete="CASCADE"),
+                        nullable=False, index=True)
+    diagram_id = Column(UUID(as_uuid=True), ForeignKey("infrastructure_diagrams.id", ondelete="CASCADE"),
+                        nullable=False, index=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

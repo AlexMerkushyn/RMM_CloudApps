@@ -103,6 +103,9 @@ export const PortfolioPage = () => {
     
     // Find current active tab index based on path
     const currentPath = location.pathname.split('/').pop() || 'home';
+    // Links to a diagram (from articles) open it directly: /portfolio/<company>/diagram?open=<id>
+    const openDiagramId = currentPath === 'diagram' ? new URLSearchParams(location.search).get('open') : null;
+    const shownDiagramId = activeDiagram?.id || openDiagramId;
     const currentTabIndex = visibleTabs.findIndex(t => t.path === currentPath);
     // If path not found or module disabled, fallback to home (index 0)
     const effectiveTabIndex = currentTabIndex === -1 ? 0 : currentTabIndex;
@@ -315,11 +318,16 @@ export const PortfolioPage = () => {
                                 {currentPath === 'diagram' && isModuleEnabled('diagram') && (
                                     // DiagramWorkspace / DiagramList handle read-only themselves (draw.io viewer mode)
                                     <Box flex={1} height="100%" display="flex" flexDirection="column" overflow="auto">
-                                            {activeDiagram ? (
+                                            {shownDiagramId ? (
                                                 <DiagramWorkspace
-                                                    diagramId={activeDiagram.id}
+                                                    key={shownDiagramId}
+                                                    diagramId={shownDiagramId}
                                                     companyId={id}
-                                                    onBack={() => { setActiveDiagram(null); setDiagramListKey(k => k + 1); }}
+                                                    onBack={() => {
+                                                        setActiveDiagram(null);
+                                                        setDiagramListKey(k => k + 1);
+                                                        if (openDiagramId) navigate(`/portfolio/${id}/diagram`);
+                                                    }}
                                                 />
                                             ) : (
                                                 <DiagramList

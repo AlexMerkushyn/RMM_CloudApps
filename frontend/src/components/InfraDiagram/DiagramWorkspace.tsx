@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
     Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton,
-    List, ListItemButton, ListItemText, TextField, Tooltip, Typography, Alert,
+    List, ListItemButton, ListItemText, TextField, Tooltip, Typography, Alert, Checkbox,
 } from '@mui/material';
 import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import HistoryIcon from '@mui/icons-material/History';
@@ -38,6 +38,8 @@ export const DiagramWorkspace: React.FC<Props> = ({ diagramId, companyId, onBack
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
     const canEdit = checkPermission(user, 'portfolio.diagram', 'write');
+    const canLinkArticles = checkPermission(user, 'portfolio.kb', 'write');
+    const canReadKb = checkPermission(user, 'portfolio.kb', 'read');
 
     const [diagram, setDiagram] = useState<DiagramRecord | null>(null);
     const [library, setLibrary] = useState<DiagramLibrary | null>(null);
@@ -49,6 +51,7 @@ export const DiagramWorkspace: React.FC<Props> = ({ diagramId, companyId, onBack
     const [nameDraft, setNameDraft] = useState('');
     const [historyOpen, setHistoryOpen] = useState(false);
     const [linkOpen, setLinkOpen] = useState(false);
+    const [linkedCount, setLinkedCount] = useState<number | null>(null);
 
     const editorRef = useRef<DrawioEditorHandle>(null);
     const versionRef = useRef(0);
@@ -73,10 +76,13 @@ export const DiagramWorkspace: React.FC<Props> = ({ diagramId, companyId, onBack
             setSaveState('saved');
             setConflict(null);
             setEditorKey(k => k + 1);
+            if (canReadKb) {
+                api.getDiagramArticles(diagramId).then(l => setLinkedCount(l.length)).catch(() => undefined);
+            }
         } catch {
             setLoadError(true);
         }
-    }, [diagramId]);
+    }, [diagramId, canReadKb]);
 
     useEffect(() => { load(); }, [load]);
 
@@ -222,9 +228,11 @@ export const DiagramWorkspace: React.FC<Props> = ({ diagramId, companyId, onBack
                 )}
                 {canEdit ? stateChip : <Chip size="small" label="צפייה בלבד" />}
                 <Box sx={{ flex: 1 }} />
-                {canEdit && checkPermission(user, 'portfolio.kb', 'read') && (
-                    <Tooltip title="העתקת קישור למאמר ממאגר המידע, להדבקה בצורה (Alt+Shift+L)">
-                        <Button size="small" startIcon={<LinkIcon />} onClick={() => setLinkOpen(true)}>קישור למאמר</Button>
+                {canLinkArticles && (
+                    <Tooltip title="הדיאגרמה תופיע בתחתית המאמרים המקושרים">
+                        <Button size="small" startIcon={<LinkIcon />} onClick={() => setLinkOpen(true)}>
+                            מאמרים מקושרים{linkedCount ? ` (${linkedCount})` : ''}
+                        </Button>
                     </Tooltip>
                 )}
                 <Button size="small" startIcon={<HistoryIcon />} onClick={() => setHistoryOpen(true)}>היסטוריה</Button>
@@ -286,7 +294,8 @@ export const DiagramWorkspace: React.FC<Props> = ({ diagramId, companyId, onBack
                 onRestored={() => { setHistoryOpen(false); load(); }}
             />}
 
-            {linkOpen && <ArticleLinkDialog open companyId={companyId} onClose={() => setLinkOpen(false)} />}
+            {linkOpen && <ArticleLinksDialog diagramId={diagram.id} companyId={companyId} onClose={() => setLinkOpen(false)}
+                onChanged={setLinkedCount} />}
         </Box>
     );
 };
@@ -378,41 +387,67 @@ const DiagramHistoryDialog: React.FC<HistoryProps> = ({ open, diagramId, canRest
 
 interface ArticleLite { id: string; title: string }
 
-const ArticleLinkDialog: React.FC<{ open: boolean; companyId: string; onClose: () => void }> = ({ open, companyId, onClose }) => {
+/**
+ * Link this diagram to company KB articles: linked diagrams are listed under the article
+ * (next to its attachments). Needs portfolio.kb write (checked by the API as well).
+ */
+const ArticleLinksDialog: React.FC<{ diagramId: string; companyId: string; onClose: () => void; onChanged: (n: number) => void }> = ({
+    diagramId, companyId, onClose, onChanged,
+}) => {
     const { enqueueSnackbar } = useSnackbar();
     const [articles, setArticles] = useState<ArticleLite[] | null>(null);
+    const [linked, setLinked] = useState<Set<string>>(new Set());
+    const [busy, setBusy] = useState<string | null>(null);
     const [query, setQuery] = useState('');
 
     // Mounted only while open
     useEffect(() => {
-        api.getArticles(companyId)
-            .then((list: ArticleLite[]) => setArticles(list.map(a => ({ id: a.id, title: a.title }))))
+        Promise.all([api.getArticles(companyId), api.getDiagramArticles(diagramId)])
+            .then(([all, links]: [ArticleLite[], ArticleLite[]]) => {
+                setArticles(all.map(a => ({ id: a.id, title: a.title })));
+                setLinked(new Set(links.map(l => l.id)));
+            })
             .catch(() => setArticles([]));
-    }, [companyId]);
+    }, [companyId, diagramId]);
 
-    const copy = async (a: ArticleLite) => {
-        const url = `${window.location.origin}/portfolio/${companyId}/kb?open=${a.id}`;
+    const toggle = async (a: ArticleLite) => {
+        setBusy(a.id);
         try {
-            await navigator.clipboard.writeText(url);
-            enqueueSnackbar('הקישור הועתק. בחרו צורה בדיאגרמה, לחצו Alt+Shift+L והדביקו', { variant: 'success', autoHideDuration: 7000 });
-            onClose();
+            const next = new Set(linked);
+            if (linked.has(a.id)) {
+                await api.unlinkDiagramArticle(diagramId, a.id);
+                next.delete(a.id);
+            } else {
+                await api.linkDiagramArticle(diagramId, a.id);
+                next.add(a.id);
+            }
+            setLinked(next);
+            onChanged(next.size);
         } catch {
-            window.prompt('העתיקו את הקישור:', url);
+            enqueueSnackbar('העדכון נכשל', { variant: 'error' });
+        } finally {
+            setBusy(null);
         }
     };
 
-    const shown = (articles || []).filter(a => a.title.toLowerCase().includes(query.toLowerCase()));
+    const shown = (articles || [])
+        .filter(a => a.title.toLowerCase().includes(query.toLowerCase()))
+        .sort((x, y) => Number(linked.has(y.id)) - Number(linked.has(x.id)) || x.title.localeCompare(y.title, 'he'));
 
     return (
-        <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
-            <DialogTitle>קישור למאמר ממאגר המידע</DialogTitle>
+        <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
+            <DialogTitle>קישור הדיאגרמה למאמרים</DialogTitle>
             <DialogContent>
+                <Typography variant="body2" color="text.secondary" mb={1}>
+                    הדיאגרמה תופיע בתחתית המאמרים המסומנים, ליד הקבצים המצורפים.
+                </Typography>
                 <TextField autoFocus fullWidth size="small" placeholder="חיפוש מאמר..." value={query}
-                    onChange={e => setQuery(e.target.value)} sx={{ mt: 1, mb: 1 }} />
+                    onChange={e => setQuery(e.target.value)} sx={{ mb: 1 }} />
                 {articles === null ? <CircularProgress size={24} /> : (
-                    <List dense sx={{ maxHeight: 360, overflow: 'auto' }}>
+                    <List dense sx={{ maxHeight: 380, overflow: 'auto' }}>
                         {shown.map(a => (
-                            <ListItemButton key={a.id} onClick={() => copy(a)}>
+                            <ListItemButton key={a.id} onClick={() => toggle(a)} disabled={busy === a.id}>
+                                <Checkbox edge="start" checked={linked.has(a.id)} tabIndex={-1} disableRipple size="small" />
                                 <ListItemText primary={a.title} />
                             </ListItemButton>
                         ))}

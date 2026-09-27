@@ -1,6 +1,7 @@
 import axios from 'axios';
 import type {
     DiagramListItem, DiagramRecord, DiagramSaveResult, DiagramVersionItem, DiagramVersionRecord, DiagramLibrary,
+    LinkedArticle, LinkedDiagram,
 } from '../types/diagram';
 
 // Interfaces
@@ -698,6 +699,14 @@ export const api = {
         client.get<DiagramVersionRecord>(`/infra-diagrams/${diagramId}/versions/${versionId}`).then(r => r.data),
     restoreDiagramVersion: (diagramId: string, versionId: string) =>
         client.post<DiagramSaveResult>(`/infra-diagrams/${diagramId}/versions/${versionId}/restore`).then(r => r.data),
+    getDiagramArticles: (diagramId: string) =>
+        client.get<LinkedArticle[]>(`/infra-diagrams/${diagramId}/articles`).then(r => r.data),
+    linkDiagramArticle: (diagramId: string, articleId: string) =>
+        client.post<LinkedArticle[]>(`/infra-diagrams/${diagramId}/articles`, { article_id: articleId }).then(r => r.data),
+    unlinkDiagramArticle: (diagramId: string, articleId: string) =>
+        client.delete(`/infra-diagrams/${diagramId}/articles/${articleId}`).then(r => r.data),
+    getArticleDiagrams: (articleId: string) =>
+        client.get<LinkedDiagram[]>(`/infra-diagrams/by-article/${articleId}`).then(r => r.data),
     getDiagramLibrary: () =>
         client.get<DiagramLibrary>('/infra-diagrams/library').then(r => r.data),
     deleteDiagram: (diagramId: string) =>

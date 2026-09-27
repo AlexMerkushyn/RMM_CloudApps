@@ -37,6 +37,9 @@ const check = (name, ok, extra = '') => {
 };
 
 const NAME = 'ZZ-E2E diagram';
+const ARTICLE = 'ZZ-E2E linked article';
+const LINK_TEXT = 'מפת הרשת שלנו';
+let articleId = null;
 const XML = '<mxfile><diagram id="p1" name="עמוד 1"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
     + '<object id="s1" label="שרת בדיקה" ip="10.9.9.9" vlan="" description="" device_type="server">'
     + '<mxCell style="shape=mxgraph.networks.server;html=1;verticalLabelPosition=bottom;verticalAlign=top;" vertex="1" parent="1">'
@@ -118,11 +121,54 @@ const drawioFrame = async (page) => {
         await page.waitForTimeout(1500);
         check('history lists versions', await page.locator('[role=dialog] .MuiListItemButton-root').count() >= 1);
         if (SHOTS) await page.screenshot({ path: `${SHOTS}/diagram-e2e.png` });
+        await page.getByRole('button', { name: 'סגור' }).click();
+
+        // --- link the diagram to an article: it appears under the article ---
+        const art = await api('POST', `/companies/${COMPANY}/articles`, { title: ARTICLE, content: '<p>מאמר בדיקה</p>' });
+        articleId = art.body.id;
+        await page.getByText(/^מאמרים מקושרים/).click();
+        await page.getByText(ARTICLE, { exact: true }).click();
+        await page.waitForTimeout(1200);
+        const linked = await api('GET', `/infra-diagrams/${id}/articles`);
+        check('diagram linked to the article', linked.body.length === 1 && linked.body[0].id === articleId);
+        await page.getByRole('button', { name: 'סגור' }).click();
+        check('linked count shown on the button', await page.getByText('מאמרים מקושרים (1)', { exact: true }).count() === 1);
+
+        await page.goto(`${BASE}/portfolio/${COMPANY}/kb?open=${articleId}`, { waitUntil: 'networkidle' });
+        await page.waitForSelector('text=דיאגרמות מקושרות', { timeout: 20000 });
+        check('linked diagrams block under the article', await page.getByText(NAME, { exact: true }).count() >= 1);
+        if (SHOTS) { await page.getByText('דיאגרמות מקושרות').scrollIntoViewIfNeeded(); await page.screenshot({ path: `${SHOTS}/diagram-e2e-article.png` }); }
+        await page.getByText(NAME, { exact: true }).first().click();
+        await drawioFrame(page);
+        check('block opens the diagram', page.url().includes(`/diagram?open=${id}`));
+
+        // --- link to the diagram inside the article text, with a custom name ---
+        await page.goto(`${BASE}/portfolio/${COMPANY}/kb?open=${articleId}`, { waitUntil: 'networkidle' });
+        await page.getByLabel('Edit article').click();
+        await page.waitForSelector('.kb-editor-content');
+        await page.click('.kb-editor-content');
+        await page.keyboard.press('Control+End');
+        await page.getByRole('button', { name: 'קישור לדיאגרמה' }).click();
+        await page.locator('[role=dialog]').getByText(NAME, { exact: true }).click();
+        await page.getByLabel('טקסט הקישור').fill(LINK_TEXT);
+        if (SHOTS) await page.screenshot({ path: `${SHOTS}/diagram-e2e-insert.png` });
+        await page.getByRole('button', { name: 'הוסף' }).click();
+        await page.getByRole('button', { name: 'שמור' }).click();
+        await page.waitForTimeout(2000);
+        const saved = await api('GET', `/companies/${COMPANY}/articles/${articleId}`);
+        check('custom-named diagram link saved in the article',
+            saved.body.content.includes(`href="/portfolio/${COMPANY}/diagram?open=${id}"`) && saved.body.content.includes(LINK_TEXT));
+        await page.goto(`${BASE}/portfolio/${COMPANY}/kb?open=${articleId}`, { waitUntil: 'networkidle' });
+        await page.getByText(LINK_TEXT, { exact: true }).click();
+        await drawioFrame(page);
+        check('link in the text opens the diagram', page.url().includes(`/diagram?open=${id}`));
     } catch (e) {
-        check('no exceptions', false, e.message.split('\n')[0]);
+        check('no exceptions', false, e.message.split('\n').slice(0, 3).join(' | '));
+        if (SHOTS) await browser.contexts()[0]?.pages()[0]?.screenshot({ path: `${SHOTS}/diagram-e2e-fail.png` }).catch(() => undefined);
     } finally {
         await browser.close();
         await api('DELETE', `/infra-diagrams/${id}`);
+        if (articleId) await api('DELETE', `/companies/${COMPANY}/articles/${articleId}`);
     }
     const failed = results.filter(r => !r).length;
     console.log(`\n${results.length - failed}/${results.length} checks passed`);

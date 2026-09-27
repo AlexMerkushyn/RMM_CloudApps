@@ -24,7 +24,7 @@ const formatDate = (iso: string) => new Date(iso).toLocaleString('he-IL', {
 });
 
 /** Preview SVG exported by the editor, fetched with the auth token and shown as an <img> (inert) */
-const DiagramPreview: React.FC<{ diagram: DiagramListItem }> = ({ diagram }) => {
+export const DiagramPreview: React.FC<{ diagram: Pick<DiagramListItem, 'id' | 'name' | 'has_preview' | 'version'>; height?: number }> = ({ diagram, height = 160 }) => {
     const [url, setUrl] = useState<string | null>(null);
     useEffect(() => {
         if (!diagram.has_preview) return;
@@ -42,16 +42,18 @@ const DiagramPreview: React.FC<{ diagram: DiagramListItem }> = ({ diagram }) => 
     }, [diagram.id, diagram.has_preview, diagram.version]);
 
     return (
-        <Box sx={{ height: 160, bgcolor: '#f7f9fb', display: 'flex', alignItems: 'center', justifyContent: 'center',
+        <Box sx={{ height, bgcolor: '#f7f9fb', display: 'flex', alignItems: 'center', justifyContent: 'center',
             borderBottom: 1, borderColor: 'divider', overflow: 'hidden', p: 1 }}>
             {url ? (
                 <img src={url} alt={diagram.name} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />
             ) : (
                 <Box textAlign="center" color="text.disabled">
-                    <AccountTreeIcon sx={{ fontSize: 56 }} />
-                    <Typography variant="caption" display="block">
-                        {diagram.has_preview ? '' : 'התצוגה המקדימה תיווצר בשמירה הבאה'}
-                    </Typography>
+                    <AccountTreeIcon sx={{ fontSize: Math.min(56, height / 2) }} />
+                    {height >= 120 && (
+                        <Typography variant="caption" display="block">
+                            {diagram.has_preview ? '' : 'התצוגה המקדימה תיווצר בשמירה הבאה'}
+                        </Typography>
+                    )}
                 </Box>
             )}
         </Box>

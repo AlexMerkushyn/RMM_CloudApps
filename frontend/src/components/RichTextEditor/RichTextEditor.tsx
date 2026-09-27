@@ -10,6 +10,10 @@ import './editor.css';
 export interface RichTextEditorHandle {
     /** Insert a link to another article at the cursor (or on the selected text). */
     insertLink: (href: string, title: string) => void;
+    /** Insert `text` as a link, replacing the current selection */
+    insertLinkText: (href: string, text: string) => void;
+    /** Currently selected plain text ('' when nothing is selected) */
+    getSelectedText: () => string;
     focus: () => void;
 }
 
@@ -20,6 +24,7 @@ interface RichTextEditorProps {
     placeholder?: string;
     uploadImage?: (file: File) => Promise<string>;
     onRequestWikiLink?: () => void;
+    onRequestDiagramLink?: () => void;
     onError?: (message: string) => void;
     minHeight?: number;
     compact?: boolean;
@@ -30,7 +35,7 @@ interface RichTextEditorProps {
  * Stores HTML; existing Quill-era content is converted on load by prepareHtmlForEditor.
  */
 export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(({
-    value, onChange, placeholder, uploadImage, onRequestWikiLink, onError, minHeight = 360, compact,
+    value, onChange, placeholder, uploadImage, onRequestWikiLink, onRequestDiagramLink, onError, minHeight = 360, compact,
 }, ref) => {
     const extensions = useMemo(() => buildExtensions({ placeholder, uploadImage, onError }),
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -57,6 +62,18 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
                 editor.chain().focus().setLink({ href }).run();
             }
         },
+        insertLinkText: (href, text) => {
+            if (!editor) return;
+            editor.chain().focus().insertContent([
+                { type: 'text', text, marks: [{ type: 'link', attrs: { href } }] },
+                { type: 'text', text: ' ' },
+            ]).run();
+        },
+        getSelectedText: () => {
+            if (!editor) return '';
+            const { from, to } = editor.state.selection;
+            return editor.state.doc.textBetween(from, to, ' ');
+        },
         focus: () => editor?.commands.focus(),
     }), [editor]);
 
@@ -70,7 +87,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     if (!editor) return null;
     return (
         <Box className="kb-editor" sx={{ '--kb-editor-min-height': `${minHeight}px` } as React.CSSProperties}>
-            <EditorToolbar editor={editor} uploadImage={uploadImage} onRequestWikiLink={onRequestWikiLink} onError={onError} compact={compact} />
+            <EditorToolbar editor={editor} uploadImage={uploadImage} onRequestWikiLink={onRequestWikiLink} onRequestDiagramLink={onRequestDiagramLink} onError={onError} compact={compact} />
             <EditorContent editor={editor} className="kb-editor-scroll" />
         </Box>
     );

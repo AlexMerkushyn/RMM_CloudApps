@@ -6,6 +6,23 @@ All notable changes to this project will be documented in this file.
 
 Major release that bundles everything below dated 2026-09-26: RMM removal, security fixes, new KB editor (TipTap) and document import, OCR, and the RBAC rework. Breaking: the permission format changed (migration `f1a2b3c4d5e6`), everyone must log in again, and the API refuses to start without a proper `SECRET_KEY`.
 
+### 2026-09-27: Diagrams linked to KB articles
+Migration `c3e8f1a2d4b6` (table `kb_article_diagram_links`). Deploy: backend first, then `npm run build`.
+
+- **Linked diagrams under an article.**
+  - The diagram toolbar button "מאמרים מקושרים (N)" replaces "קישור למאמר", which only copied a URL; it opens a checklist of company articles.
+  - Linked diagrams appear under the article, next to its attachments, with previews and names; a click opens the diagram.
+  - In edit mode the article can also link or unlink diagrams itself ("קשר דיאגרמה").
+  - Links are limited to one company, need `portfolio.kb:write`, and cascade when either side is deleted.
+- **Diagram link inside the article text.**
+  - New editor toolbar button "קישור לדיאגרמה": pick a diagram and give the link your own text (defaults to the selected text or the diagram name).
+  - Links look like `/portfolio/<company>/diagram?open=<id>`; the portfolio page opens the diagram from `?open=`, and clicks in an article navigate without a page reload.
+- **Fixed.**
+  - Saving only a preview no longer changes a diagram's "updated" date.
+- **Tests.**
+  - `test_article_diagram_links`, a sanitizer test for diagram links, and 6 new e2e checks in `e2e/diagram.e2e.cjs` (21 in total).
+  - 226 backend tests pass.
+
 ### 2026-09-26: Diagram editor replaced with self-hosted draw.io
 Implements option A of `docs/DIAGRAM_EVALUATION.md` and fixes D1–D13 there. Deploy: backend first (`alembic upgrade head` → migration `b7d4e2a9c1f0`, restart API), then `npm run build`. The build runs `scripts/install_drawio.sh` first; the nginx block `location ^~ /drawio/` is in `deployment_guide.md`.
 

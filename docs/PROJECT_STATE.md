@@ -371,7 +371,13 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - `PUT /{id}` — `name` и/или `xml` с обязательным `base_version`: при несовпадении **409** с автором и временем; `preview_svg` можно отдельно;
   - `GET /{id}/preview.svg`, `POST /{id}/duplicate`;
   - `GET /{id}/versions`, `GET /{id}/versions/{vid}`, `POST /{id}/versions/{vid}/restore`;
-  - `DELETE /{id}`.
+  - `DELETE /{id}`;
+  - связи со статьями KB (таблица `kb_article_diagram_links`, миграция `c3e8f1a2d4b6`, одна статья ↔ много диаграмм, только в пределах одной компании): `GET/POST /{id}/articles`, `DELETE /{id}/articles/{article_id}`, `GET /by-article/{article_id}`. Создание и удаление связи требует `portfolio.kb:write` (связь меняет то, что показывает статья); списки возвращают пустой ответ, если нет права на чтение второй стороны. При удалении статьи или диаграммы связи удаляются каскадом.
+- **Связь со статьями в UI:**
+  - кнопка «מאמרים מקושרים (N)» в диаграмме — диалог с чекбоксами статей компании;
+  - под вложениями статьи — блок «דיאגרמות מקושרות» (`components/ArticleDiagrams.tsx`) с превью; клик открывает диаграмму; в режиме редактирования есть «קשר דיאגרמה» и отвязка; в режиме просмотра блок скрыт, если связей нет;
+  - ссылка на диаграмму внутри текста статьи: кнопка «קישור לדיאגרמה» в панели `RichTextEditor` открывает `DiagramPicker` с полем «טקסט הקישור» (по умолчанию выделенный текст или имя диаграммы). Ссылка имеет вид `/portfolio/<company>/diagram?open=<id>` (`diagramHref`, `DIAGRAM_HREF_RE` в `types/diagram.ts`); `PortfolioPage` открывает диаграмму по `?open=`, клик по ссылке в статье переходит без перезагрузки страницы.
+- Сохранение только превью не меняет `updated_at` (дата «עודכן» в списке отражает правки содержимого).
 - **Фигуры:** единый реестр `app/utils/diagram_shapes.py`: 37 фигур MSP на встроенных стенсилах draw.io (Network 2018, Active Directory) с полями `ip`, `vlan`, `description` (редактирование — Ctrl+M в draw.io). Из него строятся и библиотека редактора, и конвертер. Библиотеки по умолчанию: CloudApps MSP, общие, блок-схемы, Network 2025, Active Directory, Office, Azure, Rack; остальные (Cisco, AWS, GCP, Veeam и др.) — через «צורות נוספות».
 - **Frontend** (`components/InfraDiagram/`):
   - `DrawioEditor` — iframe, протокол, режим только для чтения `chrome=0`;

@@ -59,3 +59,9 @@ def test_tiptap_constructs_survive():
                  'data-colwidth="120"', 'class="language-powershell"', 'dir="ltr"'):
         assert part in out
     assert '<input' not in out  # checkbox inputs are not stored; read mode draws them from data-checked
+
+
+def test_diagram_links_survive_sanitizing():
+    html = ('<p>ראו <a href="/portfolio/1b2c3d4e-0000-0000-0000-000000000001/diagram?open='
+            'aaaaaaaa-0000-0000-0000-000000000002">דיאגרמת הרשת</a></p>')
+    assert prepare_article_html(html) == html
