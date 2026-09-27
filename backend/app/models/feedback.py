@@ -32,6 +32,10 @@ class FeedbackReport(Base):
     admin_note = Column(Text, nullable=True)
     email_status = Column(String(20), nullable=True)   # sent | failed | skipped
     email_error = Column(Text, nullable=True)
+    # closing e-mail to the reporter ("fixed" / "implemented"), sent by Creator from /feedback
+    reporter_notified_at = Column(DateTime, nullable=True)
+    reporter_notified_by = Column(String(100), nullable=True)
+    reporter_message = Column(Text, nullable=True)
 
 
 class FeedbackAttachment(Base):

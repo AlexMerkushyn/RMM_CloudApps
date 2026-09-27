@@ -79,6 +79,17 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
                 if (!status) await page.waitForTimeout(1500);
             }
             check('e-mail sent', status === 'sent', `${status}`);
+
+            // closing e-mail to the reporter
+            await page.getByRole('button', { name: 'עדכן את המדווח במייל' }).click();
+            const msg = page.getByLabel('ההודעה');
+            await msg.waitFor();
+            check('reporter notice has a template', (await msg.inputValue()).includes('תוקן'));
+            await shot('05-notice');
+            await page.getByRole('button', { name: 'שלח למדווח' }).click();
+            await page.getByText(/המדווח עודכן במייל ב-/).waitFor({ timeout: 30000 });
+            const after = await api('GET', `/feedback/${number}`);
+            check('reporter notified and status done', after.body?.status === 'done' && !!after.body?.reporter_notified_at);
         } else {
             await page.getByRole('button', { name: 'סגור (הטיוטה נשמרת)' }).click();
             await fab.click();

@@ -5,7 +5,7 @@ import {
     TextField, Tooltip, Typography,
 } from '@mui/material';
 import {
-    AttachFile as AttachIcon, Delete as DeleteIcon, ExpandMore as ExpandMoreIcon, Refresh as RefreshIcon,
+    AttachFile as AttachIcon, Delete as DeleteIcon, MarkEmailRead as NotifyIcon, ExpandMore as ExpandMoreIcon, Refresh as RefreshIcon,
     Send as SendIcon, Settings as SettingsIcon,
 } from '@mui/icons-material';
 import { useSearchParams } from 'react-router-dom';
@@ -26,6 +26,19 @@ const STATUS: Record<string, { label: string; color: 'default' | 'info' | 'succe
     done: { label: 'טופל', color: 'success' }, rejected: { label: 'נדחה', color: 'default' },
 };
 const EMAIL: Record<string, string> = { sent: 'נשלח', failed: 'נכשל', skipped: 'לא נשלח' };
+/** Editable starting texts of the closing e-mail to the reporter, by outcome and report kind. */
+const TEMPLATES: { key: string; label: string; status: string; text: (kind: string) => string }[] = [
+    {
+        key: 'done', label: 'טופל', status: 'done', text: kind => kind === 'suggestion'
+            ? 'ההצעה שלך הוטמעה בפורטל ותהיה זמינה אחרי רענון הדף.\n\nמה השתנה:\n- \n\nתודה שעזרת לשפר את המערכת!'
+            : kind === 'question'
+                ? 'תשובה לשאלתך:\n\n'
+                : 'הבאג שדיווחת עליו תוקן. התיקון כבר זמין בפורטל — יש לרענן את הדף (Ctrl+F5) ולבדוק.\n\nמה תוקן:\n- \n\nאם הבעיה חוזרת, אפשר לדווח שוב דרך הפנדה בפינת המסך.',
+    },
+    { key: 'progress', label: 'בטיפול', status: 'in_progress', text: () => 'קיבלנו את הדיווח ואנחנו מטפלים בו. נעדכן כשיהיה מוכן.' },
+    { key: 'rejected', label: 'לא יטופל', status: 'rejected', text: () => 'בדקנו את הדיווח, ובשלב זה לא נטפל בו.\n\nהסיבה: ' },
+];
+
 const fmt = (v?: string | null) => (v ? format(new Date(v), 'dd/MM/yyyy HH:mm') : '—');
 
 const TextBlock: React.FC<{ title: string; value: string | null }> = ({ title, value }) => value ? (
@@ -48,6 +61,8 @@ export default function FeedbackPage() {
     const [settings, setSettings] = useState<FeedbackSettings | null>(null);
     const [recipients, setRecipients] = useState('');
     const [zoom, setZoom] = useState<string | null>(null);
+    const [notice, setNotice] = useState<{ status: string; message: string } | null>(null);
+    const [sendingNotice, setSendingNotice] = useState(false);
 
     const load = useCallback(async () => {
         try {
@@ -122,6 +137,28 @@ export default function FeedbackPage() {
         }
     };
 
+    const startNotice = (key: string) => {
+        if (!current) return;
+        const t = TEMPLATES.find(x => x.key === key) || TEMPLATES[0];
+        setNotice({ status: t.status, message: t.text(current.kind) });
+    };
+
+    const sendNotice = async () => {
+        if (!current || !notice) return;
+        setSendingNotice(true);
+        try {
+            const r = await api.notifyFeedbackReporter(current.number, notice.message, notice.status);
+            setCurrent({ ...r, attachments: current.attachments });
+            setReports(list => list.map(x => (x.number === r.number ? { ...x, status: r.status, reporter_notified_at: r.reporter_notified_at } : x)));
+            setNotice(null);
+            enqueueSnackbar(`המייל נשלח אל ${r.user_email}`, { variant: 'success' });
+        } catch (e) {
+            enqueueSnackbar(apiErrorText(e, 'שליחת המייל נכשלה'), { variant: 'error' });
+        } finally {
+            setSendingNotice(false);
+        }
+    };
+
     const openSettings = async () => {
         try {
             const s = await api.getFeedbackSettings();
@@ -182,7 +219,10 @@ export default function FeedbackPage() {
                                     </TableCell>
                                     <TableCell>{r.user_name}</TableCell>
                                     <TableCell sx={{ maxWidth: 220 }}><Typography variant="caption" dir="ltr" noWrap component="div">{r.page_url?.replace(/^https?:\/\/[^/]+/, '')}</Typography></TableCell>
-                                    <TableCell><Chip size="small" color={STATUS[r.status]?.color} label={STATUS[r.status]?.label} /></TableCell>
+                                    <TableCell>
+                                        <Chip size="small" color={STATUS[r.status]?.color} label={STATUS[r.status]?.label} />
+                                        {r.reporter_notified_at && <Tooltip title={`המדווח עודכן ${fmt(r.reporter_notified_at)}`}><NotifyIcon fontSize="small" color="success" sx={{ verticalAlign: 'middle', mr: 0.5 }} /></Tooltip>}
+                                    </TableCell>
                                     <TableCell>
                                         <Tooltip title={r.email_error || ''}><Typography variant="caption" color={r.email_status === 'sent' ? 'text.secondary' : 'error'}>{EMAIL[r.email_status || ''] || '…'}</Typography></Tooltip>
                                     </TableCell>
@@ -211,6 +251,16 @@ export default function FeedbackPage() {
                                 <Chip variant="outlined" label={`מייל: ${EMAIL[current.email_status || ''] || 'בתהליך'}`} />
                                 {current.email_error && <Typography variant="caption" color="error">{current.email_error}</Typography>}
                             </Box>
+                            {current.reporter_notified_at ? (
+                                <Alert severity="success" sx={{ mb: 1.5 }}>
+                                    המדווח עודכן במייל ב-{fmt(current.reporter_notified_at)} ע״י {current.reporter_notified_by}.
+                                    {current.reporter_message && <Box component="span" sx={{ display: 'block', whiteSpace: 'pre-wrap', mt: 0.5, color: 'text.secondary' }}>{current.reporter_message}</Box>}
+                                </Alert>
+                            ) : ['done', 'rejected'].includes(current.status) && current.user_email && (
+                                <Alert severity="info" sx={{ mb: 1.5 }} action={<Button color="inherit" size="small" onClick={() => startNotice(current.status === 'done' ? 'done' : 'rejected')}>שלח עדכון</Button>}>
+                                    המדווח עדיין לא יודע שהדיווח {current.status === 'done' ? 'טופל' : 'נסגר'}.
+                                </Alert>
+                            )}
                             {current.page_url && (
                                 <Typography variant="body2" sx={{ mb: 1.5 }}>עמוד: <Link href={current.page_url} target="_blank" rel="noopener noreferrer" dir="ltr">{current.page_url}</Link></Typography>
                             )}
@@ -255,13 +305,43 @@ export default function FeedbackPage() {
                         </DialogContent>
                         <DialogActions>
                             <Button color="error" startIcon={<DeleteIcon />} onClick={remove}>מחק</Button>
-                            <Button startIcon={<SendIcon />} onClick={resend}>שלח מייל שוב</Button>
+                            <Button startIcon={<SendIcon />} onClick={resend}>שלח לי שוב</Button>
+                            <Button startIcon={<NotifyIcon />} disabled={!current.user_email} onClick={() => startNotice(current.status === 'rejected' ? 'rejected' : current.status === 'in_progress' ? 'progress' : 'done')}>
+                                עדכן את המדווח במייל
+                            </Button>
                             <Box sx={{ flexGrow: 1 }} />
                             <Button onClick={close}>סגור</Button>
                             <Button variant="contained" onClick={() => update({ admin_note: note })} disabled={note === (current.admin_note || '')}>שמור הערה</Button>
                         </DialogActions>
                     </>
                 )}
+            </Dialog>
+
+            <Dialog open={!!notice} onClose={() => !sendingNotice && setNotice(null)} maxWidth="sm" fullWidth>
+                <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <RedPandaIcon size={32} /> עדכון למדווח
+                </DialogTitle>
+                {notice && current && (
+                    <DialogContent>
+                        <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                            אל: {current.user_name} (<bdi dir="ltr">{current.user_email}</bdi>) · בנושא #{current.number} {current.title}
+                        </Typography>
+                        <Box sx={{ display: 'flex', gap: 1, mb: 2, flexWrap: 'wrap' }}>
+                            {TEMPLATES.map(t => (
+                                <Chip key={t.key} label={t.label} color={notice.status === t.status ? 'primary' : 'default'}
+                                    variant={notice.status === t.status ? 'filled' : 'outlined'} onClick={() => startNotice(t.key)} />
+                            ))}
+                        </Box>
+                        <TextField fullWidth multiline minRows={6} label="ההודעה" value={notice.message}
+                            onChange={e => setNotice({ ...notice, message: e.target.value })}
+                            helperText={`הסטטוס של הדיווח יעודכן ל"${STATUS[notice.status]?.label}". במייל יופיעו גם הכותרת והתיאור המקורי; תשובה למייל תגיע אליך.`} />
+                    </DialogContent>
+                )}
+                <DialogActions>
+                    <Button onClick={() => setNotice(null)} disabled={sendingNotice}>ביטול</Button>
+                    <Button variant="contained" onClick={sendNotice} disabled={sendingNotice || (notice?.message.trim().length || 0) < 3}
+                        startIcon={sendingNotice ? <CircularProgress size={16} color="inherit" /> : <NotifyIcon />}>שלח למדווח</Button>
+                </DialogActions>
             </Dialog>
 
             <Dialog open={!!zoom} onClose={() => setZoom(null)} maxWidth="xl">

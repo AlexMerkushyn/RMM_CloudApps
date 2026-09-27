@@ -77,6 +77,9 @@ class ReportOut(BaseModel):
     admin_note: Optional[str] = None
     email_status: Optional[str] = None
     email_error: Optional[str] = None
+    reporter_notified_at: Optional[datetime] = None
+    reporter_notified_by: Optional[str] = None
+    reporter_message: Optional[str] = None
     attachments: List[AttachmentOut] = []
     attachment_count: int = 0
 
@@ -87,6 +90,11 @@ class ReportOut(BaseModel):
 class ReportUpdate(BaseModel):
     status: Optional[str] = Field(default=None, pattern="^(new|in_progress|done|rejected)$")
     admin_note: Optional[str] = Field(default=None, max_length=10_000)
+
+
+class ReporterNotice(BaseModel):
+    message: str = Field(min_length=3, max_length=10_000)
+    status: Optional[str] = Field(default=None, pattern="^(new|in_progress|done|rejected)$")
 
 
 class FeedbackSettings(BaseModel):
@@ -232,6 +240,27 @@ async def resend_email(number: int, request: Request, background: BackgroundTask
     await db.refresh(report)
     origin = request.headers.get("origin") or ""
     background.add_task(svc.send_report_email, report.id, f"{origin}/feedback?open={number}" if ORIGIN_RE.match(origin) else None)
+    return await _out(db, report)
+
+
+@router.post("/{number}/notify-reporter", response_model=ReportOut)
+async def notify_reporter(number: int, data: ReporterNotice, db: AsyncSession = Depends(get_db),
+                          user: User = Depends(require_superuser)):
+    """Closing e-mail to the technician ("fixed" / "implemented" / "won't do"); optionally sets the status first."""
+    report = (await db.execute(select(FeedbackReport).where(FeedbackReport.number == number))).scalars().first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+    if data.status:
+        report.status = data.status
+    ok, err = await svc.send_reporter_email(db, report, data.message.strip(), user)
+    if not ok:
+        await db.rollback()
+        raise HTTPException(status_code=502, detail=f"שליחת המייל למדווח נכשלה: {err}")
+    report.reporter_notified_at = datetime.utcnow()
+    report.reporter_notified_by = (user.full_name or user.username)[:100]
+    report.reporter_message = data.message.strip()
+    await db.commit()
+    await db.refresh(report)
     return await _out(db, report)
 
 

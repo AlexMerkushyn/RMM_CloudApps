@@ -127,7 +127,8 @@ def test_submit_and_handle_report(ctx, sent):
     mail = sent[0]
     assert mail["to"] == [f"{PREFIX}_c@example.com"] and mail["reply_to"] == f"{PREFIX}_t@example.com"
     assert f"#{rep['number']}" in mail["subject"] and "הכפתור לא עובד" in mail["subject"]
-    assert [a.mime_type for a in mail["attachments"]] == ["image/png", "image/png", "application/json"]
+    assert [a.mime_type for a in mail["attachments"]] == ["image/png", "image/png", "application/json", "image/png"]
+    assert mail["attachments"][-1].content_id == "panda" and "cid:panda" in mail["body"]
     assert "cid:att0" in mail["body"] and f"open={rep['number']}" in mail["body"]
 
     # a technician cannot read reports; Creator can
@@ -176,3 +177,35 @@ def test_feedback_settings(ctx):
     s = client.get("/api/feedback/settings", headers=h["c"]).json()
     assert f"{PREFIX}_c@example.com" in s["effective"] or s["recipients"]   # default: Creator users
     assert client.put("/api/feedback/settings", headers=h["c"], json={"recipients": "bad-address"}).status_code == 422
+
+
+def test_notify_reporter(ctx, sent):
+    client, h = ctx
+    rep = client.post("/api/feedback", headers=h["t"], data={"data": _payload(kind="suggestion")}).json()
+    sent.clear()
+    n = rep["number"]
+    assert client.post(f"/api/feedback/{n}/notify-reporter", headers=h["t"], json={"message": "תוקן"}).status_code == 403
+    assert client.post(f"/api/feedback/{n}/notify-reporter", headers=h["c"], json={"message": ""}).status_code == 422
+    r = client.post(f"/api/feedback/{n}/notify-reporter", headers=h["c"],
+                    json={"message": "ההצעה שלך <הוטמעה> בגרסה 2.2", "status": "done"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "done" and body["reporter_notified_at"] and body["reporter_notified_by"] == "Test c"
+    mail = sent[-1]
+    assert mail["to"] == [f"{PREFIX}_t@example.com"] and mail["reply_to"] == f"{PREFIX}_c@example.com"
+    assert f"#{n}" in mail["subject"] and "טופל" in mail["subject"]
+    assert "&lt;הוטמעה&gt;" in mail["body"] and "cid:panda" in mail["body"]
+    assert [a.content_id for a in mail["attachments"]] == ["panda"]
+
+
+def test_notify_reporter_send_failure_keeps_status(ctx, sent, monkeypatch):
+    client, h = ctx
+    rep = client.post("/api/feedback", headers=h["t"], data={"data": _payload()}).json()
+
+    async def failing(*_a, **_k):
+        return False, "SMTP down"
+    monkeypatch.setattr(svc, "send_html", failing)
+    r = client.post(f"/api/feedback/{rep['number']}/notify-reporter", headers=h["c"], json={"message": "תוקן", "status": "done"})
+    assert r.status_code == 502 and "SMTP down" in r.json()["detail"]
+    full = client.get(f"/api/feedback/{rep['number']}", headers=h["c"]).json()
+    assert full["status"] == "new" and full["reporter_notified_at"] is None

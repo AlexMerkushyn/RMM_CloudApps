@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-27: Feedback — closing e-mail to the reporter; red-panda icon saved
+Migration `f6c8e0a2b4d5` (`feedback_reports.reporter_notified_at`, `reporter_notified_by`, `reporter_message`).
+
+- **"עדכן את המדווח במייל"** on the report card (Creator) e-mails the technician who sent the report and sets the status at the same time.
+  - Starting texts are provided for "טופל" (separate ones for a bug, a suggestion and a question), "בטיפול" and "לא יטופל", and can be edited before sending.
+  - The e-mail shows the status and quotes the original report; Reply-To is the Creator who sent it.
+  - The endpoint is `POST /api/feedback/{number}/notify-reporter`. If sending fails, it returns 502 and the status is not changed.
+  - The card shows when the reporter was notified and by whom. A closed report whose reporter was not notified shows a hint; the list marks notified reports.
+- **The red-panda icon** approved by the owner is saved as `frontend/src/assets/brand/red-panda.svg`, with PNG renders at 64, 128, 256 and 512 and a README. `backend/app/assets/red-panda-128.png` is now embedded in both feedback e-mails. The PNGs were rendered with headless Chrome through `playwright-core`: open the SVG in a page sized N×N and take a screenshot with `omitBackground: true`.
+
 ### 2026-09-27: Feedback button (red panda) — bug reports and suggestions by e-mail
 Migration `e5b7d9f1a3c4` (tables `feedback_reports`, `feedback_attachments`; `system_settings.feedback_recipients`). Deploy: `alembic upgrade head`, restart the API, `npm run build`. Screenshots are stored in `backend/data/feedback/`, which is not part of the `pg_dump` backups.
 

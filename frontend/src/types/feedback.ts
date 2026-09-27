@@ -52,6 +52,9 @@ export interface FeedbackReport {
     admin_note: string | null;
     email_status: 'sent' | 'failed' | 'skipped' | null;
     email_error: string | null;
+    reporter_notified_at: string | null;
+    reporter_notified_by: string | null;
+    reporter_message: string | null;
     attachments: FeedbackAttachment[];
     attachment_count: number;
 }

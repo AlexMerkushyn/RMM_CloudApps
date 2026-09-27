@@ -33,6 +33,16 @@ IMAGE_TYPES = {"PNG": ("image/png", "png"), "JPEG": ("image/jpeg", "jpg"), "WEBP
 KIND_HE = {"bug": "באג", "suggestion": "הצעה לשיפור", "question": "שאלה"}
 SEVERITY_HE = {"low": "נמוכה", "normal": "רגילה", "high": "גבוהה", "critical": "קריטית"}
 SEVERITY_COLOR = {"low": "#607d8b", "normal": "#1976d2", "high": "#ef6c00", "critical": "#d32f2f"}
+STATUS_HE = {"new": "חדש", "in_progress": "בטיפול", "done": "טופל", "rejected": "לא יטופל"}
+STATUS_COLOR = {"new": "#ef6c00", "in_progress": "#1976d2", "done": "#2e7d32", "rejected": "#616161"}
+PANDA_PNG = Path(__file__).resolve().parents[1] / "assets" / "red-panda-128.png"   # frontend/src/assets/brand
+
+
+def panda_attachment() -> MailAttachment | None:
+    try:
+        return MailAttachment("red-panda.png", PANDA_PNG.read_bytes(), "image/png", content_id="panda")
+    except OSError:
+        return None
 
 
 class InvalidAttachment(ValueError):
@@ -126,6 +136,7 @@ def render_email(report: FeedbackReport, atts: list[FeedbackAttachment], link: s
     return f"""<html><body dir="rtl" style="font-family:Arial,sans-serif;color:#222;line-height:1.5">
 <div style="max-width:760px;margin:0 auto;border:1px solid #e5e7eb;border-radius:10px;overflow:hidden">
   <div style="background:{color};color:#fff;padding:14px 18px">
+    <img src="cid:panda" width="44" height="44" alt="" style="float:left;background:#fff;border-radius:50%;padding:3px">
     <div style="font-size:13px;opacity:.9">{html.escape(KIND_HE.get(report.kind, report.kind))} #{report.number} · חומרה: {html.escape(SEVERITY_HE.get(report.severity, report.severity))}</div>
     <div style="font-size:19px;font-weight:bold">{html.escape(report.title)}</div>
   </div>
@@ -180,8 +191,49 @@ async def send_report_email(report_id, link: str | None):
         if report.diagnostics:
             mail_atts.append(MailAttachment(f"diagnostics-{report.number}.json",
                                             json.dumps(report.diagnostics, ensure_ascii=False, indent=2).encode(), "application/json"))
+        panda = panda_attachment()
+        if panda:
+            mail_atts.append(panda)
         subject = f"[{KIND_HE.get(report.kind, report.kind)} #{report.number}] {report.title}"
         ok, err = await send_html(smtp, to, subject, render_email(report, atts, link), mail_atts, reply_to=report.user_email)
         report.email_status = "sent" if ok else "failed"
         report.email_error = None if ok else err
         await db.commit()
+
+
+def render_reporter_email(report: FeedbackReport, message: str, sender_name: str) -> str:
+    """Closing e-mail to the technician who sent the report."""
+    color = STATUS_COLOR.get(report.status, "#1976d2")
+    quote = (report.description or "")[:600] + ("…" if len(report.description or "") > 600 else "")
+    return f"""<html><body dir="rtl" style="font-family:Arial,sans-serif;color:#222;line-height:1.6">
+<div style="max-width:640px;margin:0 auto;border:1px solid #e5e7eb;border-radius:10px;overflow:hidden">
+  <div style="background:#fff4ee;padding:16px 18px;border-bottom:3px solid #D65A2A">
+    <img src="cid:panda" width="56" height="56" alt="" style="float:left">
+    <div style="font-size:13px;color:#8a4a2f">עדכון על {html.escape(KIND_HE.get(report.kind, report.kind))} #{report.number}</div>
+    <div style="font-size:19px;font-weight:bold">{html.escape(report.title)}</div>
+    <span style="display:inline-block;margin-top:6px;padding:2px 10px;border-radius:12px;background:{color};color:#fff;font-size:13px">
+      {html.escape(STATUS_HE.get(report.status, report.status))}</span>
+  </div>
+  <div style="padding:16px 18px">
+    <p>שלום {html.escape(report.user_name or '')},</p>
+    <div style="white-space:pre-wrap">{html.escape(message)}</div>
+    <p style="margin-top:18px">תודה על הדיווח!<br>{html.escape(sender_name)}</p>
+    <div style="margin-top:22px;border-top:1px solid #eee;padding-top:10px;color:#666;font-size:13px">
+      <div>הדיווח המקורי מ-{report.created_at.strftime('%d/%m/%Y') if report.created_at else ''}:</div>
+      <div style="background:#f7f7f9;border-radius:6px;padding:8px;margin-top:4px;white-space:pre-wrap">{html.escape(quote)}</div>
+    </div>
+  </div>
+</div></body></html>"""
+
+
+async def send_reporter_email(db: AsyncSession, report: FeedbackReport, message: str, sender: User) -> tuple[bool, str | None]:
+    if not report.user_email:
+        return False, "למדווח אין כתובת מייל"
+    try:
+        smtp = await resolve_any_smtp(db)
+    except SmtpNotConfigured as e:
+        return False, str(e)
+    subject = f"עדכון: {KIND_HE.get(report.kind, report.kind)} #{report.number} — {STATUS_HE.get(report.status, report.status)}"
+    panda = panda_attachment()
+    return await send_html(smtp, [report.user_email], subject, render_reporter_email(report, message, sender.full_name or sender.username),
+                           [panda] if panda else [], reply_to=sender.email)
