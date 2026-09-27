@@ -92,6 +92,19 @@ def changes_html(changes: list[dict]) -> str:
             f"{rows}</table>")
 
 
+async def resolve_any_smtp(db: AsyncSession) -> SmtpParams:
+    """For mail outside the domain module (feedback reports): the global system SMTP, else the module's SMTP."""
+    cfg = (await db.execute(select(SmtpConfig).where(SmtpConfig.company_id.is_(None)).limit(1))).scalars().first()
+    if cfg:
+        return SmtpParams(host=cfg.host, port=cfg.port, username=cfg.username,
+                          password=decrypt_password(cfg.password_enc) if cfg.password_enc else None,
+                          sender=cfg.sender_email, starttls=bool(cfg.use_tls), verify=cfg.verify_certs is not False)
+    settings = (await db.execute(select(DomainSettings).limit(1))).scalars().first()
+    if settings and settings.smtp_source == "system":
+        raise SmtpNotConfigured("SMTP לא מוגדר (ניהול → SMTP)")
+    return await resolve_smtp(db, settings)
+
+
 async def resolve_smtp(db: AsyncSession, settings: DomainSettings | None = None) -> SmtpParams:
     if settings is None:
         settings = (await db.execute(select(DomainSettings).limit(1))).scalars().first()
@@ -111,12 +124,49 @@ async def resolve_smtp(db: AsyncSession, settings: DomainSettings | None = None)
                       password=password, sender=settings.sender_email or settings.smtp_username or "")
 
 
-def _send(p: SmtpParams, to: list[str], subject: str, html_body: str):
-    msg = MIMEMultipart()
+@dataclass
+class MailAttachment:
+    filename: str
+    content: bytes
+    mime_type: str               # e.g. image/png, application/json
+    content_id: str | None = None  # set for images referenced in the HTML as <img src="cid:...">
+
+
+def _build_message(p: SmtpParams, to: list[str], subject: str, html_body: str,
+                   attachments: list[MailAttachment] | None = None, reply_to: str | None = None):
+    from email.mime.application import MIMEApplication
+    from email.mime.image import MIMEImage
+    from email.utils import formatdate, make_msgid
+
+    msg = MIMEMultipart("mixed")
     msg["From"] = p.sender
     msg["To"] = ", ".join(to)
     msg["Subject"] = subject
-    msg.attach(MIMEText(html_body, "html", "utf-8"))
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid()
+    if reply_to:
+        msg["Reply-To"] = reply_to
+    related = MIMEMultipart("related")
+    related.attach(MIMEText(html_body, "html", "utf-8"))
+    msg.attach(related)
+    for a in attachments or []:
+        maintype, _, subtype = a.mime_type.partition("/")
+        if maintype == "image":
+            part = MIMEImage(a.content, _subtype=subtype)
+            if a.content_id:
+                part.add_header("Content-ID", f"<{a.content_id}>")
+            part.add_header("Content-Disposition", "inline", filename=a.filename)
+            related.attach(part)
+        else:
+            part = MIMEApplication(a.content, _subtype=subtype or "octet-stream")
+            part.add_header("Content-Disposition", "attachment", filename=a.filename)
+            msg.attach(part)
+    return msg
+
+
+def _send(p: SmtpParams, to: list[str], subject: str, html_body: str,
+          attachments: list[MailAttachment] | None = None, reply_to: str | None = None):
+    msg = _build_message(p, to, subject, html_body, attachments, reply_to)
     ctx = ssl.create_default_context() if p.verify else ssl._create_unverified_context()
     if p.port == 465:
         server = smtplib.SMTP_SSL(p.host, p.port, timeout=20, context=ctx)
@@ -137,11 +187,12 @@ def _send(p: SmtpParams, to: list[str], subject: str, html_body: str):
             pass
 
 
-async def send_html(p: SmtpParams, to: list[str], subject: str, html_body: str) -> tuple[bool, str | None]:
+async def send_html(p: SmtpParams, to: list[str], subject: str, html_body: str,
+                    attachments: list[MailAttachment] | None = None, reply_to: str | None = None) -> tuple[bool, str | None]:
     if not to:
         return False, "אין נמענים פעילים"
     try:
-        await asyncio.wait_for(asyncio.to_thread(_send, p, to, subject, html_body), 60)
+        await asyncio.wait_for(asyncio.to_thread(_send, p, to, subject, html_body, attachments, reply_to), 90)
         return True, None
     except Exception as e:
         log.warning("domain e-mail failed: %s", e)

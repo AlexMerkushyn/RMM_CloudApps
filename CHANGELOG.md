@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-27: Feedback button (red panda) — bug reports and suggestions by e-mail
+Migration `e5b7d9f1a3c4` (tables `feedback_reports`, `feedback_attachments`; `system_settings.feedback_recipients`). Deploy: `alembic upgrade head`, restart the API, `npm run build`. Screenshots are stored in `backend/data/feedback/`, which is not part of the `pg_dump` backups.
+
+- **Floating button** with a hand-drawn red-panda SVG on every page for signed-in users.
+- **Opening the form** captures the visible page automatically. The form has: bug / suggestion / question, severity, title, description, steps to reproduce, expected and actual result.
+- **Screenshots:** up to 6. Capture the page again, take a real browser screen capture (HTTPS only), paste with Ctrl+V, drag in, or attach a file. Each screenshot can be marked up with a rectangle, an arrow or a pen.
+- **Optional technical data:** recent JS errors and `console.error`, failed API calls (axios interceptor), recent pages, screen and browser. It is kept in memory only and sent only with a report.
+- **After submitting:**
+  - the report is stored and e-mailed to `system_settings.feedback_recipients` (empty = all Creator users);
+  - SMTP: the system SMTP, otherwise the domain module's SMTP;
+  - screenshots are inline, the diagnostics are attached as JSON, Reply-To is the author, and the mail links to the report;
+  - the recipient on this host is set to alex@cloudapps.co.il: the Creator account's own address is a placeholder.
+- **Creator page `/feedback`** ("דיווחים והצעות" in the user menu): status workflow, screenshots, diagnostics, internal note, resend e-mail, delete, recipient settings.
+- **Security:** submitting needs any signed-in user, limited to 20 per hour; everything else is Creator only. Images are validated with Pillow (PNG/JPEG/WEBP/GIF only, 8 MB each, 25 MB total). Files are served only through the API with `CSP default-src 'none'`.
+- **Other:** `frontend/src/version.ts` (`APP_VERSION`) replaces the version hard-coded in `Footer.tsx`. `domain_email_service` can now send attachments and inline images (`MailAttachment`, `resolve_any_smtp`).
+- **Tests:** `backend/tests/test_feedback.py`, `frontend/e2e/feedback.e2e.cjs`.
+
 ### 2026-09-27: Domain monitoring — clearer "certificate does not match the name"
 - The `tls.hostname_mismatch` finding now lists the names the certificate covers, its owner name (CN), and which name is missing.
 - The advice now suggests what to do: add the name to the certificate, install a separate one, or point the name elsewhere.

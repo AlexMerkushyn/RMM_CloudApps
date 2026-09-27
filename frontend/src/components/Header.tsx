@@ -198,6 +198,9 @@ export const Header = () => {
                                     מאגר ידע (KMS)
                                 </MenuItem>
                             )}
+                            {user?.is_superuser && (
+                                <MenuItem onClick={handleClose} component={Link} to="/feedback">דיווחים והצעות</MenuItem>
+                            )}
                             <MenuItem onClick={() => { handleClose(); setPasswordOpen(true); }}>שינוי סיסמה</MenuItem>
                             <MenuItem onClick={() => { handleClose(); logoutEverywhere(); }}>יציאה מכל המכשירים</MenuItem>
                             <MenuItem onClick={handleLogout}>יציאה</MenuItem>

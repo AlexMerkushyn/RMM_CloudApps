@@ -80,3 +80,4 @@ backend/celerybeat-schedule*
 
 # Self-hosted draw.io (installed by scripts/install_drawio.sh)
 /vendor/
+backend/data/feedback/*

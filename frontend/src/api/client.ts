@@ -7,6 +7,7 @@ import type {
     CloudflareZone, Domain, DomainChange, DomainCreateResult, DomainIntegration, DomainRecipient, DomainSettings,
     DomainSettingsUpdate, IntegrationsListing, NotificationLog, ScanDetail, ScanSummary, SkippedDomain,
 } from '../types/domain';
+import type { FeedbackCreate, FeedbackReport, FeedbackSettings } from '../types/feedback';
 
 // Interfaces
 export interface Token {
@@ -626,6 +627,30 @@ export const api = {
         link.remove();
         window.URL.revokeObjectURL(url);
     },
+
+    // Feedback reports (red-panda button; list/handling: Creator only)
+    sendFeedback: (data: FeedbackCreate, files: { blob: Blob; name: string }[]) => {
+        const form = new FormData();
+        form.append('data', JSON.stringify(data));
+        files.forEach(f => form.append('files', f.blob, f.name));
+        return client.post<FeedbackReport>('/feedback', form).then(r => r.data);
+    },
+    getFeedbackReports: (status?: string) =>
+        client.get<FeedbackReport[]>('/feedback', { params: status ? { status } : {} }).then(r => r.data),
+    getFeedbackReport: (number: number) =>
+        client.get<FeedbackReport>(`/feedback/${number}`).then(r => r.data),
+    updateFeedbackReport: (number: number, data: { status?: string; admin_note?: string }) =>
+        client.patch<FeedbackReport>(`/feedback/${number}`, data).then(r => r.data),
+    resendFeedbackEmail: (number: number) =>
+        client.post<FeedbackReport>(`/feedback/${number}/resend`).then(r => r.data),
+    deleteFeedbackReport: (number: number) =>
+        client.delete(`/feedback/${number}`).then(r => r.data),
+    getFeedbackAttachment: (id: string) =>
+        client.get<Blob>(`/feedback/attachments/${id}`, { responseType: 'blob' }).then(r => r.data),
+    getFeedbackSettings: () =>
+        client.get<FeedbackSettings>('/feedback/settings').then(r => r.data),
+    updateFeedbackSettings: (recipients: string) =>
+        client.put<FeedbackSettings>('/feedback/settings', { recipients }).then(r => r.data),
 
     // Domain Settings
     getDomainSettings: () =>

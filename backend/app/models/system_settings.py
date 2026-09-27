@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Integer, Boolean
+from sqlalchemy import Column, String, Integer, Boolean, Text
 from sqlalchemy.dialects.postgresql import JSONB
 from app.models.base import Base
 
@@ -16,6 +16,9 @@ class SystemSettings(Base):
     auto_backup_enabled = Column(Boolean, default=False)
     auto_backup_day = Column(Integer, default=7)  # 0-6 (Mon-Sun), 7 (Daily)
     auto_backup_hour = Column(Integer, default=3) # 0-23 (UTC)
+
+    # Feedback reports (routers/feedback.py): comma-separated e-mails; empty = all active Creator users
+    feedback_recipients = Column(Text, nullable=True)
 
     # Dynamic module settings
     module_settings = Column(JSONB, default=lambda: {

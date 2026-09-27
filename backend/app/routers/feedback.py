@@ -1,0 +1,257 @@
+"""
+Feedback reports from the floating red-panda button (docs/PROJECT_STATE.md §5.13).
+Any signed-in user can send one; reading, handling and settings are Creator only.
+"""
+import json
+import re
+from datetime import datetime
+from typing import List, Optional
+from uuid import UUID
+
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.limiter import limiter
+from app.db.session import get_db
+from app.dependencies import get_current_user, require_superuser
+from app.models.feedback import FeedbackAttachment, FeedbackReport
+from app.models.system_settings import SystemSettings
+from app.models.user import User
+from app.services import feedback_service as svc
+
+router = APIRouter(prefix="/feedback", tags=["feedback"])
+ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?$")
+EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")
+MAX_DIAGNOSTICS = 200_000
+
+
+class FeedbackCreate(BaseModel):
+    kind: str = Field(pattern="^(bug|suggestion|question)$")
+    severity: str = Field(default="normal", pattern="^(low|normal|high|critical)$")
+    title: str = Field(min_length=3, max_length=200)
+    description: str = Field(min_length=5, max_length=20_000)
+    steps: Optional[str] = Field(default=None, max_length=20_000)
+    expected: Optional[str] = Field(default=None, max_length=10_000)
+    actual: Optional[str] = Field(default=None, max_length=10_000)
+    page_url: Optional[str] = Field(default=None, max_length=2000)
+    page_title: Optional[str] = Field(default=None, max_length=300)
+    app_version: Optional[str] = Field(default=None, max_length=30)
+    diagnostics: Optional[dict] = None
+
+
+class AttachmentOut(BaseModel):
+    id: UUID
+    filename: str
+    mime_type: str
+    size: int
+    width: Optional[int] = None
+    height: Optional[int] = None
+
+    class Config:
+        from_attributes = True
+
+
+class ReportOut(BaseModel):
+    id: UUID
+    number: int
+    created_at: datetime
+    updated_at: Optional[datetime] = None
+    user_name: Optional[str] = None
+    user_email: Optional[str] = None
+    kind: str
+    severity: str
+    title: str
+    description: str
+    steps: Optional[str] = None
+    expected: Optional[str] = None
+    actual: Optional[str] = None
+    page_url: Optional[str] = None
+    page_title: Optional[str] = None
+    user_agent: Optional[str] = None
+    app_version: Optional[str] = None
+    diagnostics: Optional[dict] = None
+    status: str
+    admin_note: Optional[str] = None
+    email_status: Optional[str] = None
+    email_error: Optional[str] = None
+    attachments: List[AttachmentOut] = []
+    attachment_count: int = 0
+
+    class Config:
+        from_attributes = True
+
+
+class ReportUpdate(BaseModel):
+    status: Optional[str] = Field(default=None, pattern="^(new|in_progress|done|rejected)$")
+    admin_note: Optional[str] = Field(default=None, max_length=10_000)
+
+
+class FeedbackSettings(BaseModel):
+    recipients: str = Field(default="", max_length=2000)
+
+
+class FeedbackSettingsOut(FeedbackSettings):
+    effective: List[str] = []
+
+
+async def _out(db: AsyncSession, report: FeedbackReport, full: bool = True) -> ReportOut:
+    atts = (await db.execute(select(FeedbackAttachment).where(FeedbackAttachment.report_id == report.id)
+                             .order_by(FeedbackAttachment.created_at))).scalars().all()
+    out = ReportOut.model_validate(report)
+    out.attachments = [AttachmentOut.model_validate(a) for a in atts]
+    out.attachment_count = len(atts)
+    if not full:
+        out.diagnostics = None
+    return out
+
+
+@router.post("", response_model=ReportOut, status_code=201)
+@limiter.limit("20/hour")
+async def create_report(
+    request: Request,
+    background: BackgroundTasks,
+    data: str = Form(...),
+    files: List[UploadFile] = File(default=[]),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Any signed-in user. `data` is the JSON of FeedbackCreate; `files` are screenshots (images only)."""
+    try:
+        payload = FeedbackCreate.model_validate_json(data)
+    except ValidationError as e:
+        raise HTTPException(status_code=422, detail=e.errors(include_url=False, include_context=False))
+    if payload.diagnostics and len(json.dumps(payload.diagnostics)) > MAX_DIAGNOSTICS:
+        payload.diagnostics = {"truncated": True, "screen": payload.diagnostics.get("screen")}
+    if len(files) > svc.MAX_FILES:
+        raise HTTPException(status_code=400, detail=f"אפשר לצרף עד {svc.MAX_FILES} תמונות")
+
+    contents, total = [], 0
+    for f in files:
+        content = await f.read(svc.MAX_FILE_BYTES + 1)
+        total += len(content)
+        if total > svc.MAX_TOTAL_BYTES:
+            raise HTTPException(status_code=400, detail="סך הקבצים גדול מ-25MB")
+        try:
+            svc.inspect_image(content)
+        except svc.InvalidAttachment as e:
+            raise HTTPException(status_code=400, detail=f"{f.filename}: {e}")
+        contents.append((f.filename or "screenshot.png", content))
+
+    report = FeedbackReport(
+        **payload.model_dump(), user_id=user.id, user_name=user.full_name or user.username, user_email=user.email,
+        user_agent=(request.headers.get("user-agent") or "")[:1000], status="new",
+    )
+    db.add(report)
+    await db.flush()
+    try:
+        for name, content in contents:
+            db.add(svc.save_attachment(report.id, name, content))
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        svc.remove_files(report.id)
+        raise
+    await db.refresh(report)
+
+    origin = request.headers.get("origin") or ""
+    link = f"{origin}/feedback?open={report.number}" if ORIGIN_RE.match(origin) else None
+    background.add_task(svc.send_report_email, report.id, link)
+    return await _out(db, report)
+
+
+@router.get("/settings", response_model=FeedbackSettingsOut)
+async def get_settings(db: AsyncSession = Depends(get_db), _user=Depends(require_superuser)):
+    stored = (await db.execute(select(SystemSettings.feedback_recipients).order_by(SystemSettings.id).limit(1))).scalar()
+    return FeedbackSettingsOut(recipients=stored or "", effective=await svc.recipients(db))
+
+
+@router.put("/settings", response_model=FeedbackSettingsOut)
+async def update_settings(data: FeedbackSettings, db: AsyncSession = Depends(get_db), _user=Depends(require_superuser)):
+    emails = [e.strip() for e in data.recipients.replace(";", ",").split(",") if e.strip()]
+    bad = [e for e in emails if not EMAIL_RE.match(e)]
+    if bad:
+        raise HTTPException(status_code=422, detail=f"כתובות לא תקינות: {', '.join(bad)}")
+    row = (await db.execute(select(SystemSettings).order_by(SystemSettings.id).limit(1))).scalars().first()
+    if row is None:
+        row = SystemSettings(id=1)
+        db.add(row)
+    row.feedback_recipients = ", ".join(emails) or None
+    await db.commit()
+    return FeedbackSettingsOut(recipients=row.feedback_recipients or "", effective=await svc.recipients(db))
+
+
+@router.get("", response_model=List[ReportOut])
+async def list_reports(status: Optional[str] = Query(None), db: AsyncSession = Depends(get_db),
+                       _user=Depends(require_superuser)):
+    q = select(FeedbackReport).order_by(FeedbackReport.created_at.desc()).limit(1000)
+    if status:
+        q = q.where(FeedbackReport.status == status)
+    reports = (await db.execute(q)).scalars().all()
+    counts = dict((await db.execute(
+        select(FeedbackAttachment.report_id, func.count()).group_by(FeedbackAttachment.report_id))).all())
+    out = []
+    for r in reports:
+        item = ReportOut.model_validate(r)
+        item.diagnostics = None
+        item.attachment_count = counts.get(r.id, 0)
+        out.append(item)
+    return out
+
+
+@router.get("/{number}", response_model=ReportOut)
+async def get_report(number: int, db: AsyncSession = Depends(get_db), _user=Depends(require_superuser)):
+    report = (await db.execute(select(FeedbackReport).where(FeedbackReport.number == number))).scalars().first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+    return await _out(db, report)
+
+
+@router.patch("/{number}", response_model=ReportOut)
+async def update_report(number: int, data: ReportUpdate, db: AsyncSession = Depends(get_db), _user=Depends(require_superuser)):
+    report = (await db.execute(select(FeedbackReport).where(FeedbackReport.number == number))).scalars().first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+    for k, v in data.model_dump(exclude_unset=True).items():
+        setattr(report, k, v)
+    await db.commit()
+    await db.refresh(report)
+    return await _out(db, report)
+
+
+@router.post("/{number}/resend", response_model=ReportOut)
+async def resend_email(number: int, request: Request, background: BackgroundTasks, db: AsyncSession = Depends(get_db),
+                       _user=Depends(require_superuser)):
+    report = (await db.execute(select(FeedbackReport).where(FeedbackReport.number == number))).scalars().first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+    report.email_status, report.email_error = None, None   # shown as "sending" until the background task finishes
+    await db.commit()
+    await db.refresh(report)
+    origin = request.headers.get("origin") or ""
+    background.add_task(svc.send_report_email, report.id, f"{origin}/feedback?open={number}" if ORIGIN_RE.match(origin) else None)
+    return await _out(db, report)
+
+
+@router.delete("/{number}")
+async def delete_report(number: int, db: AsyncSession = Depends(get_db), _user=Depends(require_superuser)):
+    report = (await db.execute(select(FeedbackReport).where(FeedbackReport.number == number))).scalars().first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+    rid = report.id
+    await db.execute(delete(FeedbackReport).where(FeedbackReport.id == rid))
+    await db.commit()
+    svc.remove_files(rid)
+    return {"message": "Report deleted"}
+
+
+@router.get("/attachments/{attachment_id}")
+async def get_attachment(attachment_id: UUID, db: AsyncSession = Depends(get_db), _user=Depends(require_superuser)):
+    att = await db.get(FeedbackAttachment, attachment_id)
+    path = svc.attachment_path(att) if att else None
+    if not att or not path.is_file():
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    return FileResponse(path, media_type=att.mime_type, filename=att.filename,
+                        headers={"Content-Security-Policy": "default-src 'none'", "X-Content-Type-Options": "nosniff"})

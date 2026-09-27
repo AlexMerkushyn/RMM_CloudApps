@@ -475,6 +475,33 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 
 ---
 
+### 5.13 Обратная связь (красная панда): `routers/feedback.py`, `services/feedback_service.py`
+- **Кнопка** `components/Feedback/FeedbackButton.tsx` видна на всех страницах вошедшим пользователям, кроме `/login`. Она зафиксирована в нижнем углу над футером; значок — свой SVG `RedPandaIcon.tsx`.
+- **Что происходит при нажатии:**
+  - делается снимок видимой части страницы через `html-to-image` с встроенными шрифтами (сама кнопка и диалог в снимок не попадают: у них атрибут `data-feedback-ignore`);
+  - затем открывается форма: тип (באג / הצעה / שאלה), важность, заголовок, описание, шаги воспроизведения, «ожидалось» и «произошло»;
+  - скриншоты: до 6 штук; «צלם את העמוד», «צילום מסך מלא» (браузерный `getDisplayMedia`, только при HTTPS или localhost; снимает и iframe, например draw.io), вставка Ctrl+V, перетаскивание, файл;
+  - разметка скриншота (`ScreenshotEditor.tsx`): прямоугольник, стрелка, перо, 4 цвета, отмена.
+  - Черновик хранится, пока открыта вкладка браузера.
+- **Техническая информация** (`utils/diagnostics.ts`, подключается в `main.tsx`; можно отключить галочкой, можно посмотреть «מה יישלח?»):
+  - последние 25 JS-ошибок, включая `console.error` и необработанные promise;
+  - последние 25 ошибок API из interceptor `apiClient`;
+  - последние посещённые страницы;
+  - размер экрана и окна, язык, часовой пояс.
+  - Всё это копится только в памяти и уходит только вместе с отчётом.
+- **API** (`/api/feedback`):
+  - `POST` (multipart: `data` = JSON и `files`): любой вошедший пользователь, лимит 20 в час;
+  - изображения проверяются Pillow: PNG/JPEG/WEBP/GIF, до 8 МБ на файл, 25 МБ всего; SVG отклоняется;
+  - остальные маршруты — только Creator (`require_superuser`): `GET ""`, `GET /{number}`, `PATCH /{number}` (статус `new` / `in_progress` / `done` / `rejected`, `admin_note`), `POST /{number}/resend`, `DELETE /{number}` (удаляет и файлы), `GET /attachments/{id}` (с `CSP default-src 'none'`), `GET|PUT /settings`.
+- **Хранение:** таблицы `feedback_reports` (у отчёта сквозной номер `number`) и `feedback_attachments`; миграция `e5b7d9f1a3c4`. Файлы лежат в `backend/data/feedback/<report_id>/` (исключено из git). ⚠ Бэкап `pg_dump` эти файлы **не** включает.
+- **Письмо:**
+  - отправляется после ответа клиенту (BackgroundTasks), результат пишется в `email_status` / `email_error`;
+  - получатели — `system_settings.feedback_recipients`; если пусто, все активные Creator (у которых в портале может стоять адрес-заглушка, поэтому получатель задан явно: `alex@cloudapps.co.il`);
+  - SMTP: системный (`smtp_configs`, `company_id` NULL); если его нет — SMTP модуля доменов (`resolve_any_smtp`);
+  - содержимое: HTML со всеми полями, скриншоты встроены (`cid:`), `diagnostics-<n>.json` во вложении, `Reply-To` = автор, ссылка `…/feedback?open=<n>`.
+- **Страница Creator** `/feedback` (`FeedbackPage.tsx`, пункт «דיווחים והצעות» в меню пользователя): фильтр по статусу, карточка отчёта со скриншотами (загружаются как blob), техническая информация, заметка, повторная отправка, удаление, получатели писем.
+- Тесты: `backend/tests/test_feedback.py`, `frontend/e2e/feedback.e2e.cjs` (с `E2E_SUBMIT=1` отчёт отправляется по-настоящему).
+
 ## 6. Frontend
 
 ### Каркас
@@ -495,6 +522,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/portfolio[/:id/{home,employees,kb,topology,diagram}]` | PortfolioPage (сайдбар-дерево компаний, вкладки) | RequireAuth, гейтинг вкладок внутри |
 | `/domains` | DomainsPage (список) | RequireAuth |
 | `/domains/:id` | DomainDetailPage (отчёт по домену, вкладки) | RequireAuth |
+| `/feedback` | FeedbackPage (отчёты и предложения) | RequireAuth superuser |
 | `/internal-kms` | InternalKmsPage → KmsLayout | RequireAuth + флаг модуля |
 
 Header показывает пункты меню по правам и флагам модулей. GlobalSearch (поиск по KB) виден только на `/portfolio*`.
@@ -558,7 +586,7 @@ Header показывает пункты меню по правам и флаг�
 - ⚠ Мобильная ширина (390px): страница портфеля переполняется по горизонтали (`scrollWidth` 1122px из-за контейнера `PortfolioPage` шириной 806px). Проблема существовала и до изменений KB.
 - Смешение языков в строках: кириллица внутри иврита в `AuditLogModal.tsx:49`, `BackupRestoreDialog.tsx:168`, `EmployeesPage.tsx:150`.
 - Вместо MUI-диалогов местами используются `alert/confirm/prompt`.
-- Версия захардкожена в `frontend/src/components/Footer.tsx:48` (`v2.1.0`).
+- Версия фронтенда — константа `APP_VERSION` в `frontend/src/version.ts`: её показывает футер и отправляют отчёты обратной связи.
 - Мёртвый код: `handleExportSvg`, 7 неиспользуемых API-функций.
 
 ---
@@ -607,7 +635,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `d4a6c8e0f2b1` (domain intel, 2026-09-27). Аномалии:
+**Миграции:** одна линейная цепочка, head `e5b7d9f1a3c4` (feedback reports, 2026-09-27). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;
@@ -654,7 +682,7 @@ Header показывает пункты меню по правам и флаг�
 
 ## 11. Рабочие соглашения на будущее
 
-- Ветка разработки `beta`; релиз — merge в `main` (запускает автодеплой в prod!). Версия меняется в `frontend/package.json`, `Footer.tsx`, `README.md`, плюс git-тег.
+- Ветка разработки `beta`; релиз — merge в `main` (запускает автодеплой в prod!). Версия меняется в `frontend/package.json`, `frontend/src/version.ts`, `README.md`, плюс git-тег.
 - Каждое изменение схемы оформляется Alembic-миграцией (`alembic revision --autogenerate`, затем ручная проверка).
 - Новый эндпоинт обязан иметь `check_permission(...)`, `check_any_permission(...)`, `require_superuser` или роутер с `require_module_access(...)` — других слоёв защиты нет, `tests/test_rbac_inventory.py` это проверяет. Новое право — только в каталог `app/core/permissions.py` (плюс Alembic-миграция, если существующим группам нужен уровень).
 - Во фронтенде все запросы к backend идут через `api`/`apiClient` из `frontend/src/api/client.ts`. Файлы скачиваются как blob, а не через `window.open`.
