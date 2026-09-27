@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useRef, lazy, Suspense } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import {
     Box, Typography, Button, Paper, List, ListItemButton, ListItemText,
     Divider, TextField, Chip, IconButton, useTheme, useMediaQuery,
@@ -281,7 +281,6 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
     const { enqueueSnackbar } = useSnackbar();
     const location = useLocation();
     const { user } = useAuth();
-    const navigateTo = useNavigate();
     const { isModuleEnabled } = useSettings();
     // Links to company diagrams inside the article text (toolbar button "קישור לדיאגרמה")
     const canLinkDiagrams = isModuleEnabled('diagram') && checkPermission(user, 'portfolio.diagram', 'read');
@@ -457,9 +456,9 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
             if (target) {
                 const href = target.getAttribute('href');
                 if (href && DIAGRAM_HREF_RE.test(href)) {
-                    // Diagram link: open it in the app instead of reloading the page
+                    // Diagram links open in a new tab, so the article stays open
                     e.preventDefault();
-                    navigateTo(href);
+                    window.open(href, '_blank', 'noopener');
                     return;
                 }
                 if (href && href.startsWith('/portfolio/kb/article/')) {

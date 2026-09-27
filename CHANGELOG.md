@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 Major release that bundles everything below dated 2026-09-26: RMM removal, security fixes, new KB editor (TipTap) and document import, OCR, and the RBAC rework. Breaking: the permission format changed (migration `f1a2b3c4d5e6`), everyone must log in again, and the API refuses to start without a proper `SECRET_KEY`.
 
 ### 2026-09-27: Diagrams linked to KB articles
+- Update: diagrams open in a new tab, both from the linked-diagrams block and from links in the article text, so the article stays open.
 Migration `c3e8f1a2d4b6` (table `kb_article_diagram_links`). Deploy: backend first, then `npm run build`.
 
 - **Linked diagrams under an article.**

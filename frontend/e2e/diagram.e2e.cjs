@@ -138,9 +138,10 @@ const drawioFrame = async (page) => {
         await page.waitForSelector('text=דיאגרמות מקושרות', { timeout: 20000 });
         check('linked diagrams block under the article', await page.getByText(NAME, { exact: true }).count() >= 1);
         if (SHOTS) { await page.getByText('דיאגרמות מקושרות').scrollIntoViewIfNeeded(); await page.screenshot({ path: `${SHOTS}/diagram-e2e-article.png` }); }
-        await page.getByText(NAME, { exact: true }).first().click();
-        await drawioFrame(page);
-        check('block opens the diagram', page.url().includes(`/diagram?open=${id}`));
+        let [tab] = await Promise.all([page.waitForEvent('popup'), page.getByText(NAME, { exact: true }).first().click()]);
+        await drawioFrame(tab);
+        check('block opens the diagram in a new tab', tab.url().includes(`/diagram?open=${id}`) && page.url().includes('/kb'));
+        await tab.close();
 
         // --- link to the diagram inside the article text, with a custom name ---
         await page.goto(`${BASE}/portfolio/${COMPANY}/kb?open=${articleId}`, { waitUntil: 'networkidle' });
@@ -159,9 +160,10 @@ const drawioFrame = async (page) => {
         check('custom-named diagram link saved in the article',
             saved.body.content.includes(`href="/portfolio/${COMPANY}/diagram?open=${id}"`) && saved.body.content.includes(LINK_TEXT));
         await page.goto(`${BASE}/portfolio/${COMPANY}/kb?open=${articleId}`, { waitUntil: 'networkidle' });
-        await page.getByText(LINK_TEXT, { exact: true }).click();
-        await drawioFrame(page);
-        check('link in the text opens the diagram', page.url().includes(`/diagram?open=${id}`));
+        [tab] = await Promise.all([page.waitForEvent('popup'), page.getByText(LINK_TEXT, { exact: true }).click()]);
+        await drawioFrame(tab);
+        check('link in the text opens the diagram in a new tab', tab.url().includes(`/diagram?open=${id}`) && page.url().includes('/kb'));
+        await tab.close();
     } catch (e) {
         check('no exceptions', false, e.message.split('\n').slice(0, 3).join(' | '));
         if (SHOTS) await browser.contexts()[0]?.pages()[0]?.screenshot({ path: `${SHOTS}/diagram-e2e-fail.png` }).catch(() => undefined);

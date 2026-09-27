@@ -6,7 +6,6 @@ import {
 import AccountTreeIcon from '@mui/icons-material/AccountTree';
 import AddLinkIcon from '@mui/icons-material/AddLink';
 import LinkOffIcon from '@mui/icons-material/LinkOff';
-import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
@@ -29,7 +28,6 @@ interface Props {
 export const ArticleDiagrams: React.FC<Props> = ({ articleId, companyId, readOnly = false }) => {
     const { user } = useAuth();
     const { isModuleEnabled } = useSettings();
-    const navigate = useNavigate();
     const { enqueueSnackbar } = useSnackbar();
     const visible = isModuleEnabled('diagram') && checkPermission(user, 'portfolio.diagram', 'read');
     const canLink = !readOnly && checkPermission(user, 'portfolio.kb', 'write');
@@ -71,16 +69,17 @@ export const ArticleDiagrams: React.FC<Props> = ({ articleId, companyId, readOnl
             ) : (
                 <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 1.5 }}>
                     {items.map(d => (
-                        <Paper key={d.id} variant="outlined" sx={{ overflow: 'hidden', position: 'relative', cursor: 'pointer',
-                            '&:hover': { boxShadow: 3 } }}
-                            className="allow-read"
-                            onClick={() => navigate(diagramHref(companyId, d.id))}>
+                        <Paper key={d.id} variant="outlined" component="a" href={diagramHref(companyId, d.id)}
+                            target="_blank" rel="noopener noreferrer" title="פתיחה בכרטיסייה חדשה"
+                            sx={{ overflow: 'hidden', position: 'relative', cursor: 'pointer', display: 'block',
+                                textDecoration: 'none', color: 'inherit', '&:hover': { boxShadow: 3 } }}
+                            className="allow-read">
                             <DiagramPreview diagram={d} height={110} />
                             <Box px={1.5} py={1} display="flex" alignItems="center" gap={1}>
                                 <Typography fontWeight={600} noWrap flex={1} title={d.name}>{d.name}</Typography>
                                 {canLink && (
                                     <Tooltip title="ביטול קישור">
-                                        <IconButton size="small" onClick={(e) => { e.stopPropagation(); unlink(d); }}>
+                                        <IconButton size="small" onClick={(e) => { e.preventDefault(); e.stopPropagation(); unlink(d); }}>
                                             <LinkOffIcon fontSize="small" />
                                         </IconButton>
                                     </Tooltip>
