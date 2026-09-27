@@ -1,6 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+import re
+
+from sqlalchemy import func, select
 from typing import List
 from uuid import UUID
 
@@ -10,6 +12,7 @@ from app.schemas.domain import RecipientCreate, RecipientResponse
 from app.dependencies import check_permission
 
 router = APIRouter(prefix="/domain-recipients", tags=["domain-recipients"])
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 @router.get("", response_model=List[RecipientResponse])
@@ -27,19 +30,19 @@ async def list_recipients(
 async def create_recipient(
     recipient_data: RecipientCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(check_permission("domains", "write"))
+    current_user=Depends(check_permission("domains", "write"))
 ):
     """Add a new email recipient"""
-    print(f"DEBUG: CREATE recipient by user: {current_user.get('username') if isinstance(current_user, dict) else getattr(current_user, 'username', 'Unknown')}")
-    result = await db.execute(
-        select(DomainRecipient).where(DomainRecipient.email == recipient_data.email)
-    )
+    email = recipient_data.email.strip().lower()
+    if not EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="כתובת מייל לא תקינה")
+    result = await db.execute(select(DomainRecipient).where(func.lower(DomainRecipient.email) == email))
     existing = result.scalars().first()
     
     if existing:
         raise HTTPException(status_code=400, detail="Email already exists")
     
-    recipient = DomainRecipient(**recipient_data.model_dump())
+    recipient = DomainRecipient(email=email)
     db.add(recipient)
     await db.commit()
     await db.refresh(recipient)
@@ -53,7 +56,6 @@ async def delete_recipient(
     current_user=Depends(check_permission("domains", "write"))
 ):
     """Delete an email recipient"""
-    print(f"DEBUG: DELETE recipient by user: {current_user.get('username') if isinstance(current_user, dict) else getattr(current_user, 'username', 'Unknown')}")
     recipient = await db.get(DomainRecipient, recipient_id)
     if not recipient:
         raise HTTPException(status_code=404, detail="Recipient not found")
@@ -70,7 +72,6 @@ async def toggle_recipient(
     current_user=Depends(check_permission("domains", "write"))
 ):
     """Toggle recipient active status"""
-    print(f"DEBUG: TOGGLE recipient by user: {current_user.get('username') if isinstance(current_user, dict) else getattr(current_user, 'username', 'Unknown')}")
     recipient = await db.get(DomainRecipient, recipient_id)
     if not recipient:
         raise HTTPException(status_code=404, detail="Recipient not found")

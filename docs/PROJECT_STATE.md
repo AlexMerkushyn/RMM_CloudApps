@@ -16,7 +16,7 @@
 | Управление (ניהול) | Компании, SMTP, бэкапы, модули | — | `companies`, `system.smtp`, `system.backup`, `system.modules` |
 | Пользователи | Пользователи, группы, журнал аудита | — | `users`, `users.groups`, `users.audit` |
 | Портфель клиента (תיק לקוח) | Карточка компании, заметки, сотрудники, KB, сетевая карта, инфраструктурные диаграммы | `portfolio.enabled` + `portfolio.submodules.*` | `portfolio.home/notes/employees/kb/network_map/diagram` |
-| Мониторинг доменов | Отслеживание сроков SSL и WHOIS, email-уведомления | `domain_tracking` | `domains` |
+| Мониторинг доменов | Сроки SSL и регистрации, полный DNS/почта/безопасность/владелец по каждому домену, история изменений, интеграции (Cloudflare и др.), email-уведомления | `domain_tracking` | `domains` |
 | Внутренняя KMS | Личная (любой пользователь, только свои) и общая база техников | `internal_kms` | `kms.general` (общая зона) |
 
 > **RMM-модуль удалён целиком 2026-09-26** (агент, backend, UI, таблицы, CA). См. CHANGELOG. Название репозитория и продукта «RMM CloudApps» сохранилось исторически.
@@ -41,6 +41,7 @@ serviceSupport/
 │   │   ├── tasks/              Celery-задачи: backup, domain, audit, kms + async_runner.run_async
 │   │   ├── assets/fonts/       DejaVu Sans (иврит) для PDF-экспорта
 │   │   ├── celery_app.py       Celery + ЕДИНСТВЕННОЕ место beat_schedule (см. §8)
+│   │   ├── services/domain_intel/  движок проверки доменов (DNS, WHOIS/RDAP, TLS, почта, NS, IP, интеграции)
 │   │   └── worker.py           Celery-задача check_all_domains_periodic
 │   ├── alembic/versions/       38 миграций, одна линейная цепочка, head = e9e815634f18
 │   ├── tests/                  2 файла, фактически smoke-тесты
@@ -323,15 +324,87 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - Excel-выгрузка пишет в `data/exports/<basename>.xlsx`: имя файла из правила очищается от путей, и добавляется `.xlsx`.
 - Списка и обработки тикетов нет, статусы PENDING и CLOSED не используются.
 
-### 5.7 Мониторинг доменов: `domains.py`, `domain_settings.py`, `domain_recipients.py`
-- Таблицы: `domains` (ssl_expiry, domain_expiry, registrar, статус проверки), `domain_settings` (SMTP, шаблон, `notify_days_before` = {1,2,7}), `domain_recipients`, `domain_notification_logs` (дедупликация).
-- Эндпоинты под perm(`domains`): CRUD, импорт из Excel, ручная проверка `POST /domains/{id}/check` (SSL через сокет на 443 и python-whois), ручное уведомление, тест SMTP.
-- Celery `check_all_domains_periodic` раз в 5 часов шлёт письма, когда до окончания остаётся ровно N дней.
-- `DELETE /domains/{id}` удаляет через Core `delete()`, логи уходят каскадом в БД; для несуществующего id возвращается 404.
-- ⚠ `domain_settings.smtp_password` хранится открытым текстом.
-- ⚠ Если совпали оба срока (SSL и домен), уходит только письмо про домен.
-- ⚠ При ошибке логина SMTP отправка продолжается.
-- ⚠ **Полный разбор ошибок (M1–M13) и план расширения — `docs/DOMAIN_EVALUATION.md` (2026-09-27, ждёт решения владельца).** Главное: просроченный или неверный сертификат не даёт даты и письма (M1); домены без A-записи на корне ложно помечены ошибкой (M2); WHOIS `.il` без срока падает на `'N/A'` (M3); ручная проверка блокирует весь API (M4).
+### 5.7 Мониторинг доменов (переработан 2026-09-27, анализ — `docs/DOMAIN_EVALUATION.md`)
+Роутеры `domains.py`, `domain_settings.py`, `domain_recipients.py`, `domain_integrations.py`; движок `app/services/domain_intel/`; сервисный слой `app/services/domain_service.py`; письма `app/services/domain_email_service.py`; задачи `app/tasks/domain_tasks.py`. Все права — `domains` (чтение / запись).
+
+**Две проверки:**
+- **Быстрая** (`POST /domains/{id}/check` и Celery `check_all_domains_periodic` раз в 5 часов). Проверяет:
+  - сертификат хоста или `www.<хост>`: сертификат читается всегда, даже просроченный или с неправильным именем, а доверие проверяется отдельным рукопожатием; у домена только с почтой `ssl_status='none'`, и это не ошибка;
+  - регистрацию: запрос в WHOIS/RDAP идёт не чаще раза в 20 часов (так просит ISOC-IL) или чаще, если до окончания меньше 45 дней.
+
+  Пишет поля `domains.*` для списка и шлёт письма о сроках.
+- **Полная** (`POST /domains/{id}/scan` ставит Celery-задачу `scan_domain`; всем доменам — `POST /domains/scan-all`; по расписанию — `scan_all_domains_periodic` в 01:30 UTC, по очереди). Длится 15–60 секунд на домен. Отчёт (JSON) сохраняется в `domain_scans.result`, хранятся 30 последних. Сводка пишется в `domains.health`, `health_counts`, `dns_provider`, `mail_provider`, `last_scan_at`. Пока идёт проверка, `scan_status` = `queued` или `running`; если оно висит дольше 20 минут, API показывает `idle`.
+
+**Модули движка** (всё асинхронно с тайм-аутами, API не блокируется):
+- `common` — нормализация адреса (схема, путь, регистр, IDN → punycode) и регистрируемый домен по Public Suffix List (снимок из `tldextract`, без скачивания).
+- `registration` — RDAP (bootstrap IANA, затем RDAP регистратора) и сырой WHOIS на порт 43:
+  - свой разбор ответа ISOC-IL: владелец, email, контакты, `validity: N/A`, история изменений;
+  - общий разбор для других зон;
+  - признак скрытых данных (privacy-прокси, GDPR);
+  - сырой ответ сохраняется;
+  - для `.gr` публичного источника нет.
+- `dns_scan` — имена собираются из нескольких источников и затем резолвятся:
+  - корень и `www`;
+  - словарь из ~170 типовых имён;
+  - crt.sh и Cert Spotter;
+  - HackerTarget;
+  - AXFR, если сервер разрешает;
+  - Cloudflare, SecurityTrails, VirusTotal, OTX — если настроены.
+
+  Также: определение wildcard, записи корня (A/AAAA/MX/NS/TXT/SOA/CAA), типовые SRV. Имена, которые видел только пассивный источник и которые больше не резолвятся, попадают в «устаревшие».
+- `nameservers` — каждый NS отвечает и авторитетен, SOA serial совпадает, делегирование у родительской зоны совпадает, нет открытой рекурсии, серверы в разных /24, DNSSEC (DS, DNSKEY, проверка подписи).
+- `tls` — для до 25 имён: статус, издатель, SAN, ключ, подпись, версии TLS (у основного хоста).
+- `web` — перенаправление HTTP → HTTPS, итоговый URL, заголовки безопасности, `Server`.
+- `mail`:
+  - MX: адреса, PTR/FCrDNS, провайдер;
+  - SMTP на порту 25: баннер, STARTTLS, сертификат;
+  - SPF с подсчётом DNS-запросов (лимит 10), DMARC (с запасным вариантом — организационный домен), DKIM по ~27 типовым селекторам;
+  - MTA-STS (с загрузкой политики), TLS-RPT, BIMI;
+  - DNSBL для IP почтовых серверов (Spamhaus ZEN, Barracuda, SpamCop, PSBL, UCEPROTECT, Manitu) и для домена (DBL, SURBL, URIBL). Ответ 127.255.255.x означает «запрос отклонён», это не листинг.
+- `ip_info` — PTR, ASN, префикс и страна (Team Cymru через DNS), открытые порты и CVE (Shodan InternetDB, пассивно), AbuseIPDB (если настроен).
+- `findings` — выводы на иврите с уровнем `ok/info/warn/fail` и советом; `health` — худший уровень. Сертификаты и CVE сторонних сервисов (CNAME за пределы зоны, MX известного провайдера) понижаются до `info`.
+- `diff` — изменения между двумя полными проверками → `domain_changes`: NS, MX, записи DNS (A/AAAA за CNAME не сравниваются), новые и пропавшие имена, регистрация (регистратор, владелец, срок, статус), сертификат, чёрные списки.
+
+**Интеграции** (`domain_integrations`; секрет шифруется Fernet и никогда не возвращается). Все необязательны:
+- Cloudflare — можно несколько аккаунтов. Даёт точный список записей зоны, статус proxy, DNSSEC, а также импорт зон в мониторинг (`GET /domain-integrations/{id}/zones`, `POST /domain-integrations/import-cloudflare`);
+- SecurityTrails — по умолчанию только при ручной проверке, чтобы экономить квоту (`config.scheduled=false`);
+- VirusTotal, AlienVault OTX, Google Safe Browsing, AbuseIPDB.
+
+Проверка ключа — `POST /domain-integrations/{id}/test`. Источники без ключа (crt.sh, Cert Spotter, HackerTarget, словарь, AXFR, InternetDB, Cymru, DNSBL, SMTP-проверка) включены по умолчанию и отключаются в `domain_settings.sources`.
+
+**Уведомления:**
+- Сроки SSL и домена считаются независимо друг от друга: раньше при совпадении уходило одно письмо. Письмо уходит за N дней (`notify_days_before`), в день окончания и потом раз в неделю ещё 8 недель.
+- Сертификат стал недействительным — письмо `ssl_invalid`, не чаще раза в сутки.
+- Изменения после полной проверки — одно письмо со списком изменений.
+- Типы писем задаются в `domain_settings.notify_types` (по умолчанию выключены «любое изменение DNS» и «новое имя»).
+- SMTP: свой для модуля (`smtp_source='module'`, пароль в `smtp_password_enc`, Fernet; порт 465 = SSL, 587 = STARTTLS, 25 — как раньше, без TLS) или системный (`smtp_source='system'`, из `smtp_configs`). Отправка идёт в потоке. Ошибка логина теперь считается ошибкой отправки.
+- Журнал писем — `domain_notification_logs`, типы: `ssl_expiry`, `domain_expiry`, `ssl_invalid`, `changes`, `manual`.
+
+**API** (`/api/domains`):
+- список и CRUD;
+- `POST ""` → `{created, skipped}`: адреса нормализуются, дубликаты и некорректные адреса возвращаются с причиной;
+- `import` — только `.xlsx` до 5 МБ; первая строка без заголовка больше не теряется;
+- `{id}/check`, `{id}/scan`, `scan-all`;
+- `{id}/report` (последний снимок или `null`), `{id}/scans`, `{id}/scans/{scan_id}`, `{id}/changes`, `changes/recent?days=`;
+- `{id}/notifications`, `{id}/notify`.
+
+Смена адреса проверяет дубликат (400 вместо 500) и сбрасывает результаты, снимки и изменения. Остальное:
+- `GET /domain-settings` ничего не создаёт;
+- `PUT` меняет пароль, только если он передан (`""` — удалить);
+- получатели нормализуются и проверяются.
+
+**Frontend:**
+- `DomainsPage` (`/domains`):
+  - фильтры: проблемы, предупреждения, окончание срока в течение 30 дней, не проверенные;
+  - сортировка по любой колонке, поиск по владельцу, регистратору и провайдерам;
+  - лента изменений за 7 дней;
+  - кнопки проверок видны только при праве записи;
+  - клик по домену открывает `DomainDetailPage` (`/domains/:id`).
+- Вкладки страницы домена: סקירה, רישום ובעלים, רשומות DNS (фильтр по типу, CSV), דואר, SSL ואתר, שרתי שמות, אבטחה, היסטוריה (изменения, прошлые проверки, отправленные письма). Вкладка хранится в `?tab=`.
+- Диалоги в `components/Domains/`: настройки, получатели (с включением и выключением), интеграции (с импортом из Cloudflare).
+- Тесты: `backend/tests/test_domains.py`, `frontend/e2e/domains.e2e.cjs`.
+
+⚠ После смены `ENCRYPTION_KEY` нужно заново ввести пароль SMTP модуля и ключи интеграций: старые не расшифруются. Интеграция тогда пропускается с предупреждением в логе.
 
 ### 5.8 SMTP: `smtp_config.py`, таблица `smtp_configs`
 Пароль шифруется Fernet. `company_id=NULL` означает глобальную конфигурацию.
@@ -419,7 +492,8 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/companies/:id/employees` | EmployeesPage | ⚠ сломан: не передаётся проп `company`, страница бесконечно показывает «загрузка»; ссылок на неё нет |
 | `/users` | UsersPage + RbacManagementModal + AuditLogModal | RequireAuth |
 | `/portfolio[/:id/{home,employees,kb,topology,diagram}]` | PortfolioPage (сайдбар-дерево компаний, вкладки) | RequireAuth, гейтинг вкладок внутри |
-| `/domains` | DomainsPage | RequireAuth |
+| `/domains` | DomainsPage (список) | RequireAuth |
+| `/domains/:id` | DomainDetailPage (отчёт по домену, вкладки) | RequireAuth |
 | `/internal-kms` | InternalKmsPage → KmsLayout | RequireAuth + флаг модуля |
 
 Header показывает пункты меню по правам и флагам модулей. GlobalSearch (поиск по KB) виден только на `/portfolio*`.
@@ -513,7 +587,7 @@ Header показывает пункты меню по правам и флаг�
 | `auto_cleanup_audit_logs` (180 дней) | 00:00 UTC |
 | `purge_deleted_kms_articles` (30 дней) | 03:00 UTC |
 
-Плюс `check-domains-every-5-hours` → `check_all_domains_periodic`, `crontab(minute=0, hour='*/5')`.
+Плюс `check-domains-every-5-hours` → `check_all_domains_periodic`, `crontab(minute=0, hour='*/5')` (быстрая проверка доменов), и `scan-domains-daily` → `scan_all_domains_periodic`, 01:30 UTC (полная проверка всех доменов по очереди). Задача `scan_domain` (одна полная проверка) ставится из API через `domain_tasks.queue_scan` — задачи привязаны к `celery_app` (брокер Redis), а не через `shared_task` к приложению по умолчанию.
 
 - Расписание задаётся **только** в `celery_app.py`. Раньше `worker.py` перезаписывал `beat_schedule`, и автобэкап, очистка аудита и корзины KMS не запускались ни разу; исправлено 2026-09-26.
 - Sync-задачи вызывают async-код через `app.tasks.async_runner.run_async`: один event loop на процесс, совместимый с общим asyncpg-пулом. `asyncio.run` в задачах не использовать.
@@ -527,12 +601,12 @@ Header показывает пункты меню по правам и флаг�
 - **Ядро:** `users`, `user_groups`, `companies` (самоссылка parent), `system_settings` (id=1), `audit_logs`.
 - **Портфель:** `employees`, `company_notes`, `knowledge_articles`, `kb_folders`, `kb_article_relations`, `article_versions`, `article_attachments`, `network_topologies`, `network_devices`, `network_links`, `vlan_colors`, `infrastructure_diagrams`.
 - **Тикеты:** `form_schemas`, `tickets`, `smtp_configs`.
-- **Домены:** `domains`, `domain_settings`, `domain_recipients`, `domain_notification_logs`.
+- **Домены:** `domains`, `domain_settings`, `domain_recipients`, `domain_notification_logs`, `domain_scans` (отчёты полных проверок, JSONB), `domain_changes`, `domain_integrations`.
 - **KMS:** `kms_folders`, `kms_articles`, `kms_article_versions`, `kms_attachments`, `kms_read_confirmations`.
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка из 38 ревизий, head `e9e815634f18` (remove RMM). Аномалии:
+**Миграции:** одна линейная цепочка, head `d4a6c8e0f2b1` (domain intel, 2026-09-27). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;
@@ -568,9 +642,9 @@ Header показывает пункты меню по правам и флаг�
 6. Экспорт: bidi в PDF при смешанных inline-тегах; docx без реального RTL (`w:bidi`).
 
 ### P2: техдолг
-- Тесты: `backend/tests/test_kb_import.py` (включая OCR; тест на приватной фикстуре пропускается, если файла нет), `test_kb_html.py`, `test_kb_export.py` , RBAC: `test_permissions.py` (каталог, миграция старых прав, политика паролей), `test_rbac_inventory.py` (у каждого маршрута есть авторизация), `test_rbac_api.py` (правила доступа через приложение на настоящей БД с временными пользователями `rbactest_*`, удаляются после теста) — всего 204 теста, запуск `venv/bin/python -m pytest tests -q --ignore=tests/test_kb_search.py`, dev-зависимости в `requirements-dev.txt` (включая `httpx` для TestClient). `test_kb_search.py` бьёт в живой сервер по несуществующему URL и проходит вхолостую. Нужны тесты доменов (план — `docs/DOMAIN_EVALUATION.md` §5.3).
+- Тесты: `backend/tests/test_kb_import.py` (включая OCR; тест на приватной фикстуре пропускается, если файла нет), `test_kb_html.py`, `test_kb_export.py` , RBAC: `test_permissions.py` (каталог, миграция старых прав, политика паролей), `test_rbac_inventory.py` (у каждого маршрута есть авторизация), `test_rbac_api.py` (правила доступа через приложение на настоящей БД с временными пользователями `rbactest_*`, удаляются после теста) — всего 204 теста, запуск `venv/bin/python -m pytest tests -q --ignore=tests/test_kb_search.py`, dev-зависимости в `requirements-dev.txt` (включая `httpx` для TestClient). `test_kb_search.py` бьёт в живой сервер по несуществующему URL и проходит вхолостую. Домены: `test_domains.py` (разбор WHOIS/RDAP, SPF, выводы, diff, правила писем, API и права).
 - `tests/fixtures/private/` исключена из git: там лежат документы клиентов для локальных тестов.
-- Устранить дублирование: KB и KMS, три пути отправки email, SSL/WHOIS-проверка в двух местах.
+- Устранить дублирование: KB и KMS, три пути отправки email.
 - Разбить KnowledgeBasePage и TopologyMap, типизировать `client.ts`, включить `strict`.
 - Убрать мусор из репозитория: `backend/*.log`, `test.db`, `celerybeat-schedule`, `debug_*.py`, `test_exports*`, `.env.bak`, `post.docx`, `post_content.html`, `post_text.txt`, `ICONS.png`.
 - Обновить README.

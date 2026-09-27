@@ -7,7 +7,7 @@ from app.db.session import engine
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi import Request, Response
 
-from app.routers import companies, smtp_config, forms, tickets, employees, knowledge, auth, users, company_notes, article_attachments, domains, domain_settings, domain_recipients, network_topology, infrastructure_diagram, internal_kms
+from app.routers import companies, smtp_config, forms, tickets, employees, knowledge, auth, users, company_notes, article_attachments, domains, domain_settings, domain_recipients, domain_integrations, network_topology, infrastructure_diagram, internal_kms
 from fastapi.staticfiles import StaticFiles
 import os
 
@@ -110,6 +110,7 @@ app.include_router(article_attachments.router, prefix="/api")
 app.include_router(domains.router, prefix="/api")
 app.include_router(domain_settings.router, prefix="/api")
 app.include_router(domain_recipients.router, prefix="/api")
+app.include_router(domain_integrations.router, prefix="/api")
 app.include_router(network_topology.router, prefix="/api/topology", tags=["topology"])
 app.include_router(infrastructure_diagram.router, prefix="/api/infra-diagrams", tags=["infrastructure-diagrams"])
 

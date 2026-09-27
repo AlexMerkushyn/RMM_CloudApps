@@ -1,514 +1,426 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    Box,
-    Button,
-    TextField,
-    Typography,
-    IconButton,
-    Card,
-    CardContent,
-    Chip,
-    Dialog,
-    DialogTitle,
-    DialogContent,
-    DialogActions,
-    CircularProgress,
-    ToggleButtonGroup,
-    ToggleButton,
-    Tooltip,
-    Table,
-    TableBody,
-    TableCell,
-    TableContainer,
-    TableHead,
-    TableRow,
-    Paper,
-    Menu,
-    MenuItem,
-    Fab,
+    Box, Button, Card, CardActionArea, CardContent, Chip, CircularProgress, Collapse, Dialog, DialogActions,
+    DialogContent, DialogTitle, IconButton, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
+    TableSortLabel, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
 import {
-    Add as AddIcon,
-    Delete as DeleteIcon,
-    Refresh as RefreshIcon,
-    Settings as SettingsIcon,
-    Email as EmailIcon,
-    ViewModule as GridViewIcon,
-    ViewList as ListViewIcon,
-    People as PeopleIcon,
-    Search as SearchIcon,
-    Sort as SortIcon,
-    FileUpload as FileUploadIcon,
-    Edit as EditIcon,
+    Add as AddIcon, Delete as DeleteIcon, Edit as EditIcon, Email as EmailIcon, ExpandLess, ExpandMore,
+    FileUpload as FileUploadIcon, Hub as IntegrationsIcon, ManageSearch as ScanIcon, People as PeopleIcon,
+    Refresh as RefreshIcon, Search as SearchIcon, Settings as SettingsIcon, ViewList as ListViewIcon,
+    ViewModule as GridViewIcon, TravelExplore as ScanAllIcon,
 } from '@mui/icons-material';
+import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
-import { api, Domain, DomainSettings, DomainRecipient } from '../api/client';
+import { api } from '../api/client';
+import type { Domain, DomainChange, SkippedDomain } from '../types/domain';
 import { useAuth } from '../contexts/AuthContext';
-import { format, formatDistanceToNow, differenceInDays } from 'date-fns';
-import { he } from 'date-fns/locale';
-import { PermissionGuard, checkPermission } from '../components/PermissionGuard';
+import { checkPermission } from '../components/PermissionGuard';
+import { apiErrorText } from '../utils/passwords';
+import { ExpiryCell, HealthChip, Ltr } from '../components/Domains/domainUi';
+import { CHANGE_CATEGORY_HE, CHANGE_KIND_HE, daysLeft, fmtAgo, fmtDateTime, SSL_STATUS_HE } from '../components/Domains/domainFormat';
+import DomainSettingsDialog from '../components/Domains/DomainSettingsDialog';
+import RecipientsDialog from '../components/Domains/RecipientsDialog';
+import IntegrationsDialog from '../components/Domains/IntegrationsDialog';
 
 type ViewMode = 'grid' | 'list';
-type SortField = 'url' | 'ssl_expiry' | 'domain_expiry' | 'status';
+type SortField = 'url' | 'health' | 'ssl' | 'domain' | 'registrant' | 'registrar' | 'dns' | 'mail' | 'scan';
+type Filter = 'all' | 'fail' | 'warn' | 'expiring' | 'unscanned';
 
+const HEALTH_RANK: Record<string, number> = { fail: 0, warn: 1, ok: 2 };
+const VIEW_KEY = 'domains.viewMode';
+const BAD_SSL = new Set(['expired', 'hostname_mismatch', 'self_signed', 'incomplete_chain', 'untrusted', 'not_yet_valid', 'old_protocol']);
+
+const sslNote = (d: Domain) => {
+    if (d.ssl_status === 'none') return 'אין אתר (דואר בלבד)';
+    if (d.ssl_status && d.ssl_status !== 'valid') return SSL_STATUS_HE[d.ssl_status] || d.ssl_status;
+    return null;
+};
+
+const minDays = (d: Domain) => {
+    const values = [daysLeft(d.ssl_expiry_date), daysLeft(d.domain_expiry_date)].filter((v): v is number => v !== null);
+    return values.length ? Math.min(...values) : null;
+};
+
+const readView = (): ViewMode => {
+    try { return localStorage.getItem(VIEW_KEY) === 'grid' ? 'grid' : 'list'; } catch { return 'list'; }
+};
+
+/** Domain list. A click on a domain opens its page (/domains/:id) with the full report. */
 export default function DomainsPage() {
     const { user } = useAuth();
+    const navigate = useNavigate();
     const { enqueueSnackbar } = useSnackbar();
+    const canWrite = checkPermission(user, 'domains', 'write');
     const [domains, setDomains] = useState<Domain[]>([]);
     const [loading, setLoading] = useState(true);
-    const [viewMode, setViewMode] = useState<ViewMode>('grid');
-    const [searchQuery, setSearchQuery] = useState('');
+    const [busy, setBusy] = useState<Record<string, boolean>>({});
+    const [viewMode, setViewMode] = useState<ViewMode>(readView);
+    const [search, setSearch] = useState('');
+    const [filter, setFilter] = useState<Filter>('all');
     const [sortField, setSortField] = useState<SortField>('url');
     const [sortAsc, setSortAsc] = useState(true);
+    const [changes, setChanges] = useState<DomainChange[]>([]);
+    const [changesOpen, setChangesOpen] = useState(false);
 
-    // Dialogs
-    const [addDialogOpen, setAddDialogOpen] = useState(false);
-    const [settingsDialogOpen, setSettingsDialogOpen] = useState(false);
-    const [recipientsDialogOpen, setRecipientsDialogOpen] = useState(false);
+    const [addOpen, setAddOpen] = useState(false);
+    const [newDomains, setNewDomains] = useState('');
+    const [skipped, setSkipped] = useState<SkippedDomain[] | null>(null);
     const [editDomain, setEditDomain] = useState<Domain | null>(null);
     const [editUrl, setEditUrl] = useState('');
-    const [newDomains, setNewDomains] = useState('');
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [recipientsOpen, setRecipientsOpen] = useState(false);
+    const [integrationsOpen, setIntegrationsOpen] = useState(false);
+    const fileRef = useRef<HTMLInputElement>(null);
 
-    // Settings state
-    const [settings, setSettings] = useState<DomainSettings | null>(null);
-    const [settingsForm, setSettingsForm] = useState<Partial<DomainSettings>>({});
-
-    // Recipients state
-    const [recipients, setRecipients] = useState<DomainRecipient[]>([]);
-    const [newRecipient, setNewRecipient] = useState('');
+    const loadDomains = useCallback(async (quiet = false) => {
+        try {
+            if (!quiet) setLoading(true);
+            setDomains(await api.getDomains());
+        } catch (e) {
+            enqueueSnackbar(apiErrorText(e, 'שגיאה בטעינת דומיינים'), { variant: 'error' });
+        } finally {
+            setLoading(false);
+        }
+    }, [enqueueSnackbar]);
 
     useEffect(() => {
         loadDomains();
-    }, []);
+        api.getRecentDomainChanges(7).then(setChanges).catch(() => setChanges([]));
+    }, [loadDomains]);
 
-    const loadDomains = async () => {
-        try {
-            setLoading(true);
-            const data = await api.getDomains();
-            setDomains(data);
-        } catch (error: any) {
-            enqueueSnackbar(error.response?.data?.detail || 'שגיאה בטעינת דומיינים', { variant: 'error' });
-        } finally {
-            setLoading(false);
-        }
+    // poll while any full scan is queued or running
+    const scanning = domains.some(d => d.scan_status !== 'idle');
+    useEffect(() => {
+        if (!scanning) return;
+        const t = window.setInterval(() => loadDomains(true), 5000);
+        return () => window.clearInterval(t);
+    }, [scanning, loadDomains]);
+
+    const setView = (v: ViewMode) => {
+        setViewMode(v);
+        try { localStorage.setItem(VIEW_KEY, v); } catch { /* storage unavailable */ }
     };
 
-    const handleAddDomains = async () => {
-        const urls = newDomains.split('\n').map(u => u.trim()).filter(Boolean);
+    const withBusy = async (id: string, fn: () => Promise<void>) => {
+        setBusy(b => ({ ...b, [id]: true }));
+        try { await fn(); } finally { setBusy(b => ({ ...b, [id]: false })); }
+    };
+
+    const handleAdd = async () => {
+        const urls = newDomains.split(/[\n,;]+/).map(u => u.trim()).filter(Boolean);
         if (urls.length === 0) {
-            enqueueSnackbar('אנא הזן לפחות דומיין אחד', { variant: 'warning' });
+            enqueueSnackbar('יש להזין לפחות דומיין אחד', { variant: 'warning' });
             return;
         }
-
         try {
-            await api.createDomains(urls);
-            enqueueSnackbar(`${urls.length} דומיינים נוספו בהצלחה`, { variant: 'success' });
-            setAddDialogOpen(false);
+            const r = await api.createDomains(urls);
+            enqueueSnackbar(`נוספו ${r.created.length} דומיינים`, { variant: r.created.length ? 'success' : 'info' });
+            setAddOpen(false);
             setNewDomains('');
-            loadDomains();
-        } catch (error: any) {
-            enqueueSnackbar(error.response?.data?.detail || 'שגיאה בהוספת דומיינים', { variant: 'error' });
+            if (r.skipped.length) setSkipped(r.skipped);
+            loadDomains(true);
+        } catch (e) {
+            enqueueSnackbar(apiErrorText(e, 'שגיאה בהוספת דומיינים'), { variant: 'error' });
         }
     };
 
-    const handleDeleteDomain = async (domainId: string) => {
-        if (!window.confirm('האם אתה בטוח שברצונך למחוק דומיין זה?')) return;
-
+    const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
         try {
-            await api.deleteDomain(domainId);
-            enqueueSnackbar('דומיין נמחק בהצלחה', { variant: 'success' });
-            loadDomains();
-        } catch (error: any) {
-            enqueueSnackbar(error.response?.data?.detail || 'שגיאה במחיקת דומיין', { variant: 'error' });
+            const r = await api.importDomainsFromExcel(file);
+            enqueueSnackbar(`יובאו ${r.count} דומיינים`, { variant: 'success' });
+            if (r.skipped?.length) setSkipped(r.skipped);
+            loadDomains(true);
+        } catch (err) {
+            enqueueSnackbar(apiErrorText(err, 'שגיאה בייבוא דומיינים'), { variant: 'error' });
         }
     };
 
-    const handleCheckDomain = async (domainId: string) => {
+    const handleCheck = (d: Domain) => withBusy(d.id, async () => {
         try {
-            await api.checkDomain(domainId);
-            enqueueSnackbar('בדיקה הושלמה', { variant: 'success' });
-            loadDomains();
-        } catch (error: any) {
-            enqueueSnackbar(error.response?.data?.detail || 'שגיאה בבדיקת דומיין', { variant: 'error' });
+            const updated = await api.checkDomain(d.id);
+            setDomains(list => list.map(x => (x.id === d.id ? updated : x)));
+            enqueueSnackbar(`${d.url}: בדיקה מהירה הושלמה`, { variant: updated.last_check_status === 'error' ? 'warning' : 'success' });
+        } catch (e) {
+            enqueueSnackbar(apiErrorText(e, 'שגיאה בבדיקת דומיין'), { variant: 'error' });
         }
-    };
+    });
 
-    const handleNotifyDomain = async (domainId: string) => {
+    const handleScan = (d: Domain) => withBusy(d.id, async () => {
         try {
-            await api.notifyDomain(domainId);
-            enqueueSnackbar('התראה נשלחה בהצלחה', { variant: 'success' });
-        } catch (error: any) {
-            enqueueSnackbar(error.response?.data?.detail || 'שגיאה בשליחת התראה', { variant: 'error' });
+            const updated = await api.scanDomain(d.id);
+            setDomains(list => list.map(x => (x.id === d.id ? updated : x)));
+            enqueueSnackbar(`${d.url}: בדיקה מלאה התחילה (כדקה)`, { variant: 'info' });
+        } catch (e) {
+            enqueueSnackbar(apiErrorText(e, 'שגיאה בהפעלת בדיקה'), { variant: 'error' });
+        }
+    });
+
+    const handleScanAll = async () => {
+        if (!window.confirm(`להפעיל בדיקה מלאה לכל ${domains.length} הדומיינים? הבדיקה רצה ברקע, דומיין אחרי דומיין.`)) return;
+        try {
+            await api.scanAllDomains();
+            enqueueSnackbar('הבדיקה המלאה הופעלה ברקע', { variant: 'info' });
+        } catch (e) {
+            enqueueSnackbar(apiErrorText(e, 'שגיאה בהפעלת בדיקה'), { variant: 'error' });
         }
     };
 
-    const handleEditClick = (domain: Domain) => {
-        setEditDomain(domain);
-        setEditUrl(domain.url);
+    const handleNotify = (d: Domain) => withBusy(d.id, async () => {
+        try {
+            await api.notifyDomain(d.id);
+            enqueueSnackbar('התראה נשלחה', { variant: 'success' });
+        } catch (e) {
+            enqueueSnackbar(apiErrorText(e, 'שגיאה בשליחת התראה'), { variant: 'error' });
+        }
+    });
+
+    const handleDelete = async (d: Domain) => {
+        if (!window.confirm(`למחוק את ${d.url}? כל הבדיקות וההיסטוריה שלו יימחקו.`)) return;
+        try {
+            await api.deleteDomain(d.id);
+            setDomains(list => list.filter(x => x.id !== d.id));
+            enqueueSnackbar('הדומיין נמחק', { variant: 'success' });
+        } catch (e) {
+            enqueueSnackbar(apiErrorText(e, 'שגיאה במחיקת דומיין'), { variant: 'error' });
+        }
     };
 
-    const handleUpdateDomain = async () => {
-        if (!editDomain) return;
-        if (!editUrl.trim()) {
-            enqueueSnackbar('אנא הזן URL', { variant: 'warning' });
-            return;
-        }
-
+    const handleUpdate = async () => {
+        if (!editDomain || !editUrl.trim()) return;
         try {
             await api.updateDomain(editDomain.id, { url: editUrl });
-            enqueueSnackbar('דומיין עודכן בהצלחה', { variant: 'success' });
+            enqueueSnackbar('הדומיין עודכן', { variant: 'success' });
             setEditDomain(null);
-            loadDomains();
-        } catch (error: any) {
-            enqueueSnackbar(error.response?.data?.detail || 'שגיאה בעדכון דומיין', { variant: 'error' });
+            loadDomains(true);
+        } catch (e) {
+            enqueueSnackbar(apiErrorText(e, 'שגיאה בעדכון דומיין'), { variant: 'error' });
         }
     };
 
-    const handleImportExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
+    const counts = useMemo(() => ({
+        all: domains.length,
+        fail: domains.filter(d => d.health === 'fail' || BAD_SSL.has(d.ssl_status || '')).length,
+        warn: domains.filter(d => d.health === 'warn').length,
+        expiring: domains.filter(d => { const m = minDays(d); return m !== null && m <= 30; }).length,
+        unscanned: domains.filter(d => !d.last_scan_at).length,
+    }), [domains]);
 
-        try {
-            setLoading(true);
-            const response = await api.importDomainsFromExcel(file);
-            enqueueSnackbar(response.message, { variant: 'success' });
-            loadDomains();
-        } catch (error: any) {
-            enqueueSnackbar(error.response?.data?.detail || 'שגיאה בייבוא דומיינים', { variant: 'error' });
-        } finally {
-            setLoading(false);
-            // Reset input
-            e.target.value = '';
-        }
-    };
-
-    const handleOpenSettings = async () => {
-        try {
-            const data = await api.getDomainSettings();
-            setSettings(data);
-            setSettingsForm(data);
-            setSettingsDialogOpen(true);
-        } catch (error: any) {
-            enqueueSnackbar('שגיאה בטעינת הגדרות', { variant: 'error' });
-        }
-    };
-
-    const handleSaveSettings = async () => {
-        try {
-            await api.updateDomainSettings(settingsForm);
-            enqueueSnackbar('הגדרות נשמרו בהצלחה', { variant: 'success' });
-            setSettingsDialogOpen(false);
-        } catch (error: any) {
-            enqueueSnackbar(error.response?.data?.detail || 'שגיאה בשמירת הגדרות', { variant: 'error' });
-        }
-    };
-
-    const handleTestSmtp = async () => {
-        try {
-            await api.testDomainSmtp();
-            enqueueSnackbar('מייל בדיקה נשלח בהצלחה', { variant: 'success' });
-        } catch (error: any) {
-            enqueueSnackbar(error.response?.data?.detail || 'שגיאה בשליחת מייל בדיקה', { variant: 'error' });
-        }
-    };
-
-    const handleOpenRecipients = async () => {
-        try {
-            const data = await api.getDomainRecipients();
-            setRecipients(data);
-            setRecipientsDialogOpen(true);
-        } catch (error: any) {
-            enqueueSnackbar('שגיאה בטעינת נמענים', { variant: 'error' });
-        }
-    };
-
-    const handleAddRecipient = async () => {
-        if (!newRecipient.trim()) return;
-
-        try {
-            await api.createDomainRecipient(newRecipient);
-            enqueueSnackbar('נמען נוסף בהצלחה', { variant: 'success' });
-            setNewRecipient('');
-            const data = await api.getDomainRecipients();
-            setRecipients(data);
-        } catch (error: any) {
-            enqueueSnackbar(error.response?.data?.detail || 'שגיאה בהוספת נמען', { variant: 'error' });
-        }
-    };
-
-    const handleDeleteRecipient = async (id: string) => {
-        try {
-            await api.deleteDomainRecipient(id);
-            enqueueSnackbar('נמען נמחק', { variant: 'success' });
-            const data = await api.getDomainRecipients();
-            setRecipients(data);
-        } catch (error: any) {
-            enqueueSnackbar('שגיאה במחיקת נמען', { variant: 'error' });
-        }
-    };
-
-    const getExpiryColor = (expiryDate: string | null) => {
-        if (!expiryDate) return 'default';
-        const days = differenceInDays(new Date(expiryDate), new Date());
-        if (days < 7) return 'error';
-        if (days < 30) return 'warning';
-        return 'success';
-    };
-
-    const getStatusColor = (status: string) => {
-        switch (status) {
-            case 'success': return 'success';
-            case 'error': return 'error';
-            case 'pending': return 'default';
-            default: return 'default';
-        }
-    };
-
-    const filteredAndSortedDomains = useMemo(() => {
-        let filtered = domains.filter(d =>
-            d.url.toLowerCase().includes(searchQuery.toLowerCase()) ||
-            (d.registrar_name && d.registrar_name.toLowerCase().includes(searchQuery.toLowerCase()))
-        );
-
-        filtered.sort((a, b) => {
-            let aVal: any, bVal: any;
-            switch (sortField) {
-                case 'url':
-                    aVal = a.url;
-                    bVal = b.url;
-                    break;
-                case 'ssl_expiry':
-                    aVal = a.ssl_expiry_date || '';
-                    bVal = b.ssl_expiry_date || '';
-                    break;
-                case 'domain_expiry':
-                    aVal = a.domain_expiry_date || '';
-                    bVal = b.domain_expiry_date || '';
-                    break;
-                case 'status':
-                    aVal = a.last_check_status;
-                    bVal = b.last_check_status;
-                    break;
+    const visible = useMemo(() => {
+        const q = search.trim().toLowerCase();
+        let list = domains.filter(d => !q || [d.url, d.registrar_name, d.registrant_name, d.dns_provider, d.mail_provider]
+            .some(v => v && v.toLowerCase().includes(q)));
+        list = list.filter(d => {
+            switch (filter) {
+                case 'fail': return d.health === 'fail' || BAD_SSL.has(d.ssl_status || '');
+                case 'warn': return d.health === 'warn';
+                case 'expiring': { const m = minDays(d); return m !== null && m <= 30; }
+                case 'unscanned': return !d.last_scan_at;
+                default: return true;
             }
-            if (aVal < bVal) return sortAsc ? -1 : 1;
-            if (aVal > bVal) return sortAsc ? 1 : -1;
-            return 0;
         });
+        const key = (d: Domain): string | number => {
+            switch (sortField) {
+                case 'health': return d.health ? HEALTH_RANK[d.health] : 3;
+                case 'ssl': return d.ssl_expiry_date || '9999';
+                case 'domain': return d.domain_expiry_date || '9999';
+                case 'registrant': return (d.registrant_name || '~').toLowerCase();
+                case 'registrar': return (d.registrar_name || '~').toLowerCase();
+                case 'dns': return (d.dns_provider || '~').toLowerCase();
+                case 'mail': return (d.mail_provider || '~').toLowerCase();
+                case 'scan': return d.last_scan_at || '';
+                default: return d.url;
+            }
+        };
+        return [...list].sort((a, b) => {
+            const x = key(a), y = key(b);
+            const c = x < y ? -1 : x > y ? 1 : a.url.localeCompare(b.url);
+            return sortAsc ? c : -c;
+        });
+    }, [domains, search, filter, sortField, sortAsc]);
 
-        return filtered;
-    }, [domains, searchQuery, sortField, sortAsc]);
+    const sortBy = (f: SortField) => {
+        if (f === sortField) setSortAsc(!sortAsc);
+        else { setSortField(f); setSortAsc(true); }
+    };
+
+    const actions = (d: Domain) => (
+        <Box sx={{ display: 'flex', gap: 0.25 }} onClick={e => e.stopPropagation()}>
+            {canWrite && (
+                <>
+                    <Tooltip title="בדיקה מהירה (SSL ורישום)">
+                        <span><IconButton size="small" disabled={busy[d.id]} onClick={() => handleCheck(d)}>
+                            {busy[d.id] ? <CircularProgress size={18} /> : <RefreshIcon fontSize="small" />}
+                        </IconButton></span>
+                    </Tooltip>
+                    <Tooltip title={d.scan_status !== 'idle' ? 'בדיקה מלאה רצה...' : 'בדיקה מלאה (DNS, דואר, אבטחה)'}>
+                        <span><IconButton size="small" disabled={d.scan_status !== 'idle'} onClick={() => handleScan(d)}>
+                            {d.scan_status !== 'idle' ? <CircularProgress size={18} /> : <ScanIcon fontSize="small" />}
+                        </IconButton></span>
+                    </Tooltip>
+                    <Tooltip title="שלח התראה"><IconButton size="small" onClick={() => handleNotify(d)}><EmailIcon fontSize="small" /></IconButton></Tooltip>
+                    <Tooltip title="ערוך"><IconButton size="small" onClick={() => { setEditDomain(d); setEditUrl(d.url); }}><EditIcon fontSize="small" /></IconButton></Tooltip>
+                    <Tooltip title="מחק"><IconButton size="small" color="error" onClick={() => handleDelete(d)}><DeleteIcon fontSize="small" /></IconButton></Tooltip>
+                </>
+            )}
+        </Box>
+    );
+
+    const head = (f: SortField, label: string) => (
+        <TableCell sortDirection={sortField === f ? (sortAsc ? 'asc' : 'desc') : false}>
+            <TableSortLabel active={sortField === f} direction={sortAsc ? 'asc' : 'desc'} onClick={() => sortBy(f)}>{label}</TableSortLabel>
+        </TableCell>
+    );
+
+    const filterChip = (f: Filter, label: string, color: 'default' | 'error' | 'warning' | 'info' = 'default') => (
+        <Chip label={`${label} (${counts[f]})`} color={filter === f ? (color === 'default' ? 'primary' : color) : 'default'}
+            variant={filter === f ? 'filled' : 'outlined'} onClick={() => setFilter(f)} />
+    );
 
     if (loading) {
-        return (
-            <Box display="flex" justifyContent="center" alignItems="center" minHeight="400px">
-                <CircularProgress />
-            </Box>
-        );
+        return <Box display="flex" justifyContent="center" alignItems="center" minHeight="400px"><CircularProgress /></Box>;
     }
 
     return (
-        <Box sx={{ p: 3, maxWidth: 1400, mx: 'auto' }}>
-            {/* Header */}
-            <Box sx={{ mb: 3, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2 }}>
-                <Typography variant="h4" sx={{ fontWeight: 600 }}>
-                    מעקב דומיינים
-                </Typography>
-                <Box sx={{ display: 'flex', gap: 1 }}>
-                    <PermissionGuard module="domains">
-                        <Button
-                            variant="outlined"
-                            startIcon={<PeopleIcon />}
-                            onClick={handleOpenRecipients}
-                        >
-                            נמענים
-                        </Button>
-                        <Button
-                            variant="outlined"
-                            startIcon={<SettingsIcon />}
-                            onClick={handleOpenSettings}
-                        >
-                            הגדרות
-                        </Button>
-                        <Button
-                            variant="outlined"
-                            startIcon={<FileUploadIcon />}
-                            component="label"
-                        >
-                            ייבוא מאקסל
-                            <input
-                                type="file"
-                                hidden
-                                accept=".xlsx, .xls"
-                                onChange={handleImportExcel}
-                            />
-                        </Button>
-                        <Button
-                            variant="contained"
-                            startIcon={<AddIcon />}
-                            onClick={() => setAddDialogOpen(true)}
-                        >
-                            הוסף דומיינים
-                        </Button>
-                    </PermissionGuard>
+        <Box sx={{ p: { xs: 1.5, md: 3 }, maxWidth: 1600, mx: 'auto' }}>
+            <Box sx={{ mb: 2, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2 }}>
+                <Typography variant="h4" sx={{ fontWeight: 600 }}>מעקב דומיינים</Typography>
+                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                    <Button variant="outlined" startIcon={<PeopleIcon />} onClick={() => setRecipientsOpen(true)}>נמענים</Button>
+                    <Button variant="outlined" startIcon={<SettingsIcon />} onClick={() => setSettingsOpen(true)}>הגדרות</Button>
+                    <Button variant="outlined" startIcon={<IntegrationsIcon />} onClick={() => setIntegrationsOpen(true)}>אינטגרציות</Button>
+                    {canWrite && (
+                        <>
+                            <Button variant="outlined" startIcon={<ScanAllIcon />} onClick={handleScanAll} disabled={!domains.length}>בדיקה מלאה לכולם</Button>
+                            <Button variant="outlined" startIcon={<FileUploadIcon />} onClick={() => fileRef.current?.click()}>ייבוא מאקסל</Button>
+                            <input ref={fileRef} type="file" hidden accept=".xlsx" onChange={handleImport} />
+                            <Button variant="contained" startIcon={<AddIcon />} onClick={() => setAddOpen(true)}>הוסף דומיינים</Button>
+                        </>
+                    )}
                 </Box>
             </Box>
 
-            {/* Toolbar */}
-            <Box sx={{ mb: 3, display: 'flex', gap: 2, flexWrap: 'wrap', alignItems: 'center' }}>
-                <TextField
-                    size="small"
-                    placeholder="חיפוש דומיין או רגיסטרר..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    sx={{ flexGrow: 1, minWidth: 200 }}
-                    InputProps={{
-                        startAdornment: <SearchIcon sx={{ mr: 1, color: 'text.secondary' }} />
-                    }}
-                />
-                <ToggleButtonGroup
-                    value={viewMode}
-                    exclusive
-                    onChange={(_, val) => val && setViewMode(val)}
-                    size="small"
-                >
-                    <ToggleButton value="grid">
-                        <GridViewIcon />
-                    </ToggleButton>
-                    <ToggleButton value="list">
-                        <ListViewIcon />
-                    </ToggleButton>
-                </ToggleButtonGroup>
-                <Button
-                    size="small"
-                    startIcon={<SortIcon />}
-                    onClick={() => setSortAsc(!sortAsc)}
-                >
-                    {sortAsc ? 'עולה' : 'יורד'}
-                </Button>
-                <IconButton onClick={loadDomains} size="small">
-                    <RefreshIcon />
-                </IconButton>
+            {changes.length > 0 && (
+                <Paper variant="outlined" sx={{ mb: 2 }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', px: 2, py: 1, cursor: 'pointer' }} onClick={() => setChangesOpen(!changesOpen)}>
+                        <Typography fontWeight={600} sx={{ flexGrow: 1 }}>
+                            שינויים ב-7 הימים האחרונים ({changes.length})
+                            {changes.some(c => c.severity === 'warn') && <Chip size="small" color="warning" label="יש שינויים חשובים" sx={{ mr: 1 }} />}
+                        </Typography>
+                        {changesOpen ? <ExpandLess /> : <ExpandMore />}
+                    </Box>
+                    <Collapse in={changesOpen}>
+                        <Box sx={{ maxHeight: 280, overflow: 'auto', px: 2, pb: 1 }}>
+                            {changes.slice(0, 100).map(c => (
+                                <Box key={c.id} sx={{ display: 'flex', gap: 1, alignItems: 'baseline', py: 0.5, borderTop: 1, borderColor: 'divider', flexWrap: 'wrap', cursor: 'pointer' }}
+                                    onClick={() => navigate(`/domains/${c.domain_id}?tab=history`)}>
+                                    <Typography variant="caption" color="text.secondary" sx={{ minWidth: 110 }}>{fmtDateTime(c.detected_at)}</Typography>
+                                    <Typography variant="body2" fontWeight={600}><Ltr>{c.domain_url}</Ltr></Typography>
+                                    <Chip size="small" color={c.severity === 'warn' ? 'warning' : 'default'}
+                                        label={`${CHANGE_CATEGORY_HE[c.category] || c.category} — ${CHANGE_KIND_HE[c.kind]}`} />
+                                    <Typography variant="body2" sx={{ wordBreak: 'break-all' }}>
+                                        {c.kind === 'changed' ? <>{c.subject}: <Ltr>{c.old_value}</Ltr> → <Ltr>{c.new_value}</Ltr></> : <Ltr>{c.subject}</Ltr>}
+                                    </Typography>
+                                </Box>
+                            ))}
+                        </Box>
+                    </Collapse>
+                </Paper>
+            )}
+
+            <Box sx={{ mb: 2, display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+                {filterChip('all', 'הכל')}
+                {filterChip('fail', 'בעיות', 'error')}
+                {filterChip('warn', 'אזהרות', 'warning')}
+                {filterChip('expiring', 'פג תוקף ב-30 יום', 'warning')}
+                {filterChip('unscanned', 'לא נבדקו', 'info')}
             </Box>
 
-            {/* Content */}
+            <Box sx={{ mb: 2, display: 'flex', gap: 2, flexWrap: 'wrap', alignItems: 'center' }}>
+                <TextField size="small" placeholder="חיפוש: דומיין, בעלים, רשם, ספק DNS או דואר..." value={search}
+                    onChange={e => setSearch(e.target.value)} sx={{ flexGrow: 1, minWidth: 220 }}
+                    InputProps={{ startAdornment: <SearchIcon sx={{ ml: 1, color: 'text.secondary' }} /> }} />
+                <ToggleButtonGroup value={viewMode} exclusive size="small" onChange={(_, v) => v && setView(v)}>
+                    <ToggleButton value="list"><Tooltip title="טבלה"><ListViewIcon /></Tooltip></ToggleButton>
+                    <ToggleButton value="grid"><Tooltip title="כרטיסים"><GridViewIcon /></Tooltip></ToggleButton>
+                </ToggleButtonGroup>
+                <Tooltip title="רענן"><IconButton onClick={() => loadDomains(true)} size="small"><RefreshIcon /></IconButton></Tooltip>
+            </Box>
+
+            {visible.length === 0 && (
+                <Paper variant="outlined" sx={{ p: 4, textAlign: 'center' }}>
+                    <Typography color="text.secondary">{domains.length ? 'אין דומיינים שמתאימים לסינון' : 'עדיין אין דומיינים במעקב'}</Typography>
+                </Paper>
+            )}
+
             {viewMode === 'grid' ? (
-                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(350px, 1fr))', gap: 2 }}>
-                    {filteredAndSortedDomains.map(domain => (
-                        <Card key={domain.id} sx={{ position: 'relative' }}>
-                            <CardContent>
-                                <Typography variant="h6" noWrap sx={{ mb: 2 }}>
-                                    {domain.url}
-                                </Typography>
-                                <Box sx={{ mb: 2 }}>
-                                    <Typography variant="body2" color="text.secondary">
-                                        SSL: {domain.ssl_expiry_date ? format(new Date(domain.ssl_expiry_date), 'dd/MM/yyyy') : 'N/A'}
+                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 2 }}>
+                    {visible.map(d => (
+                        <Card key={d.id} variant="outlined">
+                            <CardActionArea onClick={() => navigate(`/domains/${d.id}`)}>
+                                <CardContent>
+                                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, mb: 1.5 }}>
+                                        <Typography variant="h6" noWrap dir="ltr">{d.url}</Typography>
+                                        <HealthChip health={d.health} counts={d.health_counts} />
+                                    </Box>
+                                    <Typography variant="caption" color="text.secondary">SSL</Typography>
+                                    <ExpiryCell date={d.ssl_expiry_date} note={sslNote(d)} bad={BAD_SSL.has(d.ssl_status || '')} />
+                                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>רישום הדומיין</Typography>
+                                    <ExpiryCell date={d.domain_expiry_date} />
+                                    <Typography variant="body2" sx={{ mt: 1.5 }} noWrap>
+                                        {d.registrant_name || '—'} · {d.registrar_name || '—'}
                                     </Typography>
-                                    <Chip
-                                        size="small"
-                                        label={domain.ssl_expiry_date ? `${differenceInDays(new Date(domain.ssl_expiry_date), new Date())} ימים` : 'N/A'}
-                                        color={getExpiryColor(domain.ssl_expiry_date)}
-                                        sx={{ mt: 0.5 }}
-                                    />
-                                </Box>
-                                <Box sx={{ mb: 2 }}>
-                                    <Typography variant="body2" color="text.secondary">
-                                        דומיין: {domain.domain_expiry_date ? format(new Date(domain.domain_expiry_date), 'dd/MM/yyyy') : 'N/A'}
+                                    <Typography variant="caption" color="text.secondary" noWrap component="div">
+                                        DNS: {d.dns_provider || '—'} · דואר: {d.mail_provider || '—'}
                                     </Typography>
-                                    <Chip
-                                        size="small"
-                                        label={domain.domain_expiry_date ? `${differenceInDays(new Date(domain.domain_expiry_date), new Date())} ימים` : 'N/A'}
-                                        color={getExpiryColor(domain.domain_expiry_date)}
-                                        sx={{ mt: 0.5 }}
-                                    />
-                                </Box>
-                                {domain.registrar_name && (
-                                    <Typography variant="caption" color="text.secondary">
-                                        רגיסטרר: {domain.registrar_name}
-                                    </Typography>
-                                )}
-                                <Box sx={{ display: 'flex', gap: 1, mt: 2 }}>
-                                    <Tooltip title="בדוק עכשיו">
-                                        <IconButton size="small" onClick={() => handleCheckDomain(domain.id)}>
-                                            <RefreshIcon />
-                                        </IconButton>
-                                    </Tooltip>
-                                    <Tooltip title="שלח התראה">
-                                        <IconButton size="small" onClick={() => handleNotifyDomain(domain.id)}>
-                                            <EmailIcon />
-                                        </IconButton>
-                                    </Tooltip>
-                                    {checkPermission(user, 'domains', 'write') && (
-                                        <Tooltip title="ערוך">
-                                            <IconButton size="small" onClick={() => handleEditClick(domain)}>
-                                                <EditIcon />
-                                            </IconButton>
-                                        </Tooltip>
-                                    )}
-                                    {checkPermission(user, 'domains', 'write') && (
-                                        <Tooltip title="מחק">
-                                            <IconButton size="small" onClick={() => handleDeleteDomain(domain.id)} color="error">
-                                                <DeleteIcon />
-                                            </IconButton>
-                                        </Tooltip>
-                                    )}
-                                </Box>
-                            </CardContent>
+                                </CardContent>
+                            </CardActionArea>
+                            {canWrite && <Box sx={{ px: 1, pb: 1 }}>{actions(d)}</Box>}
                         </Card>
                     ))}
                 </Box>
-            ) : (
-                <TableContainer component={Paper}>
-                    <Table>
+            ) : visible.length > 0 && (
+                <TableContainer component={Paper} variant="outlined">
+                    <Table size="small">
                         <TableHead>
                             <TableRow>
-                                <TableCell>URL</TableCell>
-                                <TableCell>SSL תוקף</TableCell>
-                                <TableCell>תוקף דומיין</TableCell>
-                                <TableCell>רגיסטרר</TableCell>
-                                <TableCell>סטטוס</TableCell>
-                                <TableCell>פעולות</TableCell>
+                                {head('url', 'דומיין')}
+                                {head('health', 'מצב')}
+                                {head('ssl', 'תעודת SSL')}
+                                {head('domain', 'רישום הדומיין')}
+                                {head('registrant', 'בעלים')}
+                                {head('registrar', 'רשם')}
+                                {head('dns', 'DNS')}
+                                {head('mail', 'דואר')}
+                                {head('scan', 'בדיקה מלאה')}
+                                {canWrite && <TableCell>פעולות</TableCell>}
                             </TableRow>
                         </TableHead>
                         <TableBody>
-                            {filteredAndSortedDomains.map(domain => (
-                                <TableRow key={domain.id}>
-                                    <TableCell>{domain.url}</TableCell>
+                            {visible.map(d => (
+                                <TableRow key={d.id} hover sx={{ cursor: 'pointer' }} onClick={() => navigate(`/domains/${d.id}`)}>
                                     <TableCell>
-                                        <Chip
-                                            size="small"
-                                            label={domain.ssl_expiry_date ? format(new Date(domain.ssl_expiry_date), 'dd/MM/yyyy') : 'N/A'}
-                                            color={getExpiryColor(domain.ssl_expiry_date)}
-                                        />
-                                    </TableCell>
-                                    <TableCell>
-                                        <Chip
-                                            size="small"
-                                            label={domain.domain_expiry_date ? format(new Date(domain.domain_expiry_date), 'dd/MM/yyyy') : 'N/A'}
-                                            color={getExpiryColor(domain.domain_expiry_date)}
-                                        />
-                                    </TableCell>
-                                    <TableCell>{domain.registrar_name || '-'}</TableCell>
-                                    <TableCell>
-                                        <Chip size="small" label={domain.last_check_status} color={getStatusColor(domain.last_check_status)} />
-                                    </TableCell>
-                                    <TableCell>
-                                        <IconButton size="small" onClick={() => handleCheckDomain(domain.id)}>
-                                            <RefreshIcon />
-                                        </IconButton>
-                                        <IconButton size="small" onClick={() => handleNotifyDomain(domain.id)}>
-                                            <EmailIcon />
-                                        </IconButton>
-                                        {checkPermission(user, 'domains', 'write') && (
-                                            <IconButton size="small" onClick={() => handleEditClick(domain)}>
-                                                <EditIcon />
-                                            </IconButton>
-                                        )}
-                                        {checkPermission(user, 'domains', 'write') && (
-                                            <IconButton size="small" onClick={() => handleDeleteDomain(domain.id)} color="error">
-                                                <DeleteIcon />
-                                            </IconButton>
+                                        <Typography fontWeight={600} dir="ltr" sx={{ textAlign: 'right' }}>{d.url}</Typography>
+                                        {d.last_check_status === 'error' && (
+                                            <Tooltip title={d.error_message || ''}><Typography variant="caption" color="warning.main">בדיקה אחרונה לא הושלמה</Typography></Tooltip>
                                         )}
                                     </TableCell>
+                                    <TableCell><HealthChip health={d.health} counts={d.health_counts} /></TableCell>
+                                    <TableCell><ExpiryCell date={d.ssl_expiry_date} note={sslNote(d)} bad={BAD_SSL.has(d.ssl_status || '')} /></TableCell>
+                                    <TableCell><ExpiryCell date={d.domain_expiry_date} /></TableCell>
+                                    <TableCell sx={{ maxWidth: 180 }}><Typography variant="body2" noWrap>{d.registrant_name || '—'}</Typography></TableCell>
+                                    <TableCell sx={{ maxWidth: 180 }}><Typography variant="body2" noWrap>{d.registrar_name || '—'}</Typography></TableCell>
+                                    <TableCell><Typography variant="body2" noWrap>{d.dns_provider || '—'}</Typography></TableCell>
+                                    <TableCell sx={{ maxWidth: 160 }}><Typography variant="body2" noWrap>{d.mail_provider || '—'}</Typography></TableCell>
+                                    <TableCell>
+                                        {d.scan_status !== 'idle'
+                                            ? <Chip size="small" color="info" label={d.scan_status === 'queued' ? 'בתור' : 'רצה...'} />
+                                            : <Typography variant="caption" color="text.secondary">{fmtAgo(d.last_scan_at)}</Typography>}
+                                    </TableCell>
+                                    {canWrite && <TableCell>{actions(d)}</TableCell>}
                                 </TableRow>
                             ))}
                         </TableBody>
@@ -516,129 +428,45 @@ export default function DomainsPage() {
                 </TableContainer>
             )}
 
-            {/* Add Domains Dialog */}
-            <Dialog open={addDialogOpen} onClose={() => setAddDialogOpen(false)} maxWidth="sm" fullWidth>
-                <DialogTitle>הוסף דומיינים</DialogTitle>
+            <Dialog open={addOpen} onClose={() => setAddOpen(false)} maxWidth="sm" fullWidth>
+                <DialogTitle>הוספת דומיינים</DialogTitle>
                 <DialogContent>
-                    <TextField
-                        multiline
-                        rows={10}
-                        fullWidth
-                        placeholder="הזן דומיינים (אחד בכל שורה)&#10;example.com&#10;another-domain.com"
-                        value={newDomains}
-                        onChange={(e) => setNewDomains(e.target.value)}
-                        sx={{ mt: 2 }}
-                    />
+                    <TextField multiline rows={10} fullWidth sx={{ mt: 1 }} value={newDomains} onChange={e => setNewDomains(e.target.value)}
+                        inputProps={{ dir: 'ltr' }} placeholder={'example.co.il\nhttps://www.another-domain.com/\nmail.example.com'}
+                        helperText="דומיין בכל שורה (או מופרדים בפסיק). כתובות מלאות מנורמלות אוטומטית; כפולים מדולגים." />
                 </DialogContent>
                 <DialogActions>
-                    <Button onClick={() => setAddDialogOpen(false)}>ביטול</Button>
-                    <Button onClick={handleAddDomains} variant="contained">הוסף</Button>
+                    <Button onClick={() => setAddOpen(false)}>ביטול</Button>
+                    <Button onClick={handleAdd} variant="contained">הוסף</Button>
                 </DialogActions>
             </Dialog>
 
-            {/* Settings Dialog */}
-            <Dialog open={settingsDialogOpen} onClose={() => setSettingsDialogOpen(false)} maxWidth="md" fullWidth>
-                <DialogTitle>הגדרות SMTP ודוא"ל</DialogTitle>
+            <Dialog open={!!skipped} onClose={() => setSkipped(null)} maxWidth="sm" fullWidth>
+                <DialogTitle>דומיינים שלא נוספו</DialogTitle>
                 <DialogContent>
-                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 2 }}>
-                        <TextField
-                            label="SMTP Host"
-                            disabled={!checkPermission(user, 'domains', 'write')}
-                            value={settingsForm.smtp_host || ''}
-                            onChange={(e) => setSettingsForm({ ...settingsForm, smtp_host: e.target.value })}
-                        />
-                        <TextField
-                            label="SMTP Port"
-                            type="number"
-                            disabled={!checkPermission(user, 'domains', 'write')}
-                            value={settingsForm.smtp_port || ''}
-                            onChange={(e) => setSettingsForm({ ...settingsForm, smtp_port: parseInt(e.target.value) })}
-                        />
-                        <TextField
-                            label="SMTP Username"
-                            disabled={!checkPermission(user, 'domains', 'write')}
-                            value={settingsForm.smtp_username || ''}
-                            onChange={(e) => setSettingsForm({ ...settingsForm, smtp_username: e.target.value })}
-                        />
-                        <TextField
-                            label="SMTP Password"
-                            type="password"
-                            disabled={!checkPermission(user, 'domains', 'write')}
-                            value={settingsForm.smtp_password || ''}
-                            onChange={(e) => setSettingsForm({ ...settingsForm, smtp_password: e.target.value })}
-                        />
-                        <TextField
-                            label="Sender Email"
-                            disabled={!checkPermission(user, 'domains', 'write')}
-                            value={settingsForm.sender_email || ''}
-                            onChange={(e) => setSettingsForm({ ...settingsForm, sender_email: e.target.value })}
-                        />
-                        {checkPermission(user, 'domains', 'write') && (
-                            <Button onClick={handleTestSmtp} variant="outlined">
-                                שלח מייל בדיקה
-                            </Button>
-                        )}
-                    </Box>
+                    {skipped?.map((s, i) => (
+                        <Typography key={i} variant="body2"><Ltr>{s.url}</Ltr> — {s.reason}</Typography>
+                    ))}
                 </DialogContent>
-                <DialogActions>
-                    <Button onClick={() => setSettingsDialogOpen(false)}>ביטול</Button>
-                    {checkPermission(user, 'domains', 'write') && (
-                        <Button onClick={handleSaveSettings} variant="contained">שמור</Button>
-                    )}
-                </DialogActions>
+                <DialogActions><Button onClick={() => setSkipped(null)}>סגור</Button></DialogActions>
             </Dialog>
 
-            {/* Recipients Dialog */}
-            <Dialog open={recipientsDialogOpen} onClose={() => setRecipientsDialogOpen(false)} maxWidth="sm" fullWidth>
-                <DialogTitle>ניהול נמענים</DialogTitle>
-                <DialogContent>
-                    {checkPermission(user, 'domains', 'write') && (
-                        <Box sx={{ display: 'flex', gap: 1, mt: 2, mb: 2 }}>
-                            <TextField
-                                size="small"
-                                fullWidth
-                                placeholder="הזן כתובת מייל"
-                                value={newRecipient}
-                                onChange={(e) => setNewRecipient(e.target.value)}
-                            />
-                            <Button onClick={handleAddRecipient} variant="contained">הוסף</Button>
-                        </Box>
-                    )}
-                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
-                        {recipients.map(r => (
-                            <Box key={r.id} sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', p: 1, border: '1px solid #ddd', borderRadius: 1 }}>
-                                <Typography>{r.email}</Typography>
-                                {checkPermission(user, 'domains', 'write') && (
-                                    <IconButton size="small" onClick={() => handleDeleteRecipient(r.id)} color="error">
-                                        <DeleteIcon />
-                                    </IconButton>
-                                )}
-                            </Box>
-                        ))}
-                    </Box>
-                </DialogContent>
-                <DialogActions>
-                    <Button onClick={() => setRecipientsDialogOpen(false)}>סגור</Button>
-                </DialogActions>
-            </Dialog>
-
-            {/* Edit Domain Dialog */}
             <Dialog open={!!editDomain} onClose={() => setEditDomain(null)} maxWidth="sm" fullWidth>
-                <DialogTitle>ערוך דומיין</DialogTitle>
+                <DialogTitle>עריכת דומיין</DialogTitle>
                 <DialogContent>
-                    <TextField
-                        label="URL"
-                        fullWidth
-                        value={editUrl}
-                        onChange={(e) => setEditUrl(e.target.value)}
-                        sx={{ mt: 2 }}
-                    />
+                    <TextField label="דומיין" fullWidth value={editUrl} onChange={e => setEditUrl(e.target.value)} sx={{ mt: 1 }}
+                        inputProps={{ dir: 'ltr' }} helperText="שינוי הכתובת מוחק את תוצאות הבדיקות וההיסטוריה של הכתובת הקודמת" />
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setEditDomain(null)}>ביטול</Button>
-                    <Button onClick={handleUpdateDomain} variant="contained">עדכן</Button>
+                    <Button onClick={handleUpdate} variant="contained">עדכן</Button>
                 </DialogActions>
             </Dialog>
+
+            <DomainSettingsDialog open={settingsOpen} canWrite={canWrite} onClose={() => setSettingsOpen(false)} />
+            <RecipientsDialog open={recipientsOpen} canWrite={canWrite} onClose={() => setRecipientsOpen(false)} />
+            <IntegrationsDialog open={integrationsOpen} canWrite={canWrite} onClose={() => setIntegrationsOpen(false)}
+                onImported={() => loadDomains(true)} />
         </Box>
     );
 }

@@ -1,6 +1,6 @@
 from datetime import datetime
-from typing import List, Optional
-from pydantic import BaseModel
+from typing import Any, List, Optional
+from pydantic import BaseModel, Field
 from uuid import UUID
 
 
@@ -10,7 +10,7 @@ class DomainBase(BaseModel):
 
 
 class DomainCreate(BaseModel):
-    urls: List[str]
+    urls: List[str] = Field(max_length=2000)
 
 
 class DomainUpdate(BaseModel):
@@ -27,6 +27,76 @@ class DomainResponse(DomainBase):
     error_message: Optional[str] = None
     created_at: datetime
     updated_at: datetime
+    ssl_host: Optional[str] = None
+    ssl_status: Optional[str] = None
+    ssl_issuer: Optional[str] = None
+    ssl_checked_at: Optional[datetime] = None
+    registration_checked_at: Optional[datetime] = None
+    registrant_name: Optional[str] = None
+    dns_provider: Optional[str] = None
+    mail_provider: Optional[str] = None
+    health: Optional[str] = None
+    health_counts: Optional[dict] = None
+    last_scan_at: Optional[datetime] = None
+    scan_status: str = "idle"
+    scan_error: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class SkippedDomain(BaseModel):
+    url: str
+    reason: str
+
+
+class DomainCreateResult(BaseModel):
+    created: List[DomainResponse]
+    skipped: List[SkippedDomain]
+
+
+class ScanSummary(BaseModel):
+    id: UUID
+    started_at: datetime
+    finished_at: Optional[datetime] = None
+    duration_ms: Optional[int] = None
+    trigger: str
+    health: Optional[str] = None
+    counts: Optional[dict] = None
+    error: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class ScanDetail(ScanSummary):
+    result: Optional[dict] = None
+
+
+class ChangeResponse(BaseModel):
+    id: UUID
+    domain_id: UUID
+    scan_id: Optional[UUID] = None
+    detected_at: datetime
+    category: str
+    kind: str
+    subject: Optional[str] = None
+    old_value: Optional[str] = None
+    new_value: Optional[str] = None
+    severity: str
+    notified: bool
+    domain_url: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class NotificationLogResponse(BaseModel):
+    id: UUID
+    recipient_email: str
+    notification_type: Optional[str] = None
+    sent_at: Optional[datetime] = None
+    status: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -48,3 +118,36 @@ class RecipientResponse(RecipientBase):
 
     class Config:
         from_attributes = True
+
+
+# Integration Schemas
+class IntegrationCreate(BaseModel):
+    provider: str
+    name: str = Field(min_length=1, max_length=100)
+    secret: str = Field(min_length=1, max_length=2000)
+    enabled: bool = True
+    config: dict[str, Any] = {}
+
+
+class IntegrationUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    secret: Optional[str] = Field(default=None, min_length=1, max_length=2000)
+    enabled: Optional[bool] = None
+    config: Optional[dict[str, Any]] = None
+
+
+class IntegrationResponse(BaseModel):
+    id: UUID
+    provider: str
+    name: str
+    enabled: bool
+    has_secret: bool
+    config: dict
+    last_test_at: Optional[datetime] = None
+    last_test_ok: Optional[bool] = None
+    last_test_message: Optional[str] = None
+
+
+class CloudflareImport(BaseModel):
+    integration_id: UUID
+    zones: List[str] = Field(max_length=2000)

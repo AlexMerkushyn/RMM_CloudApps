@@ -93,12 +93,10 @@ def parse_domain_excel(file_content: bytes) -> List[str]:
     sheet = workbook.active
     
     # Read headers from first row
-    headers = []
-    for cell in sheet[1]:
-        if cell.value:
-            headers.append(str(cell.value).strip().lower())
-    
-    if not headers:
+    # keep empty cells so that indexes match the columns
+    headers = [str(cell.value).strip().lower() if cell.value is not None else "" for cell in sheet[1]]
+
+    if not any(headers):
         # Fallback: if no headers, just take first column of all rows
         urls = []
         for row in sheet.iter_rows(min_row=1, values_only=True):
@@ -116,14 +114,15 @@ def parse_domain_excel(file_content: bytes) -> List[str]:
             url_col_idx = idx
             break
             
+    first_row = 2
     if url_col_idx == -1:
-        # If no header matches, assume first column
+        # No header matches: the first row is data (it used to be skipped), first column
         url_col_idx = 0
-        
+        first_row = 1
+
     urls = []
-    # Process each row (skip header row if we found one)
-    for row in sheet.iter_rows(min_row=2, values_only=True):
-        if row[url_col_idx]:
+    for row in sheet.iter_rows(min_row=first_row, values_only=True):
+        if len(row) > url_col_idx and row[url_col_idx]:
             url = str(row[url_col_idx]).strip()
             # Basic cleanup: remove http(s):// and trailing slashes
             url = url.replace("https://", "").replace("http://", "").split('/')[0]

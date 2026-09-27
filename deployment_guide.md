@@ -168,7 +168,7 @@ ExecStart=/path/to/serviceSupport/backend/venv/bin/celery -A app.celery_app work
 WantedBy=multi-user.target
 ```
 
-3. `servicedesk-beat.service` (планировщик Celery: автобэкап, очистка аудита и корзины KMS, проверка доменов). Файл такой же, как у Worker, но с командой
+3. `servicedesk-beat.service` (планировщик Celery: автобэкап, очистка аудита и корзины KMS, быстрая проверка доменов каждые 5 часов, полная проверка доменов в 01:30 UTC). Файл такой же, как у Worker, но с командой
    `ExecStart=/path/to/serviceSupport/backend/venv/bin/celery -A app.celery_app beat --loglevel=info`
 
 Во всех трёх юнитах рекомендуется `EnvironmentFile=/path/to/serviceSupport/backend/.env`.
@@ -216,3 +216,7 @@ sudo systemctl start servicedesk-api servicedesk-worker servicedesk-beat
 ## 9. Установка Google Antigravity
 
 На новой VM установи расширение или CLI версию Google Antigravity, чтобы я мог подключиться и помогать тебе в реальном времени!
+
+
+## Мониторинг доменов: сетевые требования (с 2026-09-27)
+Серверу нужны исходящие соединения: DNS (53/udp+tcp, в том числе напрямую к авторитетным серверам и AXFR), WHOIS (43/tcp), HTTPS (443) к RDAP, crt.sh, Cert Spotter, HackerTarget, Shodan InternetDB и опциональным интеграциям (Cloudflare, VirusTotal и т.д.), SMTP (25/tcp) к почтовым серверам доменов. Для запросов к Spamhaus нужен собственный резолвер (systemd-resolved или unbound), а не публичный 8.8.8.8 — иначе Spamhaus отвечает «запрос отклонён». После обновления перезапустить **api, worker и beat** (новые задачи Celery). После смены `ENCRYPTION_KEY` заново ввести SMTP-пароль модуля и ключи интеграций.

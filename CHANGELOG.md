@@ -4,6 +4,40 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-27: Domain monitoring rebuilt
+Migration `d4a6c8e0f2b1` (tables `domain_scans`, `domain_changes`, `domain_integrations`; new columns in `domains` and `domain_settings`; the module SMTP password is moved to `smtp_password_enc`, Fernet). New Python deps: `dnspython`, `httpx`, `tldextract` (`python-whois` removed). Deploy: `pip install -r requirements.txt`, `alembic upgrade head`, restart **api, worker and beat** (new tasks `scan_domain`, `scan_all_domains_periodic`), then `npm run build`.
+
+- **Domain page** `/domains/:id` (click a domain in the list). Tabs:
+  - overview with findings and advice;
+  - registration and owner: registrant, contacts, registrar, dates, statuses, history, raw WHOIS;
+  - every DNS name found, with IPs, IP owner (ASN) and source; all records, a type filter and CSV export;
+  - mail: MX, PTR, provider, SMTP/STARTTLS, SPF lookup count, DMARC, DKIM, MTA-STS, TLS-RPT, BIMI, blacklists;
+  - SSL and web for up to 25 names: TLS versions, HTTPS redirect, security headers;
+  - name servers: authority, SOA serial, delegation, open recursion, DNSSEC, AXFR;
+  - security: open ports and CVEs from Shodan InternetDB, VirusTotal, Safe Browsing, AbuseIPDB;
+  - history: changes, past scans, sent e-mails.
+- **Full scan engine** `app/services/domain_intel/`, fully async:
+  - runs in Celery on demand and nightly at 01:30 UTC;
+  - names come from crt.sh, Cert Spotter, HackerTarget, a wordlist, AXFR and the optional integrations;
+  - the last 30 reports are kept; changes between scans are recorded and can be e-mailed (NS, MX, registration, blacklist, invalid certificate; all DNS changes / new names optional).
+- **Optional integrations** (dialog "אינטגרציות"): Cloudflare (several accounts, exact zone records, import of all zones), SecurityTrails, VirusTotal, AlienVault OTX, Google Safe Browsing, AbuseIPDB. Keys are encrypted and write-only. Without any of them the scan still uses every public source; each keyless source can be switched off.
+- **List page:** health column, owner / DNS provider / mail provider, filters, sorting by any column (sorting did not work before), 7-day change feed, check buttons only for users with write access.
+- **Settings:** module SMTP or the system SMTP, notification days and types, e-mail template; recipients can be paused.
+- **Fixed** (docs/DOMAIN_EVALUATION.md):
+  - an expired or mismatched certificate returned no date and no alert (M1);
+  - mail-only domains without an A record were flagged as errors (M2);
+  - `.il` WHOIS without expiry crashed (M3);
+  - "check now" blocked the whole API (M4);
+  - only one e-mail was sent when both expiries fell on the same day (M5);
+  - expired items never alerted (M6);
+  - URLs were not normalized, and renaming to an existing domain gave a 500 (M8);
+  - UI issues: buttons shown without permission, wrong "added" count (M9);
+  - the module SMTP password was stored in plain text, port 465 was not supported and login errors were ignored (M10);
+  - `.xls` was accepted but could not be read, and a header-less Excel file lost its first row (M11);
+  - the domain name was not HTML-escaped in e-mails (M12).
+- Celery tasks of the module are bound to `celery_app`: a `shared_task` queued from the API went to Celery's default broker, not Redis.
+- Tests: `backend/tests/test_domains.py` (32), `frontend/e2e/domains.e2e.cjs` (16 checks).
+
 ### 2026-09-27: Domain monitoring analysis
 - Added `docs/DOMAIN_EVALUATION.md`: review of the domain tracking module (13 bugs, M1–M13, verified on the 44 live domains), what DNS/WHOIS/RDAP/crt.sh data is actually obtainable, and the plan to keep the tables and API while rewriting the check engine and adding a per-domain page. No code changed yet.
 

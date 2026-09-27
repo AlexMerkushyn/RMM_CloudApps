@@ -3,6 +3,10 @@ import type {
     DiagramListItem, DiagramRecord, DiagramSaveResult, DiagramVersionItem, DiagramVersionRecord, DiagramLibrary,
     LinkedArticle, LinkedDiagram,
 } from '../types/diagram';
+import type {
+    CloudflareZone, Domain, DomainChange, DomainCreateResult, DomainIntegration, DomainRecipient, DomainSettings,
+    DomainSettingsUpdate, IntegrationsListing, NotificationLog, ScanDetail, ScanSummary, SkippedDomain,
+} from '../types/domain';
 
 // Interfaces
 export interface Token {
@@ -292,38 +296,8 @@ export interface ArticleAttachment {
     uploaded_by?: string;
 }
 
-// Domain Monitoring Types
-export interface Domain {
-    id: string;
-    url: string;
-    ssl_expiry_date: string | null;
-    domain_expiry_date: string | null;
-    registrar_name: string | null;
-    last_check_at: string | null;
-    last_check_status: 'success' | 'error' | 'pending';
-    error_message: string | null;
-    created_at: string;
-    updated_at: string;
-}
-
-export interface DomainSettings {
-    id: string;
-    smtp_host: string | null;
-    smtp_port: number | null;
-    smtp_username: string | null;
-    smtp_password?: string | null;
-    sender_email: string | null;
-    email_template: string | null;
-    notify_days_before: number[];
-    updated_at: string;
-}
-
-export interface DomainRecipient {
-    id: string;
-    email: string;
-    is_active: boolean;
-    created_at: string;
-}
+// Domain Monitoring Types: src/types/domain.ts
+export type { Domain, DomainSettings, DomainRecipient } from '../types/domain';
 
 export const api = {
     // Companies
@@ -586,12 +560,12 @@ export const api = {
     deleteAttachment: (attachmentId: string) =>
         client.delete(`/attachments/${attachmentId}`).then(r => r.data),
 
-    // Domains
+    // Domains (backend/app/routers/domains.py)
     getDomains: () =>
         client.get<Domain[]>('/domains').then(r => r.data),
 
     createDomains: (urls: string[]) =>
-        client.post<Domain[]>('/domains', { urls }).then(r => r.data),
+        client.post<DomainCreateResult>('/domains', { urls }).then(r => r.data),
 
     getDomain: (domainId: string) =>
         client.get<Domain>(`/domains/${domainId}`).then(r => r.data),
@@ -605,13 +579,37 @@ export const api = {
     checkDomain: (domainId: string) =>
         client.post<Domain>(`/domains/${domainId}/check`).then(r => r.data),
 
+    scanDomain: (domainId: string) =>
+        client.post<Domain>(`/domains/${domainId}/scan`).then(r => r.data),
+
+    scanAllDomains: () =>
+        client.post('/domains/scan-all').then(r => r.data),
+
+    getDomainReport: (domainId: string) =>
+        client.get<ScanDetail | null>(`/domains/${domainId}/report`).then(r => r.data),
+
+    getDomainScans: (domainId: string) =>
+        client.get<ScanSummary[]>(`/domains/${domainId}/scans`).then(r => r.data),
+
+    getDomainScan: (domainId: string, scanId: string) =>
+        client.get<ScanDetail>(`/domains/${domainId}/scans/${scanId}`).then(r => r.data),
+
+    getDomainChanges: (domainId: string) =>
+        client.get<DomainChange[]>(`/domains/${domainId}/changes`).then(r => r.data),
+
+    getRecentDomainChanges: (days = 7) =>
+        client.get<DomainChange[]>('/domains/changes/recent', { params: { days } }).then(r => r.data),
+
+    getDomainNotifications: (domainId: string) =>
+        client.get<NotificationLog[]>(`/domains/${domainId}/notifications`).then(r => r.data),
+
     notifyDomain: (domainId: string) =>
         client.post(`/domains/${domainId}/notify`).then(r => r.data),
 
     importDomainsFromExcel: (file: File) => {
         const formData = new FormData();
         formData.append('file', file);
-        return client.post('/domains/import', formData, {
+        return client.post<{ message: string; count: number; skipped: SkippedDomain[] }>('/domains/import', formData, {
             headers: { 'Content-Type': 'multipart/form-data' }
         }).then(r => r.data);
     },
@@ -620,11 +618,11 @@ export const api = {
     getDomainSettings: () =>
         client.get<DomainSettings>('/domain-settings').then(r => r.data),
 
-    updateDomainSettings: (settings: Partial<DomainSettings>) =>
+    updateDomainSettings: (settings: DomainSettingsUpdate) =>
         client.put<DomainSettings>('/domain-settings', settings).then(r => r.data),
 
     testDomainSmtp: () =>
-        client.post('/domain-settings/test-smtp').then(r => r.data),
+        client.post<{ message: string }>('/domain-settings/test-smtp').then(r => r.data),
 
     // Domain Recipients
     getDomainRecipients: () =>
@@ -638,6 +636,29 @@ export const api = {
 
     toggleDomainRecipient: (recipientId: string) =>
         client.patch<DomainRecipient>(`/domain-recipients/${recipientId}/toggle`).then(r => r.data),
+
+    // Domain integrations (optional external services)
+    getDomainIntegrations: () =>
+        client.get<IntegrationsListing>('/domain-integrations').then(r => r.data),
+
+    createDomainIntegration: (data: { provider: string; name: string; secret: string; enabled?: boolean; config?: Record<string, boolean> }) =>
+        client.post<DomainIntegration>('/domain-integrations', data).then(r => r.data),
+
+    updateDomainIntegration: (id: string, data: { name?: string; secret?: string; enabled?: boolean; config?: Record<string, boolean> }) =>
+        client.put<DomainIntegration>(`/domain-integrations/${id}`, data).then(r => r.data),
+
+    deleteDomainIntegration: (id: string) =>
+        client.delete(`/domain-integrations/${id}`).then(r => r.data),
+
+    testDomainIntegration: (id: string) =>
+        client.post<DomainIntegration>(`/domain-integrations/${id}/test`).then(r => r.data),
+
+    getCloudflareZones: (id: string) =>
+        client.get<CloudflareZone[]>(`/domain-integrations/${id}/zones`).then(r => r.data),
+
+    importCloudflareZones: (integrationId: string, zones: string[]) =>
+        client.post<{ count: number; skipped: SkippedDomain[] }>('/domain-integrations/import-cloudflare',
+            { integration_id: integrationId, zones }).then(r => r.data),
 
     // Backup & Restore
     getBackupSettings: () =>

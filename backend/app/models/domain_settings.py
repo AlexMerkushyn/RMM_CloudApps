@@ -1,20 +1,28 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Integer, DateTime, Text, ARRAY
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Column, String, Integer, DateTime, Text, ARRAY, LargeBinary
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from app.models.base import Base
+
+DEFAULT_NOTIFY_TYPES = {
+    "domain_expiry": True, "ssl_expiry": True, "ssl_invalid": True, "ns_change": True, "mx_change": True,
+    "registration_change": True, "blacklist": True, "dns_change": False, "new_host": False,
+}
 
 
 class DomainSettings(Base):
     __tablename__ = "domain_settings"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    smtp_source = Column(String(10), nullable=False, default="module", server_default="module")  # module | system
     smtp_host = Column(String(255), nullable=True)
     smtp_port = Column(Integer, nullable=True)
     smtp_username = Column(String(255), nullable=True)
-    smtp_password = Column(String(255), nullable=True)  # Encrypted
+    smtp_password_enc = Column(LargeBinary, nullable=True)   # Fernet (app.core.security), never returned by the API
     sender_email = Column(String(255), nullable=True)
     email_template = Column(Text, nullable=True)
     notify_days_before = Column(ARRAY(Integer), default=lambda: [1, 2, 7])
+    notify_types = Column(JSONB, nullable=True)   # keys of DEFAULT_NOTIFY_TYPES; missing key = default
+    sources = Column(JSONB, nullable=True)        # keyless sources on/off (integrations.KEYLESS_SOURCES); missing = on
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

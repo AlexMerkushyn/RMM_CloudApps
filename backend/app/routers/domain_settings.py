@@ -1,90 +1,83 @@
+"""Domain module settings: SMTP (module or system), notification days and types, keyless sources."""
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from uuid import uuid4
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.security import encrypt_password
 from app.db.session import get_db
-from app.models.domain_settings import DomainSettings
-from app.schemas.domain_settings import SettingsUpdate, SettingsResponse
 from app.dependencies import check_permission
-from app.services.domain_email_service import send_domain_email
+from app.models.domain_settings import DEFAULT_NOTIFY_TYPES
+from app.models.smtp import SmtpConfig
+from app.schemas.domain_settings import SettingsResponse, SettingsUpdate
+from app.services import domain_service as svc
+from app.services.domain_email_service import (
+    SmtpNotConfigured, get_default_template, render_template, resolve_smtp, send_html,
+)
+from app.services.domain_intel.integrations import KEYLESS_SOURCES
 
 router = APIRouter(prefix="/domain-settings", tags=["domain-settings"])
 
 
+async def _response(db: AsyncSession, s) -> SettingsResponse:
+    system = (await db.execute(select(SmtpConfig.id).where(SmtpConfig.company_id.is_(None)).limit(1))).first() is not None
+    base = SettingsResponse(default_template=get_default_template(), notify_types=svc.notify_types(s),
+                            sources=svc.sources(s), system_smtp_configured=system)
+    if s is None:
+        return base
+    return base.model_copy(update={
+        "id": s.id, "smtp_source": s.smtp_source or "module", "smtp_host": s.smtp_host, "smtp_port": s.smtp_port,
+        "smtp_username": s.smtp_username, "has_password": bool(s.smtp_password_enc), "sender_email": s.sender_email,
+        "email_template": s.email_template, "notify_days_before": sorted(s.notify_days_before or [1, 2, 7], reverse=True),
+        "updated_at": s.updated_at,
+    })
+
+
 @router.get("", response_model=SettingsResponse)
-async def get_settings(
-    db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domains", "read"))
-):
-    """Get domain monitoring settings"""
-    result = await db.execute(select(DomainSettings))
-    settings = result.scalars().first()
-    
-    if not settings:
-        # Create default settings
-        settings = DomainSettings(id=uuid4())
-        db.add(settings)
-        await db.commit()
-        await db.refresh(settings)
-    
-    return settings
+async def get_settings(db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "read"))):
+    """No side effects: without a stored row the defaults are returned (M11)."""
+    return await _response(db, await svc.get_settings(db))
 
 
 @router.put("", response_model=SettingsResponse)
-async def update_settings(
-    settings_data: SettingsUpdate,
-    db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domains", "write"))
-):
-    """Update domain monitoring settings"""
-    print(f"DEBUG: UPDATE settings by user: {current_user.get('username') if isinstance(current_user, dict) else getattr(current_user, 'username', 'Unknown')}")
-    result = await db.execute(select(DomainSettings))
-    settings = result.scalars().first()
-    
-    if not settings:
-        settings = DomainSettings(id=uuid4())
-        db.add(settings)
-    
-    # Update fields
-    update_data = settings_data.model_dump(exclude_unset=True)
-    for field, value in update_data.items():
-        setattr(settings, field, value)
-    
+async def update_settings(data: SettingsUpdate, db: AsyncSession = Depends(get_db),
+                          _user=Depends(check_permission("domains", "write"))):
+    s = await svc.get_settings(db, create=True)
+    fields = data.model_dump(exclude_unset=True)
+    password = fields.pop("smtp_password", None)
+    if password is not None:
+        s.smtp_password_enc = encrypt_password(password) if password else None
+    if "notify_types" in fields:
+        unknown = set(fields["notify_types"] or {}) - set(DEFAULT_NOTIFY_TYPES)
+        if unknown:
+            raise HTTPException(status_code=422, detail=f"סוגי התראות לא מוכרים: {', '.join(sorted(unknown))}")
+        fields["notify_types"] = {**svc.notify_types(s), **(fields["notify_types"] or {})}
+    if "sources" in fields:
+        unknown = set(fields["sources"] or {}) - set(KEYLESS_SOURCES)
+        if unknown:
+            raise HTTPException(status_code=422, detail=f"מקורות לא מוכרים: {', '.join(sorted(unknown))}")
+        fields["sources"] = {**svc.sources(s), **(fields["sources"] or {})}
+    if fields.get("email_template") == "":
+        fields["email_template"] = None
+    for k, v in fields.items():
+        setattr(s, k, v)
     await db.commit()
-    await db.refresh(settings)
-    return settings
+    await db.refresh(s)
+    return await _response(db, s)
 
 
 @router.post("/test-smtp")
-async def test_smtp(
-    db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domains", "write"))
-):
-    """Test SMTP configuration"""
-    result = await db.execute(select(DomainSettings))
-    settings = result.scalars().first()
-    
-    if not settings or not settings.smtp_host:
-        raise HTTPException(status_code=400, detail="SMTP not configured")
-    
-    # Send test email
-    success = await send_domain_email(
-        smtp_host=settings.smtp_host,
-        smtp_port=settings.smtp_port,
-        smtp_username=settings.smtp_username,
-        smtp_password=settings.smtp_password,
-        sender_email=settings.sender_email,
-        to_emails=[current_user.get('email')] if isinstance(current_user, dict) else ([current_user.email] if hasattr(current_user, 'email') else ['test@example.com']),
-        subject="SMTP Test",
-        domain_url="test.example.com",
-        ssl_expiry="2024-12-31",
-        domain_expiry="2025-12-31",
-        expiry_type="SMTP Configuration Test",
-        email_template=settings.email_template
-    )
-    
-    if not success:
-        raise HTTPException(status_code=500, detail="Failed to send test email")
-    
-    return {"message": "Test email sent successfully"}
+async def test_smtp(db: AsyncSession = Depends(get_db), current_user=Depends(check_permission("domains", "write"))):
+    """Send a test e-mail to the current user with the stored settings."""
+    try:
+        smtp = await resolve_smtp(db)
+    except SmtpNotConfigured as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not current_user.email:
+        raise HTTPException(status_code=400, detail="למשתמש שלך אין כתובת מייל")
+    settings = await svc.get_settings(db)
+    body = render_template(settings.email_template if settings else None, domain="test.example.com",
+                           expiry_type="SMTP Configuration Test", ssl_expiry="2030-12-31", domain_expiry="2030-12-31")
+    ok, err = await send_html(smtp, [current_user.email], "SMTP Test: test.example.com", body)
+    if not ok:
+        raise HTTPException(status_code=502, detail=f"שליחת המייל נכשלה: {err}")
+    return {"message": f"Test email sent to {current_user.email}"}

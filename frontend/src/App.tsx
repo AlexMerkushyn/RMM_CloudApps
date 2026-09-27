@@ -15,6 +15,7 @@ import { PortfolioPage } from './pages/PortfolioPage';
 import { TicketSubmissionPage } from './pages/TicketSubmissionPage';
 import { LoginPage } from './pages/LoginPage';
 import DomainsPage from './pages/DomainsPage';
+import DomainDetailPage from './pages/DomainDetailPage';
 import { InternalKmsPage } from './pages/InternalKmsPage';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { SettingsProvider } from './contexts/SettingsContext';
@@ -77,6 +78,7 @@ function App() {
                       <Route path="/portfolio/:id/diagram" element={<RequireAuth permission="portfolio.diagram" module="diagram"><PortfolioPage /></RequireAuth>} />
 
                       <Route path="/domains" element={<RequireAuth permission="domains" module="domain_tracking"><DomainsPage /></RequireAuth>} />
+                      <Route path="/domains/:id" element={<RequireAuth permission="domains" module="domain_tracking"><DomainDetailPage /></RequireAuth>} />
                       {/* KMS personal zone is open to every user; the general zone checks kms.general inside */}
                       <Route path="/internal-kms" element={<RequireAuth module="internal_kms"><InternalKmsPage /></RequireAuth>} />
                     </Routes>

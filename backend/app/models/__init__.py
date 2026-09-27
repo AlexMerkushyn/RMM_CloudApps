@@ -14,6 +14,7 @@ from .domain import Domain
 from .domain_settings import DomainSettings
 from .domain_recipient import DomainRecipient
 from .domain_notification_log import DomainNotificationLog
+from .domain_scan import DomainScan, DomainChange, DomainIntegration
 from .network_topology import NetworkTopology, NetworkDevice, NetworkLink
 from .infrastructure_diagram import InfrastructureDiagram, InfrastructureDiagramVersion, ArticleDiagramLink
 from .system_settings import SystemSettings

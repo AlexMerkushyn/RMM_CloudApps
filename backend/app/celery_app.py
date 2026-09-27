@@ -38,6 +38,10 @@ celery_app.conf.beat_schedule = {
         'task': 'check_all_domains_periodic',
         'schedule': crontab(minute=0, hour='*/5'),
     },
+    'scan-domains-daily': {
+        'task': 'scan_all_domains_periodic',
+        'schedule': crontab(hour=1, minute=30),
+    },
     'purge-deleted-kms-articles-daily': {
         'task': 'purge_deleted_kms_articles',
         'schedule': crontab(hour=3, minute=0),

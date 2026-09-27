@@ -1,126 +1,142 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, delete
+"""
+Domain monitoring API (docs/PROJECT_STATE.md §5.7). Reading needs domains:read; adding, editing,
+checks, scans and notifications need domains:write. Network work never runs synchronously in the
+event loop: the quick check is async, the full scan goes to Celery (task scan_domain).
+"""
+from datetime import datetime, timedelta
 from typing import List
 from uuid import UUID
 
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.db.session import get_db
+from app.dependencies import check_permission
 from app.models.domain import Domain
 from app.models.domain_notification_log import DomainNotificationLog
-from app.schemas.domain import DomainCreate, DomainResponse, DomainUpdate
-from app.dependencies import check_permission
-from app.services.ssl_checker import get_ssl_expiry_date
-from app.services.whois_checker import get_domain_info
-from app.services.domain_email_service import send_domain_email
-from app.models.domain_settings import DomainSettings
-from app.models.domain_recipient import DomainRecipient
-from datetime import datetime
+from app.models.domain_scan import DomainChange, DomainScan
+from app.schemas.domain import (
+    ChangeResponse, DomainCreate, DomainCreateResult, DomainResponse, DomainUpdate, NotificationLogResponse,
+    ScanDetail, ScanSummary, SkippedDomain,
+)
+from app.services import domain_service as svc
+from app.services.domain_email_service import SmtpNotConfigured, render_template, resolve_smtp, send_html
+from app.services.domain_intel.common import InvalidDomain, normalize_domain
 from app.utils.excel_utils import parse_domain_excel
 
 router = APIRouter(prefix="/domains", tags=["domains"])
 
-
-@router.get("", response_model=List[DomainResponse])
-async def list_domains(
-    db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domains", "read"))
-):
-    """List all domains"""
-    result = await db.execute(select(Domain).order_by(Domain.created_at.desc()))
-    domains = result.scalars().all()
-    return domains
+MAX_IMPORT_BYTES = 5 * 1024 * 1024
+STALE_SCAN = timedelta(minutes=20)   # a queued/running scan older than this is shown as idle (worker died)
 
 
-@router.post("", response_model=List[DomainResponse])
-async def create_domains(
-    domain_data: DomainCreate,
-    db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domains", "write"))
-):
-    """Create multiple domains (bulk)"""
-    created_domains = []
-    
-    for url in domain_data.urls:
-        # Check if domain already exists
-        result = await db.execute(select(Domain).where(Domain.url == url))
-        existing = result.scalars().first()
-        
-        if existing:
-            continue  # Skip duplicates
-        
-        # Create new domain
-        domain = Domain(url=url, last_check_status='pending')
-        db.add(domain)
-        created_domains.append(domain)
-    
-    await db.commit()
-    
-    # Refresh all created domains
-    for domain in created_domains:
-        await db.refresh(domain)
-    
-    return created_domains
+def _fresh_status(d: Domain) -> Domain:
+    if d.scan_status in ("queued", "running") and d.updated_at and datetime.utcnow() - d.updated_at > STALE_SCAN:
+        d.scan_status = "idle"
+    return d
 
 
-@router.post("/import")
-async def import_domains(
-    file: UploadFile = File(...),
-    db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domains", "write"))
-):
-    """Import domains from Excel file"""
-    if not file.filename.endswith(('.xlsx', '.xls')):
-        raise HTTPException(status_code=400, detail="File must be an Excel file (.xlsx or .xls)")
-    
-    content = await file.read()
-    try:
-        urls = parse_domain_excel(content)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to parse Excel file: {str(e)}")
-        
-    if not urls:
-        raise HTTPException(status_code=400, detail="No domain URLs found in the file")
-        
-    created_count = 0
-    for url in urls:
-        # Check if domain already exists
-        result = await db.execute(select(Domain).where(Domain.url == url))
-        existing = result.scalars().first()
-        
-        if not existing:
-            domain = Domain(url=url, last_check_status='pending')
-            db.add(domain)
-            created_count += 1
-            
-    if created_count > 0:
-        await db.commit()
-        
-    return {
-        "message": f"Successfully imported {created_count} domains",
-        "count": created_count
-    }
-
-
-@router.get("/{domain_id}", response_model=DomainResponse)
-async def get_domain(
-    domain_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domains", "read"))
-):
-    """Get domain details"""
+async def _get(db: AsyncSession, domain_id: UUID) -> Domain:
     domain = await db.get(Domain, domain_id)
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found")
     return domain
 
 
+async def _add_urls(db: AsyncSession, raw_urls: list[str]) -> tuple[list[Domain], list[SkippedDomain]]:
+    existing = set((await db.execute(select(Domain.url))).scalars().all())
+    created, skipped, seen = [], [], set()
+    for raw in raw_urls:
+        raw = (raw or "").strip()
+        if not raw:
+            continue
+        try:
+            url = normalize_domain(raw)
+        except InvalidDomain:
+            skipped.append(SkippedDomain(url=raw, reason="כתובת לא תקינה"))
+            continue
+        if url in existing or url in seen:
+            skipped.append(SkippedDomain(url=raw, reason="כבר קיים"))
+            continue
+        seen.add(url)
+        domain = Domain(url=url, last_check_status="pending")
+        db.add(domain)
+        created.append(domain)
+    await db.commit()
+    for d in created:
+        await db.refresh(d)
+    return created, skipped
+
+
+@router.get("", response_model=List[DomainResponse])
+async def list_domains(db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "read"))):
+    result = await db.execute(select(Domain).order_by(Domain.url))
+    return [_fresh_status(d) for d in result.scalars().all()]
+
+
+@router.post("", response_model=DomainCreateResult)
+async def create_domains(domain_data: DomainCreate, db: AsyncSession = Depends(get_db),
+                         _user=Depends(check_permission("domains", "write"))):
+    """Bulk add; addresses are normalized (scheme, path, case, IDN), duplicates and invalid ones are reported."""
+    created, skipped = await _add_urls(db, domain_data.urls)
+    return DomainCreateResult(created=created, skipped=skipped)
+
+
+@router.post("/import")
+async def import_domains(file: UploadFile = File(...), db: AsyncSession = Depends(get_db),
+                         _user=Depends(check_permission("domains", "write"))):
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="יש להעלות קובץ Excel בפורמט ‎.xlsx")
+    content = await file.read(MAX_IMPORT_BYTES + 1)
+    if len(content) > MAX_IMPORT_BYTES:
+        raise HTTPException(status_code=400, detail="הקובץ גדול מ-5MB")
+    try:
+        urls = parse_domain_excel(content)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to parse Excel file: {e}")
+    if not urls:
+        raise HTTPException(status_code=400, detail="No domain URLs found in the file")
+    created, skipped = await _add_urls(db, urls)
+    return {"message": f"Successfully imported {len(created)} domains", "count": len(created),
+            "skipped": [s.model_dump() for s in skipped]}
+
+
+@router.get("/changes/recent", response_model=List[ChangeResponse])
+async def recent_changes(days: int = Query(7, ge=1, le=90), limit: int = Query(200, ge=1, le=1000),
+                         db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "read"))):
+    """Changes of all domains in the last `days` days (feed on the list page)."""
+    since = datetime.utcnow() - timedelta(days=days)
+    rows = (await db.execute(
+        select(DomainChange, Domain.url).join(Domain, Domain.id == DomainChange.domain_id)
+        .where(DomainChange.detected_at >= since).order_by(DomainChange.detected_at.desc()).limit(limit))).all()
+    out = []
+    for change, url in rows:
+        item = ChangeResponse.model_validate(change)
+        item.domain_url = url
+        out.append(item)
+    return out
+
+
+@router.post("/scan-all")
+async def scan_all(_user=Depends(check_permission("domains", "write"))):
+    """Queue a full scan of every domain (the same job as the nightly schedule)."""
+    from app.tasks import domain_tasks
+    try:
+        domain_tasks.queue_scan_all()
+    except Exception:
+        raise HTTPException(status_code=503, detail="שירות הבדיקות (Celery) אינו זמין")
+    return {"status": "queued"}
+
+
+@router.get("/{domain_id}", response_model=DomainResponse)
+async def get_domain(domain_id: UUID, db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "read"))):
+    return _fresh_status(await _get(db, domain_id))
+
+
 @router.delete("/{domain_id}")
-async def delete_domain(
-    domain_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domains", "write"))
-):
-    """Delete a domain (notification logs are removed by ON DELETE CASCADE)"""
+async def delete_domain(domain_id: UUID, db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "write"))):
+    """Scans, changes and notification logs are removed by ON DELETE CASCADE."""
     # Core DELETE instead of db.delete(): ORM cascade would lazy-load `logs`, which fails under AsyncSession
     result = await db.execute(delete(Domain).where(Domain.id == domain_id))
     if result.rowcount == 0:
@@ -129,123 +145,131 @@ async def delete_domain(
     return {"message": "Domain deleted successfully"}
 
 
+RESET_ON_URL_CHANGE = ("ssl_expiry_date", "domain_expiry_date", "registrar_name", "last_check_at", "error_message",
+                       "ssl_host", "ssl_status", "ssl_issuer", "ssl_checked_at", "registration_checked_at",
+                       "registrant_name", "dns_provider", "mail_provider", "health", "health_counts", "last_scan_at",
+                       "scan_error")
+
+
 @router.put("/{domain_id}", response_model=DomainResponse)
-async def update_domain(
-    domain_id: UUID,
-    domain_update: DomainUpdate,
-    db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domains", "write"))
-):
-    """Update a domain"""
-    domain = await db.get(Domain, domain_id)
-    if not domain:
-        raise HTTPException(status_code=404, detail="Domain not found")
-    
-    update_data = domain_update.model_dump(exclude_unset=True)
-    for key, value in update_data.items():
-        setattr(domain, key, value)
-    
-    # If the URL changed, we might want to clear old check results or re-check
-    # For now, just commit the change.
-    
+async def update_domain(domain_id: UUID, domain_update: DomainUpdate, db: AsyncSession = Depends(get_db),
+                        _user=Depends(check_permission("domains", "write"))):
+    domain = await _get(db, domain_id)
+    if domain_update.url is not None:
+        try:
+            url = normalize_domain(domain_update.url)
+        except InvalidDomain as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if url != domain.url:
+            if (await db.execute(select(Domain.id).where(Domain.url == url, Domain.id != domain.id))).first():
+                raise HTTPException(status_code=400, detail="הדומיין כבר קיים ברשימה")
+            domain.url = url
+            # results belonged to the old address (M8); scans and changes of the old address are dropped too
+            for field in RESET_ON_URL_CHANGE:
+                setattr(domain, field, None)
+            domain.last_check_status = "pending"
+            await db.execute(delete(DomainScan).where(DomainScan.domain_id == domain.id))
+            await db.execute(delete(DomainChange).where(DomainChange.domain_id == domain.id))
     await db.commit()
     await db.refresh(domain)
-    print(f"DEBUG: Domain {domain_id} updated successfully by {current_user.username}")
     return domain
 
 
 @router.post("/{domain_id}/check", response_model=DomainResponse)
-async def check_domain(
-    domain_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domains", "write"))
-):
-    """Manually trigger domain check"""
-    domain = await db.get(Domain, domain_id)
-    if not domain:
-        raise HTTPException(status_code=404, detail="Domain not found")
-    
-    # Check SSL
-    ssl_expiry, ssl_error = get_ssl_expiry_date(domain.url)
-    if ssl_expiry:
-        domain.ssl_expiry_date = ssl_expiry
-    
-    # Check WHOIS
-    domain_expiry, registrar, whois_error = get_domain_info(domain.url)
-    if domain_expiry:
-        domain.domain_expiry_date = domain_expiry
-    if registrar:
-        domain.registrar_name = registrar
-    
-    # Update status
-    domain.last_check_at = datetime.utcnow()
-    if ssl_error or whois_error:
-        domain.last_check_status = 'error'
-        domain.error_message = f"SSL: {ssl_error or 'OK'}, WHOIS: {whois_error or 'OK'}"
-    else:
-        domain.last_check_status = 'success'
-        domain.error_message = None
-    
+async def check_domain(domain_id: UUID, db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "write"))):
+    """Quick check: certificate (host or www) and registration. Async — does not block other requests."""
+    domain = await _get(db, domain_id)
+    await svc.quick_check_domain(domain, force_registration=True)
     await db.commit()
     await db.refresh(domain)
     return domain
 
 
-@router.post("/{domain_id}/notify")
-async def notify_domain(
-    domain_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user=Depends(check_permission("domains", "write"))
-):
-    """Manually send notification for a domain"""
-    domain = await db.get(Domain, domain_id)
-    if not domain:
-        raise HTTPException(status_code=404, detail="Domain not found")
-    
-    # Get settings
-    result = await db.execute(select(DomainSettings))
-    settings = result.scalars().first()
-    
-    if not settings or not settings.smtp_host:
-        raise HTTPException(status_code=400, detail="SMTP not configured")
-    
-    # Get recipients
-    result = await db.execute(select(DomainRecipient).where(DomainRecipient.is_active == True))
-    recipients = result.scalars().all()
-    
-    if not recipients:
-        raise HTTPException(status_code=400, detail="No active recipients")
-    
-    # Send email
-    recipient_emails = [r.email for r in recipients]
-    ssl_expiry_str = domain.ssl_expiry_date.strftime('%Y-%m-%d') if domain.ssl_expiry_date else 'N/A'
-    domain_expiry_str = domain.domain_expiry_date.strftime('%Y-%m-%d') if domain.domain_expiry_date else 'N/A'
-    
-    success = await send_domain_email(
-        smtp_host=settings.smtp_host,
-        smtp_port=settings.smtp_port,
-        smtp_username=settings.smtp_username,
-        smtp_password=settings.smtp_password,
-        sender_email=settings.sender_email,
-        to_emails=recipient_emails,
-        subject="Manual Domain Notification",
-        domain_url=domain.url,
-        ssl_expiry=ssl_expiry_str,
-        domain_expiry=domain_expiry_str,
-        expiry_type="Manual Notification",
-        email_template=settings.email_template
-    )
-    
-    # Log notification
-    for email in recipient_emails:
-        log = DomainNotificationLog(
-            domain_id=domain.id,
-            recipient_email=email,
-            notification_type='manual',
-            status='sent' if success else 'failed'
-        )
-        db.add(log)
-    
+@router.post("/{domain_id}/scan", response_model=DomainResponse)
+async def scan_domain(domain_id: UUID, db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "write"))):
+    """Queue a full scan (Celery); the client polls GET /domains/{id} until scan_status is idle."""
+    domain = _fresh_status(await _get(db, domain_id))
+    if domain.scan_status in ("queued", "running"):
+        return domain
+    from app.tasks import domain_tasks
+    domain.scan_status = "queued"
+    domain.updated_at = datetime.utcnow()
     await db.commit()
-    
-    return {"message": "Notification sent" if success else "Failed to send notification", "success": success}
+    try:
+        domain_tasks.queue_scan(str(domain.id))
+    except Exception:
+        domain.scan_status = "idle"
+        await db.commit()
+        raise HTTPException(status_code=503, detail="שירות הבדיקות (Celery) אינו זמין")
+    await db.refresh(domain)
+    return domain
+
+
+@router.get("/{domain_id}/report", response_model=ScanDetail | None)
+async def latest_report(domain_id: UUID, db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "read"))):
+    """The latest full scan with its report, or null when the domain was never scanned."""
+    await _get(db, domain_id)
+    return (await db.execute(select(DomainScan).where(DomainScan.domain_id == domain_id)
+                             .order_by(DomainScan.started_at.desc()).limit(1))).scalars().first()
+
+
+@router.get("/{domain_id}/scans", response_model=List[ScanSummary])
+async def list_scans(domain_id: UUID, db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "read"))):
+    await _get(db, domain_id)
+    cols = (DomainScan.id, DomainScan.started_at, DomainScan.finished_at, DomainScan.duration_ms, DomainScan.trigger,
+            DomainScan.health, DomainScan.counts, DomainScan.error)
+    rows = (await db.execute(select(*cols).where(DomainScan.domain_id == domain_id)
+                             .order_by(DomainScan.started_at.desc()))).all()
+    return [ScanSummary.model_validate(dict(zip(r._fields, r))) for r in rows]
+
+
+@router.get("/{domain_id}/scans/{scan_id}", response_model=ScanDetail)
+async def get_scan(domain_id: UUID, scan_id: UUID, db: AsyncSession = Depends(get_db),
+                   _user=Depends(check_permission("domains", "read"))):
+    scan = await db.get(DomainScan, scan_id)
+    if not scan or scan.domain_id != domain_id:
+        raise HTTPException(status_code=404, detail="Scan not found")
+    return scan
+
+
+@router.get("/{domain_id}/changes", response_model=List[ChangeResponse])
+async def domain_changes(domain_id: UUID, limit: int = Query(300, ge=1, le=2000), db: AsyncSession = Depends(get_db),
+                         _user=Depends(check_permission("domains", "read"))):
+    await _get(db, domain_id)
+    rows = (await db.execute(select(DomainChange).where(DomainChange.domain_id == domain_id)
+                             .order_by(DomainChange.detected_at.desc()).limit(limit))).scalars().all()
+    return rows
+
+
+@router.get("/{domain_id}/notifications", response_model=List[NotificationLogResponse])
+async def domain_notifications(domain_id: UUID, db: AsyncSession = Depends(get_db),
+                               _user=Depends(check_permission("domains", "read"))):
+    await _get(db, domain_id)
+    rows = (await db.execute(select(DomainNotificationLog).where(DomainNotificationLog.domain_id == domain_id)
+                             .order_by(DomainNotificationLog.sent_at.desc()).limit(300))).scalars().all()
+    return rows
+
+
+@router.post("/{domain_id}/notify")
+async def notify_domain(domain_id: UUID, db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "write"))):
+    """Manually send the notification e-mail for a domain to all active recipients."""
+    domain = await _get(db, domain_id)
+    settings = await svc.get_settings(db)
+    try:
+        smtp = await resolve_smtp(db, settings)
+    except SmtpNotConfigured as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    emails = await svc.active_recipients(db)
+    if not emails:
+        raise HTTPException(status_code=400, detail="No active recipients")
+    body = render_template(settings.email_template if settings else None, domain=domain.url, expiry_type="Manual Notification",
+                           ssl_expiry=domain.ssl_expiry_date.strftime("%Y-%m-%d") if domain.ssl_expiry_date else None,
+                           domain_expiry=domain.domain_expiry_date.strftime("%Y-%m-%d") if domain.domain_expiry_date else None)
+    ok, err = await send_html(smtp, emails, f"Manual Domain Notification: {domain.url}", body)
+    for email in emails:
+        db.add(DomainNotificationLog(domain_id=domain.id, recipient_email=email, notification_type="manual",
+                                     status="sent" if ok else "failed"))
+    await db.commit()
+    if not ok:
+        raise HTTPException(status_code=502, detail=f"שליחת המייל נכשלה: {err}")
+    return {"message": "Notification sent", "success": True}
