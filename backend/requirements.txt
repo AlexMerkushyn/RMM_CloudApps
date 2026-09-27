@@ -38,3 +38,4 @@ defusedxml==0.7.1
 dnspython==2.8.0
 httpx==0.28.1
 tldextract==5.3.2
+duo_universal==2.3.1

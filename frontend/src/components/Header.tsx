@@ -1,4 +1,5 @@
 import React from 'react';
+import MfaDialog from './Mfa/MfaDialog';
 import { AppBar, Toolbar, Typography, Button, Box, Menu, MenuItem } from '@mui/material';
 import { Link, useLocation } from 'react-router-dom';
 import { GlobalSearch } from './GlobalSearch';
@@ -15,6 +16,7 @@ export const Header = () => {
     const location = useLocation();
     const { user, logout, logoutEverywhere } = useAuth();
     const [passwordOpen, setPasswordOpen] = React.useState(false);
+    const [mfaOpen, setMfaOpen] = React.useState(false);
     const { isModuleEnabled } = useSettings();
     const hasPortfolioRead = checkPermission(user, 'portfolio', 'read');
     const showSearch = location.pathname.startsWith('/portfolio') && !!user && isModuleEnabled('portfolio') && hasPortfolioRead;
@@ -202,10 +204,14 @@ export const Header = () => {
                                 <MenuItem onClick={handleClose} component={Link} to="/feedback">דיווחים והצעות</MenuItem>
                             )}
                             <MenuItem onClick={() => { handleClose(); setPasswordOpen(true); }}>שינוי סיסמה</MenuItem>
+                            <MenuItem onClick={() => { handleClose(); setMfaOpen(true); }}>
+                                אימות דו-שלבי{user?.mfa_enabled ? ' ✓' : ''}
+                            </MenuItem>
                             <MenuItem onClick={() => { handleClose(); logoutEverywhere(); }}>יציאה מכל המכשירים</MenuItem>
                             <MenuItem onClick={handleLogout}>יציאה</MenuItem>
                         </Menu>
                         <ChangePasswordDialog open={passwordOpen} onClose={() => setPasswordOpen(false)} />
+                        <MfaDialog open={mfaOpen} onClose={() => setMfaOpen(false)} />
                     </Box>
                 ) : (
                     <Button

@@ -14,7 +14,11 @@ from fastapi.routing import APIRoute  # noqa: E402
 from app import dependencies as D  # noqa: E402
 from app.main import app  # noqa: E402
 
-PUBLIC = {("POST", "/api/auth/token"), ("GET", "/")}
+# The MFA second step runs before a session exists; it is bound to the one-time mfa_token / Duo state
+# from a correct password (app/routers/mfa.py) and rate-limited.
+PUBLIC = {("POST", "/api/auth/token"), ("GET", "/"),
+          ("POST", "/api/auth/mfa/duo/callback"), ("POST", "/api/auth/mfa/duo/retry"),
+          ("POST", "/api/auth/mfa/email/send"), ("POST", "/api/auth/mfa/email/verify")}
 
 
 def _depends_on_user(dependant) -> bool:

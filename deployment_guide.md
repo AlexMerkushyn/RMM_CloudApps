@@ -220,3 +220,9 @@ sudo systemctl start servicedesk-api servicedesk-worker servicedesk-beat
 
 ## Мониторинг доменов: сетевые требования (с 2026-09-27)
 Серверу нужны исходящие соединения: DNS (53/udp+tcp, в том числе напрямую к авторитетным серверам и AXFR), WHOIS (43/tcp), HTTPS (443) к RDAP, crt.sh, Cert Spotter, HackerTarget, Shodan InternetDB и опциональным интеграциям (Cloudflare, VirusTotal и т.д.), SMTP (25/tcp) к почтовым серверам доменов. Для запросов к Spamhaus нужен собственный резолвер (systemd-resolved или unbound), а не публичный 8.8.8.8 — иначе Spamhaus отвечает «запрос отклонён». После обновления перезапустить **api, worker и beat** (новые задачи Celery). После смены `ENCRYPTION_KEY` заново ввести SMTP-пароль модуля и ключи интеграций.
+
+## Двухфакторный вход (Duo), с 2026-09-27
+- Нужен исходящий HTTPS к `api-*.duosecurity.com`. Пакет `duo_universal` ставится вместе с `requirements.txt`.
+- В Duo Admin Panel создаётся приложение **Web SDK**. Его Client ID, Client Secret и API hostname вводятся в портале: «ניהול משתמשים» → «אימות דו-שלבי (Duo)». Там же указывается «כתובת הפורטל» — HTTPS-адрес портала, например `https://getupway.com`. Duo возвращает браузер на `<адрес>/login/duo-callback`.
+- nginx: маршрут `/login/duo-callback` — это обычная страница SPA; он работает через тот же `try_files … /index.html`.
+- Без Redis вход с 2FA невозможен: сервис `redis` должен работать.

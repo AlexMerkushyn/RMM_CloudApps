@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, Integer, Boolean, Text
+from sqlalchemy import Column, String, Integer, Boolean, Text, LargeBinary
 from sqlalchemy.dialects.postgresql import JSONB
 from app.models.base import Base
 
@@ -19,6 +19,14 @@ class SystemSettings(Base):
 
     # Feedback reports (routers/feedback.py): comma-separated e-mails; empty = all active Creator users
     feedback_recipients = Column(Text, nullable=True)
+
+    # Duo two-factor login (Web SDK v4 / Universal Prompt); the secret is Fernet-encrypted
+    duo_enabled = Column(Boolean, default=False)
+    duo_client_id = Column(String(64), nullable=True)
+    duo_client_secret_enc = Column(LargeBinary, nullable=True)
+    duo_api_host = Column(String(255), nullable=True)
+    duo_username_field = Column(String(20), default="username")   # username | email: the name sent to Duo
+    portal_url = Column(String(255), nullable=True)               # base URL for the Duo redirect; empty = request Origin
 
     # Dynamic module settings
     module_settings = Column(JSONB, default=lambda: {

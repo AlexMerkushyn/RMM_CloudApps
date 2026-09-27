@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
@@ -7,12 +8,14 @@ from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.core import security, sessions
 from app.core.limiter import limiter
 from app.db.session import get_db
 from app.dependencies import client_ip, effective_permissions, get_current_user, get_token_payload, is_superuser
 from app.models.user import User
+from app.services import mfa_service as mfa
 from app.schemas.user_group import UserGroupResponse
 from app.utils.audit_logger import log_audit_event
 
@@ -22,6 +25,18 @@ router = APIRouter(tags=["auth"])
 class Token(BaseModel):
     access_token: str
     token_type: str
+
+
+class LoginResponse(BaseModel):
+    """A session token, or — for a user with two-factor login — what the second step needs."""
+    access_token: str | None = None
+    token_type: str | None = None
+    mfa_required: bool = False
+    mfa_token: str | None = None
+    duo_auth_url: str | None = None
+    duo_available: bool | None = None
+    duo_error: str | None = None
+    email_fallback: bool = False      # Creator only, and only while Duo is unreachable
 
 
 class UserRead(BaseModel):
@@ -34,6 +49,7 @@ class UserRead(BaseModel):
     is_active: bool
     force_password_change: bool
     is_superuser: bool = False
+    mfa_enabled: bool = False
     # Effective {permission_key: level} computed by the backend; the frontend only reads it
     permissions: dict[str, str] = {}
 
@@ -45,7 +61,44 @@ _INVALID = HTTPException(
 )
 
 
-@router.post("/auth/token", response_model=Token)
+async def issue_session(db: AsyncSession, user: User, request: Request, method: str | None = None) -> dict:
+    """Final step of every login: session token, last_login, audit (method: None | duo | email)."""
+    user.last_login = datetime.utcnow()
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="LOGIN", module="AUTH", status=200,
+                          ip_address=client_ip(request), details={"mfa": method} if method else None)
+    return {"access_token": security.create_user_token(user), "token_type": "bearer"}
+
+
+def redirect_base(cfg, request: Request) -> str | None:
+    """Where Duo sends the browser back: the configured portal URL, else the Origin of this request."""
+    if cfg.portal_url:
+        return cfg.portal_url.rstrip("/")
+    origin = request.headers.get("origin") or ""
+    return origin.rstrip("/") if re.match(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?$", origin) else None
+
+
+async def start_second_factor(db: AsyncSession, user: User, request: Request, cfg, purpose: str) -> LoginResponse:
+    """Creates the pending login and the Duo URL; when Duo is down, offers the e-mail code to Creator."""
+    base = redirect_base(cfg, request)
+    redirect_uri = f"{base}/login/duo-callback" if base else None
+    token = await mfa.create_pending(user, purpose, redirect_uri)
+    out = LoginResponse(mfa_required=True, mfa_token=token)
+    ok, err = await mfa.duo_health(cfg)
+    if ok and redirect_uri:
+        url, state = await mfa.duo_auth_url(cfg, user, redirect_uri)
+        await mfa.bind_state(token, state)
+        out.duo_auth_url, out.duo_available = url, True
+    else:
+        out.duo_available = False
+        out.duo_error = err if not ok else "כתובת הפורטל לא ידועה (הגדרות Duo → כתובת הפורטל)"
+        out.email_fallback = purpose == "login" and is_superuser(user) and not ok
+        await log_audit_event(user_id=user.id, user_name=user.username, action="MFA_DUO_UNAVAILABLE", module="AUTH",
+                              status=503, ip_address=client_ip(request), details={"error": out.duo_error})
+    return out
+
+
+@router.post("/auth/token", response_model=LoginResponse, response_model_exclude_none=True)
 @limiter.limit("5/minute")
 async def login_for_access_token(
     request: Request,
@@ -63,7 +116,7 @@ async def login_for_access_token(
             detail=f"החשבון ננעל זמנית בגלל ניסיונות כניסה כושלים. נסו שוב בעוד {max(locked_for // 60, 1)} דקות",
         )
 
-    result = await db.execute(select(User).where(func.lower(User.username) == username))
+    result = await db.execute(select(User).options(selectinload(User.group)).where(func.lower(User.username) == username))
     user = result.scalars().first()
 
     if not user or not security.verify_password(form_data.password, user.hashed_password):
@@ -80,10 +133,19 @@ async def login_for_access_token(
         raise _INVALID  # same answer as a wrong password: do not reveal which accounts exist
 
     await sessions.clear_failed_logins(username)
-    user.last_login = datetime.utcnow()
-    await db.commit()
-    await log_audit_event(user_id=user.id, user_name=user.username, action="LOGIN", module="AUTH", status=200, ip_address=ip)
-    return {"access_token": security.create_user_token(user), "token_type": "bearer"}
+    if user.mfa_enabled:
+        cfg = await mfa.load_duo(db)
+        if cfg.active:
+            await log_audit_event(user_id=user.id, user_name=user.username, action="LOGIN_PASSWORD_OK", module="AUTH",
+                                  status=200, ip_address=ip, details={"mfa": "pending"})
+            try:
+                return await start_second_factor(db, user, request, cfg, "login")
+            except mfa.MfaUnavailable as e:
+                raise HTTPException(status_code=503, detail=str(e))
+        # Duo switched off by Creator: two-factor cannot be asked, the password is enough (audited)
+        await log_audit_event(user_id=user.id, user_name=user.username, action="LOGIN_MFA_SKIPPED", module="AUTH",
+                              status=200, ip_address=ip, details={"reason": "duo_disabled"})
+    return await issue_session(db, user, request)
 
 
 @router.post("/auth/logout")

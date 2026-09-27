@@ -86,6 +86,7 @@ class UserOut(BaseModel):
     group: UserGroupResponse | None = None
     is_active: bool
     force_password_change: bool
+    mfa_enabled: bool = False
 
     class Config:
         from_attributes = True

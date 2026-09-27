@@ -11,6 +11,8 @@ import AddIcon from '@mui/icons-material/Add';
 import KeyIcon from '@mui/icons-material/Key';
 import LogoutIcon from '@mui/icons-material/Logout';
 import HistoryIcon from '@mui/icons-material/History';
+import SecurityIcon from '@mui/icons-material/Security';
+import DuoSettingsDialog from '../components/Mfa/DuoSettingsDialog';
 import { api, User, UserGroup } from '../api/client';
 import { useSnackbar } from 'notistack';
 import RbacManagementModal from '../components/RbacManagementModal';
@@ -55,6 +57,7 @@ export const UsersPage = () => {
     const canAudit = checkPermission(currentUser, 'users.audit', 'read');
 
     const [rbacOpen, setRbacOpen] = useState(false);
+    const [duoOpen, setDuoOpen] = useState(false);
     const [auditOpen, setAuditOpen] = useState(false);
     const [groups, setGroups] = useState<UserGroup[]>([]);
     const [formData, setFormData] = useState<FormState>(EMPTY_FORM);
@@ -179,6 +182,20 @@ export const UsersPage = () => {
 
     const editingSelf = !!editingUser && editingUser.id === currentUser?.id;
 
+    /** Creator only: turn a user's two-factor login on or off (users can turn it on for themselves, never off). */
+    const toggleMfa = async (u: User) => {
+        const next = !u.mfa_enabled;
+        if (!next && !window.confirm(`לבטל את האימות הדו-שלבי של ${u.username}? מעכשיו יספיק לו רק סיסמה.`)) return;
+        if (next && !window.confirm(`להפעיל אימות דו-שלבי (Duo) ל-${u.username}? ודא שהמשתמש קיים ב-Duo, אחרת לא יוכל להיכנס.`)) return;
+        try {
+            await api.setUserMfa(u.id, next);
+            setUsers(list => list.map(x => (x.id === u.id ? { ...x, mfa_enabled: next } : x)));
+            enqueueSnackbar(next ? 'האימות הדו-שלבי הופעל' : 'האימות הדו-שלבי בוטל', { variant: 'success' });
+        } catch (error) {
+            enqueueSnackbar(apiErrorText(error, 'שגיאה בעדכון'), { variant: 'error' });
+        }
+    };
+
     return (
         <React.Fragment>
             <Box display="flex" justifyContent="space-between" alignItems="center" mb={3} flexWrap="wrap" gap={1}>
@@ -191,6 +208,9 @@ export const UsersPage = () => {
                     )}
                     {canGroups && (
                         <Button variant="outlined" onClick={() => setRbacOpen(true)}>קבוצות והרשאות</Button>
+                    )}
+                    {isSuperuser && (
+                        <Button variant="outlined" startIcon={<SecurityIcon />} onClick={() => setDuoOpen(true)}>אימות דו-שלבי (Duo)</Button>
                     )}
                     {canWriteUsers && (
                         <Button variant="contained" startIcon={<AddIcon />} onClick={() => handleOpen()}>הוסף משתמש</Button>
@@ -208,6 +228,7 @@ export const UsersPage = () => {
                                 <TableCell>אימייל</TableCell>
                                 <TableCell>קבוצה</TableCell>
                                 <TableCell>סטטוס</TableCell>
+                                <TableCell>2FA</TableCell>
                                 <TableCell>פעולות</TableCell>
                             </TableRow>
                         </TableHead>
@@ -233,6 +254,17 @@ export const UsersPage = () => {
                                             />
                                             {u.force_password_change && <Chip label="סיסמה זמנית" color="warning" size="small" variant="outlined" />}
                                         </Box>
+                                    </TableCell>
+                                    <TableCell>
+                                        {isSuperuser ? (
+                                            <Tooltip title={u.mfa_enabled ? 'לחץ לביטול האימות הדו-שלבי' : 'לחץ להפעלת אימות דו-שלבי'}>
+                                                <Chip size="small" icon={<SecurityIcon />} clickable onClick={() => toggleMfa(u)}
+                                                    label={u.mfa_enabled ? 'Duo פעיל' : 'כבוי'} color={u.mfa_enabled ? 'success' : 'default'}
+                                                    variant={u.mfa_enabled ? 'filled' : 'outlined'} />
+                                            </Tooltip>
+                                        ) : (
+                                            <Chip size="small" label={u.mfa_enabled ? 'Duo פעיל' : 'כבוי'} color={u.mfa_enabled ? 'success' : 'default'} variant="outlined" />
+                                        )}
                                     </TableCell>
                                     <TableCell>
                                         {canManage(u) && (
@@ -382,6 +414,7 @@ export const UsersPage = () => {
                 </DialogActions>
             </Dialog>
 
+            {isSuperuser && <DuoSettingsDialog open={duoOpen} onClose={() => setDuoOpen(false)} />}
             {canGroups && (
                 <RbacManagementModal open={rbacOpen} onClose={() => { setRbacOpen(false); fetchGroups(); fetchUsers(); }} />
             )}

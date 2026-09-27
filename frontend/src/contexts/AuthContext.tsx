@@ -34,7 +34,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     useEffect(() => {
         const id = apiClient.interceptors.response.use(undefined, (error) => {
             const url: string = error?.config?.url || '';
-            if (error?.response?.status === 401 && localStorage.getItem('token') && !url.includes('/auth/token')) {
+            if (error?.response?.status === 401 && localStorage.getItem('token') && !url.includes('/auth/token') && !url.includes('/auth/mfa/')) {
                 clearSession();
                 navigateRef.current('/login', { replace: true });
             }

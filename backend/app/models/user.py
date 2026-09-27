@@ -20,4 +20,8 @@ class User(Base):
     group_id = Column(UUID(as_uuid=True), ForeignKey("user_groups.id"), nullable=False)
     # Bumped on password change/reset, deactivation and "log out everywhere": older JWTs (claim "ver") stop working
     token_version = Column(Integer, nullable=False, default=0, server_default="0")
+    # Two-factor login through Duo (app/services/mfa_service.py): off by default; the user may turn it on,
+    # only Creator may turn it off
+    mfa_enabled = Column(Boolean, nullable=False, default=False, server_default="false")
+    mfa_enabled_at = Column(DateTime, nullable=True)
     group = relationship("UserGroup", back_populates="users")

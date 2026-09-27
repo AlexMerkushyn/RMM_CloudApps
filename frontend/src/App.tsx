@@ -17,6 +17,7 @@ import { LoginPage } from './pages/LoginPage';
 import DomainsPage from './pages/DomainsPage';
 import DomainDetailPage from './pages/DomainDetailPage';
 import FeedbackPage from './pages/FeedbackPage';
+import DuoCallbackPage from './pages/DuoCallbackPage';
 import FeedbackButton from './components/Feedback/FeedbackButton';
 import { InternalKmsPage } from './pages/InternalKmsPage';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -60,6 +61,7 @@ function App() {
                   <Box mt={1}>
                     <Routes>
                       <Route path="/login" element={<LoginPage />} />
+                      <Route path="/login/duo-callback" element={<DuoCallbackPage />} />
                       <Route path="/" element={<HomeRedirect />} />
                       <Route path="/new-ticket" element={<RequireAuth permission="tickets.submit" module="open_ticket"><TicketSubmissionPage /></RequireAuth>} />
 

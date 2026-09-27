@@ -8,6 +8,7 @@ import type {
     DomainSettingsUpdate, IntegrationsListing, NotificationLog, ScanDetail, ScanSummary, SkippedDomain,
 } from '../types/domain';
 import type { FeedbackCreate, FeedbackReport, FeedbackSettings } from '../types/feedback';
+import type { DuoSettings, DuoSettingsUpdate, LoginResponse, MfaStatus } from '../types/mfa';
 
 // Interfaces
 export interface Token {
@@ -52,6 +53,8 @@ export interface User {
     force_password_change: boolean;
     /** Only on /auth/me: computed by the backend, read with checkPermission() */
     is_superuser?: boolean;
+    /** Two-factor login through Duo (only Creator can turn it off) */
+    mfa_enabled?: boolean;
     permissions?: Record<string, PermissionLevel>;
 }
 
@@ -503,10 +506,27 @@ export const api = {
         const formData = new URLSearchParams();
         formData.append('username', username);
         formData.append('password', password);
-        return client.post<Token>('/auth/token', formData, {
+        return client.post<LoginResponse>('/auth/token', formData, {
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
         }).then(r => r.data);
     },
+
+    // Two-factor (Duo); the first four run before a session exists
+    duoCallback: (state: string, duo_code: string) =>
+        client.post<LoginResponse & { enrolled?: boolean }>('/auth/mfa/duo/callback', { state, duo_code }).then(r => r.data),
+    duoRetry: (mfa_token: string) =>
+        client.post<LoginResponse>('/auth/mfa/duo/retry', { mfa_token }).then(r => r.data),
+    mfaEmailSend: (mfa_token: string) =>
+        client.post<{ sent_to: string; expires_in: number }>('/auth/mfa/email/send', { mfa_token }).then(r => r.data),
+    mfaEmailVerify: (mfa_token: string, code: string) =>
+        client.post<LoginResponse>('/auth/mfa/email/verify', { mfa_token, code }).then(r => r.data),
+    getMfaStatus: () => client.get<MfaStatus>('/auth/mfa/status').then(r => r.data),
+    mfaEnroll: () => client.post<LoginResponse>('/auth/mfa/enroll').then(r => r.data),
+    setUserMfa: (userId: string, enabled: boolean) =>
+        client.put<{ id: string; mfa_enabled: boolean }>(`/users/${userId}/mfa`, { enabled }).then(r => r.data),
+    getDuoSettings: () => client.get<DuoSettings>('/auth/duo/settings').then(r => r.data),
+    updateDuoSettings: (data: DuoSettingsUpdate) => client.put<DuoSettings>('/auth/duo/settings', data).then(r => r.data),
+    testDuo: () => client.post<{ ok: boolean; message: string }>('/auth/duo/test').then(r => r.data),
     getMe: () => client.get<User>('/auth/me').then(r => r.data),
 
     // Users (Admin)

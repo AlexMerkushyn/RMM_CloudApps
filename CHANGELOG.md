@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-27: Two-factor login with Cisco Duo
+Migration `a7d9f1b3c5e7` (`users.mfa_enabled`, `mfa_enabled_at`; `system_settings.duo_*`, `portal_url`). New dependency `duo_universal==2.3.1`. Deploy: `pip install -r requirements.txt`, `alembic upgrade head`, restart the API, `npm run build`. The server needs outbound HTTPS to `api-*.duosecurity.com`.
+
+- **Duo Web SDK v4 (Universal Prompt).**
+  - Creator enters the Client ID, the Client Secret (encrypted, never shown again) and the API hostname under "אימות דו-שלבי (Duo)" on the Users page, and can test the connection there.
+  - The same dialog sets the name sent to Duo (username or e-mail) and the portal URL used for the redirect back.
+- **Per user, off by default.**
+  - A user can turn two-factor on for themselves from the user menu; one successful Duo login is required first.
+  - Creator can turn it on or off for anyone from the 2FA column on the Users page. **Only Creator can turn it off.**
+- **Login:** after the password, the browser goes to Duo and returns to `/login/duo-callback`, where the session token is issued.
+  - The pending login is kept in Redis for 10 minutes and can be used once.
+  - A password change or logout-all between the two steps cancels it.
+  - Without Redis, two-factor login fails closed.
+- **When Duo is unreachable,** only Creator users can request a one-time 6-digit code by e-mail: valid 10 minutes, 5 attempts, a new code at most once a minute. Everyone else sees "Duo unavailable" with a retry button.
+- **When Creator switches Duo off,** accounts with two-factor on log in with the password alone. This is audited, and the settings dialog shows a warning.
+- **Audit events:** `LOGIN_PASSWORD_OK`, `LOGIN` with `details.mfa`, `MFA_DUO_FAILED`, `MFA_DUO_UNAVAILABLE`, `MFA_EMAIL_SENT`, `MFA_EMAIL_FAILED`, `MFA_ENABLE`, `MFA_DISABLE`, `DUO_SETTINGS`, `LOGIN_MFA_SKIPPED`.
+- **The login page is now in Hebrew** and shows the server's message, for example the lockout text, instead of a generic English error.
+- **Tests:** `backend/tests/test_mfa.py` (8). The four pre-session MFA routes are added to the `PUBLIC` list of `test_rbac_inventory.py` on purpose.
+
 ### 2026-09-27: Feedback — closing e-mail to the reporter; red-panda icon saved
 Migration `f6c8e0a2b4d5` (`feedback_reports.reporter_notified_at`, `reporter_notified_by`, `reporter_message`).
 

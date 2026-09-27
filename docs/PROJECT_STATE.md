@@ -141,6 +141,38 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - Frontend (`contexts/AuthContext.tsx`): токен в `localStorage['token']`; интерсептор 401 чистит сессию и уводит на `/login`; `logout` вызывает API; после смены пароля новый токен ставится через `applyToken`.
 - Токены старого формата (sub=username) после выката недействительны: всем нужно войти заново.
 
+### Двухфакторный вход (Duo), с 2026-09-27
+Код: `app/services/mfa_service.py`, `app/routers/mfa.py`, `start_second_factor` и `issue_session` в `routers/auth.py`. Используется Duo Web SDK v4 (Universal Prompt), библиотека `duo_universal`. Миграция `a7d9f1b3c5e7`.
+
+- **Кто и как включает:**
+  - флаг `users.mfa_enabled` у каждого пользователя, по умолчанию выключен;
+  - пользователь включает сам: меню → «אימות דו-שלבי» → «הפעל דרך Duo». Сначала он один раз проходит Duo (`POST /auth/mfa/enroll`, цель `enroll`), и только потом флаг ставится — так человек, которого нет в Duo, не заблокирует себя;
+  - Creator включает или выключает флаг любому: `PUT /users/{id}/mfa`, на странице пользователей это чип в колонке 2FA;
+  - **выключить 2FA может только Creator.** Все изменения пишутся в аудит (`MFA_ENABLE` / `MFA_DISABLE`).
+- **Настройки** (только Creator, «אימות דו-שלבי (Duo)» на странице пользователей; `GET/PUT /auth/duo/settings`, `POST /auth/duo/test`). Хранятся в `system_settings.duo_*`:
+  - `duo_client_id`, `duo_client_secret_enc` (Fernet), `duo_api_host`, `duo_enabled`;
+  - `duo_username_field`: что отправляется в Duo — логин или email;
+  - `portal_url`: база для `redirect_uri` = `<portal_url>/login/duo-callback`. Если пусто, берётся Origin запроса. ⚠ Duo ожидает HTTPS-адрес возврата, поэтому на production задавать `https://…`.
+- **Порядок входа:**
+  1. `POST /auth/token` проверяет пароль (лимиты и блокировка — как раньше).
+  2. Если у пользователя `mfa_enabled` и Duo включён, вместо токена возвращается `{mfa_required, mfa_token, duo_auth_url}`, а в аудит пишется `LOGIN_PASSWORD_OK`.
+  3. Браузер идёт в Duo, затем возвращается на `/login/duo-callback?state&duo_code` (`DuoCallbackPage`).
+  4. `POST /auth/mfa/duo/callback` обменивает код в Duo, проверяет `auth_result == allow` и выдаёт токен (`LOGIN` с `details.mfa = duo`).
+- **Незавершённый вход:**
+  - хранится в Redis: `mfa_pending:<token>` и `mfa_state:<state>`, 10 минут, одноразово;
+  - смена пароля, logout-all или деактивация между шагами отменяет его (проверяется `token_version`);
+  - **без Redis 2FA закрыта** (503), без проверки никого не пускает.
+- **Duo недоступен** (health check не прошёл):
+  - только пользователи Creator (`is_superuser`) могут запросить 6-значный код на email из своего профиля: `POST /auth/mfa/email/send`, затем `/verify`;
+  - код живёт 10 минут, 5 попыток, повторный запрос не раньше чем через 60 секунд; хранится только HMAC кода;
+  - если в этот момент Duo доступен, код не выдаётся;
+  - остальные пользователи видят «Duo недоступен, обратитесь к администратору» и кнопку «נסה שוב» (`/auth/mfa/duo/retry`);
+  - SMTP: `resolve_any_smtp` — системный, иначе SMTP модуля доменов.
+- **Duo выключен Creator-ом** (`duo_enabled=false`): пользователи с `mfa_enabled` входят по паролю. Это пишется в аудит (`LOGIN_MFA_SKIPPED`), а в настройках показывается предупреждение.
+- **Публичные маршруты** (до появления сессии, привязаны к одноразовому `mfa_token` или `state`, с лимитами): `/auth/mfa/duo/callback`, `/duo/retry`, `/email/send`, `/email/verify`. Они внесены в `PUBLIC` в `tests/test_rbac_inventory.py`.
+- ⚠ **Email Creator в профиле должен быть настоящим:** на этом хосте у пользователя `alex` стоит `alex@example.com`, и резервный код туда не дойдёт.
+- Тесты: `tests/test_mfa.py` (Duo и SMTP заменены заглушками, Redis настоящий).
+
 ### Пароли
 - Политика (`app/core/passwords.py`, дублирована подсказкой во frontend `utils/passwords.ts`): 10–128 символов, без пробелов по краям, не содержит имя пользователя, не из списка частых, минимум 4 разных символа. Применяется при создании, смене и сбросе.
 - **Свой пароль** меняет любой пользователь: `POST /api/users/change-password` (нужен старый пароль; ответ содержит новый токен, остальные сессии завершаются). В UI: меню пользователя → «שינוי סיסמה».
@@ -531,6 +563,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/domains` | DomainsPage (список) | RequireAuth |
 | `/domains/:id` | DomainDetailPage (отчёт по домену, вкладки) | RequireAuth |
 | `/feedback` | FeedbackPage (отчёты и предложения) | RequireAuth superuser |
+| `/login/duo-callback` | DuoCallbackPage (возврат из Duo: завершение входа или включения 2FA) | публичный |
 | `/internal-kms` | InternalKmsPage → KmsLayout | RequireAuth + флаг модуля |
 
 Header показывает пункты меню по правам и флагам модулей. GlobalSearch (поиск по KB) виден только на `/portfolio*`.
@@ -643,7 +676,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `f6c8e0a2b4d5` (feedback reporter notice, 2026-09-27). Аномалии:
+**Миграции:** одна линейная цепочка, head `a7d9f1b3c5e7` (Duo MFA, 2026-09-27). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;
@@ -669,7 +702,7 @@ Header показывает пункты меню по правам и флаг�
 3. ~~На production проверить `SECRET_KEY` и `ENCRYPTION_KEY`~~ — сделано при обновлении до v2.1.0 (2026-09-27, по словам владельца).
 4. IDOR: операции над device и link в топологии, KB reorder и связи между компаниями (права проверяются, но не принадлежность объекта компании).
 5. Удалить установленный RMM-агент с клиентской машины (см. §7).
-6. Опционально: хранить токен в httpOnly-cookie вместо `localStorage` (нужна CSRF-защита), 2FA для Creator.
+6. Опционально: хранить токен в httpOnly-cookie вместо `localStorage` (нужна CSRF-защита). 2FA через Duo сделана 2026-09-27 (§4), включается для каждого пользователя отдельно.
 
 ### P1: функциональные баги
 1. Поиск KMS не работает: нужен триггер для `kms_articles.search_vector` и backfill.
