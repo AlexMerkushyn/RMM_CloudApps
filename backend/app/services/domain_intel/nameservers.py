@@ -71,6 +71,7 @@ async def check_nameservers(resolver, domain: str) -> dict:
 
     # delegation at the parent zone
     parent = {"zone": _parent_zone(zone), "ns": [], "error": None}
+    parent_ds: list[str] | None = None
     try:
         pns = await resolve(resolver, parent["zone"], "NS")
         if pns.values:
@@ -84,12 +85,19 @@ async def check_nameservers(resolver, domain: str) -> dict:
                             if rr.rdtype == dns.rdatatype.NS and rr.name.to_text().rstrip(".").lower() == zone:
                                 found |= {r.target.to_text().rstrip(".").lower() for r in rr}
                     parent["ns"] = sorted(found)
+                # DS lives in the parent zone; asked directly because some local resolvers
+                # (systemd-resolved) answer DS queries with SERVFAIL
+                ds_resp = await _query(pip[0], zone, "DS")
+                if ds_resp is not None:
+                    parent_ds = [r.to_text() for rr in ds_resp.answer if rr.rdtype == dns.rdatatype.DS for r in rr]
     except Exception as e:
         parent["error"] = short_error(e)
 
     # DNSSEC
     dnssec = {"ds": [], "dnskey": 0, "signed": False, "valid": None, "error": None}
     ds = await resolve(resolver, zone, "DS")
+    if parent_ds is not None and not ds.values:
+        ds.values = parent_ds
     dnssec["ds"] = ds.values
     auth_ip = next((s["ip"] for s in servers if s["authoritative"]), None)
     if auth_ip:
@@ -104,10 +112,17 @@ async def check_nameservers(resolver, domain: str) -> dict:
             if keys is not None:
                 dnssec["dnskey"] = len(keys)
                 dnssec["signed"] = True
+                name = dns.name.from_text(zone)
                 try:
-                    name = dns.name.from_text(zone)
                     dns.dnssec.validate(keys, sigs, {name: keys})
-                    ok = True
+                    sig_ok = True
+                except Exception as e:
+                    # dnspython needs a newer `cryptography` for signature checks: unknown, not invalid
+                    sig_ok = None if "requires" in str(e) else False
+                    if sig_ok is False:
+                        dnssec["error"] = short_error(e)
+                try:
+                    ok = sig_ok is not False
                     if ds.values:
                         ok = False
                         for key in keys:
@@ -118,7 +133,12 @@ async def check_nameservers(resolver, domain: str) -> dict:
                                             ok = True
                                     except Exception:
                                         pass
-                    dnssec["valid"] = ok
+                    if not ds.values:
+                        dnssec["valid"] = None       # no DS at the parent: DNSSEC is not in effect
+                    else:
+                        dnssec["valid"] = ok
+                        if not ok and not dnssec["error"]:
+                            dnssec["error"] = "רשומת ה-DS אצל הרשם לא תואמת למפתח (DNSKEY) באזור"
                 except Exception as e:
                     dnssec["valid"] = False
                     dnssec["error"] = short_error(e)

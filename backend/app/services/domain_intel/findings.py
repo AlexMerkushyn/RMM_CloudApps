@@ -104,8 +104,16 @@ def _nameservers(r: dict, f: Findings):
     dead = [s for s in servers if not s["responds"]]
     lame = [s for s in servers if s["responds"] and not s["authoritative"]]
     if dead:
-        f.add("ns.dead", "fail", "nameservers", f"{len(dead)} משרתי השמות לא עונים",
-              ", ".join(f"{s['name']} ({s['ip']})" for s in dead), "יש להסיר את השרת מהאזור ומהמרשם או לתקן אותו.")
+        alive = {s["name"] for s in servers if s["responds"]}
+        dead_names = {s["name"] for s in dead} - alive
+        partial = [s for s in dead if s["name"] in alive]
+        if dead_names:
+            f.add("ns.dead", "fail", "nameservers", f"{len(dead_names)} משרתי השמות לא עונים",
+                  ", ".join(sorted(dead_names)), "יש להסיר את השרת מהאזור ומהמרשם או לתקן אותו.")
+        if partial:
+            f.add("ns.dead_address", "warn", "nameservers", "חלק מכתובות ה-IP של שרת שמות לא עונות",
+                  ", ".join(f"{s['name']} ({s['ip']})" for s in partial),
+                  "השרת זמין בכתובות אחרות, אך שאילתות לכתובת הזו נכשלות — יש לבדוק מול ספק ה-DNS.")
     if lame:
         f.add("ns.lame", "fail", "nameservers", "שרת שמות לא מוסמך לאזור (lame delegation)",
               ", ".join(f"{s['name']} ({s['ip']})" for s in lame), "השרת רשום כשרת שמות אך אינו מחזיק את האזור.")
@@ -126,14 +134,14 @@ def _nameservers(r: dict, f: Findings):
     if not (dead or lame) and len(names) >= 2:
         f.add("ns.ok", "ok", "nameservers", f"{len(names)} שרתי שמות עונים ומוסמכים")
     d = ns.get("dnssec") or {}
-    if d.get("signed") and d.get("valid") is False:
+    if d.get("signed") and d.get("ds") and d.get("valid") is False:
         f.add("dnssec.invalid", "fail", "nameservers", "DNSSEC מוגדר אך אינו תקין", d.get("error") or "רשומת DS לא תואמת למפתח",
               "חתימה שגויה גורמת לכשל רזולוציה אצל שרתים מאמתים. יש לתקן או להסיר את רשומת ה-DS.")
     elif d.get("signed") and not d.get("ds"):
         f.add("dnssec.no_ds", "warn", "nameservers", "האזור חתום אך אין רשומת DS אצל הרשם", "",
               "יש להוסיף את רשומת ה-DS אצל הרשם כדי ש-DNSSEC יופעל בפועל.")
     elif d.get("signed") and d.get("valid"):
-        f.add("dnssec.ok", "ok", "nameservers", "DNSSEC פעיל ותקין")
+        f.add("dnssec.ok", "ok", "nameservers", "DNSSEC פעיל ותקין (רשומת DS תואמת למפתח)")
     else:
         f.add("dnssec.off", "info", "nameservers", "DNSSEC לא מופעל", "", "מומלץ להפעיל DNSSEC (ב-Cloudflare — בלחיצה אחת).")
 

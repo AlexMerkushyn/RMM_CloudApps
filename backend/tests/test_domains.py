@@ -437,3 +437,13 @@ def test_apply_quick_unsupported_tld_and_privacy_proxy():
     svc.apply_quick(d, {"registration": {"registrar": "GoDaddy", "expires": "2027-01-01T00:00:00", "registrant_redacted": True,
                                          "registrant": {"name": "Registration Private", "organization": "Domains By Proxy, LLC"}}}, now)
     assert d.registrant_name == "מוסתר (שירות פרטיות)" and d.registrar_name == "GoDaddy"
+
+
+def test_findings_nameserver_partial_outage_and_dnssec_without_ds():
+    ns = {**_report()["nameservers"]}
+    ns["servers"] = ns["servers"] + [{"name": "ns2.x", "ip": "9.9.9.9", "responds": False, "authoritative": False,
+                                      "serial": None, "recursion": False}]
+    ns["dnssec"] = {"signed": True, "ds": [], "valid": None, "dnskey": 2}
+    f = _by_id(_report(nameservers=ns))
+    assert "ns.dead" not in f and f["ns.dead_address"].severity == "warn"
+    assert f["dnssec.no_ds"].severity == "warn" and "dnssec.invalid" not in f

@@ -36,7 +36,13 @@ Migration `d4a6c8e0f2b1` (tables `domain_scans`, `domain_changes`, `domain_integ
   - `.xls` was accepted but could not be read, and a header-less Excel file lost its first row (M11);
   - the domain name was not HTML-escaped in e-mails (M12).
 - Celery tasks of the module are bound to `celery_app`: a `shared_task` queued from the API went to Celery's default broker, not Redis.
-- Tests: `backend/tests/test_domains.py` (32), `frontend/e2e/domains.e2e.cjs` (16 checks).
+- Tests: `backend/tests/test_domains.py` (34), `frontend/e2e/domains.e2e.cjs` (16 checks).
+- After the first scan of all 44 domains:
+  - DS records are read directly from the parent zone's server, because systemd-resolved answered DS queries with SERVFAIL and every signed zone looked unsigned;
+  - a signed zone without DS at the registrar is now a warning ("DS missing"), not "DNSSEC invalid"; dnspython's signature check needs a newer `cryptography`, so it is reported as unknown and trust is decided by matching DS to the KSK;
+  - an NS name with one dead address among several working ones is a warning, not a failure;
+  - privacy-proxy owners ("Registration Private") are shown as hidden;
+  - a TLD without public registry data (`.gr`) is no longer a check error.
 
 ### 2026-09-27: Domain monitoring analysis
 - Added `docs/DOMAIN_EVALUATION.md`: review of the domain tracking module (13 bugs, M1–M13, verified on the 44 live domains), what DNS/WHOIS/RDAP/crt.sh data is actually obtainable, and the plan to keep the tables and API while rewriting the check engine and adding a per-domain page. No code changed yet.
