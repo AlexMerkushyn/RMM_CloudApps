@@ -209,9 +209,16 @@ def _tls(r: dict, f: Findings):
         days = cert.get("days_left")
         if status != "valid":
             sev = "fail" if is_primary or status == "expired" else "warn"
-            f.add(f"tls.{status}", sev, "web", f"{host}: תעודת SSL {TLS_STATUS_HE.get(status, status)}",
-                  f"מנפיק: {cert.get('issuer') or '—'}; בתוקף עד {_date(cert.get('not_after'))}",
-                  "יש להתקין תעודה תקפה ומלאה (כולל תעודות ביניים) שמתאימה לשם.")
+            detail = f"מנפיק: {cert.get('issuer') or '—'}; בתוקף עד {_date(cert.get('not_after'))}"
+            advice = "יש להתקין תעודה תקפה ומלאה (כולל תעודות ביניים) שמתאימה לשם."
+            if status == "hostname_mismatch":
+                names = cert.get("sans") or ([cert["subject"]] if cert.get("subject") else [])
+                detail = (f"השם {host} לא מופיע בתעודה. התעודה (של {cert.get('subject') or '—'}) מכסה: "
+                          f"{', '.join(names[:12])}{' ...' if len(names) > 12 else ''}. {detail}")
+                advice = (f"השרת בכתובת {host} מחזיר תעודה של שם אחר, והדפדפן יציג אזהרה. יש להוסיף את {host} "
+                          "לתעודה (בחידוש הבא) או להתקין עליו תעודה נפרדת (למשל Let's Encrypt), "
+                          "או להפנות את השם לשרת אחר אם הוא לא אמור לשמש כאתר.")
+            f.add(f"tls.{status}", sev, "web", f"{host}: תעודת SSL {TLS_STATUS_HE.get(status, status)}", detail, advice)
         elif days is not None and days <= 7:
             f.add("tls.expiring", "fail", "web", f"{host}: תעודת SSL תפוג בעוד {days} ימים",
                   f"מנפיק: {cert.get('issuer')}", "יש לחדש את התעודה. בתעודות Let's Encrypt — לבדוק את החידוש האוטומטי.")

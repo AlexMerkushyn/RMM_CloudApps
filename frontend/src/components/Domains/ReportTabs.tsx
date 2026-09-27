@@ -457,11 +457,19 @@ export const WebTab: React.FC<{ report: ScanReport }> = ({ report }) => (
                                     <TableCell>{t.cert ? <ExpiryCell date={t.cert.not_after} bad={t.status === 'expired'} /> : '—'}</TableCell>
                                     <TableCell>{t.cert?.issuer || '—'}</TableCell>
                                     <TableCell>
-                                        {t.cert && (
+                                        {t.cert && (<>
                                             <Typography variant="caption" component="div">
-                                                {t.protocol} · {t.cert.key}{t.cert.key_bits ? ` ${t.cert.key_bits}` : ''} · {t.cert.signature_hash} · {t.cert.sans.length} שמות בתעודה
+                                                {t.protocol} · {t.cert.key}{t.cert.key_bits ? ` ${t.cert.key_bits}` : ''} · {t.cert.signature_hash} ·{' '}
+                                                <Tooltip title={<span dir="ltr">{t.cert.sans.join(', ')}</span>}>
+                                                    <u style={{ cursor: 'help' }}>{t.cert.sans.length} שמות בתעודה</u>
+                                                </Tooltip>
                                             </Typography>
-                                        )}
+                                            {t.status === 'hostname_mismatch' && (
+                                                <Typography variant="caption" color="error" component="div">
+                                                    התעודה שייכת ל-<Ltr mono>{t.cert.subject}</Ltr> ואינה כוללת את <Ltr mono>{t.host}</Ltr>
+                                                </Typography>
+                                            )}
+                                        </>)}
                                         {t.versions && (
                                             <Box sx={{ display: 'flex', gap: 0.5, mt: 0.5 }}>
                                                 {Object.entries(t.versions).map(([v, on]) => (

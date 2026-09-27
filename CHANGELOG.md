@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-27: Domain monitoring — clearer "certificate does not match the name"
+- The `tls.hostname_mismatch` finding now lists the names the certificate covers, its owner name (CN), and which name is missing.
+- The advice now suggests what to do: add the name to the certificate, install a separate one, or point the name elsewhere.
+- The SSL tab shows the certificate's names on hover and marks a mismatch explicitly.
+- Found on `mailee.co.il`: its root name returns the mail server certificate `webmail.mailee.co.il`, which does not include `mailee.co.il`.
+
 ### 2026-09-27: Tabs no longer jump on hover (whole app)
 - The global `button` / `button:hover` / `button:focus` rules in `frontend/src/index.css` hit every MUI component, because MUI renders `<button>` too. On hover a tab was filled blue with unreadable text and shifted 1px (`translateY`); after a click it kept a 2px focus outline.
 - The rules now apply only to plain buttons (`button:not(.MuiButtonBase-root)`). MUI components use their own theme styles, so the intended 1px lift of `MuiButton` from `theme/index.ts` stays.

@@ -474,3 +474,11 @@ def test_build_workbook_with_report_and_formula_guard():
     cell = wb["רשומות DNS"]["D2"]
     assert cell.value == '=HYPERLINK("x")' and cell.data_type == "s"
     assert wb["ממצאים"].max_row > 1 and wb["שמות DNS"]["B2"].value == "www.example.co.il"
+
+
+def test_findings_hostname_mismatch_lists_covered_names():
+    tls = [{"host": "example.co.il", "status": "hostname_mismatch",
+            "cert": {"issuer": "CA", "subject": "mail.example.co.il", "not_after": "2027-01-01T00:00:00", "days_left": 90,
+                     "sans": ["mail.example.co.il", "autodiscover.example.co.il"]}}]
+    f = _by_id(_report(primary_host="example.co.il", tls=tls))["tls.hostname_mismatch"]
+    assert f.severity == "fail" and "mail.example.co.il, autodiscover.example.co.il" in f.detail and "example.co.il" in f.advice
