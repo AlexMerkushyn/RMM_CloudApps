@@ -40,6 +40,20 @@ const NamesInput: React.FC<{ value: string[]; onChange: (v: string[]) => void; l
         renderInput={p => <TextField {...p} label={label} helperText={helper || 'Enter אחרי כל שם'} inputProps={{ ...p.inputProps, dir: 'ltr' }} />} />
 );
 
+/** Can this browser open https://<host>/ ? (no-cors: any answer counts; a closed port 443 or an untrusted certificate fails) */
+async function httpsReachable(host: string): Promise<boolean> {
+    const ctrl = new AbortController();
+    const t = window.setTimeout(() => ctrl.abort(), 7000);
+    try {
+        await fetch(`https://${host}/favicon.ico?reach=${Date.now()}`, { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
+        return true;
+    } catch {
+        return false;
+    } finally {
+        window.clearTimeout(t);
+    }
+}
+
 /** Creator: SSL of the portal's own site — certificates (Let's Encrypt, upload, self-signed), HTTPS settings, history. */
 export default function SslPage() {
     const { enqueueSnackbar } = useSnackbar();
@@ -66,6 +80,15 @@ export default function SslPage() {
 
     useEffect(() => { load(); }, [load]);
 
+    // opened at the address of a pending risky change: the page loaded, so the change works — confirm it
+    useEffect(() => {
+        if (!status?.pending) return;
+        api.confirmTls().then(() => {
+            enqueueSnackbar('השינוי אושר — האתר נגיש בכתובת הזו', { variant: 'success' });
+            setStatus(st => (st ? { ...st, pending: null } : st));
+        }).catch(() => undefined);
+    }, [status?.pending, enqueueSnackbar]);
+
     // poll while a Let's Encrypt request runs
     const pending = certs.some(c => c.status === 'pending');
     useEffect(() => {
@@ -87,13 +110,33 @@ export default function SslPage() {
         if (form.https && form.hsts && !window.confirm('HSTS גורם לדפדפנים לסרב ל-HTTP לשנה שלמה. להמשיך?')) return;
         if (!status?.helper.managed && !window.confirm('זו ההחלה הראשונה: הפורטל ייקח לניהולו את קובץ ה-nginx של האתר (גיבוי של הקובץ הקודם נשמר). להמשיך?')) return;
         setApplying(true);
+        const host = window.location.host;
+        const payload = { ...form, active_cert_id: form.active_cert_id || null };
         try {
-            await api.applyTlsSettings({ ...form, active_cert_id: form.active_cert_id || null });
-            enqueueSnackbar('ההגדרות הוחלו על האתר', { variant: 'success' });
-            if (form.https && window.location.protocol === 'http:' && form.redirect) {
-                enqueueSnackbar('האתר עבר ל-HTTPS — מעביר...', { variant: 'info' });
-                window.setTimeout(() => window.location.assign(window.location.href.replace(/^http:/, 'https:')), 1500);
+            const forcing = form.https && (form.redirect || form.hsts);
+            if (forcing) {
+                // HTTPS first without forcing it, then check from this browser before sending everybody there
+                if (!status?.helper.applied?.https || status.helper.applied.cert_id !== payload.active_cert_id) {
+                    const step = await api.applyTlsSettings({ ...payload, redirect: false, hsts: false });
+                    if (step.pending_confirm) await api.confirmTls();   // HTTP keeps working, nothing to confirm
+                }
+                if (!(await httpsReachable(host))) {
+                    enqueueSnackbar(`HTTPS הופעל, אבל הדפדפן לא מצליח לפתוח את https://${host} — ההפניה לא הופעלה. `
+                        + 'בדרך כלל פורט 443 לא מועבר לשרת בחומת האש / בנתב, או שהתעודה לא מתאימה לכתובת הזו.', { variant: 'warning', autoHideDuration: 15000 });
+                    load();
+                    return;
+                }
             }
+            const r = await api.applyTlsSettings(payload);
+            enqueueSnackbar('ההגדרות הוחלו על האתר', { variant: 'success' });
+            const target = form.https && form.redirect ? `https://${host}/ssl`
+                : !form.https && window.location.protocol === 'https:' ? `http://${host}/ssl` : null;
+            if (r.pending_confirm && target && !window.location.href.startsWith(target.replace('/ssl', ''))) {
+                enqueueSnackbar(`עובר ל-${target}. אם הדף לא נטען — ההגדרות הקודמות יחזרו אוטומטית תוך ${Math.round((r.confirm_seconds || 180) / 60)} דקות.`, { variant: 'info' });
+                window.setTimeout(() => window.location.assign(target), 1500);
+                return;
+            }
+            if (r.pending_confirm) await api.confirmTls();
             load();
         } catch (err) {
             enqueueSnackbar(apiErrorText(err, 'החלת ההגדרות נכשלה'), { variant: 'error' });
@@ -126,6 +169,11 @@ export default function SslPage() {
                 <Button startIcon={<RefreshIcon />} onClick={load}>רענן</Button>
             </Box>
 
+            {status.pending && (
+                <Alert severity="warning" sx={{ mb: 2 }} action={<Button color="inherit" onClick={() => api.confirmTls().then(load)}>אשר</Button>}>
+                    שינוי בהגדרות ה-HTTPS ממתין לאישור. אם לא יאושר עד {fmtTime(status.pending.deadline + 'Z')}, ההגדרות הקודמות יחזרו אוטומטית.
+                </Alert>
+            )}
             {!helper.installed || !helper.ok ? (
                 <Alert severity="error" sx={{ mb: 2 }}>
                     רכיב הניהול של nginx אינו זמין: {helper.error}

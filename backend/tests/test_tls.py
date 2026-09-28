@@ -115,7 +115,7 @@ def test_helper_render(monkeypatch):
     http = h.render(CFG, {"https": False, "redirect": True, "hsts": False, "server_names": ["portal.example.com"], "cert_id": None})
     assert "listen 443" not in http and "/.well-known/acme-challenge/" in http and "proxy_pass http://localhost:8000" in http
     https = h.render(CFG, {"https": True, "redirect": True, "hsts": True, "server_names": ["portal.example.com"], "cert_id": "x"})
-    assert "return 301 https://$host$request_uri" in https and "listen 443 ssl http2;" in https
+    assert "return 308 https://$host$request_uri" in https and "listen 443 ssl http2;" in https
     assert "Strict-Transport-Security" in https and "ssl_certificate /etc/servicedesk/tls/fullchain.pem" in https
     # the ACME location stays reachable over HTTP even with the redirect
     http_block = https.split("server {")[1]
@@ -152,7 +152,7 @@ async def _setup():
             db.add(u)
             users[name] = u
         row = (await db.execute(select(SystemSettings).order_by(SystemSettings.id).limit(1))).scalars().first()
-        saved = {k: getattr(row, k) for k in ("tls_https", "tls_redirect", "tls_hsts", "tls_server_names", "tls_active_cert_id", "tls_applied_at")} if row else None
+        saved = {k: getattr(row, k) for k in ("tls_https", "tls_redirect", "tls_hsts", "tls_server_names", "tls_active_cert_id", "tls_applied_at", "tls_pending")} if row else None
         await db.commit()
         return {k: security.create_user_token(u) for k, u in users.items()}, saved
 
@@ -185,9 +185,13 @@ def ctx(app_client):
     app_client.portal.call(_cleanup, saved)
 
 
+class _Calls(list):
+    reverts: list
+
+
 @pytest.fixture
 def fake_helper(monkeypatch):
-    calls = []
+    calls = _Calls()
 
     async def helper(command, request=None):
         calls.append((command, request))
@@ -197,6 +201,11 @@ def fake_helper(monkeypatch):
         return {"ok": False, "error": "test"}
     monkeypatch.setattr(tls, "helper", helper)
     monkeypatch.setattr(tls, "live_check", live)
+    from app.tasks import tls_tasks
+    reverts = []
+    # never queue a real revert: the worker would re-apply nginx on this host
+    monkeypatch.setattr(tls_tasks, "queue_revert", lambda token, seconds: reverts.append((token, seconds)))
+    calls.reverts = reverts
     return calls
 
 
@@ -259,3 +268,45 @@ def test_tls_api_letsencrypt_validation(ctx, fake_helper, monkeypatch):
     assert le["status"] == "pending" and le["acme_staging"] and queued == [(le["id"], False)]
     assert client.post(f"/api/tls/certificates/{le['id']}/renew", headers=h["c"]).status_code == 400   # already pending
     assert client.post("/api/tls/certificates/letsencrypt", headers=h["a"], json={**base, "domains": ["x.example.com"]}).status_code == 403
+
+
+async def _revert(token):
+    from app.routers.tls import revert_pending
+    async with AsyncSessionLocal() as db:
+        ok = await revert_pending(db, token)
+        await db.commit()
+        return ok
+
+
+def test_risky_change_needs_confirmation_or_reverts(ctx, fake_helper):
+    client, h = ctx
+    cert = client.post("/api/tls/certificates/self-signed", headers=h["c"],
+                       json={"name": PREFIX + " watchdog", "domains": ["portal.example.com"], "days": 30}).json()
+    base = {"server_names": ["portal.example.com"]}
+    client.put("/api/tls/settings", headers=h["c"], json={**base, "https": False})
+    client.post("/api/tls/confirm", headers=h["c"])
+
+    # turning HTTPS + redirect on is risky: it waits for confirmation and a revert is queued
+    r = client.put("/api/tls/settings", headers=h["c"], json={**base, "https": True, "redirect": True, "active_cert_id": cert["id"]})
+    assert r.status_code == 200 and r.json()["pending_confirm"] is True and r.json()["confirm_seconds"] == 180
+    token, seconds = fake_helper.reverts[-1]
+    assert seconds == 180 and client.get("/api/tls/status", headers=h["c"]).json()["pending"]["deadline"]
+    # not confirmed: the revert restores the previous (HTTPS off) settings through the helper
+    assert client.portal.call(_revert, token) is True
+    cmd, req = fake_helper[-1]
+    assert cmd == "apply" and req["https"] is False
+    st = client.get("/api/tls/status", headers=h["c"]).json()
+    assert st["settings"]["https"] is False and st["pending"] is None
+    assert any("לא אושר" in (e["message"] or "") for e in client.get("/api/tls/events", headers=h["c"]).json())
+
+    # confirmed: a later revert with the old token does nothing
+    client.put("/api/tls/settings", headers=h["c"], json={**base, "https": True, "redirect": True, "active_cert_id": cert["id"]})
+    token2, _ = fake_helper.reverts[-1]
+    assert client.post("/api/tls/confirm", headers=h["c"]).json()["pending"] is False
+    assert client.portal.call(_revert, token2) is False
+    assert client.get("/api/tls/status", headers=h["c"]).json()["settings"]["https"] is True
+    # a harmless change (names only, redirect unchanged) needs no confirmation
+    r = client.put("/api/tls/settings", headers=h["c"], json={**base, "https": True, "redirect": True, "active_cert_id": cert["id"]})
+    assert r.json()["pending_confirm"] is False
+    client.put("/api/tls/settings", headers=h["c"], json={**base, "https": False})
+    client.post("/api/tls/confirm", headers=h["c"])

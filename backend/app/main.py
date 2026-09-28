@@ -55,7 +55,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response: Response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        # HSTS is sent by nginx only when enabled in ניהול → SSL (routers/tls.py): a fixed header here pinned
+        # browsers to HTTPS for a year even when HTTPS was off or not reachable from outside
         # Content Security Policy (CSP)
         csp = (
             "default-src 'self'; "

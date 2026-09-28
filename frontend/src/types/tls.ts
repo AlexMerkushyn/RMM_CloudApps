@@ -36,6 +36,7 @@ export interface TlsSettings {
 export interface TlsStatus {
     helper: { installed: boolean; ok: boolean; managed: boolean; error: string | null; unmanaged_https?: boolean; applied: Partial<TlsSettings> & { applied_at?: string; cert_id?: string | null } };
     settings: TlsSettings;
+    pending: { deadline: string } | null;
     active: TlsCertificate | null;
     live: {
         ok: boolean; error?: string; protocol?: string; trusted?: boolean;

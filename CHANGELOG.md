@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-28: Portal SSL — no more lock-out when HTTPS is not reachable
+Incident: the owner issued a Let's Encrypt certificate for getupway.com and turned on the HTTP→HTTPS redirect. The router forwards only port 80 to this host, so browsers outside could not open HTTPS and the site "hung"; the login POST of an already open page also broke, because a 301 turns it into a GET. Access was restored by keeping HTTPS on without the redirect. Migration `c9f1b3d5e7a9` (`system_settings.tls_pending`); re-run `sudo bash scripts/install_tls_helper.sh` on every server.
+
+- **Confirm or revert:** a risky change (HTTPS on/off, redirect or HSTS on) is reverted automatically after 3 minutes unless the SSL page confirms it from the new address (`POST /api/tls/confirm`, Celery task `tls_revert_unconfirmed`). A banner shows a pending change.
+- **Browser check first:** to force HTTPS, the page first turns HTTPS on without the redirect, then checks from the user's own browser that `https://<host>` opens. Only then does it turn the redirect on; otherwise it explains that port 443 or the certificate is the problem.
+- **Redirect code:** the HTTP→HTTPS redirect is now `308`, which keeps the request method.
+- **HSTS:** the API no longer sends a fixed one-year `Strict-Transport-Security` header. HSTS comes only from nginx, and only when it is enabled in the SSL settings.
+
 ### 2026-09-28: SSL certificate management of the portal's own site (Let's Encrypt, upload, self-signed)
 Migration `b8e0a2c4d6f8` (`tls_certificates`, `tls_events`, `system_settings.tls_*`). New deps: `certbot==5.8.0` and `certbot-dns-cloudflare==5.8.0`.
 **One-time root step on each server:** `sudo bash scripts/install_tls_helper.sh`. Then `pip install -r requirements.txt`, `alembic upgrade head`, restart api / worker / beat (new tasks `tls_issue` and `tls_renew_daily`), and `npm run build`.

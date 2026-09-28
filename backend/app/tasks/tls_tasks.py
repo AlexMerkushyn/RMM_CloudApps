@@ -110,6 +110,23 @@ async def _warn(db, c):
     await send_html(smtp, to, f"SSL של הפורטל פג בעוד {days} ימים", body, [panda] if panda else [])
 
 
+async def _revert(token: str):
+    from app.db.session import AsyncSessionLocal
+    from app.routers.tls import revert_pending
+    async with AsyncSessionLocal() as db:
+        if await revert_pending(db, token):
+            log.warning("portal TLS change was not confirmed in time: previous settings restored")
+
+
+@celery_app.task(name="tls_revert_unconfirmed")
+def tls_revert_unconfirmed(token: str):
+    run_async(_revert(token))
+
+
+def queue_revert(token: str, seconds: int):
+    tls_revert_unconfirmed.apply_async((token,), countdown=seconds)
+
+
 @celery_app.task(name="tls_issue")
 def tls_issue(cert_id: str, force: bool = False):
     run_async(_issue(cert_id, force))

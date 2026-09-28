@@ -3,7 +3,8 @@ SSL of the portal's own site — Creator only (docs/PROJECT_STATE.md §5.14).
 Upload (PEM/DER/PFX), self-signed, Let's Encrypt (HTTP-01 / DNS-01 Cloudflare, Celery), activation through
 the root helper, HTTP→HTTPS redirect, HSTS, live check, history.
 """
-from datetime import datetime
+import secrets
+from datetime import datetime, timedelta
 from typing import List, Optional
 from uuid import UUID
 
@@ -22,6 +23,7 @@ from app.services import tls_service as tls
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/tls", tags=["tls"])
+CONFIRM_SECONDS = 180
 
 
 class CertOut(BaseModel):
@@ -144,6 +146,7 @@ async def status(db: AsyncSession = Depends(get_db), _user=Depends(require_super
                    "error": helper.get("error"), "applied": applied, "unmanaged_https": unmanaged_https},
         "settings": {"https": bool(s.tls_https), "redirect": s.tls_redirect is not False, "hsts": bool(s.tls_hsts),
                      "server_names": names, "active_cert_id": s.tls_active_cert_id, "applied_at": s.tls_applied_at},
+        "pending": {"deadline": s.tls_pending["deadline"]} if s.tls_pending else None,
         "active": _out(active, s.tls_active_cert_id).model_dump() if active else None,
         "live": live,
     }
@@ -352,9 +355,15 @@ async def update_settings(body: SettingsIn, request: Request, db: AsyncSession =
         if missing:
             _bad(f"התעודה לא כוללת את השמות: {', '.join(missing)}")
     s = await _settings(db)
+    previous = _snapshot(s)
     s.tls_https, s.tls_redirect, s.tls_hsts = body.https, body.redirect, body.hsts and body.https
     s.tls_server_names = " ".join(names)
     s.tls_active_cert_id = body.active_cert_id if body.https else (body.active_cert_id or s.tls_active_cert_id)
+    # a change that can lock the browser out waits for confirmation from the new address (auto-revert)
+    risky = (bool(previous["https"]) != body.https or (body.https and bool(previous["redirect"]) != body.redirect)
+             or (body.hsts and body.https and not previous["hsts"]))
+    s.tls_pending = {"token": secrets.token_urlsafe(16), "previous": previous,
+                     "deadline": (datetime.utcnow() + timedelta(seconds=CONFIRM_SECONDS)).isoformat()} if risky else None
     await db.flush()
     result = await apply_settings(db, s, user)
     await log_audit_event(user_id=user.id, user_name=user.username, action="TLS_APPLY", module="system",
@@ -362,5 +371,49 @@ async def update_settings(body: SettingsIn, request: Request, db: AsyncSession =
                           details={"https": body.https, "redirect": body.redirect, "hsts": body.hsts, "server_names": names,
                                    "cert": str(body.active_cert_id) if body.active_cert_id else None, "ok": bool(result.get("ok"))})
     if not result.get("ok"):
+        s.tls_pending = None
+        await db.commit()
         _bad(f"החלת ההגדרות נכשלה: {result.get('error')}", 502)
-    return {"ok": True, "applied": result.get("state")}
+    if s.tls_pending:
+        from app.tasks import tls_tasks
+        try:
+            tls_tasks.queue_revert(s.tls_pending["token"], CONFIRM_SECONDS)
+        except Exception:
+            pass   # without Celery there is no automatic revert; the page still asks for confirmation
+    return {"ok": True, "applied": result.get("state"), "pending_confirm": bool(s.tls_pending),
+            "confirm_seconds": CONFIRM_SECONDS if s.tls_pending else None}
+
+
+@router.post("/confirm")
+async def confirm(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
+    """Called by the SSL page after it loaded at the new address: the change works, keep it."""
+    s = await _settings(db)
+    if not s.tls_pending:
+        return {"ok": True, "pending": False}
+    s.tls_pending = None
+    await _event(db, user, "apply", True, f"השינוי אושר מהדפדפן ({request.url.scheme}://{request.headers.get('host', '')})", s.tls_active_cert_id)
+    await db.commit()
+    return {"ok": True, "pending": False}
+
+
+def _snapshot(s: SystemSettings) -> dict:
+    return {"https": bool(s.tls_https), "redirect": s.tls_redirect is not False, "hsts": bool(s.tls_hsts),
+            "server_names": s.tls_server_names, "active_cert_id": str(s.tls_active_cert_id) if s.tls_active_cert_id else None}
+
+
+async def revert_pending(db: AsyncSession, token: str) -> bool:
+    """Restores the settings saved before an unconfirmed risky change (Celery, after CONFIRM_SECONDS)."""
+    s = await _settings(db)
+    pending = s.tls_pending or {}
+    if pending.get("token") != token:
+        return False          # confirmed, or replaced by a newer change
+    prev = pending.get("previous") or {}
+    s.tls_https, s.tls_redirect, s.tls_hsts = prev.get("https", False), prev.get("redirect", True), prev.get("hsts", False)
+    s.tls_server_names = prev.get("server_names") or s.tls_server_names
+    s.tls_active_cert_id = UUID(prev["active_cert_id"]) if prev.get("active_cert_id") else s.tls_active_cert_id
+    s.tls_pending = None
+    await _event(db, None, "apply", False,
+                 f"השינוי לא אושר תוך {CONFIRM_SECONDS} שניות (האתר לא נפתח בכתובת החדשה) — ההגדרות הקודמות שוחזרו", s.tls_active_cert_id)
+    await db.flush()
+    await apply_settings(db, s, None)
+    return True

@@ -160,7 +160,8 @@ def render(cfg: dict, req: dict) -> str:
     head = "# Managed by /usr/local/sbin/servicedesk-nginx (portal: ניהול → SSL). Manual edits are overwritten.\n"
     if not req["https"]:
         return head + f"server {{\n{listen80}    server_name {names};\n{acme}{app_locations(cfg)}}}\n"
-    http_body = "    location / { return 301 https://$host$request_uri; }\n" if req["redirect"] else app_locations(cfg)
+    # 308 keeps the method: a 301 turned the login POST of an already open http:// page into a GET
+    http_body = "    location / { return 308 https://$host$request_uri; }\n" if req["redirect"] else app_locations(cfg)
     hsts = '    add_header Strict-Transport-Security "max-age=31536000" always;\n' if req["hsts"] else ""
     return head + f"""server {{
 {listen80}    server_name {names};

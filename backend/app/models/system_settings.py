@@ -35,6 +35,9 @@ class SystemSettings(Base):
     tls_server_names = Column(Text, nullable=True)       # space-separated; empty = taken from nginx
     tls_active_cert_id = Column(UUID(as_uuid=True), nullable=True)
     tls_applied_at = Column(DateTime, nullable=True)
+    # a risky change (HTTPS / redirect / HSTS) waits for confirmation from the browser at the new address;
+    # {"token", "deadline", "previous": {...}} — tasks/tls_tasks.py reverts it when not confirmed in time
+    tls_pending = Column(JSONB, nullable=True)
 
     # Dynamic module settings
     module_settings = Column(JSONB, default=lambda: {
