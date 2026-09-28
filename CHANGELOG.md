@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-28: SSL helper template keeps the site's logs, caching and timeouts
+- **Found with `--diff` on production:** taking over the hand-made nginx site would have dropped its own log files, the browser caching of static files and `proxy_connect_timeout`.
+- **What the template now has:**
+  - `access_log` / `error_log` from `nginx.json`, path-validated;
+  - `location ^~ /assets/`: 1 year, `immutable` (Vite file names are content-hashed);
+  - `/static` cached for 7 days, `proxy_connect_timeout 30s` and `index index.html`.
+- **The install script** reads `access_log`, `error_log` and the `proxy_pass` address from the current site when it writes `nginx.json` (with `--reconfigure` for an existing file). The default API address is `http://127.0.0.1:8000`.
+- **Checked on the dev host:** the helper was re-installed and re-applied (HTTP, HTTPS and API are 200; `/assets/` sends `expires` and `immutable`).
+- **Production, after the next deploy:** run `sudo bash app/scripts/install_tls_helper.sh --reconfigure --diff`.
+
 ## [2.2.1] - 2026-09-28
 
 - **Fix for the production deploy of 2.2.0.** `pip install -r requirements.txt` failed with ResolutionImpossible: `certbot` and `pdfminer.six` need a newer `cryptography` than the pinned 44.0.0. The dev host had silently upgraded it to 50.0.1 when certbot was installed. `cryptography` is now pinned to `50.0.1`, the version all tests run with.

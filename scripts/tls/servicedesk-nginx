@@ -93,6 +93,19 @@ def check_cert(cfg: dict, cert_id: str) -> tuple[str, str]:
     return chain, key
 
 
+LOG_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
+
+
+def logs(cfg: dict) -> str:
+    """Site-specific log files kept from the original nginx site (install_tls_helper.sh reads them)."""
+    out = ""
+    for key in ("access_log", "error_log"):
+        path = cfg.get(key)
+        if path and LOG_RE.match(path):
+            out += f"    {key} {path};\n"
+    return out
+
+
 def app_locations(cfg: dict) -> str:
     return f"""
     # KB attachments are allowed up to 600 MB (article_attachments.py); imports up to 50 MB
@@ -100,7 +113,16 @@ def app_locations(cfg: dict) -> str:
 
     location / {{
         root {cfg['frontend_dist']};
+        index index.html;
         try_files $uri $uri/ /index.html;
+    }}
+
+    # Vite build output has content hashes in the file names: cache for a year
+    location ^~ /assets/ {{
+        root {cfg['frontend_dist']};
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        try_files $uri =404;
     }}
 
     location /api {{
@@ -115,6 +137,7 @@ def app_locations(cfg: dict) -> str:
         # Document import (PDF layout analysis / OCR, LibreOffice conversion) can take minutes
         proxy_read_timeout 300s;
         proxy_send_timeout 300s;
+        proxy_connect_timeout 30s;
     }}
 
     # Self-hosted draw.io (sandboxed iframe needs CORS *)
@@ -131,6 +154,8 @@ def app_locations(cfg: dict) -> str:
 
     location /static {{
         alias {cfg['uploads_dir']};
+        expires 7d;
+        add_header Cache-Control "public";
     }}
 """
 
@@ -159,17 +184,17 @@ def render(cfg: dict, req: dict) -> str:
 """
     head = "# Managed by /usr/local/sbin/servicedesk-nginx (portal: ניהול → SSL). Manual edits are overwritten.\n"
     if not req["https"]:
-        return head + f"server {{\n{listen80}    server_name {names};\n{acme}{app_locations(cfg)}}}\n"
+        return head + f"server {{\n{listen80}    server_name {names};\n{logs(cfg)}{acme}{app_locations(cfg)}}}\n"
     # 308 keeps the method: a 301 turned the login POST of an already open http:// page into a GET
     http_body = "    location / { return 308 https://$host$request_uri; }\n" if req["redirect"] else app_locations(cfg)
     hsts = '    add_header Strict-Transport-Security "max-age=31536000" always;\n' if req["hsts"] else ""
     return head + f"""server {{
 {listen80}    server_name {names};
-{acme}{http_body}}}
+{logs(cfg)}{acme}{http_body}}}
 
 server {{
 {listen443}    server_name {names};
-
+{logs(cfg)}
     ssl_certificate {TLS_DIR}/fullchain.pem;
     ssl_certificate_key {TLS_DIR}/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;

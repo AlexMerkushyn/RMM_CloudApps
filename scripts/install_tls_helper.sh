@@ -6,7 +6,8 @@
 #
 # What it does:
 #   - /usr/local/sbin/servicedesk-nginx (root, 0755) from scripts/tls/servicedesk-nginx
-#   - /etc/servicedesk/nginx.json with this checkout's paths (kept if it already exists; --reconfigure rewrites it)
+#   - /etc/servicedesk/nginx.json with this checkout's paths, plus access_log / error_log / proxy_pass taken from the
+#     current nginx site (kept if the file already exists; --reconfigure rewrites it)
 #   - /etc/sudoers.d/servicedesk-tls: the app user may run only that helper as root, without a password
 #   - backend/data/tls/{webroot,store,letsencrypt} owned by the app user
 # It does NOT touch the current nginx site: the portal takes it over on the first "Apply" in ניהול → SSL
@@ -40,13 +41,23 @@ install -d -m 0700 -o "$APP_USER" -g "$APP_USER" "$TLS_DATA/store" "$TLS_DATA/le
 for d in "$REPO" "$REPO/backend" "$REPO/backend/data"; do chmod o+x "$d"; done
 
 if [ ! -f /etc/servicedesk/nginx.json ] || [ "$RECONF" -eq 1 ]; then
+  # keep the site's own log files and API address from the current (hand-made) nginx site
+  ACCESS_LOG=""; ERROR_LOG=""; API_UPSTREAM="http://127.0.0.1:8000"
+  if [ -f "$SITE_FILE" ]; then
+    ACCESS_LOG="$(grep -m1 -oP '^\s*access_log\s+\K/[^ ;]+' "$SITE_FILE" || true)"
+    ERROR_LOG="$(grep -m1 -oP '^\s*error_log\s+\K/[^ ;]+' "$SITE_FILE" || true)"
+    UP="$(grep -m1 -oP '^\s*proxy_pass\s+\Khttps?://[^ ;/]+' "$SITE_FILE" || true)"
+    [ -n "$UP" ] && API_UPSTREAM="$UP"
+  fi
   cat > /etc/servicedesk/nginx.json <<EOF
 {
   "site_file": "$SITE_FILE",
   "frontend_dist": "$REPO/frontend/dist",
   "drawio_dir": "$REPO/vendor/drawio",
   "uploads_dir": "$REPO/backend/data/uploads",
-  "api_upstream": "http://localhost:8000",
+  "api_upstream": "$API_UPSTREAM",
+  "access_log": "$ACCESS_LOG",
+  "error_log": "$ERROR_LOG",
   "acme_webroot": "$TLS_DATA/webroot",
   "store_dir": "$TLS_DATA/store",
   "client_max_body_size": "600m",

@@ -120,6 +120,14 @@ def test_helper_render(monkeypatch):
     # the ACME location stays reachable over HTTP even with the redirect
     http_block = https.split("server {")[1]
     assert "acme-challenge" in http_block and "try_files $uri $uri/ /index.html" not in http_block
+    assert "expires 1y" in http and 'Cache-Control "public, immutable"' in http and "proxy_connect_timeout 30s" in http
+    assert "access_log" not in http
+    logged = h.render({**CFG, "access_log": "/var/log/nginx/sd_access.log", "error_log": "/var/log/nginx/sd_error.log"},
+                      {"https": True, "redirect": True, "hsts": False, "server_names": ["a.b"], "cert_id": "x"})
+    assert logged.count("access_log /var/log/nginx/sd_access.log;") == 2 and "error_log /var/log/nginx/sd_error.log;" in logged
+    bad = h.render({**CFG, "access_log": "/var/log/x.log; include /etc/passwd"},
+                   {"https": False, "redirect": True, "hsts": False, "server_names": ["a.b"], "cert_id": None})
+    assert "include /etc/passwd" not in bad
     monkeypatch.setattr(h, "nginx_version", lambda: (1, 26, 0))
     assert "http2 on;" in h.render(CFG, {"https": True, "redirect": False, "hsts": False, "server_names": ["a.b"], "cert_id": "x"})
 

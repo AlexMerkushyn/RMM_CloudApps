@@ -105,7 +105,7 @@ serviceSupport/
   - `getupway.com` — **тестовый домен этого dev-хоста** (10.0.0.12, публичный IP 62.56.232.13). Здесь выпущен Let's Encrypt, включён Duo.
   - **Production** работает в закрытой сети, пока без домена: сервер `/opt/servicedesk/app`, пользователь приложения `servicedesk`, деплой через Actions.
   - Для HTTPS на production подходит Let's Encrypt с проверкой DNS-01 через Cloudflare для внутреннего имени (доступ из интернета не нужен), сертификат внутреннего CA или самоподписанный. HTTP-01 там невозможен. Duo на production заработает только после HTTPS: `redirect_uri` должен начинаться с `https://`.
-- **2026-09-28:** на production владелец выполнил `sudo bash app/scripts/install_tls_helper.sh`. Помощник установлен (`ok: true`, `managed: false`), правило sudo создано для пользователя `servicedesk`. До первого «החל» на странице SSL стоит выполнить `--diff`: так видно, совпадают ли `site_file`, пути и порт API в `/etc/servicedesk/nginx.json` с настоящим nginx production.
+- **2026-09-28:** на production владелец выполнил `sudo bash app/scripts/install_tls_helper.sh`. Помощник установлен (`ok: true`, `managed: false`), правило sudo создано для пользователя `servicedesk`. `--diff` на production показал, что в шаблоне не хватало собственных журналов, кэширования и `proxy_connect_timeout` — шаблон дополнен. На production после обновления кода нужно выполнить `sudo bash app/scripts/install_tls_helper.sh --reconfigure --diff`: `nginx.json` перепишется с журналами `/var/log/nginx/servicedesk_{access,error}.log` и `http://127.0.0.1:8000`. Отличаться от текущего файла должны только комментарии, блок acme-challenge, `location ^~ /assets/` вместо кэширования по расширениям, заголовки WebSocket и `/api` вместо `/api/`.
 
 ### Git
 - Remote: `github.com/AlexMerkushyn/RMM_CloudApps`.
@@ -575,6 +575,12 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - выполняет `nginx -t`, при ошибке **откатывает** конфигурацию и файлы; после этого `systemctl reload nginx`;
   - хранит бэкапы в `/etc/servicedesk/backup/` и текущее состояние в `/etc/servicedesk/tls-state.json`;
   - `status` и `render` ничего не меняют. Директиву `http2` помощник подбирает по версии nginx (`http2 on` появилась в 1.25.1). IPv6 включается в `nginx.json`.
+  - **Что сохраняет шаблон** (по `--diff` production, 2026-09-28):
+    - журналы сайта `access_log` и `error_log` — из `nginx.json`, путь проверяется регулярным выражением;
+    - кэш `/assets/` (хэшированный вывод Vite) на 1 год с `immutable`, `/static` — на 7 дней;
+    - `proxy_connect_timeout 30s`;
+    - `index index.html`.
+  - При установке, а также с `--reconfigure`, скрипт берёт из текущего файла сайта `access_log`, `error_log` и адрес `proxy_pass`; по умолчанию `http://127.0.0.1:8000`, а не `localhost`, который nginx может пробовать по IPv6.
 - **Переход под управление:** до первого «החל על האתר» файл nginx остаётся прежним. При первом применении портал записывает его заново по шаблону, прежний файл сохраняется в бэкапе. Если в неуправляемом файле уже есть HTTPS (`listen 443`), страница предупреждает: применение без HTTPS его уберёт.
 - **Сертификаты** хранятся в `backend/data/tls/store/<id>/{fullchain.pem,privkey.pem}` (каталоги 0700, ключ 0600). API ключ никогда не отдаёт, скачать можно только цепочку.
   - **Загрузка:** PEM или DER файлами либо текстом, или PFX/P12. Поддерживаются зашифрованный ключ, перепутанный порядок цепочки (выстраивается от leaf к CA), проверка соответствия ключа и срока. Поддерживаются только ключи RSA и EC.
