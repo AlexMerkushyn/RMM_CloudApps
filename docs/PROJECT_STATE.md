@@ -83,7 +83,7 @@ serviceSupport/
 - `sudo` требует пароль, поэтому перезапуск systemd-сервисов делает пользователь. Для проверок агент может поднять второй uvicorn на `:8010` из того же кода.
 
 ### Production
-Отдельный сервер `/opt/servicedesk`. Деплой идёт через GitHub Actions: push в `main` запускает self-hosted runner, тот выполняет `update.sh`. Сам скрипт в репозитории отсутствует. Лог деплоя: `/var/log/servicedesk/deploy.log`. Домен в коде: `getupway.com`.
+Отдельный сервер `/opt/servicedesk` в закрытой сети, пока без домена (домен `getupway.com` в коде и конфигурации — тестовый домен dev-хоста). Деплой идёт через GitHub Actions: push в `main` запускает self-hosted runner, тот выполняет `update.sh`. Сам скрипт в репозитории отсутствует. Лог деплоя: `/var/log/servicedesk/deploy.log`. Домен в коде: `getupway.com`.
 - **2026-09-27: production обновлён до v2.1.0** агентом Claude на сервере production по промпту владельца. По словам владельца, сделано:
   - git синхронизирован с переписанной историей;
   - проверены `.env`, зависимости, миграции до `c3e8f1a2d4b6`, draw.io, блоки nginx (`/drawio/`, закрытие `/static/attachments/` и `/static/kms_attachments/`, лимиты загрузки);
@@ -98,10 +98,14 @@ serviceSupport/
   5. `npm install`, затем `npm run build` (в сборке ставится draw.io);
   6. health check.
 
-  Не делает он только одно: не ставит root-помощника SSL — `sudo bash scripts/install_tls_helper.sh` на production нужно выполнить один раз вручную, если там понадобится страница SSL.
+  Не делает он только одно: не ставит root-помощника SSL. На production его один раз вручную установил владелец (2026-09-28).
 - **Правило:** перед выпуском проверять `requirements.txt` в чистом venv (`pip install --dry-run -r requirements.txt`): локальный venv может молча содержать версии, которые не совпадают с закреплёнными.
 - **2026-09-28: выпуск v2.2.0**, `main` = `beta`, тег `v2.2.0`. Шаги деплоя — в CHANGELOG `[2.2.0]`. Все они, кроме установки помощника SSL, выполняются автоматически в `update.sh` (см. v2.2.1 ниже).
-- ⚠ **Наблюдение 2026-09-28:** в журнале nginx этого (dev) хоста есть внешние запросы на `getupway.com`, а публичный IP 62.56.232.13 отвечает с этого хоста. Здесь же владелец выпустил Let's Encrypt для `getupway.com`. При этом Actions деплоит на отдельный сервер `/opt/servicedesk/app`. Какой сервер обслуживает `getupway.com`, нужно уточнить у владельца.
+- **Серверы (со слов владельца, 2026-09-28):**
+  - `getupway.com` — **тестовый домен этого dev-хоста** (10.0.0.12, публичный IP 62.56.232.13). Здесь выпущен Let's Encrypt, включён Duo.
+  - **Production** работает в закрытой сети, пока без домена: сервер `/opt/servicedesk/app`, пользователь приложения `servicedesk`, деплой через Actions.
+  - Для HTTPS на production подходит Let's Encrypt с проверкой DNS-01 через Cloudflare для внутреннего имени (доступ из интернета не нужен), сертификат внутреннего CA или самоподписанный. HTTP-01 там невозможен. Duo на production заработает только после HTTPS: `redirect_uri` должен начинаться с `https://`.
+- **2026-09-28:** на production владелец выполнил `sudo bash app/scripts/install_tls_helper.sh`. Помощник установлен (`ok: true`, `managed: false`), правило sudo создано для пользователя `servicedesk`. До первого «החל» на странице SSL стоит выполнить `--diff`: так видно, совпадают ли `site_file`, пути и порт API в `/etc/servicedesk/nginx.json` с настоящим nginx production.
 
 ### Git
 - Remote: `github.com/AlexMerkushyn/RMM_CloudApps`.
