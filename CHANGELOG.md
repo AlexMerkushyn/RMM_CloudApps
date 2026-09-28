@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.2.2] - 2026-09-28
+
+Deploy: automatic. Then, once on each server that uses the SSL page: `sudo bash app/scripts/install_tls_helper.sh --reconfigure --diff`.
+
 ### 2026-09-28: SSL helper template keeps the site's logs, caching and timeouts
 - **Found with `--diff` on production:** taking over the hand-made nginx site would have dropped its own log files, the browser caching of static files and `proxy_connect_timeout`.
 - **What the template now has:**
