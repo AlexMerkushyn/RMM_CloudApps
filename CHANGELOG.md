@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-28: Duo — the redirect URI must be https://
+- Turning 2FA on failed with Duo's `invalid_grant: Redirect URI 'http://getupway.com/login/duo-callback' must begin with 'https://'`. The Duo dialog had pre-filled the portal URL from a page opened over HTTP.
+- The portal URL in the Duo settings now accepts only `https://`, with a Hebrew 422 message; the dialog suggests the https:// form of the current address.
+- `redirect_base` upgrades an http:// base to https:// when the portal serves HTTPS (`tls_https`). Otherwise it returns a clear error instead of sending the user to a Duo error page.
+- On this host the stored value was fixed to `https://getupway.com`.
+- Tests added to `test_mfa.py`.
+
 ### 2026-09-28: Portal SSL — no more lock-out when HTTPS is not reachable
 Incident: the owner issued a Let's Encrypt certificate for getupway.com and turned on the HTTP→HTTPS redirect. The router forwards only port 80 to this host, so browsers outside could not open HTTPS and the site "hung"; the login POST of an already open page also broke, because a 301 turns it into a GET. Access was restored by keeping HTTPS on without the redirect. Migration `c9f1b3d5e7a9` (`system_settings.tls_pending`); re-run `sudo bash scripts/install_tls_helper.sh` on every server.
 

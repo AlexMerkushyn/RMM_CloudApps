@@ -71,11 +71,20 @@ async def issue_session(db: AsyncSession, user: User, request: Request, method: 
 
 
 def redirect_base(cfg, request: Request) -> str | None:
-    """Where Duo sends the browser back: the configured portal URL, else the Origin of this request."""
-    if cfg.portal_url:
-        return cfg.portal_url.rstrip("/")
-    origin = request.headers.get("origin") or ""
-    return origin.rstrip("/") if re.match(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?$", origin) else None
+    """
+    Where Duo sends the browser back: the configured portal URL, else the Origin of this request.
+    Duo accepts only https:// — an http:// base is upgraded to https:// when the portal serves HTTPS
+    (tls_https), otherwise None (the caller explains instead of sending the user to a Duo error page).
+    """
+    base = (cfg.portal_url or "").rstrip("/")
+    if not base:
+        origin = request.headers.get("origin") or ""
+        base = origin.rstrip("/") if re.match(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?$", origin) else ""
+    if base.startswith("https://"):
+        return base
+    if base.startswith("http://") and getattr(cfg, "portal_https", False):
+        return "https://" + base[len("http://"):]
+    return None
 
 
 async def start_second_factor(db: AsyncSession, user: User, request: Request, cfg, purpose: str) -> LoginResponse:
@@ -91,7 +100,8 @@ async def start_second_factor(db: AsyncSession, user: User, request: Request, cf
         out.duo_auth_url, out.duo_available = url, True
     else:
         out.duo_available = False
-        out.duo_error = err if not ok else "כתובת הפורטל לא ידועה (הגדרות Duo → כתובת הפורטל)"
+        out.duo_error = err if not ok else ("Duo דורש שהפורטל ייפתח ב-HTTPS: יש להפעיל HTTPS באתר (תעודת SSL של הפורטל) "
+                                           "ולהגדיר בהגדרות Duo כתובת פורטל שמתחילה ב-https://")
         out.email_fallback = purpose == "login" and is_superuser(user) and not ok
         await log_audit_event(user_id=user.id, user_name=user.username, action="MFA_DUO_UNAVAILABLE", module="AUTH",
                               status=503, ip_address=client_ip(request), details={"error": out.duo_error})

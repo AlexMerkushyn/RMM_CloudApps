@@ -11,7 +11,9 @@ from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+import re
+
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -54,7 +56,15 @@ class DuoSettingsIn(BaseModel):
     client_secret: str | None = Field(default=None, max_length=200)   # None = keep, "" = remove
     api_host: str | None = Field(default=None, max_length=255, pattern=r"^$|^[A-Za-z0-9.-]+$")
     username_field: str = Field(default="username", pattern="^(username|email)$")
-    portal_url: str | None = Field(default=None, max_length=255, pattern=r"^$|^https?://[A-Za-z0-9.-]+(:\d{1,5})?/?$")
+    portal_url: str | None = Field(default=None, max_length=255)
+
+    @field_validator("portal_url")
+    @classmethod
+    def _https_only(cls, v):
+        v = (v or "").strip()
+        if v and not re.match(r"^https://[A-Za-z0-9.-]+(:\d{1,5})?/?$", v):
+            raise ValueError("כתובת הפורטל חייבת להתחיל ב-https:// — Duo מקבל רק כתובת חזרה מאובטחת (למשל https://portal.example.com)")
+        return v or None
 
 
 class DuoSettingsOut(BaseModel):

@@ -56,6 +56,7 @@ class DuoConfig:
     api_host: str | None
     username_field: str
     portal_url: str | None
+    portal_https: bool = False     # the portal itself serves HTTPS (system_settings.tls_https)
 
     @property
     def active(self) -> bool:
@@ -73,7 +74,7 @@ async def load_duo(db: AsyncSession) -> DuoConfig:
         except Exception:
             log.error("Duo client secret cannot be decrypted (ENCRYPTION_KEY changed?)")
     return DuoConfig(bool(row.duo_enabled), row.duo_client_id, secret, row.duo_api_host,
-                     row.duo_username_field or "username", row.portal_url)
+                     row.duo_username_field or "username", row.portal_url, bool(row.tls_https))
 
 
 def duo_username(cfg: DuoConfig, user: User) -> str:

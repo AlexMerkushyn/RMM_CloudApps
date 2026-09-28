@@ -216,3 +216,30 @@ def test_enroll_and_only_creator_disables(client, duo):
     assert client.get("/api/auth/duo/settings", headers=h).status_code == 403
     assert client.get("/api/auth/duo/settings", headers=hc).status_code == 200
     assert client.post("/api/auth/duo/test", headers=h).status_code == 403
+
+
+def test_redirect_base_requires_https():
+    """Duo rejects an http:// redirect_uri ('must begin with https://'), so the portal never sends one."""
+    from types import SimpleNamespace
+    from app.routers.auth import redirect_base
+
+    def cfg(url, https=False):
+        return mfa.DuoConfig(True, "C" * 20, "S" * 40, "api.duo", "username", url, https)
+    req = SimpleNamespace(headers={"origin": "http://portal.test"})
+    assert redirect_base(cfg("https://portal.test/"), req) == "https://portal.test"
+    assert redirect_base(cfg("http://portal.test"), req) is None                  # portal without HTTPS
+    assert redirect_base(cfg("http://portal.test", https=True), req) == "https://portal.test"
+    assert redirect_base(cfg(None, https=True), req) == "https://portal.test"      # Origin upgraded
+    assert redirect_base(cfg(None), SimpleNamespace(headers={})) is None
+
+
+def test_duo_settings_reject_http_portal_url(client, duo):
+    duo["up"] = False
+    r = _login(client, "c").json()
+    client.post("/api/auth/mfa/email/send", json={"mfa_token": r["mfa_token"]})
+    import re
+    code = re.search(r">(\d{6})<", duo["mails"][-1]["body"]).group(1)
+    token = client.post("/api/auth/mfa/email/verify", json={"mfa_token": r["mfa_token"], "code": code}).json()["access_token"]
+    body = {"enabled": False, "client_id": None, "api_host": None, "username_field": "username", "portal_url": "http://portal.test"}
+    r = client.put("/api/auth/duo/settings", headers={"Authorization": f"Bearer {token}"}, json=body)
+    assert r.status_code == 422 and "https://" in r.text

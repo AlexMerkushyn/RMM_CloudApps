@@ -24,7 +24,7 @@ export default function DuoSettingsDialog({ open, onClose }: { open: boolean; on
         api.getDuoSettings().then(s => {
             setCurrent(s);
             setForm({ enabled: s.enabled, client_id: s.client_id, api_host: s.api_host, username_field: s.username_field,
-                portal_url: s.portal_url || window.location.origin });
+                portal_url: s.portal_url || window.location.origin.replace(/^http:/, 'https:') });
         }).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה בטעינה'), { variant: 'error' }));
     }, [open, enqueueSnackbar]);
 
@@ -77,7 +77,8 @@ export default function DuoSettingsDialog({ open, onClose }: { open: boolean; on
                             <MenuItem value="email">כתובת המייל</MenuItem>
                         </TextField>
                         <TextField label="כתובת הפורטל" value={form.portal_url || ''} onChange={e => set('portal_url', e.target.value)} inputProps={{ dir: 'ltr' }}
-                            helperText={`Duo יחזיר את הדפדפן אל ${(form.portal_url || window.location.origin).replace(/\/$/, '')}/login/duo-callback`} />
+                            helperText={`חייבת להתחיל ב-https:// (דרישה של Duo). Duo יחזיר את הדפדפן אל ${(form.portal_url || window.location.origin.replace(/^http:/, 'https:')).replace(/\/$/, '')}/login/duo-callback`}
+                            error={!!form.portal_url && !form.portal_url.startsWith('https://')} />
                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                             <FormControlLabel label={form.enabled ? 'Duo פעיל' : 'Duo כבוי'}
                                 control={<Switch checked={form.enabled} onChange={e => set('enabled', e.target.checked)} />} />

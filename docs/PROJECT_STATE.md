@@ -152,7 +152,10 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Настройки** (только Creator, «אימות דו-שלבי (Duo)» на странице пользователей; `GET/PUT /auth/duo/settings`, `POST /auth/duo/test`). Хранятся в `system_settings.duo_*`:
   - `duo_client_id`, `duo_client_secret_enc` (Fernet), `duo_api_host`, `duo_enabled`;
   - `duo_username_field`: что отправляется в Duo — логин или email;
-  - `portal_url`: база для `redirect_uri` = `<portal_url>/login/duo-callback`. Если пусто, берётся Origin запроса. ⚠ Duo ожидает HTTPS-адрес возврата, поэтому на production задавать `https://…`.
+  - `portal_url`: база для `redirect_uri` = `<portal_url>/login/duo-callback`. Если пусто, берётся Origin запроса.
+    - **Duo принимает только `https://`**, иначе отвечает `invalid_grant: Redirect URI … must begin with 'https://'`. Поэтому `PUT /auth/duo/settings` принимает только `https://`, а окно настроек подставляет HTTPS-вариант текущего адреса.
+    - `redirect_base` превращает базовый адрес `http://` в `https://`, если портал сам отдаёт HTTPS (`tls_https`); иначе в Duo не перенаправляет и показывает понятную ошибку.
+    - На этом хосте 2026-09-28 в `portal_url` было `http://getupway.com`; исправлено на `https://getupway.com`.
 - **Порядок входа:**
   1. `POST /auth/token` проверяет пароль (лимиты и блокировка — как раньше).
   2. Если у пользователя `mfa_enabled` и Duo включён, вместо токена возвращается `{mfa_required, mfa_token, duo_auth_url}`, а в аудит пишется `LOGIN_PASSWORD_OK`.
