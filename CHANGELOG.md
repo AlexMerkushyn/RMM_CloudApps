@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-09-28
+
+- **Fix for the production deploy of 2.2.0.** `pip install -r requirements.txt` failed with ResolutionImpossible: `certbot` and `pdfminer.six` need a newer `cryptography` than the pinned 44.0.0. The dev host had silently upgraded it to 50.0.1 when certbot was installed. `cryptography` is now pinned to `50.0.1`, the version all tests run with.
+- **Check before every release:** the requirements are resolved in a clean virtualenv with `python3 -m venv /tmp/x && /tmp/x/bin/pip install --dry-run -r requirements.txt`.
+
 ## [2.2.0] - 2026-09-28
 
 Domain monitoring rebuilt (full DNS / mail / SSL / registration report per domain, integrations, Excel export), feedback button with screenshots, Cisco Duo two-factor login, SSL management of the portal's own site, and fixes.
