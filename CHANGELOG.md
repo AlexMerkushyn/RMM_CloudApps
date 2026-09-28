@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-09-28
+
+Domain monitoring rebuilt (full DNS / mail / SSL / registration report per domain, integrations, Excel export), feedback button with screenshots, Cisco Duo two-factor login, SSL management of the portal's own site, and fixes.
+
+**Deploy to a server (in this order):**
+1. `cd backend && venv/bin/pip install -r requirements.txt`. New packages: `dnspython`, `httpx`, `tldextract`, `duo_universal`, `certbot`, `certbot-dns-cloudflare`; `python-whois` was removed.
+2. `alembic upgrade head`. Migrations `d4a6c8e0f2b1`, `e5b7d9f1a3c4`, `f6c8e0a2b4d5`, `a7d9f1b3c5e7`, `b8e0a2c4d6f8`, `c9f1b3d5e7a9`.
+3. Restart **api, worker and beat**. New Celery tasks: `scan_domain`, `scan_all_domains_periodic`, `tls_issue`, `tls_renew_daily`, `tls_revert_unconfirmed`.
+4. `cd frontend && npm run build`.
+5. Once per server, as root: `sudo bash scripts/install_tls_helper.sh`. This is needed only for the SSL page; the current nginx is not changed until "Apply" there.
+6. Outbound access the server needs:
+   - DNS (53) and WHOIS (43);
+   - HTTPS to RDAP, crt.sh, Cert Spotter, HackerTarget, InternetDB, Duo (`api-*.duosecurity.com`) and Let's Encrypt;
+   - SMTP (25) to the domains' mail servers.
+
+   Inbound: ports 80 and 443 for HTTPS / Let's Encrypt HTTP-01.
+
 ### 2026-09-28: Duo — the redirect URI must be https://
 - Turning 2FA on failed with Duo's `invalid_grant: Redirect URI 'http://getupway.com/login/duo-callback' must begin with 'https://'`. The Duo dialog had pre-filled the portal URL from a page opened over HTTP.
 - The portal URL in the Duo settings now accepts only `https://`, with a Hebrew 422 message; the dialog suggests the https:// form of the current address.
