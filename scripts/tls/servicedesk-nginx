@@ -1,0 +1,270 @@
+#!/usr/bin/python3
+"""
+servicedesk-nginx — the only privileged piece of the portal's SSL management (docs/PROJECT_STATE.md §5.14).
+
+Installed as root by scripts/install_tls_helper.sh to /usr/local/sbin/servicedesk-nginx; the app user may
+run it through sudo (NOPASSWD, this path only). It writes the portal's nginx site from its own template,
+installs the chosen certificate and reloads nginx, rolling back when `nginx -t` fails.
+
+It trusts nothing from the caller beyond a small JSON document on stdin:
+  {"https": bool, "redirect": bool, "hsts": bool, "server_names": ["portal.example.com", ...], "cert_id": "<uuid>"|null}
+Paths come only from the root-owned /etc/servicedesk/nginx.json; certificate files only from
+<store_dir>/<cert_id>/{fullchain.pem,privkey.pem} and are checked with openssl before use.
+
+Commands:  apply  (JSON on stdin)  |  status  |  render  (print the config for JSON on stdin, change nothing)
+Output: one JSON object on stdout; exit code 0 = ok.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+CONFIG = "/etc/servicedesk/nginx.json"
+STATE = "/etc/servicedesk/tls-state.json"
+TLS_DIR = "/etc/servicedesk/tls"
+BACKUP_DIR = "/etc/servicedesk/backup"
+NAME_RE = re.compile(r"^(?=.{1,253}$)(\*\.)?([A-Za-z0-9-]{1,63}\.)*[A-Za-z0-9-]{1,63}$|^\d{1,3}(\.\d{1,3}){3}$")
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+REQUIRED = ("site_file", "frontend_dist", "drawio_dir", "uploads_dir", "api_upstream", "acme_webroot", "store_dir")
+
+
+def out(ok: bool, **data):
+    print(json.dumps({"ok": ok, **data}))
+    sys.exit(0 if ok else 1)
+
+
+def load_config() -> dict:
+    try:
+        with open(CONFIG) as f:
+            cfg = json.load(f)
+    except (OSError, ValueError) as e:
+        out(False, error=f"cannot read {CONFIG}: {e}")
+    missing = [k for k in REQUIRED if not cfg.get(k)]
+    if missing:
+        out(False, error=f"{CONFIG} misses {', '.join(missing)}")
+    return cfg
+
+
+def read_request() -> dict:
+    try:
+        req = json.loads(sys.stdin.read(10_000) or "{}")
+    except ValueError:
+        out(False, error="request is not JSON")
+    if not isinstance(req, dict):
+        out(False, error="request must be an object")
+    names = req.get("server_names") or []
+    if not isinstance(names, list) or not 1 <= len(names) <= 20 or not all(isinstance(n, str) and NAME_RE.match(n) for n in names):
+        out(False, error="server_names: 1-20 host names or IPv4 addresses")
+    for key in ("https", "redirect", "hsts"):
+        if not isinstance(req.get(key, False), bool):
+            out(False, error=f"{key} must be true/false")
+    cert_id = req.get("cert_id")
+    if req.get("https"):
+        if not isinstance(cert_id, str) or not UUID_RE.match(cert_id):
+            out(False, error="https needs a valid cert_id")
+    return {"https": bool(req.get("https")), "redirect": bool(req.get("redirect")), "hsts": bool(req.get("hsts")),
+            "server_names": names, "cert_id": cert_id if req.get("https") else None}
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=60, **kw)
+
+
+def check_cert(cfg: dict, cert_id: str) -> tuple[str, str]:
+    """Paths of a certificate pair in the app's store after checking it with openssl (key matches cert)."""
+    store = os.path.realpath(cfg["store_dir"])
+    folder = os.path.realpath(os.path.join(store, cert_id))
+    if os.path.dirname(folder) != store:
+        out(False, error="certificate outside the store")
+    chain, key = os.path.join(folder, "fullchain.pem"), os.path.join(folder, "privkey.pem")
+    for p in (chain, key):
+        if not os.path.isfile(p) or os.path.islink(p) or os.path.getsize(p) > 200_000:
+            out(False, error=f"missing or invalid file {os.path.basename(p)}")
+    pub_cert = run(["openssl", "x509", "-in", chain, "-noout", "-pubkey"])
+    pub_key = run(["openssl", "pkey", "-in", key, "-pubout"])
+    if pub_cert.returncode or pub_key.returncode:
+        out(False, error="openssl cannot read the certificate or the key")
+    if pub_cert.stdout.strip() != pub_key.stdout.strip():
+        out(False, error="the private key does not match the certificate")
+    return chain, key
+
+
+def app_locations(cfg: dict) -> str:
+    return f"""
+    # KB attachments are allowed up to 600 MB (article_attachments.py); imports up to 50 MB
+    client_max_body_size {cfg.get('client_max_body_size', '600m')};
+
+    location / {{
+        root {cfg['frontend_dist']};
+        try_files $uri $uri/ /index.html;
+    }}
+
+    location /api {{
+        proxy_pass {cfg['api_upstream']};
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # Document import (PDF layout analysis / OCR, LibreOffice conversion) can take minutes
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }}
+
+    # Self-hosted draw.io (sandboxed iframe needs CORS *)
+    location ^~ /drawio/ {{
+        alias {cfg['drawio_dir'].rstrip('/')}/;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        expires 7d;
+    }}
+
+    # Attachments only through the API (permission-checked downloads)
+    location ^~ /static/attachments/ {{ return 404; }}
+    location ^~ /static/kms_attachments/ {{ return 404; }}
+
+    location /static {{
+        alias {cfg['uploads_dir']};
+    }}
+"""
+
+
+def nginx_version() -> tuple:
+    r = run(["nginx", "-v"])
+    m = re.search(r"nginx/(\d+)\.(\d+)\.(\d+)", r.stderr + r.stdout)
+    return tuple(int(x) for x in m.groups()) if m else (0, 0, 0)
+
+
+def render(cfg: dict, req: dict) -> str:
+    names = " ".join(req["server_names"])
+    v6 = bool(cfg.get("ipv6", False))
+    listen80 = "    listen 80;\n" + ("    listen [::]:80;\n" if v6 else "")
+    # `http2 on;` exists from nginx 1.25.1; older versions take it as a listen parameter
+    new_http2 = nginx_version() >= (1, 25, 1)
+    flag = "" if new_http2 else " http2"
+    listen443 = f"    listen 443 ssl{flag};\n" + (f"    listen [::]:443 ssl{flag};\n" if v6 else "") + ("    http2 on;\n" if new_http2 else "")
+    acme = f"""
+    # Let's Encrypt HTTP-01 challenges (the app writes them; served without redirect)
+    location ^~ /.well-known/acme-challenge/ {{
+        root {cfg['acme_webroot']};
+        default_type text/plain;
+        try_files $uri =404;
+    }}
+"""
+    head = "# Managed by /usr/local/sbin/servicedesk-nginx (portal: ניהול → SSL). Manual edits are overwritten.\n"
+    if not req["https"]:
+        return head + f"server {{\n{listen80}    server_name {names};\n{acme}{app_locations(cfg)}}}\n"
+    http_body = "    location / { return 301 https://$host$request_uri; }\n" if req["redirect"] else app_locations(cfg)
+    hsts = '    add_header Strict-Transport-Security "max-age=31536000" always;\n' if req["hsts"] else ""
+    return head + f"""server {{
+{listen80}    server_name {names};
+{acme}{http_body}}}
+
+server {{
+{listen443}    server_name {names};
+
+    ssl_certificate {TLS_DIR}/fullchain.pem;
+    ssl_certificate_key {TLS_DIR}/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:servicedesk_tls:10m;
+    ssl_session_timeout 1d;
+{hsts}{acme}{app_locations(cfg)}}}
+"""
+
+
+def install_files(chain: str, key: str):
+    os.makedirs(TLS_DIR, mode=0o700, exist_ok=True)
+    for src, name, mode in ((chain, "fullchain.pem", 0o644), (key, "privkey.pem", 0o600)):
+        fd, tmp = tempfile.mkstemp(dir=TLS_DIR)
+        with os.fdopen(fd, "wb") as dst, open(src, "rb") as s:
+            dst.write(s.read())
+        os.chmod(tmp, mode)
+        os.replace(tmp, os.path.join(TLS_DIR, name))
+
+
+def snapshot(paths):
+    return {p: (open(p, "rb").read() if os.path.exists(p) else None) for p in paths}
+
+
+def restore(snap):
+    for p, data in snap.items():
+        if data is None:
+            if os.path.exists(p):
+                os.remove(p)
+        else:
+            with open(p, "wb") as f:
+                f.write(data)
+
+
+def apply(cfg: dict, req: dict):
+    site = cfg["site_file"]
+    managed = [site, os.path.join(TLS_DIR, "fullchain.pem"), os.path.join(TLS_DIR, "privkey.pem")]
+    os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
+    if os.path.exists(site):
+        shutil.copy2(site, os.path.join(BACKUP_DIR, f"{os.path.basename(site)}.{time.strftime('%Y%m%d-%H%M%S')}"))
+    snap = snapshot(managed)
+    if req["https"]:
+        chain, key = check_cert(cfg, req["cert_id"])
+        install_files(chain, key)
+    with open(site, "w") as f:
+        f.write(render(cfg, req))
+    test = run(["nginx", "-t"])
+    if test.returncode:
+        restore(snap)
+        out(False, error="nginx -t failed, previous configuration restored", detail=(test.stderr or test.stdout)[-2000:])
+    reload_ = run(["systemctl", "reload", "nginx"])
+    if reload_.returncode:
+        restore(snap)
+        run(["systemctl", "reload", "nginx"])
+        out(False, error="nginx reload failed, previous configuration restored", detail=(reload_.stderr or reload_.stdout)[-2000:])
+    state = {**req, "applied_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    with open(STATE, "w") as f:
+        json.dump(state, f)
+    out(True, state=state)
+
+
+def status(cfg: dict):
+    state = {}
+    try:
+        with open(STATE) as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        pass
+    cert = None
+    path = os.path.join(TLS_DIR, "fullchain.pem")
+    if os.path.exists(path):
+        r = run(["openssl", "x509", "-in", path, "-noout", "-enddate", "-subject", "-fingerprint", "-sha256"])
+        cert = r.stdout.strip() if r.returncode == 0 else None
+    managed = False
+    try:
+        with open(cfg["site_file"]) as f:
+            managed = "Managed by /usr/local/sbin/servicedesk-nginx" in f.read(300)
+    except OSError:
+        pass
+    out(True, state=state, managed=managed, installed_cert=cert, version=2)
+
+
+def main():
+    if os.geteuid() != 0:
+        out(False, error="must run as root (sudo)")
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    cfg = load_config()
+    if cmd == "status":
+        status(cfg)
+    elif cmd == "render":
+        print(render(cfg, read_request()))
+    elif cmd == "apply":
+        apply(cfg, read_request())
+    else:
+        out(False, error="usage: servicedesk-nginx apply|status|render")
+
+
+if __name__ == "__main__":
+    main()

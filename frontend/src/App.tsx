@@ -18,6 +18,7 @@ import DomainsPage from './pages/DomainsPage';
 import DomainDetailPage from './pages/DomainDetailPage';
 import FeedbackPage from './pages/FeedbackPage';
 import DuoCallbackPage from './pages/DuoCallbackPage';
+import SslPage from './pages/SslPage';
 import FeedbackButton from './components/Feedback/FeedbackButton';
 import { InternalKmsPage } from './pages/InternalKmsPage';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
@@ -86,6 +87,7 @@ function App() {
                       {/* KMS personal zone is open to every user; the general zone checks kms.general inside */}
                       <Route path="/internal-kms" element={<RequireAuth module="internal_kms"><InternalKmsPage /></RequireAuth>} />
                       <Route path="/feedback" element={<RequireAuth superuser><FeedbackPage /></RequireAuth>} />
+                      <Route path="/ssl" element={<RequireAuth superuser><SslPage /></RequireAuth>} />
                     </Routes>
                   </Box>
                 </Box>

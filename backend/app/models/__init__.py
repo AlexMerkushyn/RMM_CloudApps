@@ -26,3 +26,4 @@ from .kms_article_version import KmsArticleVersion
 from .kms_attachment import KmsAttachment
 from .kms_read_confirmation import KmsReadConfirmation
 from .feedback import FeedbackReport, FeedbackAttachment
+from .tls import TlsCertificate, TlsEvent

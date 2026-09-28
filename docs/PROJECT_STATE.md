@@ -542,6 +542,40 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Значок красной панды:** оригинал и PNG (64, 128, 256, 512) лежат в `frontend/src/assets/brand/`, с README. Копия `backend/app/assets/red-panda-128.png` встраивается в оба письма (`cid:panda`). Владелец одобрил значок для дальнейшего использования.
 - Тесты: `backend/tests/test_feedback.py`, `frontend/e2e/feedback.e2e.cjs` (с `E2E_SUBMIT=1` отчёт отправляется по-настоящему).
 
+### 5.14 SSL сайта портала: `routers/tls.py`, `services/tls_service.py`, `tasks/tls_tasks.py`, `scripts/tls/servicedesk-nginx`
+- **Доступ:** всё только для Creator. Страница `/ssl` (`SslPage.tsx`), в меню пользователя пункт «תעודת SSL של הפורטל». Миграция `b8e0a2c4d6f8`: таблицы `tls_certificates`, `tls_events` и поля `system_settings.tls_*`.
+- **Привилегированная часть — только помощник** `/usr/local/sbin/servicedesk-nginx`: Python, stdlib, работает как root. Он ставится **один раз** командой `sudo bash scripts/install_tls_helper.sh`; скрипт идемпотентный, с `--diff` показывает, что будет записано. Установка создаёт:
+  - сам помощник;
+  - `/etc/servicedesk/nginx.json` — пути этой копии проекта, владелец root;
+  - `/etc/sudoers.d/servicedesk-tls` — пользователь приложения может выполнять только этот помощник, без пароля;
+  - каталоги `backend/data/tls/{webroot,store,letsencrypt}` (исключены из git).
+- **Что делает помощник:**
+  - `apply` читает JSON из stdin: `https`, `redirect`, `hsts`, `server_names` (проверяются регулярным выражением), `cert_id` (UUID);
+  - пишет **весь** файл сайта nginx по своему шаблону. Первая строка — маркер «Managed by»; в HTTP-блоке всегда есть `/.well-known/acme-challenge/`;
+  - сертификат берёт только из `<store>/<cert_id>/`, проверяет через `openssl`, что ключ соответствует сертификату, и копирует в `/etc/servicedesk/tls/` (ключ — 0600);
+  - выполняет `nginx -t`, при ошибке **откатывает** конфигурацию и файлы; после этого `systemctl reload nginx`;
+  - хранит бэкапы в `/etc/servicedesk/backup/` и текущее состояние в `/etc/servicedesk/tls-state.json`;
+  - `status` и `render` ничего не меняют. Директиву `http2` помощник подбирает по версии nginx (`http2 on` появилась в 1.25.1). IPv6 включается в `nginx.json`.
+- **Переход под управление:** до первого «החל על האתר» файл nginx остаётся прежним. При первом применении портал записывает его заново по шаблону, прежний файл сохраняется в бэкапе. Если в неуправляемом файле уже есть HTTPS (`listen 443`), страница предупреждает: применение без HTTPS его уберёт.
+- **Сертификаты** хранятся в `backend/data/tls/store/<id>/{fullchain.pem,privkey.pem}` (каталоги 0700, ключ 0600). API ключ никогда не отдаёт, скачать можно только цепочку.
+  - **Загрузка:** PEM или DER файлами либо текстом, или PFX/P12. Поддерживаются зашифрованный ключ, перепутанный порядок цепочки (выстраивается от leaf к CA), проверка соответствия ключа и срока. Поддерживаются только ключи RSA и EC.
+  - **Самоподписанный:** EC P-256, имена и IP в SAN, срок до 3650 дней.
+  - **Let's Encrypt:** certbot 5.8 в venv запускается от пользователя приложения, `--config-dir backend/data/tls/letsencrypt`, ключ ECDSA.
+    - HTTP-01: webroot; нужен управляемый nginx и доступ из интернета по порту 80. Проверить заранее можно кнопкой, `POST /tls/http01-test`.
+    - DNS-01: `certbot-dns-cloudflare` с токеном из интеграции Cloudflare модуля доменов; токену нужно право DNS:Edit. Подходит и для внутреннего сервера, и для wildcard.
+    - Есть режим staging. Выпуск идёт в Celery `tls_issue`: сертификат сначала `pending`, затем `valid` или `error`; журнал certbot хранится в `last_log`.
+- **Автопродление:** `tls_renew_daily` в 04:15 UTC продлевает сертификаты LE с `auto_renew`, если до конца меньше 30 дней. Если продлён активный сертификат, nginx переприменяется автоматически. Неудачное продление оставляет старый сертификат рабочим. Если активный сертификат истекает меньше чем через 14 дней, Creator получает письмо (получатели — как у отчётов обратной связи).
+- **API** `/api/tls`:
+  - `GET /status`: помощник, настройки, активный сертификат, `live` — что реально отдаёт nginx (запрос на 127.0.0.1:443 с SNI, есть ли доверие);
+  - `GET /certificates`, `GET /events`;
+  - `POST /certificates/upload`, `/self-signed`, `/letsencrypt`;
+  - `POST /certificates/{id}/renew`, `/auto-renew`;
+  - `GET /certificates/{id}/download`;
+  - `DELETE /certificates/{id}`: работающий сертификат удалить нельзя;
+  - `PUT /settings` — применение: сертификат должен покрывать все имена, кроме `localhost`; HSTS — только вместе с HTTPS; результат пишется в аудит (`TLS_APPLY`).
+- **Этот хост (2026-09-28):** помощник установлен, nginx под управлением портала, работает только HTTP (как раньше). Проверено: HTTPS с самоподписанным сертификатом включается и выключается, откат на ключе, не подходящем к сертификату, работает, выпуск Let's Encrypt staging доходит до ответа LE. Для настоящего LE нужен публичный DNS на этот сервер (HTTP-01) или Cloudflare (DNS-01).
+- Тесты: `backend/tests/test_tls.py` (помощник и certbot заменены заглушками), `frontend/e2e/ssl.e2e.cjs`; с `E2E_APPLY=1` тест реально переключает nginx и возвращает его обратно.
+
 ## 6. Frontend
 
 ### Каркас
@@ -563,6 +597,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/domains` | DomainsPage (список) | RequireAuth |
 | `/domains/:id` | DomainDetailPage (отчёт по домену, вкладки) | RequireAuth |
 | `/feedback` | FeedbackPage (отчёты и предложения) | RequireAuth superuser |
+| `/ssl` | SslPage (SSL сайта портала) | RequireAuth superuser |
 | `/login/duo-callback` | DuoCallbackPage (возврат из Duo: завершение входа или включения 2FA) | публичный |
 | `/internal-kms` | InternalKmsPage → KmsLayout | RequireAuth + флаг модуля |
 
@@ -676,7 +711,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `a7d9f1b3c5e7` (Duo MFA, 2026-09-27). Аномалии:
+**Миграции:** одна линейная цепочка, head `b8e0a2c4d6f8` (portal TLS, 2026-09-28). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;

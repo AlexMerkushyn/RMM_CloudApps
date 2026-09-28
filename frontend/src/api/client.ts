@@ -9,6 +9,7 @@ import type {
 } from '../types/domain';
 import type { FeedbackCreate, FeedbackReport, FeedbackSettings } from '../types/feedback';
 import type { DuoSettings, DuoSettingsUpdate, LoginResponse, MfaStatus } from '../types/mfa';
+import type { LetsEncryptRequest, TlsCertificate, TlsEvent, TlsStatus } from '../types/tls';
 
 // Interfaces
 export interface Token {
@@ -673,6 +674,31 @@ export const api = {
         client.get<FeedbackSettings>('/feedback/settings').then(r => r.data),
     updateFeedbackSettings: (recipients: string) =>
         client.put<FeedbackSettings>('/feedback/settings', { recipients }).then(r => r.data),
+
+    // SSL of the portal's own site (Creator only)
+    getTlsStatus: () => client.get<TlsStatus>('/tls/status').then(r => r.data),
+    getTlsCertificates: () => client.get<TlsCertificate[]>('/tls/certificates').then(r => r.data),
+    getTlsEvents: () => client.get<TlsEvent[]>('/tls/events').then(r => r.data),
+    uploadTlsCertificate: (form: FormData) => client.post<TlsCertificate>('/tls/certificates/upload', form).then(r => r.data),
+    createSelfSignedTls: (data: { name?: string; domains: string[]; days: number }) =>
+        client.post<TlsCertificate>('/tls/certificates/self-signed', data).then(r => r.data),
+    requestLetsEncrypt: (data: LetsEncryptRequest) => client.post<TlsCertificate>('/tls/certificates/letsencrypt', data).then(r => r.data),
+    renewTlsCertificate: (id: string) => client.post<TlsCertificate>(`/tls/certificates/${id}/renew`).then(r => r.data),
+    setTlsAutoRenew: (id: string, enabled: boolean) =>
+        client.post<TlsCertificate>(`/tls/certificates/${id}/auto-renew`, null, { params: { enabled } }).then(r => r.data),
+    deleteTlsCertificate: (id: string) => client.delete(`/tls/certificates/${id}`).then(r => r.data),
+    downloadTlsCertificate: async (id: string, name: string) => {
+        const r = await client.get(`/tls/certificates/${id}/download`, { responseType: 'blob' });
+        const url = window.URL.createObjectURL(new Blob([r.data]));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${name.replace(/\*/g, 'wildcard')}.pem`;
+        a.click();
+        window.URL.revokeObjectURL(url);
+    },
+    applyTlsSettings: (data: { https: boolean; redirect: boolean; hsts: boolean; server_names: string[]; active_cert_id: string | null }) =>
+        client.put<{ ok: boolean }>('/tls/settings', data).then(r => r.data),
+    testHttp01: (domain: string) => client.post<{ ok: boolean; message: string }>('/tls/http01-test', { domain }).then(r => r.data),
 
     // Domain Settings
     getDomainSettings: () =>

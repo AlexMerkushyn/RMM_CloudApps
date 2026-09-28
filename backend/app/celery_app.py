@@ -21,7 +21,7 @@ celery_app.conf.result_backend_transport_options = {
 }
 
 # Explicitly include the task modules here
-celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.tasks.kms_tasks', 'app.worker'])
+celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.tasks.kms_tasks', 'app.tasks.tls_tasks', 'app.worker'])
 
 from celery.schedules import crontab
 
@@ -37,6 +37,10 @@ celery_app.conf.beat_schedule = {
     'check-domains-every-5-hours': {
         'task': 'check_all_domains_periodic',
         'schedule': crontab(minute=0, hour='*/5'),
+    },
+    'renew-portal-tls-daily': {
+        'task': 'tls_renew_daily',
+        'schedule': crontab(hour=4, minute=15),
     },
     'scan-domains-daily': {
         'task': 'scan_all_domains_periodic',

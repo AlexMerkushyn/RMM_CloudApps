@@ -1,5 +1,5 @@
-from sqlalchemy import Column, String, Integer, Boolean, Text, LargeBinary
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Column, String, Integer, Boolean, Text, LargeBinary, DateTime
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from app.models.base import Base
 
 class SystemSettings(Base):
@@ -27,6 +27,14 @@ class SystemSettings(Base):
     duo_api_host = Column(String(255), nullable=True)
     duo_username_field = Column(String(20), default="username")   # username | email: the name sent to Duo
     portal_url = Column(String(255), nullable=True)               # base URL for the Duo redirect; empty = request Origin
+
+    # SSL of the portal's own site (routers/tls.py): desired nginx state, applied by servicedesk-nginx
+    tls_https = Column(Boolean, default=False)
+    tls_redirect = Column(Boolean, default=True)
+    tls_hsts = Column(Boolean, default=False)
+    tls_server_names = Column(Text, nullable=True)       # space-separated; empty = taken from nginx
+    tls_active_cert_id = Column(UUID(as_uuid=True), nullable=True)
+    tls_applied_at = Column(DateTime, nullable=True)
 
     # Dynamic module settings
     module_settings = Column(JSONB, default=lambda: {

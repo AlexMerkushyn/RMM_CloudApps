@@ -203,6 +203,9 @@ export const Header = () => {
                             {user?.is_superuser && (
                                 <MenuItem onClick={handleClose} component={Link} to="/feedback">דיווחים והצעות</MenuItem>
                             )}
+                            {user?.is_superuser && (
+                                <MenuItem onClick={handleClose} component={Link} to="/ssl">תעודת SSL של הפורטל</MenuItem>
+                            )}
                             <MenuItem onClick={() => { handleClose(); setPasswordOpen(true); }}>שינוי סיסמה</MenuItem>
                             <MenuItem onClick={() => { handleClose(); setMfaOpen(true); }}>
                                 אימות דו-שלבי{user?.mfa_enabled ? ' ✓' : ''}

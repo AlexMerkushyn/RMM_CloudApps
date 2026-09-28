@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-28: SSL certificate management of the portal's own site (Let's Encrypt, upload, self-signed)
+Migration `b8e0a2c4d6f8` (`tls_certificates`, `tls_events`, `system_settings.tls_*`). New deps: `certbot==5.8.0` and `certbot-dns-cloudflare==5.8.0`.
+**One-time root step on each server:** `sudo bash scripts/install_tls_helper.sh`. Then `pip install -r requirements.txt`, `alembic upgrade head`, restart api / worker / beat (new tasks `tls_issue` and `tls_renew_daily`), and `npm run build`.
+
+- **Creator page `/ssl`** ("תעודת SSL של הפורטל" in the user menu). It shows what the site actually serves (a live check over 127.0.0.1:443 with SNI) and has the site settings: server names, HTTPS on/off, HTTP→HTTPS redirect, HSTS.
+- **Certificate sources:**
+  - Let's Encrypt, free: HTTP-01 through the ACME webroot, with a reachability test first; or DNS-01 through a Cloudflare integration, which also works for internal servers and wildcards. Staging mode is available. Issuance runs in Celery.
+  - Upload: PEM/DER files or pasted text, or PFX/P12. Encrypted keys, chain reordering, and checks that the key matches and the certificate is not expired are supported.
+  - Self-signed, for internal hosts.
+- **Automatic renewal:** daily at 04:15 UTC, 30 days before expiry; the active certificate is re-applied to nginx. Creator gets an e-mail when the active certificate expires within 14 days.
+- **The only privileged piece is the root helper** `/usr/local/sbin/servicedesk-nginx` (`scripts/tls/servicedesk-nginx`), run through a sudoers rule limited to that one command.
+  - It writes the portal's nginx site from its own template, taking only validated flags and names, and reads certificates only from the app store after an openssl key/certificate check.
+  - It runs `nginx -t` and rolls back on failure, keeps backups, and picks the `http2` syntax for the installed nginx version.
+- **Takeover of the nginx site:** the existing file is not touched until the first "Apply". If that file already serves HTTPS, a warning is shown first.
+- **Keys:** private keys stay on the server (0600) and are never returned by the API.
+- **Tests:** `backend/tests/test_tls.py` (parsing, PFX, chain order, helper template, API; the helper and certbot are fakes) and `frontend/e2e/ssl.e2e.cjs` (with `E2E_APPLY=1` it really switches nginx and reverts).
+- **On this host:** the helper is installed and nginx is now portal-managed, still HTTP-only as before; the new file matches the old one plus the ACME location. HTTPS on/off, rollback, and a Let's Encrypt staging request were verified.
+
 ### 2026-09-27: Two-factor login with Cisco Duo
 Migration `a7d9f1b3c5e7` (`users.mfa_enabled`, `mfa_enabled_at`; `system_settings.duo_*`, `portal_url`). New dependency `duo_universal==2.3.1`. Deploy: `pip install -r requirements.txt`, `alembic upgrade head`, restart the API, `npm run build`. The server needs outbound HTTPS to `api-*.duosecurity.com`.
 
