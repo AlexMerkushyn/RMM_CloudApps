@@ -90,9 +90,17 @@ serviceSupport/
   - `update.sh` исправлен: `git fetch` + `reset --hard origin/main` вместо `git pull`.
 
   С dev-хоста production недоступен (ни `getupway.com`, ни 172.22.15.120), поэтому результат отсюда не проверялся. Успешного запуска «Deploy to Production» после исправления в Actions пока нет: подтвердить, что автодеплой работает, можно следующим push в `main` или кнопкой Re-run.
-- **2026-09-28: v2.2.1** — первый автодеплой v2.2.0 упал на `pip install`: конфликт `cryptography==44.0.0` с `certbot` и `pdfminer.six`. Исправлено закреплением `cryptography==50.0.1`. Из журнала деплоя видно: production — отдельный сервер `/opt/servicedesk/app`; `update.sh` выполняет `git fetch`, `reset --hard`, `pip install -r requirements.txt`, установку draw.io, `npm run build` и health check. Выполняет ли он `alembic upgrade head` и перезапуск worker/beat, из журнала не видно.
+- **2026-09-28: v2.2.1** — первый автодеплой v2.2.0 упал на `pip install`: конфликт `cryptography==44.0.0` с `certbot` и `pdfminer.six`. Исправлено закреплением `cryptography==50.0.1`. **Деплой v2.2.1 прошёл успешно** (Actions run 36425251277, 1 мин 9 с). Production — отдельный сервер `/opt/servicedesk/app`. По журналу `update.sh` выполняет:
+  1. `git fetch`, затем `reset --hard origin/main`;
+  2. `pip install -r requirements.txt`;
+  3. `alembic upgrade head`;
+  4. перезапуск `servicedesk-api`, `-worker`, `-beat`;
+  5. `npm install`, затем `npm run build` (в сборке ставится draw.io);
+  6. health check.
+
+  Не делает он только одно: не ставит root-помощника SSL — `sudo bash scripts/install_tls_helper.sh` на production нужно выполнить один раз вручную, если там понадобится страница SSL.
 - **Правило:** перед выпуском проверять `requirements.txt` в чистом venv (`pip install --dry-run -r requirements.txt`): локальный venv может молча содержать версии, которые не совпадают с закреплёнными.
-- **2026-09-28: выпуск v2.2.0**, `main` = `beta`, тег `v2.2.0`. Шаги деплоя — в CHANGELOG `[2.2.0]`: pip, миграции, перезапуск трёх сервисов, сборка фронтенда. Отдельно и один раз от root: `sudo bash scripts/install_tls_helper.sh`. Выполняет ли `update.sh` установку зависимостей и миграции, отсюда не видно.
+- **2026-09-28: выпуск v2.2.0**, `main` = `beta`, тег `v2.2.0`. Шаги деплоя — в CHANGELOG `[2.2.0]`. Все они, кроме установки помощника SSL, выполняются автоматически в `update.sh` (см. v2.2.1 ниже).
 - ⚠ **Наблюдение 2026-09-28:** в журнале nginx этого (dev) хоста есть внешние запросы на `getupway.com`, а публичный IP 62.56.232.13 отвечает с этого хоста. Здесь же владелец выпустил Let's Encrypt для `getupway.com`. При этом Actions деплоит на отдельный сервер `/opt/servicedesk/app`. Какой сервер обслуживает `getupway.com`, нужно уточнить у владельца.
 
 ### Git
