@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-09-29
+
+Deploy: automatic (includes migration `d1a3c5e7f9b2`). Then, once on each server that uses the SSL page: `sudo bash app/scripts/install_tls_helper.sh`.
+
 ### 2026-09-29: Portal SSL on a non-standard public HTTPS port (NAT, e.g. pfSense 11443)
 Migration `d1a3c5e7f9b2` (`system_settings.tls_https_port`). Re-install the helper on each server: `sudo bash app/scripts/install_tls_helper.sh`.
 - **New setting "פורט HTTPS חיצוני".** Use it when port 443 of the external IP is taken and the firewall forwards another port.
