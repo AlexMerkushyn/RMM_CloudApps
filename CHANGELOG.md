@@ -4,6 +4,36 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-29: Mail2Priority module (support mailbox → Priority service calls)
+- **What:** the standalone Mail2Priority service is now a portal module at `/mail2priority`, with the tabs לוח בקרה, ייבוא אנשי קשר and הגדרות.
+  - The mailbox is scanned on a schedule. For each email the module opens a Priority ticket for the sender's contact, or appends a reply to an `SC########` ticket.
+  - Attachments go to the ticket. Wix and שידורית form emails are parsed.
+  - The customer gets an auto-reply. Processed emails get a subject prefix and are moved.
+  - The journal has «נסה שוב» and a manual company choice for Many Companies. Customer contacts can be imported from Excel.
+  - The business logic (docs/mail2priority/PLAN.md v14) is ported unchanged, together with all 8 original test files.
+- **Replaced with the portal's stack:**
+  - SQLite → PostgreSQL (migration `e2b4d6f8a0c1`);
+  - the separate `FERNET_KEY` → the portal `ENCRYPTION_KEY`;
+  - APScheduler in the API process → a Celery beat tick every 10 s plus Redis state and a lock (one pass at a time, fail closed without Redis);
+  - the sync DB session in a thread → `AsyncSession.run_sync` in the Celery task;
+  - Jinja2 / vanilla JS → React + MUI pages.
+- **New in the portal:** permissions `mail2priority.journal`, `mail2priority.settings` and `mail2priority.contacts`, the module switch `mail2priority`, and audit events for settings changes and contact imports.
+- **Deliberate differences from the original:**
+  - the counters and the last log survive restarts;
+  - an interval change applies on save;
+  - IMAP UIDs are stored as BIGINT;
+  - GET of the settings creates no row.
+
+  Details are in docs/PROJECT_STATE.md §5.15.
+- **New dependencies:** `imap-tools==1.15.0` and `pyspnego==0.12.2`. They were checked with `pip install --dry-run` in a clean venv.
+- **Tests:** 93 new tests, 450 backend tests pass in total; vitest passes and the frontend builds.
+- **Deploy:**
+  1. `pip install -r requirements.txt` and `alembic upgrade head`.
+  2. Restart the API, the worker and **beat** (beat carries the new tick).
+  3. Build the frontend.
+  4. The module starts in MOCK mode: no real tickets until MOCK is switched off in the settings.
+  5. Stop the old standalone service if it watches the same mailbox.
+
 ### 2026-09-29: http:// on the HTTPS port redirects instead of "400 Bad Request"
 - **The problem:** on production, `portal.cloudapps.co.il:11443` typed without `https://` opened as http:// and nginx answered "400 — The plain HTTP request was sent to HTTPS port". The certificate itself was fine.
 - **The fix:** the helper template now has `error_page 497 =308 https://$host:$server_port$request_uri;` in the HTTPS server block, so plain HTTP on any HTTPS port goes to https:// on the same port.

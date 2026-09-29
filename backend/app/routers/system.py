@@ -28,6 +28,7 @@ class ModuleSettings(BaseModel):
     open_ticket: bool = True
     domain_tracking: bool = True
     internal_kms: bool = True
+    mail2priority: bool = True
     portfolio: PortfolioModules = PortfolioModules()
 
 

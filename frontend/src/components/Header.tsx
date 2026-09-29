@@ -160,6 +160,21 @@ export const Header = () => {
                                     מעקב דומיינים
                                 </Button>
                             )}
+                            {user && isModuleEnabled('mail2priority') && checkPermission(user, 'mail2priority', 'read') && (
+                                <Button
+                                    component={Link}
+                                    to="/mail2priority"
+                                    sx={{
+                                        color: location.pathname.startsWith('/mail2priority') ? '#FFFFFF' : 'rgba(255,255,255,0.9)',
+                                        fontWeight: location.pathname.startsWith('/mail2priority') ? 'bold' : 'normal',
+                                        borderBottom: location.pathname.startsWith('/mail2priority') ? '2px solid #00D4FF' : 'none',
+                                        borderRadius: 0,
+                                        '&:hover': { color: '#FFFFFF', background: 'rgba(255,255,255,0.1)' }
+                                    }}
+                                >
+                                    Mail2Priority
+                                </Button>
+                            )}
 
                         </>
                     ) : null}

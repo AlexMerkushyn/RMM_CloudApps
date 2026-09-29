@@ -82,3 +82,4 @@ backend/celerybeat-schedule*
 /vendor/
 backend/data/feedback/*
 backend/data/tls/*
+/_import/

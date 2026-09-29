@@ -39,7 +39,7 @@ export const ModuleManagementModal: React.FC<Props> = ({ open, onClose }) => {
         }
     };
 
-    const toggleRoot = (key: keyof Pick<ModuleSettings, 'open_ticket' | 'domain_tracking' | 'internal_kms'>) => {
+    const toggleRoot = (key: keyof Pick<ModuleSettings, 'open_ticket' | 'domain_tracking' | 'internal_kms' | 'mail2priority'>) => {
         if (!localSettings) return;
         setLocalSettings({
             ...localSettings,
@@ -105,6 +105,19 @@ export const ModuleManagementModal: React.FC<Props> = ({ open, onClose }) => {
                                 />
                             }
                             label="מעקב דומיינים"
+                        />
+                    </ListItem>
+
+                    {/* Mail2Priority */}
+                    <ListItem disablePadding>
+                        <FormControlLabel
+                            control={
+                                <Checkbox
+                                    checked={localSettings.mail2priority !== false}
+                                    onChange={() => setLocalSettings({ ...localSettings, mail2priority: localSettings.mail2priority === false })}
+                                />
+                            }
+                            label="Mail2Priority (מייל לקריאות Priority)"
                         />
                     </ListItem>
 

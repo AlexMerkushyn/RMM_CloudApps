@@ -41,3 +41,6 @@ tldextract==5.3.2
 duo_universal==2.3.1
 certbot==5.8.0
 certbot-dns-cloudflare==5.8.0
+# Mail2Priority: IMAP mailbox and SMTP AUTH NTLM (Exchange)
+imap-tools==1.15.0
+pyspnego==0.12.2

@@ -21,7 +21,7 @@ celery_app.conf.result_backend_transport_options = {
 }
 
 # Explicitly include the task modules here
-celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.tasks.kms_tasks', 'app.tasks.tls_tasks', 'app.worker'])
+celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.tasks.kms_tasks', 'app.tasks.tls_tasks', 'app.tasks.mail2priority_tasks', 'app.worker'])
 
 from celery.schedules import crontab
 
@@ -45,6 +45,12 @@ celery_app.conf.beat_schedule = {
     'scan-domains-daily': {
         'task': 'scan_all_domains_periodic',
         'schedule': crontab(hour=1, minute=30),
+    },
+    # Mail2Priority: the pass itself runs only when its poll interval (settings, >= 10 s) has elapsed
+    'mail2priority-tick': {
+        'task': 'mail2priority_tick',
+        'schedule': 10.0,
+        'options': {'expires': 10},
     },
     'purge-deleted-kms-articles-daily': {
         'task': 'purge_deleted_kms_articles',

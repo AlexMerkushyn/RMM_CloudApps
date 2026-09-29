@@ -10,6 +10,9 @@ import type {
 import type { FeedbackCreate, FeedbackReport, FeedbackSettings } from '../types/feedback';
 import type { DuoSettings, DuoSettingsUpdate, LoginResponse, MfaStatus } from '../types/mfa';
 import type { LetsEncryptRequest, TlsCertificate, TlsEvent, TlsStatus } from '../types/tls';
+import type {
+    M2pCustomer, M2pEmail, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
+} from '../types/mail2priority';
 
 // Interfaces
 export interface Token {
@@ -63,6 +66,7 @@ export interface ModuleSettings {
     open_ticket: boolean;
     domain_tracking: boolean;
     internal_kms: boolean;
+    mail2priority: boolean;
     portfolio: {
         enabled: boolean;
         submodules: { employees: boolean; kb: boolean; network_map: boolean; diagram: boolean };
@@ -700,6 +704,37 @@ export const api = {
         client.put<{ ok: boolean; pending_confirm: boolean; confirm_seconds: number | null }>('/tls/settings', data).then(r => r.data),
     confirmTls: () => client.post<{ ok: boolean; pending: boolean }>('/tls/confirm').then(r => r.data),
     testHttp01: (domain: string) => client.post<{ ok: boolean; message: string }>('/tls/http01-test', { domain }).then(r => r.data),
+
+    // Mail2Priority (IMAP → Priority service calls)
+    m2pGetSettings: () => client.get<M2pSettings>('/mail2priority/settings').then(r => r.data),
+    m2pSaveSettings: (data: M2pSettingsIn) => client.post<M2pSettings>('/mail2priority/settings', data).then(r => r.data),
+    m2pUploadAutoreplyFile: (file: File) => {
+        const form = new FormData();
+        form.append('file', file);
+        return client.post<M2pSettings>('/mail2priority/settings/autoreply/attachment', form).then(r => r.data);
+    },
+    m2pDeleteAutoreplyFile: () => client.delete<M2pSettings>('/mail2priority/settings/autoreply/attachment').then(r => r.data),
+    m2pTestAutoreply: (to: string) =>
+        client.post<{ status: string; to: string }>('/mail2priority/settings/autoreply/test', { to }).then(r => r.data),
+    m2pWorkerStatus: () => client.get<M2pWorkerStatus>('/mail2priority/worker/status').then(r => r.data),
+    m2pWorkerSchedule: () => client.get<M2pSchedule>('/mail2priority/worker/schedule').then(r => r.data),
+    m2pRunWorker: () => client.post<{ message: string; status: 'started' | 'already_running' }>('/mail2priority/worker/run').then(r => r.data),
+    m2pResetStats: () => client.post<{ message: string }>('/mail2priority/worker/reset-stats').then(r => r.data),
+    m2pEmails: (days = 7) => client.get<M2pEmail[]>('/mail2priority/emails', { params: { days } }).then(r => r.data),
+    m2pRetryEmail: (id: number) => client.post<M2pEmail>(`/mail2priority/emails/${id}/retry`).then(r => r.data),
+    m2pChooseCustomer: (id: number, custname: string) =>
+        client.post<M2pEmail>(`/mail2priority/emails/${id}/choose`, { custname }).then(r => r.data),
+    m2pSearchCustomers: (q: string) =>
+        client.get<M2pCustomer[]>('/mail2priority/contacts/customers', { params: { q } }).then(r => r.data),
+    m2pPreviewContacts: (custname: string, file: File) => {
+        const form = new FormData();
+        form.append('custname', custname);
+        form.append('file', file);
+        return client.post<M2pPreview>('/mail2priority/contacts/preview', form).then(r => r.data);
+    },
+    m2pStartImport: (token: string) =>
+        client.post<{ status: string; total: number }>('/mail2priority/contacts/import', { token }).then(r => r.data),
+    m2pImportStatus: () => client.get<M2pImportStatus>('/mail2priority/contacts/import/status').then(r => r.data),
 
     // Domain Settings
     getDomainSettings: () =>

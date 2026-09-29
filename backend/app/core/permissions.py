@@ -56,6 +56,17 @@ CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "key": "mail2priority", "label": "Mail2Priority (מייל לקריאות Priority)",
+        "permissions": [
+            {"key": "mail2priority.journal", "label": "לוח בקרה ויומן מיילים", "module": "mail2priority",
+             "description": "צפייה: מצב הסוכן, לוג ויומן; עריכה: הפעלה ידנית, איפוס מונים, «נסה שוב» ובחירת לקוח"},
+            {"key": "mail2priority.settings", "label": "הגדרות", "module": "mail2priority",
+             "description": "Priority, IMAP, קבצים מצורפים, מענה אוטומטי ו-SMTP. סיסמאות לעולם לא מוצגות"},
+            {"key": "mail2priority.contacts", "label": "ייבוא אנשי קשר", "module": "mail2priority",
+             "levels": ["none", "write"], "description": "ייבוא אנשי קשר של לקוח מקובץ Excel ל-Priority"},
+        ],
+    },
+    {
         "key": "users", "label": "משתמשים והרשאות",
         "permissions": [
             {"key": "users", "label": "משתמשים", "description": "עריכה: יצירה, עריכה והשבתה של משתמשים עם הרשאות שאינן גבוהות משלך. איפוס סיסמאות – רק Creator"},
@@ -205,6 +216,9 @@ _LEGACY_SOURCES = {
     "system.smtp": "management",
     "system.modules": None,   # same
     "system.backup": "management",
+    "mail2priority.journal": None,    # modules added after the rework start at none
+    "mail2priority.settings": None,
+    "mail2priority.contacts": None,
 }
 
 

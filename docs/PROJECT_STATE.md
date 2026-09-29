@@ -57,7 +57,7 @@ serviceSupport/
 
 ### Ключевые зависимости
 - **Backend** (`backend/requirements.txt`): fastapi 0.115.6, sqlalchemy 2.0.36, asyncpg, alembic 1.14, pydantic 2.10, celery 5.4, redis 5.2, python-jose, passlib[argon2], cryptography, openpyxl, jsonschema, python-docx, xhtml2pdf, mammoth, pypdf, bs4, lxml, arabic-reshaper, python-bidi, python-whois.
-  - Также: bleach + tinycss2, slowapi, requests, pdfplumber/pdfminer.six/pypdfium2/pillow (импорт PDF). Dev: `requirements-dev.txt` (pytest, pyflakes).
+  - Также: bleach + tinycss2, slowapi, requests, imap-tools 1.15 и pyspnego 0.12 (Mail2Priority: IMAP и SMTP NTLM), pdfplumber/pdfminer.six/pypdfium2/pillow (импорт PDF). Dev: `requirements-dev.txt` (pytest, pyflakes).
   - Опционально на сервере: LibreOffice (`libreoffice-writer-nogui`, `libreoffice-calc-nogui`) для импорта `.doc/.odt/.rtf/.xls/.ods`; Tesseract (`tesseract-ocr tesseract-ocr-heb`) для OCR сканов и PDF с повреждённым текстовым слоем. Без них соответствующие страницы импортируются картинкой с предупреждением.
 - **Frontend**: MUI 7 (+x-data-grid 8, x-date-pickers 8), react-router 7, axios, **TipTap 3** (`@tiptap/*`, ProseMirror; редактор статей), lowlight + highlight.js (подсветка кода), dompurify, react-diff-viewer, @xyflow/react 12 + dagre, html-to-image, @dnd-kit, @rjsf 6 + ginkgo form-builder, notistack, framer-motion. Dev: vitest + happy-dom (unit), playwright-core 1.47 (e2e, совместим с Node 18). Quill, react-quill-new и quill-better-table удалены 2026-09-26.
   - `npm install` требует `--legacy-peer-deps` (react-diff-viewer 3 объявляет peer React ≤18).
@@ -211,6 +211,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | KMS | `kms.general` (общая зона) | none/read/write |
 | Пользователи | `users`, `users.groups`, `users.audit` | `users.audit`: none/read |
 | Система | `system.smtp`, `system.modules`, `system.backup` | `system.modules`: none/write |
+| Mail2Priority | `mail2priority.journal` (read — панель и журнал, write — запуск, сброс счётчиков, «נסה שוב», выбор клиента), `mail2priority.settings`, `mail2priority.contacts` | `mail2priority.contacts`: none/write |
 
 - `user_groups.permissions` — плоский JSON `{ключ: уровень}`, проверяется по каталогу (неизвестный ключ или уровень → 422). `inherit` и дерево больше не используются; старое дерево сохранено в `legacy_permissions` (миграция `f1a2b3c4d5e6`).
 - `write` включает `read`. Отсутствующий ключ = `none`.
@@ -231,7 +232,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Только зависимости FastAPI** (`app/dependencies.py`): `get_current_user`, `check_permission(key, level)`, `check_any_permission([keys], level)`, `require_module_access(key)` (уровень роутера: GET → read, остальное → write), `require_superuser`, `user_can(user, key, level)` для логики внутри эндпоинтов. Ключ проверяется при импорте: опечатка роняет старт, а не молча запрещает.
 - `RBACMiddleware` **удалён**: он был fail-open и из-за префиксов URL ломал доступ (форма заявки, список групп, карточка компании).
 - **Тест `tests/test_rbac_inventory.py`** проходит по всем маршрутам и падает, если у маршрута нет зависимости авторизации (публичны только `POST /api/auth/token` и `GET /`).
-- Флаги модулей проверяются в `check_permission` для ключей с модулем (`employees`, `kb`, `network_map`, `diagram`, `open_ticket`, `domain_tracking`, `internal_kms`): выключенный модуль → 403 «Module is disabled», KMS-роутер → 503.
+- Флаги модулей проверяются в `check_permission` для ключей с модулем (`employees`, `kb`, `network_map`, `diagram`, `open_ticket`, `domain_tracking`, `internal_kms`, `mail2priority`): выключенный модуль → 403 «Module is disabled», KMS-роутер → 503.
 - Аудит пишется для отказов (403) и изменений (POST/PUT/PATCH/DELETE); успешные чтения не пишутся.
 - Особые случаи: `GET /companies` и `/companies/{id}` доступны любому ключу, работающему с компаниями (`COMPANY_READERS` в `routers/companies.py`); `PUT /companies/{id}` без `companies:write` разрешает менять только `portfolio_data` (`portfolio.home:write`) и `employee_settings` (`portfolio.employees:write`). `POST /upload` — `portfolio.kb:write` или включённый KMS (личная зона). Личная зона KMS доступна любому пользователю, только свои объекты; вложения KMS скачиваются с проверкой зоны и владельца.
 - Вложения KB и KMS (`data/uploads/attachments`, `kms_attachments`) не отдаются через `/static` в FastAPI (`PublicUploads` в `main.py`). **В nginx закрытие этих путей нужно добавить** (см. §10, P0) — пока nginx раздаёт их без входа.
@@ -628,6 +629,77 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - Чтобы включить перенаправление, нужно пробросить порт 443 на роутере или межсетевом экране на 10.0.0.12. Проверено: HTTPS с самоподписанным сертификатом включается и выключается, откат на ключе, не подходящем к сертификату, работает, выпуск Let's Encrypt staging доходит до ответа LE. Для настоящего LE нужен публичный DNS на этот сервер (HTTP-01) или Cloudflare (DNS-01).
 - Тесты: `backend/tests/test_tls.py` (помощник и certbot заменены заглушками), `frontend/e2e/ssl.e2e.cjs`; с `E2E_APPLY=1` тест реально переключает nginx и возвращает его обратно.
 
+### 5.15 Mail2Priority (почта → заявки Priority): `routers/mail2priority.py`, `services/mail2priority/`, `tasks/mail2priority_tasks.py`
+Добавлен 2026-09-29 из отдельного сервиса `AlexMerkushyn/Mail2Priority` (версия 14). Бизнес-правила перенесены без изменений и описаны в оригинальной документации, скопированной в `docs/mail2priority/`: `PLAN.md` (правила маршрутизации, v14), `PRIORITY_API.md` (особенности OData Priority), `OVERVIEW.md` (обзор для руководства). Эти три файла описывают логику; инфраструктура в портале другая, см. ниже.
+
+**Что делает.** Сервис по расписанию сканирует IMAP-ящик поддержки:
+- открывает заявку в Priority от имени контакта отправителя;
+- добавляет ответ клиента в существующую заявку, если в теме есть `SC########`;
+- прикладывает вложения;
+- разбирает формы Wix и «שידורית» (клиент ищется по e-mail из формы, затем по телефону);
+- отвечает клиенту автоответом;
+- перекладывает письма: `[SC…]` уходят в папку `Priority`, `[No client]`, `[Many Companies]`, `[Error]` и `[Shidurit]` остаются в INBOX.
+
+Журнал за 7 дней; «נסה שוב» и ручной выбор компании для Many Companies. Отдельно есть импорт контактов клиента из Excel в Priority.
+
+**Файлы.**
+- `services/mail2priority/`:
+  - `priority_client.py`, `body_extractor.py`, `form_parser.py`, `imap_rewriter.py`, `auto_reply.py`, `contact_import.py` — скопированы из оригинала без изменения логики, поменялись только пути импорта;
+  - `mail_worker.py` — логика обработки письма та же (`MessageProcessor`, `select_candidates`, `mark_missing`, вложения, автоответ). `run_worker_sync(snapshot, db, heartbeat)` получает sync-сессию снаружи; асинхронная обёртка и ThreadPoolExecutor удалены;
+  - `state.py` — состояние воркера в Redis;
+  - `settings_store.py` — строка настроек и «снимок» с расшифрованными паролями.
+- Модели — `models/mail2priority.py`. Схемы — `schemas/mail2priority.py` (валидация как в оригинале).
+- UI — `pages/Mail2PriorityPage.tsx` и `components/Mail2Priority/` (`M2pDashboard`, `M2pContactsImport`, `M2pSettingsTab`; тексты и поведение перенесены из `static/js/*.js` оригинала).
+
+**Что заменено на технологии портала.**
+
+| Оригинал | В портале |
+|---|---|
+| SQLite + aiosqlite, `create_all` + самодельное добавление колонок | PostgreSQL, миграция Alembic `e2b4d6f8a0c1` |
+| Отдельный `FERNET_KEY` в `.env` | `ENCRYPTION_KEY` портала (`core.security.encrypt_password`), колонки `*_enc` (LargeBinary) |
+| APScheduler в процессе API + ThreadPoolExecutor(1) | Celery: beat-тик каждые 10 с, проход запускается, когда наступило время (`state.due`, план хранится в Redis) |
+| `worker_state` в памяти | Redis: `m2p:lock` (один проход одновременно, TTL 600 с продлевается перед каждым письмом), `m2p:queued`, `m2p:state`, `m2p:next_run` / `m2p:interval` |
+| sync SQLAlchemy (`SyncSessionLocal`) в потоке | sync-вид async-сессии портала: `AsyncSession.run_sync(...)` внутри Celery-задачи (asyncpg, без нового драйвера) |
+| Jinja2 + vanilla JS + свой CSS | React + MUI (RTL, иврит), вкладки по правам |
+| Без авторизации | RBAC (`mail2priority.*`), флаг модуля `mail2priority`, аудит `M2P_SETTINGS_UPDATE` / `M2P_CONTACTS_IMPORT` |
+| `bleach` (sanitizer.py, не использовался) | не перенесён |
+
+Новые зависимости: `imap-tools==1.15.0` и `pyspnego==0.12.2`. Установка проверена `pip install --dry-run` в чистом venv вместе со всем `requirements.txt`.
+
+**API** (`/api/mail2priority`):
+- `GET/POST /settings`: пароли не возвращаются, есть только флаги `*_is_set`; пустой пароль сохраняет прежний; в URL добавляется `/` на конце. Смена интервала сразу переносит следующий проход на «сейчас + интервал».
+- `POST/DELETE /settings/autoreply/attachment` — файл до 5 MB.
+- `POST /settings/autoreply/test` — отправка по сохранённым настройкам, тема с префиксом «[בדיקה]».
+- `GET /worker/status`: в ответе есть `is_mock_mode` для значка MOCK/LIVE.
+- `POST /worker/run`, `POST /worker/reset-stats`, `GET /worker/schedule`, `GET /health`.
+- `GET /emails?days=7` — без `skipped`, не более 5000 строк.
+- `POST /emails/{id}/retry`, `POST /emails/{id}/choose` — сразу запускают проход, если воркер свободен.
+- `GET /contacts/customers?q=`, `POST /contacts/preview`, `POST /contacts/import`, `GET /contacts/import/status`.
+
+**Отличия поведения от оригинала (осознанные).**
+- Счётчики «обработано / ошибок» и последний лог хранятся в Redis и переживают перезапуск сервисов; в UI подпись «מאז איפוס המונים» вместо «מאז הפעלת השירות».
+- Смена интервала применяется сразу при сохранении. В оригинале она применялась на следующем тике по старому расписанию.
+- GET настроек не создаёт строку, если её ещё нет: отдаются значения по умолчанию, а `scan_since` показывается как сегодня. Строка создаётся при первом сохранении.
+- IMAP `uid` и `uidvalidity` хранятся как BIGINT: UIDVALIDITY — беззнаковое 32-битное число и может не поместиться в INTEGER.
+- Кэш PHONEBOOK есть у каждого процесса Celery. После импорта контактов API увеличивает `m2p:phonebook`, и воркер перед проходом сбрасывает свой кэш. В оригинале кэш был общим в одном процессе.
+- Без Redis проход не запускается (fail closed): два параллельных прохода могли бы открыть одну заявку дважды. API отвечает 503 на запуск; статус показывает «не работает».
+
+**Ограничения.**
+- Импорт контактов (план по токену на 1 час, прогресс) живёт в памяти процесса API, как в оригинале. Это рассчитано на один процесс uvicorn: так запущено сейчас. После перезапуска API идущий импорт теряется.
+- Проход занимает один процесс Celery-воркера на всё время прохода.
+
+**Тесты.**
+- `tests/test_m2p_*.py`: перенесены 8 файлов тестов оригинала (фейковый IMAP и Priority, SQLite в памяти, фикстуры `tests/fixtures/mail2priority/*.eml` обезличены).
+- API журнала — `test_m2p_choose_and_missing.py` на настроенной БД.
+- `test_m2p_api.py`: расписание, блокировка, счётчики, права, шифрование настроек, постановка прохода в очередь, проход Celery через `run_sync` на настоящем PostgreSQL. Строка настроек восстанавливается после теста.
+- Всего 93 теста.
+
+**Первое включение.**
+1. Назначить группам права `mail2priority.*` (у Creator они есть всегда).
+2. На вкладке «הגדרות» заполнить Priority и IMAP. По умолчанию включён MOCK: заявки не создаются, возвращается `SC99999999`.
+3. Проверить лог прохода и только потом выключить MOCK.
+4. Если старый сервис Mail2Priority работал на той же почте, остановить его, иначе оба будут обрабатывать ящик. Его журнал (SQLite) не переносится: уже обработанные письма узнаются по префиксу в теме и записываются как `skipped`.
+
 ## 6. Frontend
 
 ### Каркас
@@ -650,6 +722,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/domains/:id` | DomainDetailPage (отчёт по домену, вкладки) | RequireAuth |
 | `/feedback` | FeedbackPage (отчёты и предложения) | RequireAuth superuser |
 | `/ssl` | SslPage (SSL сайта портала) | RequireAuth superuser |
+| `/mail2priority`, `/mail2priority/contacts`, `/mail2priority/settings` | Mail2PriorityPage: панель и журнал, импорт контактов, настройки (вкладки по правам) | RequireAuth `mail2priority` + флаг модуля |
 | `/login/duo-callback` | DuoCallbackPage (возврат из Duo: завершение входа или включения 2FA) | публичный |
 | `/internal-kms` | InternalKmsPage → KmsLayout | RequireAuth + флаг модуля |
 
@@ -750,6 +823,7 @@ Header показывает пункты меню по правам и флаг�
 - Sync-задачи вызывают async-код через `app.tasks.async_runner.run_async`: один event loop на процесс, совместимый с общим asyncpg-пулом. `asyncio.run` в задачах не использовать.
 - Запуск: `celery -A app.celery_app worker|beat`.
 - Тикеты шлют почту через FastAPI BackgroundTasks, не через Celery.
+- `mail2priority-tick` → `mail2priority_tick`, каждые 10 с (`expires` 10 с): проход по ящику Mail2Priority, только когда прошёл интервал из настроек (§5.15). `mail2priority_run` — проход сразу (кнопка «הפעל כעת», «נסה שוב», выбор клиента), ставится из API через `mail2priority_tasks.queue_run`.
 
 ---
 
@@ -760,10 +834,11 @@ Header показывает пункты меню по правам и флаг�
 - **Тикеты:** `form_schemas`, `tickets`, `smtp_configs`.
 - **Домены:** `domains`, `domain_settings`, `domain_recipients`, `domain_notification_logs`, `domain_scans` (отчёты полных проверок, JSONB), `domain_changes`, `domain_integrations`.
 - **KMS:** `kms_folders`, `kms_articles`, `kms_article_versions`, `kms_attachments`, `kms_read_confirmations`.
+- **Mail2Priority:** `m2p_settings` (одна строка id=1, пароли `*_enc` — Fernet), `m2p_processed_emails` (журнал писем, уникальный `message_id`).
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `d1a3c5e7f9b2` (TLS https_port, 2026-09-29). Аномалии:
+**Миграции:** одна линейная цепочка, head `e2b4d6f8a0c1` (Mail2Priority, 2026-09-29). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;
