@@ -41,11 +41,14 @@ const NamesInput: React.FC<{ value: string[]; onChange: (v: string[]) => void; l
 );
 
 /** Can this browser open https://<host>/ ? (no-cors: any answer counts; a closed port 443 or an untrusted certificate fails) */
-async function httpsReachable(host: string): Promise<boolean> {
+/** https://<name>[:port] — the public HTTPS address (port omitted when 443) */
+const httpsBase = (hostname: string, port: number) => `https://${hostname}${port && port !== 443 ? `:${port}` : ''}`;
+
+async function httpsReachable(base: string): Promise<boolean> {
     const ctrl = new AbortController();
     const t = window.setTimeout(() => ctrl.abort(), 7000);
     try {
-        await fetch(`https://${host}/favicon.ico?reach=${Date.now()}`, { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
+        await fetch(`${base}/favicon.ico?reach=${Date.now()}`, { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal });
         return true;
     } catch {
         return false;
@@ -60,7 +63,7 @@ export default function SslPage() {
     const [status, setStatus] = useState<TlsStatus | null>(null);
     const [certs, setCerts] = useState<TlsCertificate[]>([]);
     const [events, setEvents] = useState<TlsEvent[]>([]);
-    const [form, setForm] = useState({ https: false, redirect: true, hsts: false, server_names: [] as string[], active_cert_id: '' });
+    const [form, setForm] = useState({ https: false, redirect: true, hsts: false, server_names: [] as string[], active_cert_id: '', https_port: 443 });
     const [applying, setApplying] = useState(false);
     const [dialog, setDialog] = useState<'le' | 'upload' | 'self' | null>(null);
     const [logCert, setLogCert] = useState<TlsCertificate | null>(null);
@@ -72,7 +75,7 @@ export default function SslPage() {
             setCerts(c);
             setEvents(e);
             setForm({ https: s.settings.https, redirect: s.settings.redirect, hsts: s.settings.hsts,
-                server_names: s.settings.server_names, active_cert_id: s.settings.active_cert_id || '' });
+                server_names: s.settings.server_names, active_cert_id: s.settings.active_cert_id || '', https_port: s.settings.https_port || 443 });
         } catch (err) {
             enqueueSnackbar(apiErrorText(err, 'שגיאה בטעינה'), { variant: 'error' });
         }
@@ -110,7 +113,7 @@ export default function SslPage() {
         if (form.https && form.hsts && !window.confirm('HSTS גורם לדפדפנים לסרב ל-HTTP לשנה שלמה. להמשיך?')) return;
         if (!status?.helper.managed && !window.confirm('זו ההחלה הראשונה: הפורטל ייקח לניהולו את קובץ ה-nginx של האתר (גיבוי של הקובץ הקודם נשמר). להמשיך?')) return;
         setApplying(true);
-        const host = window.location.host;
+        const base = httpsBase(window.location.hostname, form.https_port);
         const payload = { ...form, active_cert_id: form.active_cert_id || null };
         try {
             const forcing = form.https && (form.redirect || form.hsts);
@@ -120,17 +123,17 @@ export default function SslPage() {
                     const step = await api.applyTlsSettings({ ...payload, redirect: false, hsts: false });
                     if (step.pending_confirm) await api.confirmTls();   // HTTP keeps working, nothing to confirm
                 }
-                if (!(await httpsReachable(host))) {
-                    enqueueSnackbar(`HTTPS הופעל, אבל הדפדפן לא מצליח לפתוח את https://${host} — ההפניה לא הופעלה. `
-                        + 'בדרך כלל פורט 443 לא מועבר לשרת בחומת האש / בנתב, או שהתעודה לא מתאימה לכתובת הזו.', { variant: 'warning', autoHideDuration: 15000 });
+                if (!(await httpsReachable(base))) {
+                    enqueueSnackbar(`HTTPS הופעל, אבל הדפדפן לא מצליח לפתוח את ${base} — ההפניה לא הופעלה. `
+                        + `בדרך כלל פורט ${form.https_port} לא מועבר לשרת בחומת האש / בנתב, או שהתעודה לא מתאימה לכתובת הזו.`, { variant: 'warning', autoHideDuration: 15000 });
                     load();
                     return;
                 }
             }
             const r = await api.applyTlsSettings(payload);
             enqueueSnackbar('ההגדרות הוחלו על האתר', { variant: 'success' });
-            const target = form.https && form.redirect ? `https://${host}/ssl`
-                : !form.https && window.location.protocol === 'https:' ? `http://${host}/ssl` : null;
+            const target = form.https && form.redirect ? `${base}/ssl`
+                : !form.https && window.location.protocol === 'https:' ? `http://${window.location.hostname}/ssl` : null;
             if (r.pending_confirm && target && !window.location.href.startsWith(target.replace('/ssl', ''))) {
                 enqueueSnackbar(`עובר ל-${target}. אם הדף לא נטען — ההגדרות הקודמות יחזרו אוטומטית תוך ${Math.round((r.confirm_seconds || 180) / 60)} דקות.`, { variant: 'info' });
                 window.setTimeout(() => window.location.assign(target), 1500);
@@ -222,6 +225,12 @@ export default function SslPage() {
                                     <MenuItem key={c.id} value={c.id}>{c.name} — {SOURCE[c.source]}, עד {fmt(c.not_after)}</MenuItem>
                                 ))}
                             </TextField>
+                            <TextField size="small" type="number" label="פורט HTTPS חיצוני" value={form.https_port} sx={{ mt: 1, width: 200 }}
+                                onChange={e => setForm({ ...form, https_port: Number(e.target.value) || 443 })} inputProps={{ min: 1, max: 65535 }}
+                                helperText={form.https_port !== 443
+                                    ? `nginx יאזין ב-443 וב-${form.https_port}; ההפניה תהיה ל-${httpsBase(form.server_names[0] || 'host', form.https_port)}`
+                                    : 'אם פורט 443 של ה-IP החיצוני תפוס — פורט אחר שחומת האש מעבירה לשרת (למשל 11443)'} />
+                            <br />
                             <FormControlLabel label="הפניית HTTP ל-HTTPS" control={<Checkbox checked={form.redirect} onChange={e => setForm({ ...form, redirect: e.target.checked })} />} />
                             <FormControlLabel label="HSTS (לשנה — רק כשהתעודה אמינה ומתחדשת)" control={<Checkbox checked={form.hsts} onChange={e => setForm({ ...form, hsts: e.target.checked })} />} />
                         </>

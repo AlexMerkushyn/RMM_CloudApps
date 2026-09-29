@@ -7,7 +7,8 @@ run it through sudo (NOPASSWD, this path only). It writes the portal's nginx sit
 installs the chosen certificate and reloads nginx, rolling back when `nginx -t` fails.
 
 It trusts nothing from the caller beyond a small JSON document on stdin:
-  {"https": bool, "redirect": bool, "hsts": bool, "server_names": ["portal.example.com", ...], "cert_id": "<uuid>"|null}
+  {"https": bool, "redirect": bool, "hsts": bool, "server_names": ["portal.example.com", ...], "cert_id": "<uuid>"|null,
+   "https_port": 443}   (https_port: public HTTPS port; nginx listens on 443 and on it, the redirect goes there)
 Paths come only from the root-owned /etc/servicedesk/nginx.json; certificate files only from
 <store_dir>/<cert_id>/{fullchain.pem,privkey.pem} and are checked with openssl before use.
 
@@ -66,8 +67,11 @@ def read_request() -> dict:
     if req.get("https"):
         if not isinstance(cert_id, str) or not UUID_RE.match(cert_id):
             out(False, error="https needs a valid cert_id")
+    port = req.get("https_port", 443)
+    if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535 or port == 80:
+        out(False, error="https_port must be 1-65535 and not 80")
     return {"https": bool(req.get("https")), "redirect": bool(req.get("redirect")), "hsts": bool(req.get("hsts")),
-            "server_names": names, "cert_id": cert_id if req.get("https") else None}
+            "server_names": names, "cert_id": cert_id if req.get("https") else None, "https_port": port}
 
 
 def run(cmd, **kw):
@@ -173,7 +177,13 @@ def render(cfg: dict, req: dict) -> str:
     # `http2 on;` exists from nginx 1.25.1; older versions take it as a listen parameter
     new_http2 = nginx_version() >= (1, 25, 1)
     flag = "" if new_http2 else " http2"
-    listen443 = f"    listen 443 ssl{flag};\n" + (f"    listen [::]:443 ssl{flag};\n" if v6 else "") + ("    http2 on;\n" if new_http2 else "")
+    # the public HTTPS port (e.g. 11443 when 443 of the external IP is taken and the firewall forwards another
+    # port): nginx listens on 443 and on that port, and redirects there
+    port = int(req.get("https_port") or 443)
+    ports = [443] + ([port] if port != 443 else [])
+    listen443 = "".join(f"    listen {p} ssl{flag};\n" + (f"    listen [::]:{p} ssl{flag};\n" if v6 else "") for p in ports) \
+        + ("    http2 on;\n" if new_http2 else "")
+    target = "https://$host" + (f":{port}" if port != 443 else "") + "$request_uri"
     acme = f"""
     # Let's Encrypt HTTP-01 challenges (the app writes them; served without redirect)
     location ^~ /.well-known/acme-challenge/ {{
@@ -186,7 +196,7 @@ def render(cfg: dict, req: dict) -> str:
     if not req["https"]:
         return head + f"server {{\n{listen80}    server_name {names};\n{logs(cfg)}{acme}{app_locations(cfg)}}}\n"
     # 308 keeps the method: a 301 turned the login POST of an already open http:// page into a GET
-    http_body = "    location / { return 308 https://$host$request_uri; }\n" if req["redirect"] else app_locations(cfg)
+    http_body = f"    location / {{ return 308 {target}; }}\n" if req["redirect"] else app_locations(cfg)
     hsts = '    add_header Strict-Transport-Security "max-age=31536000" always;\n' if req["hsts"] else ""
     return head + f"""server {{
 {listen80}    server_name {names};

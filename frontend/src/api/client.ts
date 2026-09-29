@@ -696,7 +696,7 @@ export const api = {
         a.click();
         window.URL.revokeObjectURL(url);
     },
-    applyTlsSettings: (data: { https: boolean; redirect: boolean; hsts: boolean; server_names: string[]; active_cert_id: string | null }) =>
+    applyTlsSettings: (data: { https: boolean; redirect: boolean; hsts: boolean; server_names: string[]; active_cert_id: string | null; https_port: number }) =>
         client.put<{ ok: boolean; pending_confirm: boolean; confirm_seconds: number | null }>('/tls/settings', data).then(r => r.data),
     confirmTls: () => client.post<{ ok: boolean; pending: boolean }>('/tls/confirm').then(r => r.data),
     testHttp01: (domain: string) => client.post<{ ok: boolean; message: string }>('/tls/http01-test', { domain }).then(r => r.data),

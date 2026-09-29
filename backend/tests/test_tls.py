@@ -128,6 +128,11 @@ def test_helper_render(monkeypatch):
     bad = h.render({**CFG, "access_log": "/var/log/x.log; include /etc/passwd"},
                    {"https": False, "redirect": True, "hsts": False, "server_names": ["a.b"], "cert_id": None})
     assert "include /etc/passwd" not in bad
+    # public HTTPS port behind NAT (443 of the external IP taken): listen on both, redirect to the public one
+    natted = h.render(CFG, {"https": True, "redirect": True, "hsts": False, "server_names": ["portal.example.com"],
+                            "cert_id": "x", "https_port": 11443})
+    assert "listen 443 ssl http2;" in natted and "listen 11443 ssl http2;" in natted
+    assert "return 308 https://$host:11443$request_uri" in natted
     monkeypatch.setattr(h, "nginx_version", lambda: (1, 26, 0))
     assert "http2 on;" in h.render(CFG, {"https": True, "redirect": False, "hsts": False, "server_names": ["a.b"], "cert_id": "x"})
 
@@ -138,7 +143,9 @@ def test_helper_rejects_bad_requests(monkeypatch, capsys):
     import sys
     for bad in ('{"https": true, "server_names": ["a.b"], "cert_id": "../../etc"}',
                 '{"https": false, "server_names": ["a.b; include /etc/passwd"]}',
-                '{"https": "yes", "server_names": ["a.b"]}', 'not json'):
+                '{"https": "yes", "server_names": ["a.b"]}', 'not json',
+                '{"https": false, "server_names": ["a.b"], "https_port": 80}',
+                '{"https": false, "server_names": ["a.b"], "https_port": "443; include x"}'):
         monkeypatch.setattr(sys, "stdin", io.StringIO(bad))
         with pytest.raises(SystemExit) as e:
             h.read_request()
@@ -160,7 +167,7 @@ async def _setup():
             db.add(u)
             users[name] = u
         row = (await db.execute(select(SystemSettings).order_by(SystemSettings.id).limit(1))).scalars().first()
-        saved = {k: getattr(row, k) for k in ("tls_https", "tls_redirect", "tls_hsts", "tls_server_names", "tls_active_cert_id", "tls_applied_at", "tls_pending")} if row else None
+        saved = {k: getattr(row, k) for k in ("tls_https", "tls_redirect", "tls_hsts", "tls_server_names", "tls_active_cert_id", "tls_applied_at", "tls_pending", "tls_https_port")} if row else None
         await db.commit()
         return {k: security.create_user_token(u) for k, u in users.items()}, saved
 
@@ -248,7 +255,7 @@ def test_tls_api_upload_self_signed_apply(ctx, fake_helper):
     assert r.status_code == 200, r.text
     cmd, req = fake_helper[-1]
     assert cmd == "apply" and req == {"https": True, "redirect": True, "hsts": True,
-                                      "server_names": ["portal.example.com", "localhost"], "cert_id": up["id"]}
+                                      "server_names": ["portal.example.com", "localhost"], "cert_id": up["id"], "https_port": 443}
     listing = client.get("/api/tls/certificates", headers=h["c"]).json()
     assert next(c for c in listing if c["id"] == up["id"])["is_active"] is True
     assert client.delete(f"/api/tls/certificates/{up['id']}", headers=h["c"]).status_code == 400   # active
@@ -317,4 +324,22 @@ def test_risky_change_needs_confirmation_or_reverts(ctx, fake_helper):
     r = client.put("/api/tls/settings", headers=h["c"], json={**base, "https": True, "redirect": True, "active_cert_id": cert["id"]})
     assert r.json()["pending_confirm"] is False
     client.put("/api/tls/settings", headers=h["c"], json={**base, "https": False})
+    client.post("/api/tls/confirm", headers=h["c"])
+
+
+def test_https_port_and_ip_names(ctx, fake_helper):
+    client, h = ctx
+    cert = client.post("/api/tls/certificates/self-signed", headers=h["c"],
+                       json={"name": PREFIX + " port", "domains": ["portal.example.com"], "days": 30}).json()
+    # an internal IP next to the public name does not block the apply (a public CA never covers IPs)
+    r = client.put("/api/tls/settings", headers=h["c"], json={"https": True, "redirect": False, "active_cert_id": cert["id"],
+                                                              "server_names": ["portal.example.com", "172.22.15.120"], "https_port": 11443})
+    assert r.status_code == 200, r.text
+    assert fake_helper[-1][1]["https_port"] == 11443 and r.json()["pending_confirm"] is True
+    assert client.get("/api/tls/status", headers=h["c"]).json()["settings"]["https_port"] == 11443
+    assert client.put("/api/tls/settings", headers=h["c"], json={"https": True, "active_cert_id": cert["id"],
+                                                                 "server_names": ["other.example.com"]}).status_code == 400
+    assert client.put("/api/tls/settings", headers=h["c"], json={"https": False, "server_names": ["a.example.com"],
+                                                                 "https_port": 80}).status_code == 400
+    client.put("/api/tls/settings", headers=h["c"], json={"https": False, "server_names": ["portal.example.com"]})
     client.post("/api/tls/confirm", headers=h["c"])

@@ -89,6 +89,7 @@ class SettingsIn(BaseModel):
     hsts: bool = False
     server_names: List[str] = Field(min_length=1, max_length=20)
     active_cert_id: Optional[UUID] = None
+    https_port: int = Field(default=443, ge=1, le=65535)
 
 
 class HttpTestIn(BaseModel):
@@ -145,7 +146,8 @@ async def status(db: AsyncSession = Depends(get_db), _user=Depends(require_super
         "helper": {"installed": helper.get("installed", False), "ok": helper.get("ok", False), "managed": helper.get("managed", False),
                    "error": helper.get("error"), "applied": applied, "unmanaged_https": unmanaged_https},
         "settings": {"https": bool(s.tls_https), "redirect": s.tls_redirect is not False, "hsts": bool(s.tls_hsts),
-                     "server_names": names, "active_cert_id": s.tls_active_cert_id, "applied_at": s.tls_applied_at},
+                     "server_names": names, "active_cert_id": s.tls_active_cert_id, "applied_at": s.tls_applied_at,
+                     "https_port": int(s.tls_https_port or 443)},
         "pending": {"deadline": s.tls_pending["deadline"]} if s.tls_pending else None,
         "active": _out(active, s.tls_active_cert_id).model_dump() if active else None,
         "live": live,
@@ -326,7 +328,8 @@ async def apply_settings(db: AsyncSession, s: SystemSettings, user: User | None)
     """Pushes the stored settings to nginx through the helper; records the result."""
     names = (s.tls_server_names or "").split()
     request = {"https": bool(s.tls_https), "redirect": s.tls_redirect is not False, "hsts": bool(s.tls_hsts),
-               "server_names": names, "cert_id": str(s.tls_active_cert_id) if s.tls_https and s.tls_active_cert_id else None}
+               "server_names": names, "cert_id": str(s.tls_active_cert_id) if s.tls_https and s.tls_active_cert_id else None,
+               "https_port": int(s.tls_https_port or 443)}
     result = await tls.helper("apply", request)
     msg = ("HTTPS " + ("פעיל" if request["https"] else "כבוי") + f" · {' '.join(names)}") if result.get("ok") \
         else f"{result.get('error')}\n{result.get('detail') or ''}".strip()
@@ -351,17 +354,24 @@ async def update_settings(body: SettingsIn, request: Request, db: AsyncSession =
         cert = await _get(db, body.active_cert_id)
         if cert.status != "valid" or (cert.not_after and cert.not_after < datetime.utcnow()):
             _bad("התעודה שנבחרה אינה תקפה")
-        missing = [n for n in names if not tls.covers(cert.domains or [], n) and n != "localhost"]
+        # localhost and IP addresses are served too (nginx default server), but a public CA never covers them
+        missing = [n for n in names if not tls.covers(cert.domains or [], n) and n != "localhost" and not tls.is_ip(n)]
+        if not missing and not any(tls.covers(cert.domains or [], n) for n in names):
+            _bad("התעודה לא כוללת אף אחד משמות האתר")
         if missing:
             _bad(f"התעודה לא כוללת את השמות: {', '.join(missing)}")
     s = await _settings(db)
     previous = _snapshot(s)
+    if body.https_port == 80:
+        _bad("פורט 80 שמור ל-HTTP")
     s.tls_https, s.tls_redirect, s.tls_hsts = body.https, body.redirect, body.hsts and body.https
     s.tls_server_names = " ".join(names)
+    port_changed = int(previous.get("https_port") or 443) != body.https_port
+    s.tls_https_port = body.https_port
     s.tls_active_cert_id = body.active_cert_id if body.https else (body.active_cert_id or s.tls_active_cert_id)
     # a change that can lock the browser out waits for confirmation from the new address (auto-revert)
     risky = (bool(previous["https"]) != body.https or (body.https and bool(previous["redirect"]) != body.redirect)
-             or (body.hsts and body.https and not previous["hsts"]))
+             or (body.hsts and body.https and not previous["hsts"]) or (body.https and port_changed))
     s.tls_pending = {"token": secrets.token_urlsafe(16), "previous": previous,
                      "deadline": (datetime.utcnow() + timedelta(seconds=CONFIRM_SECONDS)).isoformat()} if risky else None
     await db.flush()
@@ -369,6 +379,7 @@ async def update_settings(body: SettingsIn, request: Request, db: AsyncSession =
     await log_audit_event(user_id=user.id, user_name=user.username, action="TLS_APPLY", module="system",
                           status=200 if result.get("ok") else 500, ip_address=client_ip(request),
                           details={"https": body.https, "redirect": body.redirect, "hsts": body.hsts, "server_names": names,
+                                   "https_port": body.https_port,
                                    "cert": str(body.active_cert_id) if body.active_cert_id else None, "ok": bool(result.get("ok"))})
     if not result.get("ok"):
         s.tls_pending = None
@@ -398,7 +409,8 @@ async def confirm(request: Request, db: AsyncSession = Depends(get_db), user: Us
 
 def _snapshot(s: SystemSettings) -> dict:
     return {"https": bool(s.tls_https), "redirect": s.tls_redirect is not False, "hsts": bool(s.tls_hsts),
-            "server_names": s.tls_server_names, "active_cert_id": str(s.tls_active_cert_id) if s.tls_active_cert_id else None}
+            "server_names": s.tls_server_names, "active_cert_id": str(s.tls_active_cert_id) if s.tls_active_cert_id else None,
+            "https_port": int(s.tls_https_port or 443)}
 
 
 async def revert_pending(db: AsyncSession, token: str) -> bool:
@@ -410,6 +422,7 @@ async def revert_pending(db: AsyncSession, token: str) -> bool:
     prev = pending.get("previous") or {}
     s.tls_https, s.tls_redirect, s.tls_hsts = prev.get("https", False), prev.get("redirect", True), prev.get("hsts", False)
     s.tls_server_names = prev.get("server_names") or s.tls_server_names
+    s.tls_https_port = prev.get("https_port") or 443
     s.tls_active_cert_id = UUID(prev["active_cert_id"]) if prev.get("active_cert_id") else s.tls_active_cert_id
     s.tls_pending = None
     await _event(db, None, "apply", False,

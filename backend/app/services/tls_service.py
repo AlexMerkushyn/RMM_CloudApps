@@ -201,6 +201,14 @@ def validate_names(raw: list[str]) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def is_ip(name: str) -> bool:
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return False
+
+
 def covers(cert_domains: list[str], name: str) -> bool:
     for d in cert_domains:
         if d == name or (d.startswith("*.") and name.count(".") == d.count(".") and name.endswith(d[1:])):

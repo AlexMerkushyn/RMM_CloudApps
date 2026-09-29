@@ -31,6 +31,8 @@ export interface TlsEvent {
 
 export interface TlsSettings {
     https: boolean; redirect: boolean; hsts: boolean; server_names: string[]; active_cert_id: string | null; applied_at: string | null;
+    /** public HTTPS port (443, or e.g. 11443 behind a firewall NAT) */
+    https_port: number;
 }
 
 export interface TlsStatus {

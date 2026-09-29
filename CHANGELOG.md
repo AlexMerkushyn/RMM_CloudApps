@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-29: Portal SSL on a non-standard public HTTPS port (NAT, e.g. pfSense 11443)
+Migration `d1a3c5e7f9b2` (`system_settings.tls_https_port`). Re-install the helper on each server: `sudo bash app/scripts/install_tls_helper.sh`.
+- **New setting "פורט HTTPS חיצוני".** Use it when port 443 of the external IP is taken and the firewall forwards another port.
+  - nginx listens on 443 and on that port.
+  - The HTTP→HTTPS redirect goes to `https://$host:<port>`, and so do the browser reachability check and the jump after applying.
+  - A port change goes through confirm-or-revert.
+- **Server names:** `localhost` and IP addresses no longer need to be covered by the certificate, but at least one name must be.
+- **Checked:** port 11443 on the dev host's real nginx (listen, redirect, revert). New tests cover the helper template with a port, invalid ports and IP names.
+- **Docs:** `deployment_guide.md` explains pfSense NAT, NAT reflection / DNS override, Cloudflare "DNS only", Let's Encrypt DNS-01 and the Duo URL with a port.
+
 ## [2.2.2] - 2026-09-28
 
 Deploy: automatic. Then, once on each server that uses the SSL page: `sudo bash app/scripts/install_tls_helper.sh --reconfigure --diff`.

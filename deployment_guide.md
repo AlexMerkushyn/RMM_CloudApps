@@ -233,3 +233,17 @@ sudo systemctl start servicedesk-api servicedesk-worker servicedesk-beat
 3. Дальше всё делается в портале: «תעודת SSL של הפורטל» (Creator). Первое «החל על האתר» переводит файл сайта nginx под управление портала; прежний файл сохраняется в `/etc/servicedesk/backup/`. Если в текущем файле уже есть HTTPS, сначала загрузите или выпустите сертификат и применяйте с включённым HTTPS.
 4. Let's Encrypt HTTP-01: имя сайта должно указывать на сервер, а порт 80 должен быть доступен из интернета. DNS-01: нужна интеграция Cloudflare в модуле доменов, токену нужно право Zone:DNS:Edit.
 5. Сертификаты и ключи лежат в `backend/data/tls/`. Бэкап `pg_dump` их не содержит: при переносе сервера копируйте этот каталог или выпустите сертификаты заново.
+
+## Портал за pfSense на нестандартных портах (пример production, 2026-09-29)
+Исходные данные: имя `portal.cloudapps.co.il`, внешний IP 37.19.114.115 (порты 80 и 443 на нём заняты другими сервисами), портал на 172.22.15.120.
+
+1. **Cloudflare DNS:** запись A `portal.cloudapps.co.il` → `37.19.114.115`, режим **DNS only** (серое облако). Прокси Cloudflare не пропускает порт 11443.
+2. **pfSense → Firewall → NAT → Port Forward**, два правила, у каждого «Filter rule association: Add associated filter rule»:
+   - WAN, TCP, Destination «WAN address», порт **11443** → Redirect target IP `172.22.15.120`, порт **11443**. nginx портала слушает и 443, и внешний порт, поэтому один и тот же адрес работает и снаружи, и внутри.
+   - По желанию: WAN, TCP, порт **8080** → `172.22.15.120`, порт **80**. Нужно только для того, чтобы `http://portal.cloudapps.co.il:8080` перенаправлял на HTTPS.
+3. **Доступ изнутри сети по тому же имени**, один из вариантов:
+   - **Services → DNS Resolver → Host Overrides:** `portal.cloudapps.co.il` → `172.22.15.120`;
+   - или **System → Advanced → Firewall & NAT → NAT Reflection mode = Pure NAT**.
+4. **Сертификат:** в портале «מעקב דומיינים → אינטגרציות» добавьте Cloudflare с токеном, у которого есть право **Zone:DNS:Edit** на зону `cloudapps.co.il`. Затем «תעודת SSL של הפורטל» → Let's Encrypt → имя `portal.cloudapps.co.il` → проверка **DNS (Cloudflare)**. Порт 80 снаружи для этого не нужен.
+5. **Настройки сайта:** имена `portal.cloudapps.co.il` и `172.22.15.120` (плюс `localhost`), выберите сертификат, «פורט HTTPS חיצוני» = **11443**. Сначала примените **без** перенаправления, откройте `https://portal.cloudapps.co.il:11443`, потом включите перенаправление.
+6. **Duo:** «כתובת הפורטל» = `https://portal.cloudapps.co.il:11443`. Duo вернёт браузер на `…:11443/login/duo-callback`.
