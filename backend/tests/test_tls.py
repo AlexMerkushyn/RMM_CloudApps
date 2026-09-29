@@ -343,3 +343,18 @@ def test_https_port_and_ip_names(ctx, fake_helper):
                                                                  "https_port": 80}).status_code == 400
     client.put("/api/tls/settings", headers=h["c"], json={"https": False, "server_names": ["portal.example.com"]})
     client.post("/api/tls/confirm", headers=h["c"])
+
+
+def test_wildcard_cert_with_only_ip_names_explains(ctx, fake_helper):
+    client, h = ctx
+    key, leaf, ca, leaf_pem, ca_pem = _ca_and_leaf(("*.example.com",))
+    up = client.post("/api/tls/certificates/upload", headers=h["c"], data={
+        "name": PREFIX + " wildcard", "certificate_text": leaf_pem.decode(), "private_key_text": _key_pem(key).decode()}).json()
+    r = client.put("/api/tls/settings", headers=h["c"], json={"https": True, "active_cert_id": up["id"],
+                                                              "server_names": ["172.22.15.120", "localhost"]})
+    assert r.status_code == 400 and "portal.example.com" in r.json()["detail"]
+    r = client.put("/api/tls/settings", headers=h["c"], json={"https": True, "active_cert_id": up["id"],
+                                                              "server_names": ["portal.example.com", "172.22.15.120", "localhost"]})
+    assert r.status_code == 200
+    client.put("/api/tls/settings", headers=h["c"], json={"https": False, "server_names": ["portal.example.com"]})
+    client.post("/api/tls/confirm", headers=h["c"])

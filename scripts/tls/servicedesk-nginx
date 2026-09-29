@@ -13,6 +13,7 @@ Paths come only from the root-owned /etc/servicedesk/nginx.json; certificate fil
 <store_dir>/<cert_id>/{fullchain.pem,privkey.pem} and are checked with openssl before use.
 
 Commands:  apply  (JSON on stdin)  |  status  |  render  (print the config for JSON on stdin, change nothing)
+           spool  (queue mode, started by servicedesk-nginx.path when the app cannot use sudo — see spool())
 Output: one JSON object on stdout; exit code 0 = ok.
 """
 import json
@@ -287,10 +288,75 @@ def status(cfg: dict):
     out(True, state=state, managed=managed, installed_cert=cert, version=2)
 
 
+SPOOL = "/var/lib/servicedesk-tls"
+SPOOL_NAME_RE = re.compile(r"^[0-9a-f]{32}\.json$")
+
+
+def spool():
+    """
+    Queue mode for apps that cannot use sudo (systemd NoNewPrivileges=yes): servicedesk-nginx.path starts
+    this when <SPOOL>/in/<32 hex>.json appears; each request {"command": "apply"|"status", "request": {...}} is
+    run by this same program in a child process, the answer goes to <SPOOL>/out/<same name>.
+    """
+    inbox, outbox = os.path.join(SPOOL, "in"), os.path.join(SPOOL, "out")
+    # answers nobody collected within an hour are removed
+    for name in os.listdir(outbox):
+        path = os.path.join(outbox, name)
+        if time.time() - os.path.getmtime(path) > 3600:
+            os.remove(path)
+    for name in sorted(os.listdir(inbox)):
+        path = os.path.join(inbox, name)
+        if name.startswith("."):
+            # the app's temp file before its atomic rename; a leftover older than a minute is removed
+            try:
+                if time.time() - os.path.getmtime(path) > 60:
+                    os.remove(path)
+            except OSError:
+                pass
+            continue
+        try:
+            if not SPOOL_NAME_RE.match(name) or os.path.islink(path) or os.path.getsize(path) > 10_000:
+                answer = {"ok": False, "error": "invalid spool request"}
+            else:
+                with open(path) as f:
+                    job = json.load(f)
+                cmd = job.get("command") if isinstance(job, dict) else None
+                if cmd not in ("apply", "status"):
+                    answer = {"ok": False, "error": "unknown command"}
+                else:
+                    r = subprocess.run([sys.executable, os.path.realpath(__file__), cmd], input=json.dumps(job.get("request") or {}),
+                                       capture_output=True, text=True, timeout=120)
+                    try:
+                        answer = json.loads(r.stdout.strip().splitlines()[-1])
+                    except (ValueError, IndexError):
+                        answer = {"ok": False, "error": (r.stderr or r.stdout or "no output")[-500:]}
+        except (OSError, ValueError) as e:
+            answer = {"ok": False, "error": f"spool: {e}"}
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        if SPOOL_NAME_RE.match(name):
+            fd, tmp = tempfile.mkstemp(dir=outbox)
+            with os.fdopen(fd, "w") as f:
+                json.dump(answer, f)
+            os.chmod(tmp, 0o640)
+            try:
+                gid = os.stat(outbox).st_gid
+                os.chown(tmp, 0, gid)
+            except OSError:
+                pass
+            os.replace(tmp, os.path.join(outbox, name))
+
+
 def main():
     if os.geteuid() != 0:
         out(False, error="must run as root (sudo)")
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    if cmd == "spool":
+        spool()
+        return
     cfg = load_config()
     if cmd == "status":
         status(cfg)
@@ -299,7 +365,7 @@ def main():
     elif cmd == "apply":
         apply(cfg, read_request())
     else:
-        out(False, error="usage: servicedesk-nginx apply|status|render")
+        out(False, error="usage: servicedesk-nginx apply|status|render|spool")
 
 
 if __name__ == "__main__":

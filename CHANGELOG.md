@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-29: Portal SSL works under systemd NoNewPrivileges (production)
+- **The problem:** on production the SSL page showed `sudo: The "no new privileges" flag is set`, because the API unit is hardened with `NoNewPrivileges=yes`. `/api/tls/status` answered 500, and uploading the `*.cloudapps.co.il` certificate could not work.
+- **Queue mode, no sudo needed:**
+  - the app drops a request into `/var/lib/servicedesk-tls/in`;
+  - `servicedesk-nginx.path` starts the helper as root, which validates the request as before;
+  - the answer appears in `/var/lib/servicedesk-tls/out`.
+
+  `install_tls_helper.sh` creates the directories and the units. The app uses the queue when it is available and falls back to sudo otherwise.
+- **Hardened units:** when `servicedesk-api` or `servicedesk-worker` has `ProtectSystem`, the script adds a drop-in with `ReadWritePaths` for `backend/data/tls` and the queue, then restarts the services.
+- **Clearer errors:**
+  - `/tls/status` never answers 500;
+  - a storage write error on upload has a clear message;
+  - a certificate that covers none of the site names (e.g. `*.cloudapps.co.il` with only `172.22.15.120` and `localhost`) says which name to add.
+- **Checked on the dev host:** under `setpriv --no-new-privs`, sudo is refused but status and apply go through the queue in under a second. 340 tests pass.
+- **After deploy, on production:** run `sudo bash app/scripts/install_tls_helper.sh`.
+
 ## [2.3.0] - 2026-09-29
 
 Deploy: automatic (includes migration `d1a3c5e7f9b2`). Then, once on each server that uses the SSL page: `sudo bash app/scripts/install_tls_helper.sh`.

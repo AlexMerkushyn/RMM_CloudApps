@@ -3,6 +3,7 @@ SSL of the portal's own site — Creator only (docs/PROJECT_STATE.md §5.14).
 Upload (PEM/DER/PFX), self-signed, Let's Encrypt (HTTP-01 / DNS-01 Cloudflare, Celery), activation through
 the root helper, HTTP→HTTPS redirect, HSTS, live check, history.
 """
+import os
 import secrets
 from datetime import datetime, timedelta
 from typing import List, Optional
@@ -127,6 +128,14 @@ async def _get(db, cert_id) -> TlsCertificate:
     return c
 
 
+def _save(cert_id, fullchain: bytes, key_pem: bytes):
+    try:
+        tls.save(cert_id, fullchain, key_pem)
+    except OSError as e:
+        _bad(f"לא ניתן לשמור את התעודה בשרת ({tls.STORE}): {e.strerror or e}. אם השירות רץ עם ProtectSystem — "
+             "יש להריץ שוב sudo bash scripts/install_tls_helper.sh (מוסיף הרשאת כתיבה)", 500)
+
+
 def _fill(c: TlsCertificate, info: dict):
     for k in ("domains", "issuer", "subject", "not_before", "not_after", "serial", "fingerprint", "key_type"):
         setattr(c, k, info[k])
@@ -135,7 +144,10 @@ def _fill(c: TlsCertificate, info: dict):
 @router.get("/status")
 async def status(db: AsyncSession = Depends(get_db), _user=Depends(require_superuser)):
     s = await _settings(db)
-    helper = await tls.helper("status")
+    try:
+        helper = await tls.helper("status")
+    except Exception as e:     # the page must still open and show what is wrong
+        helper = {"ok": False, "installed": os.path.exists(tls.HELPER), "error": f"{type(e).__name__}: {e}"[:500]}
     names = (s.tls_server_names or "").split() or (helper.get("state") or {}).get("server_names") or tls.nginx_server_names()
     active = await db.get(TlsCertificate, s.tls_active_cert_id) if s.tls_active_cert_id else None
     applied = helper.get("state") or {}
@@ -195,7 +207,7 @@ async def upload(
     _fill(c, info)
     db.add(c)
     await db.flush()
-    tls.save(c.id, fullchain, key_pem)
+    _save(c.id, fullchain, key_pem)
     await _event(db, user, "upload", True, f"{', '.join(info['domains'])} · {info['issuer']} · עד {info['not_after']:%d/%m/%Y}", c.id)
     await db.commit()
     await db.refresh(c)
@@ -213,7 +225,7 @@ async def create_self_signed(body: SelfSignedIn, db: AsyncSession = Depends(get_
     _fill(c, info)
     db.add(c)
     await db.flush()
-    tls.save(c.id, fullchain, key_pem)
+    _save(c.id, fullchain, key_pem)
     await _event(db, user, "self_signed", True, ", ".join(names), c.id)
     await db.commit()
     await db.refresh(c)
@@ -357,7 +369,9 @@ async def update_settings(body: SettingsIn, request: Request, db: AsyncSession =
         # localhost and IP addresses are served too (nginx default server), but a public CA never covers them
         missing = [n for n in names if not tls.covers(cert.domains or [], n) and n != "localhost" and not tls.is_ip(n)]
         if not missing and not any(tls.covers(cert.domains or [], n) for n in names):
-            _bad("התעודה לא כוללת אף אחד משמות האתר")
+            example = next((d.replace("*.", "portal.", 1) for d in (cert.domains or []) if d), "")
+            _bad(f"התעודה ({', '.join(cert.domains or [])}) לא כוללת אף אחד משמות האתר. יש להוסיף לשמות האתר את השם "
+                 f"שבו נכנסים לפורטל{f', למשל {example}' if example else ''}")
         if missing:
             _bad(f"התעודה לא כוללת את השמות: {', '.join(missing)}")
     s = await _settings(db)

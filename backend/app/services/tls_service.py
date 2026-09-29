@@ -325,11 +325,52 @@ async def http01_selftest(domain: str) -> tuple[bool, str]:
 
 # --- root helper ---------------------------------------------------------------------------------
 
+SPOOL = Path("/var/lib/servicedesk-tls")
+SPOOL_WAIT = 120
+
+
+def spool_available() -> bool:
+    return os.access(SPOOL / "in", os.W_OK) and os.access(SPOOL / "out", os.R_OK | os.X_OK)
+
+
+async def _via_spool(command: str, request: dict | None) -> dict:
+    """Queue mode (installed by install_tls_helper.sh): works under systemd NoNewPrivileges=yes, where sudo cannot."""
+    name = f"{secrets.token_hex(16)}.json"
+    tmp = SPOOL / "in" / f".{name}.tmp"
+    tmp.write_text(json.dumps({"command": command, "request": request or {}}))
+    os.replace(tmp, SPOOL / "in" / name)        # the .path unit reacts only to the complete file
+    answer = SPOOL / "out" / name
+    for _ in range(SPOOL_WAIT * 4):
+        if answer.exists():
+            try:
+                data = json.loads(answer.read_text())
+            except ValueError:
+                await asyncio.sleep(0.25)
+                continue
+            try:
+                answer.unlink()
+            except OSError:
+                pass            # 0640 root: the helper removes old answers itself
+            data["installed"] = True
+            return data
+        await asyncio.sleep(0.25)
+    try:
+        (SPOOL / "in" / name).unlink()
+    except OSError:
+        pass
+    return {"ok": False, "installed": True, "error": "העוזר לא ענה (servicedesk-nginx.path לא פעיל? systemctl status servicedesk-nginx.path)"}
+
+
 async def helper(command: str, request: dict | None = None) -> dict:
+    if spool_available():
+        return await _via_spool(command, request)
     if not os.path.exists(HELPER):
         return {"ok": False, "installed": False, "error": "העוזר servicedesk-nginx לא מותקן (sudo bash scripts/install_tls_helper.sh)"}
     code, output = await _run(["sudo", "-n", HELPER, command], timeout=90,
                               stdin=json.dumps(request).encode() if request is not None else b"")
+    if "no new privileges" in output:
+        return {"ok": False, "installed": True, "error": "השירות רץ עם NoNewPrivileges ולכן sudo חסום — יש להריץ שוב "
+                "sudo bash scripts/install_tls_helper.sh (מתקין מצב תור שעובד בלי sudo) ולהפעיל מחדש את השירות"}
     try:
         data = json.loads(output.strip().splitlines()[-1])
     except (ValueError, IndexError):

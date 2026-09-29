@@ -9,6 +9,8 @@
 #   - /etc/servicedesk/nginx.json with this checkout's paths, plus access_log / error_log / proxy_pass taken from the
 #     current nginx site (kept if the file already exists; --reconfigure rewrites it)
 #   - /etc/sudoers.d/servicedesk-tls: the app user may run only that helper as root, without a password
+#   - queue mode for units with NoNewPrivileges=yes (sudo is blocked there): /var/lib/servicedesk-tls/{in,out} and
+#     servicedesk-nginx.path/.service; for units with ProtectSystem a drop-in allows writing the TLS store and the queue
 #   - backend/data/tls/{webroot,store,letsencrypt} owned by the app user
 # It does NOT touch the current nginx site: the portal takes it over on the first "Apply" in ניהול → SSL
 # (a backup of the old file is kept in /etc/servicedesk/backup/).
@@ -77,6 +79,53 @@ else
   rm -f "$TMP"; echo "sudoers check failed" >&2; exit 1
 fi
 rm -f "$TMP"
+
+# Queue mode: works when the app cannot use sudo (systemd NoNewPrivileges=yes). The app drops a request into
+# /var/lib/servicedesk-tls/in, servicedesk-nginx.path starts the helper as root, the answer appears in .../out.
+APP_GROUP="$(id -gn "$APP_USER")"
+SPOOL=/var/lib/servicedesk-tls
+install -d -m 0750 -o root -g "$APP_GROUP" "$SPOOL"
+install -d -m 0770 -o root -g "$APP_GROUP" "$SPOOL/in"
+install -d -m 0770 -o root -g "$APP_GROUP" "$SPOOL/out"   # the app deletes answers it has read
+cat > /etc/systemd/system/servicedesk-nginx.service <<UNIT
+[Unit]
+Description=Portal SSL helper (processes requests from $SPOOL/in)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/servicedesk-nginx spool
+UNIT
+cat > /etc/systemd/system/servicedesk-nginx.path <<UNIT
+[Unit]
+Description=Portal SSL helper queue
+
+[Path]
+DirectoryNotEmpty=$SPOOL/in
+Unit=servicedesk-nginx.service
+
+[Install]
+WantedBy=paths.target
+UNIT
+
+# A hardened app unit (ProtectSystem=strict/full) cannot write the certificate store or the queue: allow exactly those
+RESTART=""
+for unit in servicedesk-api servicedesk-worker; do
+  systemctl cat "$unit" >/dev/null 2>&1 || continue
+  PS="$(systemctl show -p ProtectSystem --value "$unit" 2>/dev/null || echo no)"
+  if [ -n "$PS" ] && [ "$PS" != "no" ]; then
+    install -d -m 0755 "/etc/systemd/system/$unit.service.d"
+    printf '[Service]\nReadWritePaths=%s %s\n' "$TLS_DATA" "$SPOOL/in" > "/etc/systemd/system/$unit.service.d/servicedesk-tls.conf"
+    RESTART="$RESTART $unit"
+    echo "$unit: ProtectSystem=$PS -> ReadWritePaths $TLS_DATA $SPOOL/in"
+  fi
+done
+systemctl daemon-reload
+systemctl enable --now servicedesk-nginx.path >/dev/null 2>&1
+echo "queue: $(systemctl is-active servicedesk-nginx.path) ($SPOOL)"
+if [ -n "$RESTART" ]; then
+  systemctl restart $RESTART
+  echo "restarted:$RESTART"
+fi
 
 if [ ! -e "/etc/nginx/sites-enabled/$(basename "$SITE_FILE")" ] && [ -f "$SITE_FILE" ]; then
   echo "note: $SITE_FILE is not enabled in /etc/nginx/sites-enabled" >&2
