@@ -212,6 +212,8 @@ server {{
     ssl_prefer_server_ciphers off;
     ssl_session_cache shared:servicedesk_tls:10m;
     ssl_session_timeout 1d;
+    # plain http:// sent to an HTTPS port (e.g. "portal:11443" typed without https://): send it to https:// on that port
+    error_page 497 =308 https://$host:$server_port$request_uri;
 {hsts}{acme}{app_locations(cfg)}}}
 """
 

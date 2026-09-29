@@ -133,6 +133,7 @@ def test_helper_render(monkeypatch):
                             "cert_id": "x", "https_port": 11443})
     assert "listen 443 ssl http2;" in natted and "listen 11443 ssl http2;" in natted
     assert "return 308 https://$host:11443$request_uri" in natted
+    assert "error_page 497 =308 https://$host:$server_port$request_uri;" in natted
     monkeypatch.setattr(h, "nginx_version", lambda: (1, 26, 0))
     assert "http2 on;" in h.render(CFG, {"https": True, "redirect": False, "hsts": False, "server_names": ["a.b"], "cert_id": "x"})
 

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-29: http:// on the HTTPS port redirects instead of "400 Bad Request"
+- **The problem:** on production, `portal.cloudapps.co.il:11443` typed without `https://` opened as http:// and nginx answered "400 — The plain HTTP request was sent to HTTPS port". The certificate itself was fine.
+- **The fix:** the helper template now has `error_page 497 =308 https://$host:$server_port$request_uri;` in the HTTPS server block, so plain HTTP on any HTTPS port goes to https:// on the same port.
+- **Checked on the dev host:** `http://…:11443/ssl` redirects with 308 to `https://…:11443/ssl`.
+- **Deploy:** after the next deploy, re-install the helper and press "Apply" on the SSL page, or re-apply the current state.
+
 ## [2.3.1] - 2026-09-29
 
 Deploy: automatic. Then, on each server that uses the SSL page: `sudo bash app/scripts/install_tls_helper.sh` (installs the queue units, may restart api / worker).
