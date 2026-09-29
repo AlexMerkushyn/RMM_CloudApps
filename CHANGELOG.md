@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.3.1] - 2026-09-29
+
+Deploy: automatic. Then, on each server that uses the SSL page: `sudo bash app/scripts/install_tls_helper.sh` (installs the queue units, may restart api / worker).
+
 ### 2026-09-29: Portal SSL works under systemd NoNewPrivileges (production)
 - **The problem:** on production the SSL page showed `sudo: The "no new privileges" flag is set`, because the API unit is hardened with `NoNewPrivileges=yes`. `/api/tls/status` answered 500, and uploading the `*.cloudapps.co.il` certificate could not work.
 - **Queue mode, no sudo needed:**
