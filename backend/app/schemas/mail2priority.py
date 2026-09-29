@@ -186,3 +186,34 @@ class AutoReplyTestIn(BaseModel):
 
 class ImportIn(BaseModel):
     token: str
+
+
+# ─── Connection tests of the settings page: typed values, an empty password = the stored one ───
+class PriorityTestIn(BaseModel):
+    priority_base_url: str = Field(default="", max_length=500)
+    priority_api_user: str = Field(default="", max_length=200)
+    priority_api_pass: str = Field(default="", max_length=500)
+
+
+class ImapTestIn(BaseModel):
+    imap_server: str = Field(default="", max_length=255)
+    imap_port: int = Field(default=993, ge=1, le=65535)
+    imap_email: str = Field(default="", max_length=320)
+    imap_password: str = Field(default="", max_length=500)
+    imap_folder: str = Field(default="INBOX", max_length=255)
+    scan_since: date | None = None
+
+
+class SmtpTestIn(ImapTestIn):
+    smtp_server: str = Field(default="", max_length=255)
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_security: str = Field(default="starttls", pattern="^(starttls|ssl|none)$")
+    smtp_user: str = Field(default="", max_length=320)
+    smtp_password: str = Field(default="", max_length=500)
+    autoreply_from_name: str = Field(default="", max_length=100)
+
+
+class CheckOut(BaseModel):
+    ok: bool
+    message: str
+    details: list[str] = []

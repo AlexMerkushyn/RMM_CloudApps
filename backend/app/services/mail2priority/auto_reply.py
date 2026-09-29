@@ -183,6 +183,39 @@ def send(smtp: SmtpConfig, msg: EmailMessage) -> None:
             server.close()
 
 
+def verify(smtp: SmtpConfig) -> list[str]:
+    """
+    Connection check for the settings page: connect, STARTTLS, log in — nothing is sent.
+    Returns the steps that passed; errors propagate like in send().
+    """
+    steps: list[str] = []
+    context = ssl.create_default_context()
+    if smtp.security == "ssl":
+        server = smtplib.SMTP_SSL(smtp.server, smtp.port, timeout=SMTP_TIMEOUT, context=context)
+    else:
+        server = smtplib.SMTP(smtp.server, smtp.port, timeout=SMTP_TIMEOUT)
+    try:
+        server.ehlo()
+        steps.append(f"חיבור לשרת {smtp.server}:{smtp.port}" + (" (SSL)" if smtp.security == "ssl" else ""))
+        if smtp.security == "starttls":
+            if not server.has_extn("starttls"):
+                raise SmtpSetupError("השרת לא תומך ב-STARTTLS — בחר הצפנה «ללא» (או פורט/שרת אחר)")
+            server.starttls(context=context)
+            server.ehlo()
+            steps.append("STARTTLS")
+        if smtp.user and server.has_extn("auth"):
+            _login(server, smtp, encrypted=smtp.security in ("ssl", "starttls"))
+            steps.append(f"התחברות בתור {smtp.user}")
+        else:
+            steps.append("השרת לא דורש התחברות (relay)")
+    finally:
+        try:
+            server.quit()
+        except Exception:
+            server.close()
+    return steps
+
+
 def smtp_error_text(exc: Exception) -> str:
     """Readable SMTP error text (in Hebrew) for the log and the panel."""
     if isinstance(exc, SmtpSetupError):

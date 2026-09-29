@@ -122,3 +122,16 @@ export interface M2pImportStatus {
     counts: Record<string, number>;
     rows: M2pImportRow[];
 }
+
+/** Result of a connection test on the settings page */
+export interface M2pCheck {
+    ok: boolean;
+    message: string;
+    details: string[];
+}
+
+export interface M2pHealth {
+    status: string;
+    worker_running: boolean;
+    scheduler_running: boolean;
+}

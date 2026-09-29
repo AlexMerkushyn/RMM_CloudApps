@@ -15,8 +15,9 @@ import {
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
-import type { M2pSettings, M2pSettingsIn } from '../../types/mail2priority';
-import { m2pError } from './common';
+import type { M2pCheck, M2pSettings, M2pSettingsIn } from '../../types/mail2priority';
+import { formatDateTime, m2pError } from './common';
+import { AttachmentCheck, CheckButton } from './M2pChecks';
 
 const PLACEHOLDERS: [string, string][] = [
     ['{ticket}', 'מספר קריאה'], ['{name}', 'שם איש הקשר'], ['{subject}', 'נושא'], ['{customer}', 'שם הלקוח'], ['{email}', 'דוא"ל'],
@@ -201,6 +202,37 @@ const M2pSettingsTab: React.FC<Props> = ({ canWrite, onModeChange }) => {
 
     const autoreplyOff = !form.autoreply_enabled;
 
+    // Connection tests use the typed values; an empty password means the stored one
+    const imapBody = () => ({
+        imap_server: form.imap_server, imap_port: Number(form.imap_port) || 993, imap_email: form.imap_email,
+        imap_password: form.imap_password, imap_folder: form.imap_folder || 'INBOX', scan_since: form.scan_since || null,
+    });
+    const testPriority = () => api.m2pTestPriority({
+        priority_base_url: form.priority_base_url, priority_api_user: form.priority_api_user, priority_api_pass: form.priority_api_pass,
+    });
+    const testImap = () => api.m2pTestImap(imapBody());
+    const testSmtp = () => api.m2pTestSmtp({
+        ...imapBody(), smtp_server: form.smtp_server, smtp_port: Number(form.smtp_port) || 587, smtp_security: form.smtp_security,
+        smtp_user: form.smtp_user, smtp_password: form.smtp_password, autoreply_from_name: form.autoreply_from_name,
+    });
+    const testAgent = async (): Promise<M2pCheck> => {
+        const [health, schedule, status] = await Promise.all([api.m2pHealth(), api.m2pWorkerSchedule(), api.m2pWorkerStatus()]);
+        const details = [
+            health.scheduler_running ? 'מתזמן הסריקות (Celery beat) פעיל' : '',
+            schedule.next_run_at ? `סריקה הבאה: ${formatDateTime(schedule.next_run_at)}` : '',
+            status.last_run_at ? `סריקה אחרונה: ${formatDateTime(status.last_run_at)}` : 'הסוכן עוד לא רץ',
+            status.is_running ? 'סריקה מתבצעת כעת' : '',
+        ].filter(Boolean);
+        if (!health.scheduler_running) {
+            return { ok: false, message: 'מתזמן הסריקות לא פעיל — יש להפעיל מחדש את שירות servicedesk-beat', details };
+        }
+        if (status.last_run_status === 'error' || status.last_run_status === 'partial') {
+            const line = (status.last_run_log || '').split('\n').find(l => l.includes('💥') || l.includes('❌'));
+            return { ok: false, message: 'הסוכן פועל, אבל הסריקה האחרונה הסתיימה עם שגיאות', details: line ? [...details, line.trim()] : details };
+        }
+        return { ok: true, message: 'הסוכן פועל תקין', details };
+    };
+
     return (
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1fr) 380px' }, gap: 2, alignItems: 'start' }}>
             <Box component="form" onSubmit={save} noValidate>
@@ -213,6 +245,7 @@ const M2pSettingsTab: React.FC<Props> = ({ canWrite, onModeChange }) => {
                         <TextField {...text('priority_api_user')} InputLabelProps={{ required: true }} label="שם משתמש API" placeholder="api_user" inputProps={ltr} autoComplete="off" />
                         {passwordField('priority_api_pass', saved.priority_api_pass_is_set, 'סיסמת API')}
                     </Row>
+                    {canWrite && <CheckButton label="בדוק חיבור ל-Priority" run={testPriority} />}
                 </Section>
 
                 <Section icon={<ImapIcon />} title="הגדרות תיבת דואר IMAP" desc="חשבון הדואר שיסרק לקריאות חדשות">
@@ -229,6 +262,7 @@ const M2pSettingsTab: React.FC<Props> = ({ canWrite, onModeChange }) => {
                         <TextField {...text('scan_since')} type="date" label="לעבד מיילים החל מתאריך" InputLabelProps={{ shrink: true }} inputProps={ltr}
                             helperText="נסרקים כל המיילים בתיקייה (גם שנקראו) מתאריך זה; ישנים יותר לא יעובדו" />
                     </Row>
+                    {canWrite && <CheckButton label="בדוק תיבת דואר" run={testImap} />}
                 </Section>
 
                 <Section icon={<AttachIcon />} title="קבצים מצורפים"
@@ -242,6 +276,7 @@ const M2pSettingsTab: React.FC<Props> = ({ canWrite, onModeChange }) => {
                     <TextField {...text('attachments_allowed_ext')} disabled={!canWrite || !form.attachments_restrict_enabled} multiline minRows={2}
                         label="סיומות מותרות" placeholder="pdf, docx, xlsx, jpg, png" inputProps={{ ...ltr, spellCheck: false }}
                         helperText="מופרדות בפסיק או ברווח, בלי נקודה. לדוגמה: pdf, docx, jpg" />
+                    <AttachmentCheck restrict={form.attachments_restrict_enabled} allowed={form.attachments_allowed_ext} maxMb={Number(form.attachments_max_mb) || 5} />
                 </Section>
 
                 <Section icon={<AutoReplyIcon />} title="מענה אוטומטי ללקוח" desc="נשלח ללקוח מיד לאחר פתיחת קריאה חדשה, מאותה תיבת דואר.">
@@ -306,6 +341,7 @@ const M2pSettingsTab: React.FC<Props> = ({ canWrite, onModeChange }) => {
                                         placeholder={saved.smtp_password_is_set ? '••••••••  (שמורה — השאר ריק כדי לא לשנות)' : 'כמו סיסמת IMAP'}
                                         helperText={saved.smtp_password_is_set ? '✓ סיסמה נפרדת שמורה' : 'ריק = כמו ב-IMAP'} />
                                 </Row>
+                                {canWrite && <CheckButton label="בדוק חיבור SMTP (בלי לשלוח)" run={testSmtp} />}
                             </AccordionDetails>
                         </Accordion>
                         {canWrite && (
@@ -331,6 +367,7 @@ const M2pSettingsTab: React.FC<Props> = ({ canWrite, onModeChange }) => {
                     {form.is_mock_mode && (
                         <Alert severity="warning"><strong>מצב MOCK:</strong> לאחר השמירה המערכת לא תיצור קריאות שירות אמיתיות.</Alert>
                     )}
+                    <CheckButton label="בדוק את סוכן הסריקה" run={testAgent} />
                 </Section>
 
                 {canWrite && (

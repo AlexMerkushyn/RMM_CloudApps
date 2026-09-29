@@ -205,6 +205,7 @@ def test_permissions(ctx, fake_redis, monkeypatch):
     for method, path in (("post", "/worker/run"), ("post", "/worker/reset-stats"), ("post", "/settings"),
                          ("delete", "/settings/autoreply/attachment"), ("post", "/settings/autoreply/test"),
                          ("post", "/emails/1/retry"), ("post", "/emails/1/choose"),
+                         ("post", "/settings/test/priority"), ("post", "/settings/test/imap"), ("post", "/settings/test/smtp"),
                          ("get", "/contacts/customers?q=ab"), ("get", "/contacts/import/status"),
                          ("post", "/contacts/import")):
         kwargs = {"json": {}} if method == "post" else {}
@@ -304,3 +305,22 @@ def test_pass_runs_sync_worker_on_the_async_session(ctx, fake_redis, monkeypatch
     fake_redis.set(state.LOCK_KEY, "busy")
     fake_redis.delete(state.NEXT_RUN_KEY)
     assert client.portal.call(mail2priority_tasks._pass, False) == "already running"
+
+
+def test_settings_checks_use_stored_passwords(ctx, fake_redis, monkeypatch):
+    """An empty password field in the test = the stored one (after test_settings_passwords_... saved them)."""
+    client, h = ctx
+    from app.services.mail2priority import checks
+    seen = {}
+    monkeypatch.setattr(checks, "check_priority", lambda url, user, pw: seen.update(p=(url, pw)) or {"ok": True, "message": "ok", "details": []})
+    monkeypatch.setattr(checks, "check_imap", lambda *a: seen.update(i=a) or {"ok": False, "message": "x", "details": []})
+    monkeypatch.setattr(checks, "check_smtp", lambda cfg: seen.update(s=cfg) or {"ok": True, "message": "ok", "details": ["a"]})
+    r = client.post("/api/mail2priority/settings/test/priority", headers=h["admin"],
+                    json={"priority_base_url": "https://p.example/x", "priority_api_user": "api", "priority_api_pass": ""})
+    assert r.json()["ok"] and seen["p"] == ("https://p.example/x/", "Prio-Secret-1")
+    r = client.post("/api/mail2priority/settings/test/imap", headers=h["admin"],
+                    json={"imap_server": "m.example", "imap_email": "a@example.com", "imap_password": "typed"})
+    assert r.json() == {"ok": False, "message": "x", "details": []} and seen["i"][3] == "typed"
+    client.post("/api/mail2priority/settings/test/smtp", headers=h["admin"],
+                json={"imap_server": "m.example", "imap_email": "a@example.com"})
+    assert (seen["s"].server, seen["s"].user, seen["s"].password) == ("m.example", "a@example.com", "Imap-Secret-1")

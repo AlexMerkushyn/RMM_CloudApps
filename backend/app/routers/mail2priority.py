@@ -31,8 +31,10 @@ from app.db.session import get_db
 from app.dependencies import check_permission, client_ip
 from app.models.mail2priority import DEFAULT_ALLOWED_EXTENSIONS, Mail2PriorityEmail, Mail2PrioritySettings
 from app.schemas.mail2priority import (
-    AutoReplyTestIn, ChooseCustomerIn, ImportIn, ProcessedEmailOut, SettingsIn, SettingsOut, WorkerStatusOut,
+    AutoReplyTestIn, CheckOut, ChooseCustomerIn, ImapTestIn, ImportIn, PriorityTestIn, ProcessedEmailOut, SettingsIn,
+    SettingsOut, SmtpTestIn, WorkerStatusOut,
 )
+from app.services.mail2priority import checks
 from app.services.mail2priority import state
 from app.services.mail2priority.auto_reply import DEFAULT_BODY as AUTOREPLY_DEFAULT_BODY
 from app.services.mail2priority.auto_reply import DEFAULT_SUBJECT as AUTOREPLY_DEFAULT_SUBJECT
@@ -45,7 +47,7 @@ from app.services.mail2priority.contact_import import (
 from app.services.mail2priority.mail_worker import smtp_config_from
 from app.services.mail2priority.priority_client import PriorityAPIClient, PriorityError
 from app.services.mail2priority.settings_store import (
-    SettingsNotSaved, build_snapshot, get_or_create_settings, get_settings,
+    SettingsNotSaved, build_snapshot, get_or_create_settings, get_settings, snapshot_of,
 )
 from app.utils.audit_logger import log_audit_event
 
@@ -250,6 +252,46 @@ async def send_autoreply_test(body: AutoReplyTestIn, db: AsyncSession = Depends(
         raise HTTPException(502, smtp_error_text(exc))
     logger.info("Mail2Priority test auto-reply sent to %s", to)
     return {"status": "sent", "to": to}
+
+
+# ─── Connection tests (a button next to each settings section) ───────────────
+async def _stored(db: AsyncSession) -> dict:
+    row = await get_settings(db)
+    return snapshot_of(row) if row else {}
+
+
+@router.post("/settings/test/priority", response_model=CheckOut)
+async def test_priority(body: PriorityTestIn, db: AsyncSession = Depends(get_db), _user=Depends(settings_write)):
+    """Read-only requests to PHONEBOOK / CUSTOMERS / DOCUMENTS_Q with the typed values (also in MOCK mode)."""
+    stored = await _stored(db)
+    url = body.priority_base_url.strip()
+    if url and not url.endswith("/"):
+        url += "/"
+    return await run_in_threadpool(checks.check_priority, url, body.priority_api_user.strip(),
+                                   body.priority_api_pass or stored.get("priority_api_pass", ""))
+
+
+@router.post("/settings/test/imap", response_model=CheckOut)
+async def test_imap(body: ImapTestIn, db: AsyncSession = Depends(get_db), _user=Depends(settings_write)):
+    """Login, the scanned folder, how many emails the scan date covers; nothing is changed in the mailbox."""
+    stored = await _stored(db)
+    return await run_in_threadpool(
+        checks.check_imap, body.imap_server.strip(), body.imap_port, body.imap_email.strip(),
+        body.imap_password or stored.get("imap_password", ""), body.imap_folder.strip() or "INBOX", body.scan_since)
+
+
+@router.post("/settings/test/smtp", response_model=CheckOut)
+async def test_smtp(body: SmtpTestIn, db: AsyncSession = Depends(get_db), _user=Depends(settings_write)):
+    """Connect + STARTTLS + login of the auto-reply server (empty = IMAP values); no email is sent."""
+    stored = await _stored(db)
+    snapshot = {
+        "imap_server": body.imap_server.strip(), "imap_email": body.imap_email.strip(),
+        "imap_password": body.imap_password or stored.get("imap_password", ""),
+        "smtp_server": body.smtp_server.strip(), "smtp_port": body.smtp_port, "smtp_security": body.smtp_security,
+        "smtp_user": body.smtp_user.strip(), "smtp_password": body.smtp_password or stored.get("smtp_password", ""),
+        "autoreply_from_name": body.autoreply_from_name,
+    }
+    return await run_in_threadpool(checks.check_smtp, smtp_config_from(snapshot))
 
 
 # ─── Worker ───────────────────────────────────────────────────────────────────

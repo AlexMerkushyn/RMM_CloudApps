@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-29: Mail2Priority — why emails were not processed, and test buttons in the settings
+- **Diagnosis on the dev host:** every pass ended with `[Errno 110] Connection timed out`.
+  - `webmail.mailee.co.il` (37.19.114.146) answers only port 443 from this host (62.56.232.13); IMAP 993/143 and SMTP 587/465/25 time out. Other IMAP servers (Gmail, Office 365) are reachable from here, so the block is on the mail provider's side, probably an IP allow-list. The provider has to open IMAP for this IP, or give the right host.
+  - The saved Priority credentials are refused as well: `ApiUser` gets HTTP 401 on `pr.compu-center.co.il/…/test/`.
+- **Fixes:**
+  - IMAP connections time out after 30 s; before this, an unreachable server hung the pass for minutes.
+  - The last run log explains the connection error in Hebrew: timeout, DNS, refused, login.
+  - Port 143 now uses STARTTLS as the settings hint says; the original always used SSL.
+- **Test buttons next to each settings section:**
+  - Priority, IMAP (login, folder, how many emails the scan date covers) and SMTP (login only, no email sent), through `POST /api/mail2priority/settings/test/{priority,imap,smtp}`. They use the values typed in the form; an empty password means the stored one.
+  - An attachment check (file name + size against the typed rules) and a scan agent check (beat alive, next and last pass, the error line of the last log).
+- **Tests:** `tests/test_m2p_checks.py` and a new case in `test_m2p_api.py`; 459 backend tests pass.
+
 ### 2026-09-29: Mail2Priority module (support mailbox → Priority service calls)
 - **What:** the standalone Mail2Priority service is now a portal module at `/mail2priority`, with the tabs לוח בקרה, ייבוא אנשי קשר and הגדרות.
   - The mailbox is scanned on a schedule. For each email the module opens a Priority ticket for the sender's contact, or appends a reply to an `SC########` ticket.

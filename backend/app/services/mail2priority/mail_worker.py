@@ -36,7 +36,7 @@ import mimetypes
 import re
 from datetime import date, datetime, timedelta, timezone
 
-from imap_tools import AND, MailBox, MailMessage
+from imap_tools import AND, MailBox, MailBoxStartTls, MailMessage
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
@@ -491,6 +491,35 @@ class MessageProcessor:
 
 
 # ─── Worker cycle ─────────────────────────────────────────────────────────────
+IMAP_TIMEOUT = 30   # seconds; without it an unreachable server hangs the pass for minutes (OS connect timeout)
+
+
+def open_mailbox(server: str, port: int, timeout: float = IMAP_TIMEOUT):
+    """Port 143 = STARTTLS (as the settings hint says), any other port = IMAP over SSL."""
+    if int(port) == 143:
+        return MailBoxStartTls(server, port, timeout=timeout)
+    return MailBox(server, port, timeout=timeout)
+
+
+def imap_error_text(exc: Exception, server: str, port: int) -> str:
+    """Readable IMAP error (Hebrew) for the log and the settings test."""
+    import socket
+    import ssl as _ssl
+    from imap_tools import MailboxLoginError
+    if isinstance(exc, MailboxLoginError):
+        return "שגיאת התחברות לתיבת הדואר (שם משתמש / סיסמה)"
+    if isinstance(exc, socket.gaierror):
+        return f"שם השרת {server} לא נמצא ב-DNS"
+    if isinstance(exc, (TimeoutError, socket.timeout)) or getattr(exc, "errno", None) == 110:
+        return (f"אין תגובה מהשרת {server}:{port} (תם הזמן). הפורט חסום בדרך או שהשרת מאפשר IMAP "
+                f"רק מכתובות מורשות — יש לבדוק מול ספק הדואר")
+    if isinstance(exc, ConnectionRefusedError):
+        return f"השרת {server} דחה חיבור בפורט {port} — שירות IMAP לא פעיל בפורט זה"
+    if isinstance(exc, _ssl.SSLError):
+        return f"שגיאת SSL מול {server}:{port} — ייתכן שהפורט דורש STARTTLS (143) או SSL (993): {exc}"
+    return f"{type(exc).__name__}: {exc}"
+
+
 def smtp_config_from(snapshot: dict) -> SmtpConfig:
     """SMTP from settings; empty server/login/password are taken from IMAP (same mailbox)."""
     return SmtpConfig(
@@ -645,7 +674,7 @@ def run_worker_sync(settings_snapshot: dict, db: Session, heartbeat=None) -> dic
     log.append(f"   מצב: {'🔧 MOCK (הדמיה)' if settings_snapshot['is_mock_mode'] else '🌐 LIVE'}")
 
     try:
-        with MailBox(imap_server, imap_port).login(imap_email, imap_password, imap_folder) as mailbox:
+        with open_mailbox(imap_server, imap_port).login(imap_email, imap_password, imap_folder) as mailbox:
             _ensure_folder(mailbox, PRIORITY_FOLDER)
             uidvalidity = mailbox.folder.status(imap_folder, ["UIDVALIDITY"]).get("UIDVALIDITY")
             mailbox.folder.set(imap_folder)
@@ -697,7 +726,7 @@ def run_worker_sync(settings_snapshot: dict, db: Session, heartbeat=None) -> dic
                     log.append(f"⚠️ מחיקת המיילים המקוריים (EXPUNGE) נכשלה: {exc}")
 
     except Exception as exc:
-        log.append(f"💥 שגיאה כללית בסריקה: {exc}")
+        log.append(f"💥 שגיאה כללית בסריקה: {imap_error_text(exc, imap_server, imap_port)}")
         logger.error("Unexpected worker error: %s", exc, exc_info=True)
         errors += 1
     finally:

@@ -11,7 +11,7 @@ import type { FeedbackCreate, FeedbackReport, FeedbackSettings } from '../types/
 import type { DuoSettings, DuoSettingsUpdate, LoginResponse, MfaStatus } from '../types/mfa';
 import type { LetsEncryptRequest, TlsCertificate, TlsEvent, TlsStatus } from '../types/tls';
 import type {
-    M2pCustomer, M2pEmail, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
+    M2pCheck, M2pCustomer, M2pEmail, M2pHealth, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
 } from '../types/mail2priority';
 
 // Interfaces
@@ -716,6 +716,10 @@ export const api = {
     m2pDeleteAutoreplyFile: () => client.delete<M2pSettings>('/mail2priority/settings/autoreply/attachment').then(r => r.data),
     m2pTestAutoreply: (to: string) =>
         client.post<{ status: string; to: string }>('/mail2priority/settings/autoreply/test', { to }).then(r => r.data),
+    m2pTestPriority: (data: Record<string, unknown>) => client.post<M2pCheck>('/mail2priority/settings/test/priority', data).then(r => r.data),
+    m2pTestImap: (data: Record<string, unknown>) => client.post<M2pCheck>('/mail2priority/settings/test/imap', data).then(r => r.data),
+    m2pTestSmtp: (data: Record<string, unknown>) => client.post<M2pCheck>('/mail2priority/settings/test/smtp', data).then(r => r.data),
+    m2pHealth: () => client.get<M2pHealth>('/mail2priority/health').then(r => r.data),
     m2pWorkerStatus: () => client.get<M2pWorkerStatus>('/mail2priority/worker/status').then(r => r.data),
     m2pWorkerSchedule: () => client.get<M2pSchedule>('/mail2priority/worker/schedule').then(r => r.data),
     m2pRunWorker: () => client.post<{ message: string; status: 'started' | 'already_running' }>('/mail2priority/worker/run').then(r => r.data),
