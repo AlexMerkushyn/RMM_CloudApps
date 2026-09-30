@@ -1,0 +1,766 @@
+/**
+ * Sidebar of the company knowledge base ("מאגר מידע", pages/KnowledgeBasePage.tsx).
+ *
+ * - Tree of folders and articles: folders first, each level ordered by `order`; article counts per folder;
+ *   the expanded folders are remembered per company (localStorage); the open article is revealed
+ *   (its folders expand and it scrolls into view).
+ * - Drag and drop (editors): drop before / after an item or into a folder, with a drop indicator; a folder
+ *   never goes into itself (also enforced by the API). Touch uses a long press so the list still scrolls.
+ * - A menu on every item (the ⋮ button or right click): new article / subfolder here, import here, rename,
+ *   move to…, pin, export, copy link, delete.
+ * - Pinned items are shortcuts at the top; the items stay in their folders.
+ * - Search: titles, tags and folder names locally, article content through /search; results show the
+ *   folder path and the matched text.
+ * - Keyboard (WAI-ARIA tree, RTL): ↑/↓ move, ←/→ open / close a folder or go into / out of it,
+ *   Enter opens, F2 renames, Delete deletes, Shift+F10 / the menu key opens the item menu.
+ * Pure tree logic lives in kbTree.ts.
+ */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+    Box, Button, CircularProgress, Collapse, Divider, IconButton, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem,
+    Skeleton, TextField, Tooltip, Typography,
+} from '@mui/material';
+import {
+    Add as AddIcon, AttachFile as AttachIcon, ChevronLeft as ChevronIcon, Close as CloseIcon, ContentCopy as CopyIcon,
+    CreateNewFolder as NewFolderIcon, Delete as DeleteIcon, Description as ArticleIcon, DriveFileMove as MoveIcon,
+    DriveFileRenameOutline as RenameIcon, ExpandMore as ExpandMoreIcon, Folder as FolderIcon, FolderOpen as FolderOpenIcon,
+    FolderZip as ZipIcon, KeyboardDoubleArrowRight as HideIcon, MoreHoriz as MoreIcon, MoreVert as RowMenuIcon,
+    OpenInNew as OpenIcon, PushPin as PinIcon, Search as SearchIcon, UnfoldLess as CollapseAllIcon,
+    UnfoldMore as ExpandAllIcon, UploadFile as ImportIcon,
+} from '@mui/icons-material';
+import {
+    DndContext, DragOverlay, MeasuringStrategy, MouseSensor, pointerWithin, TouchSensor, useDraggable, useDroppable, useSensor, useSensors,
+    type DragEndEvent, type DragMoveEvent, type DragStartEvent,
+} from '@dnd-kit/core';
+import { useSnackbar } from 'notistack';
+import { api, type KBItemOrderUpdate, type KnowledgeArticle, type KnowledgeFolder } from '../../api/client';
+import {
+    buildIndex, dropPosition, folderPath, highlightParts, htmlToText, matches, planDrop, planMove, snippet, visibleRows,
+    type DropTarget, type KbIndex, type KbItemType,
+} from './kbTree';
+import { KbMoveDialog } from './KbMoveDialog';
+
+export interface KbReveal {
+    id: string;
+    type: KbItemType;
+    /** changes on every request, so the same item can be revealed again */
+    n: number;
+}
+
+export interface KbSidebarProps {
+    companyId: string;
+    folders: KnowledgeFolder[];
+    articles: KnowledgeArticle[];
+    loading: boolean;
+    selectedArticleId: string | null;
+    canEdit: boolean;
+    reveal?: KbReveal | null;
+    onSelectArticle: (article: KnowledgeArticle) => void;
+    onCreateArticle: (folderId: string | null) => void;
+    onCreateFolder: (parentId: string | null) => void;
+    onRenameFolder: (folder: KnowledgeFolder) => void;
+    onDeleteFolder: (folder: KnowledgeFolder) => void;
+    onDeleteArticle: (article: KnowledgeArticle) => void;
+    onImport: (folderId: string | null) => void;
+    onBatchExport: (articleIds?: string[]) => void;
+    /** order / parent / pin changes (drag and drop, move, pin); the page applies them and saves */
+    onReorder: (updates: KBItemOrderUpdate[], message?: string) => Promise<void>;
+    /** desktop: hide the sidebar; mobile: close the drawer */
+    onHide?: () => void;
+    hideLabel?: string;
+}
+
+type Item = { type: 'folder'; item: KnowledgeFolder } | { type: 'article'; item: KnowledgeArticle };
+
+const storageKey = (companyId: string) => `kb.expanded.${companyId}`;
+const readExpanded = (companyId: string): Set<string> => {
+    try {
+        return new Set(JSON.parse(localStorage.getItem(storageKey(companyId)) || '[]'));
+    } catch {
+        return new Set();
+    }
+};
+
+const INDENT = 1.75;   // theme spacing per level
+
+const Highlight: React.FC<{ text: string; query: string }> = ({ text, query }) => (
+    <>
+        {highlightParts(text, query).map((p, i) => p.match
+            ? <Box key={i} component="mark" sx={{ bgcolor: 'warning.light', color: 'inherit', borderRadius: 0.5, px: 0.25 }}>{p.text}</Box>
+            : <React.Fragment key={i}>{p.text}</React.Fragment>)}
+    </>
+);
+
+// ─── One row of the tree ──────────────────────────────────────────────────────
+interface RowProps {
+    entry: Item;
+    depth: number;
+    selected: boolean;
+    focused: boolean;
+    expanded?: boolean;
+    count?: number;
+    canEdit: boolean;
+    drop: DropTarget | null;
+    dragging: boolean;
+    onActivate: () => void;
+    onMenu: (anchor: HTMLElement | null, pos?: { top: number; left: number }) => void;
+    onFocus: () => void;
+}
+
+const TreeRow: React.FC<RowProps> = ({ entry, depth, selected, focused, expanded, count, canEdit, drop, dragging, onActivate, onMenu, onFocus }) => {
+    const { item, type } = entry;
+    const isFolder = type === 'folder';
+    const label = isFolder ? (item as KnowledgeFolder).name : (item as KnowledgeArticle).title;
+    const drag = useDraggable({ id: item.id, data: entry, disabled: !canEdit });
+    const dropZone = useDroppable({ id: item.id, data: entry });
+    const setRef = (el: HTMLElement | null) => { drag.setNodeRef(el); dropZone.setNodeRef(el); };
+    const menuBtn = useRef<HTMLButtonElement>(null);
+    const attachments = !isFolder ? (item as KnowledgeArticle).attachments_count || 0 : 0;
+
+    return (
+        <Box
+            ref={setRef}
+            role="treeitem"
+            aria-level={depth + 1}
+            aria-selected={selected}
+            aria-expanded={isFolder ? !!expanded : undefined}
+            tabIndex={focused ? 0 : -1}
+            data-kb-id={item.id}
+            onClick={onActivate}
+            onFocus={onFocus}
+            onContextMenu={e => { e.preventDefault(); onMenu(null, { top: e.clientY, left: e.clientX }); }}
+            {...(canEdit ? drag.listeners : {})}
+            {...(canEdit ? drag.attributes : {})}
+            // attributes set role="button" / tabIndex; the tree semantics win
+            {...{ role: 'treeitem', tabIndex: focused ? 0 : -1 }}
+            sx={{
+                position: 'relative',
+                display: 'flex', alignItems: 'center', gap: 0.75,
+                minHeight: 36, pl: 1 + depth * INDENT, pr: 0.5, mx: 0.5, borderRadius: 1.5,
+                cursor: 'pointer', userSelect: 'none', outline: 'none',
+                opacity: dragging ? 0.4 : 1,
+                bgcolor: selected ? 'rgba(0, 105, 180, 0.10)' : drop?.position === 'inside' ? 'rgba(0, 105, 180, 0.08)' : 'transparent',
+                boxShadow: drop?.position === 'inside' ? (t) => `inset 0 0 0 2px ${t.palette.primary.main}` : 'none',
+                color: selected ? 'primary.dark' : 'text.primary',
+                '&:hover': { bgcolor: selected ? 'rgba(0, 105, 180, 0.14)' : 'action.hover' },
+                '&:focus-visible': { boxShadow: (t) => `inset 0 0 0 2px ${t.palette.primary.light}` },
+                '& .kb-row-menu': { opacity: selected ? 1 : 0 },
+                '&:hover .kb-row-menu, &:focus-within .kb-row-menu, &:focus-visible .kb-row-menu': { opacity: 1 },
+                '@media (hover: none)': { '& .kb-row-menu': { opacity: 1 } },
+                // selected article: a bar at the start edge
+                '&::before': selected ? {
+                    content: '""', position: 'absolute', insetInlineStart: 0, top: 6, bottom: 6, width: 3, borderRadius: 2, bgcolor: 'primary.main',
+                } : {},
+            }}
+        >
+            {drop && drop.position !== 'inside' && (
+                <Box sx={{
+                    position: 'absolute', insetInlineStart: 8 + depth * 14, insetInlineEnd: 8, height: 2, bgcolor: 'primary.main', borderRadius: 1,
+                    ...(drop.position === 'before' ? { top: -1 } : { bottom: -1 }),
+                    pointerEvents: 'none',
+                }} />
+            )}
+            <Box sx={{ width: 20, display: 'flex', justifyContent: 'center', flexShrink: 0, color: 'text.secondary' }}>
+                {isFolder && (
+                    <ChevronIcon fontSize="small" sx={{ transition: 'transform .15s', transform: expanded ? 'rotate(-90deg)' : 'none' }} />
+                )}
+            </Box>
+            {isFolder
+                ? (expanded ? <FolderOpenIcon fontSize="small" sx={{ color: '#e0a526', flexShrink: 0 }} /> : <FolderIcon fontSize="small" sx={{ color: '#e0a526', flexShrink: 0 }} />)
+                : <ArticleIcon fontSize="small" sx={{ color: selected ? 'primary.main' : 'text.secondary', flexShrink: 0 }} />}
+            <Typography variant="body2" noWrap title={label} sx={{ flex: 1, minWidth: 0, fontWeight: isFolder || selected ? 600 : 400 }}>
+                {label}
+            </Typography>
+            {item.is_pinned && <PinIcon sx={{ fontSize: 14, color: 'secondary.main', transform: 'rotate(45deg)', flexShrink: 0 }} titleAccess="מוצמד" />}
+            {attachments > 0 && (
+                <Tooltip title={`${attachments} קבצים מצורפים`}><AttachIcon sx={{ fontSize: 14, color: 'text.disabled', flexShrink: 0 }} /></Tooltip>
+            )}
+            {isFolder && (
+                <Typography variant="caption" color="text.secondary" sx={{ minWidth: 18, textAlign: 'center', flexShrink: 0 }}
+                    title={`${count} מאמרים בתיקייה ובתתי-התיקיות`}>
+                    {count}
+                </Typography>
+            )}
+            <IconButton
+                ref={menuBtn}
+                size="small"
+                className="kb-row-menu allow-read"
+                aria-label={`פעולות: ${label}`}
+                tabIndex={-1}
+                onPointerDown={e => e.stopPropagation()}
+                onClick={e => { e.stopPropagation(); onMenu(menuBtn.current); }}
+                sx={{ p: 0.25, flexShrink: 0, transition: 'opacity .15s' }}
+            >
+                <RowMenuIcon fontSize="small" />
+            </IconButton>
+        </Box>
+    );
+};
+
+// ─── Sidebar ──────────────────────────────────────────────────────────────────
+export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
+    const { companyId, folders, articles, loading, selectedArticleId, canEdit, reveal } = props;
+    const { enqueueSnackbar } = useSnackbar();
+    const index: KbIndex = useMemo(() => buildIndex(folders, articles), [folders, articles]);
+    const articleById = useMemo(() => new Map(articles.map(a => [a.id, a])), [articles]);
+
+    // ── Expanded folders, remembered per company ──
+    const [expanded, setExpanded] = useState<Set<string>>(() => readExpanded(companyId));
+    useEffect(() => { setExpanded(readExpanded(companyId)); }, [companyId]);
+    useEffect(() => {
+        try { localStorage.setItem(storageKey(companyId), JSON.stringify([...expanded])); } catch { /* private mode */ }
+    }, [expanded, companyId]);
+    const setFolderOpen = useCallback((id: string, open: boolean) => setExpanded(prev => {
+        if (prev.has(id) === open) return prev;
+        const next = new Set(prev);
+        if (open) next.add(id); else next.delete(id);
+        return next;
+    }), []);
+
+    // ── Keyboard focus (roving tabindex) ──
+    const treeRef = useRef<HTMLDivElement>(null);
+    const [focusId, setFocusId] = useState<string | null>(null);
+    const focusRow = (id: string) => {
+        setFocusId(id);
+        const el = treeRef.current?.querySelector<HTMLElement>(`[data-kb-id="${id}"]`);
+        if (el) el.focus();   // at once: the next key press must already see the new row
+        else requestAnimationFrame(() => treeRef.current?.querySelector<HTMLElement>(`[data-kb-id="${id}"]`)?.focus());
+    };
+
+    // ── Reveal an item: expand its folders, scroll to it ──
+    const revealItem = useCallback((id: string, type: KbItemType, focus = false) => {
+        const parent = type === 'folder' ? index.folderById.get(id)?.parent_id : articleById.get(id)?.folder_id;
+        const chain = folderPath(index.folderById, parent);
+        if (chain.length) setExpanded(prev => {
+            const next = new Set(prev);
+            chain.forEach(f => next.add(f.id));
+            return next;
+        });
+        setFocusId(id);
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            const el = treeRef.current?.querySelector<HTMLElement>(`[data-kb-id="${id}"]`);
+            el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            if (focus) el?.focus();
+        }));
+    }, [index, articleById]);
+
+    useEffect(() => {
+        if (selectedArticleId && articleById.has(selectedArticleId)) revealItem(selectedArticleId, 'article');
+        // only when the open article changes, not on every tree reload
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedArticleId, articles.length > 0]);
+    useEffect(() => {
+        if (reveal) {
+            if (reveal.type === 'folder') setFolderOpen(reveal.id, true);
+            revealItem(reveal.id, reveal.type, true);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [reveal?.n]);
+
+    // ── Search ──
+    const [query, setQuery] = useState('');
+    const [remote, setRemote] = useState<KnowledgeArticle[]>([]);
+    const [searching, setSearching] = useState(false);
+    const q = query.trim();
+    useEffect(() => {
+        if (q.length < 2) { setRemote([]); setSearching(false); return; }
+        setSearching(true);
+        const timer = window.setTimeout(async () => {
+            try {
+                const res = await api.searchArticles(q);
+                setRemote(res.filter(r => r.company_id === companyId));
+            } catch {
+                setRemote([]);
+            } finally {
+                setSearching(false);
+            }
+        }, 300);
+        return () => window.clearTimeout(timer);
+    }, [q, companyId]);
+    const results = useMemo(() => {
+        if (!q) return null;
+        const folderHits = folders.filter(f => matches(q, f.name));
+        const titleHits = articles.filter(a => matches(q, a.title, ...(a.tags || [])));
+        const titleIds = new Set(titleHits.map(a => a.id));
+        const contentHits = remote.filter(r => !titleIds.has(r.id) && articleById.has(r.id))
+            .map(r => ({ article: articleById.get(r.id)!, text: snippet(htmlToText(r.content || ''), q) }));
+        return { folderHits, titleHits, contentHits, total: folderHits.length + titleHits.length + contentHits.length };
+    }, [q, folders, articles, remote, articleById]);
+    const pathText = (folderId?: string | null) => folderPath(index.folderById, folderId).map(f => f.name).join(' / ');
+
+    // ── Item menu ──
+    const [menu, setMenu] = useState<{ entry: Item; anchor: HTMLElement | null; pos?: { top: number; left: number } } | null>(null);
+    const [moving, setMoving] = useState<Item | null>(null);
+    const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
+
+    const togglePin = async (entry: Item) => {
+        const { item, type } = entry;
+        const parent = type === 'folder' ? (item as KnowledgeFolder).parent_id : (item as KnowledgeArticle).folder_id;
+        await props.onReorder([{ id: item.id, item_type: type, order: item.order ?? 0, parent_id: parent || undefined, is_pinned: !item.is_pinned }],
+            item.is_pinned ? 'ההצמדה בוטלה' : 'הוצמד לראש הרשימה');
+    };
+    const copyLink = async (article: KnowledgeArticle) => {
+        const url = `${window.location.origin}/portfolio/${companyId}/kb?open=${article.id}`;
+        try {
+            await navigator.clipboard.writeText(url);
+            enqueueSnackbar('הקישור הועתק', { variant: 'success' });
+        } catch {
+            window.prompt('העתק את הקישור:', url);
+        }
+    };
+    const articlesUnder = (folderId: string): string[] => [
+        ...(index.childArticles.get(folderId) ?? []).map(a => a.id),
+        ...(index.childFolders.get(folderId) ?? []).flatMap(f => articlesUnder(f.id)),
+    ];
+
+    const activate = (entry: Item) => {
+        setFocusId(entry.item.id);
+        if (entry.type === 'folder') setFolderOpen(entry.item.id, !expanded.has(entry.item.id));
+        else props.onSelectArticle(entry.item);
+    };
+
+    // ── Keyboard ──
+    const rows = useMemo(() => visibleRows(index, expanded), [index, expanded]);
+    const entryOf = (id: string, type: KbItemType): Item | null => {
+        if (type === 'folder') { const f = index.folderById.get(id); return f ? { type, item: f } : null; }
+        const a = articleById.get(id); return a ? { type, item: a } : null;
+    };
+    const onTreeKey = (e: React.KeyboardEvent) => {
+        if (!rows.length) return;
+        const i = Math.max(0, rows.findIndex(r => r.id === focusId));
+        const row = rows[i];
+        const entry = entryOf(row.id, row.type);
+        if (!entry) return;
+        const isFolder = row.type === 'folder';
+        const open = isFolder && expanded.has(row.id);
+        const key = e.key;
+        let handled = true;
+        if (key === 'ArrowDown') focusRow(rows[Math.min(rows.length - 1, i + 1)].id);
+        else if (key === 'ArrowUp') focusRow(rows[Math.max(0, i - 1)].id);
+        else if (key === 'Home') focusRow(rows[0].id);
+        else if (key === 'End') focusRow(rows[rows.length - 1].id);
+        // RTL: ← goes "in" (open / first child), → goes "out" (close / parent)
+        else if (key === 'ArrowLeft') {
+            if (isFolder && !open) setFolderOpen(row.id, true);
+            else if (isFolder && rows[i + 1]?.parentId === row.id) focusRow(rows[i + 1].id);
+        } else if (key === 'ArrowRight') {
+            if (open) setFolderOpen(row.id, false);
+            else if (row.parentId) focusRow(row.parentId);
+        } else if (key === 'Enter' || key === ' ') activate(entry);
+        else if ((key === 'F10' && e.shiftKey) || key === 'ContextMenu') {
+            setMenu({ entry, anchor: treeRef.current?.querySelector<HTMLElement>(`[data-kb-id="${row.id}"]`) ?? null });
+        } else if (key === 'F2' && canEdit && isFolder) props.onRenameFolder(entry.item as KnowledgeFolder);
+        else if (key === 'Delete' && canEdit) {
+            if (isFolder) props.onDeleteFolder(entry.item as KnowledgeFolder); else props.onDeleteArticle(entry.item as KnowledgeArticle);
+        } else handled = false;
+        if (handled) e.preventDefault();
+    };
+
+    // ── Drag and drop ──
+    const sensors = useSensors(
+        useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+        useSensor(TouchSensor, { activationConstraint: { delay: 300, tolerance: 8 } }),
+    );
+    const [dragItem, setDragItem] = useState<Item | null>(null);
+    const [drop, setDrop] = useState<DropTarget | null>(null);
+    const dropRef = useRef<DropTarget | null>(null);   // read on drop: the state may not be rendered yet
+    const startY = useRef(0);
+    const hoverTimer = useRef<number | undefined>(undefined);
+    const onDragStart = (e: DragStartEvent) => {
+        setDragItem(e.active.data.current as Item);
+        dropRef.current = null;
+        const ev = e.activatorEvent as MouseEvent & TouchEvent;
+        startY.current = ev.touches?.[0]?.clientY ?? ev.clientY ?? 0;
+    };
+    const onDragMove = (e: DragMoveEvent) => {
+        const over = e.over;
+        const active = e.active.data.current as Item | undefined;
+        if (!over || !active) { dropRef.current = null; setDrop(null); return; }
+        const target = over.data.current as Item;
+        const position = dropPosition(target.type, startY.current + e.delta.y, over.rect.top, over.rect.height);
+        const next: DropTarget = { id: target.item.id, type: target.type, position };
+        const valid = !!planDrop(index, articles, active.item.id, active.type, next);
+        const shown = valid ? next : null;
+        dropRef.current = shown;
+        setDrop(prev => (prev?.id === shown?.id && prev?.position === shown?.position ? prev : shown));
+        // hovering the middle of a closed folder opens it
+        window.clearTimeout(hoverTimer.current);
+        if (valid && position === 'inside' && !expanded.has(target.item.id)) {
+            hoverTimer.current = window.setTimeout(() => setFolderOpen(target.item.id, true), 700);
+        }
+    };
+    const onDragEnd = async (e: DragEndEvent) => {
+        window.clearTimeout(hoverTimer.current);
+        const active = e.active.data.current as Item | undefined;
+        const target = dropRef.current;
+        dropRef.current = null;
+        setDragItem(null);
+        setDrop(null);
+        if (!active || !target) return;
+        const updates = planDrop(index, articles, active.item.id, active.type, target);
+        if (!updates) return;
+        if (target.position === 'inside') setFolderOpen(target.id, true);
+        await props.onReorder(updates);
+    };
+
+    // ── Rendering ──
+    const renderLevel = (parentId: string | null, depth: number): React.ReactNode => {
+        const subFolders = index.childFolders.get(parentId) ?? [];
+        const subArticles = index.childArticles.get(parentId) ?? [];
+        if (parentId && !subFolders.length && !subArticles.length) {
+            return (
+                <Typography variant="caption" color="text.disabled" sx={{ display: 'block', py: 0.5, pl: 5 + depth * INDENT }}>
+                    תיקייה ריקה
+                    {canEdit && (
+                        <Box component="span" role="button" tabIndex={0} className="allow-read"
+                            sx={{ color: 'primary.main', cursor: 'pointer', mx: 0.75, '&:hover': { textDecoration: 'underline' } }}
+                            onClick={() => props.onCreateArticle(parentId)}>
+                            + מאמר
+                        </Box>
+                    )}
+                </Typography>
+            );
+        }
+        return (
+            <>
+                {subFolders.map(f => {
+                    const entry: Item = { type: 'folder', item: f };
+                    const open = expanded.has(f.id);
+                    return (
+                        <React.Fragment key={f.id}>
+                            <TreeRow entry={entry} depth={depth} selected={false} focused={focusId === f.id} expanded={open}
+                                count={index.articleCount.get(f.id) ?? 0} canEdit={canEdit}
+                                drop={drop?.id === f.id ? drop : null} dragging={dragItem?.item.id === f.id}
+                                onActivate={() => activate(entry)} onFocus={() => setFocusId(f.id)}
+                                onMenu={(anchor, pos) => setMenu({ entry, anchor, pos })} />
+                            <Collapse in={open} timeout={120} unmountOnExit>
+                                <Box role="group" sx={{ position: 'relative',
+                                    '&::before': { content: '""', position: 'absolute', top: 0, bottom: 4,
+                                        insetInlineStart: (t) => t.spacing(2.4 + depth * INDENT), width: '1px', bgcolor: 'divider' } }}>
+                                    {renderLevel(f.id, depth + 1)}
+                                </Box>
+                            </Collapse>
+                        </React.Fragment>
+                    );
+                })}
+                {subArticles.map(a => {
+                    const entry: Item = { type: 'article', item: a };
+                    return (
+                        <TreeRow key={a.id} entry={entry} depth={depth} selected={a.id === selectedArticleId} focused={focusId === a.id}
+                            canEdit={canEdit} drop={drop?.id === a.id ? drop : null} dragging={dragItem?.item.id === a.id}
+                            onActivate={() => activate(entry)} onFocus={() => setFocusId(a.id)}
+                            onMenu={(anchor, pos) => setMenu({ entry, anchor, pos })} />
+                    );
+                })}
+            </>
+        );
+    };
+
+    // the first visible row is the tab stop until something is focused
+    useEffect(() => {
+        if (rows.length && (!focusId || !rows.some(r => r.id === focusId))) {
+            const sel = selectedArticleId && rows.find(r => r.id === selectedArticleId);
+            setFocusId(sel ? sel.id : rows[0].id);
+        }
+    }, [rows, focusId, selectedArticleId]);
+
+    const pinned: Item[] = useMemo(() => [
+        ...folders.filter(f => f.is_pinned).map(f => ({ type: 'folder' as const, item: f })),
+        ...articles.filter(a => a.is_pinned).map(a => ({ type: 'article' as const, item: a })),
+    ], [folders, articles]);
+    const [pinnedOpen, setPinnedOpen] = useState(true);
+    const selectedFolderId = selectedArticleId ? articleById.get(selectedArticleId)?.folder_id ?? null : null;
+    const newArticleTarget = selectedFolderId && index.folderById.has(selectedFolderId) ? selectedFolderId : null;
+
+    const menuEntry = menu?.entry;
+    const closeMenu = () => setMenu(null);
+    const menuItems: React.ReactNode[] = [];
+    if (menuEntry?.type === 'folder') {
+        const f = menuEntry.item;
+        if (canEdit) {
+            menuItems.push(
+                <MenuItem key="na" onClick={() => { closeMenu(); props.onCreateArticle(f.id); }}><ListItemIcon><AddIcon fontSize="small" /></ListItemIcon><ListItemText>מאמר חדש כאן</ListItemText></MenuItem>,
+                <MenuItem key="nf" onClick={() => { closeMenu(); props.onCreateFolder(f.id); }}><ListItemIcon><NewFolderIcon fontSize="small" /></ListItemIcon><ListItemText>תיקיית משנה</ListItemText></MenuItem>,
+                <MenuItem key="im" onClick={() => { closeMenu(); props.onImport(f.id); }}><ListItemIcon><ImportIcon fontSize="small" /></ListItemIcon><ListItemText>ייבוא מאמר לתיקייה</ListItemText></MenuItem>,
+                <Divider key="d1" />,
+                <MenuItem key="rn" onClick={() => { closeMenu(); props.onRenameFolder(f); }}><ListItemIcon><RenameIcon fontSize="small" /></ListItemIcon><ListItemText>שינוי שם</ListItemText><Typography variant="caption" color="text.disabled">F2</Typography></MenuItem>,
+                <MenuItem key="mv" onClick={() => { closeMenu(); setMoving(menuEntry); }}><ListItemIcon><MoveIcon fontSize="small" /></ListItemIcon><ListItemText>העבר ל…</ListItemText></MenuItem>,
+                <MenuItem key="pn" onClick={() => { closeMenu(); togglePin(menuEntry); }}><ListItemIcon><PinIcon fontSize="small" /></ListItemIcon><ListItemText>{f.is_pinned ? 'בטל הצמדה' : 'הצמד לראש הרשימה'}</ListItemText></MenuItem>,
+            );
+        }
+        const ids = articlesUnder(f.id);
+        menuItems.push(
+            <MenuItem key="ex" className="allow-read" disabled={!ids.length} onClick={() => { closeMenu(); props.onBatchExport(ids); }}>
+                <ListItemIcon><ZipIcon fontSize="small" /></ListItemIcon><ListItemText>ייצוא מאמרי התיקייה ({ids.length})</ListItemText>
+            </MenuItem>,
+        );
+        if (canEdit) {
+            menuItems.push(
+                <Divider key="d2" />,
+                <MenuItem key="dl" onClick={() => { closeMenu(); props.onDeleteFolder(f); }} sx={{ color: 'error.main' }}><ListItemIcon><DeleteIcon fontSize="small" color="error" /></ListItemIcon><ListItemText>מחיקת תיקייה</ListItemText></MenuItem>,
+            );
+        }
+    } else if (menuEntry?.type === 'article') {
+        const a = menuEntry.item;
+        menuItems.push(
+            <MenuItem key="op" className="allow-read" onClick={() => { closeMenu(); props.onSelectArticle(a); }}><ListItemIcon><OpenIcon fontSize="small" /></ListItemIcon><ListItemText>פתיחה</ListItemText></MenuItem>,
+            <MenuItem key="cl" className="allow-read" onClick={() => { closeMenu(); copyLink(a); }}><ListItemIcon><CopyIcon fontSize="small" /></ListItemIcon><ListItemText>העתקת קישור</ListItemText></MenuItem>,
+        );
+        if (canEdit) {
+            menuItems.push(
+                <MenuItem key="mv" onClick={() => { closeMenu(); setMoving(menuEntry); }}><ListItemIcon><MoveIcon fontSize="small" /></ListItemIcon><ListItemText>העבר לתיקייה…</ListItemText></MenuItem>,
+                <MenuItem key="pn" onClick={() => { closeMenu(); togglePin(menuEntry); }}><ListItemIcon><PinIcon fontSize="small" /></ListItemIcon><ListItemText>{a.is_pinned ? 'בטל הצמדה' : 'הצמד לראש הרשימה'}</ListItemText></MenuItem>,
+                <Divider key="d" />,
+                <MenuItem key="dl" onClick={() => { closeMenu(); props.onDeleteArticle(a); }} sx={{ color: 'error.main' }}><ListItemIcon><DeleteIcon fontSize="small" color="error" /></ListItemIcon><ListItemText>מחיקת מאמר</ListItemText></MenuItem>,
+            );
+        }
+    }
+
+    const empty = !loading && !folders.length && !articles.length;
+
+    return (
+        <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+            {/* ─── Header ─── */}
+            <Box sx={{ p: 1.5, pb: 1, borderBottom: 1, borderColor: 'divider' }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
+                    <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }}>מאגר מידע</Typography>
+                    {!loading && (
+                        <Typography variant="caption" color="text.secondary" sx={{ mx: 0.5 }}>
+                            {articles.length} מאמרים{folders.length ? ` · ${folders.length} תיקיות` : ''}
+                        </Typography>
+                    )}
+                    {props.onHide && (
+                        <Tooltip title={props.hideLabel || 'הסתר רשימה'}>
+                            <IconButton size="small" onClick={props.onHide} className="allow-read" aria-label={props.hideLabel || 'הסתר רשימה'}>
+                                {props.hideLabel === 'סגור' ? <CloseIcon fontSize="small" /> : <HideIcon fontSize="small" />}
+                            </IconButton>
+                        </Tooltip>
+                    )}
+                </Box>
+                <TextField
+                    size="small" fullWidth value={query} placeholder="חיפוש בכותרות, בתגיות ובתוכן…"
+                    onChange={e => setQuery(e.target.value)}
+                    onKeyDown={e => {
+                        if (e.key === 'Escape') { setQuery(''); }
+                        if (e.key === 'ArrowDown' && q) {
+                            e.preventDefault();
+                            treeRef.current?.parentElement?.querySelector<HTMLElement>('[data-kb-result]')?.focus();
+                        }
+                    }}
+                    inputProps={{ 'aria-label': 'חיפוש במאגר המידע', className: 'allow-read' }}
+                    InputProps={{
+                        startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
+                        endAdornment: query ? (
+                            <InputAdornment position="end">
+                                {searching && <CircularProgress size={14} sx={{ mx: 0.5 }} />}
+                                <IconButton size="small" onClick={() => setQuery('')} aria-label="ניקוי החיפוש" className="allow-read"><CloseIcon fontSize="small" /></IconButton>
+                            </InputAdornment>
+                        ) : undefined,
+                        sx: { borderRadius: 2, bgcolor: 'rgba(0,0,0,0.02)' },
+                    }}
+                />
+                <Box sx={{ display: 'flex', gap: 1, mt: 1 }}>
+                    {canEdit && (
+                        <Tooltip title={newArticleTarget ? `ייווצר בתיקייה «${index.folderById.get(newArticleTarget)?.name}»` : 'ייווצר ברמה העליונה'}>
+                            <Button variant="contained" size="small" startIcon={<AddIcon />} onClick={() => props.onCreateArticle(newArticleTarget)}
+                                sx={{ flex: 1, borderRadius: 2, fontWeight: 700 }}>
+                                מאמר חדש
+                            </Button>
+                        </Tooltip>
+                    )}
+                    {canEdit && (
+                        <Tooltip title="תיקייה חדשה">
+                            <IconButton size="small" onClick={() => props.onCreateFolder(null)} aria-label="תיקייה חדשה"
+                                sx={{ border: 1, borderColor: 'divider', borderRadius: 2 }}>
+                                <NewFolderIcon fontSize="small" />
+                            </IconButton>
+                        </Tooltip>
+                    )}
+                    <Tooltip title="פעולות נוספות">
+                        <IconButton size="small" onClick={e => setMoreAnchor(e.currentTarget)} aria-label="פעולות נוספות" className="allow-read"
+                            sx={{ border: 1, borderColor: 'divider', borderRadius: 2, ...(canEdit ? {} : { flex: 1 }) }}>
+                            <MoreIcon fontSize="small" />
+                        </IconButton>
+                    </Tooltip>
+                </Box>
+            </Box>
+
+            {/* ─── Body ─── */}
+            <Box sx={{ flex: 1, overflowY: 'auto', py: 1 }}>
+                {loading ? (
+                    <Box px={1.5}>{[70, 55, 80, 60, 45, 75].map((w, i) => <Skeleton key={i} height={32} width={`${w}%`} />)}</Box>
+                ) : results ? (
+                    /* ─── Search results ─── */
+                    <Box>
+                        <Typography variant="caption" color="text.secondary" sx={{ px: 2, display: 'block', mb: 0.5 }}>
+                            {results.total ? `${results.total} תוצאות` : searching ? 'מחפש…' : `לא נמצאו תוצאות עבור «${q}»`}
+                        </Typography>
+                        {results.folderHits.map(f => (
+                            <SearchRow key={f.id} icon={<FolderIcon fontSize="small" sx={{ color: '#e0a526' }} />} title={f.name} query={q}
+                                path={pathText(f.parent_id)} onClick={() => { setQuery(''); setFolderOpen(f.id, true); revealItem(f.id, 'folder', true); }} />
+                        ))}
+                        {results.titleHits.map(a => (
+                            <SearchRow key={a.id} icon={<ArticleIcon fontSize="small" color="action" />} title={a.title} query={q}
+                                path={pathText(a.folder_id)} selected={a.id === selectedArticleId}
+                                tags={(a.tags || []).filter(t => matches(q, t))} onClick={() => props.onSelectArticle(a)} />
+                        ))}
+                        {results.contentHits.length > 0 && (
+                            <Typography variant="overline" color="text.secondary" sx={{ px: 2, display: 'block', mt: 1 }}>נמצא בתוכן המאמר</Typography>
+                        )}
+                        {results.contentHits.map(({ article, text }) => (
+                            <SearchRow key={article.id} icon={<ArticleIcon fontSize="small" color="action" />} title={article.title} query={q}
+                                path={pathText(article.folder_id)} excerpt={text} selected={article.id === selectedArticleId}
+                                onClick={() => props.onSelectArticle(article)} />
+                        ))}
+                    </Box>
+                ) : empty ? (
+                    /* ─── Empty knowledge base ─── */
+                    <Box sx={{ textAlign: 'center', px: 3, py: 6, color: 'text.secondary' }}>
+                        <FolderOpenIcon sx={{ fontSize: 48, color: 'action.disabled' }} />
+                        <Typography variant="body2" sx={{ mt: 1, mb: 2 }}>אין עדיין מאמרים במאגר של החברה</Typography>
+                        {canEdit && (
+                            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                                <Button variant="contained" size="small" startIcon={<AddIcon />} onClick={() => props.onCreateArticle(null)}>מאמר ראשון</Button>
+                                <Button size="small" startIcon={<ImportIcon />} onClick={() => props.onImport(null)}>ייבוא מקובץ (Word, PDF…)</Button>
+                                <Button size="small" startIcon={<NewFolderIcon />} onClick={() => props.onCreateFolder(null)}>תיקייה</Button>
+                            </Box>
+                        )}
+                    </Box>
+                ) : (
+                    <>
+                        {/* ─── Pinned shortcuts ─── */}
+                        {pinned.length > 0 && (
+                            <Box sx={{ mb: 1 }}>
+                                <Box role="button" tabIndex={0} className="allow-read" onClick={() => setPinnedOpen(o => !o)}
+                                    onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setPinnedOpen(o => !o); } }}
+                                    sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 2, py: 0.25, cursor: 'pointer', color: 'text.secondary' }}>
+                                    <Typography variant="overline" fontWeight={700} sx={{ flex: 1, lineHeight: 2 }}>מוצמדים · {pinned.length}</Typography>
+                                    <ExpandMoreIcon fontSize="small" sx={{ transition: 'transform .15s', transform: pinnedOpen ? 'none' : 'rotate(90deg)' }} />
+                                </Box>
+                                <Collapse in={pinnedOpen} timeout={120}>
+                                    {pinned.map(entry => (
+                                        <SearchRow key={entry.item.id} dense
+                                            icon={entry.type === 'folder' ? <FolderIcon fontSize="small" sx={{ color: '#e0a526' }} /> : <ArticleIcon fontSize="small" color="action" />}
+                                            title={entry.type === 'folder' ? entry.item.name : entry.item.title}
+                                            path={pathText(entry.type === 'folder' ? entry.item.parent_id : entry.item.folder_id)}
+                                            selected={entry.type === 'article' && entry.item.id === selectedArticleId}
+                                            onMenu={(anchor, pos) => setMenu({ entry, anchor, pos })}
+                                            onClick={() => {
+                                                if (entry.type === 'article') props.onSelectArticle(entry.item);
+                                                else { setFolderOpen(entry.item.id, true); revealItem(entry.item.id, 'folder', true); }
+                                            }} />
+                                    ))}
+                                </Collapse>
+                                <Divider sx={{ mt: 1, mx: 2 }} />
+                            </Box>
+                        )}
+
+                        {/* ─── Tree ─── */}
+                        <DndContext sensors={sensors} collisionDetection={pointerWithin}
+                            // rows move while folders open / the pinned list appears: measure during the drag, not once at its start
+                            measuring={{ droppable: { strategy: MeasuringStrategy.Always } }} onDragStart={onDragStart} onDragMove={onDragMove} onDragEnd={onDragEnd}
+                            onDragCancel={() => { setDragItem(null); setDrop(null); }}>
+                            <Box ref={treeRef} role="tree" aria-label="תיקיות ומאמרים" onKeyDown={onTreeKey} sx={{ pb: 2 }}>
+                                {renderLevel(null, 0)}
+                            </Box>
+                            <DragOverlay dropAnimation={null}>
+                                {dragItem && (
+                                    <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.75, bgcolor: 'background.paper',
+                                        borderRadius: 2, boxShadow: 6, maxWidth: 260, direction: 'rtl' }}>
+                                        {dragItem.type === 'folder' ? <FolderIcon fontSize="small" sx={{ color: '#e0a526' }} /> : <ArticleIcon fontSize="small" color="action" />}
+                                        <Typography variant="body2" noWrap>{dragItem.type === 'folder' ? dragItem.item.name : dragItem.item.title}</Typography>
+                                    </Box>
+                                )}
+                            </DragOverlay>
+                        </DndContext>
+                        {canEdit && articles.length > 0 && (
+                            <Typography variant="caption" color="text.disabled" sx={{ display: 'block', px: 2, pb: 1 }}>
+                                גררו כדי לסדר או להעביר לתיקייה · קליק ימני לפעולות
+                            </Typography>
+                        )}
+                    </>
+                )}
+            </Box>
+
+            {/* ─── Menus and dialogs ─── */}
+            <Menu open={!!menu} onClose={closeMenu} anchorEl={menu?.anchor}
+                anchorReference={menu?.pos ? 'anchorPosition' : 'anchorEl'} anchorPosition={menu?.pos}>
+                {menuItems}
+            </Menu>
+            <Menu open={!!moreAnchor} anchorEl={moreAnchor} onClose={() => setMoreAnchor(null)}>
+                {canEdit && (
+                    <MenuItem onClick={() => { setMoreAnchor(null); props.onImport(newArticleTarget); }}>
+                        <ListItemIcon><ImportIcon fontSize="small" /></ListItemIcon><ListItemText>ייבוא מאמר מקובץ</ListItemText>
+                    </MenuItem>
+                )}
+                <MenuItem className="allow-read" disabled={!articles.length} onClick={() => { setMoreAnchor(null); props.onBatchExport(); }}>
+                    <ListItemIcon><ZipIcon fontSize="small" /></ListItemIcon><ListItemText>ייצוא מרובה (ZIP)</ListItemText>
+                </MenuItem>
+                <Divider />
+                <MenuItem className="allow-read" disabled={!folders.length} onClick={() => { setMoreAnchor(null); setExpanded(new Set(folders.map(f => f.id))); }}>
+                    <ListItemIcon><ExpandAllIcon fontSize="small" /></ListItemIcon><ListItemText>הרחב את כל התיקיות</ListItemText>
+                </MenuItem>
+                <MenuItem className="allow-read" disabled={!expanded.size} onClick={() => { setMoreAnchor(null); setExpanded(new Set()); }}>
+                    <ListItemIcon><CollapseAllIcon fontSize="small" /></ListItemIcon><ListItemText>כווץ את כל התיקיות</ListItemText>
+                </MenuItem>
+            </Menu>
+            {moving && (
+                <KbMoveDialog index={index} item={moving.item} type={moving.type} onClose={() => setMoving(null)}
+                    onMove={async folderId => {
+                        const updates = planMove(index, moving.item, moving.type, folderId);
+                        const target = folderId ? index.folderById.get(folderId)?.name : 'הרמה העליונה';
+                        const moved = moving;
+                        setMoving(null);
+                        if (!updates) return;
+                        if (folderId) setFolderOpen(folderId, true);
+                        await props.onReorder(updates, `הועבר אל ${target}`);
+                        revealItem(moved.item.id, moved.type);
+                    }} />
+            )}
+        </Box>
+    );
+};
+
+// ─── Row of the search results / pinned shortcuts ─────────────────────────────
+const SearchRow: React.FC<{
+    icon: React.ReactNode; title: string; query?: string; path?: string; excerpt?: string; tags?: string[];
+    selected?: boolean; dense?: boolean; onClick: () => void;
+    onMenu?: (anchor: HTMLElement | null, pos?: { top: number; left: number }) => void;
+}> = ({ icon, title, query = '', path, excerpt, tags, selected, dense, onClick, onMenu }) => (
+    <Box
+        role="button" tabIndex={0} data-kb-result className="allow-read" onClick={onClick}
+        onKeyDown={e => {
+            if (e.key === 'Enter') onClick();
+            if (e.key === 'ArrowDown') { e.preventDefault(); (e.currentTarget.nextElementSibling as HTMLElement | null)?.focus?.(); }
+            if (e.key === 'ArrowUp') { e.preventDefault(); (e.currentTarget.previousElementSibling as HTMLElement | null)?.focus?.(); }
+        }}
+        onContextMenu={onMenu ? e => { e.preventDefault(); onMenu(null, { top: e.clientY, left: e.clientX }); } : undefined}
+        sx={{
+            display: 'flex', gap: 1, alignItems: 'flex-start', px: 1.5, py: dense ? 0.5 : 0.75, mx: 0.5, borderRadius: 1.5, cursor: 'pointer',
+            bgcolor: selected ? 'rgba(0, 105, 180, 0.10)' : 'transparent', outline: 'none',
+            '&:hover': { bgcolor: selected ? 'rgba(0, 105, 180, 0.14)' : 'action.hover' },
+            '&:focus-visible': { boxShadow: (t) => `inset 0 0 0 2px ${t.palette.primary.light}` },
+        }}
+    >
+        <Box sx={{ pt: 0.25, flexShrink: 0 }}>{icon}</Box>
+        <Box sx={{ minWidth: 0, flex: 1 }}>
+            <Typography variant="body2" noWrap title={title} fontWeight={selected ? 600 : 500}><Highlight text={title} query={query} /></Typography>
+            {path && (
+                <Typography variant="caption" color="text.secondary" noWrap component="div" title={path}>
+                    {path.split(' / ').map((seg, i) => (
+                        <React.Fragment key={i}>{i > 0 && <Box component="span" sx={{ mx: 0.5, color: 'text.disabled' }}>‹</Box>}<bdi>{seg}</bdi></React.Fragment>
+                    ))}
+                </Typography>
+            )}
+            {excerpt && (
+                <Typography variant="caption" color="text.secondary" component="div"
+                    sx={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+                    <Highlight text={excerpt} query={query} />
+                </Typography>
+            )}
+            {!!tags?.length && (
+                <Typography variant="caption" color="primary.main" component="div" noWrap>#{tags.join(' #')}</Typography>
+            )}
+        </Box>
+    </Box>
+);

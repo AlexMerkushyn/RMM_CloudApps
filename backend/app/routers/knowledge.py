@@ -36,6 +36,27 @@ from app.models.article_attachment import ArticleAttachment
 
 router = APIRouter()
 
+
+# ─── Tree integrity: folders belong to the company and never form a cycle ───────
+async def _company_folders(db: AsyncSession, company_id: UUID) -> dict:
+    """{folder_id: parent_id} of the company's folders."""
+    res = await db.execute(select(KnowledgeFolder.id, KnowledgeFolder.parent_id).filter(KnowledgeFolder.company_id == company_id))
+    return {fid: pid for fid, pid in res.all()}
+
+
+def _check_parent(parents: dict, folder_id: Optional[UUID], parent_id: Optional[UUID]) -> None:
+    """400/404 when parent_id is not a folder of this company, or is folder_id itself or one of its descendants."""
+    if parent_id is None:
+        return
+    if parent_id not in parents:
+        raise HTTPException(status_code=404, detail="Folder not found")
+    node, seen = parent_id, set()
+    while node is not None and node not in seen:
+        if folder_id is not None and node == folder_id:
+            raise HTTPException(status_code=400, detail="לא ניתן להעביר תיקייה לתוך עצמה או לתוך תיקייה שבתוכה")
+        seen.add(node)
+        node = parents.get(node)
+
 UPLOAD_DIR = "data/uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
@@ -203,6 +224,7 @@ async def create_folder(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(check_permission("portfolio.kb", "write"))
 ):
+    _check_parent(await _company_folders(db, company_id), None, folder.parent_id)
     db_folder = KnowledgeFolder(
         **folder.model_dump(),
         company_id=company_id
@@ -225,6 +247,8 @@ async def update_folder(
         raise HTTPException(status_code=404, detail="Folder not found")
         
     update_data = folder_update.model_dump(exclude_unset=True)
+    if "parent_id" in update_data:
+        _check_parent(await _company_folders(db, company_id), folder_id, update_data["parent_id"])
     for key, value in update_data.items():
         setattr(db_folder, key, value)
         
@@ -242,10 +266,17 @@ async def delete_folder(
     db_folder = await db.get(KnowledgeFolder, folder_id)
     if not db_folder or db_folder.company_id != company_id:
         raise HTTPException(status_code=404, detail="Folder not found")
-        
+
+    # Subfolders and articles move up to the deleted folder's parent (not to the top level)
+    parent_id = db_folder.parent_id
+    from sqlalchemy import update as sa_update
+    await db.execute(sa_update(KnowledgeFolder).where(KnowledgeFolder.parent_id == folder_id).values(parent_id=parent_id))
+    await db.execute(sa_update(KnowledgeArticle).where(KnowledgeArticle.folder_id == folder_id).values(folder_id=parent_id))
+    await db.flush()
+    db.expire(db_folder)
     await db.delete(db_folder)
     await db.commit()
-    return {"ok": True}
+    return {"ok": True, "moved_to": parent_id}
 
 @router.post("/companies/{company_id}/articles", response_model=ArticleRead)
 async def create_article(
@@ -254,6 +285,8 @@ async def create_article(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(check_permission("portfolio.kb", "write"))
 ):
+    if article.folder_id is not None:
+        _check_parent(await _company_folders(db, company_id), None, article.folder_id)
     db_article = KnowledgeArticle(
         id=uuid.uuid4(),
         title=article.title,
@@ -324,21 +357,38 @@ async def reorder_kb_items(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(check_permission("portfolio.kb", "write"))
 ):
+    """Order / parent / pin of tree items, without creating article versions (drag and drop, move, pin)."""
     article_ids = [u.id for u in updates if u.item_type == "article"]
     folder_ids = [u.id for u in updates if u.item_type == "folder"]
-    
+    if any(u.item_type not in ("article", "folder") for u in updates):
+        raise HTTPException(status_code=422, detail="item_type must be article or folder")
+
+    # Only items of this company; a folder never goes into itself or its descendants
+    parents = await _company_folders(db, company_id)
+    if any(fid not in parents for fid in folder_ids):
+        raise HTTPException(status_code=404, detail="Folder not found")
+    planned = dict(parents)
+    for u in updates:
+        if u.item_type == "folder":
+            planned[u.id] = u.parent_id
+    for u in updates:
+        _check_parent(planned if u.item_type == "folder" else parents, u.id if u.item_type == "folder" else None, u.parent_id)
+
     if article_ids:
-        art_res = await db.execute(select(KnowledgeArticle).filter(KnowledgeArticle.id.in_(article_ids)).options(selectinload(KnowledgeArticle.related_articles)))
+        art_res = await db.execute(select(KnowledgeArticle).filter(KnowledgeArticle.id.in_(article_ids), KnowledgeArticle.company_id == company_id).options(selectinload(KnowledgeArticle.related_articles)))
         articles_db = {a.id: a for a in art_res.scalars().all()}
     else:
         articles_db = {}
         
     if folder_ids:
-        fol_res = await db.execute(select(KnowledgeFolder).filter(KnowledgeFolder.id.in_(folder_ids)))
+        fol_res = await db.execute(select(KnowledgeFolder).filter(KnowledgeFolder.id.in_(folder_ids), KnowledgeFolder.company_id == company_id))
         folders_db = {f.id: f for f in fol_res.scalars().all()}
     else:
         folders_db = {}
         
+    if len(articles_db) != len(set(article_ids)):
+        raise HTTPException(status_code=404, detail="Article not found")
+
     for update in updates:
         if update.item_type == "article" and update.id in articles_db:
             articles_db[update.id].order = update.order
@@ -436,6 +486,8 @@ async def update_article(
     
     # Update fields
     update_data = article_update.model_dump(exclude_unset=True, exclude={'related_article_ids', 'change_summary'})
+    if update_data.get('folder_id') is not None:
+        _check_parent(await _company_folders(db, company_id), None, update_data['folder_id'])
     if 'content' in update_data:
         update_data['content'] = prepare_article_html(update_data['content'])
         

@@ -139,9 +139,14 @@ _COLUMNS = [c.name for c in Mail2PrioritySettings.__table__.columns]
 
 
 async def _save_settings_row():
+    """Saves the real row; for the tests scanning is on (the owner may have paused it on this host)."""
     async with AsyncSessionLocal() as db:
         row = await db.get(Mail2PrioritySettings, 1)
-        return {c: getattr(row, c) for c in _COLUMNS} if row else None
+        saved = {c: getattr(row, c) for c in _COLUMNS} if row else None
+        if row:
+            row.scanning_enabled, row.scanning_paused_at, row.scanning_paused_by = True, None, None
+            await db.commit()
+        return saved
 
 
 async def _restore_settings_row(saved):

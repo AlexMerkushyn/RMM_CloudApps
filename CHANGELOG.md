@@ -4,6 +4,37 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-30: Knowledge base sidebar («מאגר מידע») reworked
+- **Analysis:** `docs/KB_SIDEBAR_UX.md` lists 10 bugs and the usability issues of the old panel, with what was fixed.
+- **Bugs fixed:**
+  - the open article inside a folder was never highlighted;
+  - a folder dropped into its own subfolder formed a cycle, and the whole branch vanished;
+  - `PUT /kb/reorder` and the folder endpoints accepted items and parents of another company (IDOR);
+  - content search ran on every keystroke, but its results were never shown;
+  - every pin created an article version;
+  - Enter on a row started a drag instead of opening the item;
+  - subfolders could not be created from the UI;
+  - deleting a folder flattened its content to the top level instead of moving it to the parent.
+- **New panel** (`frontend/src/components/KnowledgeBase/`):
+  - The tree shows article counts per folder, "empty folder" hints and nesting guides.
+  - Expanded folders are remembered, and opening an article (also by link) reveals it.
+  - Each item has a menu (⋮, right click or the keyboard): new article or subfolder here, import here, rename, move to…, pin, export the folder, copy the link, delete.
+  - Drag and drop works before, after or into a folder, with a drop indicator. Touch uses a long press.
+  - Pinned items are shortcuts at the top.
+  - Search covers titles, tags, folders and article content, with the folder path and highlighted matches.
+  - The keyboard follows the WAI-ARIA tree pattern (RTL).
+  - The sidebar can be resized and hidden. On mobile it is a drawer.
+  - Batch export has a filter, select all and folder paths.
+- **API** (`routers/knowledge.py`):
+  - tree integrity checks (`_check_parent`) on create and update of folders and articles, and on reorder;
+  - reorder accepts only items of this company;
+  - deleting a folder moves its content one level up and returns `moved_to`.
+- **Tests:**
+  - `tests/test_kb_tree.py` (3), `kbTree.test.ts` (8), `e2e/kb-sidebar.e2e.cjs` (25 checks, stable over 4 consecutive runs);
+  - 466 backend tests pass;
+  - the Mail2Priority API tests no longer depend on the real pause state of the host.
+- **Known, not in this change:** the global header (`Header.tsx`) overflows on phone widths and shifts every page sideways; that needs a separate fix.
+
 ## [2.5.0] - 2026-09-30
 
 Deploy: automatic (`update.sh` runs migration `f4d6a8c0e2b3` and restarts api, worker and beat). No manual steps.
