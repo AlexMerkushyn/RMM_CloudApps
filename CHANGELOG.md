@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-30: Same page width everywhere
+- **The problem:** Domains, the domain page, Mail2Priority, SSL and «דיווחים והצעות» had their own centered `maxWidth` of 1300–1600 px, so their working area was narrower than on ניהול / משתמשים. משתמשים had no inner padding (8 px from the edge instead of 32).
+- **The fix:** all pages use the full width with the same padding as ניהול (`p: { xs: 1.5, md: 3 }`). Checked at 1920 px: every page is 1856 px wide and starts 32 px from the edge.
+
 ### 2026-09-30: KB sidebar, second stage — KMS on the same panel, modern folders, mobile header, search per company
 - **New folder look** in both sidebars:
   - folders are rounded tinted tiles with eight colors, chosen in the folder menu (`color` on `kb_folders` / `kms_folders`, migration `a5c7e9b1d3f5`, validated by the API);

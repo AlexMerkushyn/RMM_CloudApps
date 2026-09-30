@@ -197,7 +197,7 @@ export const UsersPage = () => {
     };
 
     return (
-        <React.Fragment>
+        <Box sx={{ p: { xs: 1.5, md: 3 } }}>
             <Box display="flex" justifyContent="space-between" alignItems="center" mb={3} flexWrap="wrap" gap={1}>
                 <Typography variant="h4">ניהול משתמשים</Typography>
                 <Box display="flex" gap={2}>
@@ -419,6 +419,6 @@ export const UsersPage = () => {
                 <RbacManagementModal open={rbacOpen} onClose={() => { setRbacOpen(false); fetchGroups(); fetchUsers(); }} />
             )}
             {canAudit && <AuditLogModal open={auditOpen} onClose={() => setAuditOpen(false)} />}
-        </React.Fragment>
+        </Box>
     );
 };

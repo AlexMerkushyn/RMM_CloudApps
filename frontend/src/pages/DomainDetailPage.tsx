@@ -150,7 +150,7 @@ export default function DomainDetailPage() {
     const siteHost = report?.primary_host || domain.ssl_host;
 
     return (
-        <Box sx={{ p: { xs: 1.5, md: 3 }, maxWidth: 1400, mx: 'auto' }}>
+        <Box sx={{ p: { xs: 1.5, md: 3 } }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1 }}>
                 <Tooltip title="חזרה לרשימה"><IconButton onClick={() => navigate('/domains')}><BackIcon /></IconButton></Tooltip>
                 <Typography variant="h4" fontWeight={700} dir="ltr">{domain.url}</Typography>

@@ -165,7 +165,7 @@ export default function SslPage() {
     const live = status.live;
 
     return (
-        <Box sx={{ p: { xs: 1.5, md: 3 }, maxWidth: 1300, mx: 'auto' }}>
+        <Box sx={{ p: { xs: 1.5, md: 3 } }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 2, flexWrap: 'wrap' }}>
                 {status.settings.https ? <LockIcon color="success" fontSize="large" /> : <LockOpenIcon color="warning" fontSize="large" />}
                 <Typography variant="h4" fontWeight={600} sx={{ flexGrow: 1 }}>תעודת SSL של הפורטל</Typography>

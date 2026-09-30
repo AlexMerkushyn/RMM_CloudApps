@@ -30,3 +30,4 @@ MSP service portal: FastAPI + async SQLAlchemy + PostgreSQL + Celery/Redis backe
 - Deploy order on this host: backend first (migrations + restart services), then `npm run build` — nginx serves `dist` immediately, so a new frontend against the old API can break (happened with KB import).
 - Schema changes go through Alembic migrations.
 - UI strings in Hebrew.
+- Page layout: a page's root is `<Box sx={{ p: { xs: 1.5, md: 3 } }}>` at full width, like ניהול / משתמשים. No page-level `maxWidth` / `mx: 'auto'`; they made Domains, Mail2Priority, SSL and Feedback narrower than the rest.

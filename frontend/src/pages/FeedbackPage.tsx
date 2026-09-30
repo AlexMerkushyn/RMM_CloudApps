@@ -183,7 +183,7 @@ export default function FeedbackPage() {
     const diag = current?.diagnostics;
 
     return (
-        <Box sx={{ p: { xs: 1.5, md: 3 }, maxWidth: 1400, mx: 'auto' }}>
+        <Box sx={{ p: { xs: 1.5, md: 3 } }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 2, flexWrap: 'wrap' }}>
                 <RedPandaIcon size={44} />
                 <Typography variant="h4" fontWeight={600} sx={{ flexGrow: 1 }}>דיווחים והצעות</Typography>

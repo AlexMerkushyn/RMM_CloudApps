@@ -27,7 +27,7 @@ const Mail2PriorityPage: React.FC = () => {
     if (!current) return tabs.length ? <Navigate to={tabs[0].path} replace /> : <Navigate to="/" replace />;
 
     return (
-        <Box sx={{ p: { xs: 1.5, md: 3 }, maxWidth: 1500, mx: 'auto' }}>
+        <Box sx={{ p: { xs: 1.5, md: 3 } }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1, flexWrap: 'wrap' }}>
                 <BrandIcon color="primary" fontSize="large" />
                 <Box sx={{ flexGrow: 1 }}>

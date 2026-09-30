@@ -297,7 +297,7 @@ export default function DomainsPage() {
     }
 
     return (
-        <Box sx={{ p: { xs: 1.5, md: 3 }, maxWidth: 1600, mx: 'auto' }}>
+        <Box sx={{ p: { xs: 1.5, md: 3 } }}>
             <Box sx={{ mb: 2, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2 }}>
                 <Typography variant="h4" sx={{ fontWeight: 600 }}>מעקב דומיינים</Typography>
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
