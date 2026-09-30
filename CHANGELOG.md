@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-30: Dev host lost its address after a reboot (no code change)
+- **The problem:** after the reboot DHCP gave the host 10.0.0.11 instead of 10.0.0.12, so the site at 10.0.0.12 was unreachable.
+- **The fix:** 10.0.0.12 is now a fixed second address in `/etc/netplan/90-servicedesk-static-ip.yaml`; the DHCP address stays.
+- **Note:** from the internet, getupway.com is reachable only from allow-listed IPs; that is by design.
+
 ## [2.4.0] - 2026-09-30
 
 Deploy (automatic update, then on each server):

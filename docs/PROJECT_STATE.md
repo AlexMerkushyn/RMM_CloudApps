@@ -69,6 +69,7 @@ serviceSupport/
 
 ### Текущая машина (dev-хост, 10.0.0.12)
 Работает из `/home/alex/Project/serviceSupport` под пользователем `alex`:
+- Сеть: интерфейс `ens34`, адрес по DHCP (с 2026-09-30 это 10.0.0.11) и постоянный **10.0.0.12**, закреплённый в `/etc/netplan/90-servicedesk-static-ip.yaml`. Причина: после перезагрузки 30.09 DHCP выдал .11, а проброс портов на роутере и все ссылки ведут на .12, и сайт стал недоступен. Снаружи (`getupway.com`) сайт открыт только с разрешённых IP; тайм-ауты из публичных сервисов проверки — это нормально. Проверять надо изнутри сети по 10.0.0.12.
 - systemd: `servicedesk-api` (uvicorn `127.0.0.1:8000`, **1 воркер**), `servicedesk-worker` (`celery -A app.celery_app worker`), `servicedesk-beat` (`celery -A app.celery_app beat`). Все читают `EnvironmentFile=backend/.env`.
 - nginx (`/etc/nginx/sites-enabled/servicedesk`, `server_name localhost getupway.com`):
   - `/` отдаёт `frontend/dist`;
@@ -78,9 +79,9 @@ serviceSupport/
   - `proxy_read_timeout` и `proxy_send_timeout` — 300 с, потому что импорт с OCR или LibreOffice бывает долгим.
   - Резервная копия прежнего конфига: `/etc/nginx/servicedesk.bak-20260926`.
 - PostgreSQL `127.0.0.1:5432` и Redis `127.0.0.1:6379`. TimescaleDB больше не нужен: старая миграция RMM создаёт hypertable, только если расширение установлено.
-- Состояние БД: `alembic current` = `e9e815634f18 (head)`.
+- Состояние БД: `alembic current` = `e2b4d6f8a0c1 (head)`.
 - LibreOffice (`/usr/bin/soffice`) и Tesseract 5.3 с `heb`/`eng` установлены, так что импорт `.doc/.odt/.rtf/.xls` и OCR на этой машине работают.
-- `sudo` требует пароль, поэтому перезапуск systemd-сервисов делает пользователь. Для проверок агент может поднять второй uvicorn на `:8010` из того же кода.
+- `sudo` требует пароль. Владелец разрешил агенту перезапуски и нужные системные действия, если даст пароль в сессии; пароль нигде не сохраняется. Для проверок агент может поднять второй uvicorn на `:8010` из того же кода.
 
 ### Production
 Отдельный сервер `/opt/servicedesk` в закрытой сети, пока без домена (домен `getupway.com` в коде и конфигурации — тестовый домен dev-хоста). Деплой идёт через GitHub Actions: push в `main` запускает self-hosted runner, тот выполняет `update.sh`. Сам скрипт в репозитории отсутствует. Лог деплоя: `/var/log/servicedesk/deploy.log`. Домен в коде: `getupway.com`.
