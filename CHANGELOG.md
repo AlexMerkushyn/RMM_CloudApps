@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-30: Mail2Priority — pause scanning
+- **New:** a «עצור סריקה» / «חדש סריקה» button on the panel (permission `mail2priority.journal:write`, audited).
+  - While paused, no scheduled or manual pass runs: «הפעל כעת» is disabled and the API answers 409. «נסה שוב» and the company choice only queue the email.
+  - A pass that is already running stops before the next email, writes «⏹️» to its log, and still expunges the emails it has processed.
+  - The pause is stored in the database (migration `f4d6a8c0e2b3`), survives restarts, and shows who paused and when.
+  - After resume, the next scheduled pass runs one interval later.
+- **Tests:** a pause/resume API case and a worker-loop stop case; 463 backend tests pass.
+- **Deploy:** `alembic upgrade head`, restart api, worker and beat, build the frontend.
+
 ### 2026-09-30: Guide — production behind FortiGate on port 4444
 - `deployment_guide.md` has a new section for the production move: a new subnet and external IP, a FortiGate VIP and policy, the port `portal.cloudapps.co.il:4444`, split DNS, outbound access, and the SSL and Duo settings.
 - **Key point:** forward 4444 → 4444, not → 443. The http:// → https:// redirect (nginx 497) uses the port the request arrived on.

@@ -3,6 +3,7 @@ Mail2Priority passes (docs/PROJECT_STATE.md §5.15, business rules docs/mail2pri
 - mail2priority_tick (beat, every 10 s): runs a pass when the poll interval has elapsed
   (replaces the original APScheduler job; state.due keeps its plan in Redis).
 - mail2priority_run: a pass right now (the "הפעל כעת" button, retry / company choice in the journal).
+While scanning is paused (m2p_settings.scanning_enabled = false) neither of them runs a pass.
 One pass at a time: the Redis lock in services/mail2priority/state.py; without Redis nothing runs.
 """
 import logging
@@ -49,6 +50,10 @@ async def _pass(scheduled: bool) -> str:
             if not scheduled:
                 state.clear_queued()
             return "no settings"
+        if not row.scanning_enabled:
+            if not scheduled:
+                state.clear_queued()
+            return "paused"
         if scheduled and not state.due(row.poll_interval_seconds):
             return "not due"
         token = state.acquire_lock()
@@ -63,7 +68,7 @@ async def _pass(scheduled: bool) -> str:
             _drop_stale_phonebook()
             try:
                 result = await db.run_sync(
-                    lambda sync_db: run_worker_sync(snapshot, sync_db, lambda: state.refresh_lock(token)))
+                    lambda sync_db: run_worker_sync(snapshot, sync_db, lambda: state.pass_heartbeat(token)))
                 state.run_finished("success" if result["errors"] == 0 else "partial",
                                    result["log"], result["processed"], result["errors"])
             except Exception as exc:

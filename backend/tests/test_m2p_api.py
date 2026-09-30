@@ -324,3 +324,30 @@ def test_settings_checks_use_stored_passwords(ctx, fake_redis, monkeypatch):
     client.post("/api/mail2priority/settings/test/smtp", headers=h["admin"],
                 json={"imap_server": "m.example", "imap_email": "a@example.com"})
     assert (seen["s"].server, seen["s"].user, seen["s"].password) == ("m.example", "a@example.com", "Imap-Secret-1")
+
+
+def test_pause_and_resume_scanning(ctx, fake_redis, monkeypatch):
+    client, h = ctx
+    from app.tasks import mail2priority_tasks
+    queued = []
+    monkeypatch.setattr(mail2priority_tasks.mail2priority_run, "delay", lambda: queued.append(True))
+    fake_redis.delete(state.LOCK_KEY)
+    fake_redis.delete(state.QUEUED_KEY)
+    assert client.post("/api/mail2priority/worker/pause", headers=h["reader"]).status_code == 403
+
+    r = client.post("/api/mail2priority/worker/pause", headers=h["admin"])
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["scanning_enabled"] is False and body["scanning_paused_by"] == PREFIX + "_admin" and body["scanning_paused_at"]
+    assert state.stop_requested() and state.pass_heartbeat("t") is False     # a running pass stops at the next email
+    assert client.post("/api/mail2priority/worker/run", headers=h["admin"]).status_code == 409
+    assert queued == []
+    # neither a scheduled nor a manual pass runs while paused
+    assert client.portal.call(mail2priority_tasks._pass, True) == "paused"
+    assert client.portal.call(mail2priority_tasks._pass, False) == "paused"
+    assert client.get("/api/mail2priority/worker/status", headers=h["reader"]).json()["scanning_enabled"] is False
+
+    r = client.post("/api/mail2priority/worker/resume", headers=h["admin"])
+    assert r.json()["scanning_enabled"] is True and r.json()["scanning_paused_by"] is None
+    assert not state.stop_requested() and state.get_schedule()[0] is not None
+    assert client.post("/api/mail2priority/worker/run", headers=h["admin"]).json()["status"] == "started"

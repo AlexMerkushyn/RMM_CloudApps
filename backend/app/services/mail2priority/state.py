@@ -9,6 +9,7 @@ ThreadPoolExecutor(1). Here passes run in Celery, so the same fields live in Red
   m2p:state     — last_run_at, last_run_status (success | partial | error), last_run_log,
                   processed_count, error_count (since the counters were last reset)
   m2p:next_run  — ISO time of the next scheduled pass, m2p:interval — the interval it was planned with
+  m2p:stop      — scanning was paused from the panel: a running pass stops before its next email
   m2p:phonebook — generation of the Priority contacts; the contact import bumps it so the worker
                   drops its PHONEBOOK cache (the original shared one in-process cache)
 
@@ -30,6 +31,7 @@ STATE_KEY = "m2p:state"
 NEXT_RUN_KEY = "m2p:next_run"
 INTERVAL_KEY = "m2p:interval"
 PHONEBOOK_KEY = "m2p:phonebook"
+STOP_KEY = "m2p:stop"
 
 LOCK_TTL = 600        # seconds; refreshed before every email of a pass
 QUEUED_TTL = 120
@@ -83,6 +85,28 @@ def is_running() -> bool:
         return bool(r().exists(LOCK_KEY) or r().exists(QUEUED_KEY))
     except redis.RedisError:
         return False
+
+
+# ─── Pause: stop a running pass ───────────────────────────────────────────────
+def request_stop() -> None:
+    r().set(STOP_KEY, "1")
+
+
+def clear_stop() -> None:
+    r().delete(STOP_KEY)
+
+
+def stop_requested() -> bool:
+    try:
+        return bool(r().exists(STOP_KEY))
+    except redis.RedisError:
+        return False
+
+
+def pass_heartbeat(token: str) -> bool:
+    """Called before every email of a pass: keeps the lock; False = the pass must stop."""
+    refresh_lock(token)
+    return not stop_requested()
 
 
 # ─── Last run and counters ────────────────────────────────────────────────────

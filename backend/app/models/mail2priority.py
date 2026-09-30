@@ -70,6 +70,11 @@ class Mail2PrioritySettings(Base):
     # MOCK: no requests to Priority, the payload is logged and SC99999999 is returned
     is_mock_mode = Column(Boolean, default=True, nullable=False)
 
+    # Scanning paused from the panel (not in the original): no scheduled or manual passes until resumed
+    scanning_enabled = Column(Boolean, default=True, nullable=False)
+    scanning_paused_at = Column(DateTime, nullable=True)
+    scanning_paused_by = Column(String(150), nullable=True)
+
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
 
 

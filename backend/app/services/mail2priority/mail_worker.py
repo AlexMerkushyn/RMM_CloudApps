@@ -646,7 +646,8 @@ def mark_missing(db: Session, folder: str, seen_keys: set[str], log: list[str]) 
 def run_worker_sync(settings_snapshot: dict, db: Session, heartbeat=None) -> dict:
     """
     One pass over the mailbox. db is a sync Session (the Celery task passes the sync view of an
-    AsyncSession); heartbeat() is called before every email to keep the pass lock alive.
+    AsyncSession); heartbeat() is called before every email to keep the pass lock alive; when it
+    returns False (scanning was paused from the panel) the pass stops before the next email.
     """
     log: list[str] = []
     processed = errors = 0
@@ -703,8 +704,9 @@ def run_worker_sync(settings_snapshot: dict, db: Session, heartbeat=None) -> dic
                 auto_reply=auto_reply, own_email=imap_email,
             )
             for i, msg in enumerate(messages, 1):
-                if heartbeat:
-                    heartbeat()
+                if heartbeat and heartbeat() is False:
+                    log.append(f"\n⏹️ הסריקה נעצרה על ידי משתמש — {len(messages) - i + 1} מיילים יעובדו לאחר חידוש הסריקה")
+                    break
                 log.append(f"\n📌 מייל #{i}:")
                 try:
                     outcome = processor.process(msg)

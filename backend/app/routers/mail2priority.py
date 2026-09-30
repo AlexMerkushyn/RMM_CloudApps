@@ -88,8 +88,9 @@ async def _start_worker_if_idle(db: AsyncSession) -> bool:
     """Starts a pass immediately (without waiting for the schedule) if the worker is idle."""
     from app.tasks.mail2priority_tasks import queue_run
 
-    if await asyncio.to_thread(state.is_running) or await get_settings(db) is None:
-        return False
+    row = await get_settings(db)
+    if row is None or not row.scanning_enabled or await asyncio.to_thread(state.is_running):
+        return False    # paused: the record waits and is processed after «חדש סריקה»
     try:
         await asyncio.to_thread(queue_run)
     except Exception as exc:
@@ -299,7 +300,10 @@ async def test_smtp(body: SmtpTestIn, db: AsyncSession = Depends(get_db), _user=
 async def worker_status(db: AsyncSession = Depends(get_db), _user=Depends(journal_read)):
     data = await asyncio.to_thread(state.get_state)
     s = await get_settings(db)
-    return WorkerStatusOut(**data, is_mock_mode=True if s is None else s.is_mock_mode)
+    if s is None:
+        return WorkerStatusOut(**data)
+    return WorkerStatusOut(**data, is_mock_mode=s.is_mock_mode, scanning_enabled=s.scanning_enabled,
+                           scanning_paused_at=s.scanning_paused_at, scanning_paused_by=s.scanning_paused_by)
 
 
 @router.post("/worker/run")
@@ -310,6 +314,8 @@ async def run_worker_now(db: AsyncSession = Depends(get_db), _user=Depends(journ
     if await _redis(state.is_running):
         return {"message": "הסוכן כבר פועל", "status": "already_running"}
     await _snapshot(db)   # 400 when the settings were never saved
+    if not (await get_settings(db)).scanning_enabled:
+        raise HTTPException(status_code=409, detail="הסריקה מושהית — יש לחדש את הסריקה קודם")
     try:
         await asyncio.to_thread(queue_run)
     except Exception as exc:
@@ -317,6 +323,39 @@ async def run_worker_now(db: AsyncSession = Depends(get_db), _user=Depends(journ
         raise HTTPException(status_code=503, detail="שירות התורים (Redis) אינו זמין")
     logger.info("Mail2Priority worker started manually via API")
     return {"message": "הסוכן הופעל", "status": "started"}
+
+
+@router.post("/worker/pause", response_model=WorkerStatusOut)
+async def pause_scanning(request: Request, db: AsyncSession = Depends(get_db), user=Depends(journal_write)):
+    """Stops scanning: no scheduled or manual passes; a running pass stops before its next email."""
+    s = await get_or_create_settings(db)
+    if s.scanning_enabled:
+        s.scanning_enabled = False
+        s.scanning_paused_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        s.scanning_paused_by = user.username
+        await db.commit()
+        await log_audit_event(user_id=user.id, user_name=user.username, action="M2P_SCANNING_PAUSE",
+                              module="mail2priority.journal", status=200, ip_address=client_ip(request))
+        logger.info("Mail2Priority scanning paused by %s", user.username)
+    await _redis(state.request_stop)
+    return await worker_status(db)
+
+
+@router.post("/worker/resume", response_model=WorkerStatusOut)
+async def resume_scanning(request: Request, db: AsyncSession = Depends(get_db), user=Depends(journal_write)):
+    """Resumes scanning; the next scheduled pass runs one interval from now."""
+    s = await get_or_create_settings(db)
+    await _redis(state.clear_stop)
+    if not s.scanning_enabled:
+        s.scanning_enabled = True
+        s.scanning_paused_at = None
+        s.scanning_paused_by = None
+        await db.commit()
+        await asyncio.to_thread(state.reschedule, s.poll_interval_seconds)
+        await log_audit_event(user_id=user.id, user_name=user.username, action="M2P_SCANNING_RESUME",
+                              module="mail2priority.journal", status=200, ip_address=client_ip(request))
+        logger.info("Mail2Priority scanning resumed by %s", user.username)
+    return await worker_status(db)
 
 
 @router.post("/worker/reset-stats")

@@ -6,12 +6,12 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton,
+    Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton,
     InputAdornment, Paper, Radio, RadioGroup, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField,
     Tooltip, Typography,
 } from '@mui/material';
 import {
-    Close as CloseIcon, History as ResetIcon, ListAlt as LogIcon, PlayArrow as RunIcon, Refresh as RefreshIcon,
+    Close as CloseIcon, History as ResetIcon, PauseCircle as PauseIcon, PlayCircle as ResumeIcon, ListAlt as LogIcon, PlayArrow as RunIcon, Refresh as RefreshIcon,
     Search as SearchIcon, SmartToy as AgentIcon, Inventory2 as JournalIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
@@ -45,7 +45,7 @@ const LOG_COLORS: [string, string][] = [
     ['✅', '#22c55e'], ['❌', '#ef4444'], ['⚠️', '#f59e0b'], ['🚫', '#f97316'],
     ['🚀', '#5b7fff'], ['📧', '#38bdf8'], ['📬', '#22c55e'], ['📭', '#9da4c9'],
     ['💥', '#ef4444'], ['🔁', '#f59e0b'], ['📝', '#a78bfa'], ['🔍', '#9da4c9'], ['🔎', '#38bdf8'],
-    ['📎', '#38bdf8'], ['👆', '#a78bfa'], ['🔗', '#38bdf8'], ['📊', '#5b7fff'],
+    ['📎', '#38bdf8'], ['👆', '#a78bfa'], ['🔗', '#38bdf8'], ['📊', '#5b7fff'], ['⏹️', '#f59e0b'],
 ];
 const LOG_ICON_RE = new RegExp(`(${LOG_COLORS.map(([i]) => i).join('|')})`, 'u');
 
@@ -202,6 +202,26 @@ const M2pDashboard: React.FC<Props> = ({ canWrite, onModeChange }) => {
         }
     };
 
+    const [toggling, setToggling] = useState(false);
+    const paused = status ? !status.scanning_enabled : false;
+
+    const toggleScanning = async () => {
+        if (!paused && !window.confirm('לעצור את סריקת תיבת הדואר?\n'
+            + 'סריקות אוטומטיות וידניות לא יופעלו עד לחידוש. סריקה שמתבצעת כעת תיעצר אחרי המייל הנוכחי.')) return;
+        setToggling(true);
+        try {
+            const data = paused ? await api.m2pResumeScanning() : await api.m2pPauseScanning();
+            setStatus(data);
+            enqueueSnackbar(paused ? 'הסריקה חודשה' : 'הסריקה נעצרה', { variant: paused ? 'success' : 'info' });
+            refreshSchedule();
+        } catch (err) {
+            enqueueSnackbar('שגיאה: ' + m2pError(err), { variant: 'error' });
+        } finally {
+            setToggling(false);
+            refreshStatus();
+        }
+    };
+
     const resetStats = async () => {
         try {
             await api.m2pResetStats();
@@ -264,6 +284,10 @@ const M2pDashboard: React.FC<Props> = ({ canWrite, onModeChange }) => {
     let statusText = 'ממתין לסריקה הבאה';
     if (offline) {
         statusTone = 'error'; statusText = 'אין חיבור לשרת';
+    } else if (paused && status?.is_running) {
+        statusTone = 'warning'; statusText = 'עוצר — מסיים את המייל הנוכחי…';
+    } else if (paused) {
+        statusTone = 'warning'; statusText = 'הסריקה מושהית';
     } else if (status?.is_running) {
         statusTone = 'info'; statusText = 'פעיל — מעבד דואר…';
     } else if (status?.last_run_status === 'success') {
@@ -301,6 +325,14 @@ const M2pDashboard: React.FC<Props> = ({ canWrite, onModeChange }) => {
                         </Typography>
                     </Box>
                 </Box>
+                {paused && (
+                    <Alert severity="warning" sx={{ mb: 2 }}>
+                        סריקת תיבת הדואר מושהית
+                        {status?.scanning_paused_by ? ` על ידי ${status.scanning_paused_by}` : ''}
+                        {status?.scanning_paused_at ? ` מ-${formatDateTime(status.scanning_paused_at)}` : ''}.
+                        מיילים חדשים ו«נסה שוב» יעובדו לאחר חידוש הסריקה.
+                    </Alert>
+                )}
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1.3fr 1fr auto' }, gap: 2, alignItems: 'center' }}>
                     <Box>
                         <Chip role="status" aria-live="polite" color={statusTone}
@@ -311,7 +343,7 @@ const M2pDashboard: React.FC<Props> = ({ canWrite, onModeChange }) => {
                             {status?.last_run_at ? formatDateTime(status.last_run_at) : 'לא הופעל'}
                         </Typography>
                         <Typography variant="body2">
-                            <Box component="span" color="text.secondary">סריקה הבאה: </Box>{nextRunText}
+                            <Box component="span" color="text.secondary">סריקה הבאה: </Box>{paused ? 'מושהה' : nextRunText}
                         </Typography>
                     </Box>
                     <Box sx={{ display: 'flex', gap: 2 }}>
@@ -326,8 +358,15 @@ const M2pDashboard: React.FC<Props> = ({ canWrite, onModeChange }) => {
                     </Box>
                     <Box sx={{ display: 'flex', flexDirection: { xs: 'row', md: 'column' }, gap: 1, flexWrap: 'wrap' }}>
                         {canWrite && (
-                            <Button variant="contained" color="success" onClick={runWorker} disabled={running || !!status?.is_running}
+                            <Button variant="contained" color="success" onClick={runWorker} disabled={running || paused || !!status?.is_running}
                                 startIcon={running ? <CircularProgress size={16} color="inherit" /> : <RunIcon />}>הפעל כעת</Button>
+                        )}
+                        {canWrite && status && (
+                            <Button variant={paused ? 'contained' : 'outlined'} color={paused ? 'primary' : 'warning'} onClick={toggleScanning}
+                                disabled={toggling}
+                                startIcon={toggling ? <CircularProgress size={16} color="inherit" /> : paused ? <ResumeIcon /> : <PauseIcon />}>
+                                {paused ? 'חדש סריקה' : 'עצור סריקה'}
+                            </Button>
                         )}
                         <Button variant="outlined" startIcon={<LogIcon />} onClick={() => setLogOpen(true)}>לוג הרצה אחרון</Button>
                         {canWrite && <Button size="small" startIcon={<ResetIcon />} onClick={resetStats}>אפס סטטיסטיקה</Button>}

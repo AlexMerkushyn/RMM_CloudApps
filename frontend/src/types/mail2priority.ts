@@ -44,6 +44,10 @@ export interface M2pWorkerStatus {
     processed_count: number;
     error_count: number;
     is_mock_mode: boolean;
+    /** false = scanning paused from the panel: no passes until resumed */
+    scanning_enabled: boolean;
+    scanning_paused_at: string | null;
+    scanning_paused_by: string | null;
 }
 
 export interface M2pSchedule {

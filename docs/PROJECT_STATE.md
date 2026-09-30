@@ -79,7 +79,7 @@ serviceSupport/
   - `proxy_read_timeout` и `proxy_send_timeout` — 300 с, потому что импорт с OCR или LibreOffice бывает долгим.
   - Резервная копия прежнего конфига: `/etc/nginx/servicedesk.bak-20260926`.
 - PostgreSQL `127.0.0.1:5432` и Redis `127.0.0.1:6379`. TimescaleDB больше не нужен: старая миграция RMM создаёт hypertable, только если расширение установлено.
-- Состояние БД: `alembic current` = `e2b4d6f8a0c1 (head)`.
+- Состояние БД: `alembic current` = `f4d6a8c0e2b3 (head)`.
 - LibreOffice (`/usr/bin/soffice`) и Tesseract 5.3 с `heb`/`eng` установлены, так что импорт `.doc/.odt/.rtf/.xls` и OCR на этой машине работают.
 - `sudo` требует пароль. Владелец разрешил агенту перезапуски и нужные системные действия, если даст пароль в сессии; пароль нигде не сохраняется. Для проверок агент может поднять второй uvicorn на `:8010` из того же кода.
 
@@ -679,6 +679,12 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   В браузере без сервера работают проверка файла (будет ли вложение с таким именем и размером приложено к заявке) и «בדוק את סוכן הסריקה» (beat, следующий и последний проход, строка ошибки из лога).
 - `GET /worker/status`: в ответе есть `is_mock_mode` для значка MOCK/LIVE.
 - `POST /worker/run`, `POST /worker/reset-stats`, `GET /worker/schedule`, `GET /health`.
+- `POST /worker/pause` и `POST /worker/resume` (`mail2priority.journal:write`, аудит `M2P_SCANNING_PAUSE` / `M2P_SCANNING_RESUME`) — кнопка «עצור סריקה / חדש סריקה» на панели, добавлено 2026-09-30, в оригинале этого не было.
+  - Пауза хранится в `m2p_settings.scanning_enabled` / `scanning_paused_at` / `scanning_paused_by` (миграция `f4d6a8c0e2b3`) и переживает перезапуски.
+  - Пока пауза: `_pass` не запускает ни плановых, ни ручных проходов, `/worker/run` отвечает 409, «נסה שוב» и выбор клиента только ставят запись в очередь.
+  - Идущий проход останавливается перед следующим письмом: ключ Redis `m2p:stop`, `state.pass_heartbeat` возвращает False, `run_worker_sync` пишет в лог «⏹️» и завершает проход. EXPUNGE для уже обработанных писем выполняется.
+  - После возобновления следующий плановый проход — через один интервал.
+  - В статусе (`/worker/status`) есть поля `scanning_enabled`, `scanning_paused_at`, `scanning_paused_by`.
 - `GET /emails?days=7` — без `skipped`, не более 5000 строк.
 - `POST /emails/{id}/retry`, `POST /emails/{id}/choose` — сразу запускают проход, если воркер свободен.
 - `GET /contacts/customers?q=`, `POST /contacts/preview`, `POST /contacts/import`, `GET /contacts/import/status`.
@@ -847,7 +853,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `e2b4d6f8a0c1` (Mail2Priority, 2026-09-29). Аномалии:
+**Миграции:** одна линейная цепочка, head `f4d6a8c0e2b3` (пауза Mail2Priority, 2026-09-30). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;

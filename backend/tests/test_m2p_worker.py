@@ -258,3 +258,49 @@ def test_reply_hebrew_subject_not_mangled(db):
     client = FakeClient([ALEX], existing_tickets={"SC26000044"})
     _, mb, _ = run(db, client, make_msg("Re: [SC26000044] מחשב לא נדלק"))
     assert mb.appended[0][0] == "Re: [SC26000044] מחשב לא נדלק"
+
+
+# ─── Pause: the pass stops before the next email (not in the original) ───────
+def test_pass_stops_when_heartbeat_says_so(db, monkeypatch):
+    from app.services.mail2priority import mail_worker as mw
+
+    class Folder:
+        def exists(self, name):
+            return True
+
+        def status(self, name, items):
+            return {"UIDVALIDITY": 7}
+
+        def set(self, name):
+            pass
+
+    class Box:
+        folder = Folder()
+        expunged = False
+
+        def login(self, *a):
+            return self
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def expunge(self):
+            Box.expunged = True
+
+    msgs = [make_msg(f"m{i}", uid=str(i), msgid=f"<p{i}@t>") for i in (1, 2, 3)]
+    monkeypatch.setattr(mw, "open_mailbox", lambda *a, **kw: Box())
+    monkeypatch.setattr(mw, "select_candidates", lambda *a: ["1", "2", "3"])
+    Box.fetch = lambda self, *a, **kw: iter(msgs)
+    done = []
+    monkeypatch.setattr(mw.MessageProcessor, "process", lambda self, msg: done.append(msg.uid) or OK)
+    beats = iter([True, False, False])
+    snap = {"imap_server": "m", "imap_port": 993, "imap_email": "a@x", "imap_password": "p", "imap_folder": "INBOX",
+            "priority_base_url": "", "priority_api_user": "", "priority_api_pass": "", "is_mock_mode": True,
+            "scan_since": None}
+    result = mw.run_worker_sync(snap, db, lambda: next(beats))
+    assert done == ["1"] and result["processed"] == 1
+    assert "⏹️" in result["log"] and "2 מיילים" in result["log"]
+    assert Box.expunged                      # the processed email's original is still expunged

@@ -135,6 +135,9 @@ class WorkerStatusOut(BaseModel):
     processed_count: int
     error_count: int
     is_mock_mode: bool = True   # for the MOCK / LIVE badge (the original read it from /api/settings)
+    scanning_enabled: bool = True
+    scanning_paused_at: datetime | None = None
+    scanning_paused_by: str | None = None
 
 
 class ChooseCustomerIn(BaseModel):

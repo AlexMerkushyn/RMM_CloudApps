@@ -723,6 +723,8 @@ export const api = {
     m2pWorkerStatus: () => client.get<M2pWorkerStatus>('/mail2priority/worker/status').then(r => r.data),
     m2pWorkerSchedule: () => client.get<M2pSchedule>('/mail2priority/worker/schedule').then(r => r.data),
     m2pRunWorker: () => client.post<{ message: string; status: 'started' | 'already_running' }>('/mail2priority/worker/run').then(r => r.data),
+    m2pPauseScanning: () => client.post<M2pWorkerStatus>('/mail2priority/worker/pause').then(r => r.data),
+    m2pResumeScanning: () => client.post<M2pWorkerStatus>('/mail2priority/worker/resume').then(r => r.data),
     m2pResetStats: () => client.post<{ message: string }>('/mail2priority/worker/reset-stats').then(r => r.data),
     m2pEmails: (days = 7) => client.get<M2pEmail[]>('/mail2priority/emails', { params: { days } }).then(r => r.data),
     m2pRetryEmail: (id: number) => client.post<M2pEmail>(`/mail2priority/emails/${id}/retry`).then(r => r.data),
