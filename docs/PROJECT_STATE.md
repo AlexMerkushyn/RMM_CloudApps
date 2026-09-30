@@ -594,6 +594,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - межсетевой экран pfSense пробрасывает нестандартные порты на 172.22.15.120;
   - сертификат — Let's Encrypt DNS-01 через Cloudflare, HTTPS-порт 11443;
   - настройка описана в `deployment_guide.md`, раздел про pfSense.
+  - **2026-09-30:** production переехал в новую подсеть с новым внешним IP за **FortiGate**, внешний порт **4444** (проброс 4444 → 4444, не на 443: перенаправление 497 строит адрес по `$server_port`). Пошаговая инструкция — `deployment_guide.md`, раздел про FortiGate. Код менять не нужно: порт задаётся полем «פורט HTTPS חיצוני», адрес Duo — «כתובת הפורטל». Новые адреса в документации пока не записаны: владелец их не сообщил.
 - **Режим очереди** (2026-09-29). На production юнит API запущен с `NoNewPrivileges=yes`, поэтому `sudo` там невозможен («no new privileges flag is set»). Как это работает:
   1. `install_tls_helper.sh` создаёт `/var/lib/servicedesk-tls/{in,out}` (root, группа приложения, 0770) и юниты `servicedesk-nginx.path` (`DirectoryNotEmpty=…/in`) и `servicedesk-nginx.service` (`servicedesk-nginx spool`).
   2. Приложение (`tls_service.helper`) пишет `in/<32hex>.json` = `{"command": "apply"|"status", "request"}`: сначала во временный `.файл`, затем атомарный rename.

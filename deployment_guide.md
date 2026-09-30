@@ -234,7 +234,49 @@ sudo systemctl start servicedesk-api servicedesk-worker servicedesk-beat
 4. Let's Encrypt HTTP-01: имя сайта должно указывать на сервер, а порт 80 должен быть доступен из интернета. DNS-01: нужна интеграция Cloudflare в модуле доменов, токену нужно право Zone:DNS:Edit.
 5. Сертификаты и ключи лежат в `backend/data/tls/`. Бэкап `pg_dump` их не содержит: при переносе сервера копируйте этот каталог или выпустите сертификаты заново.
 
-## Портал за pfSense на нестандартных портах (пример production, 2026-09-29)
+## Портал за FortiGate на порту 4444 (production после переезда, 2026-09-30)
+Исходные данные: имя `portal.cloudapps.co.il`, новый внешний IP `<EXT_IP>`, новый внутренний адрес сервера `<INT_IP>`, внешний порт **4444**. Раздел про pfSense ниже описывает прежнюю схему (37.19.114.115 → 172.22.15.120:11443); она больше не действует.
+
+**Главное правило:** пробрасывайте **4444 → 4444** (тот же порт), не 4444 → 443.
+- nginx портала слушает и 443, и внешний порт из поля «פורט HTTPS חיצוני».
+- Перенаправление `http://…:4444` → `https://…:4444` (nginx 497) строит адрес по порту, на который пришёл запрос (`$server_port`). При пробросе 4444 → 443 оно уведёт браузер на `:443`, где портала снаружи нет.
+
+1. **Cloudflare DNS:** запись A `portal.cloudapps.co.il` → `<EXT_IP>`, режим **DNS only** (серое облако): прокси Cloudflare не пропускает порт 4444.
+2. **FortiGate → Policy & Objects → Virtual IPs → Create New → Virtual IP:**
+   - Interface: внешний интерфейс (например `wan1`); Type: Static NAT;
+   - External IP: `<EXT_IP>`, Mapped IP: `<INT_IP>`;
+   - Port Forwarding: вкл., Protocol TCP, External service port **4444**, Map to port **4444**.
+3. **Policy & Objects → Firewall Policy → Create New** (входящая политика):
+   - Incoming: `wan1`; Outgoing: интерфейс сети сервера; Source: `all` или список разрешённых внешних адресов;
+   - Destination: созданный VIP; Service: свой сервис TCP/4444 (Policy & Objects → Services);
+   - Action: ACCEPT; **NAT: выключен**, чтобы портал видел настоящие IP клиентов (аудит, блокировка входа по IP);
+   - Security profiles: **без SSL deep inspection**, иначе браузер получит сертификат FortiGate вместо сертификата портала;
+   - Log Allowed Traffic: All Sessions (на время проверки).
+4. **Проверьте, не занят ли порт 4444 самим FortiGate.** Админ-интерфейс FortiGate (`config system global` → `admin-sport`) или SSL-VPN (`config vpn ssl settings` → `port`) иногда стоят на 4443/4444. В этом случае VIP не заработает, пока с порта 4444 не уберут админку или VPN.
+5. **Исходящий доступ сервера** (политика из сети сервера в `wan1`, NAT включён). Для новой подсети её нужно создать заново. Серверу нужны:
+   - GitHub (runner автодеплоя), PyPI и npm;
+   - API Cloudflare и Let's Encrypt (продление сертификата DNS-01);
+   - Duo (443);
+   - Priority и IMAP/SMTP почтового сервера (Mail2Priority);
+   - DNS и NTP.
+6. **Доступ изнутри сети по тому же имени** (split DNS): на внутреннем DNS или в FortiGate (Network → DNS Servers → DNS Database) запись `portal.cloudapps.co.il` → `<INT_IP>`. Так как nginx слушает 4444 и внутри, адрес `https://portal.cloudapps.co.il:4444` одинаково работает из сети и снаружи. Hairpin NAT через VIP тоже возможен, но split DNS проще.
+7. **Сервер:** новый адрес, шлюз и DNS в netplan (`/etc/netplan/*.yaml`, затем `sudo netplan apply`). Приложение к IP не привязано: PostgreSQL и Redis работают на `127.0.0.1`, uvicorn на `127.0.0.1:8000`.
+8. **Портал → «תעודת SSL של הפורטל» → הגדרות האתר:**
+   - в именах замените старый `172.22.15.120` на `<INT_IP>`, оставьте `portal.cloudapps.co.il` (и `localhost`);
+   - «פורט HTTPS חיצוני» = **4444**;
+   - сначала «החל על האתר» **без** перенаправления, откройте `https://portal.cloudapps.co.il:4444` и подтвердите; потом включите перенаправление.
+
+   Сертификат перевыпускать не нужно: имя не изменилось, а продление DNS-01 от IP не зависит.
+9. **Duo:** «כתובת הפורטל» = `https://portal.cloudapps.co.il:4444`. Duo вернёт браузер на `…:4444/login/duo-callback`.
+10. **Проверка снаружи:**
+    - `curl -I https://portal.cloudapps.co.il:4444/` отвечает 200;
+    - `curl -I http://portal.cloudapps.co.il:4444/` отвечает 308 на `https://…:4444/`;
+    - вход с Duo работает;
+    - в FortiGate (Log & Report → Forward Traffic) видны сессии на VIP.
+
+    Старые правила pfSense и запись для 37.19.114.115 после этого можно удалить.
+
+## Портал за pfSense на нестандартных портах (пример production, 2026-09-29) — прежняя схема
 Исходные данные: имя `portal.cloudapps.co.il`, внешний IP 37.19.114.115 (порты 80 и 443 на нём заняты другими сервисами), портал на 172.22.15.120.
 
 1. **Cloudflare DNS:** запись A `portal.cloudapps.co.il` → `37.19.114.115`, режим **DNS only** (серое облако). Прокси Cloudflare не пропускает порт 11443.

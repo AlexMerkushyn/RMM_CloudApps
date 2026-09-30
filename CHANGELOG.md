@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-30: Guide — production behind FortiGate on port 4444
+- `deployment_guide.md` has a new section for the production move: a new subnet and external IP, a FortiGate VIP and policy, the port `portal.cloudapps.co.il:4444`, split DNS, outbound access, and the SSL and Duo settings.
+- **Key point:** forward 4444 → 4444, not → 443. The http:// → https:// redirect (nginx 497) uses the port the request arrived on.
+- No code change is needed.
+
 ### 2026-09-30: Dev host lost its address after a reboot (no code change)
 - **The problem:** after the reboot DHCP gave the host 10.0.0.11 instead of 10.0.0.12, so the site at 10.0.0.12 was unreachable.
 - **The fix:** 10.0.0.12 is now a fixed second address in `/etc/netplan/90-servicedesk-static-ip.yaml`; the DHCP address stays.
