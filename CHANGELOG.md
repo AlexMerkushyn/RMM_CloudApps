@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-09-30
+
+Deploy (automatic update, then on each server):
+1. `update.sh` must install the new Python packages (`imap-tools`, `pyspnego`) and run `alembic upgrade head` (migration `e2b4d6f8a0c1`).
+2. Restart `servicedesk-api`, `servicedesk-worker` **and `servicedesk-beat`**: beat carries the new Mail2Priority tick.
+3. For the http:// → https:// redirect on the HTTPS port: `sudo bash app/scripts/install_tls_helper.sh`, then press "Apply" on the SSL page.
+4. Mail2Priority starts in MOCK mode and without permissions: grant `mail2priority.*` to the groups that need it, and check the connections with the test buttons in its settings. The server must be able to reach the mail server's IMAP/SMTP ports and Priority.
+
 ### 2026-09-29: Mail2Priority — why emails were not processed, and test buttons in the settings
 - **Diagnosis on the dev host:** every pass ended with `[Errno 110] Connection timed out`.
   - `webmail.mailee.co.il` (37.19.114.146) answers only port 443 from this host (62.56.232.13); IMAP 993/143 and SMTP 587/465/25 time out. Other IMAP servers (Gmail, Office 365) are reachable from here, so the block is on the mail provider's side, probably an IP allow-list. The provider has to open IMAP for this IP, or give the right host.
