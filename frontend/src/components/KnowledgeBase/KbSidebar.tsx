@@ -22,8 +22,8 @@ import {
 } from '@mui/material';
 import {
     Add as AddIcon, AttachFile as AttachIcon, ChevronLeft as ChevronIcon, Close as CloseIcon, ContentCopy as CopyIcon,
-    CreateNewFolder as NewFolderIcon, Delete as DeleteIcon, Description as ArticleIcon, DriveFileMove as MoveIcon,
-    DriveFileRenameOutline as RenameIcon, ExpandMore as ExpandMoreIcon, Folder as FolderIcon, FolderOpen as FolderOpenIcon,
+    CreateNewFolder as NewFolderIcon, Delete as DeleteIcon, DescriptionOutlined as ArticleIcon, DriveFileMove as MoveIcon, Check as CheckIcon,
+    DriveFileRenameOutline as RenameIcon, ExpandMore as ExpandMoreIcon, FolderOpen as FolderOpenIcon,
     FolderZip as ZipIcon, KeyboardDoubleArrowRight as HideIcon, MoreHoriz as MoreIcon, MoreVert as RowMenuIcon,
     OpenInNew as OpenIcon, PushPin as PinIcon, Search as SearchIcon, UnfoldLess as CollapseAllIcon,
     UnfoldMore as ExpandAllIcon, UploadFile as ImportIcon,
@@ -33,7 +33,9 @@ import {
     type DragEndEvent, type DragMoveEvent, type DragStartEvent,
 } from '@dnd-kit/core';
 import { useSnackbar } from 'notistack';
-import { api, type KBItemOrderUpdate, type KnowledgeArticle, type KnowledgeFolder } from '../../api/client';
+import type { KBItemOrderUpdate, KnowledgeArticle, KnowledgeFolder } from '../../api/client';
+import { FOLDER_COLORS, folderColor, type FolderColorKey } from './folderColors';
+import { FolderTile } from './FolderTile';
 import {
     buildIndex, dropPosition, folderPath, highlightParts, htmlToText, matches, planDrop, planMove, snippet, visibleRows,
     type DropTarget, type KbIndex, type KbItemType,
@@ -48,7 +50,18 @@ export interface KbReveal {
 }
 
 export interface KbSidebarProps {
-    companyId: string;
+    /** remembers the expanded folders per scope (company id, KMS zone…) */
+    scopeId: string;
+    title?: string;
+    /** full-text search in article content; the ids must be articles of this tree */
+    search: (query: string) => Promise<{ id: string; content?: string | null }[]>;
+    /** "copy link" in the article menu */
+    articleLink?: (article: KnowledgeArticle) => string;
+    /** extra items of the "⋯" menu (e.g. the KMS trash) */
+    moreItems?: { key: string; label: string; icon: React.ReactNode; onClick: () => void }[];
+    /** a folder row was clicked (the KMS shows the folder's article list) */
+    onActivateFolder?: (folder: KnowledgeFolder) => void;
+    onSetFolderColor?: (folder: KnowledgeFolder, color: FolderColorKey | null) => void;
     folders: KnowledgeFolder[];
     articles: KnowledgeArticle[];
     loading: boolean;
@@ -61,8 +74,8 @@ export interface KbSidebarProps {
     onRenameFolder: (folder: KnowledgeFolder) => void;
     onDeleteFolder: (folder: KnowledgeFolder) => void;
     onDeleteArticle: (article: KnowledgeArticle) => void;
-    onImport: (folderId: string | null) => void;
-    onBatchExport: (articleIds?: string[]) => void;
+    onImport?: (folderId: string | null) => void;
+    onBatchExport?: (articleIds?: string[]) => void;
     /** order / parent / pin changes (drag and drop, move, pin); the page applies them and saves */
     onReorder: (updates: KBItemOrderUpdate[], message?: string) => Promise<void>;
     /** desktop: hide the sidebar; mobile: close the drawer */
@@ -72,16 +85,24 @@ export interface KbSidebarProps {
 
 type Item = { type: 'folder'; item: KnowledgeFolder } | { type: 'article'; item: KnowledgeArticle };
 
-const storageKey = (companyId: string) => `kb.expanded.${companyId}`;
-const readExpanded = (companyId: string): Set<string> => {
+const storageKey = (scopeId: string) => `kb.expanded.${scopeId}`;
+const readExpanded = (scopeId: string): Set<string> => {
     try {
-        return new Set(JSON.parse(localStorage.getItem(storageKey(companyId)) || '[]'));
+        return new Set(JSON.parse(localStorage.getItem(storageKey(scopeId)) || '[]'));
     } catch {
         return new Set();
     }
 };
 
 const INDENT = 1.75;   // theme spacing per level
+
+const MENU_PAPER = {
+    borderRadius: 3, minWidth: 240, mt: 0.5, border: 1, borderColor: 'divider',
+    boxShadow: '0 12px 32px rgba(15, 23, 42, 0.14)',
+    '& .MuiMenuItem-root': { borderRadius: 1.5, mx: 0.75, px: 1.25, py: 0.75, gap: 0.5, fontSize: 14 },
+    '& .MuiListItemIcon-root': { minWidth: 30, color: 'text.secondary' },
+    '& .MuiDivider-root': { my: 0.5 },
+};
 
 const Highlight: React.FC<{ text: string; query: string }> = ({ text, query }) => (
     <>
@@ -116,6 +137,7 @@ const TreeRow: React.FC<RowProps> = ({ entry, depth, selected, focused, expanded
     const setRef = (el: HTMLElement | null) => { drag.setNodeRef(el); dropZone.setNodeRef(el); };
     const menuBtn = useRef<HTMLButtonElement>(null);
     const attachments = !isFolder ? (item as KnowledgeArticle).attachments_count || 0 : 0;
+    const tint = folderColor(isFolder ? (item as KnowledgeFolder).color : null);
 
     return (
         <Box
@@ -136,13 +158,15 @@ const TreeRow: React.FC<RowProps> = ({ entry, depth, selected, focused, expanded
             sx={{
                 position: 'relative',
                 display: 'flex', alignItems: 'center', gap: 0.75,
-                minHeight: 36, pl: 1 + depth * INDENT, pr: 0.5, mx: 0.5, borderRadius: 1.5,
+                minHeight: isFolder ? 38 : 34, pl: 1 + depth * INDENT, pr: 0.5, mx: 0.75, my: '1px', borderRadius: 2,
                 cursor: 'pointer', userSelect: 'none', outline: 'none',
                 opacity: dragging ? 0.4 : 1,
-                bgcolor: selected ? 'rgba(0, 105, 180, 0.10)' : drop?.position === 'inside' ? 'rgba(0, 105, 180, 0.08)' : 'transparent',
-                boxShadow: drop?.position === 'inside' ? (t) => `inset 0 0 0 2px ${t.palette.primary.main}` : 'none',
+                bgcolor: selected ? 'rgba(37, 99, 235, 0.09)' : drop?.position === 'inside' ? tint.bg : 'transparent',
+                boxShadow: drop?.position === 'inside' ? `inset 0 0 0 2px ${tint.main}` : 'none',
                 color: selected ? 'primary.dark' : 'text.primary',
-                '&:hover': { bgcolor: selected ? 'rgba(0, 105, 180, 0.14)' : 'action.hover' },
+                transition: 'background-color .12s',
+                '&:hover': { bgcolor: selected ? 'rgba(37, 99, 235, 0.13)' : 'rgba(15, 23, 42, 0.045)' },
+                '&:hover .kb-folder-tile > *': { transform: 'scale(1.06)' },
                 '&:focus-visible': { boxShadow: (t) => `inset 0 0 0 2px ${t.palette.primary.light}` },
                 '& .kb-row-menu': { opacity: selected ? 1 : 0 },
                 '&:hover .kb-row-menu, &:focus-within .kb-row-menu, &:focus-visible .kb-row-menu': { opacity: 1 },
@@ -160,15 +184,22 @@ const TreeRow: React.FC<RowProps> = ({ entry, depth, selected, focused, expanded
                     pointerEvents: 'none',
                 }} />
             )}
-            <Box sx={{ width: 20, display: 'flex', justifyContent: 'center', flexShrink: 0, color: 'text.secondary' }}>
+            <Box sx={{ width: 18, display: 'flex', justifyContent: 'center', flexShrink: 0, color: 'text.disabled' }}>
                 {isFolder && (
-                    <ChevronIcon fontSize="small" sx={{ transition: 'transform .15s', transform: expanded ? 'rotate(-90deg)' : 'none' }} />
+                    <ChevronIcon sx={{ fontSize: 18, transition: 'transform .18s ease', transform: expanded ? 'rotate(-90deg)' : 'none' }} />
                 )}
             </Box>
             {isFolder
-                ? (expanded ? <FolderOpenIcon fontSize="small" sx={{ color: '#e0a526', flexShrink: 0 }} /> : <FolderIcon fontSize="small" sx={{ color: '#e0a526', flexShrink: 0 }} />)
-                : <ArticleIcon fontSize="small" sx={{ color: selected ? 'primary.main' : 'text.secondary', flexShrink: 0 }} />}
-            <Typography variant="body2" noWrap title={label} sx={{ flex: 1, minWidth: 0, fontWeight: isFolder || selected ? 600 : 400 }}>
+                ? <Box className="kb-folder-tile" sx={{ display: 'flex' }}><FolderTile color={(item as KnowledgeFolder).color} open={expanded} /></Box>
+                : <Box sx={{ width: 26, display: 'flex', justifyContent: 'center', flexShrink: 0 }}>
+                    <ArticleIcon sx={{ fontSize: 18, color: selected ? 'primary.main' : 'text.disabled' }} />
+                </Box>}
+            <Typography variant="body2" noWrap title={label} sx={{
+                flex: 1, minWidth: 0, ml: 0.25,
+                fontWeight: isFolder ? 600 : selected ? 600 : 400,
+                color: isFolder ? 'text.primary' : selected ? 'primary.dark' : 'text.primary',
+                letterSpacing: isFolder ? '-0.005em' : 0,
+            }}>
                 {label}
             </Typography>
             {item.is_pinned && <PinIcon sx={{ fontSize: 14, color: 'secondary.main', transform: 'rotate(45deg)', flexShrink: 0 }} titleAccess="מוצמד" />}
@@ -176,10 +207,14 @@ const TreeRow: React.FC<RowProps> = ({ entry, depth, selected, focused, expanded
                 <Tooltip title={`${attachments} קבצים מצורפים`}><AttachIcon sx={{ fontSize: 14, color: 'text.disabled', flexShrink: 0 }} /></Tooltip>
             )}
             {isFolder && (
-                <Typography variant="caption" color="text.secondary" sx={{ minWidth: 18, textAlign: 'center', flexShrink: 0 }}
-                    title={`${count} מאמרים בתיקייה ובתתי-התיקיות`}>
+                <Box component="span" title={`${count} מאמרים בתיקייה ובתתי-התיקיות`} sx={{
+                    minWidth: 22, height: 20, px: 0.75, borderRadius: 10, flexShrink: 0,
+                    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                    fontSize: 11, fontWeight: 600, lineHeight: 1,
+                    bgcolor: expanded ? tint.bg : 'rgba(15, 23, 42, 0.05)', color: expanded ? tint.main : 'text.secondary',
+                }}>
                     {count}
-                </Typography>
+                </Box>
             )}
             <IconButton
                 ref={menuBtn}
@@ -199,17 +234,17 @@ const TreeRow: React.FC<RowProps> = ({ entry, depth, selected, focused, expanded
 
 // ─── Sidebar ──────────────────────────────────────────────────────────────────
 export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
-    const { companyId, folders, articles, loading, selectedArticleId, canEdit, reveal } = props;
+    const { scopeId, folders, articles, loading, selectedArticleId, canEdit, reveal } = props;
     const { enqueueSnackbar } = useSnackbar();
     const index: KbIndex = useMemo(() => buildIndex(folders, articles), [folders, articles]);
     const articleById = useMemo(() => new Map(articles.map(a => [a.id, a])), [articles]);
 
     // ── Expanded folders, remembered per company ──
-    const [expanded, setExpanded] = useState<Set<string>>(() => readExpanded(companyId));
-    useEffect(() => { setExpanded(readExpanded(companyId)); }, [companyId]);
+    const [expanded, setExpanded] = useState<Set<string>>(() => readExpanded(scopeId));
+    useEffect(() => { setExpanded(readExpanded(scopeId)); }, [scopeId]);
     useEffect(() => {
-        try { localStorage.setItem(storageKey(companyId), JSON.stringify([...expanded])); } catch { /* private mode */ }
-    }, [expanded, companyId]);
+        try { localStorage.setItem(storageKey(scopeId), JSON.stringify([...expanded])); } catch { /* private mode */ }
+    }, [expanded, scopeId]);
     const setFolderOpen = useCallback((id: string, open: boolean) => setExpanded(prev => {
         if (prev.has(id) === open) return prev;
         const next = new Set(prev);
@@ -260,6 +295,8 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
     // ── Search ──
     const [query, setQuery] = useState('');
     const [remote, setRemote] = useState<KnowledgeArticle[]>([]);
+    const searchRef = useRef(props.search);
+    searchRef.current = props.search;
     const [searching, setSearching] = useState(false);
     const q = query.trim();
     useEffect(() => {
@@ -267,8 +304,7 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
         setSearching(true);
         const timer = window.setTimeout(async () => {
             try {
-                const res = await api.searchArticles(q);
-                setRemote(res.filter(r => r.company_id === companyId));
+                setRemote((await searchRef.current(q)) as KnowledgeArticle[]);
             } catch {
                 setRemote([]);
             } finally {
@@ -276,7 +312,7 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
             }
         }, 300);
         return () => window.clearTimeout(timer);
-    }, [q, companyId]);
+    }, [q, scopeId]);
     const results = useMemo(() => {
         if (!q) return null;
         const folderHits = folders.filter(f => matches(q, f.name));
@@ -300,7 +336,8 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
             item.is_pinned ? 'ההצמדה בוטלה' : 'הוצמד לראש הרשימה');
     };
     const copyLink = async (article: KnowledgeArticle) => {
-        const url = `${window.location.origin}/portfolio/${companyId}/kb?open=${article.id}`;
+        if (!props.articleLink) return;
+        const url = `${window.location.origin}${props.articleLink(article)}`;
         try {
             await navigator.clipboard.writeText(url);
             enqueueSnackbar('הקישור הועתק', { variant: 'success' });
@@ -315,7 +352,10 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
 
     const activate = (entry: Item) => {
         setFocusId(entry.item.id);
-        if (entry.type === 'folder') setFolderOpen(entry.item.id, !expanded.has(entry.item.id));
+        if (entry.type === 'folder') {
+            setFolderOpen(entry.item.id, !expanded.has(entry.item.id));
+            props.onActivateFolder?.(entry.item);
+        }
         else props.onSelectArticle(entry.item);
     };
 
@@ -433,10 +473,11 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
                                 drop={drop?.id === f.id ? drop : null} dragging={dragItem?.item.id === f.id}
                                 onActivate={() => activate(entry)} onFocus={() => setFocusId(f.id)}
                                 onMenu={(anchor, pos) => setMenu({ entry, anchor, pos })} />
-                            <Collapse in={open} timeout={120} unmountOnExit>
+                            <Collapse in={open} timeout={150} unmountOnExit>
                                 <Box role="group" sx={{ position: 'relative',
-                                    '&::before': { content: '""', position: 'absolute', top: 0, bottom: 4,
-                                        insetInlineStart: (t) => t.spacing(2.4 + depth * INDENT), width: '1px', bgcolor: 'divider' } }}>
+                                    '&::before': { content: '""', position: 'absolute', top: 2, bottom: 6,
+                                        insetInlineStart: (t) => t.spacing(4.6 + depth * INDENT), width: '2px', borderRadius: 1,
+                                        bgcolor: folderColor(f.color).bg } }}>
                                     {renderLevel(f.id, depth + 1)}
                                 </Box>
                             </Collapse>
@@ -481,19 +522,52 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
             menuItems.push(
                 <MenuItem key="na" onClick={() => { closeMenu(); props.onCreateArticle(f.id); }}><ListItemIcon><AddIcon fontSize="small" /></ListItemIcon><ListItemText>מאמר חדש כאן</ListItemText></MenuItem>,
                 <MenuItem key="nf" onClick={() => { closeMenu(); props.onCreateFolder(f.id); }}><ListItemIcon><NewFolderIcon fontSize="small" /></ListItemIcon><ListItemText>תיקיית משנה</ListItemText></MenuItem>,
-                <MenuItem key="im" onClick={() => { closeMenu(); props.onImport(f.id); }}><ListItemIcon><ImportIcon fontSize="small" /></ListItemIcon><ListItemText>ייבוא מאמר לתיקייה</ListItemText></MenuItem>,
+                ...(props.onImport ? [<MenuItem key="im" onClick={() => { closeMenu(); props.onImport?.(f.id); }}><ListItemIcon><ImportIcon fontSize="small" /></ListItemIcon><ListItemText>ייבוא מאמר לתיקייה</ListItemText></MenuItem>] : []),
                 <Divider key="d1" />,
                 <MenuItem key="rn" onClick={() => { closeMenu(); props.onRenameFolder(f); }}><ListItemIcon><RenameIcon fontSize="small" /></ListItemIcon><ListItemText>שינוי שם</ListItemText><Typography variant="caption" color="text.disabled">F2</Typography></MenuItem>,
                 <MenuItem key="mv" onClick={() => { closeMenu(); setMoving(menuEntry); }}><ListItemIcon><MoveIcon fontSize="small" /></ListItemIcon><ListItemText>העבר ל…</ListItemText></MenuItem>,
                 <MenuItem key="pn" onClick={() => { closeMenu(); togglePin(menuEntry); }}><ListItemIcon><PinIcon fontSize="small" /></ListItemIcon><ListItemText>{f.is_pinned ? 'בטל הצמדה' : 'הצמד לראש הרשימה'}</ListItemText></MenuItem>,
             );
         }
+        if (canEdit && props.onSetFolderColor) {
+            const current = folderColor(f.color);
+            menuItems.push(
+                <Box key="color" sx={{ px: 2, py: 1 }} onKeyDown={e => e.stopPropagation()}>
+                    <Typography variant="caption" color="text.secondary">צבע התיקייה</Typography>
+                    <Box sx={{ display: 'flex', gap: 0.5, mt: 0.75 }}>
+                        {(Object.keys(FOLDER_COLORS) as FolderColorKey[]).map(key => {
+                            const c = FOLDER_COLORS[key];
+                            const on = c === current;
+                            return (
+                                <Tooltip key={key} title={c.label}>
+                                    {/* a span, not <button>: index.css styles every plain <button> */}
+                                    <Box component="span" role="button" tabIndex={0} aria-label={`צבע ${c.label}`} aria-pressed={on}
+                                        onClick={() => { closeMenu(); props.onSetFolderColor?.(f, key === 'blue' ? null : key); }}
+                                        onKeyDown={(e: React.KeyboardEvent) => {
+                                            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); closeMenu(); props.onSetFolderColor?.(f, key === 'blue' ? null : key); }
+                                        }}
+                                        sx={{ width: 22, height: 22, flexShrink: 0, borderRadius: '50%', cursor: 'pointer', outline: 'none',
+                                            '&:focus-visible': { boxShadow: `0 0 0 2px #fff, 0 0 0 4px ${c.main}` },
+                                            bgcolor: c.main, color: '#fff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                                            boxShadow: on ? `0 0 0 2px #fff, 0 0 0 4px ${c.main}` : 'none',
+                                            transition: 'transform .1s', '&:hover': { transform: 'scale(1.12)' } }}>
+                                        {on && <CheckIcon sx={{ fontSize: 15 }} />}
+                                    </Box>
+                                </Tooltip>
+                            );
+                        })}
+                    </Box>
+                </Box>,
+            );
+        }
         const ids = articlesUnder(f.id);
-        menuItems.push(
-            <MenuItem key="ex" className="allow-read" disabled={!ids.length} onClick={() => { closeMenu(); props.onBatchExport(ids); }}>
-                <ListItemIcon><ZipIcon fontSize="small" /></ListItemIcon><ListItemText>ייצוא מאמרי התיקייה ({ids.length})</ListItemText>
-            </MenuItem>,
-        );
+        if (props.onBatchExport) {
+            menuItems.push(
+                <MenuItem key="ex" className="allow-read" disabled={!ids.length} onClick={() => { closeMenu(); props.onBatchExport?.(ids); }}>
+                    <ListItemIcon><ZipIcon fontSize="small" /></ListItemIcon><ListItemText>ייצוא מאמרי התיקייה ({ids.length})</ListItemText>
+                </MenuItem>,
+            );
+        }
         if (canEdit) {
             menuItems.push(
                 <Divider key="d2" />,
@@ -504,7 +578,7 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
         const a = menuEntry.item;
         menuItems.push(
             <MenuItem key="op" className="allow-read" onClick={() => { closeMenu(); props.onSelectArticle(a); }}><ListItemIcon><OpenIcon fontSize="small" /></ListItemIcon><ListItemText>פתיחה</ListItemText></MenuItem>,
-            <MenuItem key="cl" className="allow-read" onClick={() => { closeMenu(); copyLink(a); }}><ListItemIcon><CopyIcon fontSize="small" /></ListItemIcon><ListItemText>העתקת קישור</ListItemText></MenuItem>,
+            ...(props.articleLink ? [<MenuItem key="cl" className="allow-read" onClick={() => { closeMenu(); copyLink(a); }}><ListItemIcon><CopyIcon fontSize="small" /></ListItemIcon><ListItemText>העתקת קישור</ListItemText></MenuItem>] : []),
         );
         if (canEdit) {
             menuItems.push(
@@ -523,7 +597,7 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
             {/* ─── Header ─── */}
             <Box sx={{ p: 1.5, pb: 1, borderBottom: 1, borderColor: 'divider' }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
-                    <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }}>מאגר מידע</Typography>
+                    <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }} noWrap>{props.title ?? 'מאגר מידע'}</Typography>
                     {!loading && (
                         <Typography variant="caption" color="text.secondary" sx={{ mx: 0.5 }}>
                             {articles.length} מאמרים{folders.length ? ` · ${folders.length} תיקיות` : ''}
@@ -596,7 +670,7 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
                             {results.total ? `${results.total} תוצאות` : searching ? 'מחפש…' : `לא נמצאו תוצאות עבור «${q}»`}
                         </Typography>
                         {results.folderHits.map(f => (
-                            <SearchRow key={f.id} icon={<FolderIcon fontSize="small" sx={{ color: '#e0a526' }} />} title={f.name} query={q}
+                            <SearchRow key={f.id} icon={<FolderTile color={f.color} size={22} />} title={f.name} query={q}
                                 path={pathText(f.parent_id)} onClick={() => { setQuery(''); setFolderOpen(f.id, true); revealItem(f.id, 'folder', true); }} />
                         ))}
                         {results.titleHits.map(a => (
@@ -621,7 +695,7 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
                         {canEdit && (
                             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                                 <Button variant="contained" size="small" startIcon={<AddIcon />} onClick={() => props.onCreateArticle(null)}>מאמר ראשון</Button>
-                                <Button size="small" startIcon={<ImportIcon />} onClick={() => props.onImport(null)}>ייבוא מקובץ (Word, PDF…)</Button>
+                                {props.onImport && <Button size="small" startIcon={<ImportIcon />} onClick={() => props.onImport?.(null)}>ייבוא מקובץ (Word, PDF…)</Button>}
                                 <Button size="small" startIcon={<NewFolderIcon />} onClick={() => props.onCreateFolder(null)}>תיקייה</Button>
                             </Box>
                         )}
@@ -640,7 +714,7 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
                                 <Collapse in={pinnedOpen} timeout={120}>
                                     {pinned.map(entry => (
                                         <SearchRow key={entry.item.id} dense
-                                            icon={entry.type === 'folder' ? <FolderIcon fontSize="small" sx={{ color: '#e0a526' }} /> : <ArticleIcon fontSize="small" color="action" />}
+                                            icon={entry.type === 'folder' ? <FolderTile color={entry.item.color} size={22} /> : <ArticleIcon fontSize="small" color="action" />}
                                             title={entry.type === 'folder' ? entry.item.name : entry.item.title}
                                             path={pathText(entry.type === 'folder' ? entry.item.parent_id : entry.item.folder_id)}
                                             selected={entry.type === 'article' && entry.item.id === selectedArticleId}
@@ -667,7 +741,7 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
                                 {dragItem && (
                                     <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 1, px: 1.5, py: 0.75, bgcolor: 'background.paper',
                                         borderRadius: 2, boxShadow: 6, maxWidth: 260, direction: 'rtl' }}>
-                                        {dragItem.type === 'folder' ? <FolderIcon fontSize="small" sx={{ color: '#e0a526' }} /> : <ArticleIcon fontSize="small" color="action" />}
+                                        {dragItem.type === 'folder' ? <FolderTile color={dragItem.item.color} size={22} /> : <ArticleIcon fontSize="small" color="action" />}
                                         <Typography variant="body2" noWrap>{dragItem.type === 'folder' ? dragItem.item.name : dragItem.item.title}</Typography>
                                     </Box>
                                 )}
@@ -683,19 +757,26 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
             </Box>
 
             {/* ─── Menus and dialogs ─── */}
-            <Menu open={!!menu} onClose={closeMenu} anchorEl={menu?.anchor}
+            <Menu open={!!menu} onClose={closeMenu} anchorEl={menu?.anchor} slotProps={{ paper: { sx: MENU_PAPER } }}
                 anchorReference={menu?.pos ? 'anchorPosition' : 'anchorEl'} anchorPosition={menu?.pos}>
                 {menuItems}
             </Menu>
-            <Menu open={!!moreAnchor} anchorEl={moreAnchor} onClose={() => setMoreAnchor(null)}>
-                {canEdit && (
-                    <MenuItem onClick={() => { setMoreAnchor(null); props.onImport(newArticleTarget); }}>
+            <Menu open={!!moreAnchor} anchorEl={moreAnchor} onClose={() => setMoreAnchor(null)} slotProps={{ paper: { sx: MENU_PAPER } }}>
+                {canEdit && props.onImport && (
+                    <MenuItem onClick={() => { setMoreAnchor(null); props.onImport?.(newArticleTarget); }}>
                         <ListItemIcon><ImportIcon fontSize="small" /></ListItemIcon><ListItemText>ייבוא מאמר מקובץ</ListItemText>
                     </MenuItem>
                 )}
-                <MenuItem className="allow-read" disabled={!articles.length} onClick={() => { setMoreAnchor(null); props.onBatchExport(); }}>
-                    <ListItemIcon><ZipIcon fontSize="small" /></ListItemIcon><ListItemText>ייצוא מרובה (ZIP)</ListItemText>
-                </MenuItem>
+                {props.onBatchExport && (
+                    <MenuItem className="allow-read" disabled={!articles.length} onClick={() => { setMoreAnchor(null); props.onBatchExport?.(); }}>
+                        <ListItemIcon><ZipIcon fontSize="small" /></ListItemIcon><ListItemText>ייצוא מרובה (ZIP)</ListItemText>
+                    </MenuItem>
+                )}
+                {(props.moreItems || []).map(item => (
+                    <MenuItem key={item.key} className="allow-read" onClick={() => { setMoreAnchor(null); item.onClick(); }}>
+                        <ListItemIcon>{item.icon}</ListItemIcon><ListItemText>{item.label}</ListItemText>
+                    </MenuItem>
+                ))}
                 <Divider />
                 <MenuItem className="allow-read" disabled={!folders.length} onClick={() => { setMoreAnchor(null); setExpanded(new Set(folders.map(f => f.id))); }}>
                     <ListItemIcon><ExpandAllIcon fontSize="small" /></ListItemIcon><ListItemText>הרחב את כל התיקיות</ListItemText>

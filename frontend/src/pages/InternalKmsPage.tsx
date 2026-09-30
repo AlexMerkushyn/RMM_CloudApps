@@ -1,14 +1,16 @@
-import React, { useState, useEffect } from 'react';
-import { Box, Typography, Tabs, Tab, CircularProgress, Paper } from '@mui/material';
+import React, { useState } from 'react';
+import { useLocation } from 'react-router-dom';
+import { Box, Typography, Tabs, Tab } from '@mui/material';
 import { useSettings } from '../contexts/SettingsContext';
-import { useAuth } from '../contexts/AuthContext';
 import { PermissionGuard } from '../components/PermissionGuard';
 import { KmsLayout } from '../components/InternalKms/KmsLayout';
 
 export function InternalKmsPage() {
-    const { settings, isModuleEnabled } = useSettings();
-    const { user } = useAuth();
-    const [activeZone, setActiveZone] = useState<'personal' | 'general'>('personal');
+    const { settings } = useSettings();
+    const location = useLocation();
+    // links copied from the sidebar carry ?zone=general&open=<id>
+    const [activeZone, setActiveZone] = useState<'personal' | 'general'>(
+        () => (new URLSearchParams(location.search).get('zone') === 'general' ? 'general' : 'personal'));
 
     // Check if module is globally enabled
     if (!settings?.internal_kms) {

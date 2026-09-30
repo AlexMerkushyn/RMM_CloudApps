@@ -1,5 +1,5 @@
 from pydantic import BaseModel, ConfigDict
-from typing import Optional, List
+from typing import Literal, Optional, List
 from uuid import UUID
 from datetime import datetime
 
@@ -63,11 +63,16 @@ class ArticleSearchResult(ArticleRead):
     company_name: str
 
 # Folder Schemas
+FOLDER_COLORS = ("blue", "violet", "teal", "green", "amber", "orange", "rose", "slate")
+FolderColor = Optional[Literal["blue", "violet", "teal", "green", "amber", "orange", "rose", "slate"]]
+
+
 class FolderBase(BaseModel):
     name: str
     parent_id: Optional[UUID] = None
     is_pinned: Optional[bool] = False
     order: Optional[int] = 0
+    color: FolderColor = None
 
 class FolderCreate(FolderBase):
     pass
@@ -77,6 +82,7 @@ class FolderUpdate(FolderBase):
     parent_id: Optional[UUID] = None
     is_pinned: Optional[bool] = None
     order: Optional[int] = None
+    color: FolderColor = None
 
 class FolderRead(FolderBase):
     id: UUID

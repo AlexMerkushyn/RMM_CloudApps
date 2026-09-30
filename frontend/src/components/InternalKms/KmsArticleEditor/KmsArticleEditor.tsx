@@ -11,7 +11,8 @@ interface Props {
     zone: 'personal' | 'general';
     articleId: string | null;
     folderId: string | null;
-    onSave: () => void;
+    /** the saved article (a new one gets selected in the tree) */
+    onSave: (article?: { id: string }) => void;
     onCancel: () => void;
 }
 
@@ -25,6 +26,8 @@ export function KmsArticleEditor({ zone, articleId, folderId, onSave, onCancel }
     const [changeSummary, setChangeSummary] = useState('');
     // The editor is uncontrolled: remount it once the article has been loaded
     const [loadedVersion, setLoadedVersion] = useState(0);
+    // An edited article stays in its own folder (the layout's selected folder is only for new articles)
+    const [articleFolderId, setArticleFolderId] = useState<string | null>(null);
     
     const { enqueueSnackbar } = useSnackbar();
 
@@ -38,6 +41,7 @@ export function KmsArticleEditor({ zone, articleId, folderId, onSave, onCancel }
         try {
             const data = await api.getKmsArticle(articleId!);
             setTitle(data.title);
+            setArticleFolderId(data.folder_id ?? null);
             setContent(data.content || '');
             setLoadedVersion(v => v + 1);
             setTags(data.tags || []);
@@ -76,7 +80,7 @@ export function KmsArticleEditor({ zone, articleId, folderId, onSave, onCancel }
             title,
             content: normalizeNbsp(content),
             tags,
-            folder_id: folderId,
+            folder_id: articleId ? articleFolderId : folderId,
             requires_read_confirmation: requiresReadConf,
             assignees: requiresReadConf ? assignees : [],
             zone,
@@ -84,14 +88,15 @@ export function KmsArticleEditor({ zone, articleId, folderId, onSave, onCancel }
         };
 
         try {
+            let saved;
             if (articleId) {
-                await api.updateKmsArticle(articleId, payload);
+                saved = await api.updateKmsArticle(articleId, payload);
                 enqueueSnackbar('המאמר עודכן', { variant: 'success' });
             } else {
-                await api.createKmsArticle(payload);
+                saved = await api.createKmsArticle(payload);
                 enqueueSnackbar('המאמר נוצר', { variant: 'success' });
             }
-            onSave();
+            onSave(saved);
         } catch (e) {
             enqueueSnackbar('שגיאה בשמירת מאמר', { variant: 'error' });
         }

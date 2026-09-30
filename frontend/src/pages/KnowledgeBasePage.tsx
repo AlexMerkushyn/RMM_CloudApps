@@ -326,6 +326,17 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
         }
     };
 
+    const handleSetFolderColor = async (folder: KnowledgeFolder, color: string | null) => {
+        if (!company) return;
+        setFolders(prev => prev.map(f => f.id === folder.id ? { ...f, color } : f));
+        try {
+            await api.updateFolder(company.id, folder.id, { color });
+        } catch (error) {
+            enqueueSnackbar(apiError(error, 'שגיאה בשמירת הצבע'), { variant: 'error' });
+            loadArticles();
+        }
+    };
+
     /** Order / parent / pin changes from the sidebar: applied at once, saved without creating article versions. */
     const handleReorder = async (updates: KBItemOrderUpdate[], message?: string) => {
         if (!company || !updates.length) return;
@@ -572,7 +583,10 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
             {company && (() => {
                 const sidebar = (
                     <KbSidebar
-                        companyId={company.id}
+                        scopeId={company.id}
+                        search={(q) => api.searchArticles(q, company.id)}
+                        articleLink={(a) => `/portfolio/${company.id}/kb?open=${a.id}`}
+                        onSetFolderColor={handleSetFolderColor}
                         folders={folders}
                         articles={articles}
                         loading={treeLoading}
@@ -649,14 +663,19 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                 {/* Mobile Header Toggle */}
                 {
                     isMobile && !mobileSidebarOpen && (
+                        // a labelled button: the page already has two ☰ (site menu, company list)
                         <Box sx={{ position: 'absolute', top: 10, right: 10, zIndex: 100 }}>
-                            <IconButton
+                            <Button
                                 onClick={() => setMobileSidebarOpen(true)}
                                 className="glass-panel allow-read"
                                 aria-label="Open article list"
+                                variant="outlined"
+                                size="small"
+                                startIcon={<TocIcon />}
+                                sx={{ borderRadius: 5, bgcolor: 'background.paper', fontWeight: 600 }}
                             >
-                                <MenuIcon />
-                            </IconButton>
+                                מאמרים ותיקיות
+                            </Button>
                         </Box>
                     )
                 }

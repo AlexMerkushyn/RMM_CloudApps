@@ -1,3 +1,4 @@
+import re
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
 from fastapi.responses import StreamingResponse, FileResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +36,7 @@ UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 MAX_FILE_SIZE = 600 * 1024 * 1024
 
 from app.utils.kb_html import prepare_article_html
+from app.routers.knowledge import _check_parent as check_parent   # same tree rules as the company KB
 
 # -----------------
 # Helper functions
@@ -65,6 +67,14 @@ def require_item_access(item, current_user: User, allowed_general: bool):
         raise HTTPException(status_code=403, detail="Access denied")
     if item.zone == "general" and not allowed_general:
         raise HTTPException(status_code=403, detail="Access denied")
+
+
+async def zone_folders(db: AsyncSession, zone: str, owner_id) -> dict:
+    """{folder_id: parent_id} of the folders visible in the zone (personal: only the owner's)."""
+    q = select(KmsFolder.id, KmsFolder.parent_id).where(KmsFolder.zone == zone)
+    if zone == "personal":
+        q = q.where(KmsFolder.owner_id == owner_id)
+    return {fid: pid for fid, pid in (await db.execute(q)).all()}
 
 
 async def remove_attachment_files(db: AsyncSession, article_ids) -> None:
@@ -110,6 +120,7 @@ async def create_folder(
     can_write_general: bool = Depends(kms_general_access("write"))
 ):
     require_zone(folder.zone, can_write_general)
+    check_parent(await zone_folders(db, folder.zone, current_user.id), None, folder.parent_id)
 
     db_folder = KmsFolder(
         **folder.model_dump(),
@@ -139,6 +150,8 @@ async def update_folder(
         raise HTTPException(status_code=403, detail="Access denied")
 
     update_data = folder_update.model_dump(exclude_unset=True)
+    if "parent_id" in update_data:
+        check_parent(await zone_folders(db, folder.zone, current_user.id), folder.id, update_data["parent_id"])
     for k, v in update_data.items():
         setattr(folder, k, v)
         
@@ -163,6 +176,9 @@ async def delete_folder(
     if folder.zone == "general" and not can_write_general:
         raise HTTPException(status_code=403, detail="Access denied")
 
+    # Subfolders move up to the deleted folder's parent (the DB cascade used to delete them and drop their
+    # articles to the top level); the folder's own articles follow the zone rule below.
+    await db.execute(update(KmsFolder).where(KmsFolder.parent_id == folder_id).values(parent_id=folder.parent_id))
     # If general zone, articles inside should be soft-deleted. Personal zone = hard delete.
     if folder.zone == "general":
         await db.execute(update(KmsArticle).where(KmsArticle.folder_id == folder_id).values(deleted_at=datetime.now(timezone.utc)))
@@ -173,9 +189,12 @@ async def delete_folder(
         await remove_attachment_files(db, ids)
         await db.execute(KmsArticle.__table__.delete().where(KmsArticle.folder_id == folder_id))
 
+    moved_to = folder.parent_id
+    await db.flush()
+    db.expire(folder)
     await db.delete(folder)
     await db.commit()
-    return {"ok": True}
+    return {"ok": True, "moved_to": moved_to}
 
 
 # -----------------
@@ -212,6 +231,17 @@ async def reorder_items(
     can_write_general: bool = Depends(kms_general_access("write"))
 ):
     require_zone(zone, can_write_general)
+    if any(u.item_type not in ("article", "folder") for u in updates):
+        raise HTTPException(status_code=422, detail="item_type must be article or folder")
+    parents = await zone_folders(db, zone, current_user.id)
+    planned = dict(parents)
+    for u in updates:
+        if u.item_type == "folder":
+            if u.id not in parents:
+                raise HTTPException(status_code=404, detail="Folder not found")
+            planned[u.id] = u.parent_id
+    for u in updates:
+        check_parent(planned if u.item_type == "folder" else parents, u.id if u.item_type == "folder" else None, u.parent_id)
 
     article_ids = [u.id for u in updates if u.item_type == "article"]
     folder_ids = [u.id for u in updates if u.item_type == "folder"]
@@ -228,6 +258,9 @@ async def reorder_items(
         if zone == "personal": q = q.filter(KmsFolder.owner_id == current_user.id)
         folders_db = {f.id: f for f in (await db.execute(q)).scalars().all()}
         
+    if len(articles_db) != len(set(article_ids)):
+        raise HTTPException(status_code=404, detail="Article not found")
+
     for update_ in updates:
         if update_.item_type == "article" and update_.id in articles_db:
             articles_db[update_.id].order = update_.order
@@ -249,7 +282,9 @@ async def create_article(
     can_write_general: bool = Depends(kms_general_access("write"))
 ):
     require_zone(article.zone, can_write_general)
-        
+    if article.folder_id is not None:
+        check_parent(await zone_folders(db, article.zone, current_user.id), None, article.folder_id)
+
     db_article = KmsArticle(
         id=uuid.uuid4(),
         zone=article.zone,
@@ -334,6 +369,8 @@ async def update_article(
         db.add(version)
 
     data = update_data.model_dump(exclude_unset=True, exclude={'change_summary', 'assignees'})
+    if data.get('folder_id') is not None:
+        check_parent(await zone_folders(db, article.zone, current_user.id), None, data['folder_id'])
     if 'content' in data:
         data['content'] = prepare_article_html(data['content'])
         
@@ -394,7 +431,11 @@ async def search_articles(
     if not q:
         return []
     require_zone(zone, can_read_general)
-    search_q = " & ".join(f"{word}:*" for word in q.split() if word)
+    # only word characters reach to_tsquery ("'", ":", "&" in user input used to raise a 500)
+    words = re.findall(r"\w+", q)
+    if not words:
+        return []
+    search_q = " & ".join(f"{word}:*" for word in words)
     search_query = func.to_tsquery('simple', search_q)
     
     query = select(KmsArticle).where(

@@ -4,6 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-09-30: KB sidebar, second stage — KMS on the same panel, modern folders, mobile header, search per company
+- **New folder look** in both sidebars:
+  - folders are rounded tinted tiles with eight colors, chosen in the folder menu (`color` on `kb_folders` / `kms_folders`, migration `a5c7e9b1d3f5`, validated by the API);
+  - counts are pills, and nesting guides take the folder color;
+  - articles have thin outline icons;
+  - menus are rounded, with a shadow.
+- **Internal KMS** now uses the shared sidebar (`KbSidebar`): folders and articles in one tree, item menu, drag and drop, pins, colors, content search, keyboard. The trash is in the "⋯" menu, and `?zone=&open=` links open an article.
+- **KMS bugs found and fixed:**
+  - `/kms/search` never found anything: `search_vector` had no trigger. Migration `b6d8f0a2c4e6` adds the trigger (title, content, tags) and fills the existing articles.
+  - `/kms/tree` omitted `folder_id`, so a folder's article list was always empty.
+  - The editor moved an edited article to the selected folder, usually the top level.
+  - Deleting a folder cascade-deleted its subfolders and dropped their articles to the top level, bypassing the trash. Subfolders now move up to the parent.
+  - Parents were not checked against zone and owner, and cycles were not checked. The same `check_parent` as the KB is now used.
+  - The search query was concatenated into the URL without encoding.
+- **KB search:**
+  - `GET /search?company_id=` searches inside one company; the sidebar uses it.
+  - Only word characters reach `to_tsquery`, so `'`, `:` or `&` in a query no longer cause a 500. The same applies to KMS.
+- **Mobile header** (`Header.tsx`): below `md` the navigation moves to a ☰ drawer and the KB search to its own row. Before, every page was wider than a phone screen. On phones the KB list button is labelled "מאמרים ותיקיות".
+- **Tests:**
+  - backend: `tests/test_kms_tree.py` (4), new cases in `tests/test_kb_tree.py`; 472 backend tests pass;
+  - e2e: `e2e/kms-sidebar.e2e.cjs` (7), and `e2e/kb-sidebar.e2e.cjs` now has 26 checks, including the color from the menu.
+
 ### 2026-09-30: Knowledge base sidebar («מאגר מידע») reworked
 - **Analysis:** `docs/KB_SIDEBAR_UX.md` lists 10 bugs and the usability issues of the old panel, with what was fixed.
 - **Bugs fixed:**

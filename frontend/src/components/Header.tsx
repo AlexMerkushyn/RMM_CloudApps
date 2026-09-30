@@ -1,6 +1,7 @@
 import React from 'react';
 import MfaDialog from './Mfa/MfaDialog';
-import { AppBar, Toolbar, Typography, Button, Box, Menu, MenuItem } from '@mui/material';
+import { AppBar, Toolbar, Button, Box, Menu, MenuItem, IconButton, Drawer, List, ListItemButton, ListItemText, useMediaQuery, useTheme } from '@mui/material';
+import MenuIcon from '@mui/icons-material/Menu';
 import { Link, useLocation } from 'react-router-dom';
 import { GlobalSearch } from './GlobalSearch';
 import { useAuth } from '../contexts/AuthContext';
@@ -8,7 +9,6 @@ import { useSettings } from '../contexts/SettingsContext';
 import { checkPermission, checkAnyPermission, MANAGEMENT_KEYS } from './PermissionGuard';
 import { ChangePasswordDialog } from './ChangePasswordDialog';
 import AccountCircleIcon from '@mui/icons-material/AccountCircle';
-import AddIcon from '@mui/icons-material/Add';
 
 import logo from '../assets/logo.png';
 
@@ -20,6 +20,27 @@ export const Header = () => {
     const { isModuleEnabled } = useSettings();
     const hasPortfolioRead = checkPermission(user, 'portfolio', 'read');
     const showSearch = location.pathname.startsWith('/portfolio') && !!user && isModuleEnabled('portfolio') && hasPortfolioRead;
+
+    const theme = useTheme();
+    const isPhone = useMediaQuery(theme.breakpoints.down('md'));
+    const [navOpen, setNavOpen] = React.useState(false);
+    const path = location.pathname;
+    const navItems = [
+        { to: '/new-ticket', label: 'פתיחת קריאה', active: path === '/new-ticket', show: isModuleEnabled('open_ticket') && checkPermission(user, 'tickets.submit', 'read') },
+        { to: '/companies', label: 'ניהול', active: path.startsWith('/companies'), show: !!user && checkAnyPermission(user, MANAGEMENT_KEYS, 'read') },
+        { to: '/portfolio', label: 'תיק לקוח', active: path.startsWith('/portfolio'), show: !!user && isModuleEnabled('portfolio') && hasPortfolioRead },
+        { to: '/users', label: 'משתמשים', active: path === '/users', show: !!user && checkAnyPermission(user, ['users', 'users.groups', 'users.audit'], 'read') },
+        { to: '/domains', label: 'מעקב דומיינים', active: path.startsWith('/domains'), show: !!user && isModuleEnabled('domain_tracking') && checkPermission(user, 'domains', 'read') },
+        { to: '/mail2priority', label: 'Mail2Priority', active: path.startsWith('/mail2priority'), show: !!user && isModuleEnabled('mail2priority') && checkPermission(user, 'mail2priority', 'read') },
+    ].filter(i => i.show);
+    const navSx = (active: boolean) => ({
+        color: active ? '#FFFFFF' : 'rgba(255,255,255,0.9)',
+        fontWeight: active ? 'bold' : 'normal',
+        borderBottom: active ? '2px solid #00D4FF' : 'none',
+        borderRadius: 0,
+        whiteSpace: 'nowrap',
+        '&:hover': { color: '#FFFFFF', background: 'rgba(255,255,255,0.1)' },
+    });
 
     // Menu state
     const [anchorEl, setAnchorEl] = React.useState<null | HTMLElement>(null);
@@ -49,7 +70,7 @@ export const Header = () => {
                 color: '#FFFFFF', // Force white text for header items
             }}
         >
-            <Toolbar sx={{ py: 1 }}>
+            <Toolbar sx={{ py: 1, minWidth: 0, gap: isPhone ? 0.5 : 0 }}>
                 <Box
                     component={Link}
                     to="/"
@@ -70,131 +91,50 @@ export const Header = () => {
                         src={logo}
                         alt="CloudApps Logo"
                         style={{
-                            height: '36px',
+                            height: isPhone ? '28px' : '36px',
                             filter: 'brightness(0) invert(1)' // Make logo white
                         }}
                     />
                 </Box>
 
-                {/* Navigation Buttons - Updated for Dark Header */}
-                <Box sx={{ flexGrow: 1, display: 'flex', gap: 1, alignItems: 'center' }}>
-                    {isModuleEnabled('open_ticket') && checkPermission(user, 'tickets.submit', 'read') && (
-                        <Button
-                            component={Link}
-                            to="/new-ticket"
-                            sx={{
-                                color: location.pathname === '/new-ticket' ? '#FFFFFF' : 'rgba(255,255,255,0.9)',
-                                fontWeight: location.pathname === '/new-ticket' ? 'bold' : 'normal',
-                                borderBottom: location.pathname === '/new-ticket' ? '2px solid #00D4FF' : 'none',
-                                borderRadius: 0,
-                                '&:hover': {
-                                    color: '#FFFFFF',
-                                    background: 'rgba(255,255,255,0.1)'
-                                }
-                            }}
-                        >
-                            פתיחת קריאה
-                        </Button>
-                    )}
-
-                    {user ? (
-                        <>
-                            {checkAnyPermission(user, MANAGEMENT_KEYS, 'read') && (
-                                <Button
-                                    component={Link}
-                                    to="/companies"
-                                    sx={{
-                                        color: location.pathname.startsWith('/companies') ? '#FFFFFF' : 'rgba(255,255,255,0.9)',
-                                        fontWeight: location.pathname.startsWith('/companies') ? 'bold' : 'normal',
-                                        borderBottom: location.pathname.startsWith('/companies') ? '2px solid #00D4FF' : 'none',
-                                        borderRadius: 0,
-                                        '&:hover': { color: '#FFFFFF', background: 'rgba(255,255,255,0.1)' }
-                                    }}
-                                >
-                                    ניהול
-                                </Button>
-                            )}
-                            {isModuleEnabled('portfolio') && hasPortfolioRead && (
-                                <Button
-                                    component={Link}
-                                    to="/portfolio"
-                                    sx={{
-                                        color: location.pathname.startsWith('/portfolio') ? '#FFFFFF' : 'rgba(255,255,255,0.9)',
-                                        fontWeight: location.pathname.startsWith('/portfolio') ? 'bold' : 'normal',
-                                        borderBottom: location.pathname.startsWith('/portfolio') ? '2px solid #00D4FF' : 'none',
-                                        borderRadius: 0,
-                                        '&:hover': { color: '#FFFFFF', background: 'rgba(255,255,255,0.1)' }
-                                    }}
-                                >
-                                    תיק לקוח
-                                </Button>
-                            )}
-                            {checkAnyPermission(user, ['users', 'users.groups', 'users.audit'], 'read') && (
-                                <Button
-                                    component={Link}
-                                    to="/users"
-                                    sx={{
-                                        color: location.pathname === '/users' ? '#FFFFFF' : 'rgba(255,255,255,0.9)',
-                                        fontWeight: location.pathname === '/users' ? 'bold' : 'normal',
-                                        borderBottom: location.pathname === '/users' ? '2px solid #00D4FF' : 'none',
-                                        borderRadius: 0,
-                                        '&:hover': { color: '#FFFFFF', background: 'rgba(255,255,255,0.1)' }
-                                    }}
-                                >
-                                    משתמשים
-                                </Button>
-                            )}
-                            {user && isModuleEnabled('domain_tracking') && checkPermission(user, 'domains', 'read') && (
-                                <Button
-
-                                    component={Link}
-                                    to="/domains"
-                                    sx={{
-                                        color: location.pathname === '/domains' ? '#FFFFFF' : 'rgba(255,255,255,0.9)',
-                                        fontWeight: location.pathname === '/domains' ? 'bold' : 'normal',
-                                        borderBottom: location.pathname === '/domains' ? '2px solid #00D4FF' : 'none',
-                                        borderRadius: 0,
-                                        '&:hover': { color: '#FFFFFF', background: 'rgba(255,255,255,0.1)' }
-                                    }}
-                                >
-                                    מעקב דומיינים
-                                </Button>
-                            )}
-                            {user && isModuleEnabled('mail2priority') && checkPermission(user, 'mail2priority', 'read') && (
-                                <Button
-                                    component={Link}
-                                    to="/mail2priority"
-                                    sx={{
-                                        color: location.pathname.startsWith('/mail2priority') ? '#FFFFFF' : 'rgba(255,255,255,0.9)',
-                                        fontWeight: location.pathname.startsWith('/mail2priority') ? 'bold' : 'normal',
-                                        borderBottom: location.pathname.startsWith('/mail2priority') ? '2px solid #00D4FF' : 'none',
-                                        borderRadius: 0,
-                                        '&:hover': { color: '#FFFFFF', background: 'rgba(255,255,255,0.1)' }
-                                    }}
-                                >
-                                    Mail2Priority
-                                </Button>
-                            )}
-
-                        </>
-                    ) : null}
-                    {showSearch && <GlobalSearch />}
-                </Box>
+                {/* Navigation: buttons on desktop; on phones the ☰ drawer (the row of buttons used to be wider than the screen) */}
+                {isPhone ? (
+                    <Box sx={{ flexGrow: 1 }} />
+                ) : (
+                    <Box sx={{ flexGrow: 1, display: 'flex', gap: 1, alignItems: 'center', minWidth: 0 }}>
+                        {navItems.map(item => (
+                            <Button key={item.to} component={Link} to={item.to} sx={navSx(item.active)}>{item.label}</Button>
+                        ))}
+                        {showSearch && <GlobalSearch />}
+                    </Box>
+                )}
 
                 {user ? (
-                    <Box sx={{ display: 'flex', alignItems: 'center', ml: 2 }}>
-                        <Button
-                            size="large"
-                            aria-label="account of current user"
-                            aria-controls="menu-appbar"
-                            aria-haspopup="true"
-                            onClick={handleMenu}
-                            color="inherit"
-                            startIcon={<AccountCircleIcon />}
-                            sx={{ color: '#FFFFFF', '&:hover': { background: 'rgba(255,255,255,0.1)' } }}
-                        >
-                            {user.username}
-                        </Button>
+                    <Box sx={{ display: 'flex', alignItems: 'center', ml: isPhone ? 0 : 2 }}>
+                        {isPhone ? (
+                            <IconButton aria-label="account of current user" aria-controls="menu-appbar" aria-haspopup="true"
+                                onClick={handleMenu} sx={{ color: '#FFFFFF' }}>
+                                <AccountCircleIcon />
+                            </IconButton>
+                        ) : (
+                            <Button
+                                size="large"
+                                aria-label="account of current user"
+                                aria-controls="menu-appbar"
+                                aria-haspopup="true"
+                                onClick={handleMenu}
+                                color="inherit"
+                                startIcon={<AccountCircleIcon />}
+                                sx={{ color: '#FFFFFF', '&:hover': { background: 'rgba(255,255,255,0.1)' } }}
+                            >
+                                {user.username}
+                            </Button>
+                        )}
+                        {isPhone && navItems.length > 0 && (
+                            <IconButton aria-label="תפריט ניווט" onClick={() => setNavOpen(true)} sx={{ color: '#FFFFFF' }}>
+                                <MenuIcon />
+                            </IconButton>
+                        )}
                         <Menu
                             id="menu-appbar"
                             anchorEl={anchorEl}
@@ -250,6 +190,20 @@ export const Header = () => {
                     </Button>
                 )}
             </Toolbar>
+            {isPhone && showSearch && (
+                <Box sx={{ px: 1.5, pb: 1.25 }}><GlobalSearch /></Box>
+            )}
+            <Drawer anchor="left" open={navOpen} onClose={() => setNavOpen(false)} PaperProps={{ sx: { width: 'min(80vw, 300px)' } }}>
+                <Box sx={{ p: 2, pb: 1, fontWeight: 700 }}>{user?.username}</Box>
+                <List>
+                    {navItems.map(item => (
+                        <ListItemButton key={item.to} component={Link} to={item.to} selected={item.active} onClick={() => setNavOpen(false)}
+                            sx={{ mx: 1, borderRadius: 2 }}>
+                            <ListItemText primary={item.label} primaryTypographyProps={{ fontWeight: item.active ? 700 : 500 }} />
+                        </ListItemButton>
+                    ))}
+                </List>
+            </Drawer>
         </AppBar >
     );
 };

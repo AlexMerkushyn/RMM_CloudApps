@@ -187,6 +187,8 @@ export interface KnowledgeFolder {
     name: string;
     is_pinned: boolean;
     order: number;
+    /** sidebar palette key (components/KnowledgeBase/folderColors.tsx); empty = blue */
+    color?: string | null;
     created_at: string;
     updated_at?: string;
 }
@@ -437,8 +439,8 @@ export const api = {
         });
         return response.data;
     },
-    searchArticles: async (query: string) => {
-        const response = await client.get<ArticleSearchResult[]>('/search', { params: { q: query } });
+    searchArticles: async (query: string, companyId?: string) => {
+        const response = await client.get<ArticleSearchResult[]>('/search', { params: { q: query, company_id: companyId } });
         return response.data;
     },
     getArticlePreview: async (articleId: string) => {
@@ -889,7 +891,8 @@ export const api = {
     getKmsArticle: (id: string) => client.get(`/kms/articles/${id}`).then(r => r.data),
     updateKmsArticle: (id: string, data: any) => client.put(`/kms/articles/${id}`, data).then(r => r.data),
     deleteKmsArticle: (id: string) => client.delete(`/kms/articles/${id}`).then(r => r.data),
-    searchKmsArticles: (zone: string, q: string) => client.get(`/kms/search?zone=${zone}&q=${q}`).then(r => r.data),
+    // params (not string concatenation): '&', '#', '+' in the query used to cut or change it
+    searchKmsArticles: (zone: string, q: string) => client.get('/kms/search', { params: { zone, q } }).then(r => r.data),
     
     getKmsTrash: () => client.get('/kms/trash').then(r => r.data),
     restoreKmsTrash: (id: string) => client.post(`/kms/trash/${id}/restore`).then(r => r.data),

@@ -13,6 +13,7 @@ class KnowledgeFolder(Base):
     parent_id = Column(UUID(as_uuid=True), ForeignKey("kb_folders.id", ondelete="CASCADE"), nullable=True)
     company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
     is_pinned = Column(Boolean, default=False)
+    color = Column(String(20), nullable=True)   # key of the sidebar palette (FOLDER_COLORS), empty = default
     order = Column(Integer, default=0)
     
     created_at = Column(DateTime(timezone=True), server_default=func.now())

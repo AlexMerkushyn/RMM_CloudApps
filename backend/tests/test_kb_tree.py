@@ -127,3 +127,24 @@ def test_pin_and_move_through_reorder_create_no_version(ctx):
     _, articles = _tree(client, h, a)
     assert articles[art]["folder_id"] == f and articles[art]["is_pinned"] is True
     assert client.get(f"/api/companies/{a}/articles/{art}/versions", headers=h).json() == []
+
+
+def test_search_inside_one_company_and_odd_input(ctx):
+    client, a, b, h = ctx
+    _article(client, h, a, "qwertyzz alpha")
+    _article(client, h, b, "qwertyzz beta")
+    everywhere = client.get("/api/search", headers=h, params={"q": "qwertyzz"}).json()
+    assert {r["company_id"] for r in everywhere} >= {a, b}
+    only_a = client.get("/api/search", headers=h, params={"q": "qwertyzz", "company_id": a}).json()
+    assert {r["company_id"] for r in only_a} == {a}
+    # tsquery syntax in user input is not an error any more
+    for q in ("it's", "a:b", "x & (y", "::", "!"):
+        assert client.get("/api/search", headers=h, params={"q": q}).status_code == 200, q
+
+
+def test_folder_color(ctx):
+    client, a, b, h = ctx
+    f = _folder(client, h, a, "colored")
+    assert client.put(f"/api/companies/{a}/folders/{f}", headers=h, json={"color": "violet"}).json()["color"] == "violet"
+    assert client.put(f"/api/companies/{a}/folders/{f}", headers=h, json={"color": "#ff0000"}).status_code == 422
+    assert _tree(client, h, a)[0][f]["color"] == "violet"

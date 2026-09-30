@@ -1,5 +1,6 @@
 from pydantic import BaseModel, ConfigDict
 from typing import List, Optional, Any
+from app.schemas.knowledge_article import FolderColor
 from uuid import UUID
 from datetime import datetime
 
@@ -9,6 +10,7 @@ class KmsFolderBase(BaseModel):
     parent_id: Optional[UUID] = None
     order: int = 0
     is_pinned: bool = False
+    color: FolderColor = None
 
 class KmsFolderCreate(KmsFolderBase):
     pass
@@ -18,6 +20,7 @@ class KmsFolderUpdate(BaseModel):
     parent_id: Optional[UUID] = None
     order: Optional[int] = None
     is_pinned: Optional[bool] = None
+    color: FolderColor = None
 
 class KmsFolderRead(KmsFolderBase):
     id: UUID
@@ -53,6 +56,9 @@ class KmsArticleShort(BaseModel):
     id: UUID
     title: str
     zone: str
+    # folder_id was missing: the article list of a folder was always empty in the UI
+    folder_id: Optional[UUID] = None
+    tags: Optional[List[str]] = None
     is_pinned: bool
     order: int
     updated_at: Optional[datetime] = None

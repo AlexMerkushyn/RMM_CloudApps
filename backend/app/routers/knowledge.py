@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, true
+import re
 from sqlalchemy.orm import selectinload
 from typing import List, Optional
 from uuid import UUID
@@ -100,13 +101,18 @@ async def upload_file(
 @router.get("/search", response_model=List[ArticleSearchResult])
 async def search_articles(
     q: str, 
+    company_id: Optional[UUID] = None,   # the KB sidebar searches inside one company (the 50-result limit is per company)
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(check_permission("portfolio.kb", "read"))
 ):
     if not q:
         return []
     
-    search_q = " & ".join(f"{word}:*" for word in q.split() if word)
+    # only word characters reach to_tsquery: "'", ":", "&", "(" in user input used to raise a 500
+    words = re.findall(r"\w+", q)
+    if not words:
+        return []
+    search_q = " & ".join(f"{word}:*" for word in words)
     search_query = func.to_tsquery('simple', search_q)
     
     # Subquery for count
@@ -124,6 +130,7 @@ async def search_articles(
     .join(Company, KnowledgeArticle.company_id == Company.id)\
     .outerjoin(subq, KnowledgeArticle.id == subq.c.article_id)\
     .filter(KnowledgeArticle.search_vector.bool_op("@@")(search_query))\
+    .filter(KnowledgeArticle.company_id == company_id if company_id else true())\
     .options(selectinload(KnowledgeArticle.related_articles))\
     .order_by(desc("rank"))\
     .limit(50)

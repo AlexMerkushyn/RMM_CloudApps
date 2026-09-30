@@ -4,7 +4,8 @@ import {
     Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, InputAdornment, List, ListItemButton, ListItemIcon,
     ListItemText, TextField, Typography,
 } from '@mui/material';
-import { Folder as FolderIcon, Home as RootIcon, Search as SearchIcon } from '@mui/icons-material';
+import { Home as RootIcon, Search as SearchIcon } from '@mui/icons-material';
+import { FolderTile } from './FolderTile';
 import type { KnowledgeArticle, KnowledgeFolder } from '../../api/client';
 import { folderPath, isInside, type KbIndex, type KbItemType } from './kbTree';
 
@@ -62,7 +63,7 @@ export const KbMoveDialog: React.FC<Props> = ({ index, item, type, onClose, onMo
                             <ListItemButton key={folder.id} selected={picked === folder.id} disabled={off}
                                 sx={{ pl: 2 + (q ? 0 : depth * 2) }} onClick={() => setPicked(folder.id)}
                                 onDoubleClick={() => !off && onMove(folder.id)}>
-                                <ListItemIcon sx={{ minWidth: 32 }}><FolderIcon fontSize="small" /></ListItemIcon>
+                                <ListItemIcon sx={{ minWidth: 34 }}><FolderTile color={folder.color} size={22} /></ListItemIcon>
                                 <ListItemText primary={folder.name}
                                     secondary={isCurrent ? 'המיקום הנוכחי'
                                         : disabled(folder.id) ? 'לא ניתן להעביר תיקייה לתוך עצמה'

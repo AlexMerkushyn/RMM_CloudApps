@@ -127,6 +127,12 @@ const check = (name, ok, extra = '') => {
         check('pin creates no article version', (await api('GET', `/companies/${COMPANY}/articles/${a2.id}/versions`)).body.length === 0);
         await shot('04-pinned');
 
+        // folder color from the menu
+        await row('E2E ב').click({ button: 'right' });
+        await page.getByRole('button', { name: 'צבע סגול' }).click();
+        await page.waitForTimeout(600);
+        check('folder color from the menu is saved', (await tree()).folders.get('E2E ב').color === 'violet');
+
         // drag and drop: the article of folder א into folder ב (middle of the folder row)
         // a person does not start a drag during the 120 ms folder / list animations: let the layout settle first
         const drag = async (fromName, toName, where = 0.5) => {

@@ -18,6 +18,7 @@ class KmsFolder(Base):
     parent_id = Column(UUID(as_uuid=True), ForeignKey("kms_folders.id", ondelete="CASCADE"), nullable=True)
     order = Column(Integer, default=0)
     is_pinned = Column(Boolean, default=False)
+    color = Column(String(20), nullable=True)   # key of the sidebar palette (FOLDER_COLORS), empty = default
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     # Self-referential relationship for nested folders
