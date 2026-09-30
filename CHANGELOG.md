@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-09-30
+
+Deploy: automatic (`update.sh` runs migration `f4d6a8c0e2b3` and restarts api, worker and beat). No manual steps.
+
 ### 2026-09-30: Mail2Priority — pause scanning
 - **New:** a «עצור סריקה» / «חדש סריקה» button on the panel (permission `mail2priority.journal:write`, audited).
   - While paused, no scheduled or manual pass runs: «הפעל כעת» is disabled and the API answers 409. «נסה שוב» and the company choice only queue the email.
