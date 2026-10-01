@@ -75,6 +75,8 @@ export interface KbSidebarProps {
     onDeleteFolder: (folder: KnowledgeFolder) => void;
     onDeleteArticle: (article: KnowledgeArticle) => void;
     onImport?: (folderId: string | null) => void;
+    /** files dropped from the computer on the sidebar (into the folder under the pointer, or the top level) */
+    onDropFiles?: (files: File[], folderId: string | null) => void;
     onBatchExport?: (articleIds?: string[]) => void;
     /** order / parent / pin changes (drag and drop, move, pin); the page applies them and saves */
     onReorder: (updates: KBItemOrderUpdate[], message?: string) => Promise<void>;
@@ -470,7 +472,7 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
                         <React.Fragment key={f.id}>
                             <TreeRow entry={entry} depth={depth} selected={false} focused={focusId === f.id} expanded={open}
                                 count={index.articleCount.get(f.id) ?? 0} canEdit={canEdit}
-                                drop={drop?.id === f.id ? drop : null} dragging={dragItem?.item.id === f.id}
+                                drop={drop?.id === f.id ? drop : fileDrag === f.id ? { id: f.id, type: 'folder', position: 'inside' } : null} dragging={dragItem?.item.id === f.id}
                                 onActivate={() => activate(entry)} onFocus={() => setFocusId(f.id)}
                                 onMenu={(anchor, pos) => setMenu({ entry, anchor, pos })} />
                             <Collapse in={open} timeout={150} unmountOnExit>
@@ -522,7 +524,7 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
             menuItems.push(
                 <MenuItem key="na" onClick={() => { closeMenu(); props.onCreateArticle(f.id); }}><ListItemIcon><AddIcon fontSize="small" /></ListItemIcon><ListItemText>מאמר חדש כאן</ListItemText></MenuItem>,
                 <MenuItem key="nf" onClick={() => { closeMenu(); props.onCreateFolder(f.id); }}><ListItemIcon><NewFolderIcon fontSize="small" /></ListItemIcon><ListItemText>תיקיית משנה</ListItemText></MenuItem>,
-                ...(props.onImport ? [<MenuItem key="im" onClick={() => { closeMenu(); props.onImport?.(f.id); }}><ListItemIcon><ImportIcon fontSize="small" /></ListItemIcon><ListItemText>ייבוא מאמר לתיקייה</ListItemText></MenuItem>] : []),
+                ...(props.onImport ? [<MenuItem key="im" onClick={() => { closeMenu(); props.onImport?.(f.id); }}><ListItemIcon><ImportIcon fontSize="small" /></ListItemIcon><ListItemText>ייבוא מאמרים לתיקייה</ListItemText></MenuItem>] : []),
                 <Divider key="d1" />,
                 <MenuItem key="rn" onClick={() => { closeMenu(); props.onRenameFolder(f); }}><ListItemIcon><RenameIcon fontSize="small" /></ListItemIcon><ListItemText>שינוי שם</ListItemText><Typography variant="caption" color="text.disabled">F2</Typography></MenuItem>,
                 <MenuItem key="mv" onClick={() => { closeMenu(); setMoving(menuEntry); }}><ListItemIcon><MoveIcon fontSize="small" /></ListItemIcon><ListItemText>העבר ל…</ListItemText></MenuItem>,
@@ -592,8 +594,45 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
 
     const empty = !loading && !folders.length && !articles.length;
 
+    // ── Files dragged in from the computer (native DnD; the tree's own drag uses pointer events) ──
+    const [fileDrag, setFileDrag] = useState<string | null | undefined>(undefined);   // undefined = no file drag
+    const isFileDrag = (e: React.DragEvent) => !!props.onDropFiles && Array.from(e.dataTransfer.types).includes('Files');
+    const folderUnder = (target: EventTarget | null): string | null => {
+        const id = (target as HTMLElement | null)?.closest?.('[data-kb-id]')?.getAttribute('data-kb-id');
+        if (!id) return null;
+        if (index.folderById.has(id)) return id;
+        const a = articleById.get(id);
+        return a?.folder_id && index.folderById.has(a.folder_id) ? a.folder_id : null;
+    };
+    const fileDragProps = props.onDropFiles ? {
+        onDragOver: (e: React.DragEvent) => {
+            if (!isFileDrag(e)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            const f = folderUnder(e.target);
+            setFileDrag(prev => (prev === f ? prev : f));
+        },
+        onDragLeave: (e: React.DragEvent) => {
+            if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node)) setFileDrag(undefined);
+        },
+        onDrop: (e: React.DragEvent) => {
+            if (!isFileDrag(e)) return;
+            e.preventDefault();
+            const files = Array.from(e.dataTransfer.files);
+            const f = folderUnder(e.target);
+            setFileDrag(undefined);
+            if (files.length) props.onDropFiles?.(files, f);
+        },
+    } : {};
+
     return (
-        <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+        <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', minWidth: 0, position: 'relative' }} {...fileDragProps}>
+            {fileDrag !== undefined && (
+                <Box sx={{ position: 'absolute', insetInlineStart: 8, insetInlineEnd: 8, bottom: 8, zIndex: 5, pointerEvents: 'none',
+                    bgcolor: 'primary.main', color: '#fff', borderRadius: 2, px: 1.5, py: 1, boxShadow: 4, fontSize: 13, fontWeight: 600, textAlign: 'center' }}>
+                    שחררו כדי לייבא {fileDrag ? `לתיקייה «${index.folderById.get(fileDrag)?.name}»` : 'לרמה העליונה'} · כל קובץ = מאמר
+                </Box>
+            )}
             {/* ─── Header ─── */}
             <Box sx={{ p: 1.5, pb: 1, borderBottom: 1, borderColor: 'divider' }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 1 }}>
@@ -695,7 +734,7 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
                         {canEdit && (
                             <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
                                 <Button variant="contained" size="small" startIcon={<AddIcon />} onClick={() => props.onCreateArticle(null)}>מאמר ראשון</Button>
-                                {props.onImport && <Button size="small" startIcon={<ImportIcon />} onClick={() => props.onImport?.(null)}>ייבוא מקובץ (Word, PDF…)</Button>}
+                                {props.onImport && <Button size="small" startIcon={<ImportIcon />} onClick={() => props.onImport?.(null)}>ייבוא מקבצים (Word, PDF…)</Button>}
                                 <Button size="small" startIcon={<NewFolderIcon />} onClick={() => props.onCreateFolder(null)}>תיקייה</Button>
                             </Box>
                         )}
@@ -764,7 +803,7 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
             <Menu open={!!moreAnchor} anchorEl={moreAnchor} onClose={() => setMoreAnchor(null)} slotProps={{ paper: { sx: MENU_PAPER } }}>
                 {canEdit && props.onImport && (
                     <MenuItem onClick={() => { setMoreAnchor(null); props.onImport?.(newArticleTarget); }}>
-                        <ListItemIcon><ImportIcon fontSize="small" /></ListItemIcon><ListItemText>ייבוא מאמר מקובץ</ListItemText>
+                        <ListItemIcon><ImportIcon fontSize="small" /></ListItemIcon><ListItemText>ייבוא מאמרים מקבצים</ListItemText>
                     </MenuItem>
                 )}
                 {props.onBatchExport && (

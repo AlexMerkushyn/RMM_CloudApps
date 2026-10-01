@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-10-01: Knowledge base — import several files at once
+- **New:** "ייבוא מאמרים מקבצים" imports many files in one go, and every file becomes its own article. The dialog is `components/KnowledgeBase/KbImportDialog.tsx`.
+- **Adding files:** pick several files, or drop them on the dialog. Files dropped from the computer on the sidebar open the dialog too; dropped on a folder, they go into that folder.
+- **Before import:** there is a target folder. Unsupported types, files over 50 MB, empty files and duplicates are marked and skipped before upload. Up to 100 files per run.
+- **During import:** files go to the existing import endpoint one at a time. Each file shows its state, warnings and an "open" link; failed files can be retried, and the run can be stopped after the current file. A summary closes the run.
+- **Tests:** `e2e/kb-sidebar.e2e.cjs` has 29 checks now, including the multi-file import into a folder and a file dropped on a folder row.
+
 ### 2026-09-30: Same page width everywhere
 - **The problem:** Domains, the domain page, Mail2Priority, SSL and «דיווחים והצעות» had their own centered `maxWidth` of 1300–1600 px, so their working area was narrower than on ניהול / משתמשים. משתמשים had no inner padding (8 px from the edge instead of 32).
 - **The fix:** all pages use the full width with the same padding as ניהול (`p: { xs: 1.5, md: 3 }`). Checked at 1920 px: every page is 1856 px wide and starts 32 px from the edge.

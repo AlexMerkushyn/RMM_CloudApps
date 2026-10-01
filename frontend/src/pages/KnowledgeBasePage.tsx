@@ -30,6 +30,7 @@ import {
 import { motion } from 'framer-motion';
 import { api, KnowledgeArticle, KnowledgeFolder, KBItemOrderUpdate, Company, ArticleVersion, ArticleVersionList } from '../api/client';
 import { KbSidebar, type KbReveal } from '../components/KnowledgeBase/KbSidebar';
+import { KbImportDialog } from '../components/KnowledgeBase/KbImportDialog';
 import { folderPath } from '../components/KnowledgeBase/kbTree';
 import ReactDiffViewer from 'react-diff-viewer';
 import { useSnackbar } from 'notistack';
@@ -45,7 +46,6 @@ import { RichTextEditor, type RichTextEditorHandle } from '../components/RichTex
 import { normalizeNbsp } from '../utils/articleHtml';
 import { apiErrorText as apiError } from '../utils/passwords';
 
-const IMPORT_ACCEPT = '.docx,.doc,.odt,.rtf,.pdf,.txt,.md,.html,.htm,.xlsx,.xls,.ods,.csv';
 
 interface KnowledgeBasePageProps {
     company?: Company;
@@ -490,36 +490,19 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
         }], selectedArticle.is_pinned ? 'ההצמדה בוטלה' : 'המאמר הוצמד לראש הרשימה');
     };
 
-    const handleImportFile = async (folderId: string | null = null) => {
-        if (!company) return;
-
-        const input = document.createElement('input');
-        input.type = 'file';
-        input.accept = IMPORT_ACCEPT;
-        input.onchange = async (e) => {
-            const file = (e.target as HTMLInputElement).files?.[0];
-            if (!file) return;
-            try {
-                enqueueSnackbar(`מייבא את "${file.name}"...`, { variant: 'info' });
-                const imported = await api.importArticle(company.id, file, folderId);
-                setArticles(prev => [imported, ...prev]);
-                setSelectedArticle(imported);
-                setIsEditing(false);
-                const images = imported.images_count ? ` (${imported.images_count} תמונות)` : '';
-                enqueueSnackbar(`המאמר יובא בהצלחה${images}`, { variant: 'success' });
-                (imported.warnings || []).forEach(w => enqueueSnackbar(w, { variant: 'warning' }));
-            } catch (err: any) {
-                console.error("KB import failed", err);
-                const status = err?.response?.status;
-                const detail = err?.response?.data?.detail;
-                const message = typeof detail === 'string' ? detail
-                    : status === 413 ? 'הקובץ גדול מדי להעלאה לשרת'
-                    : status === 504 || err?.code === 'ECONNABORTED' ? 'הייבוא נמשך זמן רב מדי – נסו קובץ קטן יותר'
-                    : 'שגיאה בייבוא מאמר';
-                enqueueSnackbar(message, { variant: 'error' });
-            }
-        };
-        input.click();
+    // Import from files: the dialog imports every file as its own article (components/KnowledgeBase/KbImportDialog.tsx)
+    const [importDialog, setImportDialog] = useState<{ folderId: string | null; files?: File[] } | null>(null);
+    const handleImportFile = (folderId: string | null = null, files?: File[]) => {
+        if (company) setImportDialog({ folderId, files });
+    };
+    const handleImported = (created: KnowledgeArticle[]) => {
+        setArticles(prev => [...created.filter(c => !prev.some(a => a.id === c.id)), ...prev]);
+        if (!selectedArticle && created[0]) {
+            setSelectedArticle(created[0]);
+            setIsEditing(false);
+        }
+        enqueueSnackbar(created.length === 1 ? 'המאמר יובא בהצלחה' : `יובאו ${created.length} מאמרים`, { variant: 'success' });
+        loadArticles();
     };
 
     const handleExportFile = async (format: 'word' | 'pdf') => {
@@ -600,6 +583,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                         onDeleteFolder={handleDeleteFolder}
                         onDeleteArticle={handleDeleteArticle}
                         onImport={(folderId) => { handleImportFile(folderId); if (isMobile) setMobileSidebarOpen(false); }}
+                        onDropFiles={canEdit ? (files, folderId) => handleImportFile(folderId, files) : undefined}
                         onBatchExport={openBatchExport}
                         onReorder={handleReorder}
                         onHide={isMobile ? () => setMobileSidebarOpen(false) : () => setSidebarHidden(true)}
@@ -1315,6 +1299,19 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                     </Button>
                 </DialogActions>
             </Dialog>
+
+            {company && (
+                <KbImportDialog
+                    open={!!importDialog}
+                    companyId={company.id}
+                    folders={folders}
+                    initialFolderId={importDialog?.folderId ?? null}
+                    initialFiles={importDialog?.files}
+                    onClose={() => setImportDialog(null)}
+                    onImported={handleImported}
+                    onOpenArticle={(a) => { setImportDialog(null); handleSelectArticle(a); }}
+                />
+            )}
 
             {/* Hover Preview Popover */}
             <ArticlePreviewPopover 

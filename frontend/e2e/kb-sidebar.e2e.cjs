@@ -168,6 +168,42 @@ const check = (name, ok, extra = '') => {
         await page.keyboard.press('ArrowLeft');    // RTL: open
         check('← opens the folder (RTL)', await row('E2E ב').getAttribute('aria-expanded') === 'true');
 
+        // multi-file import: every file is its own article, unsupported files are skipped
+        await page.getByRole('button', { name: 'פעולות נוספות' }).click();
+        await page.getByRole('menuitem', { name: 'ייבוא מאמרים מקבצים' }).click();
+        const dlg = page.getByRole('dialog', { name: 'ייבוא מאמרים מקבצים' });
+        await dlg.locator('input[type=file]').setInputFiles([
+            { name: 'e2e-import-one.txt', mimeType: 'text/plain', buffer: Buffer.from('ראשון\nשורה של טקסט') },
+            { name: 'e2e-import-two.md', mimeType: 'text/markdown', buffer: Buffer.from('# שני\n\nטקסט') },
+            { name: 'e2e-import-bad.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('MZ') },
+        ]);
+        check('unsupported file is marked and not imported', await dlg.getByText(/סוג קובץ לא נתמך/).count() === 1);
+        await dlg.getByRole('combobox', { name: 'תיקיית יעד' }).click();
+        await page.getByRole('option', { name: /E2E א/ }).click();
+        await dlg.getByRole('button', { name: /^ייבא 2 מאמרים/ }).click();
+        await dlg.getByText(/יובאו 2 מאמרים/).waitFor({ timeout: 30000 });
+        t = await tree();
+        const imported = [...t.articles.values()].filter(a => a.title.startsWith('e2e-import'));
+        check('multi-file import creates one article per file in the chosen folder',
+            imported.length === 2 && imported.every(a => a.folder_id === fA.id), imported.map(a => `${a.title}:${a.folder_id === fA.id}`).join(', '));
+        await shot('06-multi-import');
+        await dlg.getByRole('button', { name: 'סגור' }).click();
+
+        // files dropped from the computer on a folder row open the dialog with that folder
+        await page.evaluate(() => {
+            const row = [...document.querySelectorAll('[role="treeitem"]')].find(r => r.textContent.includes('E2E ב'));
+            const dt = new DataTransfer();
+            dt.items.add(new File(['dropped text'], 'e2e-import-dropped.txt', { type: 'text/plain' }));
+            for (const type of ['dragenter', 'dragover', 'drop']) row.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+        });
+        const dlg2 = page.getByRole('dialog', { name: 'ייבוא מאמרים מקבצים' });
+        await dlg2.getByText('e2e-import-dropped.txt').waitFor({ timeout: 8000 });
+        await dlg2.getByRole('button', { name: /^ייבא 1 מאמר/ }).click();
+        await dlg2.getByText(/יובאו 1 מאמרים/).waitFor({ timeout: 30000 });
+        t = await tree();
+        check('files dropped on a folder are imported into it', [...t.articles.values()].some(a => a.title.startsWith('e2e-import-dropped') && a.folder_id === fB.id));
+        await dlg2.getByRole('button', { name: 'סגור' }).click();
+
         // delete folder ב through the menu: its articles move up to folder א
         await row('E2E ב').click({ button: 'right' });
         await page.getByRole('menuitem', { name: 'מחיקת תיקייה' }).click();
@@ -191,7 +227,7 @@ const check = (name, ok, extra = '') => {
     } finally {
         const t = await tree().catch(() => null);
         if (t) {
-            for (const a of t.articles.values()) if ((a.tags || []).includes('e2e')) await api('DELETE', `/companies/${COMPANY}/articles/${a.id}`);
+            for (const a of t.articles.values()) if ((a.tags || []).includes('e2e') || a.title.startsWith('e2e-import')) await api('DELETE', `/companies/${COMPANY}/articles/${a.id}`);
             for (const f of t.folders.values()) if (f.name.startsWith('E2E ')) await api('DELETE', `/companies/${COMPANY}/folders/${f.id}`);
         }
         await browser.close();
