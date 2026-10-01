@@ -890,6 +890,7 @@ export const api = {
         return URL.createObjectURL(r.data);
     },
     waTestProvider: (settings?: WaSettingsIn) => client.post<WaCheck>('/whatsapp/test/provider', { settings }).then(r => r.data),
+    waMetaSubscribe: (settings?: WaSettingsIn) => client.post<WaCheck>('/whatsapp/test/meta-subscribe', { settings }).then(r => r.data),
     waTestPriority: (settings?: WaSettingsIn) => client.post<WaCheck>('/whatsapp/test/priority', { settings }).then(r => r.data),
     waTestSend: (to: string, text?: string) => client.post<WaCheck>('/whatsapp/test/send', { to, ...(text ? { text } : {}) }).then(r => r.data),
     waTestContact: (phone: string) => client.post<WaCheck>('/whatsapp/test/contact', { phone }).then(r => r.data),

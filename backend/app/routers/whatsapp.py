@@ -256,7 +256,7 @@ def _merged_snapshot(snap: dict, s: Optional[SettingsIn]) -> dict:
     if s is None:
         return snap
     out = dict(snap)
-    for f in ("provider", "receive_mode", "meta_phone_number_id", "meta_api_version", "green_api_url", "green_id_instance",
+    for f in ("provider", "receive_mode", "meta_phone_number_id", "meta_waba_id", "meta_api_version", "green_api_url", "green_id_instance",
               "priority_source", "priority_base_url", "priority_api_user", "is_mock_mode"):
         v = getattr(s, f)
         if v is not None:
@@ -281,6 +281,29 @@ async def test_provider(body: ProviderTestIn, db: AsyncSession = Depends(get_db)
         finally:
             p.close()
     return await run_in_threadpool(run)
+
+
+@router.post("/test/meta-subscribe")
+async def meta_subscribe(body: ProviderTestIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    """Subscribes the token's app to the WABA's webhooks — without it Meta delivers no incoming messages."""
+    snap = _merged_snapshot(await build_snapshot(db), body.settings)
+    if snap["provider"] != "meta":
+        raise HTTPException(status_code=400, detail="רלוונטי רק ל-Meta Cloud API")
+
+    def run():
+        p = build_provider(snap)
+        try:
+            return p.subscribe()
+        finally:
+            p.close()
+    try:
+        sub = await run_in_threadpool(run)
+    except ProviderError as e:
+        return {"ok": False, "message": f"הרישום נכשל: {e}", "details": []}
+    await log_audit_event(user_id=user.id, user_name=user.username, action="WA_META_SUBSCRIBE", module="whatsapp",
+                          ip_address=client_ip(request), details={"apps": sub.get("apps")})
+    return {"ok": bool(sub.get("subscribed")), "message": "האפליקציה נרשמה לאירועי החשבון — הודעות נכנסות יגיעו ל-webhook"
+            if sub.get("subscribed") else "הרישום לא אושר", "details": [f"אפליקציות רשומות: {', '.join(a for a in sub.get('apps') or [] if a)}"]}
 
 
 class SendTestIn(BaseModel):

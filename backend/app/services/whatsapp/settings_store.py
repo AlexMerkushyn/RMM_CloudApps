@@ -38,7 +38,8 @@ def snapshot_of(row: WhatsAppSettings, m2p: Mail2PrioritySettings | None) -> dic
     return {
         "enabled": bool(row.enabled), "provider": row.provider, "receive_mode": row.receive_mode,
         "webhook_token": row.webhook_token,
-        "meta_phone_number_id": row.meta_phone_number_id, "meta_access_token": decrypt(row.meta_access_token_enc),
+        "meta_phone_number_id": row.meta_phone_number_id, "meta_waba_id": row.meta_waba_id,
+        "meta_access_token": decrypt(row.meta_access_token_enc),
         "meta_app_secret": decrypt(row.meta_app_secret_enc), "meta_verify_token": row.meta_verify_token,
         "meta_api_version": row.meta_api_version or "v21.0",
         "green_api_url": row.green_api_url, "green_id_instance": row.green_id_instance,

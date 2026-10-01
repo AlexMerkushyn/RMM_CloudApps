@@ -105,12 +105,13 @@ class SimulatorProvider(Provider):
 class MetaProvider(Provider):
     name = "meta"
 
-    def __init__(self, phone_number_id: str, token: str, version: str = "v21.0", app_secret: str = ""):
+    def __init__(self, phone_number_id: str, token: str, version: str = "v21.0", app_secret: str = "", waba_id: str = ""):
         if not phone_number_id or not token:
             raise ProviderError("חסרים Phone number ID או Access token של Meta")
         self.phone_number_id = phone_number_id.strip()
         self.base = f"https://graph.facebook.com/{(version or 'v21.0').strip()}"
         self.app_secret = app_secret or ""
+        self.waba_id = (waba_id or "").strip()
         self.http = httpx.Client(timeout=TIMEOUT, headers={"Authorization": f"Bearer {token.strip()}"})
 
     def _post(self, path: str, **kw) -> dict:
@@ -160,9 +161,46 @@ class MetaProvider(Provider):
             hint = " — ה-Access token לא תקין או פג תוקף" if r.status_code in (400, 401, 403) else ""
             return {"ok": False, "message": _err(r) + hint, "details": []}
         d = r.json()
-        return {"ok": True, "message": f"מחובר: {d.get('verified_name', '')} {d.get('display_phone_number', '')}".strip(),
-                "details": [f"איכות: {d.get('quality_rating', '—')}", f"אימות: {d.get('code_verification_status', '—')}"],
-                "display_phone": d.get("display_phone_number")}
+        details = [f"איכות: {d.get('quality_rating', '—')}", f"אימות: {d.get('code_verification_status', '—')}"]
+        ok = True
+        sub = self.subscription()
+        if sub["checked"]:
+            if sub["subscribed"]:
+                details.append(f"האפליקציה {sub['app_name'] or sub['app_id']} רשומה לאירועי החשבון — הודעות נכנסות יגיעו ל-webhook")
+            else:
+                ok = False
+                details.append("האפליקציה לא רשומה לאירועי חשבון ה-WhatsApp Business — Meta לא תשלח הודעות נכנסות. "
+                               "לחצו «רישום האפליקציה לאירועים»")
+        else:
+            details.append(sub["note"])
+        return {"ok": ok, "message": f"מחובר: {d.get('verified_name', '')} {d.get('display_phone_number', '')}".strip()
+                + ("" if ok else " — אבל הודעות נכנסות לא יגיעו"), "details": details, "display_phone": d.get("display_phone_number")}
+
+    def app_id(self) -> str:
+        r = self.http.get(f"{self.base}/debug_token", params={"input_token": self.http.headers["Authorization"][7:]})
+        return str(((r.json() or {}).get("data") or {}).get("app_id") or "") if r.status_code < 400 else ""
+
+    def subscription(self) -> dict:
+        """Is this token's app subscribed to the WABA's webhooks (POST /{waba}/subscribed_apps)? Without it no messages arrive."""
+        if not self.waba_id:
+            return {"checked": False, "note": "הזינו WhatsApp Business Account ID כדי לבדוק שהאפליקציה רשומה לאירועים"}
+        try:
+            app = self.app_id()
+            r = self.http.get(f"{self.base}/{self.waba_id}/subscribed_apps")
+        except httpx.TransportError as e:
+            return {"checked": False, "note": f"בדיקת הרישום נכשלה: {type(e).__name__}"}
+        if r.status_code >= 400:
+            return {"checked": False, "note": f"בדיקת הרישום נכשלה: {_err(r)}"}
+        apps = [(a.get("whatsapp_business_api_data") or {}) for a in (r.json() or {}).get("data") or []]
+        mine = next((a for a in apps if str(a.get("id")) == app), None)
+        return {"checked": True, "subscribed": mine is not None, "app_id": app, "app_name": (mine or {}).get("name"),
+                "apps": [a.get("name") for a in apps]}
+
+    def subscribe(self) -> dict:
+        if not self.waba_id:
+            raise ProviderError("חסר WhatsApp Business Account ID")
+        self._post(f"{self.waba_id}/subscribed_apps")
+        return self.subscription()
 
     def close(self):
         self.http.close()
@@ -361,7 +399,8 @@ def build_provider(snapshot: dict) -> Provider:
     p = snapshot.get("provider")
     if p == "meta":
         return MetaProvider(snapshot.get("meta_phone_number_id") or "", snapshot.get("meta_access_token") or "",
-                            snapshot.get("meta_api_version") or "v21.0", snapshot.get("meta_app_secret") or "")
+                            snapshot.get("meta_api_version") or "v21.0", snapshot.get("meta_app_secret") or "",
+                            snapshot.get("meta_waba_id") or "")
     if p == "green":
         return GreenProvider(snapshot.get("green_api_url") or "", snapshot.get("green_id_instance") or "",
                              snapshot.get("green_api_token") or "")

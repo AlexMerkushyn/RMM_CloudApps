@@ -216,7 +216,7 @@ export const WaSettingsTab: React.FC<{ canWrite: boolean; onSaved?: (s: WaSettin
                         <Grid>
                             <TextField size="small" label="Phone number ID" value={form.meta_phone_number_id || ''} disabled={ro} onChange={e => set('meta_phone_number_id', e.target.value)} inputProps={{ dir: 'ltr' }}
                                 helperText="Meta for Developers ← WhatsApp ← API Setup" />
-                            <TextField size="small" label="WhatsApp Business Account ID (לא חובה)" value={form.meta_waba_id || ''} disabled={ro} onChange={e => set('meta_waba_id', e.target.value)} inputProps={{ dir: 'ltr' }} />
+                            <TextField size="small" label="WhatsApp Business Account ID" helperText="נדרש לבדיקה ולרישום האפליקציה לאירועים (הודעות נכנסות)" value={form.meta_waba_id || ''} disabled={ro} onChange={e => set('meta_waba_id', e.target.value)} inputProps={{ dir: 'ltr' }} />
                             <SecretField label="Access token (System User, קבוע)" isSet={s.meta_access_token_is_set} value={secrets.meta_access_token} disabled={ro}
                                 onChange={v => setSecrets({ ...secrets, meta_access_token: v })} onClear={() => run(() => api.waClearSecret('meta_access_token'), 'נמחק')} />
                             <SecretField label="App secret (לבדיקת חתימת ה-webhook)" isSet={s.meta_app_secret_is_set} value={secrets.meta_app_secret} disabled={ro}
@@ -256,6 +256,9 @@ export const WaSettingsTab: React.FC<{ canWrite: boolean; onSaved?: (s: WaSettin
                     {canWrite && (
                         <Box sx={{ display: 'flex', gap: 2, mt: 2, flexWrap: 'wrap', alignItems: 'flex-start' }}>
                             <Check label="בדיקת חיבור (לפי הערכים בטופס)" run={() => api.waTestProvider(payload())} />
+                            {form.provider === 'meta' && (
+                                <Check label="רישום האפליקציה לאירועים" disabled={!form.meta_waba_id} run={() => api.waMetaSubscribe(payload())} />
+                            )}
                             <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
                                 <TextField size="small" label="שליחת הודעת בדיקה אל" value={testTo} onChange={e => setTestTo(e.target.value)} placeholder="0501234567" inputProps={{ dir: 'ltr' }} sx={{ width: 200 }}
                                     helperText={dirty ? 'לפי ההגדרות השמורות — שמרו קודם' : 'לפי ההגדרות השמורות'} />
