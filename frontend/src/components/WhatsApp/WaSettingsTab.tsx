@@ -397,7 +397,13 @@ export const WaSettingsTab: React.FC<{ canWrite: boolean; onSaved?: (s: WaSettin
                                 <TextField size="small" label="שדה שם המשתמש" value={f.ticket.user_field} disabled={ro} onChange={e => setFlow('ticket', { user_field: e.target.value.toUpperCase() })} inputProps={{ dir: 'ltr' }} />
                                 <TextField size="small" label="שדה הסיסמה" value={f.ticket.password_field} disabled={ro} onChange={e => setFlow('ticket', { password_field: e.target.value.toUpperCase() })} inputProps={{ dir: 'ltr' }} />
                             </Grid>
-                            <Alert severity="warning" sx={{ mt: 1.5 }}>הסיסמה נקראת מ-Priority רק בזמן השליחה, לא נשמרת בפורטל ומוסתרת ביומן. בדקו את שמות השדות בכפתור «בדיקת מספר לקוח».</Alert>
+                            <FormControlLabel disabled={ro} sx={{ mt: 1 }} label="להציג את הסיסמה ביומן הפניות (אחרת ••••••)"
+                                control={<Checkbox checked={f.ticket.log_password} onChange={e => setFlow('ticket', { log_password: e.target.checked })} />} />
+                            <Alert severity="warning" sx={{ mt: 1 }}>
+                                הסיסמה נקראת מ-Priority בזמן השליחה. {f.ticket.log_password
+                                    ? 'כשהיא מוצגת ביומן היא נשמרת בפורטל כחלק מההודעה וכל מי שיש לו הרשאת צפייה בפניות רואה אותה.'
+                                    : 'היא לא נשמרת בפורטל ומוסתרת ביומן.'} בדקו את שמות השדות בכפתור «בדיקת מספר לקוח».
+                            </Alert>
                         </Collapse>
                     </Paper>
                 </Section>

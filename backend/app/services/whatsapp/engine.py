@@ -525,9 +525,10 @@ class Engine:
                 user, password = "", ""
                 self.event(conv, conv.phone, "priority", "credentials", f"קריאת פרטי הכניסה נכשלה: {e}", ok=False)
             if user and password:
-                secret = password
+                secret = None if t["log_password"] else password
                 extra["credentials"] = self.message_text("credentials", {**vals, "portal_user": user, "portal_password": password}) or ""
-                self.event(conv, conv.phone, "priority", "credentials", f"פרטי הכניסה נמצאו (משתמש {user}, הסיסמה לא נשמרת)")
+                self.event(conv, conv.phone, "priority", "credentials",
+                           f"פרטי הכניסה נמצאו (משתמש {user}{'' if t['log_password'] else ', הסיסמה מוסתרת ביומן'})")
             else:
                 extra["credentials"] = self.message_text("credentials_missing", vals) or ""
                 self.event(conv, conv.phone, "priority", "credentials", "אין פרטי כניסה לאיש הקשר ב-Priority", ok=False)

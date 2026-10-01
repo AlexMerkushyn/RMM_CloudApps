@@ -15,7 +15,7 @@ export interface WaFlow {
     session: { timeout_minutes: number; idle_help_cooldown_minutes: number; send_logo_with_welcome: boolean };
     ticket: {
         subject: string; technician: string; header: string; message_times: boolean; portal_url: string;
-        send_credentials: boolean; credentials_entity: string; user_field: string; password_field: string; purge_files: boolean;
+        send_credentials: boolean; credentials_entity: string; user_field: string; password_field: string; purge_files: boolean; log_password: boolean;
     };
     messages: Record<string, WaMessageCfg>;
 }

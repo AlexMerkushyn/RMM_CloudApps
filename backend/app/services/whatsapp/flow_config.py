@@ -55,7 +55,7 @@ MESSAGES: dict[str, tuple[str, str, bool, str]] = {
                 "לצפייה בקריאה ולהמשך ההתכתבות: {portal_url}\n{credentials}\n"
                 "המשך הטיפול יתבצע רק במערכת הקריאות — הודעות נוספות בוואטסאפ לא יצורפו לקריאה זו.\n"
                 "{over_limit_note}\n{new_ticket_hint}"),
-    "credentials": ("פרטי כניסה לפורטל", "חלק מהודעת ההצלחה; מאנשי הקשר של הלקוח ב-Priority («סיסמה לאתר»), הסיסמה לא נשמרת ולא מוצגת ביומן", True,
+    "credentials": ("פרטי כניסה לפורטל", "חלק מהודעת ההצלחה; מאנשי הקשר של הלקוח ב-Priority («סיסמה לאתר»)", True,
                     "שם משתמש: {portal_user}\nסיסמה: {portal_password}"),
     "credentials_missing": ("אין פרטי כניסה", "חלק מהודעת ההצלחה כש-Priority לא החזיר פרטי כניסה", False,
                             "לקבלת פרטי כניסה לפורטל פנו לצוות התמיכה."),
@@ -94,6 +94,7 @@ DEFAULT_FLOW: dict[str, Any] = {
         "portal_url": "https://scall.cloudapps.co.il", "send_credentials": True,
         "credentials_entity": "CUSTPERSONNEL", "user_field": "EMAIL", "password_field": "EPIL_SITEPASS",
         "purge_files": True,
+        "log_password": True,      # the portal password visible in the portal's log (False = "••••••")
     },
     "messages": {k: {"enabled": v[2], "text": v[3]} for k, v in MESSAGES.items()},
 }

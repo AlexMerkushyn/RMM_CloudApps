@@ -182,7 +182,10 @@ def test_full_flow_with_files_limit_and_credentials(client):
     assert "SC26000123" in final and "https://scall.cloudapps.co.il" in final and "Secret-77" in final
     assert "צורפו רק 5" in final and "לפתיחת קריאה חדשה" in final
     created_ev = [e for e in evs if e.kind == "message:created"][0]
-    assert "Secret-77" not in created_ev.text and "••••••" in created_ev.text      # the password is never logged
+    assert "Secret-77" in created_ev.text                    # ticket.log_password (default on): visible in the log
+    conv2, evs2, _, prov2 = run(client, PHONE + "011", ["קריאה חדשה", "תקלה", "סיימתי"], FakePriority(), s=snap(ticket__log_password=False))
+    hidden = [e for e in evs2 if e.kind == "message:created"][0]
+    assert "Secret-77" not in hidden.text and "••••••" in hidden.text and "Secret-77" in prov2.outbox[-1]["text"]
 
     async def files():
         async with AsyncSessionLocal() as db:

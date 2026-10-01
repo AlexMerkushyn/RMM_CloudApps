@@ -61,7 +61,7 @@ const PHONE = `05000${String(Date.now()).slice(-5)}`;
         await page.getByRole('button', { name: 'סיימתי' }).click();
         await page.getByText(/קריאת שירות מספר SC99999999 נפתחה/).waitFor({ timeout: 30000 });
         const final = await page.getByText(/קריאת שירות מספר SC99999999 נפתחה/).innerText();
-        check('success message with portal and hidden password', final.includes('scall.cloudapps.co.il') && final.includes('••••••') && !final.includes('Demo-1234'));
+        check('success message with portal and the password (log_password on)', final.includes('scall.cloudapps.co.il') && final.includes('Demo-1234'));
         check('Priority steps visible in the chat', await page.getByTestId('wa-sys-priority').count() >= 3);
         await shot('simulator');
 
