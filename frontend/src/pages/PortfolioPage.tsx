@@ -45,9 +45,11 @@ export const PortfolioPage = () => {
 
     const filteredCompanies = useMemo(() => {
         const query = companySearch.toLowerCase().trim();
-        if (!query) return companies;
+        // inactive companies («ניהול» → «חברות») stay reachable by link but leave the list
+        const listed = companies.filter(c => c.is_active !== false || c.id === id);
+        if (!query) return listed;
 
-        return companies.filter(c => {
+        return listed.filter(c => {
             // Search in name
             if (c.name.toLowerCase().includes(query)) return true;
 
@@ -69,7 +71,7 @@ export const PortfolioPage = () => {
 
             return false;
         });
-    }, [companies, companySearch]);
+    }, [companies, companySearch, id]);
 
     useEffect(() => {
         loadCompanies();

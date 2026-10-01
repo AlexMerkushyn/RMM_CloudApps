@@ -43,7 +43,7 @@ serviceSupport/
 │   │   ├── celery_app.py       Celery + ЕДИНСТВЕННОЕ место beat_schedule (см. §8)
 │   │   ├── services/domain_intel/  движок проверки доменов (DNS, WHOIS/RDAP, TLS, почта, NS, IP, интеграции)
 │   │   └── worker.py           Celery-задача check_all_domains_periodic
-│   ├── alembic/versions/       38 миграций, одна линейная цепочка, head = e9e815634f18
+│   ├── alembic/versions/       54 миграций, одна линейная цепочка, head = d8f0b2c4e6a8
 │   ├── tests/                  2 файла, фактически smoke-тесты
 │   ├── scripts/ + *.py в корне  разовые debug- и seed-скрипты (мусор, см. §11)
 │   └── data/{uploads,backups,exports}
@@ -79,7 +79,7 @@ serviceSupport/
   - `proxy_read_timeout` и `proxy_send_timeout` — 300 с, потому что импорт с OCR или LibreOffice бывает долгим.
   - Резервная копия прежнего конфига: `/etc/nginx/servicedesk.bak-20260926`.
 - PostgreSQL `127.0.0.1:5432` и Redis `127.0.0.1:6379`. TimescaleDB больше не нужен: старая миграция RMM создаёт hypertable, только если расширение установлено.
-- Состояние БД: `alembic current` = `c7e9a1b3d5f7 (head)`.
+- Состояние БД: `alembic current` = `d8f0b2c4e6a8 (head)`.
 - LibreOffice (`/usr/bin/soffice`) и Tesseract 5.3 с `heb`/`eng` установлены, так что импорт `.doc/.odt/.rtf/.xls` и OCR на этой машине работают.
 - `sudo` требует пароль. Владелец разрешил агенту перезапуски и нужные системные действия, если даст пароль в сессии; пароль нигде не сохраняется. Для проверок агент может поднять второй uvicorn на `:8010` из того же кода.
 
@@ -188,7 +188,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - код живёт 10 минут, 5 попыток, повторный запрос не раньше чем через 60 секунд; хранится только HMAC кода;
   - если в этот момент Duo доступен, код не выдаётся;
   - остальные пользователи видят «Duo недоступен, обратитесь к администратору» и кнопку «נסה שוב» (`/auth/mfa/duo/retry`);
-  - SMTP: `resolve_any_smtp` — системный, иначе SMTP модуля доменов.
+  - SMTP: `resolve_any_smtp` — только системный SMTP («ניהול» → «דואר יוצא», §5.8).
 - **Duo выключен Creator-ом** (`duo_enabled=false`): пользователи с `mfa_enabled` входят по паролю. Это пишется в аудит (`LOGIN_MFA_SKIPPED`), а в настройках показывается предупреждение.
 - **Публичные маршруты** (до появления сессии, привязаны к одноразовому `mfa_token` или `state`, с лимитами): `/auth/mfa/duo/callback`, `/duo/retry`, `/email/send`, `/email/verify`. Они внесены в `PUBLIC` в `tests/test_rbac_inventory.py`.
 - ⚠ **Email Creator в профиле должен быть настоящим:** на этом хосте у пользователя `alex` стоит `alex@example.com`, и резервный код туда не дойдёт.
@@ -250,10 +250,11 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 
 Все роутеры смонтированы с префиксом `/api`. Для краткости ниже «auth» означает `get_current_user`, «perm(x)» — `check_permission`, «**нет**» — эндпоинт без авторизации.
 
-### 5.1 Компании: `routers/companies.py`, таблица `companies`
-- Поля: `name`, уникальный `slug`, `parent_id` (иерархия, SET NULL), `employee_settings` JSONB (метки и скрытые поля сотрудников), `portfolio_data` JSONB (карточка компании), `is_active`.
-- `GET /companies/`, `GET /companies/{id}` — `check_any_permission(["management","portfolio","open_ticket"], "read")`.
-- `POST`, `PUT`, `DELETE`, `POST /companies/import-excel` (заголовки на иврите и английском) — perm(`management`, write). Правка `portfolio_data` из CompanyHome тоже идёт через `PUT /companies/{id}`, поэтому требует `management:write`.
+### 5.1 Компании: `routers/companies.py`, таблица `companies` (переработано 2026-10-01, `docs/ADMIN_MODULE.md`)
+- Поля: `name`, уникальный `slug` (`^[a-z0-9-]`, ≤50), `parent_id` (иерархия, SET NULL), `employee_settings` JSONB, `portfolio_data` JSONB, `is_active`.
+- `GET /companies/` (без лимита, по имени, `?active_only=true`), `GET /companies/{id}` — любой из `COMPANY_READERS`.
+- `POST` (пустой slug генерируется, дубликат → 409), `PUT` (проверка циклов родителя → 422; портфельные редакторы меняют только свои поля), `DELETE` (явно удаляет smtp, tickets, forms, employees; дочерние становятся корневыми), `POST /import-excel` (xlsx/xls/ods/csv, точные заголовки, отчёт по строкам), `GET /import-template` — `companies:write`. `GET /stats`, `GET /{id}/usage` — `companies:read`. Изменения пишутся в `audit_logs` (module `companies`).
+- Неактивные компании скрыты из выбора в «תיק לקוח» и «פתיחת קריאה».
 
 ### 5.2 Заметки компании: `company_notes.py`, таблица `company_notes`
 Стикеры в стиле Google Keep: title, content, color, x/y. CRUD по `/companies/{id}/notes`, защита — auth.
@@ -401,7 +402,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - `POST /forms/schema/{target}/copy` копирует схему из другой компании. `GET` схемы — `tickets.submit` или `tickets.forms`; `PUT` и copy — `tickets.forms:write`.
 - `POST /tickets/` — perm(`tickets.submit`, write). Анонимная подача тикетов не поддерживается: роуты `/` и `/new-ticket` закрыты `RequireAuth`, а схема формы и раньше требовала логина.
   - валидирует данные jsonschema и сохраняет со статусом NEW;
-  - отправляет письмо через FastAPI BackgroundTasks, SMTP берётся из настроек компании, при их отсутствии — глобальный;
+  - отправляет RTL HTML-письмо на иврите через FastAPI BackgroundTasks (`notification_service`, `system_mail.ticket_mail`): сервер компании, если задан, иначе системный; получатели компании, иначе системные;
   - дописывает строку в Excel по правилам export config.
 - Excel-выгрузка пишет в `data/exports/<basename>.xlsx`: имя файла из правила очищается от путей, и добавляется `.xlsx`.
 - Списка и обработки тикетов нет, статусы PENDING и CLOSED не используются.
@@ -489,10 +490,12 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 
 ⚠ После смены `ENCRYPTION_KEY` нужно заново ввести пароль SMTP модуля и ключи интеграций: старые не расшифруются. Интеграция тогда пропускается с предупреждением в логе.
 
-### 5.8 SMTP: `smtp_config.py`, таблица `smtp_configs`
-Пароль шифруется Fernet. `company_id=NULL` означает глобальную конфигурацию.
-- Все эндпоинты требуют perm(`system.smtp`): GET — read, PUT и test — write.
-- `GET /smtp/global` возвращает 404, если конфигурация не задана; UI в этом случае показывает пустую форму.
+### 5.8 Исходящая почта: `smtp_config.py`, `services/system_mail.py`, таблица `smtp_configs` (переработано 2026-10-01, `docs/ADMIN_MODULE.md`)
+- `company_id=NULL` — **системный SMTP** («ניהול» → «דואר יוצא»). Через него шлёт всё без своей настройки: письма пользователям, код входа по почте, репорты, предупреждения SSL, уведомления о тикетах, модуль доменов при `smtp_source=system`. `resolve_any_smtp` берёт только его (fallback на SMTP доменов убран). Свой SMTP — только у «מעקב דומיינים» (`smtp_source=module`) и Mail2Priority.
+- Поля: `host`, `port`, `security` (starttls/ssl/none), `username` (пусто = relay), `password_enc` (Fernet, не возвращается), `verify_certs`, `sender_email`, `sender_name`, `recipients`; серверные поля nullable.
+- Строка компании: получатели уведомлений о тикетах и, если задан `host`, собственный сервер компании.
+- API: `GET/PUT /smtp/global` (GET всегда 200 + `configured`), `POST /smtp/global/test` `{server?, to?}` (значения формы, адрес по умолчанию — свой), `GET /smtp/overview`, `GET/PUT/DELETE /companies/{id}/smtp`, `POST /companies/{id}/smtp/test`. Права `system.smtp`: GET — read, остальное — write.
+- Отправка — только `domain_email_service.send_html` (старый `email_service.py` удалён).
 
 ### 5.9 Бэкапы и системные настройки: `backup.py`, `tasks/backup_tasks.py`
 - `system_settings` (id=1): `backup_path`, `auto_backup_enabled/day/hour`, `module_settings`.
@@ -509,7 +512,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 
 - **Письма пользователям** (с 2026-10-01, `services/user_mail.py`, `routers/mail_templates.py`, таблица `mail_templates`, миграция `c7e9a1b3d5f7`):
   - **Когда отправляются.** При `POST /users/` (по умолчанию `send_email: true`) уходят данные для первого входа; при `POST /users/{id}/reset-password` (тоже `send_email: true`) — временный пароль. Ответ содержит `email_sent` (`null` — не запрашивалось) и `email_error`. Неотправленное письмо не отменяет создание пользователя или сброс: UI предупреждает, что пароль нужно передать иначе. Результат пишется в аудит.
-  - **SMTP.** Используется системный SMTP (`resolve_any_smtp`: глобальный SMTP, иначе SMTP модуля доменов).
+  - **SMTP.** Используется системный SMTP (`resolve_any_smtp` → `system_mail.system_smtp`, §5.8; с 2026-10-01 без fallback на SMTP модуля доменов).
   - **Адрес портала** в письме — `system_settings.portal_url` (настройка Duo «כתובת הפורטל»), иначе адрес текущего запроса.
   - **Шаблоны** `user_welcome` и `password_reset` меняет только Creator, в UI это «מיילים למשתמשים» на странице пользователей:
     - тема и текст с подстановками `{name} {username} {email} {password} {portal_url} {admin}`; один файл до 10 МБ, предпросмотр, тестовое письмо себе;
@@ -591,7 +594,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Письмо:**
   - отправляется после ответа клиенту (BackgroundTasks), результат пишется в `email_status` / `email_error`;
   - получатели — `system_settings.feedback_recipients`; если пусто, все активные Creator (у которых в портале может стоять адрес-заглушка, поэтому получатель задан явно: `alex@cloudapps.co.il`);
-  - SMTP: системный (`smtp_configs`, `company_id` NULL); если его нет — SMTP модуля доменов (`resolve_any_smtp`);
+  - SMTP: системный (`smtp_configs`, `company_id` NULL, `resolve_any_smtp`, §5.8);
   - содержимое: HTML со всеми полями, скриншоты встроены (`cid:`), `diagnostics-<n>.json` во вложении, `Reply-To` = автор, ссылка `…/feedback?open=<n>`.
 - **Страница Creator** `/feedback` (`FeedbackPage.tsx`, пункт «דיווחים והצעות» в меню пользователя): фильтр по статусу, карточка отчёта со скриншотами (загружаются как blob), техническая информация, заметка, повторная отправка себе, удаление, получатели писем.
 - **Письмо автору** («עדכן את המדווח במייל», `POST /feedback/{number}/notify-reporter`, только Creator):
@@ -605,7 +608,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - Тесты: `backend/tests/test_feedback.py`, `frontend/e2e/feedback.e2e.cjs` (с `E2E_SUBMIT=1` отчёт отправляется по-настоящему).
 
 ### 5.14 SSL сайта портала: `routers/tls.py`, `services/tls_service.py`, `tasks/tls_tasks.py`, `scripts/tls/servicedesk-nginx`
-- **Доступ:** всё только для Creator. Страница `/ssl` (`SslPage.tsx`), в меню пользователя пункт «תעודת SSL של הפורטל». Миграция `b8e0a2c4d6f8`: таблицы `tls_certificates`, `tls_events` и поля `system_settings.tls_*`.
+- **Доступ:** всё только для Creator. Страница «ניהול» → «תעודת SSL» (`/admin/ssl`, `SslPage embedded`; `/ssl` перенаправляет туда). С 2026-10-01 пункта в меню профиля нет. Миграция `b8e0a2c4d6f8`: таблицы `tls_certificates`, `tls_events` и поля `system_settings.tls_*`.
 - **Привилегированная часть — только помощник** `/usr/local/sbin/servicedesk-nginx`: Python, stdlib, работает как root. Он ставится **один раз** командой `sudo bash scripts/install_tls_helper.sh`; скрипт идемпотентный, с `--diff` показывает, что будет записано. Установка создаёт:
   - сам помощник;
   - `/etc/servicedesk/nginx.json` — пути этой копии проекта, владелец root;
@@ -653,7 +656,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
     - Есть режим staging. Выпуск идёт в Celery `tls_issue`: сертификат сначала `pending`, затем `valid` или `error`; журнал certbot хранится в `last_log`.
 - **Защита от блокировки доступа** (добавлена после инцидента 2026-09-28):
   - **Рискованное изменение** — включение или выключение HTTPS, включение перенаправления или HSTS — сохраняет предыдущие настройки в `system_settings.tls_pending` (миграция `c9f1b3d5e7a9`) и ставит задачу Celery `tls_revert_unconfirmed` с задержкой 180 секунд.
-  - **Подтверждение:** страница `/ssl`, открывшись по новому адресу, вызывает `POST /tls/confirm`. Если подтверждения нет, задача возвращает прежние настройки через помощника и пишет событие «לא אושר».
+  - **Подтверждение:** страница `/admin/ssl`, открывшись по новому адресу, вызывает `POST /tls/confirm`. Если подтверждения нет, задача возвращает прежние настройки через помощника и пишет событие «לא אושר».
   - **Проверка из браузера:** при включении перенаправления или HSTS страница сначала включает HTTPS без перенаправления, затем из браузера пользователя проверяет, открывается ли `https://<host>` (запрос `no-cors`, тайм-аут 7 с). Только если открывается, включается перенаправление; иначе показывается предупреждение про порт 443 или сертификат.
   - **Перенаправление:** `308`, а не `301` — при 301 запрос входа (POST) превращался в GET.
   - **HSTS:** API больше не отправляет постоянный заголовок HSTS (`main.py`); HSTS ставит только nginx, и только если он включён в настройках.
@@ -768,8 +771,8 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 |---|---|---|
 | `/login` | LoginPage (на английском) | публичный |
 | `/`, `/new-ticket` | TicketSubmissionPage | RequireAuth |
-| `/companies` | CompaniesPage: компании, бэкапы, глобальный SMTP, модули, импорт | RequireAuth |
-| `/global-smtp`, `/companies/:id/smtp` | SmtpSettingsPage | RequireAuth |
+| `/admin`, `/admin/:section` | AdminPage «ניהול»: overview, companies, mail, modules, backup, ssl, security (`docs/ADMIN_MODULE.md`) | RequireAuth `MANAGEMENT_KEYS`, разделы по правам; ssl и security — Creator |
+| `/companies`, `/global-smtp`, `/companies/:id/smtp`, `/ssl` | перенаправления на `/admin/companies`, `/admin/mail`, `/admin/ssl` | — |
 | `/companies/:id/form` | FormBuilderPage | RequireAuth |
 | `/companies/:id/employees` | EmployeesPage (с 2026-10-01 сама загружает компанию по id) | RequireAuth |
 | `/users` | UsersPage + RbacManagementModal + AuditLogModal | RequireAuth |
@@ -777,7 +780,6 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/domains` | DomainsPage (список) | RequireAuth |
 | `/domains/:id` | DomainDetailPage (отчёт по домену, вкладки) | RequireAuth |
 | `/feedback` | FeedbackPage (отчёты и предложения) | RequireAuth superuser |
-| `/ssl` | SslPage (SSL сайта портала) | RequireAuth superuser |
 | `/mail2priority`, `/mail2priority/contacts`, `/mail2priority/settings` | Mail2PriorityPage: панель и журнал, импорт контактов, настройки (вкладки по правам) | RequireAuth `mail2priority` + флаг модуля |
 | `/login/duo-callback` | DuoCallbackPage (возврат из Duo: завершение входа или включения 2FA) | публичный |
 | `/internal-kms` | InternalKmsPage → KmsLayout | RequireAuth + флаг модуля |
@@ -904,7 +906,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `c7e9a1b3d5f7` (шаблоны писем пользователям, 2026-10-01). Аномалии:
+**Миграции:** одна линейная цепочка, head `d8f0b2c4e6a8` (`smtp_configs.security` / `sender_name`, 2026-10-01). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;
@@ -942,7 +944,7 @@ Header показывает пункты меню по правам и флаг�
 ### P2: техдолг
 - Тесты: `backend/tests/test_kb_import.py` (включая OCR; тест на приватной фикстуре пропускается, если файла нет), `test_kb_html.py`, `test_kb_export.py` , RBAC: `test_permissions.py` (каталог, миграция старых прав, политика паролей), `test_rbac_inventory.py` (у каждого маршрута есть авторизация), `test_rbac_api.py` (правила доступа через приложение на настоящей БД с временными пользователями `rbactest_*`, удаляются после теста) — всего 204 теста, запуск `venv/bin/python -m pytest tests -q --ignore=tests/test_kb_search.py`, dev-зависимости в `requirements-dev.txt` (включая `httpx` для TestClient). `test_kb_search.py` бьёт в живой сервер по несуществующему URL и проходит вхолостую. Домены: `test_domains.py` (разбор WHOIS/RDAP, SPF, выводы, diff, правила писем, API и права).
 - `tests/fixtures/private/` исключена из git: там лежат документы клиентов для локальных тестов.
-- Устранить дублирование: KB и KMS, три пути отправки email.
+- Устранить дублирование: KB и KMS. (Отправка почты сведена к `send_html` + `system_mail` 2026-10-01; свой SMTP-клиент остался только у Mail2Priority — перенесён из оригинала.)
 - Разбить KnowledgeBasePage и TopologyMap, типизировать `client.ts`, включить `strict`.
 - Убрать мусор из репозитория: `backend/*.log`, `test.db`, `celerybeat-schedule`, `debug_*.py`, `test_exports*`, `.env.bak`, `post.docx`, `post_content.html`, `post_text.txt`, `ICONS.png`.
 - Обновить README.

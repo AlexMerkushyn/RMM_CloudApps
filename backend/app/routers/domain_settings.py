@@ -7,7 +7,6 @@ from app.core.security import encrypt_password
 from app.db.session import get_db
 from app.dependencies import check_permission
 from app.models.domain_settings import DEFAULT_NOTIFY_TYPES
-from app.models.smtp import SmtpConfig
 from app.schemas.domain_settings import SettingsResponse, SettingsUpdate
 from app.services import domain_service as svc
 from app.services.domain_email_service import (
@@ -19,7 +18,8 @@ router = APIRouter(prefix="/domain-settings", tags=["domain-settings"])
 
 
 async def _response(db: AsyncSession, s) -> SettingsResponse:
-    system = (await db.execute(select(SmtpConfig.id).where(SmtpConfig.company_id.is_(None)).limit(1))).first() is not None
+    from app.services.system_mail import is_server, system_config
+    system = is_server(await system_config(db))
     base = SettingsResponse(default_template=get_default_template(), notify_types=svc.notify_types(s),
                             sources=svc.sources(s), system_smtp_configured=system)
     if s is None:

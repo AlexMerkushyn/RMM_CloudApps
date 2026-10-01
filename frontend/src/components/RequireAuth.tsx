@@ -73,7 +73,7 @@ export const HomeRedirect = () => {
     const target =
         (isModuleEnabled('open_ticket') && can(['tickets.submit'])) ? '/new-ticket'
         : (isModuleEnabled('portfolio') && can(['portfolio'])) ? '/portfolio'
-        : can(MANAGEMENT_KEYS) ? '/companies'
+        : can(MANAGEMENT_KEYS) ? '/admin'
         : can(['users', 'users.groups', 'users.audit']) ? '/users'
         : (isModuleEnabled('domain_tracking') && can(['domains'])) ? '/domains'
         : (isModuleEnabled('mail2priority') && can(['mail2priority'])) ? '/mail2priority'

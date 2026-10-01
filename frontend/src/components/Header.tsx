@@ -27,7 +27,7 @@ export const Header = () => {
     const path = location.pathname;
     const navItems = [
         { to: '/new-ticket', label: 'פתיחת קריאה', active: path === '/new-ticket', show: isModuleEnabled('open_ticket') && checkPermission(user, 'tickets.submit', 'read') },
-        { to: '/companies', label: 'ניהול', active: path.startsWith('/companies'), show: !!user && checkAnyPermission(user, MANAGEMENT_KEYS, 'read') },
+        { to: '/admin', label: 'ניהול', active: path.startsWith('/admin') || path.startsWith('/companies'), show: !!user && checkAnyPermission(user, MANAGEMENT_KEYS, 'read') },
         { to: '/portfolio', label: 'תיק לקוח', active: path.startsWith('/portfolio'), show: !!user && isModuleEnabled('portfolio') && hasPortfolioRead },
         { to: '/users', label: 'משתמשים', active: path === '/users', show: !!user && checkAnyPermission(user, ['users', 'users.groups', 'users.audit'], 'read') },
         { to: '/domains', label: 'מעקב דומיינים', active: path.startsWith('/domains'), show: !!user && isModuleEnabled('domain_tracking') && checkPermission(user, 'domains', 'read') },
@@ -157,9 +157,6 @@ export const Header = () => {
                             )}
                             {user?.is_superuser && (
                                 <MenuItem onClick={handleClose} component={Link} to="/feedback">דיווחים והצעות</MenuItem>
-                            )}
-                            {user?.is_superuser && (
-                                <MenuItem onClick={handleClose} component={Link} to="/ssl">תעודת SSL של הפורטל</MenuItem>
                             )}
                             <MenuItem onClick={() => { handleClose(); setPasswordOpen(true); }}>שינוי סיסמה</MenuItem>
                             <MenuItem onClick={() => { handleClose(); setMfaOpen(true); }}>

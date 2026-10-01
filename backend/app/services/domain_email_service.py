@@ -31,6 +31,8 @@ class SmtpParams:
     sender: str
     starttls: bool | None = None     # None = STARTTLS on port 587 only (port 25 as before: plain)
     verify: bool = True
+    security: str | None = None      # starttls | ssl | none (system SMTP); None = decided by port / starttls
+    sender_name: str | None = None
 
 
 class SmtpNotConfigured(Exception):
@@ -93,28 +95,20 @@ def changes_html(changes: list[dict]) -> str:
 
 
 async def resolve_any_smtp(db: AsyncSession) -> SmtpParams:
-    """For mail outside the domain module (feedback reports): the global system SMTP, else the module's SMTP."""
-    cfg = (await db.execute(select(SmtpConfig).where(SmtpConfig.company_id.is_(None)).limit(1))).scalars().first()
-    if cfg:
-        return SmtpParams(host=cfg.host, port=cfg.port, username=cfg.username,
-                          password=decrypt_password(cfg.password_enc) if cfg.password_enc else None,
-                          sender=cfg.sender_email, starttls=bool(cfg.use_tls), verify=cfg.verify_certs is not False)
-    settings = (await db.execute(select(DomainSettings).limit(1))).scalars().first()
-    if settings and settings.smtp_source == "system":
-        raise SmtpNotConfigured("SMTP לא מוגדר (ניהול → SMTP)")
-    return await resolve_smtp(db, settings)
+    """
+    Mail of the portal itself (user e-mails, 2FA codes, feedback, SSL alerts): only the system SMTP of «ניהול».
+    It used to fall back to the domain module's own SMTP silently.
+    """
+    from app.services.system_mail import system_smtp
+    return await system_smtp(db)
 
 
 async def resolve_smtp(db: AsyncSession, settings: DomainSettings | None = None) -> SmtpParams:
     if settings is None:
         settings = (await db.execute(select(DomainSettings).limit(1))).scalars().first()
     if settings and settings.smtp_source == "system":
-        cfg = (await db.execute(select(SmtpConfig).where(SmtpConfig.company_id.is_(None)).limit(1))).scalars().first()
-        if not cfg:
-            raise SmtpNotConfigured("SMTP המערכתי לא מוגדר (ניהול → SMTP)")
-        return SmtpParams(host=cfg.host, port=cfg.port, username=cfg.username,
-                          password=decrypt_password(cfg.password_enc) if cfg.password_enc else None,
-                          sender=cfg.sender_email, starttls=bool(cfg.use_tls), verify=cfg.verify_certs is not False)
+        from app.services.system_mail import system_smtp
+        return await system_smtp(db)
     if not settings or not settings.smtp_host or not settings.smtp_port:
         raise SmtpNotConfigured("SMTP לא מוגדר")
     password = None
@@ -139,7 +133,8 @@ def _build_message(p: SmtpParams, to: list[str], subject: str, html_body: str,
     from email.utils import formatdate, make_msgid
 
     msg = MIMEMultipart("mixed")
-    msg["From"] = p.sender
+    from email.utils import formataddr
+    msg["From"] = formataddr((p.sender_name, p.sender), charset="utf-8") if p.sender_name else p.sender
     msg["To"] = ", ".join(to)
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=True)
@@ -168,12 +163,13 @@ def _send(p: SmtpParams, to: list[str], subject: str, html_body: str,
           attachments: list[MailAttachment] | None = None, reply_to: str | None = None):
     msg = _build_message(p, to, subject, html_body, attachments, reply_to)
     ctx = ssl.create_default_context() if p.verify else ssl._create_unverified_context()
-    if p.port == 465:
+    if p.security == "ssl" or (p.security is None and p.port == 465):
         server = smtplib.SMTP_SSL(p.host, p.port, timeout=20, context=ctx)
     else:
         server = smtplib.SMTP(p.host, p.port, timeout=20)
         server.ehlo()
-        if p.starttls or (p.starttls is None and p.port == 587):
+        use_starttls = p.security == "starttls" if p.security else (p.starttls or (p.starttls is None and p.port == 587))
+        if use_starttls:
             server.starttls(context=ctx)
             server.ehlo()
     try:

@@ -188,7 +188,7 @@ export interface Company {
     slug: string;
     is_active: boolean;
     created_at: string;
-    parent_id?: string;
+    parent_id?: string | null;
     employee_settings?: {
         labels?: Record<string, string>;
         hidden?: string[]; // field keys
@@ -201,17 +201,65 @@ export interface Company {
     };
 }
 
-export interface SmtpConfig {
-    id: string;
-    company_id?: string;
+/** Outgoing mail («ניהול» → «דואר יוצא», backend services/system_mail.py) */
+export type SmtpSecurity = 'starttls' | 'ssl' | 'none';
+
+export interface SmtpServer {
+    configured: boolean;
+    id?: string | null;
+    company_id?: string | null;
+    host?: string | null;
+    port?: number | null;
+    security: SmtpSecurity;
+    username?: string | null;
+    is_password_set: boolean;
+    verify_certs: boolean;
+    sender_email?: string | null;
+    sender_name?: string | null;
+    recipients?: string | null;
+    own_server: boolean;
+}
+
+export interface SmtpServerIn {
     host: string;
     port: number;
-    username: string;
-    use_tls: boolean;
+    security: SmtpSecurity;
+    username?: string | null;
+    password?: string | null;   // empty = keep the stored one
+    clear_password?: boolean;
     verify_certs: boolean;
     sender_email: string;
-    recipients?: string;
-    is_password_set: boolean;
+    sender_name?: string | null;
+    recipients?: string | null;
+}
+
+export interface MailOverview {
+    system: SmtpServer;
+    companies: { company_id: string; company_name: string; recipients?: string | null; own_server: boolean; host?: string | null }[];
+    usage: { key: string; label: string; source: 'system' | 'system_or_company' | 'domain_module' | 'own' }[];
+}
+
+export interface CompanyUsage {
+    employees: number; tickets: number; forms: number; articles: number; kb_folders: number;
+    notes: number; topologies: number; diagrams: number; smtp: number; children: number;
+}
+
+export interface CompanyImportResult {
+    imported: number; skipped: number; errors: number; message: string;
+    rows: { row: number; name: string; slug: string; status: 'created' | 'skipped' | 'error'; message?: string | null }[];
+}
+
+export interface SystemOverview {
+    version: string;
+    portal_url: string | null;
+    companies: { total: number; inactive: number };
+    users: { active: number; mfa: number };
+    smtp: { configured: boolean; host: string | null; sender: string | null };
+    backup: { auto: boolean; day: number; hour: number; last: { filename: string; created_at: string; size: number } | null };
+    tls: { https: boolean; not_after: string | null; domains: string[] | null };
+    duo: { enabled: boolean };
+    redis: boolean;
+    is_superuser: boolean;
 }
 
 export interface ExcelExportRule {
@@ -382,14 +430,33 @@ export const api = {
     deleteCompany: (id: string) => client.delete(`/companies/${id}`).then(r => r.data),
 
     // SMTP
-    getSmtp: (companyId: string) => client.get<SmtpConfig>(`/companies/${companyId}/smtp`).then(r => r.data),
-    saveSmtp: (companyId: string, data: any) => client.put<SmtpConfig>(`/companies/${companyId}/smtp`, data).then(r => r.data),
-    testSmtp: (companyId: string, data: any) => client.post<{ ok: boolean, message: string }>(`/companies/${companyId}/smtp/test`, data).then(r => r.data),
+    getCompaniesStats: () => client.get<{ company_id: string; employees: number; articles: number; tickets: number }[]>('/companies/stats').then(r => r.data),
+    getCompanyUsage: (id: string) => client.get<CompanyUsage>(`/companies/${id}/usage`).then(r => r.data),
+    downloadCompaniesTemplate: async () => {
+        const r = await client.get('/companies/import-template', { responseType: 'blob' });
+        const url = window.URL.createObjectURL(new Blob([r.data]));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'companies-template.xlsx';
+        a.click();
+        window.URL.revokeObjectURL(url);
+    },
+
+    // Outgoing mail («ניהול» → «דואר יוצא»)
+    getMailOverview: () => client.get<MailOverview>('/smtp/overview').then(r => r.data),
+    getCompanySmtp: (companyId: string) => client.get<SmtpServer>(`/companies/${companyId}/smtp`).then(r => r.data),
+    saveCompanySmtp: (companyId: string, data: { recipients?: string | null; own_server: boolean; server?: SmtpServerIn | null }) =>
+        client.put<SmtpServer>(`/companies/${companyId}/smtp`, data).then(r => r.data),
+    deleteCompanySmtp: (companyId: string) => client.delete(`/companies/${companyId}/smtp`).then(r => r.data),
+    testCompanySmtp: (companyId: string, data: { server?: SmtpServerIn | null; to?: string | null }) =>
+        client.post<{ ok: boolean; to: string; message: string }>(`/companies/${companyId}/smtp/test`, data).then(r => r.data),
+    getSystemOverview: () => client.get<SystemOverview>('/system/overview').then(r => r.data),
 
     // Global SMTP
-    getGlobalSmtp: () => client.get<SmtpConfig>('/smtp/global').then(r => r.data),
-    saveGlobalSmtp: (data: any) => client.put<SmtpConfig>('/smtp/global', data).then(r => r.data),
-    testGlobalSmtp: (data: any) => client.post<{ ok: boolean, message: string }>('/smtp/global/test', data).then(r => r.data),
+    getGlobalSmtp: () => client.get<SmtpServer>('/smtp/global').then(r => r.data),
+    saveGlobalSmtp: (data: SmtpServerIn) => client.put<SmtpServer>('/smtp/global', data).then(r => r.data),
+    testGlobalSmtp: (data: { server?: SmtpServerIn | null; to?: string | null }) =>
+        client.post<{ ok: boolean; to: string; message: string }>('/smtp/global/test', data).then(r => r.data),
 
     // Employees
     getEmployees: (companyId: string) =>
@@ -442,7 +509,7 @@ export const api = {
     importCompaniesExcel: async (file: File) => {
         const formData = new FormData();
         formData.append('file', file);
-        const response = await client.post<{ imported: number, skipped: number, message: string }>(
+        const response = await client.post<CompanyImportResult>(
             '/companies/import-excel',
             formData,
             { headers: { 'Content-Type': 'multipart/form-data' } }

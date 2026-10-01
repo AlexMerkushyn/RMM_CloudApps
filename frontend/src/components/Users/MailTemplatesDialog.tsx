@@ -5,20 +5,21 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import {
-    Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Paper,
+    Alert, Box, Button, Chip, CircularProgress, DialogActions, DialogContent, DialogTitle, IconButton, Paper,
     Tab, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { AttachFile as AttachIcon, DeleteOutline as DeleteIcon, RestartAlt as DefaultIcon, Send as SendIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api, type MailTemplate } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
+import { PanelOrDialog } from '../Admin/PanelOrDialog';
 
 const PLACEHOLDER_LABELS: Record<string, string> = {
     name: 'שם המשתמש המלא', username: 'שם משתמש', email: 'דוא"ל', password: 'סיסמה זמנית',
     portal_url: 'כתובת הפורטל', admin: 'מי שיצר / איפס',
 };
 
-export const MailTemplatesDialog: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
+export const MailTemplatesDialog: React.FC<{ open: boolean; onClose: () => void; inline?: boolean }> = ({ open, onClose, inline }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [templates, setTemplates] = useState<MailTemplate[]>([]);
     const [placeholders, setPlaceholders] = useState<string[]>([]);
@@ -79,7 +80,7 @@ export const MailTemplatesDialog: React.FC<{ open: boolean; onClose: () => void 
     const fill = (s: string) => s.replace(/\{(\w+)\}/g, (m, k) => (k in sample ? sample[k] : m));
 
     return (
-        <Dialog open={open} onClose={() => (!dirty || window.confirm('לסגור בלי לשמור?')) && onClose()} fullWidth maxWidth="lg" PaperProps={{ sx: { borderRadius: 3 } }}>
+        <PanelOrDialog inline={inline} open={open} onClose={() => (!dirty || window.confirm('לסגור בלי לשמור?')) && onClose()} fullWidth maxWidth="lg" PaperProps={{ sx: { borderRadius: 3 } }}>
             <DialogTitle sx={{ fontWeight: 700, pb: 0.5 }}>מיילים למשתמשים</DialogTitle>
             <Box sx={{ px: 3 }}>
                 <Typography variant="body2" color="text.secondary">
@@ -160,9 +161,9 @@ export const MailTemplatesDialog: React.FC<{ open: boolean; onClose: () => void 
                     </span>
                 </Tooltip>
                 <Box sx={{ flex: 1 }} />
-                <Button onClick={() => (!dirty || window.confirm('לסגור בלי לשמור?')) && onClose()}>סגירה</Button>
+                {!inline && <Button onClick={() => (!dirty || window.confirm('לסגור בלי לשמור?')) && onClose()}>סגירה</Button>}
                 <Button variant="contained" onClick={save} disabled={!t || !dirty || !!busy}>שמירה</Button>
             </DialogActions>
-        </Dialog>
+        </PanelOrDialog>
     );
 };

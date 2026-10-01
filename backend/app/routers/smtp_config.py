@@ -1,270 +1,199 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from app.db.session import get_db
-from app.models.smtp import SmtpConfig
-from app.models.company import Company
-from app.schemas.smtp import SmtpConfigCreate, SmtpConfigUpdate, SmtpConfigRead
-from app.core.security import encrypt_password
+"""
+Outgoing mail of the portal («ניהול» → «דואר יוצא», docs/PROJECT_STATE.md §5.8).
+
+/smtp/global       the system SMTP (company_id NULL) used by every service without its own SMTP
+/smtp/overview     system server + per-company ticket mail + where mail is sent from
+/companies/{id}/smtp  recipients of the company's ticket notifications, optionally its own server
+"""
+import re
+from typing import Optional
 from uuid import UUID
-from app.dependencies import get_current_user, check_permission
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import encrypt_password
+from app.db.session import get_db
+from app.dependencies import check_permission
+from app.models.company import Company
+from app.models.smtp import SmtpConfig
 from app.models.user import User
+from app.schemas.smtp import (CompanyMailIn, CompanyMailRow, MailOverview, MailUsage, SmtpServerIn, SmtpServerOut,
+                              SmtpTestIn)
+from app.services import system_mail
+from app.services.domain_email_service import send_html
 
 router = APIRouter(prefix="/companies", tags=["smtp"])
-
-@router.get("/{company_id}/smtp", response_model=SmtpConfigRead)
-async def get_company_smtp(
-    company_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    _user: User = Depends(check_permission("system.smtp", "read")),
-):
-    # Verify company exists
-    if not await db.get(Company, company_id):
-        raise HTTPException(status_code=404, detail="Company not found")
-
-    result = await db.execute(select(SmtpConfig).where(SmtpConfig.company_id == company_id))
-    smtp_config = result.scalars().first()
-    
-    if not smtp_config:
-        raise HTTPException(status_code=404, detail="SMTP Config not set for this company")
-    
-    return SmtpConfigRead(
-        host=smtp_config.host,
-        port=smtp_config.port,
-        username=smtp_config.username,
-        use_tls=smtp_config.use_tls,
-        sender_email=smtp_config.sender_email,
-        recipients=smtp_config.recipients,
-        is_password_set=True,
-        id=smtp_config.id,
-        company_id=smtp_config.company_id
-    )
-
-@router.put("/{company_id}/smtp", response_model=SmtpConfigRead)
-async def upsert_company_smtp(
-    company_id: UUID, 
-    config_in: SmtpConfigCreate | SmtpConfigUpdate, 
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(check_permission("system.smtp", "write"))
-):
-    # Verify company exists
-    if not await db.get(Company, company_id):
-        raise HTTPException(status_code=404, detail="Company not found")
-
-    result = await db.execute(select(SmtpConfig).where(SmtpConfig.company_id == company_id))
-    smtp_config = result.scalars().first()
-
-    if not smtp_config:
-        # Create new
-        if isinstance(config_in, SmtpConfigUpdate):
-             raise HTTPException(status_code=400, detail="Cannot update non-existent config. Use Create schema.")
-        
-        smtp_config = SmtpConfig(
-            company_id=company_id,
-            host=config_in.host,
-            port=config_in.port,
-            username=config_in.username,
-            password_enc=encrypt_password(config_in.password),
-            use_tls=config_in.use_tls,
-            sender_email=config_in.sender_email,
-            recipients=config_in.recipients
-        )
-        db.add(smtp_config)
-    else:
-        # Update existing
-        update_data = config_in.model_dump(exclude_unset=True)
-        if 'password' in update_data and update_data['password']:
-            smtp_config.password_enc = encrypt_password(update_data['password'])
-        
-        for field in ['host', 'port', 'username', 'use_tls', 'verify_certs', 'sender_email', 'recipients']:
-            if field in update_data:
-                setattr(smtp_config, field, update_data[field])
-
-    await db.commit()
-    await db.refresh(smtp_config)
-    
-    return SmtpConfigRead(
-        host=smtp_config.host,
-        port=smtp_config.port,
-        username=smtp_config.username,
-        use_tls=smtp_config.use_tls,
-        sender_email=smtp_config.sender_email,
-        recipients=smtp_config.recipients,
-        is_password_set=True,
-        id=smtp_config.id,
-        company_id=smtp_config.company_id
-    )
-
-@router.post("/{company_id}/smtp/test")
-async def test_smtp(
-    company_id: UUID, 
-    config_in: SmtpConfigUpdate, 
-    db: AsyncSession = Depends(get_db),
-    _user: User = Depends(check_permission("system.smtp", "write")),
-):
-    from app.services.email_service import EmailService
-
-    # Fetch existing config if any
-    result = await db.execute(select(SmtpConfig).where(SmtpConfig.company_id == company_id))
-    db_config = result.scalars().first()
-    
-    if not db_config and not config_in.password:
-         raise HTTPException(status_code=400, detail="Must provide full config including password for initial test")
-
-    # Prepare temp config logic
-    # We will use db_config as base, and override with config_in fields provided
-    temp_config = SmtpConfig(
-        host=config_in.host or (db_config.host if db_config else None),
-        port=config_in.port or (db_config.port if db_config else None),
-        username=config_in.username or (db_config.username if db_config else None),
-        use_tls=config_in.use_tls if config_in.use_tls is not None else (db_config.use_tls if db_config else True),
-        verify_certs=config_in.verify_certs if config_in.verify_certs is not None else (db_config.verify_certs if db_config else True),
-        sender_email=config_in.sender_email or (db_config.sender_email if db_config else None),
-        recipients=config_in.recipients or (db_config.recipients if db_config else None),
-        password_enc=db_config.password_enc if db_config else "dummy" # Will be ignored if plain_password passed
-    )
-
-    if not temp_config.host or not temp_config.username:
-         raise HTTPException(status_code=400, detail="Missing required SMTP fields (host, username)")
-
-    plain_pass = config_in.password
-    # If no plain pass provided, check if we have one in DB
-    if not plain_pass and db_config:
-        # EmailService will decrypt db_config.password_enc
-        pass
-    elif not plain_pass and not db_config:
-        raise HTTPException(status_code=400, detail="Password required")
-
-    try:
-        EmailService.send_email(
-            temp_config, 
-            "SMTP Test Connection", 
-            "Success! Your SMTP connection is configured correctly.", 
-            plain_password=plain_pass
-        )
-        return {"ok": True, "message": "Test email sent successfully"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Connection failed: {str(e)}")
-
-# Global Router
 global_router = APIRouter(prefix="/smtp", tags=["smtp"])
 
-@global_router.get("/global", response_model=SmtpConfigRead)
-async def get_global_smtp(
-    db: AsyncSession = Depends(get_db),
-    _user: User = Depends(check_permission("system.smtp", "read")),
-):
-    result = await db.execute(select(SmtpConfig).where(SmtpConfig.company_id == None))
-    smtp_config = result.scalars().first()
-    
-    if not smtp_config:
-        # The UI falls back to an empty form on 404 (an empty placeholder failed EmailStr validation -> 500)
-        raise HTTPException(status_code=404, detail="Global SMTP config not set")
-    
-    return SmtpConfigRead(
-        host=smtp_config.host,
-        port=smtp_config.port,
-        username=smtp_config.username,
-        use_tls=smtp_config.use_tls,
-        sender_email=smtp_config.sender_email,
-        recipients=smtp_config.recipients,
-        is_password_set=True,
-        id=smtp_config.id,
-        company_id=None
-    )
+_EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")
 
-@global_router.put("/global", response_model=SmtpConfigRead)
-async def upsert_global_smtp(
-    config_in: SmtpConfigCreate | SmtpConfigUpdate, 
-    db: AsyncSession = Depends(get_db),
-    _user: User = Depends(check_permission("system.smtp", "write")),
-):
-    result = await db.execute(select(SmtpConfig).where(SmtpConfig.company_id == None))
-    smtp_config = result.scalars().first()
 
-    if not smtp_config:
-        # Create new
-        if isinstance(config_in, SmtpConfigUpdate):
-             # For global, we allow update schema to create if not exists for usability
-             pass
-        
-        smtp_config = SmtpConfig(
-            company_id=None,
-            host=config_in.host,
-            port=config_in.port,
-            username=config_in.username,
-            password_enc=encrypt_password(config_in.password or "dummy"), # Handle empty if not provided better?
-            use_tls=config_in.use_tls,
-            sender_email=config_in.sender_email,
-            recipients=config_in.recipients
-        )
-        if config_in.password:
-             smtp_config.password_enc = encrypt_password(config_in.password)
-        db.add(smtp_config)
-    else:
-        # Update existing
-        update_data = config_in.model_dump(exclude_unset=True)
-        if 'password' in update_data and update_data['password']:
-            smtp_config.password_enc = encrypt_password(update_data['password'])
-        
-        for field in ['host', 'port', 'username', 'use_tls', 'verify_certs', 'sender_email', 'recipients']:
-            if field in update_data:
-                setattr(smtp_config, field, update_data[field])
+def _out(cfg: Optional[SmtpConfig]) -> SmtpServerOut:
+    if not cfg:
+        return SmtpServerOut(configured=False)
+    return SmtpServerOut(
+        configured=system_mail.is_server(cfg), id=cfg.id, company_id=cfg.company_id, host=cfg.host, port=cfg.port,
+        security=system_mail.security_of(cfg) if cfg.host else "starttls", username=cfg.username,
+        is_password_set=bool(cfg.password_enc), verify_certs=cfg.verify_certs is not False,
+        sender_email=cfg.sender_email, sender_name=cfg.sender_name, recipients=cfg.recipients,
+        own_server=bool(cfg.company_id and system_mail.is_server(cfg)))
 
+
+def _recipients(text: Optional[str]) -> Optional[str]:
+    items = system_mail.split_recipients(text)
+    bad = [r for r in items if not _EMAIL_RE.match(r)]
+    if bad:
+        raise HTTPException(status_code=422, detail=f"כתובת נמען לא תקינה: {', '.join(bad)}")
+    return ", ".join(items) or None
+
+
+def _apply_server(cfg: SmtpConfig, s: SmtpServerIn) -> None:
+    cfg.host = s.host.strip()
+    cfg.port = s.port
+    cfg.security = s.security
+    cfg.use_tls = s.security == "starttls"
+    cfg.username = (s.username or "").strip() or None
+    if s.clear_password or not cfg.username:
+        cfg.password_enc = None
+    elif s.password:
+        cfg.password_enc = encrypt_password(s.password)
+    cfg.verify_certs = s.verify_certs
+    cfg.sender_email = str(s.sender_email)
+    cfg.sender_name = (s.sender_name or "").strip() or None
+
+
+def _clear_server(cfg: SmtpConfig) -> None:
+    for f in ("host", "port", "username", "password_enc", "sender_email", "sender_name", "security"):
+        setattr(cfg, f, None)
+
+
+def _test_params(stored: Optional[SmtpConfig], s: Optional[SmtpServerIn]):
+    if s is None:
+        if not system_mail.is_server(stored):
+            raise HTTPException(status_code=400, detail="אין שרת שמור לבדיקה — מלאו את הפרטים")
+        return system_mail.params_from(stored)
+    tmp = SmtpConfig()
+    tmp.password_enc = stored.password_enc if stored else None
+    _apply_server(tmp, s)
+    password = s.password or None
+    if password is None and tmp.password_enc:
+        return system_mail.params_from(tmp)
+    return system_mail.params_from(tmp, password=password or "")
+
+
+async def _send_test(params, to: str, title: str) -> dict:
+    html = ('<div dir="rtl" style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.7">'
+            f"<p>זהו מייל בדיקה מפורטל השירות ({title}).</p>"
+            f"<p>שרת: <span dir=\"ltr\">{params.host}:{params.port}</span>, אבטחה: {params.security or ''}</p>"
+            "<p>אם הוא הגיע — ההגדרות תקינות.</p></div>")
+    ok, err = await send_html(params, [to], f"בדיקת דואר יוצא — {title}", html)
+    if not ok:
+        raise HTTPException(status_code=400, detail=f"השליחה נכשלה: {err}")
+    return {"ok": True, "to": to, "message": f"מייל בדיקה נשלח אל {to}"}
+
+
+def _target(body: SmtpTestIn, user: User) -> str:
+    to = str(body.to) if body.to else (user.email or "")
+    if not to:
+        raise HTTPException(status_code=400, detail="אין כתובת לשליחת הבדיקה")
+    return to
+
+
+# ---------- system server ----------
+
+@global_router.get("/global", response_model=SmtpServerOut)
+async def get_global_smtp(db: AsyncSession = Depends(get_db), _user: User = Depends(check_permission("system.smtp", "read"))):
+    return _out(await system_mail.system_config(db))
+
+
+@global_router.put("/global", response_model=SmtpServerOut)
+async def upsert_global_smtp(body: SmtpServerIn, db: AsyncSession = Depends(get_db),
+                             _user: User = Depends(check_permission("system.smtp", "write"))):
+    cfg = await system_mail.system_config(db)
+    if not cfg:
+        cfg = SmtpConfig(company_id=None)
+        db.add(cfg)
+    _apply_server(cfg, body)
+    cfg.recipients = _recipients(body.recipients)
     await db.commit()
-    await db.refresh(smtp_config)
-    
-    return SmtpConfigRead(
-        host=smtp_config.host,
-        port=smtp_config.port,
-        username=smtp_config.username,
-        use_tls=smtp_config.use_tls,
-        sender_email=smtp_config.sender_email,
-        recipients=smtp_config.recipients,
-        is_password_set=True,
-        id=smtp_config.id,
-        company_id=None
-    )
+    await db.refresh(cfg)
+    return _out(cfg)
+
 
 @global_router.post("/global/test")
-async def test_global_smtp(
-    config_in: SmtpConfigUpdate, 
-    db: AsyncSession = Depends(get_db),
-    _user: User = Depends(check_permission("system.smtp", "write")),
-):
-    from app.services.email_service import EmailService
+async def test_global_smtp(body: SmtpTestIn, db: AsyncSession = Depends(get_db),
+                           user: User = Depends(check_permission("system.smtp", "write"))):
+    params = _test_params(await system_mail.system_config(db), body.server)
+    return await _send_test(params, _target(body, user), "שרת המערכת")
 
-    result = await db.execute(select(SmtpConfig).where(SmtpConfig.company_id == None))
-    db_config = result.scalars().first()
-    
-    if not db_config and not config_in.password:
-         raise HTTPException(status_code=400, detail="Must provide full config including password for initial test")
 
-    temp_config = SmtpConfig(
-        host=config_in.host or (db_config.host if db_config else None),
-        port=config_in.port or (db_config.port if db_config else None),
-        username=config_in.username or (db_config.username if db_config else None),
-        use_tls=config_in.use_tls if config_in.use_tls is not None else (db_config.use_tls if db_config else True),
-        verify_certs=config_in.verify_certs if config_in.verify_certs is not None else (db_config.verify_certs if db_config else True),
-        sender_email=config_in.sender_email or (db_config.sender_email if db_config else None),
-        recipients=config_in.recipients or (db_config.recipients if db_config else None),
-        password_enc=db_config.password_enc if db_config else "dummy"
-    )
+@global_router.get("/overview", response_model=MailOverview)
+async def mail_overview(db: AsyncSession = Depends(get_db), _user: User = Depends(check_permission("system.smtp", "read"))):
+    rows = (await db.execute(select(SmtpConfig, Company.name).join(Company, Company.id == SmtpConfig.company_id)
+                             .order_by(Company.name))).all()
+    companies = [CompanyMailRow(company_id=c.company_id, company_name=name, recipients=c.recipients,
+                                own_server=system_mail.is_server(c), host=c.host) for c, name in rows]
+    return MailOverview(system=_out(await system_mail.system_config(db)), companies=companies,
+                        usage=[MailUsage(**u) for u in system_mail.USAGE])
 
-    if not temp_config.host or not temp_config.username:
-         raise HTTPException(status_code=400, detail="Missing required SMTP fields")
 
-    plain_pass = config_in.password
-    if not plain_pass and not db_config:
-        raise HTTPException(status_code=400, detail="Password required")
+# ---------- per company: ticket notifications ----------
 
-    try:
-        EmailService.send_email(
-            temp_config, 
-            "Global SMTP Test", 
-            "Success! Global SMTP connection is configured correctly.", 
-            plain_password=plain_pass
-        )
-        return {"ok": True, "message": "Test email sent successfully"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Connection failed: {str(e)}")
+async def _company(db: AsyncSession, company_id: UUID) -> Company:
+    company = await db.get(Company, company_id)
+    if not company:
+        raise HTTPException(status_code=404, detail="החברה לא נמצאה")
+    return company
+
+
+@router.get("/{company_id}/smtp", response_model=SmtpServerOut)
+async def get_company_smtp(company_id: UUID, db: AsyncSession = Depends(get_db),
+                           _user: User = Depends(check_permission("system.smtp", "read"))):
+    await _company(db, company_id)
+    out = _out(await system_mail.company_config(db, company_id))
+    out.company_id = company_id
+    return out
+
+
+@router.put("/{company_id}/smtp", response_model=SmtpServerOut)
+async def upsert_company_smtp(company_id: UUID, body: CompanyMailIn, db: AsyncSession = Depends(get_db),
+                              _user: User = Depends(check_permission("system.smtp", "write"))):
+    await _company(db, company_id)
+    if body.own_server and not body.server:
+        raise HTTPException(status_code=422, detail="חסרים פרטי השרת של החברה")
+    cfg = await system_mail.company_config(db, company_id)
+    if not cfg:
+        cfg = SmtpConfig(company_id=company_id)
+        db.add(cfg)
+    cfg.recipients = _recipients(body.recipients)
+    if body.own_server:
+        _apply_server(cfg, body.server)
+    else:
+        _clear_server(cfg)
+    await db.commit()
+    await db.refresh(cfg)
+    return _out(cfg)
+
+
+@router.delete("/{company_id}/smtp")
+async def delete_company_smtp(company_id: UUID, db: AsyncSession = Depends(get_db),
+                              _user: User = Depends(check_permission("system.smtp", "write"))):
+    cfg = await system_mail.company_config(db, company_id)
+    if cfg:
+        await db.delete(cfg)
+        await db.commit()
+    return {"ok": True}
+
+
+@router.post("/{company_id}/smtp/test")
+async def test_company_smtp(company_id: UUID, body: SmtpTestIn, db: AsyncSession = Depends(get_db),
+                            user: User = Depends(check_permission("system.smtp", "write"))):
+    company = await _company(db, company_id)
+    stored = await system_mail.company_config(db, company_id)
+    if body.server is None and not system_mail.is_server(stored):
+        params = _test_params(await system_mail.system_config(db), None)
+    else:
+        params = _test_params(stored, body.server)
+    return await _send_test(params, _target(body, user), company.name)

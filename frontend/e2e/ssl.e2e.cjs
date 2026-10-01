@@ -1,5 +1,5 @@
 /*
- * End-to-end test of the portal SSL page (/ssl, Creator).
+ * End-to-end test of the portal SSL page («ניהול» → /admin/ssl, Creator).
  *
  *   E2E_TOKEN=<JWT of a Creator user> E2E_BASE=http://127.0.0.1 E2E_API=http://127.0.0.1:8000 node e2e/ssl.e2e.cjs
  * With E2E_APPLY=1 it really changes nginx on this host: turns HTTPS on with a temporary self-signed certificate
@@ -34,7 +34,7 @@ const NAME = 'ZZ-E2E self-signed';
     const shot = async n => SHOTS && page.screenshot({ path: `${SHOTS}/${n}.png`, fullPage: true });
     const before = (await api('GET', '/tls/status')).body?.settings;
     try {
-        await page.goto(`${BASE}/ssl`);
+        await page.goto(`${BASE}/admin/ssl`);
         await page.getByText('תעודת SSL של הפורטל', { exact: true }).first().waitFor({ timeout: 20000 });
         check('page opens', true);
         await shot('01-page');

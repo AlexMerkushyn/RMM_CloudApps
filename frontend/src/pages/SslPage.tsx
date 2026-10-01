@@ -58,7 +58,8 @@ async function httpsReachable(base: string): Promise<boolean> {
 }
 
 /** Creator: SSL of the portal's own site — certificates (Let's Encrypt, upload, self-signed), HTTPS settings, history. */
-export default function SslPage() {
+/** «ניהול» → «תעודת SSL» (Creator only); `embedded` = inside the admin page (no own padding / big title). */
+export default function SslPage({ embedded = false }: { embedded?: boolean }) {
     const { enqueueSnackbar } = useSnackbar();
     const [status, setStatus] = useState<TlsStatus | null>(null);
     const [certs, setCerts] = useState<TlsCertificate[]>([]);
@@ -132,9 +133,9 @@ export default function SslPage() {
             }
             const r = await api.applyTlsSettings(payload);
             enqueueSnackbar('ההגדרות הוחלו על האתר', { variant: 'success' });
-            const target = form.https && form.redirect ? `${base}/ssl`
-                : !form.https && window.location.protocol === 'https:' ? `http://${window.location.hostname}/ssl` : null;
-            if (r.pending_confirm && target && !window.location.href.startsWith(target.replace('/ssl', ''))) {
+            const target = form.https && form.redirect ? `${base}/admin/ssl`
+                : !form.https && window.location.protocol === 'https:' ? `http://${window.location.hostname}/admin/ssl` : null;
+            if (r.pending_confirm && target && !window.location.href.startsWith(target.replace('/admin/ssl', ''))) {
                 enqueueSnackbar(`עובר ל-${target}. אם הדף לא נטען — ההגדרות הקודמות יחזרו אוטומטית תוך ${Math.round((r.confirm_seconds || 180) / 60)} דקות.`, { variant: 'info' });
                 window.setTimeout(() => window.location.assign(target), 1500);
                 return;
@@ -165,10 +166,10 @@ export default function SslPage() {
     const live = status.live;
 
     return (
-        <Box sx={{ p: { xs: 1.5, md: 3 } }}>
+        <Box sx={embedded ? undefined : { p: { xs: 1.5, md: 3 } }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 2, flexWrap: 'wrap' }}>
                 {status.settings.https ? <LockIcon color="success" fontSize="large" /> : <LockOpenIcon color="warning" fontSize="large" />}
-                <Typography variant="h4" fontWeight={600} sx={{ flexGrow: 1 }}>תעודת SSL של הפורטל</Typography>
+                <Typography variant={embedded ? 'h5' : 'h4'} fontWeight={600} sx={{ flexGrow: 1 }}>תעודת SSL של הפורטל</Typography>
                 <Button startIcon={<RefreshIcon />} onClick={load}>רענן</Button>
             </Box>
 

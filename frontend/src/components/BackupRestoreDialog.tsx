@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-    Dialog, DialogTitle, DialogContent, DialogActions, Button,
+    DialogTitle, DialogContent, DialogActions, Button,
     TextField, Typography, Box, CircularProgress,
     Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper,
     IconButton, Divider, Alert, Tooltip
@@ -17,8 +17,9 @@ import { api } from '../api/client';
 import { FolderBrowserDialog } from './FolderBrowserDialog';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from './PermissionGuard';
+import { PanelOrDialog } from './Admin/PanelOrDialog';
 
-export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose: () => void }) => {
+export const BackupRestoreDialog = ({ open, onClose, inline }: { open: boolean, onClose: () => void, inline?: boolean }) => {
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
     // Restore replaces the whole database and the directory decides where the server writes: Creator only
@@ -164,7 +165,7 @@ export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose:
     };
 
     return (
-        <Dialog open={open} onClose={activeTaskId ? undefined : onClose} maxWidth="md" fullWidth dir="rtl">
+        <PanelOrDialog inline={inline} open={open} onClose={activeTaskId ? undefined : onClose} maxWidth="md" fullWidth dir="rtl">
             <DialogTitle>גיבוי ושחזור נתונים</DialogTitle>
             <DialogContent>
                 <Box mb={4} mt={2}>
@@ -326,9 +327,11 @@ export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose:
                 </Box>
 
             </DialogContent>
-            <DialogActions>
-                <Button onClick={onClose} disabled={!!activeTaskId}>סגור</Button>
-            </DialogActions>
+            {!inline && (
+                <DialogActions>
+                    <Button onClick={onClose} disabled={!!activeTaskId}>סגור</Button>
+                </DialogActions>
+            )}
 
             <FolderBrowserDialog
                 open={folderBrowserOpen}
@@ -336,6 +339,6 @@ export const BackupRestoreDialog = ({ open, onClose }: { open: boolean, onClose:
                 onSelect={(path) => setBackupPath(path)}
                 initialPath={backupPath}
             />
-        </Dialog>
+        </PanelOrDialog>
     );
 };

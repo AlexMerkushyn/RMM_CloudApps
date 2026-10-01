@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { 
-    Dialog, DialogTitle, DialogContent, DialogActions, 
+    DialogTitle, DialogContent, DialogActions, 
     Button, Checkbox, FormControlLabel, List, ListItem, 
     ListItemText, Collapse, IconButton, Typography, Box
 } from '@mui/material';
@@ -9,13 +9,15 @@ import ExpandMore from '@mui/icons-material/ExpandMore';
 import { api } from '../api/client';
 import { useSettings, ModuleSettings } from '../contexts/SettingsContext';
 import { useSnackbar } from 'notistack';
+import { PanelOrDialog } from './Admin/PanelOrDialog';
 
 interface Props {
     open: boolean;
     onClose: () => void;
+    inline?: boolean;   // a card on «ניהול» → «מודולים»
 }
 
-export const ModuleManagementModal: React.FC<Props> = ({ open, onClose }) => {
+export const ModuleManagementModal: React.FC<Props> = ({ open, onClose, inline }) => {
     const { settings, refreshSettings } = useSettings();
     const { enqueueSnackbar } = useSnackbar();
     const [localSettings, setLocalSettings] = useState<ModuleSettings | null>(null);
@@ -33,7 +35,7 @@ export const ModuleManagementModal: React.FC<Props> = ({ open, onClose }) => {
             await api.updateModules(localSettings);
             await refreshSettings();
             enqueueSnackbar('הגדרות המודולים עודכנו בהצלחה', { variant: 'success' });
-            onClose();
+            if (!inline) onClose();
         } catch (e) {
             enqueueSnackbar('שגיאה בעדכון הגדרות המודולים', { variant: 'error' });
         }
@@ -75,7 +77,7 @@ export const ModuleManagementModal: React.FC<Props> = ({ open, onClose }) => {
     if (!localSettings) return null;
 
     return (
-        <Dialog open={open} onClose={onClose} fullWidth maxWidth="xs">
+        <PanelOrDialog inline={inline} open={open} onClose={onClose} fullWidth maxWidth="xs">
             <DialogTitle sx={{ fontWeight: 'bold' }}>ניהול מודולים</DialogTitle>
             <DialogContent dividers>
                 <Typography variant="body2" color="textSecondary" mb={2}>
@@ -213,9 +215,11 @@ export const ModuleManagementModal: React.FC<Props> = ({ open, onClose }) => {
                 </List>
             </DialogContent>
             <DialogActions>
-                <Button onClick={onClose} color="inherit">ביטול</Button>
+                {inline
+                    ? <Button onClick={() => settings && setLocalSettings(JSON.parse(JSON.stringify(settings)))} color="inherit">ביטול שינויים</Button>
+                    : <Button onClick={onClose} color="inherit">ביטול</Button>}
                 <Button onClick={handleSave} variant="contained" color="primary">שמור שינויים</Button>
             </DialogActions>
-        </Dialog>
+        </PanelOrDialog>
     );
 };

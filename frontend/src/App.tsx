@@ -3,11 +3,10 @@ import './App.css';
 import './styles/animations.css';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Box, ThemeProvider } from '@mui/material';
 import { SnackbarProvider } from 'notistack';
-import { CompaniesPage } from './pages/CompaniesPage';
-import { SmtpSettingsPage } from './pages/SmtpSettingsPage';
+import AdminPage from './pages/AdminPage';
 import { FormBuilderPage } from './pages/FormBuilderPage';
 import { EmployeesPage } from './pages/EmployeesPage';
 import { UsersPage } from './pages/UsersPage';
@@ -18,7 +17,6 @@ import DomainsPage from './pages/DomainsPage';
 import DomainDetailPage from './pages/DomainDetailPage';
 import FeedbackPage from './pages/FeedbackPage';
 import DuoCallbackPage from './pages/DuoCallbackPage';
-import SslPage from './pages/SslPage';
 import Mail2PriorityPage from './pages/Mail2PriorityPage';
 import FeedbackButton from './components/Feedback/FeedbackButton';
 import { InternalKmsPage } from './pages/InternalKmsPage';
@@ -68,9 +66,13 @@ function App() {
                       <Route path="/new-ticket" element={<RequireAuth permission="tickets.submit" module="open_ticket"><TicketSubmissionPage /></RequireAuth>} />
 
                       {/* Management */}
-                      <Route path="/companies" element={<RequireAuth permission={MANAGEMENT_KEYS}><CompaniesPage /></RequireAuth>} />
-                      <Route path="/global-smtp" element={<RequireAuth permission="system.smtp"><SmtpSettingsPage /></RequireAuth>} />
-                      <Route path="/companies/:id/smtp" element={<RequireAuth permission="system.smtp"><SmtpSettingsPage /></RequireAuth>} />
+                      {/* «ניהול» — every administrative setting of the portal (docs/ADMIN_MODULE.md); old addresses redirect */}
+                      <Route path="/admin" element={<RequireAuth permission={MANAGEMENT_KEYS}><AdminPage /></RequireAuth>} />
+                      <Route path="/admin/:section" element={<RequireAuth permission={MANAGEMENT_KEYS}><AdminPage /></RequireAuth>} />
+                      <Route path="/companies" element={<Navigate to="/admin/companies" replace />} />
+                      <Route path="/global-smtp" element={<Navigate to="/admin/mail" replace />} />
+                      <Route path="/companies/:id/smtp" element={<Navigate to="/admin/mail" replace />} />
+                      <Route path="/ssl" element={<Navigate to="/admin/ssl" replace />} />
                       <Route path="/companies/:id/form" element={<RequireAuth permission="tickets.forms" level="write"><FormBuilderPage /></RequireAuth>} />
                       <Route path="/companies/:id/employees" element={<RequireAuth permission="portfolio.employees" module="employees"><EmployeesPage /></RequireAuth>} />
                       <Route path="/users" element={<RequireAuth permission={['users', 'users.groups', 'users.audit']}><UsersPage /></RequireAuth>} />
@@ -89,7 +91,6 @@ function App() {
                       {/* KMS personal zone is open to every user; the general zone checks kms.general inside */}
                       <Route path="/internal-kms" element={<RequireAuth module="internal_kms"><InternalKmsPage /></RequireAuth>} />
                       <Route path="/feedback" element={<RequireAuth superuser><FeedbackPage /></RequireAuth>} />
-                      <Route path="/ssl" element={<RequireAuth superuser><SslPage /></RequireAuth>} />
                     </Routes>
                   </Box>
                 </Box>

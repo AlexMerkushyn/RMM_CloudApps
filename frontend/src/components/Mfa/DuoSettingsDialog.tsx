@@ -1,15 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import {
-    Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem,
+    Alert, Box, Button, CircularProgress, DialogActions, DialogContent, DialogTitle, FormControlLabel, MenuItem,
     Switch, TextField, Typography,
 } from '@mui/material';
+import { PanelOrDialog } from '../Admin/PanelOrDialog';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { DuoSettings, DuoSettingsUpdate } from '../../types/mfa';
 import { apiErrorText } from '../../utils/passwords';
 
 /** Creator: Duo Web SDK application (Client ID / Secret / API hostname), portal URL for the redirect, test. */
-export default function DuoSettingsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export default function DuoSettingsDialog({ open, onClose, inline }: { open: boolean; onClose: () => void; inline?: boolean }) {
     const { enqueueSnackbar } = useSnackbar();
     const [current, setCurrent] = useState<DuoSettings | null>(null);
     const [form, setForm] = useState<DuoSettingsUpdate | null>(null);
@@ -57,7 +58,7 @@ export default function DuoSettingsDialog({ open, onClose }: { open: boolean; on
     const set = <K extends keyof DuoSettingsUpdate>(k: K, v: DuoSettingsUpdate[K]) => form && setForm({ ...form, [k]: v });
 
     return (
-        <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
+        <PanelOrDialog inline={inline} open={open} onClose={onClose} maxWidth="sm" fullWidth>
             <DialogTitle>אימות דו-שלבי — Cisco Duo</DialogTitle>
             <DialogContent>
                 {!form || !current ? <CircularProgress /> : (
@@ -97,9 +98,9 @@ export default function DuoSettingsDialog({ open, onClose }: { open: boolean; on
             <DialogActions>
                 <Button onClick={runTest} disabled={testing || !form} startIcon={testing ? <CircularProgress size={16} /> : undefined}>שמור ובדוק חיבור</Button>
                 <Box sx={{ flexGrow: 1 }} />
-                <Button onClick={onClose}>סגור</Button>
-                <Button variant="contained" onClick={async () => { if (await save()) { enqueueSnackbar('נשמר', { variant: 'success' }); onClose(); } }}>שמור</Button>
+                {!inline && <Button onClick={onClose}>סגור</Button>}
+                <Button variant="contained" onClick={async () => { if (await save()) { enqueueSnackbar('נשמר', { variant: 'success' }); if (!inline) onClose(); } }}>שמור</Button>
             </DialogActions>
-        </Dialog>
+        </PanelOrDialog>
     );
 }

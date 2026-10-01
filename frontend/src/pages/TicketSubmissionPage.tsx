@@ -19,7 +19,7 @@ export const TicketSubmissionPage = () => {
             return;
         }
         api.getCompanies().then(companies => {
-            const filtered = companies.filter(c => c.name.toLowerCase().includes(inputValue.toLowerCase()));
+            const filtered = companies.filter(c => c.is_active !== false && c.name.toLowerCase().includes(inputValue.toLowerCase()));
             callback(filtered);
         });
     };

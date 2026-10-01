@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from app.dependencies import check_permission, client_ip, get_current_user
+from app.dependencies import check_any_permission, check_permission, client_ip, get_current_user
 from app.models.user import User
 from app.routers.backup import get_or_create_settings
 from app.utils.audit_logger import log_audit_event
@@ -55,3 +55,67 @@ async def update_modules(
         status=200, ip_address=client_ip(request), details={"before": before, "after": body.model_dump()},
     )
     return body
+
+
+# ---------- «ניהול» → «סקירה» ----------
+
+MANAGEMENT_KEYS = ["companies", "tickets.forms", "system.smtp", "system.modules", "system.backup"]
+
+
+def _last_backup(path: str):
+    import os
+    from datetime import datetime
+    try:
+        files = [os.path.join(path, f) for f in os.listdir(path) if f.endswith(".dump")]
+    except OSError:
+        return None
+    if not files:
+        return None
+    newest = max(files, key=os.path.getmtime)
+    return {"filename": os.path.basename(newest), "created_at": datetime.fromtimestamp(os.path.getmtime(newest)).isoformat(),
+            "size": os.path.getsize(newest)}
+
+
+@router.get("/overview")
+async def overview(db: AsyncSession = Depends(get_db), user: User = Depends(check_any_permission(MANAGEMENT_KEYS, "read"))):
+    """State of the portal's administrative settings for the «סקירה» page (no secrets)."""
+    import asyncio
+    from sqlalchemy import func, select
+    from app.core.config import settings as app_settings
+    from app.dependencies import is_superuser
+    from app.models.company import Company
+    from app.models.tls import TlsCertificate
+    from app.models.user import User as UserModel
+    from app.services import system_mail
+    s = await get_or_create_settings(db)
+    companies = (await db.execute(select(func.count()).select_from(Company))).scalar() or 0
+    inactive = (await db.execute(select(func.count()).select_from(Company).where(Company.is_active.is_(False)))).scalar() or 0
+    users = (await db.execute(select(func.count()).select_from(UserModel).where(UserModel.is_active.isnot(False)))).scalar() or 0
+    mfa = (await db.execute(select(func.count()).select_from(UserModel).where(UserModel.mfa_enabled.is_(True)))).scalar() or 0
+    smtp = await system_mail.system_config(db)
+    cert = await db.get(TlsCertificate, s.tls_active_cert_id) if s.tls_active_cert_id else None
+
+    def redis_ok():
+        import redis
+        try:
+            return bool(redis.from_url(app_settings.REDIS_URL, socket_timeout=3).ping())
+        except Exception:
+            return False
+
+    from app.main import app as fastapi_app
+    return {
+        "version": fastapi_app.version,
+        "portal_url": s.portal_url,
+        "companies": {"total": companies, "inactive": inactive},
+        "users": {"active": users, "mfa": mfa},
+        "smtp": {"configured": system_mail.is_server(smtp), "host": smtp.host if smtp else None,
+                 "sender": smtp.sender_email if smtp else None},
+        "backup": {"auto": bool(s.auto_backup_enabled), "day": s.auto_backup_day, "hour": s.auto_backup_hour,
+                   "last": await asyncio.to_thread(_last_backup, s.backup_path or "data/backups")},
+        "tls": {"https": bool(s.tls_https), "not_after": cert.not_after.isoformat() if cert and cert.not_after else None,
+                "domains": cert.domains if cert else None},
+        "duo": {"enabled": bool(s.duo_enabled)},
+        "redis": await asyncio.to_thread(redis_ok),
+        "modules": s.module_settings or {},
+        "is_superuser": is_superuser(user),
+    }
