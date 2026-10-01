@@ -55,7 +55,7 @@ MESSAGES: dict[str, tuple[str, str, bool, str]] = {
                 "לצפייה בקריאה ולהמשך ההתכתבות: {portal_url}\n{credentials}\n"
                 "המשך הטיפול יתבצע רק במערכת הקריאות — הודעות נוספות בוואטסאפ לא יצורפו לקריאה זו.\n"
                 "{over_limit_note}\n{new_ticket_hint}"),
-    "credentials": ("פרטי כניסה לפורטל", "חלק מהודעת ההצלחה; נלקח מ-Priority (הסיסמה לא נשמרת ולא מוצגת ביומן)", True,
+    "credentials": ("פרטי כניסה לפורטל", "חלק מהודעת ההצלחה; מאנשי הקשר של הלקוח ב-Priority («סיסמה לאתר»), הסיסמה לא נשמרת ולא מוצגת ביומן", True,
                     "שם משתמש: {portal_user}\nסיסמה: {portal_password}"),
     "credentials_missing": ("אין פרטי כניסה", "חלק מהודעת ההצלחה כש-Priority לא החזיר פרטי כניסה", False,
                             "לקבלת פרטי כניסה לפורטל פנו לצוות התמיכה."),
@@ -75,7 +75,11 @@ MESSAGES: dict[str, tuple[str, str, bool, str]] = {
               "אירעה תקלה בטיפול בפנייה. הפנייה נשמרה לבדיקה של צוות התמיכה."),
 }
 
-TICKET_HEADER = ("פנייה מוואטסאפ ({ref})\nשם: {name}\nטלפון: {phone}\nדוא\"ל: {email}\nחברה: {company}")
+TICKET_HEADER = ""     # the entry line already has the contact name and the time (format_ticket_entry)
+# defaults of earlier versions: a saved flow still holding one of them gets the current default
+OLD_DEFAULTS = {
+    ("ticket", "header"): ["פנייה מוואטסאפ ({ref})\nשם: {name}\nטלפון: {phone}\nדוא\"ל: {email}\nחברה: {company}"],
+}
 
 DEFAULT_FLOW: dict[str, Any] = {
     "start": {"mode": "keywords", "keywords": ["קריאה חדשה"], "include_first_message": False},
@@ -88,7 +92,7 @@ DEFAULT_FLOW: dict[str, Any] = {
     "ticket": {
         "subject": "וואטסאפ {ref}", "technician": "מעבדה", "header": TICKET_HEADER, "message_times": True,
         "portal_url": "https://scall.cloudapps.co.il", "send_credentials": True,
-        "credentials_entity": "PHONEBOOK", "user_field": "EMAIL", "password_field": "EPIL_SITEPASS",
+        "credentials_entity": "CUSTPERSONNEL", "user_field": "EMAIL", "password_field": "EPIL_SITEPASS",
         "purge_files": True,
     },
     "messages": {k: {"enabled": v[2], "text": v[3]} for k, v in MESSAGES.items()},
@@ -120,6 +124,10 @@ def _merge(default: Any, saved: Any) -> Any:
 
 def normalize_flow(saved: Any) -> dict:
     flow = _merge(DEFAULT_FLOW, saved or {})
+    for (section, key), olds in OLD_DEFAULTS.items():
+        if flow[section][key] in olds:
+            flow[section][key] = DEFAULT_FLOW[section][key]
+    flow["ticket"]["credentials_entity"] = "CUSTPERSONNEL"   # the portal password is only there (PHONEBOOK has none)
     f = flow["files"]
     f["max_files"] = max(0, min(f["max_files"], 20))
     f["max_mb"] = max(1, min(f["max_mb"], 100))
@@ -163,6 +171,4 @@ def validate_flow(flow: dict) -> list[str]:
         v = flow["ticket"][f]
         if v and not v.replace("_", "").isalnum():
             problems.append(f"שם שדה לא תקין ב-Priority: {v}")
-    if flow["ticket"]["credentials_entity"] not in ("PHONEBOOK",):
-        problems.append("מקור פרטי הכניסה חייב להיות PHONEBOOK")
     return problems

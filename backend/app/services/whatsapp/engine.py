@@ -423,7 +423,7 @@ class Engine:
             parts.append(txt)
         rejected = self.s.execute(select(WhatsAppFile.filename, WhatsAppFile.status).where(
             WhatsAppFile.conversation_id == conv.id, WhatsAppFile.status.like("rejected%"))).all()
-        body = header + "\n\n" + "\n\n".join(parts)
+        body = "\n\n".join(([header] if header else []) + parts)
         if rejected:
             body += "\n\nקבצים שלא צורפו: " + ", ".join(f"{n}" for n, _ in rejected)
         name = (conv.contact or {}).get("name") or conv.profile_name or conv.phone

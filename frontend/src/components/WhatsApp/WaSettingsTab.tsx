@@ -381,7 +381,7 @@ export const WaSettingsTab: React.FC<{ canWrite: boolean; onSaved?: (s: WaSettin
                             helperText="חייב לכלול {ref} — לפיו מזהים קריאה שנפתחה למרות שגיאה" error={!f.ticket.subject.includes('{ref}')} />
                         <TextField size="small" label="טכנאי (TECHNICIANLOGIN)" value={f.ticket.technician} disabled={ro} onChange={e => setFlow('ticket', { technician: e.target.value })} />
                         <TextField size="small" multiline minRows={4} label="כותרת התיאור בקריאה" value={f.ticket.header} disabled={ro} onChange={e => setFlow('ticket', { header: e.target.value })}
-                            helperText="אחריה כל הודעות הטקסט של הלקוח" />
+                            helperText="לא חובה; אחריה הודעות הלקוח. שורת הפתיחה של הרשומה כבר כוללת את שם איש הקשר והשעה" />
                         <Box>
                             <TextField fullWidth size="small" label="כתובת פורטל הקריאות" value={f.ticket.portal_url} disabled={ro} onChange={e => setFlow('ticket', { portal_url: e.target.value })} inputProps={{ dir: 'ltr' }} />
                             <FormControlLabel disabled={ro} label="שעה ליד כל הודעה בקריאה" control={<Checkbox checked={f.ticket.message_times} onChange={e => setFlow('ticket', { message_times: e.target.checked })} />} />
@@ -393,7 +393,7 @@ export const WaSettingsTab: React.FC<{ canWrite: boolean; onSaved?: (s: WaSettin
                             control={<Switch checked={f.ticket.send_credentials} onChange={e => setFlow('ticket', { send_credentials: e.target.checked })} />} />
                         <Collapse in={f.ticket.send_credentials}>
                             <Grid cols={3}>
-                                <TextField size="small" label="טבלה" value={f.ticket.credentials_entity} disabled inputProps={{ dir: 'ltr' }} helperText="אנשי הקשר (PHONEBOOK)" />
+                                <TextField size="small" label="טבלה" value={f.ticket.credentials_entity} disabled inputProps={{ dir: 'ltr' }} helperText="אנשי הקשר של הלקוח (CUSTPERSONNEL) — שם «סיסמה לאתר»" />
                                 <TextField size="small" label="שדה שם המשתמש" value={f.ticket.user_field} disabled={ro} onChange={e => setFlow('ticket', { user_field: e.target.value.toUpperCase() })} inputProps={{ dir: 'ltr' }} />
                                 <TextField size="small" label="שדה הסיסמה" value={f.ticket.password_field} disabled={ro} onChange={e => setFlow('ticket', { password_field: e.target.value.toUpperCase() })} inputProps={{ dir: 'ltr' }} />
                             </Grid>

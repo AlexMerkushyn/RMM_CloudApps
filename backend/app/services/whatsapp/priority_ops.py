@@ -79,11 +79,24 @@ def open_tickets_today(client: PriorityAPIClient, contact: Contact, statuses: li
 
 
 def portal_credentials(client: PriorityAPIClient, contact: Contact, user_field: str, password_field: str) -> tuple[str, str]:
-    """(user, password) from PHONEBOOK of the contact; ("", "") when missing. Never logged or stored."""
+    """
+    (user, password) of the customer portal from the customer's contacts (CUSTOMERS/CUSTPERSONNEL_SUBFORM —
+    «סיסמה לאתר» = EPIL_SITEPASS lives there, not in PHONEBOOK); ("", "") when missing. Never logged or stored.
+    Several contacts with the same name: the one with the same e-mail, then the same phone.
+    """
     if client.is_mock:
         return contact.email or "demo", "Demo-1234"
-    fields = ",".join(f for f in (user_field, password_field) if f)
-    if not fields or not contact.phone_id:
+    fields = [f for f in (user_field, password_field) if f]
+    if not fields or not contact.custname or not contact.name:
         return "", ""
-    rec = client._request("GET", f"PHONEBOOK(PHONE={int(contact.phone_id)})", params={"$select": fields}, ok_404=True) or {}
+    select_ = ",".join(dict.fromkeys(["NAME", "EMAIL", "PHONENUM", "CELLPHONE", *fields]))
+    data = client._request("GET", f"CUSTOMERS({client._quote_literal(contact.custname)})/CUSTPERSONNEL_SUBFORM", params={
+        "$filter": f"NAME eq {client._quote_literal(contact.name)}", "$select": select_}) or {}
+    rows = data.get("value") or []
+    if len(rows) > 1:
+        mail = (contact.email or "").strip().lower()
+        keys = phone_keys(contact.phone)
+        rows.sort(key=lambda r: (0 if mail and (r.get("EMAIL") or "").strip().lower() == mail else
+                                 1 if keys & (phone_keys(r.get("PHONENUM")) | phone_keys(r.get("CELLPHONE"))) else 2))
+    rec = rows[0] if rows else {}
     return str(rec.get(user_field) or "").strip(), str(rec.get(password_field) or "").strip()

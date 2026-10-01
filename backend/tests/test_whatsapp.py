@@ -49,8 +49,10 @@ class FakePriority:
         if path == "DOCUMENTS_Q":
             return {"value": [{"DOCNO": f"SC0000000{i}", "NAME": "דנה כהן", "CALLSTATUSCODE": "שיבוץ לטכנאי"}
                               for i in range(self.open_tickets)]}
-        if path.startswith("PHONEBOOK("):
-            return {"EMAIL": "dana@example.com", "EPIL_SITEPASS": "Secret-77"}
+        if path.startswith("CUSTOMERS(") and path.endswith("CUSTPERSONNEL_SUBFORM"):
+            assert "NAME eq" in params["$filter"] and "EPIL_SITEPASS" in params["$select"]
+            return {"value": [{"NAME": "דנה כהן", "EMAIL": "other@example.com", "EPIL_SITEPASS": "Wrong-1"},
+                              {"NAME": "דנה כהן", "EMAIL": "dana@example.com", "EPIL_SITEPASS": "Secret-77"}]}
         return {}
 
     def create_ticket(self, payload):
@@ -134,6 +136,10 @@ def img(name="a.png"):
 
 
 def test_flow_config_and_helpers():
+    old = normalize_flow({"ticket": {"header": "פנייה מוואטסאפ ({ref})\nשם: {name}\nטלפון: {phone}\nדוא\"ל: {email}\nחברה: {company}",
+                                     "credentials_entity": "PHONEBOOK"}})
+    assert old["ticket"]["header"] == "" and old["ticket"]["credentials_entity"] == "CUSTPERSONNEL"
+    assert normalize_flow({"ticket": {"header": "שלי {ref}"}})["ticket"]["header"] == "שלי {ref}"
     f = normalize_flow({"files": {"max_files": 99}, "commands": {"finish": []}, "unknown_key": 1})
     assert f["files"]["max_files"] == 20 and f["commands"]["finish"] == ["סיימתי"] and "welcome" in f["messages"]
     bad = normalize_flow({"commands": {"cancel": ["סיימתי"]}, "ticket": {"subject": "בלי מזהה"}})
@@ -169,6 +175,9 @@ def test_full_flow_with_files_limit_and_credentials(client):
     assert conv.files_accepted == 5 and conv.files_over_limit == 1 and len(pr.attached) == 5
     payload = pr.created[0]
     assert payload.subject == f"וואטסאפ {conv.ref}" and "המדפסת לא מדפיסה" in payload.html_text and payload.contact.custname == "C100"
+    # no client data block in the ticket text (the entry line has the name and time)
+    assert "dana@example.com" not in payload.html_text and "חברה א" not in payload.html_text
+    assert "Wrong-1" not in prov.outbox[-1]["text"]           # the contact with the same e-mail wins
     final = prov.outbox[-1]["text"]
     assert "SC26000123" in final and "https://scall.cloudapps.co.il" in final and "Secret-77" in final
     assert "צורפו רק 5" in final and "לפתיחת קריאה חדשה" in final
