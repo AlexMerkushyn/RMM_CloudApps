@@ -10,6 +10,46 @@ import type {
 import type { FeedbackCreate, FeedbackReport, FeedbackSettings } from '../types/feedback';
 import type { DuoSettings, DuoSettingsUpdate, LoginResponse, MfaStatus } from '../types/mfa';
 import type { LetsEncryptRequest, TlsCertificate, TlsEvent, TlsStatus } from '../types/tls';
+import type { EmpSettings } from '../components/Employees/employeeFields';
+
+export interface EmpImportColumn {
+    index: number;
+    header: string;
+    samples: string[];
+    filled: number;
+    /** type suggested for a new field from the values */
+    new_type: string;
+    target: string;          // field key | 'terminated_date' | '__new__' | '__ignore__'
+    reason: 'saved' | 'label' | 'alias' | 'content' | 'new' | 'empty';
+}
+export interface EmpImportPreview {
+    filename: string;
+    sheets: string[];
+    sheet: string;
+    header_row: number;
+    rows: number;
+    columns: EmpImportColumn[];
+    settings: EmpSettings;
+}
+export interface EmpImportOptions {
+    sheet?: string | null;
+    header_row?: number | null;
+    mapping: { index: number; target: string; label?: string; type?: string }[];
+    mode: 'add' | 'update' | 'skip';
+    match_by: 'auto' | 'email' | 'username' | 'full_name';
+    dry_run: boolean;
+    remember?: boolean;
+}
+export interface EmpImportRow { row: number; name: string; action: 'create' | 'update' | 'skip' | 'error'; reason?: string; problems: string[] }
+export interface EmpImportResult {
+    dry_run: boolean;
+    counts: { create: number; update: number; skip: number; error: number };
+    rows: EmpImportRow[];
+    total_rows: number;
+    new_fields: string[];
+    added_options: Record<string, string[]>;
+    warnings: number;
+}
 import type {
     M2pCheck, M2pCustomer, M2pEmail, M2pHealth, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
 } from '../types/mail2priority';
@@ -312,6 +352,7 @@ export type { Domain, DomainSettings, DomainRecipient } from '../types/domain';
 
 export const api = {
     // Companies
+    getCompany: (id: string) => client.get<Company>(`/companies/${id}`).then(r => r.data),
     getCompanies: () => client.get<Company[]>('/companies/').then(r => r.data),
     createCompany: (data: Partial<Company>) => client.post<Company>('/companies/', data).then(r => r.data),
     updateCompany: (id: string, data: Partial<Company>) => client.put<Company>(`/companies/${id}`, data).then(r => r.data),
@@ -345,15 +386,34 @@ export const api = {
         await client.post(`/companies/${companyId}/employees/bulk-delete/`, { ids: employeeIds });
     },
 
-    importEmployees: async (companyId: string, file: File) => {
-        const formData = new FormData();
-        formData.append('file', file);
-        const response = await client.post<{ created: number, errors: any[], message: string }>(
-            `/companies/${companyId}/employees/import`,
-            formData,
-            { headers: { 'Content-Type': 'multipart/form-data' } }
-        );
-        return response.data;
+    // Employee field schema and the import wizard (components/Employees/*)
+    getEmployeeSettings: (companyId: string) =>
+        client.get<EmpSettings>(`/companies/${companyId}/employees/settings`).then(r => r.data),
+    saveEmployeeSettings: (companyId: string, settings: EmpSettings) =>
+        client.put<{ settings: EmpSettings; purged_employees: number }>(`/companies/${companyId}/employees/settings`, settings).then(r => r.data),
+    bulkEmployeeStatus: (companyId: string, ids: string[], terminatedDate: string | null) =>
+        client.post<{ updated: number }>(`/companies/${companyId}/employees/bulk-status`, { ids, terminated_date: terminatedDate }).then(r => r.data),
+    previewEmployeeImport: (companyId: string, file: File, sheet?: string | null, headerRow?: number | null) => {
+        const form = new FormData();
+        form.append('file', file);
+        if (sheet) form.append('sheet', sheet);
+        if (headerRow) form.append('header_row', String(headerRow));
+        return client.post<EmpImportPreview>(`/companies/${companyId}/employees/import/preview`, form).then(r => r.data);
+    },
+    runEmployeeImport: (companyId: string, file: File, options: EmpImportOptions) => {
+        const form = new FormData();
+        form.append('file', file);
+        form.append('options', JSON.stringify(options));
+        return client.post<EmpImportResult>(`/companies/${companyId}/employees/import`, form).then(r => r.data);
+    },
+    downloadEmployeeTemplate: async (companyId: string) => {
+        const r = await client.get(`/companies/${companyId}/employees/import/template`, { responseType: 'blob' });
+        const url = window.URL.createObjectURL(new Blob([r.data]));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'employees_template.xlsx';
+        a.click();
+        window.URL.revokeObjectURL(url);
     },
 
     importCompaniesExcel: async (file: File) => {
@@ -376,7 +436,9 @@ export const api = {
         const url = window.URL.createObjectURL(new Blob([response.data]));
         const link = document.createElement('a');
         link.href = url;
-        link.setAttribute('download', `employees_${companyId}.${format === 'csv' ? 'csv' : 'xlsx'}`);
+        const disposition = String(response.headers['content-disposition'] || '');
+        const name = /filename=([^;]+)/.exec(disposition)?.[1]?.replace(/"/g, '').trim();
+        link.setAttribute('download', name || `employees.${format === 'csv' ? 'csv' : 'xlsx'}`);
         document.body.appendChild(link);
         link.click();
         link.remove();

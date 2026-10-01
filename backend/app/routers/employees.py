@@ -1,221 +1,535 @@
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
-from fastapi.responses import StreamingResponse, Response
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from typing import List
-from uuid import UUID
+"""
+Company employees (docs/PROJECT_STATE.md §5.3): the list, its field schema (services/employee_fields.py) and
+Excel / CSV import and export (services/employee_import.py).
+
+Read: portfolio.employees read (list, settings, export, template, import preview). Changes: write.
+"""
+import csv
 import io
+import json
+import re
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
+from starlette.concurrency import run_in_threadpool
 
 from app.db.session import get_db
-from app.models.employee import Employee
+from app.dependencies import check_permission, client_ip
 from app.models.company import Company
-from app.schemas.employee import EmployeeCreate, EmployeeRead, EmployeeUpdate, EmployeeBulkDelete
-from app.utils.excel_utils import parse_employee_excel, generate_employee_excel, generate_employee_csv
-from app.dependencies import check_permission
+from app.models.employee import Employee
 from app.models.user import User
+from app.schemas.employee import EmployeeBulkDelete, EmployeeCreate, EmployeeRead, EmployeeUpdate
+from app.services import employee_fields as ef
+from app.services import employee_import as ei
+from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/companies/{company_id}/employees", tags=["employees"])
 
-@router.get("/", response_model=List[EmployeeRead])
-async def get_employees(
-    company_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    _user: User = Depends(check_permission("portfolio.employees", "read"))
-):
-    # Verify company exists
-    if not await db.get(Company, company_id):
-        raise HTTPException(status_code=404, detail="Company not found")
+read_perm = check_permission("portfolio.employees", "read")
+write_perm = check_permission("portfolio.employees", "write")
+NO_NAME = "עובד ללא שם"
 
-    result = await db.execute(select(Employee).where(Employee.company_id == company_id))
+
+async def _company(db: AsyncSession, company_id: UUID) -> Company:
+    company = await db.get(Company, company_id)
+    if not company:
+        raise HTTPException(status_code=404, detail="Company not found")
+    return company
+
+
+def _settings(company: Company) -> dict:
+    return ef.normalize_settings(company.employee_settings)
+
+
+# ─── Values of one employee ────────────────────────────────────────────────────
+def _apply(settings: dict, employee: Employee, data: Dict[str, Any], extra: Optional[Dict[str, Any]], *, partial: bool) -> List[str]:
+    """
+    Writes typed values to `employee`. data: built-in keys (+ terminated_date); extra: custom field values.
+    Returns problems (Hebrew); the caller rejects the request when there are any.
+    partial=True (update): only the given keys change.
+    """
+    problems: List[str] = []
+    fields = {f["key"]: f for f in settings["fields"]}
+    for key in ef.BUILTIN_KEYS:
+        if key in data:
+            value, problem = ef.coerce(fields[key], data[key])
+            if problem:
+                problems.append(f"{fields[key]['label']}: {problem}")
+            setattr(employee, key, value if value is not None else None)
+    if extra is not None:
+        current = dict(employee.extra_data or {}) if partial else {}
+        for key, raw in extra.items():
+            f = fields.get(key)
+            if not f or f["builtin"]:
+                continue                       # unknown keys (deleted fields) are not stored
+            value, problem = ef.coerce(f, raw)
+            if problem:
+                problems.append(f"{f['label']}: {problem}")
+            if value is None:
+                current.pop(key, None)
+            else:
+                current[key] = value
+        employee.extra_data = current
+    if "terminated_date" in data:
+        employee.terminated_date = data["terminated_date"]
+
+    values = {k: getattr(employee, k) for k in ef.BUILTIN_KEYS} | dict(employee.extra_data or {})
+    missing = [f["label"] for f in settings["fields"]
+               if f["visible"] and f["required"] and ef.plain_text(values.get(f["key"])) == "" and f["type"] != "checkbox"]
+    if missing:
+        problems.append("שדות חובה ריקים: " + ", ".join(missing))
+    if settings["display_name_fields"] != ["full_name"]:
+        employee.full_name = ef.display_name(settings, values) or employee.full_name or NO_NAME
+    elif not (employee.full_name or "").strip():
+        employee.full_name = (employee.email or "").split("@")[0] or employee.username or NO_NAME
+    return problems
+
+
+@router.get("/", response_model=List[EmployeeRead])
+async def get_employees(company_id: UUID, db: AsyncSession = Depends(get_db), _user: User = Depends(read_perm)):
+    await _company(db, company_id)
+    result = await db.execute(select(Employee).where(Employee.company_id == company_id).order_by(Employee.full_name))
     return result.scalars().all()
 
+
 @router.post("/", response_model=EmployeeRead, status_code=status.HTTP_201_CREATED)
-async def create_employee(
-    company_id: UUID, 
-    employee: EmployeeCreate, 
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(check_permission("portfolio.employees", "write"))
-):
-    if not await db.get(Company, company_id):
-        raise HTTPException(status_code=404, detail="Company not found")
-
-    new_employee = Employee(
-        company_id=company_id,
-        **employee.model_dump()
-    )
-    db.add(new_employee)
+async def create_employee(company_id: UUID, employee: EmployeeCreate, db: AsyncSession = Depends(get_db),
+                          _user: User = Depends(write_perm)):
+    company = await _company(db, company_id)
+    new = Employee(company_id=company_id, extra_data={})
+    data = employee.model_dump(exclude={"extra_data"})
+    problems = _apply(_settings(company), new, data, employee.extra_data or {}, partial=False)
+    if problems:
+        raise HTTPException(status_code=422, detail="; ".join(problems))
+    db.add(new)
     await db.commit()
-    await db.refresh(new_employee)
-    return new_employee
+    await db.refresh(new)
+    return new
 
+
+@router.post("/bulk-delete/", status_code=status.HTTP_204_NO_CONTENT)
+async def bulk_delete_employees(company_id: UUID, bulk_data: EmployeeBulkDelete, db: AsyncSession = Depends(get_db),
+                                _user: User = Depends(write_perm)):
+    await db.execute(delete(Employee).where(Employee.id.in_(bulk_data.ids), Employee.company_id == company_id))
+    await db.commit()
+
+
+class BulkStatusIn(BaseModel):
+    ids: List[UUID] = Field(..., max_length=5000)
+    terminated_date: Optional[datetime] = None   # None = active again
+
+
+@router.post("/bulk-status")
+async def bulk_status(company_id: UUID, body: BulkStatusIn, db: AsyncSession = Depends(get_db), _user: User = Depends(write_perm)):
+    """Marks the selected employees as left (with a date) or active again."""
+    rows = (await db.execute(select(Employee).where(Employee.id.in_(body.ids), Employee.company_id == company_id))).scalars().all()
+    for e in rows:
+        e.terminated_date = body.terminated_date
+    await db.commit()
+    return {"updated": len(rows)}
+
+
+# ─── Field schema ──────────────────────────────────────────────────────────────
+@router.get("/settings")
+async def get_settings(company_id: UUID, db: AsyncSession = Depends(get_db), _user: User = Depends(read_perm)):
+    return _settings(await _company(db, company_id))
+
+
+@router.put("/settings")
+async def save_settings(company_id: UUID, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(write_perm)):
+    """
+    Saves the ordered field list. A custom field missing from the new list is deleted together with its values
+    in all employees of the company (the dialog asks first and shows how many employees have a value).
+    """
+    company = await _company(db, company_id)
+    previous = _settings(company)
+    try:
+        body = await request.json()
+        settings = ef.validate_settings(body, previous)
+    except ef.FieldSchemaError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except ValueError:
+        raise HTTPException(status_code=422, detail="מבנה הגדרות לא תקין")
+    removed = set(ef.custom_keys(previous)) - set(ef.custom_keys(settings))
+    purged = 0
+    if removed:
+        employees = (await db.execute(select(Employee).where(Employee.company_id == company_id))).scalars().all()
+        for e in employees:
+            if e.extra_data and removed & set(e.extra_data):
+                e.extra_data = {k: v for k, v in e.extra_data.items() if k not in removed}
+                flag_modified(e, "extra_data")
+                purged += 1
+    names_changed = settings["display_name_fields"] != previous["display_name_fields"]
+    company.employee_settings = settings
+    flag_modified(company, "employee_settings")
+    if names_changed and settings["display_name_fields"] != ["full_name"]:
+        # the name is built from other fields now: rebuild it for everybody
+        employees = (await db.execute(select(Employee).where(Employee.company_id == company_id))).scalars().all()
+        for e in employees:
+            values = {k: getattr(e, k) for k in ef.BUILTIN_KEYS} | dict(e.extra_data or {})
+            e.full_name = ef.display_name(settings, values) or e.full_name or NO_NAME
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_FIELDS_UPDATE",
+                          module="portfolio.employees", target_id=str(company_id), status=200, ip_address=client_ip(request),
+                          details={"fields": [f["label"] for f in settings["fields"]], "removed": sorted(removed), "purged_employees": purged})
+    return {"settings": settings, "purged_employees": purged}
+
+
+# ─── Import ────────────────────────────────────────────────────────────────────
+def _read(filename: str, data: bytes, sheet: Optional[str], header_row: Optional[int]):
+    sheets = ei.read_sheets(filename, data)
+    names = list(sheets)
+    name = sheet if sheet in sheets else next((n for n in names if sheets[n]), names[0])
+    rows = sheets[name]
+    hdr = (header_row - 1) if header_row else ei.detect_header_row(rows)
+    headers, body = ei.table(rows, hdr)
+    return names, name, hdr, headers, body
+
+
+@router.post("/import/preview")
+async def import_preview(company_id: UUID, file: UploadFile = File(...), sheet: Optional[str] = Form(None),
+                         header_row: Optional[int] = Form(None), db: AsyncSession = Depends(get_db),
+                         _user: User = Depends(read_perm)):
+    """Columns of the file with sample values and the suggested portal field for each (nothing is saved)."""
+    company = await _company(db, company_id)
+    data = await file.read(ei.MAX_BYTES + 1)
+    try:
+        names, name, hdr, headers, body = await run_in_threadpool(_read, file.filename or "", data, sheet, header_row)
+    except ei.SpreadsheetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not body:
+        raise HTTPException(status_code=400, detail="אין שורות נתונים מתחת לשורת הכותרות")
+    settings = _settings(company)
+    samples = [[row[i] for row in body[:30]] for i in range(len(headers))]
+    suggestions = ef.suggest_mapping(settings, headers, samples)
+    columns = []
+    for i, header in enumerate(headers):
+        shown = [ef.plain_text(v) for v in samples[i] if ef.plain_text(v)][:4]
+        filled = sum(1 for row in body if ef.plain_text(row[i]))
+        columns.append({"index": i, "header": header, "samples": shown, "filled": filled,
+                        "new_type": ef.guess_type(samples[i]), **suggestions[i]})
+    return {"filename": file.filename, "sheets": names, "sheet": name, "header_row": hdr + 1, "rows": len(body),
+            "columns": columns, "settings": settings}
+
+
+class MappingItem(BaseModel):
+    index: int
+    target: str
+    label: Optional[str] = None      # __new__: the new field's name (default: the header)
+    type: Optional[str] = None       # __new__: its type (default text)
+
+
+class ImportOptions(BaseModel):
+    sheet: Optional[str] = None
+    header_row: Optional[int] = None
+    mapping: List[MappingItem]
+    mode: str = Field("update", pattern="^(add|update|skip)$")      # existing employees: add anyway / update / skip
+    match_by: str = Field("auto", pattern="^(auto|email|username|full_name)$")
+    dry_run: bool = False
+    remember: bool = True
+
+
+def _norm_key(v: Any) -> str:
+    return re.sub(r"\s+", " ", ef.plain_text(v).lower()).strip()
+
+
+@router.post("/import")
+async def import_employees(company_id: UUID, request: Request, file: UploadFile = File(...), options: str = Form(...),
+                           db: AsyncSession = Depends(get_db), user: User = Depends(write_perm)):
+    """
+    Imports with the reviewed column mapping. dry_run=true returns the same report without writing.
+    New fields (__new__) are added to the schema; select options seen in the file are added; with remember=true the
+    header → field choices are kept for the next import of this company.
+    """
+    company = await _company(db, company_id)
+    try:
+        opts = ImportOptions.model_validate(json.loads(options))
+    except Exception:
+        raise HTTPException(status_code=422, detail="אפשרויות ייבוא לא תקינות")
+    data = await file.read(ei.MAX_BYTES + 1)
+    try:
+        _, _, _, headers, body = await run_in_threadpool(_read, file.filename or "", data, opts.sheet, opts.header_row)
+    except ei.SpreadsheetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    settings = json.loads(json.dumps(_settings(company)))     # deep copy, changed only when not a dry run
+    fields = {f["key"]: f for f in settings["fields"]}
+    by_label = {ef._norm(f["label"]): f for f in settings["fields"] if f["visible"]}
+    mapping: Dict[int, str] = {}
+    new_fields: List[dict] = []
+    for m in opts.mapping:
+        if m.index < 0 or m.index >= len(headers) or m.target == "__ignore__":
+            continue
+        if m.target == "__new__":
+            label = (m.label or headers[m.index] or f"עמודה {m.index + 1}").strip()[: ef.MAX_LABEL]
+            existing = by_label.get(ef._norm(label))
+            if existing:
+                mapping[m.index] = existing["key"]
+                continue
+            f = {"key": ef.new_field_key(), "label": label, "type": m.type if m.type in ef.FIELD_TYPES else "text",
+                 "builtin": False, "visible": True, "in_table": True, "required": False, "options": []}
+            settings["fields"].append(f)
+            fields[f["key"]] = f
+            by_label[ef._norm(label)] = f
+            new_fields.append(f)
+            mapping[m.index] = f["key"]
+        elif m.target in fields or m.target == ef.TERMINATED:
+            if m.target in mapping.values():
+                raise HTTPException(status_code=422, detail=f"השדה «{fields.get(m.target, {}).get('label', m.target)}» נבחר ליותר מעמודה אחת")
+            mapping[m.index] = m.target
+        else:
+            raise HTTPException(status_code=422, detail=f"שדה יעד לא מוכר: {m.target}")
+    if not mapping:
+        raise HTTPException(status_code=422, detail="לא נבחרה אף עמודה לייבוא")
+    if len(settings["fields"]) > ef.MAX_FIELDS:
+        raise HTTPException(status_code=422, detail=f"עד {ef.MAX_FIELDS} שדות לעובד")
+
+    added_options: Dict[str, List[str]] = {}
+
+    def add_option(field: dict, text: str) -> None:
+        if text not in field["options"] and len(field["options"]) < ef.MAX_OPTIONS:
+            field["options"].append(text)
+            added_options.setdefault(field["label"], []).append(text)
+
+    existing = (await db.execute(select(Employee).where(Employee.company_id == company_id))).scalars().all()
+    # e-mail / user name may live in the company's own fields ("מייל" with the system e-mail hidden)
+    match_field = {k: (ef.meaning_field(settings, k) or k) for k in ("email", "username")}
+
+    def key_of(e_values: Dict[str, Any], k: str, name: str) -> str:
+        return _norm_key(name if k == "full_name" else e_values.get(match_field[k]))
+
+    def values_of(e: Employee) -> Dict[str, Any]:
+        return {k: getattr(e, k) for k in ef.BUILTIN_KEYS} | dict(e.extra_data or {})
+
+    index: Dict[str, Dict[str, Employee]] = {"email": {}, "username": {}, "full_name": {}}
+    for e in existing:
+        for k in index:
+            kv = key_of(values_of(e), k, e.full_name)
+            if kv:
+                index[k].setdefault(kv, e)
+    match_keys = ["email", "username", "full_name"] if opts.match_by == "auto" else [opts.match_by]
+
+    report: List[dict] = []
+    counts = {"create": 0, "update": 0, "skip": 0, "error": 0}
+    seen_in_file: Dict[str, int] = {}
+    for n, row in enumerate(body, start=1):
+        problems: List[str] = []
+        builtin: Dict[str, Any] = {}
+        extra: Dict[str, Any] = {}
+        terminated = None
+        for i, key in mapping.items():
+            raw = row[i] if i < len(row) else None
+            if key == ef.TERMINATED:
+                if ef.plain_text(raw):
+                    d = ef.parse_date(raw)
+                    if d:
+                        terminated = datetime.fromisoformat(d).replace(tzinfo=timezone.utc)
+                    else:
+                        problems.append(f"«{ef.plain_text(raw)}» אינו תאריך פיטורין")
+                continue
+            f = fields[key]
+            value, problem = ef.coerce(f, raw, add_option=add_option)
+            if problem:
+                problems.append(f"{f['label']}: {problem}")
+            if value is None:
+                continue
+            (builtin if f["builtin"] else extra)[key] = value
+        if not builtin and not extra and terminated is None:
+            continue
+        values = dict(builtin) | dict(extra)
+        name = ef.display_name(settings, values) if settings["display_name_fields"] != ["full_name"] else ef.plain_text(builtin.get("full_name"))
+        target = None
+        for k in match_keys:
+            key_value = key_of(values, k, name)
+            if key_value and key_value in index[k]:
+                target = index[k][key_value]
+                break
+        dup_key = next((f"{k}:{key_of(values, k, name)}" for k in match_keys if key_of(values, k, name)), None)
+        entry = {"row": n, "name": name or ef.plain_text(builtin.get("email")) or ef.plain_text(builtin.get("username")) or NO_NAME,
+                 "problems": problems}
+        if dup_key and dup_key in seen_in_file and opts.mode != "add":
+            entry.update(action="skip", reason=f"כפול בקובץ (שורה {seen_in_file[dup_key]})")
+            counts["skip"] += 1
+            report.append(entry)
+            continue
+        if dup_key:
+            seen_in_file[dup_key] = n
+
+        if target is not None and opts.mode == "skip":
+            entry.update(action="skip", reason="העובד כבר קיים")
+            counts["skip"] += 1
+        elif target is not None and opts.mode == "update":
+            probe = Employee(**{k: getattr(target, k) for k in ef.BUILTIN_KEYS}, extra_data=dict(target.extra_data or {}),
+                             terminated_date=target.terminated_date)
+            data = dict(builtin)
+            if terminated is not None:
+                data["terminated_date"] = terminated
+            missing = [p for p in _apply(settings, probe, data, extra, partial=True) if p.startswith("שדות חובה")]
+            if missing:
+                entry.update(action="error", reason="; ".join(missing))
+                counts["error"] += 1
+            else:
+                entry.update(action="update")
+                counts["update"] += 1
+                if not opts.dry_run:
+                    for k in ef.BUILTIN_KEYS:
+                        setattr(target, k, getattr(probe, k))
+                    target.extra_data = probe.extra_data
+                    target.terminated_date = probe.terminated_date
+                    flag_modified(target, "extra_data")
+        else:
+            new = Employee(company_id=company_id, extra_data={})
+            data = {k: builtin.get(k) for k in ef.BUILTIN_KEYS}
+            data["terminated_date"] = terminated
+            missing = _apply(settings, new, data, extra, partial=False)
+            if missing and any(p.startswith("שדות חובה") for p in missing):
+                entry.update(action="error", reason="; ".join(p for p in missing if p.startswith("שדות חובה")))
+                counts["error"] += 1
+            else:
+                entry.update(action="create", name=new.full_name)
+                counts["create"] += 1
+                if not opts.dry_run:
+                    db.add(new)
+                    for k in index:
+                        kv = key_of(values_of(new), k, new.full_name)
+                        if kv:
+                            index[k].setdefault(kv, new)
+        report.append(entry)
+
+    if not opts.dry_run:
+        if opts.remember:
+            memory = settings.setdefault("import_mappings", {})
+            for i, key in mapping.items():
+                if headers[i]:
+                    memory[ef._norm(headers[i])] = key
+        company.employee_settings = settings
+        flag_modified(company, "employee_settings")
+        await db.commit()
+        await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_IMPORT", module="portfolio.employees",
+                              target_id=str(company_id), status=200, ip_address=client_ip(request),
+                              details={"file": file.filename, **counts, "new_fields": [f["label"] for f in new_fields]})
+    return {"dry_run": opts.dry_run, "counts": counts, "rows": report[:500], "total_rows": len(report),
+            "new_fields": [f["label"] for f in new_fields], "added_options": added_options,
+            "warnings": sum(1 for r in report if r["problems"])}
+
+
+# ─── Template and export ───────────────────────────────────────────────────────
+def _columns(settings: dict) -> List[dict]:
+    return [f for f in settings["fields"] if f["visible"]]
+
+
+def _cell(field: dict, employee: Employee) -> Any:
+    value = getattr(employee, field["key"]) if field["builtin"] else (employee.extra_data or {}).get(field["key"])
+    if value is None:
+        return ""
+    if field["type"] == "checkbox":
+        return "כן" if value else "לא"
+    if field["type"] == "date":
+        d = ef.parse_date(value)
+        return datetime.fromisoformat(d).strftime("%d/%m/%Y") if d else ef.plain_text(value)
+    return value
+
+
+def _xlsx(headers: List[str], rows: List[List[Any]], terminated_rows: Optional[set] = None) -> bytes:
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Employees"
+    ws.sheet_view.rightToLeft = True
+    ws.append(headers)
+    for c in ws[1]:
+        c.font = Font(bold=True)
+        c.fill = PatternFill(start_color="DCE8FB", end_color="DCE8FB", fill_type="solid")
+        c.alignment = Alignment(horizontal="center")
+    for i, r in enumerate(rows, start=2):
+        ws.append(r)
+        if terminated_rows and i in terminated_rows:
+            for c in ws[i]:
+                c.fill = PatternFill(start_color="FDE6E6", end_color="FDE6E6", fill_type="solid")
+    for col in range(1, len(headers) + 1):
+        letter = get_column_letter(col)
+        width = max([len(str(headers[col - 1]))] + [len(str(r[col - 1])) for r in rows[:300] if col - 1 < len(r)]) + 3
+        ws.column_dimensions[letter].width = min(max(width, 10), 45)
+        # text cells: typed IDs / phones keep their leading zeros
+        for cell in ws[letter][1:max(len(rows) + 1, 200)]:
+            cell.number_format = "@"
+    ws.freeze_panes = "A2"
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+@router.get("/import/template")
+async def import_template(company_id: UUID, db: AsyncSession = Depends(get_db), _user: User = Depends(read_perm)):
+    """An empty sheet with the company's columns in the portal order (they are recognized automatically on import)."""
+    company = await _company(db, company_id)
+    settings = _settings(company)
+    headers = [f["label"] for f in _columns(settings)] + ["תאריך פיטורין"]
+    content = _xlsx(headers, [])
+    return Response(content=content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename=employees_template_{company.slug}.xlsx"})
+
+
+@router.get("/export")
+async def export_employees(company_id: UUID, format: str = "excel", db: AsyncSession = Depends(get_db),
+                           _user: User = Depends(read_perm)):
+    """All employees, visible fields in the portal order and names, plus the termination date."""
+    company = await _company(db, company_id)
+    settings = _settings(company)
+    employees = (await db.execute(select(Employee).where(Employee.company_id == company_id).order_by(Employee.full_name))).scalars().all()
+    cols = _columns(settings)
+    headers = [f["label"] for f in cols] + ["סטטוס", "תאריך פיטורין"]
+    rows, terminated = [], set()
+    for i, e in enumerate(employees, start=2):
+        rows.append([_cell(f, e) for f in cols] + [("עזב" if e.terminated_date else "פעיל"),
+                                                    (e.terminated_date.strftime("%d/%m/%Y") if e.terminated_date else "")])
+        if e.terminated_date:
+            terminated.add(i)
+    if format.lower() == "csv":
+        out = io.StringIO()
+        writer = csv.writer(out)
+        writer.writerow(headers)
+        writer.writerows(rows)
+        return Response(content="﻿" + out.getvalue(), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f"attachment; filename=employees_{company.slug}.csv"})
+    return Response(content=_xlsx(headers, rows, terminated),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename=employees_{company.slug}.xlsx"})
+
+
+# ─── One employee (after the fixed paths: PUT /settings must not match /{employee_id}) ───
 @router.put("/{employee_id}", response_model=EmployeeRead)
-async def update_employee(
-    company_id: UUID, 
-    employee_id: UUID, 
-    employee_update: EmployeeUpdate, 
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(check_permission("portfolio.employees", "write"))
-):
-    stmt = select(Employee).where(Employee.id == employee_id, Employee.company_id == company_id)
-    result = await db.execute(stmt)
-    employee = result.scalars().first()
-    
+async def update_employee(company_id: UUID, employee_id: UUID, employee_update: EmployeeUpdate,
+                          db: AsyncSession = Depends(get_db), _user: User = Depends(write_perm)):
+    company = await _company(db, company_id)
+    employee = (await db.execute(select(Employee).where(Employee.id == employee_id, Employee.company_id == company_id))).scalars().first()
     if not employee:
         raise HTTPException(status_code=404, detail="Employee not found")
-
-    update_data = employee_update.model_dump(exclude_unset=True)
-    for key, value in update_data.items():
-        setattr(employee, key, value)
-
+    data = employee_update.model_dump(exclude_unset=True)
+    extra = data.pop("extra_data", None)
+    problems = _apply(_settings(company), employee, data, extra, partial=True)
+    if problems:
+        raise HTTPException(status_code=422, detail="; ".join(problems))
+    flag_modified(employee, "extra_data")
     await db.commit()
     await db.refresh(employee)
     return employee
 
+
 @router.delete("/{employee_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_employee(
-    company_id: UUID, 
-    employee_id: UUID, 
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(check_permission("portfolio.employees", "write"))
-):
-    stmt = select(Employee).where(Employee.id == employee_id, Employee.company_id == company_id)
-    result = await db.execute(stmt)
-    employee = result.scalars().first()
-    
+async def delete_employee(company_id: UUID, employee_id: UUID, db: AsyncSession = Depends(get_db),
+                          _user: User = Depends(write_perm)):
+    employee = (await db.execute(select(Employee).where(Employee.id == employee_id, Employee.company_id == company_id))).scalars().first()
     if not employee:
         raise HTTPException(status_code=404, detail="Employee not found")
-
     await db.delete(employee)
     await db.commit()
-
-@router.post("/bulk-delete/", status_code=status.HTTP_204_NO_CONTENT)
-async def bulk_delete_employees(
-    company_id: UUID,
-    bulk_data: EmployeeBulkDelete,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(check_permission("portfolio.employees", "write"))
-):
-    from sqlalchemy import delete
-    stmt = delete(Employee).where(
-        Employee.id.in_(bulk_data.ids),
-        Employee.company_id == company_id
-    )
-    await db.execute(stmt)
-    await db.commit()
-
-@router.post("/import", status_code=status.HTTP_201_CREATED)
-async def import_employees(
-    company_id: UUID,
-    file: UploadFile = File(...),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(check_permission("portfolio.employees", "write"))
-):
-    """Import employees from Excel file"""
-    # Verify company exists
-    company = await db.get(Company, company_id)
-    if not company:
-        raise HTTPException(status_code=404, detail="Company not found")
-    
-    # Check file type
-    if not file.filename.endswith(('.xlsx', '.xls')):
-        raise HTTPException(status_code=400, detail="File must be an Excel file (.xlsx or .xls)")
-    
-    # Read file content
-    content = await file.read()
-    
-    # Get custom fields from company settings
-    custom_fields = company.employee_settings.get('custom_fields', []) if company.employee_settings else []
-    
-    try:
-        # Parse Excel
-        employees_data = parse_employee_excel(content, custom_fields)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to parse Excel file: {str(e)}")
-    
-    # Create employees
-    created_count = 0
-    errors = []
-    
-    for idx, emp_data in enumerate(employees_data, start=1):
-        try:
-            # Ensure at least full_name if no other field
-            if not emp_data.get('full_name'):
-                # Try to construct from available data
-                if emp_data.get('email'):
-                    emp_data['full_name'] = emp_data['email'].split('@')[0]
-                elif emp_data.get('username'):
-                    emp_data['full_name'] = emp_data['username']
-                else:
-                    emp_data['full_name'] = f"Employee {idx}"
-            
-            new_employee = Employee(
-                company_id=company_id,
-                **emp_data
-            )
-            db.add(new_employee)
-            created_count += 1
-        except Exception as e:
-            errors.append({"row": idx, "error": str(e)})
-    
-    if created_count > 0:
-        await db.commit()
-    
-    return {
-        "created": created_count,
-        "errors": errors,
-        "message": f"Successfully imported {created_count} employees"
-    }
-
-@router.get("/export")
-async def export_employees(
-    company_id: UUID,
-    format: str = "excel",  # excel or csv
-    db: AsyncSession = Depends(get_db),
-    _user: User = Depends(check_permission("portfolio.employees", "read"))
-):
-    """Export employees to Excel or CSV"""
-    # Verify company exists
-    company = await db.get(Company, company_id)
-    if not company:
-        raise HTTPException(status_code=404, detail="Company not found")
-    
-    # Get all employees
-    result = await db.execute(select(Employee).where(Employee.company_id == company_id))
-    employees = result.scalars().all()
-    
-    # Convert to dicts
-    employees_data = [
-        {
-            "id": str(emp.id),
-            "full_name": emp.full_name,
-            "email": emp.email,
-            "work_phone": emp.work_phone,
-            "mobile_phone": emp.mobile_phone,
-            "position": emp.position,
-            "username": emp.username,
-            "extra_data": emp.extra_data or {},
-            "terminated_date": emp.terminated_date
-        }
-        for emp in employees
-    ]
-    
-    # Get custom fields and labels
-    custom_fields = company.employee_settings.get('custom_fields', []) if company.employee_settings else []
-    labels = company.employee_settings.get('labels', {}) if company.employee_settings else {}
-    
-    if format.lower() == "csv":
-        # Generate CSV
-        csv_content = generate_employee_csv(employees_data, custom_fields, labels)
-        return Response(
-            content=csv_content,
-            media_type="text/csv",
-            headers={"Content-Disposition": f"attachment; filename=employees_{company.slug}.csv"}
-        )
-    else:
-        # Generate Excel
-        excel_content = generate_employee_excel(employees_data, custom_fields, labels)
-        return Response(
-            content=excel_content,
-            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": f"attachment; filename=employees_{company.slug}.xlsx"}
-        )

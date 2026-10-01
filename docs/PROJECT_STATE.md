@@ -257,11 +257,24 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 ### 5.2 Заметки компании: `company_notes.py`, таблица `company_notes`
 Стикеры в стиле Google Keep: title, content, color, x/y. CRUD по `/companies/{id}/notes`, защита — auth.
 
-### 5.3 Сотрудники: `employees.py`, таблица `employees`
-- Стандартные поля, `extra_data` JSONB для кастомных колонок, `terminated_date`.
-- Эндпоинты `/companies/{id}/employees/`: CRUD, `bulk-delete/`, `import` (Excel с алиасами заголовков), `export?format=excel|csv` (уволенные подсвечиваются).
-- Защита: GET и export требуют perm(`portfolio.employees`, read), остальные эндпоинты — write.
-- ⚠ Формат `.xls` принимается, но openpyxl его не читает.
+### 5.3 Сотрудники: `employees.py`, таблица `employees` (переработано 2026-10-01, анализ и правила импорта — `docs/EMPLOYEES_MODULE.md`)
+- **Данные.** Шесть стандартных колонок (`full_name`, `email`, `work_phone`, `mobile_phone`, `position`, `username`), `extra_data` (JSONB) для своих полей, `terminated_date`. Изменений схемы БД нет.
+  - ⚠ У `employees.company_id` в БД нет `ON DELETE CASCADE`, каскад только в ORM. Удалять компанию нужно через ORM или сначала удалять сотрудников.
+- **Схема полей** — `companies.employee_settings` версии 2 (`services/employee_fields.py`):
+  - упорядоченный список полей с типом (text, textarea, email, phone, number, date, select, checkbox, url) и флагами «показывать», «в таблице», «обязательное»;
+  - варианты для списков, состав имени сотрудника (`display_name_fields`), заголовок страницы, запомненные сопоставления импорта;
+  - старый формат v1 (`labels` / `hidden` / `custom_fields`) переводится при чтении; новые свои поля получают ключ `cf_xxxxxxxx`.
+- **API** `/companies/{id}/employees`:
+  - `GET /`, `POST /`, `PUT /{id}`, `DELETE /{id}` — значения проверяются по типам и обязательности (422 с текстом), имя собирается из полей имени;
+  - `POST /bulk-delete/`, `POST /bulk-status` (уход с датой / снова активен);
+  - `GET/PUT /settings`: удаление своего поля удаляет его значения у всех сотрудников, аудит `EMPLOYEE_FIELDS_UPDATE`;
+  - `POST /import/preview` — колонки, примеры значений, предложенное поле с причиной (saved / label / alias / content / new / empty) и тип для нового поля;
+  - `POST /import` (`options`: сопоставление, режим add / update / skip, `match_by`, `dry_run`, `remember`), аудит `EMPLOYEE_IMPORT`;
+  - `GET /import/template`, `GET /export?format=excel|csv` — колонки в порядке схемы.
+- **Чтение таблиц** — `services/employee_import.py`: xlsx / xls / ods / csv, автоопределение строки заголовков, пустые заголовки не сдвигают колонки, ведущие нули восстанавливаются по формату ячейки.
+- **Права.** Чтение: список, настройки, экспорт, шаблон, предпросмотр импорта. Остальное — запись (`portfolio.employees`).
+- **UI**: `pages/EmployeesPage.tsx`, `components/Employees/` (`EmployeeFieldsDialog`, `EmployeeFormDialog`, `EmployeeImportDialog`, `employeeFields.ts`).
+- **Тесты:** `tests/test_employees.py`, `e2e/employees.e2e.cjs`.
 
 ### 5.4 База знаний компании (KB): `knowledge.py`, `article_attachments.py`
 - Таблицы: `knowledge_articles` (HTML content, tags, is_pinned, order, `search_vector` поддерживается триггером), `kb_folders` (дерево), `kb_article_relations` (связанные статьи), `article_versions`, `article_attachments`.
@@ -745,7 +758,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/companies` | CompaniesPage: компании, бэкапы, глобальный SMTP, модули, импорт | RequireAuth |
 | `/global-smtp`, `/companies/:id/smtp` | SmtpSettingsPage | RequireAuth |
 | `/companies/:id/form` | FormBuilderPage | RequireAuth |
-| `/companies/:id/employees` | EmployeesPage | ⚠ сломан: не передаётся проп `company`, страница бесконечно показывает «загрузка»; ссылок на неё нет |
+| `/companies/:id/employees` | EmployeesPage (с 2026-10-01 сама загружает компанию по id) | RequireAuth |
 | `/users` | UsersPage + RbacManagementModal + AuditLogModal | RequireAuth |
 | `/portfolio[/:id/{home,employees,kb,topology,diagram}]` | PortfolioPage (сайдбар-дерево компаний, вкладки) | RequireAuth, гейтинг вкладок внутри |
 | `/domains` | DomainsPage (список) | RequireAuth |

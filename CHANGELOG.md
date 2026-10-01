@@ -4,6 +4,38 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-10-01: Employees module reworked — field schema, field editor, Excel import wizard
+- **Analysis:** `docs/EMPLOYEES_MODULE.md` describes the old module, 13 problems, the new schema and the exact rules of how Excel columns map to portal fields. Real data on this host showed companies hiding every system field and recreating them as own fields. As a result, names were imported as "Employee N", and an «מייל» column went into the hidden system e-mail field and became invisible.
+- **Field schema v2** (`services/employee_fields.py`, stored in `companies.employee_settings`; v1 is converted on read, so no data migration):
+  - ordered fields, with one order for the table, form, export and template;
+  - types: text, long text, e-mail, phone, number, date, select, yes/no, link; values are validated on the server;
+  - shown / in table / required flags and select options;
+  - own fields get stable keys, so they can be renamed; old keys are kept;
+  - the employee name can be built from chosen fields, e.g. first + last name;
+  - deleting an own field deletes its values (the editor shows how many employees have one).
+- **Field editor:** drag or ↑↓ to reorder; rename, type, visibility, table, required, options, add or delete fields, the name fields and the page title.
+- **Import wizard:** file → column mapping → dry run → import.
+  - Every column gets a suggested field with its reason: earlier import of this company / same name as a field / known name / recognized by content / new field. The type of a new field is guessed from the values.
+  - Aliases of a hidden system field go to the visible own field with the same meaning, and hidden fields are never suggested.
+  - The header row and sheet are detected automatically and can be changed.
+  - Existing employees can be updated, skipped or added again. They are matched by e-mail, user name or name, also when the e-mail is kept in an own field.
+  - New fields and select options are created on import, and the mapping is remembered.
+  - .xls, .ods and .csv (UTF-8 / Windows-1255) are supported, and so is the template download.
+- **Fixed:**
+  - an empty header cell shifted every later column;
+  - leading zeros of phones and IDs stored as numbers were lost;
+  - unknown columns were dropped silently;
+  - re-import created duplicates;
+  - .xls failed;
+  - the Russian word in a Hebrew dialog;
+  - `/companies/:id/employees` loaded forever;
+  - export was hidden from read-only users, and the settings button was shown to them.
+- **Page:**
+  - the status filter with counts and search in all fields;
+  - bulk "left" / "active again" / delete (`POST /bulk-status`);
+  - typed cells (mailto / tel / links / ✓ / dates), double click to edit, a Hebrew data grid.
+- **Tests:** `tests/test_employees.py` (9) and `e2e/employees.e2e.cjs` (15 checks, stable). All 13 companies' stored settings convert and validate. 486 backend tests pass.
+
 ### 2026-10-01: Knowledge base — import several files at once
 - **New:** "ייבוא מאמרים מקבצים" imports many files in one go, and every file becomes its own article. The dialog is `components/KnowledgeBase/KbImportDialog.tsx`.
 - **Adding files:** pick several files, or drop them on the dialog. Files dropped from the computer on the sidebar open the dialog too; dropped on a folder, they go into that folder.

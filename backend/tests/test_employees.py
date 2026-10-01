@@ -1,0 +1,263 @@
+"""
+Company employees: field schema (services/employee_fields.py), spreadsheet reading (services/employee_import.py)
+and the API (routers/employees.py) against the configured database with temporary companies / users rbactest_emp*.
+"""
+import io
+import json
+from datetime import datetime
+
+import openpyxl
+import pytest
+from sqlalchemy import delete, text
+
+from app.core import security
+from app.core.permissions import normalize_permissions
+from app.db.session import AsyncSessionLocal
+from app.models.company import Company
+from app.models.user import User
+from app.models.user_group import UserGroup
+from app.services import employee_fields as ef
+from app.services import employee_import as ei
+
+# ─── Schema ────────────────────────────────────────────────────────────────────
+V1_REAL = {"hidden": ["username", "position", "mobile_phone", "work_phone", "full_name", "email"], "labels": {},
+           "custom_fields": ["שם פרטי", "שם משפחה", "תעודת זהות", "תפקיד", "מייל", "הערות"]}
+
+
+def test_v1_settings_are_converted_without_losing_data_keys():
+    s = ef.normalize_settings(V1_REAL)
+    keys = [f["key"] for f in s["fields"]]
+    assert keys[:6] == list(ef.BUILTIN_KEYS)
+    assert all(not f["visible"] for f in s["fields"][:6])
+    assert keys[6:] == V1_REAL["custom_fields"]                   # extra_data keys stay the old names
+    assert s["display_name_fields"] == ["שם פרטי", "שם משפחה"]    # the hidden name is built from first + last name
+    s2 = ef.normalize_settings({"hidden": ["work_phone"], "labels": {"email": "מייל"}, "custom_fields": ["הערות"]})
+    assert next(f for f in s2["fields"] if f["key"] == "email")["label"] == "מייל"
+    assert s2["display_name_fields"] == ["full_name"]
+    assert ef.normalize_settings(None)["fields"][0]["key"] == "full_name"
+    assert ef.normalize_settings(s) == s                           # v2 is stable
+    # a hidden system field and an own field with the same name («תפקיד»): the settings can be saved
+    saved = ef.validate_settings(s, s)
+    assert next(f for f in saved["fields"] if f["key"] == "position")["label"] == "תפקיד (שדה מערכת)"
+
+
+def test_validate_settings_rules():
+    base = ef.normalize_settings({})
+    ok = ef.validate_settings({**base, "fields": base["fields"] + [{"key": "", "label": "מחלקה", "type": "select", "options": ["א", "ב", "א"]}]}, base)
+    dept = ok["fields"][-1]
+    assert dept["key"].startswith("cf_") and dept["options"] == ["א", "ב"]
+    with pytest.raises(ef.FieldSchemaError):
+        ef.validate_settings({**base, "fields": base["fields"][1:]}, base)                    # built-in deleted
+    with pytest.raises(ef.FieldSchemaError):
+        ef.validate_settings({**base, "fields": base["fields"] + [{"label": "אימייל"}]}, base)  # duplicate name
+    with pytest.raises(ef.FieldSchemaError):
+        ef.validate_settings({**base, "fields": base["fields"] + [{"label": "רמה", "type": "select", "options": []}]}, base)
+    hidden_name = [dict(f, visible=False) if f["key"] == "full_name" else f for f in base["fields"]]
+    with pytest.raises(ef.FieldSchemaError):
+        ef.validate_settings({**base, "fields": hidden_name}, base)                           # the name only from hidden fields
+
+
+def test_coerce_values():
+    phone = {"type": "phone"}
+    assert ef.coerce(phone, 501234567)[0] == "0501234567"         # Excel dropped the leading zero
+    assert ef.coerce(phone, "050-1234567")[0] == "050-1234567"
+    assert ef.coerce({"type": "number"}, "1,200")[0] == 1200
+    assert ef.coerce({"type": "number"}, "abc")[1]
+    assert ef.coerce({"type": "date"}, "31/12/2025")[0] == "2025-12-31"
+    assert ef.coerce({"type": "date"}, datetime(2024, 5, 6))[0] == "2024-05-06"
+    assert ef.coerce({"type": "checkbox"}, "כן")[0] is True and ef.coerce({"type": "checkbox"}, "לא")[0] is False
+    assert ef.coerce({"type": "text"}, 5.0)[0] == "5"
+    value, problem = ef.coerce({"type": "email"}, " Dana@Example.COM ")
+    assert value == "dana@example.com" and problem is None
+    assert ef.coerce({"type": "email"}, "not-mail")[1]
+    sel = {"type": "select", "label": "כיתה", "options": ["גדולים"]}
+    assert ef.coerce(sel, "גדולים") == ("גדולים", None)
+    added = []
+    assert ef.coerce(sel, "קטנים", add_option=lambda f, t: added.append(t))[0] == "קטנים" and added == ["קטנים"]
+
+
+def test_suggest_mapping():
+    s = ef.normalize_settings(V1_REAL)
+    headers = ["שם פרטי", "מייל", "טלפון", "קשר", "תעודת זהות", ""]
+    samples = [["דנה"], ["d@x.com"], ["0501111111"], ["0521234567", "0547654321", "0501112222"], ["015411622"], [None]]
+    out = ef.suggest_mapping(s, headers, samples)
+    assert out[0] == {"target": "שם פרטי", "reason": "label"}
+    assert out[1] == {"target": "מייל", "reason": "label"}           # the company's own field, not the hidden built-in email
+    assert out[2]["target"] == "__new__"                              # work_phone is hidden: not suggested
+    # "E-mail" means email; email is hidden, so it goes to the company's own "מייל"
+    assert ef.suggest_mapping(s, ["E-mail"], [["a@b.co"]])[0] == {"target": "מייל", "reason": "alias"}
+    assert ef.suggest_mapping(s, ["כתובת"], [["a@b.co", "c@d.co"]])[0] == {"target": "מייל", "reason": "content"}
+    assert next(f for f in s["fields"] if f["key"] == "מייל")["type"] == "email"     # old own field typed by its name
+    assert ef.guess_type(["a@b.co", "c@d.co"]) == "email" and ef.guess_type([12, 3]) == "number"
+    assert ef.guess_type(["01/02/2025"]) == "date" and ef.guess_type(["x"]) == "text"
+    assert out[5]["target"] == "__ignore__"
+    s_default = ef.normalize_settings({})
+    out = ef.suggest_mapping(s_default, ["Full Name", "contact", "E-Mail", "Email address"],
+                             [["דנה"], ["0521234567", "0547654321"], ["a@b.co"], ["c@d.co"]])
+    assert out[0]["target"] == "full_name"                           # "Full Name" = the key full_name
+    assert out[1] == {"target": "mobile_phone", "reason": "content"}  # recognized by the values
+    assert out[2]["target"] == "email" and out[3]["target"] == "__new__"   # one column per field
+    s_default["import_mappings"] = {"contact": "work_phone"}
+    assert ef.suggest_mapping(s_default, ["Contact"], [["x"]])[0] == {"target": "work_phone", "reason": "saved"}
+
+
+# ─── Spreadsheets ──────────────────────────────────────────────────────────────
+def _xlsx(rows, formats=None):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    for r in rows:
+        ws.append(r)
+    for (cell, fmt) in (formats or {}).items():
+        ws[cell].number_format = fmt
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def test_read_xlsx_keeps_columns_and_zeros():
+    data = _xlsx([["רשימת עובדים 2026"], ["שם", None, "ת.ז", "טלפון"], ["דנה", "x", 15411622, 501234567]], {"C3": "000000000"})
+    sheets = ei.read_sheets("a.xlsx", data)
+    rows = next(iter(sheets.values()))
+    hdr = ei.detect_header_row(rows)
+    assert hdr == 1                                                   # the title row above is skipped
+    headers, body = ei.table(rows, hdr)
+    assert headers == ["שם", "", "ת.ז", "טלפון"]                       # the empty header keeps its column
+    assert body[0][2] == "015411622"                                  # leading zero from the cell format
+    assert body[0][1] == "x"
+
+
+def test_read_csv_windows_1255_and_errors():
+    data = "שם;טלפון\nדנה;050-1111111\n".encode("cp1255")
+    headers, body = ei.table(ei.read_sheets("a.csv", data)["CSV"], 0)
+    assert headers == ["שם", "טלפון"] and body == [["דנה", "050-1111111"]]
+    with pytest.raises(ei.SpreadsheetError):
+        ei.read_sheets("a.pdf", b"%PDF")
+    with pytest.raises(ei.SpreadsheetError):
+        ei.read_sheets("a.xlsx", b"not a zip")
+
+
+# ─── API ───────────────────────────────────────────────────────────────────────
+PREFIX = "rbactest_emp"
+
+
+async def _setup():
+    async with AsyncSessionLocal() as db:
+        c = Company(name=PREFIX, slug=PREFIX, employee_settings=V1_REAL)
+        gw = UserGroup(name=PREFIX + "_w", permissions=normalize_permissions({"portfolio.employees": "write"}))
+        gr = UserGroup(name=PREFIX + "_r", permissions=normalize_permissions({"portfolio.employees": "read"}))
+        db.add_all([c, gw, gr])
+        await db.flush()
+        users = {}
+        for n, g in (("w", gw), ("r", gr)):
+            u = User(username=f"{PREFIX}_{n}", email=f"{PREFIX}_{n}@example.com",
+                     hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+            db.add(u)
+            users[n] = u
+        await db.commit()
+        return str(c.id), {k: security.create_user_token(u) for k, u in users.items()}
+
+
+async def _cleanup():
+    async with AsyncSessionLocal() as db:
+        # employees.company_id has no ON DELETE CASCADE in the database (only the ORM cascades)
+        await db.execute(text("DELETE FROM employees WHERE company_id IN (SELECT id FROM companies WHERE name LIKE :p)"), {"p": PREFIX + "%"})
+        await db.execute(delete(Company).where(Company.name.like(PREFIX + "%")))
+        await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
+        await db.execute(delete(UserGroup).where(UserGroup.name.like(PREFIX + "%")))
+        await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": PREFIX + "%"})
+        await db.commit()
+
+
+@pytest.fixture(scope="module")
+def ctx(app_client):
+    try:
+        app_client.portal.call(_cleanup)
+        company, tokens = app_client.portal.call(_setup)
+    except Exception as exc:  # pragma: no cover
+        pytest.skip(f"database not available: {exc}")
+    yield app_client, company, {k: {"Authorization": f"Bearer {t}"} for k, t in tokens.items()}
+    app_client.portal.call(_cleanup)
+
+
+def test_settings_api_reorder_add_remove(ctx):
+    client, c, h = ctx
+    base = f"/api/companies/{c}/employees"
+    s = client.get(f"{base}/settings", headers=h["r"]).json()
+    assert s["version"] == 2 and s["display_name_fields"] == ["שם פרטי", "שם משפחה"]
+    assert client.put(f"{base}/settings", headers=h["r"], json=s).status_code == 403
+    # an employee with a value in "הערות"
+    r = client.post(f"{base}/", headers=h["w"], json={"extra_data": {"שם פרטי": "דנה", "שם משפחה": "כהן", "הערות": "x"}})
+    assert r.status_code == 201, r.text
+    assert r.json()["full_name"] == "דנה כהן"                       # built from the display-name fields
+    # reorder (last name first), add a select field, remove "הערות"
+    fields = [f for f in s["fields"] if f["key"] != "הערות"]
+    fields.insert(0, fields.pop(next(i for i, f in enumerate(fields) if f["key"] == "שם משפחה")))
+    fields.append({"key": "", "label": "כיתה", "type": "select", "options": ["גדולים", "קטנים"], "visible": True, "in_table": True})
+    r = client.put(f"{base}/settings", headers=h["w"], json={**s, "fields": fields})
+    assert r.status_code == 200, r.text
+    saved = r.json()
+    assert saved["purged_employees"] == 1
+    assert saved["settings"]["fields"][0]["key"] == "שם משפחה"
+    klass = next(f for f in saved["settings"]["fields"] if f["label"] == "כיתה")
+    emp = client.get(f"{base}/", headers=h["r"]).json()[0]
+    assert "הערות" not in emp["extra_data"]
+    # typed values and required fields
+    r = client.put(f"{base}/{emp['id']}", headers=h["w"], json={"extra_data": {klass["key"]: "בינוניים"}})
+    assert r.status_code == 422 and "אינו אחת מהאפשרויות" in r.json()["detail"]
+    req = [dict(f, required=True) if f["key"] == "תעודת זהות" else f for f in saved["settings"]["fields"]]
+    assert client.put(f"{base}/settings", headers=h["w"], json={**saved["settings"], "fields": req}).status_code == 200
+    r = client.post(f"{base}/", headers=h["w"], json={"extra_data": {"שם פרטי": "רון"}})
+    assert r.status_code == 422 and "תעודת זהות" in r.json()["detail"]
+
+
+def test_import_preview_dry_run_and_modes(ctx):
+    client, c, h = ctx
+    base = f"/api/companies/{c}/employees"
+    data = _xlsx([["שם פרטי", "שם משפחה", "תעודת זהות", "מייל", "כיתה", "תחביב", "תאריך עזיבה"],
+                  ["אבי", "לוי", 123456782, "Avi@X.com", "קטנים", "שחמט", None],
+                  ["רינה", "גל", "222", "rina@x.com", "חדשים", "", "01/02/2025"],
+                  ["דנה", "כהן", "333", "", "", "", None]])
+    files = {"file": ("staff.xlsx", data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+    p = client.post(f"{base}/import/preview", headers=h["r"], files=files).json()
+    by_header = {col["header"]: col for col in p["columns"]}
+    assert by_header["מייל"]["target"] == "מייל" and by_header["כיתה"]["reason"] == "label"
+    assert by_header["תחביב"]["target"] == "__new__"
+    assert by_header["תאריך עזיבה"]["target"] == "terminated_date"
+    mapping = [{"index": col["index"], "target": col["target"]} for col in p["columns"]]
+    opts = {"mapping": mapping, "mode": "update", "dry_run": True}
+    files = {"file": ("staff.xlsx", data, "application/octet-stream")}
+    assert client.post(f"{base}/import", headers=h["r"], files=files, data={"options": json.dumps(opts)}).status_code == 403
+    dry = client.post(f"{base}/import", headers=h["w"], files=files, data={"options": json.dumps(opts)}).json()
+    # דנה כהן exists (matched by the built name) → update; the other two are new
+    assert dry["counts"] == {"create": 2, "update": 1, "skip": 0, "error": 0}, dry
+    assert len(client.get(f"{base}/", headers=h["r"]).json()) == 1                 # dry run wrote nothing
+    real = client.post(f"{base}/import", headers=h["w"], files=files, data={"options": json.dumps({**opts, "dry_run": False})}).json()
+    assert real["counts"]["create"] == 2 and real["new_fields"] == ["תחביב"] and real["added_options"] == {"כיתה": ["חדשים"]}
+    emps = {e["full_name"]: e for e in client.get(f"{base}/", headers=h["r"]).json()}
+    assert emps["אבי לוי"]["extra_data"]["תעודת זהות"] == "123456782"
+    assert emps["רינה גל"]["terminated_date"].startswith("2025-02-01")
+    # matched by the e-mail kept in the own field "מייל" even when the name differs
+    data2 = _xlsx([["שם פרטי", "שם משפחה", "מייל"], ["אברהם", "לוי", "avi@x.com"]])
+    m2 = client.post(f"{base}/import/preview", headers=h["r"], files={"file": ("b.xlsx", data2, "application/octet-stream")}).json()
+    r2 = client.post(f"{base}/import", headers=h["w"], files={"file": ("b.xlsx", data2, "application/octet-stream")},
+                     data={"options": json.dumps({"mapping": [{"index": c["index"], "target": c["target"]} for c in m2["columns"]], "mode": "update", "dry_run": True})}).json()
+    assert r2["counts"]["update"] == 1, r2
+    # again with skip: nothing new; the remembered mapping is offered
+    again = client.post(f"{base}/import", headers=h["w"], files=files, data={"options": json.dumps({**opts, "mode": "skip", "dry_run": False})}).json()
+    assert again["counts"]["create"] == 0 and again["counts"]["skip"] == 3
+    p2 = client.post(f"{base}/import/preview", headers=h["r"], files=files).json()
+    assert {col["header"]: col["reason"] for col in p2["columns"]}["תחביב"] in ("saved", "label")
+
+
+def test_template_and_export_follow_the_field_order(ctx):
+    client, c, h = ctx
+    base = f"/api/companies/{c}/employees"
+    s = client.get(f"{base}/settings", headers=h["r"]).json()
+    visible = [f["label"] for f in s["fields"] if f["visible"]]
+    wb = openpyxl.load_workbook(io.BytesIO(client.get(f"{base}/import/template", headers=h["r"]).content))
+    assert [c.value for c in wb.active[1]] == visible + ["תאריך פיטורין"]
+    wb = openpyxl.load_workbook(io.BytesIO(client.get(f"{base}/export", headers=h["r"]).content))
+    assert [c.value for c in wb.active[1]] == visible + ["סטטוס", "תאריך פיטורין"]
+    assert wb.active.max_row >= 4
+    csv_text = client.get(f"{base}/export?format=csv", headers=h["r"]).content.decode("utf-8-sig")
+    assert csv_text.splitlines()[0].split(",")[0] == visible[0]

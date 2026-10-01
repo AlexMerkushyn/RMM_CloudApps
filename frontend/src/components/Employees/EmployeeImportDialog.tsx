@@ -1,0 +1,320 @@
+/**
+ * Employee import wizard: file → column mapping → check (dry run) → import → report.
+ * The server suggests a portal field for every Excel column (POST /employees/import/preview):
+ *   saved   — the same header was mapped this way in an earlier import of this company
+ *   label   — the header is the name of a portal field
+ *   alias   — a known name of a system field (מייל, נייד, E-mail…)
+ *   content — the values look like e-mails / mobile / landline numbers
+ *   new     — no match: a new field named after the header (or "do not import")
+ */
+import React, { useMemo, useState } from 'react';
+import {
+    Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle,
+    FormControlLabel, ListSubheader, MenuItem, Radio, RadioGroup, Step, StepLabel, Stepper, Table, TableBody, TableCell,
+    TableContainer, TableHead, TableRow, TextField, Tooltip, Typography,
+} from '@mui/material';
+import { CloudUpload as UploadIcon, Download as TemplateIcon } from '@mui/icons-material';
+import { api, type EmpImportPreview, type EmpImportResult } from '../../api/client';
+import { FIELD_TYPES, TERMINATED, type EmpSettings, type FieldType } from './employeeFields';
+
+const REASON: Record<string, [string, 'success' | 'info' | 'warning' | 'default']> = {
+    saved: ['ייבוא קודם', 'success'],
+    label: ['שם זהה לשדה', 'success'],
+    alias: ['שם מוכר', 'info'],
+    content: ['זוהה לפי התוכן', 'info'],
+    new: ['לא נמצא שדה מתאים', 'warning'],
+    empty: ['עמודה ריקה', 'default'],
+};
+const ACTION: Record<string, [string, 'success' | 'info' | 'default' | 'error']> = {
+    create: ['חדש', 'success'], update: ['עדכון', 'info'], skip: ['דילוג', 'default'], error: ['שגיאה', 'error'],
+};
+
+interface Mapping { target: string; label: string; type: FieldType }
+
+interface Props {
+    open: boolean;
+    companyId: string;
+    settings: EmpSettings;
+    onClose: () => void;
+    onDone: () => void;
+}
+
+const errText = (e: unknown, fb: string) => {
+    const d = (e as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+    return typeof d === 'string' ? d : fb;
+};
+
+export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, settings, onClose, onDone }) => {
+    const [step, setStep] = useState(0);
+    const [file, setFile] = useState<File | null>(null);
+    const [preview, setPreview] = useState<EmpImportPreview | null>(null);
+    const [mapping, setMapping] = useState<Record<number, Mapping>>({});
+    const [mode, setMode] = useState<'update' | 'skip' | 'add'>('update');
+    const [matchBy, setMatchBy] = useState<'auto' | 'email' | 'username' | 'full_name'>('auto');
+    const [remember, setRemember] = useState(true);
+    const [result, setResult] = useState<EmpImportResult | null>(null);
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const [dragOver, setDragOver] = useState(false);
+    const inputRef = React.useRef<HTMLInputElement>(null);
+
+    React.useEffect(() => {
+        if (open) { setStep(0); setFile(null); setPreview(null); setMapping({}); setResult(null); setError(''); setMode('update'); setMatchBy('auto'); }
+    }, [open]);
+
+    const fields = (preview?.settings ?? settings).fields.filter(f => f.visible);
+
+    const loadPreview = async (f: File, sheet?: string | null, headerRow?: number | null) => {
+        setBusy(true);
+        setError('');
+        try {
+            const p = await api.previewEmployeeImport(companyId, f, sheet, headerRow);
+            setPreview(p);
+            setMapping(Object.fromEntries(p.columns.map(c => [c.index, { target: c.target, label: c.header || `עמודה ${c.index + 1}`, type: (c.new_type || 'text') as FieldType }])));
+            setResult(null);
+            setStep(1);
+        } catch (e) {
+            setError(errText(e, 'שגיאה בקריאת הקובץ'));
+        } finally {
+            setBusy(false);
+        }
+    };
+    const pickFile = (f?: File | null) => { if (f) { setFile(f); loadPreview(f); } };
+
+    const chosen = Object.values(mapping).filter(m => m.target !== '__ignore__' && m.target !== '__new__').map(m => m.target);
+    const dupTargets = chosen.filter((t, i) => chosen.indexOf(t) !== i);
+    const emptyNew = Object.values(mapping).some(m => m.target === '__new__' && !m.label.trim());
+    const nothing = !Object.values(mapping).some(m => m.target !== '__ignore__');
+    const nameKeys = (preview?.settings ?? settings).display_name_fields;
+    const nameMapped = nameKeys.some(k => chosen.includes(k));
+    const unmapped = fields.filter(f => !chosen.includes(f.key));
+
+    const options = (dry: boolean) => ({
+        sheet: preview?.sheet, header_row: preview?.header_row,
+        mapping: Object.entries(mapping).map(([index, m]) => ({ index: Number(index), target: m.target, label: m.label, type: m.type })),
+        mode, match_by: matchBy, dry_run: dry, remember,
+    });
+    const run = async (dry: boolean) => {
+        if (!file) return;
+        setBusy(true);
+        setError('');
+        try {
+            const r = await api.runEmployeeImport(companyId, file, options(dry));
+            setResult(r);
+            setStep(dry ? 2 : 3);
+            if (!dry) onDone();
+        } catch (e) {
+            setError(errText(e, 'שגיאה בייבוא'));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const summary = useMemo(() => result && [
+        [result.dry_run ? 'ייווצרו' : 'נוצרו', result.counts.create, 'success'],
+        [result.dry_run ? 'יעודכנו' : 'עודכנו', result.counts.update, 'info'],
+        [result.dry_run ? 'ידולגו' : 'דולגו', result.counts.skip, 'default'],
+        ['שגיאות', result.counts.error, 'error'],
+    ] as [string, number, 'success' | 'info' | 'default' | 'error'][], [result]);
+
+    return (
+        <Dialog open={open} onClose={() => !busy && onClose()} fullWidth maxWidth="lg" PaperProps={{ sx: { borderRadius: 3 } }}>
+            <DialogTitle sx={{ fontWeight: 700, pb: 1 }}>ייבוא עובדים מ-Excel</DialogTitle>
+            <DialogContent dividers>
+                <Stepper activeStep={step} alternativeLabel sx={{ mb: 2.5 }}>
+                    {['בחירת קובץ', 'התאמת עמודות', 'בדיקה', 'סיום'].map(l => <Step key={l}><StepLabel>{l}</StepLabel></Step>)}
+                </Stepper>
+
+                {step === 0 && (
+                    <>
+                        <Box role="button" tabIndex={0} aria-label="בחירת קובץ Excel"
+                            onClick={() => inputRef.current?.click()}
+                            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); inputRef.current?.click(); } }}
+                            onDragOver={e => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)}
+                            onDrop={e => { e.preventDefault(); setDragOver(false); pickFile(e.dataTransfer.files[0]); }}
+                            sx={{ border: '2px dashed', borderColor: dragOver ? 'primary.main' : 'divider', borderRadius: 3, py: 5, textAlign: 'center',
+                                cursor: 'pointer', bgcolor: dragOver ? 'rgba(37,99,235,.06)' : 'rgba(15,23,42,.02)', outline: 'none',
+                                '&:hover, &:focus-visible': { borderColor: 'primary.light' } }}>
+                            {busy ? <CircularProgress /> : <UploadIcon sx={{ fontSize: 44, color: 'text.disabled' }} />}
+                            <Typography fontWeight={600} sx={{ mt: 1 }}>גררו קובץ לכאן או לחצו לבחירה</Typography>
+                            <Typography variant="caption" color="text.secondary">Excel ‏(‎.xlsx, ‎.xls) או CSV, עד 10MB ו-5,000 שורות</Typography>
+                            <input ref={inputRef} type="file" hidden accept=".xlsx,.xlsm,.xls,.ods,.csv" onChange={e => { pickFile(e.target.files?.[0]); e.target.value = ''; }} />
+                        </Box>
+                        <Alert severity="info" sx={{ mt: 2 }} action={<Button size="small" startIcon={<TemplateIcon />} onClick={() => api.downloadEmployeeTemplate(companyId)}>הורדת תבנית</Button>}>
+                            בשלב הבא תראו לאיזה שדה בפורטל תיכנס כל עמודה, ותוכלו לשנות. כותרות שזהות לשמות השדות מזוהות אוטומטית —
+                            התבנית מכילה את העמודות של החברה בסדר הנכון.
+                        </Alert>
+                    </>
+                )}
+
+                {step === 1 && preview && (
+                    <>
+                        <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap', mb: 1.5 }}>
+                            <Typography variant="body2"><b><bdi>{preview.filename}</bdi></b> · {preview.rows} שורות</Typography>
+                            {preview.sheets.length > 1 && (
+                                <TextField select size="small" label="גיליון" value={preview.sheet} sx={{ minWidth: 160 }}
+                                    onChange={e => file && loadPreview(file, e.target.value, null)}>
+                                    {preview.sheets.map(s => <MenuItem key={s} value={s}>{s}</MenuItem>)}
+                                </TextField>
+                            )}
+                            <TextField select size="small" label="שורת הכותרות" value={preview.header_row} sx={{ width: 140 }}
+                                onChange={e => file && loadPreview(file, preview.sheet, Number(e.target.value))}>
+                                {Array.from({ length: 10 }, (_, i) => i + 1).map(n => <MenuItem key={n} value={n}>שורה {n}</MenuItem>)}
+                            </TextField>
+                            {busy && <CircularProgress size={20} />}
+                        </Box>
+                        <TableContainer sx={{ border: 1, borderColor: 'divider', borderRadius: 2, maxHeight: '52vh' }}>
+                            <Table size="small" stickyHeader>
+                                <TableHead>
+                                    <TableRow>
+                                        <TableCell sx={{ width: '30%' }}>עמודה בקובץ</TableCell>
+                                        <TableCell>דוגמאות</TableCell>
+                                        <TableCell sx={{ width: '34%' }}>שדה בפורטל</TableCell>
+                                    </TableRow>
+                                </TableHead>
+                                <TableBody>
+                                    {preview.columns.map(c => {
+                                        const m = mapping[c.index];
+                                        const dup = m && dupTargets.includes(m.target);
+                                        const [reason, tone] = REASON[c.reason] ?? ['', 'default'];
+                                        const changed = m && m.target !== c.target;
+                                        return (
+                                            <TableRow key={c.index} sx={{ opacity: m?.target === '__ignore__' ? 0.55 : 1 }}>
+                                                <TableCell>
+                                                    <Typography variant="body2" fontWeight={600}>{c.header || <i>(ללא כותרת)</i>}</Typography>
+                                                    <Typography variant="caption" color="text.secondary">עמודה {c.index + 1} · {c.filled} ערכים</Typography>
+                                                </TableCell>
+                                                <TableCell sx={{ maxWidth: 260 }}>
+                                                    <Typography variant="caption" color="text.secondary" component="div" noWrap title={c.samples.join(' · ')}>
+                                                        {c.samples.length ? c.samples.join(' · ') : '—'}
+                                                    </Typography>
+                                                </TableCell>
+                                                <TableCell>
+                                                    <TextField select size="small" fullWidth value={m?.target ?? '__ignore__'} error={dup}
+                                                        inputProps={{ 'aria-label': `שדה עבור ${c.header || `עמודה ${c.index + 1}`}` }}
+                                                        onChange={e => setMapping(prev => ({ ...prev, [c.index]: { ...prev[c.index], target: e.target.value } }))}
+                                                        helperText={dup ? 'השדה נבחר ליותר מעמודה אחת' : undefined}>
+                                                        <ListSubheader>שדות בפורטל</ListSubheader>
+                                                        {fields.map(f => <MenuItem key={f.key} value={f.key}>{f.label}</MenuItem>)}
+                                                        <MenuItem value={TERMINATED}>תאריך עזיבה (סטטוס עובד)</MenuItem>
+                                                        <ListSubheader>אחר</ListSubheader>
+                                                        <MenuItem value="__new__">➕ שדה חדש</MenuItem>
+                                                        <MenuItem value="__ignore__">לא לייבא</MenuItem>
+                                                    </TextField>
+                                                    {m?.target === '__new__' && (
+                                                        <Box sx={{ display: 'flex', gap: 1, mt: 1 }}>
+                                                            <TextField size="small" label="שם השדה החדש" value={m.label} error={!m.label.trim()} sx={{ flex: 1 }}
+                                                                onChange={e => setMapping(prev => ({ ...prev, [c.index]: { ...prev[c.index], label: e.target.value } }))} />
+                                                            <TextField select size="small" label="סוג" value={m.type} sx={{ width: 130 }}
+                                                                onChange={e => setMapping(prev => ({ ...prev, [c.index]: { ...prev[c.index], type: e.target.value as FieldType } }))}>
+                                                                {FIELD_TYPES.map(t => <MenuItem key={t.value} value={t.value}>{t.label}</MenuItem>)}
+                                                            </TextField>
+                                                        </Box>
+                                                    )}
+                                                    {reason && !changed && (
+                                                        <Chip size="small" variant="outlined" color={tone} label={reason} sx={{ mt: 0.75 }} />
+                                                    )}
+                                                </TableCell>
+                                            </TableRow>
+                                        );
+                                    })}
+                                </TableBody>
+                            </Table>
+                        </TableContainer>
+                        {!nameMapped && (
+                            <Alert severity="warning" sx={{ mt: 1.5 }}>
+                                אף עמודה לא מוגדרת לשם העובד ({nameKeys.map(k => fields.find(f => f.key === k)?.label || k).join(' + ')}).
+                                עובדים יקבלו שם מהדוא"ל או «עובד ללא שם».
+                            </Alert>
+                        )}
+                        {unmapped.length > 0 && (
+                            <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
+                                שדות שלא ימולאו מהקובץ: {unmapped.map(f => f.label).join(', ')}
+                            </Typography>
+                        )}
+                    </>
+                )}
+
+                {step >= 1 && preview && (
+                    <Box sx={{ mt: 2, display: step === 1 ? 'grid' : 'none', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 2 }}>
+                        <Box>
+                            <Typography variant="subtitle2">עובד שכבר קיים בפורטל</Typography>
+                            <RadioGroup value={mode} onChange={e => setMode(e.target.value as typeof mode)}>
+                                <FormControlLabel value="update" control={<Radio size="small" />} label="לעדכן את הפרטים שלו (ערכים ריקים בקובץ לא מוחקים)" />
+                                <FormControlLabel value="skip" control={<Radio size="small" />} label="לדלג עליו" />
+                                <FormControlLabel value="add" control={<Radio size="small" />} label="להוסיף בכל זאת כעובד נוסף" />
+                            </RadioGroup>
+                        </Box>
+                        <Box>
+                            <TextField select size="small" fullWidth label="זיהוי עובד קיים לפי" value={matchBy} disabled={mode === 'add'}
+                                onChange={e => setMatchBy(e.target.value as typeof matchBy)}>
+                                <MenuItem value="auto">דוא"ל, אחר כך שם משתמש, אחר כך שם</MenuItem>
+                                <MenuItem value="email">דוא"ל</MenuItem>
+                                <MenuItem value="username">שם משתמש</MenuItem>
+                                <MenuItem value="full_name">שם העובד</MenuItem>
+                            </TextField>
+                            <FormControlLabel sx={{ mt: 1 }} control={<Checkbox size="small" checked={remember} onChange={e => setRemember(e.target.checked)} />}
+                                label={<Typography variant="body2">לזכור את ההתאמה לייבוא הבא של החברה</Typography>} />
+                        </Box>
+                    </Box>
+                )}
+
+                {step >= 2 && result && (
+                    <>
+                        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 1.5 }}>
+                            {summary!.map(([l, n, tone]) => <Chip key={l} color={tone} variant={n ? 'filled' : 'outlined'} label={`${l}: ${n}`} />)}
+                            {!!result.warnings && <Chip color="warning" variant="outlined" label={`שורות עם הערות: ${result.warnings}`} />}
+                        </Box>
+                        <Alert severity={result.dry_run ? 'info' : result.counts.error ? 'warning' : 'success'} sx={{ mb: 1.5 }}>
+                            {result.dry_run ? 'זו בדיקה בלבד — עדיין לא נשמר דבר. אם הכל נראה נכון, לחצו «ייבוא».' : 'הייבוא הושלם.'}
+                            {result.new_fields.length > 0 && <> {result.dry_run ? 'ייווצרו' : 'נוצרו'} שדות חדשים: {result.new_fields.join(', ')}.</>}
+                            {Object.keys(result.added_options).length > 0 && <> נוספו אפשרויות: {Object.entries(result.added_options).map(([f, o]) => `${f} (${o.join(', ')})`).join('; ')}.</>}
+                        </Alert>
+                        <TableContainer sx={{ border: 1, borderColor: 'divider', borderRadius: 2, maxHeight: '45vh' }}>
+                            <Table size="small" stickyHeader>
+                                <TableHead><TableRow><TableCell>שורה</TableCell><TableCell>עובד</TableCell><TableCell>פעולה</TableCell><TableCell>הערות</TableCell></TableRow></TableHead>
+                                <TableBody>
+                                    {result.rows.map(r => {
+                                        const [label, tone] = ACTION[r.action];
+                                        return (
+                                            <TableRow key={r.row}>
+                                                <TableCell>{r.row}</TableCell>
+                                                <TableCell>{r.name}</TableCell>
+                                                <TableCell><Chip size="small" color={tone} label={label} /></TableCell>
+                                                <TableCell sx={{ fontSize: 13, color: 'text.secondary' }}>{[r.reason, ...r.problems].filter(Boolean).join(' · ')}</TableCell>
+                                            </TableRow>
+                                        );
+                                    })}
+                                </TableBody>
+                            </Table>
+                        </TableContainer>
+                        {result.total_rows > result.rows.length && (
+                            <Typography variant="caption" color="text.secondary">מוצגות {result.rows.length} מתוך {result.total_rows} שורות</Typography>
+                        )}
+                    </>
+                )}
+                {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
+            </DialogContent>
+            <DialogActions sx={{ p: 2 }}>
+                {step === 1 && <Button onClick={() => setStep(0)} disabled={busy}>קובץ אחר</Button>}
+                {step === 2 && <Button onClick={() => setStep(1)} disabled={busy}>חזרה להתאמה</Button>}
+                <Box sx={{ flex: 1 }} />
+                <Button onClick={onClose} disabled={busy}>{step === 3 ? 'סגירה' : 'ביטול'}</Button>
+                {step === 1 && (
+                    <Tooltip title={dupTargets.length ? 'אותו שדה נבחר לשתי עמודות' : emptyNew ? 'לשדה חדש צריך שם' : ''}>
+                        <span>
+                            <Button variant="contained" disabled={busy || nothing || !!dupTargets.length || emptyNew} onClick={() => run(true)}
+                                startIcon={busy ? <CircularProgress size={16} color="inherit" /> : undefined}>בדיקה</Button>
+                        </span>
+                    </Tooltip>
+                )}
+                {step === 2 && (
+                    <Button variant="contained" color="success" disabled={busy || !result || (result.counts.create + result.counts.update === 0)}
+                        onClick={() => run(false)} startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <UploadIcon />}>
+                        ייבוא ({(result?.counts.create ?? 0) + (result?.counts.update ?? 0)})
+                    </Button>
+                )}
+            </DialogActions>
+        </Dialog>
+    );
+};

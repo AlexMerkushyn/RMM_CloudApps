@@ -1,0 +1,133 @@
+/*
+ * End-to-end test of the employee list (pages/EmployeesPage.tsx, components/Employees/*) on /portfolio/<company>/employees.
+ *
+ *   E2E_TOKEN=<JWT with portfolio.employees:write> E2E_COMPANY=<company used only for the test, may have old (v1) settings> \
+ *     E2E_BASE=http://127.0.0.1 E2E_API=http://127.0.0.1:8000 node e2e/employees.e2e.cjs
+ * Optional: E2E_CHROME, E2E_SHOTS.
+ *
+ * Checks: the table follows the field schema; the field editor adds a select field and reorders fields;
+ * the form adds an employee whose name is built from first + last name; the Excel/CSV import wizard
+ * suggests fields (by name / known name / content), creates a new field, dry run then import; status filter,
+ * search, bulk "left"; export downloads. All employees of the company are deleted at the end.
+ */
+const { chromium } = require('playwright-core');
+
+const BASE = process.env.E2E_BASE || 'http://127.0.0.1';
+const API = process.env.E2E_API || 'http://127.0.0.1:8000';
+const TOKEN = process.env.E2E_TOKEN;
+const COMPANY = process.env.E2E_COMPANY;
+const SHOTS = process.env.E2E_SHOTS;
+if (!TOKEN || !COMPANY) { console.error('E2E_TOKEN and E2E_COMPANY are required'); process.exit(2); }
+
+const api = async (method, url, body) => {
+    const res = await fetch(`${API}/api${url}`, { method, headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, body: await res.json().catch(() => null) };
+};
+const results = [];
+const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra ? ` — ${extra}` : ''}`); };
+
+(async () => {
+    const browser = await chromium.launch({ executablePath: process.env.E2E_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+    const page = await browser.newPage({ viewport: { width: 1500, height: 950 }, locale: 'he-IL', acceptDownloads: true });
+    const errors = [];
+    page.on('pageerror', e => errors.push(String(e)));
+    page.on('dialog', d => d.accept());
+    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    const shot = async name => SHOTS && page.screenshot({ path: `${SHOTS}/emp-${name}.png` });
+    const headers = async () => (await page.locator('.MuiDataGrid-columnHeaderTitle').allInnerTexts()).map(s => s.trim());
+    try {
+        await page.goto(`${BASE}/portfolio/${COMPANY}/employees`);
+        await page.locator('.MuiDataGrid-root').waitFor({ timeout: 20000 });
+        check('table columns follow the converted old settings', JSON.stringify((await headers()).slice(0, 5)) === JSON.stringify(['טלפון נייד', 'שם פרטי', 'שם משפחה', 'תפקיד', 'מייל']), (await headers()).join(','));
+
+        // ── field editor: a select field, move "מייל" up, hide "טלפון נייד" ──
+        await page.getByRole('button', { name: 'שדות' }).click();
+        const fd = page.getByRole('dialog', { name: 'שדות העובדים' });
+        await fd.getByRole('button', { name: 'הוספת שדה' }).click();
+        await fd.locator('[data-field-row=""]').last().getByLabel('שם השדה').fill('מחלקה');
+        const newRow = fd.locator('[data-field-row="מחלקה"]');
+        await newRow.getByLabel('סוג').click();
+        await page.getByRole('option', { name: 'בחירה מרשימה' }).click();
+        const opts = fd.locator('[data-field-row="מחלקה"]').getByLabel('אפשרויות');
+        await opts.fill('הנהלה'); await opts.press('Enter');
+        await opts.fill('חינוך'); await opts.press('Enter');
+        for (let i = 0; i < 3; i++) await fd.getByRole('button', { name: 'הזזת מייל למעלה' }).click();
+        await fd.getByRole('button', { name: 'הסתרת טלפון נייד' }).click();
+        await shot('01-fields');
+        await fd.getByRole('button', { name: 'שמירה' }).click();
+        await fd.waitFor({ state: 'hidden', timeout: 8000 });
+        const s = (await api('GET', `/companies/${COMPANY}/employees/settings`)).body;
+        const visible = s.fields.filter(f => f.visible).map(f => f.label);
+        check('field editor saves order, new select field and hiding', JSON.stringify(visible) === JSON.stringify(['מייל', 'שם פרטי', 'שם משפחה', 'תפקיד', 'מחלקה']), visible.join(','));
+        check('table follows the new order', (await headers())[0] === 'מייל');
+
+        // ── form: a new employee, the name built from first + last name ──
+        await page.getByRole('button', { name: 'הוספת עובד' }).click();
+        const form = page.getByRole('dialog', { name: 'הוספת עובד' });
+        await form.getByLabel('שם פרטי').fill('נועה');
+        await form.getByLabel('שם משפחה').fill('ברק');
+        await form.getByLabel('מייל').fill('Noa@Example.com');
+        await form.getByLabel('מחלקה').click();
+        await page.getByRole('option', { name: 'חינוך' }).click();
+        await form.getByRole('button', { name: 'שמירה' }).click();
+        await form.waitFor({ state: 'hidden', timeout: 8000 });
+        const emps = (await api('GET', `/companies/${COMPANY}/employees/`)).body;
+        check('form adds an employee, name built from the name fields (the old "מייל" field is typed e-mail now)',
+            emps.some(e => e.full_name === 'נועה ברק' && e.extra_data['מייל'] === 'noa@example.com'), JSON.stringify(emps.map(e => [e.full_name, e.extra_data['מייל']])));
+
+        // ── import wizard with a CSV ──
+        await page.getByRole('button', { name: 'ייבוא מ-Excel' }).click();
+        const wiz = page.getByRole('dialog', { name: 'ייבוא עובדים מ-Excel' });
+        const csv = 'רשימת צוות\nשם פרטי,שם משפחה,E-mail,קשר,מחלקה,חדר\nנועה,ברק,noa@example.com,0521111111,חינוך,12\nיואב,לוי,yoav@example.com,0542222222,הנהלה,3\nמיכל,אור,michal@example.com,0503333333,כספים,7\n';
+        await wiz.locator('input[type=file]').setInputFiles({ name: 'staff.csv', mimeType: 'text/csv', buffer: Buffer.from(csv, 'utf-8') });
+        await wiz.getByText('התאמת עמודות').waitFor();
+        await wiz.locator('table').waitFor({ timeout: 10000 });
+        const select = header => wiz.locator('tbody tr', { has: page.locator('td:first-child p', { hasText: new RegExp(`^${header}$`) }) }).locator('[role="combobox"]').first();
+        const selectValue = async header => (await select(header).innerText()).trim();
+        check('header row found below the title row', await wiz.getByText('שורה 2').count() > 0);
+        check('"שם פרטי" mapped to the field with the same name', await selectValue('שם פרטי') === 'שם פרטי');
+        check('"E-mail" (known name) goes to the visible own field "מייל", not the hidden built-in email', await selectValue('E-mail') === 'מייל', await selectValue('E-mail'));
+        check('"חדר" becomes a new field', (await selectValue('חדר')).includes('שדה חדש'));
+        await shot('02-mapping');
+        await wiz.getByRole('button', { name: 'בדיקה' }).click();
+        await wiz.getByText('זו בדיקה בלבד').waitFor({ timeout: 15000 });
+        const chips = await wiz.locator('.MuiChip-label').allInnerTexts();
+        check('dry run: 2 new, 1 update (נועה ברק exists)', chips.includes('ייווצרו: 2') && chips.includes('יעודכנו: 1'), chips.join(' | '));
+        await shot('03-dry-run');
+        await wiz.getByRole('button', { name: /^ייבוא \(3\)/ }).click();
+        await wiz.getByText('הייבוא הושלם').waitFor({ timeout: 15000 });
+        const s2 = (await api('GET', `/companies/${COMPANY}/employees/settings`)).body;
+        const dept = s2.fields.find(f => f.label === 'מחלקה');
+        check('import adds the new field and the new select option', s2.fields.some(f => f.label === 'חדר') && dept.options.includes('כספים'));
+        await wiz.getByRole('button', { name: 'סגירה' }).click();
+        await page.waitForTimeout(800);
+        check('table shows the imported employees', (await page.locator('.MuiDataGrid-row').count()) === 3);
+
+        // ── search, bulk status, filter ──
+        await page.getByLabel('חיפוש עובדים').fill('כספים');
+        await page.waitForTimeout(300);
+        check('search in all fields', (await page.locator('.MuiDataGrid-row').count()) === 1);
+        await page.getByLabel('חיפוש עובדים').fill('');
+        await page.locator('.MuiDataGrid-row').filter({ hasText: 'יואב' }).locator('input[type=checkbox]').check();
+        await page.getByRole('button', { name: 'סימון כעזבו' }).click();
+        await page.waitForTimeout(800);
+        await page.getByRole('button', { name: /^עזבו \(1\)/ }).click();
+        check('bulk "left" and the status filter', (await page.locator('.MuiDataGrid-row').count()) === 1 && await page.locator('.MuiDataGrid-row').first().innerText().then(t => t.includes('יואב')));
+        await page.getByRole('button', { name: /^הכל/ }).click();
+        await shot('04-table');
+
+        // ── export ──
+        await page.getByRole('button', { name: 'ייצוא' }).click();
+        const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), page.getByRole('menuitem', { name: /Excel/ }).click()]);
+        check('export downloads an xlsx', /\.xlsx$/.test(dl.suggestedFilename()), dl.suggestedFilename());
+        check('no page errors', errors.length === 0, errors.join(' | '));
+    } catch (e) {
+        check('unexpected error', false, String(e));
+        await shot('99-error');
+    } finally {
+        await browser.close();
+    }
+    const failed = results.filter(r => !r).length;
+    console.log(`\n${results.length - failed}/${results.length} passed`);
+    process.exit(failed ? 1 : 0);
+})();
