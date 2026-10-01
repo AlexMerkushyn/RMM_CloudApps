@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-10-01
+
+Deploy: automatic (`update.sh` runs migration `c7e9a1b3d5f7`, the `mail_templates` table). No manual steps. The texts work with the built-in defaults until Creator edits them. Check the system SMTP with «שליחת בדיקה אליי».
+
 ### 2026-10-01: Login details and password resets by e-mail
 - **New user:** the portal e-mails the login details: portal address, user name and temporary password. "שליחת פרטי הכניסה במייל" is on by default and can be unchecked.
 - **Password reset:** the new temporary password is e-mailed too, with its own checkbox.
