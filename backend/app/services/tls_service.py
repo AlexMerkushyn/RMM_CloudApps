@@ -327,10 +327,17 @@ async def http01_selftest(domain: str) -> tuple[bool, str]:
 
 SPOOL = Path("/var/lib/servicedesk-tls")
 SPOOL_WAIT = 120
+SPOOL_PICKUP = 8        # the helper takes a request within milliseconds; not taken in 8 s = the queue is not running
 
 
 def spool_available() -> bool:
     return os.access(SPOOL / "in", os.W_OK) and os.access(SPOOL / "out", os.R_OK | os.X_OK)
+
+
+async def _helper_running() -> bool:
+    """The oneshot servicedesk-nginx.service is processing the queue right now (no root needed to ask)."""
+    code, out = await _run(["systemctl", "is-active", "servicedesk-nginx.service"], timeout=5)
+    return out.strip() in ("active", "activating", "reloading")
 
 
 async def _via_spool(command: str, request: dict | None) -> dict:
@@ -340,7 +347,10 @@ async def _via_spool(command: str, request: dict | None) -> dict:
     tmp.write_text(json.dumps({"command": command, "request": request or {}}))
     os.replace(tmp, SPOOL / "in" / name)        # the .path unit reacts only to the complete file
     answer = SPOOL / "out" / name
-    for _ in range(SPOOL_WAIT * 4):
+    request = SPOOL / "in" / name
+    for i in range(SPOOL_WAIT * 4):
+        if i == SPOOL_PICKUP * 4 and request.exists() and not answer.exists() and not await _helper_running():
+            break               # not picked up: fail fast instead of keeping the page waiting two minutes
         if answer.exists():
             try:
                 data = json.loads(answer.read_text())
@@ -358,7 +368,9 @@ async def _via_spool(command: str, request: dict | None) -> dict:
         (SPOOL / "in" / name).unlink()
     except OSError:
         pass
-    return {"ok": False, "installed": True, "error": "העוזר לא ענה (servicedesk-nginx.path לא פעיל? systemctl status servicedesk-nginx.path)"}
+    return {"ok": False, "installed": True, "error": "רכיב הניהול של nginx לא ענה — התור servicedesk-nginx.path לא פעיל. "
+            "תיקון על השרת: sudo bash scripts/install_tls_helper.sh (או: sudo systemctl reset-failed servicedesk-nginx.service "
+            "servicedesk-nginx.path && sudo systemctl restart servicedesk-nginx.path)"}
 
 
 async def helper(command: str, request: dict | None = None) -> dict:

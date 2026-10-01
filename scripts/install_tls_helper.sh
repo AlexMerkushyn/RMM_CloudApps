@@ -90,6 +90,8 @@ install -d -m 0770 -o root -g "$APP_GROUP" "$SPOOL/out"   # the app deletes answ
 cat > /etc/systemd/system/servicedesk-nginx.service <<UNIT
 [Unit]
 Description=Portal SSL helper (processes requests from $SPOOL/in)
+# the queue is started per request: no start rate limit (it once stopped the queue with start-limit-hit)
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
@@ -102,6 +104,8 @@ Description=Portal SSL helper queue
 [Path]
 DirectoryNotEmpty=$SPOOL/in
 Unit=servicedesk-nginx.service
+TriggerLimitIntervalSec=10s
+TriggerLimitBurst=500
 
 [Install]
 WantedBy=paths.target
@@ -120,7 +124,9 @@ for unit in servicedesk-api servicedesk-worker; do
   fi
 done
 systemctl daemon-reload
-systemctl enable --now servicedesk-nginx.path >/dev/null 2>&1
+systemctl reset-failed servicedesk-nginx.service servicedesk-nginx.path >/dev/null 2>&1 || true
+systemctl enable servicedesk-nginx.path >/dev/null 2>&1
+systemctl restart servicedesk-nginx.path >/dev/null 2>&1
 echo "queue: $(systemctl is-active servicedesk-nginx.path) ($SPOOL)"
 if [ -n "$RESTART" ]; then
   systemctl restart $RESTART

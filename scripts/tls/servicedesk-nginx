@@ -116,6 +116,14 @@ def app_locations(cfg: dict) -> str:
     # KB attachments are allowed up to 600 MB (article_attachments.py); imports up to 50 MB
     client_max_body_size {cfg.get('client_max_body_size', '600m')};
 
+    # nginx.conf compresses only text/html by default: the JS bundle (~3.6 MB) went out uncompressed
+    gzip on;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_comp_level 6;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css text/javascript application/javascript application/json application/xml image/svg+xml font/ttf application/vnd.ms-fontobject;
+
     location / {{
         root {cfg['frontend_dist']};
         index index.html;
@@ -306,12 +314,25 @@ def spool():
         path = os.path.join(outbox, name)
         if time.time() - os.path.getmtime(path) > 3600:
             os.remove(path)
+    # The .path unit (DirectoryNotEmpty) also fires on the app's temp file before its rename. Exiting while the
+    # directory is still not empty made systemd restart this at once, again and again, until start-limit-hit
+    # stopped the queue for good (2026-10-01). So: stay until the inbox is empty (temp files get renamed within
+    # milliseconds; a leftover older than 10 s is removed).
+    deadline = time.time() + 30
+    while True:
+        pending = _spool_pass(inbox, outbox)
+        if not pending or time.time() > deadline:
+            break
+        time.sleep(0.2)
+
+
+def _spool_pass(inbox, outbox):
+    """One pass over the inbox; returns whether anything is still there (temp files or new requests)."""
     for name in sorted(os.listdir(inbox)):
         path = os.path.join(inbox, name)
         if name.startswith("."):
-            # the app's temp file before its atomic rename; a leftover older than a minute is removed
             try:
-                if time.time() - os.path.getmtime(path) > 60:
+                if time.time() - os.path.getmtime(path) > 10:
                     os.remove(path)
             except OSError:
                 pass
@@ -350,6 +371,7 @@ def spool():
             except OSError:
                 pass
             os.replace(tmp, os.path.join(outbox, name))
+    return bool(os.listdir(inbox))
 
 
 def main():

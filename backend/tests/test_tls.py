@@ -9,6 +9,7 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+from datetime import datetime
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -136,6 +137,8 @@ def test_helper_render(monkeypatch):
     assert "error_page 497 =308 https://$host:$server_port$request_uri;" in natted
     monkeypatch.setattr(h, "nginx_version", lambda: (1, 26, 0))
     assert "http2 on;" in h.render(CFG, {"https": True, "redirect": False, "hsts": False, "server_names": ["a.b"], "cert_id": "x"})
+    # the JS bundle is compressed (nginx.conf compresses only text/html by default)
+    assert "gzip_types" in natted and "application/javascript" in natted and "gzip_types" in http
 
 
 def test_helper_rejects_bad_requests(monkeypatch, capsys):
@@ -173,12 +176,18 @@ async def _setup():
         return {k: security.create_user_token(u) for k, u in users.items()}, saved
 
 
+_STARTED = datetime.utcnow()
+
+
 async def _cleanup(saved=None):
     async with AsyncSessionLocal() as db:
         ids = (await db.execute(select(TlsCertificate.id).where(TlsCertificate.name.like(PREFIX + "%")))).scalars().all()
         for cid in ids:
             tls.remove(cid)
         await db.execute(delete(TlsEvent).where(TlsEvent.user_name.like(PREFIX + "%")))
+        # the watchdog's revert events are written as "system": remove those of the test run too
+        await db.execute(delete(TlsEvent).where(TlsEvent.user_name == "system", TlsEvent.created_at >= _STARTED))
+        await db.execute(delete(TlsEvent).where(TlsEvent.message.like("%portal.example.com%")))
         await db.execute(delete(TlsCertificate).where(TlsCertificate.id.in_(ids)))
         if saved is not None:
             row = (await db.execute(select(SystemSettings).order_by(SystemSettings.id).limit(1))).scalars().first()

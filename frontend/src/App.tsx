@@ -4,22 +4,10 @@ import './styles/animations.css';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { Box, ThemeProvider } from '@mui/material';
+import { Box, CircularProgress, ThemeProvider } from '@mui/material';
 import { SnackbarProvider } from 'notistack';
-import AdminPage from './pages/AdminPage';
-import { FormBuilderPage } from './pages/FormBuilderPage';
-import { EmployeesPage } from './pages/EmployeesPage';
-import { UsersPage } from './pages/UsersPage';
-import { PortfolioPage } from './pages/PortfolioPage';
-import { TicketSubmissionPage } from './pages/TicketSubmissionPage';
 import { LoginPage } from './pages/LoginPage';
-import DomainsPage from './pages/DomainsPage';
-import DomainDetailPage from './pages/DomainDetailPage';
-import FeedbackPage from './pages/FeedbackPage';
-import DuoCallbackPage from './pages/DuoCallbackPage';
-import Mail2PriorityPage from './pages/Mail2PriorityPage';
 import FeedbackButton from './components/Feedback/FeedbackButton';
-import { InternalKmsPage } from './pages/InternalKmsPage';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { SettingsProvider } from './contexts/SettingsContext';
 import { RequireAuth, HomeRedirect } from './components/RequireAuth';
@@ -29,6 +17,20 @@ import { CacheProvider } from '@emotion/react';
 import createCache from '@emotion/cache';
 import { prefixer } from 'stylis';
 import { theme } from './theme';
+
+// Pages load on demand (the single bundle was ~3.6 MB; LoginPage stays in it for the first screen)
+const AdminPage = React.lazy(() => import('./pages/AdminPage'));
+const DomainsPage = React.lazy(() => import('./pages/DomainsPage'));
+const DomainDetailPage = React.lazy(() => import('./pages/DomainDetailPage'));
+const FeedbackPage = React.lazy(() => import('./pages/FeedbackPage'));
+const DuoCallbackPage = React.lazy(() => import('./pages/DuoCallbackPage'));
+const Mail2PriorityPage = React.lazy(() => import('./pages/Mail2PriorityPage'));
+const FormBuilderPage = React.lazy(() => import('./pages/FormBuilderPage').then(m => ({ default: m.FormBuilderPage })));
+const EmployeesPage = React.lazy(() => import('./pages/EmployeesPage').then(m => ({ default: m.EmployeesPage })));
+const UsersPage = React.lazy(() => import('./pages/UsersPage').then(m => ({ default: m.UsersPage })));
+const PortfolioPage = React.lazy(() => import('./pages/PortfolioPage').then(m => ({ default: m.PortfolioPage })));
+const TicketSubmissionPage = React.lazy(() => import('./pages/TicketSubmissionPage').then(m => ({ default: m.TicketSubmissionPage })));
+const InternalKmsPage = React.lazy(() => import('./pages/InternalKmsPage').then(m => ({ default: m.InternalKmsPage })));
 
 // Create rtl cache
 const cacheRtl = createCache({
@@ -59,6 +61,7 @@ function App() {
                 <ForceChangeHandler />
                 <Box sx={{ width: '100%', p: 1 }}>
                   <Box mt={1}>
+                    <React.Suspense fallback={<Box display="flex" justifyContent="center" mt={6}><CircularProgress /></Box>}>
                     <Routes>
                       <Route path="/login" element={<LoginPage />} />
                       <Route path="/login/duo-callback" element={<DuoCallbackPage />} />
@@ -92,6 +95,7 @@ function App() {
                       <Route path="/internal-kms" element={<RequireAuth module="internal_kms"><InternalKmsPage /></RequireAuth>} />
                       <Route path="/feedback" element={<RequireAuth superuser><FeedbackPage /></RequireAuth>} />
                     </Routes>
+                    </React.Suspense>
                   </Box>
                 </Box>
                 <Footer />

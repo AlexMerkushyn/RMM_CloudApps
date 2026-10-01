@@ -152,7 +152,10 @@ async def status(db: AsyncSession = Depends(get_db), _user=Depends(require_super
     active = await db.get(TlsCertificate, s.tls_active_cert_id) if s.tls_active_cert_id else None
     applied = helper.get("state") or {}
     unmanaged_https = not helper.get("managed") and tls.nginx_unmanaged_https()
-    live = await tls.live_check(names[0]) if names and (applied.get("https") or unmanaged_https) else None
+    # the name to check: one the active certificate covers (names[0] is often "localhost" → "name mismatch")
+    probe = next((n for n in names if active and tls.covers(active.domains or [], n)), None) \
+        or next((n for n in names if n != "localhost" and not tls.is_ip(n)), names[0] if names else None)
+    live = await tls.live_check(probe) if probe and (applied.get("https") or unmanaged_https) else None
     await db.commit()
     return {
         "helper": {"installed": helper.get("installed", False), "ok": helper.get("ok", False), "managed": helper.get("managed", False),

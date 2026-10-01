@@ -22,6 +22,15 @@ All notable changes to this project will be documented in this file.
   - аудит изменений.
 - Тесты: `tests/test_admin.py`, `e2e/admin.e2e.cjs` (25 проверок). `e2e/ssl.e2e.cjs` переведён на `/admin/ssl`.
 
+### Страница «תעודת SSL»: две минуты ожидания и ложные ошибки
+- Очередь помощника nginx останавливалась навсегда (`servicedesk-nginx.path` → `unit-start-limit-hit`). Причина: юнит `.path` (`DirectoryNotEmpty`) срабатывал и на временный файл приложения, который ещё не переименован. Помощник выходил, оставив каталог непустым, systemd тут же перезапускал его, пока не сработал лимит запусков. После этого каждый `GET /tls/status` ждал ответа 120 с.
+  - Исправление: `spool()` работает, пока inbox не опустеет; у сервиса `StartLimitIntervalSec=0`, у `.path` задан `TriggerLimit*`; при установке выполняется `reset-failed`.
+  - Приложение теперь ждёт подхвата запроса не дольше 8 с, если помощник не запущен (`systemctl is-active`), и показывает команду для исправления.
+- Живая проверка HTTPS проверяла имя `localhost` (первое в списке), поэтому действительный сертификат Let's Encrypt помечался «לא מאושרת / שם לא תואם». Теперь проверяется имя, которое покрывает активный сертификат.
+- В истории было около 50 событий от тестов. Откаты «השינוי לא אושר» писались от имени `system`, а `test_tls.py` такие события не удалял. Очистка исправлена, накопленный мусор удалён.
+- Загрузка портала: JS отдавался без сжатия (3,6 МБ). В шаблон сайта у `servicedesk-nginx` добавлен gzip, а страницы в `App.tsx` загружаются лениво (`React.lazy`). Основной бандл теперь 690 КБ (222 КБ в gzip); через внешний адрес dev-сервера страница SSL открывалась за 2 минуты, теперь за 9 с.
+- **На production после обновления:** выполнить `sudo bash scripts/install_tls_helper.sh` и один раз нажать «החל על האתר», чтобы шаблон с gzip попал в nginx.
+
 ## [2.7.0] - 2026-10-01
 
 Deploy: automatic (`update.sh` runs migration `c7e9a1b3d5f7`, the `mail_templates` table). No manual steps. The texts work with the built-in defaults until Creator edits them. Check the system SMTP with «שליחת בדיקה אליי».
