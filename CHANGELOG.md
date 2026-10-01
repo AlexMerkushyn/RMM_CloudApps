@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-10-01
+
+Deploy: automatic. `update.sh` runs migrations `a5c7e9b1d3f5` (folder colors) and `b6d8f0a2c4e6` (KMS search trigger, fills existing articles) and restarts the services. There are no manual steps. Employee settings convert on read, so there is no data migration.
+
+The version is now set in every place: package.json, the package-lock root, version.ts, the FastAPI app (`/api/docs`) and the README.
+
 ### 2026-10-01: Employees module reworked — field schema, field editor, Excel import wizard
 - **Analysis:** `docs/EMPLOYEES_MODULE.md` describes the old module, 13 problems, the new schema and the exact rules of how Excel columns map to portal fields. Real data on this host showed companies hiding every system field and recreating them as own fields. As a result, names were imported as "Employee N", and an «מייל» column went into the hidden system e-mail field and became invisible.
 - **Field schema v2** (`services/employee_fields.py`, stored in `companies.employee_settings`; v1 is converted on read, so no data migration):
