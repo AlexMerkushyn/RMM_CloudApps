@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### 2026-10-01: Login details and password resets by e-mail
+- **New user:** the portal e-mails the login details: portal address, user name and temporary password. "שליחת פרטי הכניסה במייל" is on by default and can be unchecked.
+- **Password reset:** the new temporary password is e-mailed too, with its own checkbox.
+- **Editable texts** (Creator, "מיילים למשתמשים" on the users page):
+  - subject and text with placeholders `{name} {username} {email} {password} {portal_url} {admin}`;
+  - one attachment, e.g. a Duo guide;
+  - a preview with sample values, a test e-mail to yourself, and "ברירת מחדל".
+- **Default texts:** when nothing was written, a Hebrew default is used. It explains the first login (changing the temporary password) and that turning on the two-factor login (Duo) is mandatory, with the exact steps in the portal.
+- **If the e-mail fails** (no SMTP, or a send error), the user is still created or reset, and the admin sees the reason. Sending uses the system SMTP; the portal address comes from the Duo settings or the current address.
+- **Password generator:** the create and reset dialogs have a strong password generator and a show/hide button.
+- **Backend:** table `mail_templates` (migration `c7e9a1b3d5f7`), `services/user_mail.py`, `routers/mail_templates.py`. The result of sending is written to the audit log.
+- **Tests:** `tests/test_user_mail.py` (4); `e2e/user-mail.e2e.cjs` (10 checks, no real e-mail sent).
+
 ## [2.6.0] - 2026-10-01
 
 Deploy: automatic. `update.sh` runs migrations `a5c7e9b1d3f5` (folder colors) and `b6d8f0a2c4e6` (KMS search trigger, fills existing articles) and restarts the services. There are no manual steps. Employee settings convert on read, so there is no data migration.

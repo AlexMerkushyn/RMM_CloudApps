@@ -24,6 +24,7 @@ from app.dependencies import (
 from app.models.user import User
 from app.models.user_group import UserGroup
 from app.schemas.user_group import UserGroupResponse
+from app.services import user_mail
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/users", tags=["users"])
@@ -37,6 +38,7 @@ class UserCreate(BaseModel):
     password: str
     full_name: str | None = None
     group_id: UUID
+    send_email: bool = True          # e-mail the login details (services/user_mail.py, template user_welcome)
 
     @field_validator("username")
     @classmethod
@@ -99,6 +101,12 @@ class PasswordChangeRequest(BaseModel):
 
 class PasswordResetRequest(BaseModel):
     new_password: str
+    send_email: bool = True          # e-mail the temporary password (template password_reset)
+
+
+class UserCreatedOut(UserOut):
+    email_sent: bool | None = None   # None = not requested
+    email_error: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -246,7 +254,7 @@ async def read_users(
     return result.scalars().all()
 
 
-@router.post("/", response_model=UserOut)
+@router.post("/", response_model=UserCreatedOut)
 async def create_user(
     user: UserCreate,
     request: Request,
@@ -276,8 +284,13 @@ async def create_user(
     db.add(db_user)
     await db.commit()
     created = await _reload(db, db_user.id)
-    await _audit(request, current_user, "USER_CREATE", created, {"after": _snapshot(created)})
-    return created
+    sent, error = None, None
+    if user.send_email:
+        sent, error = await user_mail.send_login_details(db, "user_welcome", created, user.password, request, current_user)
+    await _audit(request, current_user, "USER_CREATE", created, {"after": _snapshot(created), "email_sent": sent, "email_error": error})
+    out = UserCreatedOut.model_validate(created)
+    out.email_sent, out.email_error = sent, error
+    return out
 
 
 @router.put("/{user_id}", response_model=UserOut)
@@ -351,8 +364,11 @@ async def reset_password(
     user.token_version = (user.token_version or 0) + 1
     await db.commit()
     await sessions.clear_failed_logins(user.username)
-    await _audit(request, current_user, "PASSWORD_RESET", user)
-    return {"ok": True}
+    sent, error = None, None
+    if body.send_email:
+        sent, error = await user_mail.send_login_details(db, "password_reset", user, body.new_password, request, current_user)
+    await _audit(request, current_user, "PASSWORD_RESET", user, {"email_sent": sent, "email_error": error})
+    return {"ok": True, "email_sent": sent, "email_error": error}
 
 
 @router.post("/{user_id}/logout-all")

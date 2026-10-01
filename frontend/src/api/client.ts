@@ -133,6 +133,29 @@ export interface UserCreate {
     password: string;
     full_name?: string;
     group_id: string;
+    /** e-mail the login details to the user (default true) */
+    send_email?: boolean;
+}
+
+/** Result of sending a login-details e-mail: null = not requested */
+export interface MailResult {
+    email_sent?: boolean | null;
+    email_error?: string | null;
+}
+
+export interface MailTemplate {
+    key: 'user_welcome' | 'password_reset';
+    title: string;
+    subject: string;
+    body: string;
+    custom_subject: boolean;
+    custom_body: boolean;
+    default_subject: string;
+    default_body: string;
+    attachment_name: string | null;
+    attachment_size: number;
+    updated_at: string | null;
+    updated_by: string | null;
 }
 
 /** No password here: own password via changePassword, others' via resetPassword (Creator only) */
@@ -600,15 +623,27 @@ export const api = {
 
     // Users (Admin)
     getUsers: () => client.get<User[]>('/users/').then(r => r.data),
-    createUser: (data: UserCreate) => client.post<User>('/users/', data).then(r => r.data),
+    createUser: (data: UserCreate) => client.post<User & MailResult>('/users/', data).then(r => r.data),
     updateUser: (id: string, data: UserUpdate) => client.put<User>(`/users/${id}`, data).then(r => r.data),
     deleteUser: (id: string) => client.delete(`/users/${id}`).then(r => r.data),
     /** Returns a fresh token: every other session of the user ends */
     changePassword: (data: { old_password: string; new_password: string }) =>
         client.post<{ access_token: string; token_type: string }>('/users/change-password', data).then(r => r.data),
     updateProfile: (data: { full_name?: string; email?: string }) => client.put<User>('/users/me', data).then(r => r.data),
-    resetPassword: (id: string, newPassword: string) =>
-        client.post(`/users/${id}/reset-password`, { new_password: newPassword }).then(r => r.data),
+    resetPassword: (id: string, newPassword: string, sendEmail = true) =>
+        client.post<{ ok: boolean } & MailResult>(`/users/${id}/reset-password`, { new_password: newPassword, send_email: sendEmail }).then(r => r.data),
+    // E-mails to users (Creator only)
+    getMailTemplates: () =>
+        client.get<{ templates: MailTemplate[]; placeholders: string[]; portal_url: string; max_attachment: number }>('/mail-templates').then(r => r.data),
+    saveMailTemplate: (key: string, subject: string, body: string) =>
+        client.put<MailTemplate>(`/mail-templates/${key}`, { subject, body }).then(r => r.data),
+    uploadMailTemplateAttachment: (key: string, file: File) => {
+        const form = new FormData();
+        form.append('file', file);
+        return client.post<MailTemplate>(`/mail-templates/${key}/attachment`, form).then(r => r.data);
+    },
+    deleteMailTemplateAttachment: (key: string) => client.delete<MailTemplate>(`/mail-templates/${key}/attachment`).then(r => r.data),
+    testMailTemplate: (key: string) => client.post<{ sent: boolean; to: string }>(`/mail-templates/${key}/test`).then(r => r.data),
     logoutUserEverywhere: (id: string) => client.post(`/users/${id}/logout-all`).then(r => r.data),
     logout: () => client.post('/auth/logout').then(r => r.data),
     logoutEverywhere: () => client.post('/auth/logout-all').then(r => r.data),

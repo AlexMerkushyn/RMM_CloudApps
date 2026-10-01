@@ -3,7 +3,7 @@ import {
     Box, Typography, Paper, Button, Table, TableBody, TableCell,
     TableContainer, TableHead, TableRow, IconButton, Chip, Dialog,
     DialogTitle, DialogContent, DialogActions, TextField,
-    Select, MenuItem, FormControl, InputLabel, Alert, Switch, FormControlLabel, Tooltip
+    Select, MenuItem, FormControl, InputLabel, Alert, Switch, FormControlLabel, Tooltip, Checkbox, InputAdornment
 } from '@mui/material';
 import DeleteIcon from '@mui/icons-material/Delete';
 import EditIcon from '@mui/icons-material/Edit';
@@ -13,6 +13,12 @@ import LogoutIcon from '@mui/icons-material/Logout';
 import HistoryIcon from '@mui/icons-material/History';
 import SecurityIcon from '@mui/icons-material/Security';
 import DuoSettingsDialog from '../components/Mfa/DuoSettingsDialog';
+import MailIcon from '@mui/icons-material/MailOutline';
+import GenerateIcon from '@mui/icons-material/Autorenew';
+import ShowIcon from '@mui/icons-material/Visibility';
+import HideIcon from '@mui/icons-material/VisibilityOff';
+import { MailTemplatesDialog } from '../components/Users/MailTemplatesDialog';
+import { generatePassword } from '../components/Users/passwordGen';
 import { api, User, UserGroup } from '../api/client';
 import { useSnackbar } from 'notistack';
 import RbacManagementModal from '../components/RbacManagementModal';
@@ -48,6 +54,25 @@ export const UsersPage = () => {
     const [editingUser, setEditingUser] = useState<User | null>(null);
     const [resetUser, setResetUser] = useState<User | null>(null);
     const [resetPassword, setResetPassword] = useState('');
+    const [sendEmail, setSendEmail] = useState(true);
+    const [resetSendEmail, setResetSendEmail] = useState(true);
+    const [showPassword, setShowPassword] = useState(false);
+    const [mailOpen, setMailOpen] = useState(false);
+    /** What happened to the login-details e-mail (shown after create / reset) */
+    const reportMail = (r: { email_sent?: boolean | null; email_error?: string | null }, to: string) => {
+        if (r.email_sent) enqueueSnackbar(`פרטי הכניסה נשלחו במייל אל ${to}`, { variant: 'success' });
+        else if (r.email_sent === false) enqueueSnackbar(`${r.email_error || 'המייל לא נשלח'} — מסרו את הסיסמה למשתמש בדרך אחרת`, { variant: 'warning', autoHideDuration: 10000 });
+    };
+    const passwordAdornment = (set: (v: string) => void) => (
+        <InputAdornment position="end">
+            <Tooltip title="יצירת סיסמה חזקה">
+                <IconButton size="small" aria-label="יצירת סיסמה" onClick={() => { set(generatePassword()); setShowPassword(true); }}><GenerateIcon fontSize="small" /></IconButton>
+            </Tooltip>
+            <IconButton size="small" aria-label={showPassword ? 'הסתרת הסיסמה' : 'הצגת הסיסמה'} onClick={() => setShowPassword(v => !v)}>
+                {showPassword ? <HideIcon fontSize="small" /> : <ShowIcon fontSize="small" />}
+            </IconButton>
+        </InputAdornment>
+    );
     const { enqueueSnackbar } = useSnackbar();
     const { user: currentUser } = useAuth();
     const isSuperuser = !!currentUser?.is_superuser;
@@ -107,7 +132,9 @@ export const UsersPage = () => {
         } else {
             setEditingUser(null);
             setFormData(EMPTY_FORM);
+            setSendEmail(true);
         }
+        setShowPassword(false);
         setOpen(true);
     };
 
@@ -131,11 +158,12 @@ export const UsersPage = () => {
                     enqueueSnackbar(`הסיסמה הזמנית חייבת להכיל לפחות ${PASSWORD_MIN_LENGTH} תווים`, { variant: 'error' });
                     return;
                 }
-                await api.createUser({
+                const created = await api.createUser({
                     username: formData.username, email: formData.email, password: formData.password,
-                    full_name: formData.full_name, group_id: formData.group_id,
+                    full_name: formData.full_name, group_id: formData.group_id, send_email: sendEmail,
                 });
                 enqueueSnackbar('המשתמש נוצר. בכניסה הראשונה יתבקש להחליף את הסיסמה', { variant: 'success' });
+                reportMail(created, formData.email);
             }
             setOpen(false);
             fetchUsers();
@@ -170,8 +198,9 @@ export const UsersPage = () => {
     const handleReset = async () => {
         if (!resetUser) return;
         try {
-            await api.resetPassword(resetUser.id, resetPassword);
+            const r = await api.resetPassword(resetUser.id, resetPassword, resetSendEmail);
             enqueueSnackbar(`הסיסמה של ${resetUser.username} אופסה. עליו להחליף אותה בכניסה הבאה`, { variant: 'success' });
+            reportMail(r, resetUser.email);
             setResetUser(null);
             setResetPassword('');
             fetchUsers();
@@ -211,6 +240,9 @@ export const UsersPage = () => {
                     )}
                     {isSuperuser && (
                         <Button variant="outlined" startIcon={<SecurityIcon />} onClick={() => setDuoOpen(true)}>אימות דו-שלבי (Duo)</Button>
+                    )}
+                    {isSuperuser && (
+                        <Button variant="outlined" startIcon={<MailIcon />} onClick={() => setMailOpen(true)}>מיילים למשתמשים</Button>
                     )}
                     {canWriteUsers && (
                         <Button variant="contained" startIcon={<AddIcon />} onClick={() => handleOpen()}>הוסף משתמש</Button>
@@ -277,7 +309,7 @@ export const UsersPage = () => {
                                         )}
                                         {isSuperuser && u.id !== currentUser?.id && (
                                             <Tooltip title="איפוס סיסמה">
-                                                <IconButton color="warning" onClick={() => { setResetUser(u); setResetPassword(''); }}><KeyIcon /></IconButton>
+                                                <IconButton color="warning" onClick={() => { setResetUser(u); setResetPassword(''); setResetSendEmail(true); setShowPassword(false); }}><KeyIcon /></IconButton>
                                             </Tooltip>
                                         )}
                                         {canManage(u) && u.id !== currentUser?.id && (
@@ -339,15 +371,23 @@ export const UsersPage = () => {
                             </Typography>
                         )}
                         {!editingUser && (
-                            <TextField
-                                label="סיסמה זמנית"
-                                type="password"
-                                value={formData.password}
-                                onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                                helperText={`${PASSWORD_HINT}. המשתמש יחליף אותה בכניסה הראשונה`}
-                                fullWidth
-                                autoComplete="new-password"
-                            />
+                            <>
+                                <TextField
+                                    label="סיסמה זמנית"
+                                    type={showPassword ? 'text' : 'password'}
+                                    value={formData.password}
+                                    onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                                    helperText={`${PASSWORD_HINT}. המשתמש יחליף אותה בכניסה הראשונה`}
+                                    fullWidth
+                                    autoComplete="new-password"
+                                    inputProps={{ dir: 'ltr' }}
+                                    InputProps={{ endAdornment: passwordAdornment(v => setFormData(f => ({ ...f, password: v }))) }}
+                                />
+                                <FormControlLabel
+                                    control={<Checkbox checked={sendEmail} onChange={(e) => setSendEmail(e.target.checked)} />}
+                                    label={`שליחת פרטי הכניסה במייל${formData.email ? ` אל ${formData.email}` : ''} (כולל הוראות כניסה והפעלת Duo)`}
+                                />
+                            </>
                         )}
                         {editingUser && (
                             <>
@@ -396,13 +436,19 @@ export const UsersPage = () => {
                         </Alert>
                         <TextField
                             label="סיסמה זמנית"
-                            type="password"
+                            type={showPassword ? 'text' : 'password'}
                             value={resetPassword}
                             onChange={(e) => setResetPassword(e.target.value)}
                             helperText={PASSWORD_HINT}
                             fullWidth
                             autoFocus
                             autoComplete="new-password"
+                            inputProps={{ dir: 'ltr' }}
+                            InputProps={{ endAdornment: passwordAdornment(setResetPassword) }}
+                        />
+                        <FormControlLabel
+                            control={<Checkbox checked={resetSendEmail} onChange={(e) => setResetSendEmail(e.target.checked)} />}
+                            label={`שליחת הסיסמה הזמנית במייל אל ${resetUser?.email ?? ''}`}
                         />
                     </Box>
                 </DialogContent>
@@ -415,6 +461,7 @@ export const UsersPage = () => {
             </Dialog>
 
             {isSuperuser && <DuoSettingsDialog open={duoOpen} onClose={() => setDuoOpen(false)} />}
+            {isSuperuser && <MailTemplatesDialog open={mailOpen} onClose={() => setMailOpen(false)} />}
             {canGroups && (
                 <RbacManagementModal open={rbacOpen} onClose={() => { setRbacOpen(false); fetchGroups(); fetchUsers(); }} />
             )}

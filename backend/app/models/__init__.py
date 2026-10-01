@@ -28,3 +28,4 @@ from .kms_read_confirmation import KmsReadConfirmation
 from .feedback import FeedbackReport, FeedbackAttachment
 from .tls import TlsCertificate, TlsEvent
 from .mail2priority import Mail2PrioritySettings, Mail2PriorityEmail
+from .mail_template import MailTemplate
