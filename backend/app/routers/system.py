@@ -29,6 +29,7 @@ class ModuleSettings(BaseModel):
     domain_tracking: bool = True
     internal_kms: bool = True
     mail2priority: bool = True
+    whatsapp: bool = True
     portfolio: PortfolioModules = PortfolioModules()
 
 

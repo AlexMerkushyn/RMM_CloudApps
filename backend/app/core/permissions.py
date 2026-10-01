@@ -67,6 +67,15 @@ CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "key": "whatsapp", "label": "WhatsApp (פתיחת קריאות Priority מוואטסאפ)",
+        "permissions": [
+            {"key": "whatsapp.journal", "label": "פניות ויומן", "module": "whatsapp",
+             "description": "צפייה: לוח בקרה, פניות וכל היומן; עריכה: ניסיון חוזר, סגירה ידנית, הודעה ללקוח וסימולטור"},
+            {"key": "whatsapp.settings", "label": "הגדרות", "module": "whatsapp",
+             "description": "חיבור WhatsApp, מיתוג, Priority, תהליך והודעות. סודות לעולם לא מוצגים"},
+        ],
+    },
+    {
         "key": "users", "label": "משתמשים והרשאות",
         "permissions": [
             {"key": "users", "label": "משתמשים", "description": "עריכה: יצירה, עריכה והשבתה של משתמשים עם הרשאות שאינן גבוהות משלך. איפוס סיסמאות – רק Creator"},
@@ -219,6 +228,8 @@ _LEGACY_SOURCES = {
     "mail2priority.journal": None,    # modules added after the rework start at none
     "mail2priority.settings": None,
     "mail2priority.contacts": None,
+    "whatsapp.journal": None,
+    "whatsapp.settings": None,
 }
 
 

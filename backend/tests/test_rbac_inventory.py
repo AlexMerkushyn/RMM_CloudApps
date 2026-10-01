@@ -18,7 +18,9 @@ from app.main import app  # noqa: E402
 # from a correct password (app/routers/mfa.py) and rate-limited.
 PUBLIC = {("POST", "/api/auth/token"), ("GET", "/"),
           ("POST", "/api/auth/mfa/duo/callback"), ("POST", "/api/auth/mfa/duo/retry"),
-          ("POST", "/api/auth/mfa/email/send"), ("POST", "/api/auth/mfa/email/verify")}
+          ("POST", "/api/auth/mfa/email/send"), ("POST", "/api/auth/mfa/email/verify"),
+          # WhatsApp provider webhook: a random token in the path (+ Meta's X-Hub-Signature-256), routers/whatsapp.py
+          ("GET", "/api/whatsapp/webhook/{token}"), ("POST", "/api/whatsapp/webhook/{token}")}
 
 
 def _depends_on_user(dependant) -> bool:

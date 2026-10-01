@@ -77,6 +77,7 @@ export const HomeRedirect = () => {
         : can(['users', 'users.groups', 'users.audit']) ? '/users'
         : (isModuleEnabled('domain_tracking') && can(['domains'])) ? '/domains'
         : (isModuleEnabled('mail2priority') && can(['mail2priority'])) ? '/mail2priority'
+        : (isModuleEnabled('whatsapp') && can(['whatsapp'])) ? '/whatsapp'
         : isModuleEnabled('internal_kms') ? '/internal-kms'
         : null;
     if (!target) return <NoAccess message="לא הוגדרו לך הרשאות במערכת. פנו למנהל המערכת." />;

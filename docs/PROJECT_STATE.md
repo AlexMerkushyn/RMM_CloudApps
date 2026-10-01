@@ -43,7 +43,7 @@ serviceSupport/
 │   │   ├── celery_app.py       Celery + ЕДИНСТВЕННОЕ место beat_schedule (см. §8)
 │   │   ├── services/domain_intel/  движок проверки доменов (DNS, WHOIS/RDAP, TLS, почта, NS, IP, интеграции)
 │   │   └── worker.py           Celery-задача check_all_domains_periodic
-│   ├── alembic/versions/       54 миграций, одна линейная цепочка, head = d8f0b2c4e6a8
+│   ├── alembic/versions/       56 миграций, одна линейная цепочка, head = e3f5a7b9c1d3
 │   ├── tests/                  2 файла, фактически smoke-тесты
 │   ├── scripts/ + *.py в корне  разовые debug- и seed-скрипты (мусор, см. §11)
 │   └── data/{uploads,backups,exports}
@@ -79,7 +79,7 @@ serviceSupport/
   - `proxy_read_timeout` и `proxy_send_timeout` — 300 с, потому что импорт с OCR или LibreOffice бывает долгим.
   - Резервная копия прежнего конфига: `/etc/nginx/servicedesk.bak-20260926`.
 - PostgreSQL `127.0.0.1:5432` и Redis `127.0.0.1:6379`. TimescaleDB больше не нужен: старая миграция RMM создаёт hypertable, только если расширение установлено.
-- Состояние БД: `alembic current` = `d8f0b2c4e6a8 (head)`.
+- Состояние БД: `alembic current` = `e3f5a7b9c1d3 (head)`.
 - LibreOffice (`/usr/bin/soffice`) и Tesseract 5.3 с `heb`/`eng` установлены, так что импорт `.doc/.odt/.rtf/.xls` и OCR на этой машине работают.
 - `sudo` требует пароль. Владелец разрешил агенту перезапуски и нужные системные действия, если даст пароль в сессии; пароль нигде не сохраняется. Для проверок агент может поднять второй uvicorn на `:8010` из того же кода.
 
@@ -766,6 +766,17 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 3. Проверить лог прохода и только потом выключить MOCK.
 4. Если старый сервис Mail2Priority работал на той же почте, остановить его, иначе оба будут обрабатывать ящик. Его журнал (SQLite) не переносится: уже обработанные письма узнаются по префиксу в теме и записываются как `skipped`.
 
+### 5.16 WhatsApp → Priority (бот открытия тикетов): `routers/whatsapp.py`, `services/whatsapp/`, `tasks/whatsapp_tasks.py` (с 2026-10-01, подробно — `docs/WHATSAPP_MODULE.md`)
+- **Провайдеры:** Meta Cloud API (webhook), Green-API (webhook или опрос — без публичного адреса), симулятор. Таблицы `wa_settings` / `wa_conversations` / `wa_inbound` / `wa_files` / `wa_events`, миграция `e3f5a7b9c1d3`.
+- **Сценарий целиком в `wa_settings.flow`** (`flow_config.py`): слова старта, завершения и отмены; выбор компании; файлы (кол-во, МБ, типы, расширения); лимит открытых тикетов за день (статусы, контакт или клиент); поля тикета; данные для входа на портал из PHONEBOOK; каждое сообщение (вкл/выкл + текст с плейсхолдерами).
+- **Движок** (`engine.py`) работает только в Celery, под Redis-блокировкой на номер; каждый шаг пишется в `wa_events`.
+- **Ошибка создания:** `find_recent_ticket` по уникальному `{ref}` в DETAILS → `review` (с номером, если тикет найден); на портале — «ניסיון חוזר» и «סימון כטופל».
+- **Публичные маршруты:** только `GET/POST /api/whatsapp/webhook/{token}` (токен в пути + подпись Meta).
+- **Права:** `whatsapp.journal` (панель, журнал, действия, симулятор), `whatsapp.settings`. Флаг модуля `whatsapp`.
+- **Секреты** — `*_enc`, никогда не возвращаются. Пароль портала не хранится и маскируется в журнале.
+- **Симулятор:** номера `sim…` никогда не уходят к провайдеру.
+- **Тесты:** `tests/test_whatsapp.py`, `e2e/whatsapp.e2e.cjs`.
+
 ## 6. Frontend
 
 ### Каркас
@@ -788,6 +799,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/domains/:id` | DomainDetailPage (отчёт по домену, вкладки) | RequireAuth |
 | `/feedback` | FeedbackPage (отчёты и предложения) | RequireAuth superuser |
 | `/mail2priority`, `/mail2priority/contacts`, `/mail2priority/settings` | Mail2PriorityPage: панель и журнал, импорт контактов, настройки (вкладки по правам) | RequireAuth `mail2priority` + флаг модуля |
+| `/whatsapp`, `/whatsapp/simulator`, `/whatsapp/settings` | WhatsAppPage: обращения и журнал, симулятор, настройки (§5.16) | RequireAuth `whatsapp` + флаг модуля |
 | `/login/duo-callback` | DuoCallbackPage (возврат из Duo: завершение входа или включения 2FA) | публичный |
 | `/internal-kms` | InternalKmsPage → KmsLayout | RequireAuth + флаг модуля |
 
@@ -901,6 +913,7 @@ Header показывает пункты меню по правам и флаг�
 - Запуск: `celery -A app.celery_app worker|beat`.
 - Тикеты шлют почту через FastAPI BackgroundTasks, не через Celery.
 - `mail2priority-tick` → `mail2priority_tick`, каждые 10 с (`expires` 10 с): проход по ящику Mail2Priority, только когда прошёл интервал из настроек (§5.15). `mail2priority_run` — проход сразу (кнопка «הפעל כעת», «נסה שוב», выбор клиента), ставится из API через `mail2priority_tasks.queue_run`.
+- `whatsapp-tick` → `whatsapp_tick`, каждые 5 с: опрос Green-API (`receive_mode=polling`), закрытие неактивных обращений, «зависшие» submit → review (§5.16). `whatsapp_process(phone)` ставится из webhook и симулятора, `whatsapp_retry(id)` — кнопкой на портале.
 
 ---
 
@@ -915,7 +928,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `d8f0b2c4e6a8` (`smtp_configs.security` / `sender_name`, 2026-10-01). Аномалии:
+**Миграции:** одна линейная цепочка, head `e3f5a7b9c1d3` (таблицы WhatsApp `wa_*`, 2026-10-01). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;

@@ -123,6 +123,19 @@ export const ModuleManagementModal: React.FC<Props> = ({ open, onClose, inline }
                         />
                     </ListItem>
 
+                    {/* WhatsApp → Priority */}
+                    <ListItem disablePadding>
+                        <FormControlLabel
+                            control={
+                                <Checkbox
+                                    checked={localSettings.whatsapp !== false}
+                                    onChange={() => setLocalSettings({ ...localSettings, whatsapp: localSettings.whatsapp === false })}
+                                />
+                            }
+                            label="WhatsApp (פתיחת קריאות Priority מוואטסאפ)"
+                        />
+                    </ListItem>
+
                     {/* Internal KMS */}
                     <ListItem disablePadding>
                         <FormControlLabel

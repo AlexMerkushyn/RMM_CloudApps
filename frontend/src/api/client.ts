@@ -53,6 +53,7 @@ export interface EmpImportResult {
 import type {
     M2pCheck, M2pCustomer, M2pEmail, M2pHealth, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
 } from '../types/mail2priority';
+import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 
 // Interfaces
 export interface Token {
@@ -107,6 +108,7 @@ export interface ModuleSettings {
     domain_tracking: boolean;
     internal_kms: boolean;
     mail2priority: boolean;
+    whatsapp?: boolean;
     portfolio: {
         enabled: boolean;
         submodules: { employees: boolean; kb: boolean; network_map: boolean; diagram: boolean };
@@ -872,6 +874,53 @@ export const api = {
     testHttp01: (domain: string) => client.post<{ ok: boolean; message: string }>('/tls/http01-test', { domain }).then(r => r.data),
 
     // Mail2Priority (IMAP → Priority service calls)
+    // WhatsApp → Priority (routers/whatsapp.py)
+    waGetSettings: () => client.get<WaSettings>('/whatsapp/settings').then(r => r.data),
+    waSaveSettings: (data: WaSettingsIn) => client.put<WaSettings>('/whatsapp/settings', data).then(r => r.data),
+    waClearSecret: (field: string) => client.post<WaSettings>('/whatsapp/settings/clear-secret', { field }).then(r => r.data),
+    waRotateWebhook: () => client.post<WaSettings>('/whatsapp/settings/webhook-token').then(r => r.data),
+    waUploadLogo: (file: File) => {
+        const form = new FormData();
+        form.append('file', file);
+        return client.post<WaSettings>('/whatsapp/settings/logo', form).then(r => r.data);
+    },
+    waDeleteLogo: () => client.delete<WaSettings>('/whatsapp/settings/logo').then(r => r.data),
+    waLogoUrl: async () => {
+        const r = await client.get('/whatsapp/settings/logo', { responseType: 'blob' });
+        return URL.createObjectURL(r.data);
+    },
+    waTestProvider: (settings?: WaSettingsIn) => client.post<WaCheck>('/whatsapp/test/provider', { settings }).then(r => r.data),
+    waTestPriority: (settings?: WaSettingsIn) => client.post<WaCheck>('/whatsapp/test/priority', { settings }).then(r => r.data),
+    waTestSend: (to: string, text?: string) => client.post<WaCheck>('/whatsapp/test/send', { to, ...(text ? { text } : {}) }).then(r => r.data),
+    waTestContact: (phone: string) => client.post<WaCheck>('/whatsapp/test/contact', { phone }).then(r => r.data),
+    waStatus: () => client.get<WaStatusOut>('/whatsapp/status').then(r => r.data),
+    waConversations: (params: { status?: string; q?: string; days?: number; simulated?: boolean }) =>
+        client.get<WaConversation[]>('/whatsapp/conversations', { params }).then(r => r.data),
+    waConversation: (id: string) => client.get<WaConversationDetail>(`/whatsapp/conversations/${id}`).then(r => r.data),
+    waDownloadFile: async (convId: string, fileId: string, filename: string) => {
+        const r = await client.get(`/whatsapp/conversations/${convId}/files/${fileId}`, { responseType: 'blob' });
+        const url = URL.createObjectURL(r.data);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        a.click();
+        URL.revokeObjectURL(url);
+    },
+    waRetry: (id: string) => client.post(`/whatsapp/conversations/${id}/retry`).then(r => r.data),
+    waResolve: (id: string, note: string, ticket_no?: string) =>
+        client.post<WaConversation>(`/whatsapp/conversations/${id}/resolve`, { note, ticket_no: ticket_no || null }).then(r => r.data),
+    waMessage: (id: string, text: string) => client.post(`/whatsapp/conversations/${id}/message`, { text }).then(r => r.data),
+    waEvents: (params: { phone?: string; errors?: boolean; limit?: number }) => client.get<WaEvent[]>('/whatsapp/events', { params }).then(r => r.data),
+    waSimSend: (phone: string, text?: string, file?: File) => {
+        const form = new FormData();
+        form.append('phone', phone);
+        if (text) form.append('text', text);
+        if (file) form.append('file', file);
+        return client.post<{ ok: boolean; phone: string }>('/whatsapp/simulator/send', form).then(r => r.data);
+    },
+    waSimThread: (phone: string, after = 0) =>
+        client.get<{ events: WaEvent[]; pending: number }>('/whatsapp/simulator/thread', { params: { phone, after } }).then(r => r.data),
+
     m2pGetSettings: () => client.get<M2pSettings>('/mail2priority/settings').then(r => r.data),
     m2pSaveSettings: (data: M2pSettingsIn) => client.post<M2pSettings>('/mail2priority/settings', data).then(r => r.data),
     m2pUploadAutoreplyFile: (file: File) => {

@@ -46,6 +46,7 @@ class SystemSettings(Base):
         "domain_tracking": True,
         "internal_kms": True,
         "mail2priority": True,
+        "whatsapp": True,
         "portfolio": {
             "enabled": True,
             "submodules": {

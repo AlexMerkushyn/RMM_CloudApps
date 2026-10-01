@@ -25,6 +25,7 @@ const DomainDetailPage = React.lazy(() => import('./pages/DomainDetailPage'));
 const FeedbackPage = React.lazy(() => import('./pages/FeedbackPage'));
 const DuoCallbackPage = React.lazy(() => import('./pages/DuoCallbackPage'));
 const Mail2PriorityPage = React.lazy(() => import('./pages/Mail2PriorityPage'));
+const WhatsAppPage = React.lazy(() => import('./pages/WhatsAppPage'));
 const FormBuilderPage = React.lazy(() => import('./pages/FormBuilderPage').then(m => ({ default: m.FormBuilderPage })));
 const EmployeesPage = React.lazy(() => import('./pages/EmployeesPage').then(m => ({ default: m.EmployeesPage })));
 const UsersPage = React.lazy(() => import('./pages/UsersPage').then(m => ({ default: m.UsersPage })));
@@ -90,6 +91,7 @@ function App() {
 
                       <Route path="/domains" element={<RequireAuth permission="domains" module="domain_tracking"><DomainsPage /></RequireAuth>} />
                       <Route path="/mail2priority/*" element={<RequireAuth permission="mail2priority" module="mail2priority"><Mail2PriorityPage /></RequireAuth>} />
+                      <Route path="/whatsapp/*" element={<RequireAuth permission="whatsapp" module="whatsapp"><WhatsAppPage /></RequireAuth>} />
                       <Route path="/domains/:id" element={<RequireAuth permission="domains" module="domain_tracking"><DomainDetailPage /></RequireAuth>} />
                       {/* KMS personal zone is open to every user; the general zone checks kms.general inside */}
                       <Route path="/internal-kms" element={<RequireAuth module="internal_kms"><InternalKmsPage /></RequireAuth>} />
