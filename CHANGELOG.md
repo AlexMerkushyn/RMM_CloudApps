@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-10-02
+
 ### WhatsApp: исправления
 - Документация: как получить диапазоны IP Meta (AS32934, RADb) для файрвола (docs/WHATSAPP_MODULE.md, «Подключение»).
 - Meta: входящие сообщения не приходили — приложение не было подписано на события WhatsApp Business-аккаунта (webhook только подтверждался). «בדיקת חיבור» теперь проверяет `subscribed_apps`, новая кнопка «רישום האפליקציה לאירועים» (`POST /whatsapp/test/meta-subscribe`). WABA ID нужен для проверки.
