@@ -963,6 +963,9 @@ Header показывает пункты меню по правам и флаг�
 5. Frontend: сломан роут `/companies/:id/employees`, NotesBoard теряет правки.
 6. Экспорт: bidi в PDF при смешанных inline-тегах; docx без реального RTL (`w:bidi`).
 
+### P1: найдено 2026-10-02
+- Портал не видит реальный IP клиента: uvicorn запущен без доверенных прокси, `client_ip` = `request.client.host`, slowapi `get_remote_address`. В `audit_logs` везде 127.0.0.1, лимит попыток входа общий на всех. Исправление — фаза 0 в `docs/REMOTE_ACCESS_PLAN.md`.
+
 ### P2: техдолг
 - Тесты: `backend/tests/test_kb_import.py` (включая OCR; тест на приватной фикстуре пропускается, если файла нет), `test_kb_html.py`, `test_kb_export.py` , RBAC: `test_permissions.py` (каталог, миграция старых прав, политика паролей), `test_rbac_inventory.py` (у каждого маршрута есть авторизация), `test_rbac_api.py` (правила доступа через приложение на настоящей БД с временными пользователями `rbactest_*`, удаляются после теста) — всего 204 теста, запуск `venv/bin/python -m pytest tests -q --ignore=tests/test_kb_search.py`, dev-зависимости в `requirements-dev.txt` (включая `httpx` для TestClient). `test_kb_search.py` бьёт в живой сервер по несуществующему URL и проходит вхолостую. Домены: `test_domains.py` (разбор WHOIS/RDAP, SPF, выводы, diff, правила писем, API и права).
 - `tests/fixtures/private/` исключена из git: там лежат документы клиентов для локальных тестов.

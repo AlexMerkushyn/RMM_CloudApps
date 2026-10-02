@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Документация
+- `docs/REMOTE_ACCESS_PLAN.md`: анализ и план удалённого доступа (Cloudflare Tunnel + Access с Duo, бесшовный вход по подписанному `Cf-Access-Jwt-Assertion`, разделение входов в nginx, webhook-и через туннель). Найдено: uvicorn без доверенных прокси — в аудите и rate limiter все клиенты 127.0.0.1.
+
 ## [2.9.0] - 2026-10-02
 
 ### WhatsApp: исправления
