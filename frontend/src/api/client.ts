@@ -203,6 +203,21 @@ export interface Company {
     };
 }
 
+/** Remote access («ניהול» → «גישה מרחוק», backend services/remote_access.py, docs/REMOTE_ACCESS.md) */
+export interface RemoteAccessSettings {
+    enabled: boolean; tunnel_port: number; direct_url: string; tunnel_url: string; links_via: 'direct' | 'tunnel';
+    team_domain: string; audiences: string[]; verify_every_request: boolean; bypass_paths: string[];
+    sso_enabled: boolean; sso_match: 'email' | 'username'; sso_groups: string[]; trust_cf_mfa: boolean; sso_tunnel_only: boolean;
+    sso_session_hours: number; logout_via_access: boolean; sso_fallback_form: boolean; trusted_proxies: string[]; leeway_seconds: number;
+}
+export interface RemoteAccessOut { settings: RemoteAccessSettings; groups: { id: string; name: string }[]; nginx_managed: boolean; server_names: string[] }
+export interface RemoteAccessMe {
+    ingress: 'tunnel' | 'direct'; client_ip: string | null; peer: string | null; peer_trusted: boolean; header_present: boolean; enabled: boolean;
+    claims: Record<string, unknown> | null; error: string | null; matched_user: string[] | null; decisions: string[];
+}
+export interface RemoteLogin { at: string | null; action: string; user: string | null; ip: string | null; method: string | null; reason: string | null; cf_email: string | null }
+export interface SsoStatus { ingress: 'tunnel' | 'direct'; sso: boolean; email: string | null; logout_url: string | null; fallback_form: boolean }
+
 /** Outgoing mail («ניהול» → «דואר יוצא», backend services/system_mail.py) */
 export type SmtpSecurity = 'starttls' | 'ssl' | 'none';
 
@@ -260,6 +275,7 @@ export interface SystemOverview {
     backup: { auto: boolean; day: number; hour: number; last: { filename: string; created_at: string; size: number } | null };
     tls: { https: boolean; not_after: string | null; domains: string[] | null };
     duo: { enabled: boolean };
+    remote?: { enabled: boolean; sso_enabled: boolean; tunnel_url: string };
     redis: boolean;
     is_superuser: boolean;
 }
@@ -874,6 +890,16 @@ export const api = {
     testHttp01: (domain: string) => client.post<{ ok: boolean; message: string }>('/tls/http01-test', { domain }).then(r => r.data),
 
     // Mail2Priority (IMAP → Priority service calls)
+    // Remote access through Cloudflare Tunnel + Access (routers/remote_access.py, routers/auth.py sso_*)
+    ssoStatus: () => client.get<SsoStatus>('/auth/sso/status').then(r => r.data),
+    ssoLogin: () => client.post<LoginResponse>('/auth/sso/cloudflare').then(r => r.data),
+    raGetSettings: () => client.get<RemoteAccessOut>('/remote-access/settings').then(r => r.data),
+    raSaveSettings: (data: RemoteAccessSettings) => client.put<RemoteAccessOut & { nginx_applied: boolean | null }>('/remote-access/settings', data).then(r => r.data),
+    raTestJwks: (team_domain: string) => client.post<{ ok: boolean; message: string; details: string[] }>('/remote-access/test/jwks', { team_domain }).then(r => r.data),
+    raTestMe: () => client.get<RemoteAccessMe>('/remote-access/test/me').then(r => r.data),
+    raTestCloudflared: () => client.get<{ ok: boolean; message: string; details: string[] }>('/remote-access/test/cloudflared').then(r => r.data),
+    raLogins: () => client.get<RemoteLogin[]>('/remote-access/logins').then(r => r.data),
+
     // WhatsApp → Priority (routers/whatsapp.py)
     waGetSettings: () => client.get<WaSettings>('/whatsapp/settings').then(r => r.data),
     waSaveSettings: (data: WaSettingsIn) => client.put<WaSettings>('/whatsapp/settings', data).then(r => r.data),

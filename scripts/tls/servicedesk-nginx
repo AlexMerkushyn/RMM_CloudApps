@@ -8,7 +8,9 @@ installs the chosen certificate and reloads nginx, rolling back when `nginx -t` 
 
 It trusts nothing from the caller beyond a small JSON document on stdin:
   {"https": bool, "redirect": bool, "hsts": bool, "server_names": ["portal.example.com", ...], "cert_id": "<uuid>"|null,
-   "https_port": 443}   (https_port: public HTTPS port; nginx listens on 443 and on it, the redirect goes there)
+   "https_port": 443,   (https_port: public HTTPS port; nginx listens on 443 and on it, the redirect goes there)
+   "tunnel": {"enabled": bool, "port": 8088}}   (optional: Cloudflare Tunnel ingress, docs/REMOTE_ACCESS.md —
+   a server on 127.0.0.1:<port> only, for cloudflared; it alone marks requests "X-Portal-Ingress: tunnel")
 Paths come only from the root-owned /etc/servicedesk/nginx.json; certificate files only from
 <store_dir>/<cert_id>/{fullchain.pem,privkey.pem} and are checked with openssl before use.
 
@@ -71,8 +73,16 @@ def read_request() -> dict:
     port = req.get("https_port", 443)
     if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535 or port == 80:
         out(False, error="https_port must be 1-65535 and not 80")
+    tunnel = req.get("tunnel") or {}
+    if not isinstance(tunnel, dict) or not isinstance(tunnel.get("enabled", False), bool):
+        out(False, error="tunnel must be {enabled: bool, port: int}")
+    tport = tunnel.get("port", 8088)
+    if tunnel.get("enabled") and (not isinstance(tport, int) or isinstance(tport, bool) or not 1024 <= tport <= 65535
+                                  or tport in (port, 443, 8000)):
+        out(False, error="tunnel.port must be 1024-65535 and not a portal / API port")
     return {"https": bool(req.get("https")), "redirect": bool(req.get("redirect")), "hsts": bool(req.get("hsts")),
-            "server_names": names, "cert_id": cert_id if req.get("https") else None, "https_port": port}
+            "server_names": names, "cert_id": cert_id if req.get("https") else None, "https_port": port,
+            "tunnel": {"enabled": bool(tunnel.get("enabled")), "port": tport if tunnel.get("enabled") else 8088}}
 
 
 def run(cmd, **kw):
@@ -111,7 +121,24 @@ def logs(cfg: dict) -> str:
     return out
 
 
-def app_locations(cfg: dict) -> str:
+def ingress_headers(ingress: str) -> str:
+    """
+    Who the request came through. The direct server always removes the ingress mark and Cloudflare's identity
+    headers (a client could send them); only the loopback tunnel server sets the mark and passes Cloudflare's JWT.
+    """
+    if ingress == "tunnel":
+        return ("        proxy_set_header X-Portal-Ingress tunnel;\n"
+                "        proxy_set_header X-Real-IP $http_cf_connecting_ip;\n"
+                "        proxy_set_header X-Forwarded-Proto https;\n")
+    return ("        proxy_set_header X-Portal-Ingress \"\";\n"
+            "        proxy_set_header Cf-Access-Jwt-Assertion \"\";\n"
+            "        proxy_set_header Cf-Access-Authenticated-User-Email \"\";\n"
+            "        proxy_set_header Cf-Connecting-Ip \"\";\n"
+            "        proxy_set_header X-Real-IP $remote_addr;\n"
+            "        proxy_set_header X-Forwarded-Proto $scheme;\n")
+
+
+def app_locations(cfg: dict, ingress: str = "direct") -> str:
     return f"""
     # KB attachments are allowed up to 600 MB (article_attachments.py); imports up to 50 MB
     client_max_body_size {cfg.get('client_max_body_size', '600m')};
@@ -144,10 +171,8 @@ def app_locations(cfg: dict) -> str:
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
         proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        # Document import (PDF layout analysis / OCR, LibreOffice conversion) can take minutes
+{ingress_headers(ingress)}        # Document import (PDF layout analysis / OCR, LibreOffice conversion) can take minutes
         proxy_read_timeout 300s;
         proxy_send_timeout 300s;
         proxy_connect_timeout 30s;
@@ -202,8 +227,20 @@ def render(cfg: dict, req: dict) -> str:
     }}
 """
     head = "# Managed by /usr/local/sbin/servicedesk-nginx (portal: ניהול → SSL). Manual edits are overwritten.\n"
+    tunnel = req.get("tunnel") or {}
+    tunnel_server = ""
+    if tunnel.get("enabled"):
+        # Cloudflare Tunnel ingress: loopback only (cloudflared on this host), TLS ends at Cloudflare
+        tunnel_server = f"""
+server {{
+    listen 127.0.0.1:{int(tunnel['port'])} default_server;
+    server_name _;
+    allow 127.0.0.1;
+    deny all;
+{logs(cfg)}{app_locations(cfg, "tunnel")}}}
+"""
     if not req["https"]:
-        return head + f"server {{\n{listen80}    server_name {names};\n{logs(cfg)}{acme}{app_locations(cfg)}}}\n"
+        return head + f"server {{\n{listen80}    server_name {names};\n{logs(cfg)}{acme}{app_locations(cfg)}}}\n" + tunnel_server
     # 308 keeps the method: a 301 turned the login POST of an already open http:// page into a GET
     http_body = f"    location / {{ return 308 {target}; }}\n" if req["redirect"] else app_locations(cfg)
     hsts = '    add_header Strict-Transport-Security "max-age=31536000" always;\n' if req["hsts"] else ""
@@ -223,7 +260,7 @@ server {{
     # plain http:// sent to an HTTPS port (e.g. "portal:11443" typed without https://): send it to https:// on that port
     error_page 497 =308 https://$host:$server_port$request_uri;
 {hsts}{acme}{app_locations(cfg)}}}
-"""
+""" + tunnel_server
 
 
 def install_files(chain: str, key: str):

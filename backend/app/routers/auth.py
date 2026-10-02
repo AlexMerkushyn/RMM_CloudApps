@@ -62,12 +62,23 @@ _INVALID = HTTPException(
 
 
 async def issue_session(db: AsyncSession, user: User, request: Request, method: str | None = None) -> dict:
-    """Final step of every login: session token, last_login, audit (method: None | duo | email)."""
+    """
+    Final step of every login: session token, last_login, audit (method: None | duo | email | cloudflare).
+    A login through the Cloudflare Tunnel gets the claim ing=tunnel (docs/REMOTE_ACCESS.md, sso_tunnel_only);
+    a seamless (cloudflare) login lives sso_session_hours.
+    """
+    from datetime import timedelta
     user.last_login = datetime.utcnow()
     await db.commit()
+    ingress = getattr(request.state, "ingress", "direct")
+    cfg = getattr(request.state, "remote_cfg", None) or {}
+    details = {k: v for k, v in (("mfa", method), ("ingress", ingress if ingress != "direct" else None),
+                                 ("cf_email", (getattr(request.state, "cf_identity", None) or {}).get("email"))) if v}
     await log_audit_event(user_id=user.id, user_name=user.username, action="LOGIN", module="AUTH", status=200,
-                          ip_address=client_ip(request), details={"mfa": method} if method else None)
-    return {"access_token": security.create_user_token(user), "token_type": "bearer"}
+                          ip_address=client_ip(request), details=details or None)
+    extra = {"ing": "tunnel"} if ingress == "tunnel" else None
+    expires = timedelta(hours=cfg["sso_session_hours"]) if method == "cloudflare" and cfg.get("sso_session_hours") else None
+    return {"access_token": security.create_user_token(user, extra, expires), "token_type": "bearer"}
 
 
 def redirect_base(cfg, request: Request) -> str | None:
@@ -77,6 +88,10 @@ def redirect_base(cfg, request: Request) -> str | None:
     (tls_https), otherwise None (the caller explains instead of sending the user to a Duo error page).
     """
     base = (cfg.portal_url or "").rstrip("/")
+    state = getattr(request, "state", None)
+    remote = getattr(state, "remote_cfg", None) or {}
+    if getattr(state, "ingress", "direct") == "tunnel" and remote.get("tunnel_url"):
+        base = remote["tunnel_url"]       # a remote user must come back through the tunnel, not to the closed address
     if not base:
         origin = request.headers.get("origin") or ""
         base = origin.rstrip("/") if re.match(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?$", origin) else ""
@@ -156,6 +171,71 @@ async def login_for_access_token(
         await log_audit_event(user_id=user.id, user_name=user.username, action="LOGIN_MFA_SKIPPED", module="AUTH",
                               status=200, ip_address=ip, details={"reason": "duo_disabled"})
     return await issue_session(db, user, request)
+
+
+# ---------- seamless login through Cloudflare Access (docs/REMOTE_ACCESS.md) ----------
+
+@router.get("/auth/sso/status")
+async def sso_status(request: Request):
+    """Public: which ingress this browser came through and whether the seamless login is available here."""
+    cfg = getattr(request.state, "remote_cfg", None) or {}
+    ingress = getattr(request.state, "ingress", "direct")
+    claims = getattr(request.state, "cf_identity", None)
+    tunnel = ingress == "tunnel"
+    return {"ingress": ingress, "sso": bool(tunnel and cfg.get("sso_enabled") and claims),
+            "email": (claims or {}).get("email") if tunnel else None,
+            "logout_url": "/cdn-cgi/access/logout" if tunnel and cfg.get("logout_via_access") else None,
+            "fallback_form": bool(cfg.get("sso_fallback_form", True)) if tunnel else True}
+
+
+@router.post("/auth/sso/cloudflare", response_model=LoginResponse, response_model_exclude_none=True)
+@limiter.limit("20/minute")
+async def sso_cloudflare(request: Request, db: AsyncSession = Depends(get_db)):
+    """
+    Seamless login: the signed Cloudflare Access JWT (checked by RemoteAccessMiddleware) → the portal user with the same
+    e-mail / username → a normal session through issue_session. Only through the tunnel and only when enabled.
+    """
+    cfg = getattr(request.state, "remote_cfg", None) or {}
+    ip = client_ip(request)
+    claims = getattr(request.state, "cf_identity", None)
+    if getattr(request.state, "ingress", "direct") != "tunnel" or not cfg.get("sso_enabled"):
+        raise HTTPException(status_code=403, detail="כניסה אוטומטית זמינה רק דרך הגישה מרחוק, כשהיא מופעלת")
+    if not claims:
+        raise HTTPException(status_code=401, detail="אין זהות מאומתת של Cloudflare Access")
+    email = (claims.get("email") or "").strip().lower()
+    if cfg.get("sso_match") == "username":
+        key = email.split("@")[0]
+        user = (await db.execute(select(User).options(selectinload(User.group)).where(func.lower(User.username) == key))).scalars().first()
+    else:
+        users = (await db.execute(select(User).options(selectinload(User.group)).where(func.lower(User.email) == email))).scalars().all()
+        user = users[0] if len(users) == 1 else None
+        if len(users) > 1:
+            await log_audit_event(user_name=email, action="SSO_DENIED", module="AUTH", status=403, ip_address=ip,
+                                  details={"reason": "several users with this e-mail"})
+            raise HTTPException(status_code=403, detail="כמה משתמשים בפורטל עם אותה כתובת — פנו למנהל המערכת")
+
+    async def deny(reason: str, text: str):
+        await log_audit_event(user_id=user.id if user else None, user_name=user.username if user else email, action="SSO_DENIED",
+                              module="AUTH", status=403, ip_address=ip, details={"reason": reason, "cf_email": email})
+        raise HTTPException(status_code=403, detail=text)
+
+    if not user:
+        await deny("unknown user", f"המשתמש {email} לא קיים בפורטל — פנו למנהל המערכת")
+    if not user.is_active:
+        await deny("inactive", "המשתמש מושבת בפורטל")
+    if await sessions.lockout_remaining(user.username):
+        await deny("locked", "החשבון נעול זמנית")
+    groups = cfg.get("sso_groups") or []
+    if groups and str(user.group_id) not in groups:
+        await deny("group not allowed", "הכניסה האוטומטית לא מופעלת לקבוצה שלך — היכנסו עם שם משתמש וסיסמה")
+    if user.mfa_enabled and not cfg.get("trust_cf_mfa", True):
+        mcfg = await mfa.load_duo(db)
+        if mcfg.active:
+            try:
+                return await start_second_factor(db, user, request, mcfg, "login")
+            except mfa.MfaUnavailable as e:
+                raise HTTPException(status_code=503, detail=str(e))
+    return await issue_session(db, user, request, method="cloudflare")
 
 
 @router.post("/auth/logout")

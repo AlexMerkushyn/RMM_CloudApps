@@ -26,9 +26,10 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=ALGORITHM)
 
 
-def create_user_token(user) -> str:
-    """Session token: sub = user id, ver = users.token_version (see dependencies.get_current_user)."""
-    return create_access_token({"sub": str(user.id), "ver": user.token_version or 0})
+def create_user_token(user, extra: Optional[dict] = None, expires: Optional[timedelta] = None) -> str:
+    """Session token: sub = user id, ver = users.token_version (see dependencies.get_current_user); extra claims
+    e.g. {"ing": "tunnel"} for a seamless remote-access login (services/remote_access.py)."""
+    return create_access_token({"sub": str(user.id), "ver": user.token_version or 0, **(extra or {})}, expires)
 
 # Keep existing encryption for SMTP passwords if needed (Fernet)
 from cryptography.fernet import Fernet

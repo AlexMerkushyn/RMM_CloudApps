@@ -4,8 +4,32 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Удалённый доступ через Cloudflare Tunnel + Access (Duo) — опционально, по умолчанию выключено (docs/REMOTE_ACCESS.md)
+- **Новый раздел «ניהול» → «גישה מרחוק» (Creator).** В нём:
+  - включение функции, адреса прямого входа и туннеля, порт туннеля;
+  - Team domain и теги AUD Cloudflare Access;
+  - проверка на каждом запросе; бесшовный вход (email или username, разрешённые группы, доверие Duo Cloudflare, сессия только через туннель, срок, выход через Access, показ формы входа);
+  - пути без Access, доверенные прокси;
+  - проверки (cloudflared, JWKS, «моя проверка входа»), пошаговая инструкция, журнал удалённых входов;
+  - карточка в «סקירה».
+- **nginx** (`servicedesk-nginx`): основной вход всегда удаляет `X-Portal-Ingress` и `Cf-*`; при включённой функции открывается вход `127.0.0.1:<port>` для cloudflared. После обновления помощник нужно переустановить на каждом сервере.
+- **Backend:**
+  - `services/remote_access.py` — проверка подписанного `Cf-Access-Jwt-Assertion` (RS256, JWKS, `aud`, `iss`, `exp`), fail-closed;
+  - `RemoteAccessMiddleware`;
+  - сверка email пользователя портала с личностью Cloudflare;
+  - `GET /auth/sso/status`, `POST /auth/sso/cloudflare` через `issue_session`, claim `ing=tunnel`;
+  - Duo портала возвращает на адрес туннеля;
+  - ссылки в письмах — по выбранному входу.
+- **Frontend:**
+  - автовход на `/login` через туннель и кнопка «כניסה כ-…»;
+  - выход закрывает и сессию Access;
+  - перезагрузка страницы, если сессия Access истекла.
+- **`scripts/install_cloudflared.sh <token>`.**
+- **Тесты:** `tests/test_remote_access.py` (5), расширены `test_tls.py` и `e2e/admin.e2e.cjs`.
+- **Миграция** `f5a7b9c1d3e5`.
+
 ### Документация
-- `docs/REMOTE_ACCESS_PLAN.md`: анализ и план удалённого доступа (Cloudflare Tunnel + Access с Duo, бесшовный вход по подписанному `Cf-Access-Jwt-Assertion`, разделение входов в nginx, webhook-и через туннель). Найдено: uvicorn без доверенных прокси — в аудите и rate limiter все клиенты 127.0.0.1.
+- `docs/REMOTE_ACCESS_PLAN.md`: анализ и план удалённого доступа (Cloudflare Tunnel + Access с Duo, бесшовный вход по подписанному `Cf-Access-Jwt-Assertion`, разделение входов в nginx, webhook-и через туннель).
 
 ## [2.9.0] - 2026-10-02
 

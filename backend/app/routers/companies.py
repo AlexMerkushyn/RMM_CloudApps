@@ -19,7 +19,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from app.dependencies import check_any_permission, check_permission, user_can
+from app.dependencies import check_any_permission, check_permission, client_ip, user_can
 from app.models.company import Company
 from app.models.user import User
 from app.schemas.company import (CompanyCreate, CompanyImportResult, CompanyImportRow, CompanyRead, CompanyStats,
@@ -104,7 +104,7 @@ async def _check_parent(db: AsyncSession, company_id: Optional[UUID], parent_id:
 
 async def _audit(request: Request, user: User, action: str, company_id, details: dict) -> None:
     await log_audit_event(user_id=user.id, user_name=user.username, action=action, module="companies",
-                          target_id=str(company_id), ip_address=request.client.host if request.client else None,
+                          target_id=str(company_id), ip_address=client_ip(request),
                           details=details)
 
 

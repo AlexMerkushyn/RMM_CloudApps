@@ -43,7 +43,7 @@ serviceSupport/
 │   │   ├── celery_app.py       Celery + ЕДИНСТВЕННОЕ место beat_schedule (см. §8)
 │   │   ├── services/domain_intel/  движок проверки доменов (DNS, WHOIS/RDAP, TLS, почта, NS, IP, интеграции)
 │   │   └── worker.py           Celery-задача check_all_domains_periodic
-│   ├── alembic/versions/       56 миграций, одна линейная цепочка, head = e3f5a7b9c1d3
+│   ├── alembic/versions/       57 миграций, одна линейная цепочка, head = f5a7b9c1d3e5
 │   ├── tests/                  2 файла, фактически smoke-тесты
 │   ├── scripts/ + *.py в корне  разовые debug- и seed-скрипты (мусор, см. §11)
 │   └── data/{uploads,backups,exports}
@@ -79,7 +79,7 @@ serviceSupport/
   - `proxy_read_timeout` и `proxy_send_timeout` — 300 с, потому что импорт с OCR или LibreOffice бывает долгим.
   - Резервная копия прежнего конфига: `/etc/nginx/servicedesk.bak-20260926`.
 - PostgreSQL `127.0.0.1:5432` и Redis `127.0.0.1:6379`. TimescaleDB больше не нужен: старая миграция RMM создаёт hypertable, только если расширение установлено.
-- Состояние БД: `alembic current` = `e3f5a7b9c1d3 (head)`.
+- Состояние БД: `alembic current` = `f5a7b9c1d3e5 (head)`.
 - LibreOffice (`/usr/bin/soffice`) и Tesseract 5.3 с `heb`/`eng` установлены, так что импорт `.doc/.odt/.rtf/.xls` и OCR на этой машине работают.
 - `sudo` требует пароль. Владелец разрешил агенту перезапуски и нужные системные действия, если даст пароль в сессии; пароль нигде не сохраняется. Для проверок агент может поднять второй uvicorn на `:8010` из того же кода.
 
@@ -193,6 +193,13 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Публичные маршруты** (до появления сессии, привязаны к одноразовому `mfa_token` или `state`, с лимитами): `/auth/mfa/duo/callback`, `/duo/retry`, `/email/send`, `/email/verify`. Они внесены в `PUBLIC` в `tests/test_rbac_inventory.py`.
 - ⚠ **Email Creator в профиле должен быть настоящим:** на этом хосте у пользователя `alex` стоит `alex@example.com`, и резервный код туда не дойдёт.
 - Тесты: `tests/test_mfa.py` (Duo и SMTP заменены заглушками, Redis настоящий).
+
+### Удалённый доступ через Cloudflare (с 2026-10-02, `docs/REMOTE_ACCESS.md`)
+- **Опционально, по умолчанию выключено:** «ניהול» → «גישה מרחוק» (Creator), `system_settings.remote_access`, миграция `f5a7b9c1d3e5`.
+- **Вход туннеля:** nginx (шаблон `servicedesk-nginx`) открывает `127.0.0.1:<port>` для cloudflared и ставит `X-Portal-Ingress: tunnel`. Основной вход **всегда** удаляет эту метку и `Cf-*`.
+- **Проверка:** через туннель каждый `/api` требует подписанный `Cf-Access-Jwt-Assertion` (`RemoteAccessMiddleware`, `services/remote_access.verify`), а email должен совпадать с пользователем портала.
+- **Бесшовный вход:** `POST /auth/sso/cloudflare` → `issue_session(method="cloudflare")`, claim `ing=tunnel`.
+- **Публичные маршруты:** `GET /auth/sso/status`, `POST /auth/sso/cloudflare`.
 
 ### Пароли
 - Политика (`app/core/passwords.py`, дублирована подсказкой во frontend `utils/passwords.ts`): 10–128 символов, без пробелов по краям, не содержит имя пользователя, не из списка частых, минимум 4 разных символа. Применяется при создании, смене и сбросе.
@@ -789,7 +796,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 |---|---|---|
 | `/login` | LoginPage (на английском) | публичный |
 | `/`, `/new-ticket` | TicketSubmissionPage | RequireAuth |
-| `/admin`, `/admin/:section` | AdminPage «ניהול»: overview, companies, mail, modules, backup, ssl, security (`docs/ADMIN_MODULE.md`) | RequireAuth `MANAGEMENT_KEYS`, разделы по правам; ssl и security — Creator |
+| `/admin`, `/admin/:section` | AdminPage «ניהול»: overview, companies, mail, modules, backup, ssl, security, remote (`docs/ADMIN_MODULE.md`, `docs/REMOTE_ACCESS.md`) | RequireAuth `MANAGEMENT_KEYS`, разделы по правам; ssl, security, remote — Creator |
 | `/companies`, `/global-smtp`, `/companies/:id/smtp`, `/ssl` | перенаправления на `/admin/companies`, `/admin/mail`, `/admin/ssl` | — |
 | `/companies/:id/form` | FormBuilderPage | RequireAuth |
 | `/companies/:id/employees` | EmployeesPage (с 2026-10-01 сама загружает компанию по id) | RequireAuth |
@@ -928,7 +935,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `e3f5a7b9c1d3` (таблицы WhatsApp `wa_*`, 2026-10-01). Аномалии:
+**Миграции:** одна линейная цепочка, head `f5a7b9c1d3e5` (`system_settings.remote_access`, 2026-10-02). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;
@@ -962,9 +969,6 @@ Header показывает пункты меню по правам и флаг�
 4. `to_tsquery` падает на спецсимволах.
 5. Frontend: сломан роут `/companies/:id/employees`, NotesBoard теряет правки.
 6. Экспорт: bidi в PDF при смешанных inline-тегах; docx без реального RTL (`w:bidi`).
-
-### P1: найдено 2026-10-02
-- Портал не видит реальный IP клиента: uvicorn запущен без доверенных прокси, `client_ip` = `request.client.host`, slowapi `get_remote_address`. В `audit_logs` везде 127.0.0.1, лимит попыток входа общий на всех. Исправление — фаза 0 в `docs/REMOTE_ACCESS_PLAN.md`.
 
 ### P2: техдолг
 - Тесты: `backend/tests/test_kb_import.py` (включая OCR; тест на приватной фикстуре пропускается, если файла нет), `test_kb_html.py`, `test_kb_export.py` , RBAC: `test_permissions.py` (каталог, миграция старых прав, политика паролей), `test_rbac_inventory.py` (у каждого маршрута есть авторизация), `test_rbac_api.py` (правила доступа через приложение на настоящей БД с временными пользователями `rbactest_*`, удаляются после теста) — всего 204 теста, запуск `venv/bin/python -m pytest tests -q --ignore=tests/test_kb_search.py`, dev-зависимости в `requirements-dev.txt` (включая `httpx` для TestClient). `test_kb_search.py` бьёт в живой сервер по несуществующему URL и проходит вхолостую. Домены: `test_domains.py` (разбор WHOIS/RDAP, SPF, выводы, diff, правила писем, API и права).

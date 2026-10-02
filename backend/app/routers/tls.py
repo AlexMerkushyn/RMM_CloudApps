@@ -345,6 +345,9 @@ async def apply_settings(db: AsyncSession, s: SystemSettings, user: User | None)
     request = {"https": bool(s.tls_https), "redirect": s.tls_redirect is not False, "hsts": bool(s.tls_hsts),
                "server_names": names, "cert_id": str(s.tls_active_cert_id) if s.tls_https and s.tls_active_cert_id else None,
                "https_port": int(s.tls_https_port or 443)}
+    from app.services.remote_access import normalize as remote_cfg
+    ra = remote_cfg(s.remote_access)
+    request["tunnel"] = {"enabled": ra["enabled"], "port": ra["tunnel_port"]}   # loopback ingress for cloudflared
     result = await tls.helper("apply", request)
     msg = ("HTTPS " + ("פעיל" if request["https"] else "כבוי") + f" · {' '.join(names)}") if result.get("ok") \
         else f"{result.get('error')}\n{result.get('detail') or ''}".strip()

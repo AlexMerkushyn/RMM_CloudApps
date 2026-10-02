@@ -40,6 +40,9 @@ class SystemSettings(Base):
     # {"token", "deadline", "previous": {...}} — tasks/tls_tasks.py reverts it when not confirmed in time
     tls_pending = Column(JSONB, nullable=True)
 
+    # Remote access through Cloudflare Tunnel + Access (services/remote_access.py, docs/REMOTE_ACCESS.md); {} = off
+    remote_access = Column(JSONB, nullable=False, default=dict, server_default="{}")
+
     # Dynamic module settings
     module_settings = Column(JSONB, default=lambda: {
         "open_ticket": True,

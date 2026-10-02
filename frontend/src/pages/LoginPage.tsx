@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, CircularProgress, Container, Paper, TextField, Typography } from '@mui/material';
-import { Security as ShieldIcon } from '@mui/icons-material';
+import { Cloud as CloudIcon, Security as ShieldIcon } from '@mui/icons-material';
 import { api } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
 import type { LoginResponse } from '../types/mfa';
+import type { SsoStatus } from '../api/client';
 import { apiErrorText } from '../utils/passwords';
 
 /**
@@ -19,6 +20,11 @@ export const LoginPage = () => {
     const [mfa, setMfa] = useState<LoginResponse | null>(null);
     const [emailSentTo, setEmailSentTo] = useState<string | null>(null);
     const [code, setCode] = useState('');
+    // Remote access: through the Cloudflare Tunnel the Access (Duo) identity signs in without the form
+    const [sso, setSso] = useState<SsoStatus | null>(null);
+    const [ssoBusy, setSsoBusy] = useState(false);
+    const [ssoError, setSsoError] = useState('');
+    const tried = useRef(false);
 
     const handleResponse = async (data: LoginResponse) => {
         if (data.access_token) {
@@ -45,6 +51,31 @@ export const LoginPage = () => {
         }
     };
 
+    const ssoLogin = async () => {
+        setSsoBusy(true);
+        setSsoError('');
+        try {
+            await handleResponse(await api.ssoLogin());
+        } catch (err) {
+            setSsoError(apiErrorText(err, 'הכניסה האוטומטית נכשלה'));
+        } finally {
+            setSsoBusy(false);
+        }
+    };
+    useEffect(() => {
+        if (tried.current) return;
+        tried.current = true;
+        api.ssoStatus().then(st => {
+            setSso(st);
+            try { sessionStorage.setItem('portal-ingress', st.ingress); } catch { /* private mode */ }
+            let skip = false;
+            try { skip = sessionStorage.getItem('sso-skip') === '1'; sessionStorage.removeItem('sso-skip'); } catch { /* private mode */ }
+            if (st.sso && !skip) ssoLogin();
+        }).catch(() => undefined);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    const showForm = !sso?.sso || !!sso.fallback_form || !!mfa;
+
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
         run(async () => handleResponse(await api.login(username.trim(), password)), 'שם משתמש או סיסמה שגויים');
@@ -63,8 +94,26 @@ export const LoginPage = () => {
             <Paper elevation={3} sx={{ p: 4 }}>
                 <Typography variant="h4" gutterBottom align="center" sx={{ mb: 3 }}>כניסה לפורטל</Typography>
                 {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
+                {sso?.sso && !mfa && (
+                    <Box sx={{ mb: 3, textAlign: 'center' }} data-testid="sso-box">
+                        {ssoBusy ? (
+                            <Box sx={{ py: 2 }}><CircularProgress /><Typography sx={{ mt: 1 }}>נכנסים עם {sso.email}…</Typography></Box>
+                        ) : (
+                            <>
+                                {ssoError && <Alert severity="warning" sx={{ mb: 1.5, textAlign: 'start' }}>{ssoError}</Alert>}
+                                <Button variant="contained" size="large" fullWidth startIcon={<CloudIcon />} onClick={ssoLogin}>
+                                    כניסה כ-{sso.email}
+                                </Button>
+                                {sso.logout_url && (
+                                    <Button size="small" sx={{ mt: 1 }} onClick={() => window.location.assign(sso.logout_url!)}>זה לא אני — יציאה מ-Cloudflare</Button>
+                                )}
+                            </>
+                        )}
+                        {showForm && <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 2 }}>או עם שם משתמש וסיסמה:</Typography>}
+                    </Box>
+                )}
 
-                {!mfa ? (
+                {!showForm ? null : !mfa ? (
                     <form onSubmit={handleSubmit}>
                         <Box display="flex" flexDirection="column" gap={3}>
                             <TextField label="שם משתמש" fullWidth value={username} onChange={e => setUsername(e.target.value)} autoFocus

@@ -82,6 +82,12 @@ export const AdminOverview: React.FC<{ sections: AdminSection[]; onOpen: (key: s
                     <StatusCard title="אימות דו-שלבי (Duo)" onClick={open('security')} value={data.duo.enabled ? 'פעיל' : 'כבוי'}
                         status={data.duo.enabled ? 'פעיל' : 'כבוי'} tone={data.duo.enabled ? 'success' : 'warning'} />
                 )}
+                {data.is_superuser && data.remote && (
+                    <StatusCard title="גישה מרחוק (Cloudflare)" onClick={open('remote')}
+                        value={data.remote.enabled ? (data.remote.tunnel_url ? <bdi dir="ltr">{data.remote.tunnel_url.replace(/^https:\/\//, '')}</bdi> : 'פעילה') : 'כבויה'}
+                        detail={data.remote.enabled ? `כניסה אוטומטית: ${data.remote.sso_enabled ? 'פעילה' : 'כבויה'}` : 'רק כניסה ישירה'}
+                        status={data.remote.enabled ? 'פעיל' : 'כבוי'} tone={data.remote.enabled ? 'success' : 'default'} />
+                )}
                 <StatusCard title="שירותי רקע (Redis)" value={data.redis ? 'זמין' : 'לא זמין'}
                     status={data.redis ? 'תקין' : 'תקלה'} tone={data.redis ? 'success' : 'error'} />
             </Box>

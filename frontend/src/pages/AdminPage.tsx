@@ -7,13 +7,14 @@ import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Box, List, ListItemButton, ListItemIcon, ListItemText, Paper, Tab, Tabs, Typography, useMediaQuery, useTheme } from '@mui/material';
 import {
     Backup as BackupIcon, Business as CompaniesIcon, Dashboard as OverviewIcon, Email as MailIcon, Extension as ModulesIcon,
-    Lock as SslIcon, Security as SecurityIcon,
+    Lock as SslIcon, Public as RemoteIcon, Security as SecurityIcon,
 } from '@mui/icons-material';
 import { useAuth } from '../contexts/AuthContext';
 import { checkAnyPermission, checkPermission } from '../components/PermissionGuard';
 import { AdminOverview } from '../components/Admin/AdminOverview';
 import { CompaniesSection } from '../components/Admin/CompaniesSection';
 import { MailSection } from '../components/Admin/MailSection';
+import { RemoteAccessSection } from '../components/Admin/RemoteAccessSection';
 import { ModuleManagementModal } from '../components/ModuleManagementModal';
 import { BackupRestoreDialog } from '../components/BackupRestoreDialog';
 import DuoSettingsDialog from '../components/Mfa/DuoSettingsDialog';
@@ -46,6 +47,7 @@ export default function AdminPage() {
         { key: 'backup', label: 'גיבוי ושחזור', hint: 'גיבוי ידני ואוטומטי', icon: <BackupIcon />, show: checkPermission(user, 'system.backup', 'read') },
         { key: 'ssl', label: 'תעודת SSL', hint: 'HTTPS של הפורטל', icon: <SslIcon />, show: su },
         { key: 'security', label: 'אבטחת כניסה', hint: 'אימות דו-שלבי (Duo)', icon: <SecurityIcon />, show: su },
+        { key: 'remote', label: 'גישה מרחוק', hint: 'Cloudflare Tunnel + Duo', icon: <RemoteIcon />, show: su },
     ].filter(s => s.show);
 
     const current = sections.find(s => s.key === (section || 'overview'));
@@ -59,6 +61,7 @@ export default function AdminPage() {
             case 'modules': return <Box sx={{ maxWidth: 560 }}><ModuleManagementModal open onClose={noop} inline /></Box>;
             case 'backup': return <BackupRestoreDialog open onClose={noop} inline />;
             case 'ssl': return <SslPage embedded />;
+            case 'remote': return <RemoteAccessSection />;
             case 'security': return <Box sx={{ maxWidth: 720 }}><DuoSettingsDialog open onClose={noop} inline /></Box>;
             default: return <AdminOverview sections={sections} onOpen={go} />;
         }

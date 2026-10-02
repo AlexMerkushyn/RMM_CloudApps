@@ -118,7 +118,17 @@ async def load(db: AsyncSession, key: str) -> dict:
 
 
 async def portal_url(db: AsyncSession, request: Optional[Request]) -> str:
-    """The configured portal address (Duo settings), else the address this request came to."""
+    """
+    The address for links in the e-mails: the remote-access choice (ניהול → גישה מרחוק, links_via) when it is on,
+    else the configured portal address (Duo settings), else the address this request came to.
+    """
+    from app.services import remote_access
+    try:
+        chosen = remote_access.public_url(await remote_access.load())
+    except Exception:
+        chosen = None
+    if chosen:
+        return chosen
     url = (await db.execute(select(SystemSettings.portal_url).order_by(SystemSettings.id).limit(1))).scalar()
     if url:
         return url.rstrip("/")

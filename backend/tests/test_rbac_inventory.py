@@ -20,7 +20,10 @@ PUBLIC = {("POST", "/api/auth/token"), ("GET", "/"),
           ("POST", "/api/auth/mfa/duo/callback"), ("POST", "/api/auth/mfa/duo/retry"),
           ("POST", "/api/auth/mfa/email/send"), ("POST", "/api/auth/mfa/email/verify"),
           # WhatsApp provider webhook: a random token in the path (+ Meta's X-Hub-Signature-256), routers/whatsapp.py
-          ("GET", "/api/whatsapp/webhook/{token}"), ("POST", "/api/whatsapp/webhook/{token}")}
+          ("GET", "/api/whatsapp/webhook/{token}"), ("POST", "/api/whatsapp/webhook/{token}"),
+          # Seamless login through Cloudflare Access: only on the tunnel ingress, bound to the signed Access JWT
+          # (RemoteAccessMiddleware + services/remote_access.py); status tells the login page which ingress it is on
+          ("GET", "/api/auth/sso/status"), ("POST", "/api/auth/sso/cloudflare")}
 
 
 def _depends_on_user(dependant) -> bool:

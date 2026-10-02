@@ -7,6 +7,7 @@ from app.db.session import get_db
 from app.dependencies import check_any_permission, check_permission, client_ip, get_current_user
 from app.models.user import User
 from app.routers.backup import get_or_create_settings
+from app.services import remote_access
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/system", tags=["system"])
@@ -116,6 +117,7 @@ async def overview(db: AsyncSession = Depends(get_db), user: User = Depends(chec
         "tls": {"https": bool(s.tls_https), "not_after": cert.not_after.isoformat() if cert and cert.not_after else None,
                 "domains": cert.domains if cert else None},
         "duo": {"enabled": bool(s.duo_enabled)},
+        "remote": {k: v for k, v in remote_access.normalize(s.remote_access).items() if k in ("enabled", "sso_enabled", "tunnel_url")},
         "redis": await asyncio.to_thread(redis_ok),
         "modules": s.module_settings or {},
         "is_superuser": is_superuser(user),

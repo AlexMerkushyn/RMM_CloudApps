@@ -153,6 +153,20 @@ const NAME = `e2eadm ${Date.now().toString(36)}`;
         await page.getByText(`החברה ${NAME} Parent נמחקה`).waitFor();
         check('deleted', true);
 
+        // remote access (docs/REMOTE_ACCESS.md): off by default, nothing is saved here (validation only)
+        await page.goto(`${BASE}/admin/remote`);
+        await page.getByTestId('ra-status').waitFor();
+        check('remote access: sections, off by default', await page.getByTestId('ra-sso').count() === 1
+            && !(await page.getByTestId('ra-status').getByRole('switch').first().isChecked()));
+        await page.getByTestId('ra-status').getByRole('switch').first().check();
+        await page.getByTestId('ra-save').click();
+        await page.getByText(/Team domain חייב/).waitFor({ timeout: 8000 });
+        check('remote access: enabling without Cloudflare data is refused', true);
+        await page.getByRole('button', { name: 'בדיקת הכניסה שלי' }).click();
+        await page.getByTestId('ra-me').waitFor();
+        check('remote access: «my login» says direct', (await page.getByTestId('ra-me').innerText()).includes('ישירות'));
+        await page.getByRole('button', { name: 'ביטול שינויים' }).click();
+
         // phone width: tabs instead of the side list
         await page.setViewportSize({ width: 390, height: 800 });
         await page.goto(`${BASE}/admin/companies`);

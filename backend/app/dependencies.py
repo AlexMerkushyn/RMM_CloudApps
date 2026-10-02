@@ -29,7 +29,9 @@ WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 def client_ip(request: Request) -> str | None:
-    return request.client.host if request.client else None
+    """The real client address (X-Real-IP from nginx / Cloudflare via a trusted proxy), services/remote_access.py."""
+    from app.services.remote_access import client_ip as real_ip
+    return real_ip(request)
 
 
 async def get_module_settings(db: AsyncSession) -> dict:
@@ -59,7 +61,7 @@ async def get_token_payload(token: str = Depends(security.oauth2_scheme)) -> dic
     return payload
 
 
-async def get_current_user(payload: dict = Depends(get_token_payload), db: AsyncSession = Depends(get_db)):
+async def get_current_user(request: Request, payload: dict = Depends(get_token_payload), db: AsyncSession = Depends(get_db)):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
@@ -72,7 +74,26 @@ async def get_current_user(payload: dict = Depends(get_token_payload), db: Async
     # Deactivated users and tokens issued before a password change/reset lose access immediately
     if user is None or not user.is_active or payload.get("ver") != (user.token_version or 0):
         raise credentials_exception
+    _check_remote_identity(request, payload, user)
     return user
+
+
+def _check_remote_identity(request: Request, payload: dict, user: User) -> None:
+    """
+    Remote access (services/remote_access.py, docs/REMOTE_ACCESS.md): through the tunnel the portal session must
+    belong to the same person as the Cloudflare Access session (revoking Access works at once, a stolen portal token
+    is useless there); SSO sessions may be limited to the tunnel.
+    """
+    cfg = getattr(request.state, "remote_cfg", None)
+    if not cfg or not cfg["enabled"]:
+        return
+    ingress = getattr(request.state, "ingress", "direct")
+    if ingress == "direct" and payload.get("ing") == "tunnel" and cfg["sso_tunnel_only"]:
+        raise HTTPException(status_code=401, detail="חיבור שנפתח דרך הגישה מרחוק תקף רק דרכה — התחברו מחדש")
+    claims = getattr(request.state, "cf_identity", None)
+    if ingress == "tunnel" and cfg["verify_every_request"] and claims is not None:
+        if (claims.get("email") or "").strip().lower() != (user.email or "").strip().lower():
+            raise HTTPException(status_code=401, detail="משתמש הפורטל אינו המשתמש שאומת ב-Cloudflare — התחברו מחדש")
 
 
 def is_superuser(user: User | None) -> bool:

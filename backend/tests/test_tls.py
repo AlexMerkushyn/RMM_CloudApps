@@ -139,6 +139,17 @@ def test_helper_render(monkeypatch):
     assert "http2 on;" in h.render(CFG, {"https": True, "redirect": False, "hsts": False, "server_names": ["a.b"], "cert_id": "x"})
     # the JS bundle is compressed (nginx.conf compresses only text/html by default)
     assert "gzip_types" in natted and "application/javascript" in natted and "gzip_types" in http
+    # ingress (docs/REMOTE_ACCESS.md): the direct server always strips the ingress mark and Cloudflare's headers
+    for conf in (http, https):
+        assert 'proxy_set_header X-Portal-Ingress "";' in conf and 'proxy_set_header Cf-Access-Jwt-Assertion "";' in conf
+        assert "X-Portal-Ingress tunnel" not in conf and "127.0.0.1:8088" not in conf
+    tun = h.render(CFG, {"https": True, "redirect": True, "hsts": False, "server_names": ["portal.example.com"], "cert_id": "x",
+                         "tunnel": {"enabled": True, "port": 8088}})
+    tunnel_block = tun.split("listen 127.0.0.1:8088 default_server;")[1]
+    assert "allow 127.0.0.1;" in tunnel_block and "deny all;" in tunnel_block and "proxy_set_header X-Portal-Ingress tunnel;" in tunnel_block
+    assert "X-Real-IP $http_cf_connecting_ip" in tunnel_block and 'Cf-Access-Jwt-Assertion "";' not in tunnel_block
+    assert "return 308" not in tunnel_block and "listen 80" not in tunnel_block       # no redirect on the tunnel
+    assert tun.count("X-Portal-Ingress tunnel") == 1
 
 
 def test_helper_rejects_bad_requests(monkeypatch, capsys):
@@ -149,7 +160,11 @@ def test_helper_rejects_bad_requests(monkeypatch, capsys):
                 '{"https": false, "server_names": ["a.b; include /etc/passwd"]}',
                 '{"https": "yes", "server_names": ["a.b"]}', 'not json',
                 '{"https": false, "server_names": ["a.b"], "https_port": 80}',
-                '{"https": false, "server_names": ["a.b"], "https_port": "443; include x"}'):
+                '{"https": false, "server_names": ["a.b"], "https_port": "443; include x"}',
+                '{"https": false, "server_names": ["a.b"], "tunnel": {"enabled": true, "port": 80}}',
+                '{"https": false, "server_names": ["a.b"], "tunnel": {"enabled": true, "port": "8088; include x"}}',
+                '{"https": false, "server_names": ["a.b"], "tunnel": {"enabled": "yes"}}',
+                '{"https": false, "server_names": ["a.b"], "tunnel": {"enabled": true, "port": 8000}}'):
         monkeypatch.setattr(sys, "stdin", io.StringIO(bad))
         with pytest.raises(SystemExit) as e:
             h.read_request()
@@ -265,7 +280,8 @@ def test_tls_api_upload_self_signed_apply(ctx, fake_helper):
     assert r.status_code == 200, r.text
     cmd, req = fake_helper[-1]
     assert cmd == "apply" and req == {"https": True, "redirect": True, "hsts": True,
-                                      "server_names": ["portal.example.com", "localhost"], "cert_id": up["id"], "https_port": 443}
+                                      "server_names": ["portal.example.com", "localhost"], "cert_id": up["id"], "https_port": 443,
+                                      "tunnel": {"enabled": False, "port": 8088}}
     listing = client.get("/api/tls/certificates", headers=h["c"]).json()
     assert next(c for c in listing if c["id"] == up["id"])["is_active"] is True
     assert client.delete(f"/api/tls/certificates/{up['id']}", headers=h["c"]).status_code == 400   # active

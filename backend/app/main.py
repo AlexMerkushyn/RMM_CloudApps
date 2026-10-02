@@ -75,6 +75,37 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 app.add_middleware(SecurityHeadersMiddleware)
 
+
+class RemoteAccessMiddleware(BaseHTTPMiddleware):
+    """
+    Cloudflare Tunnel ingress (services/remote_access.py, docs/REMOTE_ACCESS.md). Through the tunnel every API call
+    needs a valid, signed Cloudflare Access JWT (except bypass paths such as webhooks); the claims go to
+    request.state.cf_identity, compared with the portal user in dependencies.get_current_user.
+    """
+    async def dispatch(self, request: Request, call_next):
+        from fastapi.responses import JSONResponse
+        from app.services import remote_access as ra
+        try:
+            cfg = await ra.load()
+        except Exception:
+            if request.headers.get("x-portal-ingress") == "tunnel":
+                return JSONResponse({"detail": "הגדרות הגישה מרחוק לא זמינות", "code": "cf_unavailable"}, status_code=503)
+            cfg = ra.normalize({})
+        request.state.remote_cfg = cfg
+        request.state.ingress = ra.ingress(request, cfg)
+        request.state.cf_identity = None
+        path = request.url.path
+        if request.state.ingress == "tunnel" and path.startswith("/api") and not ra.bypassed(path, cfg) \
+                and (cfg["verify_every_request"] or path.startswith("/api/auth/sso")):
+            try:
+                request.state.cf_identity = await ra.verify(request.headers.get("cf-access-jwt-assertion"), cfg)
+            except ra.AccessDenied as e:
+                return JSONResponse({"detail": str(e), "code": e.code}, status_code=401)
+        return await call_next(request)
+
+
+app.add_middleware(RemoteAccessMiddleware)
+
 # Authorization is enforced by endpoint dependencies only (app/dependencies.py);
 # the former URL-prefix RBACMiddleware was removed on 2026-09-26.
 
@@ -122,11 +153,12 @@ app.include_router(whatsapp.router, prefix="/api")
 app.include_router(network_topology.router, prefix="/api/topology", tags=["topology"])
 app.include_router(infrastructure_diagram.router, prefix="/api/infra-diagrams", tags=["infrastructure-diagrams"])
 
-from app.routers import backup, rbac, audit, system
+from app.routers import backup, rbac, audit, system, remote_access
 app.include_router(backup.router, prefix="/api")
 app.include_router(rbac.router, prefix="/api")
 app.include_router(audit.router, prefix="/api")
 app.include_router(system.router, prefix="/api")
+app.include_router(remote_access.router, prefix="/api")
 app.include_router(internal_kms.router, prefix="/api/kms", tags=["Internal-KMS"])
 
 @app.get("/")

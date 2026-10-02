@@ -34,6 +34,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     useEffect(() => {
         const id = apiClient.interceptors.response.use(undefined, (error) => {
             const url: string = error?.config?.url || '';
+            // Remote access (docs/REMOTE_ACCESS.md): the Cloudflare Access session ended → Cloudflare answers the XHR
+            // with a redirect (no response here) or the portal with 401 cf_*; a reload shows Cloudflare's login
+            const code: string = error?.response?.data?.code || '';
+            const tunnel = (() => { try { return sessionStorage.getItem('portal-ingress') === 'tunnel'; } catch { return false; } })();
+            if (tunnel && (code.startsWith('cf_') || (!error?.response && error?.code !== 'ERR_CANCELED'))) {
+                window.location.reload();
+                return Promise.reject(error);
+            }
             if (error?.response?.status === 401 && localStorage.getItem('token') && !url.includes('/auth/token') && !url.includes('/auth/mfa/')) {
                 clearSession();
                 navigateRef.current('/login', { replace: true });
@@ -74,12 +82,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const logout = async () => {
+        let accessLogout: string | null = null;
+        try {
+            accessLogout = (await api.ssoStatus()).logout_url;
+        } catch { /* direct ingress or offline */ }
         try {
             await api.logout();
         } catch {
             // the session is dropped locally either way
         }
         clearSession();
+        // through the tunnel: end the Cloudflare Access session too, else the login page signs in again at once
+        if (accessLogout) {
+            window.location.assign(accessLogout);
+            return;
+        }
+        try { sessionStorage.setItem('sso-skip', '1'); } catch { /* private mode */ }
         navigate('/login');
     };
 
