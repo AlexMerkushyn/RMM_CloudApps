@@ -55,6 +55,18 @@ COLUMNS: dict[str, dict[str, tuple[str, str]]] = {
         "alerts_7d": ("התראות 7 ימים", "int"), "critical_alerts_7d": ("התראות קריטיות 7 ימים", "int"),
     },
 }
+COLUMNS["alert"] = {
+    "customer": ("לקוח", "text"), "unit": ("יחידה", "text"), "updated": ("עודכן", "dt"), "created": ("נוצר", "dt"),
+    "severity": ("חומרה", "text"), "category": ("קטגוריה", "text"), "title": ("התראה", "text"), "device": ("מכשיר", "text"),
+    "plan": ("תוכנית", "text"), "description": ("תיאור", "text"),
+}
+COLUMNS["plan"] = {
+    "plan": ("תוכנית הגנה", "text"), "customer": ("לקוח", "text"), "devices": ("מכשירים", "int"), "ok": ("תקינים", "int"),
+    "warning": ("אזהרה", "int"), "error": ("שגיאה", "int"), "critical": ("קריטי", "int"), "ok_pct": ("% תקינים", "pct"),
+    "stale": ("ללא גיבוי מוצלח (סף)", "int"), "storage_size": ("נפח בגיבוי", "bytes"), "backups": ("נקודות שחזור", "int"),
+    "last_success": ("גיבוי מוצלח אחרון", "dt"), "oldest_success": ("הגיבוי המוצלח הוותיק ביותר", "dt"), "storage_types": ("יעדי גיבוי", "text"),
+}
+SEVERITY_HE = {"critical": "קריטי", "error": "שגיאה", "warning": "אזהרה", "information": "מידע", "info": "מידע"}
 COLUMNS["usage"] = {
     "customer": ("לקוח", "text"), "tenant": ("יחידה / לקוח", "text"), "service": ("שירות", "text"), "edition": ("מהדורה", "text"),
     "value": ("שימוש", "num"), "unit": ("יחידת מידה", "text"), "quota": ("מכסה", "num"), "pct": ("% מהמכסה", "pct"),
@@ -77,6 +89,8 @@ USAGE_HE = {"storage": "אחסון בענן", "workstations": "תחנות עבו
             "cti.a.p.lic.usage.v1.0~a.security.m365.v1.0": "אבטחת M365", "cti.a.p.lic.usage.v1.0~wizer.sat.seats.v1.0": "הדרכת מודעות אבטחה (Wizer)"}
 UNIT_HE = {"bytes": "GB", "quantity": "יח׳", "seconds": "שניות"}
 DEFAULT_COLUMNS = {
+    "alert": ["customer", "updated", "severity", "category", "title", "device", "plan"],
+    "plan": ["plan", "customer", "devices", "ok", "warning", "error", "critical", "stale", "storage_size", "last_success"],
     "usage": ["customer", "tenant", "service", "value", "unit", "quota", "pct"],
     "device": ["customer", "device", "type", "status", "plans", "last_success", "days_since_success", "next_backup", "storage_size", "backups", "online"],
     "archive": ["customer", "device", "plan", "storage_type", "size", "backups", "last_backup", "days_since_backup"],
@@ -102,7 +116,7 @@ def _days(dt: Optional[datetime], now: datetime) -> Optional[int]:
     return (now - dt).days if dt else None
 
 
-async def load(db: AsyncSession) -> dict:
+async def load(db: AsyncSession, cfg: Optional[dict] = None) -> dict:
     tenants = {t.uuid: t for t in (await db.execute(select(AcrTenant))).scalars()}
     devices = (await db.execute(select(AcrDevice))).scalars().all()
     archives = (await db.execute(select(AcrArchive))).scalars().all()
@@ -113,7 +127,14 @@ async def load(db: AsyncSession) -> dict:
     usage = dict((await db.execute(select(AcrUsage.tenant_uuid, func.sum(AcrUsage.value))
                                    .where(AcrUsage.usage_name == "storage").group_by(AcrUsage.tenant_uuid))).all())
     usages = (await db.execute(select(AcrUsage))).scalars().all()
-    return {"tenants": tenants, "devices": devices, "archives": archives, "vaults": vaults, "alerts": alerts, "usage": usage, "usages": usages}
+    alert_rows = []
+    if (cfg or {}).get("level") == "alert":
+        from sqlalchemy.orm import defer
+        days = int(((cfg or {}).get("filters") or {}).get("period_days") or 7)
+        alert_rows = (await db.execute(select(AcrAlert).options(defer(AcrAlert.raw))
+                                       .where(AcrAlert.updated_at >= datetime.now(timezone.utc) - timedelta(days=days)))).scalars().all()
+    return {"tenants": tenants, "devices": devices, "archives": archives, "vaults": vaults, "alerts": alerts, "usage": usage, "usages": usages,
+            "alert_rows": alert_rows}
 
 
 def _match_text(value: Optional[str], needle: str) -> bool:
@@ -153,7 +174,7 @@ def build(data: dict, cfg: dict) -> dict:
             return False
         if f.get("status") and (d.status or "unknown") not in f["status"]:
             return False
-        if stale_days not in (None, "") and level != "customer":
+        if stale_days not in (None, "") and level not in ("customer", "plan"):     # there the threshold only counts
             last = d.last_success
             if last and (now - last).days < int(stale_days):
                 return False
@@ -167,6 +188,10 @@ def build(data: dict, cfg: dict) -> dict:
             return False
         if f.get("has_plan") == "no" and d.plan_names:
             return False
+        if f.get("no_next") and (d.next_backup or not d.plan_names):
+            return False      # protected but nothing scheduled
+        if f.get("min_cyberfit") not in (None, "") and (d.cyberfit is None or d.cyberfit > int(f["min_cyberfit"])):
+            return False      # "CyberFit at most N"
         if f.get("q") and not (_match_text(d.name, f["q"]) or _match_text(cust_name(d.customer_uuid), f["q"])):
             return False
         return True
@@ -196,7 +221,50 @@ def build(data: dict, cfg: dict) -> dict:
         return True
 
     rows: list[dict] = []
-    if level == "usage":
+    if level == "alert":
+        sev_f = set(f.get("severity") or [])
+        for a in data.get("alert_rows") or []:
+            if customers and a.customer_uuid not in customers:
+                continue
+            if sev_f and (a.severity or "") not in sev_f:
+                continue
+            if f.get("category") and not _match_text(a.category, f["category"]):
+                continue
+            if f.get("q") and not any(_match_text(x, f["q"]) for x in (a.title, a.description, a.resource_name, a.plan_name, cust_name(a.customer_uuid))):
+                continue
+            unit = tenants.get(a.tenant_uuid)
+            rows.append({"_customer_uuid": a.customer_uuid, "_resource_id": a.resource_id,
+                         "_status": "critical" if a.severity in ("critical", "error") else "warning" if a.severity == "warning" else None,
+                         "customer": cust_name(a.customer_uuid), "unit": unit.name if unit and a.tenant_uuid != a.customer_uuid else None,
+                         "updated": a.updated_at, "created": a.created_at, "severity": SEVERITY_HE.get(a.severity or "", a.severity),
+                         "category": a.category, "title": a.title, "device": a.resource_name, "plan": a.plan_name, "description": a.description})
+    elif level == "plan":
+        groups: dict = {}
+        for d in data["devices"]:
+            if not dev_ok(d) or not d.plan_names:
+                continue
+            for plan in [x.strip() for x in d.plan_names.split(",") if x.strip()] or [d.plan_names]:
+                g = groups.setdefault((d.customer_uuid, plan), {"devices": 0, "ok": 0, "warning": 0, "error": 0, "critical": 0, "stale": 0,
+                                                                "last_success": None, "oldest_success": None, "res": []})
+                g["devices"] += 1
+                key = "ok" if d.status in ("idle", "ok", "running", "scheduled") else d.status
+                if key in g:
+                    g[key] += 1
+                if stale_days not in (None, "") and (not d.last_success or (now - d.last_success).days >= int(stale_days)):
+                    g["stale"] += 1
+                if d.last_success:
+                    g["last_success"] = max(g["last_success"] or d.last_success, d.last_success)
+                    g["oldest_success"] = min(g["oldest_success"] or d.last_success, d.last_success)
+                g["res"].append(d.resource_id)
+        for (cust, plan), g in groups.items():
+            archs = [a for r in g.pop("res") for a in arch_by_res.get(r, []) if (a.plan_name or "") == plan or not a.plan_name]
+            st = sorted({STORAGE_HE.get(vaults[a.vault_id].storage_type, vaults[a.vault_id].storage_type or "") for a in archs if a.vault_id in vaults})
+            rows.append({"_customer_uuid": cust, "plan": plan, "customer": cust_name(cust), **g,
+                         "ok_pct": round(100 * g["ok"] / g["devices"], 1) if g["devices"] else None,
+                         "storage_size": sum(a.size or 0 for a in archs), "backups": sum(a.backup_count or 0 for a in archs),
+                         "storage_types": ", ".join(st),
+                         "_status": "critical" if g["critical"] or g["error"] else "warning" if g["warning"] else None})
+    elif level == "usage":
         for u in data.get("usages") or []:
             t = tenants.get(u.tenant_uuid)
             cust = (t.customer_uuid if t is not None and getattr(t, "customer_uuid", None) else u.tenant_uuid)
@@ -284,6 +352,8 @@ def build(data: dict, cfg: dict) -> dict:
                          "last_backup": max((a.last_backup for a in archs if a.last_backup), default=None),
                          "alerts_7d": alerts_by_cust.get(uid, 0), "critical_alerts_7d": crit_by_cust.get(uid, 0)})
 
+    if f.get("only_problems") and level in ("customer", "plan"):
+        rows = [r for r in rows if (r.get("critical") or 0) + (r.get("error") or 0) > 0]
     sort = cfg.get("sort") or {}
     by = sort.get("by") if sort.get("by") in COLUMNS[level] else "customer"
     rev = sort.get("dir") == "desc"
@@ -298,7 +368,45 @@ def build(data: dict, cfg: dict) -> dict:
             totals[c] = sum(r.get(c) or 0 for r in rows)
     return {"level": level, "columns": [{"key": c, "label": COLUMNS[level][c][0], "kind": COLUMNS[level][c][1]} for c in columns],
             "rows": rows, "totals": totals, "count": len(rows), "generated_at": now.isoformat(),
-            "group_by": cfg.get("group_by") or "none"}
+            "group_by": cfg.get("group_by") or "none", "summary": summary(level, rows)}
+
+
+def summary(level: str, rows: list) -> list:
+    """A few headline numbers of the report (cards above the table, first rows of the Excel sheet)."""
+    customers = len({r.get("_customer_uuid") for r in rows if r.get("_customer_uuid")})
+    out = [{"label": "לקוחות", "value": customers, "kind": "int"}]
+    if level == "device":
+        bad = sum(1 for r in rows if r.get("_status") in ("critical", "error"))
+        warn = sum(1 for r in rows if r.get("_status") == "warning")
+        out += [{"label": "מכשירים", "value": len(rows), "kind": "int"},
+                {"label": "קריטי / שגיאה", "value": bad, "kind": "int", "tone": "error" if bad else "success"},
+                {"label": "אזהרה", "value": warn, "kind": "int", "tone": "warning" if warn else None},
+                {"label": "נפח בגיבוי", "value": sum(r.get("storage_size") or 0 for r in rows), "kind": "bytes"}]
+    elif level == "archive":
+        out += [{"label": "ארכיונים", "value": len(rows), "kind": "int"},
+                {"label": "נפח בגיבוי", "value": sum(r.get("size") or 0 for r in rows), "kind": "bytes"},
+                {"label": "נפח מקורי", "value": sum(r.get("original_size") or 0 for r in rows), "kind": "bytes"},
+                {"label": "נקודות שחזור", "value": sum(r.get("backups") or 0 for r in rows), "kind": "int"}]
+    elif level == "customer":
+        out += [{"label": "מכשירים", "value": sum(r.get("devices") or 0 for r in rows), "kind": "int"},
+                {"label": "קריטי / שגיאה", "value": sum((r.get("critical") or 0) + (r.get("error") or 0) for r in rows), "kind": "int", "tone": "error"},
+                {"label": "לקוחות עם בעיות", "value": sum(1 for r in rows if (r.get("critical") or 0) + (r.get("error") or 0)), "kind": "int"},
+                {"label": "נפח בגיבוי", "value": sum(r.get("storage_size") or 0 for r in rows), "kind": "bytes"}]
+    elif level == "plan":
+        out += [{"label": "תוכניות", "value": len({r["plan"] for r in rows}), "kind": "int"},
+                {"label": "מכשירים", "value": sum(r.get("devices") or 0 for r in rows), "kind": "int"},
+                {"label": "תוכניות עם בעיות", "value": sum(1 for r in rows if r.get("_status") == "critical"), "kind": "int", "tone": "error"},
+                {"label": "נפח בגיבוי", "value": sum(r.get("storage_size") or 0 for r in rows), "kind": "bytes"}]
+    elif level == "alert":
+        out += [{"label": "התראות", "value": len(rows), "kind": "int"},
+                {"label": "קריטי / שגיאה", "value": sum(1 for r in rows if r.get("_status") == "critical"), "kind": "int", "tone": "error"},
+                {"label": "אזהרה", "value": sum(1 for r in rows if r.get("_status") == "warning"), "kind": "int", "tone": "warning"},
+                {"label": "מכשירים", "value": len({r.get("device") for r in rows if r.get("device")}), "kind": "int"}]
+    elif level == "usage":
+        out += [{"label": "שורות שימוש", "value": len(rows), "kind": "int"},
+                {"label": "אחסון בענן (GB)", "value": round(sum(r.get("value") or 0 for r in rows if r.get("usage_name") == "storage"), 1), "kind": "num"},
+                {"label": "מעל 90% מהמכסה", "value": sum(1 for r in rows if (r.get("pct") or 0) >= 90), "kind": "int", "tone": "warning"}]
+    return out
 
 
 def _fmt(value: Any, kind: str) -> Any:
@@ -333,6 +441,10 @@ def to_xlsx(report: dict, title: str) -> bytes:
     ws.append([title])
     ws["A1"].font = Font(bold=True, size=14)
     ws.append([f"הופק: {datetime.now().strftime('%d/%m/%Y %H:%M')} · {report['count']} שורות · נתונים מ-Acronis (קריאה בלבד)"])
+    for item in report.get("summary") or []:
+        v = item["value"]
+        ws.append([item["label"], f"{round(v / GB, 1)} GB" if item.get("kind") == "bytes" else v])
+        ws.cell(ws.max_row, 1).font = Font(bold=True)
     ws.append([])
     head = [c["label"] + (" (GB)" if c["kind"] == "bytes" else "") for c in report["columns"]]
     ws.append(head)

@@ -34,6 +34,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.waitForURL(/\/acronis\/customers\/[0-9a-f-]{36}$/);
         await page.getByRole('heading', { name }).waitFor({ timeout: 20000 });
         check('customer page from the grid', true, name);
+        const customerUrl = page.url();
         await page.locator('.MuiDataGrid-row[data-id]').first().waitFor({ timeout: 20000 });
         await page.getByRole('combobox', { name: 'מעבר ללקוח' }).click();
         check('customer switcher lists customers', await page.getByRole('option').count() > 3);
@@ -51,19 +52,38 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByRole('dialog').waitFor();
         check('alert details dialog', await page.getByText('נתונים גולמיים').count() === 1);
         await page.keyboard.press('Escape');
+        // reports: gallery → preset opens and runs by itself → sort / export → other levels → back
         await page.goto(`${BASE}/acronis/reports`);
-        await page.getByText('מצב גיבויים מלא לפי לקוח').click();
-        await page.getByTestId('acr-run').click();
+        await page.getByTestId('acr-preset-full_status').waitFor({ timeout: 20000 });
+        check('reports: gallery of ready reports', await page.locator('[data-testid^="acr-preset-"]').count() >= 20);
+        await shot('reports-gallery');
+        await page.getByTestId('acr-preset-full_status').click();
         await page.getByTestId('acr-report').waitFor({ timeout: 20000 });
-        check('report: preset runs with totals', await page.getByTestId('acr-report').getByText('סה"כ').count() === 1);
+        check('report: preset runs by itself, with totals', await page.getByTestId('acr-report').getByText('סה"כ').count() === 1);
+        await page.getByTestId('acr-report').locator('thead').getByText('מכשיר', { exact: true }).click();
+        check('report: sort by a column header', await page.getByRole('button', { name: 'חזרה לסדר הדוח' }).count() === 1);
         const dl = page.waitForEvent('download', { timeout: 30000 });
         await page.getByRole('button', { name: 'Excel' }).click();
         check('report: Excel export', (await (await dl).suggestedFilename()).endsWith('.xlsx'));
         await shot('report');
-        await page.getByText('שימוש ומכסות החודש').click();
-        await page.getByTestId('acr-run').click();
-        await page.getByText('יחידת מידה').first().waitFor({ timeout: 20000 });
+        const openPreset = async key => { await page.getByRole('button', { name: 'כל הדוחות' }).click(); await page.getByTestId(`acr-preset-${key}`).click(); };
+        await openPreset('usage');
+        await page.getByTestId('acr-report').locator('thead').getByText('יחידת מידה').waitFor({ timeout: 20000 });
         check('report: usage level', true);
+        await openPreset('plans');
+        await page.getByTestId('acr-report').locator('thead').getByText('תוכנית הגנה', { exact: true }).waitFor({ timeout: 20000 });
+        check('report: plan level', true);
+        await openPreset('alerts_critical');
+        await page.getByText(/הופק/).first().waitFor({ timeout: 20000 });
+        check('report: alert level', true);
+        await shot('report-alerts');
+        // «דוח ללקוח» on a customer page → the reports tab with that preset and customer
+        await page.goto(customerUrl);
+        await page.getByTestId('acr-customer-report').click();
+        await page.getByRole('menuitem', { name: 'מצב גיבויים מלא ללקוח' }).click();
+        await page.waitForURL(/\/acronis\/reports$/);
+        await page.getByText(/הופק/).first().waitFor({ timeout: 20000 });
+        check('report for one customer from its page', (await page.locator('input[value*="מצב גיבויים מלא ללקוח —"]').count()) === 1);
         // portal company tab (only opened — linking is not changed here)
         const companies = await page.evaluate(async t => (await (await fetch('/api/companies/', { headers: { Authorization: `Bearer ${t}` } })).json()), TOKEN);
         if (companies.length) {

@@ -321,13 +321,13 @@ def _json_rows(rep: dict) -> dict:
 
 @router.post("/reports/run")
 async def report_run(body: ReportIn, db: AsyncSession = Depends(get_db), _u: User = Depends(reports_read)):
-    return _json_rows(reports.build(await reports.load(db), body.config))
+    return _json_rows(reports.build(await reports.load(db, body.config), body.config))
 
 
 @router.post("/reports/export")
 async def report_export(body: ReportIn, fmt: str = Query("xlsx", pattern="^(xlsx|csv)$"), db: AsyncSession = Depends(get_db),
                         _u: User = Depends(reports_read)):
-    rep = reports.build(await reports.load(db), body.config)
+    rep = reports.build(await reports.load(db, body.config), body.config)
     title = body.title or "דוח גיבויים — Acronis"
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
     if fmt == "csv":

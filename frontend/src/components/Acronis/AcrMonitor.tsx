@@ -4,10 +4,10 @@ import { useNavigate } from 'react-router-dom';
 import { DataGrid, type GridColDef } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
 import {
-    Alert, Autocomplete, Box, Button, Card, CardActionArea, CardContent, Chip, CircularProgress, InputAdornment, LinearProgress, Paper, Tab, Table, TableBody,
+    Alert, Autocomplete, Box, Button, Card, CardActionArea, CardContent, Chip, CircularProgress, InputAdornment, LinearProgress, Menu, MenuItem, Paper, Tab, Table, TableBody,
     TableCell, TableHead, TableRow, Tabs, TextField, Typography,
 } from '@mui/material';
-import { Search as SearchIcon } from '@mui/icons-material';
+import { Assessment as ReportIcon, Search as SearchIcon } from '@mui/icons-material';
 import { api } from '../../api/client';
 import type { AcrCustomer, AcrCustomerRow, AcrOverview } from '../../types/acronis';
 import { apiErrorText } from '../../utils/passwords';
@@ -18,6 +18,7 @@ import { checkPermission } from '../PermissionGuard';
 import { useSnackbar } from 'notistack';
 import type { Company } from '../../api/client';
 import { DeviceDrawer } from './DeviceDrawer';
+import { PRESETS } from './reportPresets';
 import { CustomerSwitcher, StatusChip } from './acrCommon';
 import { STATUS, ago, bytes, dt, rememberCustomer } from './acrUtil';
 
@@ -213,6 +214,26 @@ const USAGE_LABEL: Record<string, string> = {
     local_storage: 'אחסון מקומי', c2c_storage: 'אחסון M365/Google', mobiles: 'מכשירים ניידים', websites: 'אתרים', nas: 'NAS',
 };
 
+/** Reports that make sense for one customer — open «דוחות» with the preset and this customer chosen. */
+const CUSTOMER_REPORTS = ['full_status', 'stale', 'failed', 'unprotected', 'archives_old', 'usage', 'alerts_critical', 'inventory'];
+
+const CustomerReportButton: React.FC<{ uid: string }> = ({ uid }) => {
+    const { user } = useAuth();
+    const navigate = useNavigate();
+    const [el, setEl] = useState<HTMLElement | null>(null);
+    if (!checkPermission(user, 'acronis.reports', 'read')) return null;
+    return (
+        <>
+            <Button size="small" variant="outlined" startIcon={<ReportIcon />} onClick={e => setEl(e.currentTarget)} data-testid="acr-customer-report">דוח ללקוח</Button>
+            <Menu open={!!el} anchorEl={el} onClose={() => setEl(null)}>
+                {CUSTOMER_REPORTS.map(k => PRESETS.find(p => p.key === k)).filter(Boolean).map(p => (
+                    <MenuItem key={p!.key} onClick={() => navigate(`/acronis/reports?preset=${p!.key}&customer=${uid}`)}>{p!.name}</MenuItem>
+                ))}
+            </Menu>
+        </>
+    );
+};
+
 export const CustomerView: React.FC<{ uid: string; row?: AcrCustomerRow; embedded?: boolean }> = ({ uid, row, embedded = false }) => {
     const [c, setC] = useState<AcrCustomer | null>(null);
     const [tab, setTab] = useState(0);
@@ -226,7 +247,8 @@ export const CustomerView: React.FC<{ uid: string; row?: AcrCustomerRow; embedde
                 <Typography variant="h5" fontWeight={700}>{c.name}</Typography>
                 {c.enabled === false && <Chip label="מושבת" />}
                 {row?.no_access && <Chip color="warning" label="הלקוח חסם גישה של השותף — נתוני גיבוי לא זמינים" />}
-                <Typography variant="body2" color="text.secondary">{c.path}</Typography>
+                <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>{c.path}</Typography>
+                <CustomerReportButton uid={uid} />
             </Box>
             <Box sx={{ display: 'grid', gap: 1.5, mb: 2, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(5, 1fr)' } }}>
                 <Kpi label="מכשירים" value={row?.devices ?? 0} sub={`${row?.ok ?? 0} תקינים`} />

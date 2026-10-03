@@ -58,7 +58,7 @@ async def send(db: AsyncSession, tpl: AcrReportTemplate, to: Optional[list] = No
         smtp = await resolve_any_smtp(db)
     except SmtpNotConfigured as e:
         return False, str(e)
-    rep = reports.build(await reports.load(db), tpl.config or {})
+    rep = reports.build(await reports.load(db, tpl.config or {}), tpl.config or {})
     title = sched.get("title") or tpl.name
     stamp = datetime.now(TZ).strftime("%Y-%m-%d")
     fmt = sched.get("format") or "xlsx"

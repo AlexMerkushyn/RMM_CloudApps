@@ -173,3 +173,28 @@ def test_report_usage_level():
     r = reports.build(data, {"level": "usage", "sort": {"by": "customer", "dir": "asc"}})
     assert [(x["customer"], x["service"], x["value"], x["unit"], x["pct"]) for x in r["rows"]] == \
         [("Alpha", "אחסון בענן", 5.0, "GB", 50.0), ("Beta", "תחנות עבודה", 3, "יח׳", None)]
+
+
+def test_report_alert_and_plan_levels_and_summary():
+    data = _data()
+    now = datetime.now(timezone.utc)
+    data["alert_rows"] = [
+        NS(customer_uuid="c1", tenant_uuid="c1", resource_id="d2", severity="critical", category="Backup", title="Backup failed", description="x",
+           resource_name="D2", plan_name="Plan", created_at=now, updated_at=now),
+        NS(customer_uuid="c2", tenant_uuid="c2", resource_id=None, severity="information", category="Email Security", title="Spam", description=None,
+           resource_name=None, plan_name=None, created_at=now, updated_at=now)]
+    a = reports.build(data, {"level": "alert", "filters": {"severity": ["critical", "error"]}})
+    assert [(r["customer"], r["severity"], r["title"]) for r in a["rows"]] == [("Alpha", "קריטי", "Backup failed")]
+    assert {s["label"]: s["value"] for s in a["summary"]}["קריטי / שגיאה"] == 1
+    cat = reports.build(data, {"level": "alert", "filters": {"category": "email"}})
+    assert [r["title"] for r in cat["rows"]] == ["Spam"]
+    p = reports.build(data, {"level": "plan", "device_types": ["machine"], "filters": {"no_success_days": 2}, "sort": {"by": "customer", "dir": "asc"}})
+    alpha = next(r for r in p["rows"] if r["customer"] == "Alpha")
+    assert (alpha["plan"], alpha["devices"], alpha["ok"], alpha["critical"], alpha["stale"]) == ("Plan", 2, 1, 1, 1)
+    assert alpha["storage_size"] == 60 * reports.GB and alpha["_status"] == "critical"
+    # device filters: nothing scheduled next / low CyberFit
+    nn = reports.build(data, {"level": "device", "device_types": ["machine"], "filters": {"no_next": True}})
+    assert {r["device"] for r in nn["rows"]} == {"D1", "D2", "D3"}      # protected, next_backup empty in the fixture
+    d = reports.build(data, {"level": "device", "device_types": ["machine"]})
+    s = {x["label"]: x["value"] for x in d["summary"]}
+    assert s["מכשירים"] == 4 and s["קריטי / שגיאה"] == 1 and s["אזהרה"] == 1 and s["לקוחות"] == 2
