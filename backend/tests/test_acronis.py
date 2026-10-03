@@ -18,8 +18,12 @@ class Fake:
         self.calls.append((request.method, request.url.path, dict(request.url.params)))
         if request.url.path == "/api/2/idp/token":
             body = request.content.decode()
+            if "scope=" in body:      # tenant token: the base token exchanged (jwt-bearer), docs/acronis/API.md §2
+                assert "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer" in body and "assertion=T" in body
+                assert "urn%3Aacronis.com%3Atenant-id%3At-9" in body
+                return httpx.Response(200, json={"access_token": "T-scoped", "expires_on": 4102444800})
             assert "grant_type=client_credentials" in body
-            return httpx.Response(200, json={"access_token": "T" + ("-scoped" if "scope=" in body else ""), "expires_in": 7200})
+            return httpx.Response(200, json={"access_token": "T", "expires_in": 7200, "expires_on": 4102444800})
         if request.url.path == "/api/2/clients/cid":
             return httpx.Response(200, json={"tenant_id": "root-1", "type": "api_client"})
         if request.url.path == "/api/2/tenants/nope":

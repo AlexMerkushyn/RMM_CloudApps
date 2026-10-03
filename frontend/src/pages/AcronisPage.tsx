@@ -143,7 +143,8 @@ const ConnectionTab: React.FC<{ canWrite: boolean; onSaved: (s: AcrSettings) => 
                 <Collapse in={!s.client_id}>
                     <Alert severity="info" icon={false} sx={{ mt: 2 }}>
                         <b>איך יוצרים API client:</b> Acronis Management Portal ← Settings ← API clients ← Create API client. מעתיקים את Client ID, את ה-secret (מוצג פעם אחת)
-                        ואת כתובת מרכז הנתונים. מומלץ ליצור אותו ברמת החשבון הראשי כדי לראות את כל הלקוחות.
+                        ואת כתובת מרכז הנתונים. מומלץ ליצור אותו ברמת החשבון הראשי (כדי לראות את כל הלקוחות) <b>ע״י משתמש עם התפקיד Read-only administrator</b> —
+                        ל-API client אין דגל «קריאה בלבד», והוא מקבל את התפקידים של מי שיצר אותו; כך גם Acronis עצמה תחסום כל שינוי.
                     </Alert>
                 </Collapse>
             </Paper>

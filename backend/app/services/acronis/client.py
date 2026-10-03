@@ -5,8 +5,9 @@ The owner's rule: nothing is ever created, changed or deleted in Acronis. So thi
 but GET; the only POST it makes is the OAuth2 token request (/api/2/idp/token), which changes nothing. Any other
 method / path raises ReadOnlyViolation before a byte leaves the server. Every call is written to acronis_requests.
 
-Auth: OAuth2 client credentials (API client from the Management portal → Settings → API clients). A token for a child
-tenant is requested with scope urn:acronis.com:tenant-id:<id> (cached per scope until shortly before expiry).
+Auth: OAuth2 client credentials (API client from the Management portal → Settings → API clients). A token for one
+tenant: the base token exchanged at the same endpoint with grant_type jwt-bearer (RFC 7523), assertion = base token,
+scope urn:acronis.com:tenant-id:<uuid> (docs/acronis/API.md §2). Tokens are cached until expires_on − 15 min.
 """
 import asyncio
 import logging
@@ -80,15 +81,18 @@ class AcronisClient:
     async def token(self, tenant_id: Optional[str] = None) -> str:
         key = tenant_id or ""
         tok = self._tokens.get(key)
-        if tok and tok.expires - 60 > time.time():
+        if tok and tok.expires - 900 > time.time():
             return tok.value
         async with self._lock:
             tok = self._tokens.get(key)
-            if tok and tok.expires - 60 > time.time():
+            if tok and tok.expires - 900 > time.time():
                 return tok.value
-            data = {"grant_type": "client_credentials"}
             if tenant_id:
-                data["scope"] = f"urn:acronis.com:tenant-id:{tenant_id}"
+                base = await self._base_token()
+                data = {"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": base,
+                        "scope": f"urn:acronis.com:tenant-id:{tenant_id}"}
+            else:
+                data = {"grant_type": "client_credentials"}
             started = time.monotonic()
             try:
                 async with httpx.AsyncClient(timeout=TIMEOUT) as c:
@@ -110,8 +114,30 @@ class AcronisClient:
             value = body.get("access_token")
             if not value:
                 raise AcronisError("Acronis לא החזיר access_token")
-            self._tokens[key] = _Token(value, time.time() + float(body.get("expires_in") or 3600))
+            expires = float(body.get("expires_on") or 0) or time.time() + float(body.get("expires_in") or 600)
+            self._tokens[key] = _Token(value, expires)
             return value
+
+    async def _base_token(self) -> str:
+        """The client-credentials token (called with the lock held — no recursion into token())."""
+        tok = self._tokens.get("")
+        if tok and tok.expires - 900 > time.time():
+            return tok.value
+        started = time.monotonic()
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as c:
+                r = await c.post(self.base_url + TOKEN_PATH, data={"grant_type": "client_credentials"},
+                                 auth=(self.client_id, self.client_secret), headers={"Accept": "application/json"})
+        except httpx.HTTPError as e:
+            raise AcronisError(f"אין חיבור ל-{self.base_url}: {type(e).__name__}")
+        await self._audit(method="POST", path=TOKEN_PATH, status=r.status_code, duration_ms=int((time.monotonic() - started) * 1000),
+                          tenant_scope=None, error=None if r.status_code < 400 else r.text[:300])
+        if r.status_code >= 400:
+            raise AcronisError(_error_text(r), r.status_code)
+        body = r.json()
+        expires = float(body.get("expires_on") or 0) or time.time() + float(body.get("expires_in") or 600)
+        self._tokens[""] = _Token(body["access_token"], expires)
+        return body["access_token"]
 
     async def get(self, path: str, params: Optional[dict] = None, tenant_id: Optional[str] = None) -> Any:
         """GET only. `tenant_id` = use a token scoped to that tenant."""

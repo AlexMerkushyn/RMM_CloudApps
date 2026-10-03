@@ -13,6 +13,10 @@ All notable changes to this project will be documented in this file.
   - вкладка «חוקר API» для Creator — GET на любой `/api/...`.
 - Клиент `services/acronis/client.py` только читает: наружу уходят лишь GET и запрос токена, остальное блокируется локально (`ReadOnlyViolation`). Тест `tests/test_acronis.py`.
 - Права `acronis.view` / `acronis.settings`, флаг модуля `acronis`, миграция `a6b8c0d2e4f6`.
+- Справочник `docs/acronis/API.md` (около 1100 строк) по официальным OpenAPI-спецификациям 12 API. Учтено в клиенте:
+  - токен для одного тенанта — обмен базового токена (`jwt-bearer` + `assertion` + `scope`);
+  - кэш до `expires_on`.
+- Рекомендация: API client создавать под Read-only administrator — вторая защита на стороне Acronis.
 
 ## [2.10.0] - 2026-10-03
 

@@ -14,7 +14,11 @@
 
 Тест `tests/test_acronis.py` проверяет, что наружу не уходит ничего, кроме GET и токена.
 
-Даже «безобидные» POST — создание отчёта, поиск — **не используем**: они создают объекты в Acronis.
+Даже «безобидные» POST **не используем**, если они создают объекты в Acronis. Пример — `POST /api/2/reports` (создание отчёта) или `POST /subscriptions` в Event Manager. Поиск `GET /api/2/search` — обычный GET, его можно.
+
+**Второй уровень защиты — на стороне Acronis.** Отдельного флага read-only у API client нет: клиент навсегда получает роли пользователя, который его создал. Поэтому создавайте его под пользователем с ролями **Read-only administrator** (`readonly_admin`) и `protection_ro_admin` — тогда Acronis сама отклонит любую запись. Видны ли этой роли Alert, EDR и Vault Manager, проверим на этапе 2.
+
+**Токен для одного тенанта:** базовый токен обменивается на ограниченный — `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, `assertion=<базовый>`, `scope=urn:acronis.com:tenant-id:<uuid>`. Кэш до `expires_on` − 15 минут (API.md §2).
 
 ## Этап 1 (сделан 2026-10-03): подключение
 
