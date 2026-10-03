@@ -1,0 +1,75 @@
+/*
+ * End-to-end test of the Acronis monitoring (pages/AcronisPage.tsx, components/Acronis/*, docs/acronis/README.md).
+ *   E2E_TOKEN=<JWT of a Creator> E2E_BASE=http://127.0.0.1 node e2e/acronis.e2e.cjs     (optional E2E_CHROME, E2E_SHOTS)
+ * Needs a synced copy (ניהול of the module → סנכרון עכשיו). Read-only: opens screens, runs a report, loads one device's
+ * recovery points (a GET to Acronis); saves / changes nothing in Acronis or in the portal.
+ * On this host run with: env -u DBUS_SESSION_BUS_ADDRESS -u DISPLAY …
+ */
+const { chromium } = require('playwright-core');
+const BASE = process.env.E2E_BASE || 'http://127.0.0.1';
+const TOKEN = process.env.E2E_TOKEN;
+const SHOTS = process.env.E2E_SHOTS;
+if (!TOKEN) { console.error('E2E_TOKEN is required'); process.exit(2); }
+const results = [];
+const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra ? ` — ${extra}` : ''}`); };
+
+(async () => {
+    const browser = await chromium.launch({ executablePath: process.env.E2E_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+    const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, locale: 'he-IL' });
+    const errors = [];
+    page.on('pageerror', e => errors.push(String(e)));
+    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    const shot = async n => SHOTS && page.screenshot({ path: `${SHOTS}/acronis-${n}.png` });
+    try {
+        await page.goto(`${BASE}/acronis`);
+        await page.getByText('מצב ההגנה').waitFor({ timeout: 30000 });
+        check('overview: KPIs and status bar', await page.getByText('לקוחות עם בעיות').count() === 1);
+        await shot('overview');
+        await page.goto(`${BASE}/acronis/customers`);
+        await page.locator('.MuiDataGrid-row[data-id]').first().waitFor();
+        const name = (await page.locator('.MuiDataGrid-row[data-id]').first().locator('[data-field="name"]').innerText()).split('\n')[0];
+        await page.locator('.MuiDataGrid-row[data-id]').first().click();
+        await page.waitForURL(/\/acronis\/customers\/[0-9a-f-]{36}$/);
+        await page.getByRole('heading', { name }).waitFor({ timeout: 20000 });
+        check('customer page from the grid', true, name);
+        await page.locator('.MuiDataGrid-row[data-id]').first().waitFor({ timeout: 20000 });
+        await page.getByRole('combobox', { name: 'מעבר ללקוח' }).click();
+        check('customer switcher lists customers', await page.getByRole('option').count() > 3);
+        await page.keyboard.press('Escape');
+        await page.locator('.MuiDataGrid-row[data-id]').first().click();
+        await page.getByTestId('acr-device').waitFor();
+        check('device drawer', await page.getByRole('tab', { name: 'נקודות שחזור' }).count() === 1);
+        await page.keyboard.press('Escape');
+        await page.goto(`${BASE}/acronis/devices?status=critical,error`);
+        await page.locator('.MuiDataGrid-row[data-id]').first().waitFor({ timeout: 20000 });
+        check('devices: critical filter from the link', await page.getByRole('button', { name: 'קריטי/שגיאה' }).getAttribute('aria-pressed') === 'true');
+        await page.goto(`${BASE}/acronis/alerts`);
+        await page.locator('.MuiDataGrid-row[data-id]').first().waitFor({ timeout: 20000 });
+        await page.locator('.MuiDataGrid-row[data-id]').first().click();
+        await page.getByRole('dialog').waitFor();
+        check('alert details dialog', await page.getByText('נתונים גולמיים').count() === 1);
+        await page.keyboard.press('Escape');
+        await page.goto(`${BASE}/acronis/reports`);
+        await page.getByText('מצב גיבויים מלא לפי לקוח').click();
+        await page.getByTestId('acr-run').click();
+        await page.getByTestId('acr-report').waitFor({ timeout: 20000 });
+        check('report: preset runs with totals', await page.getByTestId('acr-report').getByText('סה"כ').count() === 1);
+        const dl = page.waitForEvent('download', { timeout: 30000 });
+        await page.getByRole('button', { name: 'Excel' }).click();
+        check('report: Excel export', (await (await dl).suggestedFilename()).endsWith('.xlsx'));
+        await shot('report');
+        await page.goto(`${BASE}/acronis/settings`);
+        await page.getByTestId('acr-sync').waitFor();
+        await page.getByTestId('acr-sync').locator('tbody tr').first().waitFor({ timeout: 15000 });
+        check('settings: sync panel with runs', true);
+    } catch (e) {
+        check('no exception', false, String(e).slice(0, 400));
+        await shot('error');
+    } finally {
+        check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));
+        await browser.close();
+        const failed = results.filter(x => !x).length;
+        console.log(`\n${results.length - failed}/${results.length} passed`);
+        process.exit(failed ? 1 : 0);
+    }
+})();

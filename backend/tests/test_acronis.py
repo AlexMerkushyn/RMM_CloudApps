@@ -68,3 +68,76 @@ def test_read_only_by_construction(fake):
     assert {a["method"] for a in audit} <= {"GET", "POST"} and len(audit) == len(fake.calls)
     with pytest.raises(ac.AcronisError):
         ac.AcronisClient("http://x.acronis.com", "a", "b")
+
+
+# ---------- sync helpers and reports (no network, no database) ----------
+from datetime import datetime, timedelta, timezone  # noqa: E402
+from types import SimpleNamespace as NS  # noqa: E402
+
+from app.services.acronis import reports, sync  # noqa: E402
+
+
+def test_sync_helpers():
+    assert sync.ts("2026-10-02T18:06:35.013580294Z") == datetime(2026, 10, 2, 18, 6, 35, 13580, tzinfo=timezone.utc)
+    assert sync.ts("0001-01-01T00:00:00Z") is None and sync.ts(None) is None and sync.ts("garbage") is None
+    ctx = {"attributes": [{"name": "agent", "kvs": [{"key": "is_online", "value": 1}, {"key": "os_name", "value": "Win"}]},
+                          {"name": "group"}, {"name": "cyberfit", "kvs": [{"key": "cyberfit_score_value", "value": "625"}]}]}
+    assert sync.flat_attrs(ctx) == {"agent": {"is_online": 1, "os_name": "Win"}, "cyberfit": {"cyberfit_score_value": "625"}}
+    assert sync._int('"268432012800"') == 268432012800 and sync._int(None) is None
+
+
+def _data():
+    now = datetime.now(timezone.utc)
+    tenants = {"c1": NS(uuid="c1", name="Alpha", path="P / Alpha", kind="customer"), "c2": NS(uuid="c2", name="Beta", path="P / Beta", kind="customer")}
+    dev = lambda rid, cust, status, days, plan="Plan", typ="resource.machine", online=True: NS(  # noqa: E731
+        resource_id=rid, customer_uuid=cust, tenant_name=None, name=rid.upper(), type=typ, os_name="Windows", ip=None, online=online,
+        agent_version="26", status=status, plan_names=plan, last_backup=now - timedelta(days=days) if days is not None else None,
+        last_success=now - timedelta(days=days) if days is not None else None, next_backup=None, cyberfit=600, license=None,
+        hardware={"cpu": "x", "memory": 8 * reports.GB})
+    devices = [dev("d1", "c1", "idle", 0), dev("d2", "c1", "critical", 9), dev("d3", "c2", "warning", 3, online=False),
+               dev("d4", "c2", "no_policies_applied", None, plan=None), dev("db", "c1", "idle", 0, typ="resource.mssql_database")]
+    vaults = {"v1": NS(id="v1", name="Cloud", storage_type="online"), "v2": NS(id="v2", name="NAS", storage_type="network_share")}
+    arch = lambda aid, rid, cust, vault, size, count, days: NS(  # noqa: E731
+        id=aid, resource_id=rid, customer_uuid=cust, vault_id=vault, size=size, original_size=size * 2, data_size=size, backup_count=count,
+        first_backup=now - timedelta(days=100), last_backup=now - timedelta(days=days), last_backup_size=size // 10, plan_name="Plan",
+        resource_name=rid.upper(), agent_name=None, name=f"{rid}-{vault}", type="image", encrypted=vault == "v1", malware_found=False)
+    archives = [arch("a1", "d1", "c1", "v1", 10 * reports.GB, 30, 0), arch("a2", "d2", "c1", "v2", 50 * reports.GB, 5, 9),
+                arch("a3", "d3", "c2", "v1", 5 * reports.GB, 12, 3)]
+    alerts = [("c1", "d2", "critical"), ("c1", "d2", "warning"), ("c2", None, "information")]
+    return {"tenants": tenants, "devices": devices, "archives": archives, "vaults": vaults, "alerts": alerts, "usage": {"c1": 99}}
+
+
+def test_report_device_level_filters_and_totals():
+    r = reports.build(_data(), {"level": "device", "device_types": ["machine"], "filters": {}, "sort": {"by": "device", "dir": "asc"}})
+    assert [x["device"] for x in r["rows"]] == ["D1", "D2", "D3", "D4"]          # the SQL database is another workload type
+    d2 = next(x for x in r["rows"] if x["device"] == "D2")
+    assert d2["storage_size"] == 50 * reports.GB and d2["backups"] == 5 and d2["alerts_7d"] == 2 and d2["status"] == "קריטי"
+    assert d2["days_since_success"] == 9 and d2["storage_types"] == "תיקיית רשת"
+    stale = reports.build(_data(), {"level": "device", "device_types": ["machine"], "filters": {"no_success_days": 2, "has_plan": "yes"}})
+    assert {x["device"] for x in stale["rows"]} == {"D2", "D3"}
+    cloud = reports.build(_data(), {"level": "device", "device_types": ["machine"], "filters": {"storage_types": ["online"]}})
+    assert {x["device"] for x in cloud["rows"]} == {"D1", "D3"}
+    off = reports.build(_data(), {"level": "device", "device_types": ["machine"], "filters": {"online": "offline"}, "customers": ["c2"]})
+    assert [x["device"] for x in off["rows"]] == ["D3"]
+    full = reports.build(_data(), {"level": "device", "device_types": ["machine"], "columns": ["customer", "device", "storage_size", "backups"]})
+    assert full["totals"] == {"storage_size": 65 * reports.GB, "backups": 47} and [c["key"] for c in full["columns"]] == ["customer", "device", "storage_size", "backups"]
+
+
+def test_report_archive_and_customer_levels_and_export():
+    a = reports.build(_data(), {"level": "archive", "filters": {"min_size_gb": 8}, "sort": {"by": "size", "dir": "desc"}})
+    assert [x["archive"] for x in a["rows"]] == ["d2-v2", "d1-v1"] and a["rows"][0]["ratio"] == 50.0
+    c = reports.build(_data(), {"level": "customer", "device_types": ["machine"], "filters": {"no_success_days": 2}})
+    alpha = next(x for x in c["rows"] if x["customer"] == "Alpha")
+    assert (alpha["devices"], alpha["ok"], alpha["critical"], alpha["stale"]) == (2, 1, 1, 1)
+    assert alpha["storage_size"] == 60 * reports.GB and alpha["cloud_usage"] == 99 and alpha["critical_alerts_7d"] == 1
+    beta = next(x for x in c["rows"] if x["customer"] == "Beta")
+    assert beta["warning"] == 1 and beta["offline"] == 1 and beta["protected"] == 1
+    rep = reports.build(_data(), {"level": "device", "device_types": ["machine"], "group_by": "customer"})
+    csv = reports.to_csv(rep).decode("utf-8")
+    assert csv.startswith("﻿לקוח") and "(GB)" in csv
+    import io
+    import openpyxl
+    wb = openpyxl.load_workbook(io.BytesIO(reports.to_xlsx(rep, "בדיקה")))
+    ws = wb.active
+    assert ws.sheet_view.rightToLeft and ws["A1"].value == "בדיקה"
+    assert any(row[0].value == "Alpha" for row in ws.iter_rows(min_row=5)) and ws.cell(ws.max_row, 1).value == 'סה"כ'

@@ -4,7 +4,7 @@
  * Nothing is ever changed in Acronis: the backend client sends only GET (+ the token request).
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, Navigate, useLocation } from 'react-router-dom';
+import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
 import {
     Alert, Box, Button, Chip, CircularProgress, Collapse, FormControlLabel, IconButton, InputAdornment, Paper, Switch, Tab, Table,
     TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
@@ -15,6 +15,10 @@ import {
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api, type AcrRequest, type AcrSettings, type AcrTenant } from '../api/client';
+import type { AcrSyncRun } from '../types/acronis';
+import { AcrCustomersTab, AcrOverviewTab } from '../components/Acronis/AcrMonitor';
+import { AlertsFeed, DevicesTable } from '../components/Acronis/AcrTables';
+import { AcrReportsTab } from '../components/Acronis/AcrReports';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { apiErrorText } from '../utils/passwords';
@@ -224,32 +228,106 @@ const ExplorerTab: React.FC = () => {
     );
 };
 
+const SyncPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [st, setSt] = useState<{ running: boolean; runs: AcrSyncRun[] } | null>(null);
+    const [opts, setOpts] = useState({ sync_minutes: 60, alerts_minutes: 10, stale_days: 2 });
+    const [openLog, setOpenLog] = useState<number | null>(null);
+    const load = useCallback(() => api.acrSyncStatus().then(setSt).catch(() => undefined), []);
+    useEffect(() => {
+        load();
+        api.acrGetSettings().then(s => setOpts(o => ({ ...o, ...((s as unknown as { options?: typeof o }).options || {}) }))).catch(() => undefined);
+        const t = window.setInterval(load, 5000);
+        return () => window.clearInterval(t);
+    }, [load]);
+    const last = st?.runs[0];
+    return (
+        <Paper variant="outlined" sx={{ borderRadius: 3, p: 2.5, mb: 2.5 }} data-testid="acr-sync">
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5, flexWrap: 'wrap' }}>
+                <Typography variant="h6" fontWeight={700} sx={{ flex: 1 }}>סנכרון נתונים (קריאה בלבד)</Typography>
+                {st?.running ? <Chip color="info" icon={<CircularProgress size={14} color="inherit" />} label="מסנכרן…" />
+                    : last && <Chip color={last.status === 'ok' ? 'success' : last.status === 'partial' ? 'warning' : 'error'} label={`${fmt(last.finished_at || last.started_at)} · ${last.status}`} />}
+                {canWrite && <Button variant="contained" startIcon={<RefreshIcon />} disabled={!!st?.running}
+                    onClick={() => api.acrSyncNow().then(() => { enqueueSnackbar('הסנכרון התחיל', { variant: 'info' }); window.setTimeout(load, 1000); }).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }))}>סנכרון עכשיו</Button>}
+            </Box>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                הפורטל קורא מ-Acronis את הלקוחות, המכשירים ומצב ההגנה, הכספות והארכיונים, השימוש וההתראות ושומר עותק מקומי — המסכים והדוחות עובדים מהעותק ולא מעמיסים על Acronis.
+                נקודות שחזור של מכשיר נטענות ישירות בעת הצפייה.
+            </Typography>
+            <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', alignItems: 'center' }}>
+                <TextField size="small" type="number" label="סנכרון מלא כל (דקות)" value={opts.sync_minutes} disabled={!canWrite} onChange={e => setOpts({ ...opts, sync_minutes: Number(e.target.value) })} sx={{ width: 170 }} inputProps={{ min: 15 }} />
+                <TextField size="small" type="number" label="התראות כל (דקות)" value={opts.alerts_minutes} disabled={!canWrite} onChange={e => setOpts({ ...opts, alerts_minutes: Number(e.target.value) })} sx={{ width: 150 }} inputProps={{ min: 5 }} />
+                <TextField size="small" type="number" label="«ללא גיבוי» אחרי (ימים)" value={opts.stale_days} disabled={!canWrite} onChange={e => setOpts({ ...opts, stale_days: Number(e.target.value) })} sx={{ width: 170 }} inputProps={{ min: 1 }} />
+                {canWrite && <Button onClick={() => api.acrSyncOptions(opts).then(() => enqueueSnackbar('נשמר', { variant: 'success' })).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }))}>שמירה</Button>}
+            </Box>
+            {st && st.runs.length > 0 && (
+                <Table size="small" sx={{ mt: 2 }}>
+                    <TableHead><TableRow><TableCell>התחלה</TableCell><TableCell>סוג</TableCell><TableCell>מצב</TableCell><TableCell>נתונים</TableCell><TableCell /></TableRow></TableHead>
+                    <TableBody>{st.runs.map(r => (
+                        <React.Fragment key={r.id}>
+                            <TableRow hover sx={{ cursor: 'pointer' }} onClick={() => setOpenLog(openLog === r.id ? null : r.id)}>
+                                <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmt(r.started_at)}</TableCell>
+                                <TableCell>{r.trigger === 'manual' ? 'ידני' : 'מתוזמן'}{r.counts && !('tenants' in r.counts) ? ' · התראות' : ''}</TableCell>
+                                <TableCell><Chip size="small" color={r.status === 'ok' ? 'success' : r.status === 'running' ? 'info' : r.status === 'partial' ? 'warning' : 'error'} label={r.status} /></TableCell>
+                                <TableCell sx={{ fontSize: 12 }}>{r.counts ? Object.entries(r.counts).map(([k, v]) => `${k}: ${v}`).join(' · ') : ''}</TableCell>
+                                <TableCell>{openLog === r.id ? <OpenIcon fontSize="small" /> : <ClosedIcon fontSize="small" />}</TableCell>
+                            </TableRow>
+                            {openLog === r.id && (
+                                <TableRow><TableCell colSpan={5}>
+                                    {r.errors?.map((e, i) => <Alert key={i} severity="warning" sx={{ mb: 0.5 }}>{e.step}: {e.error}</Alert>)}
+                                    <Box component="pre" dir="ltr" sx={{ m: 0, fontSize: 12, whiteSpace: 'pre-wrap' }}>{r.log}</Box>
+                                </TableCell></TableRow>
+                            )}
+                        </React.Fragment>
+                    ))}</TableBody>
+                </Table>
+            )}
+        </Paper>
+    );
+};
+
 const AcronisPage: React.FC = () => {
     const { user } = useAuth();
     const { pathname } = useLocation();
+    const params = useParams();
     const [s, setS] = useState<AcrSettings | null>(null);
+    const canView = checkPermission(user, 'acronis.view', 'read');
     const tabs = [
-        { path: '/acronis', label: 'חיבור והגדרות', show: checkPermission(user, 'acronis.settings', 'read') },
+        { path: '/acronis', label: 'סקירה', show: canView },
+        { path: '/acronis/customers', label: 'לקוחות', show: canView },
+        { path: '/acronis/devices', label: 'מכשירים', show: canView },
+        { path: '/acronis/alerts', label: 'התראות', show: canView },
+        { path: '/acronis/reports', label: 'דוחות', show: checkPermission(user, 'acronis.reports', 'read') },
+        { path: '/acronis/settings', label: 'חיבור והגדרות', show: checkPermission(user, 'acronis.settings', 'read') },
         { path: '/acronis/explorer', label: 'חוקר API', show: !!user?.is_superuser },
     ].filter(t => t.show);
-    const current = tabs.find(t => t.path === pathname.replace(/\/$/, ''));
-    if (!current) return tabs.length ? <Navigate to={tabs[0].path} replace /> : (
-        <Box sx={{ p: { xs: 1.5, md: 3 } }}><Alert severity="info">התצוגות של Acronis (התראות, דוחות, לקוחות) יתווספו בשלב הבא.</Alert></Box>
-    );
+    const clean = pathname.replace(/\/$/, '');
+    const current = tabs.find(t => t.path === clean) || tabs.find(t => t.path !== '/acronis' && clean.startsWith(t.path + '/'));
+    if (!current) return tabs.length ? <Navigate to={tabs[0].path} replace /> : <Navigate to="/" replace />;
+    const status = new URLSearchParams(window.location.search).get('status') || '';
+    const uid = params['*']?.startsWith('customers/') ? params['*'].split('/')[1] : undefined;
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1, flexWrap: 'wrap' }}>
                 <BrandIcon color="primary" fontSize="large" />
                 <Box sx={{ flexGrow: 1 }}>
                     <Typography variant="h4" fontWeight={600}>Acronis</Typography>
-                    <Typography variant="body2" color="text.secondary">Acronis Cyber Protect Cloud — התראות, דוחות ומצב הגנה של הלקוחות (קריאה בלבד)</Typography>
+                    <Typography variant="body2" color="text.secondary">ניטור גיבויים והגנה של כל הלקוחות — Acronis Cyber Protect Cloud (קריאה בלבד)</Typography>
                 </Box>
                 {s && <Chip label={s.enabled ? (s.last_check_ok ? 'מחובר' : 'פעיל — לא נבדק') : 'כבוי'} color={s.enabled && s.last_check_ok ? 'success' : 'default'} />}
             </Box>
-            <Tabs value={current.path} sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }}>
+            <Tabs value={current.path} sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }} variant="scrollable">
                 {tabs.map(t => <Tab key={t.path} value={t.path} label={t.label} component={Link} to={t.path} />)}
             </Tabs>
-            {current.path === '/acronis' && <ConnectionTab canWrite={checkPermission(user, 'acronis.settings', 'write')} onSaved={setS} />}
+            {current.path === '/acronis' && <AcrOverviewTab />}
+            {current.path === '/acronis/customers' && <AcrCustomersTab uid={uid} />}
+            {current.path === '/acronis/devices' && <DevicesTable initialStatus={status} />}
+            {current.path === '/acronis/alerts' && <AlertsFeed />}
+            {current.path === '/acronis/reports' && <AcrReportsTab canSave={checkPermission(user, 'acronis.reports', 'write')} />}
+            {current.path === '/acronis/settings' && <>
+                <SyncPanel canWrite={checkPermission(user, 'acronis.settings', 'write')} />
+                <ConnectionTab canWrite={checkPermission(user, 'acronis.settings', 'write')} onSaved={setS} />
+            </>}
             {current.path === '/acronis/explorer' && <ExplorerTab />}
         </Box>
     );

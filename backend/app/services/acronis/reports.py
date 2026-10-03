@@ -1,0 +1,329 @@
+"""
+Custom backup reports over the local copy of Acronis data (acr_* tables; nothing is requested from Acronis here).
+Levels: device (one row per protected workload), archive (one row per backup chain), customer (one row per customer).
+A report config (saved as acr_report_templates.config):
+  {"level": "device", "customers": [uuid…] (empty = all), "device_types": ["machine", "vm", "mssql", "other"],
+   "filters": {"status": [...], "no_success_days": 2, "online": "any|online|offline", "plan": "text", "os": "text",
+               "has_plan": "any|yes|no", "storage_types": ["online", …], "min_size_gb": 0, "max_size_gb": null,
+               "encrypted": "any|yes|no"},
+   "columns": [...], "group_by": "none|customer", "sort": {"by": "customer", "dir": "asc"}}
+"""
+import csv
+import io
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.acronis import AcrAlert, AcrArchive, AcrDevice, AcrTenant, AcrUsage, AcrVault
+
+GB = 1024 ** 3
+STATUS_HE = {"idle": "תקין", "ok": "תקין", "warning": "אזהרה", "error": "שגיאה", "critical": "קריטי", "running": "רץ כעת",
+             "scheduled": "מתוזמן", "no_policies_applied": "ללא תוכנית הגנה", "not_protected": "לא מוגן",
+             "interaction_required": "נדרשת התערבות", "cancelling": "מבטל", None: "לא ידוע"}
+STORAGE_HE = {"online": "ענן Acronis", "local_folder": "תיקייה מקומית", "network_share": "תיקיית רשת", "amazon_s3": "Amazon S3",
+              "microsoft_azure": "Azure", "s3_compatible": "תואם S3", "google": "Google"}
+
+# key → (label, kind) — kind drives formatting: text | dt | days | bytes | int | bool | pct
+COLUMNS: dict[str, dict[str, tuple[str, str]]] = {
+    "device": {
+        "customer": ("לקוח", "text"), "unit": ("יחידה", "text"), "device": ("מכשיר", "text"), "type": ("סוג", "text"),
+        "os": ("מערכת הפעלה", "text"), "ip": ("כתובת IP", "text"), "online": ("מחובר", "bool"), "agent_version": ("גרסת סוכן", "text"),
+        "status": ("מצב הגנה", "text"), "plans": ("תוכניות הגנה", "text"), "last_backup": ("גיבוי אחרון", "dt"),
+        "last_success": ("גיבוי מוצלח אחרון", "dt"), "days_since_success": ("ימים מאז גיבוי מוצלח", "days"),
+        "next_backup": ("גיבוי הבא", "dt"), "archives": ("ארכיונים", "int"), "backups": ("נקודות שחזור", "int"),
+        "storage_size": ("נפח בגיבוי", "bytes"), "original_size": ("נפח מקורי", "bytes"), "last_backup_size": ("נפח גיבוי אחרון", "bytes"),
+        "storage_types": ("יעדי גיבוי", "text"), "vaults": ("כספות", "text"), "encrypted": ("מוצפן", "bool"),
+        "malware": ("נמצאה נוזקה", "bool"), "alerts_7d": ("התראות 7 ימים", "int"), "cyberfit": ("CyberFit", "int"),
+        "license": ("רישיון", "text"), "cpu": ("מעבד", "text"), "memory": ("זיכרון", "bytes"), "disk_size": ("נפח דיסק", "bytes"),
+        "used_disk": ("דיסק בשימוש", "bytes"), "domain": ("דומיין", "text"),
+    },
+    "archive": {
+        "customer": ("לקוח", "text"), "device": ("מכשיר", "text"), "plan": ("תוכנית", "text"), "archive": ("ארכיון", "text"),
+        "type": ("סוג גיבוי", "text"), "vault": ("כספת", "text"), "storage_type": ("יעד", "text"), "size": ("נפח בגיבוי", "bytes"),
+        "original_size": ("נפח מקורי", "bytes"), "ratio": ("יחס דחיסה", "pct"), "backups": ("נקודות שחזור", "int"),
+        "first_backup": ("גיבוי ראשון", "dt"), "last_backup": ("גיבוי אחרון", "dt"), "days_since_backup": ("ימים מאז גיבוי", "days"),
+        "last_backup_size": ("נפח גיבוי אחרון", "bytes"), "encrypted": ("מוצפן", "bool"), "malware": ("נמצאה נוזקה", "bool"),
+    },
+    "customer": {
+        "customer": ("לקוח", "text"), "path": ("נתיב", "text"), "devices": ("מכשירים", "int"), "protected": ("עם תוכנית הגנה", "int"),
+        "ok": ("תקינים", "int"), "warning": ("אזהרה", "int"), "error": ("שגיאה", "int"), "critical": ("קריטי", "int"),
+        "ok_pct": ("% תקינים", "pct"), "stale": ("ללא גיבוי מוצלח (סף)", "int"), "offline": ("מנותקים", "int"),
+        "storage_size": ("נפח בגיבוי", "bytes"), "cloud_usage": ("שימוש בענן (חיוב)", "bytes"), "archives": ("ארכיונים", "int"),
+        "backups": ("נקודות שחזור", "int"), "last_backup": ("גיבוי אחרון", "dt"), "oldest_success": ("הגיבוי המוצלח הוותיק ביותר", "dt"),
+        "alerts_7d": ("התראות 7 ימים", "int"), "critical_alerts_7d": ("התראות קריטיות 7 ימים", "int"),
+    },
+}
+DEFAULT_COLUMNS = {
+    "device": ["customer", "device", "type", "status", "plans", "last_success", "days_since_success", "next_backup", "storage_size", "backups", "online"],
+    "archive": ["customer", "device", "plan", "storage_type", "size", "backups", "last_backup", "days_since_backup"],
+    "customer": ["customer", "devices", "ok", "warning", "error", "critical", "stale", "storage_size", "last_backup", "alerts_7d"],
+}
+
+
+def device_kind(t: str) -> str:
+    if t == "resource.machine":
+        return "machine"
+    if t.startswith("resource.virtual_machine"):
+        return "vm"
+    if "mssql" in t:
+        return "mssql"
+    return "other"
+
+
+def kind_label(t: str) -> str:
+    return {"machine": "מחשב/שרת", "vm": "מכונה וירטואלית", "mssql": "SQL", "other": t.replace("resource.", "")}[device_kind(t)]
+
+
+def _days(dt: Optional[datetime], now: datetime) -> Optional[int]:
+    return (now - dt).days if dt else None
+
+
+async def load(db: AsyncSession) -> dict:
+    tenants = {t.uuid: t for t in (await db.execute(select(AcrTenant))).scalars()}
+    devices = (await db.execute(select(AcrDevice))).scalars().all()
+    archives = (await db.execute(select(AcrArchive))).scalars().all()
+    vaults = {v.id: v for v in (await db.execute(select(AcrVault))).scalars()}
+    since = datetime.now(timezone.utc) - timedelta(days=7)
+    alerts = (await db.execute(select(AcrAlert.customer_uuid, AcrAlert.resource_id, AcrAlert.severity)
+                               .where(AcrAlert.updated_at >= since))).all()
+    usage = dict((await db.execute(select(AcrUsage.tenant_uuid, func.sum(AcrUsage.value))
+                                   .where(AcrUsage.usage_name == "storage").group_by(AcrUsage.tenant_uuid))).all())
+    return {"tenants": tenants, "devices": devices, "archives": archives, "vaults": vaults, "alerts": alerts, "usage": usage}
+
+
+def _match_text(value: Optional[str], needle: str) -> bool:
+    return not needle or needle.lower() in (value or "").lower()
+
+
+def build(data: dict, cfg: dict) -> dict:
+    now = datetime.now(timezone.utc)
+    level = cfg.get("level") if cfg.get("level") in COLUMNS else "device"
+    f = cfg.get("filters") or {}
+    customers = set(cfg.get("customers") or [])
+    kinds = set(cfg.get("device_types") or ["machine", "vm"])
+    tenants, vaults = data["tenants"], data["vaults"]
+    stale_days = f.get("no_success_days")
+
+    def cust_name(uid):
+        t = tenants.get(uid)
+        return t.name if t else "—"
+
+    arch_by_res: dict = {}
+    for a in data["archives"]:
+        if a.resource_id:
+            arch_by_res.setdefault(a.resource_id, []).append(a)
+    alerts_by_res, alerts_by_cust, crit_by_cust = {}, {}, {}
+    for cust, res, sev in data["alerts"]:
+        if res:
+            alerts_by_res[res] = alerts_by_res.get(res, 0) + 1
+        if cust:
+            alerts_by_cust[cust] = alerts_by_cust.get(cust, 0) + 1
+            if sev in ("critical", "error"):
+                crit_by_cust[cust] = crit_by_cust.get(cust, 0) + 1
+
+    def dev_ok(d) -> bool:
+        if customers and d.customer_uuid not in customers:
+            return False
+        if device_kind(d.type) not in kinds and "all" not in kinds:
+            return False
+        if f.get("status") and (d.status or "unknown") not in f["status"]:
+            return False
+        if stale_days not in (None, "") and level != "customer":
+            last = d.last_success
+            if last and (now - last).days < int(stale_days):
+                return False
+        if f.get("online") == "online" and d.online is not True:
+            return False
+        if f.get("online") == "offline" and d.online is not False:
+            return False
+        if not _match_text(d.plan_names, f.get("plan") or "") or not _match_text(d.os_name, f.get("os") or ""):
+            return False
+        if f.get("has_plan") == "yes" and not d.plan_names:
+            return False
+        if f.get("has_plan") == "no" and d.plan_names:
+            return False
+        if f.get("q") and not (_match_text(d.name, f["q"]) or _match_text(cust_name(d.customer_uuid), f["q"])):
+            return False
+        return True
+
+    def arch_ok(a) -> bool:
+        if customers and a.customer_uuid not in customers:
+            return False
+        v = vaults.get(a.vault_id)
+        st = v.storage_type if v else None
+        if f.get("storage_types") and st not in f["storage_types"]:
+            return False
+        size_gb = (a.size or 0) / GB
+        if f.get("min_size_gb") not in (None, "") and size_gb < float(f["min_size_gb"]):
+            return False
+        if f.get("max_size_gb") not in (None, "") and size_gb > float(f["max_size_gb"]):
+            return False
+        if f.get("encrypted") == "yes" and not a.encrypted:
+            return False
+        if f.get("encrypted") == "no" and a.encrypted:
+            return False
+        if level == "archive" and stale_days not in (None, "") and a.last_backup and (now - a.last_backup).days < int(stale_days):
+            return False      # on the device / customer level the threshold only counts, it doesn't drop archives
+        if not _match_text(a.plan_name, f.get("plan") or ""):
+            return False
+        if f.get("q") and not (_match_text(a.resource_name, f["q"]) or _match_text(cust_name(a.customer_uuid), f["q"])):
+            return False
+        return True
+
+    rows: list[dict] = []
+    if level == "device":
+        for d in data["devices"]:
+            if not dev_ok(d):
+                continue
+            archs = [a for a in arch_by_res.get(d.resource_id, []) if not f.get("storage_types") or arch_ok(a)]
+            if f.get("storage_types") and not archs:
+                continue
+            hw = d.hardware or {}
+            st = sorted({STORAGE_HE.get(vaults[a.vault_id].storage_type, vaults[a.vault_id].storage_type or "")
+                         for a in archs if a.vault_id in vaults})
+            rows.append({
+                "_customer_uuid": d.customer_uuid, "_resource_id": d.resource_id, "_status": d.status,
+                "customer": cust_name(d.customer_uuid), "unit": d.tenant_name, "device": d.name, "type": kind_label(d.type),
+                "os": d.os_name, "ip": d.ip, "online": d.online, "agent_version": d.agent_version,
+                "status": STATUS_HE.get(d.status, d.status), "plans": d.plan_names, "last_backup": d.last_backup,
+                "last_success": d.last_success, "days_since_success": _days(d.last_success, now), "next_backup": d.next_backup,
+                "archives": len(archs), "backups": sum(a.backup_count or 0 for a in archs),
+                "storage_size": sum(a.size or 0 for a in archs), "original_size": sum(a.original_size or 0 for a in archs),
+                "last_backup_size": max((a.last_backup_size or 0 for a in archs), default=0) or None,
+                "storage_types": ", ".join(st), "vaults": ", ".join(sorted({vaults[a.vault_id].name or "" for a in archs if a.vault_id in vaults})),
+                "encrypted": any(a.encrypted for a in archs) if archs else None, "malware": any(a.malware_found for a in archs) if archs else None,
+                "alerts_7d": alerts_by_res.get(d.resource_id, 0), "cyberfit": d.cyberfit, "license": d.license,
+                "cpu": hw.get("cpu"), "memory": hw.get("memory"), "disk_size": hw.get("disk_size"), "used_disk": hw.get("used_disk_size"),
+                "domain": hw.get("domain")})
+    elif level == "archive":
+        for a in data["archives"]:
+            if not arch_ok(a):
+                continue
+            v = vaults.get(a.vault_id)
+            rows.append({
+                "_customer_uuid": a.customer_uuid, "_resource_id": a.resource_id, "customer": cust_name(a.customer_uuid),
+                "device": a.resource_name or a.agent_name, "plan": a.plan_name, "archive": a.name, "type": a.type,
+                "vault": v.name if v else None, "storage_type": STORAGE_HE.get(v.storage_type, v.storage_type) if v else None,
+                "size": a.size, "original_size": a.original_size,
+                "ratio": round(100 * (a.size or 0) / a.original_size, 1) if a.original_size else None,
+                "backups": a.backup_count, "first_backup": a.first_backup, "last_backup": a.last_backup,
+                "days_since_backup": _days(a.last_backup, now), "last_backup_size": a.last_backup_size,
+                "encrypted": a.encrypted, "malware": a.malware_found})
+    else:
+        agg: dict = {}
+        for d in data["devices"]:
+            if not dev_ok(d) or not d.customer_uuid:
+                continue
+            g = agg.setdefault(d.customer_uuid, {"devices": 0, "protected": 0, "ok": 0, "warning": 0, "error": 0, "critical": 0,
+                                                 "stale": 0, "offline": 0, "oldest_success": None})
+            g["devices"] += 1
+            g["protected"] += 1 if d.plan_names else 0
+            key = "ok" if d.status in ("idle", "ok", "running", "scheduled") else d.status
+            if key in g:
+                g[key] += 1
+            if d.plan_names and stale_days not in (None, "") and (not d.last_success or (now - d.last_success).days >= int(stale_days)):
+                g["stale"] += 1
+            g["offline"] += 1 if d.online is False else 0
+            if d.last_success and (g["oldest_success"] is None or d.last_success < g["oldest_success"]):
+                g["oldest_success"] = d.last_success
+        arch_by_cust: dict = {}
+        for a in data["archives"]:
+            if arch_ok(a):
+                arch_by_cust.setdefault(a.customer_uuid, []).append(a)
+        for uid in set(agg) | set(arch_by_cust):
+            if customers and uid not in customers:
+                continue
+            g = agg.get(uid, {"devices": 0, "protected": 0, "ok": 0, "warning": 0, "error": 0, "critical": 0, "stale": 0, "offline": 0, "oldest_success": None})
+            archs = arch_by_cust.get(uid, [])
+            t = tenants.get(uid)
+            rows.append({"_customer_uuid": uid, "customer": cust_name(uid), "path": t.path if t else None, **g,
+                         "ok_pct": round(100 * g["ok"] / g["devices"], 1) if g["devices"] else None,
+                         "storage_size": sum(a.size or 0 for a in archs), "cloud_usage": data["usage"].get(uid),
+                         "archives": len(archs), "backups": sum(a.backup_count or 0 for a in archs),
+                         "last_backup": max((a.last_backup for a in archs if a.last_backup), default=None),
+                         "alerts_7d": alerts_by_cust.get(uid, 0), "critical_alerts_7d": crit_by_cust.get(uid, 0)})
+
+    sort = cfg.get("sort") or {}
+    by = sort.get("by") if sort.get("by") in COLUMNS[level] else "customer"
+    rev = sort.get("dir") == "desc"
+    rows.sort(key=lambda r: (r.get(by) is None, r.get(by) if not isinstance(r.get(by), str) else r.get(by).lower()), reverse=rev)
+    if (cfg.get("group_by") == "customer") and level != "customer":
+        rows.sort(key=lambda r: (r.get("customer") or "").lower())
+    columns = [c for c in (cfg.get("columns") or DEFAULT_COLUMNS[level]) if c in COLUMNS[level]] or DEFAULT_COLUMNS[level]
+    totals = {}
+    for c in columns:
+        kind = COLUMNS[level][c][1]
+        if kind in ("bytes", "int") and c not in ("cyberfit",):
+            totals[c] = sum(r.get(c) or 0 for r in rows)
+    return {"level": level, "columns": [{"key": c, "label": COLUMNS[level][c][0], "kind": COLUMNS[level][c][1]} for c in columns],
+            "rows": rows, "totals": totals, "count": len(rows), "generated_at": now.isoformat(),
+            "group_by": cfg.get("group_by") or "none"}
+
+
+def _fmt(value: Any, kind: str) -> Any:
+    if value is None:
+        return ""
+    if kind == "dt":
+        return value.astimezone(timezone.utc).strftime("%d/%m/%Y %H:%M") if isinstance(value, datetime) else value
+    if kind == "bool":
+        return "כן" if value else "לא"
+    if kind == "bytes":
+        return round(value / GB, 2)
+    return value
+
+
+def to_csv(report: dict) -> bytes:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([c["label"] + (" (GB)" if c["kind"] == "bytes" else "") for c in report["columns"]])
+    for r in report["rows"]:
+        w.writerow([_fmt(r.get(c["key"]), c["kind"]) for c in report["columns"]])
+    return ("﻿" + buf.getvalue()).encode("utf-8")
+
+
+def to_xlsx(report: dict, title: str) -> bytes:
+    import openpyxl
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "דוח"
+    ws.sheet_view.rightToLeft = True
+    ws.append([title])
+    ws["A1"].font = Font(bold=True, size=14)
+    ws.append([f"הופק: {datetime.now().strftime('%d/%m/%Y %H:%M')} · {report['count']} שורות · נתונים מ-Acronis (קריאה בלבד)"])
+    ws.append([])
+    head = [c["label"] + (" (GB)" if c["kind"] == "bytes" else "") for c in report["columns"]]
+    ws.append(head)
+    hdr_row = ws.max_row
+    for cell in ws[hdr_row]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="1F4E79")
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    status_fill = {"critical": "F8CBAD", "error": "F8CBAD", "warning": "FFE699"}
+    last_group = None
+    for r in report["rows"]:
+        if report.get("group_by") == "customer" and report["level"] != "customer" and r.get("customer") != last_group:
+            last_group = r.get("customer")
+            ws.append([last_group])
+            ws.cell(ws.max_row, 1).font = Font(bold=True)
+            ws.cell(ws.max_row, 1).fill = PatternFill("solid", fgColor="DDEBF7")
+        ws.append([_fmt(r.get(c["key"]), c["kind"]) for c in report["columns"]])
+        fill = status_fill.get(r.get("_status"))
+        if fill:
+            for cell in ws[ws.max_row]:
+                cell.fill = PatternFill("solid", fgColor=fill)
+    if report["totals"]:
+        ws.append([("סה\"כ" if i == 0 else _fmt(report["totals"].get(c["key"]), c["kind"]) if c["key"] in report["totals"] else "")
+                   for i, c in enumerate(report["columns"])])
+        for cell in ws[ws.max_row]:
+            cell.font = Font(bold=True)
+    for i, c in enumerate(report["columns"], 1):
+        ws.column_dimensions[get_column_letter(i)].width = 14 if c["kind"] in ("int", "bytes", "days", "pct", "bool") else 22 if c["kind"] == "dt" else 30
+    ws.freeze_panes = ws.cell(hdr_row + 1, 1)
+    ws.auto_filter.ref = f"A{hdr_row}:{get_column_letter(len(head))}{ws.max_row}"
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

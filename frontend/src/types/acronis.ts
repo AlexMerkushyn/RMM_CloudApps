@@ -1,0 +1,58 @@
+/** Acronis monitoring (read-only copy, backend routers/acronis_data.py, docs/acronis/README.md) */
+export interface AcrDeviceShort {
+    resource_id: string; name: string; customer: string; customer_uuid: string | null; unit: string | null; type: string;
+    kind: 'machine' | 'vm' | 'mssql' | 'other'; status: string | null; plans: string | null; last_backup: string | null;
+    last_success: string | null; next_backup: string | null; online: boolean | null; os: string | null; cyberfit: number | null;
+    agent_version: string | null; ip: string | null; storage?: number | null; backups?: number | null;
+}
+export interface AcrArchive {
+    id: string; name: string | null; device: string | null; resource_id: string | null; plan: string | null; type: string | null;
+    vault: string | null; vault_id: string | null; storage_type: string | null; size: number | null; original_size: number | null;
+    data_size: number | null; backups: number | null; first_backup: string | null; last_backup: string | null;
+    last_backup_size: number | null; encrypted: boolean | null; malware: boolean | null; deleted: boolean | null; customer_uuid: string | null;
+}
+export interface AcrAlert {
+    id: string; severity: string | null; category: string | null; type: string | null; title: string | null; description: string | null;
+    resource_id: string | null; resource_name: string | null; plan: string | null; created_at: string | null; updated_at: string | null;
+    customer_uuid: string | null; customer: string; unit: string | null; raw?: Record<string, unknown>;
+}
+export interface AcrPolicy { type: string; last_run?: string; last_success_run?: string; next_run?: string; last_run_time?: string; next_run_time?: string }
+export interface AcrDeviceFull extends AcrDeviceShort {
+    license: string | null; hardware: Record<string, unknown> | null; policies: AcrPolicy[] | null; attributes: Record<string, Record<string, unknown>> | null;
+    acr_updated_at: string | null; synced_at: string | null; archives: AcrArchive[]; alerts: AcrAlert[];
+}
+export interface AcrRecoveryPoint {
+    archive_id: string; archive: string | null; plan: string | null; id: string; created: string | null; type: string | null; size: number | null;
+    original_size: number | null; deduplicated_size: number | null; notarized: boolean | null; malware: string | null;
+    disks: { name: string; size: number; model: string }[];
+}
+export interface AcrCustomerRow {
+    uuid: string; name: string; kind: string; parent_uuid: string | null; path: string | null; enabled: boolean | null; no_access: boolean;
+    devices?: number; ok?: number; warning?: number; error?: number; critical?: number; last_success: string | null;
+    storage: number | null; alerts_7d: number;
+}
+export interface AcrCustomer {
+    uuid: string; name: string; kind: string; path: string | null; enabled: boolean | null; info: Record<string, unknown> | null;
+    units: { uuid: string; name: string; enabled: boolean | null }[];
+    usages: { tenant_uuid: string; name: string; usage_name: string | null; type: string | null; edition: string | null; value: number | null; unit: string | null; quota: number | null }[];
+    vaults: { id: string; name: string | null; storage_type: string | null; archives: number | null; backups: number | null; occupied: number | null;
+              backed_up: number | null; original: number | null; last_backup: string | null; status: string | null; unit: string | null }[];
+}
+export interface AcrOverview {
+    customers: number; partners: number; devices: number; workloads: number; by_status: Record<string, number>; stale_days: number;
+    stale: number; offline: number; unprotected: number; storage_by_type: Record<string, number>; archives: number; backups: number;
+    archive_size: number; alerts_24h: Record<string, number>; top_storage: { customer_uuid: string; customer: string; size: number }[];
+    problem_customers: { customer_uuid: string; customer: string; critical: number; error: number; warning: number }[];
+    worst_devices: AcrDeviceShort[]; last_sync: { at: string | null; status: string } | null; status_labels: Record<string, string>;
+}
+export interface AcrSyncRun { id: number; started_at: string | null; finished_at: string | null; status: string; trigger: string | null;
+    counts: Record<string, number> | null; errors: { step: string; error: string }[] | null; log: string | null }
+export interface AcrReportColumn { key: string; label: string; kind: 'text' | 'dt' | 'days' | 'bytes' | 'int' | 'bool' | 'pct' }
+export interface AcrReportConfig {
+    level: 'device' | 'archive' | 'customer'; customers: string[]; device_types: string[];
+    filters: { status?: string[]; no_success_days?: number | null; online?: string; plan?: string; os?: string; has_plan?: string;
+               storage_types?: string[]; min_size_gb?: number | null; max_size_gb?: number | null; encrypted?: string; q?: string };
+    columns: string[]; group_by: 'none' | 'customer'; sort: { by: string; dir: 'asc' | 'desc' };
+}
+export interface AcrReport { level: string; columns: AcrReportColumn[]; rows: Record<string, unknown>[]; totals: Record<string, number>;
+    count: number; generated_at: string; group_by: string }

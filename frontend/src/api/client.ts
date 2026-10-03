@@ -53,6 +53,7 @@ export interface EmpImportResult {
 import type {
     M2pCheck, M2pCustomer, M2pEmail, M2pHealth, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
 } from '../types/mail2priority';
+import type { AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 
 // Interfaces
@@ -919,6 +920,34 @@ export const api = {
     acrExplore: (path: string, tenant_scope?: string) =>
         client.get<{ ok: boolean; data: unknown; status?: number; error?: string }>('/acronis/explorer', { params: { path, ...(tenant_scope ? { tenant_scope } : {}) } }).then(r => r.data),
     acrRequests: () => client.get<AcrRequest[]>('/acronis/requests').then(r => r.data),
+    acrSyncStatus: () => client.get<{ running: boolean; runs: AcrSyncRun[] }>('/acronis/sync/status').then(r => r.data),
+    acrSyncNow: () => client.post('/acronis/sync').then(r => r.data),
+    acrSyncOptions: (o: { sync_minutes: number; alerts_minutes: number; stale_days: number }) => client.put('/acronis/sync/options', o).then(r => r.data),
+    acrOverview: () => client.get<AcrOverview>('/acronis/overview').then(r => r.data),
+    acrCustomers: () => client.get<AcrCustomerRow[]>('/acronis/customers').then(r => r.data),
+    acrCustomer: (uid: string) => client.get<AcrCustomer>(`/acronis/customers/${uid}`).then(r => r.data),
+    acrDevices: (params: { customer?: string; status?: string; kind?: string; q?: string }) => client.get<AcrDeviceShort[]>('/acronis/devices', { params }).then(r => r.data),
+    acrDevice: (id: string) => client.get<AcrDeviceFull>(`/acronis/devices/${id}`).then(r => r.data),
+    acrRecoveryPoints: (id: string) => client.get<AcrRecoveryPoint[]>(`/acronis/devices/${id}/recovery-points`).then(r => r.data),
+    acrArchives: (customer?: string) => client.get<AcrArchive[]>('/acronis/archives', { params: customer ? { customer } : {} }).then(r => r.data),
+    acrAlerts: (params: { customer?: string; severity?: string; category?: string; q?: string; days?: number; limit?: number }) =>
+        client.get<{ items: AcrAlert[]; severity: Record<string, number>; category: Record<string, number> }>('/acronis/alerts', { params }).then(r => r.data),
+    acrAlert: (id: string) => client.get<AcrAlert>(`/acronis/alerts/${id}`).then(r => r.data),
+    acrReportCatalog: () => client.get<{ columns: Record<string, AcrReportColumn[]>; defaults: Record<string, string[]>; statuses: Record<string, string>; storage_types: Record<string, string> }>('/acronis/reports/catalog').then(r => r.data),
+    acrReportRun: (config: AcrReportConfig) => client.post<AcrReport>('/acronis/reports/run', { config }).then(r => r.data),
+    acrReportExport: async (config: AcrReportConfig, fmt: 'xlsx' | 'csv', title: string) => {
+        const r = await client.post(`/acronis/reports/export?fmt=${fmt}`, { config, title }, { responseType: 'blob' });
+        const url = URL.createObjectURL(r.data);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${title}.${fmt}`;
+        a.click();
+        URL.revokeObjectURL(url);
+    },
+    acrTemplates: () => client.get<{ id: number; name: string; config: AcrReportConfig; created_by: string | null; updated_at: string | null }[]>('/acronis/reports/templates').then(r => r.data),
+    acrTemplateSave: (name: string, config: AcrReportConfig, id?: number) =>
+        (id ? client.put(`/acronis/reports/templates/${id}`, { name, config }) : client.post('/acronis/reports/templates', { name, config })).then(r => r.data),
+    acrTemplateDelete: (id: number) => client.delete(`/acronis/reports/templates/${id}`).then(r => r.data),
 
     // WhatsApp → Priority (routers/whatsapp.py)
     waGetSettings: () => client.get<WaSettings>('/whatsapp/settings').then(r => r.data),

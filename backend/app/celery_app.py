@@ -21,11 +21,12 @@ celery_app.conf.result_backend_transport_options = {
 }
 
 # Explicitly include the task modules here
-celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.tasks.kms_tasks', 'app.tasks.tls_tasks', 'app.tasks.mail2priority_tasks', 'app.tasks.whatsapp_tasks', 'app.worker'])
+celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.tasks.kms_tasks', 'app.tasks.tls_tasks', 'app.tasks.mail2priority_tasks', 'app.tasks.whatsapp_tasks', 'app.tasks.acronis_tasks', 'app.worker'])
 
 from celery.schedules import crontab
 
 celery_app.conf.beat_schedule = {
+    'acronis-tick': {'task': 'acronis_tick', 'schedule': 60.0, 'options': {'expires': 60}},
     'whatsapp-tick': {'task': 'whatsapp_tick', 'schedule': 5.0, 'options': {'expires': 5}},
     'check-backup-every-hour': {
         'task': 'check_auto_backup',

@@ -1,0 +1,234 @@
+/** «סקירה» (the whole account at a glance) and «לקוחות» (all customers → one customer with its tabs). */
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { DataGrid, type GridColDef } from '@mui/x-data-grid';
+import { heIL } from '@mui/x-data-grid/locales';
+import {
+    Alert, Box, Card, CardActionArea, CardContent, Chip, CircularProgress, InputAdornment, LinearProgress, Paper, Tab, Table, TableBody,
+    TableCell, TableHead, TableRow, Tabs, TextField, Typography,
+} from '@mui/material';
+import { Search as SearchIcon } from '@mui/icons-material';
+import { api } from '../../api/client';
+import type { AcrCustomer, AcrCustomerRow, AcrOverview } from '../../types/acronis';
+import { apiErrorText } from '../../utils/passwords';
+import { AlertsFeed, ArchivesTable, DevicesTable } from './AcrTables';
+import { DeviceDrawer } from './DeviceDrawer';
+import { CustomerSwitcher, StatusChip } from './acrCommon';
+import { STATUS, ago, bytes, dt, rememberCustomer } from './acrUtil';
+
+const Kpi: React.FC<{ label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: string; onClick?: () => void }> = ({ label, value, sub, tone, onClick }) => {
+    const body = (
+        <CardContent sx={{ py: 1.5, '&:last-child': { pb: 1.5 } }}>
+            <Typography variant="caption" color="text.secondary">{label}</Typography>
+            <Typography variant="h5" fontWeight={700} color={tone}>{value}</Typography>
+            {sub && <Typography variant="caption" color="text.secondary">{sub}</Typography>}
+        </CardContent>
+    );
+    return <Card variant="outlined" sx={{ borderRadius: 3 }}>{onClick ? <CardActionArea onClick={onClick} sx={{ height: '100%' }}>{body}</CardActionArea> : body}</Card>;
+};
+
+const StatusBar: React.FC<{ counts: Record<string, number> }> = ({ counts }) => {
+    const total = Object.values(counts).reduce((a, b) => a + b, 0) || 1;
+    const order = ['critical', 'error', 'warning', 'running', 'idle', 'no_policies_applied'];
+    const color: Record<string, string> = { critical: '#c62828', error: '#e53935', warning: '#f9a825', running: '#0288d1', idle: '#2e7d32', no_policies_applied: '#9e9e9e' };
+    return (
+        <Box>
+            <Box sx={{ display: 'flex', height: 18, borderRadius: 2, overflow: 'hidden', mb: 1 }}>
+                {order.filter(k => counts[k]).map(k => <Box key={k} sx={{ width: `${100 * counts[k] / total}%`, bgcolor: color[k] }} title={`${STATUS[k]?.label || k}: ${counts[k]}`} />)}
+            </Box>
+            <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
+                {order.filter(k => counts[k]).map(k => (
+                    <Box key={k} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                        <Box sx={{ width: 10, height: 10, borderRadius: '50%', bgcolor: color[k] }} />
+                        <Typography variant="body2">{STATUS[k]?.label || k}: <b>{counts[k]}</b></Typography>
+                    </Box>
+                ))}
+            </Box>
+        </Box>
+    );
+};
+
+export const AcrOverviewTab: React.FC = () => {
+    const navigate = useNavigate();
+    const [d, setD] = useState<AcrOverview | null>(null);
+    const [err, setErr] = useState('');
+    const [open, setOpen] = useState<string | null>(null);
+    useEffect(() => { api.acrOverview().then(setD).catch(e => setErr(apiErrorText(e, 'שגיאה'))); }, []);
+    if (err) return <Alert severity="error">{err}</Alert>;
+    if (!d) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
+    if (!d.devices && !d.customers) return <Alert severity="info">אין עדיין נתונים — הפעילו סנכרון בלשונית «חיבור והגדרות».</Alert>;
+    const bad = (d.by_status.critical || 0) + (d.by_status.error || 0);
+    const storageTotal = Object.values(d.storage_by_type).reduce((a, b) => a + b, 0);
+    const alerts = d.alerts_24h;
+    return (
+        <Box>
+            {d.last_sync && <Typography variant="caption" color="text.secondary">סנכרון אחרון: {dt(d.last_sync.at)} ({d.last_sync.status})</Typography>}
+            <Box sx={{ display: 'grid', gap: 1.5, my: 1.5, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(3, 1fr)', lg: 'repeat(6, 1fr)' } }}>
+                <Kpi label="לקוחות" value={d.customers} sub={`${d.partners} שותפים`} onClick={() => navigate('/acronis/customers')} />
+                <Kpi label="מכשירים מוגנים" value={d.devices - d.unprotected} sub={`${d.unprotected} ללא תוכנית · ${d.workloads} עומסים בסה"כ`} onClick={() => navigate('/acronis/devices')} />
+                <Kpi label="קריטי / שגיאה" value={bad} tone={bad ? 'error.main' : 'success.main'} sub={`${d.by_status.warning || 0} באזהרה`} onClick={() => navigate('/acronis/devices?status=critical,error')} />
+                <Kpi label={`ללא גיבוי מוצלח ${d.stale_days}+ ימים`} value={d.stale} tone={d.stale ? 'warning.dark' : undefined} sub={`${d.offline} מכשירים מנותקים`} onClick={() => navigate('/acronis/devices?status=stale')} />
+                <Kpi label="נפח בגיבוי" value={bytes(storageTotal)} sub={`${d.archives} ארכיונים · ${d.backups?.toLocaleString()} נקודות שחזור`} />
+                <Kpi label="התראות 24 שעות" value={(alerts.critical || 0) + (alerts.error || 0) + (alerts.warning || 0)} tone={alerts.critical ? 'error.main' : undefined}
+                    sub={`${alerts.critical || 0} קריטיות · ${alerts.information || 0} מידע`} onClick={() => navigate('/acronis/alerts')} />
+            </Box>
+            <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' } }}>
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
+                    <Typography variant="subtitle1" fontWeight={700} gutterBottom>מצב ההגנה ({d.devices} מחשבים ומכונות וירטואליות)</Typography>
+                    <StatusBar counts={d.by_status} />
+                    <Typography variant="subtitle1" fontWeight={700} sx={{ mt: 2.5 }} gutterBottom>נפח לפי יעד</Typography>
+                    {Object.entries(d.storage_by_type).sort((a, b) => b[1] - a[1]).map(([k, v]) => (
+                        <Box key={k} sx={{ mb: 1 }}>
+                            <Box sx={{ display: 'flex' }}><Typography variant="body2" sx={{ flex: 1 }}>{k}</Typography><Typography variant="body2" fontWeight={600}>{bytes(v)}</Typography></Box>
+                            <LinearProgress variant="determinate" value={100 * v / (storageTotal || 1)} sx={{ height: 8, borderRadius: 4 }} />
+                        </Box>
+                    ))}
+                </Paper>
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
+                    <Typography variant="subtitle1" fontWeight={700} gutterBottom>לקוחות עם בעיות</Typography>
+                    <Table size="small"><TableHead><TableRow><TableCell>לקוח</TableCell><TableCell>קריטי</TableCell><TableCell>שגיאה</TableCell><TableCell>אזהרה</TableCell></TableRow></TableHead>
+                        <TableBody>{d.problem_customers.map(c => (
+                            <TableRow key={c.customer_uuid} hover sx={{ cursor: 'pointer' }} onClick={() => { rememberCustomer(c.customer_uuid); navigate(`/acronis/customers/${c.customer_uuid}`); }}>
+                                <TableCell>{c.customer}</TableCell><TableCell sx={{ color: 'error.main', fontWeight: 700 }}>{c.critical || ''}</TableCell>
+                                <TableCell sx={{ color: 'error.main' }}>{c.error || ''}</TableCell><TableCell sx={{ color: 'warning.dark' }}>{c.warning || ''}</TableCell>
+                            </TableRow>))}</TableBody></Table>
+                </Paper>
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
+                    <Typography variant="subtitle1" fontWeight={700} gutterBottom>מכשירים במצב קריטי — הכי הרבה זמן בלי גיבוי</Typography>
+                    <Table size="small"><TableBody>{d.worst_devices.map(x => (
+                        <TableRow key={x.resource_id} hover sx={{ cursor: 'pointer' }} onClick={() => setOpen(x.resource_id)}>
+                            <TableCell><b>{x.name}</b><Typography variant="caption" display="block" color="text.secondary">{x.customer}</Typography></TableCell>
+                            <TableCell><StatusChip status={x.status} /></TableCell>
+                            <TableCell>{x.last_success ? ago(x.last_success) : 'אף פעם'}</TableCell>
+                        </TableRow>))}</TableBody></Table>
+                </Paper>
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
+                    <Typography variant="subtitle1" fontWeight={700} gutterBottom>הלקוחות עם הנפח הגדול ביותר</Typography>
+                    {d.top_storage.map(c => (
+                        <Box key={c.customer_uuid} sx={{ mb: 1, cursor: 'pointer' }} onClick={() => navigate(`/acronis/customers/${c.customer_uuid}`)}>
+                            <Box sx={{ display: 'flex' }}><Typography variant="body2" sx={{ flex: 1 }}>{c.customer}</Typography><Typography variant="body2" fontWeight={600}>{bytes(c.size)}</Typography></Box>
+                            <LinearProgress variant="determinate" color="secondary" value={100 * c.size / (d.top_storage[0]?.size || 1)} sx={{ height: 6, borderRadius: 3 }} />
+                        </Box>
+                    ))}
+                </Paper>
+            </Box>
+            <DeviceDrawer id={open} onClose={() => setOpen(null)} />
+        </Box>
+    );
+};
+
+export const AcrCustomersTab: React.FC<{ uid?: string }> = ({ uid }) => {
+    const navigate = useNavigate();
+    const [rows, setRows] = useState<AcrCustomerRow[] | null>(null);
+    const [q, setQ] = useState('');
+    const [onlyBad, setOnlyBad] = useState(false);
+    useEffect(() => { api.acrCustomers().then(setRows).catch(() => setRows([])); }, []);
+    const go = (id: string | null) => { if (id) { rememberCustomer(id); navigate(`/acronis/customers/${id}`); } else navigate('/acronis/customers'); };
+    const list = useMemo(() => (rows || []).filter(r => r.kind === 'customer'
+        && (!onlyBad || (r.critical || 0) + (r.error || 0) > 0) && (!q.trim() || `${r.name} ${r.path}`.toLowerCase().includes(q.trim().toLowerCase()))), [rows, q, onlyBad]);
+    if (!rows) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
+    if (uid) return (
+        <Box>
+            <Box sx={{ mb: 2 }}><CustomerSwitcher customers={rows} value={uid} onChange={go} width={420} /></Box>
+            <CustomerView key={uid} uid={uid} row={rows.find(r => r.uuid === uid)} />
+        </Box>
+    );
+    const columns: GridColDef<AcrCustomerRow>[] = [
+        { field: 'name', headerName: 'לקוח', flex: 1, minWidth: 200, renderCell: p => (
+            <Box sx={{ lineHeight: 1.2, py: 0.5 }}><Typography variant="body2" fontWeight={600} noWrap>{p.row.name}{p.row.no_access && <Chip size="small" label="אין גישה" sx={{ mx: 1 }} />}{p.row.enabled === false && <Chip size="small" label="מושבת" sx={{ mx: 1 }} />}</Typography>
+                {p.row.path && p.row.path.split(' / ').length > 2 && <Typography variant="caption" color="text.secondary" noWrap>{p.row.path}</Typography>}</Box>) },
+        { field: 'devices', headerName: 'מכשירים', width: 95, type: 'number' },
+        { field: 'critical', headerName: 'קריטי', width: 80, type: 'number', renderCell: p => <b style={{ color: p.row.critical ? '#c62828' : undefined }}>{p.row.critical || ''}</b> },
+        { field: 'error', headerName: 'שגיאה', width: 80, type: 'number', renderCell: p => <span style={{ color: p.row.error ? '#e53935' : undefined }}>{p.row.error || ''}</span> },
+        { field: 'warning', headerName: 'אזהרה', width: 80, type: 'number', renderCell: p => <span style={{ color: p.row.warning ? '#b26a00' : undefined }}>{p.row.warning || ''}</span> },
+        { field: 'ok', headerName: 'תקין', width: 70, type: 'number' },
+        { field: 'last_success', headerName: 'גיבוי מוצלח אחרון', width: 150, type: 'dateTime', valueGetter: (_v, r) => (r.last_success ? new Date(r.last_success) : null), renderCell: p => (p.row.last_success ? ago(p.row.last_success) : '—') },
+        { field: 'storage', headerName: 'נפח בגיבוי', width: 110, type: 'number', renderCell: p => bytes(p.row.storage) },
+        { field: 'alerts_7d', headerName: 'התראות 7 ימים', width: 120, type: 'number' },
+    ];
+    return (
+        <Box>
+            <Box sx={{ display: 'flex', gap: 1.5, mb: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+                <CustomerSwitcher customers={rows} value={null} onChange={go} width={360} />
+                <TextField size="small" placeholder="סינון הטבלה…" value={q} onChange={e => setQ(e.target.value)} sx={{ width: 240 }}
+                    InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }} />
+                <Chip label="רק עם בעיות" color={onlyBad ? 'error' : 'default'} variant={onlyBad ? 'filled' : 'outlined'} onClick={() => setOnlyBad(!onlyBad)} />
+                <Typography variant="body2" color="text.secondary">{list.length} לקוחות</Typography>
+            </Box>
+            <Box sx={{ height: 'calc(100vh - 320px)' }}>
+                <DataGrid rows={list} columns={columns} getRowId={r => r.uuid} density="compact" rowHeight={46} localeText={heIL.components.MuiDataGrid.defaultProps.localeText}
+                    onRowClick={p => go(String(p.id))} disableRowSelectionOnClick initialState={{ sorting: { sortModel: [{ field: 'critical', sort: 'desc' }] } }}
+                    sx={{ '& .MuiDataGrid-row': { cursor: 'pointer' } }} />
+            </Box>
+        </Box>
+    );
+};
+
+const USAGE_LABEL: Record<string, string> = {
+    storage: 'אחסון בענן', workstations: 'תחנות עבודה', servers: 'שרתים', vms: 'מכונות וירטואליות', mailboxes: 'תיבות דואר',
+    local_storage: 'אחסון מקומי', c2c_storage: 'אחסון M365/Google', mobiles: 'מכשירים ניידים', websites: 'אתרים', nas: 'NAS',
+};
+
+const CustomerView: React.FC<{ uid: string; row?: AcrCustomerRow }> = ({ uid, row }) => {
+    const [c, setC] = useState<AcrCustomer | null>(null);
+    const [tab, setTab] = useState(0);
+    useEffect(() => { api.acrCustomer(uid).then(setC).catch(() => undefined); }, [uid]);
+    if (!c) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
+    const contact = (c.info?.contact || {}) as Record<string, string>;
+    const vaultTotal = c.vaults.reduce((s, v) => s + (v.occupied || 0), 0);
+    return (
+        <Box>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5, flexWrap: 'wrap' }}>
+                <Typography variant="h5" fontWeight={700}>{c.name}</Typography>
+                {c.enabled === false && <Chip label="מושבת" />}
+                {row?.no_access && <Chip color="warning" label="הלקוח חסם גישה של השותף — נתוני גיבוי לא זמינים" />}
+                <Typography variant="body2" color="text.secondary">{c.path}</Typography>
+            </Box>
+            <Box sx={{ display: 'grid', gap: 1.5, mb: 2, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(5, 1fr)' } }}>
+                <Kpi label="מכשירים" value={row?.devices ?? 0} sub={`${row?.ok ?? 0} תקינים`} />
+                <Kpi label="קריטי / שגיאה" value={(row?.critical || 0) + (row?.error || 0)} tone={(row?.critical || row?.error) ? 'error.main' : 'success.main'} sub={`${row?.warning || 0} באזהרה`} />
+                <Kpi label="גיבוי מוצלח אחרון" value={row?.last_success ? ago(row.last_success) : '—'} sub={dt(row?.last_success)} />
+                <Kpi label="נפח בכספות" value={bytes(vaultTotal)} sub={`${c.vaults.length} כספות`} />
+                <Kpi label="התראות 7 ימים" value={row?.alerts_7d ?? 0} />
+            </Box>
+            <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: 1, borderColor: 'divider', mb: 2 }} variant="scrollable">
+                <Tab label="מכשירים" /><Tab label="גיבויים" /><Tab label="כספות ושימוש" /><Tab label="התראות" /><Tab label="פרטים" />
+            </Tabs>
+            {tab === 0 && <DevicesTable customer={uid} showCustomer={false} height="calc(100vh - 470px)" />}
+            {tab === 1 && <ArchivesTable customer={uid} height="calc(100vh - 480px)" />}
+            {tab === 2 && (
+                <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', lg: '3fr 2fr' } }}>
+                    <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
+                        <Typography variant="subtitle1" fontWeight={700} gutterBottom>כספות (יעדי גיבוי)</Typography>
+                        <Table size="small"><TableHead><TableRow><TableCell>כספת</TableCell><TableCell>יעד</TableCell><TableCell>תפוס</TableCell><TableCell>מקורי</TableCell><TableCell>ארכיונים</TableCell><TableCell>נקודות</TableCell><TableCell>גיבוי אחרון</TableCell></TableRow></TableHead>
+                            <TableBody>{c.vaults.map(v => (
+                                <TableRow key={v.id}><TableCell>{v.name}<Typography variant="caption" display="block" color="text.secondary">{v.unit}</Typography></TableCell>
+                                    <TableCell>{v.storage_type}</TableCell><TableCell>{bytes(v.occupied)}</TableCell><TableCell>{bytes(v.original)}</TableCell>
+                                    <TableCell>{v.archives}</TableCell><TableCell>{v.backups}</TableCell><TableCell>{dt(v.last_backup)}</TableCell></TableRow>))}
+                            </TableBody></Table>
+                        {!c.vaults.length && <Typography variant="body2" color="text.secondary">אין כספות</Typography>}
+                    </Paper>
+                    <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
+                        <Typography variant="subtitle1" fontWeight={700} gutterBottom>שימוש ומכסות (החודש)</Typography>
+                        <Table size="small"><TableBody>{c.usages.filter(u => u.value || u.quota).map((u, i) => (
+                            <TableRow key={i}><TableCell>{USAGE_LABEL[u.usage_name || ''] || u.usage_name || u.name}<Typography variant="caption" display="block" color="text.secondary">{u.edition}</Typography></TableCell>
+                                <TableCell>{u.unit === 'bytes' ? bytes(u.value) : u.value}{u.quota ? ` / ${u.unit === 'bytes' ? bytes(u.quota) : u.quota}` : ''}</TableCell></TableRow>))}
+                        </TableBody></Table>
+                    </Paper>
+                </Box>
+            )}
+            {tab === 3 && <AlertsFeed customer={uid} height="calc(100vh - 520px)" />}
+            {tab === 4 && (
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
+                    <Table size="small"><TableBody>
+                        {([['שם', c.name], ['נתיב', c.path], ['איש קשר', [contact.firstname, contact.lastname].filter(Boolean).join(' ')], ['דוא"ל', contact.email],
+                           ['טלפון', contact.phone], ['כתובת', [contact.address1, contact.city, contact.country].filter(Boolean).join(', ')],
+                           ['מצב תמחור', c.info?.pricing_mode as string], ['MFA', c.info?.mfa_status as string], ['נוצר', dt(c.info?.created_at as string)],
+                           ['יחידות', c.units.map(u => u.name).join(', ')], ['מזהה', c.uuid]] as [string, string][]).filter(([, v]) => v).map(([k, v]) => (
+                            <TableRow key={k}><TableCell sx={{ color: 'text.secondary', width: 160 }}>{k}</TableCell><TableCell><bdi>{v}</bdi></TableCell></TableRow>))}
+                    </TableBody></Table>
+                </Paper>
+            )}
+        </Box>
+    );
+};
