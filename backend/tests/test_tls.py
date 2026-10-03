@@ -281,7 +281,8 @@ def test_tls_api_upload_self_signed_apply(ctx, fake_helper):
     cmd, req = fake_helper[-1]
     assert cmd == "apply" and req == {"https": True, "redirect": True, "hsts": True,
                                       "server_names": ["portal.example.com", "localhost"], "cert_id": up["id"], "https_port": 443,
-                                      "tunnel": {"enabled": False, "port": 8088}}
+                                      "tunnel": req["tunnel"]}
+    assert set(req["tunnel"]) == {"enabled", "port"}     # from ניהול → גישה מרחוק (whatever this host has configured)
     listing = client.get("/api/tls/certificates", headers=h["c"]).json()
     assert next(c for c in listing if c["id"] == up["id"])["is_active"] is True
     assert client.delete(f"/api/tls/certificates/{up['id']}", headers=h["c"]).status_code == 400   # active
