@@ -109,6 +109,7 @@ export interface ModuleSettings {
     internal_kms: boolean;
     mail2priority: boolean;
     whatsapp?: boolean;
+    acronis?: boolean;
     portfolio: {
         enabled: boolean;
         submodules: { employees: boolean; kb: boolean; network_map: boolean; diagram: boolean };
@@ -202,6 +203,16 @@ export interface Company {
         used_services?: { label: string; value: string }[];
     };
 }
+
+/** Acronis Cyber Protect (read-only, backend routers/acronis.py) */
+export interface AcrSettings {
+    enabled: boolean; datacenter_url: string | null; client_id: string | null; client_secret_is_set: boolean;
+    tenant_id: string | null; tenant_name: string | null; tenant_kind: string | null; last_check_at: string | null;
+    last_check_ok: boolean | null; last_error: string | null; updated_at: string | null; updated_by: string | null;
+}
+export interface AcrSettingsIn { enabled: boolean; datacenter_url: string; client_id: string; client_secret?: string }
+export interface AcrTenant { id: string; name: string; kind: string; enabled?: boolean; parent_id?: string; customer_type?: string; mfa_status?: string; created_at?: string }
+export interface AcrRequest { at: string | null; method: string; path: string; status: number | null; ms: number | null; tenant_scope: string | null; error: string | null; source: string | null; user: string | null }
 
 /** Remote access («ניהול» → «גישה מרחוק», backend services/remote_access.py, docs/REMOTE_ACCESS.md) */
 export interface RemoteAccessSettings {
@@ -899,6 +910,15 @@ export const api = {
     raTestMe: () => client.get<RemoteAccessMe>('/remote-access/test/me').then(r => r.data),
     raTestCloudflared: () => client.get<{ ok: boolean; message: string; details: string[] }>('/remote-access/test/cloudflared').then(r => r.data),
     raLogins: () => client.get<RemoteLogin[]>('/remote-access/logins').then(r => r.data),
+
+    // Acronis Cyber Protect — read-only (routers/acronis.py, docs/acronis/)
+    acrGetSettings: () => client.get<AcrSettings>('/acronis/settings').then(r => r.data),
+    acrSaveSettings: (data: AcrSettingsIn) => client.put<AcrSettings>('/acronis/settings', data).then(r => r.data),
+    acrTest: (settings?: AcrSettingsIn) => client.post<{ ok: boolean; message: string; details: string[]; tenant?: { id: string; name: string; kind: string } }>('/acronis/test', { settings }).then(r => r.data),
+    acrTenants: (parent_id?: string) => client.get<{ parent_id: string; items: AcrTenant[] }>('/acronis/tenants', { params: parent_id ? { parent_id } : {} }).then(r => r.data),
+    acrExplore: (path: string, tenant_scope?: string) =>
+        client.get<{ ok: boolean; data: unknown; status?: number; error?: string }>('/acronis/explorer', { params: { path, ...(tenant_scope ? { tenant_scope } : {}) } }).then(r => r.data),
+    acrRequests: () => client.get<AcrRequest[]>('/acronis/requests').then(r => r.data),
 
     // WhatsApp → Priority (routers/whatsapp.py)
     waGetSettings: () => client.get<WaSettings>('/whatsapp/settings').then(r => r.data),

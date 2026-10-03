@@ -31,6 +31,7 @@ class ModuleSettings(BaseModel):
     internal_kms: bool = True
     mail2priority: bool = True
     whatsapp: bool = True
+    acronis: bool = True
     portfolio: PortfolioModules = PortfolioModules()
 
 

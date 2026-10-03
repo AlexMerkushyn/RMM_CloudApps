@@ -136,6 +136,19 @@ export const ModuleManagementModal: React.FC<Props> = ({ open, onClose, inline }
                         />
                     </ListItem>
 
+                    {/* Acronis (read-only) */}
+                    <ListItem disablePadding>
+                        <FormControlLabel
+                            control={
+                                <Checkbox
+                                    checked={localSettings.acronis !== false}
+                                    onChange={() => setLocalSettings({ ...localSettings, acronis: localSettings.acronis === false })}
+                                />
+                            }
+                            label="Acronis Cyber Protect"
+                        />
+                    </ListItem>
+
                     {/* Internal KMS */}
                     <ListItem disablePadding>
                         <FormControlLabel

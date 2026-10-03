@@ -31,3 +31,4 @@ from .mail2priority import Mail2PrioritySettings, Mail2PriorityEmail
 from .mail_template import MailTemplate
 
 from .whatsapp import WhatsAppSettings, WhatsAppConversation, WhatsAppInbound, WhatsAppFile, WhatsAppEvent
+from .acronis import AcronisSettings, AcronisRequest

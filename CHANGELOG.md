@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Новый модуль Acronis Cyber Protect Cloud — этап 1, только чтение (docs/acronis/)
+- Страница `/acronis`:
+  - подключение (дата-центр, Client ID, secret — зашифрован);
+  - проверка: токен → API client → его тенант → дети;
+  - дерево тенантов (партнёры, папки, клиенты, юниты);
+  - журнал всех запросов к Acronis;
+  - вкладка «חוקר API» для Creator — GET на любой `/api/...`.
+- Клиент `services/acronis/client.py` только читает: наружу уходят лишь GET и запрос токена, остальное блокируется локально (`ReadOnlyViolation`). Тест `tests/test_acronis.py`.
+- Права `acronis.view` / `acronis.settings`, флаг модуля `acronis`, миграция `a6b8c0d2e4f6`.
+
 ## [2.10.0] - 2026-10-03
 
 ### Шаги на production после выпуска

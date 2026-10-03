@@ -43,7 +43,7 @@ serviceSupport/
 │   │   ├── celery_app.py       Celery + ЕДИНСТВЕННОЕ место beat_schedule (см. §8)
 │   │   ├── services/domain_intel/  движок проверки доменов (DNS, WHOIS/RDAP, TLS, почта, NS, IP, интеграции)
 │   │   └── worker.py           Celery-задача check_all_domains_periodic
-│   ├── alembic/versions/       57 миграций, одна линейная цепочка, head = f5a7b9c1d3e5
+│   ├── alembic/versions/       58 миграций, одна линейная цепочка, head = a6b8c0d2e4f6
 │   ├── tests/                  2 файла, фактически smoke-тесты
 │   ├── scripts/ + *.py в корне  разовые debug- и seed-скрипты (мусор, см. §11)
 │   └── data/{uploads,backups,exports}
@@ -79,7 +79,7 @@ serviceSupport/
   - `proxy_read_timeout` и `proxy_send_timeout` — 300 с, потому что импорт с OCR или LibreOffice бывает долгим.
   - Резервная копия прежнего конфига: `/etc/nginx/servicedesk.bak-20260926`.
 - PostgreSQL `127.0.0.1:5432` и Redis `127.0.0.1:6379`. TimescaleDB больше не нужен: старая миграция RMM создаёт hypertable, только если расширение установлено.
-- Состояние БД: `alembic current` = `f5a7b9c1d3e5 (head)`.
+- Состояние БД: `alembic current` = `a6b8c0d2e4f6 (head)`.
 - LibreOffice (`/usr/bin/soffice`) и Tesseract 5.3 с `heb`/`eng` установлены, так что импорт `.doc/.odt/.rtf/.xls` и OCR на этой машине работают.
 - `sudo` требует пароль. Владелец разрешил агенту перезапуски и нужные системные действия, если даст пароль в сессии; пароль нигде не сохраняется. Для проверок агент может поднять второй uvicorn на `:8010` из того же кода.
 
@@ -784,6 +784,11 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Симулятор:** номера `sim…` никогда не уходят к провайдеру.
 - **Тесты:** `tests/test_whatsapp.py`, `e2e/whatsapp.e2e.cjs`.
 
+### 5.17 Acronis Cyber Protect Cloud (только чтение): `routers/acronis.py`, `services/acronis/` (с 2026-10-03, `docs/acronis/`)
+- **Ничего не меняем в Acronis.** Клиент пропускает только GET и запрос токена; любой другой метод — `ReadOnlyViolation`. Каждый вызов пишется в `acronis_requests`.
+- **Этап 1:** подключение (дата-центр, API client), проверка, дерево тенантов, проводник API (только Creator), журнал запросов.
+- Права `acronis.view`, `acronis.settings`; флаг модуля `acronis`. Справочник API — `docs/acronis/API.md`.
+
 ## 6. Frontend
 
 ### Каркас
@@ -807,6 +812,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/feedback` | FeedbackPage (отчёты и предложения) | RequireAuth superuser |
 | `/mail2priority`, `/mail2priority/contacts`, `/mail2priority/settings` | Mail2PriorityPage: панель и журнал, импорт контактов, настройки (вкладки по правам) | RequireAuth `mail2priority` + флаг модуля |
 | `/whatsapp`, `/whatsapp/simulator`, `/whatsapp/settings` | WhatsAppPage: обращения и журнал, симулятор, настройки (§5.16) | RequireAuth `whatsapp` + флаг модуля |
+| `/acronis`, `/acronis/explorer` | AcronisPage: подключение, дерево тенантов, журнал запросов; проводник API (Creator) (§5.17) | RequireAuth `acronis` + флаг модуля |
 | `/login/duo-callback` | DuoCallbackPage (возврат из Duo: завершение входа или включения 2FA) | публичный |
 | `/internal-kms` | InternalKmsPage → KmsLayout | RequireAuth + флаг модуля |
 
@@ -935,7 +941,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `f5a7b9c1d3e5` (`system_settings.remote_access`, 2026-10-02). Аномалии:
+**Миграции:** одна линейная цепочка, head `a6b8c0d2e4f6` (Acronis: `acronis_settings`, `acronis_requests`, 2026-10-03). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;

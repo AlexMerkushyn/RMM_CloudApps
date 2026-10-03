@@ -50,6 +50,7 @@ class SystemSettings(Base):
         "internal_kms": True,
         "mail2priority": True,
         "whatsapp": True,
+        "acronis": True,
         "portfolio": {
             "enabled": True,
             "submodules": {

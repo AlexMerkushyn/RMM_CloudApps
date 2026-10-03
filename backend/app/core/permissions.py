@@ -76,6 +76,15 @@ CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "key": "acronis", "label": "Acronis Cyber Protect (קריאה בלבד)",
+        "permissions": [
+            {"key": "acronis.view", "label": "צפייה בנתוני Acronis", "module": "acronis", "levels": ["none", "read"],
+             "description": "לקוחות (tenants), התראות, דוחות ומצב הגנה — קריאה בלבד מ-Acronis"},
+            {"key": "acronis.settings", "label": "הגדרות וחיבור", "module": "acronis",
+             "description": "כתובת מרכז הנתונים ו-API client. הסוד לעולם לא מוצג"},
+        ],
+    },
+    {
         "key": "users", "label": "משתמשים והרשאות",
         "permissions": [
             {"key": "users", "label": "משתמשים", "description": "עריכה: יצירה, עריכה והשבתה של משתמשים עם הרשאות שאינן גבוהות משלך. איפוס סיסמאות – רק Creator"},
@@ -230,6 +239,8 @@ _LEGACY_SOURCES = {
     "mail2priority.contacts": None,
     "whatsapp.journal": None,
     "whatsapp.settings": None,
+    "acronis.view": None,
+    "acronis.settings": None,
 }
 
 
