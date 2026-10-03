@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.10.0] - 2026-10-03
+
+### Шаги на production после выпуска
+- `sudo bash scripts/install_tls_helper.sh`, затем «החל על האתר» в «ניהול» → «תעודת SSL». Шаблон nginx изменился: основной вход теперь удаляет `X-Portal-Ingress` и `Cf-*`.
+- Удалённый доступ выключен по умолчанию. Включение — по `docs/REMOTE_ACCESS.md` (Cloudflare, `scripts/install_cloudflared.sh`, «ניהול» → «גישה מרחוק»).
+
 ### Удалённый доступ через Cloudflare Tunnel + Access (Duo) — опционально, по умолчанию выключено (docs/REMOTE_ACCESS.md)
 - **Новый раздел «ניהול» → «גישה מרחוק» (Creator).** В нём:
   - включение функции, адреса прямого входа и туннеля, порт туннеля;

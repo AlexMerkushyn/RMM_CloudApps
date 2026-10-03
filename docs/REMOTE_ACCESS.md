@@ -31,6 +31,8 @@
 
 ## Настройка (один раз)
 
+0. **Сервер (с версии 2.10.0):** выполнить `sudo bash scripts/install_tls_helper.sh`, затем нажать «החל על האתר» в «תעודת SSL». Так nginx получит новый шаблон с удалением заголовков.
+
 1. **Cloudflare Zero Trust → Settings → Authentication → Add new.**
    - Выбрать SAML или OpenID Connect и связать с Duo SSO: в Duo Admin создать приложение «Generic SAML Service Provider» или «Generic OIDC Relying Party».
    - После этого в Cloudflare — Test.
