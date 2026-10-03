@@ -5,13 +5,14 @@
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-    Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, Divider, FormControlLabel, IconButton, MenuItem, Paper, Table,
-    TableBody, TableCell, TableHead, TableRow, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
+    Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider,
+    FormControlLabel, IconButton, MenuItem, Paper, Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, ToggleButton,
+    ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
-import { Delete as DeleteIcon, Description as XlsIcon, PlayArrow as RunIcon, Save as SaveIcon, TableChart as CsvIcon } from '@mui/icons-material';
+import { Delete as DeleteIcon, Description as XlsIcon, PlayArrow as RunIcon, Save as SaveIcon, Schedule as ScheduleIcon, Send as SendIcon, TableChart as CsvIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
-import type { AcrCustomerRow, AcrReport, AcrReportColumn, AcrReportConfig } from '../../types/acronis';
+import type { AcrCustomerRow, AcrReport, AcrReportColumn, AcrReportConfig, AcrSchedule } from '../../types/acronis';
 import { apiErrorText } from '../../utils/passwords';
 import { bytes, dt } from './acrUtil';
 
@@ -22,18 +23,77 @@ const LEVELS: [AcrReportConfig['level'], string, string][] = [
     ['device', 'לפי מכשיר', 'שורה לכל מכשיר מוגן: מצב, תוכניות, גיבוי אחרון/מוצלח/הבא, נפח ונקודות שחזור'],
     ['archive', 'לפי ארכיון', 'שורה לכל שרשרת גיבוי: תוכנית, יעד וכספת, נפח, נקודות, גיבוי ראשון ואחרון'],
     ['customer', 'לפי לקוח', 'שורה לכל לקוח: מכשירים לפי מצב, ללא גיבוי, נפח, שימוש בענן, התראות'],
+    ['usage', 'שימוש ומכסות', 'שורה לכל שירות של כל לקוח/יחידה החודש: שימוש, מכסה ואחוז — לחיוב ולמעקב רישוי'],
 ];
 const PRESETS: { name: string; config: Partial<AcrReportConfig> }[] = [
     { name: 'מכשירים בלי גיבוי מוצלח 2+ ימים', config: { level: 'device', filters: { no_success_days: 2, has_plan: 'yes' }, columns: ['customer', 'device', 'status', 'plans', 'last_backup', 'last_success', 'days_since_success', 'online', 'storage_types'], group_by: 'customer', sort: { by: 'days_since_success', dir: 'desc' } } },
     { name: 'מצב גיבויים מלא לפי לקוח', config: { level: 'device', filters: {}, columns: ['customer', 'unit', 'device', 'type', 'os', 'status', 'plans', 'last_success', 'next_backup', 'archives', 'backups', 'storage_size', 'original_size', 'storage_types'], group_by: 'customer', sort: { by: 'device', dir: 'asc' } } },
     { name: 'נפח גיבוי לפי לקוח', config: { level: 'customer', filters: { no_success_days: 2 }, columns: ['customer', 'devices', 'ok', 'warning', 'error', 'critical', 'stale', 'storage_size', 'cloud_usage', 'archives', 'backups', 'last_backup'], group_by: 'none', sort: { by: 'storage_size', dir: 'desc' } } },
     { name: 'כל הארכיונים לפי נפח', config: { level: 'archive', filters: {}, columns: ['customer', 'device', 'plan', 'storage_type', 'vault', 'size', 'original_size', 'ratio', 'backups', 'first_backup', 'last_backup', 'days_since_backup'], group_by: 'none', sort: { by: 'size', dir: 'desc' } } },
+    { name: 'שימוש ומכסות החודש', config: { level: 'usage', filters: {}, columns: ['customer', 'tenant', 'service', 'value', 'unit', 'quota', 'pct'], group_by: 'customer', sort: { by: 'customer', dir: 'asc' } } },
     { name: 'מכשירים ללא תוכנית הגנה', config: { level: 'device', filters: { has_plan: 'no' }, columns: ['customer', 'unit', 'device', 'type', 'os', 'ip', 'online', 'agent_version'], group_by: 'customer', sort: { by: 'customer', dir: 'asc' } } },
 ];
 
 const empty = (cat?: Catalog): AcrReportConfig => ({
     level: 'device', customers: [], device_types: ['machine', 'vm'], filters: {}, columns: cat?.defaults.device || [], group_by: 'customer', sort: { by: 'customer', dir: 'asc' },
 });
+
+const DAYS = ['שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת', 'ראשון'];   // Python weekday 0 = Monday
+
+const ScheduleDialog: React.FC<{ open: boolean; tpl: Template; title: string; onClose: () => void; onSaved: () => void }> = ({ open, tpl, title, onClose, onSaved }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const init: AcrSchedule = { enabled: true, frequency: 'weekly', weekday: 6, monthday: 1, hour: 7, recipients: '', format: 'xlsx', title, ...(tpl.schedule || {}) };
+    const [s, setS] = useState<AcrSchedule>(init);
+    const [busy, setBusy] = useState(false);
+    const set = (patch: Partial<AcrSchedule>) => setS({ ...s, ...patch });
+    const save = async () => {
+        setBusy(true);
+        try { await api.acrTemplateSchedule(tpl.id, s); enqueueSnackbar('התזמון נשמר', { variant: 'success' }); onSaved(); onClose(); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
+    };
+    const sendNow = async () => {
+        setBusy(true);
+        try { const r = await api.acrTemplateSend(tpl.id, s.recipients); enqueueSnackbar(`הדוח נשלח אל ${r.to.join(', ')}`, { variant: 'success' }); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'השליחה נכשלה'), { variant: 'error', autoHideDuration: 9000 }); } finally { setBusy(false); }
+    };
+    return (
+        <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth key={tpl.id}>
+            <DialogTitle>שליחה מתוזמנת — {tpl.name}</DialogTitle>
+            <DialogContent sx={{ display: 'grid', gap: 2, gridTemplateColumns: '1fr 1fr', pt: '12px !important' }}>
+                <FormControlLabel sx={{ gridColumn: '1 / -1' }} label={s.enabled ? 'פעיל' : 'כבוי'} control={<Switch checked={s.enabled} onChange={e => set({ enabled: e.target.checked })} />} />
+                <TextField select size="small" label="תדירות" value={s.frequency} onChange={e => set({ frequency: e.target.value as AcrSchedule['frequency'] })}>
+                    <MenuItem value="daily">כל יום</MenuItem><MenuItem value="weekly">כל שבוע</MenuItem><MenuItem value="monthly">כל חודש</MenuItem>
+                </TextField>
+                {s.frequency === 'weekly' && (
+                    <TextField select size="small" label="יום" value={s.weekday} onChange={e => set({ weekday: Number(e.target.value) })}>
+                        {[6, 0, 1, 2, 3, 4, 5].map(d => <MenuItem key={d} value={d}>{DAYS[d]}</MenuItem>)}
+                    </TextField>
+                )}
+                {s.frequency === 'monthly' && (
+                    <TextField select size="small" label="יום בחודש" value={s.monthday} onChange={e => set({ monthday: Number(e.target.value) })}>
+                        {Array.from({ length: 28 }, (_, i) => i + 1).map(d => <MenuItem key={d} value={d}>{d}</MenuItem>)}
+                    </TextField>
+                )}
+                {s.frequency === 'daily' && <Box />}
+                <TextField select size="small" label="שעה" value={s.hour} onChange={e => set({ hour: Number(e.target.value) })}>
+                    {Array.from({ length: 24 }, (_, i) => i).map(h => <MenuItem key={h} value={h}>{`${h}:00`}</MenuItem>)}
+                </TextField>
+                <TextField select size="small" label="קובץ" value={s.format} onChange={e => set({ format: e.target.value as AcrSchedule['format'] })}>
+                    <MenuItem value="xlsx">Excel</MenuItem><MenuItem value="csv">CSV</MenuItem>
+                </TextField>
+                <TextField sx={{ gridColumn: '1 / -1' }} size="small" label="נמענים" value={s.recipients} onChange={e => set({ recipients: e.target.value })}
+                    inputProps={{ dir: 'ltr' }} helperText="כמה כתובות מופרדות בפסיק. נשלח דרך שרת הדואר של המערכת (ניהול ← דואר יוצא)" />
+                <TextField sx={{ gridColumn: '1 / -1' }} size="small" label="כותרת הדוח והמייל" value={s.title || ''} onChange={e => set({ title: e.target.value })} />
+            </DialogContent>
+            <DialogActions>
+                <Button startIcon={<SendIcon />} onClick={sendNow} disabled={busy}>שליחה עכשיו</Button>
+                <Box sx={{ flex: 1 }} />
+                <Button onClick={onClose} disabled={busy}>ביטול</Button>
+                <Button variant="contained" onClick={save} disabled={busy}>שמירה</Button>
+            </DialogActions>
+        </Dialog>
+    );
+};
 
 const cell = (v: unknown, c: AcrReportColumn) => {
     if (v === null || v === undefined || v === '') return '—';
@@ -42,6 +102,7 @@ const cell = (v: unknown, c: AcrReportColumn) => {
         case 'dt': return dt(v as string);
         case 'bool': return v ? 'כן' : 'לא';
         case 'pct': return `${v}%`;
+        case 'num': return typeof v === 'number' ? v.toLocaleString() : String(v);
         default: return String(v);
     }
 };
@@ -56,6 +117,7 @@ export const AcrReportsTab: React.FC<{ canSave: boolean }> = ({ canSave }) => {
     const [title, setTitle] = useState('דוח גיבויים — Acronis');
     const [rep, setRep] = useState<AcrReport | null>(null);
     const [busy, setBusy] = useState('');
+    const [schedOpen, setSchedOpen] = useState(false);
 
     useEffect(() => {
         api.acrReportCatalog().then(c => { setCat(c); setCfg(empty(c)); }).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }));
@@ -106,14 +168,14 @@ export const AcrReportsTab: React.FC<{ canSave: boolean }> = ({ canSave }) => {
                 </Box>
                 <Divider sx={{ mb: 2 }} />
                 <Typography variant="subtitle2" gutterBottom>רמת הדוח</Typography>
-                <ToggleButtonGroup exclusive fullWidth size="small" value={cfg.level} onChange={(_, v) => v && setLevel(v)} sx={{ mb: 0.5 }}>
+                <ToggleButtonGroup exclusive fullWidth size="small" value={cfg.level} onChange={(_, v) => v && setLevel(v)} sx={{ mb: 0.5, '& .MuiToggleButton-root': { px: 0.5, fontSize: 12.5 } }}>
                     {LEVELS.map(([v, l]) => <ToggleButton key={v} value={v}>{l}</ToggleButton>)}
                 </ToggleButtonGroup>
                 <Typography variant="caption" color="text.secondary">{LEVELS.find(l => l[0] === cfg.level)?.[2]}</Typography>
 
                 <Autocomplete multiple size="small" sx={{ mt: 2 }} options={customers} getOptionLabel={o => o.name} value={customers.filter(c => cfg.customers.includes(c.uuid))}
                     onChange={(_, v) => set({ customers: v.map(x => x.uuid) })} renderInput={p => <TextField {...p} label="לקוחות" placeholder={cfg.customers.length ? '' : 'כל הלקוחות'} />} />
-                {cfg.level !== 'archive' && (
+                {cfg.level !== 'archive' && cfg.level !== 'usage' && (
                     <Box sx={{ mt: 1 }}>
                         {([['machine', 'מחשבים/שרתים'], ['vm', 'מכונות וירטואליות'], ['mssql', 'SQL'], ['other', 'אחר']] as const).map(([k, l]) => (
                             <FormControlLabel key={k} label={l} control={<Checkbox size="small" checked={cfg.device_types.includes(k)}
@@ -122,6 +184,9 @@ export const AcrReportsTab: React.FC<{ canSave: boolean }> = ({ canSave }) => {
                     </Box>
                 )}
                 <Typography variant="subtitle2" sx={{ mt: 1.5 }} gutterBottom>סינון</Typography>
+                {cfg.level === 'usage' ? (
+                    <TextField fullWidth size="small" label="חיפוש (לקוח / שירות)" value={cfg.filters.q || ''} onChange={e => setF({ q: e.target.value })} />
+                ) : (
                 <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: '1fr 1fr' }}>
                     {cfg.level !== 'archive' && (
                         <Autocomplete multiple size="small" sx={{ gridColumn: '1 / -1' }} options={statuses.map(s => s[0])} getOptionLabel={k => cat.statuses[k] || k}
@@ -152,6 +217,7 @@ export const AcrReportsTab: React.FC<{ canSave: boolean }> = ({ canSave }) => {
                     </>}
                     <TextField size="small" label="חיפוש חופשי" value={cfg.filters.q || ''} onChange={e => setF({ q: e.target.value })} />
                 </Box>
+                )}
                 <Typography variant="subtitle2" sx={{ mt: 2 }} gutterBottom>עמודות ({cfg.columns.length})</Typography>
                 <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
                     {cols.map(c => {
@@ -179,7 +245,17 @@ export const AcrReportsTab: React.FC<{ canSave: boolean }> = ({ canSave }) => {
                     <Button variant="outlined" startIcon={busy === 'csv' ? <CircularProgress size={14} /> : <CsvIcon />} onClick={() => exp('csv')} disabled={!!busy}>CSV</Button>
                     {canSave && <Button startIcon={<SaveIcon />} onClick={() => save(!tpl)}>{tpl ? 'עדכון תבנית' : 'שמירה כתבנית'}</Button>}
                     {canSave && tpl && <Button onClick={() => save(true)}>שמירה בשם…</Button>}
+                    {canSave && tpl && <Button startIcon={<ScheduleIcon />} onClick={() => setSchedOpen(true)}>תזמון שליחה</Button>}
                 </Box>
+                {tpl?.schedule?.enabled && (
+                    <Alert severity="info" icon={<ScheduleIcon />} sx={{ mt: 1.5 }}>
+                        נשלח {({ daily: 'כל יום', weekly: `כל יום ${DAYS[tpl.schedule.weekday]}`, monthly: `ב-${tpl.schedule.monthday} בכל חודש` } as Record<string, string>)[tpl.schedule.frequency]} ב-{tpl.schedule.hour}:00
+                        אל {tpl.schedule.recipients}. הבא: {dt(tpl.next_run)}
+                        {tpl.schedule.last_sent_at && <> · אחרון: {dt(tpl.schedule.last_sent_at)} ({tpl.schedule.last_status === 'ok' ? 'נשלח' : `שגיאה: ${tpl.schedule.last_error}`})</>}
+                    </Alert>
+                )}
+                {tpl && <ScheduleDialog open={schedOpen} tpl={tpl} title={title} onClose={() => setSchedOpen(false)}
+                    onSaved={async () => { const list = await api.acrTemplates(); setTemplates(list); setTpl(list.find(t => t.id === tpl.id) || null); }} />}
             </Paper>
 
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, minHeight: 400, overflow: 'hidden' }}>

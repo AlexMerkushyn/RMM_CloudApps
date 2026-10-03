@@ -22,8 +22,10 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
     const shot = async n => SHOTS && page.screenshot({ path: `${SHOTS}/acronis-${n}.png` });
     try {
         await page.goto(`${BASE}/acronis`);
-        await page.getByText('מצב ההגנה').waitFor({ timeout: 30000 });
+        await page.getByText('מצב ההגנה', { exact: false }).first().waitFor({ timeout: 30000 });
         check('overview: KPIs and status bar', await page.getByText('לקוחות עם בעיות').count() === 1);
+        await page.getByText('התראות ביום').waitFor({ timeout: 20000 });
+        check('overview: trend charts', await page.locator('svg[role="img"]').count() >= 4);
         await shot('overview');
         await page.goto(`${BASE}/acronis/customers`);
         await page.locator('.MuiDataGrid-row[data-id]').first().waitFor();
@@ -58,6 +60,17 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByRole('button', { name: 'Excel' }).click();
         check('report: Excel export', (await (await dl).suggestedFilename()).endsWith('.xlsx'));
         await shot('report');
+        await page.getByText('שימוש ומכסות החודש').click();
+        await page.getByTestId('acr-run').click();
+        await page.getByText('יחידת מידה').first().waitFor({ timeout: 20000 });
+        check('report: usage level', true);
+        // portal company tab (only opened — linking is not changed here)
+        const companies = await page.evaluate(async t => (await (await fetch('/api/companies/', { headers: { Authorization: `Bearer ${t}` } })).json()), TOKEN);
+        if (companies.length) {
+            await page.goto(`${BASE}/portfolio/${companies[0].id}/acronis`);
+            await page.getByText(/לא משויכת ללקוח ב-Acronis|מכשירים/).first().waitFor({ timeout: 20000 });
+            check('portfolio: Acronis tab', true);
+        }
         await page.goto(`${BASE}/acronis/settings`);
         await page.getByTestId('acr-sync').waitFor();
         await page.getByTestId('acr-sync').locator('tbody tr').first().waitFor({ timeout: 15000 });

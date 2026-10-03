@@ -43,7 +43,7 @@ serviceSupport/
 │   │   ├── celery_app.py       Celery + ЕДИНСТВЕННОЕ место beat_schedule (см. §8)
 │   │   ├── services/domain_intel/  движок проверки доменов (DNS, WHOIS/RDAP, TLS, почта, NS, IP, интеграции)
 │   │   └── worker.py           Celery-задача check_all_domains_periodic
-│   ├── alembic/versions/       59 миграций, одна линейная цепочка, head = b7c9d1e3f5a7
+│   ├── alembic/versions/       60 миграций, одна линейная цепочка, head = c8d0e2f4a6b8
 │   ├── tests/                  2 файла, фактически smoke-тесты
 │   ├── scripts/ + *.py в корне  разовые debug- и seed-скрипты (мусор, см. §11)
 │   └── data/{uploads,backups,exports}
@@ -79,7 +79,7 @@ serviceSupport/
   - `proxy_read_timeout` и `proxy_send_timeout` — 300 с, потому что импорт с OCR или LibreOffice бывает долгим.
   - Резервная копия прежнего конфига: `/etc/nginx/servicedesk.bak-20260926`.
 - PostgreSQL `127.0.0.1:5432` и Redis `127.0.0.1:6379`. TimescaleDB больше не нужен: старая миграция RMM создаёт hypertable, только если расширение установлено.
-- Состояние БД: `alembic current` = `b7c9d1e3f5a7 (head)`.
+- Состояние БД: `alembic current` = `c8d0e2f4a6b8 (head)`.
 - LibreOffice (`/usr/bin/soffice`) и Tesseract 5.3 с `heb`/`eng` установлены, так что импорт `.doc/.odt/.rtf/.xls` и OCR на этой машине работают.
 - `sudo` требует пароль. Владелец разрешил агенту перезапуски и нужные системные действия, если даст пароль в сессии; пароль нигде не сохраняется. Для проверок агент может поднять второй uvicorn на `:8010` из того же кода.
 
@@ -791,6 +791,11 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - Celery (`acronis_tick`) читает Acronis в `acr_*`: тенанты, устройства и статусы, агенты, хранилища и архивы по клиентам, usages, алерты;
   - UI `/acronis`: обзор, клиенты с переключателем и страницей клиента, устройства с карточкой и живыми точками восстановления, алерты;
   - конструктор отчётов по бэкапам (устройство / архив / клиент, Excel / CSV, шаблоны). Подробно — `docs/acronis/README.md`.
+- **Этап 3:**
+  - тренды: снимки `acr_daily` и SVG-графики;
+  - отчёт «потребление и квоты»;
+  - рассылка отчётов по расписанию через системный SMTP;
+  - связь клиента Acronis с компанией портала и вкладка Acronis в «תיק לקוח» (`/portfolio/:id/acronis`).
 - Права `acronis.view`, `acronis.reports`, `acronis.settings`; флаг модуля `acronis`. Справочник API — `docs/acronis/API.md`.
 
 ## 6. Frontend
@@ -810,7 +815,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/companies/:id/form` | FormBuilderPage | RequireAuth |
 | `/companies/:id/employees` | EmployeesPage (с 2026-10-01 сама загружает компанию по id) | RequireAuth |
 | `/users` | UsersPage + RbacManagementModal + AuditLogModal | RequireAuth |
-| `/portfolio[/:id/{home,employees,kb,topology,diagram}]` | PortfolioPage (сайдбар-дерево компаний, вкладки) | RequireAuth, гейтинг вкладок внутри |
+| `/portfolio[/:id/{home,employees,kb,topology,diagram,acronis}]` | PortfolioPage (сайдбар-дерево компаний, вкладки) | RequireAuth, гейтинг вкладок внутри |
 | `/domains` | DomainsPage (список) | RequireAuth |
 | `/domains/:id` | DomainDetailPage (отчёт по домену, вкладки) | RequireAuth |
 | `/feedback` | FeedbackPage (отчёты и предложения) | RequireAuth superuser |
@@ -946,7 +951,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `b7c9d1e3f5a7` (Acronis: локальная копия `acr_*`, 2026-10-03). Аномалии:
+**Миграции:** одна линейная цепочка, head `c8d0e2f4a6b8` (Acronis: `acr_daily`, `acr_company_links`, расписание отчётов, 2026-10-03). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;

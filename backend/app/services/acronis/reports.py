@@ -55,7 +55,29 @@ COLUMNS: dict[str, dict[str, tuple[str, str]]] = {
         "alerts_7d": ("התראות 7 ימים", "int"), "critical_alerts_7d": ("התראות קריטיות 7 ימים", "int"),
     },
 }
+COLUMNS["usage"] = {
+    "customer": ("לקוח", "text"), "tenant": ("יחידה / לקוח", "text"), "service": ("שירות", "text"), "edition": ("מהדורה", "text"),
+    "value": ("שימוש", "num"), "unit": ("יחידת מידה", "text"), "quota": ("מכסה", "num"), "pct": ("% מהמכסה", "pct"),
+    "month": ("חודש", "text"), "usage_name": ("מזהה שירות", "text"),
+}
+USAGE_HE = {"storage": "אחסון בענן", "workstations": "תחנות עבודה", "servers": "שרתים", "vms": "מכונות וירטואליות", "mailboxes": "תיבות דואר",
+            "local_storage": "אחסון מקומי", "c2c_storage": "אחסון M365/Google", "mobiles": "מכשירים ניידים", "websites": "אתרים", "nas": "NAS",
+            "m365_mailboxes": "תיבות M365", "m365_seats": "משתמשי M365", "m365_sharepoint_sites": "אתרי SharePoint", "m365_teams": "Teams",
+            "gworkspace_seats": "משתמשי Google", "adv_security": "Advanced Security", "adv_backup": "Advanced Backup", "hosted_exchange": "Hosted Exchange",
+            "immutable_storage": "אחסון בלתי ניתן לשינוי", "storage_total": "אחסון כולל", "total_storage": "סה\"כ אחסון",
+            "total_protected_workloads": "סה\"כ עומסים מוגנים", "workstation_storage": "אחסון תחנות עבודה", "fc_seats": "משתמשי File Sync",
+            "vm_storage": "אחסון מכונות וירטואליות", "pack_adv_email_security_mailboxes": "Advanced Email Security (תיבות)",
+            "server_storage": "אחסון שרתים", "protected_mailbox_storage": "אחסון תיבות מוגנות", "mailbox_storage": "אחסון תיבות דואר",
+            "m365_seats_shared": "משתמשי M365 משותפים", "unprotected_mailbox_storage": "אחסון תיבות לא מוגנות",
+            "protected_one_drive_storage": "אחסון OneDrive מוגן", "onedrive_storage": "אחסון OneDrive", "bdr_vms_g1": "BDR מכונות וירטואליות",
+            "bdr_workstations_g1": "BDR תחנות עבודה", "pack_adv_security": "Advanced Security", "google_team_drive_storage": "אחסון Google Shared Drives",
+            "dr_storage": "אחסון Disaster Recovery", "dr_cloud_servers": "שרתי Disaster Recovery בענן", "adv_security_without_edr": "Advanced Security ללא EDR",
+            "o365_teams": "Microsoft Teams", "adv_security_edr_workloads": "Advanced Security + EDR", "protected_o365_teams_storage": "אחסון Teams מוגן",
+            "assigned_compute_points": "נקודות מחשוב (DR)", "o365_teams_storage": "אחסון Teams",
+            "cti.a.p.lic.usage.v1.0~a.security.m365.v1.0": "אבטחת M365", "cti.a.p.lic.usage.v1.0~wizer.sat.seats.v1.0": "הדרכת מודעות אבטחה (Wizer)"}
+UNIT_HE = {"bytes": "GB", "quantity": "יח׳", "seconds": "שניות"}
 DEFAULT_COLUMNS = {
+    "usage": ["customer", "tenant", "service", "value", "unit", "quota", "pct"],
     "device": ["customer", "device", "type", "status", "plans", "last_success", "days_since_success", "next_backup", "storage_size", "backups", "online"],
     "archive": ["customer", "device", "plan", "storage_type", "size", "backups", "last_backup", "days_since_backup"],
     "customer": ["customer", "devices", "ok", "warning", "error", "critical", "stale", "storage_size", "last_backup", "alerts_7d"],
@@ -90,7 +112,8 @@ async def load(db: AsyncSession) -> dict:
                                .where(AcrAlert.updated_at >= since))).all()
     usage = dict((await db.execute(select(AcrUsage.tenant_uuid, func.sum(AcrUsage.value))
                                    .where(AcrUsage.usage_name == "storage").group_by(AcrUsage.tenant_uuid))).all())
-    return {"tenants": tenants, "devices": devices, "archives": archives, "vaults": vaults, "alerts": alerts, "usage": usage}
+    usages = (await db.execute(select(AcrUsage))).scalars().all()
+    return {"tenants": tenants, "devices": devices, "archives": archives, "vaults": vaults, "alerts": alerts, "usage": usage, "usages": usages}
 
 
 def _match_text(value: Optional[str], needle: str) -> bool:
@@ -173,7 +196,23 @@ def build(data: dict, cfg: dict) -> dict:
         return True
 
     rows: list[dict] = []
-    if level == "device":
+    if level == "usage":
+        for u in data.get("usages") or []:
+            t = tenants.get(u.tenant_uuid)
+            cust = (t.customer_uuid if t is not None and getattr(t, "customer_uuid", None) else u.tenant_uuid)
+            if customers and cust not in customers:
+                continue
+            label = USAGE_HE.get(u.usage_name or "", u.usage_name or u.name)
+            if f.get("q") and not (_match_text(label, f["q"]) or _match_text(cust_name(cust), f["q"])):
+                continue
+            is_bytes = (u.unit or "") == "bytes"
+            rows.append({"_customer_uuid": cust, "customer": cust_name(cust), "tenant": t.name if t else u.tenant_uuid, "service": label,
+                         "edition": u.edition, "value": round(u.value / GB, 2) if is_bytes and u.value is not None else u.value,
+                         "quota": round(u.quota / GB, 2) if is_bytes and u.quota is not None else u.quota,
+                         "pct": round(100 * u.value / u.quota, 1) if u.quota and u.value is not None else None,
+                         "month": u.range_start.strftime("%m/%Y") if u.range_start else None, "unit": UNIT_HE.get(u.unit or "", u.unit),
+                         "usage_name": u.usage_name})
+    elif level == "device":
         for d in data["devices"]:
             if not dev_ok(d):
                 continue
@@ -271,7 +310,7 @@ def _fmt(value: Any, kind: str) -> Any:
         return "כן" if value else "לא"
     if kind == "bytes":
         return round(value / GB, 2)
-    return value
+    return value     # num / int / days / pct / text
 
 
 def to_csv(report: dict) -> bytes:

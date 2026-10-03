@@ -64,12 +64,14 @@ def _int(v) -> Optional[int]:
         return None
 
 
-async def _pages(client: AcronisClient, path: str, params: dict, tenant_id: Optional[str] = None, max_items: int = 100000) -> list:
+async def _pages(client: AcronisClient, path: str, params: dict, tenant_id: Optional[str] = None, max_items: int = 100000,
+                 cursor_only: bool = False) -> list:
+    """All pages. cursor_only: the next pages send only after (+limit) — Task Manager refuses filters next to a cursor."""
     items, after = [], None
     while True:
         p = dict(params)
         if after:
-            p["after"] = after
+            p = {"after": after, "limit": params.get("limit", 100)} if cursor_only else {**p, "after": after}
         d = await client.get(path, params=p, tenant_id=tenant_id) or {}
         batch = d.get("items") or []
         items += batch
@@ -89,6 +91,14 @@ class Sync:
 
     def note(self, text: str):
         self.lines.append(f"{datetime.now(timezone.utc).strftime('%H:%M:%S')} {text}")
+
+    async def snapshot(self):
+        from app.models.acronis import AcronisSettings
+        settings_row = await self.db.get(AcronisSettings, 1)
+        opts = (settings_row.options or {}) if settings_row else {}
+        n = await take_snapshot(self.db, int(opts.get("stale_days") or 2))
+        self.counts["snapshot_rows"] = n
+        self.note(f"snapshot: {n} rows for today")
 
     def fail(self, step: str, err: Exception):
         self.errors.append({"step": step, "error": str(err)[:500]})
@@ -354,7 +364,56 @@ class Sync:
         self.note(f"alerts: {len(rows)} new/updated since {since:%Y-%m-%d %H:%M}")
 
 
-FULL = ("tenants", "usages", "devices", "storage", "alerts")
+FULL = ("tenants", "usages", "devices", "storage", "alerts", "snapshot")
+
+
+async def take_snapshot(db: AsyncSession, stale_days: int = 2) -> int:
+    """Today's row in acr_daily for the account ("") and each customer: device states, stale, offline, storage, backups."""
+    from zoneinfo import ZoneInfo
+    from app.models.acronis import AcrDaily
+    from app.services.acronis.reports import device_kind
+    now = datetime.now(timezone.utc)
+    day = datetime.now(ZoneInfo("Asia/Jerusalem")).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    rows: dict = {}
+
+    def row(key):
+        return rows.setdefault(key, {"day": day, "customer_uuid": key, "devices": 0, "ok": 0, "warning": 0, "error": 0, "critical": 0,
+                                     "no_plan": 0, "stale": 0, "offline": 0, "storage": 0, "backups": 0})
+    for d in (await db.execute(select(AcrDevice))).scalars():
+        if device_kind(d.type) not in ("machine", "vm"):
+            continue
+        for key in ("", d.customer_uuid or None):
+            if key is None:
+                continue
+            r = row(key)
+            r["devices"] += 1
+            st = d.status
+            if st in ("idle", "ok", "running", "scheduled"):
+                r["ok"] += 1
+            elif st in ("warning", "error", "critical"):
+                r[st] += 1
+            elif st == "no_policies_applied" or not d.plan_names:
+                r["no_plan"] += 1
+            if d.plan_names and (not d.last_success or (now - d.last_success).days >= stale_days):
+                r["stale"] += 1
+            if d.online is False:
+                r["offline"] += 1
+    for cust, size, count in (await db.execute(select(AcrArchive.customer_uuid, func.sum(AcrArchive.size), func.sum(AcrArchive.backup_count))
+                                               .group_by(AcrArchive.customer_uuid))).all():
+        for key in ("", cust):
+            if key is None:
+                continue
+            r = row(key)
+            r["storage"] += int(size or 0)
+            r["backups"] += int(count or 0)
+    values = list(rows.values())
+    for i in range(0, len(values), 500):
+        stmt = insert(AcrDaily).values(values[i:i + 500])
+        await db.execute(stmt.on_conflict_do_update(index_elements=["day", "customer_uuid"], set_={
+            c: getattr(stmt.excluded, c) for c in ("devices", "ok", "warning", "error", "critical", "no_plan", "stale", "offline", "storage", "backups")}
+            | {"taken_at": func.now()}))
+    await db.commit()
+    return len(values)
 
 
 async def run(db: AsyncSession, client: AcronisClient, root_uuid: str, trigger: str, parts: Optional[tuple] = None) -> AcrSyncRun:

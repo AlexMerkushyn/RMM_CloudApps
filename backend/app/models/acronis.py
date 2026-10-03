@@ -193,5 +193,37 @@ class AcrReportTemplate(Base):
     name = Column(String(200), nullable=False)
     kind = Column(String(40), nullable=False, default="backups")
     config = Column(JSONB, nullable=False)
+    # {"enabled", "frequency": daily|weekly|monthly, "weekday": 0-6, "monthday": 1-28, "hour": 0-23, "recipients", "format": xlsx|csv,
+    #  "title", "last_sent_at", "last_status", "last_error"} — sent by acronis_tick through the system SMTP
+    schedule = Column(JSONB, nullable=True)
     created_by = Column(String(255), nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class AcrDaily(Base):
+    """One snapshot per day after the full sync (customer_uuid "" = the whole account) — trends."""
+    __tablename__ = "acr_daily"
+
+    day = Column(DateTime(timezone=False), primary_key=True)        # date at 00:00 (Israel)
+    customer_uuid = Column(String(64), primary_key=True, default="")
+    devices = Column(Integer, nullable=False, default=0)
+    ok = Column(Integer, nullable=False, default=0)
+    warning = Column(Integer, nullable=False, default=0)
+    error = Column(Integer, nullable=False, default=0)
+    critical = Column(Integer, nullable=False, default=0)
+    no_plan = Column(Integer, nullable=False, default=0)
+    stale = Column(Integer, nullable=False, default=0)
+    offline = Column(Integer, nullable=False, default=0)
+    storage = Column(BigInteger, nullable=False, default=0)
+    backups = Column(Integer, nullable=False, default=0)
+    taken_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class AcrCompanyLink(Base):
+    """A portal company ↔ an Acronis customer (shown in «תיק לקוח»)."""
+    __tablename__ = "acr_company_links"
+
+    company_id = Column(String(64), primary_key=True)
+    tenant_uuid = Column(String(64), nullable=False, index=True)
+    linked_by = Column(String(255), nullable=True)
+    linked_at = Column(DateTime(timezone=True), server_default=func.now())

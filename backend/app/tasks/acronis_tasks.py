@@ -62,9 +62,31 @@ def _locked(fn):
         r.delete(LOCK)
 
 
+async def _mail():
+    from app.core.permissions import module_enabled
+    from app.db.session import AsyncSessionLocal
+    from app.dependencies import get_module_settings
+    from app.services.acronis.mailing import run_due
+    async with AsyncSessionLocal() as db:
+        if not module_enabled(await get_module_settings(db), "acronis"):
+            return 0
+        return await run_due(db)
+
+
 @celery_app.task(name="acronis_tick")
 def acronis_tick():
-    return _locked(lambda: run_async(_sync("schedule", False)))
+    result = _locked(lambda: run_async(_sync("schedule", False)))
+    r = _redis()
+    if not r.set("acronis:mail", "1", nx=True, ex=600):     # one sender at a time — never the same report twice
+        return f"{result}; reports: busy"
+    try:
+        sent = run_async(_mail())      # scheduled e-mail reports (independent of the sync lock)
+    except Exception:
+        log.exception("acronis scheduled reports")
+        sent = "error"
+    finally:
+        r.delete("acronis:mail")
+    return f"{result}; reports sent: {sent}"
 
 
 @celery_app.task(name="acronis_sync_now")

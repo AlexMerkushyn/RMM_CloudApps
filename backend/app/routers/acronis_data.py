@@ -15,7 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
 from app.dependencies import check_permission
-from app.models.acronis import AcrAlert, AcrArchive, AcrDevice, AcrReportTemplate, AcrSyncRun, AcrTenant, AcrUsage, AcrVault
+from app.models.acronis import (AcrAlert, AcrArchive, AcrCompanyLink, AcrDaily, AcrDevice, AcrReportTemplate, AcrSyncRun, AcrTenant,
+                                AcrUsage, AcrVault)
 from app.models.user import User
 from app.services.acronis import reports
 from app.services.acronis.client import AcronisError
@@ -344,7 +345,10 @@ class TemplateIn(BaseModel):
 @router.get("/reports/templates")
 async def templates(db: AsyncSession = Depends(get_db), _u: User = Depends(reports_read)):
     rows = (await db.execute(select(AcrReportTemplate).order_by(AcrReportTemplate.name))).scalars().all()
-    return [{"id": r.id, "name": r.name, "config": r.config, "created_by": r.created_by, "updated_at": iso(r.updated_at)} for r in rows]
+    from app.services.acronis.mailing import next_run
+    now = datetime.now(timezone.utc)
+    return [{"id": r.id, "name": r.name, "config": r.config, "created_by": r.created_by, "updated_at": iso(r.updated_at),
+             "schedule": r.schedule, "next_run": iso(next_run(r.schedule or {}, now))} for r in rows]
 
 
 @router.post("/reports/templates")
@@ -372,3 +376,128 @@ async def template_delete(tid: int, db: AsyncSession = Depends(get_db), _u: User
         await db.delete(r)
         await db.commit()
     return {"ok": True}
+
+
+
+class ScheduleIn(BaseModel):
+    enabled: bool = False
+    frequency: str = Field("weekly", pattern="^(daily|weekly|monthly)$")
+    weekday: int = Field(6, ge=0, le=6)          # Python weekday: 0 = Monday … 6 = Sunday
+    monthday: int = Field(1, ge=1, le=28)
+    hour: int = Field(7, ge=0, le=23)
+    recipients: str = Field("", max_length=2000)
+    format: str = Field("xlsx", pattern="^(xlsx|csv)$")
+    title: Optional[str] = Field(None, max_length=200)
+
+
+@router.put("/reports/templates/{tid}/schedule")
+async def template_schedule(tid: int, body: ScheduleIn, db: AsyncSession = Depends(get_db), _u: User = Depends(reports_write)):
+    import re
+    from app.services.system_mail import split_recipients
+    r = await db.get(AcrReportTemplate, tid)
+    if not r:
+        raise HTTPException(status_code=404, detail="התבנית לא נמצאה")
+    bad = [x for x in split_recipients(body.recipients) if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", x)]
+    if bad:
+        raise HTTPException(status_code=422, detail=f"כתובת לא תקינה: {', '.join(bad)}")
+    if body.enabled and not split_recipients(body.recipients):
+        raise HTTPException(status_code=422, detail="לשליחה מתוזמנת צריך לפחות נמען אחד")
+    keep = {k: v for k, v in (r.schedule or {}).items() if k.startswith("last_")}
+    r.schedule = {**body.model_dump(), **keep}
+    await db.commit()
+    return {"ok": True}
+
+
+class SendNowIn(BaseModel):
+    to: Optional[str] = Field(None, max_length=2000)
+
+
+@router.post("/reports/templates/{tid}/send")
+async def template_send(tid: int, body: SendNowIn, db: AsyncSession = Depends(get_db), user: User = Depends(reports_write)):
+    from app.services.acronis.mailing import send
+    from app.services.system_mail import split_recipients
+    r = await db.get(AcrReportTemplate, tid)
+    if not r:
+        raise HTTPException(status_code=404, detail="התבנית לא נמצאה")
+    to = split_recipients(body.to) or split_recipients((r.schedule or {}).get("recipients")) or ([user.email] if user.email else [])
+    ok, err = await send(db, r, to)
+    if not ok:
+        raise HTTPException(status_code=400, detail=f"השליחה נכשלה: {err}")
+    return {"ok": True, "to": to}
+
+
+# ---------- trends ----------
+
+@router.get("/trends")
+async def trends(customer: Optional[str] = None, days: int = Query(30, ge=7, le=365), db: AsyncSession = Depends(get_db),
+                 _u: User = Depends(view)):
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    snaps = (await db.execute(select(AcrDaily).where(AcrDaily.customer_uuid == (customer or ""), AcrDaily.day >= since.replace(tzinfo=None))
+                              .order_by(AcrDaily.day))).scalars().all()
+    from sqlalchemy import cast, Date
+    alert_rows = (await db.execute(
+        select(cast(AcrAlert.created_at, Date).label("d"), AcrAlert.severity, func.count())
+        .where(AcrAlert.created_at >= since, *([AcrAlert.customer_uuid == customer] if customer else []))
+        .group_by("d", AcrAlert.severity).order_by("d"))).all()
+    alerts: dict = {}
+    for d, sev, n in alert_rows:
+        a = alerts.setdefault(d.isoformat(), {"day": d.isoformat(), "critical": 0, "warning": 0, "information": 0})
+        key = "critical" if sev in ("critical", "error") else "warning" if sev == "warning" else "information"
+        a[key] += n
+    return {"status": [{"day": s.day.date().isoformat(), "devices": s.devices, "ok": s.ok, "warning": s.warning, "error": s.error,
+                        "critical": s.critical, "no_plan": s.no_plan, "stale": s.stale, "offline": s.offline, "storage": s.storage,
+                        "backups": s.backups} for s in snaps],
+            "alerts": list(alerts.values())}
+
+
+# ---------- portal company ↔ Acronis customer ----------
+
+class LinkIn(BaseModel):
+    company_id: str = Field(..., max_length=64)
+    tenant_uuid: Optional[str] = Field(None, max_length=64)      # None = unlink
+
+
+@router.get("/links")
+async def links(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    from app.models.company import Company
+    from sqlalchemy import cast
+    from sqlalchemy.dialects.postgresql import UUID as PGUUID
+    rows = (await db.execute(select(AcrCompanyLink, Company.name, AcrTenant.name).join(Company, Company.id == cast(AcrCompanyLink.company_id, PGUUID(as_uuid=True)))
+                             .outerjoin(AcrTenant, AcrTenant.uuid == AcrCompanyLink.tenant_uuid))).all()
+    return [{"company_id": l.company_id, "company": cname, "tenant_uuid": l.tenant_uuid, "tenant": tname, "linked_by": l.linked_by} for l, cname, tname in rows]
+
+
+@router.put("/links")
+async def set_link(body: LinkIn, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    import uuid as _uuid
+    from app.models.company import Company
+    try:
+        company = await db.get(Company, _uuid.UUID(body.company_id))
+    except ValueError:
+        company = None
+    if not company:
+        raise HTTPException(status_code=404, detail="החברה לא נמצאה")
+    existing = await db.get(AcrCompanyLink, body.company_id)
+    if not body.tenant_uuid:
+        if existing:
+            await db.delete(existing)
+            await db.commit()
+        return {"ok": True}
+    t = await db.get(AcrTenant, body.tenant_uuid)
+    if not t or t.kind != "customer":
+        raise HTTPException(status_code=422, detail="יש לבחור לקוח של Acronis")
+    if existing:
+        existing.tenant_uuid, existing.linked_by = body.tenant_uuid, user.username
+    else:
+        db.add(AcrCompanyLink(company_id=body.company_id, tenant_uuid=body.tenant_uuid, linked_by=user.username))
+    await db.commit()
+    return {"ok": True}
+
+
+@router.get("/links/company/{company_id}")
+async def link_of_company(company_id: str, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    link = await db.get(AcrCompanyLink, company_id)
+    if not link:
+        return {"linked": False}
+    t = await db.get(AcrTenant, link.tenant_uuid)
+    return {"linked": True, "tenant_uuid": link.tenant_uuid, "tenant": t.name if t else None}

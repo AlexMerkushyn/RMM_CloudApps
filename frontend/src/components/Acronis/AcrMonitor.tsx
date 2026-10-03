@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { DataGrid, type GridColDef } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
 import {
-    Alert, Box, Card, CardActionArea, CardContent, Chip, CircularProgress, InputAdornment, LinearProgress, Paper, Tab, Table, TableBody,
+    Alert, Autocomplete, Box, Button, Card, CardActionArea, CardContent, Chip, CircularProgress, InputAdornment, LinearProgress, Paper, Tab, Table, TableBody,
     TableCell, TableHead, TableRow, Tabs, TextField, Typography,
 } from '@mui/material';
 import { Search as SearchIcon } from '@mui/icons-material';
@@ -12,6 +12,11 @@ import { api } from '../../api/client';
 import type { AcrCustomer, AcrCustomerRow, AcrOverview } from '../../types/acronis';
 import { apiErrorText } from '../../utils/passwords';
 import { AlertsFeed, ArchivesTable, DevicesTable } from './AcrTables';
+import { AcrTrends } from './AcrTrends';
+import { useAuth } from '../../contexts/AuthContext';
+import { checkPermission } from '../PermissionGuard';
+import { useSnackbar } from 'notistack';
+import type { Company } from '../../api/client';
 import { DeviceDrawer } from './DeviceDrawer';
 import { CustomerSwitcher, StatusChip } from './acrCommon';
 import { STATUS, ago, bytes, dt, rememberCustomer } from './acrUtil';
@@ -112,6 +117,8 @@ export const AcrOverviewTab: React.FC = () => {
                     ))}
                 </Paper>
             </Box>
+            <Typography variant="h6" fontWeight={700} sx={{ mt: 3, mb: 1 }}>מגמות</Typography>
+            <AcrTrends />
             <DeviceDrawer id={open} onClose={() => setOpen(null)} />
         </Box>
     );
@@ -164,12 +171,49 @@ export const AcrCustomersTab: React.FC<{ uid?: string }> = ({ uid }) => {
     );
 };
 
+/** Which portal company this Acronis customer is (its «תיק לקוח» then shows an Acronis tab). */
+const CompanyLink: React.FC<{ uid: string }> = ({ uid }) => {
+    const { user } = useAuth();
+    const { enqueueSnackbar } = useSnackbar();
+    const canWrite = checkPermission(user, 'acronis.settings', 'write');
+    const [companies, setCompanies] = useState<Company[]>([]);
+    const [linked, setLinked] = useState<string | null>(null);
+    const [busy, setBusy] = useState(false);
+    const load = () => api.acrLinks().then(ls => setLinked(ls.find(l => l.tenant_uuid === uid)?.company_id || null)).catch(() => undefined);
+    useEffect(() => {
+        load();
+        api.getCompanies().then(setCompanies).catch(() => undefined);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [uid]);
+    const current = companies.find(c => c.id === linked) || null;
+    const save = async (companyId: string | null) => {
+        setBusy(true);
+        try {
+            if (linked && linked !== companyId) await api.acrSetLink(linked, null);
+            if (companyId) await api.acrSetLink(companyId, uid);
+            setLinked(companyId);
+            enqueueSnackbar(companyId ? 'השיוך נשמר — בתיק הלקוח תופיע לשונית Acronis' : 'השיוך הוסר', { variant: 'success' });
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
+    };
+    return (
+        <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mb: 2, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }} data-testid="acr-link">
+            <Typography fontWeight={700}>חברה בפורטל:</Typography>
+            {canWrite ? (
+                <Autocomplete size="small" sx={{ width: 320 }} options={companies} value={current} getOptionLabel={c => c.name} disabled={busy}
+                    onChange={(_, v) => save(v ? v.id : null)} renderInput={p => <TextField {...p} placeholder="בחירת חברה…" />} />
+            ) : <Typography>{current ? current.name : 'לא משויך'}</Typography>}
+            {current && <Button size="small" href={`/portfolio/${current.id}/acronis`}>לתיק הלקוח</Button>}
+            <Typography variant="caption" color="text.secondary">השיוך נשמר בפורטל בלבד; ב-Acronis לא משתנה דבר.</Typography>
+        </Paper>
+    );
+};
+
 const USAGE_LABEL: Record<string, string> = {
     storage: 'אחסון בענן', workstations: 'תחנות עבודה', servers: 'שרתים', vms: 'מכונות וירטואליות', mailboxes: 'תיבות דואר',
     local_storage: 'אחסון מקומי', c2c_storage: 'אחסון M365/Google', mobiles: 'מכשירים ניידים', websites: 'אתרים', nas: 'NAS',
 };
 
-const CustomerView: React.FC<{ uid: string; row?: AcrCustomerRow }> = ({ uid, row }) => {
+export const CustomerView: React.FC<{ uid: string; row?: AcrCustomerRow; embedded?: boolean }> = ({ uid, row, embedded = false }) => {
     const [c, setC] = useState<AcrCustomer | null>(null);
     const [tab, setTab] = useState(0);
     useEffect(() => { api.acrCustomer(uid).then(setC).catch(() => undefined); }, [uid]);
@@ -192,7 +236,7 @@ const CustomerView: React.FC<{ uid: string; row?: AcrCustomerRow }> = ({ uid, ro
                 <Kpi label="התראות 7 ימים" value={row?.alerts_7d ?? 0} />
             </Box>
             <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: 1, borderColor: 'divider', mb: 2 }} variant="scrollable">
-                <Tab label="מכשירים" /><Tab label="גיבויים" /><Tab label="כספות ושימוש" /><Tab label="התראות" /><Tab label="פרטים" />
+                <Tab label="מכשירים" /><Tab label="גיבויים" /><Tab label="כספות ושימוש" /><Tab label="התראות" /><Tab label="מגמות" /><Tab label="פרטים" />
             </Tabs>
             {tab === 0 && <DevicesTable customer={uid} showCustomer={false} height="calc(100vh - 470px)" />}
             {tab === 1 && <ArchivesTable customer={uid} height="calc(100vh - 480px)" />}
@@ -218,7 +262,9 @@ const CustomerView: React.FC<{ uid: string; row?: AcrCustomerRow }> = ({ uid, ro
                 </Box>
             )}
             {tab === 3 && <AlertsFeed customer={uid} height="calc(100vh - 520px)" />}
-            {tab === 4 && (
+            {tab === 4 && <AcrTrends customer={uid} />}
+            {tab === 5 && !embedded && <CompanyLink uid={uid} />}
+            {tab === 5 && (
                 <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
                     <Table size="small"><TableBody>
                         {([['שם', c.name], ['נתיב', c.path], ['איש קשר', [contact.firstname, contact.lastname].filter(Boolean).join(' ')], ['דוא"ל', contact.email],
@@ -231,4 +277,32 @@ const CustomerView: React.FC<{ uid: string; row?: AcrCustomerRow }> = ({ uid, ro
             )}
         </Box>
     );
+};
+
+/** «תיק לקוח» → Acronis: the linked Acronis customer of a portal company (link it here when it isn't yet). */
+export const PortfolioAcronis: React.FC<{ companyId: string }> = ({ companyId }) => {
+    const { user } = useAuth();
+    const { enqueueSnackbar } = useSnackbar();
+    const [link, setLink] = useState<{ linked: boolean; tenant_uuid?: string } | null>(null);
+    const [rows, setRows] = useState<AcrCustomerRow[]>([]);
+    const canWrite = checkPermission(user, 'acronis.settings', 'write');
+    useEffect(() => {
+        api.acrLinkOfCompany(companyId).then(setLink).catch(() => setLink({ linked: false }));
+        api.acrCustomers().then(setRows).catch(() => undefined);
+    }, [companyId]);
+    if (!link) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
+    if (!link.linked || !link.tenant_uuid) return (
+        <Box sx={{ p: 2 }}>
+            <Alert severity="info" sx={{ mb: 2 }}>החברה עדיין לא משויכת ללקוח ב-Acronis.</Alert>
+            {canWrite && (
+                <CustomerSwitcher customers={rows} value={null} label="שיוך ללקוח Acronis" width={420}
+                    onChange={async uid => {
+                        if (!uid) return;
+                        try { await api.acrSetLink(companyId, uid); setLink({ linked: true, tenant_uuid: uid }); enqueueSnackbar('השיוך נשמר', { variant: 'success' }); }
+                        catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+                    }} />
+            )}
+        </Box>
+    );
+    return <Box sx={{ p: { xs: 1, md: 2 } }}><CustomerView uid={link.tenant_uuid} row={rows.find(r => r.uuid === link.tenant_uuid)} embedded /></Box>;
 };

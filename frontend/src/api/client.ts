@@ -53,7 +53,7 @@ export interface EmpImportResult {
 import type {
     M2pCheck, M2pCustomer, M2pEmail, M2pHealth, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
 } from '../types/mail2priority';
-import type { AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
+import type { AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 
 // Interfaces
@@ -944,10 +944,18 @@ export const api = {
         a.click();
         URL.revokeObjectURL(url);
     },
-    acrTemplates: () => client.get<{ id: number; name: string; config: AcrReportConfig; created_by: string | null; updated_at: string | null }[]>('/acronis/reports/templates').then(r => r.data),
+    acrTemplates: () => client.get<{ id: number; name: string; config: AcrReportConfig; created_by: string | null; updated_at: string | null; schedule: AcrSchedule | null; next_run: string | null }[]>('/acronis/reports/templates').then(r => r.data),
     acrTemplateSave: (name: string, config: AcrReportConfig, id?: number) =>
         (id ? client.put(`/acronis/reports/templates/${id}`, { name, config }) : client.post('/acronis/reports/templates', { name, config })).then(r => r.data),
     acrTemplateDelete: (id: number) => client.delete(`/acronis/reports/templates/${id}`).then(r => r.data),
+    acrTemplateSchedule: (id: number, schedule: AcrSchedule) => client.put(`/acronis/reports/templates/${id}/schedule`, schedule).then(r => r.data),
+    acrTemplateSend: (id: number, to?: string) => client.post<{ ok: boolean; to: string[] }>(`/acronis/reports/templates/${id}/send`, { to: to || null }).then(r => r.data),
+    acrTrends: (customer?: string, days = 30) =>
+        client.get<{ status: { day: string; devices: number; ok: number; warning: number; error: number; critical: number; no_plan: number; stale: number; offline: number; storage: number; backups: number }[];
+                     alerts: { day: string; critical: number; warning: number; information: number }[] }>('/acronis/trends', { params: { days, ...(customer ? { customer } : {}) } }).then(r => r.data),
+    acrLinks: () => client.get<{ company_id: string; company: string; tenant_uuid: string; tenant: string | null; linked_by: string | null }[]>('/acronis/links').then(r => r.data),
+    acrSetLink: (company_id: string, tenant_uuid: string | null) => client.put('/acronis/links', { company_id, tenant_uuid }).then(r => r.data),
+    acrLinkOfCompany: (company_id: string) => client.get<{ linked: boolean; tenant_uuid?: string; tenant?: string | null }>(`/acronis/links/company/${company_id}`).then(r => r.data),
 
     // WhatsApp → Priority (routers/whatsapp.py)
     waGetSettings: () => client.get<WaSettings>('/whatsapp/settings').then(r => r.data),

@@ -141,3 +141,35 @@ def test_report_archive_and_customer_levels_and_export():
     ws = wb.active
     assert ws.sheet_view.rightToLeft and ws["A1"].value == "בדיקה"
     assert any(row[0].value == "Alpha" for row in ws.iter_rows(min_row=5)) and ws.cell(ws.max_row, 1).value == 'סה"כ'
+
+
+def test_report_schedule_due():
+    from zoneinfo import ZoneInfo
+    from app.services.acronis.mailing import is_due, next_run
+    tz = ZoneInfo("Asia/Jerusalem")
+    base = {"enabled": True, "recipients": "ops@example.com", "hour": 7}
+    sun_0630 = datetime(2026, 10, 4, 6, 30, tzinfo=tz)      # 2026-10-04 is a Sunday
+    # weekly on Sunday 07:00
+    weekly = {**base, "frequency": "weekly", "weekday": 6}
+    assert next_run(weekly, sun_0630) == datetime(2026, 10, 4, 7, 0, tzinfo=tz)
+    assert not is_due({**weekly, "last_sent_at": datetime(2026, 9, 27, 7, 0, tzinfo=tz).isoformat()}, sun_0630)
+    assert is_due({**weekly, "last_sent_at": datetime(2026, 9, 27, 7, 0, tzinfo=tz).isoformat()}, sun_0630.replace(hour=7, minute=1))
+    # sent at 07:00 today → not again the same day
+    assert not is_due({**weekly, "last_sent_at": datetime(2026, 10, 4, 7, 0, 30, tzinfo=tz).isoformat()}, sun_0630.replace(hour=9))
+    daily = {**base, "frequency": "daily"}
+    assert next_run(daily, sun_0630.replace(hour=8)) == datetime(2026, 10, 5, 7, 0, tzinfo=tz)
+    monthly = {**base, "frequency": "monthly", "monthday": 1}
+    assert next_run(monthly, sun_0630) == datetime(2026, 11, 1, 7, 0, tzinfo=tz)
+    assert not is_due({**daily, "enabled": False}, sun_0630) and not is_due({**daily, "recipients": ""}, sun_0630)
+
+
+def test_report_usage_level():
+    data = _data()
+    data["usages"] = [NS(tenant_uuid="c1", usage_name="storage", name="pw_base_storage", unit="bytes", value=5 * reports.GB, quota=10 * reports.GB,
+                         edition="x", range_start=None),
+                      NS(tenant_uuid="c2", usage_name="workstations", name="ws", unit="quantity", value=3, quota=None, edition=None, range_start=None)]
+    data["tenants"]["c1"].customer_uuid = "c1"
+    data["tenants"]["c2"].customer_uuid = "c2"
+    r = reports.build(data, {"level": "usage", "sort": {"by": "customer", "dir": "asc"}})
+    assert [(x["customer"], x["service"], x["value"], x["unit"], x["pct"]) for x in r["rows"]] == \
+        [("Alpha", "אחסון בענן", 5.0, "GB", 50.0), ("Beta", "תחנות עבודה", 3, "יח׳", None)]

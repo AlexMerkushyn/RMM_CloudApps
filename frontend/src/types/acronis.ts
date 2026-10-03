@@ -47,12 +47,16 @@ export interface AcrOverview {
 }
 export interface AcrSyncRun { id: number; started_at: string | null; finished_at: string | null; status: string; trigger: string | null;
     counts: Record<string, number> | null; errors: { step: string; error: string }[] | null; log: string | null }
-export interface AcrReportColumn { key: string; label: string; kind: 'text' | 'dt' | 'days' | 'bytes' | 'int' | 'bool' | 'pct' }
+export interface AcrReportColumn { key: string; label: string; kind: 'text' | 'dt' | 'days' | 'bytes' | 'int' | 'bool' | 'pct' | 'num' }
 export interface AcrReportConfig {
-    level: 'device' | 'archive' | 'customer'; customers: string[]; device_types: string[];
+    level: 'device' | 'archive' | 'customer' | 'usage'; customers: string[]; device_types: string[];
     filters: { status?: string[]; no_success_days?: number | null; online?: string; plan?: string; os?: string; has_plan?: string;
                storage_types?: string[]; min_size_gb?: number | null; max_size_gb?: number | null; encrypted?: string; q?: string };
     columns: string[]; group_by: 'none' | 'customer'; sort: { by: string; dir: 'asc' | 'desc' };
 }
 export interface AcrReport { level: string; columns: AcrReportColumn[]; rows: Record<string, unknown>[]; totals: Record<string, number>;
     count: number; generated_at: string; group_by: string }
+export interface AcrSchedule {
+    enabled: boolean; frequency: 'daily' | 'weekly' | 'monthly'; weekday: number; monthday: number; hour: number; recipients: string;
+    format: 'xlsx' | 'csv'; title?: string | null; last_sent_at?: string | null; last_status?: string | null; last_error?: string | null;
+}
