@@ -253,7 +253,7 @@ export const CompaniesSection: React.FC = () => {
                     <FormControlLabel label={`להציג לא פעילות (${inactive})`} control={<Switch checked={showInactive} onChange={e => setShowInactive(e.target.checked)} />} />
                 )}
                 <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>{rows.length} מתוך {companies.length}</Typography>
-                {canWrite && <Button variant="outlined" startIcon={<TemplateIcon />} onClick={() => setTemplateOpen(true)} data-testid="home-template">תבנית דף הבית</Button>}
+                {canWrite && <Button variant="outlined" startIcon={<TemplateIcon />} onClick={() => setTemplateOpen(true)} data-testid="home-template">תבניות דף הבית</Button>}
                 {canWrite && <Button variant="outlined" startIcon={<UploadIcon />} onClick={() => setImportOpen(true)}>ייבוא מאקסל</Button>}
                 {canWrite && <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEdit({ open: true, company: null })} data-testid="company-add">חברה חדשה</Button>}
             </Box>

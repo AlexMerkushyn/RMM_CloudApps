@@ -1,7 +1,7 @@
 """
 «דף הבית» of a company (services/portfolio_home.py, routers/portfolio_home.py, docs/PORTFOLIO_HOME.md):
 v1 → v2, field types, caps, templates; the page API with its per-permission parts.
-Temporary users / groups / companies: phtest*. The system template is restored after the module.
+Temporary users / groups / companies: phtest*. The portal's templates are set aside for the module and restored after it.
 """
 import pytest
 from sqlalchemy import delete, select, text
@@ -10,10 +10,10 @@ from app.core import security
 from app.core.permissions import normalize_permissions
 from app.db.session import AsyncSessionLocal
 from app.models.company import Company
-from app.models.system_settings import SystemSettings
 from app.models.user import User
 from app.models.user_group import UserGroup
 from app.services import portfolio_home as ph
+from tests import home_templates
 
 PREFIX = "phtest"
 
@@ -28,7 +28,7 @@ def test_v1_is_converted_with_guessed_types():
     assert d["version"] == 2 and [s["title"] for s in d["sections"]] == ["מידע כללי", "שירותים בשימוש"]
     assert [f["type"] for f in d["sections"][0]["fields"]] == ["phone", "email", "ip", "url"]   # the empty row is dropped
     assert d["sections"][0]["fields"][0]["value"] == "026721785"
-    assert d["widgets"] == ph.WIDGETS
+    assert d["widgets"] == ph.WIDGETS == {"stats": False, "acronis": False, "kb": False, "notes": True, "hide_empty": False}
 
 
 def test_junk_is_dropped_and_capped():
@@ -74,10 +74,7 @@ def ctx(app_client):
 
     async def setup():
         async with AsyncSessionLocal() as db:
-            s = (await db.execute(select(SystemSettings).order_by(SystemSettings.id).limit(1))).scalars().first()
-            saved = s.portfolio_home_template if s else None
-            if s:
-                s.portfolio_home_template = None
+            saved = await home_templates.swap_in_builtin(db, PREFIX + " בסיס")
             parent = Company(name=PREFIX + " אם", slug=PREFIX + "-p")
             db.add(parent)
             await db.flush()
@@ -101,10 +98,7 @@ def ctx(app_client):
 
     async def restore(saved):
         async with AsyncSessionLocal() as db:
-            s = (await db.execute(select(SystemSettings).order_by(SystemSettings.id).limit(1))).scalars().first()
-            if s:
-                s.portfolio_home_template = saved
-                await db.commit()
+            await home_templates.restore(db, saved)
 
     try:
         app_client.portal.call(cleanup)
@@ -144,11 +138,75 @@ def test_save_page_and_template(ctx):
     # the old PUT /companies path normalizes too
     r = client.put(f"/api/companies/{child}", headers=h["editor"], json={"portfolio_data": {"general": [{"label": "פקס", "value": "1"}]}})
     assert r.status_code == 200 and r.json()["portfolio_data"]["sections"][0]["fields"][0]["type"] == "phone"
-    # template: only companies:write; values never get into it
-    assert client.put("/api/portfolio-home/template", headers=h["editor"], json={"template": data}).status_code == 403
-    r = client.put("/api/portfolio-home/template", headers=h["admin"], json={"template": data})
-    assert r.status_code == 200 and r.json()["custom"] is True
-    assert r.json()["template"]["sections"][0]["fields"][0]["value"] == "" and r.json()["template"]["about"] == ""
+
+
+def test_templates_crud(ctx):
+    client, h, parent, child = ctx
+    data = {"version": 2, "about": "סוד", "sections": [{"title": "רשת", "width": "quarter", "fields": [{"label": "IP", "value": "8.8.8.8", "type": "ip"}]}],
+            "widgets": {"stats": True}}
+    rows = client.get("/api/portfolio-home/templates", headers=h["editor"]).json()
+    assert [(t["name"], t["is_default"]) for t in rows] == [(PREFIX + " בסיס", True)]
+    assert client.post("/api/portfolio-home/templates", headers=h["editor"], json={"name": "x", "data": data}).status_code == 403
+    r = client.post("/api/portfolio-home/templates", headers=h["admin"], json={"name": "  גן   ילדים ", "data": data})
+    assert r.status_code == 200, r.text
+    t = r.json()
+    assert t["name"] == "גן ילדים" and not t["is_default"] and t["data"]["sections"][0]["width"] == "quarter"
+    assert t["data"]["sections"][0]["fields"][0]["value"] == "" and t["data"]["about"] == ""       # structure only
+    assert client.post("/api/portfolio-home/templates", headers=h["admin"], json={"name": "גן ילדים"}).status_code == 409
+    copy = client.post("/api/portfolio-home/templates", headers=h["admin"], json={"name": "עותק"}).json()   # no data = copy of the default
+    assert copy["data"]["sections"][0]["title"] == "מידע כללי"
+    # make default → new pages use it; the old default can now be deleted, the default cannot
+    r = client.put(f"/api/portfolio-home/templates/{t['id']}", headers=h["admin"], json={"is_default": True, "name": "גנים"})
+    assert r.json()["is_default"] and r.json()["name"] == "גנים"
+    assert client.get("/api/portfolio-home/template", headers=h["admin"]).json()["name"] == "גנים"
     assert client.get(f"/api/portfolio-home/{parent}", headers=h["admin"]).json()["data"]["sections"][0]["title"] == "רשת"
-    r = client.put("/api/portfolio-home/template", headers=h["admin"], json={"template": None})
-    assert r.json()["custom"] is False
+    assert client.delete(f"/api/portfolio-home/templates/{t['id']}", headers=h["admin"]).status_code == 409
+    old = next(x for x in client.get("/api/portfolio-home/templates", headers=h["admin"]).json() if x["name"] == PREFIX + " בסיס")
+    client.put(f"/api/portfolio-home/templates/{old['id']}", headers=h["admin"], json={"is_default": True})
+    assert client.delete(f"/api/portfolio-home/templates/{copy['id']}", headers=h["admin"]).status_code == 200
+
+
+def test_merge_keeps_filled_values():
+    page = ph.normalize({"version": 2, "about": "על", "tags": ["VIP"], "sections": [
+        {"id": "a1", "title": "מידע כללי", "fields": [{"label": "טלפון", "value": "03-1", "type": "text"}, {"label": "פקס", "value": ""},
+                                                     {"label": "שרת", "value": "DC01"}]},
+        {"id": "a2", "title": "ישן", "fields": [{"label": "ריק", "value": ""}]},
+        {"id": "a3", "title": "הערות", "kind": "text", "text": "חשוב"},
+        {"id": "a4", "title": "אנשי קשר", "kind": "contacts", "contacts": [{"name": "דנה"}]}]})
+    tpl = {"version": 2, "sections": [
+        {"title": "קשר", "width": "quarter", "fields": [{"label": "טלפון", "type": "phone"}, {"label": "מייל", "type": "email"}]},
+        {"title": "אנשי קשר", "kind": "contacts", "width": "full"},
+        {"title": "מידע כללי", "fields": [{"label": "פקס", "type": "phone"}]}], "widgets": {"stats": True}}
+    out, stats = ph.merge(page, tpl)
+    titles = [s["title"] for s in out["sections"]]
+    assert titles == ["קשר", "אנשי קשר", "מידע כללי", "הערות"]          # template order, then data the template lacks
+    kesher = out["sections"][0]
+    assert kesher["width"] == "quarter"
+    assert [(f["label"], f["value"], f["type"]) for f in kesher["fields"]] == [("טלפון", "03-1", "text"), ("מייל", "", "email")]   # filled value moved, kept as is
+    assert out["sections"][1]["contacts"][0]["name"] == "דנה" and out["sections"][1]["width"] == "full"
+    general = out["sections"][2]
+    assert [(f["label"], f["value"], f["type"]) for f in general["fields"]] == [("פקס", "", "phone"), ("שרת", "DC01", "text")]
+    assert "ישן" not in titles and out["sections"][3]["text"] == "חשוב"     # empty section gone, filled one stays
+    assert out["about"] == "על" and out["tags"] == ["VIP"] and out["widgets"]["stats"] is True
+    assert stats == {"kept": 2, "added": 1, "removed": 1}
+
+
+def test_apply_template_with_children(ctx):
+    client, h, parent, child = ctx
+    t = client.post("/api/portfolio-home/templates", headers=h["admin"], json={"name": "להחלה", "data": {"version": 2, "sections": [
+        {"title": "רשת", "fields": [{"label": "IP", "type": "ip"}, {"label": "ראוטר", "type": "text"}]}]}}).json()
+    client.put(f"/api/portfolio-home/{child}", headers=h["editor"], json={"data": {"version": 2, "sections": [
+        {"title": "רשת", "fields": [{"label": "IP", "value": "8.8.8.8", "type": "ip"}, {"label": "ישן", "value": ""}]}]}})
+    body = {"template_id": t["id"], "include_children": False}
+    assert client.post(f"/api/portfolio-home/{parent}/apply-template", headers=h["notes"], json=body).status_code == 403
+    r = client.post(f"/api/portfolio-home/{parent}/apply-template", headers=h["editor"], json=body)
+    assert r.status_code == 200 and r.json()["companies"] == 1
+    child_page = client.get(f"/api/portfolio-home/{child}", headers=h["editor"]).json()
+    assert not any(s["title"] == "רשת" and any(f["label"] == "ראוטר" for f in s["fields"]) for s in child_page["data"]["sections"])
+    r = client.post(f"/api/portfolio-home/{parent}/apply-template", headers=h["editor"], json={**body, "include_children": True})
+    assert r.json()["companies"] == 2
+    page = client.get(f"/api/portfolio-home/{child}", headers=h["editor"]).json()["data"]
+    net = next(s for s in page["sections"] if s["title"] == "רשת")
+    assert [(f["label"], f["value"]) for f in net["fields"]] == [("IP", "8.8.8.8"), ("ראוטר", "")]     # the saved IP stayed
+    assert client.get(f"/api/portfolio-home/{parent}", headers=h["editor"]).json()["company"]["descendants"] == 1
+    client.delete(f"/api/portfolio-home/templates/{t['id']}", headers=h["admin"])

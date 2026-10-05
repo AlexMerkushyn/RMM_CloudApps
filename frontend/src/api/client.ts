@@ -1,4 +1,4 @@
-import type { HomeData, HomePage } from '../types/portfolioHome';
+import type { ApplyResult, HomeData, HomePage, HomeTemplate } from '../types/portfolioHome';
 import axios from 'axios';
 import type {
     DiagramListItem, DiagramRecord, DiagramSaveResult, DiagramVersionItem, DiagramVersionRecord, DiagramLibrary,
@@ -283,7 +283,7 @@ export interface CoImportPreview {
 }
 export interface CoImportOptions {
     sheet?: string; header_row?: number; mapping: { index: number; target: string; label?: string; type?: string; section?: string }[];
-    mode: 'skip' | 'update'; dry_run: boolean; remember: boolean; add_to_template: boolean;
+    mode: 'skip' | 'update'; dry_run: boolean; remember: boolean; add_to_template: boolean; template_id?: number | null;
 }
 export interface CoImportResult {
     dry_run: boolean; counts: { create: number; update: number; skip: number; error: number }; total_rows: number; warnings: number;
@@ -548,9 +548,10 @@ export const api = {
         window.URL.revokeObjectURL(url);
     },
 
-    previewCompanyImport: (file: File, sheet?: string | null, headerRow?: number | null) => {
+    previewCompanyImport: (file: File, sheet?: string | null, headerRow?: number | null, templateId?: number | null) => {
         const form = new FormData();
         form.append('file', file);
+        if (templateId) form.append('template_id', String(templateId));
         if (sheet) form.append('sheet', sheet);
         if (headerRow) form.append('header_row', String(headerRow));
         return client.post<CoImportPreview>('/companies/import/preview', form).then(r => r.data);
@@ -767,9 +768,14 @@ export const api = {
     // «דף הבית» of a company (routers/portfolio_home.py)
     portfolioHome: (companyId: string) => client.get<HomePage>(`/portfolio-home/${companyId}`).then(r => r.data),
     savePortfolioHome: (companyId: string, data: HomeData) => client.put<{ data: HomeData }>(`/portfolio-home/${companyId}`, { data }).then(r => r.data),
-    portfolioHomeTemplate: () => client.get<{ template: HomeData; custom: boolean }>('/portfolio-home/template').then(r => r.data),
-    savePortfolioHomeTemplate: (template: HomeData | null) =>
-        client.put<{ template: HomeData; custom: boolean }>('/portfolio-home/template', { template }).then(r => r.data),
+    portfolioHomeTemplate: () => client.get<{ id: number | null; name: string; template: HomeData }>('/portfolio-home/template').then(r => r.data),
+    homeTemplates: () => client.get<HomeTemplate[]>('/portfolio-home/templates').then(r => r.data),
+    createHomeTemplate: (body: { name: string; data?: HomeData; is_default?: boolean }) => client.post<HomeTemplate>('/portfolio-home/templates', body).then(r => r.data),
+    updateHomeTemplate: (id: number, body: { name?: string; data?: HomeData; is_default?: boolean }) =>
+        client.put<HomeTemplate>(`/portfolio-home/templates/${id}`, body).then(r => r.data),
+    deleteHomeTemplate: (id: number) => client.delete(`/portfolio-home/templates/${id}`).then(r => r.data),
+    applyHomeTemplate: (companyId: string, templateId: number, includeChildren: boolean) =>
+        client.post<ApplyResult>(`/portfolio-home/${companyId}/apply-template`, { template_id: templateId, include_children: includeChildren }).then(r => r.data),
 
     // Company Notes
     getNotes: (companyId: string) =>

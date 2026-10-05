@@ -15,6 +15,7 @@ import {
 import { CloudUpload as UploadIcon, Download as TemplateIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api, type CoImportPreview, type CoImportResult } from '../../api/client';
+import type { HomeTemplate } from '../../types/portfolioHome';
 import { FIELD_TYPES } from '../PortfolioHome/homeUtil';
 import { apiErrorText } from '../../utils/passwords';
 
@@ -41,17 +42,21 @@ export const CompanyImportDialog: React.FC<{ open: boolean; onClose: () => void;
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [dragOver, setDragOver] = useState(false);
+    const [templates, setTemplates] = useState<HomeTemplate[]>([]);
+    const [templateId, setTemplateId] = useState<number | null>(null);   // «דף הבית» of new companies
     const inputRef = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
-        if (open) { setStep(0); setFile(null); setPreview(null); setMapping({}); setResult(null); setError(''); setMode('skip'); }
+        if (!open) return;
+        setStep(0); setFile(null); setPreview(null); setMapping({}); setResult(null); setError(''); setMode('skip');
+        api.homeTemplates().then(l => { setTemplates(l); setTemplateId(l.find(t => t.is_default)?.id ?? null); }).catch(() => setTemplates([]));
     }, [open]);
 
-    const loadPreview = async (f: File, sheet?: string | null, headerRow?: number | null) => {
+    const loadPreview = async (f: File, sheet?: string | null, headerRow?: number | null, tpl: number | null = templateId) => {
         setBusy(true);
         setError('');
         try {
-            const p = await api.previewCompanyImport(f, sheet, headerRow);
+            const p = await api.previewCompanyImport(f, sheet, headerRow, tpl);
             setPreview(p);
             setMapping(Object.fromEntries(p.columns.map(c => [c.index, { target: c.target, label: c.label, type: c.type, section: c.section }])));
             setResult(null);
@@ -84,7 +89,7 @@ export const CompanyImportDialog: React.FC<{ open: boolean; onClose: () => void;
         setError('');
         try {
             const r = await api.runCompanyImport(file, {
-                sheet: preview.sheet, header_row: preview.header_row, mode, dry_run: dry, remember, add_to_template: toTemplate,
+                sheet: preview.sheet, header_row: preview.header_row, mode, dry_run: dry, remember, add_to_template: toTemplate, template_id: templateId,
                 mapping: Object.entries(mapping).map(([index, m]) => ({ index: Number(index), ...m })),
             });
             setResult(r);
@@ -141,6 +146,12 @@ export const CompanyImportDialog: React.FC<{ open: boolean; onClose: () => void;
                             <TextField select size="small" label="שורת הכותרות" value={preview.header_row} sx={{ width: 140 }} onChange={e => file && loadPreview(file, preview.sheet, Number(e.target.value))}>
                                 {Array.from({ length: 10 }, (_, i) => i + 1).map(n => <MenuItem key={n} value={n}>שורה {n}</MenuItem>)}
                             </TextField>
+                            {templates.length > 1 && (
+                                <TextField select size="small" label="תבנית דף הבית לחברות החדשות" value={templateId ?? ''} sx={{ minWidth: 240 }} data-testid="import-template"
+                                    onChange={e => { const id = Number(e.target.value); setTemplateId(id); if (file) loadPreview(file, preview.sheet, preview.header_row, id); }}>
+                                    {templates.map(t => <MenuItem key={t.id} value={t.id}>{t.name}{t.is_default ? ' (ברירת מחדל)' : ''}</MenuItem>)}
+                                </TextField>
+                            )}
                             {busy && <CircularProgress size={20} />}
                         </Box>
                         <TableContainer sx={{ border: 1, borderColor: 'divider', borderRadius: 2, maxHeight: '50vh' }}>
@@ -208,7 +219,7 @@ export const CompanyImportDialog: React.FC<{ open: boolean; onClose: () => void;
                             </Box>
                             <Box>
                                 <FormControlLabel control={<Checkbox size="small" checked={toTemplate} onChange={e => setToTemplate(e.target.checked)} />}
-                                    label={<Typography variant="body2">להוסיף שדות חדשים לתבנית דף הבית (יופיעו גם בחברות שיתווספו בהמשך)</Typography>} />
+                                    label={<Typography variant="body2">להוסיף שדות חדשים לתבנית שנבחרה (יופיעו גם בחברות שיתווספו בהמשך)</Typography>} />
                                 <FormControlLabel control={<Checkbox size="small" checked={remember} onChange={e => setRemember(e.target.checked)} />}
                                     label={<Typography variant="body2">לזכור את ההתאמה לייבוא הבא</Typography>} />
                             </Box>

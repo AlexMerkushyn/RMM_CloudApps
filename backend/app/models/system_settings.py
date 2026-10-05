@@ -43,8 +43,6 @@ class SystemSettings(Base):
     # Remote access through Cloudflare Tunnel + Access (services/remote_access.py, docs/REMOTE_ACCESS.md); {} = off
     remote_access = Column(JSONB, nullable=False, default=dict, server_default="{}")
 
-    # «דף הבית» of a company (services/portfolio_home.py): the template of pages not set up yet; NULL = the built-in one
-    portfolio_home_template = Column(JSONB, nullable=True)
     # Excel import of companies (services/company_import.py): {normalized header: {target, label, type, section}}
     company_import_mapping = Column(JSONB, nullable=True)
 

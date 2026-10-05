@@ -4,15 +4,15 @@
  */
 import React, { useState } from 'react';
 import {
-    Box, Chip, IconButton, Link, MenuItem, Paper, TextField, Tooltip, Typography,
+    Box, Chip, Divider, FormControlLabel, IconButton, Link, ListItemText, Menu, MenuItem, Paper, Switch, TextField, Tooltip, Typography,
 } from '@mui/material';
 import {
     Add as AddIcon, ArrowDownward as DownIcon, ArrowUpward as UpIcon, ContentCopy as CopyIcon, Delete as DeleteIcon,
     Email as EmailIcon, Phone as PhoneIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
-import type { HomeContact, HomeField, HomeSection } from '../../types/portfolioHome';
-import { FIELD_TYPES, WIDTHS, fmtDate, href, newContact, newField, yesNo } from './homeUtil';
+import type { HomeContact, HomeField, HomeSection, HomeWidgets } from '../../types/portfolioHome';
+import { FIELD_TYPES, SECTION_PRESETS, WIDGET_LABELS, WIDTHS, fmtDate, href, newContact, newField, newId, yesNo } from './homeUtil';
 
 const COPYABLE = new Set(['text', 'phone', 'email', 'url', 'ip', 'number']);
 
@@ -97,14 +97,14 @@ const move = <T,>(list: T[], i: number, d: -1 | 1): T[] => {
     return next;
 };
 
-const FieldEditor: React.FC<{ f: HomeField; first: boolean; last: boolean; onChange: (f: HomeField) => void; onMove: (d: -1 | 1) => void; onDelete: () => void }> =
-    ({ f, first, last, onChange, onMove, onDelete }) => (
-        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: '1.1fr 0.8fr 1.6fr auto' }, gap: 1, alignItems: 'start', py: 0.75, borderBottom: 1, borderColor: 'divider' }}>
+const FieldEditor: React.FC<{ f: HomeField; first: boolean; last: boolean; structure?: boolean; onChange: (f: HomeField) => void; onMove: (d: -1 | 1) => void; onDelete: () => void }> =
+    ({ f, first, last, structure, onChange, onMove, onDelete }) => (
+        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: structure ? '1.4fr 1fr auto' : '1.1fr 0.8fr 1.6fr auto' }, gap: 1, alignItems: 'start', py: 0.75, borderBottom: 1, borderColor: 'divider' }}>
             <TextField size="small" placeholder="שם השדה" value={f.label} onChange={e => onChange({ ...f, label: e.target.value })} inputProps={{ 'aria-label': 'שם השדה' }} />
             <TextField select size="small" value={f.type} onChange={e => onChange({ ...f, type: e.target.value as HomeField['type'] })} inputProps={{ 'aria-label': 'סוג' }}>
                 {FIELD_TYPES.map(t => <MenuItem key={t.key} value={t.key}>{t.label}</MenuItem>)}
             </TextField>
-            {f.type === 'yesno' ? (
+            {structure ? null : f.type === 'yesno' ? (
                 <TextField select size="small" value={yesNo(f.value) === true ? 'כן' : yesNo(f.value) === false ? 'לא' : f.value ? f.value : '-'}
                     onChange={e => onChange({ ...f, value: e.target.value === '-' ? '' : e.target.value })} inputProps={{ 'aria-label': 'ערך' }} sx={{ gridColumn: { xs: '1 / -1', sm: 'auto' } }}>
                     <MenuItem value="-">לא צוין</MenuItem><MenuItem value="כן">כן</MenuItem><MenuItem value="לא">לא</MenuItem>
@@ -134,8 +134,9 @@ const ContactEditor: React.FC<{ c: HomeContact; onChange: (c: HomeContact) => vo
     </Box>
 );
 
-export const SectionEditor: React.FC<{ s: HomeSection; first: boolean; last: boolean; onChange: (s: HomeSection) => void; onMove: (d: -1 | 1) => void; onDelete: () => void }> =
-    ({ s, first, last, onChange, onMove, onDelete }) => {
+/** `structure` — the template editor: names, types, order and width only (no values / contacts / text). */
+export const SectionEditor: React.FC<{ s: HomeSection; first: boolean; last: boolean; structure?: boolean; onChange: (s: HomeSection) => void; onMove: (d: -1 | 1) => void; onDelete: () => void }> =
+    ({ s, first, last, structure, onChange, onMove, onDelete }) => {
         const [confirm, setConfirm] = useState(false);
         const fields = s.fields || [], contacts = s.contacts || [];
         return (
@@ -157,21 +158,47 @@ export const SectionEditor: React.FC<{ s: HomeSection; first: boolean; last: boo
                 </Box>
                 {s.kind === 'fields' && <>
                     {fields.map((f, i) => (
-                        <FieldEditor key={f.id} f={f} first={i === 0} last={i === fields.length - 1}
+                        <FieldEditor key={f.id} f={f} first={i === 0} last={i === fields.length - 1} structure={structure}
                             onChange={nf => onChange({ ...s, fields: fields.map(x => (x.id === f.id ? nf : x)) })}
                             onMove={d => onChange({ ...s, fields: move(fields, i, d) })}
                             onDelete={() => onChange({ ...s, fields: fields.filter(x => x.id !== f.id) })} />
                     ))}
                     <Chip icon={<AddIcon />} label="הוספת שדה" variant="outlined" onClick={() => onChange({ ...s, fields: [...fields, newField()] })} sx={{ mt: 1 }} />
                 </>}
-                {s.kind === 'contacts' && <>
+                {structure && s.kind !== 'fields' && (
+                    <Typography variant="body2" color="text.secondary">{s.kind === 'contacts' ? 'אנשי הקשר ימולאו בדף של כל חברה' : 'הטקסט ימולא בדף של כל חברה'}</Typography>
+                )}
+                {!structure && s.kind === 'contacts' && <>
                     {contacts.map(c => (
                         <ContactEditor key={c.id} c={c} onChange={nc => onChange({ ...s, contacts: contacts.map(x => (x.id === c.id ? nc : x)) })}
                             onDelete={() => onChange({ ...s, contacts: contacts.filter(x => x.id !== c.id) })} />
                     ))}
                     <Chip icon={<AddIcon />} label="הוספת איש קשר" variant="outlined" onClick={() => onChange({ ...s, contacts: [...contacts, newContact()] })} sx={{ mt: 1 }} />
                 </>}
-                {s.kind === 'text' && <TextField fullWidth multiline minRows={3} placeholder="טקסט חופשי…" value={s.text || ''} onChange={e => onChange({ ...s, text: e.target.value })} />}
+                {!structure && s.kind === 'text' && <TextField fullWidth multiline minRows={3} placeholder="טקסט חופשי…" value={s.text || ''} onChange={e => onChange({ ...s, text: e.target.value })} />}
             </Paper>
         );
     };
+
+/* ---------------- shared by the page editor and the template editor ---------------- */
+
+export const WidgetSwitches: React.FC<{ widgets: HomeWidgets; onChange: (w: HomeWidgets) => void }> = ({ widgets, onChange }) => (
+    <Box sx={{ display: 'flex', flexWrap: 'wrap', columnGap: 3 }}>
+        {WIDGET_LABELS.map(x => (
+            <FormControlLabel key={x.key} control={<Switch size="small" checked={widgets[x.key]} onChange={e => onChange({ ...widgets, [x.key]: e.target.checked })} />}
+                label={<ListItemText primary={x.label} secondary={x.hint || undefined} primaryTypographyProps={{ variant: 'body2' }} secondaryTypographyProps={{ variant: 'caption' }} />} />
+        ))}
+    </Box>
+);
+
+/** «הוספת סעיף» — the ready sections of SECTION_PRESETS */
+export const AddSectionMenu: React.FC<{ anchor: HTMLElement | null; onClose: () => void; onAdd: (s: HomeSection) => void }> = ({ anchor, onClose, onAdd }) => (
+    <Menu open={!!anchor} anchorEl={anchor} onClose={onClose} slotProps={{ paper: { sx: { maxHeight: 480 } } }}>
+        {SECTION_PRESETS.map((p, i) => [
+            i === 3 && <Divider key={`d${p.key}`} />,
+            <MenuItem key={p.key} onClick={() => { onClose(); onAdd({ id: newId(), ...p.make() }); }}>
+                <ListItemText primary={p.title} secondary={p.hint} />
+            </MenuItem>,
+        ])}
+    </Menu>
+);

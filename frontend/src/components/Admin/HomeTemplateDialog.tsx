@@ -1,65 +1,111 @@
 /**
- * «ניהול» → «חברות» → «תבנית דף הבית»: what a company page shows until it is filled (backend routers/portfolio_home.py).
- * The structure is edited on a company page (עריכת הדף → ⋮ → שמירת המבנה כתבנית); here it is reviewed and reset.
+ * «ניהול» → «חברות» → «תבניות דף הבית»: the named templates of a company's «דף הבית» (backend routers/portfolio_home.py).
+ * List (default, sections / fields, who changed) → create / edit the structure / rename / make default / duplicate / delete.
+ * The default template is the page of companies not filled yet and the base of companies from the Excel import;
+ * any template is applied to a company from its «דף הבית» («החלת תבנית»).
  */
-import React, { useEffect, useState } from 'react';
-import { Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Typography } from '@mui/material';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+    Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton,
+    Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
+} from '@mui/material';
+import { Add as AddIcon, ArrowBack as BackIcon, ContentCopy as CopyIcon, DeleteOutline as DeleteIcon, Edit as EditIcon, Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
-import type { HomeData } from '../../types/portfolioHome';
-import { FIELD_TYPES, WIDTHS } from '../PortfolioHome/homeUtil';
+import type { HomeData, HomeTemplate } from '../../types/portfolioHome';
+import { TemplateEditor } from '../PortfolioHome/TemplateDialogs';
 import { apiErrorText } from '../../utils/passwords';
 
-const KIND: Record<string, string> = { fields: 'שדות', contacts: 'אנשי קשר', text: 'טקסט חופשי' };
+type Editing = { id: number | null; name: string; data: HomeData; is_default: boolean };
 
 export const HomeTemplateDialog: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
     const { enqueueSnackbar } = useSnackbar();
-    const [t, setT] = useState<{ template: HomeData; custom: boolean } | null>(null);
+    const [list, setList] = useState<HomeTemplate[] | null>(null);
+    const [edit, setEdit] = useState<Editing | null>(null);
     const [busy, setBusy] = useState(false);
-    useEffect(() => {
-        if (open) api.portfolioHomeTemplate().then(setT).catch(e => enqueueSnackbar(apiErrorText(e, 'טעינת התבנית נכשלה'), { variant: 'error' }));
-    }, [open, enqueueSnackbar]);
-    const reset = async () => {
-        if (!window.confirm('להחזיר את התבנית המובנית?')) return;
+    const load = useCallback(() => api.homeTemplates().then(setList).catch(e => enqueueSnackbar(apiErrorText(e, 'טעינת התבניות נכשלה'), { variant: 'error' })), [enqueueSnackbar]);
+    useEffect(() => { if (open) { setEdit(null); load(); } }, [open, load]);
+
+    const run = async (fn: () => Promise<unknown>, ok: string) => {
         setBusy(true);
-        try { setT(await api.savePortfolioHomeTemplate(null)); enqueueSnackbar('הוחזרה התבנית המובנית', { variant: 'success' }); }
-        catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
+        try { await fn(); enqueueSnackbar(ok, { variant: 'success' }); await load(); return true; }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); return false; } finally { setBusy(false); }
     };
+    const startNew = () => {
+        const base = list?.find(t => t.is_default)?.data;
+        if (base) setEdit({ id: null, name: '', data: JSON.parse(JSON.stringify(base)), is_default: false });
+    };
+    const save = async () => {
+        if (!edit) return;
+        const ok = await run(() => (edit.id ? api.updateHomeTemplate(edit.id, { name: edit.name, data: edit.data, ...(edit.is_default ? { is_default: true } : {}) })
+            : api.createHomeTemplate({ name: edit.name, data: edit.data, is_default: edit.is_default })), 'התבנית נשמרה');
+        if (ok) setEdit(null);
+    };
+
     return (
-        <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
-            <DialogTitle>תבנית «דף הבית» של חברה</DialogTitle>
-            <DialogContent>
-                <Alert severity="info" sx={{ mb: 2 }}>
-                    התבנית מוצגת בכל חברה שהדף שלה עוד לא מולא, ומשמשת בסיס למילוי. כדי לשנות אותה: פתחו דף בית של חברה ← «עריכת הדף» ←
-                    סדרו סעיפים ושדות ← תפריט ⋮ ← «שמירת המבנה כתבנית». הערכים עצמם לא נשמרים בתבנית.
-                </Alert>
-                {!t ? <Box textAlign="center" py={4}><CircularProgress /></Box> : (
+        <Dialog open={open} onClose={() => !busy && onClose()} maxWidth="lg" fullWidth PaperProps={{ sx: { borderRadius: 3 } }}>
+            <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                {edit && <IconButton onClick={() => setEdit(null)} aria-label="חזרה לרשימה"><BackIcon /></IconButton>}
+                {edit ? (edit.id ? `עריכת התבנית «${list?.find(t => t.id === edit.id)?.name}»` : 'תבנית חדשה') : 'תבניות «דף הבית»'}
+            </DialogTitle>
+            <DialogContent dividers>
+                {!edit && (
                     <>
-                        <Typography variant="body2" sx={{ mb: 1.5 }}>
-                            בשימוש: <b>{t.custom ? 'תבנית שנשמרה בפורטל' : 'התבנית המובנית'}</b>
-                        </Typography>
-                        <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
-                            {t.template.sections.map(s => (
-                                <Paper key={s.id} variant="outlined" sx={{ p: 1.5, borderRadius: 2 }}>
-                                    <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 0.5 }}>
-                                        <Typography fontWeight={700} sx={{ flex: 1 }}>{s.title}</Typography>
-                                        <Chip size="small" variant="outlined" label={KIND[s.kind]} />
-                                        <Chip size="small" variant="outlined" label={WIDTHS.find(w => w.key === s.width)?.label} />
-                                    </Box>
-                                    {(s.fields || []).map(f => (
-                                        <Typography key={f.id} variant="body2" color="text.secondary">• {f.label} <Typography component="span" variant="caption">({FIELD_TYPES.find(x => x.key === f.type)?.label})</Typography></Typography>
+                        <Alert severity="info" sx={{ mb: 2 }}>
+                            תבנית קובעת אילו סעיפים ושדות יש בדף הבית של חברה, באיזה רוחב ומה מוצג בו. תבנית <b>ברירת המחדל</b> מוצגת בחברות שהדף שלהן עוד לא מולא
+                            ומשמשת לחברות מייבוא Excel. כל תבנית אפשר להחיל על חברה מסוימת (ועל החברות הבנות שלה) בדף הבית שלה — «החלת תבנית»; ערכים שמולאו לא משתנים.
+                        </Alert>
+                        {!list ? <Box textAlign="center" py={4}><CircularProgress /></Box> : (
+                            <Table size="small" data-testid="home-templates">
+                                <TableHead><TableRow><TableCell>שם</TableCell><TableCell>מבנה</TableCell><TableCell>עודכן</TableCell><TableCell align="left" sx={{ width: 190 }} /></TableRow></TableHead>
+                                <TableBody>
+                                    {list.map(t => (
+                                        <TableRow key={t.id} hover>
+                                            <TableCell>
+                                                <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                                                    <Typography fontWeight={600}>{t.name}</Typography>
+                                                    {t.is_default && <Chip size="small" color="primary" label="ברירת מחדל" />}
+                                                </Box>
+                                                <Typography variant="caption" color="text.secondary">{t.data.sections.map(s => s.title).join(' · ')}</Typography>
+                                            </TableCell>
+                                            <TableCell sx={{ whiteSpace: 'nowrap' }}>{t.sections} סעיפים · {t.fields} שדות</TableCell>
+                                            <TableCell sx={{ whiteSpace: 'nowrap' }}>{t.updated_at ? new Date(t.updated_at).toLocaleDateString('he-IL') : '—'}{t.updated_by ? ` · ${t.updated_by}` : ''}</TableCell>
+                                            <TableCell align="left" sx={{ whiteSpace: 'nowrap' }}>
+                                                <Tooltip title="עריכה"><IconButton size="small" onClick={() => setEdit({ id: t.id, name: t.name, data: JSON.parse(JSON.stringify(t.data)), is_default: t.is_default })} aria-label={`עריכת ${t.name}`}><EditIcon fontSize="small" /></IconButton></Tooltip>
+                                                <Tooltip title="שכפול"><IconButton size="small" disabled={busy} aria-label={`שכפול ${t.name}`}
+                                                    onClick={() => run(() => api.createHomeTemplate({ name: `${t.name} (עותק)`, data: t.data }), 'נוצר עותק')}><CopyIcon fontSize="small" /></IconButton></Tooltip>
+                                                <Tooltip title={t.is_default ? 'זו ברירת המחדל' : 'קביעה כברירת מחדל'}><span><IconButton size="small" disabled={busy || t.is_default} aria-label={`ברירת מחדל ${t.name}`}
+                                                    onClick={() => run(() => api.updateHomeTemplate(t.id, { is_default: true }), `«${t.name}» היא עכשיו ברירת המחדל`)}><StarIcon fontSize="small" /></IconButton></span></Tooltip>
+                                                <Tooltip title={t.is_default ? 'אי אפשר למחוק את ברירת המחדל' : 'מחיקה'}><span><IconButton size="small" color="error" disabled={busy || t.is_default} aria-label={`מחיקת ${t.name}`}
+                                                    onClick={() => window.confirm(`למחוק את התבנית «${t.name}»? דפים של חברות לא משתנים.`) && run(() => api.deleteHomeTemplate(t.id), 'התבנית נמחקה')}><DeleteIcon fontSize="small" /></IconButton></span></Tooltip>
+                                            </TableCell>
+                                        </TableRow>
                                     ))}
-                                </Paper>
-                            ))}
+                                </TableBody>
+                            </Table>
+                        )}
+                    </>
+                )}
+                {edit && (
+                    <>
+                        <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap', mb: 2 }}>
+                            <TextField size="small" label="שם התבנית" value={edit.name} onChange={e => setEdit({ ...edit, name: e.target.value })} sx={{ minWidth: 280 }}
+                                autoFocus={!edit.id} inputProps={{ maxLength: 120, 'data-testid': 'template-name' }} />
+                            <FormControlLabel disabled={!!list?.find(t => t.id === edit.id)?.is_default}
+                                control={<Checkbox size="small" checked={edit.is_default} onChange={e => setEdit({ ...edit, is_default: e.target.checked })} />}
+                                label={<Typography variant="body2">ברירת מחדל (לחברות חדשות ולדפים שלא מולאו)</Typography>} />
                         </Box>
-                        {!t.template.sections.length && <Typography color="text.secondary">התבנית ריקה</Typography>}
+                        <TemplateEditor data={edit.data} onChange={d => setEdit({ ...edit, data: d })} />
                     </>
                 )}
             </DialogContent>
             <DialogActions>
-                {t?.custom && <Button color="warning" onClick={reset} disabled={busy}>חזרה לתבנית המובנית</Button>}
+                {!edit && <Button startIcon={<AddIcon />} onClick={startNew} disabled={!list} data-testid="template-new">תבנית חדשה</Button>}
                 <Box sx={{ flex: 1 }} />
-                <Button onClick={onClose}>סגירה</Button>
+                {edit ? <>
+                    <Button onClick={() => setEdit(null)} disabled={busy}>ביטול</Button>
+                    <Button variant="contained" onClick={save} disabled={busy || !edit.name.trim()} data-testid="template-save">שמירה</Button>
+                </> : <Button onClick={onClose}>סגירה</Button>}
             </DialogActions>
         </Dialog>
     );

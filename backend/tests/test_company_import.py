@@ -19,6 +19,7 @@ from app.models.user import User
 from app.models.user_group import UserGroup
 from app.services import company_import as ci
 from app.services import portfolio_home as ph
+from tests import home_templates
 
 PREFIX = "citest"
 TEMPLATE = ph.as_template(ph.DEFAULT_TEMPLATE)
@@ -82,8 +83,8 @@ def ctx(app_client):
     async def setup():
         async with AsyncSessionLocal() as db:
             s = (await db.execute(select(SystemSettings).order_by(SystemSettings.id).limit(1))).scalars().first()
-            saved = (s.portfolio_home_template, s.company_import_mapping)
-            s.portfolio_home_template, s.company_import_mapping = None, None
+            saved = (await home_templates.swap_in_builtin(db, PREFIX + " בסיס"), s.company_import_mapping)
+            s.company_import_mapping = None
             db.add(Company(name=PREFIX + " Exists", slug=PREFIX + "-exists", portfolio_data={"general": [{"label": "טלפון", "value": "09-1"}]}))
             tokens = {}
             for n, perms in (("a", {"companies": "write", "portfolio.home": "read"}), ("r", {"companies": "read"})):
@@ -101,8 +102,9 @@ def ctx(app_client):
     async def restore(saved):
         async with AsyncSessionLocal() as db:
             s = (await db.execute(select(SystemSettings).order_by(SystemSettings.id).limit(1))).scalars().first()
-            s.portfolio_home_template, s.company_import_mapping = saved
+            s.company_import_mapping = saved[1]
             await db.commit()
+            await home_templates.restore(db, saved[0])
 
     try:
         app_client.portal.call(cleanup)

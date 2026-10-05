@@ -8,10 +8,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import {
-    Alert, Autocomplete, Box, Button, Chip, CircularProgress, Divider, FormControlLabel, ListItemText, Menu, MenuItem, Paper, Switch, TextField, Typography,
+    Alert, Autocomplete, Box, Button, Chip, CircularProgress, Divider, ListItemText, Menu, MenuItem, Paper, TextField, Typography,
 } from '@mui/material';
 import {
-    Add as AddIcon, Close as CloseIcon, Edit as EditIcon, MoreVert as MoreIcon, Save as SaveIcon, SubdirectoryArrowLeft as ChildIcon,
+    Add as AddIcon, Close as CloseIcon, Dashboard as TemplateIcon, Edit as EditIcon, MoreVert as MoreIcon, Save as SaveIcon, SubdirectoryArrowLeft as ChildIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
@@ -19,18 +19,12 @@ import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { NotesBoard } from '../components/NotesBoard';
 import { KbCard, StatsRow } from '../components/PortfolioHome/HomeSummary';
-import { SectionEditor, SectionView } from '../components/PortfolioHome/SectionCard';
-import { SECTION_PRESETS, SPAN, newId, sectionHasData } from '../components/PortfolioHome/homeUtil';
-import type { HomeData, HomePage, HomeSection, HomeWidgets } from '../types/portfolioHome';
+import { AddSectionMenu, SectionEditor, SectionView, WidgetSwitches } from '../components/PortfolioHome/SectionCard';
+import { ApplyTemplateDialog, SaveTemplateDialog } from '../components/PortfolioHome/TemplateDialogs';
+import { SPAN, newId, sectionHasData } from '../components/PortfolioHome/homeUtil';
+import type { HomeData, HomePage, HomeSection } from '../types/portfolioHome';
 import { apiErrorText } from '../utils/passwords';
 
-const WIDGET_LABELS: { key: keyof HomeWidgets; label: string; hint: string }[] = [
-    { key: 'stats', label: 'שורת נתונים', hint: 'עובדים, מאמרים, מפות, דיאגרמות, הערות' },
-    { key: 'acronis', label: 'מצב הגיבויים (Acronis)', hint: 'בשורת הנתונים' },
-    { key: 'kb', label: 'מאגר מידע', hint: 'מאמרים מוצמדים ומעודכנים' },
-    { key: 'notes', label: 'לוח הערות', hint: '' },
-    { key: 'hide_empty', label: 'הסתרת שדות ריקים', hint: 'שדות וסעיפים בלי ערך לא יוצגו' },
-];
 
 const clone = (d: HomeData): HomeData => JSON.parse(JSON.stringify(d));
 const span = (w: HomeSection['width']) => ({ gridColumn: { xs: 'span 12', md: `span ${SPAN[w].md}`, lg: `span ${SPAN[w].lg}` } });
@@ -50,6 +44,8 @@ export const CompanyHome: React.FC<Props> = ({ companyId, onUpdate }) => {
     const [saving, setSaving] = useState(false);
     const [addEl, setAddEl] = useState<HTMLElement | null>(null);
     const [moreEl, setMoreEl] = useState<HTMLElement | null>(null);
+    const [applyOpen, setApplyOpen] = useState(false);
+    const [saveTpl, setSaveTpl] = useState(false);
     const notesRef = useRef<HTMLDivElement>(null);
 
     const load = useCallback(() => api.portfolioHome(companyId).then(p => { setPage(p); setError(''); })
@@ -104,16 +100,6 @@ export const CompanyHome: React.FC<Props> = ({ companyId, onUpdate }) => {
             enqueueSnackbar(`נוספו ${add.length} סעיפים`, { variant: 'success' });
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'טעינת התבנית נכשלה'), { variant: 'error' }); }
     };
-    const saveTemplate = async (reset: boolean) => {
-        setMoreEl(null);
-        const q = reset ? 'להחזיר את התבנית המובנית? היא תוצג בכל החברות שהדף שלהן עוד לא מולא.'
-            : 'לשמור את מבנה הדף (סעיפים, שדות ותצוגה — בלי הערכים) כתבנית? היא תוצג בכל החברות שהדף שלהן עוד לא מולא.';
-        if (!window.confirm(q)) return;
-        try {
-            await api.savePortfolioHomeTemplate(reset ? null : data!);
-            enqueueSnackbar(reset ? 'הוחזרה התבנית המובנית' : 'התבנית נשמרה', { variant: 'success' });
-        } catch (e) { enqueueSnackbar(apiErrorText(e, 'שמירת התבנית נכשלה'), { variant: 'error' }); }
-    };
 
     const c = page.company;
     const sections = (data?.sections || []).filter(s => editing || !w?.hide_empty || sectionHasData(s));
@@ -146,7 +132,12 @@ export const CompanyHome: React.FC<Props> = ({ companyId, onUpdate }) => {
                             <Button variant="contained" color="success" startIcon={saving ? <CircularProgress size={14} color="inherit" /> : <SaveIcon />} onClick={save} disabled={saving} data-testid="home-save">שמירה</Button>
                             <Button variant="outlined" onClick={e => setMoreEl(e.currentTarget)} aria-label="תבנית" sx={{ minWidth: 0, px: 1 }}><MoreIcon /></Button>
                         </Box>
-                    ) : <Button variant="contained" startIcon={<EditIcon />} onClick={startEdit} data-testid="home-edit">עריכת הדף</Button>)}
+                    ) : (
+                        <Box sx={{ display: 'flex', gap: 1 }}>
+                            <Button variant="outlined" startIcon={<TemplateIcon />} onClick={() => setApplyOpen(true)} data-testid="home-apply-template">החלת תבנית</Button>
+                            <Button variant="contained" startIcon={<EditIcon />} onClick={startEdit} data-testid="home-edit">עריכת הדף</Button>
+                        </Box>
+                    ))}
                 </Box>
             </Paper>
 
@@ -166,12 +157,7 @@ export const CompanyHome: React.FC<Props> = ({ companyId, onUpdate }) => {
                             renderInput={p => <TextField {...p} label="תגיות" placeholder="למשל: VIP, הסכם שעות, גן ילדים — Enter להוספה" />} />
                     </Box>
                     <Typography variant="body2" fontWeight={700} sx={{ mt: 2, mb: 0.5 }}>מה מוצג בדף</Typography>
-                    <Box sx={{ display: 'flex', flexWrap: 'wrap', columnGap: 3 }}>
-                        {WIDGET_LABELS.map(x => (
-                            <FormControlLabel key={x.key} control={<Switch size="small" checked={draft.widgets[x.key]} onChange={e => change({ ...draft, widgets: { ...draft.widgets, [x.key]: e.target.checked } })} />}
-                                label={<ListItemText primary={x.label} secondary={x.hint || undefined} primaryTypographyProps={{ variant: 'body2' }} secondaryTypographyProps={{ variant: 'caption' }} />} />
-                        ))}
-                    </Box>
+                    <WidgetSwitches widgets={draft.widgets} onChange={wd => change({ ...draft, widgets: wd })} />
                     <Alert severity="warning" sx={{ mt: 1.5, py: 0 }}>אין לשמור בדף סיסמאות או מפתחות — כל מי שרואה את תיק הלקוח רואה אותם.</Alert>
                 </Paper>
             )}
@@ -182,7 +168,7 @@ export const CompanyHome: React.FC<Props> = ({ companyId, onUpdate }) => {
             {data && (sections.length > 0 || showKb || editing) && (
                 <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(12, 1fr)', gap: 2, mb: 2, alignItems: 'stretch' }}>
                     {sections.map((s, i) => (
-                        <Box key={s.id} sx={span(editing && s.width === 'third' ? 'half' : s.width)}>   {/* editors need room for 3 inputs per field */}
+                        <Box key={s.id} sx={span(editing && (s.width === 'third' || s.width === 'quarter') ? 'half' : s.width)}>   {/* editors need room for 3 inputs per field */}
                             {editing ? <SectionEditor s={s} first={i === 0} last={i === sections.length - 1} onChange={ns => setSection(s.id, ns)} onMove={d => moveSection(i, d)}
                                 onDelete={() => change({ ...draft!, sections: draft!.sections.filter(x => x.id !== s.id) })} />
                                 : <SectionView s={s} hideEmpty={!!w?.hide_empty} />}
@@ -209,20 +195,15 @@ export const CompanyHome: React.FC<Props> = ({ companyId, onUpdate }) => {
                 </Box>
             )}
 
-            <Menu open={!!addEl} anchorEl={addEl} onClose={() => setAddEl(null)} slotProps={{ paper: { sx: { maxHeight: 480 } } }}>
-                {SECTION_PRESETS.map((p, i) => [
-                    i === 3 && <Divider key={`d${p.key}`} />,
-                    <MenuItem key={p.key} onClick={() => { setAddEl(null); change({ ...draft!, sections: [...draft!.sections, { id: newId(), ...p.make() }] }); }}>
-                        <ListItemText primary={p.title} secondary={p.hint} />
-                    </MenuItem>,
-                ])}
-            </Menu>
+            <AddSectionMenu anchor={addEl} onClose={() => setAddEl(null)} onAdd={sec => change({ ...draft!, sections: [...draft!.sections, sec] })} />
             <Menu open={!!moreEl} anchorEl={moreEl} onClose={() => setMoreEl(null)}>
-                <MenuItem onClick={addFromTemplate}><ListItemText primary="הוספת סעיפים חסרים מהתבנית" secondary="סעיפים שאין עדיין בדף" /></MenuItem>
+                <MenuItem onClick={addFromTemplate}><ListItemText primary="הוספת סעיפים חסרים מתבנית ברירת המחדל" secondary="סעיפים שאין עדיין בדף" /></MenuItem>
                 {canTemplate && <Divider />}
-                {canTemplate && <MenuItem onClick={() => saveTemplate(false)}><ListItemText primary="שמירת המבנה כתבנית" secondary="לחברות שהדף שלהן עוד לא מולא" /></MenuItem>}
-                {canTemplate && <MenuItem onClick={() => saveTemplate(true)}><ListItemText primary="חזרה לתבנית המובנית" /></MenuItem>}
+                {canTemplate && <MenuItem onClick={() => { setMoreEl(null); setSaveTpl(true); }}><ListItemText primary="שמירת המבנה כתבנית…" secondary="תבנית חדשה או במקום תבנית קיימת" /></MenuItem>}
             </Menu>
+            <ApplyTemplateDialog open={applyOpen} companyId={companyId} companyName={page.company.name} descendants={page.company.descendants}
+                onClose={() => setApplyOpen(false)} onApplied={() => { load(); onUpdate(); }} />
+            <SaveTemplateDialog open={saveTpl} data={draft} onClose={() => setSaveTpl(false)} />
         </Box>
     );
 };

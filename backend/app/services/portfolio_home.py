@@ -4,13 +4,15 @@
 Version 2 of portfolio_data — every part of the page is set up by the user:
     {"version": 2,
      "about": "short description", "tags": ["…"],
-     "sections": [{"id", "title", "kind": "fields|contacts|text", "width": "third|half|full",
+     "sections": [{"id", "title", "kind": "fields|contacts|text", "width": "quarter|third|half|full",
                    "fields": [{"id", "label", "value", "type"}],          # kind=fields
                    "contacts": [{"id", "name", "role", "phone", "email", "note"}],   # kind=contacts
                    "text": "…"}],                                         # kind=text
      "widgets": {"stats", "acronis", "kb", "notes", "hide_empty"}}
 Version 1 (three fixed blocks general / services_location / used_services of {label, value}) is converted on read.
 `normalize` is the only way the data is read or written: unknown keys are dropped, lengths and counts are capped.
+Named templates live in portfolio_home_templates (structure only, `as_template`); `merge` applies one to a filled page
+without touching the data in it.
 """
 import re
 import uuid
@@ -18,15 +20,16 @@ from typing import Any
 
 FIELD_TYPES = ("text", "multiline", "phone", "email", "url", "ip", "yesno", "date", "number")
 KINDS = ("fields", "contacts", "text")
-WIDTHS = ("third", "half", "full")
-WIDGETS = {"stats": True, "acronis": True, "kb": True, "notes": True, "hide_empty": False}
+WIDTHS = ("quarter", "third", "half", "full")
+# off by default except the notes board (owner's choice 2026-10-05)
+WIDGETS = {"stats": False, "acronis": False, "kb": False, "notes": True, "hide_empty": False}
 
 MAX_SECTIONS, MAX_ITEMS, MAX_TAGS = 30, 60, 20
 SHORT, VALUE, LONG = 120, 1000, 5000
 
 V1_SECTIONS = (("general", "מידע כללי"), ("services_location", "מיקום שירותים"), ("used_services", "שירותים בשימוש"))
 
-# The built-in template (used until a Creator saves another one in ניהול / on the page)
+# The built-in template (seeded as the first named template; used when the table is empty)
 DEFAULT_TEMPLATE = {
     "version": 2, "about": "", "tags": [],
     "sections": [
@@ -172,3 +175,89 @@ def from_template(template: Any) -> dict:
         for f in s.get("fields", []):
             f["id"] = _id()
     return t
+
+
+def _n(text: Any) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip().lower()
+
+
+def section_has_data(s: dict) -> bool:
+    if s["kind"] == "fields":
+        return any(f["value"] for f in s["fields"])
+    if s["kind"] == "contacts":
+        return bool(s["contacts"])
+    return bool(s.get("text"))
+
+
+def merge(page: Any, template: Any) -> tuple[dict, dict]:
+    """
+    Applies a template to a page without losing data (docs/PORTFOLIO_HOME.md § Применение шаблона):
+    - the result has the template's sections in its order, titles, widths and widgets;
+    - a filled field keeps its value and type — wherever it was, it moves to the template's field with the same name;
+      empty fields take the template's type;
+    - template fields / sections the page lacks are added (empty);
+    - fields and sections that are not in the template stay only when they hold data (empty ones disappear);
+    - contacts and free text of a matching section stay; description and tags of the page stay.
+    Returns (page, {"kept", "added", "removed"}) — counts of filled values kept, fields added, empty fields removed.
+    """
+    p, t = normalize(page), as_template(template)
+    stats = {"kept": 0, "added": 0, "removed": 0}
+    pool = [(s, f) for s in p["sections"] if s["kind"] == "fields" for f in s["fields"]]   # page fields not used yet
+    used: set = set()
+
+    def take(section_title: str, label: str):
+        best = None
+        for s, f in pool:
+            if id(f) in used or _n(f["label"]) != _n(label):
+                continue
+            if _n(s["title"]) == _n(section_title):
+                best = f
+                break
+            if best is None and f["value"]:
+                best = f
+        if best is not None:
+            used.add(id(best))
+        return best
+
+    matched_sections: set = set()
+    out_sections = []
+    for ts in t["sections"]:
+        ps = next((s for s in p["sections"] if id(s) not in matched_sections and s["kind"] == ts["kind"] and _n(s["title"]) == _n(ts["title"])), None)
+        if ps is not None:
+            matched_sections.add(id(ps))
+        ns = {"id": ps["id"] if ps else _id(), "title": ts["title"], "kind": ts["kind"], "width": ts["width"]}
+        if ts["kind"] == "fields":
+            ns["fields"] = []
+            for tf in ts["fields"]:
+                pf = take(ts["title"], tf["label"])
+                if pf and pf["value"]:
+                    ns["fields"].append(dict(pf))
+                    stats["kept"] += 1
+                else:
+                    ns["fields"].append({"id": pf["id"] if pf else _id(), "label": tf["label"], "value": "", "type": tf["type"]})
+                    if not pf:
+                        stats["added"] += 1
+        elif ts["kind"] == "contacts":
+            ns["contacts"] = list(ps["contacts"]) if ps else []
+        else:
+            ns["text"] = ps.get("text", "") if ps else ""
+        out_sections.append(ns)
+    # what the template does not have: filled data stays (in its section), empty goes away
+    for ps in p["sections"]:
+        if ps["kind"] == "fields":
+            left = [f for f in ps["fields"] if id(f) not in used]
+            filled = [f for f in left if f["value"]]
+            stats["removed"] += len(left) - len(filled)
+            if not filled:
+                continue
+            target = next((s for s in out_sections if s["kind"] == "fields" and _n(s["title"]) == _n(ps["title"])), None)
+            if target is None:
+                target = {"id": ps["id"] if id(ps) not in matched_sections else _id(), "title": ps["title"], "kind": "fields", "width": ps["width"], "fields": []}
+                out_sections.append(target)
+            target["fields"].extend(filled)
+            stats["kept"] += len(filled)
+        elif id(ps) not in matched_sections and section_has_data(ps):
+            out_sections.append(ps)
+    result = {**p, "sections": out_sections, "widgets": dict(t["widgets"]),
+              "tags": p["tags"] or t["tags"]}
+    return normalize(result), stats

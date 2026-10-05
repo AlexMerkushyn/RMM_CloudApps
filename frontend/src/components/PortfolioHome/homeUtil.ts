@@ -1,5 +1,5 @@
 /** Helpers of «דף הבית» (docs/PORTFOLIO_HOME.md): field types, section presets, links, the text used by the company search. */
-import type { HomeContact, HomeField, HomeFieldType, HomeSection } from '../../types/portfolioHome';
+import type { HomeContact, HomeField, HomeFieldType, HomeSection, HomeWidgets } from '../../types/portfolioHome';
 
 export const FIELD_TYPES: { key: HomeFieldType; label: string }[] = [
     { key: 'text', label: 'טקסט' }, { key: 'multiline', label: 'טקסט ארוך' }, { key: 'phone', label: 'טלפון' }, { key: 'email', label: 'אימייל' },
@@ -7,10 +7,10 @@ export const FIELD_TYPES: { key: HomeFieldType; label: string }[] = [
     { key: 'number', label: 'מספר' },
 ];
 export const WIDTHS: { key: HomeSection['width']; label: string }[] = [
-    { key: 'third', label: 'שליש' }, { key: 'half', label: 'חצי' }, { key: 'full', label: 'רוחב מלא' },
+    { key: 'quarter', label: 'רבע' }, { key: 'third', label: 'שליש' }, { key: 'half', label: 'חצי' }, { key: 'full', label: 'רוחב מלא' },
 ];
 /** grid columns (of 12) per width on md / lg */
-export const SPAN: Record<HomeSection['width'], { md: number; lg: number }> = { third: { md: 6, lg: 4 }, half: { md: 6, lg: 6 }, full: { md: 12, lg: 12 } };
+export const SPAN: Record<HomeSection['width'], { md: number; lg: number }> = { quarter: { md: 6, lg: 3 }, third: { md: 6, lg: 4 }, half: { md: 6, lg: 6 }, full: { md: 12, lg: 12 } };
 
 export const newId = () => Math.random().toString(16).slice(2, 12).padEnd(10, '0');
 
@@ -75,3 +75,12 @@ export const portfolioText = (pd: unknown): string => {
 /** Whether a section has anything to show (with «הסתרת שדות ריקים» an empty one is left out of the page). */
 export const sectionHasData = (s: HomeSection) =>
     s.kind === 'fields' ? (s.fields || []).some(f => f.value.trim()) : s.kind === 'contacts' ? (s.contacts || []).length > 0 : !!(s.text || '').trim();
+
+/** «מה מוצג בדף» switches (page settings and the template editor); all but the notes are off by default */
+export const WIDGET_LABELS: { key: keyof HomeWidgets; label: string; hint: string }[] = [
+    { key: 'stats', label: 'שורת נתונים', hint: 'עובדים, מאמרים, מפות, דיאגרמות, הערות' },
+    { key: 'acronis', label: 'מצב הגיבויים (Acronis)', hint: 'בשורת הנתונים' },
+    { key: 'kb', label: 'מאגר מידע', hint: 'מאמרים מוצמדים ומעודכנים' },
+    { key: 'notes', label: 'לוח הערות', hint: '' },
+    { key: 'hide_empty', label: 'הסתרת שדות ריקים', hint: 'שדות וסעיפים בלי ערך לא יוצגו' },
+];

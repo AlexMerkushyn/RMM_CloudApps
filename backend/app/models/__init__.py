@@ -32,3 +32,4 @@ from .mail_template import MailTemplate
 
 from .whatsapp import WhatsAppSettings, WhatsAppConversation, WhatsAppInbound, WhatsAppFile, WhatsAppEvent
 from .acronis import AcronisSettings, AcronisRequest, AcrTenant, AcrDevice, AcrVault, AcrArchive, AcrAlert, AcrUsage, AcrSyncRun, AcrReportTemplate, AcrDaily, AcrCompanyLink
+from .portfolio_home import PortfolioHomeTemplate

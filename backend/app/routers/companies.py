@@ -107,10 +107,17 @@ async def _system(db: AsyncSession):
     return (await db.execute(select(SystemSettings).order_by(SystemSettings.id).limit(1))).scalars().first()
 
 
-async def _home_template(db: AsyncSession) -> dict:
+async def _home_template(db: AsyncSession, template_id: Optional[int] = None):
+    """(row, structure) of the chosen «דף הבית» template — the default one when none is chosen."""
+    from app.models.portfolio_home import PortfolioHomeTemplate
+    from app.routers.portfolio_home import default_template
     from app.services import portfolio_home as ph
-    s = await _system(db)
-    return ph.as_template(s.portfolio_home_template if s and s.portfolio_home_template else ph.DEFAULT_TEMPLATE)
+    if template_id:
+        t = await db.get(PortfolioHomeTemplate, template_id)
+        if not t:
+            raise HTTPException(status_code=404, detail="התבנית לא נמצאה")
+        return t, ph.as_template(t.data)
+    return await default_template(db)
 
 
 def _read_sheet(filename: str, data: bytes, sheet: Optional[str], header_row: Optional[int]):
@@ -139,7 +146,7 @@ async def import_template(db: AsyncSession = Depends(get_db), _user: User = Depe
     import openpyxl
     from openpyxl.styles import Font, PatternFill
     from app.services import company_import as ci
-    cat = ci.catalog(await _home_template(db))
+    cat = ci.catalog((await _home_template(db))[1])
     labels = [f["label"] for f in cat["fields"]]
     headers = ["שם חברה", "מזהה", "חברת אם", "פעילה", "תיאור", "תגיות"]
     headers += [f"{f['label']} ({f['section']})" if labels.count(f["label"]) > 1 else f["label"] for f in cat["fields"]]
@@ -165,6 +172,7 @@ async def import_template(db: AsyncSession = Depends(get_db), _user: User = Depe
 
 @router.post("/import/preview")
 async def import_preview(file: UploadFile = File(...), sheet: Optional[str] = Form(None), header_row: Optional[int] = Form(None),
+                         template_id: Optional[int] = Form(None),
                          db: AsyncSession = Depends(get_db), _user: User = Depends(check_permission("companies", "write"))):
     """Columns of the file with samples and the suggested target of each (nothing is saved)."""
     from app.services import company_import as ci
@@ -172,7 +180,7 @@ async def import_preview(file: UploadFile = File(...), sheet: Optional[str] = Fo
     names, name, hdr, headers, body = await _load_sheet(file, sheet, header_row)
     if not body:
         raise HTTPException(status_code=400, detail="אין שורות נתונים מתחת לשורת הכותרות")
-    template = await _home_template(db)
+    _, template = await _home_template(db, template_id)
     s = await _system(db)
     samples = [[row[i] if i < len(row) else None for row in body[:30]] for i in range(len(headers))]
     suggestions = ci.suggest(template, headers, samples, (s.company_import_mapping if s else None) or {})
@@ -201,6 +209,7 @@ class ImportOptions(BaseModel):
     dry_run: bool = False
     remember: bool = True
     add_to_template: bool = True
+    template_id: Optional[int] = None     # the «דף הבית» template of new companies (default: the default one)
 
 
 @router.post("/import")
@@ -208,7 +217,7 @@ async def import_companies(request: Request, file: UploadFile = File(...), optio
                            db: AsyncSession = Depends(get_db), current_user: User = Depends(check_permission("companies", "write"))):
     """
     One row = one company. Values go to the company / its «דף הבית» by the reviewed mapping. dry_run=true returns the
-    same report without writing. New fields are added to the pages (and, with add_to_template, to the template);
+    same report without writing. New fields are added to the pages (and, with add_to_template, to the chosen template);
     with remember the header → target choices are kept for the next import.
     """
     import json
@@ -220,7 +229,7 @@ async def import_companies(request: Request, file: UploadFile = File(...), optio
     except Exception:
         raise HTTPException(status_code=422, detail="אפשרויות ייבוא לא תקינות")
     _, _, _, headers, body = await _load_sheet(file, opts.sheet, opts.header_row)
-    template = await _home_template(db)
+    tpl_row, template = await _home_template(db, opts.template_id)
     types = {f["key"]: f["type"] for f in ci.catalog(template)["fields"]}
 
     # column → (kind, spec)
@@ -366,8 +375,8 @@ async def import_companies(request: Request, file: UploadFile = File(...), optio
     contacts_used = any(kind == "contact" for kind, _ in cols.values())
     if not opts.dry_run:
         s = await _system(db)
-        if s and opts.add_to_template and (new_fields or contacts_used):
-            s.portfolio_home_template = ci.add_to_template(template, new_fields, contacts_used)
+        if tpl_row is not None and opts.add_to_template and (new_fields or contacts_used):
+            tpl_row.data = ci.add_to_template(template, new_fields, contacts_used)
         if s and opts.remember:
             saved = dict(s.company_import_mapping or {})
             for m in opts.mapping:

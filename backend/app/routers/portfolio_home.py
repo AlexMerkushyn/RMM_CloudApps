@@ -1,18 +1,23 @@
 """
 «דף הבית» of a company in «תיק לקוח» (services/portfolio_home.py, docs/PORTFOLIO_HOME.md).
 
-GET  /portfolio-home/template            the template of pages not set up yet (portfolio.home read)
-PUT  /portfolio-home/template            save it / null = back to the built-in one (companies write — it applies to every company)
-GET  /portfolio-home/{company_id}        the page: the company, its normalized data and a summary of the other modules —
-                                         each part only with its permission and module switch
-PUT  /portfolio-home/{company_id}        save the page (portfolio.home write)
+GET    /portfolio-home/templates                   named templates (portfolio.home read)
+POST   /portfolio-home/templates                   create {name, data?, is_default?}      (companies write)
+PUT    /portfolio-home/templates/{id}              rename / change structure / make default (companies write)
+DELETE /portfolio-home/templates/{id}              not the default one                    (companies write)
+GET    /portfolio-home/template                    the default template (pages not filled yet, the Excel import)
+GET    /portfolio-home/{company_id}                the page: company, normalized data, summary of the other modules —
+                                                   each part only with its permission and module switch
+PUT    /portfolio-home/{company_id}                save the page (portfolio.home write)
+POST   /portfolio-home/{company_id}/apply-template merge a template into the page, optionally of all sub-companies
+                                                   too — filled values never change (portfolio.home write)
 """
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +25,7 @@ from app.db.session import get_db
 from app.dependencies import check_any_permission, check_permission, client_ip, get_module_settings, user_can
 from app.core.permissions import module_enabled
 from app.models.company import Company
-from app.models.system_settings import SystemSettings
+from app.models.portfolio_home import PortfolioHomeTemplate
 from app.models.user import User
 from app.services import portfolio_home as ph
 from app.utils.audit_logger import log_audit_event
@@ -28,44 +33,131 @@ from app.utils.audit_logger import log_audit_event
 router = APIRouter(prefix="/portfolio-home", tags=["Portfolio home"])
 
 PAGE_READERS = ["portfolio.home", "portfolio.notes"]
+MAX_TEMPLATES = 50
 
 
 class TemplateIn(BaseModel):
-    template: Optional[dict[str, Any]] = None
+    name: Optional[str] = Field(None, max_length=120)
+    data: Optional[dict[str, Any]] = None
+    is_default: Optional[bool] = None
 
 
 class PageIn(BaseModel):
     data: dict[str, Any]
 
 
-async def _settings(db: AsyncSession) -> Optional[SystemSettings]:
-    return (await db.execute(select(SystemSettings).order_by(SystemSettings.id).limit(1))).scalars().first()
+class ApplyIn(BaseModel):
+    template_id: int
+    include_children: bool = False
 
 
-async def _template(db: AsyncSession) -> tuple[dict, bool]:
-    s = await _settings(db)
-    if s and s.portfolio_home_template:
-        return ph.as_template(s.portfolio_home_template), True
-    return ph.as_template(ph.DEFAULT_TEMPLATE), False
+def _tpl_out(t: PortfolioHomeTemplate) -> dict:
+    data = ph.as_template(t.data)
+    return {"id": t.id, "name": t.name, "is_default": t.is_default, "data": data,
+            "sections": len(data["sections"]), "fields": sum(len(s.get("fields", [])) for s in data["sections"]),
+            "updated_at": (t.updated_at or t.created_at).isoformat() if (t.updated_at or t.created_at) else None,
+            "updated_by": t.updated_by or t.created_by}
+
+
+async def default_template(db: AsyncSession) -> tuple[Optional[PortfolioHomeTemplate], dict]:
+    """The default named template (the built-in one when the table is empty)."""
+    t = (await db.execute(select(PortfolioHomeTemplate).order_by(PortfolioHomeTemplate.is_default.desc(), PortfolioHomeTemplate.id).limit(1))).scalars().first()
+    return t, ph.as_template(t.data if t else ph.DEFAULT_TEMPLATE)
+
+
+async def _get_tpl(db: AsyncSession, tid: int) -> PortfolioHomeTemplate:
+    t = await db.get(PortfolioHomeTemplate, tid)
+    if not t:
+        raise HTTPException(status_code=404, detail="התבנית לא נמצאה")
+    return t
+
+
+async def _name_free(db: AsyncSession, name: str, exclude: Optional[int] = None) -> str:
+    name = " ".join((name or "").split())
+    if not name:
+        raise HTTPException(status_code=422, detail="שם התבנית חובה")
+    q = select(PortfolioHomeTemplate.id).where(func.lower(PortfolioHomeTemplate.name) == name.lower())
+    if exclude:
+        q = q.where(PortfolioHomeTemplate.id != exclude)
+    if (await db.execute(q)).first():
+        raise HTTPException(status_code=409, detail=f"כבר יש תבנית בשם «{name}»")
+    return name
+
+
+async def _make_default(db: AsyncSession, t: PortfolioHomeTemplate) -> None:
+    await db.execute(PortfolioHomeTemplate.__table__.update().where(PortfolioHomeTemplate.id != t.id).values(is_default=False))
+    t.is_default = True
+
+
+async def _audit(request: Request, user: User, action: str, details: dict) -> None:
+    await log_audit_event(user_id=user.id, user_name=user.username, action=action, module="companies",
+                          ip_address=client_ip(request), details=details)
+
+
+@router.get("/templates")
+async def list_templates(db: AsyncSession = Depends(get_db), _u: User = Depends(check_permission("portfolio.home", "read"))):
+    rows = (await db.execute(select(PortfolioHomeTemplate).order_by(PortfolioHomeTemplate.is_default.desc(), PortfolioHomeTemplate.name))).scalars().all()
+    if not rows:     # never empty: the built-in one is seeded on first use
+        t = PortfolioHomeTemplate(name="תבנית בסיסית", data=ph.as_template(ph.DEFAULT_TEMPLATE), is_default=True, created_by="system")
+        db.add(t)
+        await db.commit()
+        rows = [t]
+    return [_tpl_out(t) for t in rows]
+
+
+@router.post("/templates")
+async def create_template(body: TemplateIn, request: Request, db: AsyncSession = Depends(get_db),
+                          user: User = Depends(check_permission("companies", "write"))):
+    name = await _name_free(db, body.name or "")
+    if (await db.execute(select(func.count()).select_from(PortfolioHomeTemplate))).scalar() >= MAX_TEMPLATES:
+        raise HTTPException(status_code=422, detail=f"עד {MAX_TEMPLATES} תבניות")
+    _, base = await default_template(db)
+    t = PortfolioHomeTemplate(name=name, data=ph.as_template(body.data if body.data is not None else base), is_default=False,
+                              created_by=user.username, updated_by=user.username)
+    db.add(t)
+    await db.flush()
+    has_default = (await db.execute(select(PortfolioHomeTemplate.id).where(PortfolioHomeTemplate.is_default.is_(True), PortfolioHomeTemplate.id != t.id))).first()
+    if body.is_default or not has_default:
+        await _make_default(db, t)
+    await db.commit()
+    await db.refresh(t)
+    await _audit(request, user, "portfolio_home_template_create", {"name": name})
+    return _tpl_out(t)
+
+
+@router.put("/templates/{tid}")
+async def update_template(tid: int, body: TemplateIn, request: Request, db: AsyncSession = Depends(get_db),
+                          user: User = Depends(check_permission("companies", "write"))):
+    t = await _get_tpl(db, tid)
+    if body.name is not None:
+        t.name = await _name_free(db, body.name, exclude=t.id)
+    if body.data is not None:
+        t.data = ph.as_template(body.data)
+    if body.is_default:
+        await _make_default(db, t)
+    t.updated_by = user.username
+    await db.commit()
+    await db.refresh(t)
+    await _audit(request, user, "portfolio_home_template_update", {"name": t.name, "default": t.is_default, "structure": body.data is not None})
+    return _tpl_out(t)
+
+
+@router.delete("/templates/{tid}")
+async def delete_template(tid: int, request: Request, db: AsyncSession = Depends(get_db),
+                          user: User = Depends(check_permission("companies", "write"))):
+    t = await _get_tpl(db, tid)
+    if t.is_default:
+        raise HTTPException(status_code=409, detail="אי אפשר למחוק את תבנית ברירת המחדל — קבעו קודם תבנית אחרת כברירת מחדל")
+    await db.delete(t)
+    await db.commit()
+    await _audit(request, user, "portfolio_home_template_delete", {"name": t.name})
+    return {"ok": True}
 
 
 @router.get("/template")
-async def get_template(db: AsyncSession = Depends(get_db), _u: User = Depends(check_permission("portfolio.home", "read"))):
-    template, custom = await _template(db)
-    return {"template": template, "custom": custom}
-
-
-@router.put("/template")
-async def put_template(body: TemplateIn, request: Request, db: AsyncSession = Depends(get_db),
-                       user: User = Depends(check_permission("companies", "write"))):
-    s = await _settings(db)
-    if not s:
-        raise HTTPException(status_code=409, detail="הגדרות המערכת לא אותחלו")
-    s.portfolio_home_template = ph.as_template(body.template) if body.template else None
-    await db.commit()
-    await log_audit_event(user_id=user.id, user_name=user.username, action="portfolio_home_template", module="companies",
-                          ip_address=client_ip(request), details={"reset": body.template is None})
-    return await get_template(db, user)
+async def get_default_template(db: AsyncSession = Depends(get_db), _u: User = Depends(check_permission("portfolio.home", "read"))):
+    t, data = await default_template(db)
+    return {"id": t.id if t else None, "name": t.name if t else "תבנית בסיסית", "template": data}
 
 
 async def _acronis(db: AsyncSession, company_id: UUID) -> dict:
@@ -123,16 +215,17 @@ async def get_page(company_id: UUID, db: AsyncSession = Depends(get_db), user: U
 
     parent = await db.get(Company, company.parent_id) if company.parent_id else None
     children = (await db.execute(select(Company.id, Company.name).where(Company.parent_id == company_id).order_by(Company.name))).all()
+    descendants = await _descendants(db, company_id)
     out: dict[str, Any] = {
         "company": {"id": str(company.id), "name": company.name, "is_active": company.is_active,
                     "created_at": company.created_at.isoformat() if company.created_at else None,
                     "parent": {"id": str(parent.id), "name": parent.name} if parent else None,
-                    "children": [{"id": str(i), "name": n} for i, n in children]},
+                    "children": [{"id": str(i), "name": n} for i, n in children], "descendants": len(descendants)},
         "data": None, "from_template": False, "stats": {}, "kb": None, "acronis": None,
     }
     if user_can(user, "portfolio.home", "read"):
         if ph.is_empty(company.portfolio_data):
-            out["data"], out["from_template"] = ph.from_template((await _template(db))[0]), True
+            out["data"], out["from_template"] = ph.from_template((await default_template(db))[1]), True
         else:
             out["data"] = ph.normalize(company.portfolio_data)
     stats = out["stats"]
@@ -166,3 +259,41 @@ async def put_page(company_id: UUID, body: PageIn, db: AsyncSession = Depends(ge
     company.portfolio_data = ph.normalize(body.data)
     await db.commit()
     return {"data": company.portfolio_data}
+
+
+async def _descendants(db: AsyncSession, company_id: UUID) -> list[UUID]:
+    rows = (await db.execute(select(Company.id, Company.parent_id))).all()
+    kids: dict = {}
+    for cid, pid in rows:
+        kids.setdefault(pid, []).append(cid)
+    out, stack, seen = [], list(kids.get(company_id, [])), {company_id}
+    while stack:
+        c = stack.pop()
+        if c in seen:
+            continue
+        seen.add(c)
+        out.append(c)
+        stack.extend(kids.get(c, []))
+    return out
+
+
+@router.post("/{company_id}/apply-template")
+async def apply_template(company_id: UUID, body: ApplyIn, request: Request, db: AsyncSession = Depends(get_db),
+                         user: User = Depends(check_permission("portfolio.home", "write"))):
+    company = await db.get(Company, company_id)
+    if not company:
+        raise HTTPException(status_code=404, detail="החברה לא נמצאה")
+    t = await _get_tpl(db, body.template_id)
+    ids = [company_id] + (await _descendants(db, company_id) if body.include_children else [])
+    total = {"companies": 0, "kept": 0, "added": 0, "removed": 0}
+    for cid in ids:
+        c = company if cid == company_id else await db.get(Company, cid)
+        base = ph.from_template(t.data) if ph.is_empty(c.portfolio_data) else c.portfolio_data
+        c.portfolio_data, stats = ph.merge(base, t.data)
+        total["companies"] += 1
+        for k in ("kept", "added", "removed"):
+            total[k] += stats[k]
+    await db.commit()
+    await _audit(request, user, "portfolio_home_apply_template",
+                 {"template": t.name, "company": company.name, "companies": total["companies"]})
+    return {**total, "template": t.name, "data": company.portfolio_data}

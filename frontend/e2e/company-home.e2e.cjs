@@ -15,6 +15,7 @@ const H = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json'
 
 (async () => {
     const name = `e2e-home-${Date.now()}`;
+    let childId = null;
     const created = await (await fetch(`${BASE}/api/companies/`, { method: 'POST', headers: H, body: JSON.stringify({ name, slug: name }) })).json();
     if (!created.id) { console.error('cannot create the company', created); process.exit(2); }
     const browser = await chromium.launch({ executablePath: process.env.E2E_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
@@ -77,6 +78,42 @@ const H = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json'
         await page.getByText('אין הערות עדיין').waitFor();
         check('note deleted after confirmation', true);
 
+        // apply a template: the company has a sub-company → the dialog asks; filled values stay
+        childId = (await (await fetch(`${BASE}/api/companies/`, { method: 'POST', headers: H, body: JSON.stringify({ name: `${name}-child`, slug: `${name}-child`, parent_id: created.id }) })).json()).id;
+        await page.reload();
+        await page.getByTestId('home-apply-template').click();
+        await page.getByTestId('apply-children').waitFor({ timeout: 15000 });
+        check('apply: asks about sub-companies', await page.getByTestId('apply-template-run').isDisabled());
+        await page.getByLabel(/גם על כל החברות הבנות \(1\)/).check();
+        await page.getByTestId('apply-template-run').click();
+        await page.getByText(/הוחלה על 2 חברות/).waitFor({ timeout: 15000 });
+        await page.getByTestId('company-home').waitFor();
+        check('apply: filled values kept', await page.locator('a[href="tel:035551234"]').count() === 1 && await page.getByText('דנה כהן').count() === 1);
+        const childPage = await (await fetch(`${BASE}/api/portfolio-home/${childId}`, { headers: H })).json();
+        check('apply: sub-company got the template', childPage.from_template === false && childPage.data.sections.length > 0);
+
+        // templates in «ניהול»: create with a quarter-width section, then delete
+        await page.goto(`${BASE}/admin/companies`);
+        await page.getByTestId('home-template').click();
+        await page.getByTestId('home-templates').waitFor({ timeout: 15000 });
+        await page.getByTestId('template-new').click();
+        await page.getByTestId('template-name').fill(`${name} תבנית`);
+        await page.getByLabel('רוחב').first().click();
+        await page.getByRole('option', { name: 'רבע' }).click();
+        await shot('template-editor');
+        await page.getByTestId('template-save').click();
+        await page.getByRole('cell', { name: new RegExp(`${name} תבנית`) }).first().waitFor({ timeout: 15000 });
+        const tpls = await (await fetch(`${BASE}/api/portfolio-home/templates`, { headers: H })).json();
+        const mine = tpls.find(t => t.name === `${name} תבנית`);
+        check('templates: created with «רבע» width', !!mine && mine.data.sections[0].width === 'quarter' && !mine.is_default);
+        page.once('dialog', d => d.accept());
+        await page.getByRole('button', { name: `מחיקת ${name} תבנית` }).click();
+        await page.getByText('התבנית נמחקה').waitFor({ timeout: 10000 });
+        check('templates: deleted', true);
+        await page.keyboard.press('Escape');
+        await page.goto(`${BASE}/portfolio/${created.id}/home`);
+        await page.getByTestId('company-home').waitFor();
+
         // sidebar search finds the company by a contact
         if (!await page.getByPlaceholder('חיפוש חברה...').isVisible()) await page.getByRole('button', { name: 'רשימת החברות' }).click();
         await page.getByPlaceholder('חיפוש חברה...').fill('דנה כהן');
@@ -100,7 +137,9 @@ const H = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json'
     } finally {
         check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));
         await browser.close();
+        if (childId) await fetch(`${BASE}/api/companies/${childId}`, { method: 'DELETE', headers: H });
         await fetch(`${BASE}/api/companies/${created.id}`, { method: 'DELETE', headers: H });
+        for (const t of await (await fetch(`${BASE}/api/portfolio-home/templates`, { headers: H })).json()) if (t.name.startsWith(name)) await fetch(`${BASE}/api/portfolio-home/templates/${t.id}`, { method: 'DELETE', headers: H });
         const failed = results.filter(x => !x).length;
         console.log(`\n${results.length - failed}/${results.length} passed`);
         process.exit(failed ? 1 : 0);
