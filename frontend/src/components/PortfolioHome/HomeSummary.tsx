@@ -7,7 +7,7 @@ import React from 'react';
 import { Box, Link, Paper, Typography } from '@mui/material';
 import {
     AccountTree as TopologyIcon, Backup as BackupIcon, Description as ArticleIcon, People as PeopleIcon, PushPin as PinIcon,
-    Schema as DiagramIcon, StickyNote2 as NoteIcon,
+    Microsoft as MsIcon, Schema as DiagramIcon, StickyNote2 as NoteIcon,
 } from '@mui/icons-material';
 import { Link as RouterLink } from 'react-router-dom';
 import type { HomePage } from '../../types/portfolioHome';
@@ -28,7 +28,7 @@ const Tile: React.FC<{ icon: React.ReactNode; label: string; value: React.ReactN
         </Paper>
     );
 
-export const StatsRow: React.FC<{ page: HomePage; showAcronis: boolean; onNotes: () => void }> = ({ page, showAcronis, onNotes }) => {
+export const StatsRow: React.FC<{ page: HomePage; showAcronis: boolean; showM365?: boolean; onNotes: () => void }> = ({ page, showAcronis, showM365 = false, onNotes }) => {
     const { stats, acronis } = page;
     const base = `/portfolio/${page.company.id}`;
     const tiles: React.ReactNode[] = [];
@@ -52,6 +52,19 @@ export const StatsRow: React.FC<{ page: HomePage; showAcronis: boolean; onNotes:
                 </Box>;
             tiles.push(<Tile key="acr" icon={<BackupIcon />} label="מכשירים מגובים (Acronis)" value={value} to={`${base}/acronis`} testid="home-acronis"
                 sub={acronis.no_access ? 'הלקוח חסם גישה' : `גיבוי מוצלח ${acronis.last_success ? ago(acronis.last_success) : '—'} · ${bytes(acronis.storage)}`} />);
+        }
+    }
+    const m = page.m365;
+    if (showM365 && m) {
+        if (!m.connected) {
+            tiles.push(<Tile key="m365" icon={<MsIcon />} label="Microsoft 365" value={<Typography component="span" variant="body2" color="text.secondary">לא מחובר</Typography>}
+                sub="לחיבור — בלשונית Microsoft 365" to={`${base}/m365`} testid="home-m365" />);
+        } else {
+            const nomfa = m.mfa_missing || 0;
+            tiles.push(<Tile key="m365" icon={<MsIcon />} label="Microsoft 365" to={`${base}/m365`} testid="home-m365"
+                value={<Box component="span" sx={{ display: 'inline-flex', gap: 1, alignItems: 'baseline' }}>{m.enabled ?? 0}
+                    <Typography component="span" variant="body2" fontWeight={700} color={nomfa ? 'error.main' : 'success.main'}>{nomfa ? `${nomfa} ללא 2FA` : '2FA תקין'}</Typography></Box>}
+                sub={`רישיונות ${m.licenses_used ?? 0} מתוך ${m.licenses_total ?? 0}${m.next_renewal ? ` · חידוש ${new Date(m.next_renewal).toLocaleDateString('he-IL')}` : ''}`} />);
         }
     }
     if (!tiles.length) return null;

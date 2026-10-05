@@ -21,6 +21,15 @@ class Employee(Base):
     extra_data = Column(JSONB, default=dict)
     terminated_date = Column(DateTime(timezone=True), nullable=True)
 
+    # Microsoft 365 (services/m365/employees_sync.py): where the row comes from and its user there
+    source = Column(String(16), nullable=True)                 # None (manual / Excel) | m365
+    external_id = Column(String(64), nullable=True, index=True)   # the M365 user's object id
+    synced_at = Column(DateTime(timezone=True), nullable=True)
+    # Priority (services/m365/priority_push.py): the contact in CUSTOMERS(custname)/CUSTPERSONNEL_SUBFORM
+    priority_key = Column(JSONB, nullable=True)                # {"custname", "NAME", "FIRM"}
+    priority_fields = Column(JSONB, nullable=True)             # the values last sent (what changed since)
+    priority_synced_at = Column(DateTime(timezone=True), nullable=True)
+
     company = relationship("Company", back_populates="employees")
     
     @property

@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { PortfolioAcronis } from '../components/Acronis/AcrMonitor';
+import { M365CompanyView } from '../components/M365/M365CompanyView';
 import { Box, List, ListItemButton, ListItemText, Typography, Paper, Divider, Tabs, Tab, Button, Dialog, DialogTitle, DialogContent, TextField, DialogActions, IconButton, Collapse, MenuItem, Select, FormControl, InputLabel, Menu, ListItemIcon, Alert } from '@mui/material';
 import MenuIcon from '@mui/icons-material/Menu';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
@@ -96,6 +97,7 @@ export const PortfolioPage = () => {
         { label: 'מפת רשת', path: 'topology', enabled: isModuleEnabled('network_map') && hasPortfolioRead && checkPermission(user, 'portfolio.network_map', 'read') },
         { label: 'דיאגרמה', path: 'diagram', enabled: isModuleEnabled('diagram') && hasPortfolioRead && checkPermission(user, 'portfolio.diagram', 'read') },
         { label: 'Acronis', path: 'acronis', enabled: isModuleEnabled('acronis') && checkPermission(user, 'acronis.view', 'read') },
+        { label: 'Microsoft 365', path: 'm365', enabled: isModuleEnabled('m365') && checkPermission(user, 'm365.view', 'read') },
     ];
 
     const visibleTabs = allTabs.filter(t => t.enabled);
@@ -329,6 +331,7 @@ export const PortfolioPage = () => {
                                     </PermissionGuard>
                                 )}
                                 {currentPath === 'acronis' && isModuleEnabled('acronis') && id && <Box flex={1} overflow="auto"><PortfolioAcronis companyId={id} /></Box>}
+                                {currentPath === 'm365' && isModuleEnabled('m365') && id && <Box flex={1} overflow="auto" sx={{ p: { xs: 1, md: 2 } }}><M365CompanyView key={id} companyId={id} embedded /></Box>}
                                 {currentPath === 'diagram' && isModuleEnabled('diagram') && (
                                     // DiagramWorkspace / DiagramList handle read-only themselves (draw.io viewer mode)
                                     <Box flex={1} height="100%" display="flex" flexDirection="column" overflow="auto">

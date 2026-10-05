@@ -221,7 +221,7 @@ async def get_page(company_id: UUID, db: AsyncSession = Depends(get_db), user: U
                     "created_at": company.created_at.isoformat() if company.created_at else None,
                     "parent": {"id": str(parent.id), "name": parent.name} if parent else None,
                     "children": [{"id": str(i), "name": n} for i, n in children], "descendants": len(descendants)},
-        "data": None, "from_template": False, "stats": {}, "kb": None, "acronis": None,
+        "data": None, "from_template": False, "stats": {}, "kb": None, "acronis": None, "m365": None,
     }
     if user_can(user, "portfolio.home", "read"):
         if ph.is_empty(company.portfolio_data):
@@ -247,6 +247,13 @@ async def get_page(company_id: UUID, db: AsyncSession = Depends(get_db), user: U
         stats["notes"] = await count(CompanyNote)
     if allowed("acronis.view", "acronis"):
         out["acronis"] = await _acronis(db, company_id)
+    if allowed("m365.view", "m365"):
+        from app.models.m365 import M365Tenant
+        t = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
+        out["m365"] = {"connected": False} if not t else {
+            "connected": True, "status": t.status, "name": t.display_name, "domain": t.default_domain,
+            "last_sync_at": t.last_sync_at.isoformat() if t.last_sync_at else None, **{k: (t.summary or {}).get(k) for k in (
+                "people", "enabled", "mfa_missing", "admins_no_mfa", "licenses_total", "licenses_used", "licenses_free", "expiring_30", "next_renewal")}}
     return out
 
 

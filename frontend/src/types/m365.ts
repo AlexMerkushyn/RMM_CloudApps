@@ -1,0 +1,72 @@
+/** Microsoft 365 of the customers (backend routers/m365.py, docs/m365/README.md). */
+export interface M365Summary {
+    users?: number; people?: number; enabled?: number; disabled_licensed?: number; unlicensed?: number; shared?: number; rooms?: number;
+    guests?: number; mfa_missing?: number; mfa_protected?: number; mfa_known?: boolean; admins?: number; admins_no_mfa?: number;
+    inactive_30?: number | null; licenses_total?: number; licenses_used?: number; licenses_free?: number; licenses_warning?: number;
+    expiring_30?: number; next_renewal?: string | null; expired?: number; mailbox_near_quota?: number; deleted?: number;
+}
+export interface M365Security {
+    security_defaults?: boolean | null; ca_mfa_all?: boolean;
+    ca_policies?: { name: string; state: string; mfa: boolean; all_users: boolean }[];
+}
+export interface M365Tenant {
+    id: number; company_id: string; company: string; tenant_id: string; mode: 'multi' | 'own' | 'demo'; display_name: string | null;
+    default_domain: string | null; domains: string[]; status: 'pending' | 'ok' | 'error' | 'revoked'; last_error: string | null;
+    auto_sync: boolean; options: { import_unlicensed?: boolean }; summary: M365Summary; security: M365Security;
+    capabilities: Record<string, boolean>; granted_roles: string[]; missing_permissions: string[];
+    connected_at: string | null; connected_by: string | null; last_sync_at: string | null; last_sync_status: string | null;
+}
+export interface M365CompanyRow { company_id: string; company: string; custname: string | null; tenant: M365Tenant | null }
+export interface M365License { sku_id: string; name: string; free: boolean; next_date: string | null }
+export interface M365Mfa { registered?: boolean | null; capable?: boolean; methods?: string[]; default?: string | null; per_user?: string | null; enforced?: boolean; status?: string; source?: string }
+export interface M365UserRow {
+    id: number; object_id: string; tenant_ref: number; company_id: string; company: string; name: string; upn: string; mail: string | null;
+    job: string | null; department: string | null; office: string | null; manager: string | null; mobile: string | null; phones: string[];
+    enabled: boolean; kind: string; kind_he: string; licenses: M365License[]; license_names: string; license_date: string | null;
+    mfa: M365Mfa; mfa_status: 'protected' | 'registered' | 'missing' | 'unknown'; mfa_he: string; methods: string; admin_roles: string[];
+    last_sign_in: string | null; last_seen: string | null; activity: Record<string, string | null>;
+    mailbox: { used?: number; quota?: number; items?: number; type?: string }; mailbox_used: number | null; mailbox_quota: number | null;
+    mailbox_pct: number | null; onedrive_used: number | null; created: string | null; password_changed: string | null; deleted_at: string | null;
+    usage_location: string | null; city: string | null;
+}
+export interface M365Subscription { id: string; status: string; status_he: string; total: number; trial: boolean; created: string | null; date: string | null; days: number | null }
+export interface M365Sku {
+    tenant_ref: number; company: string; company_id: string; sku_id: string; part_number: string; name: string; free: boolean;
+    status: string; status_he: string; enabled: number; warning: number; suspended: number; used: number; available: number;
+    next_date: string | null; days: number | null; subscriptions: M365Subscription[]; holders: string[];
+}
+export interface M365Overview {
+    totals: Record<string, number>; tenants: M365Tenant[];
+    expiring: { company: string; company_id: string; product: string; total: number; status: string; status_he: string; trial: boolean; date: string; days: number }[];
+    admins_no_mfa: M365UserRow[]; products: { product: string; total: number; used: number; companies: number }[];
+    mfa: Record<string, number>; app: { configured: boolean; secret_expires: string | null; secret_days_left: number | null };
+}
+export interface M365SecurityRow {
+    tenant_ref: number; company: string; company_id: string; security: M365Security; summary: M365Summary; capabilities: Record<string, boolean>;
+    admins: M365UserRow[]; no_mfa: M365UserRow[];
+}
+export interface M365ReportColumn { key: string; label: string; kind: 'text' | 'int' | 'date' | 'bytes' | 'pct' | 'bool' }
+export interface M365ReportMeta { key: string; title: string; group: string; description: string; columns: M365ReportColumn[] }
+export interface M365Report { key: string; title: string; columns: M365ReportColumn[]; rows: Record<string, unknown>[]; count: number; generated_at: string }
+export interface M365PriorityRule { field: string; source: string; mode: 'always' | 'empty' | 'never' }
+export interface M365Settings {
+    enabled: boolean; client_id: string | null; secret_set: boolean; secret_expires: string | null; secret_days_left: number | null;
+    home_tenant_id: string | null; redirect_uri: string;
+    options: { sync_hour: number; import_unlicensed: boolean; auto_deactivate: boolean; redirect_base: string; priority_fields: M365PriorityRule[] };
+    permissions: { name: string; why: string }[];
+    priority_catalog: { fields: { field: string; label: string; max: number }[]; sources: { key: string; label: string }[]; modes: { key: string; label: string }[] };
+    updated_at: string | null; updated_by: string | null;
+}
+export interface M365SyncRun { id: number; trigger: string; started_at: string | null; finished_at: string | null; status: string; counts: Record<string, unknown>; notes: { part: string; message: string }[]; error: string | null }
+export interface M365Request { id: number; tenant_id: string | null; method: string; path: string; status: number | null; duration_ms: number | null; error: string | null; at: string }
+export interface M365PlanChange { field: string; label: string; old: string; new: string }
+export interface M365PlanRow {
+    employee_id: string; name: string; email: string; source: string; match: string; action: 'create' | 'update' | 'deactivate' | 'unchanged' | 'none';
+    changes: M365PlanChange[]; warnings: string[]; terminated: boolean; key: { NAME: string; FIRM: string } | null;
+}
+export interface M365Plan {
+    custname: string; customer: { custname: string; custdes: string; status: string }; rows: M365PlanRow[];
+    only_in_priority: { NAME: string; EMAIL: string | null; CELLPHONE: string | null; inactive: boolean }[];
+    counts: Record<string, number>; rules: M365PriorityRule[]; mock: boolean; demo: boolean;
+}
+export interface M365PushRun { id: number; custname: string; trigger: string; user_name: string | null; at: string; counts: Record<string, number>; rows: { name: string; action: string; status: string; message: string }[] }

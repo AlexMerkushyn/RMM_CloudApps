@@ -162,7 +162,7 @@ export const CompanyHome: React.FC<Props> = ({ companyId, onUpdate }) => {
                 </Paper>
             )}
 
-            {!editing && w?.stats !== false && <StatsRow page={page} showAcronis={!data || w?.acronis !== false} onNotes={() => notesRef.current?.scrollIntoView({ behavior: 'smooth' })} />}
+            {!editing && w?.stats !== false && <StatsRow page={page} showAcronis={!data || w?.acronis !== false} showM365={!!w?.m365} onNotes={() => notesRef.current?.scrollIntoView({ behavior: 'smooth' })} />}
 
             {/* sections */}
             {data && (sections.length > 0 || showKb || editing) && (

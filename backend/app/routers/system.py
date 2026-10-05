@@ -32,6 +32,7 @@ class ModuleSettings(BaseModel):
     mail2priority: bool = True
     whatsapp: bool = True
     acronis: bool = True
+    m365: bool = True
     portfolio: PortfolioModules = PortfolioModules()
 
 

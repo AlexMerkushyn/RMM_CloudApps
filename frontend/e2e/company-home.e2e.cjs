@@ -37,7 +37,10 @@ const H = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json'
         await page.getByTestId('home-settings').waitFor();
         await page.getByLabel('תיאור קצר של החברה').fill('משרד רואי חשבון, 12 עמדות');
         const firstSection = page.getByTestId('home-section-edit').first();
-        await firstSection.getByLabel('ערך').first().fill('03-5551234');
+        {   // the «טלפון» field (the section also has «מספר לקוח ב-Priority» etc.)
+            const labels = await firstSection.getByLabel('שם השדה').evaluateAll(els => els.map(e => e.value));
+            await firstSection.getByLabel('ערך').nth(labels.indexOf('טלפון')).fill('03-5551234');
+        }
         await page.getByTestId('home-add-section').click();
         await page.getByRole('menuitem', { name: /^אנשי קשר/ }).click();
         const contacts = page.getByTestId('home-section-edit').last();

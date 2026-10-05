@@ -1,12 +1,12 @@
 /** «דף הבית» of a company (backend services/portfolio_home.py, routers/portfolio_home.py, docs/PORTFOLIO_HOME.md). */
-export type HomeFieldType = 'text' | 'multiline' | 'phone' | 'email' | 'url' | 'ip' | 'yesno' | 'date' | 'number';
+export type HomeFieldType = 'text' | 'multiline' | 'phone' | 'email' | 'url' | 'ip' | 'yesno' | 'date' | 'number' | 'priority';
 export interface HomeField { id: string; label: string; value: string; type: HomeFieldType }
 export interface HomeContact { id: string; name: string; role: string; phone: string; email: string; note: string }
 export interface HomeSection {
     id: string; title: string; kind: 'fields' | 'contacts' | 'text'; width: 'quarter' | 'third' | 'half' | 'full';
     fields?: HomeField[]; contacts?: HomeContact[]; text?: string;
 }
-export interface HomeWidgets { stats: boolean; acronis: boolean; kb: boolean; notes: boolean; hide_empty: boolean }
+export interface HomeWidgets { stats: boolean; acronis: boolean; m365: boolean; kb: boolean; notes: boolean; hide_empty: boolean }
 export interface HomeData { version: 2; about: string; tags: string[]; sections: HomeSection[]; widgets: HomeWidgets }
 
 export interface HomeKbItem { id: string; title: string; changed_at: string | null }
@@ -21,6 +21,12 @@ export interface HomePage {
     stats: { employees?: number; articles?: number; topologies?: number; diagrams?: number; notes?: number };
     kb: { pinned: HomeKbItem[]; recent: HomeKbItem[] } | null;
     acronis: HomeAcronis | null;     // null: no acronis.view or the module is off
+    m365: HomeM365 | null;           // null: no m365.view or the module is off
+}
+export interface HomeM365 {
+    connected: boolean; status?: string; name?: string | null; domain?: string | null; last_sync_at?: string | null; people?: number; enabled?: number;
+    mfa_missing?: number; admins_no_mfa?: number; licenses_total?: number; licenses_used?: number; licenses_free?: number; expiring_30?: number;
+    next_renewal?: string | null;
 }
 
 /** A named template (backend portfolio_home_templates; structure only) */

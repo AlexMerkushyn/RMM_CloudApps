@@ -27,6 +27,8 @@ const DuoCallbackPage = React.lazy(() => import('./pages/DuoCallbackPage'));
 const Mail2PriorityPage = React.lazy(() => import('./pages/Mail2PriorityPage'));
 const WhatsAppPage = React.lazy(() => import('./pages/WhatsAppPage'));
 const AcronisPage = React.lazy(() => import('./pages/AcronisPage'));
+const M365Page = React.lazy(() => import('./pages/M365Page'));
+const M365ConsentPage = React.lazy(() => import('./pages/M365ConsentPage'));
 const FormBuilderPage = React.lazy(() => import('./pages/FormBuilderPage').then(m => ({ default: m.FormBuilderPage })));
 const EmployeesPage = React.lazy(() => import('./pages/EmployeesPage').then(m => ({ default: m.EmployeesPage })));
 const UsersPage = React.lazy(() => import('./pages/UsersPage').then(m => ({ default: m.UsersPage })));
@@ -90,11 +92,14 @@ function App() {
                       <Route path="/portfolio/:id/topology" element={<RequireAuth permission="portfolio.network_map" module="network_map"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/diagram" element={<RequireAuth permission="portfolio.diagram" module="diagram"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/acronis" element={<RequireAuth permission="acronis.view" module="acronis"><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/m365" element={<RequireAuth permission="m365.view" module="m365"><PortfolioPage /></RequireAuth>} />
 
                       <Route path="/domains" element={<RequireAuth permission="domains" module="domain_tracking"><DomainsPage /></RequireAuth>} />
                       <Route path="/mail2priority/*" element={<RequireAuth permission="mail2priority" module="mail2priority"><Mail2PriorityPage /></RequireAuth>} />
                       <Route path="/whatsapp/*" element={<RequireAuth permission="whatsapp" module="whatsapp"><WhatsAppPage /></RequireAuth>} />
                       <Route path="/acronis/*" element={<RequireAuth permission="acronis" module="acronis"><AcronisPage /></RequireAuth>} />
+                      <Route path="/m365/consent" element={<RequireAuth permission="m365.settings" level="write" module="m365"><M365ConsentPage /></RequireAuth>} />
+                      <Route path="/m365/*" element={<RequireAuth permission="m365" module="m365"><M365Page /></RequireAuth>} />
                       <Route path="/domains/:id" element={<RequireAuth permission="domains" module="domain_tracking"><DomainDetailPage /></RequireAuth>} />
                       {/* KMS personal zone is open to every user; the general zone checks kms.general inside */}
                       <Route path="/internal-kms" element={<RequireAuth module="internal_kms"><InternalKmsPage /></RequireAuth>} />

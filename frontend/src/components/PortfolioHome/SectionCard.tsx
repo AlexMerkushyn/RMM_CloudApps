@@ -14,7 +14,7 @@ import { useSnackbar } from 'notistack';
 import type { HomeContact, HomeField, HomeSection, HomeWidgets } from '../../types/portfolioHome';
 import { FIELD_TYPES, SECTION_PRESETS, WIDGET_LABELS, WIDTHS, fmtDate, href, newContact, newField, newId, yesNo } from './homeUtil';
 
-const COPYABLE = new Set(['text', 'phone', 'email', 'url', 'ip', 'number']);
+const COPYABLE = new Set(['text', 'phone', 'email', 'url', 'ip', 'number', 'priority']);
 
 const useCopy = () => {
     const { enqueueSnackbar } = useSnackbar();
@@ -26,6 +26,10 @@ const useCopy = () => {
 export const FieldValue: React.FC<{ field: HomeField }> = ({ field }) => {
     const v = field.value.trim();
     if (!v) return <Typography variant="body2" color="text.disabled">—</Typography>;
+    if (field.type === 'priority') {
+        return <Tooltip title="מספר הלקוח ב-Priority — מקשר את החברה ללקוח (אנשי קשר מ-Microsoft 365, WhatsApp, Mail2Priority)">
+            <Chip size="small" label={<bdi dir="ltr">{v.toUpperCase()}</bdi>} color="primary" variant="outlined" sx={{ height: 22, fontFamily: 'monospace' }} /></Tooltip>;
+    }
     if (field.type === 'yesno') {
         const b = yesNo(v);
         return b === null ? <Typography variant="body2">{v}</Typography>

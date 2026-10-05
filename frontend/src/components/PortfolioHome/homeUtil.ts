@@ -4,7 +4,7 @@ import type { HomeContact, HomeField, HomeFieldType, HomeSection, HomeWidgets } 
 export const FIELD_TYPES: { key: HomeFieldType; label: string }[] = [
     { key: 'text', label: 'טקסט' }, { key: 'multiline', label: 'טקסט ארוך' }, { key: 'phone', label: 'טלפון' }, { key: 'email', label: 'אימייל' },
     { key: 'url', label: 'קישור' }, { key: 'ip', label: 'כתובת IP' }, { key: 'yesno', label: 'כן / לא' }, { key: 'date', label: 'תאריך' },
-    { key: 'number', label: 'מספר' },
+    { key: 'number', label: 'מספר' }, { key: 'priority', label: 'מספר לקוח ב-Priority' },
 ];
 export const WIDTHS: { key: HomeSection['width']; label: string }[] = [
     { key: 'quarter', label: 'רבע' }, { key: 'third', label: 'שליש' }, { key: 'half', label: 'חצי' }, { key: 'full', label: 'רוחב מלא' },
@@ -21,7 +21,7 @@ export const SECTION_PRESETS: { key: string; title: string; hint: string; make: 
     { key: 'fields', title: 'סעיף שדות ריק', hint: 'שם וערך — הוסיפו שדות לפי הצורך', make: () => ({ title: 'סעיף חדש', kind: 'fields', width: 'third', fields: [f('')] }) },
     { key: 'contacts', title: 'אנשי קשר', hint: 'שם, תפקיד, טלפון ואימייל', make: () => ({ title: 'אנשי קשר', kind: 'contacts', width: 'half', contacts: [] }) },
     { key: 'text', title: 'טקסט חופשי', hint: 'הערות, נהלים, הנחיות לטכנאי', make: () => ({ title: 'חשוב לדעת', kind: 'text', width: 'full', text: '' }) },
-    { key: 'general', title: 'מידע כללי', hint: 'טלפון, כתובת, אימייל, אתר, שעות', make: () => ({ title: 'מידע כללי', kind: 'fields', width: 'third', fields: [f('טלפון', 'phone'), f('כתובת'), f('אימייל מרכזי', 'email'), f('אתר', 'url'), f('שעות פעילות')] }) },
+    { key: 'general', title: 'מידע כללי', hint: 'מספר לקוח ב-Priority, טלפון, כתובת, אימייל, אתר', make: () => ({ title: 'מידע כללי', kind: 'fields', width: 'third', fields: [f('מספר לקוח ב-Priority', 'priority'), f('טלפון', 'phone'), f('כתובת'), f('אימייל מרכזי', 'email'), f('אתר', 'url'), f('שעות פעילות')] }) },
     { key: 'network', title: 'רשת ואינטרנט', hint: 'ספק, קו, IP חיצוני, חומת אש, WiFi', make: () => ({ title: 'רשת ואינטרנט', kind: 'fields', width: 'third', fields: [f('ספק אינטרנט'), f('קו אינטרנט'), f('כתובת IP חיצונית', 'ip'), f('חומת אש'), f('רשת WiFi')] }) },
     { key: 'location', title: 'מיקום שירותים', hint: 'דואר, שרתים, גיבוי, דומיין', make: () => ({ title: 'מיקום שירותים', kind: 'fields', width: 'third', fields: [f('דואר'), f('שרתים'), f('גיבוי'), f('דומיין')] }) },
     { key: 'services', title: 'שירותים בשימוש', hint: 'כן / לא לכל שירות', make: () => ({ title: 'שירותים בשימוש', kind: 'fields', width: 'third', fields: ['Acronis', 'Threatlocker', 'Eset', 'DUO', 'Antispam'].map(n => f(n, 'yesno')) }) },
@@ -80,6 +80,7 @@ export const sectionHasData = (s: HomeSection) =>
 export const WIDGET_LABELS: { key: keyof HomeWidgets; label: string; hint: string }[] = [
     { key: 'stats', label: 'שורת נתונים', hint: 'עובדים, מאמרים, מפות, דיאגרמות, הערות' },
     { key: 'acronis', label: 'מצב הגיבויים (Acronis)', hint: 'בשורת הנתונים' },
+    { key: 'm365', label: 'Microsoft 365', hint: 'משתמשים, 2FA ורישיונות — בשורת הנתונים' },
     { key: 'kb', label: 'מאגר מידע', hint: 'מאמרים מוצמדים ומעודכנים' },
     { key: 'notes', label: 'לוח הערות', hint: '' },
     { key: 'hide_empty', label: 'הסתרת שדות ריקים', hint: 'שדות וסעיפים בלי ערך לא יוצגו' },

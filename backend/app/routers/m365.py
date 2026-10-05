@@ -1,0 +1,571 @@
+"""
+Microsoft 365 of the customers (docs/m365/README.md). Read-only in Microsoft 365; writes go only to the portal
+(employees) and — after an approval — to Priority contacts.
+
+settings        GET/PUT /m365/settings, GET /m365/requests                               m365.settings
+connect         POST /m365/connect/start → the admin-consent URL; POST /m365/connect/finish (back from Microsoft);
+                POST /m365/connect/own (the customer's app); POST /m365/connect/demo (Creator)  m365.settings
+tenants         GET /m365/tenants, /m365/tenants/by-company/{id}, /m365/tenants/{id}/runs   m365.view
+                POST /m365/tenants/{id}/sync, PUT …/options, DELETE /m365/tenants/{id}     m365.settings
+data            GET /m365/overview, /m365/users, /m365/licenses, /m365/security             m365.view
+reports         GET /m365/reports, /m365/reports/{key}, /m365/reports/{key}/export          m365.view
+priority        GET /m365/priority/{company}/plan, /runs; POST …/push                      m365.priority
+"""
+import asyncio
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+from urllib.parse import quote
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import encrypt_password
+from app.db.session import get_db
+from app.dependencies import check_permission, client_ip, require_superuser
+from app.models.company import Company
+from app.models.m365 import M365ConsentState, M365PushRun, M365Request, M365SyncRun, M365Tenant
+from app.models.user import User
+from app.services.m365 import priority_push as pp
+from app.services.m365 import reports as rp
+from app.services.m365.graph import PERMISSIONS, GraphClient, GraphError
+from app.services.m365.store import build_client, consent_url, get_or_create, options, redirect_uri
+from app.utils.audit_logger import log_audit_event
+
+router = APIRouter(prefix="/m365", tags=["m365"])
+view = check_permission("m365.view", "read")
+settings_read = check_permission("m365.settings", "read")
+settings_write = check_permission("m365.settings", "write")
+push_read = check_permission("m365.priority", "read")
+push_write = check_permission("m365.priority", "write")
+GUID = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+
+
+async def _audit(request: Request, user: User, action: str, details: dict, target: Optional[str] = None):
+    await log_audit_event(user_id=user.id, user_name=user.username, action=action, module="m365", target_id=target,
+                          ip_address=client_ip(request), details=details)
+
+
+def _iso(d):
+    return d.isoformat() if d else None
+
+
+# ---------- settings ----------
+
+class SettingsIn(BaseModel):
+    enabled: bool = False
+    client_id: str = Field("", max_length=64)
+    client_secret: Optional[str] = Field(None, max_length=255)     # empty = keep
+    secret_expires: Optional[datetime] = None
+    home_tenant_id: str = Field("", max_length=64)
+    options: dict = {}
+
+
+def _settings_out(row, redirect: str) -> dict:
+    opts = options(row)
+    days = (row.secret_expires - datetime.now(timezone.utc)).days if row.secret_expires else None
+    return {"enabled": row.enabled, "client_id": row.client_id, "secret_set": bool(row.client_secret_enc),
+            "secret_expires": _iso(row.secret_expires), "secret_days_left": days, "home_tenant_id": row.home_tenant_id,
+            "options": {**opts, "priority_fields": pp.mapping_of(opts)}, "redirect_uri": redirect,
+            "permissions": [{"name": n, "why": w} for n, w in PERMISSIONS],
+            "priority_catalog": {"fields": [{"field": f, "label": l, "max": m} for f, (l, m) in pp.PRIORITY_FIELDS.items()],
+                                 "sources": [{"key": k, "label": v} for k, v in pp.SOURCES.items()],
+                                 "modes": [{"key": "always", "label": "תמיד לפי הפורטל"}, {"key": "empty", "label": "רק כשהשדה ריק ב-Priority"},
+                                           {"key": "never", "label": "לא לשלוח"}]},
+            "updated_at": _iso(row.updated_at), "updated_by": row.updated_by}
+
+
+@router.get("/settings")
+async def get_settings(request: Request, db: AsyncSession = Depends(get_db), _u: User = Depends(settings_read)):
+    row = await get_or_create(db)
+    return _settings_out(row, await redirect_uri(db, row, request.headers.get("origin")))
+
+
+@router.put("/settings")
+async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    row = await get_or_create(db)
+    import re
+    cid = body.client_id.strip()
+    if cid and not re.match(GUID, cid):
+        raise HTTPException(status_code=422, detail="Application (client) ID צריך להיות מזהה GUID")
+    if body.enabled and not cid:
+        raise HTTPException(status_code=422, detail="להפעלה צריך Application (client) ID")
+    row.enabled, row.client_id = body.enabled, cid or None
+    if body.client_secret:
+        row.client_secret_enc = encrypt_password(body.client_secret.strip())
+    if body.enabled and not row.client_secret_enc:
+        raise HTTPException(status_code=422, detail="להפעלה צריך Client secret")
+    row.secret_expires = body.secret_expires
+    row.home_tenant_id = body.home_tenant_id.strip() or None
+    opts = options(row)
+    o = body.options or {}
+    if "sync_hour" in o:
+        opts["sync_hour"] = max(0, min(23, int(o["sync_hour"])))
+    for k in ("import_unlicensed", "auto_deactivate"):
+        if k in o:
+            opts[k] = bool(o[k])
+    if "redirect_base" in o:
+        base = str(o["redirect_base"] or "").strip().rstrip("/")
+        if base and not base.startswith("https://"):
+            raise HTTPException(status_code=422, detail="כתובת הפורטל לחזרה מ-Microsoft חייבת להתחיל ב-https://")
+        opts["redirect_base"] = base
+    if "priority_fields" in o:
+        opts["priority_fields"] = pp.mapping_of({"priority_fields": o["priority_fields"]})
+    row.options = opts
+    row.updated_by = user.username
+    await db.commit()
+    await db.refresh(row)
+    await _audit(request, user, "M365_SETTINGS", {"enabled": row.enabled, "client_id": row.client_id, "secret_changed": bool(body.client_secret)})
+    return _settings_out(row, await redirect_uri(db, row, request.headers.get("origin")))
+
+
+@router.get("/requests")
+async def requests_log(limit: int = Query(200, le=1000), tenant: Optional[str] = None, db: AsyncSession = Depends(get_db),
+                       _u: User = Depends(settings_read)):
+    q = select(M365Request).order_by(desc(M365Request.id)).limit(limit)
+    if tenant:
+        q = q.where(M365Request.tenant_id == tenant)
+    rows = (await db.execute(q)).scalars().all()
+    return [{"id": r.id, "tenant_id": r.tenant_id, "method": r.method, "path": r.path, "status": r.status, "duration_ms": r.duration_ms,
+             "error": r.error, "at": _iso(r.created_at)} for r in rows]
+
+
+# ---------- connect ----------
+
+class StartIn(BaseModel):
+    company_id: UUID
+
+
+class FinishIn(BaseModel):
+    state: str = Field(..., max_length=64)
+    tenant: Optional[str] = Field(None, max_length=64)
+    admin_consent: Optional[str] = None
+    error: Optional[str] = Field(None, max_length=200)
+    error_description: Optional[str] = Field(None, max_length=2000)
+
+
+class OwnIn(BaseModel):
+    company_id: UUID
+    tenant_id: str = Field(..., max_length=64)
+    client_id: str = Field(..., max_length=64)
+    client_secret: str = Field(..., max_length=255)
+
+
+async def _company(db: AsyncSession, cid) -> Company:
+    c = await db.get(Company, cid)
+    if not c:
+        raise HTTPException(status_code=404, detail="החברה לא נמצאה")
+    return c
+
+
+async def _free_tenant(db: AsyncSession, tenant_id: str, company_id) -> None:
+    other = (await db.execute(select(M365Tenant).where(M365Tenant.tenant_id == tenant_id, M365Tenant.company_id != company_id))).scalars().first()
+    if other:
+        name = (await db.get(Company, other.company_id)).name
+        raise HTTPException(status_code=409, detail=f"הטננט הזה כבר מחובר לחברה «{name}»")
+
+
+async def _probe(db: AsyncSession, tenant: M365Tenant, attempts: int = 1) -> None:
+    """Token + organization right after connecting (a fresh consent can take a few seconds to apply)."""
+    row = await get_or_create(db)
+    for i in range(attempts):
+        try:
+            graph = build_client(row, tenant)
+            await graph.token()
+            org = ((await graph.get("/v1.0/organization", {"$select": "id,displayName,verifiedDomains"})) or {}).get("value") or [{}]
+            tenant.display_name = org[0].get("displayName") or tenant.display_name
+            doms = [d.get("name") for d in org[0].get("verifiedDomains") or [] if d.get("name")]
+            tenant.domains = doms
+            tenant.default_domain = next((d.get("name") for d in org[0].get("verifiedDomains") or [] if d.get("isDefault")), doms[0] if doms else None)
+            tenant.granted_roles = list(getattr(graph, "roles", []) or [])
+            tenant.status, tenant.last_error = "ok", None
+            return
+        except GraphError as e:
+            tenant.status = "revoked" if e.state == "revoked" else "error"
+            tenant.last_error = str(e)
+            if i + 1 < attempts:
+                await asyncio.sleep(5)
+
+
+def _queue_sync(tenant_id: int) -> bool:
+    try:
+        from app.tasks.m365_tasks import m365_sync_now
+        m365_sync_now.delay(tenant_id)
+        return True
+    except Exception:
+        return False
+
+
+@router.post("/connect/start")
+async def connect_start(body: StartIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    await _company(db, body.company_id)
+    row = await get_or_create(db)
+    if not row.enabled or not row.client_id or not row.client_secret_enc:
+        raise HTTPException(status_code=409, detail="קודם מגדירים את אפליקציית Microsoft של הפורטל (Microsoft 365 ← חיבור והגדרות)")
+    redirect = await redirect_uri(db, row, request.headers.get("origin"))
+    if not redirect.startswith("https://"):
+        raise HTTPException(status_code=409, detail="כתובת החזרה מ-Microsoft חייבת להיות https — הגדירו את כתובת הפורטל בהגדרות")
+    await db.execute(delete(M365ConsentState).where(M365ConsentState.created_at < datetime.now(timezone.utc) - timedelta(hours=1)))
+    state = secrets.token_urlsafe(32)
+    db.add(M365ConsentState(state=state, company_id=body.company_id, user_id=user.id))
+    await db.commit()
+    return {"url": consent_url(row.client_id, redirect, state), "redirect_uri": redirect}
+
+
+@router.post("/connect/finish")
+async def connect_finish(body: FinishIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    import re
+    st = await db.get(M365ConsentState, body.state)
+    if not st or st.user_id != user.id or st.created_at < datetime.now(timezone.utc) - timedelta(minutes=30):
+        raise HTTPException(status_code=400, detail="קישור החזרה לא תקף או שפג תוקפו — התחילו את החיבור מחדש מדף החברה")
+    company_id = st.company_id
+    await db.delete(st)
+    await db.commit()
+    if body.error:
+        msg = (body.error_description or body.error).split("\r\n")[0][:300]
+        if body.error == "access_denied":
+            msg = "האישור בוטל או נדחה במסך של Microsoft"
+        raise HTTPException(status_code=400, detail=f"Microsoft לא אישר את החיבור: {msg}")
+    if (body.admin_consent or "").lower() != "true" or not re.match(GUID, body.tenant or ""):
+        raise HTTPException(status_code=400, detail="Microsoft לא החזיר אישור מנהל ומזהה טננט")
+    company = await _company(db, company_id)
+    await _free_tenant(db, body.tenant, company.id)
+    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company.id))).scalars().first()
+    if tenant and tenant.tenant_id != body.tenant:
+        await db.delete(tenant)          # another tenant was linked: its copy goes away
+        await db.flush()
+        tenant = None
+    if not tenant:
+        tenant = M365Tenant(company_id=company.id, tenant_id=body.tenant, mode="multi")
+        db.add(tenant)
+    tenant.mode, tenant.connected_by, tenant.connected_at = "multi", user.username, datetime.now(timezone.utc)
+    await db.flush()
+    await _probe(db, tenant, attempts=3)
+    await db.commit()
+    queued = tenant.status == "ok" and _queue_sync(tenant.id)
+    await _audit(request, user, "M365_CONNECT", {"company": company.name, "tenant": body.tenant, "status": tenant.status}, str(company.id))
+    return {"company_id": str(company.id), "company": company.name, "tenant": await _tenant_out(db, tenant), "sync_queued": queued}
+
+
+@router.post("/connect/own")
+async def connect_own(body: OwnIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    import re
+    company = await _company(db, body.company_id)
+    tid, cid = body.tenant_id.strip(), body.client_id.strip()
+    if not re.match(GUID, tid) or not re.match(GUID, cid):
+        raise HTTPException(status_code=422, detail="Tenant ID ו-Client ID צריכים להיות מזהי GUID")
+    await _free_tenant(db, tid, company.id)
+    try:
+        g = GraphClient(tid, cid, body.client_secret.strip())
+        await g.token()
+    except GraphError as e:
+        raise HTTPException(status_code=400, detail=f"ההתחברות נכשלה: {e}")
+    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company.id))).scalars().first()
+    if tenant and tenant.tenant_id != tid:
+        await db.delete(tenant)
+        await db.flush()
+        tenant = None
+    if not tenant:
+        tenant = M365Tenant(company_id=company.id, tenant_id=tid)
+        db.add(tenant)
+    tenant.mode, tenant.own_client_id, tenant.own_secret_enc = "own", cid, encrypt_password(body.client_secret.strip())
+    tenant.connected_by, tenant.connected_at = user.username, datetime.now(timezone.utc)
+    await db.flush()
+    await _probe(db, tenant)
+    await db.commit()
+    queued = tenant.status == "ok" and _queue_sync(tenant.id)
+    await _audit(request, user, "M365_CONNECT_OWN", {"company": company.name, "tenant": tid}, str(company.id))
+    return {"tenant": await _tenant_out(db, tenant), "sync_queued": queued}
+
+
+@router.post("/connect/demo")
+async def connect_demo(body: StartIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
+    """A demo tenant with generated data (Creator) — to see the module before a real customer is connected."""
+    company = await _company(db, body.company_id)
+    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company.id))).scalars().first()
+    if tenant and tenant.mode != "demo":
+        raise HTTPException(status_code=409, detail="החברה כבר מחוברת לטננט אמיתי")
+    if not tenant:
+        tenant = M365Tenant(company_id=company.id, tenant_id=f"demo-{str(company.id)[:8]}.example", mode="demo",
+                            connected_by=user.username)
+        db.add(tenant)
+        await db.flush()
+    await _run_sync(db, tenant, "manual")
+    await _audit(request, user, "M365_CONNECT_DEMO", {"company": company.name}, str(company.id))
+    return {"tenant": await _tenant_out(db, await db.get(M365Tenant, tenant.id))}
+
+
+async def _run_sync(db: AsyncSession, tenant: M365Tenant, trigger: str):
+    from app.services.m365 import sync
+    row = await get_or_create(db)
+    try:
+        graph = build_client(row, tenant)
+    except GraphError as e:
+        tenant.status, tenant.last_error = "error", str(e)
+        await db.commit()
+        raise HTTPException(status_code=409, detail=str(e))
+    return await sync.run(db, tenant, graph, trigger, options(row))
+
+
+# ---------- tenants ----------
+
+async def _tenant_out(db: AsyncSession, t: M365Tenant, company_name: Optional[str] = None) -> dict:
+    if company_name is None:
+        c = await db.get(Company, t.company_id)
+        company_name = c.name if c else "—"
+    missing = [n for n, _ in PERMISSIONS if t.granted_roles and n not in t.granted_roles and t.mode != "demo"]
+    return {"id": t.id, "company_id": str(t.company_id), "company": company_name, "tenant_id": t.tenant_id, "mode": t.mode,
+            "display_name": t.display_name, "default_domain": t.default_domain, "domains": t.domains or [], "status": t.status,
+            "last_error": t.last_error, "auto_sync": t.auto_sync, "options": t.options or {}, "summary": t.summary or {},
+            "security": t.security or {}, "capabilities": t.capabilities or {}, "granted_roles": t.granted_roles or [],
+            "missing_permissions": missing, "connected_at": _iso(t.connected_at), "connected_by": t.connected_by,
+            "last_sync_at": _iso(t.last_sync_at), "last_sync_status": t.last_sync_status}
+
+
+async def _tenant(db: AsyncSession, tid: int) -> M365Tenant:
+    t = await db.get(M365Tenant, tid)
+    if not t:
+        raise HTTPException(status_code=404, detail="החיבור לא נמצא")
+    return t
+
+
+@router.get("/tenants")
+async def tenants(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    """Every active company with its Microsoft 365 connection (or none)."""
+    companies = (await db.execute(select(Company).where(Company.is_active.isnot(False)).order_by(Company.name))).scalars().all()
+    linked = {t.company_id: t for t in (await db.execute(select(M365Tenant))).scalars().all()}
+    from app.services import portfolio_home as ph
+    out = []
+    for c in companies:
+        t = linked.get(c.id)
+        out.append({"company_id": str(c.id), "company": c.name, "custname": ph.custname_of(c.portfolio_data) or None,
+                    "tenant": await _tenant_out(db, t, c.name) if t else None})
+    return out
+
+
+@router.get("/tenants/by-company/{company_id}")
+async def tenant_by_company(company_id: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    company = await _company(db, company_id)
+    t = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
+    from app.services import portfolio_home as ph
+    return {"company_id": str(company.id), "company": company.name, "custname": ph.custname_of(company.portfolio_data) or None,
+            "tenant": await _tenant_out(db, t, company.name) if t else None}
+
+
+@router.get("/tenants/{tid}/runs")
+async def tenant_runs(tid: int, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    rows = (await db.execute(select(M365SyncRun).where(M365SyncRun.tenant_ref == tid).order_by(desc(M365SyncRun.id)).limit(30))).scalars().all()
+    return [{"id": r.id, "trigger": r.trigger, "started_at": _iso(r.started_at), "finished_at": _iso(r.finished_at), "status": r.status,
+             "counts": r.counts, "notes": r.notes, "error": r.error} for r in rows]
+
+
+@router.post("/tenants/{tid}/sync")
+async def tenant_sync(tid: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    t = await _tenant(db, tid)
+    if t.mode == "demo":
+        rec = await _run_sync(db, t, "manual")
+        return {"queued": False, "status": rec.status}
+    if not _queue_sync(t.id):
+        raise HTTPException(status_code=503, detail="שירות הרקע לא זמין — נסו שוב בעוד דקה")
+    await _audit(request, user, "M365_SYNC", {"tenant": t.tenant_id}, str(t.company_id))
+    return {"queued": True}
+
+
+class TenantOptionsIn(BaseModel):
+    auto_sync: bool = True
+    import_unlicensed: Optional[bool] = None
+
+
+@router.put("/tenants/{tid}/options")
+async def tenant_options(tid: int, body: TenantOptionsIn, db: AsyncSession = Depends(get_db), _u: User = Depends(settings_write)):
+    t = await _tenant(db, tid)
+    t.auto_sync = body.auto_sync
+    opts = dict(t.options or {})
+    if body.import_unlicensed is None:
+        opts.pop("import_unlicensed", None)
+    else:
+        opts["import_unlicensed"] = body.import_unlicensed
+    t.options = opts
+    await db.commit()
+    return await _tenant_out(db, t)
+
+
+@router.delete("/tenants/{tid}")
+async def tenant_delete(tid: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    """Unlinks the tenant and drops its local copy. Nothing changes in Microsoft 365 (the customer removes the app
+    under Enterprise applications); the company's employees stay."""
+    t = await _tenant(db, tid)
+    await _audit(request, user, "M365_DISCONNECT", {"tenant": t.tenant_id}, str(t.company_id))
+    await db.delete(t)
+    await db.commit()
+    return {"ok": True}
+
+
+# ---------- data ----------
+
+@router.get("/overview")
+async def overview(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    data = await rp.load(db)
+    row = await get_or_create(db)
+    now = datetime.now(timezone.utc)
+    tlist = []
+    totals = {k: 0 for k in ("tenants", "ok", "problems", "users", "people", "enabled", "mfa_missing", "admins", "admins_no_mfa",
+                             "licenses_total", "licenses_used", "licenses_free", "licenses_warning", "expiring_30", "expired",
+                             "inactive_30", "guests", "shared", "disabled_licensed", "mailbox_near_quota")}
+    for t in data["tenants"].values():
+        s = t.summary or {}
+        totals["tenants"] += 1
+        totals["ok" if t.status == "ok" else "problems"] += 1
+        for k in totals:
+            if k not in ("tenants", "ok", "problems") and isinstance(s.get(k), int):
+                totals[k] += s[k]
+        tlist.append(await _tenant_out(db, t, data["company"][t.id]))
+    tlist.sort(key=lambda x: x["company"])
+    expiring = []
+    for s in data["subs"]:
+        if s.next_date and (s.next_date <= now + timedelta(days=60) or s.status not in ("Enabled",)):
+            expiring.append({"company": data["company"][s.tenant_ref], "company_id": str(data["tenants"][s.tenant_ref].company_id),
+                             "product": s.name, "total": s.total, "status": s.status, "status_he": rp.SUB_STATUS_HE.get(s.status or "", s.status),
+                             "trial": s.trial, "date": _iso(s.next_date), "days": (s.next_date - now).days})
+    expiring.sort(key=lambda x: x["date"] or "")
+    admins = [rp.user_row(u, data) for u in data["users"]
+              if u.deleted_at is None and u.enabled and u.admin_roles and (u.mfa or {}).get("status") == "missing"]
+    by_product: dict = {}
+    for s in data["skus"]:
+        if s.free:
+            continue
+        p = by_product.setdefault(s.name, {"product": s.name, "total": 0, "used": 0, "companies": 0})
+        p["total"] += s.enabled_units
+        p["used"] += s.consumed_units
+        p["companies"] += 1
+    mfa_dist = {"protected": 0, "registered": 0, "missing": 0, "unknown": 0}
+    for u in data["users"]:
+        if u.deleted_at is None and u.enabled and u.kind == "person":
+            mfa_dist[(u.mfa or {}).get("status", "unknown")] = mfa_dist.get((u.mfa or {}).get("status", "unknown"), 0) + 1
+    days = (row.secret_expires - now).days if row.secret_expires else None
+    return {"totals": totals, "tenants": tlist, "expiring": expiring[:100], "admins_no_mfa": admins,
+            "products": sorted(by_product.values(), key=lambda p: -p["total"]), "mfa": mfa_dist,
+            "app": {"configured": bool(row.enabled and row.client_id and row.client_secret_enc), "secret_expires": _iso(row.secret_expires),
+                    "secret_days_left": days}}
+
+
+@router.get("/users")
+async def users(tenant: Optional[int] = None, include_deleted: bool = False, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    data = await rp.load(db, tenant)
+    return [rp.user_row(u, data) for u in data["users"] if include_deleted or u.deleted_at is None]
+
+
+@router.get("/licenses")
+async def licenses(tenant: Optional[int] = None, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    data = await rp.load(db, tenant)
+    now = datetime.now(timezone.utc)
+    subs_by = {}
+    for s in data["subs"]:
+        subs_by.setdefault((s.tenant_ref, s.sku_id), []).append(
+            {"id": s.sub_id, "status": s.status, "status_he": rp.SUB_STATUS_HE.get(s.status or "", s.status), "total": s.total, "trial": s.trial,
+             "created": _iso(s.created), "date": _iso(s.next_date), "days": (s.next_date - now).days if s.next_date else None})
+    holders: dict = {}
+    for u in data["users"]:
+        if u.deleted_at is None:
+            for l in u.licenses or []:
+                holders.setdefault((u.tenant_ref, l), []).append(u.display_name or u.upn)
+    out = []
+    for s in data["skus"]:
+        out.append({"tenant_ref": s.tenant_ref, "company": data["company"][s.tenant_ref], "company_id": str(data["tenants"][s.tenant_ref].company_id),
+                    "sku_id": s.sku_id, "part_number": s.part_number, "name": s.name, "free": s.free, "status": s.status,
+                    "status_he": rp.SUB_STATUS_HE.get(s.status or "", s.status), "enabled": s.enabled_units, "warning": s.warning_units,
+                    "suspended": s.suspended_units, "used": s.consumed_units, "available": max(0, s.enabled_units - s.consumed_units),
+                    "next_date": _iso(s.next_date), "days": (s.next_date - now).days if s.next_date else None,
+                    "subscriptions": sorted(subs_by.get((s.tenant_ref, s.sku_id), []), key=lambda x: x["date"] or ""),
+                    "holders": sorted(holders.get((s.tenant_ref, s.sku_id), []))})
+    out.sort(key=lambda x: (x["company"], x["free"], -x["enabled"]))
+    return out
+
+
+@router.get("/security")
+async def security(tenant: Optional[int] = None, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    data = await rp.load(db, tenant)
+    out = []
+    for t in data["tenants"].values():
+        us = [u for u in data["users"] if u.tenant_ref == t.id and u.deleted_at is None]
+        out.append({"tenant_ref": t.id, "company": data["company"][t.id], "company_id": str(t.company_id), "security": t.security or {},
+                    "summary": t.summary or {}, "capabilities": t.capabilities or {},
+                    "admins": [rp.user_row(u, data) for u in us if u.admin_roles],
+                    "no_mfa": [rp.user_row(u, data) for u in us if u.kind == "person" and u.enabled and (u.mfa or {}).get("status") == "missing"]})
+    return out
+
+
+# ---------- reports ----------
+
+@router.get("/reports")
+async def reports_catalog(_u: User = Depends(view)):
+    return [{"key": k, "title": v["title"], "group": v["group"], "description": v["description"], "columns": v["columns"]} for k, v in rp.REPORTS.items()]
+
+
+@router.get("/reports/{key}")
+async def report(key: str, tenant: Optional[int] = None, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    if key not in rp.REPORTS:
+        raise HTTPException(status_code=404, detail="דוח לא מוכר")
+    return rp.build(key, await rp.load(db, tenant))
+
+
+@router.get("/reports/{key}/export")
+async def report_export(key: str, fmt: str = Query("xlsx", pattern="^(xlsx|csv)$"), tenant: Optional[int] = None,
+                        db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    if key not in rp.REPORTS:
+        raise HTTPException(status_code=404, detail="דוח לא מוכר")
+    data = await rp.load(db, tenant)
+    rep = rp.build(key, data)
+    scope = next(iter(data["company"].values())) if tenant and data["company"] else "כל הלקוחות"
+    name = f"{rep['title']} - {scope} - {datetime.now().strftime('%Y-%m-%d')}"
+    if fmt == "csv":
+        body, media = rp.to_csv(rep), "text/csv; charset=utf-8"
+    else:
+        body, media = rp.to_xlsx(rep, scope), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return Response(body, media_type=media, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.{fmt}"})
+
+
+# ---------- Priority ----------
+
+class PushIn(BaseModel):
+    employee_ids: list[UUID]
+
+
+@router.get("/priority/{company_id}/plan")
+async def priority_plan(company_id: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(push_read)):
+    company = await _company(db, company_id)
+    row = await get_or_create(db)
+    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
+    try:
+        client = await pp.priority_client(db)
+        return await pp.plan(db, company, client, options(row), tenant)
+    except pp.PushError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.post("/priority/{company_id}/push")
+async def priority_push(company_id: UUID, body: PushIn, request: Request, db: AsyncSession = Depends(get_db),
+                        user: User = Depends(push_write)):
+    company = await _company(db, company_id)
+    if not body.employee_ids:
+        raise HTTPException(status_code=422, detail="לא נבחרו שורות לשליחה")
+    row = await get_or_create(db)
+    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
+    try:
+        client = await pp.priority_client(db)
+        run = await pp.execute(db, company, client, options(row), {str(i) for i in body.employee_ids}, user.username, tenant=tenant)
+    except pp.PushError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    await _audit(request, user, "M365_PRIORITY_PUSH", {"company": company.name, "custname": run.custname, "counts": run.counts}, str(company.id))
+    return {"id": run.id, "custname": run.custname, "counts": run.counts, "rows": run.rows}
+
+
+@router.get("/priority/{company_id}/runs")
+async def priority_runs(company_id: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(push_read)):
+    rows = (await db.execute(select(M365PushRun).where(M365PushRun.company_id == company_id).order_by(desc(M365PushRun.id)).limit(30))).scalars().all()
+    return [{"id": r.id, "custname": r.custname, "trigger": r.trigger, "user_name": r.user_name, "at": _iso(r.started_at),
+             "counts": r.counts, "rows": r.rows} for r in rows]

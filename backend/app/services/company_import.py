@@ -159,6 +159,10 @@ def suggest(template: dict, headers: List[str], samples: List[List[Any]], saved:
                 guess = (prop, "label")
             elif by_label.get(h) and by_label[h] not in taken:
                 guess = (by_label[h], "label")
+        if not guess and h in {norm(a) for a in ph.PRIORITY_ALIASES} | {norm(ph.PRIORITY_LABEL)}:
+            f = next((f["key"] for f in fields if f["type"] == "priority" and f["key"] not in taken), None)
+            if f:
+                guess = (f, "alias")
         if not guess:
             c = _contact_guess(header)
             if c and c not in taken:
@@ -195,6 +199,8 @@ def coerce(type_: str, raw: Any) -> Tuple[str, Optional[str]]:
     text = ef.plain_text(raw)
     if type_ == "phone":
         return ef.phone_text(raw), None
+    if type_ == "priority":
+        return text.upper(), None
     if type_ == "email":
         v = text.lower()
         return v, None if ef._EMAIL_RE.match(v) else f"כתובת דוא\"ל לא תקינה: {text}"

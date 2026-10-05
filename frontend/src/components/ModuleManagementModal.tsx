@@ -149,6 +149,19 @@ export const ModuleManagementModal: React.FC<Props> = ({ open, onClose, inline }
                         />
                     </ListItem>
 
+                    {/* Microsoft 365 of the customers (read-only in Microsoft 365) */}
+                    <ListItem disablePadding>
+                        <FormControlLabel
+                            control={
+                                <Checkbox
+                                    checked={localSettings.m365 !== false}
+                                    onChange={() => setLocalSettings({ ...localSettings, m365: localSettings.m365 === false })}
+                                />
+                            }
+                            label="Microsoft 365 של הלקוחות"
+                        />
+                    </ListItem>
+
                     {/* Internal KMS */}
                     <ListItem disablePadding>
                         <FormControlLabel

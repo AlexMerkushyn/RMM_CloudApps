@@ -18,11 +18,15 @@ import re
 import uuid
 from typing import Any
 
-FIELD_TYPES = ("text", "multiline", "phone", "email", "url", "ip", "yesno", "date", "number")
+FIELD_TYPES = ("text", "multiline", "phone", "email", "url", "ip", "yesno", "date", "number", "priority")
+# «מספר לקוח ב-Priority» (type priority) links the company to its customer in Priority (the Microsoft 365 → Priority push)
+PRIORITY_LABEL = "מספר לקוח ב-Priority"
+PRIORITY_ALIASES = {"מספר לקוח", "קוד לקוח", "מס לקוח", "מס' לקוח", "custname", "קוד priority", "מספר לקוח בפריוריטי",
+                    "מספר לקוח priority", "מספר לקוח ב-priority", "מספר לקוח בפריורטי"}
 KINDS = ("fields", "contacts", "text")
 WIDTHS = ("quarter", "third", "half", "full")
 # off by default except the notes board (owner's choice 2026-10-05)
-WIDGETS = {"stats": False, "acronis": False, "kb": False, "notes": True, "hide_empty": False}
+WIDGETS = {"stats": False, "acronis": False, "m365": False, "kb": False, "notes": True, "hide_empty": False}
 
 MAX_SECTIONS, MAX_ITEMS, MAX_TAGS = 30, 60, 20
 SHORT, VALUE, LONG = 120, 1000, 5000
@@ -34,7 +38,7 @@ DEFAULT_TEMPLATE = {
     "version": 2, "about": "", "tags": [],
     "sections": [
         {"title": "מידע כללי", "kind": "fields", "width": "third", "fields": [
-            {"label": "טלפון", "type": "phone"}, {"label": "כתובת", "type": "text"}, {"label": "אימייל מרכזי", "type": "email"},
+            {"label": PRIORITY_LABEL, "type": "priority"}, {"label": "טלפון", "type": "phone"}, {"label": "כתובת", "type": "text"}, {"label": "אימייל מרכזי", "type": "email"},
             {"label": "אתר", "type": "url"}, {"label": "שעות פעילות", "type": "text"}]},
         {"title": "רשת ואינטרנט", "kind": "fields", "width": "third", "fields": [
             {"label": "ספק אינטרנט", "type": "text"}, {"label": "קו אינטרנט", "type": "text"}, {"label": "כתובת IP חיצונית", "type": "ip"},
@@ -261,3 +265,12 @@ def merge(page: Any, template: Any) -> tuple[dict, dict]:
     result = {**p, "sections": out_sections, "widgets": dict(t["widgets"]),
               "tags": p["tags"] or t["tags"]}
     return normalize(result), stats
+
+
+def custname_of(page: Any) -> str:
+    """The company's customer number in Priority from its page (a field of type priority, or one named like it)."""
+    p = normalize(page)
+    fields = [f for s in p["sections"] if s["kind"] == "fields" for f in s["fields"]]
+    f = next((f for f in fields if f["type"] == "priority" and f["value"]), None) \
+        or next((f for f in fields if _n(f["label"]) in PRIORITY_ALIASES and f["value"]), None)
+    return f["value"].strip().upper()[:16] if f else ""

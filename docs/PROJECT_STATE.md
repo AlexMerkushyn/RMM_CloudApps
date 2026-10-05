@@ -15,6 +15,7 @@
 | Открытие заявки | Форма тикета по JSON-схеме компании, письмо и выгрузка в Excel | `open_ticket` | `tickets.submit`; конструктор форм — `tickets.forms` |
 | Управление (ניהול) | Компании, SMTP, бэкапы, модули | — | `companies`, `system.smtp`, `system.backup`, `system.modules` |
 | Пользователи | Пользователи, группы, журнал аудита | — | `users`, `users.groups`, `users.audit` |
+| Microsoft 365 клиентов | Пользователи, лицензии и продления, 2FA, безопасность, отчёты; «עובדים» и контакты Priority (§5.18) | `m365` | `m365.view/priority/settings` |
 | Портфель клиента (תיק לקוח) | «דף הבית» компании (настраиваемые разделы, сводка модулей), заметки, сотрудники, KB, сетевая карта, инфраструктурные диаграммы | `portfolio.enabled` + `portfolio.submodules.*` | `portfolio.home/notes/employees/kb/network_map/diagram` |
 | Мониторинг доменов | Сроки SSL и регистрации, полный DNS/почта/безопасность/владелец по каждому домену, история изменений, интеграции (Cloudflare и др.), email-уведомления | `domain_tracking` | `domains` |
 | Внутренняя KMS | Личная (любой пользователь, только свои) и общая база техников | `internal_kms` | `kms.general` (общая зона) |
@@ -814,6 +815,22 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - «דוח ללקוח» со страницы клиента (`?preset=&customer=`).
 - Права `acronis.view`, `acronis.reports`, `acronis.settings`; флаг модуля `acronis`. Справочник API — `docs/acronis/API.md`.
 
+### 5.18 Microsoft 365 клиентов (только чтение в M365): `routers/m365.py`, `services/m365/`, `tasks/m365_tasks.py` (с 2026-10-05, `docs/m365/README.md`)
+- **Подключение.** Одно мультитенантное приложение Entra у CloudApps, admin consent каждого клиента: `/m365/connect/start` → Microsoft → `/m365/consent` → `/m365/connect/finish` (одноразовый `state` компании и пользователя). Запасные режимы: приложение клиента (`own`) и демо (Creator).
+- **Graph-клиент только читает:** GET + токен + `$batch` только с GET. Каждый запрос пишется в `m365_requests`.
+- **Ежедневная синхронизация** (Celery `m365_tick`, час `sync_hour`): пользователи, лицензии и даты продления подписок, 2FA (отчёт регистрации или методы), MFA per-user, админы, Security defaults / CA, последний вход (P1), активность, ящики, OneDrive. Что не прочиталось, остаётся в `notes`.
+- **Пользователи → «עובדים» компании** — автоматически. Ушедшие помечаются уволенными, недостающие собственные поля добавляются.
+- **«עובדים» → контакты клиента в Priority** (`CUSTOMERS(x)/CUSTPERSONNEL_SUBFORM`):
+  - номер клиента берётся из поля «מספר לקוח ב-Priority» на «דף הבית»;
+  - предпросмотр (было → станет), отправка только отмеченных строк после одобрения;
+  - ушедшие из M365 помечаются INACTIVE автоматически ночью (опция);
+  - поля настраиваются (always / empty / never); пароль сайта и флаги не трогаются, контакты не удаляются.
+- **UI:**
+  - `/m365`: обзор, компании, пользователи, лицензии и продления, безопасность и 2FA, 10 отчётов (Excel / CSV), подключение и настройки с пошаговой инструкцией регистрации;
+  - вкладка в «תיק לקוח» (`/portfolio/:id/m365`);
+  - плитка на «דף הבית».
+- Права `m365.view`, `m365.priority`, `m365.settings`; флаг модуля `m365`.
+
 ## 6. Frontend
 
 ### Каркас
@@ -837,6 +854,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/feedback` | FeedbackPage (отчёты и предложения) | RequireAuth superuser |
 | `/mail2priority`, `/mail2priority/contacts`, `/mail2priority/settings` | Mail2PriorityPage: панель и журнал, импорт контактов, настройки (вкладки по правам) | RequireAuth `mail2priority` + флаг модуля |
 | `/whatsapp`, `/whatsapp/simulator`, `/whatsapp/settings` | WhatsAppPage: обращения и журнал, симулятор, настройки (§5.16) | RequireAuth `whatsapp` + флаг модуля |
+| `/m365`, `/m365/companies[/:id]`, `/m365/users`, `/m365/licenses`, `/m365/security`, `/m365/reports`, `/m365/settings`, `/m365/consent` | M365Page: обзор, компании (подключение), пользователи, лицензии, безопасность, отчёты, настройки; M365ConsentPage — возврат от Microsoft (§5.18) | RequireAuth `m365` + флаг модуля (consent — `m365.settings:write`) |
 | `/acronis`, `/acronis/customers[/:uuid]`, `/acronis/devices`, `/acronis/alerts`, `/acronis/reports`, `/acronis/settings`, `/acronis/explorer` | AcronisPage: обзор, клиенты, устройства, алерты, отчёты, подключение и синхронизация, проводник API (Creator) (§5.17) | RequireAuth `acronis` + флаг модуля, вкладки по правам |
 | `/login/duo-callback` | DuoCallbackPage (возврат из Duo: завершение входа или включения 2FA) | публичный |
 | `/internal-kms` | InternalKmsPage → KmsLayout | RequireAuth + флаг модуля |
@@ -952,6 +970,7 @@ Header показывает пункты меню по правам и флаг�
 - Тикеты шлют почту через FastAPI BackgroundTasks, не через Celery.
 - `mail2priority-tick` → `mail2priority_tick`, каждые 10 с (`expires` 10 с): проход по ящику Mail2Priority, только когда прошёл интервал из настроек (§5.15). `mail2priority_run` — проход сразу (кнопка «הפעל כעת», «נסה שוב», выбор клиента), ставится из API через `mail2priority_tasks.queue_run`.
 - `whatsapp-tick` → `whatsapp_tick`, каждые 5 с: опрос Green-API (`receive_mode=polling`), закрытие неактивных обращений, «зависшие» submit → review (§5.16). `whatsapp_process(phone)` ставится из webhook и симулятора, `whatsapp_retry(id)` — кнопкой на портале.
+- `m365-tick` → `m365_tick`, каждую минуту: раз в сутки (час `sync_hour`, Израиль) синхронизирует каждый тенант с `auto_sync`, затем автоматически помечает неактивными в Priority ушедших сотрудников; чистит журнал запросов (14 дней). `m365_sync_now` — кнопка «סנכרון עכשיו» и первая синхронизация после подключения (§5.18).
 - `acronis-tick` → `acronis_tick`, каждую минуту: полная синхронизация Acronis только на чтение (раз в `options.sync_minutes`, по умолч. 60) или только алерты (раз в `alerts_minutes`, 10). Блокировка в Redis. `acronis_sync_now` — кнопка на портале (§5.17).
 
 ---
@@ -967,7 +986,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `f2a4b6c8d0e2` (`portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; 2026-10-05; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
+**Миграции:** одна линейная цепочка, head `a3c5e7f9b1d3` (Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;

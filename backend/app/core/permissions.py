@@ -87,6 +87,17 @@ CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "key": "m365", "label": "Microsoft 365 של הלקוחות",
+        "permissions": [
+            {"key": "m365.view", "label": "צפייה בנתוני Microsoft 365", "module": "m365", "levels": ["none", "read"],
+             "description": "משתמשים, רישיונות ומועדי חידוש, 2FA, אבטחה ודוחות — קריאה בלבד מ-Microsoft 365"},
+            {"key": "m365.priority", "label": "שליחת אנשי קשר ל-Priority", "module": "m365",
+             "description": "צפייה: השוואה בין העובדים לאנשי הקשר ב-Priority; עריכה: אישור ושליחה ל-Priority"},
+            {"key": "m365.settings", "label": "הגדרות וחיבור לקוחות", "module": "m365",
+             "description": "אפליקציית Microsoft של הפורטל, חיבור וניתוק טננטים של לקוחות, סנכרון ידני. הסוד לעולם לא מוצג"},
+        ],
+    },
+    {
         "key": "users", "label": "משתמשים והרשאות",
         "permissions": [
             {"key": "users", "label": "משתמשים", "description": "עריכה: יצירה, עריכה והשבתה של משתמשים עם הרשאות שאינן גבוהות משלך. איפוס סיסמאות – רק Creator"},
@@ -244,6 +255,9 @@ _LEGACY_SOURCES = {
     "acronis.view": None,
     "acronis.settings": None,
     "acronis.reports": None,
+    "m365.view": None,
+    "m365.priority": None,
+    "m365.settings": None,
 }
 
 

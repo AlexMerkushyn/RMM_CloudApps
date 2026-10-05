@@ -20,6 +20,7 @@ const defaultSettings: ModuleSettings = {
     mail2priority: true,
     whatsapp: true,
     acronis: true,
+    m365: true,
     portfolio: {
         enabled: true,
         submodules: {
@@ -66,6 +67,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (path === 'mail2priority') return settings.mail2priority !== false;
         if (path === 'whatsapp') return settings.whatsapp !== false;
         if (path === 'acronis') return settings.acronis !== false;
+        if (path === 'm365') return settings.m365 !== false;
         if (path === 'portfolio') return settings.portfolio.enabled;
         if (path === 'employees') return settings.portfolio.enabled && settings.portfolio.submodules.employees;
         if (path === 'kb') return settings.portfolio.enabled && settings.portfolio.submodules.kb;

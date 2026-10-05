@@ -1,4 +1,8 @@
 import type { ApplyResult, HomeData, HomePage, HomeTemplate } from '../types/portfolioHome';
+import type {
+    M365CompanyRow, M365Overview, M365Plan, M365PushRun, M365Report, M365ReportMeta, M365Request, M365SecurityRow, M365Settings, M365Sku,
+    M365SyncRun, M365Tenant, M365UserRow,
+} from '../types/m365';
 import axios from 'axios';
 import type {
     DiagramListItem, DiagramRecord, DiagramSaveResult, DiagramVersionItem, DiagramVersionRecord, DiagramLibrary,
@@ -112,6 +116,7 @@ export interface ModuleSettings {
     mail2priority: boolean;
     whatsapp?: boolean;
     acronis?: boolean;
+    m365?: boolean;
     portfolio: {
         enabled: boolean;
         submodules: { employees: boolean; kb: boolean; network_map: boolean; diagram: boolean };
@@ -764,6 +769,43 @@ export const api = {
     // Module switches
     getModules: () => client.get<ModuleSettings>('/system/modules').then(r => r.data),
     updateModules: (data: ModuleSettings) => client.put<ModuleSettings>('/system/modules', data).then(r => r.data),
+
+    // Microsoft 365 of the customers (routers/m365.py) — read-only in Microsoft 365
+    m365Settings: () => client.get<M365Settings>('/m365/settings').then(r => r.data),
+    m365SaveSettings: (body: Record<string, unknown>) => client.put<M365Settings>('/m365/settings', body).then(r => r.data),
+    m365Requests: (tenant?: string) => client.get<M365Request[]>('/m365/requests', { params: tenant ? { tenant } : {} }).then(r => r.data),
+    m365ConnectStart: (companyId: string) => client.post<{ url: string; redirect_uri: string }>('/m365/connect/start', { company_id: companyId }).then(r => r.data),
+    m365ConnectFinish: (body: Record<string, string | null>) =>
+        client.post<{ company_id: string; company: string; tenant: M365Tenant; sync_queued: boolean }>('/m365/connect/finish', body).then(r => r.data),
+    m365ConnectOwn: (body: { company_id: string; tenant_id: string; client_id: string; client_secret: string }) =>
+        client.post<{ tenant: M365Tenant; sync_queued: boolean }>('/m365/connect/own', body).then(r => r.data),
+    m365ConnectDemo: (companyId: string) => client.post<{ tenant: M365Tenant }>('/m365/connect/demo', { company_id: companyId }).then(r => r.data),
+    m365Tenants: () => client.get<M365CompanyRow[]>('/m365/tenants').then(r => r.data),
+    m365ByCompany: (companyId: string) => client.get<M365CompanyRow>(`/m365/tenants/by-company/${companyId}`).then(r => r.data),
+    m365Runs: (tid: number) => client.get<M365SyncRun[]>(`/m365/tenants/${tid}/runs`).then(r => r.data),
+    m365Sync: (tid: number) => client.post<{ queued: boolean; status?: string }>(`/m365/tenants/${tid}/sync`).then(r => r.data),
+    m365TenantOptions: (tid: number, body: { auto_sync: boolean; import_unlicensed?: boolean | null }) =>
+        client.put<M365Tenant>(`/m365/tenants/${tid}/options`, body).then(r => r.data),
+    m365Disconnect: (tid: number) => client.delete(`/m365/tenants/${tid}`).then(r => r.data),
+    m365Overview: () => client.get<M365Overview>('/m365/overview').then(r => r.data),
+    m365Users: (tenant?: number) => client.get<M365UserRow[]>('/m365/users', { params: tenant ? { tenant } : {} }).then(r => r.data),
+    m365Licenses: (tenant?: number) => client.get<M365Sku[]>('/m365/licenses', { params: tenant ? { tenant } : {} }).then(r => r.data),
+    m365Security: (tenant?: number) => client.get<M365SecurityRow[]>('/m365/security', { params: tenant ? { tenant } : {} }).then(r => r.data),
+    m365Reports: () => client.get<M365ReportMeta[]>('/m365/reports').then(r => r.data),
+    m365Report: (key: string, tenant?: number) => client.get<M365Report>(`/m365/reports/${key}`, { params: tenant ? { tenant } : {} }).then(r => r.data),
+    m365ReportExport: async (key: string, fmt: 'xlsx' | 'csv', title: string, tenant?: number) => {
+        const r = await client.get(`/m365/reports/${key}/export`, { params: { fmt, ...(tenant ? { tenant } : {}) }, responseType: 'blob' });
+        const url = window.URL.createObjectURL(new Blob([r.data]));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${title}.${fmt}`;
+        a.click();
+        window.URL.revokeObjectURL(url);
+    },
+    m365Plan: (companyId: string) => client.get<M365Plan>(`/m365/priority/${companyId}/plan`).then(r => r.data),
+    m365Push: (companyId: string, employeeIds: string[]) =>
+        client.post<{ id: number; custname: string; counts: Record<string, number>; rows: M365PushRun['rows'] }>(`/m365/priority/${companyId}/push`, { employee_ids: employeeIds }).then(r => r.data),
+    m365PushRuns: (companyId: string) => client.get<M365PushRun[]>(`/m365/priority/${companyId}/runs`).then(r => r.data),
 
     // «דף הבית» of a company (routers/portfolio_home.py)
     portfolioHome: (companyId: string) => client.get<HomePage>(`/portfolio-home/${companyId}`).then(r => r.data),

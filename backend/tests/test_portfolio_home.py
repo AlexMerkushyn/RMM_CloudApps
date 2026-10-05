@@ -28,7 +28,7 @@ def test_v1_is_converted_with_guessed_types():
     assert d["version"] == 2 and [s["title"] for s in d["sections"]] == ["מידע כללי", "שירותים בשימוש"]
     assert [f["type"] for f in d["sections"][0]["fields"]] == ["phone", "email", "ip", "url"]   # the empty row is dropped
     assert d["sections"][0]["fields"][0]["value"] == "026721785"
-    assert d["widgets"] == ph.WIDGETS == {"stats": False, "acronis": False, "kb": False, "notes": True, "hide_empty": False}
+    assert d["widgets"] == ph.WIDGETS == {"stats": False, "acronis": False, "m365": False, "kb": False, "notes": True, "hide_empty": False}
 
 
 def test_junk_is_dropped_and_capped():
