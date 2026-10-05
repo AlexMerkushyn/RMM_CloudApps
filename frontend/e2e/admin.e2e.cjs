@@ -81,13 +81,30 @@ const NAME = `e2eadm ${Date.now().toString(36)}`;
         check('deactivate from the row', true);
         await shot('companies');
 
-        // import with a report
+        // import: mapping wizard → check → import; the values land in «דף הבית» (template / remembered mapping untouched)
         await page.getByRole('button', { name: 'ייבוא מאקסל' }).click();
         await page.getByTestId('company-import-file').setInputFiles({ name: 'c.csv', mimeType: 'text/csv',
-            buffer: Buffer.from(`שם חברה,מזהה,חברת אם\n${NAME} Imported,,${NAME} Parent\n${NAME} Parent,,\n`, 'utf8') });
-        await page.getByText(/נוספו 1 חברות, דולגו 1/).waitFor({ timeout: 10000 });
-        check('import report', await page.getByRole('dialog').getByText('דולגה').count() === 1);
+            buffer: Buffer.from(`שם חברה,מזהה,חברת אם,טלפון,איש קשר,מספר עמדות\n${NAME} Imported,,${NAME} Parent,03-5550000,דנה,7\n${NAME} Parent,,,,,\n`, 'utf8') });
+        await page.getByTestId('import-column').first().waitFor({ timeout: 15000 });
+        check('import: columns mapped automatically', await page.getByRole('dialog').getByText('אין שדה מתאים — שדה חדש').count() === 1
+            && await page.getByRole('dialog').getByText('שם זהה').count() >= 3);
+        await page.getByLabel(/להוסיף שדות חדשים לתבנית/).uncheck();
+        await page.getByLabel('לזכור את ההתאמה לייבוא הבא').uncheck();
+        await shot('company-import');
+        await page.getByTestId('company-import-check').click();
+        await page.getByText('זו בדיקה בלבד').waitFor({ timeout: 15000 });
+        check('import: dry run', await page.getByRole('dialog').getByText('ייווצרו: 1').count() === 1 && await page.getByRole('dialog').getByText('ידולגו: 1').count() === 1);
+        await page.getByTestId('company-import-run').click();
+        await page.getByText('הייבוא הושלם').waitFor({ timeout: 15000 });
         await page.getByRole('button', { name: 'סגירה' }).click();
+        {
+            const all = (await api('GET', '/companies/')).json;
+            const imp = all.find(c => c.name === `${NAME} Imported`);
+            const home = imp && (await api('GET', `/portfolio-home/${imp.id}`)).json;
+            const vals = home ? home.data.sections.flatMap(s => [...(s.fields || []).map(f => `${f.label}=${f.value}`), ...(s.contacts || []).map(c => `contact=${c.name}`)]) : [];
+            check('import: values on the «בית» page', !!imp && imp.parent_id === all.find(c => c.name === `${NAME} Parent`)?.id
+                && vals.includes('טלפון=03-5550000') && vals.includes('מספר עמדות=7') && vals.includes('contact=דנה'), vals.join(' | ').slice(0, 200));
+        }
 
         // ticket mail of a company
         await page.goto(`${BASE}/admin/mail`);

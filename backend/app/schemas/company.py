@@ -52,19 +52,3 @@ class CompanyStats(BaseModel):
     employees: int = 0
     articles: int = 0
     tickets: int = 0
-
-
-class CompanyImportRow(BaseModel):
-    row: int
-    name: str
-    slug: str
-    status: str            # created | skipped | error
-    message: Optional[str] = None
-
-
-class CompanyImportResult(BaseModel):
-    imported: int
-    skipped: int
-    errors: int
-    rows: List[CompanyImportRow]
-    message: str

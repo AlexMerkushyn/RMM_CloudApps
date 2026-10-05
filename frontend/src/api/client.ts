@@ -271,9 +271,23 @@ export interface CompanyUsage {
     notes: number; topologies: number; diagrams: number; smtp: number; children: number;
 }
 
-export interface CompanyImportResult {
-    imported: number; skipped: number; errors: number; message: string;
-    rows: { row: number; name: string; slug: string; status: 'created' | 'skipped' | 'error'; message?: string | null }[];
+/** Excel import of companies (backend services/company_import.py, docs/PORTFOLIO_HOME.md § Импорт) */
+export interface CoImportTarget { target: string; reason: 'saved' | 'label' | 'alias' | 'content' | 'empty' | 'new'; label: string; type: string; section: string }
+export interface CoImportPreview {
+    filename: string; sheets: string[]; sheet: string; header_row: number; rows: number;
+    columns: ({ index: number; header: string; samples: string[]; filled: number } & CoImportTarget)[];
+    catalog: {
+        props: { key: string; label: string }[]; fields: { key: string; section: string; label: string; type: string }[];
+        contacts: { key: string; label: string }[]; sections: string[]; default_section: string;
+    };
+}
+export interface CoImportOptions {
+    sheet?: string; header_row?: number; mapping: { index: number; target: string; label?: string; type?: string; section?: string }[];
+    mode: 'skip' | 'update'; dry_run: boolean; remember: boolean; add_to_template: boolean;
+}
+export interface CoImportResult {
+    dry_run: boolean; counts: { create: number; update: number; skip: number; error: number }; total_rows: number; warnings: number;
+    rows: { row: number; name: string; action: 'create' | 'update' | 'skip' | 'error'; reason: string; problems: string[] }[]; new_fields: string[];
 }
 
 export interface SystemOverview {
@@ -534,15 +548,18 @@ export const api = {
         window.URL.revokeObjectURL(url);
     },
 
-    importCompaniesExcel: async (file: File) => {
-        const formData = new FormData();
-        formData.append('file', file);
-        const response = await client.post<CompanyImportResult>(
-            '/companies/import-excel',
-            formData,
-            { headers: { 'Content-Type': 'multipart/form-data' } }
-        );
-        return response.data;
+    previewCompanyImport: (file: File, sheet?: string | null, headerRow?: number | null) => {
+        const form = new FormData();
+        form.append('file', file);
+        if (sheet) form.append('sheet', sheet);
+        if (headerRow) form.append('header_row', String(headerRow));
+        return client.post<CoImportPreview>('/companies/import/preview', form).then(r => r.data);
+    },
+    runCompanyImport: (file: File, options: CoImportOptions) => {
+        const form = new FormData();
+        form.append('file', file);
+        form.append('options', JSON.stringify(options));
+        return client.post<CoImportResult>('/companies/import', form).then(r => r.data);
     },
 
     exportEmployees: async (companyId: string, format: 'excel' | 'csv' = 'excel') => {

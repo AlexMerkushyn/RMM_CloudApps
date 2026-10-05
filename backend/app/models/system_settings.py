@@ -45,6 +45,8 @@ class SystemSettings(Base):
 
     # «דף הבית» of a company (services/portfolio_home.py): the template of pages not set up yet; NULL = the built-in one
     portfolio_home_template = Column(JSONB, nullable=True)
+    # Excel import of companies (services/company_import.py): {normalized header: {target, label, type, section}}
+    company_import_mapping = Column(JSONB, nullable=True)
 
     # Dynamic module settings
     module_settings = Column(JSONB, default=lambda: {

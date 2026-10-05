@@ -4,11 +4,9 @@ routers/smtp_config.py), ticket notifications, companies (slug, parent cycles, d
 /system/overview. Sending is faked; the smtp_configs rows are restored after the module.
 Temporary users / groups / companies: admtest*.
 """
-import io
 import smtplib
 import uuid
 
-import openpyxl
 import pytest
 from sqlalchemy import delete, select, text
 
@@ -281,33 +279,6 @@ def test_company_list_has_no_limit(ctx):
     client.portal.call(many)
     names = [c["name"] for c in client.get("/api/companies/", headers=h["a"]).json()]
     assert sum(n.startswith(f"{PREFIX} bulk") for n in names) == 105
-
-
-def test_company_excel_import(ctx):
-    client, h = ctx
-    client.post("/api/companies/", headers=h["a"], json={"name": PREFIX + " Exists", "slug": PREFIX + "-exists"})
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.append(["שם חברה", "מזהה", "חברת אם", "פעילה", "שם מלא"])   # "שם מלא" must not be taken as the name
-    ws.append([PREFIX + " Parent", PREFIX + "-parent", "", "כן", "zzz"])
-    ws.append([PREFIX + " Child", "", PREFIX + "-parent", "לא", "zzz"])
-    ws.append([PREFIX + " exists", "", "", "", ""])
-    ws.append([PREFIX + " Bad", "Bad Slug", "", "", ""])
-    ws.append([PREFIX + " Orphan", "", "nope", "", ""])
-    buf = io.BytesIO()
-    wb.save(buf)
-    r = client.post("/api/companies/import-excel", headers=h["a"],
-                    files={"file": ("c.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
-    assert r.status_code == 200, r.text
-    res = r.json()
-    assert (res["imported"], res["skipped"], res["errors"]) == (3, 1, 1)
-    companies = {c["name"]: c for c in client.get("/api/companies/", headers=h["a"]).json()}
-    parent, child = companies[PREFIX + " Parent"], companies[PREFIX + " Child"]
-    assert child["parent_id"] == parent["id"] and child["is_active"] is False and child["slug"].startswith(PREFIX + "-child")
-    assert "לא נמצאה" in [x for x in res["rows"] if x["name"] == PREFIX + " Orphan"][0]["message"]
-    r = client.post("/api/companies/import-excel", headers=h["a"], files={"file": ("c.csv", "foo,bar\n1,2\n".encode(), "text/csv")})
-    assert r.status_code == 400 and "שם החברה" in r.json()["detail"]
-    assert client.get("/api/companies/import-template", headers=h["a"]).status_code == 200
 
 
 def test_system_overview(ctx):

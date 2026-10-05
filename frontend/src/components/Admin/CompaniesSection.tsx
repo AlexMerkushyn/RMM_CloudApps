@@ -1,25 +1,27 @@
 /**
  * «ניהול» → «חברות»: list with search / inactive filter / counts, create & edit (slug generated when empty,
- * parent without cycles, active switch), delete with what it removes, Excel import with a per-row report.
+ * parent without cycles, active switch), delete with what it removes, Excel import with column mapping into «דף הבית»
+ * (CompanyImportDialog).
  * Backend: routers/companies.py.
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { DataGrid, GridActionsCellItem, type GridColDef } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
 import {
     Alert, Autocomplete, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel,
-    InputAdornment, Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography,
+    InputAdornment, Switch, TextField, Typography,
 } from '@mui/material';
 import {
-    Add as AddIcon, Dashboard as TemplateIcon, DeleteOutline as DeleteIcon, Download as DownloadIcon, Edit as EditIcon, Email as MailIcon,
+    Add as AddIcon, Dashboard as TemplateIcon, DeleteOutline as DeleteIcon, Edit as EditIcon, Email as MailIcon,
     FolderShared as PortfolioIcon, Search as SearchIcon, UploadFile as UploadIcon, ViewList as FormIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
-import { api, type Company, type CompanyImportResult, type CompanyUsage } from '../../api/client';
+import { api, type Company, type CompanyUsage } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { checkPermission } from '../PermissionGuard';
 import { apiErrorText } from '../../utils/passwords';
+import { CompanyImportDialog } from './CompanyImportDialog';
 import { HomeTemplateDialog } from './HomeTemplateDialog';
 
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/;
@@ -164,64 +166,6 @@ const DeleteDialog: React.FC<{ company: Company | null; onClose: () => void; onD
     );
 };
 
-const ImportDialog: React.FC<{ open: boolean; onClose: () => void; onDone: () => void }> = ({ open, onClose, onDone }) => {
-    const { enqueueSnackbar } = useSnackbar();
-    const [result, setResult] = useState<CompanyImportResult | null>(null);
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-    const fileRef = useRef<HTMLInputElement>(null);
-    useEffect(() => { if (open) { setResult(null); setError(null); } }, [open]);
-    const upload = async (f: File) => {
-        setBusy(true);
-        setError(null);
-        try {
-            const r = await api.importCompaniesExcel(f);
-            setResult(r);
-            if (r.imported) onDone();
-        } catch (e) { setError(apiErrorText(e, 'הייבוא נכשל')); } finally { setBusy(false); }
-    };
-    const STATUS: Record<string, { label: string; color: 'success' | 'default' | 'error' }> = {
-        created: { label: 'נוספה', color: 'success' }, skipped: { label: 'דולגה', color: 'default' }, error: { label: 'שגיאה', color: 'error' },
-    };
-    return (
-        <Dialog open={open} onClose={() => !busy && onClose()} maxWidth="md" fullWidth>
-            <DialogTitle>ייבוא חברות מקובץ</DialogTitle>
-            <DialogContent dividers>
-                <Typography variant="body2" sx={{ mb: 1 }}>
-                    Excel (‎.xlsx, ‎.xls) או CSV. עמודות לפי הכותרת: <b>שם חברה</b> (חובה), <b>מזהה</b> (ריק = אוטומטי), <b>חברת אם</b> (שם או מזהה), <b>פעילה</b> (כן / לא).
-                    חברה שכבר קיימת (אותו שם או מזהה) מדולגת.
-                </Typography>
-                <Box sx={{ display: 'flex', gap: 1, my: 2, flexWrap: 'wrap' }}>
-                    <Button variant="contained" startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <UploadIcon />} disabled={busy}
-                        onClick={() => fileRef.current?.click()}>בחירת קובץ</Button>
-                    <Button startIcon={<DownloadIcon />} onClick={() => api.downloadCompaniesTemplate().catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }))}>הורדת תבנית</Button>
-                    <input ref={fileRef} type="file" hidden accept=".xlsx,.xls,.xlsm,.ods,.csv" data-testid="company-import-file"
-                        onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) upload(f); }} />
-                </Box>
-                {error && <Alert severity="error">{error}</Alert>}
-                {result && (
-                    <>
-                        <Alert severity={result.errors ? 'warning' : 'success'} sx={{ mb: 1.5 }}>{result.message}</Alert>
-                        <Table size="small">
-                            <TableHead><TableRow><TableCell>שורה</TableCell><TableCell>שם</TableCell><TableCell>מזהה</TableCell><TableCell>תוצאה</TableCell><TableCell>הערה</TableCell></TableRow></TableHead>
-                            <TableBody>
-                                {result.rows.map(r => (
-                                    <TableRow key={r.row}>
-                                        <TableCell>{r.row}</TableCell><TableCell>{r.name}</TableCell><TableCell><bdi dir="ltr">{r.slug}</bdi></TableCell>
-                                        <TableCell><Chip size="small" label={STATUS[r.status].label} color={STATUS[r.status].color} /></TableCell>
-                                        <TableCell>{r.message}</TableCell>
-                                    </TableRow>
-                                ))}
-                            </TableBody>
-                        </Table>
-                    </>
-                )}
-            </DialogContent>
-            <DialogActions><Button onClick={onClose} disabled={busy}>סגירה</Button></DialogActions>
-        </Dialog>
-    );
-};
-
 export const CompaniesSection: React.FC = () => {
     const { user } = useAuth();
     const navigate = useNavigate();
@@ -321,7 +265,7 @@ export const CompaniesSection: React.FC = () => {
             </Box>
             <CompanyDialog open={edit.open} company={edit.company} companies={companies} onClose={() => setEdit({ open: false, company: null })} onSaved={load} />
             <DeleteDialog company={toDelete} onClose={() => setToDelete(null)} onDeleted={load} />
-            <ImportDialog open={importOpen} onClose={() => setImportOpen(false)} onDone={load} />
+            <CompanyImportDialog open={importOpen} onClose={() => setImportOpen(false)} onDone={load} />
             <HomeTemplateDialog open={templateOpen} onClose={() => setTemplateOpen(false)} />
         </Box>
     );

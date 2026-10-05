@@ -13,7 +13,9 @@ import unicodedata
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field
 from fastapi.responses import StreamingResponse
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,8 +24,7 @@ from app.db.session import get_db
 from app.dependencies import check_any_permission, check_permission, client_ip, user_can
 from app.models.company import Company
 from app.models.user import User
-from app.schemas.company import (CompanyCreate, CompanyImportResult, CompanyImportRow, CompanyRead, CompanyStats,
-                                 CompanyUpdate, CompanyUsage)
+from app.schemas.company import CompanyCreate, CompanyRead, CompanyStats, CompanyUpdate, CompanyUsage
 from app.utils.audit_logger import log_audit_event
 
 logger = logging.getLogger(__name__)
@@ -38,15 +39,6 @@ PORTFOLIO_FIELDS = {"portfolio_data": "portfolio.home", "employee_settings": "po
 
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$")
 SLUG_HELP = "מזהה (slug) — אותיות לטיניות קטנות, ספרות ומקף, עד 50 תווים"
-
-# Excel import: exact header names (case / spaces ignored)
-IMPORT_COLUMNS = {
-    "name": {"name", "company", "company name", "company_name", "שם", "שם חברה", "שם החברה", "חברה", "ארגון", "שם ארגון", "לקוח", "שם לקוח"},
-    "slug": {"slug", "identifier", "company slug", "מזהה", "סלאג", "מזהה (slug)", "קוד", "קוד חברה"},
-    "parent": {"parent", "parent company", "חברת אם", "חברה ראשית", "שייכת ל", "שייך ל"},
-    "is_active": {"active", "is active", "status", "פעילה", "פעיל", "סטטוס"},
-}
-
 
 def slugify(text: str) -> str:
     s = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
@@ -108,35 +100,62 @@ async def _audit(request: Request, user: User, action: str, company_id, details:
                           details=details)
 
 
-# ---------- Excel import ----------
+# ---------- Excel import (services/company_import.py, docs/PORTFOLIO_HOME.md § Импорт) ----------
 
-def _header_key(h: str) -> Optional[str]:
-    h = re.sub(r"\s+", " ", (h or "").strip().lower())
-    for key, names in IMPORT_COLUMNS.items():
-        if h in names:
-            return key
-    return None
+async def _system(db: AsyncSession):
+    from app.models.system_settings import SystemSettings
+    return (await db.execute(select(SystemSettings).order_by(SystemSettings.id).limit(1))).scalars().first()
 
 
-def _truthy(v) -> bool:
-    s = str(v).strip().lower()
-    return s not in ("0", "false", "no", "לא", "לא פעילה", "לא פעיל", "inactive", "מושבתת")
+async def _home_template(db: AsyncSession) -> dict:
+    from app.services import portfolio_home as ph
+    s = await _system(db)
+    return ph.as_template(s.portfolio_home_template if s and s.portfolio_home_template else ph.DEFAULT_TEMPLATE)
+
+
+def _read_sheet(filename: str, data: bytes, sheet: Optional[str], header_row: Optional[int]):
+    from app.services import employee_import as ei
+    sheets = ei.read_sheets(filename, data)
+    names = list(sheets)
+    name = sheet if sheet in sheets else next((n for n in names if sheets[n]), names[0])
+    rows = sheets[name]
+    hdr = (header_row - 1) if header_row else ei.detect_header_row(rows)
+    headers, body = ei.table(rows, hdr)
+    return names, name, hdr, headers, body
+
+
+async def _load_sheet(file: UploadFile, sheet: Optional[str], header_row: Optional[int]):
+    from app.services import employee_import as ei
+    data = await file.read(ei.MAX_BYTES + 1)
+    try:
+        return await run_in_threadpool(_read_sheet, file.filename or "", data, sheet, header_row)
+    except ei.SpreadsheetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/import-template")
-async def import_template(_user: User = Depends(check_permission("companies", "write"))):
+async def import_template(db: AsyncSession = Depends(get_db), _user: User = Depends(check_permission("companies", "write"))):
+    """An Excel with the company columns + every «דף הבית» field of the template + one contact."""
     import openpyxl
-    from openpyxl.styles import Font
+    from openpyxl.styles import Font, PatternFill
+    from app.services import company_import as ci
+    cat = ci.catalog(await _home_template(db))
+    labels = [f["label"] for f in cat["fields"]]
+    headers = ["שם חברה", "מזהה", "חברת אם", "פעילה", "תיאור", "תגיות"]
+    headers += [f"{f['label']} ({f['section']})" if labels.count(f["label"]) > 1 else f["label"] for f in cat["fields"]]
+    headers += ["איש קשר", "טלפון איש קשר", "מייל איש קשר", "תפקיד איש קשר"]
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "חברות"
     ws.sheet_view.rightToLeft = True
-    ws.append(["שם חברה", "מזהה", "חברת אם", "פעילה"])
+    ws.append(headers)
     for c in ws[1]:
         c.font = Font(bold=True)
-    ws.append(["חברה לדוגמה בע\"מ", "example", "", "כן"])
-    for col, w in zip("ABCD", (32, 20, 28, 10)):
-        ws.column_dimensions[col].width = w
+        c.fill = PatternFill("solid", fgColor="DDEBF7")
+    ws.append(["חברה לדוגמה בע\"מ", "example", "", "כן", "משרד עורכי דין, 15 עמדות", "VIP, הסכם שעות"])
+    for i in range(1, len(headers) + 1):
+        ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = max(14, min(32, len(headers[i - 1]) + 4))
+    ws.freeze_panes = "A2"
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
@@ -144,78 +163,223 @@ async def import_template(_user: User = Depends(check_permission("companies", "w
                              headers={"Content-Disposition": "attachment; filename=companies-template.xlsx"})
 
 
-@router.post("/import-excel", response_model=CompanyImportResult)
-async def import_companies_excel(
-    request: Request,
-    file: UploadFile = File(...),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(check_permission("companies", "write")),
-):
-    """Columns by exact header (IMPORT_COLUMNS): name (required), slug (empty = generated), parent (name or slug), active."""
-    from app.services.employee_import import SpreadsheetError, detect_header_row, read_sheets, table
+@router.post("/import/preview")
+async def import_preview(file: UploadFile = File(...), sheet: Optional[str] = Form(None), header_row: Optional[int] = Form(None),
+                         db: AsyncSession = Depends(get_db), _user: User = Depends(check_permission("companies", "write"))):
+    """Columns of the file with samples and the suggested target of each (nothing is saved)."""
+    from app.services import company_import as ci
+    from app.services import employee_fields as ef
+    names, name, hdr, headers, body = await _load_sheet(file, sheet, header_row)
+    if not body:
+        raise HTTPException(status_code=400, detail="אין שורות נתונים מתחת לשורת הכותרות")
+    template = await _home_template(db)
+    s = await _system(db)
+    samples = [[row[i] if i < len(row) else None for row in body[:30]] for i in range(len(headers))]
+    suggestions = ci.suggest(template, headers, samples, (s.company_import_mapping if s else None) or {})
+    columns = []
+    for i, header in enumerate(headers):
+        shown = [ef.plain_text(v) for v in samples[i] if ef.plain_text(v)][:4]
+        filled = sum(1 for row in body if i < len(row) and ef.plain_text(row[i]))
+        columns.append({"index": i, "header": header, "samples": shown, "filled": filled, **suggestions[i]})
+    return {"filename": file.filename, "sheets": names, "sheet": name, "header_row": hdr + 1, "rows": len(body),
+            "columns": columns, "catalog": ci.catalog(template)}
+
+
+class ImportMapping(BaseModel):
+    index: int
+    target: str
+    label: Optional[str] = None        # __new__: the field's name (default: the header)
+    type: Optional[str] = None         # __new__: its «דף הבית» type
+    section: Optional[str] = None      # __new__: the section (an existing one or a new title)
+
+
+class ImportOptions(BaseModel):
+    sheet: Optional[str] = None
+    header_row: Optional[int] = None
+    mapping: list[ImportMapping]
+    mode: str = Field("skip", pattern="^(skip|update)$")     # an existing company (same name / slug): skip / fill its page
+    dry_run: bool = False
+    remember: bool = True
+    add_to_template: bool = True
+
+
+@router.post("/import")
+async def import_companies(request: Request, file: UploadFile = File(...), options: str = Form(...),
+                           db: AsyncSession = Depends(get_db), current_user: User = Depends(check_permission("companies", "write"))):
+    """
+    One row = one company. Values go to the company / its «דף הבית» by the reviewed mapping. dry_run=true returns the
+    same report without writing. New fields are added to the pages (and, with add_to_template, to the template);
+    with remember the header → target choices are kept for the next import.
+    """
+    import json
+    from app.services import company_import as ci
+    from app.services import employee_fields as ef
+    from app.services import portfolio_home as ph
     try:
-        sheets = read_sheets(file.filename or "", await file.read())
-        rows = next((r for r in sheets.values() if r), [])
-        headers, data = table(rows, detect_header_row(rows))
-    except SpreadsheetError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    cols = {}
-    for i, h in enumerate(headers):
-        key = _header_key(h)
-        if key and key not in cols:
-            cols[key] = i
-    if "name" not in cols:
-        raise HTTPException(status_code=400, detail=f"לא נמצאה עמודת שם החברה (למשל «שם חברה»). כותרות בקובץ: {', '.join(h for h in headers if h) or '—'}")
+        opts = ImportOptions.model_validate(json.loads(options))
+    except Exception:
+        raise HTTPException(status_code=422, detail="אפשרויות ייבוא לא תקינות")
+    _, _, _, headers, body = await _load_sheet(file, opts.sheet, opts.header_row)
+    template = await _home_template(db)
+    types = {f["key"]: f["type"] for f in ci.catalog(template)["fields"]}
 
-    existing = (await db.execute(select(Company.id, Company.name, Company.slug))).all()
-    by_name = {n.strip().lower(): i for i, n, _ in existing}
-    by_slug = {s: i for i, _, s in existing}
-    taken = set(by_slug)
-    result, pending_parent = [], []
-
-    def cell(r, key):
-        i = cols.get(key)
-        v = r[i] if i is not None and i < len(r) else None
-        return "" if v is None else str(v).strip()
-
-    for n, r in enumerate(data, start=2):
-        name = re.sub(r"\s+", " ", cell(r, "name"))
-        slug_in = cell(r, "slug").lower()
-        if not name:
-            result.append(CompanyImportRow(row=n, name="", slug=slug_in, status="error", message="שם חסר"))
+    # column → (kind, spec)
+    cols: dict[int, tuple] = {}
+    new_fields: list[dict] = []
+    used: set = set()
+    for m in opts.mapping:
+        if m.index < 0 or m.index >= len(headers) or m.target == "__ignore__":
             continue
-        if name.lower() in by_name or (slug_in and slug_in in by_slug):
-            result.append(CompanyImportRow(row=n, name=name, slug=slug_in, status="skipped", message="כבר קיימת"))
+        if m.target == "__new__":
+            label = (m.label or headers[m.index] or f"עמודה {m.index + 1}").strip()[: ph.SHORT]
+            section = (m.section or ci.NEW_SECTION).strip()[: ph.SHORT] or ci.NEW_SECTION
+            type_ = m.type if m.type in ph.FIELD_TYPES else "text"
+            key = ci.field_key(section, label)
+            if key in used or key in types:
+                cols[m.index] = ("field", (section, label, types.get(key, type_)))
+                used.add(key)
+                continue
+            used.add(key)
+            new_fields.append({"section": section, "label": label, "type": type_})
+            cols[m.index] = ("field", (section, label, type_))
             continue
-        if slug_in and not SLUG_RE.match(slug_in):
-            result.append(CompanyImportRow(row=n, name=name, slug=slug_in, status="error", message=SLUG_HELP))
-            continue
-        slug = slug_in or await unique_slug(db, name, taken)
-        company = Company(name=name[:255], slug=slug, is_active=_truthy(cell(r, "is_active")) if cell(r, "is_active") else True,
-                          employee_settings={}, portfolio_data={})
-        db.add(company)
-        await db.flush()
-        by_name[name.lower()] = company.id
-        by_slug[slug] = company.id
-        taken.add(slug)
-        result.append(CompanyImportRow(row=n, name=name, slug=slug, status="created"))
-        if cell(r, "parent"):
-            pending_parent.append((company, cell(r, "parent"), result[-1]))
-
-    for company, parent, row in pending_parent:
-        pid = by_slug.get(parent.lower()) or by_name.get(parent.strip().lower())
-        if pid and pid != company.id:
-            company.parent_id = pid
+        if not ci.valid_target(template, m.target):
+            raise HTTPException(status_code=422, detail=f"יעד לא מוכר: {m.target}")
+        if m.target in used:
+            raise HTTPException(status_code=422, detail=f"«{headers[m.index] or m.index + 1}»: היעד נבחר ליותר מעמודה אחת")
+        used.add(m.target)
+        if m.target in ci.PROPS:
+            cols[m.index] = ("prop", m.target)
+        elif m.target.startswith("contact:"):
+            cols[m.index] = ("contact", ci.parse_contact_key(m.target))
         else:
-            row.message = f"חברת האם «{parent}» לא נמצאה — נוצרה בלי חברת אם"
-    await db.commit()
-    imported = sum(1 for r in result if r.status == "created")
-    skipped = sum(1 for r in result if r.status == "skipped")
-    errors = sum(1 for r in result if r.status == "error")
-    if imported:
-        await _audit(request, current_user, "company_import", "-", {"imported": imported, "file": file.filename})
-    return CompanyImportResult(imported=imported, skipped=skipped, errors=errors, rows=result,
-                               message=f"נוספו {imported} חברות, דולגו {skipped}, שגיאות {errors}")
+            section, label = ci.parse_field_key(m.target)
+            cols[m.index] = ("field", (section, label, types[m.target]))
+    if "name" not in used:
+        raise HTTPException(status_code=422, detail="בחרו את העמודה של שם החברה")
+
+    existing = (await db.execute(select(Company))).scalars().all()
+    by_name = {c.name.strip().lower(): c for c in existing}
+    by_slug = {c.slug: c for c in existing}
+    parents = {c.id: c.parent_id for c in existing}
+    taken = set(by_slug)
+    rows: list[dict] = []
+    counts = {"create": 0, "update": 0, "skip": 0, "error": 0}
+    pending_parent: list = []
+    seen_names: dict[str, int] = {}
+
+    for n, row in enumerate(body, start=1):
+        cell = lambda i: row[i] if i < len(row) else None  # noqa: E731
+        props = {k: ef.plain_text(cell(i)) for i, (kind, k) in cols.items() if kind == "prop"}
+        name = re.sub(r"\s+", " ", props.get("name", "")).strip()[:255]
+        slug_in = props.get("slug", "").strip().lower()
+        rep = {"row": n, "name": name or "—", "action": "", "reason": "", "problems": []}
+        if not name:
+            rep.update(action="error", reason="שם החברה ריק")
+        elif name.lower() in seen_names:
+            rep.update(action="error", reason=f"כפול בקובץ (שורה {seen_names[name.lower()]})")
+        elif slug_in and not SLUG_RE.match(slug_in):
+            rep.update(action="error", reason=SLUG_HELP)
+        if rep["action"]:
+            counts["error"] += 1
+            rows.append(rep)
+            continue
+        seen_names[name.lower()] = n
+        company = by_name.get(name.lower()) or (by_slug.get(slug_in) if slug_in else None)
+        if company and opts.mode == "skip":
+            rep.update(action="skip", reason="החברה כבר קיימת")
+            counts["skip"] += 1
+            rows.append(rep)
+            continue
+
+        page = ph.from_template(template) if not company or ph.is_empty(company.portfolio_data) else ph.normalize(company.portfolio_data)
+        contacts: dict[int, dict] = {}
+        for i, (kind, spec) in cols.items():
+            if kind == "field":
+                section, label, type_ = spec
+                value, problem = ci.coerce(type_, cell(i))
+                if problem:
+                    rep["problems"].append(f"{label}: {problem}")
+                ci.set_field(page, section, label, type_, value)
+            elif kind == "contact":
+                slot, prop = spec
+                value = ef.phone_text(cell(i)) if prop == "phone" else ef.plain_text(cell(i))
+                contacts.setdefault(slot, {})[prop] = value[: ph.VALUE]
+        ci.set_contacts(page, contacts)
+        if props.get("about"):
+            page["about"] = props["about"]
+        if props.get("tags"):
+            page["tags"] = list(dict.fromkeys([*page.get("tags", []), *(t.strip() for t in re.split(r"[,;\n]", props["tags"]) if t.strip())]))
+        page = ph.normalize(page)
+        active = None
+        if props.get("is_active"):
+            low = props["is_active"].lower()
+            active = low not in ("0", "false", "no", "לא", "לא פעילה", "לא פעיל", "inactive", "מושבתת")
+
+        if company:
+            rep.update(action="update", reason="החברה קיימת — הדף עודכן")
+            if not opts.dry_run:
+                company.portfolio_data = page
+                if active is not None:
+                    company.is_active = active
+            target = company
+        else:
+            if slug_in and slug_in in taken:
+                rep.update(action="error", reason=f"המזהה «{slug_in}» כבר בשימוש")
+                counts["error"] += 1
+                rows.append(rep)
+                continue
+            slug = slug_in or await unique_slug(db, name, taken)
+            taken.add(slug)
+            rep.update(action="create", reason=f"מזהה: {slug}")
+            target = Company(name=name, slug=slug, is_active=True if active is None else active, employee_settings={}, portfolio_data=page)
+            if not opts.dry_run:
+                db.add(target)
+                await db.flush()
+                parents[target.id] = None
+            by_name[name.lower()] = target
+            by_slug[slug] = target
+        counts[rep["action"]] += 1
+        rows.append(rep)
+        if props.get("parent"):
+            pending_parent.append((target, props["parent"], rep))
+
+    for company, parent, rep in pending_parent:
+        p = by_slug.get(parent.strip().lower()) or by_name.get(parent.strip().lower())
+        if not p or p is company:
+            rep["problems"].append(f"חברת האם «{parent}» לא נמצאה — נשארה בלי שינוי")
+            continue
+        if opts.dry_run:
+            continue
+        cur, seen = p.id, set()
+        while cur is not None and cur not in seen:       # the parent may not be one of the company's descendants
+            if cur == company.id:
+                break
+            seen.add(cur)
+            cur = parents.get(cur)
+        if cur == company.id:
+            rep["problems"].append(f"«{parent}» היא תת-חברה של החברה — חברת האם לא שונתה")
+            continue
+        company.parent_id = p.id
+        parents[company.id] = p.id
+
+    contacts_used = any(kind == "contact" for kind, _ in cols.values())
+    if not opts.dry_run:
+        s = await _system(db)
+        if s and opts.add_to_template and (new_fields or contacts_used):
+            s.portfolio_home_template = ci.add_to_template(template, new_fields, contacts_used)
+        if s and opts.remember:
+            saved = dict(s.company_import_mapping or {})
+            for m in opts.mapping:
+                if 0 <= m.index < len(headers) and headers[m.index]:
+                    saved[ci.norm(headers[m.index])] = {"target": m.target, "label": m.label, "type": m.type, "section": m.section}
+            s.company_import_mapping = dict(list(saved.items())[-300:])
+        await db.commit()
+        if counts["create"] or counts["update"]:
+            await _audit(request, current_user, "company_import", "-", {"created": counts["create"], "updated": counts["update"], "file": file.filename})
+    return {"dry_run": opts.dry_run, "counts": counts, "total_rows": len(rows), "rows": rows[:1000],
+            "new_fields": [f"{f['label']} ({f['section']})" for f in new_fields],
+            "warnings": sum(1 for r in rows if r["problems"])}
 
 
 # ---------- CRUD ----------

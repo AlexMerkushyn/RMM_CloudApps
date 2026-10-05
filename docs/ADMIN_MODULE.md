@@ -5,7 +5,7 @@
 | Раздел | Путь | Право | Что внутри |
 |---|---|---|---|
 | סקירה | `/admin` | любой из `MANAGEMENT_KEYS` | `GET /system/overview`: версия, адрес портала, число компаний и пользователей, SMTP, последний бэкап, SSL и Duo (только Creator), Redis; предупреждения |
-| חברות | `/admin/companies` | `companies` / `tickets.forms` / `system.smtp` (read) | `CompaniesSection.tsx`: список, поиск, фильтр неактивных, счётчики, создание и правка, удаление с отчётом, импорт из Excel |
+| חברות | `/admin/companies` | `companies` / `tickets.forms` / `system.smtp` (read) | `CompaniesSection.tsx`: список, поиск, фильтр неактивных, счётчики, создание и правка, удаление с отчётом, импорт из Excel с сопоставлением колонок в «דף הבית» (`CompanyImportDialog.tsx`, docs/PORTFOLIO_HOME.md § Импорт) |
 | דואר יוצא | `/admin/mail` | `system.smtp` | `MailSection.tsx`: системный SMTP, таблица «кто через что шлёт», уведомления о тикетах по компаниям, письма пользователям (Creator) |
 | מודולים | `/admin/modules` | `system.modules:write` | `ModuleManagementModal` в режиме `inline` |
 | גיבוי ושחזור | `/admin/backup` | `system.backup:read` | `BackupRestoreDialog` в режиме `inline` |
@@ -71,7 +71,7 @@
 | можно было сделать компанию родителем самой себя или своего потомка (цикл) | `_check_parent` → 422 |
 | имя могло быть пустым или из одних пробелов | `_norm_name` |
 | удаление молча удаляло тикеты и формы, вызывалось из ORM | `GET /companies/{id}/usage` показывает, что будет удалено; UI требует ввести имя компании; удаление явное (smtp, tickets, forms, employees; остальное — CASCADE в БД); дочерние компании становятся корневыми; запись в audit |
-| импорт Excel: нечёткое совпадение заголовков (`v in header`), «שם מלא» считался именем; slug обязателен; только xlsx | точные заголовки (`IMPORT_COLUMNS`), чтение через `employee_import.read_sheets` (xlsx/xls/ods/csv), автогенерация slug, колонки «חברת אם» и «פעילה», отчёт по строкам, `GET /companies/import-template` |
+| импорт Excel: нечёткое совпадение заголовков (`v in header`), «שם מלא» считался именем; slug обязателен; только xlsx | точные заголовки (`IMPORT_COLUMNS`), чтение через `employee_import.read_sheets` (xlsx/xls/ods/csv), автогенерация slug, колонки «חברת אם» и «פעילה», отчёт по строкам, `GET /companies/import-template` ; с 2026-10-05 — мастер с сопоставлением колонок (`/companies/import/preview`, `/companies/import`), значения уходят в «דף הבית» |
 | `is_active` нельзя было поменять в UI | переключатель в строке и в диалоге; неактивные скрыты из выбора компании в «תיק לקוח» (кроме открытой по ссылке) и в «פתיחת קריאה» |
 | UI на английском, английская локаль DataGrid | иврит, `heIL` |
 | — | `GET /companies/stats` — число сотрудников, статей и тикетов в списке |

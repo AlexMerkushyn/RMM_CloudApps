@@ -260,7 +260,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 ### 5.1 Компании: `routers/companies.py`, таблица `companies` (переработано 2026-10-01, `docs/ADMIN_MODULE.md`)
 - Поля: `name`, уникальный `slug` (`^[a-z0-9-]`, ≤50), `parent_id` (иерархия, SET NULL), `employee_settings` JSONB, `portfolio_data` JSONB, `is_active`.
 - `GET /companies/` (без лимита, по имени, `?active_only=true`), `GET /companies/{id}` — любой из `COMPANY_READERS`.
-- `POST` (пустой slug генерируется, дубликат → 409), `PUT` (проверка циклов родителя → 422; портфельные редакторы меняют только свои поля), `DELETE` (явно удаляет smtp, tickets, forms, employees; дочерние становятся корневыми), `POST /import-excel` (xlsx/xls/ods/csv, точные заголовки, отчёт по строкам), `GET /import-template` — `companies:write`. `GET /stats`, `GET /{id}/usage` — `companies:read`. Изменения пишутся в `audit_logs` (module `companies`).
+- `POST` (пустой slug генерируется, дубликат → 409), `PUT` (проверка циклов родителя → 422; портфельные редакторы меняют только свои поля), `DELETE` (явно удаляет smtp, tickets, forms, employees; дочерние становятся корневыми), импорт из Excel с сопоставлением колонок (`POST /import/preview`, `POST /import` с dry_run; колонки идут в свойства компании, поля «דף הבית», контакты или новые поля; `docs/PORTFOLIO_HOME.md` § Импорт), `GET /import-template` — `companies:write`. `GET /stats`, `GET /{id}/usage` — `companies:read`. Изменения пишутся в `audit_logs` (module `companies`).
 - Неактивные компании скрыты из выбора в «תיק לקוח» и «פתיחת קריאה».
 - **«דף הבית» компании** (`routers/portfolio_home.py`, `services/portfolio_home.py`, `pages/CompanyHome.tsx`, `components/PortfolioHome/*`; подробно — `docs/PORTFOLIO_HOME.md`, переработано 2026-10-05):
   - шапка: имя, родитель, дочерние компании, описание, теги;
@@ -964,7 +964,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `d9e1f3a5b7c9` (`system_settings.portfolio_home_template`, 2026-10-05; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
+**Миграции:** одна линейная цепочка, head `e1f3a5b7c9d1` (`system_settings.company_import_mapping`, 2026-10-05; перед ней `d9e1f3a5b7c9` — `system_settings.portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;

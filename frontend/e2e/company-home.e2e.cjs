@@ -27,7 +27,9 @@ const H = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json'
         await page.goto(`${BASE}/portfolio/${created.id}/home`);
         await page.getByTestId('company-home').waitFor({ timeout: 20000 });
         check('new company shows the template', await page.getByText('הדף של החברה עוד לא מולא').count() === 1 && await page.getByTestId('home-section').count() >= 3);
-        check('module tiles', await page.getByTestId('home-stat-employees').count() === 1);
+        const tpl = await (await fetch(`${BASE}/api/portfolio-home/template`, { headers: H })).json();
+        if (tpl.template.widgets.stats) check('module tiles', await page.getByTestId('home-stat-employees').count() === 1);
+        else console.log('SKIP  module tiles — the tiles row is off in this portal\'s template');
 
         // edit: a value, a contacts section with a contact, the description, hide empty fields
         await page.getByTestId('home-edit').click();
