@@ -15,7 +15,7 @@
 | Открытие заявки | Форма тикета по JSON-схеме компании, письмо и выгрузка в Excel | `open_ticket` | `tickets.submit`; конструктор форм — `tickets.forms` |
 | Управление (ניהול) | Компании, SMTP, бэкапы, модули | — | `companies`, `system.smtp`, `system.backup`, `system.modules` |
 | Пользователи | Пользователи, группы, журнал аудита | — | `users`, `users.groups`, `users.audit` |
-| Портфель клиента (תיק לקוח) | Карточка компании, заметки, сотрудники, KB, сетевая карта, инфраструктурные диаграммы | `portfolio.enabled` + `portfolio.submodules.*` | `portfolio.home/notes/employees/kb/network_map/diagram` |
+| Портфель клиента (תיק לקוח) | «דף הבית» компании (настраиваемые разделы, сводка модулей), заметки, сотрудники, KB, сетевая карта, инфраструктурные диаграммы | `portfolio.enabled` + `portfolio.submodules.*` | `portfolio.home/notes/employees/kb/network_map/diagram` |
 | Мониторинг доменов | Сроки SSL и регистрации, полный DNS/почта/безопасность/владелец по каждому домену, история изменений, интеграции (Cloudflare и др.), email-уведомления | `domain_tracking` | `domains` |
 | Внутренняя KMS | Личная (любой пользователь, только свои) и общая база техников | `internal_kms` | `kms.general` (общая зона) |
 
@@ -262,9 +262,16 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - `GET /companies/` (без лимита, по имени, `?active_only=true`), `GET /companies/{id}` — любой из `COMPANY_READERS`.
 - `POST` (пустой slug генерируется, дубликат → 409), `PUT` (проверка циклов родителя → 422; портфельные редакторы меняют только свои поля), `DELETE` (явно удаляет smtp, tickets, forms, employees; дочерние становятся корневыми), `POST /import-excel` (xlsx/xls/ods/csv, точные заголовки, отчёт по строкам), `GET /import-template` — `companies:write`. `GET /stats`, `GET /{id}/usage` — `companies:read`. Изменения пишутся в `audit_logs` (module `companies`).
 - Неактивные компании скрыты из выбора в «תיק לקוח» и «פתיחת קריאה».
+- **«דף הבית» компании** (`routers/portfolio_home.py`, `services/portfolio_home.py`, `pages/CompanyHome.tsx`, `components/PortfolioHome/*`; подробно — `docs/PORTFOLIO_HOME.md`, переработано 2026-10-05):
+  - шапка: имя, родитель, дочерние компании, описание, теги;
+  - плитки модулей по правам: сотрудники, статьи, карты, диаграммы, заметки, состояние Acronis;
+  - разделы, которые настраивает пользователь: поля с типами (телефон / почта / ссылка / IP / да-нет / дата / число), контакты, текст; ширина и порядок;
+  - карточка базы знаний и доска заметок.
+- `portfolio_data` версии 2. Версия 1 переводится при чтении; запись и чтение идут только через `normalize`.
+- Шаблон незаполненных страниц — `system_settings.portfolio_home_template`. Сохраняется со страницы с правом `companies:write`; просмотр и сброс — «ניהול» → «חברות» → «תבנית דף הבית».
 
 ### 5.2 Заметки компании: `company_notes.py`, таблица `company_notes`
-Стикеры в стиле Google Keep: title, content, color, x/y. CRUD по `/companies/{id}/notes`, защита — auth.
+Стикеры в стиле Google Keep: title, content, color, x/y. CRUD по `/companies/{id}/notes`, права `portfolio.notes` (чтение / запись); создание для несуществующей компании → 404. UI — `NotesBoard` на «דף הבית»: на иврите, правки одной заметки объединяются (600 мс) и досылаются при закрытии и уходе, удаление с подтверждением, без права записи — только чтение.
 
 ### 5.3 Сотрудники: `employees.py`, таблица `employees` (переработано 2026-10-01, анализ и правила импорта — `docs/EMPLOYEES_MODULE.md`)
 - **Данные.** Шесть стандартных колонок (`full_name`, `email`, `work_phone`, `mobile_phone`, `position`, `username`), `extra_data` (JSONB) для своих полей, `terminated_date`. Изменений схемы БД нет.
@@ -889,7 +896,7 @@ Header показывает пункты меню по правам и флаг�
 - **TopologyMap** (930 строк): React Flow + dagre, логический вид и вид диаграммы, bulk-редактирование, экспорт в PNG.
 - **Диаграммы**: встроенный draw.io, см. §5.12. Прежний редактор на React Flow (InfraDiagramEditor, ShapeLibrary, PropertiesPanel, zustand) удалён 2026-09-26; React Flow и dagre остаются для TopologyMap.
 - **Internal KMS**: `components/InternalKms/*`.
-- **NotesBoard**: UI на **русском** (остальное на иврите). ⚠ Debounce теряет правки: при быстрой смене полей сохраняется только последнее.
+- **NotesBoard** (§5.2): на иврите; потеря правок при быстрой смене полей исправлена 2026-10-05.
 
 ### Качество
 - `strict: false`. Около 168 `any`, из них в `client.ts` не типизированы диаграммы и KMS.
@@ -957,7 +964,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `c8d0e2f4a6b8` (Acronis: `acr_daily`, `acr_company_links`, расписание отчётов, 2026-10-03). Аномалии:
+**Миграции:** одна линейная цепочка, head `d9e1f3a5b7c9` (`system_settings.portfolio_home_template`, 2026-10-05; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;
@@ -989,7 +996,7 @@ Header показывает пункты меню по правам и флаг�
 1. Поиск KMS не работает: нужен триггер для `kms_articles.search_vector` и backfill.
 3. У статей, импортированных до 2026-09-26, `updated_at=NULL`. Это может ломать `ArticleShort` в связанных статьях, так что нужен backfill.
 4. `to_tsquery` падает на спецсимволах.
-5. Frontend: сломан роут `/companies/:id/employees`, NotesBoard теряет правки.
+5. Frontend: сломан роут `/companies/:id/employees`.
 6. Экспорт: bidi в PDF при смешанных inline-тегах; docx без реального RTL (`w:bidi`).
 
 ### P2: техдолг

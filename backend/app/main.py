@@ -7,7 +7,7 @@ from app.db.session import engine
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi import Request, Response
 
-from app.routers import companies, smtp_config, forms, tickets, employees, knowledge, auth, users, company_notes, article_attachments, domains, domain_settings, domain_recipients, domain_integrations, network_topology, infrastructure_diagram, internal_kms, feedback, mfa, tls, mail2priority, mail_templates, whatsapp, acronis, acronis_data
+from app.routers import companies, smtp_config, forms, tickets, employees, knowledge, auth, users, company_notes, article_attachments, domains, domain_settings, domain_recipients, domain_integrations, network_topology, infrastructure_diagram, internal_kms, feedback, mfa, tls, mail2priority, mail_templates, whatsapp, acronis, acronis_data, portfolio_home
 from fastapi.staticfiles import StaticFiles
 import os
 
@@ -161,6 +161,7 @@ app.include_router(rbac.router, prefix="/api")
 app.include_router(audit.router, prefix="/api")
 app.include_router(system.router, prefix="/api")
 app.include_router(remote_access.router, prefix="/api")
+app.include_router(portfolio_home.router, prefix="/api")
 app.include_router(internal_kms.router, prefix="/api/kms", tags=["Internal-KMS"])
 
 @app.get("/")

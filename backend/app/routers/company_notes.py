@@ -71,6 +71,9 @@ async def create_note(
     current_user: User = Depends(check_permission("portfolio.notes", "write"))
 ):
     """Create a new note"""
+    from app.models.company import Company
+    if not await db.get(Company, company_id):
+        raise HTTPException(status_code=404, detail="החברה לא נמצאה")
     db_note = CompanyNote(
         company_id=company_id,
         title=note.title,
@@ -106,7 +109,7 @@ async def update_note(
     db_note = result.scalars().first()
     
     if not db_note:
-        raise HTTPException(status_code=404, detail="Note not found")
+        raise HTTPException(status_code=404, detail="ההערה לא נמצאה")
     
     update_data = note_update.model_dump(exclude_unset=True)
     for field, value in update_data.items():
@@ -137,7 +140,7 @@ async def delete_note(
     db_note = result.scalars().first()
     
     if not db_note:
-        raise HTTPException(status_code=404, detail="Note not found")
+        raise HTTPException(status_code=404, detail="ההערה לא נמצאה")
     
     await db.delete(db_note)
     await db.commit()

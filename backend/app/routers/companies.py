@@ -313,6 +313,9 @@ async def update_company(
         await _check_parent(db, company_id, update_data["parent_id"])
     if update_data.get("is_active") is None:
         update_data.pop("is_active", None)
+    if "portfolio_data" in update_data:
+        from app.services.portfolio_home import normalize
+        update_data["portfolio_data"] = normalize(update_data["portfolio_data"])
     for key, value in update_data.items():
         setattr(db_company, key, value)
     await db.commit()

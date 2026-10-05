@@ -11,6 +11,7 @@ import { api, Company } from '../api/client';
 import { EmployeesPage } from './EmployeesPage';
 import { KnowledgeBasePage } from './KnowledgeBasePage';
 import { CompanyHome } from './CompanyHome';
+import { portfolioText } from '../components/PortfolioHome/homeUtil';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
@@ -54,23 +55,8 @@ export const PortfolioPage = () => {
             // Search in name
             if (c.name.toLowerCase().includes(query)) return true;
 
-            // Search in portfolio data
-            const pd = c.portfolio_data;
-            if (pd) {
-                const searchInBlock = (block?: { label: string; value: string }[]) => {
-                    if (!block) return false;
-                    return block.some(item => 
-                        item.label.toLowerCase().includes(query) || 
-                        item.value.toLowerCase().includes(query)
-                    );
-                };
-
-                if (searchInBlock(pd.general)) return true;
-                if (searchInBlock(pd.services_location)) return true;
-                if (searchInBlock(pd.used_services)) return true;
-            }
-
-            return false;
+            // and in the «דף הבית» data (fields, contacts, texts, tags)
+            return portfolioText(c.portfolio_data).includes(query);
         });
     }, [companies, companySearch, id]);
 
@@ -160,7 +146,7 @@ export const PortfolioPage = () => {
                 {/* Collapsed State Icon */}
                 {!sidebarOpen && (
                     <Box display="flex" justifyContent="center" p={1}>
-                        <IconButton onClick={handleToggleSidebar}>
+                        <IconButton onClick={handleToggleSidebar} aria-label="רשימת החברות">
                             <MenuIcon />
                         </IconButton>
                     </Box>
@@ -299,7 +285,7 @@ export const PortfolioPage = () => {
                         </Box>
                         <Box flex={1} overflow="auto" p={0}>
                             <ErrorBoundary>
-                                {currentPath === 'home' && visibleTabs.some(t => t.path === 'home') && <CompanyHome company={companies.find(c => c.id === id)} onUpdate={loadCompanies} />}
+                                {currentPath === 'home' && visibleTabs.some(t => t.path === 'home') && <CompanyHome key={id} companyId={id} onUpdate={loadCompanies} />}
                                 {currentPath === 'employees' && isModuleEnabled('employees') && (
                                     <PermissionGuard module="portfolio.employees">
                                         <EmployeesPage company={companies.find(c => c.id === id)} onCompanyUpdate={loadCompanies} />

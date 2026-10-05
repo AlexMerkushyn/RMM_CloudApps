@@ -1,3 +1,4 @@
+import type { HomeData, HomePage } from '../types/portfolioHome';
 import axios from 'axios';
 import type {
     DiagramListItem, DiagramRecord, DiagramSaveResult, DiagramVersionItem, DiagramVersionRecord, DiagramLibrary,
@@ -198,11 +199,8 @@ export interface Company {
         hidden?: string[]; // field keys
         custom_fields?: string[]; // keys of extra_data to show as columns
     };
-    portfolio_data?: {
-        general?: { label: string; value: string }[];
-        services_location?: { label: string; value: string }[];
-        used_services?: { label: string; value: string }[];
-    };
+    /** «דף הבית» — v2 (HomeData); companies not opened since the change may still hold v1 blocks */
+    portfolio_data?: Partial<HomeData> & Record<string, unknown>;
 }
 
 /** Acronis Cyber Protect (read-only, backend routers/acronis.py) */
@@ -748,6 +746,13 @@ export const api = {
     // Module switches
     getModules: () => client.get<ModuleSettings>('/system/modules').then(r => r.data),
     updateModules: (data: ModuleSettings) => client.put<ModuleSettings>('/system/modules', data).then(r => r.data),
+
+    // «דף הבית» of a company (routers/portfolio_home.py)
+    portfolioHome: (companyId: string) => client.get<HomePage>(`/portfolio-home/${companyId}`).then(r => r.data),
+    savePortfolioHome: (companyId: string, data: HomeData) => client.put<{ data: HomeData }>(`/portfolio-home/${companyId}`, { data }).then(r => r.data),
+    portfolioHomeTemplate: () => client.get<{ template: HomeData; custom: boolean }>('/portfolio-home/template').then(r => r.data),
+    savePortfolioHomeTemplate: (template: HomeData | null) =>
+        client.put<{ template: HomeData; custom: boolean }>('/portfolio-home/template', { template }).then(r => r.data),
 
     // Company Notes
     getNotes: (companyId: string) =>
