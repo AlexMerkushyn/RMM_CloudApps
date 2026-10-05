@@ -262,6 +262,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - `GET /companies/` (без лимита, по имени, `?active_only=true`), `GET /companies/{id}` — любой из `COMPANY_READERS`.
 - `POST` (пустой slug генерируется, дубликат → 409), `PUT` (проверка циклов родителя → 422; портфельные редакторы меняют только свои поля), `DELETE` (явно удаляет smtp, tickets, forms, employees; дочерние становятся корневыми), импорт из Excel с сопоставлением колонок (`POST /import/preview`, `POST /import` с dry_run; колонки идут в свойства компании, поля «דף הבית», контакты или новые поля; `docs/PORTFOLIO_HOME.md` § Импорт), `GET /import-template` — `companies:write`. `GET /stats`, `GET /{id}/usage` — `companies:read`. Изменения пишутся в `audit_logs` (module `companies`).
 - Неактивные компании скрыты из выбора в «תיק לקוח» и «פתיחת קריאה».
+- «תיק לקוח» → «הוסף חברה» (право `companies:write`): меню «חברה אחת» (форма, ошибки видны, после создания — «דף הבית» компании) или «ייבוא מ-Excel» (`CompanyImportDialog`, как в «ניהול»).
 - **«דף הבית» компании** (`routers/portfolio_home.py`, `services/portfolio_home.py`, `pages/CompanyHome.tsx`, `components/PortfolioHome/*`; подробно — `docs/PORTFOLIO_HOME.md`, переработано 2026-10-05):
   - шапка: имя, родитель, дочерние компании, описание, теги;
   - плитки модулей по правам: сотрудники, статьи, карты, диаграммы, заметки, состояние Acronis;

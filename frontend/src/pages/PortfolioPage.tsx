@@ -1,12 +1,16 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { PortfolioAcronis } from '../components/Acronis/AcrMonitor';
-import { Box, List, ListItemButton, ListItemText, Typography, Paper, Divider, Tabs, Tab, Button, Dialog, DialogTitle, DialogContent, TextField, DialogActions, IconButton, Collapse, MenuItem, Select, FormControl, InputLabel } from '@mui/material';
+import { Box, List, ListItemButton, ListItemText, Typography, Paper, Divider, Tabs, Tab, Button, Dialog, DialogTitle, DialogContent, TextField, DialogActions, IconButton, Collapse, MenuItem, Select, FormControl, InputLabel, Menu, ListItemIcon, Alert } from '@mui/material';
 import MenuIcon from '@mui/icons-material/Menu';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import ExpandLess from '@mui/icons-material/ExpandLess';
 import ExpandMore from '@mui/icons-material/ExpandMore';
-import AddCircleOutlineIcon from '@mui/icons-material/AddCircleOutline';
+import AddBusinessIcon from '@mui/icons-material/AddBusiness';
+import UploadFileIcon from '@mui/icons-material/UploadFile';
+import { useSnackbar } from 'notistack';
+import { CompanyImportDialog } from '../components/Admin/CompanyImportDialog';
+import { apiErrorText } from '../utils/passwords';
 import { api, Company } from '../api/client';
 import { EmployeesPage } from './EmployeesPage';
 import { KnowledgeBasePage } from './KnowledgeBasePage';
@@ -33,6 +37,10 @@ export const PortfolioPage = () => {
     const [companies, setCompanies] = useState<Company[]>([]);
     const [companySearch, setCompanySearch] = useState('');
     const [createOpen, setCreateOpen] = useState(false);
+    const [addMenu, setAddMenu] = useState<HTMLElement | null>(null);   // «הוסף חברה»: one company / Excel import
+    const [importOpen, setImportOpen] = useState(false);
+    const [createError, setCreateError] = useState('');
+    const { enqueueSnackbar } = useSnackbar();
     const [newCompany, setNewCompany] = useState<Partial<Company>>({ name: '', slug: '', parent_id: null });
     const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
@@ -65,13 +73,16 @@ export const PortfolioPage = () => {
     }, []);
 
     const handleCreate = async () => {
+        setCreateError('');
         try {
-            await api.createCompany({ ...newCompany, is_active: true });
+            const c = await api.createCompany({ ...newCompany, slug: newCompany.slug?.trim() || undefined, is_active: true });
             setCreateOpen(false);
             setNewCompany({ name: '', slug: '', parent_id: null });
-            loadCompanies();
+            await loadCompanies();
+            enqueueSnackbar(`החברה «${c.name}» נוספה`, { variant: 'success' });
+            navigate(`/portfolio/${c.id}/home`);      // straight to its «דף הבית» to fill the details
         } catch (e) {
-            console.error(e);
+            setCreateError(apiErrorText(e, 'יצירת החברה נכשלה'));
         }
     };
 
@@ -182,11 +193,23 @@ export const PortfolioPage = () => {
                                 fullWidth
                                 variant="contained"
                                 size="small"
-                                onClick={() => setCreateOpen(true)}
+                                onClick={e => setAddMenu(e.currentTarget)}
+                                aria-haspopup="menu"
+                                data-testid="portfolio-add-company"
                             >
                                 + הוסף חברה
                             </Button>
                         )}
+                        <Menu open={!!addMenu} anchorEl={addMenu} onClose={() => setAddMenu(null)}>
+                            <MenuItem onClick={() => { setAddMenu(null); setCreateError(''); setCreateOpen(true); }}>
+                                <ListItemIcon><AddBusinessIcon fontSize="small" /></ListItemIcon>
+                                <ListItemText primary="חברה אחת" secondary="שם, מזהה וחברת אם — ואז מילוי דף הבית" />
+                            </MenuItem>
+                            <MenuItem onClick={() => { setAddMenu(null); setImportOpen(true); }}>
+                                <ListItemIcon><UploadFileIcon fontSize="small" /></ListItemIcon>
+                                <ListItemText primary="ייבוא מ-Excel" secondary="כל שורה היא חברה, העמודות נכנסות לדף הבית" />
+                            </MenuItem>
+                        </Menu>
                     </Box>
                     <Divider />
                 </Box>
@@ -345,7 +368,8 @@ export const PortfolioPage = () => {
                 <DialogContent>
                     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 1 }}>
                         <TextField autoFocus label="שם חברה" fullWidth value={newCompany.name || ''} onChange={e => setNewCompany({ ...newCompany, name: e.target.value })} />
-                        <TextField label="מזהה (Slug)" fullWidth value={newCompany.slug || ''} onChange={e => setNewCompany({ ...newCompany, slug: e.target.value })} />
+                        <TextField label="מזהה (Slug)" fullWidth value={newCompany.slug || ''} onChange={e => setNewCompany({ ...newCompany, slug: e.target.value })}
+                            helperText="אותיות לטיניות קטנות, ספרות ומקף. ריק — ייווצר אוטומטית" inputProps={{ dir: 'ltr' }} />
                         
                         <FormControl fullWidth>
                             <InputLabel>חברת אם (Parent)</InputLabel>
@@ -360,13 +384,15 @@ export const PortfolioPage = () => {
                                 ))}
                             </Select>
                         </FormControl>
+                        {createError && <Alert severity="error">{createError}</Alert>}
                     </Box>
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setCreateOpen(false)}>ביטול</Button>
-                    <Button onClick={handleCreate} variant="contained">צור</Button>
+                    <Button onClick={handleCreate} variant="contained" disabled={!newCompany.name?.trim()}>צור</Button>
                 </DialogActions>
             </Dialog>
+            <CompanyImportDialog open={importOpen} onClose={() => setImportOpen(false)} onDone={loadCompanies} />
         </Box >
     );
 };

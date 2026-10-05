@@ -82,6 +82,18 @@ const H = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json'
         await page.getByPlaceholder('חיפוש חברה...').fill('דנה כהן');
         await page.waitForTimeout(300);
         check('company search by page data', await page.getByRole('button', { name }).count() === 1);
+
+        // «הוסף חברה» offers one company or an Excel import
+        await page.getByTestId('portfolio-add-company').click();
+        check('add company: two options', await page.getByRole('menuitem').count() === 2);
+        await page.getByRole('menuitem', { name: /ייבוא מ-Excel/ }).click();
+        await page.getByRole('dialog').getByText('ייבוא חברות מ-Excel').waitFor();
+        check('add company: Excel import wizard opens', await page.getByTestId('company-import-drop').count() === 1);
+        await page.getByRole('dialog').getByRole('button', { name: 'ביטול' }).click();
+        await page.getByTestId('portfolio-add-company').click();
+        await page.getByRole('menuitem', { name: /חברה אחת/ }).click();
+        check('add company: single company form', await page.getByRole('dialog').getByText('חברה חדשה').count() === 1);
+        await page.keyboard.press('Escape');
     } catch (e) {
         check('no exception', false, String(e).slice(0, 400));
         await shot('error');
