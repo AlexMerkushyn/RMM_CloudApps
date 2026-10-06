@@ -45,7 +45,7 @@ export interface AcrOverview {
     problem_customers: { customer_uuid: string; customer: string; critical: number; error: number; warning: number }[];
     worst_devices: AcrDeviceShort[]; last_sync: { at: string | null; status: string } | null; status_labels: Record<string, string>;
 }
-export interface AcrSyncRun { id: number; started_at: string | null; finished_at: string | null; status: string; trigger: string | null;
+export interface AcrSyncRun { id: number; connection?: string | null; started_at: string | null; finished_at: string | null; status: string; trigger: string | null;
     counts: Record<string, number> | null; errors: { step: string; error: string }[] | null; log: string | null }
 export interface AcrReportColumn { key: string; label: string; kind: 'text' | 'dt' | 'days' | 'bytes' | 'int' | 'bool' | 'pct' | 'num' }
 export interface AcrReportConfig {

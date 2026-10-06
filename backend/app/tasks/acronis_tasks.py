@@ -22,34 +22,38 @@ def _redis():
     return redis.from_url(settings.REDIS_URL, decode_responses=True, socket_timeout=5)
 
 
-async def _sync(trigger: str, force_full: bool):
+async def _sync(trigger: str, force_full: bool, only: int | None = None):
+    """Every enabled, checked connection in turn (one sync at a time for all of them — the Redis lock)."""
     from sqlalchemy import delete, func, select
     from app.core.permissions import module_enabled
     from app.db.session import AsyncSessionLocal
     from app.dependencies import get_module_settings
     from app.models.acronis import AcronisRequest, AcrSyncRun
     from app.services.acronis import sync
-    from app.services.acronis.store import build_client, get_or_create
+    from app.services.acronis.store import build_client, connections, get_or_create
 
     async with AsyncSessionLocal() as db:
         if not module_enabled(await get_module_settings(db), "acronis"):
             return "module disabled"
-        row = await get_or_create(db)
-        if not row.enabled or not row.tenant_id:
-            return "disabled / not checked"
-        opts = row.options or {}
+        opts = (await get_or_create(db)).options or {}       # global options live on the first connection
         now = datetime.now(timezone.utc)
-        last_full = (await db.execute(select(func.max(AcrSyncRun.started_at)).where(AcrSyncRun.counts["tenants"].isnot(None)))).scalar()
-        last_any = (await db.execute(select(func.max(AcrSyncRun.started_at)))).scalar()
-        full_due = force_full or not last_full or now - last_full >= timedelta(minutes=int(opts.get("sync_minutes") or 60))
-        alerts_due = not last_any or now - last_any >= timedelta(minutes=int(opts.get("alerts_minutes") or 10))
-        if not full_due and not alerts_due:
-            return "not due"
-        client = build_client(row, "sync" if trigger == "schedule" else "sync-manual")
-        rec = await sync.run(db, client, row.tenant_id, trigger, parts=None if full_due else ("alerts",))
+        results = []
+        for row in await connections(db):
+            if not row.enabled or not row.tenant_id or (only and row.id != only):
+                continue
+            last_full = (await db.execute(select(func.max(AcrSyncRun.started_at)).where(
+                AcrSyncRun.connection_id == row.id, AcrSyncRun.counts["tenants"].isnot(None)))).scalar()
+            last_any = (await db.execute(select(func.max(AcrSyncRun.started_at)).where(AcrSyncRun.connection_id == row.id))).scalar()
+            full_due = force_full or not last_full or now - last_full >= timedelta(minutes=int(opts.get("sync_minutes") or 60))
+            alerts_due = not last_any or now - last_any >= timedelta(minutes=int(opts.get("alerts_minutes") or 10))
+            if not full_due and not alerts_due:
+                continue
+            client = build_client(row, "sync" if trigger == "schedule" else "sync-manual")
+            rec = await sync.run(db, client, row.tenant_id, trigger, parts=None if full_due else ("alerts",), conn_id=row.id, options=opts)
+            results.append(f"{row.name}: {rec.status} {rec.counts}")
         await db.execute(delete(AcronisRequest).where(AcronisRequest.created_at < now - timedelta(days=14)))
         await db.commit()
-        return f"{rec.status} {rec.counts}"
+        return "; ".join(results) or "not due"
 
 
 def _locked(fn):
@@ -90,8 +94,8 @@ def acronis_tick():
 
 
 @celery_app.task(name="acronis_sync_now")
-def acronis_sync_now():
-    return _locked(lambda: run_async(_sync("manual", True)))
+def acronis_sync_now(connection_id: int | None = None):
+    return _locked(lambda: run_async(_sync("manual", True, connection_id)))
 
 
 def is_running() -> bool:

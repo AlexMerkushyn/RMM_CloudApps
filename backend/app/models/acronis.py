@@ -11,9 +11,12 @@ from app.models.base import Base
 
 
 class AcronisSettings(Base):
+    """One connection to Acronis (an API client of one account / data center). Several are allowed (2026-10-06);
+    every synced row carries its connection_id. The first one also holds the global options (sync interval, stale days)."""
     __tablename__ = "acronis_settings"
 
-    id = Column(Integer, primary_key=True, default=1)
+    id = Column(Integer, primary_key=True)
+    name = Column(String(120), nullable=True)                 # «Israel (il01)», «UK — DEBUG»
     enabled = Column(Boolean, nullable=False, default=False, server_default="false")
     datacenter_url = Column(String(255), nullable=True)      # e.g. https://eu2-cloud.acronis.com
     client_id = Column(String(64), nullable=True)
@@ -31,6 +34,7 @@ class AcronisSettings(Base):
 
 class AcronisRequest(Base):
     __tablename__ = "acronis_requests"
+    connection_id = Column(Integer, nullable=True, index=True)       # acronis_settings.id it was read through
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     method = Column(String(8), nullable=False)
@@ -48,6 +52,7 @@ class AcronisRequest(Base):
 
 class AcrTenant(Base):
     __tablename__ = "acr_tenants"
+    connection_id = Column(Integer, nullable=True, index=True)       # acronis_settings.id it was read through
 
     uuid = Column(String(64), primary_key=True)
     numeric_id = Column(BigInteger, nullable=True, index=True)     # the v1 id used by alert / resource / vault APIs
@@ -63,6 +68,7 @@ class AcrTenant(Base):
 
 class AcrDevice(Base):
     __tablename__ = "acr_devices"
+    connection_id = Column(Integer, nullable=True, index=True)       # acronis_settings.id it was read through
 
     resource_id = Column(String(64), primary_key=True)             # lower-case UUID
     tenant_uuid = Column(String(64), nullable=True, index=True)
@@ -92,6 +98,7 @@ class AcrDevice(Base):
 
 class AcrVault(Base):
     __tablename__ = "acr_vaults"
+    connection_id = Column(Integer, nullable=True, index=True)       # acronis_settings.id it was read through
 
     id = Column(String(64), primary_key=True)
     customer_uuid = Column(String(64), nullable=True, index=True)
@@ -112,6 +119,7 @@ class AcrVault(Base):
 
 class AcrArchive(Base):
     __tablename__ = "acr_archives"
+    connection_id = Column(Integer, nullable=True, index=True)       # acronis_settings.id it was read through
 
     id = Column(String(64), primary_key=True)
     customer_uuid = Column(String(64), nullable=True, index=True)
@@ -141,6 +149,7 @@ class AcrArchive(Base):
 
 class AcrAlert(Base):
     __tablename__ = "acr_alerts"
+    connection_id = Column(Integer, nullable=True, index=True)       # acronis_settings.id it was read through
 
     id = Column(String(64), primary_key=True)
     tenant_uuid = Column(String(64), nullable=True, index=True)
@@ -160,6 +169,7 @@ class AcrAlert(Base):
 
 class AcrUsage(Base):
     __tablename__ = "acr_usages"
+    connection_id = Column(Integer, nullable=True, index=True)       # acronis_settings.id it was read through
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     tenant_uuid = Column(String(64), nullable=False, index=True)
@@ -176,6 +186,7 @@ class AcrUsage(Base):
 
 class AcrSyncRun(Base):
     __tablename__ = "acr_sync_runs"
+    connection_id = Column(Integer, nullable=True, index=True)       # acronis_settings.id it was read through
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     started_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

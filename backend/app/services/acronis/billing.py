@@ -47,6 +47,10 @@ STORAGE_SUFFIX = {
     "c2c_storage": "Microsoft 365 and Google Workspace", "google_team_drive_storage": "Google Workspace Shared drives",
     "o365_teams_storage": "Microsoft 365 Teams", "protected_o365_teams_storage": "Microsoft 365 Teams - Protected",
 }
+# Acronis bills cloud storage by class: Class 1 = protected Microsoft 365 / Google Workspace data (part of the seats),
+# Class 2 = Total − Class 1 (checked against the usage CSVs of DEBUG and FreakControl, 2026-10-06)
+CLASS1_USAGES = {"protected_mailbox_storage", "protected_one_drive_storage", "protected_o365_teams_storage", "protected_sharepoint_storage",
+                 "google_team_drive_storage", "protected_gmail_storage", "protected_google_drive_storage", "protected_google_team_drive_storage"}
 LOCATION_RE = re.compile(r"^Cloud Storage \((.+)\) used - (.+)$")
 DEFAULT_METRIC_RE = re.compile(r"^(Local Storage used total|Cloud Storage \(.+\) used - Total)$")
 
@@ -107,9 +111,59 @@ async def snapshot_api(db: AsyncSession, day: date) -> int:
                      "tenant_name": t.name, "tenant_kind": "root" if not t.parent_uuid or t.parent_uuid not in tenants else t.kind,
                      "partner": partner_of(t), "service": "Cyber Protection",
                      "edition": edition, "metric": label, "location": location_of(label), "unit": u.unit, "value": float(u.value)})
+    # derived Class 1 / Class 2 per tenant, location and edition (the API has no such usage names)
+    totals: dict = defaultdict(float)
+    class1: dict = defaultdict(float)
+    for u in (await db.execute(select(AcrUsage))).scalars().all():
+        if not u.value or not u.infra_id or u.tenant_uuid not in tenants:
+            continue
+        key = (u.tenant_uuid, u.infra_id, u.edition)
+        if (u.usage_name or u.name) == "storage_total":
+            totals[key] += float(u.value)
+        elif (u.usage_name or u.name) in CLASS1_USAGES:
+            class1[key] += float(u.value)
+    for (uid, infra_id, ed), total in totals.items():
+        t, loc = tenants[uid], infra.get(infra_id)
+        if not loc:
+            continue
+        base = {"day": day, "source": "api", "source_key": "api", "tenant_uuid": uid, "tenant_path": t.path or t.name, "tenant_name": t.name,
+                "tenant_kind": "root" if not t.parent_uuid or t.parent_uuid not in tenants else t.kind, "partner": partner_of(t),
+                "service": "Cyber Protection", "edition": EDITION.get(ed or "", ed or ""), "location": loc, "unit": "bytes"}
+        c1 = class1.get((uid, infra_id, ed), 0.0)
+        for label, v in ((f"Cloud Storage ({loc}) used - Class 1", c1), (f"Cloud Storage ({loc}) used - Class 2", max(0.0, total - c1))):
+            if v and (uid, label, base["edition"]) not in seen:
+                seen.add((uid, label, base["edition"]))
+                rows.append({**base, "metric": label, "value": v})
     for i in range(0, len(rows), 1000):
         await db.execute(AcrUsageHistory.__table__.insert(), rows[i:i + 1000])
+    await relink_csv(db)
     return len(rows)
+
+
+async def relink_csv(db: AsyncSession) -> int:
+    """Rows of uploaded CSVs → the tenant the API sync knows (same partner / customer name), so one partner is one row
+    in the report whatever the source. CSV paths are «/Partner» or «/Partner/Customer»; unknown ones stay as they are."""
+    tenants = (await db.execute(select(AcrTenant).where(AcrTenant.kind.in_(("partner", "customer", "folder", "unit"))))).scalars().all()
+    by_name: dict = defaultdict(list)
+    for t in tenants:
+        by_name[(t.name or "").strip().lower()].append(t)
+    pairs = (await db.execute(select(AcrUsageHistory.tenant_path, AcrUsageHistory.tenant_kind).where(AcrUsageHistory.source == "csv",
+                                                                                                     AcrUsageHistory.tenant_path.like("/%")).distinct())).all()
+    changed = 0
+    for path, kind in pairs:
+        parts = [p for p in path.split("/") if p]
+        if not parts:
+            continue
+        cands = [t for t in by_name.get(parts[-1].strip().lower(), []) if t.kind == kind or kind not in ("partner", "customer")]
+        if len(parts) > 1:      # a customer: under the partner of the same name
+            cands = [t for t in cands if f"/ {parts[0]} /".lower() in f"/ {t.path} /".lower()] or cands
+        if len(cands) != 1:
+            continue
+        t = cands[0]
+        res = await db.execute(AcrUsageHistory.__table__.update().where(AcrUsageHistory.source == "csv", AcrUsageHistory.tenant_path == path)
+                               .values(tenant_uuid=t.uuid, tenant_path=t.path or t.name, tenant_name=t.name))
+        changed += res.rowcount or 0
+    return changed
 
 
 # ---------- Acronis «Current usage» CSV → history ----------
@@ -174,6 +228,7 @@ async def import_usage_csv(db: AsyncSession, filename: str, data: bytes, user: s
     vals = list(merged.values())
     for i in range(0, len(vals), 1000):
         await db.execute(AcrUsageHistory.__table__.insert(), vals[i:i + 1000])
+    await relink_csv(db)
     await db.commit()
     return imp
 

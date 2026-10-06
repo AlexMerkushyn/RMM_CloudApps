@@ -816,7 +816,9 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **«חיוב ושימוש»** (`docs/acronis/BILLING.md`, `routers/acronis_billing.py`, `services/acronis/billing.py`):
   - история потребления по дням `acr_usage_history`: из API после каждой синхронизации и из загруженных CSV «Current usage» — прошлые периоды и аккаунты в других DC, например DEBUG в UK;
   - отчёт за любой период: последний день / максимум / среднее, партнёры или клиенты, выбор метрик, ГБ, Excel;
-  - счета Acronis (xlsx) → каталог SKU и себестоимость по клиентам. Право `acronis.billing`.
+  - счета Acronis (xlsx) → каталог SKU и себестоимость по клиентам. Право `acronis.billing`;
+  - CSV привязываются к тенантам API по имени; Class 1 / Class 2 вычисляются из API.
+- **Несколько подключений** (с 2026-10-06): строки `acronis_settings` с именем, `connection_id` на всех синхронизированных таблицах. Синхронизация обходит подключения по очереди; CRUD — `/acronis/connections`, проверка — `/acronis/connections/{id}/test`; у дерева тенантов и проводника есть параметр `connection`.
 - Права `acronis.view`, `acronis.reports`, `acronis.billing`, `acronis.settings`; флаг модуля `acronis`. Справочник API — `docs/acronis/API.md`.
 
 ### 5.18 Microsoft 365 клиентов (только чтение в M365): `routers/m365.py`, `services/m365/`, `tasks/m365_tasks.py` (с 2026-10-05, `docs/m365/README.md`)
@@ -990,7 +992,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `b4d6f8a0c2e4` (Acronis billing: `acr_usage_history`, `acr_billing_imports`, `acr_skus`, `acr_invoice_lines`, `acr_usage_views`, `acr_infra`, `acr_usages.infra_id`, 2026-10-06; перед ней `a3c5e7f9b1d3` — Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
+**Миграции:** одна линейная цепочка, head `c5e7a9b1d3f5` (Acronis: несколько подключений, `connection_id`, 2026-10-06; перед ней `b4d6f8a0c2e4` — Acronis billing: `acr_usage_history`, `acr_billing_imports`, `acr_skus`, `acr_invoice_lines`, `acr_usage_views`, `acr_infra`, `acr_usages.infra_id`, 2026-10-06; перед ней `a3c5e7f9b1d3` — Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;

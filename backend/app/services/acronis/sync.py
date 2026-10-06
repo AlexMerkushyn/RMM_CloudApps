@@ -81,8 +81,9 @@ async def _pages(client: AcronisClient, path: str, params: dict, tenant_id: Opti
 
 
 class Sync:
-    def __init__(self, db: AsyncSession, client: AcronisClient, root_uuid: str):
-        self.db, self.client, self.root = db, client, root_uuid
+    def __init__(self, db: AsyncSession, client: AcronisClient, root_uuid: str, conn_id: int, options: Optional[dict] = None):
+        # every row written / replaced belongs to this connection (another connection's data is never touched)
+        self.db, self.client, self.root, self.conn, self.options = db, client, root_uuid, conn_id, options or {}
         self.lines: list[str] = []
         self.errors: list[dict] = []
         self.counts: dict = {}
@@ -93,10 +94,7 @@ class Sync:
         self.lines.append(f"{datetime.now(timezone.utc).strftime('%H:%M:%S')} {text}")
 
     async def snapshot(self):
-        from app.models.acronis import AcronisSettings
-        settings_row = await self.db.get(AcronisSettings, 1)
-        opts = (settings_row.options or {}) if settings_row else {}
-        n = await take_snapshot(self.db, int(opts.get("stale_days") or 2))
+        n = await take_snapshot(self.db, int(self.options.get("stale_days") or 2))
         self.counts["snapshot_rows"] = n
         self.note(f"snapshot: {n} rows for today")
 
@@ -134,7 +132,7 @@ class Sync:
                                          "ancestral_access")}
             rows.append({"uuid": t["id"], "name": t.get("name") or t["id"], "kind": t.get("kind") or "?", "parent_uuid": t.get("parent_id"),
                          "customer_uuid": customer_of(t), "path": path_of(t), "enabled": t.get("enabled"), "raw": raw,
-                         "synced_at": func.now()})
+                         "synced_at": func.now(), "connection_id": self.conn})
         await self._replace_tenants(rows)
         self.counts["tenants"] = len(rows)
         self.note(f"tenants: {len(rows)}")
@@ -144,8 +142,8 @@ class Sync:
         for i in range(0, len(rows), 500):
             stmt = insert(AcrTenant).values(rows[i:i + 500])
             await self.db.execute(stmt.on_conflict_do_update(index_elements=["uuid"], set_={
-                c: getattr(stmt.excluded, c) for c in ("name", "kind", "parent_uuid", "customer_uuid", "path", "enabled", "raw", "synced_at")}))
-        await self.db.execute(delete(AcrTenant).where(AcrTenant.uuid.not_in(keep)))
+                c: getattr(stmt.excluded, c) for c in ("name", "kind", "parent_uuid", "customer_uuid", "path", "enabled", "raw", "synced_at", "connection_id")}))
+        await self.db.execute(delete(AcrTenant).where(AcrTenant.connection_id == self.conn, AcrTenant.uuid.not_in(keep)))
         await self.db.commit()
 
     # ---------- usages (+ numeric ids) ----------
@@ -190,10 +188,10 @@ class Sync:
                              "usage_name": u.get("usage_name"), "type": u.get("type"), "edition": u.get("edition"),
                              "value": _int(u.get("value")), "unit": u.get("measurement_unit"),
                              "quota": _int(((u.get("offering_item") or {}).get("quota") or {}).get("value")),
-                             "range_start": ts(u.get("range_start")), "infra_id": u.get("infra_id")})
+                             "range_start": ts(u.get("range_start")), "infra_id": u.get("infra_id"), "connection_id": self.conn})
         for uid, num in numeric.items():
-            await self.db.execute(AcrTenant.__table__.update().where(AcrTenant.uuid == uid).values(numeric_id=num))
-        await self.db.execute(delete(AcrUsage))
+            await self.db.execute(AcrTenant.__table__.update().where(AcrTenant.uuid == uid, AcrTenant.connection_id == self.conn).values(numeric_id=num))
+        await self.db.execute(delete(AcrUsage).where(AcrUsage.connection_id == self.conn))
         for i in range(0, len(rows), 1000):
             await self.db.execute(insert(AcrUsage).values(rows[i:i + 1000]))
         await self.db.commit()
@@ -223,7 +221,9 @@ class Sync:
         await self.db.commit()
 
     async def _load_maps(self):
-        res = await self.db.execute(select(AcrTenant.uuid, AcrTenant.numeric_id, AcrTenant.customer_uuid, AcrTenant.name))
+        # numeric tenant ids are per data center: only this connection's tenants
+        res = await self.db.execute(select(AcrTenant.uuid, AcrTenant.numeric_id, AcrTenant.customer_uuid, AcrTenant.name)
+                                    .where(AcrTenant.connection_id == self.conn))
         self.tenant_rows = {u: (n, c, name) for u, n, c, name in res.all()}
         self.by_numeric = {n: u for u, (n, c, name) in self.tenant_rows.items() if n is not None}
 
@@ -279,8 +279,8 @@ class Sync:
                     "bios": hwi.get("bios_version"), "virtual": agent.get("vm_host_type"),
                     "mac": agent.get("mac_addresses")}.items() if v not in (None, "", "None", "Default string")},
                 "policies": s.get("policies") or [], "attributes": {k: v for k, v in attrs.items() if k in ("agent", "hwi", "cyberfit")},
-                "acr_updated_at": ts(ctx.get("updated_at")), "synced_at": func.now()})
-        await self.db.execute(delete(AcrDevice))
+                "acr_updated_at": ts(ctx.get("updated_at")), "synced_at": func.now(), "connection_id": self.conn})
+        await self.db.execute(delete(AcrDevice).where(AcrDevice.connection_id == self.conn))
         for i in range(0, len(rows), 500):
             await self.db.execute(insert(AcrDevice).values(rows[i:i + 500]))
         await self.db.commit()
@@ -291,7 +291,7 @@ class Sync:
     # ---------- storage: per customer ----------
     async def storage(self):
         await self._load_maps()
-        res = await self.db.execute(select(AcrTenant.uuid, AcrTenant.raw).where(AcrTenant.kind == "customer"))
+        res = await self.db.execute(select(AcrTenant.uuid, AcrTenant.raw).where(AcrTenant.kind == "customer", AcrTenant.connection_id == self.conn))
         customers, closed = [], []
         for uid, raw in res.all():
             # the customer disabled access for its partner (ancestral_access=false): Acronis refuses a scoped token
@@ -318,7 +318,7 @@ class Sync:
                                        "original_size": _int(v.get("original_data_size")), "last_backup": ts(v.get("last_backup_time")),
                                        "status": (v.get("status") or {}).get("status") if isinstance(v.get("status"), dict) else v.get("status"),
                                        "raw": {k: v.get(k) for k in ("uri", "free_space", "total_space", "immutable_size", "logical_archive_size", "last_seen_at", "organizational")},
-                                       "synced_at": func.now()})
+                                       "synced_at": func.now(), "connection_id": self.conn})
                 for a in archives:
                     st = a.get("stats") or {}
                     archive_rows.append({
@@ -334,7 +334,7 @@ class Sync:
                         "malware_found": a.get("malware_found"), "deleted": a.get("deleted"),
                         "raw": {k: a.get(k) for k in ("format", "logical_size", "immutable_size", "centralized_plan_id", "orphanage",
                                                        "description", "owner_name", "tenant_locator", "consistent")},
-                        "synced_at": func.now()})
+                        "synced_at": func.now(), "connection_id": self.conn})
         await asyncio.gather(*(one(c) for c in customers))
         if done:
             await self.db.execute(delete(AcrVault).where(AcrVault.customer_uuid.in_(done)))
@@ -352,7 +352,7 @@ class Sync:
     # ---------- alerts (incremental) ----------
     async def alerts(self):
         await self._load_maps()
-        last = (await self.db.execute(select(func.max(AcrAlert.updated_at)))).scalar()
+        last = (await self.db.execute(select(func.max(AcrAlert.updated_at)).where(AcrAlert.connection_id == self.conn))).scalar()
         since = (last - timedelta(minutes=5)) if last else datetime.now(timezone.utc) - timedelta(days=ALERTS_FIRST_DAYS)
         ns = int(since.timestamp() * 1_000_000_000)
         items = await _pages(self.client, "/api/alert_manager/v1/alerts",
@@ -370,14 +370,14 @@ class Sync:
                 "description": det.get("description") or det.get("message"),
                 "resource_id": (det.get("resourceId") or "").lower() or None, "resource_name": det.get("resourceName"),
                 "plan_name": det.get("planName"), "created_at": ts(a.get("createdAt")), "updated_at": ts(a.get("updatedAt")),
-                "raw": a})
+                "raw": a, "connection_id": self.conn})
         uniq = {r["id"]: r for r in rows}
         rows = list(uniq.values())
         for i in range(0, len(rows), 500):
             stmt = insert(AcrAlert).values(rows[i:i + 500])
             await self.db.execute(stmt.on_conflict_do_update(index_elements=["id"], set_={
                 c: getattr(stmt.excluded, c) for c in ("tenant_uuid", "customer_uuid", "severity", "title", "description",
-                                                       "resource_id", "resource_name", "plan_name", "updated_at", "raw", "category")}))
+                                                       "resource_id", "resource_name", "plan_name", "updated_at", "raw", "category", "connection_id")}))
         # alerts that disappeared from Acronis (dismissed / resolved) are not visible incrementally; keep 90 days locally
         await self.db.execute(delete(AcrAlert).where(AcrAlert.updated_at < datetime.now(timezone.utc) - timedelta(days=90)))
         await self.db.commit()
@@ -437,12 +437,13 @@ async def take_snapshot(db: AsyncSession, stale_days: int = 2) -> int:
     return len(values)
 
 
-async def run(db: AsyncSession, client: AcronisClient, root_uuid: str, trigger: str, parts: Optional[tuple] = None) -> AcrSyncRun:
+async def run(db: AsyncSession, client: AcronisClient, root_uuid: str, trigger: str, parts: Optional[tuple] = None,
+              conn_id: int = 1, options: Optional[dict] = None) -> AcrSyncRun:
     parts = parts or FULL
-    rec = AcrSyncRun(status="running", trigger=trigger)
+    rec = AcrSyncRun(status="running", trigger=trigger, connection_id=conn_id)
     db.add(rec)
     await db.commit()
-    s = Sync(db, client, root_uuid)
+    s = Sync(db, client, root_uuid, conn_id, options)
     started = time.monotonic()
     for part in parts:
         try:

@@ -11,7 +11,7 @@ from sqlalchemy import delete, select, text
 from app.core import security
 from app.core.permissions import normalize_permissions
 from app.db.session import AsyncSessionLocal
-from app.models.acronis import AcrBillingImport, AcrInvoiceLine, AcrUsageHistory
+from app.models.acronis import AcronisSettings, AcrBillingImport, AcrInvoiceLine, AcrTenant, AcrUsageHistory
 from app.models.user import User
 from app.models.user_group import UserGroup
 from app.services.acronis import billing
@@ -66,7 +66,9 @@ def invoice_xlsx() -> bytes:
 def ctx(app_client):
     async def cleanup():
         async with AsyncSessionLocal() as db:
-            await db.execute(delete(AcrUsageHistory).where(AcrUsageHistory.tenant_path.like("/BTEST%")))
+            await db.execute(delete(AcrUsageHistory).where(AcrUsageHistory.tenant_path.like("/BTEST%") | AcrUsageHistory.tenant_path.like("BTESTROOT%")))
+            await db.execute(delete(AcrTenant).where(AcrTenant.uuid.like("btest-%")))
+            await db.execute(delete(AcronisSettings).where(AcronisSettings.name.like("btest%")))
             await db.execute(delete(AcrBillingImport).where(AcrBillingImport.filename.like("btest-%")))
             await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
             await db.execute(delete(UserGroup).where(UserGroup.name.like(PREFIX + "%")))
@@ -79,7 +81,7 @@ def ctx(app_client):
         async with AsyncSessionLocal() as db:
             tokens = {}
             for n, lvl in (("r", "read"), ("w", "write")):
-                g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions({"acronis.billing": lvl}))
+                g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions({"acronis.billing": lvl, "acronis.settings": lvl}))
                 db.add(g)
                 await db.flush()
                 u = User(username=f"{PREFIX}_{n}", email=f"{PREFIX}_{n}@example.com", full_name=n,
@@ -148,3 +150,36 @@ def test_invoice_and_skus(ctx):
     assert inv["customers"][0]["customer"] == "btest-A" and inv["customers"][0]["total"] == 12.39 and inv["total"] == 17.54
     assert _up(client, h["w"], "btest-x.pdf", b"x").status_code == 400
     client.put("/api/acronis/billing/skus/SPFAMSENS", headers=h["w"], json={"note": ""})      # the real catalog keeps no test note
+
+
+def test_csv_rows_link_to_api_tenants(ctx):
+    """A partner of the CSV («/BTESTLINK») that the API sync knows becomes the same row as the API one."""
+    client, h = ctx
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            db.add(AcrTenant(uuid="btest-root", name="BTESTROOT", kind="partner", path="BTESTROOT"))
+            db.add(AcrTenant(uuid="btest-link", name="BTESTLINK", kind="partner", parent_uuid="btest-root", path="BTESTROOT / BTESTLINK"))
+            await db.commit()
+    client.portal.call(add)
+    data = usage_csv("2026-05-31", "11", "22", "33").replace(b"/BTEST", b"/BTESTLINK").replace(b"Tenant name,BTEST", b"Tenant name,BTESTLINK")
+    assert _up(client, h["w"], "btest-link.csv", data).status_code == 200
+    rep = client.post("/api/acronis/billing/report", headers=h["r"], json={"config": {"from": "2026-05-01", "to": "2026-05-31"}}).json()
+    row = next(r for r in rep["rows"] if r["tenant"] == "BTESTLINK")
+    assert row["path"] == "BTESTROOT / BTESTLINK" and row["values"]["Local Storage used total"] == 11.0
+
+
+def test_connections_crud(ctx):
+    client, h = ctx
+    assert client.post("/api/acronis/connections", headers=h["r"], json={"name": "btest eu3"}).status_code == 403
+    assert client.post("/api/acronis/connections", headers=h["w"], json={"name": ""}).status_code == 422
+    r = client.post("/api/acronis/connections", headers=h["w"], json={"name": "btest eu3", "enabled": False, "datacenter_url": "https://eu3-cloud.acronis.com",
+                                                                        "client_id": "abc", "client_secret": "s3cret"})
+    assert r.status_code == 200, r.text
+    c = r.json()
+    assert c["client_secret_is_set"] and "client_secret" not in c and c["name"] == "btest eu3"
+    assert client.put(f"/api/acronis/connections/{c['id']}", headers=h["w"], json={"name": "btest eu3 b", "enabled": False,
+                                                                                     "datacenter_url": "http://x", "client_id": "abc"}).status_code == 422
+    names = [x["name"] for x in client.get("/api/acronis/connections", headers=h["r"]).json()]
+    assert "btest eu3" in names and len(names) >= 2
+    assert client.delete(f"/api/acronis/connections/{c['id']}", headers=h["w"]).json()["ok"]

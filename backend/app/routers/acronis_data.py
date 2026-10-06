@@ -40,18 +40,20 @@ def iso(v):
 @router.get("/sync/status")
 async def sync_status(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
     from app.tasks.acronis_tasks import is_running
-    runs = (await db.execute(select(AcrSyncRun).order_by(desc(AcrSyncRun.id)).limit(10))).scalars().all()
-    return {"running": is_running(), "runs": [{"id": r.id, "started_at": iso(r.started_at), "finished_at": iso(r.finished_at),
+    from app.services.acronis.store import connections
+    names = {c.id: c.name for c in await connections(db)}
+    runs = (await db.execute(select(AcrSyncRun).order_by(desc(AcrSyncRun.id)).limit(15))).scalars().all()
+    return {"running": is_running(), "runs": [{"id": r.id, "connection": names.get(r.connection_id), "started_at": iso(r.started_at), "finished_at": iso(r.finished_at),
                                                "status": r.status, "trigger": r.trigger, "counts": r.counts, "errors": r.errors,
                                                "log": r.log} for r in runs]}
 
 
 @router.post("/sync")
-async def sync_now(_u: User = Depends(settings_write)):
+async def sync_now(connection: Optional[int] = None, _u: User = Depends(settings_write)):
     from app.tasks.acronis_tasks import acronis_sync_now, is_running
     if is_running():
         raise HTTPException(status_code=409, detail="סנכרון כבר רץ")
-    acronis_sync_now.delay()
+    acronis_sync_now.delay(connection)
     return {"ok": True}
 
 
@@ -233,7 +235,8 @@ async def recovery_points(resource_id: str, db: AsyncSession = Depends(get_db), 
     customer = (d.customer_uuid if d else None) or (archives[0].customer_uuid if archives else None)
     if not customer:
         raise HTTPException(status_code=404, detail="לא נמצא לקוח למכשיר")
-    row = await get_or_create(db)
+    from app.services.acronis.store import get_connection
+    row = await get_connection(db, (d.connection_id if d else None) or (archives[0].connection_id if archives else None))
     try:
         client = build_client(row, "recovery-points", user.username)
         points = []
