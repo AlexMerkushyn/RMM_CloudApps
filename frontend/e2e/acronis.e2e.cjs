@@ -84,6 +84,26 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.waitForURL(/\/acronis\/reports$/);
         await page.getByText(/הופק/).first().waitFor({ timeout: 20000 });
         check('report for one customer from its page', (await page.locator('input[value*="מצב גיבויים מלא ללקוח —"]').count()) === 1);
+        // billing: usage of a period by partner (data of the API sync and of imported Acronis CSVs), GB
+        await page.goto(`${BASE}/acronis/billing`);
+        await page.getByTestId('acr-bill-config').waitFor({ timeout: 20000 });
+        await page.getByTestId('acr-bill-report').waitFor({ timeout: 20000 });
+        check('billing: this month by partner (API)', await page.getByTestId('acr-bill-report').getByText('Local Storage used total').count() >= 1);
+        const imports = await page.evaluate(async t => (await (await fetch('/api/acronis/billing/imports', { headers: { Authorization: `Bearer ${t}` } })).json()), TOKEN);
+        const june = imports.imports.find(i => i.kind === 'usage' && i.period_day && i.period_day.startsWith('2026-06'));
+        if (june) {
+            await page.getByTestId('acr-bill-config').getByRole('combobox').first().click();
+            await page.getByRole('option', { name: 'חודש לבחירה' }).click();
+            await page.locator('input[type="month"]').fill('2026-06');
+            await page.getByTestId('acr-bill-run').click();
+            await page.getByTestId('acr-bill-report').getByText('45,810.52').first().waitFor({ timeout: 20000 });
+            check('billing: June from the imported CSV (DEBUG 45,810.52 GB)', true);
+        }
+        await page.getByRole('tab', { name: 'SKU ועלויות' }).click();
+        await page.getByTestId('acr-skus').waitFor();
+        check('billing: SKU catalog', await page.getByTestId('acr-skus').locator('tbody tr').count() >= 1);
+        await shot('billing');
+
         // portal company tab (only opened — linking is not changed here)
         const companies = await page.evaluate(async t => (await (await fetch('/api/companies/', { headers: { Authorization: `Bearer ${t}` } })).json()), TOKEN);
         if (companies.length) {

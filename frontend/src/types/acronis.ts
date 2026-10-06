@@ -62,3 +62,26 @@ export interface AcrSchedule {
     enabled: boolean; frequency: 'daily' | 'weekly' | 'monthly'; weekday: number; monthday: number; hour: number; recipients: string;
     format: 'xlsx' | 'csv'; title?: string | null; last_sent_at?: string | null; last_status?: string | null; last_error?: string | null;
 }
+
+/** Acronis billing (backend routers/acronis_billing.py, docs/acronis/BILLING.md) */
+export interface AcrUsageConfig {
+    from: string; to: string; calc: 'last' | 'max' | 'avg'; level: 'partner' | 'customer' | 'all'; layout: 'pivot' | 'rows';
+    combine_locations: boolean; hide_zero: boolean; total_column: boolean; metrics: string[]; tenants: string[]; sources?: string[];
+}
+export interface AcrUsageMetric { metric: string; unit: string | null; tenants: number; default: boolean }
+export interface AcrUsageAvailable {
+    metrics: AcrUsageMetric[]; tenants: { path: string; name: string; kind: string | null; partner: string | null }[];
+    coverage: { source: string; days: number; first: string; last: string }[];
+}
+export interface AcrUsageRow { tenant: string; path: string; kind: string | null; partner: string | null; values: Record<string, number>; total_gb: number | null }
+export interface AcrUsageDetail { tenant: string; path: string; kind: string | null; partner: string | null; metric: string; edition: string; location: string | null; unit: string | null; value: number; days: number; first_day: string; last_day: string }
+export interface AcrUsageReport {
+    config: AcrUsageConfig; columns: { metric: string; unit: string; location: string | null }[]; rows: AcrUsageRow[]; detail: AcrUsageDetail[];
+    totals: Record<string, number>; grand_total_gb: number; available: AcrUsageAvailable;
+}
+export interface AcrBillingImport { id: number; kind: 'usage' | 'invoice'; filename: string; account: string | null; period_day: string | null; rows: number; uploaded_by: string | null; uploaded_at: string | null }
+export interface AcrSkuRow { sku: string; description: string; unit_type: string | null; price: number | null; dc: string | null; last_invoice: string | null; lines: number; note: string | null }
+export interface AcrInvoiceView {
+    id: number; filename: string; invoice_date: string | null; total: number;
+    customers: { customer: string; total: number; lines: { sku: string; description: string; quantity: number; unit_type: string | null; price: number | null; total: number; dc: string | null }[] }[];
+}

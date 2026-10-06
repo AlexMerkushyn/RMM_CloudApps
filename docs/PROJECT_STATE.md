@@ -813,7 +813,11 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - результат: итоги, сортировка по заголовку, поиск, печать / PDF, Excel / CSV;
   - уровни: устройство, клиент, план защиты, архив, потребление, алерты;
   - «דוח ללקוח» со страницы клиента (`?preset=&customer=`).
-- Права `acronis.view`, `acronis.reports`, `acronis.settings`; флаг модуля `acronis`. Справочник API — `docs/acronis/API.md`.
+- **«חיוב ושימוש»** (`docs/acronis/BILLING.md`, `routers/acronis_billing.py`, `services/acronis/billing.py`):
+  - история потребления по дням `acr_usage_history`: из API после каждой синхронизации и из загруженных CSV «Current usage» — прошлые периоды и аккаунты в других DC, например DEBUG в UK;
+  - отчёт за любой период: последний день / максимум / среднее, партнёры или клиенты, выбор метрик, ГБ, Excel;
+  - счета Acronis (xlsx) → каталог SKU и себестоимость по клиентам. Право `acronis.billing`.
+- Права `acronis.view`, `acronis.reports`, `acronis.billing`, `acronis.settings`; флаг модуля `acronis`. Справочник API — `docs/acronis/API.md`.
 
 ### 5.18 Microsoft 365 клиентов (только чтение в M365): `routers/m365.py`, `services/m365/`, `tasks/m365_tasks.py` (с 2026-10-05, `docs/m365/README.md`)
 - **Подключение.** Одно мультитенантное приложение Entra у CloudApps, admin consent каждого клиента: `/m365/connect/start` → Microsoft → `/m365/consent` → `/m365/connect/finish` (одноразовый `state` компании и пользователя). Запасные режимы: приложение клиента (`own`) и демо (Creator).
@@ -855,7 +859,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/mail2priority`, `/mail2priority/contacts`, `/mail2priority/settings` | Mail2PriorityPage: панель и журнал, импорт контактов, настройки (вкладки по правам) | RequireAuth `mail2priority` + флаг модуля |
 | `/whatsapp`, `/whatsapp/simulator`, `/whatsapp/settings` | WhatsAppPage: обращения и журнал, симулятор, настройки (§5.16) | RequireAuth `whatsapp` + флаг модуля |
 | `/m365`, `/m365/companies[/:id]`, `/m365/users`, `/m365/licenses`, `/m365/security`, `/m365/reports`, `/m365/settings`, `/m365/consent` | M365Page: обзор, компании (подключение), пользователи, лицензии, безопасность, отчёты, настройки; M365ConsentPage — возврат от Microsoft (§5.18) | RequireAuth `m365` + флаг модуля (consent — `m365.settings:write`) |
-| `/acronis`, `/acronis/customers[/:uuid]`, `/acronis/devices`, `/acronis/alerts`, `/acronis/reports`, `/acronis/settings`, `/acronis/explorer` | AcronisPage: обзор, клиенты, устройства, алерты, отчёты, подключение и синхронизация, проводник API (Creator) (§5.17) | RequireAuth `acronis` + флаг модуля, вкладки по правам |
+| `/acronis`, `/acronis/customers[/:uuid]`, `/acronis/devices`, `/acronis/alerts`, `/acronis/reports`, `/acronis/billing`, `/acronis/settings`, `/acronis/explorer` | AcronisPage: обзор, клиенты, устройства, алерты, отчёты, подключение и синхронизация, проводник API (Creator) (§5.17) | RequireAuth `acronis` + флаг модуля, вкладки по правам |
 | `/login/duo-callback` | DuoCallbackPage (возврат из Duo: завершение входа или включения 2FA) | публичный |
 | `/internal-kms` | InternalKmsPage → KmsLayout | RequireAuth + флаг модуля |
 
@@ -986,7 +990,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `a3c5e7f9b1d3` (Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
+**Миграции:** одна линейная цепочка, head `b4d6f8a0c2e4` (Acronis billing: `acr_usage_history`, `acr_billing_imports`, `acr_skus`, `acr_invoice_lines`, `acr_usage_views`, `acr_infra`, `acr_usages.infra_id`, 2026-10-06; перед ней `a3c5e7f9b1d3` — Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;

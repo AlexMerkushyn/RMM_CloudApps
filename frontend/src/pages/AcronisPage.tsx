@@ -19,6 +19,7 @@ import type { AcrSyncRun } from '../types/acronis';
 import { AcrCustomersTab, AcrOverviewTab } from '../components/Acronis/AcrMonitor';
 import { AlertsFeed, DevicesTable } from '../components/Acronis/AcrTables';
 import { AcrReportsTab } from '../components/Acronis/AcrReports';
+import { AcrBillingTab } from '../components/Acronis/AcrBilling';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { apiErrorText } from '../utils/passwords';
@@ -298,6 +299,7 @@ const AcronisPage: React.FC = () => {
         { path: '/acronis/devices', label: 'מכשירים', show: canView },
         { path: '/acronis/alerts', label: 'התראות', show: canView },
         { path: '/acronis/reports', label: 'דוחות', show: checkPermission(user, 'acronis.reports', 'read') },
+        { path: '/acronis/billing', label: 'חיוב ושימוש', show: checkPermission(user, 'acronis.billing', 'read') },
         { path: '/acronis/settings', label: 'חיבור והגדרות', show: checkPermission(user, 'acronis.settings', 'read') },
         { path: '/acronis/explorer', label: 'חוקר API', show: !!user?.is_superuser },
     ].filter(t => t.show);
@@ -323,6 +325,7 @@ const AcronisPage: React.FC = () => {
             {current.path === '/acronis/customers' && <AcrCustomersTab uid={uid} />}
             {current.path === '/acronis/devices' && <DevicesTable initialStatus={status} />}
             {current.path === '/acronis/alerts' && <AlertsFeed />}
+            {current.path === '/acronis/billing' && <AcrBillingTab canWrite={checkPermission(user, 'acronis.billing', 'write')} />}
             {current.path === '/acronis/reports' && <AcrReportsTab canSave={checkPermission(user, 'acronis.reports', 'write')} />}
             {current.path === '/acronis/settings' && <>
                 <SyncPanel canWrite={checkPermission(user, 'acronis.settings', 'write')} />

@@ -20,7 +20,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.acronis import AcrAlert, AcrArchive, AcrDevice, AcrSyncRun, AcrTenant, AcrUsage, AcrVault
+from app.models.acronis import AcrAlert, AcrArchive, AcrDevice, AcrInfra, AcrSyncRun, AcrTenant, AcrUsage, AcrVault
 from app.services.acronis.client import AcronisClient, AcronisError
 
 log = logging.getLogger(__name__)
@@ -190,16 +190,37 @@ class Sync:
                              "usage_name": u.get("usage_name"), "type": u.get("type"), "edition": u.get("edition"),
                              "value": _int(u.get("value")), "unit": u.get("measurement_unit"),
                              "quota": _int(((u.get("offering_item") or {}).get("quota") or {}).get("value")),
-                             "range_start": ts(u.get("range_start"))})
+                             "range_start": ts(u.get("range_start")), "infra_id": u.get("infra_id")})
         for uid, num in numeric.items():
             await self.db.execute(AcrTenant.__table__.update().where(AcrTenant.uuid == uid).values(numeric_id=num))
         await self.db.execute(delete(AcrUsage))
         for i in range(0, len(rows), 1000):
             await self.db.execute(insert(AcrUsage).values(rows[i:i + 1000]))
         await self.db.commit()
+        await self._infra({r["infra_id"] for r in rows if r.get("infra_id")})
+        # the day's usage into the billing history (services/acronis/billing.py) — one row a day, Israel date
+        from zoneinfo import ZoneInfo
+        from app.services.acronis import billing
+        try:
+            self.counts["usage_history"] = await billing.snapshot_api(self.db, datetime.now(ZoneInfo("Asia/Jerusalem")).date())
+            await self.db.commit()
+        except Exception as e:          # the history never breaks the sync
+            await self.db.rollback()
+            self.note(f"usage history: {type(e).__name__}: {e}")
         self.by_numeric = {num: uid for uid, num in numeric.items()}
         self.counts["usages"] = len(rows)
         self.note(f"usages: {len(rows)} (ids for {len(numeric)} tenants)")
+
+    async def _infra(self, ids: set):
+        """Names of storage locations not known yet (GET /api/2/infra/{id})."""
+        known = set((await self.db.execute(select(AcrInfra.id))).scalars().all())
+        for iid in ids - known:
+            try:
+                d = await self.client.get(f"/api/2/infra/{iid}") or {}
+                self.db.add(AcrInfra(id=iid, name=d.get("name") or iid, capabilities=d.get("capabilities") or []))
+            except AcronisError as e:
+                self.note(f"infra {iid}: {e}")
+        await self.db.commit()
 
     async def _load_maps(self):
         res = await self.db.execute(select(AcrTenant.uuid, AcrTenant.numeric_id, AcrTenant.customer_uuid, AcrTenant.name))

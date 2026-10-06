@@ -1,0 +1,150 @@
+"""
+Acronis billing (services/acronis/billing.py, routers/acronis_billing.py, docs/acronis/BILLING.md): the «Current usage»
+CSV, the usage report of a period (partners, last day / max / average, locations, GB), the invoice → SKUs, the API.
+Rows of this module: tenant paths «/BTEST…», imports of files named btest-*; removed after the module.
+"""
+import io
+import openpyxl
+import pytest
+from sqlalchemy import delete, select, text
+
+from app.core import security
+from app.core.permissions import normalize_permissions
+from app.db.session import AsyncSessionLocal
+from app.models.acronis import AcrBillingImport, AcrInvoiceLine, AcrUsageHistory
+from app.models.user import User
+from app.models.user_group import UserGroup
+from app.services.acronis import billing
+
+PREFIX = "acrbilltest"
+GB = 1024 ** 3
+
+
+def usage_csv(day: str, local: str, london: str, ireland: str) -> bytes:
+    rows = [
+        "sep=,", "Tenant name,BTEST", "Report type,Current usage", "Date of report generation,x", f"Valid for,{day}", "", "",
+        "Tenant name,Identifier,Type,Status,Mode,Usage calculation mode,Service name,Edition,Metric name,Location,Metric unit,Beginning of the billing period,Quota,Production usage,Trial usage,Total usage,Price",
+        f"/BTEST,,Partner,Enabled,,Last day,Cyber Protection,,Local Storage used total,,GB,2026-06-01,Unlimited,{local},0.00,{local},N/A",
+        f'/BTEST,,Partner,Enabled,,Last day,Cyber Protection,Per workload,"Cloud Storage (UK, London - abgw-lhr3) used - Total",Acronis Cloud,GB,2026-06-01,Unlimited,{london},0.00,{london},N/A',
+        f'/BTEST,,Partner,Enabled,,Last day,Cyber Protection,Per workload,"Cloud Storage (North Europe, Ireland - ne1) used - Total",Microsoft Azure,GB,2026-06-01,Unlimited,{ireland},0.00,{ireland},N/A',
+        "/BTEST,,Partner,Enabled,,Last day,Cyber Protection,Per workload,Partner Storage,,,2026-06-01,N/A,Enabled,Enabled,Enabled,N/A",
+        "/BTEST,,Partner,Enabled,,Last day,Cyber Protection,Per workload,Servers protected,,,2026-06-01,Unlimited,12,0,12,N/A",
+        f"/BTEST/Client A,,Customer,Enabled,Production,Last day,Cyber Protection,,Local Storage used total,,GB,2026-06-01,Unlimited,10.5,0.00,10.5,N/A",
+    ]
+    return ("﻿" + "\n".join(rows)).encode()
+
+
+def test_parse_usage_csv():
+    p = billing.parse_usage_csv(usage_csv("2026-06-29", "45810.52", "35576.44", "3096.53"))
+    assert p["account"] == "BTEST" and str(p["day"]) == "2026-06-29"
+    local = next(r for r in p["rows"] if r["metric"] == "Local Storage used total" and r["tenant_kind"] == "partner")
+    assert local["unit"] == "bytes" and round(local["value"] / GB, 2) == 45810.52 and local["partner"] == "BTEST"
+    assert not any(r["metric"] == "Partner Storage" for r in p["rows"])                    # «Enabled» is not a quantity
+    assert next(r for r in p["rows"] if r["metric"].startswith("Cloud Storage (UK"))["location"] == "UK, London - abgw-lhr3"
+    with pytest.raises(billing.BillingFileError):
+        billing.parse_usage_csv(b"a,b\n1,2\n")
+    assert billing.metric_label("storage_total", "pck_per_workload", "abgw-tlv1", "bytes") == "Cloud Storage (abgw-tlv1) used - Total"
+    assert billing.metric_label("local_storage", None, None, "bytes") == "Local Storage used total"
+    assert billing.combined("Cloud Storage (x) used - Total") == "Cloud Storage used - Total"
+
+
+def invoice_xlsx() -> bytes:
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Aaccount", "CustomerName", "Invoice Date", "SKU", "Description", "Subscription #", "Quantity", "Duration in month",
+               "Total Price", "Unit Type", "Start Date", "End Date", "Price", "DC"])
+    import datetime as d
+    ws.append([9999, "btest-A", d.datetime(2026, 8, 31), "SPDAMSENS", "Cloud Storage (x) used - Class 2", None, 100, 1, 2.09, "Per workload", d.datetime(2026, 8, 1), d.datetime(2026, 8, 31), 0.0209, "DIST-IL01"])
+    ws.append([9999, "btest-A", d.datetime(2026, 8, 31), "SPFAMSENS", "VMs protected", None, 2, 1, 10.3, "Per workload", d.datetime(2026, 8, 1), d.datetime(2026, 8, 31), 5.15, "DIST-IL01"])
+    ws.append([9999, "btest-B", d.datetime(2026, 8, 31), "SPFAMSENS", "VMs protected", None, 1, 1, 5.15, "Per workload", d.datetime(2026, 8, 1), d.datetime(2026, 8, 31), 5.15, "DIST-EU3"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@pytest.fixture(scope="module")
+def ctx(app_client):
+    async def cleanup():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(AcrUsageHistory).where(AcrUsageHistory.tenant_path.like("/BTEST%")))
+            await db.execute(delete(AcrBillingImport).where(AcrBillingImport.filename.like("btest-%")))
+            await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(PREFIX + "%")))
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": PREFIX + "%"})
+            await db.commit()
+            await billing.rebuild_skus(db)
+            await db.commit()
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            tokens = {}
+            for n, lvl in (("r", "read"), ("w", "write")):
+                g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions({"acronis.billing": lvl}))
+                db.add(g)
+                await db.flush()
+                u = User(username=f"{PREFIX}_{n}", email=f"{PREFIX}_{n}@example.com", full_name=n,
+                         hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+                db.add(u)
+                await db.flush()
+                tokens[n] = {"Authorization": f"Bearer {security.create_user_token(u)}"}
+            await db.commit()
+            return tokens
+
+    try:
+        app_client.portal.call(cleanup)
+        tokens = app_client.portal.call(setup)
+    except Exception as exc:  # pragma: no cover
+        pytest.skip(f"database not available: {exc}")
+    yield app_client, tokens
+    app_client.portal.call(cleanup)
+
+
+def _up(client, h, name, data):
+    return client.post("/api/acronis/billing/import", headers=h, files={"file": (name, data)})
+
+
+def test_import_and_report(ctx):
+    client, h = ctx
+    assert _up(client, h["r"], "btest-1.csv", usage_csv("2026-06-15", "100", "50", "5")).status_code == 403
+    r = _up(client, h["w"], "btest-1.csv", usage_csv("2026-06-15", "100", "50", "5"))
+    assert r.status_code == 200, r.text
+    assert _up(client, h["w"], "btest-2.csv", usage_csv("2026-06-29", "200", "40", "6")).json()["period_day"] == "2026-06-29"
+    # the same account and day again replaces the previous file
+    assert _up(client, h["w"], "btest-3.csv", usage_csv("2026-06-29", "300", "40", "6")).status_code == 200
+    imps = client.get("/api/acronis/billing/imports", headers=h["r"]).json()["imports"]
+    assert [i["filename"] for i in imps if i["filename"].startswith("btest-")] == ["btest-3.csv", "btest-1.csv"]
+
+    cfg = {"from": "2026-06-01", "to": "2026-06-30", "tenants": ["/BTEST"]}
+    rep = client.post("/api/acronis/billing/report", headers=h["r"], json={"config": cfg}).json()
+    row = rep["rows"][0]
+    assert row["tenant"] == "BTEST" and row["kind"] == "partner"
+    assert [c["metric"] for c in rep["columns"]][0] == "Local Storage used total"            # Local first, then Cloud · Total
+    assert row["values"]["Local Storage used total"] == 300.0                                 # last day
+    assert row["values"]["Cloud Storage (UK, London - abgw-lhr3) used - Total"] == 40.0 and row["total_gb"] == 346.0
+    mx = client.post("/api/acronis/billing/report", headers=h["r"], json={"config": {**cfg, "calc": "max"}}).json()["rows"][0]
+    assert mx["values"]["Cloud Storage (UK, London - abgw-lhr3) used - Total"] == 50.0
+    avg = client.post("/api/acronis/billing/report", headers=h["r"], json={"config": {**cfg, "calc": "avg"}}).json()["rows"][0]
+    assert avg["values"]["Local Storage used total"] == 200.0
+    comb = client.post("/api/acronis/billing/report", headers=h["r"], json={"config": {**cfg, "combine_locations": True}}).json()
+    assert comb["rows"][0]["values"]["Cloud Storage used - Total"] == 46.0
+    cust = client.post("/api/acronis/billing/report", headers=h["r"], json={"config": {**cfg, "level": "customer", "tenants": []}}).json()
+    assert any(r["tenant"] == "Client A" for r in cust["rows"])
+    rows = client.post("/api/acronis/billing/report", headers=h["r"], json={"config": {**cfg, "layout": "rows"}}).json()
+    assert all(d["unit"] == "GB" for d in rows["detail"] if "Storage" in d["metric"])
+    x = client.post("/api/acronis/billing/report/export?fmt=xlsx", headers=h["r"], json={"config": cfg, "title": "btest"})
+    wb = openpyxl.load_workbook(io.BytesIO(x.content))
+    assert wb.active.sheet_view.rightToLeft and wb.active["A1"].value == "btest"
+    assert client.post("/api/acronis/billing/report", headers=h["r"], json={"config": {"from": "x"}}).status_code == 422
+
+
+def test_invoice_and_skus(ctx):
+    client, h = ctx
+    r = _up(client, h["w"], "btest-inv.xlsx", invoice_xlsx())
+    assert r.status_code == 200 and r.json()["kind"] == "invoice" and r.json()["rows"] == 3
+    skus = {s["sku"]: s for s in client.get("/api/acronis/billing/skus", headers=h["r"]).json()}
+    assert skus["SPFAMSENS"]["description"] == "VMs protected" and skus["SPFAMSENS"]["price"] == 5.15
+    assert client.put("/api/acronis/billing/skus/SPFAMSENS", headers=h["w"], json={"note": "VM לחודש"}).status_code == 200
+    inv = client.get(f"/api/acronis/billing/invoice/{r.json()['id']}", headers=h["r"]).json()
+    assert inv["customers"][0]["customer"] == "btest-A" and inv["customers"][0]["total"] == 12.39 and inv["total"] == 17.54
+    assert _up(client, h["w"], "btest-x.pdf", b"x").status_code == 400
+    client.put("/api/acronis/billing/skus/SPFAMSENS", headers=h["w"], json={"note": ""})      # the real catalog keeps no test note

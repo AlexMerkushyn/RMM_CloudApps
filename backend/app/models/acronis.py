@@ -4,7 +4,7 @@ Acronis Cyber Protect Cloud integration (docs/acronis/). READ-ONLY: nothing is e
 acronis_settings  one row (id=1): data center URL, API client (secret encrypted), what the client belongs to
 acronis_requests  every call made to the Acronis API (method, path, status, time) — shown on the portal
 """
-from sqlalchemy import BigInteger, Boolean, Column, DateTime, Integer, LargeBinary, String, Text, func
+from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 
 from app.models.base import Base
@@ -171,6 +171,7 @@ class AcrUsage(Base):
     unit = Column(String(20), nullable=True)
     quota = Column(BigInteger, nullable=True)
     range_start = Column(DateTime(timezone=True), nullable=True)
+    infra_id = Column(String(64), nullable=True)                   # the storage location of infra usages
 
 
 class AcrSyncRun(Base):
@@ -227,3 +228,98 @@ class AcrCompanyLink(Base):
     tenant_uuid = Column(String(64), nullable=False, index=True)
     linked_by = Column(String(255), nullable=True)
     linked_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+# ---------- billing (services/acronis/billing.py, docs/acronis/BILLING.md) ----------
+
+class AcrUsageHistory(Base):
+    """Usage per day, customer and metric — from the API sync (source api, one row a day) or an imported Acronis
+    «Current usage» CSV (source csv; also accounts the API client cannot see, e.g. another data center).
+    `metric` is the Acronis report label ("Cloud Storage (<location>) used - Total", "Local Storage used total", …),
+    so API and CSV rows line up; values are in the native unit (bytes / quantity)."""
+    __tablename__ = "acr_usage_history"
+    __table_args__ = (UniqueConstraint("day", "source_key", "tenant_path", "metric", "edition", name="uq_acr_usage_history"),)
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    day = Column(Date, nullable=False, index=True)
+    source = Column(String(10), nullable=False)               # api | csv
+    source_key = Column(String(120), nullable=False)          # "api" or the import id ("csv:<id>")
+    tenant_uuid = Column(String(64), nullable=True, index=True)
+    tenant_path = Column(String(500), nullable=False)         # "/DEBUG/Abir Sport" or "T.A Comucenter Ltd. / …"
+    tenant_name = Column(String(255), nullable=False)
+    tenant_kind = Column(String(20), nullable=True)           # partner | customer | unit | folder
+    partner = Column(String(255), nullable=True)              # the partner / account the customer belongs to
+    service = Column(String(120), nullable=True)
+    edition = Column(String(80), nullable=False, default="")
+    metric = Column(String(300), nullable=False)
+    location = Column(String(255), nullable=True)
+    unit = Column(String(20), nullable=True)                  # bytes | quantity | GB (csv) | seconds
+    value = Column(Float, nullable=False, default=0)
+
+
+class AcrBillingImport(Base):
+    """An uploaded Acronis file: a «Current usage» CSV or a distributor invoice (xlsx)."""
+    __tablename__ = "acr_billing_imports"
+
+    id = Column(Integer, primary_key=True)
+    kind = Column(String(20), nullable=False)                 # usage | invoice
+    filename = Column(String(255), nullable=False)
+    account = Column(String(255), nullable=True)              # usage: «Tenant name» of the report
+    period_day = Column(Date, nullable=True)                  # usage: «Valid for»; invoice: invoice date
+    rows = Column(Integer, nullable=False, default=0)
+    uploaded_by = Column(String(255), nullable=True)
+    uploaded_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class AcrSku(Base):
+    """Acronis SKUs as billed by the distributor (from imported invoices) — code, description, unit, last cost."""
+    __tablename__ = "acr_skus"
+
+    sku = Column(String(40), primary_key=True)
+    description = Column(String(300), nullable=False)
+    unit_type = Column(String(80), nullable=True)
+    price = Column(Float, nullable=True)                      # the cost per unit on the latest invoice
+    dc = Column(String(40), nullable=True)
+    last_invoice = Column(Date, nullable=True)
+    lines = Column(Integer, nullable=False, default=0)
+    note = Column(Text, nullable=True)
+
+
+class AcrInvoiceLine(Base):
+    """One line of an imported Acronis (distributor) invoice — what each customer cost us."""
+    __tablename__ = "acr_invoice_lines"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    import_id = Column(Integer, ForeignKey("acr_billing_imports.id", ondelete="CASCADE"), nullable=False, index=True)
+    invoice_date = Column(Date, nullable=True, index=True)
+    account = Column(String(40), nullable=True)
+    customer = Column(String(255), nullable=False, index=True)
+    sku = Column(String(40), nullable=True, index=True)
+    description = Column(String(300), nullable=True)
+    quantity = Column(Float, nullable=False, default=0)
+    total = Column(Float, nullable=False, default=0)
+    unit_type = Column(String(80), nullable=True)
+    price = Column(Float, nullable=True)
+    start = Column(Date, nullable=True)
+    end = Column(Date, nullable=True)
+    dc = Column(String(40), nullable=True)
+
+
+class AcrUsageView(Base):
+    """A saved usage-report setup (metrics, layout, period rule)."""
+    __tablename__ = "acr_usage_views"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(120), nullable=False, unique=True)
+    config = Column(JSONB, nullable=False, default=dict)
+    created_by = Column(String(255), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class AcrInfra(Base):
+    """Storage / infrastructure names (GET /api/2/infra/{id}) — the «location» of cloud usage."""
+    __tablename__ = "acr_infra"
+
+    id = Column(String(64), primary_key=True)
+    name = Column(String(255), nullable=False)
+    capabilities = Column(JSONB, nullable=False, default=list)

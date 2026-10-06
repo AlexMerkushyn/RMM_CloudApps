@@ -58,7 +58,7 @@ export interface EmpImportResult {
 import type {
     M2pCheck, M2pCustomer, M2pEmail, M2pHealth, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
 } from '../types/mail2priority';
-import type { AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
+import type { AcrBillingImport, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 
 // Interfaces
@@ -981,6 +981,33 @@ export const api = {
     raTestMe: () => client.get<RemoteAccessMe>('/remote-access/test/me').then(r => r.data),
     raTestCloudflared: () => client.get<{ ok: boolean; message: string; details: string[] }>('/remote-access/test/cloudflared').then(r => r.data),
     raLogins: () => client.get<RemoteLogin[]>('/remote-access/logins').then(r => r.data),
+
+    // Acronis billing (routers/acronis_billing.py, docs/acronis/BILLING.md)
+    acrBillAvailable: (from: string, to: string, level: string) => client.get<AcrUsageAvailable>('/acronis/billing/available', { params: { from, to, level } }).then(r => r.data),
+    acrBillReport: (config: AcrUsageConfig) => client.post<AcrUsageReport>('/acronis/billing/report', { config }).then(r => r.data),
+    acrBillExport: async (config: AcrUsageConfig, fmt: 'xlsx' | 'csv', title: string) => {
+        const r = await client.post('/acronis/billing/report/export', { config, title }, { params: { fmt }, responseType: 'blob' });
+        const url = window.URL.createObjectURL(new Blob([r.data]));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${title} ${config.from}_${config.to}.${fmt}`;
+        a.click();
+        window.URL.revokeObjectURL(url);
+    },
+    acrBillViews: () => client.get<{ id: number; name: string; config: AcrUsageConfig; created_by: string | null }[]>('/acronis/billing/views').then(r => r.data),
+    acrBillViewSave: (name: string, config: AcrUsageConfig, id?: number) =>
+        (id ? client.put(`/acronis/billing/views/${id}`, { name, config }) : client.post('/acronis/billing/views', { name, config })).then(r => r.data),
+    acrBillViewDelete: (id: number) => client.delete(`/acronis/billing/views/${id}`).then(r => r.data),
+    acrBillImport: (file: File) => {
+        const form = new FormData();
+        form.append('file', file);
+        return client.post<{ id: number; kind: string; account: string | null; period_day: string | null; rows: number }>('/acronis/billing/import', form).then(r => r.data);
+    },
+    acrBillImports: () => client.get<{ api: { first: string | null; last: string | null; days: number }; imports: AcrBillingImport[] }>('/acronis/billing/imports').then(r => r.data),
+    acrBillImportDelete: (id: number) => client.delete(`/acronis/billing/imports/${id}`).then(r => r.data),
+    acrBillSkus: () => client.get<AcrSkuRow[]>('/acronis/billing/skus').then(r => r.data),
+    acrBillSkuNote: (sku: string, note: string) => client.put(`/acronis/billing/skus/${encodeURIComponent(sku)}`, { note }).then(r => r.data),
+    acrBillInvoice: (id: number) => client.get<AcrInvoiceView>(`/acronis/billing/invoice/${id}`).then(r => r.data),
 
     // Acronis Cyber Protect — read-only (routers/acronis.py, docs/acronis/)
     acrGetSettings: () => client.get<AcrSettings>('/acronis/settings').then(r => r.data),
