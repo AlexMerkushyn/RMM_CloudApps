@@ -67,6 +67,7 @@ def ctx(app_client):
     async def cleanup():
         async with AsyncSessionLocal() as db:
             await db.execute(delete(AcrUsageHistory).where(AcrUsageHistory.tenant_path.like("/BTEST%") | AcrUsageHistory.tenant_path.like("BTESTROOT%")))
+            await db.execute(delete(AcrBillingImport).where(AcrBillingImport.filename.like("%btest%")))
             await db.execute(delete(AcrTenant).where(AcrTenant.uuid.like("btest-%")))
             await db.execute(delete(AcronisSettings).where(AcronisSettings.name.like("btest%")))
             await db.execute(delete(AcrBillingImport).where(AcrBillingImport.filename.like("btest-%")))
@@ -183,3 +184,73 @@ def test_connections_crud(ctx):
     names = [x["name"] for x in client.get("/api/acronis/connections", headers=h["r"]).json()]
     assert "btest eu3" in names and len(names) >= 2
     assert client.delete(f"/api/acronis/connections/{c['id']}", headers=h["w"]).json()["ok"]
+
+
+def test_report_creation_is_the_only_write():
+    import asyncio
+    from app.services.acronis.client import AcronisClient, ReadOnlyViolation
+    c = AcronisClient("https://il01-cloud.acronis.com", "id", "secret")
+    good = {"parameters": {"kind": "usage_summary", "tenant_id": "t", "level": "all_customers", "period": {"start": "2026-09-01", "end": "2026-09-30"},
+                           "formats": ["csv"], "show_skus": True}, "schedule": {"type": "once"}, "result_action": "save"}
+    for bad in ({**good, "result_action": "send"}, {**good, "schedule": {"type": "monthly"}}, {**good, "recipients": ["x"]},
+                {**good, "parameters": {**good["parameters"], "kind": "anything"}}, {**good, "other": 1}):
+        with pytest.raises(ReadOnlyViolation):
+            asyncio.run(c.create_usage_report(bad))
+    with pytest.raises(ReadOnlyViolation):
+        asyncio.run(c.request("DELETE", "/api/2/reports/x"))
+
+
+def test_summary_csv_and_fetch(ctx, monkeypatch):
+    """A «Summary for period» report (what the portal creates in Acronis): the day is the period end, SKUs are kept."""
+    client, h = ctx
+    summary = ("\ufeffsep=,\nTenant name,BTESTSUM\nReport type,Summary for period\nDate of report generation,2026-10-07\n"
+               "Reporting period,2026-08-01 - 2026-08-31\nLevel of detail,All customers and partners\n\n\n"
+               "Tenant name,Identifier,Type,Status,Mode,Service name,Edition,Metric name,Location,Metric unit,Quota,Production usage,Change in production usage,"
+               "Trial usage,Change in trial usage,Total usage,Change in total usage,Price,Cost,Billing model,Storage type,Pricing tier ID,SKU\n"
+               "/BTESTSUM,x,Partner,Enabled,,Cyber Protection,Per workload,\"Cloud Storage (loc) used - Class 2\",,GB,Unlimited,5,0,0,0,5,0,N/A,N/A,,acronis,3,BTESTSKU\n"
+               "/BTESTSUM/Cust,x,Customer,Enabled,Production,Cyber Protection,,Local Storage used total,,GB,Unlimited,7,0,0,0,7,0,N/A,N/A,,,3,\n").encode()
+    p = billing.parse_usage_csv(summary)
+    assert str(p["day"]) == "2026-08-31" and p["rows"][0]["sku"] == "BTESTSKU" and p["rows"][1]["partner"] == "BTESTSUM"
+
+    # the background job: create (fake Acronis) → stored → download → import
+    from app.models.acronis import AcronisSettings, AcrRemoteReport
+    from app.services.acronis import store
+
+    class Fake:
+        created = []
+
+        async def create_usage_report(self, body):
+            Fake.created.append(body)
+            return {"id": "rep-1"}
+
+        async def get(self, path, params=None, tenant_id=None):
+            return {"items": [{"id": "s1", "status": "saved", "report_format": "csv"}]}
+
+        async def get_bytes(self, path, tenant_id=None):
+            return summary
+    monkeypatch.setattr(store, "build_client", lambda *a, **k: Fake())
+
+    async def run():
+        async with AsyncSessionLocal() as db:
+            conn = AcronisSettings(name="btest fetch", enabled=True, tenant_id="btest-tenant", options={})
+            db.add(conn)
+            await db.flush()
+            from datetime import date
+            job = AcrRemoteReport(connection_id=conn.id, period_start=date(2026, 8, 1), period_end=date(2026, 8, 31), requested_by="btest")
+            db.add(job)
+            await db.commit()
+            await billing.fetch_report(db, job.id, poll_seconds=0, attempts=1)
+            job = await db.get(AcrRemoteReport, job.id)
+            out = (job.status, job.rows, job.report_id)
+            imp = await db.get(AcrBillingImport, job.import_id)
+            imp.filename = "btest-" + imp.filename            # cleaned up with the module
+            await db.delete(job)
+            await db.commit()
+            return out
+    assert client.portal.call(run) == ("imported", 2, "rep-1")
+    body = Fake.created[0]
+    assert body["schedule"] == {"type": "once"} and body["result_action"] == "save" and body["parameters"]["period"] == {"start": "2026-08-01", "end": "2026-08-31"}
+    skus = {s["sku"]: s for s in client.get("/api/acronis/billing/skus", headers=h["r"]).json()}
+    assert skus["BTESTSKU"]["description"] == "Cloud Storage (loc) used - Class 2" and skus["BTESTSKU"]["price"] is None
+    assert client.post("/api/acronis/billing/fetch", headers=h["r"], json={"months": ["2026-08"]}).status_code == 403
+    assert client.post("/api/acronis/billing/fetch", headers=h["w"], json={"months": ["2026-13"]}).status_code in (409, 422)

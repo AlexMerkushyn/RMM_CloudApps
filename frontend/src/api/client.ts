@@ -58,7 +58,7 @@ export interface EmpImportResult {
 import type {
     M2pCheck, M2pCustomer, M2pEmail, M2pHealth, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
 } from '../types/mail2priority';
-import type { AcrBillingImport, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
+import type { AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 
 // Interfaces
@@ -1006,6 +1006,9 @@ export const api = {
     },
     acrBillImports: () => client.get<{ api: { first: string | null; last: string | null; days: number }; imports: AcrBillingImport[] }>('/acronis/billing/imports').then(r => r.data),
     acrBillImportDelete: (id: number) => client.delete(`/acronis/billing/imports/${id}`).then(r => r.data),
+    acrBillFetch: (months: string[], connections: number[], refresh: boolean) =>
+        client.post<{ queued: number }>('/acronis/billing/fetch', { months, connections, refresh }).then(r => r.data),
+    acrBillFetches: () => client.get<AcrRemoteReportRow[]>('/acronis/billing/fetches').then(r => r.data),
     acrBillSkus: () => client.get<AcrSkuRow[]>('/acronis/billing/skus').then(r => r.data),
     acrBillSkuNote: (sku: string, note: string) => client.put(`/acronis/billing/skus/${encodeURIComponent(sku)}`, { note }).then(r => r.data),
     acrBillInvoice: (id: number) => client.get<AcrInvoiceView>(`/acronis/billing/invoice/${id}`).then(r => r.data),

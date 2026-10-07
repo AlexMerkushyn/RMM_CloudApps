@@ -388,7 +388,7 @@ Scopes, полезные для понимания ролей: `account-server::
 - У сохранённого файла есть поля `id`, `report_format`, `size`, `status` (`saved` = готово), `created_at`.
 - `json_v2_0` содержит `params{kind, gen_date, begin_date, end_date, group_id (v1 ID), name, report_level, report_type}` и `tenants[]` с полями `application`, `infra`, `quota`, `usage`, `pricing`, `sku`, `tenant`, `date`, `is_range`.
 - Попадают ли в `/tenants/{id}/reports` отчёты, настроенные в UI портала («Reports → Usage»), — [не подтверждено].
-- **Создать отчёт (`POST /reports`) — НЕ ИСПОЛЬЗУЕМ.** Это запись; так делают python-пример `reports/create_report_retrieve.py` и руководство «Creating a billing report».
+- **Создать отчёт (`POST /reports`)** — с 2026-10-07 разрешено владельцем, только разовый отчёт потребления с `result_action: save` (`AcronisClient.create_usage_report`, docs/acronis/BILLING.md). Тело запроса: `{parameters: {kind, tenant_id, level, period: {start, end}, formats, show_skus, hide_zero_usage}, schedule: {type: once}, result_action: save}`. Готовый файл появляется в `/reports/{id}/stored` за секунды. Отчёт «Summary for period» содержит SKU каждой метрики.
 
 #### Запись — НЕ ИСПОЛЬЗУЕМ
 

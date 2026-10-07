@@ -2,8 +2,10 @@
 Acronis Cyber Protect Cloud API client — READ-ONLY by construction (docs/acronis/API.md).
 
 The owner's rule: nothing is ever created, changed or deleted in Acronis. So this client has no way to send anything
-but GET; the only POST it makes is the OAuth2 token request (/api/2/idp/token), which changes nothing. Any other
-method / path raises ReadOnlyViolation before a byte leaves the server. Every call is written to acronis_requests.
+but GET; the POSTs it makes are the OAuth2 token request (/api/2/idp/token), which changes nothing, and — by the owner's
+explicit permission of 2026-10-07 — ONE kind of write: creating a one-time usage report that is only saved in Acronis
+(`create_usage_report`: schedule once, result_action save, no recipients; for past billing periods, docs/acronis/BILLING.md).
+Any other method / path raises ReadOnlyViolation before a byte leaves the server. Every call is written to acronis_requests.
 
 Auth: OAuth2 client credentials (API client from the Management portal → Settings → API clients). A token for one
 tenant: the base token exchanged at the same endpoint with grant_type jwt-bearer (RFC 7523), assertion = base token,
@@ -158,6 +160,52 @@ class AcronisClient:
         if r.status_code >= 400:
             raise AcronisError(_error_text(r), r.status_code, _json(r))
         return _json(r)
+
+    async def get_bytes(self, path: str, tenant_id: Optional[str] = None) -> bytes:
+        """GET of a file (a stored report) — raw bytes."""
+        path = clean_path(path)
+        token = await self.token(tenant_id)
+        started = time.monotonic()
+        try:
+            async with httpx.AsyncClient(timeout=120) as c:
+                r = await c.get(self.base_url + path, headers={"Authorization": f"Bearer {token}"})
+        except httpx.HTTPError as e:
+            await self._audit(method="GET", path=path[:1000], status=None, duration_ms=int((time.monotonic() - started) * 1000),
+                              tenant_scope=tenant_id, error=type(e).__name__)
+            raise AcronisError(f"הבקשה נכשלה: {type(e).__name__}")
+        await self._audit(method="GET", path=path[:1000], status=r.status_code, duration_ms=int((time.monotonic() - started) * 1000),
+                          tenant_scope=tenant_id, error=None if r.status_code < 400 else r.text[:300])
+        if r.status_code >= 400:
+            raise AcronisError(_error_text(r), r.status_code)
+        return r.content
+
+    async def create_usage_report(self, body: dict) -> dict:
+        """The only write (owner's permission 2026-10-07): POST /api/2/reports of a ONE-TIME usage report that is only
+        SAVED in Acronis (no e-mail). Anything else in the body is refused locally."""
+        p = body.get("parameters") or {}
+        sched = body.get("schedule") or {}
+        if (set(body) - {"parameters", "schedule", "result_action", "generation_date"} or sched.get("type") != "once"
+                or body.get("result_action") != "save" or body.get("recipients")
+                or p.get("kind") not in ("usage_current", "usage_summary", "usage_daily")
+                or not set(p.get("formats") or []) <= {"csv", "csv_v2_0", "json_v1", "json_v2_0"}
+                or p.get("level") not in ("direct_partners", "all_partners", "all_customers", "accounts")
+                or not p.get("tenant_id") or not (p.get("period") or {}).get("start") or not (p.get("period") or {}).get("end")):
+            raise ReadOnlyViolation("מותר רק ליצור דוח שימוש חד-פעמי שנשמר ב-Acronis (ללא שליחה)")
+        token = await self.token()
+        path = "/api/2/reports"
+        started = time.monotonic()
+        try:
+            async with httpx.AsyncClient(timeout=TIMEOUT) as c:
+                r = await c.post(self.base_url + path, json=body, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+        except httpx.HTTPError as e:
+            await self._audit(method="POST", path=path, status=None, duration_ms=int((time.monotonic() - started) * 1000), tenant_scope=None,
+                              error=type(e).__name__)
+            raise AcronisError(f"הבקשה נכשלה: {type(e).__name__}")
+        await self._audit(method="POST", path=f"{path} ({p.get('kind')} {p['period']['start']}…{p['period']['end']})", status=r.status_code,
+                          duration_ms=int((time.monotonic() - started) * 1000), tenant_scope=None, error=None if r.status_code < 400 else r.text[:300])
+        if r.status_code >= 400:
+            raise AcronisError(_error_text(r), r.status_code, _json(r))
+        return _json(r) or {}
 
     async def request(self, method: str, path: str, **kw):
         """Guard for any future caller: only GET passes."""

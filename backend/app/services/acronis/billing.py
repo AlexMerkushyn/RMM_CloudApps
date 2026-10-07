@@ -145,23 +145,39 @@ async def relink_csv(db: AsyncSession) -> int:
     in the report whatever the source. CSV paths are «/Partner» or «/Partner/Customer»; unknown ones stay as they are."""
     tenants = (await db.execute(select(AcrTenant).where(AcrTenant.kind.in_(("partner", "customer", "folder", "unit"))))).scalars().all()
     by_name: dict = defaultdict(list)
+    by_uuid = {t.uuid: t for t in (await db.execute(select(AcrTenant))).scalars().all()}
     for t in tenants:
         by_name[(t.name or "").strip().lower()].append(t)
+
+    def partner_name(t):
+        cur, seen = t, set()
+        while cur is not None and cur.uuid not in seen:
+            seen.add(cur.uuid)
+            if cur.kind == "partner":
+                return cur.name
+            cur = by_uuid.get(cur.parent_uuid or "")
+        return None
     pairs = (await db.execute(select(AcrUsageHistory.tenant_path, AcrUsageHistory.tenant_kind).where(AcrUsageHistory.source == "csv",
                                                                                                      AcrUsageHistory.tenant_path.like("/%")).distinct())).all()
+    by_path: dict = defaultdict(list)
+    for t in tenants:
+        by_path[(t.path or "").strip().lower()].append(t)
     changed = 0
     for path, kind in pairs:
         parts = [p for p in path.split("/") if p]
-        if not parts:
+        if not parts or kind == "root":
             continue
-        cands = [t for t in by_name.get(parts[-1].strip().lower(), []) if t.kind == kind or kind not in ("partner", "customer")]
+        exact = by_path.get(" / ".join(parts).lower(), [])
+        cands = exact if len(exact) == 1 else [t for t in by_name.get(parts[-1].strip().lower(), []) if t.kind == kind or kind not in ("partner", "customer")]
         if len(parts) > 1:      # a customer: under the partner of the same name
             cands = [t for t in cands if f"/ {parts[0]} /".lower() in f"/ {t.path} /".lower()] or cands
         if len(cands) != 1:
             continue
         t = cands[0]
         res = await db.execute(AcrUsageHistory.__table__.update().where(AcrUsageHistory.source == "csv", AcrUsageHistory.tenant_path == path)
-                               .values(tenant_uuid=t.uuid, tenant_path=t.path or t.name, tenant_name=t.name))
+                               .values(tenant_uuid=t.uuid, tenant_path=t.path or t.name, tenant_name=t.name,
+                                       tenant_kind="root" if not t.parent_uuid or t.parent_uuid not in by_uuid else t.kind,
+                                       partner=partner_name(t)))
         changed += res.rowcount or 0
     return changed
 
@@ -182,11 +198,13 @@ def parse_usage_csv(data: bytes) -> dict:
     if start is None:
         raise BillingFileError("זה לא דוח שימוש של Acronis (חסרה שורת הכותרות «Tenant name, Identifier, Type…»)")
     reader = csv.DictReader(io.StringIO("\n".join(lines[start:])))
-    day_text = meta.get("Valid for") or meta.get("Date of report generation") or ""
+    # «Current usage»: Valid for; «Summary for period»: the end of «Reporting period» (its values are the end-of-period ones)
+    period = meta.get("Reporting period") or ""
+    day_text = meta.get("Valid for") or (period.split(" - ")[-1].strip() if " - " in period else "") or meta.get("Date of report generation") or ""
     try:
         day = date.fromisoformat(day_text[:10])
     except ValueError:
-        raise BillingFileError("לא נמצא תאריך הדוח («Valid for») בראש הקובץ")
+        raise BillingFileError("לא נמצא תאריך הדוח («Valid for» / «Reporting period») בראש הקובץ")
     out = []
     for r in reader:
         path = (r.get("Tenant name") or "").strip()
@@ -198,15 +216,31 @@ def parse_usage_csv(data: bytes) -> dict:
         parts = [p for p in path.split("/") if p]
         unit = (r.get("Metric unit") or "").strip()
         metric = (r.get("Metric name") or "").strip()
-        out.append({"tenant_path": path, "tenant_name": parts[-1] if parts else path, "tenant_kind": (r.get("Type") or "").strip().lower() or None,
-                    "partner": parts[0] if parts else None, "service": (r.get("Service name") or "").strip() or None,
+        kind = (r.get("Type") or "").strip().lower() or None
+        out.append({"tenant_path": path, "tenant_name": parts[-1] if parts else path, "tenant_kind": kind,
+                    "partner": (parts[-1] if kind == "partner" else parts[-2] if len(parts) > 1 else None) if parts else None,
+                    "service": (r.get("Service name") or "").strip() or None,
                     "edition": (r.get("Edition") or "").strip(), "metric": metric, "location": location_of(metric),
-                    "unit": "bytes" if unit == "GB" else (unit.lower() or "quantity"), "value": value * GB if unit == "GB" else value})
+                    "unit": "bytes" if unit == "GB" else (unit.lower() or "quantity"), "value": value * GB if unit == "GB" else value,
+                    "sku": (r.get("SKU") or "").strip()[:40] or None})
     return {"account": meta.get("Tenant name"), "day": day, "rows": out}
 
 
-async def import_usage_csv(db: AsyncSession, filename: str, data: bytes, user: str) -> AcrBillingImport:
+async def import_usage_csv(db: AsyncSession, filename: str, data: bytes, user: str, account: Optional[str] = None) -> AcrBillingImport:
+    """`account` (the connection's name for reports fetched from Acronis) is what a later file of the same day replaces —
+    two accounts may have the same name."""
     parsed = parse_usage_csv(data)
+    if account:
+        parsed["account"] = account
+    # our own account(s) — the root of a connection — are not a partner we bill
+    from app.models.acronis import AcronisSettings
+    own = {(n or "").strip().lower() for n in (await db.execute(select(AcronisSettings.tenant_name))).scalars().all() if n}
+    for r in parsed["rows"]:
+        parts = [p for p in r["tenant_path"].split("/") if p]
+        if len(parts) == 1 and parts[0].strip().lower() in own:
+            r["tenant_kind"] = "root"
+    for r in parsed["rows"]:
+        r.setdefault("sku", None)
     if not parsed["rows"]:
         raise BillingFileError("לא נמצאו שורות שימוש בקובץ")
     # the same account and day again → the new file replaces the old one
@@ -229,6 +263,9 @@ async def import_usage_csv(db: AsyncSession, filename: str, data: bytes, user: s
     for i in range(0, len(vals), 1000):
         await db.execute(AcrUsageHistory.__table__.insert(), vals[i:i + 1000])
     await relink_csv(db)
+    if any(r.get("sku") for r in vals):
+        await db.flush()
+        await rebuild_skus(db)
     await db.commit()
     return imp
 
@@ -316,6 +353,12 @@ async def rebuild_skus(db: AsyncSession) -> None:
     for sku, l in latest.items():
         db.add(AcrSku(sku=sku, description=l.description or sku, unit_type=l.unit_type, price=l.price, dc=l.dc,
                       last_invoice=l.invoice_date, lines=counts[sku], note=notes.get(sku)))
+    # SKUs that Acronis reports show for a metric (usage reports with SKUs) but no invoice line has yet
+    for sku, metric, edition in (await db.execute(select(AcrUsageHistory.sku, AcrUsageHistory.metric, AcrUsageHistory.edition)
+                                                  .where(AcrUsageHistory.sku.isnot(None)).distinct())).all():
+        if sku not in latest:
+            latest[sku] = None
+            db.add(AcrSku(sku=sku, description=metric[:300], unit_type=edition or None, lines=0, note=notes.get(sku)))
 
 
 # ---------- the usage report ----------
@@ -360,7 +403,9 @@ async def report(db: AsyncSession, cfg: dict) -> dict:
         q = q.where(AcrUsageHistory.tenant_kind == c["level"])
     if c["tenants"]:
         q = q.where(AcrUsageHistory.tenant_path.in_(c["tenants"]))
-    rows = (await db.execute(q)).scalars().all()
+    rows = (await db.execute(q.order_by(AcrUsageHistory.id))).scalars().all()
+    # the same tenant / metric / day from two sources (e.g. an uploaded CSV and a report fetched from Acronis): one value — the latest
+    rows = list({(r.tenant_path, r.metric, r.edition, r.day): r for r in rows}.values())
 
     # per tenant / metric: the value of each day (locations added up per day when combined)
     series: dict = defaultdict(lambda: defaultdict(float))
@@ -470,3 +515,65 @@ def to_csv(rep: dict) -> bytes:
         for d in rep["detail"]:
             w.writerow([d["tenant"], d["kind"], d["partner"], d["metric"], d["edition"], d["location"], d["unit"], d["value"], d["days"], d["first_day"], d["last_day"]])
     return ("﻿" + buf.getvalue()).encode("utf-8")
+
+
+
+# ---------- usage reports of past periods, created in Acronis (owner's permission 2026-10-07) ----------
+
+def month_bounds(month: str) -> tuple[date, date]:
+    y, m = (int(x) for x in month.split("-"))
+    start = date(y, m, 1)
+    end = date(y + (m == 12), m % 12 + 1, 1)
+    from datetime import timedelta
+    return start, end - timedelta(days=1)
+
+
+async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, attempts: int = 45) -> None:
+    """One AcrRemoteReport job: create the one-time «Summary for period» report in Acronis (once — an existing report
+    id is reused), wait for its stored CSV, download it (GET) and import it like an uploaded file."""
+    import asyncio
+    from app.models.acronis import AcronisSettings, AcrRemoteReport
+    from app.services.acronis.client import AcronisError
+    from app.services.acronis.store import build_client
+    job = await db.get(AcrRemoteReport, job_id)
+    conn = await db.get(AcronisSettings, job.connection_id) if job else None
+    if not job or not conn:
+        return
+    try:
+        if not conn.tenant_id:
+            raise AcronisError("החיבור לא נבדק — אין חשבון ראשי")
+        client = build_client(conn, "billing-report", job.requested_by)
+        if not job.report_id:
+            job.status = "creating"
+            await db.commit()
+            body = {"parameters": {"kind": job.kind, "tenant_id": conn.tenant_id, "level": "all_customers",
+                                   "period": {"start": job.period_start.isoformat(), "end": job.period_end.isoformat()},
+                                   "formats": ["csv"], "show_skus": True, "hide_zero_usage": True},
+                    "schedule": {"type": "once"}, "result_action": "save"}
+            job.report_id = (await client.create_usage_report(body)).get("id")
+            if not job.report_id:
+                raise AcronisError("Acronis לא החזיר מזהה דוח")
+        job.status = "waiting"
+        await db.commit()
+        stored = None
+        for _ in range(attempts):
+            items = ((await client.get(f"/api/2/reports/{job.report_id}/stored")) or {}).get("items") or []
+            csv_items = [x for x in items if x.get("report_format") == "csv"]
+            if any(x.get("status") == "failed" for x in csv_items):
+                raise AcronisError("Acronis לא הצליח להפיק את הדוח")
+            stored = next((x for x in csv_items if x.get("status") == "saved" and x.get("id")), None)
+            if stored:
+                break
+            await asyncio.sleep(poll_seconds)
+        if not stored:
+            raise AcronisError("הדוח עוד לא מוכן ב-Acronis — נסו שוב מאוחר יותר")
+        data = await client.get_bytes(f"/api/2/reports/{job.report_id}/stored/{stored['id']}")
+        imp = await import_usage_csv(db, f"Acronis · {conn.name} · {job.period_start:%Y-%m}.csv", data, job.requested_by or "system",
+                                     account=f"{conn.name} (#{conn.id})")
+        job = await db.get(AcrRemoteReport, job_id)
+        job.status, job.import_id, job.rows, job.error = "imported", imp.id, imp.rows, None
+    except (AcronisError, BillingFileError) as e:
+        await db.rollback()
+        job = await db.get(AcrRemoteReport, job_id)
+        job.status, job.error = "error", str(e)[:500]
+    await db.commit()

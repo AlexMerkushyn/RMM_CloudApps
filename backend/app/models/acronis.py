@@ -266,6 +266,7 @@ class AcrUsageHistory(Base):
     location = Column(String(255), nullable=True)
     unit = Column(String(20), nullable=True)                  # bytes | quantity | GB (csv) | seconds
     value = Column(Float, nullable=False, default=0)
+    sku = Column(String(40), nullable=True)                   # from Acronis reports that show SKUs
 
 
 class AcrBillingImport(Base):
@@ -334,3 +335,24 @@ class AcrInfra(Base):
     id = Column(String(64), primary_key=True)
     name = Column(String(255), nullable=False)
     capabilities = Column(JSONB, nullable=False, default=list)
+
+
+class AcrRemoteReport(Base):
+    """A one-time usage report the portal created in Acronis for a past period (owner's permission 2026-10-07), its
+    download and import. One per connection, kind and period — never created twice."""
+    __tablename__ = "acr_remote_reports"
+    __table_args__ = (UniqueConstraint("connection_id", "kind", "period_start", "period_end", name="uq_acr_remote_report"),)
+
+    id = Column(Integer, primary_key=True)
+    connection_id = Column(Integer, nullable=False, index=True)
+    kind = Column(String(30), nullable=False, default="usage_summary")
+    period_start = Column(Date, nullable=False)
+    period_end = Column(Date, nullable=False)
+    report_id = Column(String(64), nullable=True)            # the report in Acronis
+    status = Column(String(20), nullable=False, default="queued")   # queued | creating | waiting | imported | error
+    error = Column(Text, nullable=True)
+    import_id = Column(Integer, nullable=True)
+    rows = Column(Integer, nullable=True)
+    requested_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

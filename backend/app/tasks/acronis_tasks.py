@@ -103,3 +103,23 @@ def is_running() -> bool:
         return bool(_redis().exists(LOCK))
     except redis.RedisError:
         return False
+
+
+@celery_app.task(name="acronis_fetch_reports")
+def acronis_fetch_reports(job_ids: list):
+    """Usage reports of past periods: create in Acronis (once), wait, download, import (services/acronis/billing.py)."""
+    async def go():
+        from app.db.session import AsyncSessionLocal
+        from app.services.acronis.billing import fetch_report
+        async with AsyncSessionLocal() as db:
+            for jid in job_ids:
+                await fetch_report(db, jid)
+    r = _redis()
+    if not r.set("acronis:fetch-reports", "1", nx=True, ex=3600):
+        acronis_fetch_reports.apply_async(args=[job_ids], countdown=60)      # one at a time: retry in a minute
+        return "busy, requeued"
+    try:
+        run_async(go())
+        return f"done {job_ids}"
+    finally:
+        r.delete("acronis:fetch-reports")

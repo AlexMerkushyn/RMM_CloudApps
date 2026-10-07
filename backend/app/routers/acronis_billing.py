@@ -192,3 +192,66 @@ async def invoice(iid: int, db: AsyncSession = Depends(get_db), _u: User = Depen
         c["total"] = round(c["total"], 2)
     return {"id": imp.id, "filename": imp.filename, "invoice_date": imp.period_day.isoformat() if imp.period_day else None,
             "total": round(sum(c["total"] for c in customers), 2), "customers": customers}
+
+
+class FetchIn(BaseModel):
+    months: list[str] = Field(..., min_length=1, max_length=36)      # "YYYY-MM"
+    connections: list[int] = []                                       # empty = every enabled, checked connection
+    refresh: bool = False                                             # a month imported before: ask Acronis again
+
+
+@router.post("/fetch")
+async def fetch(body: FetchIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(write)):
+    """Usage of past months from Acronis: a one-time «Summary for period» report per month and connection is CREATED in
+    Acronis (owner's permission 2026-10-07; saved there only, no e-mail), downloaded and imported — in the background."""
+    import re
+    from datetime import date as _date
+    from app.models.acronis import AcrRemoteReport
+    from app.services.acronis.store import connections
+    conns = [c for c in await connections(db) if c.enabled and c.tenant_id and (not body.connections or c.id in body.connections)]
+    if not conns:
+        raise HTTPException(status_code=409, detail="אין חיבור פעיל ובדוק ל-Acronis")
+    today = _date.today()
+    jobs = []
+    for m in sorted(set(body.months)):
+        if not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", m):
+            raise HTTPException(status_code=422, detail=f"חודש לא תקין: {m}")
+        start, end = billing.month_bounds(m)
+        if start > today:
+            raise HTTPException(status_code=422, detail=f"{m} עוד לא התחיל")
+        if end >= today:                       # the current month: up to yesterday
+            from datetime import timedelta
+            end = today - timedelta(days=1)
+            if end < start:
+                continue
+        for c in conns:
+            job = (await db.execute(select(AcrRemoteReport).where(AcrRemoteReport.connection_id == c.id, AcrRemoteReport.kind == "usage_summary",
+                                                                 AcrRemoteReport.period_start == start, AcrRemoteReport.period_end == end))).scalars().first()
+            if job and job.status == "imported" and not body.refresh:
+                continue
+            if job and job.status in ("queued", "creating", "waiting"):
+                continue
+            if not job:
+                job = AcrRemoteReport(connection_id=c.id, kind="usage_summary", period_start=start, period_end=end)
+                db.add(job)
+            job.status, job.error, job.requested_by = "queued", None, user.username
+            await db.flush()
+            jobs.append(job.id)
+    await db.commit()
+    if jobs:
+        from app.tasks.acronis_tasks import acronis_fetch_reports
+        acronis_fetch_reports.delay(jobs)
+        await log_audit_event(user_id=user.id, user_name=user.username, action="ACRONIS_USAGE_REPORT_REQUEST", module="acronis",
+                              ip_address=client_ip(request), details={"months": body.months, "jobs": len(jobs)})
+    return {"queued": len(jobs)}
+
+
+@router.get("/fetches")
+async def fetches(db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
+    from app.models.acronis import AcrRemoteReport
+    from app.services.acronis.store import connections
+    names = {c.id: c.name for c in await connections(db)}
+    rows = (await db.execute(select(AcrRemoteReport).order_by(desc(AcrRemoteReport.period_start), AcrRemoteReport.connection_id))).scalars().all()
+    return [{"id": r.id, "connection": names.get(r.connection_id), "period_start": r.period_start.isoformat(), "period_end": r.period_end.isoformat(),
+             "status": r.status, "error": r.error, "rows": r.rows, "report_id": r.report_id, "requested_by": r.requested_by,
+             "updated_at": r.updated_at.isoformat() if r.updated_at else None} for r in rows]

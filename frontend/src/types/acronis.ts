@@ -85,3 +85,7 @@ export interface AcrInvoiceView {
     id: number; filename: string; invoice_date: string | null; total: number;
     customers: { customer: string; total: number; lines: { sku: string; description: string; quantity: number; unit_type: string | null; price: number | null; total: number; dc: string | null }[] }[];
 }
+export interface AcrRemoteReportRow {
+    id: number; connection: string | null; period_start: string; period_end: string; status: 'queued' | 'creating' | 'waiting' | 'imported' | 'error';
+    error: string | null; rows: number | null; report_id: string | null; requested_by: string | null; updated_at: string | null;
+}

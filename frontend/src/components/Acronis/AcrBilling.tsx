@@ -15,8 +15,8 @@ import {
     ExpandMore as MoreIcon, PlayArrow as RunIcon, Save as SaveIcon, Search as SearchIcon, TableChart as CsvIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
-import { api } from '../../api/client';
-import type { AcrBillingImport, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport } from '../../types/acronis';
+import { api, type AcrConnection } from '../../api/client';
+import type { AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport } from '../../types/acronis';
 import { apiErrorText } from '../../utils/passwords';
 import { dt } from './acrUtil';
 
@@ -252,6 +252,89 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     );
 };
 
+const FETCH_STATUS: Record<string, { label: string; color: 'default' | 'info' | 'success' | 'error' }> = {
+    queued: { label: 'בתור', color: 'default' }, creating: { label: 'נוצר ב-Acronis', color: 'info' }, waiting: { label: 'ממתין לדוח', color: 'info' },
+    imported: { label: 'נטען', color: 'success' }, error: { label: 'שגיאה', color: 'error' },
+};
+const ym = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+
+/** Usage of past months straight from Acronis (one-time «Summary for period» reports, owner's permission 2026-10-07). */
+const FetchFromAcronis: React.FC<{ canWrite: boolean; onDone: () => void }> = ({ canWrite, onDone }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const [from, setFrom] = useState(ym(prev));
+    const [to, setTo] = useState(ym(prev));
+    const [conns, setConns] = useState<AcrConnection[]>([]);
+    const [chosen, setChosen] = useState<number[]>([]);
+    const [refresh, setRefresh] = useState(false);
+    const [jobs, setJobs] = useState<AcrRemoteReportRow[]>([]);
+    const [busy, setBusy] = useState(false);
+    const load = useCallback(() => api.acrBillFetches().then(setJobs).catch(() => undefined), []);
+    useEffect(() => { load(); api.acrConnections().then(c => setConns(c.filter(x => x.enabled && x.tenant_id))).catch(() => undefined); }, [load]);
+    const running = jobs.some(j => ['queued', 'creating', 'waiting'].includes(j.status));
+    const wasRunning = useRef(false);
+    useEffect(() => {
+        if (wasRunning.current && !running) onDone();
+        wasRunning.current = running;
+        if (!running) return;
+        const t = setInterval(load, 8000);
+        return () => clearInterval(t);
+    }, [running, load, onDone]);
+    const months = useMemo(() => {
+        const out: string[] = [];
+        const [fy, fm] = from.split('-').map(Number), [ty, tm] = to.split('-').map(Number);
+        if (!fy || !ty) return out;
+        for (let d = new Date(fy, fm - 1, 1); d <= new Date(ty, tm - 1, 1) && out.length < 36; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) out.push(ym(d));
+        return out;
+    }, [from, to]);
+    const go = async () => {
+        setBusy(true);
+        try {
+            const r = await api.acrBillFetch(months, chosen, refresh);
+            enqueueSnackbar(r.queued ? `${r.queued} דוחות בדרך מ-Acronis — זה לוקח כדקה לכל דוח` : 'החודשים האלה כבר נטענו (סמנו «לטעון מחדש» כדי לבקש שוב)', { variant: r.queued ? 'success' : 'info' });
+            load();
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'הבקשה נכשלה'), { variant: 'error' }); }
+        setBusy(false);
+    };
+    return (
+        <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }} data-testid="acr-bill-fetch">
+            <Typography variant="subtitle1" fontWeight={700}>טעינה מ-Acronis לחודשים קודמים</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                לכל חודש וחיבור הפורטל יוצר ב-Acronis דוח שימוש חד-פעמי («Summary for period», כולל SKU), שנשמר שם בלבד — בלי מיילים — מוריד אותו ומכניס לנתונים.
+                דוח שכבר נוצר לא נוצר שוב. החודש הנוכחי — עד אתמול.
+            </Typography>
+            {canWrite && (
+                <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <TextField size="small" type="month" label="מחודש" InputLabelProps={{ shrink: true }} value={from} onChange={e => setFrom(e.target.value)} inputProps={{ max: ym(now) }} />
+                    <TextField size="small" type="month" label="עד חודש" InputLabelProps={{ shrink: true }} value={to} onChange={e => setTo(e.target.value)} inputProps={{ max: ym(now) }} />
+                    {conns.length > 1 && (
+                        <Autocomplete multiple size="small" sx={{ minWidth: 260 }} options={conns.map(c => c.id)} value={chosen} getOptionLabel={id => conns.find(c => c.id === id)?.name || String(id)}
+                            onChange={(_, v) => setChosen(v)} renderInput={p => <TextField {...p} label="חיבורים" placeholder={chosen.length ? '' : 'כולם'} />} />
+                    )}
+                    <FormControlLabel control={<Checkbox size="small" checked={refresh} onChange={e => setRefresh(e.target.checked)} />} label={<Typography variant="body2">לטעון מחדש חודשים שכבר נטענו</Typography>} />
+                    <Button variant="contained" startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <UploadIcon />} disabled={busy || !months.length} onClick={go} data-testid="acr-bill-fetch-go">
+                        טעינה ({months.length} {months.length === 1 ? 'חודש' : 'חודשים'})
+                    </Button>
+                </Box>
+            )}
+            {jobs.length > 0 && (
+                <Table size="small" sx={{ mt: 1.5 }}>
+                    <TableHead><TableRow><TableCell>תקופה</TableCell><TableCell>חיבור</TableCell><TableCell>מצב</TableCell><TableCell>שורות</TableCell><TableCell>עודכן</TableCell></TableRow></TableHead>
+                    <TableBody>{jobs.slice(0, 40).map(j => (
+                        <TableRow key={j.id}>
+                            <TableCell>{j.period_start.slice(0, 7)}{j.period_end.slice(8) !== String(new Date(Number(j.period_start.slice(0, 4)), Number(j.period_start.slice(5, 7)), 0).getDate()) ? ` (עד ${j.period_end})` : ''}</TableCell>
+                            <TableCell>{j.connection}</TableCell>
+                            <TableCell><Tooltip title={j.error || ''}><Chip size="small" label={FETCH_STATUS[j.status]?.label || j.status} color={FETCH_STATUS[j.status]?.color} /></Tooltip>
+                                {['creating', 'waiting'].includes(j.status) && <CircularProgress size={12} sx={{ mr: 1 }} />}</TableCell>
+                            <TableCell>{j.rows ?? '—'}</TableCell><TableCell>{dt(j.updated_at)}</TableCell>
+                        </TableRow>
+                    ))}</TableBody>
+                </Table>
+            )}
+        </Paper>
+    );
+};
+
 const Files: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [d, setD] = useState<{ api: { first: string | null; last: string | null; days: number }; imports: AcrBillingImport[] } | null>(null);
@@ -274,6 +357,7 @@ const Files: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     };
     return (
         <Box sx={{ display: 'grid', gap: 2 }}>
+            <FetchFromAcronis canWrite={canWrite} onDone={load} />
             {canWrite && (
                 <Box role="button" tabIndex={0} onClick={() => ref.current?.click()} data-testid="acr-bill-drop"
                     onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={e => { e.preventDefault(); setOver(false); upload(e.dataTransfer.files); }}
@@ -285,8 +369,8 @@ const Files: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                 </Box>
             )}
             <Alert severity="info">
-                נתוני השימוש של החשבון המחובר (il01) נשמרים אוטומטית כל יום מה-API{d?.api.days ? ` — יש ${d.api.days} ימים (${d.api.first} – ${d.api.last})` : ''}.
-                לתקופות קודמות, או לחשבון במרכז נתונים אחר (כמו DEBUG ב-UK), מעלים את הדוח של Acronis: Management portal ← Reports ← Usage ← Current usage ← Download CSV.
+                נתוני השימוש של החיבורים נשמרים אוטומטית כל יום מה-API{d?.api.days ? ` — יש ${d.api.days} ימים (${d.api.first} – ${d.api.last})` : ''}.
+                לחודשים קודמים — «טעינה מ-Acronis» למעלה. לחשבון שאין אליו חיבור אפשר גם להעלות את הדוח מ-Acronis: Management portal ← Reports ← Usage ← Download CSV.
             </Alert>
             {d && (
                 <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'auto' }}>
@@ -325,8 +409,8 @@ const Skus: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     return (
         <Box sx={{ display: 'grid', gap: 2 }}>
             <Alert severity="info">
-                Acronis לא מחזיר SKU דרך ה-API שלנו (מחירון ה-SKU זמין רק למפיץ — הבקשה נדחתה ב-401). הקטלוג נבנה מהחשבוניות שמעלים: קוד, תיאור, יחידה, מחיר עלות ומרכז נתונים.
-                רשימה מלאה אפשר לבקש מהמפיץ (C-Data) או להוריד מהמחירון בפורטל השותפים, ולהעלות כאן כקובץ באותו מבנה.
+                הקטלוג נבנה מחשבוניות Acronis שמעלים (קוד, תיאור, יחידה, מחיר עלות, מרכז נתונים) ומדוחות השימוש שנטענים מ-Acronis — שם לכל מדד מופיע ה-SKU שלו.
+                SKU בלי מחיר הגיע מדוח שימוש ועוד לא הופיע בחשבונית.
             </Alert>
             <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'auto' }}>
                 <Table size="small" data-testid="acr-skus">

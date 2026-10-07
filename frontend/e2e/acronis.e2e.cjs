@@ -99,6 +99,9 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByTestId('acr-bill-report').getByText('45,810.52').first().waitFor({ timeout: 20000 });
             check('billing: June from the imported CSV (DEBUG 45,810.52 GB)', true);
         }
+        await page.getByRole('tab', { name: 'קבצים מ-Acronis' }).click();
+        await page.getByTestId('acr-bill-fetch').waitFor();
+        check('billing: fetch past months from Acronis (panel)', await page.getByTestId('acr-bill-fetch-go').count() === 1);
         await page.getByRole('tab', { name: 'SKU ועלויות' }).click();
         await page.getByTestId('acr-skus').waitFor();
         check('billing: SKU catalog', await page.getByTestId('acr-skus').locator('tbody tr').count() >= 1);
