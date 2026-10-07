@@ -398,7 +398,7 @@ Scopes, полезные для понимания ролей: `account-server::
 | Тенанты | `POST /tenants`, `PUT/DELETE /tenants/{id}`, `POST /tenants/{id}/restore` |
 | Пользователи | `POST /users`, `PUT/DELETE /users/{id}`, `PUT /users/{id}/access_policies`, `POST /users/{id}/password`, `POST /users/{id}/send-activation-email`, `POST /users/{id}/restore`, `PUT /users/{id}/mfa/status`, `POST /users/check_password` |
 | Сервисы и лицензии | `POST/DELETE /applications/{id}/bindings/tenants/{tid}`, `PUT/DELETE …/settings/…`, `PUT /tenants/{id}/offering_items`, `PUT …/offering_items/pricing`, `PUT /tenants/{id}/pricing`, `PUT /tenants/{id}/edition`, `PUT /tenants/usages` |
-| Отчёты | `POST /reports`, `PUT/DELETE /reports/{id}` |
+| Отчёты | `PUT/DELETE /reports/{id}`; `POST /reports` — только разовый отчёт потребления с сохранением (исключение, 2026-10-07) |
 | Инфраструктура | `POST/PUT/DELETE /infra…`, `/locations…` |
 | Брендинг и прочее | `POST/PUT/DELETE /tenants/{id}/brand…`, `PUT /tenants/{id}/mfa/status`, `PUT /tenants/{id}/default_idp` |
 | Токены регистрации | `POST /registration_tokens`, `POST /tenants/{id}/registration_tokens`, `DELETE /registration_tokens/{id}` |
@@ -740,7 +740,7 @@ Scopes: `vault_manager::read`, `protection::readonly`.
 
 ### 3.9 Отчёты (Reporting)
 
-- **Usage-отчёты** — Account Management, §3.1. Читаем только готовые; `POST /reports` не используем.
+- **Usage-отчёты** — Account Management, §3.1. Готовые читаем; разовые отчёты потребления за прошлые месяцы создаём через `create_usage_report` (исключение, 2026-10-07).
 - **Отчёты Cyber Protection** — «Reports» в консоли защиты (защита, алерты, активности). Публичного REST API для них не нашли [не подтверждено]. Строим такие отчёты на портале сами из Alert, Task, Resource и Vault Manager (§4).
 - **CyberApp reports** — расширение для вендоров CyberApps, к нам не относится.
 
