@@ -7,11 +7,14 @@ import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router-d
 import { Alert, Box, Button, CircularProgress, Paper, Typography } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
+import { checkPermission } from '../components/PermissionGuard';
+import { useAuth } from '../contexts/AuthContext';
 import { apiErrorText } from '../utils/passwords';
 
 const M365ConsentPage: React.FC = () => {
     const [params] = useSearchParams();
     const navigate = useNavigate();
+    const { user } = useAuth();
     const { enqueueSnackbar } = useSnackbar();
     const [error, setError] = useState('');
     const done = useRef(false);
@@ -24,12 +27,17 @@ const M365ConsentPage: React.FC = () => {
             .then(r => {
                 enqueueSnackbar(r.tenant.status === 'ok' ? `${r.company} חוברה ל-Microsoft 365 — הסנכרון הראשון רץ ברקע`
                     : `${r.company} חוברה, אבל הבדיקה נכשלה: ${r.tenant.last_error}`, { variant: r.tenant.status === 'ok' ? 'success' : 'warning', autoHideDuration: 9000 });
-                navigate(`/m365/companies/${r.company_id}?tab=sync`, { replace: true });
+                // without the module's own screens (only «תיק לקוח» → Microsoft 365) back to the company's tab
+                navigate(checkPermission(user, 'm365.view', 'read') ? `/m365/companies/${r.company_id}?tab=sync` : `/portfolio/${r.company_id}/m365?tab=sync`, { replace: true });
             })
             .catch(e => setError(apiErrorText(e, 'החיבור נכשל')));
-    }, [params, navigate, enqueueSnackbar]);
-    let back = '/m365/companies';
-    try { const c = sessionStorage.getItem('m365.consent.company'); if (c) back = `/m365/companies/${c}`; } catch { /* private mode */ }
+    }, [params, navigate, enqueueSnackbar, user]);
+    const moduleScreens = checkPermission(user, 'm365.view', 'read');
+    let back = moduleScreens ? '/m365/companies' : '/portfolio';
+    try {
+        const c = sessionStorage.getItem('m365.consent.company');
+        if (c) back = moduleScreens ? `/m365/companies/${c}` : `/portfolio/${c}/m365`;
+    } catch { /* private mode */ }
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }}>
             <Paper variant="outlined" sx={{ p: 4, borderRadius: 3, textAlign: 'center' }}>

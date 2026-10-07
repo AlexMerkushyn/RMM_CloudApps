@@ -31,6 +31,8 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
     const canSettings = checkPermission(user, 'm365.settings', 'write');
+    // connect / sync / disconnect this company's tenant: the module's settings or «תיק לקוח» → Microsoft 365 (write)
+    const canManage = canSettings || checkPermission(user, 'portfolio.m365', 'write');
     const canPush = checkPermission(user, 'm365.priority', 'read');
     const [params, setParams] = useSearchParams();
     const [row, setRow] = useState<M365CompanyRow | null>(null);
@@ -63,8 +65,8 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
                     אחרי החיבור הפורטל קורא (בלבד) את המשתמשים, הרישיונות ומועדי החידוש, מצב ה-2FA, מנהלים, פעילות ונפחים — מעדכן את «עובדים» של החברה,
                     ומאפשר לשלוח אנשי קשר ל-Priority באישור.
                 </Typography>
-                {canSettings ? <Button variant="contained" startIcon={<MsIcon />} onClick={() => setConnect(true)} data-testid="m365-connect">חיבור Microsoft 365</Button>
-                    : <Typography variant="caption" color="text.secondary">החיבור נעשה על ידי בעל הרשאת «Microsoft 365 ← הגדרות וחיבור לקוחות».</Typography>}
+                {canManage ? <Button variant="contained" startIcon={<MsIcon />} onClick={() => setConnect(true)} data-testid="m365-connect">חיבור Microsoft 365</Button>
+                    : <Typography variant="caption" color="text.secondary">החיבור נעשה על ידי בעל הרשאת עריכה «תיק לקוח ← Microsoft 365 של החברה».</Typography>}
                 <ConnectDialog open={connect} companyId={companyId} companyName={row.company} onClose={() => setConnect(false)} onDone={load} />
             </Paper>
         );
@@ -105,7 +107,7 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
                             {row.custname ? ` · לקוח Priority: ${row.custname}` : ' · אין מספר לקוח Priority בדף הבית'}
                         </Typography>
                     </Box>
-                    {canSettings && <Box sx={{ display: 'flex', gap: 1 }}>
+                    {canManage && <Box sx={{ display: 'flex', gap: 1 }}>
                         {(t.status === 'revoked' || t.status === 'error') && t.mode === 'multi' && <Button variant="outlined" onClick={() => setConnect(true)}>חיבור מחדש</Button>}
                         <Button variant="outlined" startIcon={busy ? <CircularProgress size={14} /> : <SyncIcon />} onClick={sync} disabled={busy} data-testid="m365-sync">סנכרון עכשיו</Button>
                         <Tooltip title="ניתוק"><Button color="error" onClick={disconnect} sx={{ minWidth: 0 }} aria-label="ניתוק"><DisconnectIcon /></Button></Tooltip>

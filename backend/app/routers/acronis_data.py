@@ -14,7 +14,7 @@ from sqlalchemy.orm import defer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from app.dependencies import check_permission
+from app.dependencies import check_any_permission, check_permission, user_can
 from app.models.acronis import (AcrAlert, AcrArchive, AcrCompanyLink, AcrDaily, AcrDevice, AcrReportTemplate, AcrSyncRun, AcrTenant,
                                 AcrUsage, AcrVault)
 from app.models.user import User
@@ -28,11 +28,22 @@ view = check_permission("acronis.view", "read")
 settings_write = check_permission("acronis.settings", "write")
 reports_read = check_permission("acronis.reports", "read")
 reports_write = check_permission("acronis.reports", "write")
+# «תיק לקוח» → Acronis: `portfolio.acronis` opens only customers linked to a portal company (`_scope`)
+view_any = check_any_permission(["acronis.view", "portfolio.acronis"], "read")
+link_write = check_any_permission(["acronis.settings", "portfolio.acronis"], "write")
 OK = ("idle", "ok", "running", "scheduled")
 
 
 def iso(v):
     return v.isoformat() if v else None
+
+
+async def _scope(db: AsyncSession, user: User, customer: Optional[str]) -> None:
+    """Without acronis.view (only portfolio.acronis) the data of one customer linked to a portal company only."""
+    if user_can(user, "acronis.view", "read"):
+        return
+    if not customer or not (await db.execute(select(AcrCompanyLink.company_id).where(AcrCompanyLink.tenant_uuid == customer).limit(1))).first():
+        raise HTTPException(status_code=403, detail="אין הרשאה ללקוח הזה ב-Acronis")
 
 
 # ---------- sync ----------
@@ -127,9 +138,13 @@ def _dev_short(d: AcrDevice, customer: str) -> dict:
 # ---------- customers (switcher + page) ----------
 
 @router.get("/customers")
-async def customers(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
-    """Partners / folders / customers with their aggregates (the tenant switcher and the customers grid)."""
-    tenants = (await db.execute(select(AcrTenant).where(AcrTenant.kind != "unit"))).scalars().all()
+async def customers(db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    """Partners / folders / customers with their aggregates (the tenant switcher and the customers grid).
+    Only portfolio.acronis: the linked customers — and every customer for one who may link a company (write)."""
+    tq = select(AcrTenant).where(AcrTenant.kind != "unit")
+    if not user_can(user, "acronis.view", "read") and not user_can(user, "portfolio.acronis", "write"):
+        tq = tq.where(AcrTenant.uuid.in_(select(AcrCompanyLink.tenant_uuid)))
+    tenants = (await db.execute(tq)).scalars().all()
     devs = (await db.execute(select(AcrDevice.customer_uuid, AcrDevice.type, AcrDevice.status, AcrDevice.last_success))).all()
     agg: dict = {}
     for cust, typ, status, last in devs:
@@ -163,7 +178,8 @@ async def _tenant(db: AsyncSession, uid: str) -> AcrTenant:
 
 
 @router.get("/customers/{uid}")
-async def customer(uid: str, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def customer(uid: str, db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    await _scope(db, user, uid)
     t = await _tenant(db, uid)
     units = (await db.execute(select(AcrTenant).where(AcrTenant.customer_uuid == uid, AcrTenant.kind == "unit"))).scalars().all()
     tenant_ids = [uid] + [u.uuid for u in units]
@@ -182,7 +198,8 @@ async def customer(uid: str, db: AsyncSession = Depends(get_db), _u: User = Depe
 
 @router.get("/devices")
 async def devices(customer: Optional[str] = None, status: Optional[str] = None, kind: Optional[str] = None, q: Optional[str] = None,
-                  db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+                  db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    await _scope(db, user, customer)
     stmt = select(AcrDevice)
     if customer:
         stmt = stmt.where(AcrDevice.customer_uuid == customer)
@@ -203,10 +220,11 @@ async def devices(customer: Optional[str] = None, status: Optional[str] = None, 
 
 
 @router.get("/devices/{resource_id}")
-async def device(resource_id: str, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def device(resource_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
     d = await db.get(AcrDevice, resource_id.lower())
     if not d:
         raise HTTPException(status_code=404, detail="המכשיר לא נמצא")
+    await _scope(db, user, d.customer_uuid)
     names = dict((await db.execute(select(AcrTenant.uuid, AcrTenant.name))).all())
     archives = (await db.execute(select(AcrArchive).where(AcrArchive.resource_id == d.resource_id))).scalars().all()
     vaults = {v.id: v for v in (await db.execute(select(AcrVault).where(AcrVault.id.in_([a.vault_id for a in archives])))).scalars()}
@@ -228,13 +246,14 @@ def _archive_out(a: AcrArchive, v: Optional[AcrVault]) -> dict:
 
 
 @router.get("/devices/{resource_id}/recovery-points")
-async def recovery_points(resource_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(view)):
+async def recovery_points(resource_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
     """Live from Acronis (GET only): the recovery points of the device's archives, newest first."""
     d = await db.get(AcrDevice, resource_id.lower())
     archives = (await db.execute(select(AcrArchive).where(AcrArchive.resource_id == resource_id.lower()))).scalars().all()
     customer = (d.customer_uuid if d else None) or (archives[0].customer_uuid if archives else None)
     if not customer:
         raise HTTPException(status_code=404, detail="לא נמצא לקוח למכשיר")
+    await _scope(db, user, customer)
     from app.services.acronis.store import get_connection
     row = await get_connection(db, (d.connection_id if d else None) or (archives[0].connection_id if archives else None))
     try:
@@ -258,7 +277,8 @@ async def recovery_points(resource_id: str, db: AsyncSession = Depends(get_db), 
 # ---------- archives / alerts ----------
 
 @router.get("/archives")
-async def archives(customer: Optional[str] = None, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def archives(customer: Optional[str] = None, db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    await _scope(db, user, customer)
     stmt = select(AcrArchive)
     if customer:
         stmt = stmt.where(AcrArchive.customer_uuid == customer)
@@ -277,7 +297,8 @@ def _alert_out(a: AcrAlert, names: dict) -> dict:
 @router.get("/alerts")
 async def alerts(customer: Optional[str] = None, severity: Optional[str] = None, category: Optional[str] = None, q: Optional[str] = None,
                  days: int = Query(7, ge=1, le=90), limit: int = Query(500, ge=1, le=5000),
-                 db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+                 db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    await _scope(db, user, customer)
     since = datetime.now(timezone.utc) - timedelta(days=days)
     where = [AcrAlert.updated_at >= since] + ([AcrAlert.customer_uuid == customer] if customer else [])
     # never load `raw` (large JSON) for lists and facets — only GET /alerts/{id} returns it
@@ -297,10 +318,11 @@ async def alerts(customer: Optional[str] = None, severity: Optional[str] = None,
 
 
 @router.get("/alerts/{alert_id}")
-async def alert(alert_id: str, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def alert(alert_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
     a = await db.get(AcrAlert, alert_id)
     if not a:
         raise HTTPException(status_code=404, detail="ההתראה לא נמצאה")
+    await _scope(db, user, a.customer_uuid)
     names = dict((await db.execute(select(AcrTenant.uuid, AcrTenant.name))).all())
     return {**_alert_out(a, names), "raw": a.raw}
 
@@ -433,7 +455,8 @@ async def template_send(tid: int, body: SendNowIn, db: AsyncSession = Depends(ge
 
 @router.get("/trends")
 async def trends(customer: Optional[str] = None, days: int = Query(30, ge=7, le=365), db: AsyncSession = Depends(get_db),
-                 _u: User = Depends(view)):
+                 user: User = Depends(view_any)):
+    await _scope(db, user, customer)
     since = datetime.now(timezone.utc) - timedelta(days=days)
     snaps = (await db.execute(select(AcrDaily).where(AcrDaily.customer_uuid == (customer or ""), AcrDaily.day >= since.replace(tzinfo=None))
                               .order_by(AcrDaily.day))).scalars().all()
@@ -471,7 +494,7 @@ async def links(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
 
 
 @router.put("/links")
-async def set_link(body: LinkIn, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+async def set_link(body: LinkIn, db: AsyncSession = Depends(get_db), user: User = Depends(link_write)):
     import uuid as _uuid
     from app.models.company import Company
     try:
@@ -498,7 +521,7 @@ async def set_link(body: LinkIn, db: AsyncSession = Depends(get_db), user: User 
 
 
 @router.get("/links/company/{company_id}")
-async def link_of_company(company_id: str, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def link_of_company(company_id: str, db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
     link = await db.get(AcrCompanyLink, company_id)
     if not link:
         return {"linked": False}

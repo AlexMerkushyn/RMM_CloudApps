@@ -245,9 +245,9 @@ async def get_page(company_id: UUID, db: AsyncSession = Depends(get_db), user: U
         stats["diagrams"] = await count(InfrastructureDiagram)
     if allowed("portfolio.notes"):
         stats["notes"] = await count(CompanyNote)
-    if allowed("acronis.view", "acronis"):
+    if allowed("portfolio.acronis", "acronis"):
         out["acronis"] = await _acronis(db, company_id)
-    if allowed("m365.view", "m365"):
+    if allowed("portfolio.m365", "m365"):
         from app.models.m365 import M365Tenant
         t = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
         out["m365"] = {"connected": False} if not t else {

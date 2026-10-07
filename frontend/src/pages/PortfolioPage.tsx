@@ -96,8 +96,8 @@ export const PortfolioPage = () => {
         { label: 'מאגר מידע', path: 'kb', enabled: isModuleEnabled('kb') && hasPortfolioRead && checkPermission(user, 'portfolio.kb', 'read') },
         { label: 'מפת רשת', path: 'topology', enabled: isModuleEnabled('network_map') && hasPortfolioRead && checkPermission(user, 'portfolio.network_map', 'read') },
         { label: 'דיאגרמה', path: 'diagram', enabled: isModuleEnabled('diagram') && hasPortfolioRead && checkPermission(user, 'portfolio.diagram', 'read') },
-        { label: 'Acronis', path: 'acronis', enabled: isModuleEnabled('acronis') && checkPermission(user, 'acronis.view', 'read') },
-        { label: 'Microsoft 365', path: 'm365', enabled: isModuleEnabled('m365') && checkPermission(user, 'm365.view', 'read') },
+        { label: 'Acronis', path: 'acronis', enabled: isModuleEnabled('acronis') && checkPermission(user, 'portfolio.acronis', 'read') },
+        { label: 'Microsoft 365', path: 'm365', enabled: isModuleEnabled('m365') && checkPermission(user, 'portfolio.m365', 'read') },
     ];
 
     const visibleTabs = allTabs.filter(t => t.enabled);

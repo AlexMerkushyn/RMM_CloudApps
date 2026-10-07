@@ -111,7 +111,8 @@ def ctx(app_client):
             c2 = Company(name=PREFIX + " שתיים", slug=PREFIX + "-2")
             db.add_all([c1, c2])
             groups = {"creator": None, "viewer": {"m365.view": "read"}, "none": {"tickets.submit": "write"},
-                      "admin": {"m365.view": "read", "m365.settings": "write", "m365.priority": "write", "portfolio.home": "read"}}
+                      "admin": {"m365.view": "read", "m365.settings": "write", "m365.priority": "write", "portfolio.home": "read", "portfolio.m365": "read"},
+                      "tab": {"portfolio.m365": "read"}}
             tokens = {}
             for n, perms in groups.items():
                 gr = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms or {}), is_superuser=perms is None)
@@ -212,6 +213,15 @@ def test_demo_tenant_sync_and_screens(ctx):
     # the home page tile
     home = client.get(f"/api/portfolio-home/{c1}", headers=h["admin"]).json()
     assert home["m365"]["connected"] and home["m365"]["people"] == 23
+    # «תיק לקוח» → Microsoft 365 with portfolio.m365 only: one company's tenant, never all tenants or the module's screens
+    assert client.get(f"/api/m365/tenants/by-company/{c1}", headers=h["tab"]).status_code == 200
+    for path in (f"/api/m365/users?tenant={tid}", f"/api/m365/licenses?tenant={tid}", f"/api/m365/security?tenant={tid}",
+                 f"/api/m365/reports/users?tenant={tid}", f"/api/m365/tenants/{tid}/runs"):
+        assert client.get(path, headers=h["tab"]).status_code == 200, path
+    for path in ("/api/m365/users", "/api/m365/users?tenant=0", "/api/m365/licenses", "/api/m365/reports/users", "/api/m365/overview",
+                 "/api/m365/tenants", "/api/m365/settings"):
+        assert client.get(path, headers=h["tab"]).status_code == 403, path
+    assert client.post(f"/api/m365/tenants/{tid}/sync", headers=h["tab"]).status_code == 403          # read only
 
 
 def test_consent_round_trip(ctx, monkeypatch):

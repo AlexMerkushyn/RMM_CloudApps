@@ -140,7 +140,7 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                 )}
                 <Box>
                     <Typography variant="subtitle2" gutterBottom>1. תקופה</Typography>
-                    <TextField select size="small" fullWidth value={preset} onChange={e => choosePreset(e.target.value)}>
+                    <TextField select size="small" fullWidth value={preset} onChange={e => choosePreset(e.target.value)} data-testid="acr-bill-period">
                         {PRESETS.map(p => <MenuItem key={p.key} value={p.key}>{p.label}</MenuItem>)}
                     </TextField>
                     {preset === 'month' && <TextField size="small" type="month" fullWidth sx={{ mt: 1 }} value={cfg.from.slice(0, 7)}

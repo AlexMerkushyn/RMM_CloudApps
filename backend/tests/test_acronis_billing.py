@@ -393,3 +393,61 @@ def test_sync_run_finishes_after_a_failed_part(ctx):
             return rec.status, rec.finished_at is not None, (rec.errors or [{}])[0].get("step")
     status, finished, step = client.portal.call(go)
     assert status in ("partial", "error") and finished and step == "alerts"
+
+
+def test_portfolio_acronis_tab_permission(ctx):
+    """«תיק לקוח» → Acronis with portfolio.acronis only (no acronis.view): the customer linked to a portal company, never
+    another customer or the module's screens; write = linking the company (2026-10-07)."""
+    client, _ = ctx
+    import uuid as _uuid
+    from app.models.acronis import AcrCompanyLink, AcrDevice
+    from app.models.company import Company
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            comp = Company(name=f"{PREFIX}_co", slug=f"{PREFIX}-co")
+            db.add(comp)
+            for uid in ("btest-pa-linked", "btest-pa-other"):
+                db.add(AcrTenant(uuid=uid, name=uid, kind="customer", path=uid, customer_uuid=uid))
+                db.add(AcrDevice(resource_id=f"{uid}-dev", customer_uuid=uid, tenant_uuid=uid, name="pc", type="resource.machine"))
+            await db.flush()
+            db.add(AcrCompanyLink(company_id=str(comp.id), tenant_uuid="btest-pa-linked"))
+            tokens = {}
+            for n, lvl in (("pr", "read"), ("pw", "write")):
+                g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions({"portfolio.acronis": lvl}))
+                db.add(g)
+                await db.flush()
+                u = User(username=f"{PREFIX}_{n}", email=f"{PREFIX}_{n}@example.com", full_name=n,
+                         hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+                db.add(u)
+                await db.flush()
+                tokens[n] = {"Authorization": f"Bearer {security.create_user_token(u)}"}
+            await db.commit()
+            return str(comp.id), tokens
+
+    async def cleanup(cid):
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(AcrCompanyLink).where(AcrCompanyLink.company_id == cid))
+            await db.execute(delete(AcrDevice).where(AcrDevice.customer_uuid.like("btest-pa-%")))
+            await db.execute(delete(Company).where(Company.id == _uuid.UUID(cid)))
+            await db.commit()
+    cid, t = client.portal.call(setup)
+    try:
+        r = t["pr"]
+        assert client.get(f"/api/acronis/links/company/{cid}", headers=r).json()["tenant_uuid"] == "btest-pa-linked"
+        for path in ("/customers/btest-pa-linked", "/devices?customer=btest-pa-linked", "/archives?customer=btest-pa-linked",
+                     "/alerts?customer=btest-pa-linked", "/trends?customer=btest-pa-linked", "/devices/btest-pa-linked-dev"):
+            assert client.get("/api/acronis" + path, headers=r).status_code == 200, path
+        for path in ("/customers/btest-pa-other", "/devices?customer=btest-pa-other", "/devices", "/alerts", "/archives",
+                     "/devices/btest-pa-other-dev", "/overview", "/links"):
+            assert client.get("/api/acronis" + path, headers=r).status_code == 403, path
+        assert [c["uuid"] for c in client.get("/api/acronis/customers", headers=r).json() if c["uuid"].startswith("btest-pa")] == ["btest-pa-linked"]
+        assert client.put("/api/acronis/links", headers=r, json={"company_id": cid, "tenant_uuid": "btest-pa-other"}).status_code == 403
+        # write: may see every customer to choose from and link the company
+        w = t["pw"]
+        assert {"btest-pa-linked", "btest-pa-other"} <= {c["uuid"] for c in client.get("/api/acronis/customers", headers=w).json()}
+        assert client.put("/api/acronis/links", headers=w, json={"company_id": cid, "tenant_uuid": "btest-pa-other"}).status_code == 200
+        assert client.get("/api/acronis/customers/btest-pa-other", headers=w).status_code == 200      # now the linked one
+        assert client.get("/api/acronis/customers/btest-pa-linked", headers=w).status_code == 403
+    finally:
+        client.portal.call(cleanup, cid)

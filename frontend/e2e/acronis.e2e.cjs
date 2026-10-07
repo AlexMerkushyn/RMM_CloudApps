@@ -92,7 +92,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         const imports = await page.evaluate(async t => (await (await fetch('/api/acronis/billing/imports', { headers: { Authorization: `Bearer ${t}` } })).json()), TOKEN);
         const june = imports.imports.find(i => i.kind === 'usage' && i.period_day && i.period_day.startsWith('2026-06'));
         if (june) {
-            await page.getByTestId('acr-bill-config').getByRole('combobox').first().click();
+            await page.getByTestId('acr-bill-period').getByRole('combobox').click();
             await page.getByRole('option', { name: 'חודש לבחירה' }).click();
             await page.locator('input[type="month"]').fill('2026-06');
             await page.getByTestId('acr-bill-run').click();

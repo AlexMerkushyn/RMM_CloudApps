@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import encrypt_password
 from app.db.session import get_db
-from app.dependencies import check_permission, client_ip, require_superuser
+from app.dependencies import check_any_permission, check_permission, client_ip, require_superuser, user_can
 from app.models.company import Company
 from app.models.m365 import M365ConsentState, M365PushRun, M365Request, M365SyncRun, M365Tenant
 from app.models.user import User
@@ -42,6 +42,15 @@ settings_read = check_permission("m365.settings", "read")
 settings_write = check_permission("m365.settings", "write")
 push_read = check_permission("m365.priority", "read")
 push_write = check_permission("m365.priority", "write")
+# «תיק לקוח» → Microsoft 365: `portfolio.m365` opens one company's tenant only (`_scope`); write = connect / sync / disconnect it
+view_any = check_any_permission(["m365.view", "portfolio.m365"], "read")
+manage_any = check_any_permission(["m365.settings", "portfolio.m365"], "write")
+
+
+def _scope(user: User, tenant: Optional[int]) -> None:
+    """Without m365.view (only portfolio.m365) the data of one tenant (= one company) only, never all of them."""
+    if not tenant and not user_can(user, "m365.view", "read"):
+        raise HTTPException(status_code=403, detail="אין הרשאה לנתוני כל הלקוחות ב-Microsoft 365")
 GUID = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 
 
@@ -201,7 +210,7 @@ def _queue_sync(tenant_id: int) -> bool:
 
 
 @router.post("/connect/start")
-async def connect_start(body: StartIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+async def connect_start(body: StartIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(manage_any)):
     await _company(db, body.company_id)
     row = await get_or_create(db)
     if not row.enabled or not row.client_id or not row.client_secret_enc:
@@ -217,7 +226,7 @@ async def connect_start(body: StartIn, request: Request, db: AsyncSession = Depe
 
 
 @router.post("/connect/finish")
-async def connect_finish(body: FinishIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+async def connect_finish(body: FinishIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(manage_any)):
     import re
     st = await db.get(M365ConsentState, body.state)
     if not st or st.user_id != user.id or st.created_at < datetime.now(timezone.utc) - timedelta(minutes=30):
@@ -252,7 +261,7 @@ async def connect_finish(body: FinishIn, request: Request, db: AsyncSession = De
 
 
 @router.post("/connect/own")
-async def connect_own(body: OwnIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+async def connect_own(body: OwnIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(manage_any)):
     import re
     company = await _company(db, body.company_id)
     tid, cid = body.tenant_id.strip(), body.client_id.strip()
@@ -348,7 +357,7 @@ async def tenants(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
 
 
 @router.get("/tenants/by-company/{company_id}")
-async def tenant_by_company(company_id: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def tenant_by_company(company_id: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
     company = await _company(db, company_id)
     t = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
     from app.services import portfolio_home as ph
@@ -357,14 +366,14 @@ async def tenant_by_company(company_id: UUID, db: AsyncSession = Depends(get_db)
 
 
 @router.get("/tenants/{tid}/runs")
-async def tenant_runs(tid: int, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def tenant_runs(tid: int, db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
     rows = (await db.execute(select(M365SyncRun).where(M365SyncRun.tenant_ref == tid).order_by(desc(M365SyncRun.id)).limit(30))).scalars().all()
     return [{"id": r.id, "trigger": r.trigger, "started_at": _iso(r.started_at), "finished_at": _iso(r.finished_at), "status": r.status,
              "counts": r.counts, "notes": r.notes, "error": r.error} for r in rows]
 
 
 @router.post("/tenants/{tid}/sync")
-async def tenant_sync(tid: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+async def tenant_sync(tid: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(manage_any)):
     t = await _tenant(db, tid)
     if t.mode == "demo":
         rec = await _run_sync(db, t, "manual")
@@ -395,7 +404,7 @@ async def tenant_options(tid: int, body: TenantOptionsIn, db: AsyncSession = Dep
 
 
 @router.delete("/tenants/{tid}")
-async def tenant_delete(tid: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+async def tenant_delete(tid: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(manage_any)):
     """Unlinks the tenant and drops its local copy. Nothing changes in Microsoft 365 (the customer removes the app
     under Enterprise applications); the company's employees stay."""
     t = await _tenant(db, tid)
@@ -454,13 +463,15 @@ async def overview(db: AsyncSession = Depends(get_db), _u: User = Depends(view))
 
 
 @router.get("/users")
-async def users(tenant: Optional[int] = None, include_deleted: bool = False, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def users(tenant: Optional[int] = None, include_deleted: bool = False, db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    _scope(user, tenant)
     data = await rp.load(db, tenant)
     return [rp.user_row(u, data) for u in data["users"] if include_deleted or u.deleted_at is None]
 
 
 @router.get("/licenses")
-async def licenses(tenant: Optional[int] = None, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def licenses(tenant: Optional[int] = None, db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    _scope(user, tenant)
     data = await rp.load(db, tenant)
     now = datetime.now(timezone.utc)
     subs_by = {}
@@ -487,7 +498,8 @@ async def licenses(tenant: Optional[int] = None, db: AsyncSession = Depends(get_
 
 
 @router.get("/security")
-async def security(tenant: Optional[int] = None, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def security(tenant: Optional[int] = None, db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    _scope(user, tenant)
     data = await rp.load(db, tenant)
     out = []
     for t in data["tenants"].values():
@@ -502,12 +514,13 @@ async def security(tenant: Optional[int] = None, db: AsyncSession = Depends(get_
 # ---------- reports ----------
 
 @router.get("/reports")
-async def reports_catalog(_u: User = Depends(view)):
+async def reports_catalog(_u: User = Depends(view_any)):
     return [{"key": k, "title": v["title"], "group": v["group"], "description": v["description"], "columns": v["columns"]} for k, v in rp.REPORTS.items()]
 
 
 @router.get("/reports/{key}")
-async def report(key: str, tenant: Optional[int] = None, db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def report(key: str, tenant: Optional[int] = None, db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    _scope(user, tenant)
     if key not in rp.REPORTS:
         raise HTTPException(status_code=404, detail="דוח לא מוכר")
     return rp.build(key, await rp.load(db, tenant))
@@ -515,7 +528,8 @@ async def report(key: str, tenant: Optional[int] = None, db: AsyncSession = Depe
 
 @router.get("/reports/{key}/export")
 async def report_export(key: str, fmt: str = Query("xlsx", pattern="^(xlsx|csv)$"), tenant: Optional[int] = None,
-                        db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+                        db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    _scope(user, tenant)
     if key not in rp.REPORTS:
         raise HTTPException(status_code=404, detail="דוח לא מוכר")
     data = await rp.load(db, tenant)
