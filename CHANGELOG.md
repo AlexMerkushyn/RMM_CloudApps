@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.13.0] - 2026-10-07
+
 ### Права на вкладки Acronis и Microsoft 365 в «תיק לקוח»
 - **Новые права в «משתמשים» → «קבוצות והרשאות» → «תיק לקוח»:** «Acronis של החברה» (`portfolio.acronis`) и «Microsoft 365 של החברה» (`portfolio.m365`), уровни אין / צפייה / עריכה — как у остальных вкладок. Вкладки и плитки на «דף הבית» показываются только по ним.
 - **Что даёт уровень:**
