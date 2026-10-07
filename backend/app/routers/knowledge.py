@@ -294,6 +294,12 @@ async def create_article(
 ):
     if article.folder_id is not None:
         _check_parent(await _company_folders(db, company_id), None, article.folder_id)
+    # related articles (only of this company) are set when the object is built: assigning the relationship to a
+    # pending object afterwards lazy-loads it — MissingGreenlet / 500 (fixed 2026-10-07)
+    related = []
+    if article.related_article_ids:
+        related = list((await db.execute(select(KnowledgeArticle).filter(
+            KnowledgeArticle.id.in_(article.related_article_ids), KnowledgeArticle.company_id == company_id))).scalars().all())
     db_article = KnowledgeArticle(
         id=uuid.uuid4(),
         title=article.title,
@@ -304,18 +310,10 @@ async def create_article(
         folder_id=article.folder_id,
         company_id=company_id,
         created_at=datetime.now(timezone.utc),
-        updated_at=datetime.now(timezone.utc)
+        updated_at=datetime.now(timezone.utc),
+        related_articles=related,
     )
     db.add(db_article)
-    # Handle related articles if provided
-    if article.related_article_ids:
-        related_res = await db.execute(
-            select(KnowledgeArticle)
-            .filter(KnowledgeArticle.id.in_(article.related_article_ids))
-            .options(selectinload(KnowledgeArticle.related_articles))
-        )
-        db_article.related_articles = related_res.scalars().all()
-    
     await db.commit()
     await db.refresh(db_article, ["related_articles"])
     db_article.attachments_count = 0

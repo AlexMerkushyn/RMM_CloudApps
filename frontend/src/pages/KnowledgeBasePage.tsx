@@ -40,6 +40,7 @@ import { SmartArticleRenderer } from '../components/SmartArticleRenderer';
 import { ArticleTableOfContents } from '../components/ArticleTableOfContents';
 import { ArticleAttachments } from '../components/ArticleAttachments';
 import { ArticleDiagrams, DiagramPicker } from '../components/ArticleDiagrams';
+import { ArticleDraftExtras } from '../components/ArticleDraftExtras';
 import { useSettings } from '../contexts/SettingsContext';
 import { diagramHref, DIAGRAM_HREF_RE, type DiagramListItem } from '../types/diagram';
 import { RichTextEditor, type RichTextEditorHandle } from '../components/RichTextEditor/RichTextEditor';
@@ -60,6 +61,9 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
     const { isModuleEnabled } = useSettings();
     // Links to company diagrams inside the article text (toolbar button "קישור לדיאגרמה")
     const canLinkDiagrams = isModuleEnabled('diagram') && checkPermission(user, 'portfolio.diagram', 'read');
+    // files / diagrams chosen while a new article is written — uploaded / linked right after it is created
+    const [draftFiles, setDraftFiles] = useState<File[]>([]);
+    const [draftDiagrams, setDraftDiagrams] = useState<DiagramListItem[]>([]);
     const [diagramLinkOpen, setDiagramLinkOpen] = useState(false);
     const [diagramLinkTarget, setDiagramLinkTarget] = useState<DiagramListItem | null>(null);
     const [diagramLinkText, setDiagramLinkText] = useState('');
@@ -366,6 +370,8 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
 
     const handleCreateNew = (folderId: string | null = null) => {
         setSelectedArticle(null);
+        setDraftFiles([]);
+        setDraftDiagrams([]);
         setEditTitle('');
         setEditContent('');
         setEditTags([]);
@@ -418,12 +424,27 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                 setArticles(prev => [...prev, created]);
                 setSelectedArticle(created);
                 enqueueSnackbar("מאמר נוצר", { variant: 'success' });
+                // what was chosen before the article existed
+                const failed: string[] = [];
+                for (const f of draftFiles) {
+                    try { await api.uploadAttachment(created.id, f); } catch (e) { failed.push(`${f.name}: ${apiError(e, 'ההעלאה נכשלה')}`); }
+                }
+                for (const d of draftDiagrams) {
+                    try { await api.linkDiagramArticle(d.id, created.id); } catch { failed.push(`${d.name}: הקישור נכשל`); }
+                }
+                if (draftFiles.length || draftDiagrams.length) {
+                    if (failed.length) enqueueSnackbar(`לא הכול צורף: ${failed.join(' · ')}`, { variant: 'warning', autoHideDuration: 10000 });
+                    else enqueueSnackbar(`צורפו ${draftFiles.length} קבצים ו-${draftDiagrams.length} דיאגרמות`, { variant: 'success' });
+                    if (draftFiles.length) setArticles(prev => prev.map(a => a.id === created.id ? { ...a, attachments_count: draftFiles.length - failed.filter(x => draftFiles.some(f => x.startsWith(f.name))).length } : a));
+                }
+                setDraftFiles([]);
+                setDraftDiagrams([]);
             }
             setIsEditing(false);
             setChangeSummary('');
         } catch (e) {
             console.error("jn: error saving", e);
-            enqueueSnackbar("שגיאה בשמירה", { variant: 'error' });
+            enqueueSnackbar(apiError(e, "שגיאה בשמירה"), { variant: 'error' });
         }
     };
 
@@ -785,7 +806,11 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                 compact={isMobile}
                             />
 
-                                {/* Article Attachments - Only show for existing articles */}
+                                {/* A new article: files / diagrams are kept until it is saved */}
+                                {!selectedArticle && company && (
+                                    <ArticleDraftExtras companyId={company.id} files={draftFiles} onFiles={setDraftFiles}
+                                        diagrams={draftDiagrams} onDiagrams={setDraftDiagrams} canDiagrams={canLinkDiagrams} />
+                                )}
                                 {selectedArticle && (
                                     <Box sx={{ mt: 3 }}>
                                         <ArticleAttachments articleId={selectedArticle.id} readOnly={!canEdit} />

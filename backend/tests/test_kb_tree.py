@@ -148,3 +148,15 @@ def test_folder_color(ctx):
     assert client.put(f"/api/companies/{a}/folders/{f}", headers=h, json={"color": "violet"}).json()["color"] == "violet"
     assert client.put(f"/api/companies/{a}/folders/{f}", headers=h, json={"color": "#ff0000"}).status_code == 422
     assert _tree(client, h, a)[0][f]["color"] == "violet"
+
+
+def test_create_article_with_related(ctx):
+    """Creating an article with related ones (500 MissingGreenlet before 2026-10-07); a related article of another
+    company is ignored."""
+    client, a, b, h = ctx
+    r1 = _article(client, h, a, "rel one")
+    other = _article(client, h, b, "rel other company")
+    r = client.post(f"/api/companies/{a}/articles", headers=h, json={"title": "with related", "content": "<p>x</p>",
+                                                                    "related_article_ids": [r1, other]})
+    assert r.status_code == 200, r.text
+    assert [x["id"] for x in r.json()["related_articles"]] == [r1]

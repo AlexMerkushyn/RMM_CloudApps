@@ -298,6 +298,8 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 
 ### 5.4 База знаний компании (KB): `knowledge.py`, `article_attachments.py`
 - Таблицы: `knowledge_articles` (HTML content, tags, is_pinned, order, `search_vector` поддерживается триггером), `kb_folders` (дерево), `kb_article_relations` (связанные статьи), `article_versions`, `article_attachments`.
+- **Создание статьи** (`POST /companies/{id}/articles`). Связанные статьи — только этой компании — передаются в конструктор объекта. До 2026-10-07 их присваивали уже добавленной статье, это вызывало ленивую загрузку: `MissingGreenlet`, ответ 500 при создании статьи со связанными. Тест — `tests/test_kb_tree.py::test_create_article_with_related`.
+- **Файлы и диаграммы при создании** (`components/ArticleDraftExtras.tsx`, с 2026-10-07). В новой статье файлы (до 600 МБ каждый) и диаграммы компании выбираются до первого сохранения. Сразу после создания статьи `KnowledgeBasePage.handleSave` загружает файлы (`POST /articles/{id}/attachments`) и привязывает диаграммы (`POST /infra-diagrams/{id}/articles`). Что не удалось, перечисляется в сообщении. e2e — `e2e/kb-create.e2e.cjs`.
 - Защита: perm(`portfolio.kb`).
 - Функции:
   - дерево папок и статей: `GET /companies/{id}/kb`; `PUT /companies/{id}/kb/reorder` меняет порядок, родителя и закрепление без создания версий статьи;
