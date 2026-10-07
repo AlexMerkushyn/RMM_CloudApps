@@ -351,6 +351,9 @@ def test_pause_and_resume_scanning(ctx, fake_redis, monkeypatch):
     assert client.portal.call(mail2priority_tasks._pass, True) == "paused"
     assert client.portal.call(mail2priority_tasks._pass, False) == "paused"
     assert client.get("/api/mail2priority/worker/status", headers=h["reader"]).json()["scanning_enabled"] is False
+    # paused: no stale «next run» — the panel re-asked for it in a loop and froze the portal (2026-10-07)
+    sched = client.get("/api/mail2priority/worker/schedule", headers=h["reader"]).json()
+    assert sched["paused"] is True and sched["next_run_at"] is None
 
     r = client.post("/api/mail2priority/worker/resume", headers=h["admin"])
     assert r.json()["scanning_enabled"] is True and r.json()["scanning_paused_by"] is None

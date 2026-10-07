@@ -82,7 +82,9 @@ const M2pDashboard: React.FC<Props> = ({ canWrite, onModeChange }) => {
     const [offline, setOffline] = useState(false);
     const [nextRunAt, setNextRunAt] = useState<Date | null>(null);
     const [interval, setIntervalSec] = useState<number | null>(null);
-    const [, setNow] = useState(Date.now());
+    const [now, setNow] = useState(Date.now());
+    const [schedPaused, setSchedPaused] = useState(false);
+    const alive = useRef(true);
     const [rows, setRows] = useState<M2pEmail[] | null>(null);
     const [rowsError, setRowsError] = useState('');
     const [filter, setFilter] = useState<Filter>('all');
@@ -114,6 +116,7 @@ const M2pDashboard: React.FC<Props> = ({ canWrite, onModeChange }) => {
             const s = await api.m2pWorkerSchedule();
             setNextRunAt(s.next_run_at ? new Date(s.next_run_at) : null);
             setIntervalSec(s.interval_seconds);
+            setSchedPaused(!!s.paused);
         } catch {
             setNextRunAt(null);
         }
@@ -147,6 +150,7 @@ const M2pDashboard: React.FC<Props> = ({ canWrite, onModeChange }) => {
 
     function schedule(ms: number) {
         window.clearTimeout(statusTimer.current);
+        if (!alive.current) return;         // a status answer that arrives after leaving the page starts no new loop
         statusTimer.current = window.setTimeout(function tick() {
             if (document.hidden) statusTimer.current = window.setTimeout(tick, ms);
             else refreshStatus();
@@ -154,6 +158,7 @@ const M2pDashboard: React.FC<Props> = ({ canWrite, onModeChange }) => {
     }
 
     useEffect(() => {
+        alive.current = true;
         refreshStatus();
         refreshSchedule();
         loadEmails();
@@ -163,6 +168,7 @@ const M2pDashboard: React.FC<Props> = ({ canWrite, onModeChange }) => {
         const onVisible = () => { if (!document.hidden) { refreshStatus(); loadEmails(); refreshSchedule(); } };
         document.addEventListener('visibilitychange', onVisible);
         return () => {
+            alive.current = false;
             window.clearTimeout(statusTimer.current);
             window.clearInterval(clock);
             window.clearInterval(journal);
@@ -173,14 +179,20 @@ const M2pDashboard: React.FC<Props> = ({ canWrite, onModeChange }) => {
 
     // Next run countdown; a job that should already have started → fetch the new time
     const nextRunText = (() => {
-        if (!nextRunAt) return '—';
+        if (!nextRunAt) return schedPaused ? 'מושהה' : '—';
         const sec = Math.round((nextRunAt.getTime() - Date.now()) / 1000);
         if (sec <= 0) return 'עכשיו';
         return `בעוד ${sec} שנ׳`;
     })();
+    // at most once per 30 s: a time that stays in the past (paused scanning, beat down) must not turn this into a
+    // request loop — it sent ~45 requests a second and froze the portal (2026-10-07)
+    const lastStaleAsk = useRef(0);
     useEffect(() => {
-        if (nextRunAt && (nextRunAt.getTime() - Date.now()) / 1000 < -3) refreshSchedule();
-    });
+        if (nextRunAt && (nextRunAt.getTime() - now) / 1000 < -3 && now - lastStaleAsk.current > 30000) {
+            lastStaleAsk.current = now;
+            refreshSchedule();
+        }
+    }, [nextRunAt, now, refreshSchedule]);
 
     const closeLog = () => {
         setLogOpen(false);

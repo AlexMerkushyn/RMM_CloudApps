@@ -53,6 +53,8 @@ export interface M2pWorkerStatus {
 export interface M2pSchedule {
     interval_seconds: number | null;
     next_run_at: string | null;
+    /** scanning paused: no next run */
+    paused?: boolean;
 }
 
 export interface M2pCandidate {

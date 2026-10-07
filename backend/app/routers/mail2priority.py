@@ -368,8 +368,11 @@ async def reset_stats(_user=Depends(journal_write)):
 async def worker_schedule(db: AsyncSession = Depends(get_db), _user=Depends(journal_read)):
     next_run, interval = await asyncio.to_thread(state.get_schedule)
     s = await get_settings(db)
+    # paused scanning: beat does not advance the plan — no «next run» (a stale time made the panel re-ask
+    # endlessly, 2026-10-07); `paused` lets the panel say so
+    paused = bool(s and not s.scanning_enabled)
     return {"interval_seconds": (s.poll_interval_seconds if s else None) or interval,
-            "next_run_at": next_run.isoformat() if next_run and s else None}
+            "next_run_at": next_run.isoformat() if next_run and s and not paused else None, "paused": paused}
 
 
 @router.get("/health")
