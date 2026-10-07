@@ -58,7 +58,7 @@ export interface EmpImportResult {
 import type {
     M2pCheck, M2pCustomer, M2pEmail, M2pHealth, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
 } from '../types/mail2priority';
-import type { AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
+import type { AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 
 // Interfaces
@@ -1012,6 +1012,31 @@ export const api = {
     acrBillSkus: () => client.get<AcrSkuRow[]>('/acronis/billing/skus').then(r => r.data),
     acrBillSkuNote: (sku: string, note: string) => client.put(`/acronis/billing/skus/${encodeURIComponent(sku)}`, { note }).then(r => r.data),
     acrBillInvoice: (id: number) => client.get<AcrInvoiceView>(`/acronis/billing/invoice/${id}`).then(r => r.data),
+    acrTariffs: () => client.get<{ tariffs: AcrTariff[]; defaults: AcrTariffSettings }>('/acronis/billing/tariffs').then(r => r.data),
+    acrTariffSave: (body: { name: string; settings: AcrTariffSettings; is_default: boolean }, id?: number) =>
+        (id ? client.put<AcrTariff>(`/acronis/billing/tariffs/${id}`, body) : client.post<AcrTariff>('/acronis/billing/tariffs', body)).then(r => r.data),
+    acrTariffDelete: (id: number) => client.delete(`/acronis/billing/tariffs/${id}`).then(r => r.data),
+    acrPlans: (from: string, to: string) => client.get<AcrPlanRow[]>('/acronis/billing/plans', { params: { from, to } }).then(r => r.data),
+    acrPlanSave: (body: { tenant_path: string; tenant_name: string; tariff_id: number | null; custom: AcrTariffSettings | null; enabled: boolean; bill_to: string | null; notes: string | null }) =>
+        client.put('/acronis/billing/plans', body).then(r => r.data),
+    acrPlanDelete: (id: number) => client.delete(`/acronis/billing/plans/${id}`).then(r => r.data),
+    acrInvPreview: (from: string, to: string, tenants: string[] = [], settings?: AcrTariffSettings) =>
+        client.post<AcrInvoiceRow[]>('/acronis/billing/invoices/preview', { from, to, tenants, settings }).then(r => r.data),
+    acrInvCreate: (from: string, to: string, tenants: string[], replace: boolean) =>
+        client.post<{ made: number; kept: number }>('/acronis/billing/invoices', { from, to, tenants, replace }).then(r => r.data),
+    acrInvoices: (from?: string, to?: string) => client.get<AcrInvoiceRow[]>('/acronis/billing/invoices', { params: from && to ? { from, to } : {} }).then(r => r.data),
+    acrInvSave: (id: number, body: Partial<{ status: string; notes: string; bill_to: string; lines: unknown[]; fixed: unknown[]; settings: Partial<AcrTariffSettings> }>) =>
+        client.put<AcrInvoiceRow>(`/acronis/billing/invoices/${id}`, body).then(r => r.data),
+    acrInvDelete: (id: number) => client.delete(`/acronis/billing/invoices/${id}`).then(r => r.data),
+    acrInvExport: async (ids: number[], fmt: 'xlsx' | 'csv', name: string) => {
+        const r = await client.get('/acronis/billing/invoices/export', { params: { ids: ids.join(','), fmt }, responseType: 'blob' });
+        const url = window.URL.createObjectURL(new Blob([r.data]));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${name}.${fmt}`;
+        a.click();
+        window.URL.revokeObjectURL(url);
+    },
 
     // Acronis Cyber Protect — read-only (routers/acronis.py, docs/acronis/)
     acrGetSettings: () => client.get<AcrSettings>('/acronis/settings').then(r => r.data),

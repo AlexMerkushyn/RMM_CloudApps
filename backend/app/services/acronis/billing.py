@@ -67,6 +67,13 @@ def metric_label(usage_name: str, edition: Optional[str], infra_name: Optional[s
     return usage_name.replace("_", " ").capitalize() if usage_name else "?"
 
 
+def storage_type(infra_name: Optional[str]) -> Optional[str]:
+    """Acronis's «Location» column: where the cloud storage is (an infra on Azure or Acronis's own); None = local."""
+    if not infra_name:
+        return None
+    return "Microsoft Azure" if "azure" in infra_name.lower() else "Acronis Cloud"
+
+
 def location_of(metric: str) -> Optional[str]:
     m = LOCATION_RE.match(metric or "")
     return m.group(1) if m else None
@@ -80,9 +87,15 @@ def combined(metric: str) -> str:
 
 # ---------- API → history ----------
 
-async def snapshot_api(db: AsyncSession, day: date) -> int:
-    """Today's usage of every tenant (from the synced acr_usages) into the history; replaces the same day."""
-    tenants = {t.uuid: t for t in (await db.execute(select(AcrTenant))).scalars().all()}
+async def snapshot_api(db: AsyncSession, day: date, conn_id: Optional[int] = None) -> int:
+    """Today's usage of one connection's tenants (from the synced acr_usages) into the history; replaces that
+    connection's rows of the same day (source_key «api:<connection>» — two accounts may have the same paths, e.g. roots
+    with the same name)."""
+    tq, uq = select(AcrTenant), select(AcrUsage)
+    if conn_id is not None:
+        tq, uq = tq.where(AcrTenant.connection_id == conn_id), uq.where(AcrUsage.connection_id == conn_id)
+    src = f"api:{conn_id}" if conn_id is not None else "api"
+    tenants = {t.uuid: t for t in (await db.execute(tq)).scalars().all()}
     infra = dict((await db.execute(select(AcrInfra.id, AcrInfra.name))).all())
 
     def partner_of(t: AcrTenant) -> Optional[str]:
@@ -94,9 +107,10 @@ async def snapshot_api(db: AsyncSession, day: date) -> int:
             cur = tenants.get(cur.parent_uuid or "")
         return None
 
-    await db.execute(delete(AcrUsageHistory).where(AcrUsageHistory.day == day, AcrUsageHistory.source_key == "api"))
+    await db.execute(delete(AcrUsageHistory).where(AcrUsageHistory.day == day, AcrUsageHistory.source_key.in_((src, "api"))))
     rows, seen = [], set()
-    for u in (await db.execute(select(AcrUsage))).scalars().all():
+    month_start = day.replace(day=1)
+    for u in (await db.execute(uq)).scalars().all():
         t = tenants.get(u.tenant_uuid)
         if not t or not u.value:
             continue
@@ -104,17 +118,21 @@ async def snapshot_api(db: AsyncSession, day: date) -> int:
         edition = EDITION.get(u.edition or "", u.edition or "")
         key = (t.uuid, label, edition)
         if key in seen:                 # the same metric twice (another offering item of it): add up
-            next(r for r in rows if (r["tenant_uuid"], r["metric"], r["edition"]) == key)["value"] += float(u.value)
+            r = next(r for r in rows if (r["tenant_uuid"], r["metric"], r["edition"]) == key)
+            r["value"] += float(u.value)
+            r["production"] += float(u.value)
             continue
         seen.add(key)
-        rows.append({"day": day, "source": "api", "source_key": "api", "tenant_uuid": t.uuid, "tenant_path": t.path or t.name,
+        rows.append({"day": day, "source": "api", "source_key": src, "tenant_uuid": t.uuid, "tenant_path": t.path or t.name,
                      "tenant_name": t.name, "tenant_kind": "root" if not t.parent_uuid or t.parent_uuid not in tenants else t.kind,
                      "partner": partner_of(t), "service": "Cyber Protection",
-                     "edition": edition, "metric": label, "location": location_of(label), "unit": u.unit, "value": float(u.value)})
+                     "edition": edition, "metric": label, "location": location_of(label), "unit": u.unit, "value": float(u.value),
+                     "storage_type": storage_type(infra.get(u.infra_id or "")), "period_begin": u.range_start.date() if u.range_start else month_start,
+                     "quota": float(u.quota) if u.quota else None, "production": float(u.value), "trial": 0.0})
     # derived Class 1 / Class 2 per tenant, location and edition (the API has no such usage names)
     totals: dict = defaultdict(float)
     class1: dict = defaultdict(float)
-    for u in (await db.execute(select(AcrUsage))).scalars().all():
+    for u in (await db.execute(uq)).scalars().all():
         if not u.value or not u.infra_id or u.tenant_uuid not in tenants:
             continue
         key = (u.tenant_uuid, u.infra_id, u.edition)
@@ -126,14 +144,15 @@ async def snapshot_api(db: AsyncSession, day: date) -> int:
         t, loc = tenants[uid], infra.get(infra_id)
         if not loc:
             continue
-        base = {"day": day, "source": "api", "source_key": "api", "tenant_uuid": uid, "tenant_path": t.path or t.name, "tenant_name": t.name,
+        base = {"day": day, "source": "api", "source_key": src, "tenant_uuid": uid, "tenant_path": t.path or t.name, "tenant_name": t.name,
                 "tenant_kind": "root" if not t.parent_uuid or t.parent_uuid not in tenants else t.kind, "partner": partner_of(t),
-                "service": "Cyber Protection", "edition": EDITION.get(ed or "", ed or ""), "location": loc, "unit": "bytes"}
+                "service": "Cyber Protection", "edition": EDITION.get(ed or "", ed or ""), "location": loc, "unit": "bytes",
+                "storage_type": storage_type(loc), "period_begin": month_start, "quota": None, "trial": 0.0}
         c1 = class1.get((uid, infra_id, ed), 0.0)
         for label, v in ((f"Cloud Storage ({loc}) used - Class 1", c1), (f"Cloud Storage ({loc}) used - Class 2", max(0.0, total - c1))):
             if v and (uid, label, base["edition"]) not in seen:
                 seen.add((uid, label, base["edition"]))
-                rows.append({**base, "metric": label, "value": v})
+                rows.append({**base, "metric": label, "value": v, "production": v})
     for i in range(0, len(rows), 1000):
         await db.execute(AcrUsageHistory.__table__.insert(), rows[i:i + 1000])
     await relink_csv(db)
@@ -184,6 +203,14 @@ async def relink_csv(db: AsyncSession) -> int:
 
 # ---------- Acronis «Current usage» CSV → history ----------
 
+def _num(v) -> Optional[float]:
+    """A number of the report, None for «Unlimited» / «N/A» / empty."""
+    try:
+        return float(str(v).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
 def parse_usage_csv(data: bytes) -> dict:
     text = data.decode("utf-8-sig", errors="replace")
     lines = text.splitlines()
@@ -205,6 +232,7 @@ def parse_usage_csv(data: bytes) -> dict:
         day = date.fromisoformat(day_text[:10])
     except ValueError:
         raise BillingFileError("לא נמצא תאריך הדוח («Valid for» / «Reporting period») בראש הקובץ")
+    period_start = _d(period.split(" - ")[0].strip()) if " - " in period else None
     out = []
     for r in reader:
         path = (r.get("Tenant name") or "").strip()
@@ -215,20 +243,28 @@ def parse_usage_csv(data: bytes) -> dict:
             continue                     # «Enabled», «N/A» — features, not quantities
         parts = [p for p in path.split("/") if p]
         unit = (r.get("Metric unit") or "").strip()
+        k = GB if unit == "GB" else 1
         metric = (r.get("Metric name") or "").strip()
         kind = (r.get("Type") or "").strip().lower() or None
         out.append({"tenant_path": path, "tenant_name": parts[-1] if parts else path, "tenant_kind": kind,
                     "partner": (parts[-1] if kind == "partner" else parts[-2] if len(parts) > 1 else None) if parts else None,
                     "service": (r.get("Service name") or "").strip() or None,
                     "edition": (r.get("Edition") or "").strip(), "metric": metric, "location": location_of(metric),
-                    "unit": "bytes" if unit == "GB" else (unit.lower() or "quantity"), "value": value * GB if unit == "GB" else value,
-                    "sku": (r.get("SKU") or "").strip()[:40] or None})
+                    "unit": "bytes" if unit == "GB" else (unit.lower() or "quantity"), "value": value * k,
+                    "sku": (r.get("SKU") or "").strip()[:40] or None,
+                    "storage_type": (r.get("Location") or "").strip()[:60] or None,
+                    "period_begin": _d((r.get("Beginning of the billing period") or "").strip()) or period_start,
+                    "quota": (q * k if (q := _num(r.get("Quota"))) is not None else None),
+                    "production": (p * k if (p := _num(r.get("Production usage"))) is not None else value * k),
+                    "trial": (t * k if (t := _num(r.get("Trial usage"))) is not None else 0.0)})
     return {"account": meta.get("Tenant name"), "day": day, "rows": out}
 
 
-async def import_usage_csv(db: AsyncSession, filename: str, data: bytes, user: str, account: Optional[str] = None) -> AcrBillingImport:
+async def import_usage_csv(db: AsyncSession, filename: str, data: bytes, user: str, account: Optional[str] = None,
+                           replaces: Optional[str] = None) -> AcrBillingImport:
     """`account` (the connection's name for reports fetched from Acronis) is what a later file of the same day replaces —
-    two accounts may have the same name."""
+    two accounts may have the same name; `replaces` — a LIKE pattern of earlier accounts it replaces too (the connection
+    id, so renaming a connection does not leave its old file beside the new one)."""
     parsed = parse_usage_csv(data)
     if account:
         parsed["account"] = account
@@ -240,11 +276,16 @@ async def import_usage_csv(db: AsyncSession, filename: str, data: bytes, user: s
         if len(parts) == 1 and parts[0].strip().lower() in own:
             r["tenant_kind"] = "root"
     for r in parsed["rows"]:
-        r.setdefault("sku", None)
+        for f in ("sku", "storage_type", "period_begin", "quota", "production", "trial"):
+            r.setdefault(f, None)
     if not parsed["rows"]:
         raise BillingFileError("לא נמצאו שורות שימוש בקובץ")
     # the same account and day again → the new file replaces the old one
-    for old in (await db.execute(select(AcrBillingImport).where(AcrBillingImport.kind == "usage", AcrBillingImport.account == parsed["account"],
+    from sqlalchemy import or_
+    same = AcrBillingImport.account == parsed["account"]
+    if replaces:
+        same = or_(same, AcrBillingImport.account.like(replaces))
+    for old in (await db.execute(select(AcrBillingImport).where(AcrBillingImport.kind == "usage", same,
                                                                AcrBillingImport.period_day == parsed["day"]))).scalars().all():
         await db.execute(delete(AcrUsageHistory).where(AcrUsageHistory.source_key == f"csv:{old.id}"))
         await db.delete(old)
@@ -256,7 +297,8 @@ async def import_usage_csv(db: AsyncSession, filename: str, data: bytes, user: s
     for r in parsed["rows"]:
         key = (r["tenant_path"], r["metric"], r["edition"])
         if key in merged:
-            merged[key]["value"] += r["value"]
+            for f in ("value", "production", "trial"):
+                merged[key][f] = (merged[key].get(f) or 0.0) + (r.get(f) or 0.0)
         else:
             merged[key] = {**r, "day": parsed["day"], "source": "csv", "source_key": f"csv:{imp.id}"}
     vals = list(merged.values())
@@ -407,14 +449,27 @@ async def report(db: AsyncSession, cfg: dict) -> dict:
     # the same tenant / metric / day from two sources (e.g. an uploaded CSV and a report fetched from Acronis): one value — the latest
     rows = list({(r.tenant_path, r.metric, r.edition, r.day): r for r in rows}.values())
 
-    # per tenant / metric: the value of each day (locations added up per day when combined)
+    # per tenant / metric: the value of each day (locations added up per day when combined), and the other report columns
     series: dict = defaultdict(lambda: defaultdict(float))
+    prod: dict = defaultdict(lambda: defaultdict(float))
+    trial: dict = defaultdict(lambda: defaultdict(float))
+    quota: dict = defaultdict(dict)                    # key → day → quota (None = unlimited somewhere)
+    stype: dict = defaultdict(lambda: defaultdict(set))
+    begin: dict = defaultdict(dict)
     info: dict = {}
     units: dict = {}
     for r in rows:
         col = combined(r.metric) if c["combine_locations"] else r.metric
         key = (r.tenant_path, col, r.edition)
         series[key][r.day] += r.value
+        prod[key][r.day] += r.production if r.production is not None else r.value
+        trial[key][r.day] += r.trial or 0.0
+        q = quota[key]
+        q[r.day] = None if (r.quota is None or (r.day in q and q[r.day] is None)) else (q.get(r.day) or 0.0) + r.quota
+        if r.storage_type:
+            stype[key][r.day].add(r.storage_type)
+        if r.period_begin:
+            begin[key][r.day] = r.period_begin
         info[r.tenant_path] = {"tenant": r.tenant_name, "path": r.tenant_path, "kind": r.tenant_kind, "partner": r.partner}
         units[col] = r.unit
 
@@ -427,19 +482,40 @@ async def report(db: AsyncSession, cfg: dict) -> dict:
             return sum(days.values()) / len(days), len(days)
         return days[max(days)], len(days)
 
+    def extras(key, unit) -> dict:
+        """Acronis's report columns of one tenant / metric: production / trial by the period rule, the rest of the last day."""
+        last = max(series[key])
+        q = quota[key].get(last)
+        return {"storage_type": ", ".join(sorted(stype[key].get(last) or [])) or None,
+                "period_begin": begin[key][last].isoformat() if last in begin[key] else None,
+                "quota": value_out(q, unit) if q is not None else None,
+                "production": value_out(calc(prod[key])[0], unit), "trial": value_out(calc(trial[key])[0], unit)}
+
     values: dict = defaultdict(lambda: defaultdict(float))
+    extra: dict = defaultdict(dict)
     detail = []
-    for (path, col, edition), days in series.items():
+    for key, days in series.items():
+        path, col, edition = key
         v, n = calc(days)
         values[path][col] += v            # editions of the same metric add up in the pivot
+        x = extras(key, units[col])
+        if col in extra[path]:            # another edition of it
+            e = extra[path][col]
+            for f in ("production", "trial"):
+                e[f] = round(e[f] + x[f], 2)
+            e["quota"] = None if e["quota"] is None or x["quota"] is None else round(e["quota"] + x["quota"], 2)
+            e["storage_type"] = ", ".join(sorted({*(e["storage_type"] or "").split(", "), *(x["storage_type"] or "").split(", ")} - {""})) or None
+        else:
+            extra[path][col] = dict(x)
         detail.append({**info[path], "metric": col, "edition": edition, "location": location_of(col), "unit": "GB" if units[col] == "bytes" else units[col],
-                       "value": value_out(v, units[col]), "days": n, "first_day": min(days).isoformat(), "last_day": max(days).isoformat()})
+                       "value": value_out(v, units[col]), "days": n, "first_day": min(days).isoformat(), "last_day": max(days).isoformat(), **x})
     present = {col for (_, col, _) in series}
     wanted = [combined(m) if c["combine_locations"] else m for m in metrics]     # the order the user chose
     columns = [col for col in dict.fromkeys(wanted) if col in present]
     out_rows = []
     for path, vals in values.items():
-        row = {**info[path], "values": {col: value_out(vals.get(col, 0.0), units.get(col)) for col in columns}}
+        row = {**info[path], "values": {col: value_out(vals.get(col, 0.0), units.get(col)) for col in columns},
+               "extra": {col: extra[path][col] for col in columns if col in extra[path]}}
         gb_cols = [col for col in columns if units.get(col) == "bytes"]
         row["total_gb"] = round(sum(row["values"][col] for col in gb_cols), 2) if gb_cols else None
         if c["hide_zero"] and not any(row["values"].values()):
@@ -450,10 +526,39 @@ async def report(db: AsyncSession, cfg: dict) -> dict:
         detail = [d for d in detail if d["value"]]
     detail.sort(key=lambda d: (d["kind"] != "partner", d["path"], d["metric"]))
     totals = {col: round(sum(r["values"][col] for r in out_rows), 2) for col in columns}
+    c["extra_columns"] = [k for k in EXTRA_COLUMNS if k in (c.get("extra_columns") or [])]
     return {"config": {**c, "from": start.isoformat(), "to": end.isoformat(), "metrics": metrics},
             "columns": [{"metric": col, "unit": "GB" if units.get(col) == "bytes" else (units.get(col) or ""), "location": location_of(col)} for col in columns],
             "rows": out_rows, "detail": detail, "totals": totals,
             "grand_total_gb": round(sum(r["total_gb"] or 0 for r in out_rows), 2), "available": avail}
+
+
+# the other columns of Acronis's «Current usage» report that can be added (in this order); «Total usage» is the value
+EXTRA_COLUMNS = {"storage_type": "Location", "unit": "Metric unit", "period_begin": "Beginning of the billing period",
+                 "quota": "Quota", "production": "Production usage", "trial": "Trial usage", "total": "Total usage"}
+PIVOT_EXTRAS = ("storage_type", "period_begin", "quota", "production", "trial")      # per metric, beside its value
+
+
+def _cell(d: dict, k: str, unit: str = ""):
+    if k == "unit":
+        return unit
+    v = d.get(k)
+    return "Unlimited" if k == "quota" and v is None else v
+
+
+def _detail_columns(c: dict) -> tuple[list, list]:
+    """«Row per metric»: like Acronis's report when its columns are chosen (Location … Total usage), else the short form."""
+    ex = c.get("extra_columns") or []
+    keys = ["tenant", "kind", "partner", "metric", "edition", "location"] + [k for k in EXTRA_COLUMNS if k in ex and k != "total"]
+    keys += ["value"] + (["unit"] if "unit" not in ex else []) + ["days", "first_day", "last_day"]
+    names = {"tenant": "שם", "kind": "סוג", "partner": "שותף", "metric": "מדד", "edition": "Edition", "location": "מיקום אחסון",
+             "value": "Total usage" if ex else "ערך", "unit": "יחידה" if "unit" not in ex else "Metric unit", "days": "ימים", "first_day": "מיום", "last_day": "עד יום",
+             **{k: v for k, v in EXTRA_COLUMNS.items() if k not in ("total", "unit")}}
+    return [names[k] for k in keys], keys
+
+
+def _detail_line(d: dict, keys: list) -> list:
+    return [_cell(d, k, d["unit"]) if k in EXTRA_COLUMNS else d.get(k) for k in keys]
 
 
 def to_xlsx(rep: dict, title: str) -> bytes:
@@ -471,25 +576,36 @@ def to_xlsx(rep: dict, title: str) -> bytes:
     ws.append([f"תקופה: {c['from']} – {c['to']} · חישוב: {calc} · נפחים ב-GB · הופק {datetime.now().strftime('%d/%m/%Y %H:%M')}"])
     ws.append([])
     if c["layout"] == "pivot":
-        head = ["שם", "סוג", "שותף"] + [f"{col['metric']} ({col['unit']})" if col["unit"] else col["metric"] for col in rep["columns"]]
+        px = [k for k in c.get("extra_columns") or [] if k in PIVOT_EXTRAS]
+        head = ["שם", "סוג", "שותף"]
+        for col in rep["columns"]:
+            head.append(f"{col['metric']} ({col['unit']})" if col["unit"] else col["metric"])
+            head += [f"{col['metric']} · {EXTRA_COLUMNS[k]}" for k in px]
         if c.get("total_column"):
             head.append('סה"כ GB')
         ws.append(head)
         hdr = ws.max_row
         for r in rep["rows"]:
-            line = [r["tenant"], r["kind"], r["partner"]] + [r["values"][col["metric"]] for col in rep["columns"]]
+            line = [r["tenant"], r["kind"], r["partner"]]
+            for col in rep["columns"]:
+                line.append(r["values"][col["metric"]])
+                line += [_cell(r["extra"].get(col["metric"]) or {}, k) for k in px]
             if c.get("total_column"):
                 line.append(r["total_gb"])
             ws.append(line)
-        tot = ['סה"כ', "", ""] + [rep["totals"][col["metric"]] for col in rep["columns"]] + ([rep["grand_total_gb"]] if c.get("total_column") else [])
+        tot = ['סה"כ', "", ""]
+        for col in rep["columns"]:
+            tot += [rep["totals"][col["metric"]]] + [""] * len(px)
+        tot += [rep["grand_total_gb"]] if c.get("total_column") else []
         ws.append(tot)
         for cell in ws[ws.max_row]:
             cell.font = Font(bold=True)
     else:
-        ws.append(["שם", "סוג", "שותף", "מדד", "Edition", "מיקום", "יחידה", "ערך", "ימים", "מיום", "עד יום"])
+        head, keys = _detail_columns(c)
+        ws.append(head)
         hdr = ws.max_row
         for d in rep["detail"]:
-            ws.append([d["tenant"], d["kind"], d["partner"], d["metric"], d["edition"], d["location"], d["unit"], d["value"], d["days"], d["first_day"], d["last_day"]])
+            ws.append(_detail_line(d, keys))
     for cell in ws[hdr]:
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="1F4E79")
@@ -507,13 +623,21 @@ def to_csv(rep: dict) -> bytes:
     w = csv.writer(buf)
     c = rep["config"]
     if c["layout"] == "pivot":
-        w.writerow(["Name", "Type", "Partner"] + [f"{col['metric']} ({col['unit']})" for col in rep["columns"]] + (["Total GB"] if c.get("total_column") else []))
+        px = [k for k in c.get("extra_columns") or [] if k in PIVOT_EXTRAS]
+        head = ["Name", "Type", "Partner"]
+        for col in rep["columns"]:
+            head += [f"{col['metric']} ({col['unit']})"] + [f"{col['metric']} · {EXTRA_COLUMNS[k]}" for k in px]
+        w.writerow(head + (["Total GB"] if c.get("total_column") else []))
         for r in rep["rows"]:
-            w.writerow([r["tenant"], r["kind"], r["partner"]] + [r["values"][col["metric"]] for col in rep["columns"]] + ([r["total_gb"]] if c.get("total_column") else []))
+            line = [r["tenant"], r["kind"], r["partner"]]
+            for col in rep["columns"]:
+                line += [r["values"][col["metric"]]] + [_cell(r["extra"].get(col["metric"]) or {}, k) for k in px]
+            w.writerow(line + ([r["total_gb"]] if c.get("total_column") else []))
     else:
-        w.writerow(["Name", "Type", "Partner", "Metric", "Edition", "Location", "Unit", "Value", "Days", "From", "To"])
+        head, keys = _detail_columns(c)
+        w.writerow(head)
         for d in rep["detail"]:
-            w.writerow([d["tenant"], d["kind"], d["partner"], d["metric"], d["edition"], d["location"], d["unit"], d["value"], d["days"], d["first_day"], d["last_day"]])
+            w.writerow(_detail_line(d, keys))
     return ("﻿" + buf.getvalue()).encode("utf-8")
 
 
@@ -569,7 +693,7 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
             raise AcronisError("הדוח עוד לא מוכן ב-Acronis — נסו שוב מאוחר יותר")
         data = await client.get_bytes(f"/api/2/reports/{job.report_id}/stored/{stored['id']}")
         imp = await import_usage_csv(db, f"Acronis · {conn.name} · {job.period_start:%Y-%m}.csv", data, job.requested_by or "system",
-                                     account=f"{conn.name} (#{conn.id})")
+                                     account=f"{conn.name} (#{conn.id})", replaces=f"% (#{conn.id})")
         job = await db.get(AcrRemoteReport, job_id)
         job.status, job.import_id, job.rows, job.error = "imported", imp.id, imp.rows, None
     except (AcronisError, BillingFileError) as e:

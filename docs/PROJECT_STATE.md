@@ -818,7 +818,15 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - отчёт за любой период: последний день / максимум / среднее, партнёры или клиенты, выбор метрик, ГБ, Excel;
   - счета Acronis (xlsx) → каталог SKU и себестоимость по клиентам. Право `acronis.billing`;
   - CSV привязываются к тенантам API по имени; Class 1 / Class 2 вычисляются из API;
-  - прошлые месяцы — «טעינה מ-Acronis»: разовый отчёт `usage_summary` создаётся в Acronis (единственная разрешённая запись, 2026-10-07), скачивается и импортируется в Celery `acronis_fetch_reports`; SKU из отчётов пополняют каталог.
+  - прошлые месяцы — «טעינה מ-Acronis»: разовый отчёт `usage_summary` создаётся в Acronis (единственная разрешённая запись, 2026-10-07), скачивается и импортируется в Celery `acronis_fetch_reports`; SKU из отчётов пополняют каталог;
+  - колонки отчёта Acronis в истории и в отчёте (по выбору): Location (`storage_type`), Metric unit, Beginning of the billing period, Quota, Production / Trial / Total usage; кнопка «כמו הדוח של Acronis»;
+  - снимок API пишется отдельно для каждого подключения (`source_key` = `api:<id>`) — у двух аккаунтов одинаковые имена корня;
+  - **тарифы и счета партнёрам** (`services/acronis/invoicing.py`, вкладки «תעריפים» и «חשבונות ללקוחות», 2026-10-07):
+    - тариф (`acr_tariffs`; один — по умолчанию) — все параметры выбираются на портале: валюта ILS / USD / EUR; НДС «добавить» / «включён» / «без» и процент; как брать количество за период; округление количества и сумм; скидка; минимум счёта; строки «метрика → цена, бесплатный объём, минимум»; постоянные платежи; заметки; курс $ для маржи;
+    - план партнёра (`acr_billing_plans`) — тариф или собственные настройки, имя в счёте, включён ли;
+    - черновики (`acr_invoices`, один на партнёра и период): расчёт (без сохранения), создание, ручная правка строк, статусы «טיוטה → מאושר → נשלח / בוטל». Утверждённый счёт не пересчитывается и не удаляется;
+    - себестоимость — из загруженного счёта Acronis (строки самого партнёра и «Partner/Customer»), маржа;
+    - Excel (лист на счёт + сводка) / CSV / печать → PDF в браузере. Портал ничего никуда не отправляет; черновик в Priority не создаётся.
 - **Несколько подключений** (с 2026-10-06): строки `acronis_settings` с именем, `connection_id` на всех синхронизированных таблицах. Синхронизация обходит подключения по очереди; CRUD — `/acronis/connections`, проверка — `/acronis/connections/{id}/test`; у дерева тенантов и проводника есть параметр `connection`.
 - Права `acronis.view`, `acronis.reports`, `acronis.billing`, `acronis.settings`; флаг модуля `acronis`. Справочник API — `docs/acronis/API.md`.
 
@@ -994,7 +1002,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `d7f9b1c3e5a7` (`acr_remote_reports`, `acr_usage_history.sku`, 2026-10-07; перед ней `c5e7a9b1d3f5` — Acronis: несколько подключений, `connection_id`, 2026-10-06; перед ней `b4d6f8a0c2e4` — Acronis billing: `acr_usage_history`, `acr_billing_imports`, `acr_skus`, `acr_invoice_lines`, `acr_usage_views`, `acr_infra`, `acr_usages.infra_id`, 2026-10-06; перед ней `a3c5e7f9b1d3` — Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
+**Миграции:** одна линейная цепочка, head `e8a0c2d4f6b8` (колонки отчёта Acronis в `acr_usage_history`, `acr_tariffs`, `acr_billing_plans`, `acr_invoices`, 2026-10-07; перед ней `d7f9b1c3e5a7` — `acr_remote_reports`, `acr_usage_history.sku`, 2026-10-07; перед ней `c5e7a9b1d3f5` — Acronis: несколько подключений, `connection_id`, 2026-10-06; перед ней `b4d6f8a0c2e4` — Acronis billing: `acr_usage_history`, `acr_billing_imports`, `acr_skus`, `acr_invoice_lines`, `acr_usage_views`, `acr_infra`, `acr_usages.infra_id`, 2026-10-06; перед ней `a3c5e7f9b1d3` — Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;

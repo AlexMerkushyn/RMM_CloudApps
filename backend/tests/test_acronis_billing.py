@@ -11,10 +11,10 @@ from sqlalchemy import delete, select, text
 from app.core import security
 from app.core.permissions import normalize_permissions
 from app.db.session import AsyncSessionLocal
-from app.models.acronis import AcronisSettings, AcrBillingImport, AcrInvoiceLine, AcrTenant, AcrUsageHistory
+from app.models.acronis import AcronisSettings, AcrBillingImport, AcrBillingPlan, AcrInvoice, AcrTariff, AcrSyncRun, AcrUsage, AcrInvoiceLine, AcrTenant, AcrUsageHistory
 from app.models.user import User
 from app.models.user_group import UserGroup
-from app.services.acronis import billing
+from app.services.acronis import billing, invoicing
 
 PREFIX = "acrbilltest"
 GB = 1024 ** 3
@@ -67,8 +67,14 @@ def ctx(app_client):
     async def cleanup():
         async with AsyncSessionLocal() as db:
             await db.execute(delete(AcrUsageHistory).where(AcrUsageHistory.tenant_path.like("/BTEST%") | AcrUsageHistory.tenant_path.like("BTESTROOT%")))
+            await db.execute(delete(AcrInvoice).where(AcrInvoice.tenant_path.like("/BTEST%")))
+            await db.execute(delete(AcrBillingPlan).where(AcrBillingPlan.tenant_path.like("/BTEST%")))
+            await db.execute(delete(AcrTariff).where(AcrTariff.name.like("btest%")))
             await db.execute(delete(AcrBillingImport).where(AcrBillingImport.filename.like("%btest%")))
             await db.execute(delete(AcrTenant).where(AcrTenant.uuid.like("btest-%")))
+            await db.execute(delete(AcrUsage).where(AcrUsage.tenant_uuid.like("btest-%")))
+            await db.execute(delete(AcrUsageHistory).where(AcrUsageHistory.tenant_uuid.like("btest-%")))
+            await db.execute(delete(AcrSyncRun).where(AcrSyncRun.connection_id == 90901))
             await db.execute(delete(AcronisSettings).where(AcronisSettings.name.like("btest%")))
             await db.execute(delete(AcrBillingImport).where(AcrBillingImport.filename.like("btest-%")))
             await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
@@ -254,3 +260,136 @@ def test_summary_csv_and_fetch(ctx, monkeypatch):
     assert skus["BTESTSKU"]["description"] == "Cloud Storage (loc) used - Class 2" and skus["BTESTSKU"]["price"] is None
     assert client.post("/api/acronis/billing/fetch", headers=h["r"], json={"months": ["2026-08"]}).status_code == 403
     assert client.post("/api/acronis/billing/fetch", headers=h["w"], json={"months": ["2026-13"]}).status_code in (409, 422)
+
+
+def test_acronis_report_columns(ctx):
+    """Location / Metric unit / Beginning of the billing period / Quota / Production / Trial of Acronis's report are kept and shown."""
+    client, h = ctx
+    data = ("\ufeffsep=,\nTenant name,BTESTCOL\nReport type,Current usage\nValid for,2026-04-29\n\n\n"
+            "Tenant name,Identifier,Type,Status,Mode,Usage calculation mode,Service name,Edition,Metric name,Location,Metric unit,Beginning of the billing period,Quota,Production usage,Trial usage,Total usage,Price\n"
+            '/BTESTCOL,,Partner,Enabled,,Last day,Cyber Protection,Per workload,"Cloud Storage (UK - x) used - Total",Acronis Cloud,GB,2026-04-01,6144.00,300.50,20.00,320.50,N/A\n'
+            '/BTESTCOL,,Partner,Enabled,,Last day,Cyber Protection,,Local Storage used total,,GB,2026-04-01,Unlimited,10,0,10,N/A\n').encode()
+    p = billing.parse_usage_csv(data)
+    cloud = p["rows"][0]
+    assert cloud["storage_type"] == "Acronis Cloud" and str(cloud["period_begin"]) == "2026-04-01"
+    assert round(cloud["quota"] / GB, 2) == 6144.0 and round(cloud["production"] / GB, 2) == 300.5 and round(cloud["trial"] / GB, 2) == 20.0
+    assert p["rows"][1]["quota"] is None                                                       # Unlimited
+    assert _up(client, h["w"], "btest-col.csv", data).status_code == 200
+    cfg = {"from": "2026-04-01", "to": "2026-04-30", "tenants": ["/BTESTCOL"], "layout": "rows",
+           "extra_columns": ["storage_type", "unit", "period_begin", "quota", "production", "trial", "total"]}
+    rep = client.post("/api/acronis/billing/report", headers=h["r"], json={"config": cfg}).json()
+    d = next(x for x in rep["detail"] if x["metric"].startswith("Cloud"))
+    assert (d["storage_type"], d["period_begin"], d["quota"], d["production"], d["trial"], d["value"]) == ("Acronis Cloud", "2026-04-01", 6144.0, 300.5, 20.0, 320.5)
+    piv = client.post("/api/acronis/billing/report", headers=h["r"], json={"config": {**cfg, "layout": "pivot"}}).json()
+    assert piv["rows"][0]["extra"]["Local Storage used total"]["quota"] is None
+    x = client.post("/api/acronis/billing/report/export?fmt=csv", headers=h["r"], json={"config": cfg, "title": "btest"})
+    head = x.content.decode("utf-8-sig").splitlines()[0]
+    assert "Location,Metric unit,Beginning of the billing period,Quota,Production usage,Trial usage,Total usage" in head
+    assert "Unlimited" in x.content.decode("utf-8-sig")
+
+
+def test_invoice_math():
+    s = invoicing.normalize({"currency": "USD", "vat_mode": "add", "vat_percent": 17, "qty_rounding": "up_1", "discount_percent": 10,
+                             "lines": [{"metric": "m", "label": "M", "unit_price": 2, "free_units": 5, "min_charge": 0}], "fixed": [{"label": "F", "amount": 10}]})
+    assert invoicing.normalize({"currency": "XXX", "vat_percent": 500})["currency"] == "ILS" and invoicing.normalize({"vat_percent": 500})["vat_percent"] == 100
+    data = {"settings": s, "lines": [{"qty": 10.2, "free_units": 5, "unit_price": 2, "min_charge": 0, "manual_amount": None, "enabled": True}],
+            "fixed": [{"label": "F", "amount": 10, "enabled": True}]}
+    t = invoicing.totals(data)
+    assert t["lines"][0]["billable"] == 6 and t["lines"][0]["amount"] == 12          # (10.2 − 5) → up to 6 × 2
+    assert (t["subtotal"], t["discount"], t["net"], t["vat"], t["total"]) == (22, 2.2, 19.8, 3.37, 23.17)
+    # prices include VAT; a minimum per line and per invoice; whole amounts
+    s2 = invoicing.normalize({**s, "vat_mode": "included", "vat_percent": 18, "discount_percent": 0, "minimum_total": 100, "money_rounding": "whole_up"})
+    t2 = invoicing.totals({"settings": s2, "lines": [{"qty": 1, "free_units": 0, "unit_price": 1, "min_charge": 30, "manual_amount": None, "enabled": True}], "fixed": []})
+    assert t2["lines"][0]["amount"] == 30 and t2["lines"][0]["note"] == "חיוב מינימום" and t2["minimum_topup"] == 70 and t2["total"] == 100
+    assert t2["vat"] == 16 and t2["net"] == 84                                           # 100 − 100/1.18 = 15.25 → 16 (up)
+    assert [invoicing.round_qty(41.2, m) for m in ("none", "up_1", "nearest_1", "down_1", "up_10", "up_100")] == [41.2, 42, 41, 41, 50, 100]
+
+
+def test_tariffs_plans_invoices(ctx):
+    client, h = ctx
+    tariff = {"name": "btest tariff", "is_default": False, "settings": {
+        "currency": "ILS", "vat_mode": "add", "vat_percent": 18, "qty_rounding": "up_1", "discount_percent": 10,
+        "lines": [{"metric": "Local Storage used total", "label": "Local", "unit_price": 0.1, "free_units": 100},
+                  {"metric": "Cloud Storage used - Total", "label": "Cloud", "unit_price": 0.5}],
+        "fixed": [{"label": "ניהול", "amount": 50}]}}
+    assert client.post("/api/acronis/billing/tariffs", headers=h["r"], json=tariff).status_code == 403
+    t = client.post("/api/acronis/billing/tariffs", headers=h["w"], json=tariff)
+    assert t.status_code == 200, t.text
+    tid = t.json()["id"]
+    assert client.post("/api/acronis/billing/tariffs", headers=h["w"], json=tariff).status_code == 409
+    period = {"from": "2026-06-01", "to": "2026-06-30"}
+    plans = client.get("/api/acronis/billing/plans", headers=h["r"], params=period).json()
+    assert any(p["path"] == "/BTEST" for p in plans)
+    assert client.put("/api/acronis/billing/plans", headers=h["w"], json={"tenant_path": "/BTEST", "tenant_name": "BTEST", "tariff_id": tid,
+                                                                         "bill_to": "BTEST בע\"מ"}).status_code == 200
+    # June of /BTEST (test_import_and_report): Local 300 GB, Cloud 40 + 6 = 46 GB on the last day
+    pv = client.post("/api/acronis/billing/invoices/preview", headers=h["r"], json={**period, "tenants": ["/BTEST"]}).json()[0]
+    lines = {l["label"]: l for l in pv["data"]["lines"]}
+    assert (lines["Local"]["billable"], lines["Local"]["amount"], lines["Cloud"]["amount"]) == (200, 20, 23)
+    assert (pv["data"]["subtotal"], pv["data"]["discount"], pv["net"], pv["vat"], pv["total"]) == (93, 9.3, 83.7, 15.07, 98.77)
+    assert pv["data"]["bill_to"] == 'BTEST בע"מ' and pv["data"]["source"] == "btest tariff"
+
+    assert client.post("/api/acronis/billing/invoices", headers=h["r"], json={**period, "tenants": ["/BTEST"]}).status_code == 403
+    assert client.post("/api/acronis/billing/invoices", headers=h["w"], json={**period, "tenants": ["/BTEST"]}).json() == {"made": 1, "kept": 0}
+    inv = next(i for i in client.get("/api/acronis/billing/invoices", headers=h["r"], params=period).json() if i["tenant_path"] == "/BTEST")
+    assert inv["status"] == "draft" and inv["total"] == 98.77
+    # by hand: a line with a fixed amount, no discount
+    ls = inv["data"]["lines"] + [{"label": "התקנה", "qty": 1, "unit_price": 0, "manual_amount": 100}]
+    e = client.put(f"/api/acronis/billing/invoices/{inv['id']}", headers=h["w"], json={"lines": ls, "settings": {"discount_percent": 0}}).json()
+    assert e["net"] == 193 and e["total"] == 227.74
+    assert client.put(f"/api/acronis/billing/invoices/{inv['id']}", headers=h["w"], json={"status": "approved"}).json()["status"] == "approved"
+    assert client.put(f"/api/acronis/billing/invoices/{inv['id']}", headers=h["w"], json={"lines": []}).status_code == 409
+    assert client.post("/api/acronis/billing/invoices", headers=h["w"], json={**period, "tenants": ["/BTEST"], "replace": True}).json() == {"made": 0, "kept": 1}
+    assert client.delete(f"/api/acronis/billing/invoices/{inv['id']}", headers=h["w"]).status_code == 409
+    x = client.get("/api/acronis/billing/invoices/export", headers=h["r"], params={"ids": str(inv["id"]), "fmt": "xlsx"})
+    ws = openpyxl.load_workbook(io.BytesIO(x.content)).active
+    assert ws.sheet_view.rightToLeft and 'BTEST בע"מ' in ws["A1"].value and any(c.value == 227.74 for row in ws.iter_rows() for c in row)
+    assert "התקנה" in client.get("/api/acronis/billing/invoices/export", headers=h["r"], params={"ids": str(inv["id"]), "fmt": "csv"}).content.decode("utf-8-sig")
+    # own settings of the partner win over the tariff
+    own = {**tariff["settings"], "currency": "USD", "vat_mode": "none", "discount_percent": 0, "fixed": []}
+    client.put("/api/acronis/billing/plans", headers=h["w"], json={"tenant_path": "/BTEST", "tenant_name": "BTEST", "tariff_id": tid, "custom": own})
+    pv2 = client.post("/api/acronis/billing/invoices/preview", headers=h["r"], json={**period, "tenants": ["/BTEST"]}).json()[0]
+    assert pv2["currency"] == "USD" and pv2["total"] == 43 and pv2["data"]["source"] == "custom"
+    assert client.delete(f"/api/acronis/billing/tariffs/{tid}", headers=h["w"]).json()["ok"]
+
+
+def test_snapshot_per_connection(ctx):
+    """Two accounts whose roots have the same name (IL / EU): each connection's day is its own — no clash (2026-10-07)."""
+    client, _ = ctx
+    from datetime import date
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            for cid in (90901, 90902):
+                db.add(AcrTenant(uuid=f"btest-snap-{cid}", name="BTESTSNAP", kind="partner", path="BTESTSNAP", connection_id=cid))
+                db.add(AcrUsage(tenant_uuid=f"btest-snap-{cid}", name="local_storage", usage_name="local_storage", edition="", value=GB * cid,
+                                unit="bytes", connection_id=cid))
+            await db.commit()
+            day = date(2020, 1, 2)
+            n1 = await billing.snapshot_api(db, day, 90901)
+            n2 = await billing.snapshot_api(db, day, 90902)
+            await billing.snapshot_api(db, day, 90901)          # the same day again replaces only its own rows
+            await db.commit()
+            rows = (await db.execute(select(AcrUsageHistory).where(AcrUsageHistory.tenant_uuid.like("btest-snap-%")))).scalars().all()
+            return n1, n2, sorted((r.source_key, round(r.value / GB), r.tenant_kind, r.production == r.value) for r in rows)
+    n1, n2, rows = client.portal.call(go)
+    assert n1 == n2 == 1
+    assert rows == [("api:90901", 90901, "root", True), ("api:90902", 90902, "root", True)]
+
+
+def test_sync_run_finishes_after_a_failed_part(ctx):
+    """A part that fails rolls the session back — the run must still be closed (it stayed «running» before 2026-10-07)."""
+    client, _ = ctx
+    from app.services.acronis import sync
+    from app.services.acronis.client import AcronisError
+
+    class Broken:
+        async def get(self, *a, **k):
+            raise AcronisError("boom", 500)
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            rec = await sync.run(db, Broken(), "btest-root", "manual", parts=("alerts",), conn_id=90901)
+            return rec.status, rec.finished_at is not None, (rec.errors or [{}])[0].get("step")
+    status, finished, step = client.portal.call(go)
+    assert status in ("partial", "error") and finished and step == "alerts"

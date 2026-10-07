@@ -98,6 +98,11 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByTestId('acr-bill-run').click();
             await page.getByTestId('acr-bill-report').getByText('45,810.52').first().waitFor({ timeout: 20000 });
             check('billing: June from the imported CSV (DEBUG 45,810.52 GB)', true);
+            // the columns of Acronis's own report (Location … Total usage)
+            await page.getByTestId('acr-bill-extra').getByRole('button', { name: 'כמו הדוח של Acronis' }).click();
+            await page.getByTestId('acr-bill-run').click();
+            await page.getByTestId('acr-bill-report').getByText('Production usage').first().waitFor({ timeout: 20000 });
+            check('billing: Acronis report columns (Location, Quota, Production, Trial…)', await page.getByTestId('acr-bill-report').getByText('Acronis Cloud').count() >= 1);
         }
         await page.getByRole('tab', { name: 'קבצים מ-Acronis' }).click();
         await page.getByTestId('acr-bill-fetch').waitFor();
@@ -106,6 +111,28 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('acr-skus').waitFor();
         check('billing: SKU catalog', await page.getByTestId('acr-skus').locator('tbody tr').count() >= 1);
         await shot('billing');
+        // tariffs: a test tariff through the editor (removed right after), the partners' plans
+        await page.getByRole('tab', { name: 'תעריפים' }).click();
+        await page.getByTestId('acr-plans').waitFor({ timeout: 20000 });
+        await page.getByTestId('acr-tariff-new').click();
+        await page.getByTestId('acr-tariff-name').locator('input').fill('e2e tariff');
+        await page.getByTestId('acr-tariff-editor').waitFor();
+        await page.getByTestId('acr-tariff-save').click();
+        await page.getByTestId('acr-tariffs').getByText('e2e tariff').waitFor({ timeout: 10000 });
+        check('billing: tariff editor saves a tariff', true);
+        await page.evaluate(async t => {
+            const h = { Authorization: `Bearer ${t}` };
+            const l = await (await fetch('/api/acronis/billing/tariffs', { headers: h })).json();
+            for (const x of l.tariffs.filter(x => x.name === 'e2e tariff')) await fetch(`/api/acronis/billing/tariffs/${x.id}`, { method: 'DELETE', headers: h });
+        }, TOKEN);
+        check('billing: partners and how they are billed', await page.getByTestId('acr-plans').locator('tbody tr').count() >= 1);
+        // invoices: a calculation of last month (nothing saved)
+        await page.getByRole('tab', { name: 'חשבונות ללקוחות' }).click();
+        await page.getByTestId('acr-invoices').waitFor({ timeout: 20000 });
+        await page.getByTestId('acr-inv-preview').click();
+        await page.getByTestId('acr-inv-preview-table').waitFor({ timeout: 20000 });
+        check('billing: invoices of a month — calculation', await page.getByTestId('acr-inv-preview-table').locator('tbody tr').count() >= 1);
+        await shot('billing-invoices');
 
         // portal company tab (only opened — linking is not changed here)
         const companies = await page.evaluate(async t => (await (await fetch('/api/companies/', { headers: { Authorization: `Bearer ${t}` } })).json()), TOKEN);

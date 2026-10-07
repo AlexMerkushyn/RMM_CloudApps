@@ -37,6 +37,10 @@ async def _sync(trigger: str, force_full: bool, only: int | None = None):
             return "module disabled"
         opts = (await get_or_create(db)).options or {}       # global options live on the first connection
         now = datetime.now(timezone.utc)
+        # runs cut off by a worker restart stay «running» — under the lock nothing else runs, so they are over
+        await db.execute(AcrSyncRun.__table__.update().where(AcrSyncRun.status == "running", AcrSyncRun.started_at < now - timedelta(minutes=5))
+                         .values(status="error", finished_at=now, errors=[{"step": "run", "error": "הסנכרון נקטע (הפעלה מחדש של השירות)"}]))
+        await db.commit()
         results = []
         for row in await connections(db):
             if not row.enabled or not row.tenant_id or (only and row.id != only):

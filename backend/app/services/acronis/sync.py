@@ -160,11 +160,9 @@ class Sync:
             try:
                 return ((await self.client.get("/api/2/tenants/usages", params={"tenants": ",".join(batch)})) or {}).get("items") or []
             except AcronisError as e:
-                if e.status == 404 and len(batch) > 1:      # one tenant of the batch can't be resolved: one by one
-                    out = []
-                    for uid in batch:
-                        out += await fetch([uid])
-                    return out
+                if e.status == 404 and len(batch) > 1:      # a tenant of the batch can't be resolved: halves until it is found
+                    mid = len(batch) // 2
+                    return await fetch(batch[:mid]) + await fetch(batch[mid:])
                 if e.status == 404:
                     unresolved.append(uid_name(batch[0]))
                     return []
@@ -200,7 +198,7 @@ class Sync:
         from zoneinfo import ZoneInfo
         from app.services.acronis import billing
         try:
-            self.counts["usage_history"] = await billing.snapshot_api(self.db, datetime.now(ZoneInfo("Asia/Jerusalem")).date())
+            self.counts["usage_history"] = await billing.snapshot_api(self.db, datetime.now(ZoneInfo("Asia/Jerusalem")).date(), self.conn)
             await self.db.commit()
         except Exception as e:          # the history never breaks the sync
             await self.db.rollback()
@@ -443,6 +441,7 @@ async def run(db: AsyncSession, client: AcronisClient, root_uuid: str, trigger: 
     rec = AcrSyncRun(status="running", trigger=trigger, connection_id=conn_id)
     db.add(rec)
     await db.commit()
+    run_id = rec.id                 # a failed part rolls back and expires `rec` — never read it after that
     s = Sync(db, client, root_uuid, conn_id, options)
     started = time.monotonic()
     for part in parts:
@@ -455,7 +454,7 @@ async def run(db: AsyncSession, client: AcronisClient, root_uuid: str, trigger: 
             await db.rollback()
             log.exception("acronis sync %s", part)
             s.fail(part, e)
-    rec = await db.get(AcrSyncRun, rec.id)
+    rec = await db.get(AcrSyncRun, run_id)
     rec.finished_at = datetime.now(timezone.utc)
     rec.status = "ok" if not s.errors else ("partial" if len(s.errors) < len(parts) + 5 else "error")
     rec.counts = {**s.counts, "seconds": round(time.monotonic() - started, 1)}

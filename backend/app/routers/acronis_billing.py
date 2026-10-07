@@ -9,7 +9,13 @@ POST /acronis/billing/import               an Acronis «Current usage» CSV or a
 GET  /acronis/billing/imports, DELETE …/{id}                                                           read / write
 GET  /acronis/billing/skus, PUT …/{sku}    the SKU catalog (from invoices) + a note                    read / write
 GET  /acronis/billing/invoice/{import_id}  an imported invoice per customer                            read
+GET/POST/PUT/DELETE /acronis/billing/tariffs   price lists                                            write (list: read)
+GET  /acronis/billing/plans, PUT /plans, DELETE /plans/{id}   how each partner is billed               read / write
+POST /acronis/billing/invoices/preview     calculate (nothing saved)                                   read
+POST /acronis/billing/invoices             create / recalculate drafts of a period                     write
+GET  /acronis/billing/invoices, GET/PUT/DELETE …/{id}, GET /invoices/export                            read / write
 """
+import copy
 from datetime import date
 from typing import Optional
 from urllib.parse import quote
@@ -255,3 +261,274 @@ async def fetches(db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
     return [{"id": r.id, "connection": names.get(r.connection_id), "period_start": r.period_start.isoformat(), "period_end": r.period_end.isoformat(),
              "status": r.status, "error": r.error, "rows": r.rows, "report_id": r.report_id, "requested_by": r.requested_by,
              "updated_at": r.updated_at.isoformat() if r.updated_at else None} for r in rows]
+
+
+# ---------- tariffs, plans and invoices (services/acronis/invoicing.py) ----------
+
+from app.models.acronis import AcrBillingPlan, AcrInvoice, AcrTariff  # noqa: E402
+from app.services.acronis import invoicing  # noqa: E402
+
+
+class TariffIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    settings: dict
+    is_default: bool = False
+
+
+def _tariff_out(t: AcrTariff) -> dict:
+    return {"id": t.id, "name": t.name, "settings": invoicing.normalize(t.settings), "is_default": t.is_default,
+            "updated_by": t.updated_by, "updated_at": t.updated_at.isoformat() if t.updated_at else None}
+
+
+@router.get("/tariffs")
+async def tariffs(db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
+    rows = (await db.execute(select(AcrTariff).order_by(AcrTariff.name))).scalars().all()
+    return {"tariffs": [_tariff_out(t) for t in rows], "defaults": invoicing.normalize({}),
+            "options": {"currencies": invoicing.CURRENCIES, "vat_modes": invoicing.VAT_MODES, "calcs": invoicing.CALCS,
+                        "qty_rounding": invoicing.QTY_ROUNDING, "money_rounding": invoicing.MONEY_ROUNDING}}
+
+
+async def _save_tariff(db: AsyncSession, t: AcrTariff, body: TariffIn, user: User) -> dict:
+    other = (await db.execute(select(AcrTariff.id).where(AcrTariff.name == body.name.strip(), AcrTariff.id != (t.id or 0)))).first()
+    if other:
+        raise HTTPException(status_code=409, detail="כבר יש תעריף בשם הזה")
+    t.name, t.settings, t.updated_by = body.name.strip(), invoicing.normalize(body.settings), user.username
+    if body.is_default or not (await db.execute(select(func.count()).select_from(AcrTariff).where(AcrTariff.id != (t.id or 0)))).scalar():
+        await db.execute(AcrTariff.__table__.update().values(is_default=False))
+        t.is_default = True
+    else:
+        t.is_default = False
+    if not t.id:
+        db.add(t)
+    await db.commit()
+    await db.refresh(t)
+    return _tariff_out(t)
+
+
+@router.post("/tariffs")
+async def tariff_create(body: TariffIn, db: AsyncSession = Depends(get_db), user: User = Depends(write)):
+    return await _save_tariff(db, AcrTariff(), body, user)
+
+
+@router.put("/tariffs/{tid}")
+async def tariff_update(tid: int, body: TariffIn, db: AsyncSession = Depends(get_db), user: User = Depends(write)):
+    t = await db.get(AcrTariff, tid)
+    if not t:
+        raise HTTPException(status_code=404, detail="לא נמצא")
+    return await _save_tariff(db, t, body, user)
+
+
+@router.delete("/tariffs/{tid}")
+async def tariff_delete(tid: int, db: AsyncSession = Depends(get_db), _u: User = Depends(write)):
+    """Plans that used it fall back to the default tariff (or keep their own settings)."""
+    t = await db.get(AcrTariff, tid)
+    if t:
+        await db.delete(t)
+        await db.commit()
+    return {"ok": True}
+
+
+def _period(start: str, end: str) -> tuple[date, date]:
+    try:
+        a, b = date.fromisoformat(start), date.fromisoformat(end)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="צריך תקופה (מתאריך ועד תאריך)")
+    return (a, b) if a <= b else (b, a)
+
+
+@router.get("/plans")
+async def plans(start: str = Query(..., alias="from"), end: str = Query(..., alias="to"), db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
+    """Every billable partner of the period (or with a plan): its plan, the settings it bills with."""
+    a, b = _period(start, end)
+    by_path = {p.tenant_path: p for p in (await db.execute(select(AcrBillingPlan))).scalars().all()}
+    out = []
+    for t in await invoicing.billable_tenants(db, a, b):
+        p = by_path.get(t["path"])
+        s, source = await invoicing.effective(db, p)
+        out.append({**t, "plan": {"id": p.id, "tariff_id": p.tariff_id, "custom": p.custom, "enabled": p.enabled, "bill_to": p.bill_to,
+                                  "notes": p.notes} if p else None, "source": source, "currency": s["currency"]})
+    return out
+
+
+class PlanIn(BaseModel):
+    tenant_path: str = Field(..., min_length=1, max_length=500)
+    tenant_name: str = Field(..., min_length=1, max_length=255)
+    tariff_id: Optional[int] = None
+    custom: Optional[dict] = None
+    enabled: bool = True
+    bill_to: Optional[str] = Field(None, max_length=255)
+    notes: Optional[str] = Field(None, max_length=2000)
+
+
+@router.put("/plans")
+async def plan_save(body: PlanIn, db: AsyncSession = Depends(get_db), user: User = Depends(write)):
+    if body.tariff_id and not await db.get(AcrTariff, body.tariff_id):
+        raise HTTPException(status_code=422, detail="התעריף לא נמצא")
+    p = (await db.execute(select(AcrBillingPlan).where(AcrBillingPlan.tenant_path == body.tenant_path))).scalars().first()
+    if not p:
+        p = AcrBillingPlan(tenant_path=body.tenant_path)
+        db.add(p)
+    p.tenant_name, p.tariff_id, p.enabled = body.tenant_name, body.tariff_id, body.enabled
+    p.custom = invoicing.normalize(body.custom) if body.custom else None
+    p.bill_to, p.notes, p.updated_by = (body.bill_to or "").strip() or None, (body.notes or "").strip() or None, user.username
+    await db.commit()
+    return {"id": p.id}
+
+
+@router.delete("/plans/{pid}")
+async def plan_delete(pid: int, db: AsyncSession = Depends(get_db), _u: User = Depends(write)):
+    await db.execute(delete(AcrBillingPlan).where(AcrBillingPlan.id == pid))
+    await db.commit()
+    return {"ok": True}
+
+
+class InvoicesIn(BaseModel):
+    period_from: str = Field(..., alias="from")
+    period_to: str = Field(..., alias="to")
+    tenants: list[str] = []                 # empty = every billable partner with an enabled plan (or none)
+    settings: Optional[dict] = None         # preview only: try these settings
+    replace: bool = False                   # recalculate drafts that exist (approved / sent ones are kept)
+
+    model_config = {"populate_by_name": True}
+
+
+async def _calc_for(db: AsyncSession, body: InvoicesIn) -> list[dict]:
+    a, b = _period(body.period_from, body.period_to)
+    by_path = {p.tenant_path: p for p in (await db.execute(select(AcrBillingPlan))).scalars().all()}
+    out = []
+    for t in await invoicing.billable_tenants(db, a, b):
+        if body.tenants and t["path"] not in body.tenants:
+            continue
+        p = by_path.get(t["path"])
+        if not body.tenants and p and not p.enabled:
+            continue
+        s, source = (invoicing.normalize(body.settings), "preview") if body.settings else await invoicing.effective(db, p)
+        data = await invoicing.calculate(db, s, t["path"], t["name"], a, b)
+        data["source"], data["bill_to"] = source, (p.bill_to if p and p.bill_to else t["name"])
+        if p and p.notes:
+            data["plan_notes"] = p.notes
+        out.append({"tenant_path": t["path"], "tenant_name": t["name"], "period_from": a.isoformat(), "period_to": b.isoformat(),
+                    "currency": data["settings"]["currency"], "net": data["net"], "vat": data["vat"], "total": data["total"], "data": data})
+    return out
+
+
+@router.post("/invoices/preview")
+async def invoices_preview(body: InvoicesIn, db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
+    return await _calc_for(db, body)
+
+
+@router.post("/invoices")
+async def invoices_create(body: InvoicesIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(write)):
+    """Drafts of the period from the plans; an existing draft is recalculated only with `replace`, never an approved / sent one."""
+    body.settings = None
+    made = kept = 0
+    for r in await _calc_for(db, body):
+        inv = (await db.execute(select(AcrInvoice).where(AcrInvoice.tenant_path == r["tenant_path"], AcrInvoice.period_from == date.fromisoformat(r["period_from"]),
+                                                         AcrInvoice.period_to == date.fromisoformat(r["period_to"])))).scalars().first()
+        if inv and (inv.status != "draft" or not body.replace):
+            kept += 1
+            continue
+        if not inv:
+            inv = AcrInvoice(tenant_path=r["tenant_path"], period_from=date.fromisoformat(r["period_from"]), period_to=date.fromisoformat(r["period_to"]),
+                             created_by=user.username, status="draft")
+            db.add(inv)
+        inv.tenant_name, inv.currency, inv.data, inv.net, inv.vat, inv.total = r["tenant_name"], r["currency"], r["data"], r["net"], r["vat"], r["total"]
+        made += 1
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="ACRONIS_INVOICES_CREATE", module="acronis",
+                          ip_address=client_ip(request), details={"from": body.period_from, "to": body.period_to, "made": made, "kept": kept})
+    return {"made": made, "kept": kept}
+
+
+@router.get("/invoices")
+async def invoices(start: Optional[str] = Query(None, alias="from"), end: Optional[str] = Query(None, alias="to"),
+                   db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
+    q = select(AcrInvoice).order_by(desc(AcrInvoice.period_from), AcrInvoice.tenant_name)
+    if start and end:
+        a, b = _period(start, end)
+        q = q.where(AcrInvoice.period_from >= a, AcrInvoice.period_to <= b)
+    return [invoicing.invoice_out(i) for i in (await db.execute(q.limit(500))).scalars().all()]
+
+
+@router.get("/invoices/export")
+async def invoices_export(ids: str = Query(..., max_length=4000), fmt: str = Query("xlsx", pattern="^(xlsx|csv)$"),
+                          db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
+    try:
+        wanted = [int(x) for x in ids.split(",") if x.strip()]
+    except ValueError:
+        raise HTTPException(status_code=422, detail="מזהים לא תקינים")
+    rows = [invoicing.invoice_out(i) for i in (await db.execute(select(AcrInvoice).where(AcrInvoice.id.in_(wanted))
+                                                                .order_by(AcrInvoice.tenant_name))).scalars().all()]
+    if not rows:
+        raise HTTPException(status_code=404, detail="לא נמצא")
+    name = f"Acronis invoices {rows[0]['period_from']}" if len(rows) > 1 else f"Acronis {rows[0]['tenant_name']} {rows[0]['period_from']}"
+    if fmt == "csv":
+        return Response(invoicing.to_csv(rows), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.csv"})
+    return Response(invoicing.to_xlsx(rows), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.xlsx"})
+
+
+@router.get("/invoices/{iid}")
+async def invoice_get(iid: int, db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
+    inv = await db.get(AcrInvoice, iid)
+    if not inv:
+        raise HTTPException(status_code=404, detail="לא נמצא")
+    return invoicing.invoice_out(inv)
+
+
+class InvoiceEdit(BaseModel):
+    status: Optional[str] = None
+    notes: Optional[str] = Field(None, max_length=4000)
+    bill_to: Optional[str] = Field(None, max_length=255)
+    lines: Optional[list[dict]] = Field(None, max_length=80)
+    fixed: Optional[list[dict]] = Field(None, max_length=40)
+    settings: Optional[dict] = None          # VAT / discount / minimum / rounding of this invoice only
+
+
+@router.put("/invoices/{iid}")
+async def invoice_edit(iid: int, body: InvoiceEdit, db: AsyncSession = Depends(get_db), user: User = Depends(write)):
+    """Edit a draft by hand (lines, charges, settings) — totals are recalculated; an approved / sent one only changes status / notes."""
+    inv = await db.get(AcrInvoice, iid)
+    if not inv:
+        raise HTTPException(status_code=404, detail="לא נמצא")
+    if body.status is not None and body.status not in invoicing.STATUSES:
+        raise HTTPException(status_code=422, detail="מצב לא תקין")
+    if inv.status != "draft" and (body.lines is not None or body.fixed is not None or body.settings is not None):
+        raise HTTPException(status_code=409, detail="אפשר לערוך רק טיוטה — החזירו אותה ל«טיוטה» קודם")
+    data = copy.deepcopy(inv.data or {})
+    if body.settings is not None:
+        data["settings"] = invoicing.normalize({**data.get("settings", {}), **body.settings, "lines": data.get("settings", {}).get("lines", [])})
+    if body.lines is not None:
+        data["lines"] = [{"id": str(l.get("id") or "")[:12], "metric": str(l.get("metric") or "")[:300], "label": str(l.get("label") or "")[:200],
+                          "qty": invoicing._num(l.get("qty")), "unit": str(l.get("unit") or "")[:20], "free_units": invoicing._num(l.get("free_units")),
+                          "unit_price": invoicing._num(l.get("unit_price"), 0, 0, 1e7), "min_charge": invoicing._num(l.get("min_charge")),
+                          "manual_amount": None if l.get("manual_amount") in (None, "") else invoicing._num(l.get("manual_amount"), 0, -1e9, 1e9),
+                          "enabled": l.get("enabled", True) is not False} for l in body.lines]
+    if body.fixed is not None:
+        data["fixed"] = [{"id": str(f.get("id") or "")[:12], "label": str(f.get("label") or "")[:200], "amount": invoicing._num(f.get("amount"), 0, -1e9, 1e9),
+                          "enabled": f.get("enabled", True) is not False} for f in body.fixed if f.get("label")]
+    if body.bill_to is not None:
+        data["bill_to"] = body.bill_to.strip() or inv.tenant_name
+    if inv.status == "draft":
+        data = invoicing.totals(data)
+        inv.net, inv.vat, inv.total, inv.currency = data["net"], data["vat"], data["total"], data["settings"]["currency"]
+    inv.data = data
+    if body.notes is not None:
+        inv.notes = body.notes.strip() or None
+    if body.status is not None:
+        inv.status = body.status
+    await db.commit()
+    await db.refresh(inv)
+    return invoicing.invoice_out(inv)
+
+
+@router.delete("/invoices/{iid}")
+async def invoice_delete(iid: int, db: AsyncSession = Depends(get_db), _u: User = Depends(write)):
+    inv = await db.get(AcrInvoice, iid)
+    if inv and inv.status in ("approved", "sent"):
+        raise HTTPException(status_code=409, detail="חשבון מאושר / שנשלח לא נמחק — אפשר לבטל אותו")
+    if inv:
+        await db.delete(inv)
+        await db.commit()
+    return {"ok": True}

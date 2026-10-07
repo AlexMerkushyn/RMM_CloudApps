@@ -267,6 +267,12 @@ class AcrUsageHistory(Base):
     unit = Column(String(20), nullable=True)                  # bytes | quantity | GB (csv) | seconds
     value = Column(Float, nullable=False, default=0)
     sku = Column(String(40), nullable=True)                   # from Acronis reports that show SKUs
+    # the other columns of Acronis's usage report (native units like `value`; quota None = Unlimited / N/A)
+    storage_type = Column(String(60), nullable=True)          # «Location»: Acronis Cloud | Microsoft Azure | …
+    period_begin = Column(Date, nullable=True)                # «Beginning of the billing period»
+    quota = Column(Float, nullable=True)
+    production = Column(Float, nullable=True)                 # «Production usage» (value = «Total usage»)
+    trial = Column(Float, nullable=True)
 
 
 class AcrBillingImport(Base):
@@ -354,5 +360,57 @@ class AcrRemoteReport(Base):
     import_id = Column(Integer, nullable=True)
     rows = Column(Integer, nullable=True)
     requested_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class AcrTariff(Base):
+    """A price list for invoicing partners (docs/acronis/BILLING.md «Тарифы и счета»); `settings` is read only through
+    services/acronis/invoicing.normalize."""
+    __tablename__ = "acr_tariffs"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(120), nullable=False, unique=True)
+    settings = Column(JSONB, nullable=False, default=dict)
+    is_default = Column(Boolean, nullable=False, default=False)
+    updated_by = Column(String(255), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class AcrBillingPlan(Base):
+    """How one partner / customer is billed: a tariff, or its own settings (`custom`, a whole tariff)."""
+    __tablename__ = "acr_billing_plans"
+
+    id = Column(Integer, primary_key=True)
+    tenant_path = Column(String(500), nullable=False, unique=True)
+    tenant_name = Column(String(255), nullable=False)
+    tariff_id = Column(Integer, ForeignKey("acr_tariffs.id", ondelete="SET NULL"), nullable=True)
+    custom = Column(JSONB, nullable=True)
+    enabled = Column(Boolean, nullable=False, default=True)
+    bill_to = Column(String(255), nullable=True)             # the name on the invoice (default: the tenant name)
+    notes = Column(Text, nullable=True)
+    updated_by = Column(String(255), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class AcrInvoice(Base):
+    """An invoice draft of a partner for a period — a frozen calculation (`data`: settings, lines, totals) that can be
+    edited by hand. One per tenant and period."""
+    __tablename__ = "acr_invoices"
+    __table_args__ = (UniqueConstraint("tenant_path", "period_from", "period_to", name="uq_acr_invoice_period"),)
+
+    id = Column(Integer, primary_key=True)
+    tenant_path = Column(String(500), nullable=False, index=True)
+    tenant_name = Column(String(255), nullable=False)
+    period_from = Column(Date, nullable=False)
+    period_to = Column(Date, nullable=False)
+    currency = Column(String(3), nullable=False)
+    data = Column(JSONB, nullable=False, default=dict)
+    net = Column(Float, nullable=False, default=0)
+    vat = Column(Float, nullable=False, default=0)
+    total = Column(Float, nullable=False, default=0)
+    status = Column(String(20), nullable=False, default="draft")    # draft | approved | sent | cancelled
+    notes = Column(Text, nullable=True)
+    created_by = Column(String(255), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

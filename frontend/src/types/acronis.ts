@@ -67,14 +67,17 @@ export interface AcrSchedule {
 export interface AcrUsageConfig {
     from: string; to: string; calc: 'last' | 'max' | 'avg'; level: 'partner' | 'customer' | 'all'; layout: 'pivot' | 'rows';
     combine_locations: boolean; hide_zero: boolean; total_column: boolean; metrics: string[]; tenants: string[]; sources?: string[];
+    /** columns of Acronis's own report: storage_type (Location) | unit | period_begin | quota | production | trial | total */
+    extra_columns?: string[];
 }
 export interface AcrUsageMetric { metric: string; unit: string | null; tenants: number; default: boolean }
 export interface AcrUsageAvailable {
     metrics: AcrUsageMetric[]; tenants: { path: string; name: string; kind: string | null; partner: string | null }[];
     coverage: { source: string; days: number; first: string; last: string }[];
 }
-export interface AcrUsageRow { tenant: string; path: string; kind: string | null; partner: string | null; values: Record<string, number>; total_gb: number | null }
-export interface AcrUsageDetail { tenant: string; path: string; kind: string | null; partner: string | null; metric: string; edition: string; location: string | null; unit: string | null; value: number; days: number; first_day: string; last_day: string }
+export interface AcrUsageExtra { storage_type: string | null; period_begin: string | null; quota: number | null; production: number; trial: number }
+export interface AcrUsageRow { tenant: string; path: string; kind: string | null; partner: string | null; values: Record<string, number>; total_gb: number | null; extra?: Record<string, AcrUsageExtra> }
+export interface AcrUsageDetail { tenant: string; path: string; kind: string | null; partner: string | null; metric: string; edition: string; location: string | null; unit: string | null; value: number; days: number; first_day: string; last_day: string; storage_type?: string | null; period_begin?: string | null; quota?: number | null; production?: number; trial?: number }
 export interface AcrUsageReport {
     config: AcrUsageConfig; columns: { metric: string; unit: string; location: string | null }[]; rows: AcrUsageRow[]; detail: AcrUsageDetail[];
     totals: Record<string, number>; grand_total_gb: number; available: AcrUsageAvailable;
@@ -88,4 +91,33 @@ export interface AcrInvoiceView {
 export interface AcrRemoteReportRow {
     id: number; connection: string | null; period_start: string; period_end: string; status: 'queued' | 'creating' | 'waiting' | 'imported' | 'error';
     error: string | null; rows: number | null; report_id: string | null; requested_by: string | null; updated_at: string | null;
+}
+
+// tariffs and invoices to partners (services/acronis/invoicing.py)
+export interface AcrTariffLine { metric: string; label: string; unit_price: number; free_units: number; min_charge: number; enabled: boolean }
+export interface AcrTariffSettings {
+    currency: 'ILS' | 'USD' | 'EUR'; vat_mode: 'add' | 'included' | 'none'; vat_percent: number; calc: 'last' | 'max' | 'avg';
+    qty_rounding: 'none' | 'up_1' | 'nearest_1' | 'down_1' | 'up_10' | 'up_100'; money_rounding: 'cents' | 'whole' | 'whole_up';
+    discount_percent: number; minimum_total: number; show_zero_lines: boolean; notes: string; cost_rate: number | null;
+    lines: AcrTariffLine[]; fixed: { label: string; amount: number; enabled: boolean }[];
+}
+export interface AcrTariff { id: number; name: string; settings: AcrTariffSettings; is_default: boolean; updated_by: string | null; updated_at: string | null }
+export interface AcrPlanRow {
+    path: string; name: string; kind: string | null; source: string; currency: string;
+    plan: { id: number; tariff_id: number | null; custom: AcrTariffSettings | null; enabled: boolean; bill_to: string | null; notes: string | null } | null;
+}
+export interface AcrInvLine {
+    id: string; metric: string; label: string; qty: number; unit: string; free_units: number; unit_price: number; min_charge: number;
+    manual_amount: number | null; enabled: boolean; billable?: number; amount: number; note?: string; found?: boolean;
+}
+export interface AcrInvData {
+    settings: AcrTariffSettings; lines: AcrInvLine[]; fixed: { id: string; label: string; amount: number; enabled: boolean }[];
+    subtotal: number; discount: number; minimum_topup: number; net: number; vat: number; total: number;
+    cost: { usd: number; lines: number; in_currency: number | null; margin: number | null } | null;
+    source?: string; bill_to?: string; plan_notes?: string; has_usage?: boolean;
+}
+export interface AcrInvoiceRow {
+    id?: number; tenant_path: string; tenant_name: string; period_from: string; period_to: string; currency: string;
+    net: number; vat: number; total: number; status?: 'draft' | 'approved' | 'sent' | 'cancelled'; notes?: string | null; data: AcrInvData;
+    created_by?: string | null; updated_at?: string | null;
 }

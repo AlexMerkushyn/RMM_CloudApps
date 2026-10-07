@@ -4,6 +4,7 @@
  *                      customers, any metrics, locations apart or together, GB, saved views, Excel / CSV
  *   קבצים מ-Acronis  — upload a «Current usage» CSV (past months, other data centers) or a distributor invoice (xlsx)
  *   SKU ועלויות       — the SKU catalog from the invoices, and each invoice per customer
+ *   תעריפים / חשבונות ללקוחות — AcrInvoicing.tsx
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -19,6 +20,7 @@ import { api, type AcrConnection } from '../../api/client';
 import type { AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport } from '../../types/acronis';
 import { apiErrorText } from '../../utils/passwords';
 import { dt } from './acrUtil';
+import { Invoices, Tariffs } from './AcrInvoicing';
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const monthRange = (y: number, m: number) => [iso(new Date(y, m, 1)), iso(new Date(y, m + 1, 0))];
@@ -45,6 +47,19 @@ const ColHead: React.FC<{ metric: string; unit: string }> = ({ metric, unit }) =
         </Tooltip>
     );
 };
+/** the other columns of Acronis's «Current usage» report (backend billing.EXTRA_COLUMNS); «Total usage» is the value itself */
+const EXTRA: { key: string; label: string; hint: string }[] = [
+    { key: 'storage_type', label: 'Location', hint: 'סוג האחסון: Acronis Cloud / Microsoft Azure (ריק = מקומי)' },
+    { key: 'unit', label: 'Metric unit', hint: 'יחידת המדד (GB לאחסון)' },
+    { key: 'period_begin', label: 'Beginning of the billing period', hint: 'תחילת תקופת החיוב ב-Acronis' },
+    { key: 'quota', label: 'Quota', hint: 'המכסה (Unlimited = ללא הגבלה)' },
+    { key: 'production', label: 'Production usage', hint: 'שימוש בייצור' },
+    { key: 'trial', label: 'Trial usage', hint: 'שימוש בניסיון (Trial)' },
+    { key: 'total', label: 'Total usage', hint: 'הערך עצמו — מוצג תמיד' },
+];
+const PIVOT_EXTRA = ['storage_type', 'period_begin', 'quota', 'production', 'trial'];
+const xval = (k: string, v: unknown, unit?: string | null) => (k === 'unit' ? (unit || '—') : k === 'quota' && v == null ? 'Unlimited'
+    : typeof v === 'number' ? num(v) : (v as string) || '—');
 const num = (v?: number | null) => (v == null ? '—' : v.toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 
 const defaults = (): AcrUsageConfig => {
@@ -105,6 +120,9 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
         try { await api.acrBillViewSave(name, cfg, cur && cur.name === name ? cur.id : undefined); enqueueSnackbar('נשמר', { variant: 'success' }); loadViews(); }
         catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
     };
+    const ex = rep?.config.extra_columns || [];
+    const px = ex.filter(k => PIVOT_EXTRA.includes(k));
+    const dx = EXTRA.map(x => x.key).filter(k => k !== 'total' && ex.includes(k));
     const exp = async (fmt: 'xlsx' | 'csv') => { try { await api.acrBillExport(cfg, fmt, title); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הייצוא נכשל'), { variant: 'error' }); } };
 
     return (
@@ -188,6 +206,24 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                     <FormControlLabel control={<Switch size="small" checked={cfg.hide_zero} onChange={e => set({ hide_zero: e.target.checked })} />}
                         label={<Typography variant="body2">להסתיר אפסים</Typography>} />
                 </Box>
+                <Box data-testid="acr-bill-extra">
+                    <Box sx={{ display: 'flex', alignItems: 'center' }}>
+                        <Typography variant="subtitle2" sx={{ flex: 1 }}>6. עמודות מדוח Acronis</Typography>
+                        <Button size="small" onClick={() => set({ layout: 'rows', extra_columns: EXTRA.map(x => x.key) })}>כמו הדוח של Acronis</Button>
+                    </Box>
+                    <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
+                        {EXTRA.map(x => (
+                            <Tooltip key={x.key} title={x.hint} placement="top">
+                                <FormControlLabel sx={{ m: 0 }} control={<Checkbox size="small" sx={{ p: 0.5 }} disabled={x.key === 'total'}
+                                    checked={x.key === 'total' || (cfg.extra_columns || []).includes(x.key)}
+                                    onChange={e => set({ extra_columns: e.target.checked ? [...(cfg.extra_columns || []), x.key] : (cfg.extra_columns || []).filter(k => k !== x.key) })} />}
+                                    label={<Typography variant="caption" dir="ltr">{x.label}</Typography>} />
+                            </Tooltip>
+                        ))}
+                    </Box>
+                    {cfg.layout === 'pivot' && (cfg.extra_columns || []).length > 0 && <Typography variant="caption" color="text.secondary">
+                        בתצוגת «שורה לכל {cfg.level === 'customer' ? 'לקוח' : 'שותף'}» העמודות מופיעות ליד כל מדד{(cfg.extra_columns || []).includes('unit') ? ' (היחידה — בכותרת)' : ''}</Typography>}
+                </Box>
                 <Button variant="contained" startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <RunIcon />} onClick={() => run()} disabled={busy || !chosen.length}
                     data-testid="acr-bill-run">הפקה</Button>
                 {canWrite && <Button startIcon={<SaveIcon />} onClick={saveView}>שמירה כתצוגה</Button>}
@@ -211,7 +247,10 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                                 <Table size="small" stickyHeader data-testid="acr-bill-report">
                                     <TableHead><TableRow>
                                         <TableCell sx={{ fontWeight: 700 }}>שם</TableCell>
-                                        {rep.columns.map(c => <TableCell key={c.metric} align="left" sx={{ fontWeight: 700, minWidth: 150 }}><ColHead metric={c.metric} unit={c.unit} /></TableCell>)}
+                                        {rep.columns.map(c => <React.Fragment key={c.metric}>
+                                            <TableCell align="left" sx={{ fontWeight: 700, minWidth: 150 }}><ColHead metric={c.metric} unit={c.unit} /></TableCell>
+                                            {px.map(k => <TableCell key={k} align="left" sx={{ fontWeight: 600, fontSize: 12, color: 'text.secondary' }} dir="ltr">{EXTRA.find(x => x.key === k)?.label}</TableCell>)}
+                                        </React.Fragment>)}
                                         {rep.config.total_column && <TableCell align="left" sx={{ fontWeight: 700 }}>סה"כ GB</TableCell>}
                                     </TableRow></TableHead>
                                     <TableBody>
@@ -219,13 +258,18 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                                             <TableRow key={r.path} hover>
                                                 <TableCell><Typography variant="body2" fontWeight={600}>{r.tenant}</Typography>
                                                     <Typography variant="caption" color="text.secondary">{KIND[r.kind || ''] || r.kind}{r.kind !== 'partner' && r.partner ? ` · ${r.partner}` : ''}</Typography></TableCell>
-                                                {rep.columns.map(c => <TableCell key={c.metric} align="left" sx={{ fontVariantNumeric: 'tabular-nums' }}>{num(r.values[c.metric])}</TableCell>)}
+                                                {rep.columns.map(c => <React.Fragment key={c.metric}>
+                                                    <TableCell align="left" sx={{ fontVariantNumeric: 'tabular-nums' }}>{num(r.values[c.metric])}</TableCell>
+                                                    {px.map(k => <TableCell key={k} align="left" sx={{ fontSize: 12, color: 'text.secondary' }}>{xval(k, (r.extra?.[c.metric] as unknown as Record<string, unknown> | undefined)?.[k])}</TableCell>)}
+                                                </React.Fragment>)}
                                                 {rep.config.total_column && <TableCell align="left" sx={{ fontWeight: 700 }}>{num(r.total_gb)}</TableCell>}
                                             </TableRow>
                                         ))}
                                         <TableRow sx={{ '& td': { fontWeight: 700, borderTop: 2 } }}>
                                             <TableCell>סה"כ</TableCell>
-                                            {rep.columns.map(c => <TableCell key={c.metric} align="left">{num(rep.totals[c.metric])}</TableCell>)}
+                                            {rep.columns.map(c => <React.Fragment key={c.metric}>
+                                                <TableCell align="left">{num(rep.totals[c.metric])}</TableCell>{px.map(k => <TableCell key={k} />)}
+                                            </React.Fragment>)}
                                             {rep.config.total_column && <TableCell align="left">{num(rep.grand_total_gb)}</TableCell>}
                                         </TableRow>
                                     </TableBody>
@@ -234,11 +278,19 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                         ) : (
                             <Box sx={{ overflow: 'auto', maxHeight: 'calc(100vh - 300px)' }}>
                                 <Table size="small" stickyHeader data-testid="acr-bill-report">
-                                    <TableHead><TableRow>{['שם', 'מדד', 'Edition', 'מיקום', 'ערך', 'יחידה', 'ימים'].map(h => <TableCell key={h} sx={{ fontWeight: 700 }}>{h}</TableCell>)}</TableRow></TableHead>
+                                    <TableHead><TableRow>
+                                        {['שם', 'מדד', 'Edition', 'מיקום אחסון'].map(h => <TableCell key={h} sx={{ fontWeight: 700 }}>{h}</TableCell>)}
+                                        {dx.map(k => <TableCell key={k} sx={{ fontWeight: 700 }} dir="ltr">{EXTRA.find(x => x.key === k)?.label}</TableCell>)}
+                                        <TableCell sx={{ fontWeight: 700 }}>{dx.length || ex.length ? 'Total usage' : 'ערך'}</TableCell>
+                                        {!ex.includes('unit') && <TableCell sx={{ fontWeight: 700 }}>יחידה</TableCell>}
+                                        <TableCell sx={{ fontWeight: 700 }}>ימים</TableCell>
+                                    </TableRow></TableHead>
                                     <TableBody>{rep.detail.map((d, i) => (
                                         <TableRow key={i} hover>
                                             <TableCell>{d.tenant}</TableCell><TableCell sx={{ fontSize: 12 }}>{d.metric}</TableCell><TableCell>{d.edition || '—'}</TableCell>
-                                            <TableCell sx={{ fontSize: 12 }}>{d.location || '—'}</TableCell><TableCell align="left">{num(d.value)}</TableCell><TableCell>{d.unit}</TableCell>
+                                            <TableCell sx={{ fontSize: 12 }}>{d.location || '—'}</TableCell>
+                                            {dx.map(k => <TableCell key={k} sx={{ fontSize: 12 }}>{xval(k, (d as unknown as Record<string, unknown>)[k], d.unit)}</TableCell>)}
+                                            <TableCell align="left">{num(d.value)}</TableCell>{!ex.includes('unit') && <TableCell>{d.unit}</TableCell>}
                                             <TableCell><Tooltip title={`${d.first_day} – ${d.last_day}`}><span>{d.days}</span></Tooltip></TableCell>
                                         </TableRow>
                                     ))}</TableBody>
@@ -466,11 +518,13 @@ export const AcrBillingTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
     return (
         <Box>
             <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
-                <Tab label="דוח שימוש לתקופה" /><Tab label="קבצים מ-Acronis" /><Tab label="SKU ועלויות" />
+                <Tab label="דוח שימוש לתקופה" /><Tab label="קבצים מ-Acronis" /><Tab label="SKU ועלויות" /><Tab label="תעריפים" /><Tab label="חשבונות ללקוחות" />
             </Tabs>
             {tab === 0 && <UsageReport canWrite={canWrite} />}
             {tab === 1 && <Files canWrite={canWrite} />}
             {tab === 2 && <Skus canWrite={canWrite} />}
+            {tab === 3 && <Tariffs canWrite={canWrite} />}
+            {tab === 4 && <Invoices canWrite={canWrite} />}
         </Box>
     );
 };
