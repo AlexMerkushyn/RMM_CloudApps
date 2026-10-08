@@ -15,6 +15,8 @@ export interface EmpField {
     in_table: boolean;
     required: boolean;
     options: string[];
+    /** the Priority contact column it syncs with (set by the sync, never edited here) */
+    priority?: string;
 }
 
 export interface EmpSettings {

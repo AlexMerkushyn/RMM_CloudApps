@@ -44,12 +44,17 @@ const FieldRow: React.FC<{
                 </Box>
                 <TextField size="small" label="שם השדה" value={row.label} onChange={e => onChange({ label: e.target.value })}
                     sx={{ flex: 1, minWidth: 170 }} inputProps={{ maxLength: 60 }} error={!row.label.trim()} />
+                {row.priority && (
+                    <Tooltip title={`מסונכרן עם העמודה ${row.priority} של איש הקשר ב-Priority. אפשר לשנות את השם; הסוג קבוע. כדי להפסיק לסנכרן — ניהול ← סנכרון עובדים ↔ Priority`}>
+                        <Chip size="small" color="secondary" variant="outlined" label={`Priority · ${row.priority}`} sx={{ direction: 'ltr' }} />
+                    </Tooltip>
+                )}
                 {row.builtin ? (
                     <Tooltip title="שדה מערכת: אפשר לשנות שם, להסתיר ולהזיז, לא למחוק">
                         <Chip size="small" icon={<BuiltinIcon />} label={typeLabel(row.type)} sx={{ minWidth: 120 }} />
                     </Tooltip>
                 ) : (
-                    <TextField select size="small" label="סוג" value={row.type} sx={{ width: 150 }}
+                    <TextField select size="small" label="סוג" value={row.type} sx={{ width: 150 }} disabled={!!row.priority}
                         onChange={e => onChange({ type: e.target.value as FieldType, options: e.target.value === 'select' ? row.options : [] })}>
                         {FIELD_TYPES.map(t => <MenuItem key={t.value} value={t.value}>{t.label}</MenuItem>)}
                     </TextField>
@@ -65,7 +70,8 @@ const FieldRow: React.FC<{
                 <FormControlLabel disabled={!row.visible || row.type === 'checkbox'} sx={{ m: 0 }} label={<Typography variant="body2">חובה</Typography>}
                     control={<Checkbox size="small" checked={row.required && row.visible} onChange={e => onChange({ required: e.target.checked })} />} />
                 {!row.builtin && (
-                    <Tooltip title={used ? `מחיקה תמחק גם את הערכים של ${used} עובדים` : 'מחיקת השדה'}>
+                    <Tooltip title={row.priority ? 'שדה מסונכרן עם Priority — יחזור בסנכרון הבא; כדי להפסיק, כבו את העמודה בניהול ← סנכרון עובדים ↔ Priority'
+                        : used ? `מחיקה תמחק גם את הערכים של ${used} עובדים` : 'מחיקת השדה'}>
                         <IconButton color="error" onClick={onDelete} aria-label={`מחיקת ${row.label}`}><DeleteIcon /></IconButton>
                     </Tooltip>
                 )}

@@ -1,3 +1,4 @@
+import type { EmployeeDeleteResult, PsCompany, PsCompanyState, PsDeletion, PsOptions, PsRun, PsSettings } from '../types/prioritySync';
 import type { ApplyResult, HomeData, HomePage, HomeTemplate } from '../types/portfolioHome';
 import type {
     M365CompanyRow, M365Overview, M365Plan, M365PushRun, M365Report, M365ReportMeta, M365Request, M365SecurityRow, M365Settings, M365Sku,
@@ -337,6 +338,10 @@ export interface Employee {
     username?: string;
     extra_data?: Record<string, any>;
     terminated_date?: string;
+    /** waiting for deletion (Priority sync) — removed at this time unless cancelled */
+    delete_due_at?: string | null;
+    priority_linked?: boolean;
+    source?: string | null;
 }
 
 export interface KnowledgeFolder {
@@ -516,13 +521,24 @@ export const api = {
     updateEmployee: (companyId: string, employeeId: string, employee: Partial<Employee>) =>
         client.put<Employee>(`/companies/${companyId}/employees/${employeeId}`, employee).then(r => r.data),
 
-    async deleteEmployee(companyId: string, employeeId: string): Promise<void> {
-        await client.delete(`/companies/${companyId}/employees/${employeeId}`);
-    },
+    deleteEmployee: (companyId: string, employeeId: string) =>
+        client.delete<EmployeeDeleteResult>(`/companies/${companyId}/employees/${employeeId}`).then(r => r.data),
+    bulkDeleteEmployees: (companyId: string, employeeIds: string[]) =>
+        client.post<EmployeeDeleteResult>(`/companies/${companyId}/employees/bulk-delete/`, { ids: employeeIds }).then(r => r.data),
 
-    async bulkDeleteEmployees(companyId: string, employeeIds: string[]): Promise<void> {
-        await client.post(`/companies/${companyId}/employees/bulk-delete/`, { ids: employeeIds });
-    },
+    // Employees ↔ Priority contacts (routers/priority_sync.py)
+    psSettings: () => client.get<PsSettings>('/priority-sync/settings').then(r => r.data),
+    psSaveSettings: (options: PsOptions) => client.put<{ options: PsOptions }>('/priority-sync/settings', { options }).then(r => r.data),
+    psCompanies: () => client.get<{ enabled: boolean; interval_hours: number; mode: string; companies: PsCompany[] }>('/priority-sync/companies').then(r => r.data),
+    psSetCompany: (companyId: string, enabled: boolean) => client.put(`/priority-sync/companies/${companyId}`, { enabled }).then(r => r.data),
+    psCompanyState: (companyId: string) => client.get<PsCompanyState>(`/priority-sync/company/${companyId}`).then(r => r.data),
+    psCheck: (companyId: string) => client.post<PsRun>(`/priority-sync/company/${companyId}/check`).then(r => r.data),
+    psRun: (companyId: string) => client.post<{ queued: boolean }>(`/priority-sync/company/${companyId}/run`).then(r => r.data),
+    psRuns: (companyId?: string) => client.get<PsRun[]>('/priority-sync/runs', { params: companyId ? { company: companyId } : {} }).then(r => r.data),
+    psRunDetail: (id: number) => client.get<PsRun>(`/priority-sync/runs/${id}`).then(r => r.data),
+    psDeletions: (status?: string, companyId?: string) =>
+        client.get<PsDeletion[]>('/priority-sync/deletions', { params: { ...(status ? { status } : {}), ...(companyId ? { company: companyId } : {}) } }).then(r => r.data),
+    psCancelDeletion: (id: string) => client.post<PsDeletion>(`/priority-sync/deletions/${id}/cancel`).then(r => r.data),
 
     // Employee field schema and the import wizard (components/Employees/*)
     getEmployeeSettings: (companyId: string) =>

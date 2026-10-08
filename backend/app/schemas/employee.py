@@ -32,6 +32,9 @@ class EmployeeRead(EmployeeBase):
     id: UUID
     company_id: UUID
     full_name: str  # Ensure full_name is always present in response
+    delete_due_at: Optional[datetime] = None        # waiting for deletion (services/priority_sync/deletions.py)
+    priority_linked: bool = False                   # has a contact in Priority
+    source: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

@@ -11,6 +11,7 @@
 | גיבוי ושחזור | `/admin/backup` | `system.backup:read` | `BackupRestoreDialog` в режиме `inline` |
 | תעודת SSL | `/admin/ssl` | Creator | `SslPage embedded` (раньше был пункт в меню профиля) |
 | אבטחת כניסה | `/admin/security` | Creator | `DuoSettingsDialog` в режиме `inline` |
+| סנכרון עובדים ↔ Priority | `/admin/priority-sync` | `priority_sync.settings` / `.run` / `.cancel` | `PrioritySyncSection.tsx`: настройки и колонки, компании («בדיקה», «סנכרון עכשיו»), удаления, журнал (docs/PRIORITY_SYNC.md) |
 
 Старые адреса перенаправляют на новые: `/companies` → `/admin/companies`, `/global-smtp` и `/companies/:id/smtp` → `/admin/mail`, `/ssl` → `/admin/ssl`. `/companies/:id/form` (конструктор формы) остался на месте.
 

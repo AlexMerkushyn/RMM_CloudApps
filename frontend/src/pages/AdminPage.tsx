@@ -7,7 +7,7 @@ import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Box, List, ListItemButton, ListItemIcon, ListItemText, Paper, Tab, Tabs, Typography, useMediaQuery, useTheme } from '@mui/material';
 import {
     Backup as BackupIcon, Business as CompaniesIcon, Dashboard as OverviewIcon, Email as MailIcon, Extension as ModulesIcon,
-    Lock as SslIcon, Public as RemoteIcon, Security as SecurityIcon,
+    Lock as SslIcon, Public as RemoteIcon, Security as SecurityIcon, SyncAlt as SyncIcon,
 } from '@mui/icons-material';
 import { useAuth } from '../contexts/AuthContext';
 import { checkAnyPermission, checkPermission } from '../components/PermissionGuard';
@@ -15,6 +15,7 @@ import { AdminOverview } from '../components/Admin/AdminOverview';
 import { CompaniesSection } from '../components/Admin/CompaniesSection';
 import { MailSection } from '../components/Admin/MailSection';
 import { RemoteAccessSection } from '../components/Admin/RemoteAccessSection';
+import { PrioritySyncSection } from '../components/Admin/PrioritySyncSection';
 import { ModuleManagementModal } from '../components/ModuleManagementModal';
 import { BackupRestoreDialog } from '../components/BackupRestoreDialog';
 import DuoSettingsDialog from '../components/Mfa/DuoSettingsDialog';
@@ -44,6 +45,8 @@ export default function AdminPage() {
           show: checkAnyPermission(user, ['companies', 'tickets.forms', 'system.smtp'], 'read') },
         { key: 'mail', label: 'דואר יוצא', hint: 'SMTP של המערכת, התראות, מיילים למשתמשים', icon: <MailIcon />, show: checkPermission(user, 'system.smtp', 'read') },
         { key: 'modules', label: 'מודולים', hint: 'הפעלה וכיבוי של חלקי הפורטל', icon: <ModulesIcon />, show: checkPermission(user, 'system.modules', 'write') },
+        { key: 'priority-sync', label: 'סנכרון עובדים ↔ Priority', hint: 'עובדים מול אנשי קשר, מחיקות ממתינות', icon: <SyncIcon />,
+          show: checkAnyPermission(user, ['priority_sync.settings', 'priority_sync.run', 'priority_sync.cancel'], 'read') },
         { key: 'backup', label: 'גיבוי ושחזור', hint: 'גיבוי ידני ואוטומטי', icon: <BackupIcon />, show: checkPermission(user, 'system.backup', 'read') },
         { key: 'ssl', label: 'תעודת SSL', hint: 'HTTPS של הפורטל', icon: <SslIcon />, show: su },
         { key: 'security', label: 'אבטחת כניסה', hint: 'אימות דו-שלבי (Duo)', icon: <SecurityIcon />, show: su },
@@ -62,6 +65,7 @@ export default function AdminPage() {
             case 'backup': return <BackupRestoreDialog open onClose={noop} inline />;
             case 'ssl': return <SslPage embedded />;
             case 'remote': return <RemoteAccessSection />;
+            case 'priority-sync': return <PrioritySyncSection />;
             case 'security': return <Box sx={{ maxWidth: 720 }}><DuoSettingsDialog open onClose={noop} inline /></Box>;
             default: return <AdminOverview sections={sections} onOpen={go} />;
         }

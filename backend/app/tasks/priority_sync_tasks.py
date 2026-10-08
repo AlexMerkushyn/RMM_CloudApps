@@ -1,0 +1,120 @@
+"""
+Employees ↔ Priority contacts (services/priority_sync/, docs/PRIORITY_SYNC.md).
+- priority_sync_tick (beat, every 5 minutes): deletions whose waiting time ended (always — they were asked for), then the
+  companies whose sync is due (every `interval_hours`, default 48) while the sync is on
+- priority_sync_run: «סנכרון עכשיו» of one company
+One run at a time (Redis lock); a run of one company never overlaps another of the same company.
+"""
+import logging
+from datetime import datetime, timedelta, timezone
+
+import redis
+
+from app.celery_app import celery_app
+from app.core.config import settings
+from app.tasks.async_runner import run_async
+
+log = logging.getLogger(__name__)
+LOCK = "priority_sync:run"
+
+
+def _redis():
+    return redis.from_url(settings.REDIS_URL, decode_responses=True, socket_timeout=5)
+
+
+def _locked(fn, wait_note="busy"):
+    r = _redis()
+    if not r.set(LOCK, "1", nx=True, ex=3600):
+        return wait_note
+    try:
+        return fn()
+    finally:
+        r.delete(LOCK)
+
+
+async def due_companies(db, opts) -> list:
+    from sqlalchemy import select
+    from app.models.company import Company
+    from app.models.priority_sync import PrioritySyncCompany
+    from app.services import portfolio_home as ph
+    states = {s.company_id: s for s in (await db.execute(select(PrioritySyncCompany))).scalars().all()}
+    if opts["companies"] == "all":
+        companies = [c for c in (await db.execute(select(Company).where(Company.is_active.isnot(False)))).scalars().all()
+                     if ph.custname_of(c.portfolio_data) and (c.id not in states or states[c.id].enabled)]
+    else:
+        ids = [cid for cid, s in states.items() if s.enabled]
+        companies = (await db.execute(select(Company).where(Company.id.in_(ids)))).scalars().all() if ids else []
+    now = datetime.now(timezone.utc)
+    every = timedelta(hours=opts["interval_hours"])
+    return [c for c in companies if c.id not in states or not states[c.id].last_run_at or now - states[c.id].last_run_at >= every]
+
+
+async def _tick():
+    from app.db.session import AsyncSessionLocal
+    from app.services.priority_sync import deletions, engine
+    from app.services.priority_sync.port import SyncError, port_for
+    from app.services.priority_sync.settings import load
+    out = []
+    async with AsyncSessionLocal() as db:
+        _row, opts = await load(db)
+        try:
+            done = await deletions.process_due(db, port_for, opts)
+        except SyncError as e:
+            done = []
+            out.append(f"deletions: {e}")
+        if done:
+            await deletions.notify_done(db, done, opts)
+            out.append(f"deleted {len(done)}")
+        if not opts["enabled"]:
+            return "; ".join(out) or "off"
+        companies = await due_companies(db, opts)
+        if not companies:
+            return "; ".join(out) or "not due"
+        try:
+            port = await port_for(db)
+        except SyncError as e:
+            return f"{e}"
+        for c in companies:
+            rec = await engine.run(db, c, port, opts, "schedule", "מערכת")
+            out.append(f"{c.name}: {rec.status}")
+    return "; ".join(out)
+
+
+async def _run_one(company_id: str, user_name: str):
+    import uuid
+    from app.db.session import AsyncSessionLocal
+    from app.models.company import Company
+    from app.services.priority_sync import engine
+    from app.services.priority_sync.port import SyncError, port_for
+    from app.services.priority_sync.settings import load
+    async with AsyncSessionLocal() as db:
+        _row, opts = await load(db)
+        company = await db.get(Company, uuid.UUID(company_id))
+        if not company:
+            return "no company"
+        try:
+            port = await port_for(db)
+        except SyncError as e:
+            return str(e)
+        rec = await engine.run(db, company, port, opts, "manual", user_name)
+        return rec.status
+
+
+@celery_app.task(name="priority_sync_tick")
+def priority_sync_tick():
+    return _locked(lambda: run_async(_tick()))
+
+
+@celery_app.task(name="priority_sync_run", bind=True, max_retries=30)
+def priority_sync_run(self, company_id: str, user_name: str):
+    res = _locked(lambda: run_async(_run_one(company_id, user_name)), wait_note="__busy__")
+    if res == "__busy__":
+        raise self.retry(countdown=20)          # another run holds the lock: try again shortly
+    return res
+
+
+def is_running() -> bool:
+    try:
+        return bool(_redis().exists(LOCK))
+    except redis.RedisError:
+        return False

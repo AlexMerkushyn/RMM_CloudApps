@@ -29,9 +29,15 @@ class Employee(Base):
     priority_key = Column(JSONB, nullable=True)                # {"custname", "NAME", "FIRM"}
     priority_fields = Column(JSONB, nullable=True)             # the values last sent (what changed since)
     priority_synced_at = Column(DateTime(timezone=True), nullable=True)
+    # deleted on the portal and waiting (services/priority_sync/deletions.py): removed at this time unless cancelled
+    delete_due_at = Column(DateTime(timezone=True), nullable=True, index=True)
 
     company = relationship("Company", back_populates="employees")
     
+    @property
+    def priority_linked(self) -> bool:
+        return bool((self.priority_key or {}).get("NAME"))
+
     @property
     def is_terminated(self):
         """Check if employee is terminated"""

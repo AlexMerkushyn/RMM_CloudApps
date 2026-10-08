@@ -1,0 +1,405 @@
+"""
+Employees ↔ Priority contacts (services/priority_sync/, docs/PRIORITY_SYNC.md) against an in-memory Priority — never the real one.
+Companies / users of this module: «prisynctest…»; removed after the module (the settings row is restored).
+"""
+import asyncio
+import copy
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import delete, select, text
+
+from app.core import security
+from app.core.permissions import normalize_permissions
+from app.db.session import AsyncSessionLocal
+from app.models.company import Company
+from app.models.employee import Employee
+from app.models.priority_sync import PrioritySyncCompany, PrioritySyncDeletion, PrioritySyncRun, PrioritySyncSettings
+from app.models.user import User
+from app.models.user_group import UserGroup
+from app.services.mail2priority.priority_client import PriorityError
+from app.services.priority_sync import deletions, engine
+from app.services.priority_sync import port as port_mod
+from app.services.priority_sync.columns import COLUMNS, select_list
+from app.services.priority_sync.settings import normalize
+
+PREFIX = "prisynctest"
+
+
+class FakePriority:
+    """CUSTOMERS('P1')/CUSTPERSONNEL_SUBFORM in memory; FIRM is set by «Priority» like the real one."""
+    mock = False
+
+    def __init__(self):
+        self.contacts = {"P1": []}
+        self.calls = []
+        self.refuse_delete = False
+
+    def customer(self, custname):
+        return {"CUSTNAME": custname} if custname in self.contacts else None
+
+    def read(self, custname):
+        self.calls.append(("GET", custname))
+        return [dict(c) for c in self.contacts.get(custname, [])]
+
+    def _find(self, custname, key):
+        return next(c for c in self.contacts[custname] if c["NAME"] == key["NAME"] and c["FIRM"] == key["FIRM"])
+
+    def create(self, custname, fields):
+        assert "EPIL_SITEPASS" not in fields and "FIRM" not in fields
+        self.calls.append(("POST", custname, dict(fields)))
+        self.contacts[custname].append({"FIRM": "F-" + custname, "PHONE": len(self.contacts[custname]) + 100, **fields})
+
+    def update(self, custname, key, fields):
+        assert "EPIL_SITEPASS" not in fields
+        self.calls.append(("PATCH", custname, dict(key), dict(fields)))
+        self._find(custname, key).update(fields)
+
+    def delete(self, custname, key):
+        self.calls.append(("DELETE", custname, dict(key)))
+        if self.refuse_delete:
+            raise PriorityError("HTTP 409: יש מסמכים מקושרים", status=409)
+        self.contacts[custname].remove(self._find(custname, key))
+
+    def done(self):
+        pass
+
+
+def page(custname):
+    return {"version": 2, "sections": [{"title": "מידע כללי", "fields": [{"label": "מספר לקוח ב-Priority", "value": custname, "type": "priority"}]}]}
+
+
+@pytest.fixture(scope="module")
+def ctx(app_client):
+    async def cleanup():
+        async with AsyncSessionLocal() as db:
+            ids = select(Company.id).where(Company.name.like(PREFIX + "%"))
+            await db.execute(delete(Employee).where(Employee.company_id.in_(ids)))
+            await db.execute(delete(Company).where(Company.name.like(PREFIX + "%")))
+            await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(PREFIX + "%")))
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": PREFIX + "%"})
+            await db.commit()
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            row = (await db.execute(select(PrioritySyncSettings).order_by(PrioritySyncSettings.id).limit(1))).scalars().first()
+            saved = copy.deepcopy(row.options) if row else None
+            c = Company(name=PREFIX + " co", slug=PREFIX + "-co", portfolio_data=page("p1"))
+            db.add(c)
+            tokens = {}
+            for n, perms in (("emp", {"portfolio.employees": "write"}),
+                             ("del", {"portfolio.employees": "write", "priority_sync.delete": "write"}),
+                             ("run", {"priority_sync.run": "write", "priority_sync.settings": "write", "portfolio.employees": "read"}),
+                             ("creator", None)):
+                g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms or {}), is_superuser=perms is None)
+                db.add(g)
+                await db.flush()
+                u = User(username=f"{PREFIX}_{n}", email=f"{PREFIX}_{n}@example.com", full_name=n,
+                         hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+                db.add(u)
+                await db.flush()
+                tokens[n] = {"Authorization": f"Bearer {security.create_user_token(u)}"}
+            await db.commit()
+            return str(c.id), tokens, saved
+
+    async def restore(saved):
+        async with AsyncSessionLocal() as db:
+            row = (await db.execute(select(PrioritySyncSettings).order_by(PrioritySyncSettings.id).limit(1))).scalars().first()
+            if row:
+                if saved is None:
+                    await db.delete(row)
+                else:
+                    row.options = saved
+                await db.commit()
+    try:
+        app_client.portal.call(cleanup)
+        cid, tokens, saved = app_client.portal.call(setup)
+    except Exception as exc:  # pragma: no cover
+        pytest.skip(f"database not available: {exc}")
+    yield app_client, cid, tokens
+    app_client.portal.call(restore, saved)
+    app_client.portal.call(cleanup)
+
+
+def test_columns_and_settings():
+    o = normalize({})
+    assert o["enabled"] is False and o["interval_hours"] == 48 and o["delete"]["delay_days"] == 7 and o["delete"]["mode"] == "delete"
+    assert "EPIL_SITEPASS" not in COLUMNS and "EPIL_SITEPASS" not in select_list() and "INACTIVE" in select_list()
+    assert len(COLUMNS) == 47                                    # 49 in $metadata − the portal password − INACTIVE (the status)
+    # columns Priority computes are never written, whatever the setting says
+    o = normalize({"fields": {"STATDES": {"direction": "both"}, "FIRSTNAME": {"label": "  שם  ", "direction": "off"}}, "interval_hours": 0})
+    assert o["fields"]["STATDES"]["direction"] == "from_priority" and o["fields"]["FIRSTNAME"] == {"label": "שם", "direction": "off"}
+    assert o["interval_hours"] == 1 and o["fields"]["EPIL_SITESERV"]["direction"] == "from_priority"
+    d = engine.decide
+    assert d("a", "a", None, True, True, "portal") is None
+    assert d("", "x", None, True, True, "portal") == "pull" and d("x", "", None, True, True, "priority") == "push"
+    assert d("new", "old", "old", True, True, "priority") == "push" and d("old", "new", "old", True, True, "portal") == "pull"
+    assert d("p", "q", "s", True, True, "portal") == "push" and d("p", "q", "s", True, True, "priority") == "pull"
+    assert d("p", "q", "s", False, True, "portal") == "pull" and d("p", "q", "s", False, False, "portal") is None
+    assert engine.canon("CELLPHONE", "050-123 4567") == engine.canon("CELLPHONE", "+972501234567")
+    assert engine.canon("MAILAPP", True) == "Y" and engine.to_priority("BIRTHDATE10", "1990-05-01") == "1990-05-01T00:00:00Z"
+
+
+def _run(client, cid, fake, opts, dry=False):
+    async def go():
+        async with AsyncSessionLocal() as db:
+            company = await db.get(Company, __import__("uuid").UUID(cid))
+            rec = await engine.run(db, company, fake, opts, "check" if dry else "manual", PREFIX, dry_run=dry)
+            return {"status": rec.status, "error": rec.error, "counts": rec.counts, "rows": rec.rows}
+    return client.portal.call(go)
+
+
+def _emps(client, cid):
+    async def go():
+        async with AsyncSessionLocal() as db:
+            rows = (await db.execute(select(Employee).where(Employee.company_id == __import__("uuid").UUID(cid)))).scalars().all()
+            company = await db.get(Company, __import__("uuid").UUID(cid))
+            return {e.full_name: e for e in rows}, company.employee_settings
+    return client.portal.call(go)
+
+
+def test_two_way_sync(ctx):
+    client, cid, _h = ctx
+    fake = FakePriority()
+    fake.contacts["P1"] = [
+        {"NAME": "אבי כהן", "FIRM": "F1", "PHONE": 1, "EMAIL": "avi@x.co.il", "DEPARTMENT": "IT", "FIRSTNAME": "אבי", "STATDES": "פעיל",
+         "INACTIVE": None, "MAILAPP": "Y", "EPIL_SITEPASS": "secret"},
+        {"NAME": "דנה לוי", "FIRM": "F1", "PHONE": 2, "EMAIL": "dana@x.co.il", "CELLPHONE": "0521112233", "INACTIVE": None},
+        {"NAME": "ישן", "FIRM": "F1", "PHONE": 3, "INACTIVE": "Y"},
+    ]
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            cid_ = __import__("uuid").UUID(cid)
+            db.add(Employee(company_id=cid_, full_name="אבי כהן", email="AVI@x.co.il", position="מנהל", extra_data={}))
+            db.add(Employee(company_id=cid_, full_name="חדש בפורטל", email="new@x.co.il", mobile_phone="0549998877", extra_data={}))
+            db.add(Employee(company_id=cid_, full_name="עזב מזמן", extra_data={}, terminated_date=datetime.now(timezone.utc)))
+            await db.commit()
+    client.portal.call(add)
+    opts = normalize({"enabled": True})
+
+    # a check changes nothing
+    r = _run(client, cid, fake, opts, dry=True)
+    assert r["status"] == "ok", r
+    acts = {x["name"]: x["action"] for x in r["rows"]}
+    assert acts["אבי כהן"] == "update" and acts["חדש בפורטל"] == "create_priority" and acts["דנה לוי"] == "create_portal"
+    assert "ישן" not in acts and acts["עזב מזמן"] == "none"                       # inactive contacts are not imported by default
+    assert not [c for c in fake.calls if c[0] != "GET"]
+    emps, s = _emps(client, cid)
+    assert len(emps) == 3 and not emps["אבי כהן"].priority_key
+
+    # the run: fields for every column, a pull, a new contact, a new employee
+    r = _run(client, cid, fake, opts)
+    assert r["status"] == "ok", r
+    emps, s = _emps(client, cid)
+    by_col = {f["priority"]: f for f in s["fields"] if f.get("priority")}
+    assert len(by_col) == len(COLUMNS) and by_col["NAME"]["key"] == "full_name" and by_col["EMAIL"]["key"] == "email"
+    assert "EPIL_SITEPASS" not in by_col and by_col["DEPARTMENT"]["label"] == "מחלקה"
+    avi = emps["אבי כהן"]
+    assert avi.priority_key == {"custname": "P1", "NAME": "אבי כהן", "FIRM": "F1"}
+    assert avi.extra_data[by_col["DEPARTMENT"]["key"]] == "IT" and avi.extra_data[by_col["MAILAPP"]["key"]] is True
+    assert avi.extra_data[by_col["STATDES"]["key"]] == "פעיל"
+    assert "secret" not in str(avi.extra_data) and "secret" not in str(avi.priority_fields)
+    patch = next(c for c in fake.calls if c[0] == "PATCH")
+    assert patch[3] == {"POSITIONDES": "מנהל"}                                  # the portal had a value Priority did not
+    new = next(c for c in fake.contacts["P1"] if c["NAME"] == "חדש בפורטל")
+    assert new["EMAIL"] == "new@x.co.il" and new["CELLPHONE"] == "0549998877"
+    assert emps["חדש בפורטל"].priority_key["FIRM"] == "F-P1"
+    assert emps["דנה לוי"].source == "priority" and emps["דנה לוי"].mobile_phone == "0521112233"
+    fake.calls.clear()
+
+    # nothing changed → nothing written
+    r = _run(client, cid, fake, opts)
+    assert not [c for c in fake.calls if c[0] != "GET"], fake.calls
+
+    # each side changes something; both change MANAGERNAME (the portal wins by default); the portal marks «עזב»
+    dept = by_col["DEPARTMENT"]["key"]
+    mgr = by_col["MANAGERNAME"]["key"]
+
+    async def change():
+        async with AsyncSessionLocal() as db:
+            e = (await db.execute(select(Employee).where(Employee.company_id == __import__("uuid").UUID(cid), Employee.full_name == "אבי כהן"))).scalars().first()
+            e.position = "מנכ\"ל"
+            e.extra_data = {**e.extra_data, mgr: "פורטל"}
+            d = (await db.execute(select(Employee).where(Employee.company_id == __import__("uuid").UUID(cid), Employee.full_name == "חדש בפורטל"))).scalars().first()
+            d.terminated_date = datetime.now(timezone.utc)
+            await db.commit()
+    client.portal.call(change)
+    avi_c = fake.contacts["P1"][0]
+    avi_c.update({"DEPARTMENT": "Ops", "MANAGERNAME": "פריוריטי"})
+    next(c for c in fake.contacts["P1"] if c["NAME"] == "דנה לוי")["INACTIVE"] = "Y"
+    r = _run(client, cid, fake, opts)
+    emps, _s = _emps(client, cid)
+    assert emps["אבי כהן"].extra_data[dept] == "Ops"
+    assert avi_c["POSITIONDES"] == "מנכ\"ל" and avi_c["MANAGERNAME"] == "פורטל"
+    assert next(c for c in fake.contacts["P1"] if c["NAME"] == "חדש בפורטל")["INACTIVE"] == "Y"
+    assert emps["דנה לוי"].terminated_date is not None                          # inactive in Priority → «עזב»
+
+    # «Priority wins» and a column only from Priority
+    opts2 = normalize({"enabled": True, "conflict": "priority", "fields": {"POSITIONDES": {"direction": "from_priority"}}})
+
+    async def change2():
+        async with AsyncSessionLocal() as db:
+            e = (await db.execute(select(Employee).where(Employee.company_id == __import__("uuid").UUID(cid), Employee.full_name == "אבי כהן"))).scalars().first()
+            e.position = "פורטל"
+            e.extra_data = {**e.extra_data, mgr: "פורטל 2"}
+            await db.commit()
+    client.portal.call(change2)
+    avi_c["MANAGERNAME"] = "פריוריטי 2"
+    _run(client, cid, fake, opts2)
+    emps, _s = _emps(client, cid)
+    assert emps["אבי כהן"].position == "מנכ\"ל" and emps["אבי כהן"].extra_data[mgr] == "פריוריטי 2"
+
+    # a contact deleted in Priority → the employee is marked «עזב» and unlinked
+    fake.contacts["P1"].remove(avi_c)
+    r = _run(client, cid, fake, opts)
+    emps, _s = _emps(client, cid)
+    assert emps["אבי כהן"].terminated_date is not None and emps["אבי כהן"].priority_key is None
+    assert any(x["action"] == "missing" for x in r["rows"])
+
+    # no customer number / unknown customer
+    fake2 = FakePriority()
+    fake2.contacts = {}
+    r = _run(client, cid, fake2, opts)
+    assert r["status"] == "error" and "לא נמצא" in r["error"]
+
+
+def test_delete_waits_and_can_be_cancelled(ctx, monkeypatch):
+    client, cid, h = ctx
+    fake = FakePriority()
+    fake.contacts["P1"] = [{"NAME": "למחיקה", "FIRM": "F1", "PHONE": 9, "EMAIL": "del@x.co.il", "INACTIVE": None},
+                           {"NAME": "מסורב", "FIRM": "F1", "PHONE": 10, "EMAIL": "ref@x.co.il", "INACTIVE": None}]
+    sent = []
+
+    async def fake_send(db, to, subject, body):
+        sent.append((to, subject, body))
+        return None
+    monkeypatch.setattr(deletions, "_send", fake_send)
+    _run(client, cid, fake, normalize({"enabled": True}))
+    emps, _s = _emps(client, cid)
+    target, refused = emps["למחיקה"], emps["מסורב"]
+    url = f"/api/companies/{cid}/employees"
+
+    # a linked employee needs priority_sync.delete
+    r = client.delete(f"{url}/{target.id}", headers=h["emp"])
+    assert r.status_code == 403 and "Priority" in r.json()["detail"]
+    r = client.delete(f"{url}/{target.id}", headers=h["del"])
+    assert r.status_code == 200, r.text
+    assert r.json()["pending"] == 1 and r.json()["deleted"] == 0 and r.json()["delay_days"] == 7
+    to, subject, body = sent[-1]
+    assert f"{PREFIX}_creator@example.com" in to and "למחיקה" in body and f"{PREFIX}_del" in body and "ביטול" in body
+    lst = {e["full_name"]: e for e in client.get(f"{url}/", headers=h["emp"]).json()}
+    assert lst["למחיקה"]["delete_due_at"] and lst["למחיקה"]["priority_linked"]
+    st = client.get(f"/api/priority-sync/company/{cid}", headers=h["emp"]).json()
+    assert [p["name"] for p in st["pending"]] == ["למחיקה"] and st["can_cancel"] is False
+
+    # cancel: only priority_sync.cancel / Creator
+    did = st["pending"][0]["id"]
+    assert client.post(f"/api/priority-sync/deletions/{did}/cancel", headers=h["del"]).status_code == 403
+    assert client.post(f"/api/priority-sync/deletions/{did}/cancel", headers=h["creator"]).json()["status"] == "cancelled"
+    emps, _s = _emps(client, cid)
+    assert emps["למחיקה"].delete_due_at is None
+    assert client.post(f"/api/priority-sync/deletions/{did}/cancel", headers=h["creator"]).status_code == 409
+
+    # again, and the time comes: deleted in Priority, then here; a refused delete → INACTIVE
+    assert client.post(f"{url}/bulk-delete/", headers=h["del"], json={"ids": [str(target.id), str(refused.id)]}).json()["pending"] == 2
+
+    async def due():
+        async with AsyncSessionLocal() as db:
+            for d in (await db.execute(select(PrioritySyncDeletion).where(PrioritySyncDeletion.status == "pending",
+                                                                          PrioritySyncDeletion.company_id == __import__("uuid").UUID(cid)))).scalars().all():
+                d.due_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+            await db.commit()
+    client.portal.call(due)
+    calls = []
+
+    class Refusing(FakePriority):
+        def delete(self, custname, key):
+            calls.append(key["NAME"])
+            if key["NAME"] == "מסורב":
+                raise PriorityError("HTTP 409: מקושר למסמכים", status=409)
+            return FakePriority.delete(self, custname, key)
+    ref = Refusing()
+    ref.contacts = fake.contacts
+
+    async def factory(_db):
+        return ref
+
+    async def process():
+        async with AsyncSessionLocal() as db:
+            done = await deletions.process_due(db, factory, normalize({}))
+            await deletions.notify_done(db, done, normalize({}))
+            return [(d.name, d.status, d.result) for d in done]
+    done = dict((n, (s, r)) for n, s, r in client.portal.call(process))
+    assert done["למחיקה"][1] == "נמחק ב-Priority" and "לא פעיל" in done["מסורב"][1]
+    names = [c["NAME"] for c in fake.contacts["P1"]]
+    assert "למחיקה" not in names and next(c for c in fake.contacts["P1"] if c["NAME"] == "מסורב")["INACTIVE"] == "Y"
+    emps, _s = _emps(client, cid)
+    assert "למחיקה" not in emps and "מסורב" not in emps
+    assert "הושלמה" in sent[-1][2]
+
+    # an employee without a contact is deleted at once (scope «linked»)
+    async def add():
+        async with AsyncSessionLocal() as db:
+            e = Employee(company_id=__import__("uuid").UUID(cid), full_name="ידני בלבד", extra_data={})
+            db.add(e)
+            await db.commit()
+            return str(e.id)
+    eid = client.portal.call(add)
+    assert client.delete(f"{url}/{eid}", headers=h["emp"]).json() == {"deleted": 1, "pending": 0, "due_at": None, "delay_days": 7, "mail_error": None}
+
+
+def test_api_settings_companies_check(ctx, monkeypatch):
+    client, cid, h = ctx
+    assert client.get("/api/priority-sync/settings", headers=h["emp"]).status_code == 403
+    s = client.get("/api/priority-sync/settings", headers=h["run"]).json()
+    assert s["options"]["enabled"] is False and len(s["columns"]) == len(COLUMNS)
+    opts = s["options"]
+    opts["interval_hours"] = 24
+    opts["fields"]["FIRSTNAME"]["label"] = "שם פרטי (Priority)"
+    r = client.put("/api/priority-sync/settings", headers=h["run"], json={"options": opts})
+    assert r.json()["options"]["interval_hours"] == 24 and r.json()["options"]["fields"]["FIRSTNAME"]["label"] == "שם פרטי (Priority)"
+    comps = {c["company_id"]: c for c in client.get("/api/priority-sync/companies", headers=h["run"]).json()["companies"]}
+    assert comps[cid]["custname"] == "P1" and comps[cid]["enabled"] is False
+    assert client.put(f"/api/priority-sync/companies/{cid}", headers=h["emp"], json={"enabled": True}).status_code == 403
+    assert client.put(f"/api/priority-sync/companies/{cid}", headers=h["run"], json={"enabled": True}).json()["ok"]
+    fake = FakePriority()
+    from app.routers import priority_sync as router_mod
+
+    async def factory(_db):
+        return fake
+    monkeypatch.setattr(router_mod, "port_for", factory)
+    r = client.post(f"/api/priority-sync/company/{cid}/check", headers=h["run"])
+    assert r.status_code == 200 and r.json()["dry_run"] is True, r.text
+    runs = client.get(f"/api/priority-sync/runs?company={cid}", headers=h["run"]).json()
+    assert runs[0]["trigger"] == "check"
+    assert client.post(f"/api/priority-sync/company/{cid}/check", headers=h["emp"]).status_code == 403
+
+    # the tick: a company due → a run; a disabled sync runs nothing
+    from app.tasks import priority_sync_tasks as t
+
+    async def tick_due():
+        async with AsyncSessionLocal() as db:
+            await db.execute(PrioritySyncSettings.__table__.update().values(options={**opts, "enabled": True}))
+            await db.commit()
+            from app.services.priority_sync.settings import load
+            _r, o = await load(db)
+            st = await db.get(PrioritySyncCompany, __import__("uuid").UUID(cid))
+            st.last_run_at = datetime.now(timezone.utc) - timedelta(hours=1)
+            await db.commit()
+            not_yet = [str(c.id) for c in await t.due_companies(db, o)]          # every 24 h — ran an hour ago
+            st.last_run_at = datetime.now(timezone.utc) - timedelta(hours=25)
+            await db.commit()
+            due = await t.due_companies(db, o)
+            assert cid not in not_yet
+            await db.execute(PrioritySyncSettings.__table__.update().values(options={**opts, "enabled": False}))
+            await db.commit()
+            return [str(c.id) for c in due]
+    assert cid in client.portal.call(tick_due)
+
+
+def test_permissions_in_catalog():
+    from app.core.permissions import PERMISSIONS
+    assert {"priority_sync.run", "priority_sync.settings", "priority_sync.delete", "priority_sync.cancel"} <= set(PERMISSIONS)
+    assert PERMISSIONS["priority_sync.delete"]["levels"] == ["none", "write"]

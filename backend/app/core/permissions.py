@@ -104,6 +104,19 @@ CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "key": "priority_sync", "label": "סנכרון עובדים ↔ אנשי קשר ב-Priority",
+        "permissions": [
+            {"key": "priority_sync.run", "label": "סנכרון",
+             "description": "צפייה: מצב הסנכרון, היומן ו«בדיקה» בלי שינוי; עריכה: סנכרון ידני והפעלת סנכרון אוטומטי לחברה"},
+            {"key": "priority_sync.settings", "label": "הגדרות",
+             "description": "תדירות, כיוון, טיפול בהתנגשויות, שדות ושמותיהם, כללי מחיקה והתראות"},
+            {"key": "priority_sync.delete", "label": "מחיקת עובד שמסונכרן", "levels": ["none", "write"],
+             "description": "מחיקת עובד שיש לו איש קשר ב-Priority (נמחק אחרי תקופת ההמתנה)"},
+            {"key": "priority_sync.cancel", "label": "ביטול מחיקה ממתינה", "levels": ["none", "write"],
+             "description": "החזרת עובד שממתין למחיקה. קבוצת Creator תמיד יכולה"},
+        ],
+    },
+    {
         "key": "users", "label": "משתמשים והרשאות",
         "permissions": [
             {"key": "users", "label": "משתמשים", "description": "עריכה: יצירה, עריכה והשבתה של משתמשים עם הרשאות שאינן גבוהות משלך. איפוס סיסמאות – רק Creator"},
@@ -267,6 +280,10 @@ _LEGACY_SOURCES = {
     "m365.view": None,
     "m365.priority": None,
     "m365.settings": None,
+    "priority_sync.run": None,
+    "priority_sync.settings": None,
+    "priority_sync.delete": None,
+    "priority_sync.cancel": None,
 }
 
 

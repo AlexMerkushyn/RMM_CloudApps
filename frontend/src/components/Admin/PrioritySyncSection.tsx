@@ -1,0 +1,287 @@
+/**
+ * «ניהול» → «סנכרון עובדים ↔ Priority» (backend routers/priority_sync.py, docs/PRIORITY_SYNC.md):
+ *   הגדרות  — every rule of the sync and of deletions; the Priority columns with their names on the portal and direction
+ *   חברות   — which companies sync, last run, «בדיקה» / «סנכרון עכשיו»
+ *   מחיקות  — employees waiting for deletion (cancel) and the history
+ *   יומן    — every run and what it changed
+ */
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+    Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, InputAdornment,
+    MenuItem, Paper, Switch, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
+} from '@mui/material';
+import { PlayArrow as RunIcon, Save as SaveIcon, Search as CheckIcon, Undo as CancelIcon } from '@mui/icons-material';
+import { useSnackbar } from 'notistack';
+import { api } from '../../api/client';
+import { useAuth } from '../../contexts/AuthContext';
+import { checkPermission } from '../PermissionGuard';
+import type { PsCompany, PsDeletion, PsOptions, PsRun, PsSettings } from '../../types/prioritySync';
+import { apiErrorText } from '../../utils/passwords';
+import { RunRows } from '../PrioritySync/RunRows';
+import { STATUS } from '../PrioritySync/psLabels';
+
+const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
+const DIR: Record<string, string> = { both: 'שני הכיוונים', from_priority: 'מ-Priority לפורטל', to_priority: 'מהפורטל ל-Priority', off: 'לא מסונכרן' };
+
+const Toggle: React.FC<{ label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }> = ({ label, hint, checked, onChange, disabled }) => (
+    <FormControlLabel disabled={disabled} control={<Switch checked={checked} onChange={e => onChange(e.target.checked)} />}
+        label={<Box><Typography variant="body2">{label}</Typography>{hint && <Typography variant="caption" color="text.secondary">{hint}</Typography>}</Box>} />
+);
+
+const SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [data, setData] = useState<PsSettings | null>(null);
+    const [o, setO] = useState<PsOptions | null>(null);
+    const [q, setQ] = useState('');
+    useEffect(() => { api.psSettings().then(d => { setData(d); setO(d.options); }).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' })); }, [enqueueSnackbar]);
+    if (!data || !o) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
+    const set = (p: Partial<PsOptions>) => setO({ ...o, ...p });
+    const setDel = (p: Partial<PsOptions['delete']>) => setO({ ...o, delete: { ...o.delete, ...p } });
+    const setField = (col: string, p: Partial<PsOptions['fields'][string]>) => setO({ ...o, fields: { ...o.fields, [col]: { ...o.fields[col], ...p } } });
+    const save = async () => {
+        if (o.enabled && !data.options.enabled && !window.confirm('הסנכרון יכתוב לאנשי הקשר ב-Priority (הייצור). להפעיל? מומלץ להריץ «בדיקה» לחברה קודם.')) return;
+        try { const r = await api.psSaveSettings(o); setO(r.options); setData({ ...data, options: r.options }); enqueueSnackbar('נשמר', { variant: 'success' }); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+    };
+    const cols = data.columns.filter(c => !q || c.column.toLowerCase().includes(q.toLowerCase()) || o.fields[c.column]?.label.includes(q) || c.label.includes(q));
+    const d = !canWrite;
+    return (
+        <Box sx={{ display: 'grid', gap: 2 }} data-testid="ps-settings">
+            {!o.enabled && <Alert severity="info">הסנכרון כבוי. «בדיקה» לחברה (לשונית «חברות») מראה מה ישתנה בלי לכתוב דבר.</Alert>}
+            <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, display: 'grid', gap: 1.5 }}>
+                <Typography variant="subtitle1" fontWeight={700}>סנכרון</Typography>
+                <Toggle disabled={d} label="סנכרון פעיל" hint="כבוי — לא רץ סנכרון אוטומטי וגם לא «סנכרון עכשיו»; מחיקות שכבר ממתינות ממשיכות" checked={o.enabled} onChange={v => set({ enabled: v })} />
+                <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: 'repeat(4, 1fr)' } }}>
+                    <TextField disabled={d} size="small" type="number" label="כל כמה שעות" value={o.interval_hours} onChange={e => set({ interval_hours: Number(e.target.value) })}
+                        InputProps={{ endAdornment: <InputAdornment position="end">שעות</InputAdornment> }} inputProps={{ min: 1 }} helperText="ברירת מחדל 48" />
+                    <TextField disabled={d} select size="small" label="אילו חברות" value={o.companies} onChange={e => set({ companies: e.target.value as PsOptions['companies'] })}>
+                        <MenuItem value="selected">רק חברות שהופעלו (לשונית «חברות»)</MenuItem><MenuItem value="all">כל חברה עם מספר לקוח ב-Priority</MenuItem>
+                    </TextField>
+                    <TextField disabled={d} select size="small" label="כיוון" value={o.direction} onChange={e => set({ direction: e.target.value as PsOptions['direction'] })}>
+                        <MenuItem value="both">שני הכיוונים</MenuItem><MenuItem value="to_priority">רק מהפורטל ל-Priority</MenuItem><MenuItem value="from_priority">רק מ-Priority לפורטל</MenuItem>
+                    </TextField>
+                    <TextField disabled={d} select size="small" label="שדה שהשתנה בשני הצדדים" value={o.conflict} onChange={e => set({ conflict: e.target.value as PsOptions['conflict'] })}>
+                        <MenuItem value="portal">הפורטל קובע</MenuItem><MenuItem value="priority">Priority קובע</MenuItem>
+                    </TextField>
+                </Box>
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
+                    <Toggle disabled={d} label="עובד בלי איש קשר → איש קשר חדש ב-Priority" checked={o.create_in_priority} onChange={v => set({ create_in_priority: v })} />
+                    <Toggle disabled={d} label="איש קשר בלי עובד → עובד חדש בפורטל" checked={o.create_on_portal} onChange={v => set({ create_on_portal: v })} />
+                    <Toggle disabled={d} label="לייבא גם אנשי קשר לא פעילים (כעזבו)" checked={o.import_inactive} onChange={v => set({ import_inactive: v })} />
+                    <Toggle disabled={d} label="סטטוס: «עזב» בפורטל ↔ «לא פעיל» ב-Priority" hint="בשני הכיוונים — חזרה לפעיל מחזירה גם שם" checked={o.status_sync} onChange={v => set({ status_sync: v })} />
+                </Box>
+                <TextField disabled={d} select size="small" label="איש קשר מקושר שנמחק ב-Priority" value={o.priority_missing} sx={{ maxWidth: 420 }}
+                    onChange={e => set({ priority_missing: e.target.value as PsOptions['priority_missing'] })}>
+                    <MenuItem value="terminate">לסמן את העובד כעזב</MenuItem><MenuItem value="unlink">רק לבטל את הקישור</MenuItem><MenuItem value="ignore">לא לעשות דבר</MenuItem>
+                </TextField>
+            </Paper>
+
+            <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, display: 'grid', gap: 1.5 }}>
+                <Typography variant="subtitle1" fontWeight={700}>מחיקת עובדים</Typography>
+                <Toggle disabled={d} label="מחיקת עובד מוחקת את איש הקשר ב-Priority" hint="אחרי תקופת ההמתנה; כבוי — העובד נמחק מיד מהפורטל בלבד" checked={o.delete.enabled} onChange={v => setDel({ enabled: v })} />
+                <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: 'repeat(3, 1fr)' } }}>
+                    <TextField disabled={d || !o.delete.enabled} size="small" type="number" label="ימי המתנה עד המחיקה" value={o.delete.delay_days}
+                        onChange={e => setDel({ delay_days: Number(e.target.value) })} inputProps={{ min: 0, max: 90 }} helperText="ברירת מחדל 7; 0 = בסנכרון הבא" />
+                    <TextField disabled={d || !o.delete.enabled} select size="small" label="מה קורה ב-Priority" value={o.delete.mode} onChange={e => setDel({ mode: e.target.value as 'delete' | 'inactive' })}>
+                        <MenuItem value="delete">מחיקת איש הקשר</MenuItem><MenuItem value="inactive">סימון «לא פעיל» בלבד</MenuItem>
+                    </TextField>
+                    <TextField disabled={d || !o.delete.enabled} select size="small" label="על מי חלה ההמתנה" value={o.delete.scope} onChange={e => setDel({ scope: e.target.value as 'linked' | 'all' })}>
+                        <MenuItem value="linked">עובדים שיש להם איש קשר ב-Priority</MenuItem><MenuItem value="all">כל עובד של חברה מסונכרנת</MenuItem>
+                    </TextField>
+                </Box>
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
+                    <Toggle disabled={d || !o.delete.enabled} label="Priority סירב למחוק (מסמכים מקושרים) → «לא פעיל»" checked={o.delete.fallback_inactive} onChange={v => setDel({ fallback_inactive: v })} />
+                    <Toggle disabled={d || !o.delete.enabled} label="נדרשת הרשאת «מחיקת עובד שמסונכרן»" hint="משתמשים והרשאות ← קבוצות והרשאות" checked={o.delete.require_permission} onChange={v => setDel({ require_permission: v })} />
+                    <Toggle disabled={d || !o.delete.enabled} label="מייל לחברי קבוצת Creator על כל מחיקה" hint="מי נמחק, מי מחק, עד מתי אפשר לבטל + קישור לביטול" checked={o.delete.notify_creators} onChange={v => setDel({ notify_creators: v })} />
+                    <Toggle disabled={d || !o.delete.enabled} label="מייל כשהמחיקה בוצעה" checked={o.delete.notify_done} onChange={v => setDel({ notify_done: v })} />
+                </Box>
+                <TextField disabled={d || !o.delete.enabled} size="small" label="נמענים נוספים (מופרדים בפסיק)" value={o.delete.extra_recipients} onChange={e => setDel({ extra_recipients: e.target.value })} inputProps={{ dir: 'ltr' }} />
+            </Paper>
+
+            <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1, flexWrap: 'wrap' }}>
+                    <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }}>שדות — כל העמודות של איש קשר ב-Priority ({data.columns.length})</Typography>
+                    <TextField size="small" placeholder="חיפוש…" value={q} onChange={e => setQ(e.target.value)} />
+                </Box>
+                <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
+                    כל עמודה היא שדה ב«עובדים» של החברה. השם כאן הוא ברירת המחדל לחברות חדשות; בכל חברה אפשר לשנות אותו ב«עובדים ← שדות». סיסמת אתר הלקוחות (EPIL_SITEPASS) לא מסונכרנת לעולם.
+                </Typography>
+                <Box sx={{ maxHeight: 520, overflow: 'auto' }}>
+                    <Table size="small" stickyHeader data-testid="ps-columns">
+                        <TableHead><TableRow><TableCell>עמודה ב-Priority</TableCell><TableCell>שם בפורטל</TableCell><TableCell>סוג</TableCell><TableCell>כיוון</TableCell></TableRow></TableHead>
+                        <TableBody>{cols.map(c => (
+                            <TableRow key={c.column}>
+                                <TableCell dir="ltr" sx={{ fontFamily: 'monospace', fontSize: 12 }}>{c.column}{c.builtin && <Chip size="small" label="שדה מערכת" sx={{ ml: 1, height: 18 }} />}</TableCell>
+                                <TableCell><TextField disabled={d} size="small" variant="standard" value={o.fields[c.column]?.label || ''} onChange={e => setField(c.column, { label: e.target.value })} fullWidth /></TableCell>
+                                <TableCell sx={{ fontSize: 12 }}>{c.type}{c.max_length ? ` · ${c.max_length}` : ''}</TableCell>
+                                <TableCell>
+                                    <TextField disabled={d} select size="small" variant="standard" value={o.fields[c.column]?.direction || 'both'} onChange={e => setField(c.column, { direction: e.target.value as PsOptions['fields'][string]['direction'] })}>
+                                        {Object.keys(DIR).filter(k => c.writable || !['both', 'to_priority'].includes(k)).map(k => <MenuItem key={k} value={k}>{DIR[k]}</MenuItem>)}
+                                    </TextField>
+                                    {!c.writable && <Tooltip title="Priority מחשב את הערך — רק קריאה"><Chip size="small" label="קריאה" sx={{ mr: 0.5, height: 18 }} /></Tooltip>}
+                                </TableCell>
+                            </TableRow>
+                        ))}</TableBody>
+                    </Table>
+                </Box>
+            </Paper>
+            {canWrite && <Box><Button variant="contained" startIcon={<SaveIcon />} onClick={save} data-testid="ps-save">שמירה</Button></Box>}
+        </Box>
+    );
+};
+
+const CompaniesTab: React.FC<{ canRun: boolean; labels: Record<string, string> }> = ({ canRun, labels }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [d, setD] = useState<{ enabled: boolean; interval_hours: number; mode: string; companies: PsCompany[] } | null>(null);
+    const [q, setQ] = useState('');
+    const [check, setCheck] = useState<{ name: string; run: PsRun | null } | null>(null);
+    const load = useCallback(() => api.psCompanies().then(setD).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' })), [enqueueSnackbar]);
+    useEffect(() => { load(); }, [load]);
+    if (!d) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
+    const doCheck = async (c: PsCompany) => {
+        setCheck({ name: c.company, run: null });
+        try { setCheck({ name: c.company, run: await api.psCheck(c.company_id) }); } catch (e) { setCheck(null); enqueueSnackbar(apiErrorText(e, 'הבדיקה נכשלה'), { variant: 'error' }); }
+    };
+    const run = async (c: PsCompany) => {
+        if (!window.confirm(`לסנכרן עכשיו את ${c.company} עם Priority (${c.custname})? השינויים נכתבים ל-Priority.`)) return;
+        try { await api.psRun(c.company_id); enqueueSnackbar('הסנכרון התחיל ברקע', { variant: 'success' }); setTimeout(load, 8000); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); }
+    };
+    const rows = d.companies.filter(c => (!q || c.company.includes(q) || (c.custname || '').includes(q.toUpperCase())));
+    return (
+        <Box>
+            {!d.enabled && <Alert severity="info" sx={{ mb: 1.5 }}>הסנכרון כבוי בהגדרות — אפשר להריץ «בדיקה», אבל לא סנכרון.</Alert>}
+            <Box sx={{ display: 'flex', gap: 1, mb: 1, alignItems: 'center' }}>
+                <TextField size="small" placeholder="חיפוש חברה / מספר לקוח" value={q} onChange={e => setQ(e.target.value)} />
+                <Typography variant="body2" color="text.secondary">כל {d.interval_hours} שעות · {d.mode === 'all' ? 'כל החברות עם מספר לקוח' : 'רק חברות שהופעלו'}</Typography>
+            </Box>
+            <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'auto', maxHeight: 'calc(100vh - 330px)' }}>
+                <Table size="small" stickyHeader data-testid="ps-companies">
+                    <TableHead><TableRow><TableCell>חברה</TableCell><TableCell>לקוח Priority</TableCell><TableCell>סנכרון אוטומטי</TableCell><TableCell>עובדים (מקושרים)</TableCell>
+                        <TableCell>סנכרון אחרון</TableCell><TableCell>ממתינים למחיקה</TableCell><TableCell /></TableRow></TableHead>
+                    <TableBody>{rows.map(c => (
+                        <TableRow key={c.company_id} hover>
+                            <TableCell sx={{ fontWeight: 600 }}>{c.company}</TableCell>
+                            <TableCell dir="ltr">{c.custname || <Typography variant="caption" color="text.secondary">אין (דף הבית)</Typography>}</TableCell>
+                            <TableCell><Switch size="small" checked={c.enabled} disabled={!canRun || !c.custname}
+                                onChange={async e => { try { await api.psSetCompany(c.company_id, e.target.checked); load(); } catch (err) { enqueueSnackbar(apiErrorText(err, 'שגיאה'), { variant: 'error' }); } }} /></TableCell>
+                            <TableCell>{c.employees} ({c.linked})</TableCell>
+                            <TableCell>{c.last_status && <Tooltip title={c.last_error || ''}><Chip size="small" label={STATUS[c.last_status]?.label || c.last_status} color={STATUS[c.last_status]?.color} sx={{ ml: 1 }} /></Tooltip>}{dt(c.last_run_at)}</TableCell>
+                            <TableCell>{c.waiting || ''}</TableCell>
+                            <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                                <Button size="small" startIcon={<CheckIcon />} disabled={!c.custname} onClick={() => doCheck(c)}>בדיקה</Button>
+                                {canRun && <Button size="small" startIcon={<RunIcon />} disabled={!c.custname || !d.enabled} onClick={() => run(c)}>סנכרון עכשיו</Button>}
+                            </TableCell>
+                        </TableRow>
+                    ))}</TableBody>
+                </Table>
+            </Paper>
+            {check && (
+                <Dialog open onClose={() => setCheck(null)} maxWidth="lg" fullWidth>
+                    <DialogTitle>בדיקה — {check.name}</DialogTitle>
+                    <DialogContent dividers>{check.run ? <RunRows run={check.run} labels={labels} /> : <Box textAlign="center" py={4}><CircularProgress /></Box>}</DialogContent>
+                    <DialogActions><Button onClick={() => setCheck(null)}>סגירה</Button></DialogActions>
+                </Dialog>
+            )}
+        </Box>
+    );
+};
+
+export const DeletionsTable: React.FC<{ rows: PsDeletion[]; canCancel: boolean; onChanged: () => void; showCompany?: boolean }> = ({ rows, canCancel, onChanged, showCompany = true }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const cancel = async (x: PsDeletion) => {
+        try { await api.psCancelDeletion(x.id); enqueueSnackbar(`המחיקה של ${x.name} בוטלה`, { variant: 'success' }); onChanged(); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); }
+    };
+    const ST: Record<string, { label: string; color: 'warning' | 'success' | 'default' | 'error' }> = {
+        pending: { label: 'ממתין', color: 'warning' }, done: { label: 'נמחק', color: 'success' }, cancelled: { label: 'בוטל', color: 'default' }, failed: { label: 'נכשל', color: 'error' },
+    };
+    return (
+        <Table size="small" data-testid="ps-deletions">
+            <TableHead><TableRow><TableCell>עובד</TableCell>{showCompany && <TableCell>חברה</TableCell>}<TableCell>מצב</TableCell><TableCell>נמחק על ידי</TableCell>
+                <TableCell>יימחק / נמחק</TableCell><TableCell>תוצאה</TableCell><TableCell /></TableRow></TableHead>
+            <TableBody>
+                {rows.map(x => (
+                    <TableRow key={x.id}>
+                        <TableCell sx={{ fontWeight: 600 }}>{x.name}<Typography variant="caption" color="text.secondary" display="block" dir="ltr">{x.email}</Typography></TableCell>
+                        {showCompany && <TableCell>{x.company}</TableCell>}
+                        <TableCell><Chip size="small" label={ST[x.status]?.label || x.status} color={ST[x.status]?.color} /></TableCell>
+                        <TableCell>{x.requested_by}<Typography variant="caption" color="text.secondary" display="block">{dt(x.requested_at)}</Typography></TableCell>
+                        <TableCell>{x.status === 'pending' ? dt(x.due_at) : x.status === 'cancelled' ? `בוטל ע"י ${x.cancelled_by} · ${dt(x.cancelled_at)}` : dt(x.done_at)}</TableCell>
+                        <TableCell sx={{ fontSize: 12 }}>{x.result || (x.mode === 'delete' ? 'יימחק ב-Priority' : 'יסומן «לא פעיל» ב-Priority')}</TableCell>
+                        <TableCell>{canCancel && x.status === 'pending' && <Button size="small" startIcon={<CancelIcon />} onClick={() => cancel(x)}>ביטול המחיקה</Button>}</TableCell>
+                    </TableRow>
+                ))}
+                {!rows.length && <TableRow><TableCell colSpan={7}><Typography variant="body2" color="text.secondary">אין</Typography></TableCell></TableRow>}
+            </TableBody>
+        </Table>
+    );
+};
+
+const DeletionsTab: React.FC<{ canCancel: boolean }> = ({ canCancel }) => {
+    const [status, setStatus] = useState('pending');
+    const [rows, setRows] = useState<PsDeletion[]>([]);
+    const load = useCallback(() => api.psDeletions(status === 'all' ? undefined : status).then(setRows).catch(() => undefined), [status]);
+    useEffect(() => { load(); }, [load]);
+    return (
+        <Box>
+            <TextField select size="small" value={status} onChange={e => setStatus(e.target.value)} sx={{ mb: 1.5, minWidth: 200 }}>
+                <MenuItem value="pending">ממתינים</MenuItem><MenuItem value="done">בוצעו</MenuItem><MenuItem value="cancelled">בוטלו</MenuItem><MenuItem value="all">הכול</MenuItem>
+            </TextField>
+            <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'auto' }}><DeletionsTable rows={rows} canCancel={canCancel} onChanged={load} /></Paper>
+        </Box>
+    );
+};
+
+const LogTab: React.FC<{ labels: Record<string, string> }> = ({ labels }) => {
+    const [runs, setRuns] = useState<PsRun[]>([]);
+    const [open, setOpen] = useState<PsRun | null>(null);
+    useEffect(() => { api.psRuns().then(setRuns).catch(() => undefined); }, []);
+    const TR: Record<string, string> = { schedule: 'אוטומטי', manual: 'ידני', check: 'בדיקה' };
+    return (
+        <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'auto' }}>
+            <Table size="small" data-testid="ps-runs">
+                <TableHead><TableRow><TableCell>מתי</TableCell><TableCell>חברה</TableCell><TableCell>סוג</TableCell><TableCell>מצב</TableCell><TableCell>מה השתנה</TableCell><TableCell>מי</TableCell></TableRow></TableHead>
+                <TableBody>{runs.map(r => (
+                    <TableRow key={r.id} hover sx={{ cursor: 'pointer' }} onClick={() => api.psRunDetail(r.id).then(setOpen)}>
+                        <TableCell>{dt(r.started_at)}</TableCell><TableCell>{r.company}</TableCell><TableCell>{TR[r.trigger] || r.trigger}</TableCell>
+                        <TableCell><Tooltip title={r.error || ''}><Chip size="small" label={STATUS[r.status]?.label || r.status} color={STATUS[r.status]?.color} /></Tooltip></TableCell>
+                        <TableCell sx={{ fontSize: 12 }}>{['pushed', 'pulled', 'created_priority', 'created_portal', 'status', 'errors'].filter(k => r.counts?.[k]).map(k => `${({ pushed: '→Priority', pulled: '←פורטל', created_priority: 'חדשים ב-Priority', created_portal: 'חדשים בפורטל', status: 'סטטוס', errors: 'שגיאות' } as Record<string, string>)[k]} ${r.counts[k]}`).join(' · ') || '—'}</TableCell>
+                        <TableCell>{r.user_name}</TableCell>
+                    </TableRow>
+                ))}</TableBody>
+            </Table>
+            {open && <Dialog open onClose={() => setOpen(null)} maxWidth="lg" fullWidth><DialogTitle>{dt(open.started_at)} · {open.custname}</DialogTitle>
+                <DialogContent dividers><RunRows run={open} labels={labels} /></DialogContent><DialogActions><Button onClick={() => setOpen(null)}>סגירה</Button></DialogActions></Dialog>}
+        </Paper>
+    );
+};
+
+export const PrioritySyncSection: React.FC = () => {
+    const { user } = useAuth();
+    const [tab, setTab] = useState(0);
+    const [labels, setLabels] = useState<Record<string, string>>({});
+    const canSettings = checkPermission(user, 'priority_sync.settings', 'read');
+    const canRead = checkPermission(user, 'priority_sync.run', 'read');
+    useEffect(() => { if (canSettings) api.psSettings().then(s => setLabels(Object.fromEntries(Object.entries(s.options.fields).map(([k, v]) => [k, v.label])))).catch(() => undefined); }, [canSettings]);
+    const tabs = useMemo(() => [
+        canSettings && { key: 'settings', label: 'הגדרות' }, canRead && { key: 'companies', label: 'חברות' },
+        { key: 'deletions', label: 'מחיקות' }, canRead && { key: 'log', label: 'יומן' },
+    ].filter(Boolean) as { key: string; label: string }[], [canSettings, canRead]);
+    const cur = tabs[Math.min(tab, tabs.length - 1)]?.key;
+    return (
+        <Box data-testid="ps-section">
+            <Typography variant="h6" fontWeight={700}>סנכרון עובדים ↔ אנשי קשר ב-Priority</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                «עובדים» של כל חברה מול אנשי הקשר של הלקוח שלה ב-Priority (מספר הלקוח מדף הבית). כל הכללים כאן ניתנים לשינוי.
+            </Typography>
+            <Tabs value={Math.min(tab, tabs.length - 1)} onChange={(_, v) => setTab(v)} sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }}>
+                {tabs.map(t => <Tab key={t.key} label={t.label} />)}
+            </Tabs>
+            {cur === 'settings' && <SettingsTab canWrite={checkPermission(user, 'priority_sync.settings', 'write')} />}
+            {cur === 'companies' && <CompaniesTab canRun={checkPermission(user, 'priority_sync.run', 'write')} labels={labels} />}
+            {cur === 'deletions' && <DeletionsTab canCancel={checkPermission(user, 'priority_sync.cancel', 'write')} />}
+            {cur === 'log' && <LogTab labels={labels} />}
+        </Box>
+    );
+};

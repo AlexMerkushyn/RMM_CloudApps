@@ -1,0 +1,37 @@
+// Employees ↔ Priority contacts (backend routers/priority_sync.py, docs/PRIORITY_SYNC.md)
+export type PsDirection = 'both' | 'from_priority' | 'to_priority' | 'off';
+export interface PsOptions {
+    enabled: boolean; interval_hours: number; companies: 'selected' | 'all'; direction: 'both' | 'to_priority' | 'from_priority';
+    conflict: 'portal' | 'priority'; create_in_priority: boolean; create_on_portal: boolean; import_inactive: boolean; status_sync: boolean;
+    priority_missing: 'terminate' | 'unlink' | 'ignore';
+    delete: {
+        enabled: boolean; delay_days: number; mode: 'delete' | 'inactive'; fallback_inactive: boolean; scope: 'linked' | 'all';
+        notify_creators: boolean; extra_recipients: string; notify_done: boolean; require_permission: boolean;
+    };
+    fields: Record<string, { label: string; direction: PsDirection }>;
+}
+export interface PsColumn { column: string; label: string; type: string; max_length: number | null; writable: boolean; builtin: string | null }
+export interface PsSettings { options: PsOptions; columns: PsColumn[]; updated_by: string | null; updated_at: string | null }
+export interface PsCompany {
+    company_id: string; company: string; custname: string | null; enabled: boolean; explicit: boolean; last_run_at: string | null;
+    last_status: string | null; last_error: string | null; employees: number; linked: number; waiting: number;
+}
+export interface PsRunRow {
+    employee_id: string | null; name: string; match: string; action: string; push: Record<string, [unknown, unknown]>;
+    pull: Record<string, [unknown, unknown]>; status?: 'left' | 'back'; warnings: string[]; error?: string;
+}
+export interface PsRun {
+    id: number; company_id: string; company?: string; custname: string | null; trigger: string; dry_run: boolean; user_name: string | null;
+    started_at: string; finished_at: string | null; status: string; counts: Record<string, number>; error: string | null; rows?: PsRunRow[];
+}
+export interface PsDeletion {
+    id: string; company_id: string; company?: string | null; employee_id: string | null; name: string; email: string | null; custname: string | null;
+    mode: string; status: 'pending' | 'done' | 'cancelled' | 'failed'; requested_by: string | null; requested_at: string | null; due_at: string;
+    cancelled_by: string | null; cancelled_at: string | null; done_at: string | null; result: string | null; linked: boolean;
+}
+export interface PsCompanyState {
+    sync_on: boolean; enabled: boolean; custname: string | null; interval_hours: number; last_run: PsRun | null; next_run_at: string | null;
+    pending: PsDeletion[]; delete: { enabled: boolean; delay_days: number; mode: string; require_permission: boolean };
+    can_run: boolean; can_check: boolean; can_cancel: boolean; can_delete_linked: boolean;
+}
+export interface EmployeeDeleteResult { deleted: number; pending: number; due_at: string | null; delay_days: number; mail_error: string | null }

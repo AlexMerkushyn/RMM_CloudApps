@@ -24,7 +24,7 @@ export const checkAnyPermission = (user: User | null, keys: string[], requiredAc
     keys.some(k => checkPermission(user, k, requiredAccess));
 
 /** Keys that open the "ניהול" (management) area */
-export const MANAGEMENT_KEYS = ['companies', 'tickets.forms', 'system.smtp', 'system.modules', 'system.backup'];
+export const MANAGEMENT_KEYS = ['companies', 'tickets.forms', 'system.smtp', 'system.modules', 'system.backup', 'priority_sync.settings', 'priority_sync.run', 'priority_sync.cancel'];
 
 interface PermissionGuardProps {
     module: string;

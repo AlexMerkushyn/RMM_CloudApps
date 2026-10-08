@@ -114,11 +114,44 @@ async def create_employee(company_id: UUID, employee: EmployeeCreate, db: AsyncS
     return new
 
 
-@router.post("/bulk-delete/", status_code=status.HTTP_204_NO_CONTENT)
-async def bulk_delete_employees(company_id: UUID, bulk_data: EmployeeBulkDelete, db: AsyncSession = Depends(get_db),
-                                _user: User = Depends(write_perm)):
-    await db.execute(delete(Employee).where(Employee.id.in_(bulk_data.ids), Employee.company_id == company_id))
+async def _delete(db: AsyncSession, request: Request, company_id: UUID, ids: List[UUID], user: User) -> dict:
+    """Employees with a contact in Priority (or every employee of a synced company — a setting) wait N days before they
+    are deleted here and in Priority; the Creator group gets an e-mail and can cancel (services/priority_sync/deletions.py).
+    The rest are deleted at once, as before."""
+    from app.dependencies import user_can
+    from app.services.priority_sync import deletions as dl
+    from app.services.priority_sync.settings import load
+    from app.services.user_mail import portal_url
+    company = await _company(db, company_id)
+    rows = (await db.execute(select(Employee).where(Employee.id.in_(ids), Employee.company_id == company_id))).scalars().all()
+    _row, opts = await load(db)
+    wait, now_ = [], []
+    for e in rows:
+        if e.delete_due_at is not None:
+            continue                               # already waiting
+        (wait if await dl.must_wait(db, company, e, opts) else now_).append(e)
+    if wait and opts["delete"]["require_permission"] and not user_can(user, "priority_sync.delete", "write"):
+        names = ", ".join(e.full_name for e in wait[:5])
+        raise HTTPException(status_code=403, detail=f"אין הרשאה למחוק עובדים שמסונכרנים עם Priority ({names}) — "
+                                                    "נדרשת הרשאת «סנכרון עובדים ↔ Priority ← מחיקת עובד שמסונכרן»")
+    for e in now_:
+        await db.delete(e)
     await db.commit()
+    pending = await dl.request(db, company, wait, user.username, opts) if wait else []
+    mail_error = None
+    if pending:
+        mail_error = await dl.notify_requested(db, company, pending, user.username, opts, await portal_url(db, request))
+        await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_DELETE_REQUEST", module="employees",
+                              ip_address=client_ip(request), details={"company": company.name, "employees": [p.name for p in pending],
+                                                                      "due": pending[0].due_at.isoformat()})
+    return {"deleted": len(now_), "pending": len(pending), "due_at": pending[0].due_at.isoformat() if pending else None,
+            "delay_days": opts["delete"]["delay_days"], "mail_error": mail_error}
+
+
+@router.post("/bulk-delete/")
+async def bulk_delete_employees(company_id: UUID, bulk_data: EmployeeBulkDelete, request: Request, db: AsyncSession = Depends(get_db),
+                                user: User = Depends(write_perm)):
+    return await _delete(db, request, company_id, bulk_data.ids, user)
 
 
 class BulkStatusIn(BaseModel):
@@ -525,11 +558,10 @@ async def update_employee(company_id: UUID, employee_id: UUID, employee_update: 
     return employee
 
 
-@router.delete("/{employee_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_employee(company_id: UUID, employee_id: UUID, db: AsyncSession = Depends(get_db),
-                          _user: User = Depends(write_perm)):
+@router.delete("/{employee_id}")
+async def delete_employee(company_id: UUID, employee_id: UUID, request: Request, db: AsyncSession = Depends(get_db),
+                          user: User = Depends(write_perm)):
     employee = (await db.execute(select(Employee).where(Employee.id == employee_id, Employee.company_id == company_id))).scalars().first()
     if not employee:
         raise HTTPException(status_code=404, detail="Employee not found")
-    await db.delete(employee)
-    await db.commit()
+    return await _delete(db, request, company_id, [employee_id], user)

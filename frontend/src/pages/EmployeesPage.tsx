@@ -27,6 +27,9 @@ import { fieldValue, formatValue, type EmpField, type EmpSettings } from '../com
 import { EmployeeFieldsDialog } from '../components/Employees/EmployeeFieldsDialog';
 import { EmployeeFormDialog } from '../components/Employees/EmployeeFormDialog';
 import { EmployeeImportDialog } from '../components/Employees/EmployeeImportDialog';
+import { EmployeesSyncBar } from '../components/PrioritySync/EmployeesSyncBar';
+import { apiErrorText } from '../utils/passwords';
+import type { EmployeeDeleteResult } from '../types/prioritySync';
 
 interface EmployeesPageProps {
     company?: Company;
@@ -70,6 +73,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const [fieldsOpen, setFieldsOpen] = useState(false);
     const [importOpen, setImportOpen] = useState(false);
     const [exportAnchor, setExportAnchor] = useState<HTMLElement | null>(null);
+    const [syncKey, setSyncKey] = useState(0);
 
     const load = useCallback(async () => {
         if (!company) return;
@@ -107,26 +111,31 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
         return Array.from(selection.ids).map(String).filter(id => rows.some(r => r.id === id));
     }, [selection, rows]);
 
+    // Employees with a contact in Priority wait N days (cancellable) before they are deleted here and there (Priority sync)
+    const deleted = (r: EmployeeDeleteResult) => {
+        const parts = [];
+        if (r.deleted) parts.push(`נמחקו ${r.deleted} עובדים`);
+        if (r.pending) parts.push(`${r.pending} עובדים מקושרים ל-Priority יימחקו בעוד ${r.delay_days} ימים — עד אז אפשר לבטל`);
+        enqueueSnackbar(parts.join(' · ') || 'לא נמחק דבר', { variant: 'success', autoHideDuration: 9000 });
+        if (r.mail_error) enqueueSnackbar(`המייל לקבוצת Creator לא נשלח: ${r.mail_error}`, { variant: 'warning' });
+        setSyncKey(k => k + 1);
+        load();
+    };
     const remove = async (e: Employee) => {
-        if (!company || !window.confirm(`למחוק את העובד «${e.full_name}»?`)) return;
-        try {
-            await api.deleteEmployee(company.id, e.id);
-            enqueueSnackbar('העובד נמחק', { variant: 'success' });
-            load();
-        } catch {
-            enqueueSnackbar('שגיאה במחיקה', { variant: 'error' });
-        }
+        if (!company) return;
+        const msg = e.priority_linked ? `למחוק את העובד «${e.full_name}»? הוא מקושר לאיש קשר ב-Priority — יימחק גם שם אחרי תקופת ההמתנה.` : `למחוק את העובד «${e.full_name}»?`;
+        if (!window.confirm(msg)) return;
+        try { deleted(await api.deleteEmployee(company.id, e.id)); }
+        catch (err) { enqueueSnackbar(apiErrorText(err, 'שגיאה במחיקה'), { variant: 'error' }); }
     };
     const bulkDelete = async () => {
-        if (!company || !selectedIds.length || !window.confirm(`למחוק ${selectedIds.length} עובדים?`)) return;
+        if (!company || !selectedIds.length) return;
+        const linked = employees.filter(e => selectedIds.includes(e.id) && e.priority_linked).length;
+        if (!window.confirm(`למחוק ${selectedIds.length} עובדים?${linked ? ` ${linked} מהם מקושרים ל-Priority — יימחקו גם שם אחרי תקופת ההמתנה.` : ''}`)) return;
         try {
-            await api.bulkDeleteEmployees(company.id, selectedIds);
-            enqueueSnackbar(`נמחקו ${selectedIds.length} עובדים`, { variant: 'success' });
+            deleted(await api.bulkDeleteEmployees(company.id, selectedIds));
             setSelection(EMPTY_SELECTION);
-            load();
-        } catch {
-            enqueueSnackbar('שגיאה במחיקה', { variant: 'error' });
-        }
+        } catch (err) { enqueueSnackbar(apiErrorText(err, 'שגיאה במחיקה'), { variant: 'error' }); }
     };
     const bulkStatus = async (left: boolean) => {
         if (!company || !selectedIds.length) return;
@@ -166,6 +175,8 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             valueGetter: (_v: unknown, row: Employee) => (row.terminated_date ? 1 : 0),
             renderCell: (p: GridRenderCellParams) => {
                 const d = (p.row as Employee).terminated_date;
+                const due = (p.row as Employee).delete_due_at;
+                if (due) return <Tooltip title="נמחק — ממתין לתקופת ההמתנה (אפשר לבטל)"><Chip size="small" color="warning" label={`יימחק ${new Date(due).toLocaleDateString('he-IL')}`} /></Tooltip>;
                 return d
                     ? <Chip size="small" color="error" variant="outlined" label={`עזב ${new Date(d).toLocaleDateString('he-IL')}`} />
                     : <Chip size="small" color="success" variant="outlined" label="פעיל" />;
@@ -176,7 +187,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             renderCell: (p: GridRenderCellParams) => (
                 <Box>
                     <Tooltip title="עריכה"><IconButton size="small" onClick={() => setEditing(p.row as Employee)} aria-label="עריכה"><EditIcon fontSize="small" /></IconButton></Tooltip>
-                    <Tooltip title="מחיקה"><IconButton size="small" color="error" onClick={() => remove(p.row as Employee)} aria-label="מחיקה"><DeleteIcon fontSize="small" /></IconButton></Tooltip>
+                    {!(p.row as Employee).delete_due_at && <Tooltip title="מחיקה"><IconButton size="small" color="error" onClick={() => remove(p.row as Employee)} aria-label="מחיקה"><DeleteIcon fontSize="small" /></IconButton></Tooltip>}
                 </Box>
             ),
         } as GridColDef] : []),
@@ -206,6 +217,9 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     {canEdit && <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>הוספת עובד</Button>}
                 </Box>
 
+                <EmployeesSyncBar companyId={company.id} reloadKey={syncKey} onChanged={load}
+                    labels={Object.fromEntries(settings.fields.filter(f => f.priority).map(f => [f.priority as string, f.label]))} />
+
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.5, flexWrap: 'wrap' }}>
                     <ToggleButtonGroup size="small" exclusive value={status} onChange={(_, v) => v && setStatus(v)} aria-label="סינון לפי סטטוס">
                         <ToggleButton value="all">הכל ({counts.all})</ToggleButton>
@@ -233,12 +247,13 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                         rowSelectionModel={selection}
                         onRowSelectionModelChange={setSelection}
                         onRowDoubleClick={p => canEdit && setEditing(p.row as Employee)}
-                        getRowClassName={p => ((p.row as Employee).terminated_date ? 'emp-left' : '')}
+                        getRowClassName={p => ((p.row as Employee).delete_due_at ? 'emp-del' : (p.row as Employee).terminated_date ? 'emp-left' : '')}
                         initialState={{ pagination: { paginationModel: { pageSize: 50 } } }}
                         pageSizeOptions={[25, 50, 100]}
                         localeText={{ ...heIL.components.MuiDataGrid.defaultProps.localeText,
                             noRowsLabel: employees.length ? 'אין עובדים מתאימים' : 'אין עדיין עובדים — הוסיפו עובד או ייבאו מ-Excel' }}
                         sx={{ border: 0, '& .emp-left': { bgcolor: 'rgba(225, 29, 72, 0.05)', color: 'text.secondary' },
+                            '& .emp-del': { bgcolor: 'rgba(245, 158, 11, 0.10)', color: 'text.secondary', textDecoration: 'line-through' },
                             '& .MuiDataGrid-columnHeaderTitle': { fontWeight: 700 } }}
                     />
                 </Paper>

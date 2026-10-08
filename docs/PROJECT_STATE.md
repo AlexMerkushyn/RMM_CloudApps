@@ -16,6 +16,7 @@
 | Управление (ניהול) | Компании, SMTP, бэкапы, модули | — | `companies`, `system.smtp`, `system.backup`, `system.modules` |
 | Пользователи | Пользователи, группы, журнал аудита | — | `users`, `users.groups`, `users.audit` |
 | Microsoft 365 клиентов | Пользователи, лицензии и продления, 2FA, безопасность, отчёты; «עובדים» и контакты Priority (§5.18) | `m365` | `m365.view/priority/settings` |
+| Синхронизация «עובדים» ↔ Priority | Сотрудники компании ↔ контакты её клиента в Priority в обе стороны, удаление с ожиданием и письмом Creator (§5.19) | — (включается в настройках) | `priority_sync.run/settings/delete/cancel` |
 | Портфель клиента (תיק לקוח) | «דף הבית» компании (настраиваемые разделы, сводка модулей), заметки, сотрудники, KB, сетевая карта, инфраструктурные диаграммы | `portfolio.enabled` + `portfolio.submodules.*` | `portfolio.home/notes/employees/kb/network_map/diagram` |
 | Мониторинг доменов | Сроки SSL и регистрации, полный DNS/почта/безопасность/владелец по каждому домену, история изменений, интеграции (Cloudflare и др.), email-уведомления | `domain_tracking` | `domains` |
 | Внутренняя KMS | Личная (любой пользователь, только свои) и общая база техников | `internal_kms` | `kms.general` (общая зона) |
@@ -294,6 +295,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Чтение таблиц** — `services/employee_import.py`: xlsx / xls / ods / csv, автоопределение строки заголовков, пустые заголовки не сдвигают колонки, ведущие нули восстанавливаются по формату ячейки.
 - **Права.** Чтение: список, настройки, экспорт, шаблон, предпросмотр импорта. Остальное — запись (`portfolio.employees`).
 - **UI**: `pages/EmployeesPage.tsx`, `components/Employees/` (`EmployeeFieldsDialog`, `EmployeeFormDialog`, `EmployeeImportDialog`, `employeeFields.ts`).
+- **Синхронизация с Priority (§5.19).** Поля с атрибутом `priority` создаёт синхронизация; диалог «שדות» показывает чип «Priority · COL», тип таких полей зафиксирован (`validate_settings` берёт `priority` только из прежней схемы). `MAX_FIELDS` = 120. Удаление привязанного сотрудника идёт с ожиданием: `DELETE` / `bulk-delete` возвращают `{deleted, pending, due_at, delay_days, mail_error}`.
 - **Тесты:** `tests/test_employees.py`, `e2e/employees.e2e.cjs`.
 
 ### 5.4 База знаний компании (KB): `knowledge.py`, `article_attachments.py`
@@ -861,6 +863,13 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - **После согласия Microsoft** пользователь без `m365.view` возвращается во вкладку компании.
   - **Миграция `f9b1d3e5a7c9`:** `m365.view` → `portfolio.m365` (запись — при `m365.settings:write`).
 
+### 5.19 Синхронизация «עובדים» ↔ контакты в Priority: `services/priority_sync/`, `routers/priority_sync.py`, `tasks/priority_sync_tasks.py` (с 2026-10-08, `docs/PRIORITY_SYNC.md`)
+- **Что синхронизируется.** Сотрудники компании ↔ `CUSTOMERS('<custname>')/CUSTPERSONNEL_SUBFORM` клиента из «דף הבית». Все 47 колонок контакта — поля «עובדים» (`priority` у поля). Пароль портала `EPIL_SITEPASS` не синхронизируется никогда. Статус «עזב» ↔ `INACTIVE`.
+- **Как решаются расхождения.** По колонке: снимок прошлого запуска (`priority_fields["_sync"]`), правило конфликта, направление колонки. Новые записи создаются с обеих сторон. Если контакт удалён в Priority — по настройке.
+- **Настройки.** Все в «ניהול» → «סנכרון עובדים ↔ Priority» (`priority_sync_settings.options`, `settings.normalize`). По умолчанию выключено. Интервал 48 ч, компании — выбранные или все с номером клиента. «בדיקה» = dry run.
+- **Удаление привязанного сотрудника.** Ожидание N дней (7) с `employees.delete_due_at` и `priority_sync_deletions`, письмо группам Creator со ссылкой отмены. Затем DELETE в Priority (если Priority отказал — `INACTIVE`) и удаление с портала. Права `priority_sync.delete` и `priority_sync.cancel`.
+- **Таблицы:** `priority_sync_settings`, `priority_sync_companies`, `priority_sync_runs`, `priority_sync_deletions`. Тесты: `tests/test_priority_sync.py`, `e2e/priority-sync.e2e.cjs`.
+
 ## 6. Frontend
 
 ### Каркас
@@ -1000,6 +1009,7 @@ Header показывает пункты меню по правам и флаг�
 - Тикеты шлют почту через FastAPI BackgroundTasks, не через Celery.
 - `mail2priority-tick` → `mail2priority_tick`, каждые 10 с (`expires` 10 с): проход по ящику Mail2Priority, только когда прошёл интервал из настроек (§5.15). `mail2priority_run` — проход сразу (кнопка «הפעל כעת», «נסה שוב», выбор клиента), ставится из API через `mail2priority_tasks.queue_run`.
 - `whatsapp-tick` → `whatsapp_tick`, каждые 5 с: опрос Green-API (`receive_mode=polling`), закрытие неактивных обращений, «зависшие» submit → review (§5.16). `whatsapp_process(phone)` ставится из webhook и симулятора, `whatsapp_retry(id)` — кнопкой на портале.
+- `priority-sync-tick` → `priority_sync_tick` каждые 5 минут: сначала удаления, у которых наступил срок, затем компании, у которых подошёл интервал (при включённой синхронизации). Ручной запуск — `priority_sync_run`. Redis-блокировка `priority_sync:run`.
 - `acronis_fetch_reports` (без расписания): отчёты Acronis за прошлые месяцы по кнопке «טעינה מ-Acronis», одно задание за раз (Redis-блокировка).
 - `m365-tick` → `m365_tick`, каждую минуту: раз в сутки (час `sync_hour`, Израиль) синхронизирует каждый тенант с `auto_sync`, затем автоматически помечает неактивными в Priority ушедших сотрудников; чистит журнал запросов (14 дней). `m365_sync_now` — кнопка «סנכרון עכשיו» и первая синхронизация после подключения (§5.18).
 - `acronis-tick` → `acronis_tick`, каждую минуту: полная синхронизация Acronis только на чтение (раз в `options.sync_minutes`, по умолч. 60) или только алерты (раз в `alerts_minutes`, 10). Блокировка в Redis. `acronis_sync_now` — кнопка на портале (§5.17).
@@ -1017,7 +1027,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `f9b1d3e5a7c9` (права `portfolio.acronis` / `portfolio.m365` для групп, видевших вкладки, 2026-10-07; перед ней `e8a0c2d4f6b8` — колонки отчёта Acronis в `acr_usage_history`, `acr_tariffs`, `acr_billing_plans`, `acr_invoices`, 2026-10-07; перед ней `d7f9b1c3e5a7` — `acr_remote_reports`, `acr_usage_history.sku`, 2026-10-07; перед ней `c5e7a9b1d3f5` — Acronis: несколько подключений, `connection_id`, 2026-10-06; перед ней `b4d6f8a0c2e4` — Acronis billing: `acr_usage_history`, `acr_billing_imports`, `acr_skus`, `acr_invoice_lines`, `acr_usage_views`, `acr_infra`, `acr_usages.infra_id`, 2026-10-06; перед ней `a3c5e7f9b1d3` — Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
+**Миграции:** одна линейная цепочка, head `a1c3e5g7i9k1` (синхронизация «עובדים» ↔ Priority: `priority_sync_*`, `employees.delete_due_at`, 2026-10-08; перед ней `f9b1d3e5a7c9` — права `portfolio.acronis` / `portfolio.m365` для групп, видевших вкладки, 2026-10-07; перед ней `e8a0c2d4f6b8` — колонки отчёта Acronis в `acr_usage_history`, `acr_tariffs`, `acr_billing_plans`, `acr_invoices`, 2026-10-07; перед ней `d7f9b1c3e5a7` — `acr_remote_reports`, `acr_usage_history.sku`, 2026-10-07; перед ней `c5e7a9b1d3f5` — Acronis: несколько подключений, `connection_id`, 2026-10-06; перед ней `b4d6f8a0c2e4` — Acronis billing: `acr_usage_history`, `acr_billing_imports`, `acr_skus`, `acr_invoice_lines`, `acr_usage_views`, `acr_infra`, `acr_usages.infra_id`, 2026-10-06; перед ней `a3c5e7f9b1d3` — Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;

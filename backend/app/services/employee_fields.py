@@ -10,6 +10,9 @@ Version 2 (2026-10-01) — an ordered list of fields:
      "display_name_fields": ["full_name"],   # the employee's name = these values joined with a space
      "import_mappings": {"<normalized excel header>": "<field key>"}}   # remembered from earlier imports
 
+A field may carry "priority": "<column>" — the Priority contact column it syncs with (services/priority_sync/). It is set
+only by the sync (`priority_sync.engine.ensure_fields`), never by the dialog, and survives renaming the field.
+
 Built-in fields live in columns of `employees`; custom fields in `employees.extra_data[key]`.
 Version 1 ({"labels", "hidden", "custom_fields"}) is read as is and converted; custom field keys stay the
 old names, so existing extra_data keeps working. New custom fields get a stable generated key (`cf_xxxxxxxx`),
@@ -34,7 +37,7 @@ BUILTIN_KEYS = tuple(f["key"] for f in BUILTIN_FIELDS)
 # A pseudo field of the import: the termination date column
 TERMINATED = "terminated_date"
 
-MAX_FIELDS = 60
+MAX_FIELDS = 120         # the Priority contact alone brings ~45 own fields (services/priority_sync)
 MAX_OPTIONS = 100
 MAX_LABEL = 60
 DEFAULT_TITLE = "ניהול עובדים"
@@ -44,9 +47,13 @@ class FieldSchemaError(ValueError):
     """Invalid schema from the settings dialog (Hebrew text for the user)."""
 
 
-def _field(key: str, label: str, type_: str, builtin: bool, visible=True, in_table=True, required=False, options=None) -> dict:
-    return {"key": key, "label": label, "type": type_, "builtin": builtin, "visible": visible,
-            "in_table": in_table, "required": required, "options": list(options or [])}
+def _field(key: str, label: str, type_: str, builtin: bool, visible=True, in_table=True, required=False, options=None,
+           priority: Optional[str] = None) -> dict:
+    out = {"key": key, "label": label, "type": type_, "builtin": builtin, "visible": visible,
+           "in_table": in_table, "required": required, "options": list(options or [])}
+    if priority:
+        out["priority"] = priority
+    return out
 
 
 def new_field_key() -> str:
@@ -68,7 +75,8 @@ def normalize_settings(raw: Optional[dict]) -> dict:
             type_ = builtin_defaults[key]["type"] if builtin else (f.get("type") if f.get("type") in FIELD_TYPES else "text")
             fields.append(_field(key, str(f.get("label") or (builtin_defaults[key]["label"] if builtin else key))[:MAX_LABEL],
                                  type_, builtin, bool(f.get("visible", True)), bool(f.get("in_table", True)),
-                                 bool(f.get("required", False)), f.get("options") if type_ == "select" else []))
+                                 bool(f.get("required", False)), f.get("options") if type_ == "select" else [],
+                                 priority=str(f["priority"])[:40] if f.get("priority") else None))
         for b in BUILTIN_FIELDS:           # a built-in field is never lost, at worst hidden
             if b["key"] not in seen:
                 fields.append(_field(b["key"], b["label"], b["type"], True, visible=False))
@@ -107,6 +115,7 @@ def validate_settings(body: dict, previous: dict) -> dict:
     if not isinstance(body, dict) or not isinstance(body.get("fields"), list):
         raise FieldSchemaError("מבנה הגדרות לא תקין")
     builtin_defaults = {f["key"]: f for f in BUILTIN_FIELDS}
+    linked = {f["key"]: f.get("priority") for f in (previous or {}).get("fields", []) if f.get("priority")}   # kept, never from the body
     fields, keys, labels = [], set(), set()
     for f in body["fields"]:
         if not isinstance(f, dict):
@@ -126,6 +135,8 @@ def validate_settings(body: dict, previous: dict) -> dict:
         if visible and _norm(label) in labels:
             raise FieldSchemaError(f"יש שני שדות גלויים בשם «{label}»")
         type_ = builtin_defaults[key]["type"] if builtin else str(f.get("type") or "text")
+        if key in linked:              # a Priority column keeps its type (the sync converts values by it)
+            type_ = next((p.get("type") for p in previous["fields"] if p.get("key") == key), type_) or type_
         if type_ not in FIELD_TYPES:
             raise FieldSchemaError(f"סוג שדה לא מוכר: {type_}")
         options: List[str] = []
@@ -139,7 +150,7 @@ def validate_settings(body: dict, previous: dict) -> dict:
             if len(options) > MAX_OPTIONS:
                 raise FieldSchemaError(f"יותר מדי אפשרויות בשדה «{label}»")
         fields.append(_field(key, label, type_, builtin, visible, bool(f.get("in_table", True)) and visible,
-                             bool(f.get("required", False)) and visible, options))
+                             bool(f.get("required", False)) and visible, options, priority=linked.get(key)))
         keys.add(key)
         if visible:
             labels.add(_norm(label))
