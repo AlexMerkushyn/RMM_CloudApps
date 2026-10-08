@@ -1,0 +1,108 @@
+/*
+ * End-to-end test of «ניהול» → «מודולים ואינטגרציות» (components/Modules/*, docs/MODULES_HUB.md).
+ *   E2E_TOKEN=<JWT of a Creator> E2E_BASE=http://127.0.0.1 node e2e/modules.e2e.cjs     (optional E2E_CHROME, E2E_SHOTS)
+ * Changes no settings. The only switch it touches is «פתיחת קריאה» (no wizard): it is flipped and put back as it was.
+ */
+const { chromium } = require('playwright-core');
+const BASE = process.env.E2E_BASE || 'http://127.0.0.1';
+const TOKEN = process.env.E2E_TOKEN;
+const SHOTS = process.env.E2E_SHOTS;
+if (!TOKEN) { console.error('E2E_TOKEN is required'); process.exit(2); }
+const results = [];
+const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra ? ` — ${extra}` : ''}`); };
+
+(async () => {
+    const browser = await chromium.launch({ executablePath: process.env.E2E_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+    const page = await browser.newPage({ viewport: { width: 1500, height: 950 }, locale: 'he-IL', ignoreHTTPSErrors: true });
+    const errors = [];
+    page.on('pageerror', e => errors.push(String(e)));
+    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    const shot = async n => SHOTS && page.screenshot({ path: `${SHOTS}/modules-${n}.png`, fullPage: true });
+    const api = async (method, path, body) => page.evaluate(async ([m, p, b, t]) => {
+        const r = await fetch(`/api${p}`, { method: m, headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' }, body: b ? JSON.stringify(b) : undefined });
+        return { status: r.status, json: await r.json().catch(() => null) };
+    }, [method, path, body, TOKEN]);
+    let ticketWas = null;
+    try {
+        await page.goto(`${BASE}/admin/modules`);
+        await page.getByTestId('module-card-m365').waitFor({ timeout: 20000 });
+        await page.locator('[data-testid^="state-"]').first().waitFor();
+        const cards = await page.locator('[data-testid^="module-card-"]').count();
+        check('hub: every module is a card', cards === 10, String(cards));
+        check('hub: three groups', await page.getByText('ענן, גיבוי ותשתית').count() === 1 && await page.getByText('כלי עבודה בפורטל').count() === 1);
+        check('hub: every card has a state', await page.locator('[data-testid^="module-card-"] [data-testid^="state-"]').count() === cards);
+        await shot('hub');
+
+        // search and filters
+        await page.getByTestId('modules-search').fill('גיבוי');
+        check('search: finds by what the module does', await page.getByTestId('module-card-acronis').count() === 1 && await page.getByTestId('module-card-whatsapp').count() === 0);
+        await page.getByTestId('modules-search').fill('');
+        const status = (await api('GET', '/system/modules/status')).json;
+        const off = Object.values(status.modules).filter(m => !m.enabled).length;
+        await page.getByTestId('modules-filter-off').click();
+        check('filter: only switched-off modules', await page.locator('[data-testid^="module-card-"]').count() === off, String(off));
+        await page.getByTestId('modules-filter-all').click();
+
+        // the module page: state, settings moved here
+        await page.getByTestId('module-settings-m365').click();
+        await page.getByTestId('module-page-m365').waitFor();
+        await page.getByTestId('m365-settings').waitFor({ timeout: 15000 });
+        check('module page: M365 settings form lives here', true);
+        await page.getByTestId('module-wizard-open').click();
+        await page.getByTestId('module-wizard').waitFor();
+        check('wizard: starts with «what it is and what you need»', await page.getByTestId('module-wizard').getByText('מה להכין מראש').count() === 1);
+        await page.getByTestId('wizard-next').click();
+        await page.getByTestId('wiz-m365-redirect').waitFor();
+        check('wizard: the redirect URI to copy', /\/m365\/consent$/.test(await page.getByTestId('wiz-m365-redirect').innerText()));
+        await shot('wizard');
+        for (let i = 0; i < 4; i++) await page.getByTestId('wizard-next').click();
+        await page.getByTestId('wizard-check').waitFor();
+        await page.getByTestId('wizard-check').getByText('ההגדרה הושלמה', { exact: false }).waitFor({ timeout: 10000 });
+        check('wizard: the check step reads the live state', true);
+        await page.getByTestId('wizard-close').click();
+        await page.getByTestId('module-back').click();
+        await page.getByTestId('modules-hub').waitFor();
+
+        // the old places lead to the hub
+        for (const [from, to] of [['/m365/settings', '/admin/modules/m365'], ['/acronis/settings', '/admin/modules/acronis'],
+            ['/whatsapp/settings', '/admin/modules/whatsapp'], ['/mail2priority/settings', '/admin/modules/mail2priority'], ['/admin/priority-sync', '/admin/modules/priority_sync']]) {
+            await page.goto(`${BASE}${from}`);
+            await page.waitForURL(`**${to}`, { timeout: 15000 }).catch(() => undefined);
+            check(`redirect ${from}`, page.url().endsWith(to), page.url());
+        }
+        await page.goto(`${BASE}/domains`);
+        await page.getByTestId('module-settings-link').waitFor();
+        check('domains: one «הגדרות» link instead of three dialogs', await page.getByRole('button', { name: 'אינטגרציות' }).count() === 0);
+
+        // a switch without a wizard: «פתיחת קריאה» flipped and put back
+        ticketWas = status.modules.open_ticket.enabled;
+        await page.goto(`${BASE}/admin/modules`);
+        await page.getByTestId('module-switch-open_ticket').waitFor();
+        await page.getByTestId('module-switch-open_ticket').locator('input').click();
+        if (ticketWas) {
+            await page.getByTestId('module-off-dialog').waitFor();
+            check('switching off asks and says what happens', await page.getByTestId('module-off-dialog').locator('li').count() >= 1);
+            await page.getByTestId('module-off-confirm').click();
+        }
+        await page.waitForTimeout(1500);
+        const after = (await api('GET', '/system/modules/status')).json.modules.open_ticket.enabled;
+        check('the switch changed the module', after === !ticketWas);
+        if (!ticketWas) {     // put it back: through the dialog
+            await page.getByTestId('module-switch-open_ticket').locator('input').click();
+            await page.getByTestId('module-off-dialog').waitFor();
+            check('switching off asks and says what happens', await page.getByTestId('module-off-dialog').locator('li').count() >= 1);
+            await page.getByTestId('module-off-confirm').click();
+            await page.waitForTimeout(1500);
+        }
+        check('the switch is back as it was', (await api('GET', '/system/modules/status')).json.modules.open_ticket.enabled === ticketWas);
+        check('no page errors', errors.length === 0, errors.join(' | '));
+    } catch (e) {
+        check('unexpected error', false, String(e));
+        await shot('error');
+    } finally {
+        if (ticketWas !== null) await api('PATCH', '/system/modules/open_ticket', { enabled: ticketWas }).catch(() => undefined);
+        await browser.close();
+        console.log(`${results.filter(Boolean).length}/${results.length} passed`);
+        process.exit(results.every(Boolean) ? 0 : 1);
+    }
+})();

@@ -24,6 +24,7 @@ import { apiErrorText } from '../../utils/passwords';
 import { CompanyImportDialog } from './CompanyImportDialog';
 import { HomeTemplateDialog } from './HomeTemplateDialog';
 import { PriorityCustomersWizard } from './PriorityCustomersWizard';
+import { useSettings } from '../../contexts/SettingsContext';
 
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/;
 const slugify = (s: string) => s.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50);
@@ -185,7 +186,8 @@ export const CompaniesSection: React.FC = () => {
     const [toDelete, setToDelete] = useState<Company | null>(null);
     const [importOpen, setImportOpen] = useState(false);
     const [priorityOpen, setPriorityOpen] = useState(false);
-    const canPriority = checkPermission(user, 'priority_sync.customers', 'read');
+    const { isModuleEnabled } = useSettings();
+    const canPriority = isModuleEnabled('priority_sync') && checkPermission(user, 'priority_sync.customers', 'read');
     const [templateOpen, setTemplateOpen] = useState(false);
 
     const load = useCallback(async () => {

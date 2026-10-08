@@ -119,10 +119,27 @@ export interface ModuleSettings {
     whatsapp?: boolean;
     acronis?: boolean;
     m365?: boolean;
+    priority_sync?: boolean;   // employees ↔ Priority (2026-10-08)
+    ad?: boolean;              // local Active Directory push (2026-10-08)
     portfolio: {
         enabled: boolean;
         submodules: { employees: boolean; kb: boolean; network_map: boolean; diagram: boolean };
     };
+}
+
+/** «ניהול» → «מודולים ואינטגרציות»: the state of one module (backend services/module_status.py) */
+export interface ModuleStatus {
+    enabled: boolean;
+    state: 'off' | 'setup' | 'idle' | 'warn' | 'error' | 'ok';
+    running_state?: ModuleStatus['state'];       // what it would be when on (for a module that is off)
+    message: string;
+    metrics: { label: string; value: number | string }[];
+    configured: boolean;
+    last_activity: string | null;
+    next_step: string;
+    needs: { key: string; label: string; ok: boolean }[];
+    updated_at: string | null;
+    updated_by: string | null;
 }
 
 export interface AuditLog {
@@ -553,6 +570,7 @@ export const api = {
     adRevoke: (companyId: string) => client.delete<AdState>(`/ad-sync/company/${companyId}/token`).then(r => r.data),
     adUnpin: (companyId: string) => client.post<AdState>(`/ad-sync/company/${companyId}/unpin`).then(r => r.data),
     adRefreshEnvironment: (companyId: string) => client.post<AdState>(`/ad-sync/company/${companyId}/environment/refresh`).then(r => r.data),
+    adCompanies: () => client.get('/ad-sync/companies').then(r => r.data),
     adUsers: (companyId: string) => client.get<AdUserRow[]>(`/ad-sync/company/${companyId}/users`).then(r => r.data),
     adDisconnect: (companyId: string, purgeUsers: boolean) =>
         client.post<{ purged_users: number; state: AdState }>(`/ad-sync/company/${companyId}/disconnect`, { purge_users: purgeUsers }).then(r => r.data),
@@ -833,6 +851,8 @@ export const api = {
     // Module switches
     getModules: () => client.get<ModuleSettings>('/system/modules').then(r => r.data),
     updateModules: (data: ModuleSettings) => client.put<ModuleSettings>('/system/modules', data).then(r => r.data),
+    modulesStatus: () => client.get<{ modules: Record<string, ModuleStatus>; switches: ModuleSettings }>('/system/modules/status').then(r => r.data),
+    toggleModule: (key: string, enabled: boolean) => client.patch<ModuleSettings>(`/system/modules/${key}`, { enabled }).then(r => r.data),
 
     // Microsoft 365 of the customers (routers/m365.py) — read-only in Microsoft 365
     m365Settings: () => client.get<M365Settings>('/m365/settings').then(r => r.data),

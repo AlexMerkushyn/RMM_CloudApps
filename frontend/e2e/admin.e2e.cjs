@@ -148,8 +148,8 @@ const NAME = `e2eadm ${Date.now().toString(36)}`;
 
         // inline panels
         await page.goto(`${BASE}/admin/modules`);
-        await page.getByTestId('admin-panel').getByText('ניהול מודולים').waitFor();
-        check('modules inline, no close button', await page.getByTestId('admin-panel').getByRole('button', { name: 'ביטול', exact: true }).count() === 0);
+        await page.getByTestId('modules-hub').waitFor();
+        check('modules hub (details: e2e/modules.e2e.cjs)', await page.locator('[data-testid^="module-card-"]').count() >= 10);
         await page.goto(`${BASE}/admin/backup`);
         await page.getByTestId('admin-panel').getByText('גיבוי ושחזור נתונים').waitFor();
         check('backup inline', await page.getByRole('dialog').count() === 0);

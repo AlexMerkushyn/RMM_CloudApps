@@ -49,6 +49,12 @@ async def due_companies(db, opts) -> list:
     return [c for c in companies if c.id not in states or not states[c.id].last_run_at or now - states[c.id].last_run_at >= every]
 
 
+async def _module_on(db) -> bool:
+    from app.core.permissions import module_enabled
+    from app.dependencies import get_module_settings
+    return module_enabled(await get_module_settings(db), "priority_sync")
+
+
 async def _tick():
     from app.db.session import AsyncSessionLocal
     from app.services.priority_sync import deletions, engine
@@ -56,6 +62,8 @@ async def _tick():
     from app.services.priority_sync.settings import load
     out = []
     async with AsyncSessionLocal() as db:
+        if not await _module_on(db):              # «ניהול» → «מודולים»: off stops everything, also waiting deletions
+            return ["module disabled"]
         _row, opts = await load(db)
         try:
             done = await deletions.process_due(db, port_for, opts)

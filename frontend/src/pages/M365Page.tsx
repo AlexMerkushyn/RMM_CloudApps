@@ -14,7 +14,7 @@ import { M365CompanyView } from '../components/M365/M365CompanyView';
 import { M365Licenses } from '../components/M365/M365Licenses';
 import { M365Reports } from '../components/M365/M365Reports';
 import { M365Security } from '../components/M365/M365Security';
-import { M365SettingsTab } from '../components/M365/M365Settings';
+import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 import { M365Users } from '../components/M365/M365Users';
 
 const M365Page: React.FC = () => {
@@ -30,9 +30,10 @@ const M365Page: React.FC = () => {
         { path: '/m365/licenses', label: 'רישיונות וחידושים', show: canView },
         { path: '/m365/security', label: 'אבטחה ו-2FA', show: canView },
         { path: '/m365/reports', label: 'דוחות', show: canView },
-        { path: '/m365/settings', label: 'חיבור והגדרות', show: checkPermission(user, 'm365.settings', 'read') },
     ].filter(t => t.show);
     const clean = pathname.replace(/\/$/, '');
+    // the settings moved to «ניהול» → «מודולים» → Microsoft 365 (2026-10-08); old links land there
+    if (clean === '/m365/settings') return <Navigate to="/admin/modules/m365" replace />;
     const current = tabs.find(t => t.path === clean) || tabs.find(t => t.path !== '/m365' && clean.startsWith(t.path + '/'));
     if (!current) return tabs.length ? <Navigate to={tabs[0].path} replace /> : <Navigate to="/" replace />;
     const companyId = params['*']?.startsWith('companies/') ? params['*'].split('/')[1] : undefined;
@@ -52,6 +53,7 @@ const M365Page: React.FC = () => {
                     <Typography variant="h4" fontWeight={600}>Microsoft 365</Typography>
                     <Typography variant="body2" color="text.secondary">משתמשים, רישיונות ומועדי חידוש, 2FA ואבטחה של כל הלקוחות — קריאה בלבד מ-Microsoft 365, עם עדכון «עובדים» ושליחה ל-Priority באישור</Typography>
                 </Box>
+                {checkPermission(user, 'm365.settings', 'read') && <ModuleSettingsLink module="m365" />}
             </Box>
             <Tabs value={current.path} sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }} variant="scrollable">
                 {tabs.map(t => <Tab key={t.path} value={t.path} label={t.label} component={Link} to={t.path} />)}
@@ -62,7 +64,6 @@ const M365Page: React.FC = () => {
             {current.path === '/m365/licenses' && <M365Licenses />}
             {current.path === '/m365/security' && <M365Security />}
             {current.path === '/m365/reports' && <M365Reports />}
-            {current.path === '/m365/settings' && <M365SettingsTab canWrite={checkPermission(user, 'm365.settings', 'write')} />}
         </Box>
     );
 };

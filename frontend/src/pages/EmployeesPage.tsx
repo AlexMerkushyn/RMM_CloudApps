@@ -28,6 +28,7 @@ import { EmployeeFieldsDialog } from '../components/Employees/EmployeeFieldsDial
 import { EmployeeFormDialog } from '../components/Employees/EmployeeFormDialog';
 import { EmployeeImportDialog } from '../components/Employees/EmployeeImportDialog';
 import { EmployeesSyncBar } from '../components/PrioritySync/EmployeesSyncBar';
+import { useSettings } from '../contexts/SettingsContext';
 import { apiErrorText } from '../utils/passwords';
 import type { EmployeeDeleteResult } from '../types/prioritySync';
 
@@ -59,6 +60,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const { user } = useAuth();
     const params = useParams();
     const canEdit = checkPermission(user, 'portfolio.employees', 'write');
+    const syncModuleOn = useSettings().isModuleEnabled('priority_sync');   // «ניהול» → «מודולים»: the sync bar only while it is on
 
     // /companies/:id/employees renders the page without a company: load it (the route used to load forever)
     const [loadedCompany, setLoadedCompany] = useState<Company | null>(null);
@@ -238,8 +240,8 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     {canEdit && <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>הוספת עובד</Button>}
                 </Box>
 
-                <EmployeesSyncBar companyId={company.id} reloadKey={syncKey} onChanged={load} pendingCount={employees.filter(e => e.m365_pending && !e.delete_due_at).length}
-                    labels={Object.fromEntries(settings.fields.filter(f => f.priority).map(f => [f.priority as string, f.label]))} />
+                {syncModuleOn && <EmployeesSyncBar companyId={company.id} reloadKey={syncKey} onChanged={load} pendingCount={employees.filter(e => e.m365_pending && !e.delete_due_at).length}
+                    labels={Object.fromEntries(settings.fields.filter(f => f.priority).map(f => [f.priority as string, f.label]))} />}
 
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.5, flexWrap: 'wrap' }}>
                     <ToggleButtonGroup size="small" exclusive value={status} onChange={(_, v) => v && setStatus(v)} aria-label="סינון לפי סטטוס">

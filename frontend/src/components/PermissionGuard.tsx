@@ -24,7 +24,11 @@ export const checkAnyPermission = (user: User | null, keys: string[], requiredAc
     keys.some(k => checkPermission(user, k, requiredAccess));
 
 /** Keys that open the "ניהול" (management) area */
-export const MANAGEMENT_KEYS = ['companies', 'tickets.forms', 'system.smtp', 'system.modules', 'system.backup', 'priority_sync.settings', 'priority_sync.run', 'priority_sync.cancel'];
+export const OVERVIEW_KEYS = ['companies', 'tickets.forms', 'system.smtp', 'system.modules', 'system.backup'];   // backend MANAGEMENT_KEYS (/system/overview)
+// «מודולים ואינטגרציות»: the switches or any module's settings (backend routers/system.py HUB_KEYS)
+export const MODULE_SETTINGS_KEYS = ['system.modules', 'mail2priority.settings', 'whatsapp.settings', 'priority_sync.settings', 'priority_sync.run',
+    'priority_sync.cancel', 'm365.settings', 'acronis.settings', 'portfolio.ad', 'domains', 'tickets.forms'];
+export const MANAGEMENT_KEYS = [...new Set([...OVERVIEW_KEYS, ...MODULE_SETTINGS_KEYS])];
 
 interface PermissionGuardProps {
     module: string;

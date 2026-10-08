@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-    Alert, Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel,
+    Alert, Box, Button, Checkbox, Chip, DialogActions, DialogContent, DialogTitle, FormControlLabel,
     Radio, RadioGroup, Stack, Switch, Tab, Tabs, TextField, Typography,
 } from '@mui/material';
 import { useSnackbar } from 'notistack';
@@ -8,15 +8,17 @@ import { api } from '../../api/client';
 import type { DomainSettings, DomainSettingsUpdate, KeylessSource } from '../../types/domain';
 import { apiErrorText } from '../../utils/passwords';
 import { NOTIFY_TYPE_HE } from './domainFormat';
+import { PanelOrDialog } from '../Admin/PanelOrDialog';
 
 interface Props {
     open: boolean;
     canWrite: boolean;
     onClose: () => void;
+    inline?: boolean;   // a tab of «ניהול» → «מודולים» → «מעקב דומיינים»
 }
 
 /** Module settings: SMTP (own or system), notification days and types, template, keyless data sources. */
-export default function DomainSettingsDialog({ open, canWrite, onClose }: Props) {
+export default function DomainSettingsDialog({ open, canWrite, onClose, inline }: Props) {
     const { enqueueSnackbar } = useSnackbar();
     const [tab, setTab] = useState(0);
     const [settings, setSettings] = useState<DomainSettings | null>(null);
@@ -83,8 +85,8 @@ export default function DomainSettingsDialog({ open, canWrite, onClose }: Props)
 
     const ro = !canWrite;
     return (
-        <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
-            <DialogTitle>הגדרות מעקב דומיינים</DialogTitle>
+        <PanelOrDialog inline={inline} open={open} onClose={onClose} maxWidth="md" fullWidth>
+            {!inline && <DialogTitle>הגדרות מעקב דומיינים</DialogTitle>}
             <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ px: 3, borderBottom: 1, borderColor: 'divider' }}>
                 <Tab label="שליחת דואר" />
                 <Tab label="התראות" />
@@ -175,9 +177,9 @@ export default function DomainSettingsDialog({ open, canWrite, onClose }: Props)
                 )}
             </DialogContent>
             <DialogActions>
-                <Button onClick={onClose}>{canWrite ? 'ביטול' : 'סגור'}</Button>
+                {!inline && <Button onClick={onClose}>{canWrite ? 'ביטול' : 'סגור'}</Button>}
                 {canWrite && <Button onClick={save} variant="contained" disabled={saving || !settings}>שמור</Button>}
             </DialogActions>
-        </Dialog>
+        </PanelOrDialog>
     );
 }

@@ -23,10 +23,18 @@ PAUSE_BETWEEN_DOMAINS = 1.0
 PAUSE_BETWEEN_SCANS = 5.0
 
 
+async def _module_on(db) -> bool:
+    from app.core.permissions import module_enabled
+    from app.dependencies import get_module_settings
+    return module_enabled(await get_module_settings(db), "domain_tracking")
+
+
 async def _check_and_notify_domains():
     from app.db.session import AsyncSessionLocal
 
     async with AsyncSessionLocal() as db:
+        if not await _module_on(db):      # «ניהול» → «מודולים»: «מעקב דומיינים» off — no scheduled checks / mails
+            return
         ids = (await db.execute(select(Domain.id).order_by(Domain.url))).scalars().all()
         settings = await svc.get_settings(db)
         emails = await svc.active_recipients(db)
@@ -62,6 +70,8 @@ async def _scan_all():
     from app.db.session import AsyncSessionLocal
 
     async with AsyncSessionLocal() as db:
+        if not await _module_on(db):      # «ניהול» → «מודולים»: «מעקב דומיינים» off — no scheduled checks / mails
+            return
         ids = (await db.execute(select(Domain.id).order_by(Domain.url))).scalars().all()
         for domain_id in ids:
             try:

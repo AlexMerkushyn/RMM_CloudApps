@@ -7,16 +7,16 @@ import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Box, List, ListItemButton, ListItemIcon, ListItemText, Paper, Tab, Tabs, Typography, useMediaQuery, useTheme } from '@mui/material';
 import {
     Backup as BackupIcon, Business as CompaniesIcon, Dashboard as OverviewIcon, Email as MailIcon, Extension as ModulesIcon,
-    Lock as SslIcon, Public as RemoteIcon, Security as SecurityIcon, SyncAlt as SyncIcon,
+    Lock as SslIcon, Public as RemoteIcon, Security as SecurityIcon,
 } from '@mui/icons-material';
 import { useAuth } from '../contexts/AuthContext';
-import { checkAnyPermission, checkPermission } from '../components/PermissionGuard';
+import { MODULE_SETTINGS_KEYS, OVERVIEW_KEYS, checkAnyPermission, checkPermission } from '../components/PermissionGuard';
 import { AdminOverview } from '../components/Admin/AdminOverview';
 import { CompaniesSection } from '../components/Admin/CompaniesSection';
 import { MailSection } from '../components/Admin/MailSection';
 import { RemoteAccessSection } from '../components/Admin/RemoteAccessSection';
-import { PrioritySyncSection } from '../components/Admin/PrioritySyncSection';
-import { ModuleManagementModal } from '../components/ModuleManagementModal';
+import { ModulesHub } from '../components/Modules/ModulesHub';
+import { ModulePage } from '../components/Modules/ModulePage';
 import { BackupRestoreDialog } from '../components/BackupRestoreDialog';
 import DuoSettingsDialog from '../components/Mfa/DuoSettingsDialog';
 import SslPage from './SslPage';
@@ -32,7 +32,7 @@ export interface AdminSection {
 const noop = () => undefined;
 
 export default function AdminPage() {
-    const { section } = useParams<{ section?: string }>();
+    const { section, sub } = useParams<{ section?: string; sub?: string }>();
     const navigate = useNavigate();
     const { user } = useAuth();
     const theme = useTheme();
@@ -40,32 +40,33 @@ export default function AdminPage() {
     const su = !!user?.is_superuser;
 
     const sections: AdminSection[] = [
-        { key: 'overview', label: 'סקירה', hint: 'מצב ההגדרות במבט אחד', icon: <OverviewIcon />, show: true },
+        { key: 'overview', label: 'סקירה', hint: 'מצב ההגדרות במבט אחד', icon: <OverviewIcon />, show: checkAnyPermission(user, OVERVIEW_KEYS, 'read') },
         { key: 'companies', label: 'חברות', hint: 'לקוחות, היררכיה, ייבוא', icon: <CompaniesIcon />,
           show: checkAnyPermission(user, ['companies', 'tickets.forms', 'system.smtp'], 'read') },
         { key: 'mail', label: 'דואר יוצא', hint: 'SMTP של המערכת, התראות, מיילים למשתמשים', icon: <MailIcon />, show: checkPermission(user, 'system.smtp', 'read') },
-        { key: 'modules', label: 'מודולים', hint: 'הפעלה וכיבוי של חלקי הפורטל', icon: <ModulesIcon />, show: checkPermission(user, 'system.modules', 'write') },
-        { key: 'priority-sync', label: 'סנכרון עובדים ↔ Priority', hint: 'עובדים מול אנשי קשר, מחיקות ממתינות', icon: <SyncIcon />,
-          show: checkAnyPermission(user, ['priority_sync.settings', 'priority_sync.run', 'priority_sync.cancel'], 'read') },
+        { key: 'modules', label: 'מודולים ואינטגרציות', hint: 'הפעלה, אשפים והגדרות של כל מודול', icon: <ModulesIcon />,
+          show: checkAnyPermission(user, MODULE_SETTINGS_KEYS, 'read') },
         { key: 'backup', label: 'גיבוי ושחזור', hint: 'גיבוי ידני ואוטומטי', icon: <BackupIcon />, show: checkPermission(user, 'system.backup', 'read') },
         { key: 'ssl', label: 'תעודת SSL', hint: 'HTTPS של הפורטל', icon: <SslIcon />, show: su },
         { key: 'security', label: 'אבטחת כניסה', hint: 'אימות דו-שלבי (Duo)', icon: <SecurityIcon />, show: su },
         { key: 'remote', label: 'גישה מרחוק', hint: 'Cloudflare Tunnel + Duo', icon: <RemoteIcon />, show: su },
     ].filter(s => s.show);
 
+    // «סנכרון עובדים ↔ Priority» is a module since 2026-10-08 (docs/MODULES_HUB.md); old links land there
+    if (section === 'priority-sync') return <Navigate to="/admin/modules/priority_sync" replace />;
     const current = sections.find(s => s.key === (section || 'overview'));
-    if (!current) return <Navigate to="/admin" replace />;
+    if (!current) return sections.length ? <Navigate to={`/admin/${sections[0].key}`} replace /> : <Navigate to="/" replace />;
+    if (sub && current.key !== 'modules') return <Navigate to={`/admin/${current.key}`} replace />;
     const go = (key: string) => navigate(key === 'overview' ? '/admin' : `/admin/${key}`);
 
     const content = (() => {
         switch (current.key) {
             case 'companies': return <CompaniesSection />;
             case 'mail': return <MailSection />;
-            case 'modules': return <Box sx={{ maxWidth: 560 }}><ModuleManagementModal open onClose={noop} inline /></Box>;
+            case 'modules': return sub ? <ModulePage key={sub} moduleKey={sub} /> : <ModulesHub />;
             case 'backup': return <BackupRestoreDialog open onClose={noop} inline />;
             case 'ssl': return <SslPage embedded />;
             case 'remote': return <RemoteAccessSection />;
-            case 'priority-sync': return <PrioritySyncSection />;
             case 'security': return <Box sx={{ maxWidth: 720 }}><DuoSettingsDialog open onClose={noop} inline /></Box>;
             default: return <AdminOverview sections={sections} onOpen={go} />;
         }

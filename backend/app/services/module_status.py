@@ -1,0 +1,291 @@
+"""
+State of every module for «ניהול» → «מודולים ואינטגרציות» (docs/MODULES_HUB.md): is it on, is it set up, does it work,
+a few numbers and what it depends on. Read only from our DB / Redis — never a call to an external service — so the page
+is fast and costs nothing. Every module is computed on its own; a failure of one shows as «unknown», never breaks the page.
+
+state:  off (the switch is off) | setup (not configured yet — the wizard) | idle (configured, but paused / its own switch
+        off) | warn (works, something needs attention) | error | ok
+"""
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Optional
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.permissions import module_enabled
+
+log = logging.getLogger(__name__)
+
+# key → the switch in system_settings.module_settings (portfolio is a dict with its own «enabled»)
+MODULE_KEYS = ("mail2priority", "whatsapp", "priority_sync", "m365", "acronis", "ad", "domain_tracking",
+               "open_ticket", "internal_kms", "portfolio")
+PORTFOLIO_SUBMODULES = ("employees", "kb", "network_map", "diagram")
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(d: Optional[datetime]) -> Optional[datetime]:
+    if d is None:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def _iso(d) -> Optional[str]:
+    if d is None:
+        return None
+    if isinstance(d, str):
+        return d
+    return _aware(d).isoformat()
+
+
+def _out(state: str, message: str = "", metrics: Optional[list] = None, configured: bool = True, last_activity=None,
+         next_step: str = "", needs: Optional[list] = None, updated=None, updated_by: Optional[str] = None) -> dict:
+    return {"state": state, "message": message, "metrics": metrics or [], "configured": configured,
+            "last_activity": _iso(last_activity), "next_step": next_step, "needs": needs or [],
+            "updated_at": _iso(updated), "updated_by": updated_by}
+
+
+async def _count(db: AsyncSession, q) -> int:
+    return (await db.execute(q)).scalar() or 0
+
+
+# ---------------------------------------------------------------- Priority (the Mail2Priority connection)
+
+async def priority_connection(db: AsyncSession) -> bool:
+    from app.models.mail2priority import Mail2PrioritySettings
+    s = await db.get(Mail2PrioritySettings, 1)
+    return bool(s and s.priority_base_url and s.priority_api_user and s.priority_api_pass_enc)
+
+
+NEED_PRIORITY = {"key": "mail2priority", "label": "חיבור ל-Priority (בהגדרות Mail2Priority)"}
+
+
+async def _mail2priority(db: AsyncSession) -> dict:
+    from app.models.mail2priority import Mail2PriorityEmail, Mail2PrioritySettings
+    from app.services.mail2priority import state
+    s = await db.get(Mail2PrioritySettings, 1)
+    prio = bool(s and s.priority_base_url and s.priority_api_user and s.priority_api_pass_enc)
+    mail = bool(s and s.imap_server and s.imap_email and s.imap_password_enc)
+    if not (prio and mail):
+        missing = [x for x, ok in (("חיבור ל-Priority", prio), ("תיבת דואר (IMAP)", mail)) if not ok]
+        return _out("setup", "חסר: " + ", ".join(missing), configured=False, next_step="אשף ההגדרה ידריך שלב אחר שלב",
+                    updated=s.updated_at if s else None)
+    st = await asyncio.to_thread(state.get_state)
+    week = await _count(db, select(func.count()).select_from(Mail2PriorityEmail).where(Mail2PriorityEmail.created_at >= datetime.utcnow() - timedelta(days=7)))
+    tickets = await _count(db, select(func.count()).select_from(Mail2PriorityEmail).where(
+        Mail2PriorityEmail.created_at >= datetime.utcnow() - timedelta(days=7), Mail2PriorityEmail.action == "ticket_created"))
+    metrics = [{"label": "מיילים בשבוע", "value": week}, {"label": "קריאות שנפתחו", "value": tickets}]
+    last = st.get("last_run_at")
+    if not s.scanning_enabled:
+        return _out("idle", "הסריקה מושהית", metrics, last_activity=last, next_step="לחדש את הסריקה בלוח של Mail2Priority", updated=s.updated_at)
+    if st.get("last_run_status") == "error":
+        tail = (st.get("last_run_log") or "").strip().splitlines()[-1:] or [""]
+        return _out("error", f"הסריקה האחרונה נכשלה: {tail[0][:160]}", metrics, last_activity=last, updated=s.updated_at)
+    if s.is_mock_mode:
+        return _out("warn", "מצב MOCK — קריאות לא נפתחות באמת ב-Priority", metrics, last_activity=last,
+                    next_step="לכבות MOCK בהגדרות כשהכול נבדק", updated=s.updated_at)
+    if last:
+        try:
+            age = _now() - _aware(datetime.fromisoformat(last))
+            if age > timedelta(seconds=max(3600, 10 * (s.poll_interval_seconds or 60))):
+                return _out("warn", "אין סריקה כבר זמן רב — בדקו את שירות הרקע", metrics, last_activity=last, updated=s.updated_at)
+        except ValueError:
+            pass
+    return _out("ok", "סורק ופותח קריאות", metrics, last_activity=last, updated=s.updated_at)
+
+
+async def _whatsapp(db: AsyncSession) -> dict:
+    from app.models.whatsapp import WhatsAppConversation, WhatsAppSettings
+    from app.services.whatsapp import state
+    s = await db.get(WhatsAppSettings, 1)
+    if s is None or s.provider not in ("meta", "green"):
+        return _out("setup", "לא נבחר ספק WhatsApp (כרגע סימולטור בלבד)", configured=False, next_step="אשף ההגדרה: Meta או Green-API",
+                    updated=s.updated_at if s else None, updated_by=s.updated_by if s else None)
+    creds = (s.meta_phone_number_id and s.meta_access_token_enc) if s.provider == "meta" else (s.green_api_url and s.green_id_instance and s.green_api_token_enc)
+    needs = []
+    if s.priority_source == "m2p":
+        needs.append({**NEED_PRIORITY, "ok": await priority_connection(db)})
+    if not creds:
+        return _out("setup", "חסרים פרטי הספק", configured=False, needs=needs, updated=s.updated_at, updated_by=s.updated_by)
+    week = await _count(db, select(func.count()).select_from(WhatsAppConversation).where(WhatsAppConversation.started_at >= _now() - timedelta(days=7)))
+    tickets = await _count(db, select(func.count()).select_from(WhatsAppConversation).where(
+        WhatsAppConversation.started_at >= _now() - timedelta(days=7), WhatsAppConversation.ticket_no.isnot(None)))
+    metrics = [{"label": "שיחות בשבוע", "value": week}, {"label": "קריאות שנפתחו", "value": tickets}]
+    st = await asyncio.to_thread(state.get_state)
+    last = st.get("last_webhook_at") or st.get("last_poll_at")
+    if last and str(last).isdigit():
+        last = datetime.fromtimestamp(int(last), timezone.utc)
+    if not s.enabled:
+        return _out("idle", "הבוט כבוי בהגדרות — לא עונה להודעות", metrics, needs=needs, next_step="להפעיל בהגדרות WhatsApp",
+                    updated=s.updated_at, updated_by=s.updated_by)
+    if any(n.get("ok") is False for n in needs):
+        return _out("error", "אין חיבור ל-Priority", metrics, needs=needs, updated=s.updated_at, updated_by=s.updated_by)
+    if st.get("last_error"):
+        return _out("warn", f"שגיאה אחרונה: {str(st['last_error'])[:160]}", metrics, last_activity=last, needs=needs, updated=s.updated_at, updated_by=s.updated_by)
+    if s.is_mock_mode:
+        return _out("warn", "Priority במצב MOCK — קריאות לא נפתחות באמת", metrics, last_activity=last, needs=needs,
+                    next_step="לכבות MOCK כשהכול נבדק", updated=s.updated_at, updated_by=s.updated_by)
+    return _out("ok", f"פעיל דרך {'Meta' if s.provider == 'meta' else 'Green-API'}", metrics, last_activity=last, needs=needs,
+                updated=s.updated_at, updated_by=s.updated_by)
+
+
+async def _priority_sync(db: AsyncSession) -> dict:
+    from app.models.priority_sync import PrioritySyncCompany, PrioritySyncDeletion, PrioritySyncSettings
+    row = (await db.execute(select(PrioritySyncSettings).limit(1))).scalars().first()
+    opts = (row.options if row else None) or {}
+    needs = [{**NEED_PRIORITY, "ok": await priority_connection(db)}]
+    if not needs[0]["ok"]:
+        return _out("setup", "צריך קודם חיבור ל-Priority", configured=False, needs=needs,
+                    next_step="להגדיר חיבור Priority ב-Mail2Priority", updated=row.updated_at if row else None)
+    companies = (await db.execute(select(PrioritySyncCompany))).scalars().all()
+    errors = [c for c in companies if c.last_status == "error"]
+    waiting = await _count(db, select(func.count()).select_from(PrioritySyncDeletion).where(PrioritySyncDeletion.status == "pending"))
+    last = max((c.last_run_at for c in companies if c.last_run_at), default=None)
+    if opts.get("companies") == "all":              # every company with a Priority customer number
+        from app.models.company import Company
+        from app.services import portfolio_home as ph
+        pages = (await db.execute(select(Company.portfolio_data))).scalars().all()
+        in_sync = sum(1 for p in pages if ph.custname_of(p))
+    else:
+        in_sync = len([c for c in companies if c.enabled])
+    metrics = [{"label": "חברות בסנכרון", "value": in_sync}, {"label": "מחיקות ממתינות", "value": waiting}]
+    upd = (row.updated_at if row else None, row.updated_by if row else None)
+    if not opts.get("enabled"):
+        return _out("idle", "הסנכרון האוטומטי כבוי — רק הרצה ידנית", metrics, needs=needs, last_activity=last,
+                    next_step="להפעיל «סנכרון פעיל» בהגדרות", updated=upd[0], updated_by=upd[1])
+    if errors:
+        return _out("warn", f"{len(errors)} חברות נכשלו בסנכרון האחרון", metrics, needs=needs, last_activity=last, updated=upd[0], updated_by=upd[1])
+    return _out("ok", f"כל {opts.get('interval_hours', 48)} שעות", metrics, needs=needs, last_activity=last, updated=upd[0], updated_by=upd[1])
+
+
+async def _m365(db: AsyncSession) -> dict:
+    from app.models.m365 import M365Settings, M365Tenant
+    s = await db.get(M365Settings, 1)
+    if s is None or not (s.client_id and s.client_secret_enc):
+        return _out("setup", "צריך לרשום אפליקציה ב-Microsoft Entra", configured=False, next_step="האשף מסביר כל שלב ב-Entra",
+                    updated=s.updated_at if s else None, updated_by=s.updated_by if s else None)
+    tenants = (await db.execute(select(M365Tenant).where(M365Tenant.mode != "demo"))).scalars().all()
+    bad = [t for t in tenants if t.status in ("error", "revoked")]
+    last = max((t.last_sync_at for t in tenants if t.last_sync_at), default=None)
+    metrics = [{"label": "לקוחות מחוברים", "value": len(tenants)}, {"label": "עם שגיאה", "value": len(bad)}]
+    upd = dict(updated=s.updated_at, updated_by=s.updated_by)
+    days = (_aware(s.secret_expires) - _now()).days if s.secret_expires else None
+    if days is not None and days < 0:
+        return _out("error", "תוקף ה-Client secret הסתיים — צרו secret חדש ב-Entra", metrics, last_activity=last, **upd)
+    if not s.enabled:
+        return _out("idle", "החיבור כבוי בהגדרות", metrics, last_activity=last, next_step="להפעיל בהגדרות", **upd)
+    if days is not None and days <= 30:
+        return _out("warn", f"תוקף ה-Client secret מסתיים בעוד {days} ימים", metrics, last_activity=last, **upd)
+    if bad:
+        return _out("warn", f"{len(bad)} לקוחות בשגיאה: " + ", ".join(t.display_name or t.tenant_id for t in bad[:3]), metrics, last_activity=last, **upd)
+    if not tenants:
+        return _out("ok", "מוכן — עוד לא חובר לקוח", metrics, next_step="לחבר לקוח ראשון: Microsoft 365 ← חברות", **upd)
+    return _out("ok", "מסנכרן כל לילה", metrics, last_activity=last, **upd)
+
+
+async def _acronis(db: AsyncSession) -> dict:
+    from app.models.acronis import AcrDevice, AcronisSettings, AcrSyncRun, AcrTenant
+    conns = (await db.execute(select(AcronisSettings).order_by(AcronisSettings.id))).scalars().all()
+    ready = [c for c in conns if c.client_id and c.client_secret_enc and c.datacenter_url]
+    if not ready:
+        return _out("setup", "צריך API client מ-Acronis", configured=False, next_step="האשף מסביר איך ליצור API client")
+    upd = dict(updated=max((c.updated_at for c in conns if c.updated_at), default=None), updated_by=conns[0].updated_by)
+    metrics = [{"label": "לקוחות", "value": await _count(db, select(func.count()).select_from(AcrTenant))},
+               {"label": "מכשירים", "value": await _count(db, select(func.count()).select_from(AcrDevice))}]
+    run = (await db.execute(select(AcrSyncRun).where(AcrSyncRun.status != "running").order_by(AcrSyncRun.id.desc()).limit(1))).scalars().first()
+    last = run.finished_at if run else None
+    active = [c for c in ready if c.enabled and c.tenant_id]
+    if not active:
+        return _out("idle", "אין חיבור פעיל שנבדק", metrics, next_step="לבדוק חיבור ולהפעיל אותו בהגדרות", **upd)
+    failed = [c for c in active if c.last_check_ok is False]
+    if run and run.status == "error":
+        return _out("error", "הסנכרון האחרון נכשל", metrics, last_activity=last, **upd)
+    if failed:
+        return _out("warn", "בדיקת חיבור נכשלה: " + ", ".join(c.name or c.datacenter_url for c in failed), metrics, last_activity=last, **upd)
+    stale = (active[0].options or {}).get("sync_minutes") or 60
+    if last and _now() - _aware(last) > timedelta(minutes=max(180, 3 * int(stale))):
+        return _out("warn", "אין סנכרון כבר זמן רב — בדקו את שירות הרקע", metrics, last_activity=last, **upd)
+    return _out("ok", f"{len(active)} חיבורים פעילים", metrics, last_activity=last, **upd)
+
+
+async def _ad(db: AsyncSession) -> dict:
+    from app.models.ad_sync import AdSyncSource
+    from app.services.ad_sync.settings import normalize
+    rows = (await db.execute(select(AdSyncSource).where(AdSyncSource.token_hash.isnot(None)))).scalars().all()
+    metrics = [{"label": "חברות מחוברות", "value": len(rows)}]
+    if not rows:
+        return _out("ok", "מוכן — אין עדיין חברה מחוברת", metrics, next_step="תיק לקוח ← Active Directory של החברה: יצירת טוקן והורדת סקריפט")
+    stale = [r for r in rows if not r.last_push_at or (_now() - _aware(r.last_push_at)).total_seconds() > normalize(r.options)["stale_hours"] * 3600]
+    errors = [r for r in rows if r.last_error]
+    last = max((r.last_push_at for r in rows if r.last_push_at), default=None)
+    metrics.append({"label": "בלי דחיפה", "value": len(stale)})
+    if errors:
+        return _out("warn", f"{len(errors)} חברות עם שגיאה בדחיפה", metrics, last_activity=last)
+    if stale:
+        return _out("warn", f"{len(stale)} חברות לא שלחו נתונים בזמן", metrics, last_activity=last)
+    return _out("ok", "כל השרתים שולחים", metrics, last_activity=last)
+
+
+async def _domains(db: AsyncSession) -> dict:
+    from app.models.domain import Domain
+    from app.models.domain_scan import DomainIntegration
+    domains = await _count(db, select(func.count()).select_from(Domain))
+    integrations = (await db.execute(select(DomainIntegration))).scalars().all()
+    failed = [i for i in integrations if i.enabled and i.last_test_ok is False]
+    metrics = [{"label": "דומיינים", "value": domains}, {"label": "שירותים מחוברים", "value": len([i for i in integrations if i.enabled])}]
+    if failed:
+        return _out("warn", f"{len(failed)} שירותים חיצוניים נכשלו בבדיקה", metrics)
+    if not domains:
+        return _out("ok", "מוכן — אין עדיין דומיינים", metrics, next_step="להוסיף דומיין במעקב דומיינים")
+    return _out("ok", "בודק דומיינים ותעודות SSL", metrics)
+
+
+async def _open_ticket(db: AsyncSession) -> dict:
+    from app.models.form_schema import FormSchema
+    from app.models.ticket import Ticket
+    forms = await _count(db, select(func.count()).select_from(FormSchema))
+    week = await _count(db, select(func.count()).select_from(Ticket).where(Ticket.created_at >= _now() - timedelta(days=7)))
+    return _out("ok", "טפסי פתיחת קריאה לחברות", [{"label": "טפסים", "value": forms}, {"label": "קריאות בשבוע", "value": week}])
+
+
+async def _kms(db: AsyncSession) -> dict:
+    from app.models.kms_article import KmsArticle
+    return _out("ok", "מאגר ידע פנימי לצוות", [{"label": "מאמרים", "value": await _count(db, select(func.count()).select_from(KmsArticle))}])
+
+
+async def _portfolio(db: AsyncSession) -> dict:
+    from app.models.company import Company
+    return _out("ok", "תיק לקוח לכל חברה", [{"label": "חברות", "value": await _count(db, select(func.count()).select_from(Company))}])
+
+
+COMPUTE: dict[str, Callable] = {
+    "mail2priority": _mail2priority, "whatsapp": _whatsapp, "priority_sync": _priority_sync, "m365": _m365, "acronis": _acronis,
+    "ad": _ad, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
+}
+
+
+def is_on(ms: dict, key: str) -> bool:
+    if key == "portfolio":
+        return (ms.get("portfolio") or {}).get("enabled", True) is not False
+    return module_enabled(ms, key)
+
+
+async def status(db: AsyncSession, ms: dict, keys: Any = MODULE_KEYS) -> dict:
+    out: dict[str, Any] = {}
+    for key in keys:
+        on = is_on(ms, key)
+        try:
+            res = await COMPUTE[key](db)
+        except Exception as e:                      # one module never breaks the page
+            log.exception("module status %s", key)
+            await db.rollback()
+            res = _out("warn", f"לא ניתן לבדוק את המצב ({type(e).__name__})")
+        res["enabled"] = on
+        if not on:
+            res["running_state"], res["state"] = res["state"], "off"
+        out[key] = res
+    return out

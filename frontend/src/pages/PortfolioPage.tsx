@@ -99,7 +99,7 @@ export const PortfolioPage = () => {
         { label: 'דיאגרמה', path: 'diagram', enabled: isModuleEnabled('diagram') && hasPortfolioRead && checkPermission(user, 'portfolio.diagram', 'read') },
         { label: 'Acronis', path: 'acronis', enabled: isModuleEnabled('acronis') && checkPermission(user, 'portfolio.acronis', 'read') },
         { label: 'Microsoft 365', path: 'm365', enabled: isModuleEnabled('m365') && checkPermission(user, 'portfolio.m365', 'read') },
-        { label: 'Active Directory', path: 'ad', enabled: checkPermission(user, 'portfolio.ad', 'read') },
+        { label: 'Active Directory', path: 'ad', enabled: isModuleEnabled('ad') && checkPermission(user, 'portfolio.ad', 'read') },
     ];
 
     const visibleTabs = allTabs.filter(t => t.enabled);

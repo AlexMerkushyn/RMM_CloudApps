@@ -68,6 +68,10 @@ async def push(request: Request, db: AsyncSession = Depends(get_db)):
         src = await ad.source_for(db, token)
     except ad.PushError as e:
         return JSONResponse({"detail": str(e)}, status_code=e.status)
+    from app.core.permissions import module_enabled
+    from app.dependencies import get_module_settings
+    if not module_enabled(await get_module_settings(db), "ad"):      # «ניהול» → «מודולים»: AD off — refused like a bad token
+        return JSONResponse({"detail": "invalid token"}, status_code=401)
     try:                                   # one push a minute per company (a loop or a leaked token cannot flood)
         import redis
         from app.core.config import settings
@@ -125,6 +129,23 @@ async def _state(db: AsyncSession, company: Company, s: Optional[AdSyncSource]) 
             "employees_from_ad": emps, "pending_priority": pending, "m365_connected": m365,
             "environment": s.environment if s else None, "environment_at": _iso(s.environment_at) if s else None,
             "primary": opts["primary"] if opts["primary"] != "auto" else ("m365" if m365 else "ad")}
+
+
+@router.get("/ad-sync/companies")
+async def companies(db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
+    """Companies with an AD token (the «Active Directory» module page in «ניהול» → «מודולים»)."""
+    rows = (await db.execute(select(AdSyncSource, Company.name).join(Company, Company.id == AdSyncSource.company_id)
+                             .where(AdSyncSource.token_hash.isnot(None)).order_by(Company.name))).all()
+    now = datetime.now(timezone.utc)
+    out = []
+    for s, name in rows:
+        opts = normalize(s.options)
+        out.append({"company_id": str(s.company_id), "company": name, "enabled": s.enabled, "last_push_at": _iso(s.last_push_at),
+                    "last_host": s.last_host, "last_domain": s.last_domain, "script_version": s.script_version,
+                    "latest_version": SCRIPT_VERSION, "last_error": s.last_error,
+                    "stale": not s.last_push_at or (now - s.last_push_at).total_seconds() > opts["stale_hours"] * 3600,
+                    "users": (s.last_counts or {}).get("users")})
+    return out
 
 
 @router.get("/ad-sync/company/{cid}")

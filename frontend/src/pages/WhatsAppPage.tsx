@@ -7,12 +7,12 @@ import { checkPermission } from '../components/PermissionGuard';
 import { api } from '../api/client';
 import { WaDashboard } from '../components/WhatsApp/WaDashboard';
 import { WaSimulator } from '../components/WhatsApp/WaSimulator';
-import { WaSettingsTab } from '../components/WhatsApp/WaSettingsTab';
+import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 import { PROVIDER_LABEL } from '../components/WhatsApp/waCommon';
 
 /**
  * WhatsApp → Priority service calls (docs/WHATSAPP_MODULE.md). Tabs by permission:
- * requests and log (whatsapp.journal), simulator (whatsapp.journal write), settings (whatsapp.settings).
+ * requests and log (whatsapp.journal), simulator (whatsapp.journal write); the settings are in «ניהול» → «מודולים» → WhatsApp (2026-10-08).
  */
 const WhatsAppPage: React.FC = () => {
     const { user } = useAuth();
@@ -27,8 +27,9 @@ const WhatsAppPage: React.FC = () => {
     const tabs = [
         { path: '/whatsapp', label: 'פניות ויומן', show: canJournal },
         { path: '/whatsapp/simulator', label: 'סימולטור', show: checkPermission(user, 'whatsapp.journal', 'write') },
-        { path: '/whatsapp/settings', label: 'הגדרות', show: checkPermission(user, 'whatsapp.settings', 'read') },
     ].filter(t => t.show);
+    // the settings moved to «ניהול» → «מודולים» → WhatsApp (2026-10-08); old links land there
+    if (pathname.replace(/\/$/, '') === '/whatsapp/settings') return <Navigate to="/admin/modules/whatsapp" replace />;
     const current = tabs.find(t => t.path === pathname.replace(/\/$/, ''));
     if (!current) return tabs.length ? <Navigate to={tabs[0].path} replace /> : <Navigate to="/" replace />;
 
@@ -40,6 +41,7 @@ const WhatsAppPage: React.FC = () => {
                     <Typography variant="h4" fontWeight={600}>WhatsApp</Typography>
                     <Typography variant="body2" color="text.secondary">פתיחת קריאות שירות ב-Priority מהודעות וואטסאפ</Typography>
                 </Box>
+                {checkPermission(user, 'whatsapp.settings', 'read') && <ModuleSettingsLink module="whatsapp" />}
                 {head && <Chip label={`${PROVIDER_LABEL[head.provider] || head.provider} · ${head.enabled ? 'פעיל' : 'כבוי'}`} color={head.enabled ? 'success' : 'default'} />}
                 {head && <Chip label={head.mock ? 'Priority: MOCK' : 'Priority: LIVE'} color={head.mock ? 'warning' : 'success'} sx={{ fontWeight: 700 }} />}
             </Box>
@@ -48,10 +50,6 @@ const WhatsAppPage: React.FC = () => {
             </Tabs>
             {current.path === '/whatsapp' && <WaDashboard canWrite={checkPermission(user, 'whatsapp.journal', 'write')} />}
             {current.path === '/whatsapp/simulator' && <WaSimulator />}
-            {current.path === '/whatsapp/settings' && (
-                <WaSettingsTab canWrite={checkPermission(user, 'whatsapp.settings', 'write')}
-                    onSaved={s => setHead({ enabled: s.enabled, provider: s.provider, mock: s.is_mock_mode })} />
-            )}
         </Box>
     );
 };

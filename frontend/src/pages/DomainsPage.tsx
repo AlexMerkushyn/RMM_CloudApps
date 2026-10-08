@@ -6,8 +6,7 @@ import {
 } from '@mui/material';
 import {
     Add as AddIcon, Delete as DeleteIcon, Edit as EditIcon, Email as EmailIcon, ExpandLess, ExpandMore,
-    FileUpload as FileUploadIcon, Hub as IntegrationsIcon, ManageSearch as ScanIcon, People as PeopleIcon,
-    Refresh as RefreshIcon, Search as SearchIcon, Settings as SettingsIcon, ViewList as ListViewIcon,
+    FileUpload as FileUploadIcon, ManageSearch as ScanIcon, Refresh as RefreshIcon, Search as SearchIcon, ViewList as ListViewIcon,
     ViewModule as GridViewIcon, TravelExplore as ScanAllIcon, Download as ExportIcon,
 } from '@mui/icons-material';
 import { useNavigate } from 'react-router-dom';
@@ -19,9 +18,7 @@ import { checkPermission } from '../components/PermissionGuard';
 import { apiErrorText } from '../utils/passwords';
 import { ExpiryCell, HealthChip, Ltr } from '../components/Domains/domainUi';
 import { CHANGE_CATEGORY_HE, CHANGE_KIND_HE, daysLeft, fmtAgo, fmtDateTime, SSL_STATUS_HE } from '../components/Domains/domainFormat';
-import DomainSettingsDialog from '../components/Domains/DomainSettingsDialog';
-import RecipientsDialog from '../components/Domains/RecipientsDialog';
-import IntegrationsDialog from '../components/Domains/IntegrationsDialog';
+import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 
 type ViewMode = 'grid' | 'list';
 type SortField = 'url' | 'health' | 'ssl' | 'domain' | 'registrant' | 'registrar' | 'dns' | 'mail' | 'scan';
@@ -68,9 +65,6 @@ export default function DomainsPage() {
     const [skipped, setSkipped] = useState<SkippedDomain[] | null>(null);
     const [editDomain, setEditDomain] = useState<Domain | null>(null);
     const [editUrl, setEditUrl] = useState('');
-    const [settingsOpen, setSettingsOpen] = useState(false);
-    const [recipientsOpen, setRecipientsOpen] = useState(false);
-    const [integrationsOpen, setIntegrationsOpen] = useState(false);
     const [exporting, setExporting] = useState(false);
     const fileRef = useRef<HTMLInputElement>(null);
 
@@ -301,9 +295,8 @@ export default function DomainsPage() {
             <Box sx={{ mb: 2, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 2 }}>
                 <Typography variant="h4" sx={{ fontWeight: 600 }}>מעקב דומיינים</Typography>
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                    <Button variant="outlined" startIcon={<PeopleIcon />} onClick={() => setRecipientsOpen(true)}>נמענים</Button>
-                    <Button variant="outlined" startIcon={<SettingsIcon />} onClick={() => setSettingsOpen(true)}>הגדרות</Button>
-                    <Button variant="outlined" startIcon={<IntegrationsIcon />} onClick={() => setIntegrationsOpen(true)}>אינטגרציות</Button>
+                    {/* recipients, mail, notifications and integrations: «ניהול» → «מודולים» → מעקב דומיינים (2026-10-08) */}
+                    <ModuleSettingsLink module="domain_tracking" />
                     <Tooltip title="כל הדומיינים וכל נתוני הבדיקה האחרונה: ממצאים, רישום ובעלים, DNS, דואר, SSL, שרתי שמות, IP ושינויים">
                         <span><Button variant="outlined" startIcon={exporting ? <CircularProgress size={16} /> : <ExportIcon />}
                             onClick={handleExport} disabled={exporting || !domains.length}>ייצוא לאקסל</Button></span>
@@ -479,10 +472,6 @@ export default function DomainsPage() {
                 </DialogActions>
             </Dialog>
 
-            <DomainSettingsDialog open={settingsOpen} canWrite={canWrite} onClose={() => setSettingsOpen(false)} />
-            <RecipientsDialog open={recipientsOpen} canWrite={canWrite} onClose={() => setRecipientsOpen(false)} />
-            <IntegrationsDialog open={integrationsOpen} canWrite={canWrite} onClose={() => setIntegrationsOpen(false)}
-                onImported={() => loadDomains(true)} />
         </Box>
     );
 }

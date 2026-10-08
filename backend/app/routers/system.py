@@ -33,7 +33,16 @@ class ModuleSettings(BaseModel):
     whatsapp: bool = True
     acronis: bool = True
     m365: bool = True
+    priority_sync: bool = True     # employees ↔ Priority contacts / companies ↔ customers (2026-10-08)
+    ad: bool = True                # local Active Directory push (2026-10-08)
     portfolio: PortfolioModules = PortfolioModules()
+
+
+# «ניהול» → «מודולים ואינטגרציות» (docs/MODULES_HUB.md): who may open the page — the switches, or any module's settings
+HUB_KEYS = ["system.modules", "mail2priority.settings", "whatsapp.settings", "priority_sync.settings", "m365.settings",
+            "acronis.settings", "portfolio.ad", "domains", "tickets.forms", "kms.general", "companies"]
+TOGGLE_KEYS = ("open_ticket", "domain_tracking", "internal_kms", "mail2priority", "whatsapp", "acronis", "m365", "priority_sync", "ad",
+               "portfolio", "portfolio.employees", "portfolio.kb", "portfolio.network_map", "portfolio.diagram")
 
 
 @router.get("/modules", response_model=ModuleSettings)
@@ -59,6 +68,45 @@ async def update_modules(
         status=200, ip_address=client_ip(request), details={"before": before, "after": body.model_dump()},
     )
     return body
+
+
+@router.get("/modules/status")
+async def modules_status(db: AsyncSession = Depends(get_db), _u: User = Depends(check_any_permission(HUB_KEYS, "read"))):
+    """Every module: on / off, set up, working, a few numbers (services/module_status.py — our DB and Redis only)."""
+    from app.services import module_status
+    settings = await get_or_create_settings(db)
+    ms = ModuleSettings.model_validate(settings.module_settings or {}).model_dump()
+    return {"modules": await module_status.status(db, ms), "switches": ms}
+
+
+class ToggleIn(BaseModel):
+    enabled: bool
+
+
+@router.patch("/modules/{key}", response_model=ModuleSettings)
+async def toggle_module(key: str, body: ToggleIn, request: Request, db: AsyncSession = Depends(get_db),
+                        current_user: User = Depends(check_permission("system.modules", "write"))):
+    """One switch at a time (the hub's cards) — the other switches are never rewritten from a stale page."""
+    from fastapi import HTTPException
+    if key not in TOGGLE_KEYS:
+        raise HTTPException(status_code=404, detail="מודול לא ידוע")
+    settings = await get_or_create_settings(db)
+    ms = ModuleSettings.model_validate(settings.module_settings or {}).model_dump()
+    before = ms.get(key) if "." not in key and key != "portfolio" else None
+    if key == "portfolio":
+        before, ms["portfolio"]["enabled"] = ms["portfolio"]["enabled"], body.enabled
+    elif key.startswith("portfolio."):
+        sub = key.split(".", 1)[1]
+        before, ms["portfolio"]["submodules"][sub] = ms["portfolio"]["submodules"][sub], body.enabled
+    else:
+        ms[key] = body.enabled
+    settings.module_settings = ms
+    await db.commit()
+    await log_audit_event(
+        user_id=current_user.id, user_name=current_user.username, action="MODULE_TOGGLE", module="system.modules",
+        status=200, ip_address=client_ip(request), details={"module": key, "before": before, "after": body.enabled},
+    )
+    return ModuleSettings.model_validate(ms)
 
 
 # ---------- «ניהול» → «סקירה» ----------

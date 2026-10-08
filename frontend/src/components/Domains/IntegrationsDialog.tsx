@@ -7,6 +7,7 @@ import {
     Add as AddIcon, CloudDownload as ImportIcon, Delete as DeleteIcon, Edit as EditIcon, NetworkCheck as TestIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
+import { PanelOrDialog } from '../Admin/PanelOrDialog';
 import { api } from '../../api/client';
 import type { CloudflareZone, DomainIntegration, IntegrationProvider, IntegrationsListing } from '../../types/domain';
 import { apiErrorText } from '../../utils/passwords';
@@ -17,6 +18,7 @@ interface Props {
     canWrite: boolean;
     onClose: () => void;
     onImported: () => void;
+    inline?: boolean;   // a tab of «ניהול» → «מודולים» → «מעקב דומיינים»
 }
 
 interface EditState {
@@ -31,7 +33,7 @@ interface EditState {
  * Optional integrations (backend PROVIDERS): Cloudflare (several accounts, zone import), SecurityTrails,
  * VirusTotal, OTX, Safe Browsing, AbuseIPDB. Keys are write-only; the scan works without any of them.
  */
-export default function IntegrationsDialog({ open, canWrite, onClose, onImported }: Props) {
+export default function IntegrationsDialog({ open, canWrite, onClose, onImported, inline }: Props) {
     const { enqueueSnackbar } = useSnackbar();
     const [data, setData] = useState<IntegrationsListing | null>(null);
     const [edit, setEdit] = useState<EditState | null>(null);
@@ -135,8 +137,8 @@ export default function IntegrationsDialog({ open, canWrite, onClose, onImported
 
     return (
         <>
-            <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
-                <DialogTitle>אינטגרציות</DialogTitle>
+            <PanelOrDialog inline={inline} open={open} onClose={onClose} maxWidth="md" fullWidth>
+                {!inline && <DialogTitle>אינטגרציות</DialogTitle>}
                 <DialogContent>
                     <Alert severity="info" sx={{ mb: 2 }}>
                         כל האינטגרציות אופציונליות: בלעדיהן הבדיקה אוספת את המקסימום ממקורות ציבוריים (DNS, WHOIS/RDAP, יומני תעודות,
@@ -190,8 +192,8 @@ export default function IntegrationsDialog({ open, canWrite, onClose, onImported
                         );
                     })}
                 </DialogContent>
-                <DialogActions><Button onClick={onClose}>סגור</Button></DialogActions>
-            </Dialog>
+                {!inline && <DialogActions><Button onClick={onClose}>סגור</Button></DialogActions>}
+            </PanelOrDialog>
 
             <Dialog open={!!edit} onClose={() => setEdit(null)} maxWidth="sm" fullWidth>
                 <DialogTitle>{edit?.item ? `עריכת ${edit.provider.label}` : `הגדרת ${edit?.provider.label}`}</DialogTitle>

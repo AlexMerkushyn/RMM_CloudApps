@@ -141,7 +141,9 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByText(/לא משויכת ללקוח ב-Acronis|מכשירים/).first().waitFor({ timeout: 20000 });
             check('portfolio: Acronis tab', true);
         }
-        await page.goto(`${BASE}/acronis/settings`);
+        await page.goto(`${BASE}/acronis/settings`);          // → «ניהול» → «מודולים» → Acronis (2026-10-08)
+        await page.getByTestId('module-page-acronis').waitFor();
+        await page.getByRole('tab', { name: 'סנכרון' }).click();
         await page.getByTestId('acr-sync').waitFor();
         await page.getByTestId('acr-sync').locator('tbody tr').first().waitFor({ timeout: 15000 });
         check('settings: sync panel with runs', true);

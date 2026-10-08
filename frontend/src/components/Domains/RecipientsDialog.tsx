@@ -1,15 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import {
-    Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, Switch, TextField, Tooltip, Typography,
+    Box, Button, DialogActions, DialogContent, DialogTitle, IconButton, Switch, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { Delete as DeleteIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
+import { PanelOrDialog } from '../Admin/PanelOrDialog';
 import { api } from '../../api/client';
 import type { DomainRecipient } from '../../types/domain';
 import { apiErrorText } from '../../utils/passwords';
 
 /** E-mail recipients of the domain notifications; inactive recipients are kept but get nothing. */
-export default function RecipientsDialog({ open, canWrite, onClose }: { open: boolean; canWrite: boolean; onClose: () => void }) {
+export default function RecipientsDialog({ open, canWrite, onClose, inline }: { open: boolean; canWrite: boolean; onClose: () => void; inline?: boolean }) {
     const { enqueueSnackbar } = useSnackbar();
     const [items, setItems] = useState<DomainRecipient[]>([]);
     const [email, setEmail] = useState('');
@@ -40,8 +41,8 @@ export default function RecipientsDialog({ open, canWrite, onClose }: { open: bo
     };
 
     return (
-        <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
-            <DialogTitle>נמעני התראות</DialogTitle>
+        <PanelOrDialog inline={inline} open={open} onClose={onClose} maxWidth="sm" fullWidth>
+            {!inline && <DialogTitle>נמעני התראות</DialogTitle>}
             <DialogContent>
                 {canWrite && (
                     <Box sx={{ display: 'flex', gap: 1, mt: 1, mb: 2 }}>
@@ -68,7 +69,7 @@ export default function RecipientsDialog({ open, canWrite, onClose }: { open: bo
                     ))}
                 </Box>
             </DialogContent>
-            <DialogActions><Button onClick={onClose}>סגור</Button></DialogActions>
-        </Dialog>
+            {!inline && <DialogActions><Button onClick={onClose}>סגור</Button></DialogActions>}
+        </PanelOrDialog>
     );
 }

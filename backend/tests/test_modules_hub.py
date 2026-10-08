@@ -1,0 +1,96 @@
+"""
+«ניהול» → «מודולים ואינטגרציות» (routers/system.py, services/module_status.py, docs/MODULES_HUB.md): the state of every
+module, one switch at a time, who may see / switch, and what a switch-off stops (Priority sync API, the AD push).
+Users of this module: «modhubtest…». Every switch it touches is put back.
+"""
+import pytest
+from sqlalchemy import delete, text
+
+from app.core import security
+from app.core.permissions import normalize_permissions
+from app.db.session import AsyncSessionLocal
+from app.models.user import User
+from app.models.user_group import UserGroup
+
+PREFIX = "modhubtest"
+KEYS = {"mail2priority", "whatsapp", "priority_sync", "m365", "acronis", "ad", "domain_tracking", "open_ticket", "internal_kms", "portfolio"}
+
+
+@pytest.fixture(scope="module")
+def ctx(app_client):
+    async def cleanup():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(PREFIX + "%")))
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": PREFIX + "%"})
+            await db.commit()
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            tokens = {}
+            for n, perms in (("admin", {"system.modules": "write", "priority_sync.settings": "write"}), ("m365", {"m365.settings": "read"}), ("none", {})):
+                g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
+                db.add(g)
+                await db.flush()
+                u = User(username=f"{PREFIX}_{n}", email=f"{PREFIX}_{n}@example.com", full_name=n,
+                         hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+                db.add(u)
+                await db.flush()
+                tokens[n] = {"Authorization": f"Bearer {security.create_user_token(u)}"}
+            await db.commit()
+            return tokens
+    try:
+        app_client.portal.call(cleanup)
+        tokens = app_client.portal.call(setup)
+    except Exception as exc:  # pragma: no cover
+        pytest.skip(f"database not available: {exc}")
+    before = app_client.get("/api/system/modules", headers=tokens["admin"]).json()
+    yield app_client, tokens
+    app_client.put("/api/system/modules", json=before, headers=tokens["admin"])      # every switch as it was
+    app_client.portal.call(cleanup)
+
+
+def test_status_and_permissions(ctx):
+    client, h = ctx
+    r = client.get("/api/system/modules/status", headers=h["admin"])
+    assert r.status_code == 200
+    mods = r.json()["modules"]
+    assert set(mods) == KEYS
+    for m in mods.values():
+        assert m["state"] in ("off", "setup", "idle", "warn", "error", "ok") and isinstance(m["metrics"], list) and "configured" in m
+    # a user with one module's settings sees the page, cannot switch; nobody else sees it
+    assert client.get("/api/system/modules/status", headers=h["m365"]).status_code == 200
+    assert client.patch("/api/system/modules/m365", json={"enabled": False}, headers=h["m365"]).status_code == 403
+    assert client.get("/api/system/modules/status", headers=h["none"]).status_code == 403
+    assert client.patch("/api/system/modules/nope", json={"enabled": True}, headers=h["admin"]).status_code == 404
+
+
+def test_one_switch_at_a_time(ctx):
+    client, h = ctx
+    before = client.get("/api/system/modules", headers=h["admin"]).json()
+    r = client.patch("/api/system/modules/internal_kms", json={"enabled": not before["internal_kms"]}, headers=h["admin"])
+    after = r.json()
+    assert r.status_code == 200 and after["internal_kms"] is (not before["internal_kms"])
+    assert {k: v for k, v in after.items() if k != "internal_kms"} == {k: v for k, v in before.items() if k != "internal_kms"}
+    st = client.get("/api/system/modules/status", headers=h["admin"]).json()["modules"]["internal_kms"]
+    assert st["enabled"] is after["internal_kms"] and (st["state"] == "off") is (not after["internal_kms"])
+    client.patch("/api/system/modules/internal_kms", json={"enabled": before["internal_kms"]}, headers=h["admin"])
+    # a part of «תיק לקוח»
+    r = client.patch("/api/system/modules/portfolio.diagram", json={"enabled": False}, headers=h["admin"]).json()
+    assert r["portfolio"]["submodules"]["diagram"] is False and r["portfolio"]["enabled"] == before["portfolio"]["enabled"]
+    client.patch("/api/system/modules/portfolio.diagram", json={"enabled": before["portfolio"]["submodules"]["diagram"]}, headers=h["admin"])
+
+
+def test_switch_off_stops_the_module(ctx):
+    client, h = ctx
+    before = client.get("/api/system/modules", headers=h["admin"]).json()
+    try:
+        client.patch("/api/system/modules/priority_sync", json={"enabled": False}, headers=h["admin"])
+        assert client.get("/api/priority-sync/settings", headers=h["admin"]).status_code == 403      # its API is closed
+        client.patch("/api/system/modules/ad", json={"enabled": False}, headers=h["admin"])
+        r = client.post("/api/integrations/ad/sync", json={"users": []}, headers={"Authorization": "Bearer cad_" + "x" * 40})
+        assert r.status_code == 401            # never says why
+    finally:
+        client.patch("/api/system/modules/priority_sync", json={"enabled": before.get("priority_sync", True)}, headers=h["admin"])
+        client.patch("/api/system/modules/ad", json={"enabled": before.get("ad", True)}, headers=h["admin"])
+    assert client.get("/api/priority-sync/settings", headers=h["admin"]).status_code == 200
