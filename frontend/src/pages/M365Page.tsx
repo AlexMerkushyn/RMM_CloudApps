@@ -4,7 +4,8 @@
  */
 import React from 'react';
 import { Link, Navigate, useLocation, useParams, useSearchParams } from 'react-router-dom';
-import { Box, Tab, Tabs, Typography } from '@mui/material';
+import { Box, Button, Tab, Tabs, Typography } from '@mui/material';
+import { ArrowForward as BackIcon } from '@mui/icons-material';
 import { Microsoft as MsIcon } from '@mui/icons-material';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
@@ -36,6 +37,13 @@ const M365Page: React.FC = () => {
     if (!current) return tabs.length ? <Navigate to={tabs[0].path} replace /> : <Navigate to="/" replace />;
     const companyId = params['*']?.startsWith('companies/') ? params['*'].split('/')[1] : undefined;
     const quick = search.get('quick') as 'nomfa' | 'inactive' | null;
+    // one company: no module header / tabs — its users get the room; a link back to the list (owner's request 2026-10-08)
+    if (current.path === '/m365/companies' && companyId) return (
+        <Box sx={{ p: { xs: 1.5, md: 3 } }}>
+            <Button component={Link} to="/m365/companies" size="small" startIcon={<BackIcon />} sx={{ mb: 1 }} data-testid="m365-back">כל החברות</Button>
+            <M365CompanyView key={companyId} companyId={companyId} />
+        </Box>
+    );
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1, flexWrap: 'wrap' }}>

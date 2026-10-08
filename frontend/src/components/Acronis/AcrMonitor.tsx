@@ -125,7 +125,7 @@ export const AcrOverviewTab: React.FC = () => {
     );
 };
 
-export const AcrCustomersTab: React.FC<{ uid?: string }> = ({ uid }) => {
+export const AcrCustomersTab: React.FC<{ uid?: string; back?: React.ReactNode }> = ({ uid, back }) => {
     const navigate = useNavigate();
     const [rows, setRows] = useState<AcrCustomerRow[] | null>(null);
     const [q, setQ] = useState('');
@@ -137,7 +137,7 @@ export const AcrCustomersTab: React.FC<{ uid?: string }> = ({ uid }) => {
     if (!rows) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
     if (uid) return (
         <Box>
-            <Box sx={{ mb: 2 }}><CustomerSwitcher customers={rows} value={uid} onChange={go} width={420} /></Box>
+            <Box sx={{ mb: 2, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>{back}<CustomerSwitcher customers={rows} value={uid} onChange={go} width={420} /></Box>
             <CustomerView key={uid} uid={uid} row={rows.find(r => r.uuid === uid)} />
         </Box>
     );

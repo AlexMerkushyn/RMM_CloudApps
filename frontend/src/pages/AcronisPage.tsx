@@ -10,7 +10,7 @@ import {
     TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material';
 import {
-    Business as CustomerIcon, ChevronLeft as ClosedIcon, ExpandMore as OpenIcon, FactCheck as TestIcon, Folder as FolderIcon,
+    ArrowForward as BackIcon, Business as CustomerIcon, ChevronLeft as ClosedIcon, ExpandMore as OpenIcon, FactCheck as TestIcon, Folder as FolderIcon,
     Handshake as PartnerIcon, Lock as LockIcon, Refresh as RefreshIcon, Shield as BrandIcon, AccountTree as UnitIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
@@ -330,6 +330,12 @@ const AcronisPage: React.FC = () => {
     if (!current) return tabs.length ? <Navigate to={tabs[0].path} replace /> : <Navigate to="/" replace />;
     const status = new URLSearchParams(window.location.search).get('status') || '';
     const uid = params['*']?.startsWith('customers/') ? params['*'].split('/')[1] : undefined;
+    // one customer: no module header / tabs — its data gets the room; a link back to the list (owner's request 2026-10-08)
+    if (current.path === '/acronis/customers' && uid) return (
+        <Box sx={{ p: { xs: 1.5, md: 3 } }}>
+            <AcrCustomersTab uid={uid} back={<Button component={Link} to="/acronis/customers" size="small" startIcon={<BackIcon />} data-testid="acr-back">כל הלקוחות</Button>} />
+        </Box>
+    );
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1, flexWrap: 'wrap' }}>

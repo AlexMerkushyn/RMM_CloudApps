@@ -804,6 +804,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Тесты:** `tests/test_whatsapp.py`, `e2e/whatsapp.e2e.cjs`.
 
 ### 5.17 Acronis Cyber Protect Cloud (только чтение): `routers/acronis.py`, `services/acronis/` (с 2026-10-03, `docs/acronis/`)
+- Страница одного клиента `/acronis/customers/:uid` — без заголовка модуля и вкладок: кнопка «כל הלקוחות» (`data-testid=acr-back`, проп `back` у `AcrCustomersTab`) в строке с выбором клиента (с 2026-10-08).
 - **Ничего не меняем в Acronis.** Клиент пропускает только GET и запрос токена; любой другой метод — `ReadOnlyViolation`. Каждый вызов пишется в `acronis_requests`.
 - **Этап 1:** подключение (дата-центр, API client), проверка, дерево тенантов, проводник API (только Creator), журнал запросов.
 - **Этап 2 (мониторинг):**
@@ -843,6 +844,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - **Миграция `f9b1d3e5a7c9`.** Сохранила вкладку группам с `acronis.view` (запись — тем, у кого `acronis.settings:write`). Тест — `test_portfolio_acronis_tab_permission`.
 
 ### 5.18 Microsoft 365 клиентов (только чтение в M365): `routers/m365.py`, `services/m365/`, `tasks/m365_tasks.py` (с 2026-10-05, `docs/m365/README.md`)
+- Страница одной компании `/m365/companies/:id` показывается без заголовка модуля и вкладок, только кнопка «כל החברות» (`data-testid=m365-back`) и `M365CompanyView` (с 2026-10-08).
 - **Подключение.** Одно мультитенантное приложение Entra у CloudApps, admin consent каждого клиента: `/m365/connect/start` → Microsoft → `/m365/consent` → `/m365/connect/finish` (одноразовый `state` компании и пользователя). Запасные режимы: приложение клиента (`own`) и демо (Creator).
 - **Graph-клиент только читает:** GET + токен + `$batch` только с GET. Каждый запрос пишется в `m365_requests`.
 - **Ежедневная синхронизация** (Celery `m365_tick`, час `sync_hour`): пользователи, лицензии и даты продления подписок, 2FA (отчёт регистрации или методы), MFA per-user, админы, Security defaults / CA, последний вход (P1), активность, ящики, OneDrive. Что не прочиталось, остаётся в `notes`.

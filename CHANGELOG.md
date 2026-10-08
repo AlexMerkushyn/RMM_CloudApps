@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Microsoft 365 и Acronis: страница одной компании / клиента без верхнего меню
+- При переходе в компанию (Microsoft 365) или клиента (Acronis) заголовок модуля и вкладки скрыты — больше места для пользователей и устройств (просьба владельца 2026-10-08).
+- Вверху кнопка «כל החברות» / «כל הלקוחות» возвращает к списку; в Acronis она стоит в одной строке с выбором клиента.
+- Код: `pages/M365Page.tsx`, `pages/AcronisPage.tsx`, `AcrCustomersTab` получил проп `back` (`components/Acronis/AcrMonitor.tsx`).
+
 ### Active Directory: отключение и удаление со стороны клиента
 - **Кнопка «ניתוק והסרה»** на вкладке Active Directory:
   - на портале сразу отзывает токен, так что оставшийся на сервере скрипт больше ничего не отправит;
