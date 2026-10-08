@@ -19,7 +19,11 @@ import { ACTION, MATCH, dt } from './m365Util';
 
 type Show = 'todo' | 'all' | 'create' | 'update' | 'deactivate';
 
-export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean }> = ({ companyId, canWrite }) => {
+/** generic: the approval of what Microsoft 365 or Active Directory brought (routers/priority_sync.py /company/{id}/approval…) */
+export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; generic?: boolean }> = ({ companyId, canWrite, generic }) => {
+    const loadPlan = generic ? api.psApprovalPlan : api.m365Plan;
+    const loadRuns = generic ? api.psApprovals : api.m365PushRuns;
+    const doPush = generic ? api.psApprove : api.m365Push;
     const { enqueueSnackbar } = useSnackbar();
     const [plan, setPlan] = useState<M365Plan | null>(null);
     const [error, setError] = useState('');
@@ -31,12 +35,12 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean }> = 
     const [runs, setRuns] = useState<M365PushRun[]>([]);
     const [onlyOpen, setOnlyOpen] = useState(false);
     const fetchAll = useCallback(() => Promise.all([
-        api.m365Plan(companyId).then(p => {
+        loadPlan(companyId).then(p => {
             setPlan(p); setError('');
             setChosen(new Set(p.rows.filter(r => ['create', 'update', 'deactivate'].includes(r.action)).map(r => r.employee_id)));
         }).catch(e => { setError(apiErrorText(e, 'ההשוואה עם Priority נכשלה')); setPlan(null); }),
-        api.m365PushRuns(companyId).then(setRuns).catch(() => undefined),
-    ]), [companyId]);
+        loadRuns(companyId).then(setRuns).catch(() => undefined),
+    ]), [companyId, loadPlan, loadRuns]);
     useEffect(() => { fetchAll(); }, [fetchAll]);
     const load = () => { setLoading(true); return fetchAll().finally(() => setLoading(false)); };
     const actionable = useMemo(() => (plan?.rows || []).filter(r => ['create', 'update', 'deactivate'].includes(r.action)), [plan]);
@@ -46,7 +50,7 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean }> = 
     const send = async () => {
         setBusy(true);
         try {
-            const r = await api.m365Push(companyId, picked.map(x => x.employee_id));
+            const r = await doPush(companyId, picked.map(x => x.employee_id));
             const c = r.counts;
             enqueueSnackbar(`נשלח ל-Priority: ${c.create || 0} חדשים, ${c.update || 0} עודכנו, ${c.deactivate || 0} סומנו כלא פעילים${c.error ? ` · ${c.error} שגיאות` : ''}`,
                 { variant: c.error ? 'warning' : 'success', autoHideDuration: 9000 });
@@ -72,7 +76,7 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean }> = 
                     <Box sx={{ flex: 1, minWidth: 240 }}>
                         <Typography variant="subtitle1" fontWeight={700}>לקוח ב-Priority: <bdi>{plan.custname}</bdi> — {plan.customer.custdes}</Typography>
                         <Typography variant="body2" color="text.secondary">
-                            מה שהגיע מ-Microsoft 365 (עובדים חדשים ושינויים) כבר נמצא ב«עובדים», ול-Priority נשלח רק אחרי אישור כאן — מסמנים שורות ולוחצים «שליחה».
+                            מה שהגיע מ-Microsoft 365 / Active Directory (עובדים חדשים ושינויים) כבר נמצא ב«עובדים», ול-Priority נשלח רק אחרי אישור כאן — מסמנים שורות ולוחצים «שליחה».
                             עד האישור הסנכרון עם Priority לא שולח אותם. עובד שעזב Microsoft 365 מסומן כלא פעיל אוטומטית בלילה (לפי ההגדרות).
                         </Typography>
                     </Box>

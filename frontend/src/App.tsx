@@ -93,6 +93,7 @@ function App() {
                       <Route path="/portfolio/:id/diagram" element={<RequireAuth permission="portfolio.diagram" module="diagram"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/acronis" element={<RequireAuth permission="portfolio.acronis" module="acronis"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/m365" element={<RequireAuth permission="portfolio.m365" module="m365"><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/ad" element={<RequireAuth permission="portfolio.ad"><PortfolioPage /></RequireAuth>} />
 
                       <Route path="/domains" element={<RequireAuth permission="domains" module="domain_tracking"><DomainsPage /></RequireAuth>} />
                       <Route path="/mail2priority/*" element={<RequireAuth permission="mail2priority" module="mail2priority"><Mail2PriorityPage /></RequireAuth>} />

@@ -1,0 +1,225 @@
+/**
+ * «תיק לקוח» → Active Directory of one company (backend routers/ad_sync.py, docs/AD_SYNC.md): a PowerShell script on a server in
+ * the customer's domain pushes the users over outbound HTTPS (nothing to install, no inbound ports). Here: the state of the
+ * pushes, the one-time token + install command + the script, the options, and the users of the last push.
+ */
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Link as RouterLink } from 'react-router-dom';
+import {
+    Alert, Box, Button, Chip, CircularProgress, FormControlLabel, IconButton, InputAdornment, MenuItem, Paper, Switch, Tab, Tabs, TextField,
+    Tooltip, Typography,
+} from '@mui/material';
+import { DataGrid, type GridColDef } from '@mui/x-data-grid';
+import { heIL } from '@mui/x-data-grid/locales';
+import { ContentCopy as CopyIcon, Download as DownloadIcon, Key as KeyIcon, Refresh as RefreshIcon, Storage as AdIcon } from '@mui/icons-material';
+import { useSnackbar } from 'notistack';
+import { api } from '../../api/client';
+import { useAuth } from '../../contexts/AuthContext';
+import { checkPermission } from '../PermissionGuard';
+import type { AdOptions, AdState, AdUserRow } from '../../types/adSync';
+import { apiErrorText } from '../../utils/passwords';
+
+const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
+const ago = (v?: string | null) => {
+    if (!v) return 'אף פעם';
+    const m = Math.round((Date.now() - new Date(v).getTime()) / 60000);
+    return m < 60 ? `לפני ${m} דק׳` : m < 48 * 60 ? `לפני ${Math.round(m / 60)} שע׳` : `לפני ${Math.round(m / 1440)} ימים`;
+};
+
+const Copy: React.FC<{ text: string; label: string; testid?: string }> = ({ text, label, testid }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    return (
+        <TextField size="small" fullWidth label={label} value={text} InputProps={{ readOnly: true, sx: { fontFamily: 'monospace', fontSize: 13 },
+            endAdornment: <InputAdornment position="end"><IconButton size="small" aria-label="העתקה" data-testid={testid}
+                onClick={() => { navigator.clipboard?.writeText(text).then(() => enqueueSnackbar('הועתק', { variant: 'success' })).catch(() => undefined); }}><CopyIcon fontSize="small" /></IconButton></InputAdornment> }}
+            inputProps={{ dir: 'ltr' }} />
+    );
+};
+
+export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const { user } = useAuth();
+    const canWrite = checkPermission(user, 'portfolio.ad', 'write');
+    const [s, setS] = useState<AdState | null>(null);
+    const [opts, setOpts] = useState<AdOptions | null>(null);
+    const [tab, setTab] = useState(0);
+    const [fresh, setFresh] = useState<{ token: string; install: string } | null>(null);
+    const [waiting, setWaiting] = useState(false);
+    const [users, setUsers] = useState<AdUserRow[] | null>(null);
+    const [busy, setBusy] = useState(false);
+    const firstPush = useRef<string | null>(null);
+    const load = useCallback(() => api.adState(companyId).then(x => { setS(x); setOpts(x.options); return x; }), [companyId]);
+    useEffect(() => { load().catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' })); }, [load, enqueueSnackbar]);
+    useEffect(() => { if (tab === 2 && users === null) api.adUsers(companyId).then(setUsers).catch(() => setUsers([])); }, [tab, users, companyId]);
+    // after a new token: wait for the first push of the script (it runs once right after the install)
+    useEffect(() => {
+        if (!waiting) return;
+        const t = setInterval(() => {
+            load().then(x => {
+                if (x.last_push_at && x.last_push_at !== firstPush.current) {
+                    setWaiting(false);
+                    setUsers(null);
+                    enqueueSnackbar(`הדחיפה הראשונה הגיעה מ-${x.last_host} (${x.last_domain}) — ${x.last_counts?.users ?? 0} משתמשים`, { variant: 'success', autoHideDuration: 10000 });
+                }
+            }).catch(() => undefined);
+        }, 5000);
+        const stop = setTimeout(() => setWaiting(false), 15 * 60000);
+        return () => { clearInterval(t); clearTimeout(stop); };
+    }, [waiting, load, enqueueSnackbar]);
+
+    if (!s || !opts) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
+    const newToken = async () => {
+        if (s.configured && !window.confirm('טוקן חדש מבטל את הקודם — הסקריפט בשרת יפסיק לדחוף עד שתריצו את ההתקנה שוב עם הטוקן החדש. להמשיך?')) return;
+        try {
+            const r = await api.adNewToken(companyId);
+            setFresh({ token: r.token, install: r.install });
+            setS(r.state);
+            firstPush.current = r.state.last_push_at;
+            setWaiting(true);
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); }
+    };
+    const save = async () => {
+        setBusy(true);
+        try {
+            const intervalChanged = opts.interval_hours !== s.options.interval_hours || opts.search_base !== s.options.search_base;
+            const x = await api.adSave(companyId, s.enabled, opts);
+            setS(x); setOpts(x.options);
+            enqueueSnackbar(intervalChanged ? 'נשמר. התדירות / ה-OU נמצאים בסקריפט — הורידו אותו שוב והריצו את ההתקנה מחדש בשרת' : 'נשמר', { variant: 'success', autoHideDuration: 9000 });
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+        setBusy(false);
+    };
+    const set = (p: Partial<AdOptions>) => setOpts({ ...opts, ...p });
+    const c = s.last_counts;
+    const cols: GridColDef<AdUserRow & { id: string }>[] = [
+        { field: 'name', headerName: 'שם', flex: 1, minWidth: 160 },
+        { field: 'sam', headerName: 'משתמש', width: 140, renderCell: p => <span dir="ltr">{p.row.sam}</span> },
+        { field: 'mail', headerName: 'אימייל', flex: 1, minWidth: 180, renderCell: p => <span dir="ltr">{p.row.mail}</span> },
+        { field: 'title', headerName: 'תפקיד', width: 140 }, { field: 'department', headerName: 'מחלקה', width: 130 },
+        { field: 'state', headerName: 'מצב', width: 200, valueGetter: (_v, r) => (r.deleted ? 2 : r.enabled ? 0 : 1), renderCell: p => (
+            <Box sx={{ display: 'flex', gap: 0.5 }}>
+                {p.row.deleted ? <Chip size="small" color="error" label="הוסר" /> : p.row.enabled ? <Chip size="small" color="success" variant="outlined" label="פעיל" /> : <Chip size="small" label="מושבת" />}
+                {!p.row.person && <Tooltip title="חשבון שירות / ללא שם / מוחרג — לא עובד"><Chip size="small" variant="outlined" label="לא עובד" /></Tooltip>}
+            </Box>) },
+        { field: 'last_logon', headerName: 'כניסה אחרונה', width: 140, valueGetter: (_v, r) => r.last_logon || '', renderCell: p => dt(p.row.last_logon) },
+    ];
+
+    return (
+        <Box sx={{ p: { xs: 1, md: 2 }, display: 'grid', gap: 2 }} data-testid="ad-company">
+            <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
+                <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, flexWrap: 'wrap' }}>
+                    <AdIcon color={s.configured && !s.stale ? 'primary' : 'disabled'} sx={{ fontSize: 36 }} />
+                    <Box sx={{ flex: 1, minWidth: 260 }}>
+                        <Typography variant="h6" fontWeight={700}>Active Directory מקומי</Typography>
+                        <Typography variant="body2" color="text.secondary">
+                            סקריפט PowerShell בשרת של הלקוח קורא את המשתמשים (קריאה בלבד, בלי התקנת תוכנה) ושולח אותם לפורטל ב-HTTPS יוצא — בלי לפתוח פורטים ובלי VPN.
+                            המשתמשים נכנסים ל«עובדים», ול-Priority רק אחרי אישור.
+                        </Typography>
+                        {s.configured && <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1 }}>
+                            <Chip size="small" color={s.stale ? 'warning' : 'success'} label={`דחיפה אחרונה: ${ago(s.last_push_at)}`} />
+                            {s.last_host && <Chip size="small" variant="outlined" label={`שרת: ${s.last_host}`} />}
+                            {s.pinned_domain && <Chip size="small" variant="outlined" label={`דומיין: ${s.pinned_domain}`} />}
+                            {s.script_version && <Chip size="small" variant="outlined" color={s.script_version !== s.latest_version ? 'warning' : 'default'}
+                                label={`סקריפט ${s.script_version}${s.script_version !== s.latest_version ? ` (יש ${s.latest_version})` : ''}`} />}
+                            <Chip size="small" variant="outlined" label={`טוקן ${s.token_hint}… · ${dt(s.token_created_at)}`} />
+                        </Box>}
+                    </Box>
+                    {canWrite && <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                        <Button variant={s.configured ? 'outlined' : 'contained'} startIcon={<KeyIcon />} onClick={newToken} data-testid="ad-new-token">{s.configured ? 'טוקן חדש' : 'חיבור — יצירת טוקן'}</Button>
+                        <Button variant="outlined" startIcon={<DownloadIcon />} onClick={() => api.adScript(companyId).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }))} data-testid="ad-script">הורדת הסקריפט</Button>
+                        {s.configured && <Button color="error" onClick={async () => { if (window.confirm('לבטל את הטוקן? הדחיפות מהשרת יידחו.')) { setS(await api.adRevoke(companyId)); setFresh(null); } }}>ביטול הטוקן</Button>}
+                    </Box>}
+                </Box>
+                {s.configured && s.stale && <Alert severity="warning" sx={{ mt: 1.5 }}>לא הגיעה דחיפה {s.last_push_at ? `כבר ${ago(s.last_push_at)}` : 'עדיין'} — בדקו בשרת את המשימה «CloudApps AD Sync» ואת הקובץ %ProgramData%\CloudApps\ADSync\ad-sync.log.</Alert>}
+                {s.last_error && <Alert severity="error" sx={{ mt: 1.5 }}>{dt(s.last_error_at)}: {s.last_error}
+                    {canWrite && s.pinned_domain && <Button size="small" sx={{ mr: 1 }} onClick={async () => setS(await api.adUnpin(companyId))}>שחרור הדומיין המוצמד</Button>}</Alert>}
+                {c && <Typography variant="body2" sx={{ mt: 1.5 }}>
+                    בדחיפה האחרונה: {c.users} משתמשים{c.removed ? ` · ${c.removed} הוסרו` : ''}{c.invalid ? ` · ${c.invalid} לא תקינים` : ''} ·
+                    עובדים: {String(c.employees?.created ?? 0)} חדשים, {String(c.employees?.updated ?? 0)} עודכנו, {String(c.employees?.terminated ?? 0)} עזבו
+                    {c.employees?.secondary ? ` · ${c.employees.secondary} של Microsoft 365 (רק השלמת שדות ריקים)` : ''}
+                </Typography>}
+                {(s.employees_from_ad > 0 || s.pending_priority > 0) && <Typography variant="body2" sx={{ mt: 0.5 }}>
+                    {s.employees_from_ad} עובדים מ-Active Directory · {s.pending_priority} ממתינים לאישור ל-Priority — <RouterLink to={`/portfolio/${companyId}/employees`}>ל«עובדים» ולאישור</RouterLink>
+                </Typography>}
+            </Paper>
+
+            {fresh && (
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, borderColor: 'primary.main' }} data-testid="ad-install">
+                    <Typography variant="subtitle1" fontWeight={700} gutterBottom>התקנה בשרת של הלקוח — פעם אחת</Typography>
+                    <Alert severity="warning" sx={{ mb: 1.5 }}>הטוקן מוצג רק עכשיו (נשמר אצלנו רק כ-hash). שמרו אותו או השתמשו בפקודה למטה.</Alert>
+                    <Box sx={{ display: 'grid', gap: 1.5 }}>
+                        <Copy text={fresh.token} label="טוקן" testid="ad-copy-token" />
+                        <Typography variant="body2">
+                            1. הורידו את הסקריפט (הכפתור «הורדת הסקריפט») והעתיקו אותו לבקר דומיין או לכל שרת שמחובר לדומיין (Windows Server 2012 R2 ומעלה, PowerShell 5.1).<br />
+                            2. פתחו PowerShell כמנהל, עברו לתיקייה של הקובץ והריצו:
+                        </Typography>
+                        <Copy text={fresh.install} label="פקודת התקנה" testid="ad-copy-install" />
+                        <Typography variant="body2" color="text.secondary">
+                            הסקריפט נשמר ב-%ProgramData%\CloudApps\ADSync (הרשאות SYSTEM ומנהלים בלבד), נרשם כמשימה «CloudApps AD Sync» שרצה כ-SYSTEM כל {s.options.interval_hours} שעות (חשבון המחשב קורא את הדומיין — בלי סיסמה), ושולח מיד דחיפה ראשונה.
+                            יוצא בלבד: HTTPS ל-{window.location.host}. הסרה: אותו קובץ עם ‎-Uninstall.
+                        </Typography>
+                        {waiting && <Alert severity="info" icon={<CircularProgress size={18} />}>ממתין לדחיפה הראשונה מהשרת…</Alert>}
+                    </Box>
+                </Paper>
+            )}
+
+            <Box>
+                <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: 1, borderColor: 'divider', mb: 2 }}>
+                    <Tab label="הגדרות" /><Tab label="מה נאסף ואיך" /><Tab label={`משתמשים (${s.users_enabled + s.users_disabled})`} />
+                </Tabs>
+                {tab === 0 && (
+                    <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, display: 'grid', gap: 1.5 }} data-testid="ad-settings">
+                        <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: '2fr 1fr 1fr' } }}>
+                            <TextField size="small" disabled={!canWrite} label="OU לקריאה (ריק = כל הדומיין)" value={opts.search_base} onChange={e => set({ search_base: e.target.value })}
+                                placeholder="OU=Users,OU=Company,DC=corp,DC=local" inputProps={{ dir: 'ltr' }} />
+                            <TextField size="small" disabled={!canWrite} type="number" label="כל כמה שעות" value={opts.interval_hours} onChange={e => set({ interval_hours: Number(e.target.value) })} inputProps={{ min: 1, max: 24 }} />
+                            <TextField size="small" disabled={!canWrite} type="number" label="אזהרה אחרי שעות בלי דחיפה" value={opts.stale_hours} onChange={e => set({ stale_hours: Number(e.target.value) })} />
+                        </Box>
+                        <TextField size="small" disabled={!canWrite} label="שמות משתמש שלא נכנסים כעובדים (מופרדים בפסיק, * מותר)" value={opts.exclude} onChange={e => set({ exclude: e.target.value })} inputProps={{ dir: 'ltr' }} />
+                        <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
+                            <FormControlLabel disabled={!canWrite} control={<Switch checked={opts.require_name} onChange={e => set({ require_name: e.target.checked })} />} label="עובד רק עם שם פרטי או משפחה (מסנן חשבונות שירות)" />
+                            <FormControlLabel disabled={!canWrite} control={<Switch checked={opts.require_mail} onChange={e => set({ require_mail: e.target.checked })} />} label="עובד רק עם אימייל" />
+                            <FormControlLabel disabled={!canWrite} control={<Switch checked={opts.auto_deactivate} onChange={e => set({ auto_deactivate: e.target.checked })} />} label="משתמש שהושבת / הוסר → «לא פעיל» ב-Priority בלי אישור" />
+                            <FormControlLabel disabled={!canWrite} control={<Switch checked={opts.pin_domain} onChange={e => set({ pin_domain: e.target.checked })} />} label="הטוקן עובד רק מהדומיין של הדחיפה הראשונה" />
+                        </Box>
+                        <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+                            <TextField select size="small" disabled={!canWrite} label="עם Microsoft 365 — מי קובע" value={opts.primary} onChange={e => set({ primary: e.target.value as AdOptions['primary'] })} sx={{ minWidth: 300 }}
+                                helperText={s.m365_connected ? 'לחברה מחובר גם Microsoft 365' : 'Microsoft 365 לא מחובר — Active Directory קובע'}>
+                                <MenuItem value="auto">אוטומטי (Microsoft 365 כשמחובר)</MenuItem><MenuItem value="ad">Active Directory</MenuItem><MenuItem value="m365">Microsoft 365</MenuItem>
+                            </TextField>
+                            <FormControlLabel disabled={!canWrite || s.primary !== 'm365'} control={<Switch checked={opts.create_when_secondary} onChange={e => set({ create_when_secondary: e.target.checked })} />}
+                                label="להוסיף גם משתמשים שיש רק ב-AD" />
+                        </Box>
+                        {canWrite && <Box sx={{ display: 'flex', gap: 1 }}>
+                            <Button variant="contained" onClick={save} disabled={busy} data-testid="ad-save">שמירה</Button>
+                            <Button startIcon={<RefreshIcon />} disabled={busy} onClick={async () => {
+                                setBusy(true);
+                                try { const r = await api.adReapply(companyId); enqueueSnackbar(`עובדים: ${r.created} חדשים, ${r.updated} עודכנו, ${r.terminated} עזבו`, { variant: 'success' }); load(); }
+                                catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); }
+                                setBusy(false);
+                            }}>להחיל שוב על העובדים (בלי דחיפה)</Button>
+                        </Box>}
+                    </Paper>
+                )}
+                {tab === 1 && (
+                    <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
+                        <Typography variant="body2" component="div" sx={{ lineHeight: 1.9 }}>
+                            <b>נאסף (קריאה בלבד, ADSI מובנה ב-Windows):</b> שם, שם פרטי ומשפחה, אימייל, UPN ושם משתמש, נייד, טלפון, תפקיד, מחלקה, חברה, משרד, עיר, מספר עובד, מנהל,
+                            פעיל / מושבת, שינוי אחרון וכניסה אחרונה, objectGUID (מזהה קבוע). לא נאספות סיסמאות, קבוצות או הרשאות.<br />
+                            <b>תמונת מצב מלאה:</b> כל דחיפה כוללת את כל המשתמשים — מי שנעלם או הושבת מסומן «עזב».<br />
+                            <b>שדות:</b> אותם שדות של «עובדים» שמקושרים לעמודות של איש הקשר ב-Priority (כמו Microsoft 365): שם → NAME, אימייל → EMAIL, נייד → CELLPHONE, טלפון → PHONENUM,
+                            תפקיד → POSITIONDES, שם פרטי / משפחה → FIRSTNAME / LASTNAME, מחלקה → DEPARTMENT, מנהל → MANAGERNAME.<br />
+                            <b>Priority:</b> רק אחרי אישור («עובדים» ← «ממתינים לאישור»), דרך הסנכרון היחיד עם Priority.<br />
+                            <b>אבטחה:</b> HTTPS יוצא בלבד, הטוקן בכותרת Authorization (אצלנו רק hash), מוצמד לדומיין, דחיפה אחת לדקה לכל היותר, כל דחיפה ביומן הביקורת.
+                        </Typography>
+                    </Paper>
+                )}
+                {tab === 2 && (
+                    <Paper variant="outlined" sx={{ height: 'calc(100vh - 420px)', minHeight: 360, borderRadius: 3 }}>
+                        <DataGrid rows={(users || []).map(u => ({ ...u, id: u.guid }))} columns={cols} loading={users === null} density="compact" disableRowSelectionOnClick
+                            localeText={{ ...heIL.components.MuiDataGrid.defaultProps.localeText, noRowsLabel: 'עוד לא הגיעה דחיפה' }} />
+                    </Paper>
+                )}
+            </Box>
+        </Box>
+    );
+};

@@ -106,6 +106,9 @@ def ctx(app_client):
         async with AsyncSessionLocal() as db:
             row = await db.get(M365Settings, 1)
             saved = None if row is None else {c.name: getattr(row, c.name) for c in M365Settings.__table__.columns}
+            if row is not None:                 # the tests start from an unconfigured app; the owner's settings come back after
+                await db.delete(row)
+                await db.flush()
             c1 = Company(name=PREFIX + " אחת", slug=PREFIX + "-1", portfolio_data={"version": 2, "sections": [
                 {"title": "מידע כללי", "fields": [{"label": "מספר לקוח ב-Priority", "value": "c900", "type": "priority"}]}]})
             c2 = Company(name=PREFIX + " שתיים", slug=PREFIX + "-2")

@@ -21,6 +21,8 @@ PUBLIC = {("POST", "/api/auth/token"), ("GET", "/"),
           ("POST", "/api/auth/mfa/email/send"), ("POST", "/api/auth/mfa/email/verify"),
           # WhatsApp provider webhook: a random token in the path (+ Meta's X-Hub-Signature-256), routers/whatsapp.py
           ("GET", "/api/whatsapp/webhook/{token}"), ("POST", "/api/whatsapp/webhook/{token}"),
+          # Active Directory push of a company's script: only its token (Bearer, SHA-256 in the DB), routers/ad_sync.py
+          ("POST", "/api/integrations/ad/sync"),
           # Seamless login through Cloudflare Access: only on the tunnel ingress, bound to the signed Access JWT
           # (RemoteAccessMiddleware + services/remote_access.py); status tells the login page which ingress it is on
           ("GET", "/api/auth/sso/status"), ("POST", "/api/auth/sso/cloudflare")}

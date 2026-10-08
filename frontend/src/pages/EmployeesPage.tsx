@@ -39,7 +39,7 @@ interface EmployeesPageProps {
 type StatusFilter = 'all' | 'active' | 'left';
 const SOURCE: Record<string, { label: string; color: 'default' | 'primary' | 'secondary' | 'info' }> = {
     '': { label: 'ידני', color: 'default' }, manual: { label: 'ידני', color: 'default' }, excel: { label: 'Excel', color: 'info' },
-    m365: { label: 'Microsoft 365', color: 'primary' }, priority: { label: 'Priority', color: 'secondary' },
+    m365: { label: 'Microsoft 365', color: 'primary' }, ad: { label: 'Active Directory', color: 'primary' }, priority: { label: 'Priority', color: 'secondary' },
 };
 const EMPTY_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
 
@@ -184,7 +184,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                 return (
                     <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center', flexWrap: 'wrap' }}>
                         <Chip size="small" variant="outlined" color={src.color} label={src.label} />
-                        {e.m365_pending && <Tooltip title={e.m365_pending.new ? 'הגיע מ-Microsoft 365 — יישלח ל-Priority אחרי אישור (Microsoft 365 ← שליחה ל-Priority)' : 'שינויים מ-Microsoft 365 ממתינים לאישור לפני Priority'}>
+                        {e.m365_pending && <Tooltip title={e.m365_pending.new ? `הגיע מ-${src.label} — יישלח ל-Priority אחרי אישור («ממתינים לאישור» למעלה)` : `שינויים מ-${src.label} ממתינים לאישור לפני Priority`}>
                             <Chip size="small" color="warning" label="ממתין לאישור" sx={{ height: 20 }} /></Tooltip>}
                         {e.priority_linked && !e.m365_pending && <Tooltip title="מקושר לאיש קשר ב-Priority"><Chip size="small" color="success" variant="outlined" label="Priority ✓" sx={{ height: 20 }} /></Tooltip>}
                     </Box>
@@ -238,7 +238,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     {canEdit && <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>הוספת עובד</Button>}
                 </Box>
 
-                <EmployeesSyncBar companyId={company.id} reloadKey={syncKey} onChanged={load}
+                <EmployeesSyncBar companyId={company.id} reloadKey={syncKey} onChanged={load} pendingCount={employees.filter(e => e.m365_pending && !e.delete_due_at).length}
                     labels={Object.fromEntries(settings.fields.filter(f => f.priority).map(f => [f.priority as string, f.label]))} />
 
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.5, flexWrap: 'wrap' }}>

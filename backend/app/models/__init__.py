@@ -35,3 +35,4 @@ from .acronis import AcronisSettings, AcronisRequest, AcrTenant, AcrDevice, AcrV
 from .portfolio_home import PortfolioHomeTemplate
 from .m365 import M365Settings, M365Tenant, M365User, M365Sku, M365Subscription, M365SyncRun, M365Request, M365ConsentState, M365PushRun
 from .priority_sync import PrioritySyncSettings, PrioritySyncCompany, PrioritySyncRun, PrioritySyncDeletion, PriorityCustomerLink, PriorityCustomer
+from .ad_sync import AdSyncSource, AdUser

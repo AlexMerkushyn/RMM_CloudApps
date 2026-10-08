@@ -315,7 +315,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                 f = fmap[col]
                 p, q = canon(col, portal_raw(e, f)), canon(col, c.get(col))
                 hold = bool(pend) and (pend.get("new") or col in held)          # waits for the M365 approval
-                owned = e.source == "m365" and col in M365_COLUMNS and p != ""  # M365 is the source of this value
+                owned = e.source in ("m365", "ad") and col in M365_COLUMNS and p != ""  # M365 / AD is the source of this value
                 d = decide(p, q, snap.get(col), pushes(opts, col) and COLUMNS[col][3] and not hold, pulls(opts, col) and not owned,
                            opts["conflict"])
                 if hold and d is None and p != q:
@@ -336,7 +336,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                     new_snap[col] = p if p == q else snap.get(col, p)
             ps, qs = ("Y" if e.terminated_date else ""), ("Y" if (c.get(STATUS) or "") == "Y" else "")
             status_hold = bool(pend) and (pend.get("new") or pend.get("status"))
-            sd = decide(ps, qs, snap.get(STATUS), status_push and not status_hold, status_pull and not (e.source == "m365" and status_hold),
+            sd = decide(ps, qs, snap.get(STATUS), status_push and not status_hold, status_pull and not (e.source in ("m365", "ad") and status_hold),
                         opts["conflict"])
             if sd == "push":
                 push[STATUS] = (c.get(STATUS), ps)

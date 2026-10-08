@@ -89,6 +89,11 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('pc-progress').getByText(/הבדיקה הסתיימה/).waitFor({ timeout: 120000 });
         check('wizard: company data check by batches with progress', (await page.getByTestId('pc-progress').getByText(/ללא שינוי/).count()) >= 1);
         await shot('wizard-companies');
+        // «תיק לקוח» → Active Directory of a company (no token is created here)
+        await page.goto(`${BASE}/portfolio/${COMPANY}/ad`);
+        await page.getByTestId('ad-company').waitFor({ timeout: 20000 });
+        check('AD tab: state, script download and settings', (await page.getByTestId('ad-script').count()) === 1 && (await page.getByTestId('ad-settings').count()) === 1);
+        await shot('ad');
         check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));
     } catch (e) {
         check('no exception', false, String(e).slice(0, 400));

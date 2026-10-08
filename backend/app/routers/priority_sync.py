@@ -419,3 +419,54 @@ async def api_usage(days: int = Query(14, ge=1, le=40), db: AsyncSession = Depen
     """Priority calls of this module per day and kind (the API is paid per call) and the age of our customers copy."""
     from app.services.priority_sync.port import usage
     return {"days": usage(days), "customers_fetched_at": _iso(await cust.copy_age(db))}
+
+
+# ---------- the approval of what Microsoft 365 / Active Directory brought (services/priority_sync/approval.py) ----------
+
+approval_read = check_any_permission(["priority_sync.run", "m365.priority"], "read")
+approval_write = check_any_permission(["priority_sync.run", "m365.priority"], "write")
+
+
+@router.get("/company/{cid}/approval")
+async def approval_plan(cid: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(approval_read)):
+    """Employees from M365 / AD waiting for the approval, and what it would write to Priority (nothing is written)."""
+    from app.services.priority_sync import approval
+    company = await _company(db, cid)
+    _row, opts = await load(db)
+    try:
+        return await approval.plan(db, company, await _port(db), opts)
+    except SyncError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+class ApproveIn(BaseModel):
+    employee_ids: list[UUID]
+
+
+@router.post("/company/{cid}/approve")
+async def approval_execute(cid: UUID, body: ApproveIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(approval_write)):
+    from app.models.m365 import M365Tenant
+    from app.services.priority_sync import approval
+    company = await _company(db, cid)
+    if not body.employee_ids:
+        raise HTTPException(status_code=422, detail="לא נבחרו שורות")
+    port = await _port(db)
+    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == cid))).scalars().first()
+    if tenant is not None and tenant.mode == "demo" and not port.mock:
+        raise HTTPException(status_code=409, detail="נתוני הדגמה לא נשלחים ל-Priority אמיתי")
+    _row, opts = await load(db)
+    try:
+        run = await approval.execute(db, company, port, opts, {str(i) for i in body.employee_ids}, user.username)
+    except SyncError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PRIORITY_APPROVE", module="priority_sync",
+                          ip_address=client_ip(request), details={"company": company.name, "counts": run.counts})
+    return {"id": run.id, "custname": run.custname, "counts": run.counts, "rows": run.rows}
+
+
+@router.get("/company/{cid}/approvals")
+async def approval_runs(cid: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(approval_read)):
+    from app.models.m365 import M365PushRun
+    rows = (await db.execute(select(M365PushRun).where(M365PushRun.company_id == cid).order_by(desc(M365PushRun.id)).limit(30))).scalars().all()
+    return [{"id": r.id, "custname": r.custname, "trigger": r.trigger, "user_name": r.user_name, "at": _iso(r.started_at),
+             "counts": r.counts, "rows": r.rows} for r in rows]

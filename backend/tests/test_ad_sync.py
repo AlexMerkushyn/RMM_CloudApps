@@ -1,0 +1,215 @@
+"""
+Local Active Directory push (routers/ad_sync.py, services/ad_sync/, docs/AD_SYNC.md): the token, the script, the push → AD users →
+«עובדים» (waiting for the approval) → Priority after the approval (through the employees ↔ Priority sync, an in-memory Priority).
+Companies / users of this module: «adsynctest…».
+"""
+import uuid
+
+import pytest
+from sqlalchemy import delete, select, text
+
+from app.core import security
+from app.core.permissions import normalize_permissions
+from app.db.session import AsyncSessionLocal
+from app.models.company import Company
+from app.models.employee import Employee
+from app.models.user import User
+from app.models.user_group import UserGroup
+
+PREFIX = "adsynctest"
+
+
+def users(*extra, dept="תמיכה"):
+    base = [
+        {"guid": "11111111-1111-1111-1111-111111111111", "sam": "dana", "upn": "dana@corp.local", "display_name": "דנה לוי",
+         "given_name": "דנה", "surname": "לוי", "mail": "Dana@Corp.co.il", "mobile": "+972 52 111 2233", "phone": "03 555 1234",
+         "title": "מנהלת", "department": dept, "manager": "יוסי כהן", "enabled": True},
+        {"guid": "22222222-2222-2222-2222-222222222222", "sam": "avi", "upn": "avi@corp.local", "display_name": "Avi Cohen",
+         "given_name": "Avi", "surname": "Cohen", "mail": "avi@corp.co.il", "enabled": True},
+        {"guid": "33333333-3333-3333-3333-333333333333", "sam": "svc_backup", "display_name": "Backup service", "enabled": True},
+        {"guid": "44444444-4444-4444-4444-444444444444", "sam": "noname", "display_name": "חשבון כללי", "enabled": True},
+        {"guid": "55555555-5555-5555-5555-555555555555", "sam": "old", "given_name": "עובד", "surname": "ישן", "enabled": False},
+        {"guid": "bad"},
+    ]
+    return base + list(extra)
+
+
+@pytest.fixture(scope="module")
+def ctx(app_client):
+    async def cleanup():
+        async with AsyncSessionLocal() as db:
+            ids = select(Company.id).where(Company.name.like(PREFIX + "%"))
+            await db.execute(delete(Employee).where(Employee.company_id.in_(ids)))
+            await db.execute(delete(Company).where(Company.name.like(PREFIX + "%")))
+            await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(PREFIX + "%")))
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": PREFIX + "%"})
+            await db.commit()
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            c = Company(name=PREFIX + " co", slug=PREFIX + "-co", portfolio_data={"version": 2, "sections": [
+                {"title": "מידע כללי", "fields": [{"label": "מספר לקוח ב-Priority", "value": "ad1", "type": "priority"}]}]})
+            db.add(c)
+            tokens = {}
+            for n, perms in (("read", {"portfolio.ad": "read"}), ("write", {"portfolio.ad": "write", "priority_sync.run": "write"}), ("none", {})):
+                g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
+                db.add(g)
+                await db.flush()
+                u = User(username=f"{PREFIX}_{n}", email=f"{PREFIX}_{n}@example.com", full_name=n,
+                         hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+                db.add(u)
+                await db.flush()
+                tokens[n] = {"Authorization": f"Bearer {security.create_user_token(u)}"}
+            await db.commit()
+            return str(c.id), tokens
+    try:
+        app_client.portal.call(cleanup)
+        cid, tokens = app_client.portal.call(setup)
+    except Exception as exc:  # pragma: no cover
+        pytest.skip(f"database not available: {exc}")
+    yield app_client, cid, tokens
+    app_client.portal.call(cleanup)
+
+
+def _free(cid):
+    """The one-push-a-minute limit, cleared between the pushes of the test."""
+    import redis
+    from app.core.config import settings
+    redis.from_url(settings.REDIS_URL).delete(f"ad:push:{cid}")
+
+
+def _emps(client, cid):
+    async def go():
+        async with AsyncSessionLocal() as db:
+            rows = (await db.execute(select(Employee).where(Employee.company_id == uuid.UUID(cid)))).scalars().all()
+            c = await db.get(Company, uuid.UUID(cid))
+            return {e.full_name: e for e in rows}, c.employee_settings
+    return client.portal.call(go)
+
+
+def test_token_script_and_push(ctx):
+    client, cid, h = ctx
+    base = f"/api/ad-sync/company/{cid}"
+    assert client.get(base, headers=h["none"]).status_code == 403
+    assert client.get(base, headers=h["read"]).json()["configured"] is False
+    assert client.post(f"{base}/token", headers=h["read"]).status_code == 403
+    t = client.post(f"{base}/token", headers=h["write"]).json()
+    token = t["token"]
+    assert token.startswith("cad_") and t["state"]["configured"] and t["state"]["token_hint"] == token[:10] and "-Install -Token " + token in t["install"]
+
+    # the script: no token inside, UTF-8 with a BOM, Windows line endings, ADSI (no RSAT), outbound only
+    sc = client.get(f"{base}/script", headers=h["read"])
+    body = sc.content.decode("utf-8")
+    assert body.startswith("﻿") and token not in body and "\r\n" in body and "DirectorySearcher" in body and "Get-ADUser" not in body
+    assert "/api/integrations/ad/sync" in body and "S-1-5-18" in body and "Tls12" in body
+
+    # the push: only with the token
+    url = "/api/integrations/ad/sync"
+    payload = {"version": "1.0", "host": "DC01", "domain": "corp.local", "full": True, "users": users()}
+    assert client.post(url, json=payload).status_code == 401
+    assert client.post(url, json=payload, headers={"Authorization": "Bearer cad_" + "x" * 40}).status_code == 401
+    _free(cid)
+    r = client.post(url, json=payload, headers={"Authorization": f"Bearer {token}"})
+    assert r.status_code == 200, r.text
+    res = r.json()
+    assert res["users"] == 5 and res["invalid"] == 1 and res["employees"]["created"] == 2
+    assert client.post(url, json=payload, headers={"Authorization": f"Bearer {token}"}).status_code == 429     # a minute apart
+
+    emps, settings = _emps(client, cid)
+    assert set(emps) == {"דנה לוי", "Avi Cohen"}                               # no service account / nameless / disabled
+    dana = emps["דנה לוי"]
+    assert dana.source == "ad" and dana.email == "dana@corp.co.il" and dana.mobile_phone == "052-1112233" and dana.work_phone == "03-5551234"
+    assert dana.m365_pending == {"new": True, "at": dana.m365_pending["at"]}   # Priority only after an approval
+    by_col = {f["priority"]: f for f in settings["fields"] if f.get("priority")}
+    assert dana.extra_data[by_col["DEPARTMENT"]["key"]] == "תמיכה" and dana.extra_data[by_col["MANAGERNAME"]["key"]] == "יוסי כהן"
+    assert emps["Avi Cohen"].extra_data[by_col["ENAME"]["key"]] == "Avi Cohen"
+    st = client.get(base, headers=h["read"]).json()
+    assert st["last_host"] == "DC01" and st["pinned_domain"] == "corp.local" and st["users_enabled"] == 4 and st["employees_from_ad"] == 2
+    lst = client.get(f"{base}/users", headers=h["read"]).json()
+    assert {u["sam"]: u["person"] for u in lst}["svc_backup"] is False
+
+    # another domain with the same token is refused (pinned)
+    _free(cid)
+    other = client.post(url, json={**payload, "domain": "evil.local"}, headers={"Authorization": f"Bearer {token}"})
+    assert other.status_code == 409 and "corp.local" in other.json()["detail"]
+
+    # a change and a leaver (missing from the full push): the change waits, «עזב» goes alone (auto_deactivate)
+    _free(cid)
+    leaver = users(dept="מכירות")
+    leaver = [u for u in leaver if u.get("sam") != "avi"]
+    r = client.post(url, json={**payload, "users": leaver}, headers={"Authorization": f"Bearer {token}"})
+    assert r.json()["removed"] == 1 and r.json()["employees"]["terminated"] == 1
+    emps, _s = _emps(client, cid)
+    assert emps["Avi Cohen"].terminated_date is not None and not (emps["Avi Cohen"].m365_pending or {}).get("status")
+    assert emps["דנה לוי"].extra_data[by_col["DEPARTMENT"]["key"]] == "מכירות"
+
+    # a revoked token stops the pushes
+    client.delete(f"{base}/token", headers=h["write"])
+    _free(cid)
+    assert client.post(url, json=payload, headers={"Authorization": f"Bearer {token}"}).status_code == 401
+
+
+def test_secondary_to_m365_and_approval(ctx, monkeypatch):
+    """With Microsoft 365 the owner, AD only fills empty fields of its employees and adds none; then the approval sends to Priority."""
+    client, cid, h = ctx
+    base = f"/api/ad-sync/company/{cid}"
+
+    async def m365_employee():
+        async with AsyncSessionLocal() as db:
+            db.add(Employee(company_id=uuid.UUID(cid), full_name="רון מ-365", email="ron@corp.co.il", position="", source="m365",
+                            external_id="m365-ron", extra_data={}))
+            await db.commit()
+    client.portal.call(m365_employee)
+    client.put(base, headers=h["write"], json={"enabled": True, "options": {"primary": "m365"}})
+    token = client.post(f"{base}/token", headers=h["write"]).json()["token"]
+    client.post(f"{base}/unpin", headers=h["write"])
+    _free(cid)
+    r = client.post("/api/integrations/ad/sync", headers={"Authorization": f"Bearer {token}"}, json={"domain": "corp.local", "full": False, "users": [
+        {"guid": "66666666-6666-6666-6666-666666666666", "sam": "ron", "upn": "ron@corp.local", "display_name": "Ron AD", "given_name": "Ron",
+         "surname": "Levi", "mail": "ron@corp.co.il", "title": "מהנדס", "enabled": True},
+        {"guid": "77777777-7777-7777-7777-777777777777", "sam": "onlyad", "given_name": "רק", "surname": "בדומיין", "enabled": True}]})
+    assert r.status_code == 200, r.text
+    emps, _s = _emps(client, cid)
+    ron = emps["רון מ-365"]
+    assert ron.source == "m365" and ron.position == "מהנדס" and "Ron AD" not in emps and "רק בדומיין" not in emps
+
+    # the approval (generic: M365 or AD) — through the one Priority writer
+    from app.routers import priority_sync as ps
+
+    class Fake:
+        mock = False
+
+        def __init__(self):
+            self.contacts, self.calls = [], []
+
+        def customer(self, c):
+            return {"CUSTNAME": c}
+
+        def read(self, c):
+            return [dict(x) for x in self.contacts]
+
+        def create(self, c, fields):
+            self.calls.append(("POST", dict(fields)))
+            rec = {**fields, "FIRM": "F", "INACTIVE": ""}
+            self.contacts.append(rec)
+            return dict(rec)
+
+        def update(self, c, key, fields):
+            self.calls.append(("PATCH", dict(fields)))
+
+        def done(self):
+            pass
+    fake = Fake()
+
+    async def factory(_db):
+        return fake
+    monkeypatch.setattr(ps, "port_for", factory)
+    assert client.get(f"/api/priority-sync/company/{cid}/approval", headers=h["none"]).status_code == 403
+    plan = client.get(f"/api/priority-sync/company/{cid}/approval", headers=h["write"]).json()
+    dana = next(r for r in plan["rows"] if r["name"] == "דנה לוי")
+    assert dana["action"] == "create" and not fake.calls, plan
+    res = client.post(f"/api/priority-sync/company/{cid}/approve", headers=h["write"], json={"employee_ids": [dana["employee_id"]]}).json()
+    assert res["counts"]["create"] == 1 and [c[0] for c in fake.calls] == ["POST"] and fake.calls[0][1]["DEPARTMENT"] == "מכירות"
+    emps, _s = _emps(client, cid)
+    assert emps["דנה לוי"].m365_pending is None and emps["דנה לוי"].priority_key["NAME"] == "דנה לוי"

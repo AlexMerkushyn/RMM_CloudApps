@@ -1,3 +1,4 @@
+import type { AdOptions, AdState, AdUserRow } from '../types/adSync';
 import type { PsUsageDay, PsApplyResult, PsCustomer, PsMatch, EmployeeDeleteResult, PsCompany, PsCompanyState, PsDeletion, PsOptions, PsRun, PsSettings } from '../types/prioritySync';
 import type { ApplyResult, HomeData, HomePage, HomeTemplate } from '../types/portfolioHome';
 import type {
@@ -541,6 +542,27 @@ export const api = {
     psDeletions: (status?: string, companyId?: string) =>
         client.get<PsDeletion[]>('/priority-sync/deletions', { params: { ...(status ? { status } : {}), ...(companyId ? { company: companyId } : {}) } }).then(r => r.data),
     psCancelDeletion: (id: string) => client.post<PsDeletion>(`/priority-sync/deletions/${id}/cancel`).then(r => r.data),
+    // the approval of what M365 / AD brought (generic) and the AD push of a company (routers/ad_sync.py)
+    psApprovalPlan: (companyId: string) => client.get<M365Plan>(`/priority-sync/company/${companyId}/approval`).then(r => r.data),
+    psApprove: (companyId: string, ids: string[]) =>
+        client.post<{ id: number; custname: string; counts: Record<string, number>; rows: M365PushRun['rows'] }>(`/priority-sync/company/${companyId}/approve`, { employee_ids: ids }).then(r => r.data),
+    psApprovals: (companyId: string) => client.get<M365PushRun[]>(`/priority-sync/company/${companyId}/approvals`).then(r => r.data),
+    adState: (companyId: string) => client.get<AdState>(`/ad-sync/company/${companyId}`).then(r => r.data),
+    adSave: (companyId: string, enabled: boolean, options: AdOptions) => client.put<AdState>(`/ad-sync/company/${companyId}`, { enabled, options }).then(r => r.data),
+    adNewToken: (companyId: string) => client.post<{ token: string; install: string; portal_url: string; state: AdState }>(`/ad-sync/company/${companyId}/token`).then(r => r.data),
+    adRevoke: (companyId: string) => client.delete<AdState>(`/ad-sync/company/${companyId}/token`).then(r => r.data),
+    adUnpin: (companyId: string) => client.post<AdState>(`/ad-sync/company/${companyId}/unpin`).then(r => r.data),
+    adUsers: (companyId: string) => client.get<AdUserRow[]>(`/ad-sync/company/${companyId}/users`).then(r => r.data),
+    adReapply: (companyId: string) => client.post<Record<string, number | string>>(`/ad-sync/company/${companyId}/reapply`).then(r => r.data),
+    adScript: async (companyId: string) => {
+        const r = await client.get(`/ad-sync/company/${companyId}/script`, { responseType: 'blob' });
+        const url = window.URL.createObjectURL(new Blob([r.data]));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'cloudapps-ad-sync.ps1';
+        a.click();
+        window.URL.revokeObjectURL(url);
+    },
     psCustomers: (q: string, force = false) => client.get<{ total: number; items: PsCustomer[] }>('/priority-sync/customers', { params: { q, force } }).then(r => r.data),
     psSetCustname: (companyId: string, custname: string | null) => client.put<{ custname: string | null }>(`/priority-sync/companies/${companyId}/custname`, { custname }).then(r => r.data),
     psMatch: (includeInactive: boolean, force = false) => client.get<PsMatch>('/priority-sync/customers/match', { params: { include_inactive: includeInactive, force } }).then(r => r.data),

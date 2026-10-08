@@ -216,7 +216,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | Категория | Ключ | Уровни |
 |---|---|---|
 | Компании | `companies` | none/read/write |
-| Портфель клиента | `portfolio.home`, `portfolio.employees`, `portfolio.kb`, `portfolio.notes`, `portfolio.network_map`, `portfolio.diagram`, `portfolio.acronis`, `portfolio.m365` | none/read/write |
+| Портфель клиента | `portfolio.home`, `portfolio.employees`, `portfolio.kb`, `portfolio.notes`, `portfolio.network_map`, `portfolio.diagram`, `portfolio.acronis`, `portfolio.m365`, `portfolio.ad` | none/read/write |
 | Заявки | `tickets.submit` (read — форма, write — отправка), `tickets.forms` | `tickets.forms`: none/write |
 | Домены | `domains` | none/read/write |
 | KMS | `kms.general` (общая зона) | none/read/write |
@@ -880,7 +880,13 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - счётчик обращений по дням в настройках.
 - **Мастер компаний.** Импорт пачками с прогрессом и сводкой; замена названия на название из Priority; материнская компания (предложение из `MCUSTNAME`).
 - **M365 ↔ «עובדים» ↔ Priority** (2026-10-08): одна модель полей (поля M365 = поля, привязанные к колонкам Priority) и один писатель в Priority. M365 → портал сразу, → Priority после одобрения (`employees.m365_pending`, `approval.py`, вкладка M365 «שליחה ל-Priority»). Priority не перезаписывает значения M365. Колонка «מקור» в «עובדים».
-- **Таблицы:** `priority_sync_settings`, `priority_sync_companies`, `priority_sync_runs`, `priority_sync_deletions`, `priority_customer_links`, `priority_customers`. Тесты: `tests/test_priority_sync.py`, `e2e/priority-sync.e2e.cjs`.
+- **Таблицы:** `priority_sync_settings`, `priority_sync_companies`, `priority_sync_runs`, `priority_sync_deletions`, `priority_customer_links`, `priority_customers`.
+
+### 5.20 Локальный Active Directory клиентов: `routers/ad_sync.py`, `services/ad_sync/` (с 2026-10-08, `docs/AD_SYNC.md`)
+- **Как приходят данные.** Сгенерированный порталом PowerShell-скрипт (ADSI, без RSAT и без установки ПО) на сервере клиента по расписанию (SYSTEM) делает push полного снимка пользователей на публичный `POST /api/integrations/ad/sync`.
+- **Защита.** Только токен компании: SHA-256 в базе, Bearer, закрепление за доменом, не чаще раза в минуту.
+- **Куда идут данные.** `ad_users` → «עובדים» (источник `ad`, та же модель полей и то же одобрение, что у M365) → Priority после одобрения (общий endpoint `/priority-sync/company/{id}/approval|approve`).
+- **Интерфейс.** Вкладка «Active Directory» в «תיק לקוח» (право `portfolio.ad`): токен, скрипт, состояние push, настройки, пользователи. Тесты: `tests/test_priority_sync.py`, `e2e/priority-sync.e2e.cjs`.
 
 ## 6. Frontend
 
@@ -1039,7 +1045,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `d5f7h9j1l3n5` (`employees.m365_pending` — одобрение M365 перед Priority, 2026-10-08; перед ней `c4e6g8i0k2m4` — `priority_customers` — наша копия клиентов Priority, 2026-10-08; перед ней `b2d4f6h8j0l2` — `priority_customer_links` — компании ↔ клиенты Priority, 2026-10-08; перед ней `a1c3e5g7i9k1` — синхронизация «עובדים» ↔ Priority: `priority_sync_*`, `employees.delete_due_at`, 2026-10-08; перед ней `f9b1d3e5a7c9` — права `portfolio.acronis` / `portfolio.m365` для групп, видевших вкладки, 2026-10-07; перед ней `e8a0c2d4f6b8` — колонки отчёта Acronis в `acr_usage_history`, `acr_tariffs`, `acr_billing_plans`, `acr_invoices`, 2026-10-07; перед ней `d7f9b1c3e5a7` — `acr_remote_reports`, `acr_usage_history.sku`, 2026-10-07; перед ней `c5e7a9b1d3f5` — Acronis: несколько подключений, `connection_id`, 2026-10-06; перед ней `b4d6f8a0c2e4` — Acronis billing: `acr_usage_history`, `acr_billing_imports`, `acr_skus`, `acr_invoice_lines`, `acr_usage_views`, `acr_infra`, `acr_usages.infra_id`, 2026-10-06; перед ней `a3c5e7f9b1d3` — Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
+**Миграции:** одна линейная цепочка, head `e6g8i0k2m4o6` (`ad_sync_sources`, `ad_users` — локальный AD клиентов, 2026-10-08; перед ней `d5f7h9j1l3n5` — `employees.m365_pending` — одобрение M365 перед Priority, 2026-10-08; перед ней `c4e6g8i0k2m4` — `priority_customers` — наша копия клиентов Priority, 2026-10-08; перед ней `b2d4f6h8j0l2` — `priority_customer_links` — компании ↔ клиенты Priority, 2026-10-08; перед ней `a1c3e5g7i9k1` — синхронизация «עובדים» ↔ Priority: `priority_sync_*`, `employees.delete_due_at`, 2026-10-08; перед ней `f9b1d3e5a7c9` — права `portfolio.acronis` / `portfolio.m365` для групп, видевших вкладки, 2026-10-07; перед ней `e8a0c2d4f6b8` — колонки отчёта Acronis в `acr_usage_history`, `acr_tariffs`, `acr_billing_plans`, `acr_invoices`, 2026-10-07; перед ней `d7f9b1c3e5a7` — `acr_remote_reports`, `acr_usage_history.sku`, 2026-10-07; перед ней `c5e7a9b1d3f5` — Acronis: несколько подключений, `connection_id`, 2026-10-06; перед ней `b4d6f8a0c2e4` — Acronis billing: `acr_usage_history`, `acr_billing_imports`, `acr_skus`, `acr_invoice_lines`, `acr_usage_views`, `acr_infra`, `acr_usages.infra_id`, 2026-10-06; перед ней `a3c5e7f9b1d3` — Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;
