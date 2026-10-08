@@ -434,7 +434,8 @@ def _columns(opts: dict) -> list:
 
 
 async def sync_all(db: AsyncSession, port, opts: dict, trigger: str, user_name: str, company_ids: Optional[list] = None,
-                   dry_run: bool = False, only_due: bool = False) -> list:
+                   dry_run: bool = False, only_due: bool = False, refresh_copy: bool = True) -> list:
+    """`refresh_copy` False: compare with our copy as it is (the later batches of a run the UI drives — one refresh per run)."""
     """Every linked company (or the given ones). The log keeps the companies where something changed or failed."""
     companies = [c for c in (await db.execute(select(Company))).scalars().all() if ph.custname_of(c.portfolio_data)]
     if company_ids is not None:
@@ -449,7 +450,8 @@ async def sync_all(db: AsyncSession, port, opts: dict, trigger: str, user_name: 
     if not companies:
         return []
     try:
-        await refresh(db, port, opts)            # ONE call for every customer (also keeps our copy fresh)
+        if refresh_copy:
+            await refresh(db, port, opts)        # ONE call for every customer (also keeps our copy fresh)
     except PriorityError as e:
         return [{"company_id": None, "name": "Priority", "action": "error", "error": str(e)[:300], "push": {}, "pull": {}, "warnings": []}]
     by = await local_records(db, [ph.custname_of(c.portfolio_data) for c in companies])
@@ -544,7 +546,7 @@ async def apply(db: AsyncSession, port, opts: dict, rows: list, first: str, user
     return out
 
 
-async def set_parents(db: AsyncSession, rows: list) -> list:
+async def set_parents(db: AsyncSession, rows: list, dry_run: bool = False) -> list:
     """«חברת אם» after an import: rows [{custname, parent_company_id | parent_custname}] — the company of the customer and its parent
     (a portal company or the company linked to another customer); a cycle is refused like in «חברות»."""
     from fastapi import HTTPException
@@ -568,6 +570,10 @@ async def set_parents(db: AsyncSession, rows: list) -> list:
                 parent = None
         elif r.get("parent_custname"):
             parent = by_cust.get(str(r["parent_custname"]).strip().upper())
+        if dry_run and (child is None or parent is None) and (child is not None or cn) and (parent is not None or r.get("parent_custname")):
+            res.update(name=child.name if child else cn, warnings=[f"חברת אם: {parent.name if parent else r.get('parent_custname')} — תשויך אחרי יצירת החברות בייבוא"])
+            out.append(res)
+            continue
         if child is None or parent is None:
             res.update(action="error", error="החברה או חברת האם לא נמצאו (חברת האם צריכה להיות משויכת ללקוח שלה)")
             out.append(res)
@@ -578,9 +584,11 @@ async def set_parents(db: AsyncSession, rows: list) -> list:
             res.update(action="error", error=str(e.detail))
             out.append(res)
             continue
-        child.parent_id = parent.id
-        await db.flush()
         res.update(name=child.name, warnings=[f"חברת אם: {parent.name}"])
         out.append(res)
-    await db.commit()
+        if not dry_run:
+            child.parent_id = parent.id
+            await db.flush()
+    if not dry_run:                 # a check changed nothing (no rollback: it would expire the caller's objects)
+        await db.commit()
     return out

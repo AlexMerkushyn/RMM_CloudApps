@@ -12,6 +12,7 @@ import type { PsCompanyState, PsRun } from '../../types/prioritySync';
 import { apiErrorText } from '../../utils/passwords';
 import { DeletionsTable } from '../Admin/PrioritySyncSection';
 import { RunRows } from './RunRows';
+import { CustomerPicker } from './CustomerPicker';
 import { STATUS } from './psLabels';
 
 const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
@@ -22,22 +23,53 @@ export const EmployeesSyncBar: React.FC<{ companyId: string; labels: Record<stri
     const [s, setS] = useState<PsCompanyState | null>(null);
     const [showDel, setShowDel] = useState(params.get('deletions') === '1');
     const [check, setCheck] = useState<PsRun | null | 'busy'>(null);
+    const [running, setRunning] = useState(false);
     const load = useCallback(() => api.psCompanyState(companyId).then(setS).catch(() => setS(null)), [companyId]);
     useEffect(() => { load(); }, [load, reloadKey]);
     if (!s) return null;
-    const hasSync = !!s.custname && (s.enabled || s.can_check);
-    if (!hasSync && !s.pending.length) return null;
+    if (!s.custname && !s.pending.length) {
+        // not linked to a Priority customer: say so (the bar used to vanish — «nothing happens») and let it be linked here
+        if (!s.can_check && !s.can_run) return null;
+        return (
+            <Paper variant="outlined" sx={{ p: 1.25, mb: 1.5, borderRadius: 2, display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }} data-testid="emp-sync-bar">
+                <SyncIcon color="disabled" fontSize="small" />
+                <Typography variant="body2">החברה לא משויכת ללקוח ב-Priority — אין סנכרון עובדים.</Typography>
+                {s.can_run && <CustomerPicker value={null} width={300} label="שיוך ללקוח ב-Priority" onChange={async v => {
+                    if (!v) return;
+                    try { await api.psSetCustname(companyId, v.custname); enqueueSnackbar(`שויך ל-${v.custname} · ${v.custdes}`, { variant: 'success' }); load(); }
+                    catch (e) { enqueueSnackbar(apiErrorText(e, 'השיוך נכשל'), { variant: 'error' }); }
+                }} />}
+            </Paper>
+        );
+    }
     const doCheck = async () => {
         setCheck('busy');
         try { setCheck(await api.psCheck(companyId)); } catch (e) { setCheck(null); enqueueSnackbar(apiErrorText(e, 'הבדיקה נכשלה'), { variant: 'error' }); }
     };
+    // the run is in the background: show it running and wait for its result (the state's last run changes)
     const run = async () => {
         if (!window.confirm(`לסנכרן עכשיו עם Priority (לקוח ${s.custname})? השינויים נכתבים גם ל-Priority.`)) return;
-        try {
-            await api.psRun(companyId);
-            enqueueSnackbar('הסנכרון התחיל ברקע — הרשימה תתעדכן בעוד רגע', { variant: 'success' });
-            setTimeout(() => { load(); onChanged(); }, 10000);
-        } catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); }
+        const before = s.last_run?.id ?? 0;
+        try { await api.psRun(companyId); } catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); return; }
+        setRunning(true);
+        const started = Date.now();
+        while (Date.now() - started < 180000) {
+            await new Promise(r => setTimeout(r, 3000));
+            const st = await api.psCompanyState(companyId).catch(() => null);
+            if (st?.last_run && st.last_run.id !== before && st.last_run.status !== 'running') {
+                setS(st);
+                const c = st.last_run.counts || {};
+                const msg = st.last_run.status === 'error' ? `הסנכרון נכשל: ${st.last_run.error}`
+                    : `הסנכרון הסתיים: ${c.pushed || 0} נשלחו ל-Priority, ${c.pulled || 0} עודכנו בפורטל, ${c.created_priority || 0} אנשי קשר חדשים, ${c.created_portal || 0} עובדים חדשים${c.errors ? `, ${c.errors} שגיאות` : ''}`;
+                enqueueSnackbar(msg, { variant: st.last_run.status === 'ok' ? 'success' : st.last_run.status === 'error' ? 'error' : 'warning', autoHideDuration: 10000 });
+                setRunning(false);
+                onChanged();
+                return;
+            }
+        }
+        setRunning(false);
+        enqueueSnackbar('הסנכרון עדיין רץ ברקע — התוצאה תופיע ביומן', { variant: 'info' });
+        load();
     };
     const last = s.last_run;
     return (
@@ -52,7 +84,9 @@ export const EmployeesSyncBar: React.FC<{ companyId: string; labels: Record<stri
                 {s.pending.length > 0 && <Button size="small" color="warning" onClick={() => setShowDel(v => !v)} data-testid="emp-sync-pending">
                     {s.pending.length} ממתינים למחיקה</Button>}
                 {s.can_check && s.custname && <Button size="small" startIcon={<CheckIcon />} onClick={doCheck} data-testid="emp-sync-check">בדיקה</Button>}
-                {s.can_run && s.custname && s.sync_on && <Button size="small" variant="outlined" startIcon={<RunIcon />} onClick={run}>סנכרון עכשיו</Button>}
+                {s.can_run && s.custname && s.sync_on && <Button size="small" variant="outlined" disabled={running} data-testid="emp-sync-run"
+                    startIcon={running ? <CircularProgress size={14} /> : <RunIcon />} onClick={run}>{running ? 'מסנכרן…' : 'סנכרון עכשיו'}</Button>}
+                {s.can_run && s.custname && !s.sync_on && <Tooltip title="הסנכרון כבוי בהגדרות (ניהול ← סנכרון עובדים ↔ Priority)"><span><Button size="small" disabled startIcon={<RunIcon />}>סנכרון עכשיו</Button></span></Tooltip>}
             </Box>
             <Collapse in={showDel && s.pending.length > 0} unmountOnExit>
                 <Alert severity="warning" sx={{ mt: 1 }}>

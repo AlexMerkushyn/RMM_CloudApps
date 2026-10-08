@@ -353,15 +353,25 @@ async def customers_apply(body: ApplyIn, request: Request, db: AsyncSession = De
 class CustSyncIn(BaseModel):
     company_ids: Optional[list[str]] = None
     dry_run: bool = True
+    refresh: bool = True                 # the first batch of a run refreshes our copy; the next ones reuse it
 
 
 @router.post("/customers/sync")
 async def customers_sync(body: CustSyncIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(cust_read)):
     _row, opts = await load(db)
     if body.dry_run:
-        return await cust.sync_all(db, await _port(db), opts, "check", user.username, company_ids=body.company_ids, dry_run=True)
+        return await cust.sync_all(db, await _port(db), opts, "check", user.username, company_ids=body.company_ids, dry_run=True,
+                                   refresh_copy=body.refresh)
     if not user_can(user, "priority_sync.customers", "write"):
         raise HTTPException(status_code=403, detail="אין הרשאה")
+    if body.company_ids is not None and len(body.company_ids) <= 25:
+        # a batch the UI drives (progress shown there): run here and answer with the result of every company
+        res = await cust.sync_all(db, await _port(db), opts, "manual", user.username, company_ids=body.company_ids, refresh_copy=body.refresh)
+        await log_audit_event(user_id=user.id, user_name=user.username, action="PRIORITY_CUSTOMERS_SYNC", module="priority_sync",
+                              ip_address=client_ip(request), details={"companies": len(body.company_ids),
+                                                                      "updated": sum(r["action"] == "update" for r in res),
+                                                                      "errors": sum(r["action"] == "error" for r in res)})
+        return res
     from app.tasks.priority_sync_tasks import priority_customers_sync
     priority_customers_sync.delay(body.company_ids, user.username)
     await log_audit_event(user_id=user.id, user_name=user.username, action="PRIORITY_CUSTOMERS_SYNC", module="priority_sync",
@@ -377,6 +387,7 @@ class ParentRow(BaseModel):
 
 class ParentsIn(BaseModel):
     rows: list[ParentRow]
+    dry_run: bool = False
 
 
 @router.post("/customers/parents")
@@ -384,7 +395,7 @@ async def customers_parents(body: ParentsIn, request: Request, db: AsyncSession 
     """«חברת אם» of the imported companies (after every batch of the import — a parent may be created in a later one)."""
     if not user_can(user, "companies", "write"):
         raise HTTPException(status_code=403, detail="שינוי חברת אם דורש הרשאת עריכה ב«חברות»")
-    res = await cust.set_parents(db, [r.model_dump() for r in body.rows[:3000]])
+    res = await cust.set_parents(db, [r.model_dump() for r in body.rows[:3000]], dry_run=body.dry_run)
     await log_audit_event(user_id=user.id, user_name=user.username, action="PRIORITY_CUSTOMERS_PARENTS", module="priority_sync",
                           ip_address=client_ip(request), details={"set": sum(r["action"] == "parent" for r in res), "errors": sum(r["action"] == "error" for r in res)})
     return res

@@ -54,6 +54,12 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('ps-run-rows').waitFor({ timeout: 60000 });
         check('employees: «בדיקה» shows what would change (nothing written)', true);
         await shot('check');
+        // a company without a Priority customer: the bar says so and offers to link it (it used to vanish)
+        if (process.env.E2E_UNLINKED) {
+            await page.goto(`${BASE}/portfolio/${process.env.E2E_UNLINKED}/employees`);
+            await page.getByTestId('emp-sync-bar').getByText('לא משויכת ללקוח ב-Priority').waitFor({ timeout: 20000 });
+            check('employees: an unlinked company shows the link picker', (await page.getByTestId('emp-sync-bar').getByPlaceholder('חיפוש לקוח ב-Priority…').count()) === 1);
+        }
         // «ניהול» → «חברות» → companies ↔ Priority customers (reads Priority; the check writes nothing)
         await page.goto(`${BASE}/admin/companies`);
         await page.getByTestId('companies-priority').click();
@@ -74,6 +80,10 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             check('wizard: «בדיקה» runs by batches with progress and a summary (nothing written)', (await page.getByTestId('pc-progress').getByText(/שגיאות: /).count()) === 1);
             await shot('wizard-check');
         }
+        await page.getByTestId('pc-sync-check').click();
+        await page.getByTestId('pc-progress').getByText(/הבדיקה הסתיימה/).waitFor({ timeout: 120000 });
+        check('wizard: company data check by batches with progress', (await page.getByTestId('pc-progress').getByText(/ללא שינוי/).count()) >= 1);
+        await shot('wizard-companies');
         check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));
     } catch (e) {
         check('no exception', false, String(e).slice(0, 400));

@@ -547,6 +547,16 @@ def test_customers_match_apply_and_two_way(ctx, monkeypatch):
         r2 = client.post("/api/priority-sync/customers/apply", headers=h["creator"], json={"dry_run": False, "rows": [
             {"custname": "C103", "action": "create"}, {"custname": "C100", "action": "link", "company_id": str(cos["prisynctest ביתא"][0]), "rename": True}]}).json()
         assert any("השם הוחלף" in w for r in r2 for w in r["warnings"]), [(r["custname"], r["action"], r.get("error"), r["warnings"]) for r in r2]
+        dry = client.post("/api/priority-sync/customers/parents", headers=h["creator"], json={"dry_run": True, "rows": [
+            {"custname": "C103", "parent_custname": "C101"}]}).json()
+        assert dry[0]["action"] == "parent" and "חברת אם" in dry[0]["warnings"][0]
+
+        branch_id = client.portal.call(names)["prisynctest סניף"][0]
+
+        async def parent_id():
+            async with AsyncSessionLocal() as db:
+                return (await db.get(Company, branch_id)).parent_id
+        assert client.portal.call(parent_id) is None                               # a check writes nothing
         par = client.post("/api/priority-sync/customers/parents", headers=h["creator"], json={"rows": [
             {"custname": "C103", "parent_custname": "C101"}, {"custname": "C101", "parent_custname": "C103"}]}).json()
         assert [p["action"] for p in par] == ["parent", "error"]                  # the second would make a cycle
@@ -597,8 +607,9 @@ def test_customers_match_apply_and_two_way(ctx, monkeypatch):
             from app.services.priority_sync.settings import normalize as n
             async with AsyncSessionLocal() as db:
                 return await cu.sync_all(db, fake, n({}), "manual", PREFIX, company_ids=[str(cos["prisynctest ביתא"][0])])
-        r = client.portal.call(run)
-        assert r[0]["action"] == "update" and fake.patches[-1] == ("C100", {"PHONE": "08-9990000"})
+        # a batch the wizard drives: answered with every company's result (progress in the UI), not queued
+        r = client.post("/api/priority-sync/customers/sync", headers=h["creator"], json={"company_ids": [str(cos["prisynctest ביתא"][0])], "dry_run": False}).json()
+        assert isinstance(r, list) and r[0]["action"] == "update" and fake.patches[-1] == ("C100", {"PHONE": "08-9990000"})
         beta = client.portal.call(names)['prisynctest ביתא בע"מ'][1]
         assert get_value(co, ph_normalize(beta), field_target(GENERAL, "אימייל מרכזי")) == "new@b.co.il"
         fake.patches.clear()

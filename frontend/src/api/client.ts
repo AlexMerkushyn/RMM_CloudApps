@@ -542,14 +542,14 @@ export const api = {
     psCustomers: (q: string, force = false) => client.get<{ total: number; items: PsCustomer[] }>('/priority-sync/customers', { params: { q, force } }).then(r => r.data),
     psSetCustname: (companyId: string, custname: string | null) => client.put<{ custname: string | null }>(`/priority-sync/companies/${companyId}/custname`, { custname }).then(r => r.data),
     psMatch: (includeInactive: boolean, force = false) => client.get<PsMatch>('/priority-sync/customers/match', { params: { include_inactive: includeInactive, force } }).then(r => r.data),
-    psParents: (rows: { custname: string; parent_company_id?: string | null; parent_custname?: string | null }[]) =>
-        client.post<PsApplyResult[]>('/priority-sync/customers/parents', { rows }).then(r => r.data),
+    psParents: (rows: { custname: string; parent_company_id?: string | null; parent_custname?: string | null }[], dryRun = false) =>
+        client.post<PsApplyResult[]>('/priority-sync/customers/parents', { rows, dry_run: dryRun }).then(r => r.data),
     psRefreshCustomers: () => client.post<{ customers: number; fetched_at: string | null }>('/priority-sync/customers/refresh').then(r => r.data),
     psUsage: () => client.get<{ days: PsUsageDay[]; customers_fetched_at: string | null }>('/priority-sync/usage').then(r => r.data),
     psApply: (rows: { custname: string; action: string; company_id?: string | null; rename?: boolean }[], first: string, dryRun: boolean) =>
         client.post<PsApplyResult[]>('/priority-sync/customers/apply', { rows, first, dry_run: dryRun }).then(r => r.data),
-    psCustSync: (companyIds: string[] | null, dryRun: boolean) =>
-        client.post<PsApplyResult[] | { queued: boolean }>('/priority-sync/customers/sync', { company_ids: companyIds, dry_run: dryRun }).then(r => r.data),
+    psCustSync: (companyIds: string[] | null, dryRun: boolean, refresh = true) =>
+        client.post<PsApplyResult[] | { queued: boolean }>('/priority-sync/customers/sync', { company_ids: companyIds, dry_run: dryRun, refresh }).then(r => r.data),
 
     // Employee field schema and the import wizard (components/Employees/*)
     getEmployeeSettings: (companyId: string) =>

@@ -181,6 +181,7 @@ const CompaniesTab: React.FC<{ canRun: boolean; labels: Record<string, string> }
     const [d, setD] = useState<{ enabled: boolean; interval_hours: number; mode: string; companies: PsCompany[] } | null>(null);
     const [q, setQ] = useState('');
     const [check, setCheck] = useState<{ name: string; run: PsRun | null } | null>(null);
+    const [running, setRunning] = useState<string[]>([]);
     const load = useCallback(() => api.psCompanies().then(setD).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' })), [enqueueSnackbar]);
     useEffect(() => { load(); }, [load]);
     if (!d) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
@@ -188,10 +189,24 @@ const CompaniesTab: React.FC<{ canRun: boolean; labels: Record<string, string> }
         setCheck({ name: c.company, run: null });
         try { setCheck({ name: c.company, run: await api.psCheck(c.company_id) }); } catch (e) { setCheck(null); enqueueSnackbar(apiErrorText(e, 'הבדיקה נכשלה'), { variant: 'error' }); }
     };
+    // in the background: the row shows it running until its last run changes, then the result
     const run = async (c: PsCompany) => {
         if (!window.confirm(`לסנכרן עכשיו את ${c.company} עם Priority (${c.custname})? השינויים נכתבים ל-Priority.`)) return;
-        try { await api.psRun(c.company_id); enqueueSnackbar('הסנכרון התחיל ברקע', { variant: 'success' }); setTimeout(load, 8000); }
-        catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); }
+        try { await api.psRun(c.company_id); } catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); return; }
+        setRunning(r => [...r, c.company_id]);
+        const started = Date.now();
+        while (Date.now() - started < 180000) {
+            await new Promise(r => setTimeout(r, 3000));
+            const d2 = await api.psCompanies().catch(() => null);
+            const row = d2?.companies.find(x => x.company_id === c.company_id);
+            if (row && row.last_run_at && row.last_run_at !== c.last_run_at) {
+                setD(d2);
+                enqueueSnackbar(`${c.company}: ${row.last_status === 'ok' ? 'הסנכרון הסתיים' : row.last_status === 'partial' ? 'הסתיים עם שגיאות' : `נכשל — ${row.last_error}`} (פרטים ביומן)`,
+                    { variant: row.last_status === 'ok' ? 'success' : row.last_status === 'partial' ? 'warning' : 'error' });
+                break;
+            }
+        }
+        setRunning(r => r.filter(x => x !== c.company_id));
     };
     const rows = d.companies.filter(c => (!q || c.company.includes(q) || (c.custname || '').includes(q.toUpperCase())));
     return (
@@ -221,7 +236,8 @@ const CompaniesTab: React.FC<{ canRun: boolean; labels: Record<string, string> }
                             <TableCell>{c.waiting || ''}</TableCell>
                             <TableCell sx={{ whiteSpace: 'nowrap' }}>
                                 <Button size="small" startIcon={<CheckIcon />} disabled={!c.custname} onClick={() => doCheck(c)}>בדיקה</Button>
-                                {canRun && <Button size="small" startIcon={<RunIcon />} disabled={!c.custname || !d.enabled} onClick={() => run(c)}>סנכרון עכשיו</Button>}
+                                {canRun && <Button size="small" startIcon={running.includes(c.company_id) ? <CircularProgress size={14} /> : <RunIcon />} disabled={!c.custname || !d.enabled || running.includes(c.company_id)}
+                                    onClick={() => run(c)}>{running.includes(c.company_id) ? 'מסנכרן…' : 'סנכרון עכשיו'}</Button>}
                             </TableCell>
                         </TableRow>
                     ))}</TableBody>
