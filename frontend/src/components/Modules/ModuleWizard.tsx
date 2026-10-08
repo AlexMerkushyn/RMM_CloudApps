@@ -107,9 +107,9 @@ export const ModuleWizard: React.FC<Props> = ({ def, open, canWrite, onClose }) 
                 </DialogContent>
             </Box>
             <DialogActions sx={{ borderTop: 1, borderColor: 'divider', px: 3, py: 1.5 }}>
-                <Button onClick={() => onClose(false, status)} data-testid="wizard-close">סגירה — אמשיך אחר כך</Button>
+                <Button onClick={() => onClose(false, status)} data-testid="wizard-close">{narrow ? 'סגירה' : 'סגירה — אמשיך אחר כך'}</Button>
                 <Box sx={{ flex: 1 }} />
-                <Typography variant="caption" color="text.secondary" sx={{ mx: 1 }}>שלב {step + 1} מתוך {titles.length}</Typography>
+                {!narrow && <Typography variant="caption" color="text.secondary" sx={{ mx: 1 }}>שלב {step + 1} מתוך {titles.length}</Typography>}
                 <Button disabled={step === 0} onClick={() => go(step - 1)}>הקודם</Button>
                 {step < last ? <Button variant="contained" onClick={() => go(step + 1)} data-testid="wizard-next">{step === 0 ? 'מתחילים' : 'הבא'}</Button>
                     : <Button variant="contained" color="success" onClick={finish} data-testid="wizard-finish">סיום</Button>}

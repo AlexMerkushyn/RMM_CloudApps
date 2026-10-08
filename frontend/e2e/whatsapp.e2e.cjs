@@ -32,7 +32,8 @@ const PHONE = `05000${String(Date.now()).slice(-5)}`;
         original = (await api('GET', '/whatsapp/settings')).json;
         if (!original.is_mock_mode) throw new Error('Priority is LIVE — switch the module to MOCK before running this test');
         check('settings sections', (await page.locator('[data-testid^="wa-section-"]').count()) === 9);
-        check('webhook URL shown for a real provider only after choosing it', await page.getByTestId('wa-webhook-url').count() === 0);
+        // with the simulator saved there is no webhook URL yet (a real provider saved shows it — the owner's dev may have one)
+        check('webhook URL shown for a real provider only after choosing it', original.provider !== 'simulator' || await page.getByTestId('wa-webhook-url').count() === 0, original.provider);
         await page.getByText('Green-API', { exact: true }).click();
         check('Green-API fields + polling mode', await page.getByLabel('idInstance').count() === 1 && await page.getByLabel('קבלת הודעות').count() === 1);
         await page.getByText('סימולטור בלבד').click();

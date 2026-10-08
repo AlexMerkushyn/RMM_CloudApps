@@ -65,8 +65,9 @@ export const M365SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                     אפליקציה אחת, רשומה פעם אחת אצל CloudApps. כל לקוח מאשר אותה בלחיצה (אישור מנהל) — בלי סודות אצל הלקוחות. הפורטל רק קורא נתונים.
                 </Typography>
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
-                    <FormControlLabel sx={{ gridColumn: '1 / -1' }} control={<Switch checked={form.enabled} disabled={!canWrite} onChange={e => setForm({ ...form, enabled: e.target.checked })} />}
-                        label={form.enabled ? 'האינטגרציה פעילה' : 'כבויה'} />
+                    <Typography variant="body2" color="text.secondary" sx={{ gridColumn: '1 / -1' }}>
+                        החיבור פועל כשמוזנים Client ID ו-Secret. הפעלה וכיבוי — במתג של המודול למעלה.
+                    </Typography>
                     <TextField size="small" label="Application (client) ID" value={form.client_id} disabled={!canWrite} onChange={e => setForm({ ...form, client_id: e.target.value })} inputProps={{ dir: 'ltr' }} />
                     <TextField size="small" type="password" label="Client secret (Value)" value={form.client_secret} disabled={!canWrite} onChange={e => setForm({ ...form, client_secret: e.target.value })}
                         placeholder={s.secret_set ? 'נשמר — השאירו ריק כדי לא לשנות' : ''} inputProps={{ dir: 'ltr' }} helperText={s.secret_set ? 'הסוד נשמר מוצפן ולא מוצג' : undefined} />

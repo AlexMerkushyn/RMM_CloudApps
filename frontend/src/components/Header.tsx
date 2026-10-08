@@ -1,6 +1,6 @@
 import React from 'react';
 import MfaDialog from './Mfa/MfaDialog';
-import { AppBar, Toolbar, Button, Box, Menu, MenuItem, IconButton, Drawer, List, ListItemButton, ListItemText, useMediaQuery, useTheme } from '@mui/material';
+import { AppBar, Badge, Toolbar, Button, Box, Menu, MenuItem, IconButton, Drawer, List, ListItemButton, ListItemText, useMediaQuery, useTheme } from '@mui/material';
 import MenuIcon from '@mui/icons-material/Menu';
 import { Link, useLocation } from 'react-router-dom';
 import { GlobalSearch } from './GlobalSearch';
@@ -8,6 +8,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { checkPermission, checkAnyPermission, MANAGEMENT_KEYS } from './PermissionGuard';
 import { ChangePasswordDialog } from './ChangePasswordDialog';
+import { useModulesAttention } from './Modules/useModulesAttention';
 import AccountCircleIcon from '@mui/icons-material/AccountCircle';
 
 import logo from '../assets/logo.png';
@@ -25,6 +26,8 @@ export const Header = () => {
     const isPhone = useMediaQuery(theme.breakpoints.down('md'));
     const [navOpen, setNavOpen] = React.useState(false);
     const path = location.pathname;
+    // modules that need attention: a badge on «ניהול» (docs/MODULES_HUB.md)
+    const attention = useModulesAttention(!!user && checkPermission(user, 'system.modules', 'write'), path.startsWith('/admin/modules') ? path : '');
     const navItems = [
         { to: '/new-ticket', label: 'פתיחת קריאה', active: path === '/new-ticket', show: isModuleEnabled('open_ticket') && checkPermission(user, 'tickets.submit', 'read') },
         { to: '/admin', label: 'ניהול', active: path.startsWith('/admin') || path.startsWith('/companies'), show: !!user && checkAnyPermission(user, MANAGEMENT_KEYS, 'read') },
@@ -106,7 +109,12 @@ export const Header = () => {
                 ) : (
                     <Box sx={{ flexGrow: 1, display: 'flex', gap: 1, alignItems: 'center', minWidth: 0 }}>
                         {navItems.map(item => (
-                            <Button key={item.to} component={Link} to={item.to} sx={navSx(item.active)}>{item.label}</Button>
+                            <Button key={item.to} component={Link} to={item.to} sx={navSx(item.active)}>
+                                {item.to === '/admin' && attention.length > 0
+                                    ? <Badge badgeContent={attention.length} color="warning" title={`${attention.length} מודולים דורשים טיפול`} data-testid="admin-attention"
+                                        sx={{ '& .MuiBadge-badge': { top: -2, insetInlineEnd: -10 } }}>{item.label}</Badge>
+                                    : item.label}
+                            </Button>
                         ))}
                         {showSearch && <GlobalSearch />}
                     </Box>
@@ -199,7 +207,8 @@ export const Header = () => {
                     {navItems.map(item => (
                         <ListItemButton key={item.to} component={Link} to={item.to} selected={item.active} onClick={() => setNavOpen(false)}
                             sx={{ mx: 1, borderRadius: 2 }}>
-                            <ListItemText primary={item.label} primaryTypographyProps={{ fontWeight: item.active ? 700 : 500 }} />
+                            <ListItemText primary={item.label} primaryTypographyProps={{ fontWeight: item.active ? 700 : 500 }}
+                                secondary={item.to === '/admin' && attention.length > 0 ? `${attention.length} מודולים דורשים טיפול` : undefined} />
                         </ListItemButton>
                     ))}
                 </List>

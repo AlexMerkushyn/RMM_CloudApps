@@ -101,13 +101,12 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
     cid = body.client_id.strip()
     if cid and not re.match(GUID, cid):
         raise HTTPException(status_code=422, detail="Application (client) ID צריך להיות מזהה GUID")
-    if body.enabled and not cid:
-        raise HTTPException(status_code=422, detail="להפעלה צריך Application (client) ID")
-    row.enabled, row.client_id = body.enabled, cid or None
+    row.client_id = cid or None
     if body.client_secret:
         row.client_secret_enc = encrypt_password(body.client_secret.strip())
-    if body.enabled and not row.client_secret_enc:
-        raise HTTPException(status_code=422, detail="להפעלה צריך Client secret")
+    # one switch (docs/MODULES_HUB.md, 2026-10-08): the app works whenever it is set up; on / off is the module switch.
+    # `body.enabled` is accepted from old clients and ignored.
+    row.enabled = bool(row.client_id and row.client_secret_enc)
     row.secret_expires = body.secret_expires
     row.home_tenant_id = body.home_tenant_id.strip() or None
     opts = options(row)

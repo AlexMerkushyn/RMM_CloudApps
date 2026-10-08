@@ -202,7 +202,7 @@ export const WaSettingsTab: React.FC<{ canWrite: boolean; onSaved?: (s: WaSettin
 
                 <Section id="connection" title="חיבור ל-WhatsApp" desc="ספק ה-API, מפתחות והדרך שבה מגיעות ההודעות לפורטל"
                     actions={<FormControlLabel control={<Switch checked={form.enabled} disabled={ro} onChange={e => set('enabled', e.target.checked)} inputProps={{ 'aria-label': 'הבוט פעיל' }} />}
-                        label={<b>{form.enabled ? 'הבוט פעיל' : 'הבוט כבוי'}</b>} />}>
+                        label={<b>{form.enabled ? 'הבוט עונה ללקוחות' : 'הבוט לא עונה ללקוחות — רק בדיקה בסימולטור'}</b>} />}>
                     <RadioGroup row value={form.provider} onChange={e => set('provider', e.target.value as WaSettingsIn['provider'])} sx={{ mb: 2, gap: 1 }}>
                         {([['meta', 'Meta Cloud API', 'הרשמי של WhatsApp Business; דורש webhook בכתובת HTTPS ציבורית'],
                             ['green', 'Green-API', 'חיבור למספר קיים (QR); webhook או משיכה — בלי כתובת ציבורית'],
