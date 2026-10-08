@@ -72,8 +72,17 @@ async def _tick():
             port = await port_for(db)
         except SyncError as e:
             return f"{e}"
-        for c in companies:
-            rec = await engine.run(db, c, port, opts, "schedule", "מערכת")
+        from fastapi.concurrency import run_in_threadpool
+        from app.services import portfolio_home as ph
+        from app.services.mail2priority.priority_client import PriorityError
+        names = [ph.custname_of(c.portfolio_data) for c in companies]
+        try:                                     # contacts of 20 companies per call instead of 2 calls per company
+            batch = await run_in_threadpool(port.read_many, [n for n in names if n]) if companies else {}
+        except PriorityError as e:
+            batch = {}
+            out.append(f"batch read: {e}")
+        for c, n in zip(companies, names):
+            rec = await engine.run(db, c, port, opts, "schedule", "מערכת", contacts=batch.get(n))
             out.append(f"{c.name}: {rec.status}")
         if opts["customers"]["enabled"]:            # company data ↔ the Priority customers (customers.py)
             from app.services.priority_sync import customers

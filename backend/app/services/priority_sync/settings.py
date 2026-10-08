@@ -33,6 +33,7 @@ DEFAULTS = {
         "interval_hours": 48,
         "conflict": "portal",
         "include_inactive": False,    # the import wizard lists inactive customers too
+        "cache_hours": 24,            # our copy of the customers is refreshed when older (one call)
         "mapping": None,              # [{column, target, direction}] — None = DEFAULT_MAPPING of customers.py
     },
 }
@@ -79,6 +80,7 @@ def normalize(raw: Optional[dict]) -> dict:
         "interval_hours": _int(c.get("interval_hours"), 48, 1, 24 * 30),
         "conflict": c.get("conflict") if c.get("conflict") in ("portal", "priority") else "portal",
         "include_inactive": bool(c.get("include_inactive", False)),
+        "cache_hours": _int(c.get("cache_hours"), 24, 1, 24 * 30),
         "mapping": normalize_mapping(c.get("mapping")),
     }
     fields = r.get("fields") if isinstance(r.get("fields"), dict) else {}

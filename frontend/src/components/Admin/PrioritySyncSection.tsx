@@ -29,6 +29,47 @@ const Toggle: React.FC<{ label: string; hint?: string; checked: boolean; onChang
         label={<Box><Typography variant="body2">{label}</Typography>{hint && <Typography variant="caption" color="text.secondary">{hint}</Typography>}</Box>} />
 );
 
+const OPS: Record<string, string> = {
+    customers_all: 'כל הלקוחות (עותק)', customers_some: 'לקוחות נבחרים', customer: 'בדיקת לקוח', contacts: 'אנשי קשר של לקוח', contacts_batch: 'אנשי קשר — 20 לקוחות בקריאה',
+    contact_create: 'יצירת איש קשר', contact_update: 'עדכון איש קשר', contact_delete: 'מחיקת איש קשר', customer_update: 'עדכון לקוח',
+};
+
+/** Priority calls of this module per day (the API is paid per call) and our copy of the customers. */
+const UsageCard: React.FC = () => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [u, setU] = useState<{ days: { day: string; calls: Record<string, number>; total: number }[]; customers_fetched_at: string | null } | null>(null);
+    const [busy, setBusy] = useState(false);
+    const load = useCallback(() => api.psUsage().then(setU).catch(() => undefined), []);
+    useEffect(() => { load(); }, [load]);
+    if (!u) return null;
+    const ops = Array.from(new Set(u.days.flatMap(d => Object.keys(d.calls))));
+    return (
+        <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }} data-testid="ps-usage">
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1 }}>
+                <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }}>קריאות ל-Priority (המודול הזה) — 14 ימים: {u.days.reduce((a, d) => a + d.total, 0)}</Typography>
+                <Typography variant="body2" color="text.secondary">עותק הלקוחות: {dt(u.customers_fetched_at)}</Typography>
+                <Button size="small" disabled={busy} onClick={async () => {
+                    setBusy(true);
+                    try { const r = await api.psRefreshCustomers(); enqueueSnackbar(`עודכנו ${r.customers} לקוחות (קריאה אחת)`, { variant: 'success' }); load(); }
+                    catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); }
+                    setBusy(false);
+                }}>רענון עותק הלקוחות</Button>
+            </Box>
+            <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>
+                הלקוחות נשמרים בפורטל ומתעדכנים בקריאה אחת; אנשי קשר נקראים 20 לקוחות בקריאה; מפתח איש קשר חדש מגיע בתשובה ליצירה. Mail2Priority ו-WhatsApp נספרים בנפרד.
+            </Typography>
+            {ops.length === 0 ? <Typography variant="body2" color="text.secondary">אין קריאות</Typography> : (
+                <Box sx={{ overflow: 'auto' }}><Table size="small">
+                    <TableHead><TableRow><TableCell>יום</TableCell>{ops.map(o => <TableCell key={o} sx={{ fontSize: 12 }}>{OPS[o] || o}</TableCell>)}<TableCell>סה"כ</TableCell></TableRow></TableHead>
+                    <TableBody>{u.days.filter(d => d.total).map(d => (
+                        <TableRow key={d.day}><TableCell>{new Date(d.day).toLocaleDateString('he-IL')}</TableCell>{ops.map(o => <TableCell key={o}>{d.calls[o] || ''}</TableCell>)}<TableCell sx={{ fontWeight: 700 }}>{d.total}</TableCell></TableRow>
+                    ))}</TableBody>
+                </Table></Box>
+            )}
+        </Paper>
+    );
+};
+
 const SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [data, setData] = useState<PsSettings | null>(null);
@@ -49,6 +90,7 @@ const SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     return (
         <Box sx={{ display: 'grid', gap: 2 }} data-testid="ps-settings">
             {!o.enabled && <Alert severity="info">הסנכרון כבוי. «בדיקה» לחברה (לשונית «חברות») מראה מה ישתנה בלי לכתוב דבר.</Alert>}
+            <UsageCard />
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, display: 'grid', gap: 1.5 }}>
                 <Typography variant="subtitle1" fontWeight={700}>סנכרון</Typography>
                 <Toggle disabled={d} label="סנכרון פעיל" hint="כבוי — לא רץ סנכרון אוטומטי וגם לא «סנכרון עכשיו»; מחיקות שכבר ממתינות ממשיכות" checked={o.enabled} onChange={v => set({ enabled: v })} />
@@ -71,6 +113,9 @@ const SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                     <Toggle disabled={d} label="לייבא גם אנשי קשר לא פעילים (כעזבו)" checked={o.import_inactive} onChange={v => set({ import_inactive: v })} />
                     <Toggle disabled={d} label="סטטוס: «עזב» בפורטל ↔ «לא פעיל» ב-Priority" hint="בשני הכיוונים — חזרה לפעיל מחזירה גם שם" checked={o.status_sync} onChange={v => set({ status_sync: v })} />
                 </Box>
+                <TextField disabled={d} size="small" type="number" label="עותק הלקוחות מ-Priority — לרענן כשהוא ישן מ" value={o.customers.cache_hours} sx={{ maxWidth: 320 }}
+                    onChange={e => set({ customers: { ...o.customers, cache_hours: Number(e.target.value) } })} InputProps={{ endAdornment: <InputAdornment position="end">שעות</InputAdornment> }}
+                    helperText="הבוחר, ההתאמה והייבוא קוראים את העותק — בלי קריאות ל-Priority" />
                 <TextField disabled={d} select size="small" label="איש קשר מקושר שנמחק ב-Priority" value={o.priority_missing} sx={{ maxWidth: 420 }}
                     onChange={e => set({ priority_missing: e.target.value as PsOptions['priority_missing'] })}>
                     <MenuItem value="terminate">לסמן את העובד כעזב</MenuItem><MenuItem value="unlink">רק לבטל את הקישור</MenuItem><MenuItem value="ignore">לא לעשות דבר</MenuItem>

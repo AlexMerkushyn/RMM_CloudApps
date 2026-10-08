@@ -16,6 +16,9 @@ PUT     /priority-sync/companies/{id}/custname     the company's customer number
 GET     /priority-sync/customers/match             every customer ↔ portal company (wizard)        customers read
 POST    /priority-sync/customers/apply             link / create + first sync (dry_run = preview)  customers write (+ companies write to create)
 POST    /priority-sync/customers/sync              the company data sync (dry_run synchronous)     customers read / write
+POST    /priority-sync/customers/parents           «חברת אם» of imported companies                  customers write + companies write
+POST    /priority-sync/customers/refresh           our copy of the customers from Priority (1 call) run or customers read
+GET     /priority-sync/usage                       Priority calls per day (paid API)               run or customers read
 """
 from typing import Optional
 from uuid import UUID
@@ -265,10 +268,12 @@ async def _port(db: AsyncSession):
 async def customer_search(q: str = Query("", max_length=60), limit: int = Query(30, ge=1, le=200), force: bool = False,
                           db: AsyncSession = Depends(get_db), _u: User = Depends(pick_read)):
     from app.services.mail2priority.priority_client import PriorityError
+    _row, opts = await load(db)
     try:
-        rows = await cust.customer_list(await _port(db), force)
+        await cust.ensure_fresh(db, await _port(db), opts, force)    # our copy — Priority is called only when it is old
     except PriorityError as e:
         raise HTTPException(status_code=502, detail=f"Priority: {e}")
+    rows = await cust.customer_list(db)
     t = q.strip().lower()
     hits = [r for r in rows if not t or t in r["custname"].lower() or t in r["custdes"].lower()]
     hits.sort(key=lambda r: (r["inactive"], not r["custname"].lower().startswith(t), r["custdes"]))
@@ -285,7 +290,7 @@ async def set_custname(cid: UUID, body: CustnameIn, request: Request, db: AsyncS
     company = await _company(db, cid)
     value = (body.custname or "").strip().upper()
     if value:
-        known = {r["custname"] for r in await cust.customer_list(await _port(db))}
+        known = {r["custname"] for r in await cust.customer_list(db)}
         if value not in known:
             raise HTTPException(status_code=422, detail=f"הלקוח {value} לא קיים ב-Priority")
         other = next((c for c in (await db.execute(select(Company).where(Company.id != cid))).scalars().all()
@@ -309,7 +314,7 @@ async def customers_match(include_inactive: Optional[bool] = None, force: bool =
     _row, opts = await load(db)
     inc = opts["customers"]["include_inactive"] if include_inactive is None else include_inactive
     try:
-        return await cust.match(db, await _port(db), inc, force)
+        return await cust.match(db, await _port(db), opts, inc, force)
     except PriorityError as e:
         raise HTTPException(status_code=502, detail=f"Priority: {e}")
 
@@ -318,6 +323,7 @@ class ApplyRow(BaseModel):
     custname: str
     action: str                        # link | create | skip
     company_id: Optional[str] = None
+    rename: bool = False               # link: the portal name ← the name in Priority
 
 
 class ApplyIn(BaseModel):
@@ -361,3 +367,44 @@ async def customers_sync(body: CustSyncIn, request: Request, db: AsyncSession = 
     await log_audit_event(user_id=user.id, user_name=user.username, action="PRIORITY_CUSTOMERS_SYNC", module="priority_sync",
                           ip_address=client_ip(request), details={"companies": len(body.company_ids) if body.company_ids else "all"})
     return {"queued": True}
+
+
+class ParentRow(BaseModel):
+    custname: str
+    parent_company_id: Optional[str] = None
+    parent_custname: Optional[str] = None
+
+
+class ParentsIn(BaseModel):
+    rows: list[ParentRow]
+
+
+@router.post("/customers/parents")
+async def customers_parents(body: ParentsIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(cust_write)):
+    """«חברת אם» of the imported companies (after every batch of the import — a parent may be created in a later one)."""
+    if not user_can(user, "companies", "write"):
+        raise HTTPException(status_code=403, detail="שינוי חברת אם דורש הרשאת עריכה ב«חברות»")
+    res = await cust.set_parents(db, [r.model_dump() for r in body.rows[:3000]])
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PRIORITY_CUSTOMERS_PARENTS", module="priority_sync",
+                          ip_address=client_ip(request), details={"set": sum(r["action"] == "parent" for r in res), "errors": sum(r["action"] == "error" for r in res)})
+    return res
+
+
+@router.post("/customers/refresh")
+async def customers_refresh(db: AsyncSession = Depends(get_db), _u: User = Depends(pick_read)):
+    """Our copy of the customers from Priority now (one call)."""
+    from app.services.mail2priority.priority_client import PriorityError
+    _row, opts = await load(db)
+    try:
+        n = await cust.refresh(db, await _port(db), opts)
+    except PriorityError as e:
+        raise HTTPException(status_code=502, detail=f"Priority: {e}")
+    at = await cust.copy_age(db)
+    return {"customers": n, "fetched_at": _iso(at)}
+
+
+@router.get("/usage")
+async def api_usage(days: int = Query(14, ge=1, le=40), db: AsyncSession = Depends(get_db), _u: User = Depends(pick_read)):
+    """Priority calls of this module per day and kind (the API is paid per call) and the age of our customers copy."""
+    from app.services.priority_sync.port import usage
+    return {"days": usage(days), "customers_fetched_at": _iso(await cust.copy_age(db))}

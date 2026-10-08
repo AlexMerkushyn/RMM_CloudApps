@@ -41,8 +41,12 @@ export interface EmployeeDeleteResult { deleted: number; pending: number; due_at
 export interface PsCustomer { custname: string; custdes: string; status: string; inactive: boolean }
 export interface PsCustomerColumn { column: string; label: string; type: string; max_length: number | null; writable: boolean }
 export interface PsCustMapping { column: string; target: string; direction: PsDirection }
-export interface PsCustOptions { enabled: boolean; interval_hours: number; conflict: 'portal' | 'priority'; include_inactive: boolean; mapping: PsCustMapping[] }
-export interface PsMatchRow extends PsCustomer { company_id: string | null; company: string | null; match: 'linked' | 'name' | 'similar' | 'none'; score: number }
+export interface PsCustOptions { enabled: boolean; interval_hours: number; conflict: 'portal' | 'priority'; include_inactive: boolean; cache_hours: number; mapping: PsCustMapping[] }
+export interface PsMatchRow extends PsCustomer {
+    company_id: string | null; company: string | null; match: 'linked' | 'name' | 'similar' | 'none'; score: number; name_differs: boolean;
+    mcustname?: string | null; parent_custname: string | null; parent_custdes: string | null; parent_company_id: string | null; parent_company: string | null;
+}
+export interface PsUsageDay { day: string; calls: Record<string, number>; total: number }
 export interface PsMatch { customers: PsMatchRow[]; loaded_at: string; companies: { company_id: string; name: string; custname: string | null; matched: boolean }[] }
 export interface PsApplyResult {
     custname: string | null; action: 'link' | 'create' | 'error' | 'update' | 'unchanged'; company_id?: string | null; name?: string;

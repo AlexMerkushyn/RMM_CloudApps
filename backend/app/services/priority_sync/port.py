@@ -9,6 +9,10 @@ The only Priority calls of the sync (through the Mail2Priority client, its porte
     customers(columns, custnames)  GET  CUSTOMERS?$select=…[&$filter=CUSTNAME eq …]
     update_customer(custname, f)   PATCH CUSTOMERS('<c>') — the company data sync (customers.py)
 
+    read_many(custnames)           GET  CUSTOMERS?$filter=…&$expand=CUSTPERSONNEL_SUBFORM($select=…) — contacts of 20 customers per call
+
+The Priority API is paid per call (owner, 2026-10-08): every call of this module is counted per day and operation
+(Redis «prio:api:<YYYYMMDD>», `usage`), customers are kept in our copy (priority_customers) and contacts are read in batches.
 A mock Mail2Priority connection (is_mock_mode) reads nothing and writes nothing (logs only).
 Tests replace `port_for` with an in-memory Priority.
 """
@@ -20,6 +24,37 @@ from app.services.mail2priority.priority_client import PriorityAPIClient, Priori
 from app.services.priority_sync.columns import select_list
 
 log = logging.getLogger(__name__)
+BATCH = 20                  # customers per $expand call
+
+
+def count(op: str, n: int = 1) -> None:
+    """One more Priority call of this module (never fails the call itself)."""
+    try:
+        import redis
+        from datetime import datetime, timezone
+        from app.core.config import settings
+        r = redis.from_url(settings.REDIS_URL, socket_timeout=2)
+        key = "prio:api:" + datetime.now(timezone.utc).strftime("%Y%m%d")
+        r.hincrby(key, op, n)
+        r.expire(key, 3600 * 24 * 40)
+    except Exception:
+        pass
+
+
+def usage(days: int = 14) -> list:
+    import redis
+    from datetime import datetime, timedelta, timezone
+    from app.core.config import settings
+    try:
+        r = redis.from_url(settings.REDIS_URL, socket_timeout=2, decode_responses=True)
+        out = []
+        for i in range(days):
+            d = datetime.now(timezone.utc) - timedelta(days=i)
+            h = r.hgetall("prio:api:" + d.strftime("%Y%m%d"))
+            out.append({"day": d.date().isoformat(), "calls": {k: int(v) for k, v in h.items()}, "total": sum(int(v) for v in h.values())})
+        return out
+    except Exception:
+        return []
 
 
 class SyncError(Exception):
@@ -32,25 +67,54 @@ class Port:
         self.mock = client.is_mock
 
     def customer(self, custname: str):
-        return {"CUSTNAME": custname} if self.mock else self.client.get_customer(custname)
+        if self.mock:
+            return {"CUSTNAME": custname}
+        count("customer")
+        return self.client.get_customer(custname)
 
     def read(self, custname: str) -> list[dict]:
         if self.mock:
             return []
+        count("contacts")
         data = self.client._request("GET", f"CUSTOMERS({self.client._quote_literal(custname)})/CUSTPERSONNEL_SUBFORM",
                                     params={"$select": select_list()})
         return data.get("value", [])
 
-    def create(self, custname: str, fields: dict) -> None:
-        self.client.create_company_contact(custname, fields)
+    def read_many(self, custnames: list[str]) -> dict:
+        """custname → its contacts, BATCH customers per call ($expand). A customer missing from the answer is unknown."""
+        if self.mock:
+            return {c: [] for c in custnames}
+        out = {}
+        for i in range(0, len(custnames), BATCH):
+            chunk = custnames[i:i + BATCH]
+            count("contacts_batch")
+            flt = " or ".join(f"CUSTNAME eq {self.client._quote_literal(c)}" for c in chunk)
+            data = self.client._request("GET", "CUSTOMERS", params={"$select": "CUSTNAME", "$filter": flt,
+                                                                    "$expand": f"CUSTPERSONNEL_SUBFORM($select={select_list()})"})
+            for row in (data or {}).get("value", []):
+                out[(row.get("CUSTNAME") or "").strip()] = row.get("CUSTPERSONNEL_SUBFORM") or []
+        return out
+
+    def create(self, custname: str, fields: dict) -> dict:
+        """POST the contact; returns what Priority answered (its NAME and FIRM — no read-back call needed)."""
+        if self.mock:
+            self.client.create_company_contact(custname, fields)
+            return {}
+        count("contact_create")
+        # no retries: on a timeout the contact may have been created, a retry would duplicate it
+        return self.client._request("POST", f"CUSTOMERS({self.client._quote_literal(custname)})/CUSTPERSONNEL_SUBFORM",
+                                    body=fields, retries=1) or {}
 
     def update(self, custname: str, key: dict, fields: dict) -> None:
+        if not self.mock:
+            count("contact_update")
         self.client.update_company_contact(custname, key, fields)
 
     def delete(self, custname: str, key: dict) -> None:
         if self.mock:
             log.info("[MOCK] DELETE contact %s %s", custname, key)
             return
+        count("contact_delete")
         self.client._request("DELETE", self.client._contact_key(custname, key), retries=1)
 
     # ---------- customers (company data, services/priority_sync/customers.py) ----------
@@ -61,12 +125,14 @@ class Port:
             return []
         sel = ",".join(dict.fromkeys(["CUSTNAME", "CUSTDES", "STATDES", "INACTIVEFLAG", *columns]))
         if not custnames:
+            count("customers_all")
             data = self.client._request("GET", "CUSTOMERS", params={"$select": sel})
             return data.get("value", [])
         out = []
         for i in range(0, len(custnames), 40):
             chunk = custnames[i:i + 40]
             flt = " or ".join(f"CUSTNAME eq {self.client._quote_literal(c)}" for c in chunk)
+            count("customers_some")
             out += (self.client._request("GET", "CUSTOMERS", params={"$select": sel, "$filter": flt}) or {}).get("value", [])
         return out
 
@@ -74,6 +140,7 @@ class Port:
         if self.mock:
             log.info("[MOCK] PATCH CUSTOMERS('%s') fields: %s", custname, sorted(fields))
             return
+        count("customer_update")
         self.client._request("PATCH", f"CUSTOMERS({self.client._quote_literal(custname)})", body=fields)
 
     def done(self) -> None:

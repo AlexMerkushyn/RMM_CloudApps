@@ -196,7 +196,8 @@ def _match(employees, contacts):
 
 
 async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigger: str, user_name: str,
-              dry_run: bool = False) -> PrioritySyncRun:
+              dry_run: bool = False, contacts: Optional[list] = None) -> PrioritySyncRun:
+    """`contacts`: read beforehand for many companies at once (Port.read_many — fewer paid calls)."""
     company_id, custname = company.id, ph.custname_of(company.portfolio_data)   # read before a rollback expires them
     rec = PrioritySyncRun(company_id=company_id, trigger=trigger, dry_run=dry_run, user_name=user_name, status="running")
     db.add(rec)
@@ -207,9 +208,12 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
         if not custname:
             raise SyncError("לחברה לא הוגדר מספר לקוח ב-Priority — מלאו אותו בדף הבית (מידע כללי ← «מספר לקוח ב-Priority»)")
         try:
-            if not await run_in_threadpool(port.customer, custname):
+            from app.models.priority_sync import PriorityCustomer
+            known = await db.get(PriorityCustomer, custname)        # our copy of the customers: no call when it is there
+            if known is None and contacts is None and not await run_in_threadpool(port.customer, custname):
                 raise SyncError(f"הלקוח {custname} לא נמצא ב-Priority — בדקו את המספר בדף הבית")
-            contacts = await run_in_threadpool(port.read, custname)
+            if contacts is None:
+                contacts = await run_in_threadpool(port.read, custname)
         except PriorityError as e:
             raise SyncError(f"Priority: {e}")
 
@@ -265,8 +269,13 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                         row["push"] = {k: ["", v] for k, v in fields.items()}
                         if not dry_run:
                             try:
-                                await run_in_threadpool(port.create, custname, fields)
-                                created.append((e, fields))
+                                answer = await run_in_threadpool(port.create, custname, fields) or {}
+                                if answer.get("NAME"):          # Priority answers with the new contact: its key, no read-back
+                                    e.priority_key = {"custname": custname, "NAME": str(answer["NAME"]).strip(), "FIRM": str(answer.get("FIRM") or "").strip()}
+                                    e.priority_fields = {**(e.priority_fields or {}), SNAP: {**{col: canon(col, answer.get(col, fields.get(col))) for col in cols}, STATUS: ""}}
+                                    e.priority_synced_at = now
+                                else:
+                                    created.append((e, fields))
                                 counts["created_priority"] += 1
                             except PriorityError as err:
                                 row["action"], row["error"] = "error", str(err)[:300]

@@ -32,6 +32,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('settings: every Priority contact column is listed', cols === 47, String(cols));
         check('settings: the portal password column is not offered', (await page.getByTestId('ps-columns').getByText('EPIL_SITEPASS').count()) === 0);
         check('settings: delay and mail options', (await page.getByLabel('ימי המתנה עד המחיקה').inputValue()) !== '');
+        await page.getByTestId('ps-usage').waitFor({ timeout: 20000 });
+        check('settings: Priority calls per day and the customers copy', true);
         await shot('settings');
         await page.getByRole('tab', { name: 'חברות' }).click();
         await page.getByTestId('ps-companies').waitFor({ timeout: 20000 });
@@ -68,8 +70,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         const checkBtn = page.getByTestId('pc-check');
         if (await checkBtn.isEnabled()) {
             await checkBtn.click();
-            await page.getByTestId('pc-result').waitFor({ timeout: 90000 });
-            check('wizard: «בדיקה» shows the changes (nothing written)', true);
+            await page.getByTestId('pc-progress').getByText('הבדיקה הסתיימה').waitFor({ timeout: 120000 });
+            check('wizard: «בדיקה» runs by batches with progress and a summary (nothing written)', (await page.getByTestId('pc-progress').getByText(/שגיאות: /).count()) === 1);
             await shot('wizard-check');
         }
         check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));

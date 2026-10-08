@@ -84,3 +84,17 @@ class PriorityCustomerLink(Base):
     last_sync_at = Column(DateTime(timezone=True), nullable=True)
     last_status = Column(String(20), nullable=True)
     last_error = Column(Text, nullable=True)
+
+
+class PriorityCustomer(Base):
+    """Our copy of the Priority customers (one GET of every customer per refresh — the API is paid per call): the picker,
+    the import wizard and the company data sync read it instead of Priority (services/priority_sync/customers.py)."""
+    __tablename__ = "priority_customers"
+
+    custname = Column(String(40), primary_key=True)
+    custdes = Column(String(255), nullable=False, default="")
+    statdes = Column(String(60), nullable=True)
+    inactive = Column(Boolean, nullable=False, default=False)
+    mcustname = Column(String(40), nullable=True, index=True)     # «לקוח מרכז» — the parent customer in Priority
+    data = Column(JSONB, nullable=False, default=dict)            # the columns read (mapping + basics)
+    fetched_at = Column(DateTime(timezone=True), nullable=False)

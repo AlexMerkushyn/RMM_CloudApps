@@ -216,20 +216,67 @@ def set_custname(page: dict, custname: Optional[str]) -> dict:
     return page
 
 
-# ---------- the list of customers (cached for the wizard and the picker) ----------
+# ---------- our copy of the customers (priority_customers): the API is paid per call ----------
 
-_cache: dict = {"at": 0.0, "rows": []}
-CACHE_SECONDS = 600
+BASICS = ["CUSTNAME", "CUSTDES", "STATDES", "INACTIVEFLAG", "MCUSTNAME", "PCUSTNAME"]
 
 
-async def customer_list(port, force: bool = False) -> list:
-    if force or not _cache["rows"] or time.time() - _cache["at"] > CACHE_SECONDS:
-        rows = await run_in_threadpool(port.customers, [])
-        _cache["rows"] = [{"custname": (r.get("CUSTNAME") or "").strip(), "custdes": (r.get("CUSTDES") or "").strip(),
-                           "status": (r.get("STATDES") or "").strip(), "inactive": (r.get("INACTIVEFLAG") or "") == "Y"}
-                          for r in rows if (r.get("CUSTNAME") or "").strip()]
-        _cache["at"] = time.time()
-    return _cache["rows"]
+async def refresh(db: AsyncSession, port, opts: dict) -> int:
+    """ONE call: every customer with the basics and the mapped columns → priority_customers (replaced)."""
+    from sqlalchemy import delete
+    from sqlalchemy.dialects.postgresql import insert
+    from app.models.priority_sync import PriorityCustomer
+    cols = list(dict.fromkeys(BASICS + _columns(opts)))
+    rows = await run_in_threadpool(port.customers, cols)
+    now = datetime.now(timezone.utc)
+    vals, seen = [], set()
+    for r in rows:
+        cn = (r.get("CUSTNAME") or "").strip()
+        if not cn or cn in seen:
+            continue
+        seen.add(cn)
+        vals.append({"custname": cn, "custdes": (r.get("CUSTDES") or "").strip()[:255], "statdes": (r.get("STATDES") or "").strip()[:60] or None,
+                     "inactive": (r.get("INACTIVEFLAG") or "") == "Y", "mcustname": (r.get("MCUSTNAME") or "").strip() or None,
+                     "data": {k: v for k, v in r.items() if k in cols}, "fetched_at": now})
+    if not vals and not getattr(port, "mock", False):
+        return 0                                   # an empty answer never wipes the copy
+    for i in range(0, len(vals), 500):
+        stmt = insert(PriorityCustomer).values(vals[i:i + 500])
+        await db.execute(stmt.on_conflict_do_update(index_elements=["custname"], set_={
+            c: getattr(stmt.excluded, c) for c in ("custdes", "statdes", "inactive", "mcustname", "data", "fetched_at")}))
+    await db.execute(delete(PriorityCustomer).where(PriorityCustomer.custname.not_in(seen or {""})))
+    await db.commit()
+    return len(vals)
+
+
+async def copy_age(db: AsyncSession) -> Optional[datetime]:
+    from sqlalchemy import func
+    from app.models.priority_sync import PriorityCustomer
+    return (await db.execute(select(func.min(PriorityCustomer.fetched_at)))).scalar()
+
+
+async def ensure_fresh(db: AsyncSession, port, opts: dict, force: bool = False) -> Optional[datetime]:
+    """Refresh our copy when asked, when it is empty, or older than customers.cache_hours (default 24)."""
+    at = await copy_age(db)
+    if force or at is None or (datetime.now(timezone.utc) - at).total_seconds() > opts["customers"]["cache_hours"] * 3600:
+        await refresh(db, port, opts)
+        at = await copy_age(db)
+    return at
+
+
+async def customer_list(db: AsyncSession) -> list:
+    from app.models.priority_sync import PriorityCustomer
+    return [{"custname": c.custname, "custdes": c.custdes, "status": c.statdes or "", "inactive": c.inactive, "mcustname": c.mcustname}
+            for c in (await db.execute(select(PriorityCustomer).order_by(PriorityCustomer.custname))).scalars().all()]
+
+
+async def local_records(db: AsyncSession, custnames: list) -> dict:
+    """custname → the customer's columns from our copy (instead of a GET)."""
+    from app.models.priority_sync import PriorityCustomer
+    if not custnames:
+        return {}
+    rows = (await db.execute(select(PriorityCustomer).where(PriorityCustomer.custname.in_(custnames)))).scalars().all()
+    return {r.custname: {**(r.data or {}), "CUSTNAME": r.custname} for r in rows}
 
 
 _NOISE = re.compile(r"\b(בע\"?מ|בעמ|ltd|inc|llc|limited|co)\b|[\"'׳״.,()\-_/\\]", re.I)
@@ -239,8 +286,9 @@ def norm_name(s: str) -> str:
     return re.sub(r"\s+", " ", _NOISE.sub(" ", (s or "").lower())).strip()
 
 
-async def match(db: AsyncSession, port, include_inactive: bool, force: bool = False) -> dict:
-    customers = await customer_list(port, force)
+async def match(db: AsyncSession, port, opts: dict, include_inactive: bool, force: bool = False) -> dict:
+    at = await ensure_fresh(db, port, opts, force)
+    customers = await customer_list(db)
     companies = (await db.execute(select(Company).order_by(Company.name))).scalars().all()
     by_cust = {}
     for c in companies:
@@ -257,7 +305,8 @@ async def match(db: AsyncSession, port, include_inactive: bool, force: bool = Fa
     for cu in customers:
         if cu["inactive"] and not include_inactive and cu["custname"] not in by_cust:
             continue
-        row = {**cu, "company_id": None, "company": None, "match": "none", "score": 0}
+        row = {**cu, "company_id": None, "company": None, "match": "none", "score": 0, "parent_custname": None,
+               "parent_custdes": None, "parent_company_id": None, "parent_company": None, "name_differs": False}
         c = by_cust.get(cu["custname"])
         if c is not None:
             row.update(company_id=str(c.id), company=c.name, match="linked", score=100)
@@ -269,6 +318,9 @@ async def match(db: AsyncSession, port, include_inactive: bool, force: bool = Fa
                 row.update(company_id=str(c.id), company=c.name, match="name", score=100)
         rows.append(row)
     # similar names for what is left (a suggestion — a person confirms)
+    for row in rows:
+        if row["company"] is not None:
+            row["name_differs"] = row["company"].strip() != row["custdes"].strip() and bool(row["custdes"])
     left = [c for c in free if c.id not in used]
     names = {norm_name(c.name): c for c in left if norm_name(c.name)}
     for row in rows:
@@ -287,8 +339,19 @@ async def match(db: AsyncSession, port, include_inactive: bool, force: bool = Fa
         if len(cands) == 1:
             k, c = cands[0]
             row.update(company_id=str(c.id), company=c.name, match="similar", score=60 + int(30 * len(k) / max(len(n), 1)))
+    for row in rows:
+        if row["company"] is not None:
+            row["name_differs"] = row["company"].strip() != row["custdes"].strip() and bool(row["custdes"])
+    # the parent from Priority's hierarchy («לקוח מרכז», MCUSTNAME): a suggestion for «חברת אם»
+    names = {c["custname"]: c["custdes"] for c in customers}
+    for row in rows:
+        m = row.get("mcustname")
+        if m and m != row["custname"]:
+            p = by_cust.get(m)
+            row.update(parent_custname=m, parent_custdes=names.get(m, ""),
+                       parent_company_id=str(p.id) if p else None, parent_company=p.name if p else None)
     taken = {r["company_id"] for r in rows if r["company_id"]}
-    return {"customers": rows, "loaded_at": datetime.fromtimestamp(_cache["at"], timezone.utc).isoformat(),
+    return {"customers": rows, "loaded_at": at.isoformat() if at else None,
             "companies": [{"company_id": str(c.id), "name": c.name, "custname": ph.custname_of(c.portfolio_data) or None,
                            "matched": str(c.id) in taken} for c in companies]}
 
@@ -386,10 +449,10 @@ async def sync_all(db: AsyncSession, port, opts: dict, trigger: str, user_name: 
     if not companies:
         return []
     try:
-        recs = await run_in_threadpool(port.customers, _columns(opts), [ph.custname_of(c.portfolio_data) for c in companies])
+        await refresh(db, port, opts)            # ONE call for every customer (also keeps our copy fresh)
     except PriorityError as e:
         return [{"company_id": None, "name": "Priority", "action": "error", "error": str(e)[:300], "push": {}, "pull": {}, "warnings": []}]
-    by = {(r.get("CUSTNAME") or "").strip(): r for r in recs}
+    by = await local_records(db, [ph.custname_of(c.portfolio_data) for c in companies])
     template = await _template(db)
     out = []
     for c in companies:
@@ -408,7 +471,15 @@ async def sync_all(db: AsyncSession, port, opts: dict, trigger: str, user_name: 
 async def apply(db: AsyncSession, port, opts: dict, rows: list, first: str, user_name: str, dry_run: bool) -> list:
     """The wizard's decisions: link (set the number on the company's page) or create a company, then the first sync."""
     from app.routers.companies import unique_slug
-    customers = {c["custname"]: c for c in await customer_list(port)}
+    want_names = [(r.get("custname") or "").strip().upper() for r in rows if r.get("action") in ("link", "create")]
+    recs = await local_records(db, want_names)
+    if len(recs) < len(set(want_names)):         # something missing from our copy: refresh it once
+        try:
+            await refresh(db, port, opts)
+        except PriorityError as e:
+            return [{"custname": None, "action": "error", "error": f"Priority: {str(e)[:300]}"}]
+        recs = await local_records(db, want_names)
+    customers = {c["custname"]: c for c in await customer_list(db) if c["custname"] in recs}
     linked = {}
     for c in (await db.execute(select(Company))).scalars().all():
         cn = ph.custname_of(c.portfolio_data)
@@ -416,10 +487,6 @@ async def apply(db: AsyncSession, port, opts: dict, rows: list, first: str, user
             linked[cn] = c
     template = await _template(db)
     want = [r for r in rows if r.get("action") in ("link", "create")]
-    try:
-        recs = {(r.get("CUSTNAME") or "").strip(): r for r in await run_in_threadpool(port.customers, _columns(opts), [r["custname"] for r in want])} if want else {}
-    except PriorityError as e:
-        return [{"custname": None, "action": "error", "error": f"Priority: {str(e)[:300]}"}]
     out, taken, used_companies = [], set(), set()
     for r in want:
         cn = (r.get("custname") or "").strip().upper()
@@ -451,10 +518,14 @@ async def apply(db: AsyncSession, port, opts: dict, rows: list, first: str, user
                 company.slug = await unique_slug(db, f"{cn}-{customers[cn]['custdes']}")
                 db.add(company)
                 await db.flush()
+        if r.get("rename") and r["action"] == "link" and customers[cn]["custdes"] and company.name != customers[cn]["custdes"]:
+            res["warnings"].append(f"השם הוחלף: «{company.name}» ← «{customers[cn]['custdes']}»")
+            if not dry_run:
+                company.name = customers[cn]["custdes"][:255]
         page = page_of(company, template)
         set_custname(page, cn)
         if dry_run:
-            shadow = Company(id=company.id, name=company.name, portfolio_data=page)
+            shadow = Company(id=company.id, name=customers[cn]["custdes"] if r.get("rename") and customers[cn]["custdes"] else company.name, portfolio_data=page)
             sync = await sync_company(db, port, opts, shadow, recs.get(cn), template, first=first, dry_run=True)
         else:
             company.portfolio_data = ph.normalize(page)
@@ -465,9 +536,51 @@ async def apply(db: AsyncSession, port, opts: dict, rows: list, first: str, user
                 db.add(PrioritySyncRun(company_id=company.id, custname=cn, trigger="company_import", user_name=user_name, status="ok",
                                        counts={"pushed": int(bool(sync["push"])), "pulled": int(bool(sync["pull"]))}, rows=[sync],
                                        finished_at=datetime.now(timezone.utc)))
-        res.update(company_id=str(company.id) if company.id else None, name=company.name, push=sync["push"], pull=sync["pull"], warnings=sync["warnings"],
+        res.update(company_id=str(company.id) if company.id else None, name=company.name, push=sync["push"], pull=sync["pull"], warnings=res["warnings"] + sync["warnings"],
                    error=sync.get("error"))
         out.append(res)
     if not dry_run:
         await db.commit()
+    return out
+
+
+async def set_parents(db: AsyncSession, rows: list) -> list:
+    """«חברת אם» after an import: rows [{custname, parent_company_id | parent_custname}] — the company of the customer and its parent
+    (a portal company or the company linked to another customer); a cycle is refused like in «חברות»."""
+    from fastapi import HTTPException
+    from app.routers.companies import _check_parent
+    import uuid as _uuid
+    by_cust = {}
+    for c in (await db.execute(select(Company))).scalars().all():
+        cn = ph.custname_of(c.portfolio_data)
+        if cn:
+            by_cust.setdefault(cn, c)
+    out = []
+    for r in rows:
+        cn = (r.get("custname") or "").strip().upper()
+        res = {"custname": cn, "action": "parent", "push": {}, "pull": {}, "warnings": []}
+        child = by_cust.get(cn)
+        parent = None
+        if r.get("parent_company_id"):
+            try:
+                parent = await db.get(Company, _uuid.UUID(str(r["parent_company_id"])))
+            except ValueError:
+                parent = None
+        elif r.get("parent_custname"):
+            parent = by_cust.get(str(r["parent_custname"]).strip().upper())
+        if child is None or parent is None:
+            res.update(action="error", error="החברה או חברת האם לא נמצאו (חברת האם צריכה להיות משויכת ללקוח שלה)")
+            out.append(res)
+            continue
+        try:
+            await _check_parent(db, child.id, parent.id)
+        except HTTPException as e:
+            res.update(action="error", error=str(e.detail))
+            out.append(res)
+            continue
+        child.parent_id = parent.id
+        await db.flush()
+        res.update(name=child.name, warnings=[f"חברת אם: {parent.name}"])
+        out.append(res)
+    await db.commit()
     return out

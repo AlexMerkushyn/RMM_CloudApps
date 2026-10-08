@@ -7,8 +7,8 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-    Alert, Autocomplete, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton,
-    InputAdornment, MenuItem, Paper, Step, StepLabel, Stepper, Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
+    Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton,
+    InputAdornment, LinearProgress, MenuItem, Paper, Step, StepLabel, Stepper, Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { DataGrid, type GridColDef } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
@@ -21,7 +21,9 @@ import type { PsApplyResult, PsCustMapping, PsCustomerColumn, PsMatch, PsMatchRo
 import { apiErrorText } from '../../utils/passwords';
 
 type Action = 'link' | 'create' | 'skip';
-interface Choice { action: Action; company_id: string | null }
+/** parent: a portal company, or the company of another Priority customer (also one created in this import) */
+interface Choice { action: Action; company_id: string | null; rename: boolean; parent_company_id: string | null; parent_custname: string | null }
+const BATCH = 20;          // customers per request — the progress moves by batches
 const SEP = '\u001f';
 const MATCH: Record<string, { label: string; color: 'success' | 'primary' | 'warning' | 'default' }> = {
     linked: { label: 'משויך', color: 'success' }, name: { label: 'אותו שם', color: 'primary' }, similar: { label: 'שם דומה — לאשר', color: 'warning' }, none: { label: 'אין התאמה', color: 'default' },
@@ -57,15 +59,21 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
     const [sections, setSections] = useState<{ title: string; fields: string[] }[]>([]);
     const [first, setFirst] = useState('fill_empty');
     const [result, setResult] = useState<{ dry: boolean; rows: PsApplyResult[] } | null>(null);
+    const [progress, setProgress] = useState<{ done: number; total: number; phase: string; finished: boolean } | null>(null);
+    const [onlyErrors, setOnlyErrors] = useState(false);
     const [changed, setChanged] = useState(false);
 
     const load = useCallback(async (force = false) => {
         setBusy(true);
         try {
-            const m = await api.psMatch(inactive, force);
+            if (force) await api.psRefreshCustomers();          // one call to Priority; the rest reads our copy
+            const m = await api.psMatch(inactive);
             setData(m);
             const c: Record<string, Choice> = {};
-            for (const r of m.customers) c[r.custname] = { action: r.match === 'linked' || r.match === 'name' ? 'link' : 'skip', company_id: r.company_id };
+            for (const r of m.customers) c[r.custname] = {
+                action: r.match === 'linked' || r.match === 'name' ? 'link' : 'skip', company_id: r.company_id, rename: false,
+                parent_company_id: r.parent_company_id, parent_custname: r.parent_company_id ? null : r.parent_custname,
+            };
             setChoice(c);
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'טעינת הלקוחות מ-Priority נכשלה'), { variant: 'error' }); }
         setBusy(false);
@@ -122,6 +130,28 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
                 onChange={(_, v) => set(p.row.custname, { company_id: v ? v.company_id : null, action: v ? 'link' : c?.action === 'link' ? 'skip' : c?.action || 'skip' })}
                 renderInput={pp => <TextField {...pp} variant="standard" placeholder="בחירת חברה…" error={!!clash} helperText={clash ? 'החברה נבחרה ליותר מלקוח אחד' : undefined} />} />;
         } },
+        { field: 'rename', headerName: 'שם', width: 150, sortable: false, renderCell: p => {
+            const c = choice[p.row.custname];
+            if (c?.action !== 'link' || !c.company_id) return null;
+            const company = companies.find(x => x.company_id === c.company_id);
+            if (!company || company.name.trim() === p.row.custdes.trim()) return <Typography variant="caption" color="text.secondary">זהה</Typography>;
+            return <Tooltip title={`בפורטל: «${company.name}» · ב-Priority: «${p.row.custdes}»`}>
+                <FormControlLabel sx={{ m: 0 }} control={<Checkbox size="small" checked={c.rename} disabled={!canWrite} onChange={e => set(p.row.custname, { rename: e.target.checked })} />}
+                    label={<Typography variant="caption">להחליף לשם מ-Priority</Typography>} />
+            </Tooltip>;
+        } },
+        { field: 'parent', headerName: 'חברת אם', flex: 1, minWidth: 210, sortable: false, renderCell: p => {
+            const c = choice[p.row.custname];
+            if (!c || c.action === 'skip') return null;
+            const fromPriority = p.row.parent_custname ? `${p.row.parent_custdes || p.row.parent_custname} (מ-Priority)` : null;
+            if (c.parent_custname && !c.parent_company_id) return <Chip size="small" color="info" variant="outlined" label={fromPriority || c.parent_custname}
+                onDelete={canWrite ? () => set(p.row.custname, { parent_custname: null }) : undefined} />;
+            const value = companies.find(x => x.company_id === c.parent_company_id) || null;
+            return <Autocomplete size="small" sx={{ width: '100%' }} options={companies.filter(x => x.company_id !== c.company_id)} value={value} disabled={!canWrite}
+                getOptionLabel={o => o.name} isOptionEqualToValue={(a, b) => a.company_id === b.company_id}
+                onChange={(_, v) => set(p.row.custname, { parent_company_id: v ? v.company_id : null, parent_custname: null })}
+                renderInput={pp => <TextField {...pp} variant="standard" placeholder={fromPriority ? `הצעה: ${fromPriority}` : 'ללא'} />} />;
+        } },
     ];
 
     // mapping
@@ -134,16 +164,47 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
         catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); return false; }
     };
 
+    // by batches, so the progress and every row's result are seen while it runs; the parents after every company exists
     const apply = async (dry: boolean) => {
         if (!dry && !window.confirm(`להחיל על ${chosen.length} לקוחות? חברות ישויכו / ייווצרו והנתונים יסונכרנו — גם ל-Priority לפי כיוון השדות.`)) return;
+        const all = chosen.map(([custname, c]) => ({ custname, action: c.action, company_id: c.company_id, rename: c.rename }));
+        const parents = dry ? [] : chosen.filter(([, c]) => c.parent_company_id || c.parent_custname)
+            .map(([custname, c]) => ({ custname, parent_company_id: c.parent_company_id, parent_custname: c.parent_company_id ? null : c.parent_custname }));
         setBusy(true);
+        setOnlyErrors(false);
+        const out: PsApplyResult[] = [];
+        setResult({ dry, rows: [] });
+        setProgress({ done: 0, total: all.length + parents.length, phase: dry ? 'בדיקה' : 'שיוך ויצירת חברות', finished: false });
         try {
-            const rows = chosen.map(([custname, c]) => ({ custname, action: c.action, company_id: c.company_id }));
-            setResult({ dry, rows: await api.psApply(rows, first, dry) });
-            if (!dry) { setChanged(true); enqueueSnackbar('הוחל', { variant: 'success' }); load(); }
-        } catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); }
-        setBusy(false);
+            for (let i = 0; i < all.length; i += BATCH) {
+                const part = all.slice(i, i + BATCH);
+                try { out.push(...await api.psApply(part, first, dry)); }
+                catch (e) { part.forEach(p => out.push({ custname: p.custname, action: 'error', push: {}, pull: {}, warnings: [], error: apiErrorText(e, 'הבקשה נכשלה') })); }
+                setResult({ dry, rows: [...out] });
+                setProgress(p => p && { ...p, done: Math.min(i + BATCH, all.length) });
+            }
+            if (parents.length) {
+                setProgress(p => p && { ...p, phase: 'חברות אם' });
+                for (let i = 0; i < parents.length; i += 100) {
+                    try { out.push(...await api.psParents(parents.slice(i, i + 100))); }
+                    catch (e) { parents.slice(i, i + 100).forEach(p => out.push({ custname: p.custname, action: 'error', push: {}, pull: {}, warnings: [], error: apiErrorText(e, 'חברת אם') })); }
+                    setResult({ dry, rows: [...out] });
+                    setProgress(p => p && { ...p, done: all.length + Math.min(i + 100, parents.length) });
+                }
+            }
+        } finally {
+            setProgress(p => p && { ...p, finished: true });
+            setBusy(false);
+        }
+        const errors = out.filter(r => r.action === 'error').length;
+        enqueueSnackbar(dry ? `בדיקה הסתיימה — ${errors ? `${errors} שגיאות` : 'בלי שגיאות'}` : `הסתיים: ${out.length - errors} בוצעו, ${errors} שגיאות`, { variant: errors ? 'warning' : 'success' });
+        if (!dry) { setChanged(true); load(); }
     };
+    const summary = useMemo(() => {
+        const r = result?.rows || [];
+        return { link: r.filter(x => x.action === 'link').length, create: r.filter(x => x.action === 'create').length,
+            parent: r.filter(x => (x.action as string) === 'parent').length, error: r.filter(x => x.action === 'error').length };
+    }, [result]);
 
     return (
         <Dialog open={open} onClose={() => onClose(changed)} maxWidth="xl" fullWidth PaperProps={{ sx: { height: '92vh' } }} data-testid="pc-wizard">
@@ -163,12 +224,15 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
                         <FormControlLabel control={<Switch checked={inactive} onChange={e => setInactive(e.target.checked)} />} label="גם לקוחות לא פעילים" />
                         <Tooltip title="טעינה מחדש מ-Priority"><IconButton onClick={() => load(true)} disabled={busy}>{busy ? <CircularProgress size={18} /> : <RefreshIcon />}</IconButton></Tooltip>
                         <Box sx={{ flex: 1 }} />
-                        {canWrite && <Button size="small" onClick={() => setChoice(c => { const n = { ...c }; (data?.customers || []).filter(r => r.match === 'similar').forEach(r => { n[r.custname] = { action: 'link', company_id: r.company_id }; }); return n; })}>לאשר את כל השמות הדומים</Button>}
-                        {canCreate && <Button size="small" onClick={() => setChoice(c => { const n = { ...c }; rows.filter(r => r.match === 'none').forEach(r => { n[r.custname] = { action: 'create', company_id: null }; }); return n; })}>חברה חדשה לכל המוצגים בלי התאמה</Button>}
+                        {canWrite && <Button size="small" onClick={() => setChoice(c => { const n = { ...c }; (data?.customers || []).filter(r => r.match === 'similar').forEach(r => { n[r.custname] = { ...n[r.custname], action: 'link', company_id: r.company_id }; }); return n; })}>לאשר את כל השמות הדומים</Button>}
+                        {canCreate && <Button size="small" onClick={() => setChoice(c => { const n = { ...c }; rows.filter(r => r.match === 'none').forEach(r => { n[r.custname] = { ...n[r.custname], action: 'create', company_id: null }; }); return n; })}>חברה חדשה לכל המוצגים בלי התאמה</Button>}
+                        {canWrite && <Button size="small" onClick={() => setChoice(c => { const n = { ...c }; Object.keys(n).forEach(k => { if (n[k].action === 'link') n[k] = { ...n[k], rename: true }; }); return n; })}>שם מ-Priority לכל השיוכים</Button>}
+                        {canWrite && <Button size="small" onClick={() => setChoice(c => { const n = { ...c }; (data?.customers || []).filter(r => r.parent_custname).forEach(r => { n[r.custname] = { ...n[r.custname], parent_company_id: r.parent_company_id, parent_custname: r.parent_company_id ? null : r.parent_custname }; }); return n; })}>חברות אם לפי Priority</Button>}
                     </Box>
                     {data && <Typography variant="caption" color="text.secondary">
+                        עותק הלקוחות מ-Priority: {data.loaded_at ? new Date(data.loaded_at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—'} (רענון — כפתור הרענון; כל השאר נקרא מהעותק בלי קריאות ל-Priority) ·{' '}
                         {data.customers.length} לקוחות · {data.customers.filter(r => r.match === 'linked').length} משויכים · {data.customers.filter(r => r.match === 'name').length} באותו שם ·
-                        {' '}{data.customers.filter(r => r.match === 'similar').length} בשם דומה · נבחרו לפעולה: {chosen.length} · נטען מ-Priority {new Date(data.loaded_at).toLocaleTimeString('he-IL')}
+                        {' '}{data.customers.filter(r => r.match === 'similar').length} בשם דומה · נבחרו לפעולה: {chosen.length}
                     </Typography>}
                     {dup && <Alert severity="warning" sx={{ py: 0 }}>אותה חברה נבחרה ליותר מלקוח אחד — רק השיוך הראשון יבוצע.</Alert>}
                     <Box sx={{ flex: 1, minHeight: 300 }}>
@@ -246,14 +310,31 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
                         {canWrite && <Button variant="contained" disabled={busy || !chosen.length} onClick={() => apply(false)} data-testid="pc-apply">החלה</Button>}
                         {busy && <CircularProgress size={20} />}
                     </Paper>
+                    {progress && <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }} data-testid="pc-progress">
+                        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 1, flexWrap: 'wrap' }}>
+                            <Typography variant="body2" fontWeight={700} sx={{ flex: 1 }}>
+                                {progress.finished ? (result?.dry ? 'הבדיקה הסתיימה' : 'הייבוא הסתיים') : `${progress.phase}…`} {progress.done} מתוך {progress.total}
+                            </Typography>
+                            <Chip size="small" color="primary" label={`שויכו: ${summary.link}`} />
+                            <Chip size="small" color="secondary" label={`חברות חדשות: ${summary.create}`} />
+                            {!!summary.parent && <Chip size="small" color="info" label={`חברות אם: ${summary.parent}`} />}
+                            <Chip size="small" color={summary.error ? 'error' : 'success'} label={`שגיאות: ${summary.error}`} />
+                            {!!summary.error && <FormControlLabel control={<Checkbox size="small" checked={onlyErrors} onChange={e => setOnlyErrors(e.target.checked)} />} label="רק שגיאות" />}
+                        </Box>
+                        <LinearProgress variant="determinate" value={progress.total ? (progress.done / progress.total) * 100 : 100} color={summary.error ? 'warning' : 'primary'} />
+                        {progress.finished && <Alert severity={summary.error ? 'warning' : 'success'} sx={{ mt: 1 }}>
+                            {result?.dry ? 'לא בוצע שינוי. ' : ''}{summary.link + summary.create} לקוחות {result?.dry ? 'יטופלו' : 'טופלו'} בהצלחה{summary.error ? `, ${summary.error} עם שגיאה — ראו בטבלה (סמנו «רק שגיאות»)` : ' — בלי שגיאות'}.
+                        </Alert>}
+                    </Paper>}
                     {result && <Box sx={{ overflow: 'auto', flex: 1 }}>
                         {result.dry && <Chip color="info" size="small" label="בדיקה — לא בוצע שינוי" sx={{ mb: 1 }} />}
                         <Table size="small" stickyHeader data-testid="pc-result">
                             <TableHead><TableRow><TableCell>לקוח</TableCell><TableCell>חברה</TableCell><TableCell>פעולה</TableCell><TableCell>שינויים</TableCell></TableRow></TableHead>
-                            <TableBody>{result.rows.map((r, i) => (
+                            <TableBody>{result.rows.filter(r => !onlyErrors || r.action === 'error').map((r, i) => (
                                 <TableRow key={i}>
                                     <TableCell dir="ltr">{r.custname}</TableCell><TableCell>{r.name}</TableCell>
-                                    <TableCell><Chip size="small" color={r.action === 'error' ? 'error' : r.action === 'create' ? 'secondary' : 'primary'} label={r.action === 'error' ? 'שגיאה' : r.action === 'create' ? 'חברה חדשה' : 'שיוך'} /></TableCell>
+                                    <TableCell><Chip size="small" color={r.action === 'error' ? 'error' : r.action === 'create' ? 'secondary' : (r.action as string) === 'parent' ? 'info' : 'primary'}
+                                        label={r.action === 'error' ? 'שגיאה' : r.action === 'create' ? 'חברה חדשה' : (r.action as string) === 'parent' ? 'חברת אם' : 'שיוך'} /></TableCell>
                                     <TableCell>{r.error ? <Typography variant="body2" color="error">{r.error}</Typography> : <Changes r={r} cols={colLabel} />}</TableCell>
                                 </TableRow>
                             ))}</TableBody>
