@@ -14,7 +14,7 @@ import {
 } from '@mui/material';
 import {
     Add as AddIcon, Dashboard as TemplateIcon, DeleteOutline as DeleteIcon, Edit as EditIcon, Email as MailIcon,
-    FolderShared as PortfolioIcon, Search as SearchIcon, UploadFile as UploadIcon, ViewList as FormIcon,
+    FolderShared as PortfolioIcon, Search as SearchIcon, SyncAlt as SyncIcon, UploadFile as UploadIcon, ViewList as FormIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api, type Company, type CompanyUsage } from '../../api/client';
@@ -23,6 +23,7 @@ import { checkPermission } from '../PermissionGuard';
 import { apiErrorText } from '../../utils/passwords';
 import { CompanyImportDialog } from './CompanyImportDialog';
 import { HomeTemplateDialog } from './HomeTemplateDialog';
+import { PriorityCustomersWizard } from './PriorityCustomersWizard';
 
 const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/;
 const slugify = (s: string) => s.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50);
@@ -183,6 +184,8 @@ export const CompaniesSection: React.FC = () => {
     const [edit, setEdit] = useState<{ open: boolean; company: Company | null }>({ open: false, company: null });
     const [toDelete, setToDelete] = useState<Company | null>(null);
     const [importOpen, setImportOpen] = useState(false);
+    const [priorityOpen, setPriorityOpen] = useState(false);
+    const canPriority = checkPermission(user, 'priority_sync.customers', 'read');
     const [templateOpen, setTemplateOpen] = useState(false);
 
     const load = useCallback(async () => {
@@ -254,6 +257,7 @@ export const CompaniesSection: React.FC = () => {
                 )}
                 <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>{rows.length} מתוך {companies.length}</Typography>
                 {canWrite && <Button variant="outlined" startIcon={<TemplateIcon />} onClick={() => setTemplateOpen(true)} data-testid="home-template">תבניות דף הבית</Button>}
+                {canPriority && <Button variant="outlined" startIcon={<SyncIcon />} onClick={() => setPriorityOpen(true)} data-testid="companies-priority">ייבוא וסנכרון מ-Priority</Button>}
                 {canWrite && <Button variant="outlined" startIcon={<UploadIcon />} onClick={() => setImportOpen(true)}>ייבוא מאקסל</Button>}
                 {canWrite && <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEdit({ open: true, company: null })} data-testid="company-add">חברה חדשה</Button>}
             </Box>
@@ -267,6 +271,7 @@ export const CompaniesSection: React.FC = () => {
             <DeleteDialog company={toDelete} onClose={() => setToDelete(null)} onDeleted={load} />
             <CompanyImportDialog open={importOpen} onClose={() => setImportOpen(false)} onDone={load} />
             <HomeTemplateDialog open={templateOpen} onClose={() => setTemplateOpen(false)} />
+            {priorityOpen && <PriorityCustomersWizard open onClose={changed => { setPriorityOpen(false); if (changed) load(); }} />}
         </Box>
     );
 };

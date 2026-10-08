@@ -65,11 +65,9 @@ async def _tick():
         if done:
             await deletions.notify_done(db, done, opts)
             out.append(f"deleted {len(done)}")
-        if not opts["enabled"]:
-            return "; ".join(out) or "off"
-        companies = await due_companies(db, opts)
-        if not companies:
-            return "; ".join(out) or "not due"
+        companies = await due_companies(db, opts) if opts["enabled"] else []
+        if not companies and not opts["customers"]["enabled"]:
+            return "; ".join(out) or ("off" if not opts["enabled"] else "not due")
         try:
             port = await port_for(db)
         except SyncError as e:
@@ -77,7 +75,12 @@ async def _tick():
         for c in companies:
             rec = await engine.run(db, c, port, opts, "schedule", "מערכת")
             out.append(f"{c.name}: {rec.status}")
-    return "; ".join(out)
+        if opts["customers"]["enabled"]:            # company data ↔ the Priority customers (customers.py)
+            from app.services.priority_sync import customers
+            res = await customers.sync_all(db, port, opts, "schedule", "מערכת", only_due=True)
+            if res:
+                out.append(f"companies: {sum(r['action'] == 'update' for r in res)} updated, {sum(r['action'] == 'error' for r in res)} errors")
+    return "; ".join(out) or "not due"
 
 
 async def _run_one(company_id: str, user_name: str):
@@ -98,6 +101,30 @@ async def _run_one(company_id: str, user_name: str):
             return str(e)
         rec = await engine.run(db, company, port, opts, "manual", user_name)
         return rec.status
+
+
+async def _customers(company_ids, user_name: str):
+    from app.db.session import AsyncSessionLocal
+    from app.services.priority_sync import customers
+    from app.services.priority_sync.port import SyncError, port_for
+    from app.services.priority_sync.settings import load
+    async with AsyncSessionLocal() as db:
+        _row, opts = await load(db)
+        try:
+            port = await port_for(db)
+        except SyncError as e:
+            return str(e)
+        res = await customers.sync_all(db, port, opts, "manual", user_name, company_ids=company_ids)
+        return f"{sum(r['action'] == 'update' for r in res)} updated, {sum(r['action'] == 'error' for r in res)} errors"
+
+
+@celery_app.task(name="priority_customers_sync", bind=True, max_retries=30)
+def priority_customers_sync(self, company_ids, user_name: str):
+    """«סנכרון נתוני חברות» — the given companies (None = every linked one)."""
+    res = _locked(lambda: run_async(_customers(company_ids, user_name)), wait_note="__busy__")
+    if res == "__busy__":
+        raise self.retry(countdown=20)
+    return res
 
 
 @celery_app.task(name="priority_sync_tick")

@@ -70,3 +70,17 @@ class PrioritySyncDeletion(Base):
     cancelled_at = Column(DateTime(timezone=True), nullable=True)
     done_at = Column(DateTime(timezone=True), nullable=True)
     result = Column(Text, nullable=True)
+
+
+class PriorityCustomerLink(Base):
+    """A portal company ↔ its customer in Priority (company data sync, services/priority_sync/customers.py). The customer
+    number itself lives on the company's «דף הבית» (portfolio_home.custname_of); here: the values both sides had after the
+    last run (per column) — reset when the number changes."""
+    __tablename__ = "priority_customer_links"
+
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), primary_key=True)
+    custname = Column(String(40), nullable=False)
+    snapshot = Column(JSONB, nullable=False, default=dict)
+    last_sync_at = Column(DateTime(timezone=True), nullable=True)
+    last_status = Column(String(20), nullable=True)
+    last_error = Column(Text, nullable=True)

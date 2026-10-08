@@ -10,6 +10,12 @@ POST    /priority-sync/company/{id}/run            «סנכרון עכשיו» (
 GET     /priority-sync/runs, /runs/{id}            the log                                         priority_sync.run read
 GET     /priority-sync/deletions                   waiting / done / cancelled deletions            cancel, run read or employees read
 POST    /priority-sync/deletions/{id}/cancel       bring a waiting employee back                    priority_sync.cancel (Creator always)
+Companies ↔ Priority customers (services/priority_sync/customers.py):
+GET     /priority-sync/customers?q=                the Priority customers (picker, cached 10 min)  run or customers read
+PUT     /priority-sync/companies/{id}/custname     the company's customer number («דף הבית»)      run or customers write
+GET     /priority-sync/customers/match             every customer ↔ portal company (wizard)        customers read
+POST    /priority-sync/customers/apply             link / create + first sync (dry_run = preview)  customers write (+ companies write to create)
+POST    /priority-sync/customers/sync              the company data sync (dry_run synchronous)     customers read / write
 """
 from typing import Optional
 from uuid import UUID
@@ -73,7 +79,10 @@ def _run_out(r: PrioritySyncRun, rows: bool = False) -> dict:
 @router.get("/settings")
 async def get_settings(db: AsyncSession = Depends(get_db), _u: User = Depends(settings_read)):
     row, opts = await load(db)
+    from app.services.priority_sync.customer_columns import CUSTOMER_COLUMNS
     return {"options": opts, "updated_by": row.updated_by, "updated_at": _iso(row.updated_at), "directions": DIRECTIONS, "never": NEVER,
+            "customer_columns": [{"column": c, "label": m[0], "type": m[1], "max_length": m[2], "writable": m[3]}
+                                 for c, m in CUSTOMER_COLUMNS.items() if c != "CUSTNAME"],
             "columns": [{"column": c, "label": m[0], "type": m[1], "max_length": m[2], "writable": m[3], "builtin": m[4]} for c, m in COLUMNS.items()]}
 
 
@@ -233,3 +242,122 @@ async def cancel(did: UUID, request: Request, db: AsyncSession = Depends(get_db)
     await log_audit_event(user_id=user.id, user_name=user.username, action="PRIORITY_SYNC_DELETE_CANCEL", module="priority_sync",
                           ip_address=client_ip(request), details={"employee": d.name, "company_id": str(d.company_id)})
     return _del_out(d)
+
+
+# ---------- companies ↔ Priority customers ----------
+
+from app.services.priority_sync import customers as cust  # noqa: E402
+
+cust_read = check_permission("priority_sync.customers", "read")
+cust_write = check_permission("priority_sync.customers", "write")
+pick_read = check_any_permission(["priority_sync.run", "priority_sync.customers"], "read")
+pick_write = check_any_permission(["priority_sync.run", "priority_sync.customers"], "write")
+
+
+async def _port(db: AsyncSession):
+    try:
+        return await port_for(db)
+    except SyncError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.get("/customers")
+async def customer_search(q: str = Query("", max_length=60), limit: int = Query(30, ge=1, le=200), force: bool = False,
+                          db: AsyncSession = Depends(get_db), _u: User = Depends(pick_read)):
+    from app.services.mail2priority.priority_client import PriorityError
+    try:
+        rows = await cust.customer_list(await _port(db), force)
+    except PriorityError as e:
+        raise HTTPException(status_code=502, detail=f"Priority: {e}")
+    t = q.strip().lower()
+    hits = [r for r in rows if not t or t in r["custname"].lower() or t in r["custdes"].lower()]
+    hits.sort(key=lambda r: (r["inactive"], not r["custname"].lower().startswith(t), r["custdes"]))
+    return {"total": len(rows), "items": hits[:limit]}
+
+
+class CustnameIn(BaseModel):
+    custname: Optional[str] = None
+
+
+@router.put("/companies/{cid}/custname")
+async def set_custname(cid: UUID, body: CustnameIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(pick_write)):
+    from sqlalchemy.orm.attributes import flag_modified
+    company = await _company(db, cid)
+    value = (body.custname or "").strip().upper()
+    if value:
+        known = {r["custname"] for r in await cust.customer_list(await _port(db))}
+        if value not in known:
+            raise HTTPException(status_code=422, detail=f"הלקוח {value} לא קיים ב-Priority")
+        other = next((c for c in (await db.execute(select(Company).where(Company.id != cid))).scalars().all()
+                      if ph.custname_of(c.portfolio_data) == value), None)
+        if other:
+            raise HTTPException(status_code=409, detail=f"הלקוח {value} כבר משויך לחברה «{other.name}»")
+    template = await cust._template(db)
+    page = cust.set_custname(cust.page_of(company, template), value or None)
+    company.portfolio_data = ph.normalize(page)
+    flag_modified(company, "portfolio_data")
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PRIORITY_CUSTNAME", module="priority_sync",
+                          ip_address=client_ip(request), details={"company": company.name, "custname": value or None})
+    return {"custname": ph.custname_of(company.portfolio_data) or None}
+
+
+@router.get("/customers/match")
+async def customers_match(include_inactive: Optional[bool] = None, force: bool = False, db: AsyncSession = Depends(get_db),
+                          _u: User = Depends(cust_read)):
+    from app.services.mail2priority.priority_client import PriorityError
+    _row, opts = await load(db)
+    inc = opts["customers"]["include_inactive"] if include_inactive is None else include_inactive
+    try:
+        return await cust.match(db, await _port(db), inc, force)
+    except PriorityError as e:
+        raise HTTPException(status_code=502, detail=f"Priority: {e}")
+
+
+class ApplyRow(BaseModel):
+    custname: str
+    action: str                        # link | create | skip
+    company_id: Optional[str] = None
+
+
+class ApplyIn(BaseModel):
+    rows: list[ApplyRow]
+    first: str = "fill_empty"          # fill_empty | priority | portal
+    dry_run: bool = True
+
+
+@router.post("/customers/apply")
+async def customers_apply(body: ApplyIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(cust_write)):
+    if body.first not in ("fill_empty", "priority", "portal"):
+        raise HTTPException(status_code=422, detail="מצב סנכרון ראשון לא תקין")
+    if len(body.rows) > 3000:
+        raise HTTPException(status_code=422, detail="יותר מדי שורות")
+    if any(r.action == "create" for r in body.rows) and not user_can(user, "companies", "write"):
+        raise HTTPException(status_code=403, detail="יצירת חברות דורשת הרשאת עריכה ב«חברות»")
+    _row, opts = await load(db)
+    res = await cust.apply(db, await _port(db), opts, [r.model_dump() for r in body.rows], body.first, user.username, body.dry_run)
+    if not body.dry_run:
+        await log_audit_event(user_id=user.id, user_name=user.username, action="PRIORITY_CUSTOMERS_APPLY", module="priority_sync",
+                              ip_address=client_ip(request), details={"linked": sum(r["action"] == "link" for r in res),
+                                                                      "created": sum(r["action"] == "create" for r in res),
+                                                                      "errors": sum(r["action"] == "error" for r in res)})
+    return res
+
+
+class CustSyncIn(BaseModel):
+    company_ids: Optional[list[str]] = None
+    dry_run: bool = True
+
+
+@router.post("/customers/sync")
+async def customers_sync(body: CustSyncIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(cust_read)):
+    _row, opts = await load(db)
+    if body.dry_run:
+        return await cust.sync_all(db, await _port(db), opts, "check", user.username, company_ids=body.company_ids, dry_run=True)
+    if not user_can(user, "priority_sync.customers", "write"):
+        raise HTTPException(status_code=403, detail="אין הרשאה")
+    from app.tasks.priority_sync_tasks import priority_customers_sync
+    priority_customers_sync.delay(body.company_ids, user.username)
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PRIORITY_CUSTOMERS_SYNC", module="priority_sync",
+                          ip_address=client_ip(request), details={"companies": len(body.company_ids) if body.company_ids else "all"})
+    return {"queued": True}

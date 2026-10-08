@@ -36,6 +36,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByRole('tab', { name: 'חברות' }).click();
         await page.getByTestId('ps-companies').waitFor({ timeout: 20000 });
         check('companies: the list with Priority customer numbers', (await page.getByTestId('ps-companies').locator('tbody tr').count()) > 0);
+        check('companies: the Priority customer is chosen from a list', (await page.getByTestId('ps-companies').getByPlaceholder('חיפוש לקוח ב-Priority…').count()) > 0);
         await page.getByRole('tab', { name: 'מחיקות' }).click();
         await page.getByTestId('ps-deletions').waitFor({ timeout: 20000 });
         check('deletions: the waiting list', true);
@@ -51,6 +52,26 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('ps-run-rows').waitFor({ timeout: 60000 });
         check('employees: «בדיקה» shows what would change (nothing written)', true);
         await shot('check');
+        // «ניהול» → «חברות» → companies ↔ Priority customers (reads Priority; the check writes nothing)
+        await page.goto(`${BASE}/admin/companies`);
+        await page.getByTestId('companies-priority').click();
+        await page.getByTestId('pc-wizard').waitFor({ timeout: 20000 });
+        await page.getByTestId('pc-wizard').getByText(/לקוחות · .* משויכים/).waitFor({ timeout: 90000 });
+        await page.getByTestId('pc-wizard').locator('.MuiDataGrid-row[data-id]').first().waitFor({ timeout: 30000 });
+        check('wizard: every Priority customer with its match', (await page.getByTestId('pc-wizard').locator('.MuiDataGrid-row[data-id]').count()) > 5);
+        await shot('wizard-match');
+        await page.getByRole('button', { name: 'הבא', exact: true }).click();
+        await page.getByTestId('pc-mapping').waitFor({ timeout: 20000 });
+        check('wizard: column → company field mapping', (await page.getByTestId('pc-mapping').locator('tbody tr').count()) >= 5);
+        await shot('wizard-fields');
+        await page.getByRole('button', { name: 'הבא', exact: true }).click();
+        const checkBtn = page.getByTestId('pc-check');
+        if (await checkBtn.isEnabled()) {
+            await checkBtn.click();
+            await page.getByTestId('pc-result').waitFor({ timeout: 90000 });
+            check('wizard: «בדיקה» shows the changes (nothing written)', true);
+            await shot('wizard-check');
+        }
         check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));
     } catch (e) {
         check('no exception', false, String(e).slice(0, 400));

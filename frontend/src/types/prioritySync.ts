@@ -1,6 +1,7 @@
 // Employees ↔ Priority contacts (backend routers/priority_sync.py, docs/PRIORITY_SYNC.md)
 export type PsDirection = 'both' | 'from_priority' | 'to_priority' | 'off';
 export interface PsOptions {
+    customers: PsCustOptions;
     enabled: boolean; interval_hours: number; companies: 'selected' | 'all'; direction: 'both' | 'to_priority' | 'from_priority';
     conflict: 'portal' | 'priority'; create_in_priority: boolean; create_on_portal: boolean; import_inactive: boolean; status_sync: boolean;
     priority_missing: 'terminate' | 'unlink' | 'ignore';
@@ -11,7 +12,7 @@ export interface PsOptions {
     fields: Record<string, { label: string; direction: PsDirection }>;
 }
 export interface PsColumn { column: string; label: string; type: string; max_length: number | null; writable: boolean; builtin: string | null }
-export interface PsSettings { options: PsOptions; columns: PsColumn[]; updated_by: string | null; updated_at: string | null }
+export interface PsSettings { options: PsOptions; columns: PsColumn[]; customer_columns: PsCustomerColumn[]; updated_by: string | null; updated_at: string | null }
 export interface PsCompany {
     company_id: string; company: string; custname: string | null; enabled: boolean; explicit: boolean; last_run_at: string | null;
     last_status: string | null; last_error: string | null; employees: number; linked: number; waiting: number;
@@ -35,3 +36,15 @@ export interface PsCompanyState {
     can_run: boolean; can_check: boolean; can_cancel: boolean; can_delete_linked: boolean;
 }
 export interface EmployeeDeleteResult { deleted: number; pending: number; due_at: string | null; delay_days: number; mail_error: string | null }
+
+// companies ↔ Priority customers (services/priority_sync/customers.py)
+export interface PsCustomer { custname: string; custdes: string; status: string; inactive: boolean }
+export interface PsCustomerColumn { column: string; label: string; type: string; max_length: number | null; writable: boolean }
+export interface PsCustMapping { column: string; target: string; direction: PsDirection }
+export interface PsCustOptions { enabled: boolean; interval_hours: number; conflict: 'portal' | 'priority'; include_inactive: boolean; mapping: PsCustMapping[] }
+export interface PsMatchRow extends PsCustomer { company_id: string | null; company: string | null; match: 'linked' | 'name' | 'similar' | 'none'; score: number }
+export interface PsMatch { customers: PsMatchRow[]; loaded_at: string; companies: { company_id: string; name: string; custname: string | null; matched: boolean }[] }
+export interface PsApplyResult {
+    custname: string | null; action: 'link' | 'create' | 'error' | 'update' | 'unchanged'; company_id?: string | null; name?: string;
+    push: Record<string, [unknown, unknown]>; pull: Record<string, [unknown, unknown]>; warnings: string[]; error?: string | null;
+}

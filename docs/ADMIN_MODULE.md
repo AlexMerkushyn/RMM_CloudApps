@@ -5,7 +5,7 @@
 | Раздел | Путь | Право | Что внутри |
 |---|---|---|---|
 | סקירה | `/admin` | любой из `MANAGEMENT_KEYS` | `GET /system/overview`: версия, адрес портала, число компаний и пользователей, SMTP, последний бэкап, SSL и Duo (только Creator), Redis; предупреждения |
-| חברות | `/admin/companies` | `companies` / `tickets.forms` / `system.smtp` (read) | `CompaniesSection.tsx`: список, поиск, фильтр неактивных, счётчики, создание и правка, удаление с отчётом, импорт из Excel с сопоставлением колонок в «דף הבית» (`CompanyImportDialog.tsx`, docs/PORTFOLIO_HOME.md § Импорт) |
+| חברות | `/admin/companies` | `companies` / `tickets.forms` / `system.smtp` (read) | `CompaniesSection.tsx`: список, поиск, фильтр неактивных, счётчики, создание и правка, удаление с отчётом, импорт из Excel с сопоставлением колонок в «דף הבית» (`CompanyImportDialog.tsx`, docs/PORTFOLIO_HOME.md § Импорт); «ייבוא וסנכרון מ-Priority» (`PriorityCustomersWizard.tsx`, право `priority_sync.customers`, docs/PRIORITY_SYNC.md § Компании) |
 | דואר יוצא | `/admin/mail` | `system.smtp` | `MailSection.tsx`: системный SMTP, таблица «кто через что шлёт», уведомления о тикетах по компаниям, письма пользователям (Creator) |
 | מודולים | `/admin/modules` | `system.modules:write` | `ModuleManagementModal` в режиме `inline` |
 | גיבוי ושחזור | `/admin/backup` | `system.backup:read` | `BackupRestoreDialog` в режиме `inline` |

@@ -18,6 +18,7 @@ import { checkPermission } from '../PermissionGuard';
 import type { PsCompany, PsDeletion, PsOptions, PsRun, PsSettings } from '../../types/prioritySync';
 import { apiErrorText } from '../../utils/passwords';
 import { RunRows } from '../PrioritySync/RunRows';
+import { CustomerPicker } from '../PrioritySync/CustomerPicker';
 import { STATUS } from '../PrioritySync/psLabels';
 
 const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
@@ -162,7 +163,12 @@ const CompaniesTab: React.FC<{ canRun: boolean; labels: Record<string, string> }
                     <TableBody>{rows.map(c => (
                         <TableRow key={c.company_id} hover>
                             <TableCell sx={{ fontWeight: 600 }}>{c.company}</TableCell>
-                            <TableCell dir="ltr">{c.custname || <Typography variant="caption" color="text.secondary">אין (דף הבית)</Typography>}</TableCell>
+                            <TableCell>{canRun
+                                ? <CustomerPicker value={c.custname} onChange={async v => {
+                                    try { await api.psSetCustname(c.company_id, v ? v.custname : null); enqueueSnackbar(v ? `שויך ל-${v.custname} · ${v.custdes}` : 'השיוך הוסר', { variant: 'success' }); load(); }
+                                    catch (err) { enqueueSnackbar(apiErrorText(err, 'שגיאה'), { variant: 'error' }); }
+                                }} />
+                                : <span dir="ltr">{c.custname || '—'}</span>}</TableCell>
                             <TableCell><Switch size="small" checked={c.enabled} disabled={!canRun || !c.custname}
                                 onChange={async e => { try { await api.psSetCompany(c.company_id, e.target.checked); load(); } catch (err) { enqueueSnackbar(apiErrorText(err, 'שגיאה'), { variant: 'error' }); } }} /></TableCell>
                             <TableCell>{c.employees} ({c.linked})</TableCell>

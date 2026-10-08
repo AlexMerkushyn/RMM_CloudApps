@@ -27,6 +27,14 @@ DEFAULTS = {
         "require_permission": True,   # deleting a linked employee needs priority_sync.delete (write)
     },
     "fields": {},                     # column → {"label": …, "direction": …} (defaults from columns.COLUMNS)
+    # company data ↔ the Priority customer (services/priority_sync/customers.py)
+    "customers": {
+        "enabled": False,             # the automatic two-way sync of linked companies
+        "interval_hours": 48,
+        "conflict": "portal",
+        "include_inactive": False,    # the import wizard lists inactive customers too
+        "mapping": None,              # [{column, target, direction}] — None = DEFAULT_MAPPING of customers.py
+    },
 }
 
 
@@ -63,6 +71,15 @@ def normalize(raw: Optional[dict]) -> dict:
         "extra_recipients": ", ".join(e for e in re.split(r"[,;\s]+", str(d.get("extra_recipients") or "")) if "@" in e)[:1000],
         "notify_done": bool(d.get("notify_done", True)),
         "require_permission": bool(d.get("require_permission", True)),
+    }
+    from app.services.priority_sync.customers import normalize_mapping
+    c = r.get("customers") if isinstance(r.get("customers"), dict) else {}
+    out["customers"] = {
+        "enabled": bool(c.get("enabled", False)),
+        "interval_hours": _int(c.get("interval_hours"), 48, 1, 24 * 30),
+        "conflict": c.get("conflict") if c.get("conflict") in ("portal", "priority") else "portal",
+        "include_inactive": bool(c.get("include_inactive", False)),
+        "mapping": normalize_mapping(c.get("mapping")),
     }
     fields = r.get("fields") if isinstance(r.get("fields"), dict) else {}
     out["fields"] = {}

@@ -114,6 +114,8 @@ CATALOG: List[Dict[str, Any]] = [
              "description": "מחיקת עובד שיש לו איש קשר ב-Priority (נמחק אחרי תקופת ההמתנה)"},
             {"key": "priority_sync.cancel", "label": "ביטול מחיקה ממתינה", "levels": ["none", "write"],
              "description": "החזרת עובד שממתין למחיקה. קבוצת Creator תמיד יכולה"},
+            {"key": "priority_sync.customers", "label": "חברות ↔ לקוחות Priority",
+             "description": "צפייה: רשימת הלקוחות, ההתאמה לחברות ובדיקה; עריכה: שיוך, יצירת חברות (גם הרשאת «חברות») וסנכרון נתוני החברה"},
         ],
     },
     {
@@ -284,6 +286,7 @@ _LEGACY_SOURCES = {
     "priority_sync.settings": None,
     "priority_sync.delete": None,
     "priority_sync.cancel": None,
+    "priority_sync.customers": None,
 }
 
 

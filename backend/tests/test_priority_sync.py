@@ -85,6 +85,10 @@ def ctx(app_client):
         async with AsyncSessionLocal() as db:
             row = (await db.execute(select(PrioritySyncSettings).order_by(PrioritySyncSettings.id).limit(1))).scalars().first()
             saved = copy.deepcopy(row.options) if row else None
+            if row is None:
+                row = PrioritySyncSettings(options={})
+                db.add(row)
+            row.options = normalize({})            # the defaults while testing; the owner's settings come back after
             c = Company(name=PREFIX + " co", slug=PREFIX + "-co", portfolio_data=page("p1"))
             db.add(c)
             tokens = {}
@@ -403,3 +407,143 @@ def test_permissions_in_catalog():
     from app.core.permissions import PERMISSIONS
     assert {"priority_sync.run", "priority_sync.settings", "priority_sync.delete", "priority_sync.cancel"} <= set(PERMISSIONS)
     assert PERMISSIONS["priority_sync.delete"]["levels"] == ["none", "write"]
+
+
+# ---------- companies ↔ Priority customers ----------
+
+class FakeCustomers(FakePriority):
+    def __init__(self):
+        super().__init__()
+        self.cust = {
+            "P1": {"CUSTNAME": "P1", "CUSTDES": "prisynctest co", "STATDES": "פעיל", "INACTIVEFLAG": None, "PHONE": "03-1234567", "EMAIL": "office@p1.co.il", "CREATEDDATE": "2020-01-01T00:00:00+02:00"},
+            "C100": {"CUSTNAME": "C100", "CUSTDES": "prisynctest ביתא בע\"מ", "STATDES": "פעיל", "INACTIVEFLAG": None, "PHONE": "", "EMAIL": "b@b.co.il", "ADDRESS": "הרצל 1"},
+            "C101": {"CUSTNAME": "C101", "CUSTDES": "prisynctest גימל חדש", "STATDES": "פעיל", "INACTIVEFLAG": None, "PHONE": "04-7654321"},
+            "C102": {"CUSTNAME": "C102", "CUSTDES": "לקוח ישן", "STATDES": "לא פעיל", "INACTIVEFLAG": "Y"},
+        }
+        self.contacts = {k: [] for k in self.cust}
+        self.patches = []
+
+    def customers(self, columns, custnames=None):
+        rows = [dict(c) for k, c in self.cust.items() if not custnames or k in custnames]
+        return [{k: v for k, v in r.items() if k in set(columns) | {"CUSTNAME", "CUSTDES", "STATDES", "INACTIVEFLAG"}} for r in rows]
+
+    def update_customer(self, custname, fields):
+        assert "CUSTNAME" not in fields and "CREATEDDATE" not in fields
+        self.patches.append((custname, dict(fields)))
+        self.cust[custname].update(fields)
+
+
+def test_customer_mapping_and_values():
+    from app.services.priority_sync import customers as cu
+    from app.services.priority_sync.customer_columns import CUSTOMER_COLUMNS
+    assert len(CUSTOMER_COLUMNS) == 117 and len(cu.normalize_mapping(None)) == 10
+    m = cu.normalize_mapping([
+        {"column": "CUSTNAME", "target": "name"}, {"column": "CREATEDDATE", "target": cu.field_target("x", "נפתח"), "direction": "both"},
+        {"column": "PHONE", "target": cu.field_target("x", "טלפון")}, {"column": "FAX", "target": cu.field_target("x", "טלפון")},
+        {"column": "VATNUM", "target": cu.field_target("x", "מספר לקוח ב-Priority")}, {"column": "EMAIL", "target": "bad"}])
+    assert [(x["column"], x["direction"]) for x in m] == [("CREATEDDATE", "from_priority"), ("PHONE", "both")]
+    assert cu.canon("PHONE", "03-1234567") == cu.canon("PHONE", "+97231234567") and cu.canon("INACTIVEFLAG", "כן") == "Y"
+    assert cu.norm_name('חברת "אלפא" בע"מ') == cu.norm_name("חברת אלפא")
+    page = cu.set_custname(ph_normalize({}), "c9")
+    assert ph_custname(page) == "C9"
+
+
+def ph_normalize(d):
+    from app.services import portfolio_home as ph
+    return ph.normalize(d)
+
+
+def ph_custname(p):
+    from app.services import portfolio_home as ph
+    return ph.custname_of(p)
+
+
+def test_customers_match_apply_and_two_way(ctx, monkeypatch):
+    client, cid, h = ctx
+    from app.services.priority_sync import customers as cu
+    from app.routers import priority_sync as router_mod
+    fake = FakeCustomers()
+    cu._cache.update(at=0.0, rows=[])
+
+    async def factory(_db):
+        return fake
+    monkeypatch.setattr(router_mod, "port_for", factory)
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            for n in ("prisynctest ביתא", "prisynctest ללא התאמה"):
+                db.add(Company(name=n, slug=n.replace(" ", "-").encode("utf-8").hex()[:40]))
+            await db.commit()
+    client.portal.call(add)
+
+    # who matches whom
+    assert client.get("/api/priority-sync/customers/match", headers=h["emp"]).status_code == 403
+    m = client.get("/api/priority-sync/customers/match", headers=h["creator"]).json()
+    rows = {r["custname"]: r for r in m["customers"]}
+    assert rows["P1"]["match"] == "linked" and rows["P1"]["company_id"] == cid
+    assert rows["C100"]["match"] == "name" and rows["C100"]["company"] == "prisynctest ביתא"
+    assert rows["C101"]["match"] in ("none", "similar") and "C102" not in rows            # inactive hidden by default
+    assert "C102" in {r["custname"] for r in client.get("/api/priority-sync/customers/match?include_inactive=true", headers=h["creator"]).json()["customers"]}
+
+    # the picker and the number of a company
+    assert [x["custname"] for x in client.get("/api/priority-sync/customers?q=ביתא", headers=h["run"]).json()["items"]] == ["C100"]
+    assert client.put(f"/api/priority-sync/companies/{cid}/custname", headers=h["run"], json={"custname": "NOPE"}).status_code == 422
+
+    # a check: nothing written; then link C100 + create C101
+    plan = [{"custname": "C100", "action": "link", "company_id": rows["C100"]["company_id"]}, {"custname": "C101", "action": "create"}]
+    assert client.post("/api/priority-sync/customers/apply", headers=h["run"], json={"rows": plan, "dry_run": True}).status_code == 403
+    pv = client.post("/api/priority-sync/customers/apply", headers=h["creator"], json={"rows": plan, "dry_run": True}).json()
+    assert {r["custname"]: r["action"] for r in pv} == {"C100": "link", "C101": "create"} and pv[0]["pull"]["EMAIL"][1] == "b@b.co.il"
+
+    async def names():
+        async with AsyncSessionLocal() as db:
+            return {c.name: (c.id, c.portfolio_data) for c in (await db.execute(select(Company).where(Company.name.like(PREFIX + "%")))).scalars().all()}
+    assert "prisynctest גימל חדש" not in client.portal.call(names) and not fake.patches
+    res = client.post("/api/priority-sync/customers/apply", headers=h["creator"], json={"rows": plan, "first": "fill_empty", "dry_run": False}).json()
+    assert all(r["action"] != "error" for r in res), res
+    # «fill empty»: a name that differs on both sides is kept — the customer in Priority is not renamed (bug found 2026-10-08)
+    assert fake.cust["C100"]["CUSTDES"] == "prisynctest ביתא בע\"מ"
+    assert not [p for p in fake.patches if "CUSTDES" in p[1]] and any("נשאר" in w for r in res for w in r["warnings"])
+    cos = client.portal.call(names)
+    beta = cos["prisynctest ביתא"][1]
+    from app.services.priority_sync.customers import GENERAL, field_target, get_value
+    assert ph_custname(beta) == "C100" and "prisynctest גימל חדש" in cos
+    co = Company(name="x", portfolio_data=beta)
+    assert get_value(co, ph_normalize(beta), field_target(GENERAL, "אימייל מרכזי")) == "b@b.co.il"
+    assert get_value(co, ph_normalize(beta), field_target(GENERAL, "כתובת")) == "הרצל 1"
+    assert ph_custname(cos["prisynctest גימל חדש"][1]) == "C101"
+    # a customer already linked cannot be linked twice
+    again = client.post("/api/priority-sync/customers/apply", headers=h["creator"], json={"rows": [{"custname": "C100", "action": "link", "company_id": cid}], "dry_run": True}).json()
+    assert again[0]["action"] == "error"
+    two = client.post("/api/priority-sync/customers/apply", headers=h["creator"], json={"dry_run": True, "rows": [
+        {"custname": "C102", "action": "link", "company_id": str(cos["prisynctest ללא התאמה"][0])},
+        {"custname": "C101", "action": "link", "company_id": str(cos["prisynctest ללא התאמה"][0])}]}).json()
+    assert [r["action"] for r in two] == ["link", "error"]                     # one company, one customer
+    assert client.put(f"/api/priority-sync/companies/{cid}/custname", headers=h["run"], json={"custname": "C100"}).status_code == 409
+
+    # two ways: the portal's phone → Priority, Priority's e-mail → the portal
+    async def edit():
+        from sqlalchemy.orm.attributes import flag_modified
+        async with AsyncSessionLocal() as db:
+            c = await db.get(Company, cos["prisynctest ביתא"][0])
+            p = ph_normalize(c.portfolio_data)
+            from app.services.priority_sync.customers import set_value
+            set_value(c, p, field_target(GENERAL, "טלפון"), "08-9990000", "PHONE")
+            c.portfolio_data = p
+            flag_modified(c, "portfolio_data")
+            await db.commit()
+    client.portal.call(edit)
+    fake.cust["C100"]["EMAIL"] = "new@b.co.il"
+    chk = client.post("/api/priority-sync/customers/sync", headers=h["creator"], json={"company_ids": [str(cos["prisynctest ביתא"][0])], "dry_run": True}).json()
+    assert chk[0]["push"]["PHONE"][1] == "08-9990000" and chk[0]["pull"]["EMAIL"][1] == "new@b.co.il" and not fake.patches
+
+    async def run():
+        from app.services.priority_sync.settings import normalize as n
+        async with AsyncSessionLocal() as db:
+            return await cu.sync_all(db, fake, n({}), "manual", PREFIX, company_ids=[str(cos["prisynctest ביתא"][0])])
+    r = client.portal.call(run)
+    assert r[0]["action"] == "update" and fake.patches[-1] == ("C100", {"PHONE": "08-9990000"})
+    beta = client.portal.call(names)["prisynctest ביתא"][1]
+    assert get_value(co, ph_normalize(beta), field_target(GENERAL, "אימייל מרכזי")) == "new@b.co.il"
+    fake.patches.clear()
+    assert client.portal.call(run)[0]["action"] == "unchanged" and not fake.patches
