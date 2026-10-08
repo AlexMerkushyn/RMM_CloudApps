@@ -37,6 +37,10 @@ interface EmployeesPageProps {
 }
 
 type StatusFilter = 'all' | 'active' | 'left';
+const SOURCE: Record<string, { label: string; color: 'default' | 'primary' | 'secondary' | 'info' }> = {
+    '': { label: 'ידני', color: 'default' }, manual: { label: 'ידני', color: 'default' }, excel: { label: 'Excel', color: 'info' },
+    m365: { label: 'Microsoft 365', color: 'primary' }, priority: { label: 'Priority', color: 'secondary' },
+};
 const EMPTY_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
 
 const ValueCell: React.FC<{ field: EmpField; value: unknown }> = ({ field, value }) => {
@@ -170,6 +174,23 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             },
             renderCell: (p: GridRenderCellParams) => <ValueCell field={f} value={fieldValue(p.row as Employee, f)} />,
         })),
+        {
+            // where the employee came from, and whether it is in Priority / waits for the M365 approval
+            field: 'origin', headerName: 'מקור', width: 170, sortable: true,
+            valueGetter: (_v: unknown, row: Employee) => SOURCE[row.source || '']?.label || 'ידני',
+            renderCell: (p: GridRenderCellParams) => {
+                const e = p.row as Employee;
+                const src = SOURCE[e.source || ''] || SOURCE[''];
+                return (
+                    <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <Chip size="small" variant="outlined" color={src.color} label={src.label} />
+                        {e.m365_pending && <Tooltip title={e.m365_pending.new ? 'הגיע מ-Microsoft 365 — יישלח ל-Priority אחרי אישור (Microsoft 365 ← שליחה ל-Priority)' : 'שינויים מ-Microsoft 365 ממתינים לאישור לפני Priority'}>
+                            <Chip size="small" color="warning" label="ממתין לאישור" sx={{ height: 20 }} /></Tooltip>}
+                        {e.priority_linked && !e.m365_pending && <Tooltip title="מקושר לאיש קשר ב-Priority"><Chip size="small" color="success" variant="outlined" label="Priority ✓" sx={{ height: 20 }} /></Tooltip>}
+                    </Box>
+                );
+            },
+        },
         {
             field: 'status', headerName: 'סטטוס', width: 130,
             valueGetter: (_v: unknown, row: Employee) => (row.terminated_date ? 1 : 0),

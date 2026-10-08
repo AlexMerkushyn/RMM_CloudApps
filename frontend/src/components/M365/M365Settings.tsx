@@ -7,10 +7,10 @@ import {
     Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, CircularProgress, FormControlLabel, IconButton, MenuItem, Paper,
     Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material';
-import { Add as AddIcon, ContentCopy as CopyIcon, Delete as DeleteIcon, ExpandMore } from '@mui/icons-material';
+import { ContentCopy as CopyIcon, ExpandMore } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
-import type { M365PriorityRule, M365Request, M365Settings as S } from '../../types/m365';
+import type { M365Request, M365Settings as S } from '../../types/m365';
 import { apiErrorText } from '../../utils/passwords';
 import { dt } from './m365Util';
 
@@ -24,6 +24,14 @@ const Code: React.FC<{ children: string }> = ({ children }) => (
         {children}<Copy text={children} />
     </Box>
 );
+
+// backend services/m365/employees_sync.py (BUILTIN_COLUMNS, EXTRA): M365 attribute → employee field → Priority contact column
+const M365_FIELDS: [string, string, string | null][] = [
+    ['displayName', 'שם מלא', 'NAME'], ['mail', 'אימייל', 'EMAIL'], ['mobilePhone', 'טלפון נייד', 'CELLPHONE'], ['businessPhones', 'טלפון עבודה', 'PHONENUM'],
+    ['jobTitle', 'תפקיד', 'POSITIONDES'], ['givenName', 'שם פרטי', 'FIRSTNAME'], ['surname', 'שם משפחה', 'LASTNAME'], ['department', 'מחלקה', 'DEPARTMENT'],
+    ['manager', 'מנהל/ת (שם המנהל)', 'MANAGERNAME'], ['displayName (לועזית)', 'שם באנגלית', 'ENAME'], ['userPrincipalName', 'שם משתמש', null],
+    ['officeLocation', 'מיקום משרד', null], ['employeeId', 'מספר עובד', null], ['city', 'עיר', null],
+];
 
 export const M365SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const { enqueueSnackbar } = useSnackbar();
@@ -48,10 +56,6 @@ export const M365SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error', autoHideDuration: 9000 }); }
         setBusy(false);
     };
-    const cat = s.priority_catalog;
-    const rules = opts.priority_fields;
-    const setRule = (i: number, patch: Partial<M365PriorityRule>) => setOpts({ ...opts, priority_fields: rules.map((r, j) => (j === i ? { ...r, ...patch } : r)) });
-    const unused = cat.fields.filter(f => !rules.some(r => r.field === f.field));
 
     return (
         <Box sx={{ display: 'grid', gap: 2 }}>
@@ -115,33 +119,19 @@ export const M365SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                 </Typography>
             </Paper>
 
-            <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3 }}>
-                <Typography variant="h6" fontWeight={700}>אילו שדות נשלחים ל-Priority</Typography>
+            <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3 }} data-testid="m365-field-model">
+                <Typography variant="h6" fontWeight={700}>שדות: Microsoft 365 ← «עובדים» ← Priority</Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-                    אנשי הקשר של הלקוח (CUSTPERSONNEL). «תמיד» — הערך מהפורטל מחליף את הקיים; «רק כשריק» — לא דורס מה שהוקלד ב-Priority.
-                    סיסמת האתר, הדגלים והסטטוס לא נשלחים אף פעם.
+                    מודל שדות אחד: ערך מ-Microsoft 365 נכנס לשדה של העובד שמקושר לעמודה של איש הקשר ב-Priority, ומשם — רק אחרי אישור בלשונית «שליחה ל-Priority» — ל-Priority.
+                    שמות השדות, הכיוון של כל עמודה ושאר הכללים: ניהול ← סנכרון עובדים ↔ Priority. ערך ש-Microsoft 365 מספק לא נדרס על ידי Priority בפורטל.
                 </Typography>
                 <Table size="small" sx={{ maxWidth: 900 }}>
-                    <TableHead><TableRow><TableCell>שדה ב-Priority</TableCell><TableCell>ערך מהפורטל</TableCell><TableCell>מתי</TableCell><TableCell /></TableRow></TableHead>
-                    <TableBody>
-                        {rules.map((r, i) => (
-                            <TableRow key={r.field}>
-                                <TableCell>{cat.fields.find(f => f.field === r.field)?.label} <Typography component="span" variant="caption" color="text.secondary" dir="ltr">{r.field}</Typography></TableCell>
-                                <TableCell><TextField select size="small" value={r.source} disabled={!canWrite} onChange={e => setRule(i, { source: e.target.value })} sx={{ minWidth: 200 }}>
-                                    {cat.sources.map(x => <MenuItem key={x.key} value={x.key}>{x.label}</MenuItem>)}</TextField></TableCell>
-                                <TableCell><TextField select size="small" value={r.mode} disabled={!canWrite || r.field === 'NAME'} onChange={e => setRule(i, { mode: e.target.value as M365PriorityRule['mode'] })} sx={{ minWidth: 190 }}>
-                                    {cat.modes.map(x => <MenuItem key={x.key} value={x.key}>{x.label}</MenuItem>)}</TextField></TableCell>
-                                <TableCell>{canWrite && r.field !== 'NAME' && <IconButton size="small" color="error" onClick={() => setOpts({ ...opts, priority_fields: rules.filter((_, j) => j !== i) })} aria-label="הסרה"><DeleteIcon fontSize="small" /></IconButton>}</TableCell>
-                            </TableRow>
-                        ))}
-                    </TableBody>
+                    <TableHead><TableRow><TableCell>Microsoft 365</TableCell><TableCell>שדה ב«עובדים»</TableCell><TableCell>עמודה ב-Priority</TableCell></TableRow></TableHead>
+                    <TableBody>{M365_FIELDS.map(([m, f, p]) => (
+                        <TableRow key={m}><TableCell dir="ltr" sx={{ fontFamily: 'monospace', fontSize: 12 }}>{m}</TableCell><TableCell>{f}</TableCell>
+                            <TableCell dir="ltr" sx={{ fontFamily: 'monospace', fontSize: 12 }}>{p || <Typography component="span" variant="caption" color="text.secondary">— (רק בפורטל)</Typography>}</TableCell></TableRow>
+                    ))}</TableBody>
                 </Table>
-                {canWrite && unused.length > 0 && (
-                    <TextField select size="small" label="הוספת שדה" value="" sx={{ mt: 1.5, minWidth: 220 }} InputProps={{ startAdornment: <AddIcon fontSize="small" /> }}
-                        onChange={e => setOpts({ ...opts, priority_fields: [...rules, { field: e.target.value, source: 'full_name', mode: 'empty' }] })}>
-                        {unused.map(f => <MenuItem key={f.field} value={f.field}>{f.label} ({f.field})</MenuItem>)}
-                    </TextField>
-                )}
             </Paper>
 
             {canWrite && <Box><Button variant="contained" onClick={save} disabled={busy} data-testid="m365-settings-save">שמירה</Button></Box>}

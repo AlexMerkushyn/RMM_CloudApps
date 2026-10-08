@@ -11,6 +11,10 @@ One sync run of a company: its employees ↔ the contacts of its Priority custom
 4. An employee without a contact → a new contact (create_in_priority); a contact without an employee → a new employee
    (create_on_portal; inactive contacts only with import_inactive); a linked contact gone from Priority → `priority_missing`.
 Employees waiting for deletion are left out (services/priority_sync/deletions.py). A dry run (check) changes nothing.
+Microsoft 365 (2026-10-08): what M365 brought waits for an approval (employee.m365_pending) — a new M365 employee is not created
+in Priority, a column M365 changed is not pushed, nor a status — until `approve` (services/priority_sync/approval.py) lets them
+go; and Priority never overwrites on the portal a value M365 owns for an M365 employee (no ping-pong).
+`only`: the run handles these employees alone (an approval, the nightly deactivation of leavers).
 """
 import logging
 import re
@@ -196,8 +200,13 @@ def _match(employees, contacts):
 
 
 async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigger: str, user_name: str,
-              dry_run: bool = False, contacts: Optional[list] = None) -> PrioritySyncRun:
-    """`contacts`: read beforehand for many companies at once (Port.read_many — fewer paid calls)."""
+              dry_run: bool = False, contacts: Optional[list] = None, only: Optional[set] = None,
+              approve: Optional[set] = None) -> PrioritySyncRun:
+    """`contacts`: read beforehand for many companies at once (Port.read_many — fewer paid calls).
+    `only`: employee ids this run handles (nothing else: no new employees from Priority, no other rows).
+    `approve`: employee ids whose M365 changes are approved — they go now (and m365_pending is cleared)."""
+    from app.services.m365.employees_sync import M365_COLUMNS
+    approve = {str(x) for x in (approve or ())}
     company_id, custname = company.id, ph.custname_of(company.portfolio_data)   # read before a rollback expires them
     rec = PrioritySyncRun(company_id=company_id, trigger=trigger, dry_run=dry_run, user_name=user_name, status="running")
     db.add(rec)
@@ -226,6 +235,9 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
         employees = (await db.execute(select(Employee).where(Employee.company_id == company.id).order_by(Employee.full_name))).scalars().all()
         waiting = [e for e in employees if e.delete_due_at is not None]
         active = [e for e in employees if e.delete_due_at is None]
+        if only is not None:
+            keep = {str(x) for x in only}
+            active = [e for e in active if str(e.id) in keep]
         pairs, used = _match(active, contacts)
         for e in waiting:                      # their contacts are not imported back while they wait
             pk = e.priority_key or {}
@@ -238,8 +250,13 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
         created = []
 
         for e, c, how in pairs:
-            row = {"employee_id": str(e.id), "name": e.full_name, "match": how, "push": {}, "pull": {}, "warnings": []}
+            row = {"employee_id": str(e.id), "name": e.full_name, "match": how, "push": {}, "pull": {}, "warnings": [],
+                   "source": e.source or "manual"}
             snap = dict((e.priority_fields or {}).get(SNAP) or {})
+            pend = None if str(e.id) in approve else (e.m365_pending or None)
+            held = set(pend.get("fields") or []) if pend else set()
+            if pend:
+                row["pending"] = True
             if c is None:
                 pk = e.priority_key or {}
                 if pk.get("custname") == custname and pk.get("NAME"):
@@ -254,7 +271,10 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                     if not dry_run and opts["priority_missing"] in ("terminate", "unlink"):
                         e.priority_key = None
                         e.priority_fields = {k: v for k, v in (e.priority_fields or {}).items() if k != SNAP}
-                elif e.terminated_date is None and opts["create_in_priority"] and opts["direction"] in ("both", "to_priority"):
+                elif pend and pend.get("new"):
+                    row["action"] = "awaiting"            # from M365: Priority gets it only after an approval
+                    counts["awaiting"] = counts.get("awaiting", 0) + 1
+                elif e.terminated_date is None and (opts["create_in_priority"] or str(e.id) in approve) and opts["direction"] in ("both", "to_priority"):
                     fields = {}
                     for col in cols:
                         if pushes(opts, col) and COLUMNS[col][3]:
@@ -270,6 +290,8 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                         if not dry_run:
                             try:
                                 answer = await run_in_threadpool(port.create, custname, fields) or {}
+                                if str(e.id) in approve:
+                                    e.m365_pending = None
                                 if answer.get("NAME"):          # Priority answers with the new contact: its key, no read-back
                                     e.priority_key = {"custname": custname, "NAME": str(answer["NAME"]).strip(), "FIRM": str(answer.get("FIRM") or "").strip()}
                                     e.priority_fields = {**(e.priority_fields or {}), SNAP: {**{col: canon(col, answer.get(col, fields.get(col))) for col in cols}, STATUS: ""}}
@@ -292,7 +314,16 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
             for col in cols:
                 f = fmap[col]
                 p, q = canon(col, portal_raw(e, f)), canon(col, c.get(col))
-                d = decide(p, q, snap.get(col), pushes(opts, col) and COLUMNS[col][3], pulls(opts, col), opts["conflict"])
+                hold = bool(pend) and (pend.get("new") or col in held)          # waits for the M365 approval
+                owned = e.source == "m365" and col in M365_COLUMNS and p != ""  # M365 is the source of this value
+                d = decide(p, q, snap.get(col), pushes(opts, col) and COLUMNS[col][3] and not hold, pulls(opts, col) and not owned,
+                           opts["conflict"])
+                if hold and d is None and p != q:
+                    row["warnings"].append(f"{COLUMNS[col][0]}: ממתין לאישור (Microsoft 365)")
+                    new_snap[col] = snap.get(col)
+                    if new_snap[col] is None:
+                        new_snap.pop(col)
+                    continue
                 if d == "push" and col == "NAME" and not p:
                     d = None
                 if d == "push":
@@ -304,7 +335,9 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                 else:
                     new_snap[col] = p if p == q else snap.get(col, p)
             ps, qs = ("Y" if e.terminated_date else ""), ("Y" if (c.get(STATUS) or "") == "Y" else "")
-            sd = decide(ps, qs, snap.get(STATUS), status_push, status_pull, opts["conflict"])
+            status_hold = bool(pend) and (pend.get("new") or pend.get("status"))
+            sd = decide(ps, qs, snap.get(STATUS), status_push and not status_hold, status_pull and not (e.source == "m365" and status_hold),
+                        opts["conflict"])
             if sd == "push":
                 push[STATUS] = (c.get(STATUS), ps)
             elif sd == "pull":
@@ -345,6 +378,8 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                 e.priority_key = {"custname": custname, **key}
                 e.priority_fields = {**(e.priority_fields or {}), SNAP: new_snap}
                 e.priority_synced_at = now
+                if str(e.id) in approve and row["action"] != "error":
+                    e.m365_pending = None
                 if pull and settings["display_name_fields"] != ["full_name"]:
                     vals = {k: getattr(e, k) for k in ef.BUILTIN_KEYS} | dict(e.extra_data or {})
                     e.full_name = ef.display_name(settings, vals) or e.full_name
@@ -364,7 +399,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                     e.priority_synced_at = now
 
         # contacts that no employee has → new employees
-        if opts["create_on_portal"] and opts["direction"] in ("both", "from_priority"):
+        if only is None and opts["create_on_portal"] and opts["direction"] in ("both", "from_priority"):
             for c in contacts:
                 if id(c) in used or not (c.get("NAME") or "").strip():
                     continue

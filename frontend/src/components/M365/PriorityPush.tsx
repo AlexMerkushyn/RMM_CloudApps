@@ -72,8 +72,8 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean }> = 
                     <Box sx={{ flex: 1, minWidth: 240 }}>
                         <Typography variant="subtitle1" fontWeight={700}>לקוח ב-Priority: <bdi>{plan.custname}</bdi> — {plan.customer.custdes}</Typography>
                         <Typography variant="body2" color="text.secondary">
-                            העובדים של החברה בפורטל מול אנשי הקשר של הלקוח ב-Priority. שום דבר לא נשלח בלי אישור — מסמנים שורות ולוחצים «שליחה».
-                            עובד שעזב Microsoft 365 מסומן כלא פעיל אוטומטית בלילה (לפי ההגדרות).
+                            מה שהגיע מ-Microsoft 365 (עובדים חדשים ושינויים) כבר נמצא ב«עובדים», ול-Priority נשלח רק אחרי אישור כאן — מסמנים שורות ולוחצים «שליחה».
+                            עד האישור הסנכרון עם Priority לא שולח אותם. עובד שעזב Microsoft 365 מסומן כלא פעיל אוטומטית בלילה (לפי ההגדרות).
                         </Typography>
                     </Box>
                     <Button startIcon={loading ? <CircularProgress size={14} /> : <RefreshIcon />} onClick={load} disabled={loading}>רענון</Button>

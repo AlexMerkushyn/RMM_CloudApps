@@ -3,7 +3,7 @@ export const ACTION: Record<string, { label: string; color: 'default' | 'primary
     update: { label: 'עדכון', color: 'primary' }, create_priority: { label: 'איש קשר חדש ב-Priority', color: 'secondary' },
     create_portal: { label: 'עובד חדש בפורטל', color: 'info' }, linked: { label: 'קושר', color: 'success' }, unchanged: { label: 'ללא שינוי', color: 'default' },
     missing: { label: 'נמחק ב-Priority', color: 'warning' }, error: { label: 'שגיאה', color: 'error' }, none: { label: '—', color: 'default' },
-    skipped: { label: 'דולג', color: 'warning' }, fields: { label: 'שדות חדשים', color: 'info' },
+    skipped: { label: 'דולג', color: 'warning' }, awaiting: { label: 'ממתין לאישור (Microsoft 365)', color: 'warning' }, fields: { label: 'שדות חדשים', color: 'info' },
 };
 export const STATUS: Record<string, { label: string; color: 'default' | 'success' | 'warning' | 'error' | 'info' }> = {
     ok: { label: 'תקין', color: 'success' }, partial: { label: 'חלקי', color: 'warning' }, error: { label: 'שגיאה', color: 'error' }, running: { label: 'רץ', color: 'info' },

@@ -35,6 +35,7 @@ class EmployeeRead(EmployeeBase):
     delete_due_at: Optional[datetime] = None        # waiting for deletion (services/priority_sync/deletions.py)
     priority_linked: bool = False                   # has a contact in Priority
     source: Optional[str] = None
+    m365_pending: Optional[Dict[str, Any]] = None   # waits for the approval to go to Priority
 
     model_config = ConfigDict(from_attributes=True)
 

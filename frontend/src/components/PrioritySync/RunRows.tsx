@@ -30,6 +30,7 @@ export const RunRows: React.FC<{ run: PsRun; labels?: Record<string, string>; on
                 <Chip size="small" label={`עובדים חדשים: ${c.created_portal || 0}`} />
                 <Chip size="small" label={`סטטוס: ${c.status || 0}`} />
                 {!!c.missing && <Chip size="small" color="warning" label={`נמחקו ב-Priority: ${c.missing}`} />}
+                {!!c.awaiting && <Chip size="small" color="warning" variant="outlined" label={`ממתינים לאישור Microsoft 365: ${c.awaiting}`} />}
                 {!!c.errors && <Chip size="small" color="error" label={`שגיאות: ${c.errors}`} />}
             </Box>
             {rows.length === 0 ? <Typography variant="body2" color="text.secondary">אין שינויים</Typography> : (

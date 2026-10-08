@@ -418,7 +418,7 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
                     target.terminated_date = probe.terminated_date
                     flag_modified(target, "extra_data")
         else:
-            new = Employee(company_id=company_id, extra_data={})
+            new = Employee(company_id=company_id, extra_data={}, source="excel")
             data = {k: builtin.get(k) for k in ef.BUILTIN_KEYS}
             data["terminated_date"] = terminated
             missing = _apply(settings, new, data, extra, partial=False)

@@ -549,15 +549,29 @@ class PushIn(BaseModel):
     employee_ids: list[UUID]
 
 
+async def _approval_ctx(db: AsyncSession):
+    """The one Priority writer (the employees ↔ Priority sync, docs/PRIORITY_SYNC.md): its port and options."""
+    from app.services.priority_sync.port import SyncError, port_for
+    from app.services.priority_sync.settings import load as load_priority
+    try:
+        port = await port_for(db)
+    except SyncError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    _row, popts = await load_priority(db)
+    return port, popts
+
+
 @router.get("/priority/{company_id}/plan")
 async def priority_plan(company_id: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(push_read)):
+    """What waits for the approval (employees from M365) and what it would write to Priority."""
+    from app.services.priority_sync import approval
+    from app.services.priority_sync.port import SyncError
     company = await _company(db, company_id)
-    row = await get_or_create(db)
     tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
+    port, popts = await _approval_ctx(db)
     try:
-        client = await pp.priority_client(db)
-        return await pp.plan(db, company, client, options(row), tenant)
-    except pp.PushError as e:
+        return await approval.plan(db, company, port, popts, demo=bool(tenant and tenant.mode == "demo"))
+    except SyncError as e:
         raise HTTPException(status_code=409, detail=str(e))
 
 
@@ -567,12 +581,15 @@ async def priority_push(company_id: UUID, body: PushIn, request: Request, db: As
     company = await _company(db, company_id)
     if not body.employee_ids:
         raise HTTPException(status_code=422, detail="לא נבחרו שורות לשליחה")
-    row = await get_or_create(db)
+    from app.services.priority_sync import approval
+    from app.services.priority_sync.port import SyncError
     tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
+    port, popts = await _approval_ctx(db)
+    if tenant is not None and tenant.mode == "demo" and not port.mock:
+        raise HTTPException(status_code=409, detail="נתוני הדגמה לא נשלחים ל-Priority אמיתי")
     try:
-        client = await pp.priority_client(db)
-        run = await pp.execute(db, company, client, options(row), {str(i) for i in body.employee_ids}, user.username, tenant=tenant)
-    except pp.PushError as e:
+        run = await approval.execute(db, company, port, popts, {str(i) for i in body.employee_ids}, user.username)
+    except SyncError as e:
         raise HTTPException(status_code=409, detail=str(e))
     await _audit(request, user, "M365_PRIORITY_PUSH", {"company": company.name, "custname": run.custname, "counts": run.counts}, str(company.id))
     return {"id": run.id, "custname": run.custname, "counts": run.counts, "rows": run.rows}

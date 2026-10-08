@@ -342,6 +342,8 @@ export interface Employee {
     delete_due_at?: string | null;
     priority_linked?: boolean;
     source?: string | null;
+    /** from Microsoft 365, waiting for the approval before Priority */
+    m365_pending?: { new?: boolean; fields?: string[]; status?: boolean; at?: string } | null;
 }
 
 export interface KnowledgeFolder {

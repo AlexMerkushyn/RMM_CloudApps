@@ -1,0 +1,109 @@
+"""
+The approval of what Microsoft 365 brought (owner's rule 2026-10-05: users appear on the portal first, Priority gets them
+only after a manual approval) — on top of the one Priority writer, the employees ↔ Priority sync (engine.run).
+
+- `plan`: the employees waiting (employee.m365_pending) and what an approval would write to Priority (a dry run that treats
+  them as approved) — in the shape of the M365 «שליחה ל-Priority» screen (create / update with old → new / deactivate).
+- `execute`: the chosen employees are approved — one engine run for them alone writes their contacts and clears the flag.
+- `auto_deactivate`: M365 employees who left, already linked to a contact, get INACTIVE='Y' without an approval (tenant option).
+The M365 push history (m365_push_runs) keeps working: every approval / nightly run writes one.
+"""
+from typing import Optional
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.company import Company
+from app.models.employee import Employee
+from app.models.m365 import M365PushRun
+from app.models.priority_sync import PriorityCustomer
+from app.services import portfolio_home as ph
+from app.services.priority_sync import engine
+from app.services.priority_sync.columns import COLUMNS, STATUS
+from app.services.priority_sync.port import SyncError
+
+
+def _changes(row: dict) -> list:
+    out = []
+    for col, (old, new) in (row.get("push") or {}).items():
+        label = "לא פעיל" if col == STATUS else COLUMNS.get(col, (col,))[0]
+        out.append({"field": col, "label": label, "old": "" if old is None else str(old), "new": "" if new is None else str(new)})
+    return out
+
+
+def _action(row: dict) -> str:
+    a = row.get("action")
+    if a == "create_priority":
+        return "create"
+    if a == "error":
+        return "error"
+    push = row.get("push") or {}
+    if push.get(STATUS) and str(push[STATUS][1]) == "Y" and len(push) == 1:
+        return "deactivate"
+    if push:
+        return "update"
+    return "unchanged" if a in ("update", "linked", "unchanged") else "none"
+
+
+async def plan(db: AsyncSession, company: Company, port, opts: dict, demo: bool = False) -> dict:
+    custname = ph.custname_of(company.portfolio_data)
+    if not custname:
+        raise SyncError("לחברה לא הוגדר מספר לקוח ב-Priority — מלאו אותו בדף הבית (מידע כללי ← «מספר לקוח ב-Priority»)")
+    employees = (await db.execute(select(Employee).where(Employee.company_id == company.id, Employee.m365_pending.isnot(None),
+                                                         Employee.delete_due_at.is_(None)))).scalars().all()
+    ids = {str(e.id) for e in employees}
+    by_id = {str(e.id): e for e in employees}
+    rows = []
+    if ids:
+        rec = await engine.run(db, company, port, opts, "m365_check", "מערכת", dry_run=True, only=ids, approve=ids)
+        if rec.status == "error":
+            raise SyncError(rec.error or "Priority")
+        for r in rec.rows or []:
+            if not r.get("employee_id") or r["employee_id"] not in by_id:
+                continue
+            e = by_id[r["employee_id"]]
+            rows.append({"employee_id": r["employee_id"], "name": r["name"], "email": (e.email or ""), "source": e.source or "manual",
+                         "match": r.get("match") or "", "action": _action(r), "changes": _changes(r), "warnings": r.get("warnings") or [],
+                         "terminated": e.terminated_date is not None, "pending": e.m365_pending,
+                         "key": None if r.get("action") == "create_priority" else (e.priority_key and {"NAME": e.priority_key.get("NAME"), "FIRM": e.priority_key.get("FIRM")})})
+    cust = await db.get(PriorityCustomer, custname)
+    counts = {a: sum(1 for r in rows if r["action"] == a) for a in ("create", "update", "deactivate", "unchanged", "none")}
+    return {"custname": custname, "customer": {"custname": custname, "custdes": cust.custdes if cust else "", "status": (cust.statdes or "") if cust else ""},
+            "rows": rows, "only_in_priority": [], "counts": counts, "rules": [], "mock": bool(getattr(port, "mock", False)), "demo": demo}
+
+
+async def execute(db: AsyncSession, company: Company, port, opts: dict, ids: set, user_name: str, trigger: str = "approved",
+                  approve: bool = True) -> M365PushRun:
+    """The chosen employees approved: their M365 changes are written to Priority now (one run for them alone).
+    approve=False: the run for them writes only what does not wait for an approval (the nightly deactivation)."""
+    rec = await engine.run(db, company, port, opts, "m365_approved" if approve else "m365_auto", user_name, only=ids,
+                           approve=ids if approve else None)
+    if rec.status == "error":
+        raise SyncError(rec.error or "Priority")
+    results, counts = [], {"create": 0, "update": 0, "deactivate": 0, "error": 0}
+    for r in rec.rows or []:
+        if not r.get("employee_id"):
+            continue
+        a = _action(r)
+        status = "error" if a == "error" else "ok"
+        if a in counts:
+            counts[a] += 1
+        results.append({"employee_id": r["employee_id"], "name": r["name"], "action": a, "status": status, "message": r.get("error") or "; ".join(r.get("warnings") or [])})
+    run = M365PushRun(company_id=company.id, custname=ph.custname_of(company.portfolio_data), trigger=trigger, user_name=user_name,
+                      counts=counts, rows=results)
+    db.add(run)
+    await db.commit()
+    return run
+
+
+async def auto_deactivate(db: AsyncSession, company: Company, port, opts: dict) -> Optional[M365PushRun]:
+    """M365 employees who left and are linked to a contact: INACTIVE='Y' without an approval (the tenant option)."""
+    if not ph.custname_of(company.portfolio_data):
+        return None
+    leavers = (await db.execute(select(Employee).where(Employee.company_id == company.id, Employee.source == "m365",
+                                                       Employee.terminated_date.isnot(None), Employee.priority_key.isnot(None),
+                                                       Employee.delete_due_at.is_(None)))).scalars().all()
+    ids = {str(e.id) for e in leavers if (((e.priority_fields or {}).get(engine.SNAP) or {}).get(STATUS) or "") != "Y"}
+    if not ids:
+        return None
+    return await execute(db, company, port, opts, ids, "מערכת", trigger="auto-deactivate", approve=False)

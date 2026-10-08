@@ -4,6 +4,7 @@
  * «בדיקה» reads Priority and writes nothing.
  *
  *   E2E_TOKEN=<Creator JWT> E2E_COMPANY=<a company with a Priority customer number on its home page> \
+ *   (a company without a number is found by itself for the «not linked» check)
  *     E2E_BASE=http://127.0.0.1 node e2e/priority-sync.e2e.cjs
  */
 const { chromium } = require('playwright-core');
@@ -55,8 +56,12 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('employees: «בדיקה» shows what would change (nothing written)', true);
         await shot('check');
         // a company without a Priority customer: the bar says so and offers to link it (it used to vanish)
-        if (process.env.E2E_UNLINKED) {
-            await page.goto(`${BASE}/portfolio/${process.env.E2E_UNLINKED}/employees`);
+        const unlinked = await page.evaluate(async t => {           // any company without a Priority customer number
+            const r = await (await fetch('/api/priority-sync/companies', { headers: { Authorization: `Bearer ${t}` } })).json();
+            return (r.companies.find(c => !c.custname) || {}).company_id;
+        }, TOKEN);
+        if (unlinked) {
+            await page.goto(`${BASE}/portfolio/${unlinked}/employees`);
             await page.getByTestId('emp-sync-bar').getByText('לא משויכת ללקוח ב-Priority').waitFor({ timeout: 20000 });
             check('employees: an unlinked company shows the link picker', (await page.getByTestId('emp-sync-bar').getByPlaceholder('חיפוש לקוח ב-Priority…').count()) === 1);
         }

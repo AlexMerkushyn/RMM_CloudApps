@@ -31,6 +31,9 @@ class Employee(Base):
     priority_synced_at = Column(DateTime(timezone=True), nullable=True)
     # deleted on the portal and waiting (services/priority_sync/deletions.py): removed at this time unless cancelled
     delete_due_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    # Microsoft 365 → the portal at once, → Priority only after an approval (services/priority_sync/approval.py):
+    # {"new": true} (not in Priority yet) / {"fields": [Priority columns M365 changed], "status": true}; None = nothing waits
+    m365_pending = Column(JSONB, nullable=True)
 
     company = relationship("Company", back_populates="employees")
     

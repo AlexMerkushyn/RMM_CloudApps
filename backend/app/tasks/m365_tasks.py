@@ -28,7 +28,7 @@ async def _one(tenant_id: int, trigger: str) -> str:
     from app.db.session import AsyncSessionLocal
     from app.dependencies import get_module_settings
     from app.models.m365 import M365Tenant
-    from app.services.m365 import priority_push, sync
+    from app.services.m365 import sync
     from app.services.m365.store import build_client, get_or_create, options
 
     async with AsyncSessionLocal() as db:
@@ -49,10 +49,15 @@ async def _one(tenant_id: int, trigger: str) -> str:
             return f"error {e}"
         rec = await sync.run(db, tenant, graph, trigger, opts)
         result = f"{rec.status} {rec.counts}"
-        if rec.status != "error" and opts.get("auto_deactivate"):
-            try:
-                client = await priority_push.priority_client(db)
-                run = await priority_push.auto_deactivate(db, tenant, client, opts)
+        if rec.status != "error" and opts.get("auto_deactivate") and tenant.mode != "demo":
+            try:                            # through the one Priority writer (services/priority_sync/approval.py)
+                from app.models.company import Company
+                from app.services.priority_sync import approval
+                from app.services.priority_sync.port import port_for
+                from app.services.priority_sync.settings import load as load_priority
+                company = await db.get(Company, tenant.company_id)
+                _r, popts = await load_priority(db)
+                run = await approval.auto_deactivate(db, company, await port_for(db), popts) if company else None
                 if run:
                     result += f" · Priority deactivated {run.counts}"
             except Exception as e:          # Priority down / no customer number: the next run tries again

@@ -7,6 +7,12 @@ guests, shared mailboxes or rooms. Matching: the stored M365 id, then the e-mail
 that is not linked yet. Values from M365 overwrite the M365 fields; an empty M365 value never erases. A user who was
 disabled or removed in M365 gets a termination date; one who comes back loses it.
 Own fields the company needs (department, first / last name, manager…) are added to its employee schema once.
+
+One field model with Priority (2026-10-08): an M365 value goes into the employee field that is linked to the Priority contact
+column (`priority` — FIRSTNAME, LASTNAME, DEPARTMENT, MANAGERNAME, ENAME; the built-in fields NAME / EMAIL / CELLPHONE /
+PHONENUM / POSITIONDES); an existing field with the same name is linked instead of a twin. What M365 brings waits for an
+approval before it goes to Priority: employee.m365_pending = {"new"} / {"fields": [columns]} / {"status"} (a termination
+without the auto_deactivate option) — services/priority_sync/approval.py; the employees ↔ Priority sync holds it until then.
 """
 import re
 from datetime import datetime, timezone
@@ -20,14 +26,20 @@ from app.models.employee import Employee
 from app.models.m365 import M365Tenant, M365User
 from app.services import employee_fields as ef
 
-# (label, M365User attribute, type, shown in the table) — custom fields the sync fills
+# (label, M365User attribute, type, shown in the table, Priority contact column) — custom fields the sync fills
 EXTRA = [
-    ("שם פרטי", "given_name", "text", False), ("שם משפחה", "surname", "text", False), ("מחלקה", "department", "text", True),
-    ("מיקום משרד", "office", "text", False), ("מנהל/ת", "manager", "text", False), ("מספר עובד", "employee_no", "text", False),
-    ("עיר", "city", "text", False),
+    ("שם פרטי", "given_name", "text", False, "FIRSTNAME"), ("שם משפחה", "surname", "text", False, "LASTNAME"),
+    ("מחלקה", "department", "text", True, "DEPARTMENT"), ("מיקום משרד", "office", "text", False, None),
+    ("מנהל/ת", "manager", "text", False, "MANAGERNAME"), ("מספר עובד", "employee_no", "text", False, None),
+    ("עיר", "city", "text", False, None), ("שם באנגלית", "english_name", "text", False, "ENAME"),
 ]
 EXTRA_ALIASES = {"שם פרטי": {"first name"}, "שם משפחה": {"last name"}, "מחלקה": {"department", "אגף"},
-                 "מנהל/ת": {"מנהל", "מנהלת", "manager", "מנהל ישיר"}, "מספר עובד": {"employee id", "מס עובד", "מס' עובד"}}
+                 "מנהל/ת": {"מנהל", "מנהלת", "manager", "מנהל ישיר", "שם המנהל"}, "מספר עובד": {"employee id", "מס עובד", "מס' עובד"},
+                 "שם באנגלית": {"english name"}}
+# built-in employee fields ↔ Priority columns (the same as services/priority_sync/columns.py)
+BUILTIN_COLUMNS = {"full_name": "NAME", "email": "EMAIL", "mobile_phone": "CELLPHONE", "work_phone": "PHONENUM", "position": "POSITIONDES"}
+# the Priority columns M365 owns for an employee that came from it (Priority does not overwrite them on the portal)
+M365_COLUMNS = set(BUILTIN_COLUMNS.values()) | {c for *_, c in EXTRA if c}
 
 
 def il_phone(value: Optional[str]) -> str:
@@ -62,27 +74,68 @@ def values_of(u: M365User) -> dict:
     out = {"full_name": (u.display_name or u.upn or "").strip(), "email": (u.mail or u.upn or "").strip().lower(),
            "mobile_phone": il_phone(u.mobile_phone), "work_phone": il_phone(phones[0]) if phones else "",
            "position": (u.job_title or "").strip(), "username": (u.upn or "").strip()}
-    for label, attr, _, _ in EXTRA:
+    for label, attr, _, _, _ in EXTRA:
+        if attr == "english_name":
+            continue
         out[label] = (getattr(u, attr) or "").strip()
+    out["שם באנגלית"] = out["full_name"] if re.fullmatch(r"[A-Za-z][A-Za-z .'\-]*", out["full_name"] or "") else ""
     return out
 
 
-def _ensure_fields(settings: dict) -> tuple[dict, dict, bool]:
-    """{EXTRA label: field key} — an existing visible field with that name, or a new custom field."""
+def _ensure_fields(settings: dict, labels: Optional[dict] = None) -> tuple[dict, dict, bool]:
+    """{EXTRA label: field key}: the field linked to the Priority column, else an existing visible field with that name
+    (then linked to the column), else a new custom field (linked, named like the Priority sync names it)."""
+    labels = labels or {}
+    changed = False
+    by_col = {f.get("priority"): f for f in settings["fields"] if f.get("priority")}
+    for key, col in BUILTIN_COLUMNS.items():          # the built-in fields carry their column too
+        if col not in by_col:
+            f = next(x for x in settings["fields"] if x["key"] == key)
+            f["priority"] = col
+            by_col[col] = f
+            changed = True
     by_norm = {ef._norm(f["label"]): f for f in settings["fields"] if f["visible"] and not f["builtin"]}
-    keys, changed = {}, False
-    for label, _, type_, in_table in EXTRA:
-        names = {ef._norm(label)} | {ef._norm(a) for a in EXTRA_ALIASES.get(label, set())}
-        f = next((by_norm[n] for n in names if n in by_norm), None)
-        if not f:
+    keys = {}
+    for label, _, type_, in_table, col in EXTRA:
+        f = by_col.get(col) if col else None
+        if f is None:
+            names = {ef._norm(label)} | {ef._norm(a) for a in EXTRA_ALIASES.get(label, set())}
+            f = next((by_norm[n] for n in names if n in by_norm and (not col or not by_norm[n].get("priority"))), None)
+            if f is not None and col:
+                f["priority"] = col
+                by_col[col] = f
+                changed = True
+        if f is None:
             if len(settings["fields"]) >= ef.MAX_FIELDS:
                 continue
-            f = {"key": ef.new_field_key(), "label": label, "type": type_, "builtin": False, "visible": True,
-                 "in_table": in_table, "required": False, "options": []}
+            f = {"key": ef.new_field_key(), "label": (labels.get(col) if col else None) or label, "type": type_, "builtin": False,
+                 "visible": True, "in_table": in_table, "required": False, "options": []}
+            if col:
+                f["priority"] = col
+                by_col[col] = f
             settings["fields"].append(f)
             changed = True
         keys[label] = f["key"]
     return settings, keys, changed
+
+
+def _linked(e: Employee, settings: dict) -> dict:
+    """The values of the Priority-linked fields of an employee (to see what M365 changed)."""
+    from app.services.priority_sync.engine import canon, portal_raw
+    return {f["priority"]: canon(f["priority"], portal_raw(e, f)) for f in settings["fields"] if f.get("priority")}
+
+
+def _pend(e: Employee, new: bool = False, fields=(), status: bool = False) -> None:
+    p = dict(e.m365_pending or {})
+    if new:
+        p["new"] = True
+    if fields:
+        p["fields"] = sorted(set(p.get("fields") or []) | set(fields))
+    if status:
+        p["status"] = True
+    if p:
+        p["at"] = datetime.now(timezone.utc).isoformat()
+        e.m365_pending = p
 
 
 async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> dict:
@@ -90,7 +143,9 @@ async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> d
     if not company:
         return {}
     settings = ef.normalize_settings(company.employee_settings)
-    settings, extra_keys, schema_changed = _ensure_fields(settings)
+    from app.services.priority_sync.settings import load as load_priority
+    _row, popts = await load_priority(db)
+    settings, extra_keys, schema_changed = _ensure_fields(settings, {c: v["label"] for c, v in popts["fields"].items()})
     meaning = {m: ef.meaning_field(settings, m) for m in ("email", "mobile_phone", "work_phone")}
 
     users = (await db.execute(select(M365User).where(M365User.tenant_ref == tenant.id))).scalars().all()
@@ -137,6 +192,7 @@ async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> d
             created = False
         before = (emp.full_name, emp.email, emp.mobile_phone, emp.work_phone, emp.position, emp.username, dict(emp.extra_data or {}),
                   emp.terminated_date)
+        linked_before = {} if created else _linked(emp, settings)
         for k in ("full_name", "email", "mobile_phone", "work_phone", "position", "username"):
             if v[k]:
                 setattr(emp, k, v[k])
@@ -157,6 +213,14 @@ async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> d
             counts["terminated"] += 1
         after = (emp.full_name, emp.email, emp.mobile_phone, emp.work_phone, emp.position, emp.username, dict(emp.extra_data or {}),
                  emp.terminated_date)
+        # what goes on to Priority only after an approval (the status of a leaver goes alone with auto_deactivate)
+        if created:
+            _pend(emp, new=True)
+        else:
+            linked_after = _linked(emp, settings)
+            changed_cols = [c for c, v in linked_after.items() if linked_before.get(c, "") != v]
+            status_changed = before[7] != emp.terminated_date
+            _pend(emp, fields=changed_cols, status=status_changed and not (options.get("auto_deactivate") and emp.terminated_date is not None))
         if not created and after == before:
             counts["unchanged"] += 1
         elif not created:
