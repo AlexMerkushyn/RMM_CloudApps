@@ -123,6 +123,7 @@ async def _state(db: AsyncSession, company: Company, s: Optional[AdSyncSource]) 
             "last_counts": s.last_counts if s else None, "last_error": s.last_error if s else None, "last_error_at": _iso(s.last_error_at) if s else None,
             "stale": stale, "options": opts, "users_enabled": users.get(True, 0), "users_disabled": users.get(False, 0),
             "employees_from_ad": emps, "pending_priority": pending, "m365_connected": m365,
+            "environment": s.environment if s else None, "environment_at": _iso(s.environment_at) if s else None,
             "primary": opts["primary"] if opts["primary"] != "auto" else ("m365" if m365 else "ad")}
 
 
@@ -221,6 +222,18 @@ async def reapply(cid: UUID, db: AsyncSession = Depends(get_db), _u: User = Depe
     return counts
 
 
+@router.post("/ad-sync/company/{cid}/environment/refresh")
+async def refresh_environment(cid: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(write)):
+    """Asks the script for the environment again (domain / DCs / network): the next push gets want_environment."""
+    company = await _company(db, cid)
+    s = await _source(db, cid)
+    if s is None:
+        raise HTTPException(status_code=404, detail="AD לא הוגדר לחברה זו")
+    s.environment_at = None
+    await db.commit()
+    return await _state(db, company, s)
+
+
 @router.get("/ad-sync/company/{cid}/uninstall-script")
 async def uninstall_script(cid: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
     """Removes the scheduled task and %ProgramData%\\CloudApps\\ADSync (script, token, log) from the customer's server."""
@@ -246,6 +259,7 @@ async def disconnect(cid: UUID, body: DisconnectIn, request: Request, db: AsyncS
     purged = 0
     if body.purge_users:
         purged = (await db.execute(sa_delete(AdUser).where(AdUser.company_id == cid))).rowcount or 0
+        s.environment, s.environment_at = None, None
     await db.commit()
     await log_audit_event(user_id=user.id, user_name=user.username, action="AD_SYNC_DISCONNECT", module="ad_sync", target_id=str(cid),
                           ip_address=client_ip(request), details={"company": company.name, "purged_users": purged})

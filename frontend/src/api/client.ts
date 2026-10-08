@@ -1,6 +1,6 @@
 import type { AdOptions, AdState, AdUserRow } from '../types/adSync';
 import type { PsUsageDay, PsApplyResult, PsCustomer, PsMatch, EmployeeDeleteResult, PsCompany, PsCompanyState, PsDeletion, PsOptions, PsRun, PsSettings } from '../types/prioritySync';
-import type { ApplyResult, HomeData, HomePage, HomeTemplate } from '../types/portfolioHome';
+import type { ApplyResult, AutofillResult, HomeData, HomePage, HomeTemplate } from '../types/portfolioHome';
 import type {
     M365CompanyRow, M365Overview, M365Plan, M365PushRun, M365Report, M365ReportMeta, M365Request, M365SecurityRow, M365Settings, M365Sku,
     M365SyncRun, M365Tenant, M365UserRow,
@@ -552,6 +552,7 @@ export const api = {
     adNewToken: (companyId: string) => client.post<{ token: string; install: string; portal_url: string; state: AdState }>(`/ad-sync/company/${companyId}/token`).then(r => r.data),
     adRevoke: (companyId: string) => client.delete<AdState>(`/ad-sync/company/${companyId}/token`).then(r => r.data),
     adUnpin: (companyId: string) => client.post<AdState>(`/ad-sync/company/${companyId}/unpin`).then(r => r.data),
+    adRefreshEnvironment: (companyId: string) => client.post<AdState>(`/ad-sync/company/${companyId}/environment/refresh`).then(r => r.data),
     adUsers: (companyId: string) => client.get<AdUserRow[]>(`/ad-sync/company/${companyId}/users`).then(r => r.data),
     adDisconnect: (companyId: string, purgeUsers: boolean) =>
         client.post<{ purged_users: number; state: AdState }>(`/ad-sync/company/${companyId}/disconnect`, { purge_users: purgeUsers }).then(r => r.data),
@@ -873,6 +874,7 @@ export const api = {
     // «דף הבית» of a company (routers/portfolio_home.py)
     portfolioHome: (companyId: string) => client.get<HomePage>(`/portfolio-home/${companyId}`).then(r => r.data),
     savePortfolioHome: (companyId: string, data: HomeData) => client.put<{ data: HomeData }>(`/portfolio-home/${companyId}`, { data }).then(r => r.data),
+    portfolioHomeAutofill: (companyId: string) => client.post<AutofillResult>(`/portfolio-home/${companyId}/autofill`).then(r => r.data),
     portfolioHomeTemplate: () => client.get<{ id: number | null; name: string; template: HomeData }>('/portfolio-home/template').then(r => r.data),
     homeTemplates: () => client.get<HomeTemplate[]>('/portfolio-home/templates').then(r => r.data),
     createHomeTemplate: (body: { name: string; data?: HomeData; is_default?: boolean }) => client.post<HomeTemplate>('/portfolio-home/templates', body).then(r => r.data),

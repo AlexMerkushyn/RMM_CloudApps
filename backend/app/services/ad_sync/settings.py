@@ -14,6 +14,7 @@ DEFAULTS = {
     "create_when_secondary": False,   # AD is not the owner: still add users that M365 does not have
     "auto_deactivate": True,      # a user disabled / removed in AD → «עזב» goes to Priority without an approval
     "pin_domain": True,           # the token works only from the domain of its first push
+    "fill_home": True,            # fill «דף הבית» (domain, DCs, servers, network, public IP…) from the pushes (home_autofill.py)
 }
 
 
@@ -40,6 +41,7 @@ def normalize(raw) -> dict:
         "create_when_secondary": bool(r.get("create_when_secondary", False)),
         "auto_deactivate": bool(r.get("auto_deactivate", True)),
         "pin_domain": bool(r.get("pin_domain", True)),
+        "fill_home": bool(r.get("fill_home", True)),
     }
 
 

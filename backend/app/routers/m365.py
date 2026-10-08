@@ -114,7 +114,7 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
     o = body.options or {}
     if "sync_hour" in o:
         opts["sync_hour"] = max(0, min(23, int(o["sync_hour"])))
-    for k in ("import_unlicensed", "auto_deactivate"):
+    for k in ("import_unlicensed", "auto_deactivate", "fill_home"):
         if k in o:
             opts[k] = bool(o[k])
     if "redirect_base" in o:

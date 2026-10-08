@@ -8,10 +8,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import {
-    Alert, Autocomplete, Box, Button, Chip, CircularProgress, Divider, ListItemText, Menu, MenuItem, Paper, TextField, Typography,
+    Alert, Autocomplete, Box, Button, Chip, CircularProgress, Divider, ListItemText, Menu, MenuItem, Paper, TextField, Tooltip, Typography,
 } from '@mui/material';
 import {
-    Add as AddIcon, Close as CloseIcon, Dashboard as TemplateIcon, Edit as EditIcon, MoreVert as MoreIcon, Save as SaveIcon, SubdirectoryArrowLeft as ChildIcon,
+    Add as AddIcon, AutoAwesome as AutoIcon, Close as CloseIcon, Dashboard as TemplateIcon, Edit as EditIcon, MoreVert as MoreIcon, Save as SaveIcon, SubdirectoryArrowLeft as ChildIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
@@ -46,6 +46,7 @@ export const CompanyHome: React.FC<Props> = ({ companyId, onUpdate }) => {
     const [moreEl, setMoreEl] = useState<HTMLElement | null>(null);
     const [applyOpen, setApplyOpen] = useState(false);
     const [saveTpl, setSaveTpl] = useState(false);
+    const [filling, setFilling] = useState(false);
     const notesRef = useRef<HTMLDivElement>(null);
 
     const load = useCallback(() => api.portfolioHome(companyId).then(p => { setPage(p); setError(''); })
@@ -87,6 +88,16 @@ export const CompanyHome: React.FC<Props> = ({ companyId, onUpdate }) => {
             enqueueSnackbar('הדף נשמר', { variant: 'success' });
             onUpdate();
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); } finally { setSaving(false); }
+    };
+    const autofill = async () => {
+        setFilling(true);
+        try {
+            const r = await api.portfolioHomeAutofill(companyId);
+            if (r.data) setPage({ ...page, data: r.data, from_template: false });
+            const kept = r.kept ? ` · ${r.kept} ערכים שהוזנו ידנית נשארו` : '';
+            enqueueSnackbar(r.filled + r.updated ? `מולאו ${r.filled} שדות, עודכנו ${r.updated}${kept}` : `אין פרטים חדשים${kept}`, { variant: 'success' });
+            onUpdate();
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'המילוי האוטומטי נכשל'), { variant: 'error' }); } finally { setFilling(false); }
     };
     const addFromTemplate = async () => {
         setMoreEl(null);
@@ -134,6 +145,11 @@ export const CompanyHome: React.FC<Props> = ({ companyId, onUpdate }) => {
                         </Box>
                     ) : (
                         <Box sx={{ display: 'flex', gap: 1 }}>
+                            {!!page.autofill?.length && (
+                                <Tooltip title={`ממלא את הדף מ-${page.autofill.map(x => (x === 'm365' ? 'Microsoft 365' : 'Active Directory')).join(' ו-')}: דומיינים, כתובת, רשת, שרתים, רישיונות… ערכים שהוזנו ידנית לא משתנים. מתבצע גם אוטומטית בכל סנכרון.`}>
+                                    <span><Button variant="outlined" startIcon={filling ? <CircularProgress size={14} /> : <AutoIcon />} onClick={autofill} disabled={filling} data-testid="home-autofill">מילוי אוטומטי</Button></span>
+                                </Tooltip>
+                            )}
                             <Button variant="outlined" startIcon={<TemplateIcon />} onClick={() => setApplyOpen(true)} data-testid="home-apply-template">החלת תבנית</Button>
                             <Button variant="contained" startIcon={<EditIcon />} onClick={startEdit} data-testid="home-edit">עריכת הדף</Button>
                         </Box>
@@ -171,7 +187,7 @@ export const CompanyHome: React.FC<Props> = ({ companyId, onUpdate }) => {
                         <Box key={s.id} sx={span(editing && (s.width === 'third' || s.width === 'quarter') ? 'half' : s.width)}>   {/* editors need room for 3 inputs per field */}
                             {editing ? <SectionEditor s={s} first={i === 0} last={i === sections.length - 1} onChange={ns => setSection(s.id, ns)} onMove={d => moveSection(i, d)}
                                 onDelete={() => change({ ...draft!, sections: draft!.sections.filter(x => x.id !== s.id) })} />
-                                : <SectionView s={s} hideEmpty={!!w?.hide_empty} />}
+                                : <SectionView s={s} hideEmpty={!!w?.hide_empty} auto={data.auto} />}
                         </Box>
                     ))}
                     {showKb && <Box sx={span('third')}><KbCard page={page} /></Box>}

@@ -51,6 +51,7 @@ class M365Tenant(Base):
     summary = Column(JSONB, nullable=False, default=dict, server_default="{}")   # counts of the last sync (overview)
     security = Column(JSONB, nullable=False, default=dict, server_default="{}")  # security defaults, CA, notes
     capabilities = Column(JSONB, nullable=False, default=dict, server_default="{}")  # what the tenant allowed (P1, reports…)
+    organization = Column(JSONB, nullable=False, default=dict, server_default="{}")  # /organization: address, phones, domains (→ «בית»)
     connected_at = Column(DateTime(timezone=True), server_default=func.now())
     connected_by = Column(String(255), nullable=True)
     last_sync_at = Column(DateTime(timezone=True), nullable=True)

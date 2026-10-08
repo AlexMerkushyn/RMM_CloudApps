@@ -228,6 +228,9 @@ async def get_page(company_id: UUID, db: AsyncSession = Depends(get_db), user: U
             out["data"], out["from_template"] = ph.from_template((await default_template(db))[1]), True
         else:
             out["data"] = ph.normalize(company.portfolio_data)
+        if user_can(user, "portfolio.home", "write"):
+            from app.services import home_autofill
+            out["autofill"] = await home_autofill.sources(db, company_id)
     stats = out["stats"]
     if allowed("portfolio.employees", "employees"):
         stats["employees"] = await count(Employee)
@@ -255,6 +258,20 @@ async def get_page(company_id: UUID, db: AsyncSession = Depends(get_db), user: U
             "last_sync_at": t.last_sync_at.isoformat() if t.last_sync_at else None, **{k: (t.summary or {}).get(k) for k in (
                 "people", "enabled", "mfa_missing", "admins_no_mfa", "licenses_total", "licenses_used", "licenses_free", "expiring_30", "next_renewal")}}
     return out
+
+
+@router.post("/{company_id}/autofill")
+async def autofill(company_id: UUID, request: Request, db: AsyncSession = Depends(get_db),
+                   user: User = Depends(check_permission("portfolio.home", "write"))):
+    """«מילוי אוטומטי»: fills the page from Microsoft 365 and AD now (services/home_autofill.py — a person's values stay)."""
+    from app.services import home_autofill
+    company = await db.get(Company, company_id)
+    if not company:
+        raise HTTPException(status_code=404, detail="החברה לא נמצאה")
+    res = await home_autofill.run(db, company)
+    await db.commit()
+    await _audit(request, user, "portfolio_home_autofill", {"company": company.name, **res})
+    return {**res, "data": ph.normalize(company.portfolio_data) if res["sources"] else None}
 
 
 @router.put("/{company_id}")

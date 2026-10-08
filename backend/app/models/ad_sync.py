@@ -33,6 +33,8 @@ class AdSyncSource(Base):
     last_counts = Column(JSONB, nullable=True)
     last_error = Column(Text, nullable=True)
     last_error_at = Column(DateTime(timezone=True), nullable=True)
+    environment = Column(JSONB, nullable=True)               # domain / DCs / network of the pushing server (push.clean_env), sent on change
+    environment_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class AdUser(Base):

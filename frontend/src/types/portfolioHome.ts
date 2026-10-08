@@ -7,7 +7,10 @@ export interface HomeSection {
     fields?: HomeField[]; contacts?: HomeContact[]; text?: string;
 }
 export interface HomeWidgets { stats: boolean; acronis: boolean; m365: boolean; kb: boolean; notes: boolean; hide_empty: boolean }
-export interface HomeData { version: 2; about: string; tags: string[]; sections: HomeSection[]; widgets: HomeWidgets }
+/** What the auto-fill (backend services/home_autofill.py) wrote into a field: shown while the value is still that one */
+export interface HomeAuto { by: Partial<Record<'m365' | 'ad', string>>; value: string; at: string }
+export interface HomeData { version: 2; about: string; tags: string[]; sections: HomeSection[]; widgets: HomeWidgets; auto?: Record<string, HomeAuto> }
+export interface AutofillResult { filled: number; updated: number; kept: number; sources: ('m365' | 'ad')[]; data: HomeData | null }
 
 export interface HomeKbItem { id: string; title: string; changed_at: string | null }
 export interface HomeAcronis {
@@ -22,6 +25,7 @@ export interface HomePage {
     kb: { pinned: HomeKbItem[]; recent: HomeKbItem[] } | null;
     acronis: HomeAcronis | null;     // null: no acronis.view or the module is off
     m365: HomeM365 | null;           // null: no m365.view or the module is off
+    autofill?: ('m365' | 'ad')[];    // sources that can fill the page now (portfolio.home write only)
 }
 export interface HomeM365 {
     connected: boolean; status?: string; name?: string | null; domain?: string | null; last_sync_at?: string | null; people?: number; enabled?: number;

@@ -8,7 +8,8 @@ Version 2 of portfolio_data — every part of the page is set up by the user:
                    "fields": [{"id", "label", "value", "type"}],          # kind=fields
                    "contacts": [{"id", "name", "role", "phone", "email", "note"}],   # kind=contacts
                    "text": "…"}],                                         # kind=text
-     "widgets": {"stats", "acronis", "kb", "notes", "hide_empty"}}
+     "widgets": {"stats", "acronis", "kb", "notes", "hide_empty"},
+     "auto": {field_id: {"by": {"m365|ad": "value"}, "value": "…", "at": "iso"}}}   # fields filled by home_autofill.py
 Version 1 (three fixed blocks general / services_location / used_services of {label, value}) is converted on read.
 `normalize` is the only way the data is read or written: unknown keys are dropped, lengths and counts are capped.
 Named templates live in portfolio_home_templates (structure only, `as_template`); `merge` applies one to a filled page
@@ -154,13 +155,32 @@ def normalize(data: Any) -> dict:
             s["id"] = _id()
         seen.add(s["id"])
     return {"version": 2, "about": _s(data.get("about"), LONG), "tags": tags, "sections": sections,
-            "widgets": {k: bool(widgets.get(k, d)) for k, d in WIDGETS.items()}}
+            "widgets": {k: bool(widgets.get(k, d)) for k, d in WIDGETS.items()}, "auto": _auto(data.get("auto"), sections)}
+
+
+AUTO_SOURCES = ("m365", "ad")
+
+
+def _auto(raw: Any, sections: list) -> dict:
+    """What services/home_autofill.py wrote into a field (the value, by source): it may update the field only while the
+    value is still the one it wrote — a value a person changed is never touched again. Only fields that still exist."""
+    if not isinstance(raw, dict):
+        return {}
+    ids = {f["id"] for s in sections if s["kind"] == "fields" for f in s["fields"]}
+    out = {}
+    for fid, rec in raw.items():
+        if fid not in ids or not isinstance(rec, dict):
+            continue
+        by = rec.get("by") if isinstance(rec.get("by"), dict) else {}
+        out[fid] = {"by": {k: _s(v, LONG) for k, v in by.items() if k in AUTO_SOURCES},
+                    "value": _s(rec.get("value"), LONG), "at": _s(rec.get("at"), 40)}
+    return out
 
 
 def as_template(data: Any) -> dict:
     """A page turned into a template: the structure stays, values / contacts / text are cleared."""
     t = normalize(data)
-    t["about"] = ""
+    t["about"], t["auto"] = "", {}
     for s in t["sections"]:
         if s["kind"] == "fields":
             s["fields"] = [{**f, "value": ""} for f in s["fields"]]

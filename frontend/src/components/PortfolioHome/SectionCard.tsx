@@ -7,11 +7,11 @@ import {
     Box, Chip, Divider, FormControlLabel, IconButton, Link, ListItemText, Menu, MenuItem, Paper, Switch, TextField, Tooltip, Typography,
 } from '@mui/material';
 import {
-    Add as AddIcon, ArrowDownward as DownIcon, ArrowUpward as UpIcon, ContentCopy as CopyIcon, Delete as DeleteIcon,
+    Add as AddIcon, AutoAwesome as AutoIcon, ArrowDownward as DownIcon, ArrowUpward as UpIcon, ContentCopy as CopyIcon, Delete as DeleteIcon,
     Email as EmailIcon, Phone as PhoneIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
-import type { HomeContact, HomeField, HomeSection, HomeWidgets } from '../../types/portfolioHome';
+import type { HomeAuto, HomeContact, HomeField, HomeSection, HomeWidgets } from '../../types/portfolioHome';
 import { FIELD_TYPES, SECTION_PRESETS, WIDGET_LABELS, WIDTHS, fmtDate, href, newContact, newField, newId, yesNo } from './homeUtil';
 
 const COPYABLE = new Set(['text', 'phone', 'email', 'url', 'ip', 'number', 'priority']);
@@ -47,13 +47,18 @@ export const FieldValue: React.FC<{ field: HomeField }> = ({ field }) => {
     );
 };
 
-const FieldRow: React.FC<{ field: HomeField }> = ({ field }) => {
+const SOURCE: Record<string, string> = { m365: 'Microsoft 365', ad: 'Active Directory' };
+
+const FieldRow: React.FC<{ field: HomeField; auto?: HomeAuto }> = ({ field, auto }) => {
     const copy = useCopy();
     const canCopy = COPYABLE.has(field.type) && !!field.value.trim();
+    const filled = auto && auto.value === field.value && field.value ? Object.keys(auto.by).map(k => SOURCE[k] || k).join(' + ') : '';
     return (
         <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(90px, 38%) 1fr auto', gap: 1, alignItems: 'center', py: 0.75, borderBottom: 1, borderColor: 'divider',
             '&:last-of-type': { borderBottom: 0 }, '&:hover .copy': { opacity: 1 } }}>
-            <Typography variant="body2" color="text.secondary" sx={{ wordBreak: 'break-word' }}><bdi>{field.label}</bdi></Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ wordBreak: 'break-word' }}><bdi>{field.label}</bdi>
+                {filled && <Tooltip title={`מולא אוטומטית מ-${filled}${auto?.at ? ` · ${fmtDate(auto.at)}` : ''} — מתעדכן כל עוד לא שונה ידנית`}>
+                    <AutoIcon data-testid="home-auto" sx={{ fontSize: 13, color: 'primary.light', verticalAlign: 'middle', ms: 0.5 }} /></Tooltip>}</Typography>
             <FieldValue field={field} />
             <Box sx={{ width: 28 }}>
                 {canCopy && <Tooltip title="העתקה"><IconButton className="copy" size="small" sx={{ opacity: { xs: 1, md: 0 }, transition: 'opacity .15s' }}
@@ -77,12 +82,12 @@ const ContactRow: React.FC<{ c: HomeContact }> = ({ c }) => (
     </Box>
 );
 
-export const SectionView: React.FC<{ s: HomeSection; hideEmpty: boolean }> = ({ s, hideEmpty }) => {
+export const SectionView: React.FC<{ s: HomeSection; hideEmpty: boolean; auto?: Record<string, HomeAuto> }> = ({ s, hideEmpty, auto }) => {
     const fields = (s.fields || []).filter(f => !hideEmpty || f.value.trim());
     return (
         <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, height: '100%' }} data-testid="home-section">
             <Typography variant="subtitle1" fontWeight={700} color="primary" sx={{ mb: 1 }}>{s.title}</Typography>
-            {s.kind === 'fields' && (fields.length ? fields.map(f => <FieldRow key={f.id} field={f} />)
+            {s.kind === 'fields' && (fields.length ? fields.map(f => <FieldRow key={f.id} field={f} auto={auto?.[f.id]} />)
                 : <Typography variant="body2" color="text.secondary">אין פרטים</Typography>)}
             {s.kind === 'contacts' && ((s.contacts || []).length ? (s.contacts || []).map(c => <ContactRow key={c.id} c={c} />)
                 : <Typography variant="body2" color="text.secondary">לא הוגדרו אנשי קשר</Typography>)}

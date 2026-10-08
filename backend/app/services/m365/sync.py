@@ -22,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.m365 import M365Sku, M365Subscription, M365SyncRun, M365Tenant, M365User
+from app.services import home_autofill
 from app.services.m365 import skus as sk
 from app.services.m365.graph import GraphError
 
@@ -44,6 +45,8 @@ REPORT_METHOD = {  # userRegistrationDetails.methodsRegistered → our kinds
 }
 MFA_KINDS = {"authenticator", "phone", "fido2", "hello", "otp", "passkey"}
 ACTIVE_SUB = ("Enabled", "Warning")
+ORG_SELECT = ("id,displayName,verifiedDomains,createdDateTime,countryLetterCode,street,city,state,postalCode,businessPhones,"
+              "technicalNotificationMails,onPremisesSyncEnabled,onPremisesLastSyncDateTime")
 
 
 def ts(v: Any) -> Optional[datetime]:
@@ -103,12 +106,13 @@ async def run(db: AsyncSession, tenant: M365Tenant, graph, trigger: str, options
 
         # organization
         try:
-            org = ((await graph.get("/v1.0/organization", {"$select": "id,displayName,verifiedDomains,createdDateTime,countryLetterCode"})) or {}).get("value") or [{}]
+            org = ((await graph.get("/v1.0/organization", {"$select": ORG_SELECT})) or {}).get("value") or [{}]
             org = org[0]
             tenant.display_name = org.get("displayName") or tenant.display_name
             doms = [d.get("name") for d in org.get("verifiedDomains") or [] if d.get("name")]
             tenant.domains = doms
             tenant.default_domain = next((d.get("name") for d in org.get("verifiedDomains") or [] if d.get("isDefault")), doms[0] if doms else None)
+            tenant.organization = home_autofill.clean_org(org)
         except GraphError as e:
             _note(notes, "organization", e)
 
@@ -330,6 +334,16 @@ async def run(db: AsyncSession, tenant: M365Tenant, graph, trigger: str, options
         emp = await employees_sync.sync_company(db, tenant, options)
 
         rec.counts = {"users": len(users), "skus": len(sku_rows), "employees": emp}
+        if options.get("fill_home", True) and tenant.mode != "demo":       # «דף הבית»: domains, address, licenses…
+            from app.models.company import Company
+            try:
+                company = await db.get(Company, tenant.company_id)
+                async with db.begin_nested():
+                    home = await home_autofill.run(db, company, ("m365",))
+                rec.counts = {**rec.counts, "home": home}
+            except Exception as e:      # the page is a bonus — never fail the sync for it
+                log.exception("m365 home autofill failed")
+                _note(notes, "home", e)
         rec.notes = notes
         rec.status = "partial" if notes else "ok"
         tenant.status = "ok"

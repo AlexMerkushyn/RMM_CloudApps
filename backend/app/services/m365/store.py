@@ -16,6 +16,7 @@ DEFAULT_OPTIONS = {
     "sync_hour": 2,               # daily sync of every tenant at this hour (Israel time)
     "import_unlicensed": False,   # also members without a paid license (shared mailboxes / rooms / guests never)
     "auto_deactivate": True,      # a user who left → INACTIVE in Priority automatically (owner's choice 2026-10-05)
+    "fill_home": True,            # fill «דף הבית» of the company (domains, address, licenses…) after every sync
     "redirect_base": "",          # the portal's public address for the consent redirect; empty = system portal URL / origin
 }
 

@@ -130,6 +130,12 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                         {(s.configured || s.last_push_at) && <Button color="error" variant="outlined" onClick={() => setRemove({ purge: false, done: false })} data-testid="ad-remove">ניתוק והסרה</Button>}
                     </Box>}
                 </Box>
+                {s.configured && s.script_version && s.script_version !== s.latest_version && (
+                    <Alert severity="info" sx={{ mt: 1.5 }} data-testid="ad-outdated">
+                        בשרת רץ סקריפט {s.script_version}; בגרסה {s.latest_version} הוא שולח גם את פרטי הסביבה (דומיין, בקרי תחום, שרתים, רשת) למילוי «דף הבית».
+                        לעדכון: הורידו את הסקריפט והריצו בשרת כמנהל <bdi dir="ltr">powershell -NoProfile -ExecutionPolicy Bypass -File .\cloudapps-ad-sync.ps1 -Install</bdi> — הטוקן הקיים נשמר.
+                    </Alert>
+                )}
                 {s.configured && s.stale && <Alert severity="warning" sx={{ mt: 1.5 }}>לא הגיעה דחיפה {s.last_push_at ? `כבר ${ago(s.last_push_at)}` : 'עדיין'} — בדקו בשרת את המשימה «CloudApps AD Sync» ואת הקובץ %ProgramData%\CloudApps\ADSync\ad-sync.log.</Alert>}
                 {s.last_error && <Alert severity="error" sx={{ mt: 1.5 }}>{dt(s.last_error_at)}: {s.last_error}
                     {canWrite && s.pinned_domain && <Button size="small" sx={{ mr: 1 }} onClick={async () => setS(await api.adUnpin(companyId))}>שחרור הדומיין המוצמד</Button>}</Alert>}
@@ -200,7 +206,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
 
             <Box>
                 <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: 1, borderColor: 'divider', mb: 2 }}>
-                    <Tab label="הגדרות" /><Tab label="מה נאסף ואיך" /><Tab label={`משתמשים (${s.users_enabled + s.users_disabled})`} />
+                    <Tab label="הגדרות" /><Tab label="מה נאסף ואיך" /><Tab label={`משתמשים (${s.users_enabled + s.users_disabled})`} /><Tab label="סביבה ורשת" data-testid="ad-env-tab" />
                 </Tabs>
                 {tab === 0 && (
                     <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, display: 'grid', gap: 1.5 }} data-testid="ad-settings">
@@ -216,6 +222,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                             <FormControlLabel disabled={!canWrite} control={<Switch checked={opts.require_mail} onChange={e => set({ require_mail: e.target.checked })} />} label="עובד רק עם אימייל" />
                             <FormControlLabel disabled={!canWrite} control={<Switch checked={opts.auto_deactivate} onChange={e => set({ auto_deactivate: e.target.checked })} />} label="משתמש שהושבת / הוסר → «לא פעיל» ב-Priority בלי אישור" />
                             <FormControlLabel disabled={!canWrite} control={<Switch checked={opts.pin_domain} onChange={e => set({ pin_domain: e.target.checked })} />} label="הטוקן עובד רק מהדומיין של הדחיפה הראשונה" />
+                            <FormControlLabel disabled={!canWrite} control={<Switch checked={opts.fill_home} onChange={e => set({ fill_home: e.target.checked })} />} label="למלא את «דף הבית» (דומיין, רשת, שרתים, IP חיצוני) — ערכים שהוזנו ידנית לא משתנים" />
                         </Box>
                         <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
                             <TextField select size="small" disabled={!canWrite} label="עם Microsoft 365 — מי קובע" value={opts.primary} onChange={e => set({ primary: e.target.value as AdOptions['primary'] })} sx={{ minWidth: 300 }}
@@ -241,6 +248,8 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                         <Typography variant="body2" component="div" sx={{ lineHeight: 1.9 }}>
                             <b>נאסף (קריאה בלבד, ADSI מובנה ב-Windows):</b> שם, שם פרטי ומשפחה, אימייל, UPN ושם משתמש, נייד, טלפון, תפקיד, מחלקה, חברה, משרד, עיר, מספר עובד, מנהל,
                             פעיל / מושבת, שינוי אחרון וכניסה אחרונה, objectGUID (מזהה קבוע). לא נאספות סיסמאות, קבוצות או הרשאות.<br />
+                            <b>סביבה (בדחיפה הראשונה ואחר כך רק כשמשהו השתנה):</b> שם הדומיין, NetBIOS, Forest ורמת תפקוד, בקרי תחום, אתרים ותתי-רשתות, רשימת השרתים, מספר תחנות לפי מערכת הפעלה,
+                            שרתי DHCP ו-Exchange הרשומים ב-AD, מדיניות סיסמאות, וכתובת IP / Gateway / DNS של השרת שמריץ את הסקריפט. כתובת ה-IP החיצונית — מהחיבור עצמו. כל זה ממלא את «דף הבית».<br />
                             <b>תמונת מצב מלאה:</b> כל דחיפה כוללת את כל המשתמשים — מי שנעלם או הושבת מסומן «עזב».<br />
                             <b>שדות:</b> אותם שדות של «עובדים» שמקושרים לעמודות של איש הקשר ב-Priority (כמו Microsoft 365): שם → NAME, אימייל → EMAIL, נייד → CELLPHONE, טלפון → PHONENUM,
                             תפקיד → POSITIONDES, שם פרטי / משפחה → FIRSTNAME / LASTNAME, מחלקה → DEPARTMENT, מנהל → MANAGERNAME.<br />
@@ -249,6 +258,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                         </Typography>
                     </Paper>
                 )}
+                {tab === 3 && <AdEnvironmentView s={s} canWrite={canWrite} companyId={companyId} onState={setS} />}
                 {tab === 2 && (
                     <Paper variant="outlined" sx={{ height: 'calc(100vh - 420px)', minHeight: 360, borderRadius: 3 }}>
                         <DataGrid rows={(users || []).map(u => ({ ...u, id: u.guid }))} columns={cols} loading={users === null} density="compact" disableRowSelectionOnClick
@@ -257,5 +267,49 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                 )}
             </Box>
         </Box>
+    );
+};
+
+
+const EnvRow: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
+    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '180px 1fr' }, gap: 1, py: 0.75, borderBottom: 1, borderColor: 'divider' }}>
+        <Typography variant="body2" color="text.secondary">{label}</Typography>
+        <Typography variant="body2" component="div" sx={{ wordBreak: 'break-word' }}>{children || '—'}</Typography>
+    </Box>
+);
+
+/** What the script reported about the customer's environment (also written to «דף הבית» by the backend home_autofill) */
+const AdEnvironmentView: React.FC<{ s: AdState; canWrite: boolean; companyId: string; onState: (s: AdState) => void }> = ({ s, canWrite, companyId, onState }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const e = s.environment;
+    const ltr = (items: (string | undefined | null)[]) => <bdi dir="ltr">{items.filter(Boolean).join(', ')}</bdi>;
+    return (
+        <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }} data-testid="ad-environment">
+            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 1 }}>
+                <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }}>
+                    סביבת הלקוח {s.environment_at ? <Typography component="span" variant="caption" color="text.secondary">· עודכן {dt(s.environment_at)}</Typography> : null}
+                </Typography>
+                <Button size="small" component={RouterLink} to={`/portfolio/${companyId}/home`}>ל«דף הבית»</Button>
+                {canWrite && s.configured && <Button size="small" startIcon={<RefreshIcon />} onClick={async () => {
+                    try { onState(await api.adRefreshEnvironment(companyId)); enqueueSnackbar('הסקריפט ישלח את פרטי הסביבה בדחיפה הבאה', { variant: 'success' }); }
+                    catch (err) { enqueueSnackbar(apiErrorText(err, 'שגיאה'), { variant: 'error' }); }
+                }} data-testid="ad-env-refresh">לבקש שוב מהשרת</Button>}
+            </Box>
+            <EnvRow label="IP חיצוני (מהחיבור)">{ltr([s.last_ip])}</EnvRow>
+            {!e ? <Alert severity="info" sx={{ mt: 1 }}>{s.last_push_at ? 'הסקריפט בשרת עוד לא שלח את פרטי הסביבה (גרסה 1.1 ומעלה שולחת אותם).' : 'עוד לא הגיעה דחיפה.'}</Alert> : <>
+                <EnvRow label="דומיין">{ltr([e.domain.name, e.domain.netbios && `NetBIOS ${e.domain.netbios}`, e.domain.forest && e.domain.forest !== e.domain.name ? `Forest ${e.domain.forest}` : ''])}</EnvRow>
+                <EnvRow label="סיומות UPN">{ltr(e.domain.upn_suffixes)}</EnvRow>
+                <EnvRow label="בקרי תחום">{e.dcs.map(d => <div key={d.name}><bdi dir="ltr">{[d.name, d.ip, d.os, d.site].filter(Boolean).join(' — ')}</bdi>{d.pdc ? ' · PDC' : ''}{d.gc ? ' · GC' : ''}</div>)}</EnvRow>
+                <EnvRow label="אתרים ותתי-רשתות">{e.subnets.map(x => <div key={x.name}><bdi dir="ltr">{x.name}</bdi>{x.site ? ` — ${x.site}` : ''}{x.location ? ` (${x.location})` : ''}</div>)}</EnvRow>
+                <EnvRow label="רשת השרת">{e.network.map(n => <div key={n.mac || n.name}><bdi dir="ltr">{n.ip.filter(i => !i.includes(':')).join(', ')}</bdi>{n.gateway.length ? <> · GW <bdi dir="ltr">{n.gateway.join(', ')}</bdi></> : null}
+                    {n.dns.length ? <> · DNS <bdi dir="ltr">{n.dns.join(', ')}</bdi></> : null}{n.dhcp ? ' · DHCP' : ' · כתובת קבועה'}</div>)}</EnvRow>
+                <EnvRow label="DHCP ב-AD">{ltr(e.dhcp_servers)}</EnvRow>
+                <EnvRow label={`שרתים (${e.servers.length})`}>{e.servers.map(x => <div key={x.name}><bdi dir="ltr">{x.name} — {x.os}</bdi>{x.enabled ? '' : ' · מושבת'}</div>)}</EnvRow>
+                <EnvRow label="תחנות עבודה">{Object.entries(e.workstations).sort((a, b) => b[1] - a[1]).map(([os, n]) => <div key={os}><bdi dir="ltr">{os}</bdi>: {n}</div>)}</EnvRow>
+                <EnvRow label="Exchange מקומי">{e.exchange ? ltr([e.exchange.organization, ...e.exchange.servers.map(x => x.name)]) : 'לא'}</EnvRow>
+                <EnvRow label="מדיניות סיסמאות">{e.password_policy.min_length != null ? `אורך ${e.password_policy.min_length}${e.password_policy.complexity ? ', מורכבות' : ''}, תוקף ${e.password_policy.max_age_days || 'ללא'} ימים, נעילה אחרי ${e.password_policy.lockout || '—'}` : ''}</EnvRow>
+                <EnvRow label="השרת שמריץ את הסקריפט">{ltr([e.host.name, e.host.os, [e.host.manufacturer, e.host.model].filter(Boolean).join(' '), e.host.memory_gb ? `${e.host.memory_gb} GB` : ''])}</EnvRow>
+            </>}
+        </Paper>
     );
 };

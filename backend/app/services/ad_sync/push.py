@@ -11,6 +11,7 @@ status goes alone with auto_deactivate). With Microsoft 365 connected too, `prim
 secondary source only fills empty fields of the other's employees and adds none of its own (unless create_when_secondary).
 """
 import hashlib
+import logging
 import re
 from datetime import datetime, timezone
 from typing import Optional
@@ -22,9 +23,11 @@ from app.models.ad_sync import AdSyncSource, AdUser
 from app.models.company import Company
 from app.models.employee import Employee
 from app.services import employee_fields as ef
+from app.services import home_autofill
 from app.services.ad_sync.settings import excluded, normalize
 from app.services.m365 import employees_sync as m365e
 
+log = logging.getLogger(__name__)
 MAX_USERS = 50000
 FIELDS = ("sam", "upn", "display_name", "given_name", "surname", "mail", "mobile", "phone", "title", "department", "company",
           "office", "city", "employee_id", "manager", "dn")
@@ -228,9 +231,21 @@ async def handle(db: AsyncSession, src: AdSyncSource, payload: dict, ip: Optiona
         if not src.pinned_domain:
             src.pinned_domain = domain
     company = await db.get(Company, src.company_id)
+    env = home_autofill.clean_env(payload.get("environment"))
+    if env is not None:                          # the script sends it on the first push and then only when it changed
+        src.environment, src.environment_at = env, now
     stored = await store_users(db, src.company_id, users, payload.get("full") is not False)
     emp = await apply_employees(db, company, opts)
     src.last_push_at, src.last_counts, src.last_error = now, {**stored, "employees": emp}, None
+    want_env, counts = src.environment is None or src.environment_at is None, src.last_counts
+    if opts["fill_home"]:
+        try:
+            async with db.begin_nested():
+                home = await home_autofill.run(db, company, ("ad",))
+            src.last_counts = {**counts, "home": home}
+        except Exception:                        # the page is a bonus — never fail the push for it
+            log.exception("ad home autofill failed")
     await db.commit()
     return {"ok": True, "users": stored["users"], "removed": stored["removed"], "invalid": stored["invalid"],
-            "employees": {k: emp[k] for k in ("created", "updated", "terminated", "restored")}}
+            "employees": {k: emp[k] for k in ("created", "updated", "terminated", "restored")},
+            "want_environment": want_env}
