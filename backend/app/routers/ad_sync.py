@@ -10,6 +10,8 @@ POST /ad-sync/company/{id}/unpin              forget the pinned domain (moved / 
 GET  /ad-sync/company/{id}/script             the PowerShell script (no token inside)           portfolio.ad read
 GET  /ad-sync/company/{id}/users              our copy of the AD users                           portfolio.ad read
 POST /ad-sync/company/{id}/reapply            the employees again from our copy (after options)  portfolio.ad write
+GET  /ad-sync/company/{id}/uninstall-script   a script that removes the task and the files from the server   read
+POST /ad-sync/company/{id}/disconnect         stop it from the portal: token revoked (+ our copy of the users) write
 """
 import json
 import secrets
@@ -30,7 +32,7 @@ from app.models.company import Company
 from app.models.employee import Employee
 from app.models.user import User
 from app.services.ad_sync import push as ad
-from app.services.ad_sync.script import SCRIPT_VERSION, render
+from app.services.ad_sync.script import SCRIPT_VERSION, render, render_uninstall
 from app.services.ad_sync.settings import normalize
 from app.utils.audit_logger import log_audit_event
 
@@ -217,3 +219,34 @@ async def reapply(cid: UUID, db: AsyncSession = Depends(get_db), _u: User = Depe
     counts = await ad.apply_employees(db, company, normalize(s.options if s else {}))
     await db.commit()
     return counts
+
+
+@router.get("/ad-sync/company/{cid}/uninstall-script")
+async def uninstall_script(cid: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
+    """Removes the scheduled task and %ProgramData%\\CloudApps\\ADSync (script, token, log) from the customer's server."""
+    company = await _company(db, cid)
+    text = render_uninstall(company.name, datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
+    return Response(("\ufeff" + text).encode("utf-8"), media_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="cloudapps-ad-remove.ps1"'})
+
+
+class DisconnectIn(BaseModel):
+    purge_users: bool = False          # also delete our copy of the AD users (the employees stay)
+
+
+@router.post("/ad-sync/company/{cid}/disconnect")
+async def disconnect(cid: UUID, body: DisconnectIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(write)):
+    """From the portal side: the token stops at once (a script left on the server can no longer send anything)."""
+    from sqlalchemy import delete as sa_delete
+    company = await _company(db, cid)
+    s = await _source(db, cid)
+    if s:
+        s.token_hash = s.token_hint = None
+        s.enabled, s.pinned_domain = False, None
+    purged = 0
+    if body.purge_users:
+        purged = (await db.execute(sa_delete(AdUser).where(AdUser.company_id == cid))).rowcount or 0
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="AD_SYNC_DISCONNECT", module="ad_sync", target_id=str(cid),
+                          ip_address=client_ip(request), details={"company": company.name, "purged_users": purged})
+    return {"purged_users": purged, "state": await _state(db, company, s)}

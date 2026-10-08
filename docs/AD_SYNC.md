@@ -51,6 +51,25 @@
    - На странице «עובדים» кнопка «N ממתינים לאישור ל-Priority» открывает тот же экран, что и вкладка M365 (`PriorityPush generic`).
    - Колонка «מקור» показывает «Active Directory».
 
+## Отключение и удаление с сервера
+
+Кнопка «ניתוק והסרה» на вкладке. Отключение делается с двух сторон.
+
+1. **На портале — сразу** (`POST /ad-sync/company/{id}/disconnect`):
+   - токен отзывается, `enabled` выключается, закреплённый домен сбрасывается — оставшийся на сервере скрипт больше ничего не отправит (ответ 401);
+   - по отметке удаляется и копия пользователей `ad_users`;
+   - сотрудники в «עובדים» остаются.
+2. **На сервере клиента — скрипт удаления** `cloudapps-ad-remove.ps1` (`GET /ad-sync/company/{id}/uninstall-script`, `script.render_uninstall`):
+   - без параметров и без токена, запускать от администратора;
+   - останавливает и удаляет задание «CloudApps AD Sync» и прерывает идущий запуск;
+   - забирает права на папку (`takeown` / `icacls` по SID) и удаляет `%ProgramData%\CloudApps\ADSync` — скрипт, токен и журнал — и пустую `CloudApps`;
+   - в конце проверяет, что ничего не осталось (код выхода 1, если осталось);
+   - Active Directory не меняет.
+
+   Без скачивания: тот же результат даёт `cloudapps-ad-sync.ps1 -Uninstall` из папки установки.
+
+Проверено парсером PowerShell и тестом `test_disconnect_and_uninstall_script`.
+
 ## API портала (`routers/ad_sync.py`, право `portfolio.ad`)
 
 - `GET/PUT /ad-sync/company/{id}` — состояние и настройки (`settings.normalize`):
@@ -61,6 +80,7 @@
   - `primary`, `create_when_secondary`;
   - `auto_deactivate`, `pin_domain`.
 - `POST /token` — новый токен (старый перестаёт работать); `DELETE /token` — отзыв; `POST /unpin` — сбросить закреплённый домен.
+- `GET /uninstall-script` — скрипт удаления; `POST /disconnect` (`purge_users`) — отключение на портале.
 - `GET /script` — `.ps1`; `GET /users` — копия пользователей; `POST /reapply` — заново применить к «עובדים» из копии, без push.
 
 ## Проверки

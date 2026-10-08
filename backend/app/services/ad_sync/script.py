@@ -152,3 +152,57 @@ def render(company_name: str, portal_url: str, opts: dict, generated: str) -> st
            .replace("__URL__", portal_url.rstrip("/").replace("'", "")).replace("__SEARCH_BASE__", opts["search_base"])
            .replace("__HOURS__", str(int(opts["interval_hours"]))))
     return out.replace("\n", "\r\n")          # Windows line endings
+
+
+UNINSTALL = r"""<#
+  CloudApps portal - REMOVE the Active Directory users push from this server
+  Company: __COMPANY__        Generated: __DATE__
+
+  Stops and deletes the scheduled task "CloudApps AD Sync" and deletes %ProgramData%\CloudApps\ADSync
+  (the script, the token file and the log). Nothing is read or sent any more. Changes nothing in Active Directory.
+  Run as an administrator:
+      powershell -NoProfile -ExecutionPolicy Bypass -File .\cloudapps-ad-remove.ps1
+#>
+$ErrorActionPreference = 'Continue'
+$TaskName = 'CloudApps AD Sync'
+$Dir      = Join-Path $env:ProgramData 'CloudApps\ADSync'
+$Parent   = Join-Path $env:ProgramData 'CloudApps'
+
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $admin) { Write-Output 'Run this script as an administrator (PowerShell -> Run as administrator).'; exit 1 }
+
+$task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+if ($task) {
+    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+    Write-Output "Scheduled task '$TaskName' removed."
+} else {
+    Write-Output "Scheduled task '$TaskName' was not found."
+}
+
+# a run still in progress holds the files for a moment
+Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like '*cloudapps-ad-sync.ps1*' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
+if (Test-Path $Dir) {
+    # the folder is SYSTEM / Administrators only: give it back to Administrators, then delete
+    & takeown.exe /F $Dir /R /A /D Y 2>$null | Out-Null
+    & icacls.exe $Dir /grant '*S-1-5-32-544:(OI)(CI)F' /T /C 2>$null | Out-Null
+    Remove-Item -Path $Dir -Recurse -Force -ErrorAction SilentlyContinue
+}
+if ((Test-Path $Parent) -and -not (Get-ChildItem -Path $Parent -Force -ErrorAction SilentlyContinue)) {
+    Remove-Item -Path $Parent -Force -ErrorAction SilentlyContinue
+}
+
+$left = @()
+if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { $left += "task '$TaskName'" }
+if (Test-Path $Dir) { $left += $Dir }
+if ($left.Count) { Write-Output ('NOT fully removed: ' + ($left -join ', ')); exit 1 }
+Write-Output 'Done: CloudApps AD Sync is fully removed from this server.'
+"""
+
+
+def render_uninstall(company_name: str, generated: str) -> str:
+    safe = (company_name or "").replace("#>", "").replace("\r", " ").replace("\n", " ")[:120]
+    return UNINSTALL.replace("__COMPANY__", safe).replace("__DATE__", generated).replace("\n", "\r\n")

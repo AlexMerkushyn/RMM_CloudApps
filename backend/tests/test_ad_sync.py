@@ -213,3 +213,21 @@ def test_secondary_to_m365_and_approval(ctx, monkeypatch):
     assert res["counts"]["create"] == 1 and [c[0] for c in fake.calls] == ["POST"] and fake.calls[0][1]["DEPARTMENT"] == "מכירות"
     emps, _s = _emps(client, cid)
     assert emps["דנה לוי"].m365_pending is None and emps["דנה לוי"].priority_key["NAME"] == "דנה לוי"
+
+
+def test_disconnect_and_uninstall_script(ctx):
+    client, cid, h = ctx
+    base = f"/api/ad-sync/company/{cid}"
+    token = client.post(f"{base}/token", headers=h["write"]).json()["token"]
+    client.post(f"{base}/unpin", headers=h["write"])
+    sc = client.get(f"{base}/uninstall-script", headers=h["read"]).content.decode("utf-8")
+    assert sc.startswith("\ufeff") and "Unregister-ScheduledTask" in sc and "CloudApps\\ADSync" in sc and token not in sc and "\r\n" in sc
+    assert client.post(f"{base}/disconnect", headers=h["read"], json={}).status_code == 403
+    users_before = len(client.get(f"{base}/users", headers=h["read"]).json())
+    r = client.post(f"{base}/disconnect", headers=h["write"], json={"purge_users": True}).json()
+    assert r["purged_users"] == users_before and not r["state"]["configured"] and r["state"]["enabled"] is False
+    assert client.get(f"{base}/users", headers=h["read"]).json() == []
+    _free(cid)
+    assert client.post("/api/integrations/ad/sync", headers={"Authorization": f"Bearer {token}"}, json={"users": []}).status_code == 401
+    emps, _s = _emps(client, cid)
+    assert emps                                                                 # the employees stay

@@ -886,7 +886,8 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Как приходят данные.** Сгенерированный порталом PowerShell-скрипт (ADSI, без RSAT и без установки ПО) на сервере клиента по расписанию (SYSTEM) делает push полного снимка пользователей на публичный `POST /api/integrations/ad/sync`.
 - **Защита.** Только токен компании: SHA-256 в базе, Bearer, закрепление за доменом, не чаще раза в минуту.
 - **Куда идут данные.** `ad_users` → «עובדים» (источник `ad`, та же модель полей и то же одобрение, что у M365) → Priority после одобрения (общий endpoint `/priority-sync/company/{id}/approval|approve`).
-- **Интерфейс.** Вкладка «Active Directory» в «תיק לקוח» (право `portfolio.ad`): токен, скрипт, состояние push, настройки, пользователи. Тесты: `tests/test_priority_sync.py`, `e2e/priority-sync.e2e.cjs`.
+- **Интерфейс.** Вкладка «Active Directory» в «תיק לקוח» (право `portfolio.ad`): токен, скрипт, состояние push, настройки, пользователи.
+- **Отключение.** «ניתוק והסרה»: на портале токен отзывается сразу (`/disconnect`, по желанию удаляется `ad_users`); на сервере `cloudapps-ad-remove.ps1` (`/uninstall-script`) удаляет задание и файлы. Тесты: `tests/test_priority_sync.py`, `e2e/priority-sync.e2e.cjs`.
 
 ## 6. Frontend
 

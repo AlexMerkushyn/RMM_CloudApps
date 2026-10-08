@@ -6,7 +6,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import {
-    Alert, Box, Button, Chip, CircularProgress, FormControlLabel, IconButton, InputAdornment, MenuItem, Paper, Switch, Tab, Tabs, TextField,
+    Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, InputAdornment, MenuItem, Paper, Switch, Tab, Tabs, TextField,
     Tooltip, Typography,
 } from '@mui/material';
 import { DataGrid, type GridColDef } from '@mui/x-data-grid';
@@ -47,6 +47,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
     const [waiting, setWaiting] = useState(false);
     const [users, setUsers] = useState<AdUserRow[] | null>(null);
     const [busy, setBusy] = useState(false);
+    const [remove, setRemove] = useState<{ purge: boolean; done: boolean } | null>(null);
     const firstPush = useRef<string | null>(null);
     const load = useCallback(() => api.adState(companyId).then(x => { setS(x); setOpts(x.options); return x; }), [companyId]);
     useEffect(() => { load().catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' })); }, [load, enqueueSnackbar]);
@@ -126,7 +127,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                     {canWrite && <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
                         <Button variant={s.configured ? 'outlined' : 'contained'} startIcon={<KeyIcon />} onClick={newToken} data-testid="ad-new-token">{s.configured ? 'טוקן חדש' : 'חיבור — יצירת טוקן'}</Button>
                         <Button variant="outlined" startIcon={<DownloadIcon />} onClick={() => api.adScript(companyId).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }))} data-testid="ad-script">הורדת הסקריפט</Button>
-                        {s.configured && <Button color="error" onClick={async () => { if (window.confirm('לבטל את הטוקן? הדחיפות מהשרת יידחו.')) { setS(await api.adRevoke(companyId)); setFresh(null); } }}>ביטול הטוקן</Button>}
+                        {(s.configured || s.last_push_at) && <Button color="error" variant="outlined" onClick={() => setRemove({ purge: false, done: false })} data-testid="ad-remove">ניתוק והסרה</Button>}
                     </Box>}
                 </Box>
                 {s.configured && s.stale && <Alert severity="warning" sx={{ mt: 1.5 }}>לא הגיעה דחיפה {s.last_push_at ? `כבר ${ago(s.last_push_at)}` : 'עדיין'} — בדקו בשרת את המשימה «CloudApps AD Sync» ואת הקובץ %ProgramData%\CloudApps\ADSync\ad-sync.log.</Alert>}
@@ -141,6 +142,41 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                     {s.employees_from_ad} עובדים מ-Active Directory · {s.pending_priority} ממתינים לאישור ל-Priority — <RouterLink to={`/portfolio/${companyId}/employees`}>ל«עובדים» ולאישור</RouterLink>
                 </Typography>}
             </Paper>
+
+            {remove && (
+                <Dialog open onClose={() => setRemove(null)} maxWidth="md" fullWidth data-testid="ad-remove-dialog">
+                    <DialogTitle>ניתוק Active Directory של {s.company}</DialogTitle>
+                    <DialogContent dividers sx={{ display: 'grid', gap: 2 }}>
+                        <Box>
+                            <Typography variant="subtitle2" gutterBottom>1. בפורטל — מיד</Typography>
+                            <Typography variant="body2" color="text.secondary">הטוקן מבוטל: גם אם הסקריפט עוד בשרת, הדחיפות שלו יידחו. העובדים שכבר נוספו נשארים ב«עובדים».</Typography>
+                            <FormControlLabel disabled={remove.done} control={<Checkbox checked={remove.purge} onChange={e => setRemove({ ...remove, purge: e.target.checked })} />}
+                                label={`למחוק גם את רשימת משתמשי ה-AD שנאספה בפורטל (${s.users_enabled + s.users_disabled})`} />
+                            {remove.done ? <Alert severity="success">נותק בפורטל — הדחיפות נדחות.</Alert> : canWrite && (
+                                <Button variant="contained" color="error" onClick={async () => {
+                                    try { const r = await api.adDisconnect(companyId, remove.purge); setS(r.state); setFresh(null); setWaiting(false); setUsers(null); setRemove({ ...remove, done: true }); }
+                                    catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); }
+                                }} data-testid="ad-disconnect">ניתוק בפורטל</Button>
+                            )}
+                        </Box>
+                        <Box>
+                            <Typography variant="subtitle2" gutterBottom>2. בשרת של הלקוח — להסיר את הסקריפט</Typography>
+                            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                                הסקריפט מוחק את המשימה «CloudApps AD Sync» ואת התיקייה %ProgramData%\CloudApps\ADSync (הסקריפט, הטוקן והיומן) ובודק שלא נשאר דבר. לא משנה דבר ב-Active Directory.
+                                {s.last_host ? ` השרת שדחף לאחרונה: ${s.last_host}.` : ''}
+                            </Typography>
+                            <Box sx={{ display: 'grid', gap: 1 }}>
+                                <Box><Button variant="outlined" startIcon={<DownloadIcon />} onClick={() => api.adUninstallScript(companyId)} data-testid="ad-uninstall-script">הורדת סקריפט ההסרה</Button></Box>
+                                <Copy text="powershell -NoProfile -ExecutionPolicy Bypass -File .\cloudapps-ad-remove.ps1" label="להריץ כמנהל בשרת" />
+                                <Typography variant="caption" color="text.secondary">
+                                    או בלי להוריד דבר: powershell -NoProfile -ExecutionPolicy Bypass -File "%ProgramData%\CloudApps\ADSync\cloudapps-ad-sync.ps1" -Uninstall
+                                </Typography>
+                            </Box>
+                        </Box>
+                    </DialogContent>
+                    <DialogActions><Button onClick={() => setRemove(null)}>סגירה</Button></DialogActions>
+                </Dialog>
+            )}
 
             {fresh && (
                 <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, borderColor: 'primary.main' }} data-testid="ad-install">

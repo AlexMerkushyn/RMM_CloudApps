@@ -553,6 +553,17 @@ export const api = {
     adRevoke: (companyId: string) => client.delete<AdState>(`/ad-sync/company/${companyId}/token`).then(r => r.data),
     adUnpin: (companyId: string) => client.post<AdState>(`/ad-sync/company/${companyId}/unpin`).then(r => r.data),
     adUsers: (companyId: string) => client.get<AdUserRow[]>(`/ad-sync/company/${companyId}/users`).then(r => r.data),
+    adDisconnect: (companyId: string, purgeUsers: boolean) =>
+        client.post<{ purged_users: number; state: AdState }>(`/ad-sync/company/${companyId}/disconnect`, { purge_users: purgeUsers }).then(r => r.data),
+    adUninstallScript: async (companyId: string) => {
+        const r = await client.get(`/ad-sync/company/${companyId}/uninstall-script`, { responseType: 'blob' });
+        const url = window.URL.createObjectURL(new Blob([r.data]));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'cloudapps-ad-remove.ps1';
+        a.click();
+        window.URL.revokeObjectURL(url);
+    },
     adReapply: (companyId: string) => client.post<Record<string, number | string>>(`/ad-sync/company/${companyId}/reapply`).then(r => r.data),
     adScript: async (companyId: string) => {
         const r = await client.get(`/ad-sync/company/${companyId}/script`, { responseType: 'blob' });
