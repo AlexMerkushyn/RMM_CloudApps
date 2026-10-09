@@ -21,8 +21,9 @@ from typing import Any, Optional
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.m365 import M365Sku, M365Subscription, M365SyncRun, M365Tenant, M365User
+from app.models.m365 import M365Daily, M365Device, M365Event, M365Sku, M365Subscription, M365SyncRun, M365Tenant, M365User
 from app.services import home_autofill
+from app.services.m365 import security as security_mod
 from app.services.m365 import skus as sk
 from app.services.m365.graph import GraphError
 
@@ -139,6 +140,8 @@ async def run(db: AsyncSession, tenant: M365Tenant, graph, trigger: str, options
         except GraphError as e:
             caps["licenses"] = False
             _note(notes, "licenses", e)
+        for sr in sku_rows.values():          # recomputed from the subscriptions below (a renewal can move later)
+            sr.next_date = None
         try:
             subs = await graph.get_all("/v1.0/directory/subscriptions")
             existing = {s.sub_id: s for s in (await db.execute(select(M365Subscription).where(M365Subscription.tenant_ref == tenant.id))).scalars().all()}
@@ -199,6 +202,7 @@ async def run(db: AsyncSession, tenant: M365Tenant, graph, trigger: str, options
                 if not methods and res:
                     notes.append({"part": "mfa_methods", "message": "אין הרשאה UserAuthenticationMethod.Read.All"})
             except GraphError as e:
+                caps["mfa_methods"] = False
                 _note(notes, "mfa_methods", e)
         per_user: dict = {}
         try:
@@ -208,6 +212,7 @@ async def run(db: AsyncSession, tenant: M365Tenant, graph, trigger: str, options
                     per_user[path.split("/")[2]] = (body or {}).get("perUserMfaState")
             caps["per_user_mfa"] = bool(per_user)
         except GraphError as e:
+            caps["per_user_mfa"] = False
             _note(notes, "per_user_mfa", e)
 
         roles: dict = {}
@@ -223,7 +228,9 @@ async def run(db: AsyncSession, tenant: M365Tenant, graph, trigger: str, options
         security: dict = {"security_defaults": None, "ca_policies": [], "ca_mfa_all": False}
         try:
             security["security_defaults"] = bool((await graph.get("/v1.0/policies/identitySecurityDefaultsEnforcementPolicy") or {}).get("isEnabled"))
+            caps["security_defaults"] = True
         except GraphError as e:
+            caps["security_defaults"] = False
             _note(notes, "security_defaults", e)
         try:
             for p in await graph.get_all("/v1.0/identity/conditionalAccess/policies"):
@@ -265,10 +272,16 @@ async def run(db: AsyncSession, tenant: M365Tenant, graph, trigger: str, options
         paid = {s.sku_id for s in sku_rows.values() if not s.free}
         existing_users = {u.object_id: u for u in (await db.execute(select(M365User).where(M365User.tenant_ref == tenant.id))).scalars().all()}
         seen = set()
+        events: list = []
         for u in users:
             uid = u["id"]
             seen.add(uid)
             row = existing_users.get(uid) or M365User(tenant_ref=tenant.id, object_id=uid)
+            if tenant.last_sync_at and uid in existing_users and u.get("accountEnabled"):    # a role added since the last sync
+                for role in sorted(set(roles.get(uid, [])) - set(row.admin_roles or [])):
+                    events.append(security_mod.ev("admin_added", f"role:{uid}:{role}:{now.date()}", "high",
+                                                  f"{u.get('displayName') or u.get('userPrincipalName')} קיבל/ה תפקיד ניהול: {role}",
+                                                  u.get("userPrincipalName"), now, role=role))
             upn = (u.get("userPrincipalName") or "")
             row.upn, row.mail = upn, u.get("mail")
             row.display_name, row.given_name, row.surname = u.get("displayName"), u.get("givenName"), u.get("surname")
@@ -296,6 +309,8 @@ async def run(db: AsyncSession, tenant: M365Tenant, graph, trigger: str, options
                 row.kind = "shared"
             elif "room" in mtype or "equipment" in mtype:
                 row.kind = "room"
+            elif not caps.get("licenses"):        # the licences could not be read: never turn everyone into "unlicensed"
+                row.kind = row.kind if row.kind in ("person", "unlicensed") else ("person" if row.licenses else "unlicensed")
             elif any(l in paid for l in row.licenses):
                 row.kind = "person"
             else:
@@ -324,14 +339,35 @@ async def run(db: AsyncSession, tenant: M365Tenant, graph, trigger: str, options
                 row.enabled = False
         await db.flush()
 
+        allowed = (tenant.options or {}).get("allowed_countries") or options.get("allowed_countries")
+        extra, sec_events, devices = await security_mod.collect(graph, tenant, users, roles, tenant.domains or [],
+                                                                {**options, "allowed_countries": allowed}, notes, caps, now)
+        security.update(extra)
         tenant.security = security
         tenant.capabilities = caps
+        await save_events(db, tenant, events + sec_events, now)
+        if devices is not None:
+            await save_devices(db, tenant, devices)
         all_users = (await db.execute(select(M365User).where(M365User.tenant_ref == tenant.id))).scalars().all()
         subs_all = (await db.execute(select(M365Subscription).where(M365Subscription.tenant_ref == tenant.id))).scalars().all()
-        tenant.summary = summarize(all_users, list(sku_rows.values()), subs_all, caps)
+        dev_all = (await db.execute(select(M365Device).where(M365Device.tenant_ref == tenant.id))).scalars().all()
+        ev_recent = (await db.execute(select(M365Event).where(M365Event.tenant_ref == tenant.id,
+                                                              M365Event.last_seen >= now - timedelta(days=30)))).scalars().all()
+        summ = summarize(all_users, list(sku_rows.values()), subs_all, caps)
+        summ.update(security_counts(security, dev_all, ev_recent, now))
+        tenant.summary = summ
+        tenant.status = "ok"
+        from app.services.m365 import findings as fnd
+        found = fnd.compute(tenant, all_users, list(sku_rows.values()), subs_all, dev_all, ev_recent, now)
+        tenant.summary = {**summ, "health": fnd.health(found)}
+        await save_daily(db, tenant, now)
 
         from app.services.m365 import employees_sync
-        emp = await employees_sync.sync_company(db, tenant, options)
+        if caps.get("licenses"):
+            emp = await employees_sync.sync_company(db, tenant, options)
+        else:       # without the licences every member would look like "left" — the employees wait for the next good sync
+            emp = {"skipped": "הרישיונות לא נקראו — העובדים לא עודכנו בסנכרון הזה"}
+            notes.append({"part": "employees", "message": emp["skipped"]})
 
         rec.counts = {"users": len(users), "skus": len(sku_rows), "employees": emp}
         if options.get("fill_home", True) and tenant.mode != "demo":       # «דף הבית»: domains, address, licenses…
@@ -396,13 +432,88 @@ def summarize(users: list, skus: list, subs: list, caps: dict) -> dict:
         "rooms": len([u for u in live if u.kind == "room"]), "guests": len([u for u in live if u.kind == "guest"]),
         "mfa_missing": len(no_mfa), "mfa_protected": len([u for u in active_people if (u.mfa or {}).get("status") == "protected"]),
         "mfa_known": any((u.mfa or {}).get("status") != "unknown" for u in active_people),
+        "mfa_unknown": len([u for u in active_people if (u.mfa or {}).get("status", "unknown") == "unknown"]),
         "admins": len(admins), "admins_no_mfa": len([u for u in admins if (u.mfa or {}).get("status") in ("missing",)]),
         "inactive_30": len(inactive) if known_activity else None,
         "licenses_total": sum(s.enabled_units for s in paid), "licenses_used": sum(s.consumed_units for s in paid),
         "licenses_free": sum(max(0, s.enabled_units - s.consumed_units) for s in paid),
         "licenses_warning": sum(s.warning_units + s.suspended_units for s in paid),
         "expiring_30": len(exp30), "next_renewal": next_renewal.isoformat() if next_renewal else None,
-        "expired": len([s for s in subs if s.status not in ACTIVE_SUB]),
+        "expired": len([s for s in subs if s.status in ("Suspended", "LockedOut")]),
+        "in_grace": len([s for s in subs if s.status == "Warning"]),
         "mailbox_near_quota": len(near_quota),
         "deleted": len([u for u in users if u.deleted_at is not None]),
     }
+
+
+EVENT_KEEP_DAYS = 180
+
+
+async def save_events(db: AsyncSession, tenant: M365Tenant, events: list[dict], now: datetime) -> int:
+    """Upsert by key (first_seen stays, last_seen / details refresh); events older than EVENT_KEEP_DAYS are removed."""
+    from sqlalchemy import delete
+    existing = {e.key: e for e in (await db.execute(select(M365Event).where(M365Event.tenant_ref == tenant.id))).scalars().all()}
+    new = 0
+    for e in {x["key"]: x for x in events}.values():
+        row = existing.get(e["key"])
+        if row is None:
+            row = M365Event(tenant_ref=tenant.id, key=e["key"], first_seen=now)
+            db.add(row)
+            new += 1
+        row.kind, row.severity, row.title, row.user_upn = e["kind"], e["severity"], e["title"], e.get("user_upn")
+        row.details, row.occurred_at, row.last_seen = e.get("details") or {}, e.get("occurred_at") or row.occurred_at, now
+    await db.execute(delete(M365Event).where(M365Event.tenant_ref == tenant.id, M365Event.last_seen < now - timedelta(days=EVENT_KEEP_DAYS)))
+    await db.flush()
+    return new
+
+
+async def save_devices(db: AsyncSession, tenant: M365Tenant, devices: list[dict]) -> None:
+    existing = {d.device_id: d for d in (await db.execute(select(M365Device).where(M365Device.tenant_ref == tenant.id))).scalars().all()}
+    seen = set()
+    for d in devices:
+        seen.add(d["device_id"])
+        row = existing.get(d["device_id"]) or M365Device(tenant_ref=tenant.id, device_id=d["device_id"])
+        for k, v in d.items():
+            if k != "device_id":
+                setattr(row, k, (v[:250] if isinstance(v, str) else v))
+        db.add(row)
+    for did, row in existing.items():
+        if did not in seen:
+            await db.delete(row)
+    await db.flush()
+
+
+def security_counts(security: dict, devices: list, events: list, now: datetime) -> dict:
+    week = [e for e in events if (e.occurred_at or e.first_seen) and (e.occurred_at or e.first_seen) >= now - timedelta(days=7)]
+    ss = security.get("secure_score") or {}
+    si = security.get("signins") or {}
+    return {
+        "secure_pct": ss.get("pct"), "risky_users": len(security.get("risky_users") or []),
+        "defender_open": (security.get("defender") or {}).get("open", 0) if security.get("defender") else None,
+        "events_7d": len(week), "events_high_7d": len([e for e in week if e.severity == "high"]),
+        "signins_failed": si.get("failed"), "signins_foreign": si.get("foreign_success"), "legacy_signins": si.get("legacy"),
+        "forward_rules": len([r for r in security.get("mail_rules") or [] if r.get("kind") == "forward"]),
+        "risky_apps": len([a for a in security.get("apps") or [] if not a.get("verified")]),
+        "devices": len(devices), "devices_noncompliant": len([d for d in devices if d.compliance == "noncompliant"]),
+        "service_issues": len(security.get("service_issues") or []),
+    }
+
+
+async def save_daily(db: AsyncSession, tenant: M365Tenant, now: datetime) -> None:
+    """One snapshot per Israel date (the last sync of the day wins) — the trends of the customer's page."""
+    from zoneinfo import ZoneInfo
+    s = tenant.summary or {}
+    local = now.astimezone(ZoneInfo("Asia/Jerusalem")).date()
+    day = datetime(local.year, local.month, local.day, tzinfo=timezone.utc)
+    enabled = s.get("enabled") or 0
+    metrics = {k: s.get(k) for k in ("users", "enabled", "mfa_missing", "mfa_protected", "admins", "admins_no_mfa", "licenses_total",
+                                      "licenses_used", "licenses_free", "inactive_30", "secure_pct", "events_7d", "events_high_7d",
+                                      "signins_failed", "signins_foreign", "devices", "devices_noncompliant", "guests")}
+    metrics["mfa_pct"] = round(100 * (enabled - (s.get("mfa_missing") or 0)) / enabled) if enabled and s.get("mfa_known") else None
+    metrics["health"] = (s.get("health") or {}).get("score")
+    row = (await db.execute(select(M365Daily).where(M365Daily.tenant_ref == tenant.id, M365Daily.day == day))).scalars().first()
+    if row is None:
+        row = M365Daily(tenant_ref=tenant.id, day=day)
+        db.add(row)
+    row.metrics = metrics
+    await db.flush()

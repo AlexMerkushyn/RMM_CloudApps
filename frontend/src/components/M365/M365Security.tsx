@@ -79,7 +79,7 @@ export const M365Security: React.FC<{ tenant?: number }> = ({ tenant }) => {
                             return (
                                 <TableRow key={r.tenant_ref} hover sx={{ cursor: 'pointer' }} onClick={() => navigate(`/m365/companies/${r.company_id}?tab=security`)}>
                                     <TableCell>{r.company}</TableCell>
-                                    <TableCell>{s.mfa_known ? <MfaBar protectedN={prot} registered={Math.max(0, (s.enabled || 0) - prot - missing)} missing={missing} /> : 'לא ידוע'}</TableCell>
+                                    <TableCell>{s.mfa_known ? <MfaBar protectedN={prot} registered={Math.max(0, (s.enabled || 0) - prot - missing - (s.mfa_unknown || 0))} missing={missing} unknown={s.mfa_unknown || 0} /> : 'לא ידוע'}</TableCell>
                                     <TableCell>{s.admins_no_mfa ? <Chip size="small" color="error" label={s.admins_no_mfa} /> : 0}</TableCell>
                                     <TableCell><Flag ok={r.security.security_defaults} yes="פעיל" no="כבוי" /></TableCell>
                                     <TableCell><Flag ok={r.capabilities.ca ? !!r.security.ca_mfa_all : null} yes="כן" no="לא" unknown="אין P1 / הרשאה" /></TableCell>
@@ -101,7 +101,7 @@ export const M365Security: React.FC<{ tenant?: number }> = ({ tenant }) => {
         <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' } }}>
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
                 <Typography variant="subtitle1" fontWeight={700} gutterBottom>אימות דו-שלבי</Typography>
-                {s.mfa_known ? <MfaBar protectedN={prot} registered={Math.max(0, (s.enabled || 0) - prot - missing)} missing={missing} />
+                {s.mfa_known ? <MfaBar protectedN={prot} registered={Math.max(0, (s.enabled || 0) - prot - missing - (s.mfa_unknown || 0))} missing={missing} unknown={s.mfa_unknown || 0} />
                     : <Alert severity="info">אין נתוני 2FA — חסרות הרשאות AuditLog.Read.All / UserAuthenticationMethod.Read.All</Alert>}
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 2 }}>
                     <Typography variant="body2">Security defaults:</Typography><Flag ok={r.security.security_defaults} yes="פעיל" no="כבוי" />

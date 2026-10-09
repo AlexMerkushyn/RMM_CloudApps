@@ -116,6 +116,13 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
     for k in ("import_unlicensed", "auto_deactivate", "fill_home"):
         if k in o:
             opts[k] = bool(o[k])
+    for k, lo, hi in (("signin_days", 1, 30), ("failed_per_user", 3, 1000), ("spray_users", 2, 1000), ("travel_hours", 1, 48)):
+        if k in o:
+            opts[k] = max(lo, min(hi, int(o[k])))
+    if "allowed_countries" in o:
+        opts["allowed_countries"] = _countries(o["allowed_countries"])
+    if "alert_recipients" in o:
+        opts["alert_recipients"] = str(o["alert_recipients"] or "")[:2000]
     if "redirect_base" in o:
         base = str(o["redirect_base"] or "").strip().rstrip("/")
         if base and not base.startswith("https://"):
@@ -386,10 +393,16 @@ async def tenant_sync(tid: int, request: Request, db: AsyncSession = Depends(get
 class TenantOptionsIn(BaseModel):
     auto_sync: bool = True
     import_unlicensed: Optional[bool] = None
+    allowed_countries: Optional[list[str]] = None     # None = the global list (m365_settings.options)
+
+
+def _countries(v) -> list[str]:
+    import re
+    return sorted({c.strip().upper() for c in v or [] if re.fullmatch(r"[A-Za-z]{2}", c.strip())})
 
 
 @router.put("/tenants/{tid}/options")
-async def tenant_options(tid: int, body: TenantOptionsIn, db: AsyncSession = Depends(get_db), _u: User = Depends(settings_write)):
+async def tenant_options(tid: int, body: TenantOptionsIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
     t = await _tenant(db, tid)
     t.auto_sync = body.auto_sync
     opts = dict(t.options or {})
@@ -397,8 +410,13 @@ async def tenant_options(tid: int, body: TenantOptionsIn, db: AsyncSession = Dep
         opts.pop("import_unlicensed", None)
     else:
         opts["import_unlicensed"] = body.import_unlicensed
+    if body.allowed_countries is None:
+        opts.pop("allowed_countries", None)
+    else:
+        opts["allowed_countries"] = _countries(body.allowed_countries)
     t.options = opts
     await db.commit()
+    await _audit(request, user, "M365_TENANT_OPTIONS", {"tenant": t.tenant_id, "auto_sync": t.auto_sync, "options": opts}, str(t.company_id))
     return await _tenant_out(db, t)
 
 
@@ -599,3 +617,226 @@ async def priority_runs(company_id: UUID, db: AsyncSession = Depends(get_db), _u
     rows = (await db.execute(select(M365PushRun).where(M365PushRun.company_id == company_id).order_by(desc(M365PushRun.id)).limit(30))).scalars().all()
     return [{"id": r.id, "custname": r.custname, "trigger": r.trigger, "user_name": r.user_name, "at": _iso(r.started_at),
              "counts": r.counts, "rows": r.rows} for r in rows]
+
+
+# ---------- insights: findings, health, history, events, devices (docs/m365/SECURITY.md) ----------
+
+async def _insight(db: AsyncSession, t: M365Tenant, company: str, full: bool) -> dict:
+    from app.models.m365 import M365Daily, M365Device, M365Event, M365Sku, M365Subscription, M365User
+    from app.services.m365 import findings as fnd
+    now = datetime.now(timezone.utc)
+    q = lambda m: select(m).where(m.tenant_ref == t.id)  # noqa: E731
+    users = (await db.execute(q(M365User))).scalars().all()
+    skus = (await db.execute(q(M365Sku))).scalars().all()
+    subs = (await db.execute(q(M365Subscription))).scalars().all()
+    devices = (await db.execute(q(M365Device))).scalars().all()
+    events = (await db.execute(q(M365Event).where(M365Event.last_seen >= now - timedelta(days=30)))).scalars().all()
+    found = fnd.compute(t, users, skus, subs, devices, events, now) if t.last_sync_at else []
+    out = {"tenant_ref": t.id, "company": company, "company_id": str(t.company_id), "status": t.status, "mode": t.mode,
+           "health": fnd.health(found) if t.last_sync_at else None, "findings": found if full else None,
+           "findings_count": len(found), "summary": t.summary or {}}
+    if full:
+        hist = (await db.execute(q(M365Daily).where(M365Daily.day >= now - timedelta(days=120)).order_by(M365Daily.day))).scalars().all()
+        out.update({"history": [{"day": h.day.date().isoformat(), **(h.metrics or {})} for h in hist], "security": t.security or {},
+                    "capabilities": t.capabilities or {}, "organization": t.organization or {}, "domains": t.domains or [],
+                    "allowed_countries": (t.options or {}).get("allowed_countries"), "tenant_id": t.tenant_id,
+                    "missing_permissions": [n for n, _ in PERMISSIONS if t.granted_roles and n not in t.granted_roles and t.mode != "demo"]})
+    return out
+
+
+@router.get("/insights")
+async def insights(tenant: Optional[int] = None, db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    """One tenant: findings, health score, trends, every security part. Without `tenant` (m365.view): the score and the
+    number of findings of every tenant."""
+    _scope(user, tenant)
+    if tenant:
+        t = await _tenant(db, tenant)
+        c = await db.get(Company, t.company_id)
+        return await _insight(db, t, c.name if c else "—", True)
+    names = {c.id: c.name for c in (await db.execute(select(Company))).scalars()}
+    return [await _insight(db, t, names.get(t.company_id, "—"), False) for t in (await db.execute(select(M365Tenant))).scalars().all()]
+
+
+def _event_out(e, company: str) -> dict:
+    from app.services.m365.security import EVENT_KINDS
+    return {"id": e.id, "tenant_ref": e.tenant_ref, "company": company, "kind": e.kind, "kind_he": EVENT_KINDS.get(e.kind, e.kind),
+            "severity": e.severity, "title": e.title, "user": e.user_upn, "details": e.details or {}, "occurred_at": _iso(e.occurred_at),
+            "first_seen": _iso(e.first_seen), "last_seen": _iso(e.last_seen)}
+
+
+@router.get("/events")
+async def events(tenant: Optional[int] = None, days: int = Query(30, ge=1, le=180), kind: Optional[str] = None, severity: Optional[str] = None,
+                 limit: int = Query(500, ge=1, le=5000), db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    """Security events (suspicious sign-ins, risky users, Defender, mail rules, apps, admin changes), newest first."""
+    from app.models.m365 import M365Event
+    _scope(user, tenant)
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    stmt = select(M365Event).where(M365Event.first_seen >= since)
+    if tenant:
+        stmt = stmt.where(M365Event.tenant_ref == tenant)
+    if kind:
+        stmt = stmt.where(M365Event.kind.in_(kind.split(",")))
+    if severity:
+        stmt = stmt.where(M365Event.severity.in_(severity.split(",")))
+    rows = (await db.execute(stmt.order_by(desc(M365Event.occurred_at).nulls_last(), desc(M365Event.id)).limit(limit))).scalars().all()
+    names = {t.id: n for t, n in (await db.execute(select(M365Tenant, Company.name).join(Company, Company.id == M365Tenant.company_id))).all()}
+    return [_event_out(e, names.get(e.tenant_ref, "—")) for e in rows]
+
+
+@router.get("/devices")
+async def devices(tenant: Optional[int] = None, db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    from app.models.m365 import M365Device
+    _scope(user, tenant)
+    stmt = select(M365Device)
+    if tenant:
+        stmt = stmt.where(M365Device.tenant_ref == tenant)
+    names = {t.id: n for t, n in (await db.execute(select(M365Tenant, Company.name).join(Company, Company.id == M365Tenant.company_id))).all()}
+    return [{"id": d.id, "tenant_ref": d.tenant_ref, "company": names.get(d.tenant_ref, "—"), "name": d.name, "os": d.os, "os_version": d.os_version,
+             "compliance": d.compliance, "owner": d.owner_upn, "owner_type": d.owner_type, "model": d.model, "manufacturer": d.manufacturer,
+             "serial": d.serial, "encrypted": d.encrypted, "jailbroken": d.jailbroken, "last_sync": _iso(d.last_sync), "enrolled": _iso(d.enrolled)}
+            for d in (await db.execute(stmt.order_by(M365Device.name))).scalars().all()]
+
+
+# ---------- e-mail alerts (services/m365/alerts.py) ----------
+
+class AlertRuleIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    kind: str
+    enabled: bool = True
+    params: dict = {}
+    tenants: Optional[list[int]] = None
+    recipients: Optional[str] = Field(None, max_length=2000)
+    repeat_days: Optional[int] = Field(None, ge=0, le=365)
+
+
+def _rule_out(r) -> dict:
+    from app.services.m365 import alerts as al
+    return {"id": r.id, "name": r.name, "kind": r.kind, "label": al.KINDS.get(r.kind, {}).get("label", r.kind), "enabled": r.enabled,
+            "params": al.normalize_params(r.kind, r.params or {}) if r.kind in al.KINDS else r.params, "tenants": r.tenants,
+            "recipients": r.recipients, "repeat_days": r.repeat_days, "created_by": r.created_by, "updated_at": _iso(r.updated_at)}
+
+
+@router.get("/alerts")
+async def alerts_page(db: AsyncSession = Depends(get_db), _u: User = Depends(settings_read)):
+    from app.models.m365 import M365AlertRule, M365AlertSend
+    from app.services.m365 import alerts as al
+    row = await get_or_create(db)
+    opts = options(row)
+    rules = (await db.execute(select(M365AlertRule).order_by(M365AlertRule.id))).scalars().all()
+    sends = (await db.execute(select(M365AlertSend).order_by(desc(M365AlertSend.id)).limit(200))).scalars().all()
+    tlist = (await db.execute(select(M365Tenant.id, Company.name, M365Tenant.mode).join(Company, Company.id == M365Tenant.company_id).order_by(Company.name))).all()
+    from app.services.system_mail import system_config, is_server
+    return {"catalog": al.catalog(), "rules": [_rule_out(r) for r in rules],
+            "settings": {k: opts.get(k) for k in ("alert_recipients", "allowed_countries", "signin_days", "failed_per_user", "spray_users", "travel_hours")},
+            "tenants": [{"id": i, "company": n, "demo": m == "demo"} for i, n, m in tlist], "smtp_ready": is_server(await system_config(db)),
+            "sends": [{"id": x.id, "rule_id": x.rule_id, "rule": x.rule_name, "company": x.company, "subject": x.subject, "recipients": x.recipients,
+                       "items": x.items, "status": x.status, "error": x.error, "sent_at": _iso(x.sent_at)} for x in sends]}
+
+
+def _check_rule(body: AlertRuleIn) -> None:
+    from app.services.m365 import alerts as al
+    from app.services.system_mail import split_recipients
+    if body.kind not in al.KINDS:
+        raise HTTPException(status_code=422, detail="סוג התראה לא מוכר")
+    bad = [r for r in split_recipients(body.recipients) if "@" not in r or " " in r]
+    if bad:
+        raise HTTPException(status_code=422, detail=f"כתובת לא תקינה: {bad[0]}")
+
+
+@router.post("/alerts/rules")
+async def alert_create(body: AlertRuleIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    from app.models.m365 import M365AlertRule
+    from app.services.m365 import alerts as al
+    _check_rule(body)
+    r = M365AlertRule(name=body.name.strip(), kind=body.kind, enabled=body.enabled, params=al.normalize_params(body.kind, body.params),
+                      tenants=body.tenants, recipients=(body.recipients or "").strip() or None, repeat_days=body.repeat_days, created_by=user.username)
+    db.add(r)
+    await db.commit()
+    await db.refresh(r)
+    await _audit(request, user, "M365_ALERT_CREATE", {"rule": r.name, "kind": r.kind})
+    return _rule_out(r)
+
+
+@router.put("/alerts/rules/{rid}")
+async def alert_update(rid: int, body: AlertRuleIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    from app.models.m365 import M365AlertRule
+    from app.services.m365 import alerts as al
+    _check_rule(body)
+    r = await db.get(M365AlertRule, rid)
+    if not r:
+        raise HTTPException(status_code=404, detail="הכלל לא נמצא")
+    r.name, r.kind, r.enabled = body.name.strip(), body.kind, body.enabled
+    r.params, r.tenants = al.normalize_params(body.kind, body.params), body.tenants
+    r.recipients, r.repeat_days = (body.recipients or "").strip() or None, body.repeat_days
+    await db.commit()
+    await db.refresh(r)
+    await _audit(request, user, "M365_ALERT_UPDATE", {"rule": r.name, "enabled": r.enabled})
+    return _rule_out(r)
+
+
+@router.delete("/alerts/rules/{rid}")
+async def alert_delete(rid: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    from app.models.m365 import M365AlertRule
+    r = await db.get(M365AlertRule, rid)
+    if not r:
+        raise HTTPException(status_code=404, detail="הכלל לא נמצא")
+    await db.delete(r)
+    await db.commit()
+    await _audit(request, user, "M365_ALERT_DELETE", {"rule": r.name})
+    return {"ok": True}
+
+
+@router.post("/alerts/preview")
+async def alert_preview(body: AlertRuleIn, db: AsyncSession = Depends(get_db), _u: User = Depends(settings_read), rule_id: Optional[int] = None):
+    """What the rule (saved or as typed) finds right now in each tenant, and what of it would still be sent."""
+    from app.models.m365 import M365AlertRule
+    from app.services.m365 import alerts as al
+    _check_rule(body)
+    r = M365AlertRule(id=rule_id, name=body.name, kind=body.kind, enabled=True, params=al.normalize_params(body.kind, body.params),
+                      tenants=body.tenants, recipients=body.recipients, repeat_days=body.repeat_days)
+    res = await al.preview(db, r)
+    db.expunge_all()
+    return {"tenants": res, "recipients": await al.recipients_of(db, r)}
+
+
+@router.post("/alerts/rules/{rid}/test")
+async def alert_test(rid: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    """A test e-mail with what the rule finds now (or a sample line), to its recipients; nothing is marked as sent."""
+    from app.models.m365 import M365AlertRule
+    from app.services.m365 import alerts as al
+    r = await db.get(M365AlertRule, rid)
+    if not r:
+        raise HTTPException(status_code=404, detail="הכלל לא נמצא")
+    found = await al.preview(db, r)
+    first = next((x for x in found if x["items"]), None)
+    items = first["items"][:20] if first else [{"key": "test", "title": "שורת דוגמה — כרגע אין פריטים לכלל הזה", "detail": "", "severity": "info"}]
+    t = await db.get(M365Tenant, first["tenant_ref"]) if first and first.get("tenant_ref") else None
+    res = await al.send(db, r, t, first["company"] if first else "דוגמה", items, datetime.now(timezone.utc), test=True)
+    await _audit(request, user, "M365_ALERT_TEST", {"rule": r.name, "status": res["status"]})
+    return res
+
+
+class AlertSettingsIn(BaseModel):
+    alert_recipients: str = Field("", max_length=2000)
+    allowed_countries: list[str] = ["IL"]
+    signin_days: int = Field(7, ge=1, le=30)
+    failed_per_user: int = Field(10, ge=3, le=1000)
+    spray_users: int = Field(5, ge=2, le=1000)
+    travel_hours: int = Field(3, ge=1, le=48)
+
+
+@router.put("/alerts/settings")
+async def alert_settings(body: AlertSettingsIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    """Default recipients of the alerts and the thresholds of the sign-in analysis (used from the next sync)."""
+    from app.services.system_mail import split_recipients
+    bad = [r for r in split_recipients(body.alert_recipients) if "@" not in r or " " in r]
+    if bad:
+        raise HTTPException(status_code=422, detail=f"כתובת לא תקינה: {bad[0]}")
+    row = await get_or_create(db)
+    opts = options(row)
+    opts.update({"alert_recipients": body.alert_recipients.strip(), "allowed_countries": _countries(body.allowed_countries) or ["IL"],
+                 "signin_days": body.signin_days, "failed_per_user": body.failed_per_user, "spray_users": body.spray_users, "travel_hours": body.travel_hours})
+    row.options = opts
+    await db.commit()
+    await _audit(request, user, "M365_ALERT_SETTINGS", {k: opts[k] for k in ("allowed_countries", "signin_days", "failed_per_user", "spray_users", "travel_hours")})
+    return {k: opts[k] for k in ("alert_recipients", "allowed_countries", "signin_days", "failed_per_user", "spray_users", "travel_hours")}

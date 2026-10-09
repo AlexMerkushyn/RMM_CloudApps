@@ -42,6 +42,16 @@ const call = async (method, path, body) => {
         check('companies: connect buttons for the others', await page.getByTestId('m365-connect-row').count() >= 1);
         await page.getByTestId('m365-companies').getByText(name).click();
         await page.getByTestId('m365-company').waitFor({ timeout: 15000 });
+        // «סקירה» of the customer (default tab): health score, findings with advice, security / licence cards, trends
+        await page.getByTestId('m365-tenant-overview').waitFor({ timeout: 15000 });
+        const findings = await page.getByTestId('m365-findings').locator('.MuiAccordion-root').count();
+        check('customer overview: health score and findings', await page.getByTestId('m365-health').count() >= 1 && findings >= 8, String(findings));
+        await page.getByTestId('m365-findings').getByText('מנהלים בלי אימות דו-שלבי').click();
+        const open = page.getByTestId('m365-findings').locator('.MuiAccordion-root.Mui-expanded');
+        const advice = await open.getByText('מה לעשות:').waitFor({ timeout: 5000 }).then(() => true, () => false);
+        check('a finding explains what to do and links to Microsoft', advice && await open.getByText('פתיחה במרכז הניהול של Microsoft').isVisible());
+        await shot('tenant-overview');
+        await page.getByRole('tab', { name: /^משתמשים/ }).click();
         await page.getByTestId('m365-users').locator('.MuiDataGrid-row').first().waitFor({ timeout: 15000 });
         check('company: users grid (24 people of 27 accounts)', await page.getByText('24 מתוך 27').count() === 1);
         await page.getByRole('button', { name: 'ללא 2FA' }).click();
@@ -54,10 +64,23 @@ const call = async (method, path, body) => {
         await page.getByRole('tab', { name: 'רישיונות' }).last().click();
         await page.getByTestId('m365-sku').first().waitFor();
         check('licenses: product cards with renewal', await page.getByTestId('m365-sku').count() === 3 && await page.getByText('Microsoft 365 Business Premium').count() >= 1);
-        await page.getByRole('tab', { name: 'אבטחה ו-2FA' }).last().click();
+        await page.getByTestId('m365-tab-security').click();
+        await page.getByTestId('m365-security-center').waitFor({ timeout: 15000 });
         await page.getByText('בעלי הרשאות ניהול').waitFor();
         check('security: admins and 2FA', await page.getByText('מנהלים בלי 2FA').count() === 1);
+        check('security: Secure Score with improvement actions', await page.getByTestId('m365-secure-score').getByText(/^\+\d/).count() >= 3);
+        check('security: sign-ins by country, abroad and legacy', await page.getByTestId('m365-signins').getByText('ניגריה').count() >= 1 && await page.getByTestId('m365-signins').getByText(/בפרוטוקול ישן/).count() >= 1);
+        const evRows = await page.getByTestId('m365-events-section').locator('tbody tr').count();
+        check('security: suspicious events', evRows >= 5, String(evRows));
+        check('security: forwarding rule, Defender, risky app', await page.getByText('מעביר החוצה').count() >= 1 && await page.getByText('Suspicious inbox forwarding rule').count() >= 1
+            && await page.getByText('PDF Converter Pro').count() >= 1);
+        await page.getByTestId('m365-events-section').locator('tbody tr').first().click();
+        check('event details dialog', await page.getByRole('dialog').getByText('זוהה לראשונה / לאחרונה').count() === 1);
+        await page.keyboard.press('Escape');
         await shot('security');
+        await page.getByRole('tab', { name: /^מכשירים/ }).click();
+        await page.getByTestId('m365-devices').locator('.MuiDataGrid-row').first().waitFor({ timeout: 15000 });
+        check('devices (Intune): list and non-compliant', await page.getByTestId('m365-devices').getByText('לא תואם').count() >= 1);
         await page.getByRole('tab', { name: 'שליחה ל-Priority' }).click();
         await page.getByText(/לא נמצא ב-Priority/).first().waitFor({ timeout: 30000 });
         check('priority: unknown customer is reported, nothing sent', await page.getByText(/לא נמצא ב-Priority/).count() >= 1 && await page.getByTestId('m365-push').count() === 0);
@@ -73,13 +96,33 @@ const call = async (method, path, body) => {
         // portfolio tab and the employees it filled
         await page.goto(`${BASE}/portfolio/${company.id}/m365`);
         await page.getByTestId('m365-company').waitFor({ timeout: 20000 });
-        check('portfolio: Microsoft 365 tab', true);
+        check('portfolio: Microsoft 365 tab opens the customer overview', await page.getByTestId('m365-tenant-overview').count() === 1
+            || await page.getByTestId('m365-tenant-overview').waitFor({ timeout: 15000 }).then(() => true, () => false));
+        // all customers: security events and e-mail alerts (a rule is created, previewed and deleted)
+        await page.goto(`${BASE}/m365/events`);
+        await page.getByTestId('m365-events').locator('tbody tr').first().waitFor({ timeout: 15000 });
+        check('events of all customers', await page.getByTestId('m365-events').getByText(name).count() >= 1);
+        await page.goto(`${BASE}/m365/alerts`);
+        await page.getByTestId('m365-alerts').waitFor({ timeout: 15000 });
+        check('alerts: default rules listed', await page.getByTestId('m365-alert-row').count() >= 7);
+        await page.getByTestId('m365-alert-new').click();
+        await page.getByTestId('m365-alert-kind').click();
+        await page.getByRole('option', { name: 'מנוי מתחדש / מסתיים בקרוב' }).click();
+        await page.getByLabel('שם ההתראה (גם נושא המייל)').fill(`${name} חידושים`);
+        await page.getByTestId('m365-alert-preview-btn').click();
+        await page.getByTestId('m365-alert-preview').waitFor({ timeout: 15000 });
+        check('alerts: the preview finds the demo renewals', await page.getByTestId('m365-alert-preview').getByText(new RegExp(name)).count() >= 1);
+        await page.getByTestId('m365-alert-save').click();
+        await page.getByText(`${name} חידושים`).waitFor({ timeout: 10000 });
+        check('alerts: rule saved', true);
+        await shot('alerts');
         const emps = await call('GET', `/companies/${company.id}/employees/`);
         check('employees filled from Microsoft 365', Array.isArray(emps.json) ? emps.json.length === 21 : (emps.json?.items || []).length === 21, String(emps.status));
         // settings: the guide with the redirect address and the permissions
         await page.goto(`${BASE}/m365/settings`);
         await page.getByTestId('m365-settings').waitFor({ timeout: 15000 });
-        check('settings: redirect URI and permissions', await page.getByText(/\/m365\/consent/).count() >= 1 && await page.getByText('UserAuthenticationMethod.Read.All').count() >= 1);
+        check('settings: redirect URI and permissions', await page.getByText(/\/m365\/consent/).count() >= 1 && await page.getByText('UserAuthenticationMethod.Read.All').count() >= 1
+            && await page.getByText('SecurityEvents.Read.All').count() >= 1);
         await shot('settings');
     } catch (e) {
         check('no exception', false, String(e).slice(0, 400));
@@ -87,6 +130,8 @@ const call = async (method, path, body) => {
     } finally {
         check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));
         await browser.close();
+        const rules = (await call('GET', '/m365/alerts')).json?.rules || [];
+        for (const r of rules.filter(x => x.name.startsWith(name))) await call('DELETE', `/m365/alerts/rules/${r.id}`);
         await call('DELETE', `/companies/${company.id}`);
         const failed = results.filter(x => !x).length;
         console.log(`\n${results.length - failed}/${results.length} passed`);

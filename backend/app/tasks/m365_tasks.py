@@ -3,6 +3,7 @@ Microsoft 365 sync (services/m365/sync.py, docs/m365/README.md).
 - m365_tick (beat, every minute): every tenant with auto_sync once a day at options.sync_hour (Israel time), then the
   automatic deactivation of employees who left in Priority (option auto_deactivate); prunes the request log after 14 days
 - m365_sync_now(tenant_id): «סנכרון עכשיו» / right after a customer connected
+- after every sync: the e-mail alerts of that tenant (services/m365/alerts.py); once a day the global ones (app secret)
 One sync per tenant at a time (Redis lock); nothing runs while the module or the integration is off.
 """
 import logging
@@ -49,7 +50,15 @@ async def _one(tenant_id: int, trigger: str) -> str:
             return f"error {e}"
         rec = await sync.run(db, tenant, graph, trigger, opts)
         result = f"{rec.status} {rec.counts}"
-        if rec.status != "error" and opts.get("auto_deactivate") and tenant.mode != "demo":
+        try:                                # e-mail alerts of this tenant (services/m365/alerts.py), the local copy only
+            from app.services.m365 import alerts
+            sent = await alerts.run_for_tenant(db, tenant_id)
+            if sent:
+                result += f" · alerts {[(x['rule'], x['status']) for x in sent]}"
+        except Exception as e:
+            log.warning("m365 alerts of tenant %s: %s", tenant_id, e)
+        # without the licences every member would look "left" — never deactivate in Priority after such a sync
+        if rec.status != "error" and opts.get("auto_deactivate") and tenant.mode != "demo" and (tenant.capabilities or {}).get("licenses"):
             try:                            # through the one Priority writer (services/priority_sync/approval.py)
                 from app.models.company import Company
                 from app.services.priority_sync import approval
@@ -93,7 +102,8 @@ async def _due() -> list[int]:
         if not module_enabled(await get_module_settings(db), "m365"):
             return []
         row = await get_or_create(db)
-        hour = int(options(row).get("sync_hour") or 2)
+        h = options(row).get("sync_hour")
+        hour = int(h) if h is not None else 2
         now = datetime.now(timezone.utc)
         local = now.astimezone(IL)
         await db.execute(delete(M365Request).where(M365Request.created_at < now - timedelta(days=14)))
@@ -110,6 +120,17 @@ async def _due() -> list[int]:
         return due
 
 
+async def _global_alerts():
+    from app.core.permissions import module_enabled
+    from app.db.session import AsyncSessionLocal
+    from app.dependencies import get_module_settings
+    from app.services.m365 import alerts
+    async with AsyncSessionLocal() as db:
+        if not module_enabled(await get_module_settings(db), "m365"):
+            return []
+        return await alerts.run_global(db)
+
+
 @celery_app.task(name="m365_tick")
 def m365_tick():
     r = _redis()
@@ -119,6 +140,8 @@ def m365_tick():
         done = []
         for tid in run_async(_due()):
             done.append(f"{tid}: {_with_lock(tid, lambda: run_async(_one(tid, 'schedule')))}")
+        if r.set(f"m365:global-alerts:{datetime.now(IL).date()}", "1", nx=True, ex=26 * 3600):
+            done.append(f"global alerts: {run_async(_global_alerts())}")
         return done
     finally:
         r.delete("m365:tick")

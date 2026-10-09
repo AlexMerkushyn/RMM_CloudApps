@@ -4,7 +4,7 @@ import type { KmsArticle, KmsArticleIn, KmsArticleShort, KmsAssignable, KmsConfi
 import type { ApplyResult, AutofillResult, HomeData, HomePage, HomeTemplate } from '../types/portfolioHome';
 import type {
     M365CompanyRow, M365Overview, M365Plan, M365PushRun, M365Report, M365ReportMeta, M365Request, M365SecurityRow, M365Settings, M365Sku,
-    M365SyncRun, M365Tenant, M365UserRow,
+    M365SyncRun, M365Tenant, M365UserRow, M365Insight, M365Event, M365Device, M365AlertsPage, M365AlertRule, M365AlertPreview,
 } from '../types/m365';
 import axios from 'axios';
 import type {
@@ -888,7 +888,7 @@ export const api = {
     m365ByCompany: (companyId: string) => client.get<M365CompanyRow>(`/m365/tenants/by-company/${companyId}`).then(r => r.data),
     m365Runs: (tid: number) => client.get<M365SyncRun[]>(`/m365/tenants/${tid}/runs`).then(r => r.data),
     m365Sync: (tid: number) => client.post<{ queued: boolean; status?: string }>(`/m365/tenants/${tid}/sync`).then(r => r.data),
-    m365TenantOptions: (tid: number, body: { auto_sync: boolean; import_unlicensed?: boolean | null }) =>
+    m365TenantOptions: (tid: number, body: { auto_sync: boolean; import_unlicensed?: boolean | null; allowed_countries?: string[] | null }) =>
         client.put<M365Tenant>(`/m365/tenants/${tid}/options`, body).then(r => r.data),
     m365Disconnect: (tid: number) => client.delete(`/m365/tenants/${tid}`).then(r => r.data),
     m365Overview: () => client.get<M365Overview>('/m365/overview').then(r => r.data),
@@ -906,6 +906,17 @@ export const api = {
         a.click();
         window.URL.revokeObjectURL(url);
     },
+    m365Insights: (tenant: number) => client.get<M365Insight>('/m365/insights', { params: { tenant } }).then(r => r.data),
+    m365InsightsAll: () => client.get<M365Insight[]>('/m365/insights').then(r => r.data),
+    m365Events: (params: { tenant?: number; days?: number; kind?: string; severity?: string }) => client.get<M365Event[]>('/m365/events', { params }).then(r => r.data),
+    m365Devices: (tenant?: number) => client.get<M365Device[]>('/m365/devices', { params: tenant ? { tenant } : {} }).then(r => r.data),
+    m365Alerts: () => client.get<M365AlertsPage>('/m365/alerts').then(r => r.data),
+    m365AlertCreate: (rule: M365AlertRule) => client.post<M365AlertRule>('/m365/alerts/rules', rule).then(r => r.data),
+    m365AlertUpdate: (id: number, rule: M365AlertRule) => client.put<M365AlertRule>(`/m365/alerts/rules/${id}`, rule).then(r => r.data),
+    m365AlertDelete: (id: number) => client.delete(`/m365/alerts/rules/${id}`).then(r => r.data),
+    m365AlertPreview: (rule: M365AlertRule) => client.post<M365AlertPreview>('/m365/alerts/preview', rule, { params: rule.id ? { rule_id: rule.id } : {} }).then(r => r.data),
+    m365AlertSettings: (body: M365AlertsPage['settings']) => client.put<M365AlertsPage['settings']>('/m365/alerts/settings', body).then(r => r.data),
+    m365AlertTest: (id: number) => client.post<{ status: string; error: string | null; recipients: string[]; items: number }>(`/m365/alerts/rules/${id}/test`).then(r => r.data),
     m365Plan: (companyId: string) => client.get<M365Plan>(`/m365/priority/${companyId}/plan`).then(r => r.data),
     m365Push: (companyId: string, employeeIds: string[]) =>
         client.post<{ id: number; custname: string; counts: Record<string, number>; rows: M365PushRun['rows'] }>(`/m365/priority/${companyId}/push`, { employee_ids: employeeIds }).then(r => r.data),

@@ -35,6 +35,6 @@ from .whatsapp import WhatsAppSettings, WhatsAppConversation, WhatsAppInbound, W
 from .wa_relay import WrSettings, WrTechnician, WrSession, WrInbound, WrFile, WrEvent
 from .acronis import AcronisSettings, AcronisRequest, AcrTenant, AcrDevice, AcrVault, AcrArchive, AcrAlert, AcrUsage, AcrSyncRun, AcrReportTemplate, AcrDaily, AcrCompanyLink, AcrUsageHistory, AcrBillingImport, AcrSku, AcrInvoiceLine, AcrUsageView, AcrInfra, AcrRemoteReport
 from .portfolio_home import PortfolioHomeTemplate
-from .m365 import M365Settings, M365Tenant, M365User, M365Sku, M365Subscription, M365SyncRun, M365Request, M365ConsentState, M365PushRun
+from .m365 import M365Settings, M365Tenant, M365User, M365Sku, M365Subscription, M365SyncRun, M365Request, M365ConsentState, M365PushRun, M365Event, M365Device, M365Daily, M365AlertRule, M365AlertLog, M365AlertSend
 from .priority_sync import PrioritySyncSettings, PrioritySyncCompany, PrioritySyncRun, PrioritySyncDeletion, PriorityCustomerLink, PriorityCustomer
 from .ad_sync import AdSyncSource, AdUser

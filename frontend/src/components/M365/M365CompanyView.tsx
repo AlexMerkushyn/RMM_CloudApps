@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
     Alert, Box, Button, Chip, CircularProgress, FormControlLabel, Paper, Switch, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs,
-    Tooltip, Typography,
+    TextField, Tooltip, Typography,
 } from '@mui/material';
 import { CloudSync as SyncIcon, LinkOff as DisconnectIcon, Microsoft as MsIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
@@ -16,15 +16,18 @@ import { useAuth } from '../../contexts/AuthContext';
 import { checkPermission } from '../PermissionGuard';
 import type { M365CompanyRow, M365SyncRun } from '../../types/m365';
 import { apiErrorText } from '../../utils/passwords';
-import { ConnectDialog, DueChip, Kpi, TenantChip } from './m365Common';
+import { ConnectDialog, TenantChip } from './m365Common';
 import { M365Licenses } from './M365Licenses';
 import { M365Reports } from './M365Reports';
-import { M365Security } from './M365Security';
+import { M365SecurityCenter } from './M365SecurityCenter';
+import { M365TenantOverview } from './M365TenantOverview';
+import { M365Devices } from './M365Devices';
+import { HealthRing } from './m365Insight';
 import { M365Users } from './M365Users';
 import { PriorityPush } from './PriorityPush';
 import { MODE, PART, ago, dt } from './m365Util';
 
-const TABS = ['users', 'licenses', 'security', 'priority', 'reports', 'sync'] as const;
+const TABS = ['overview', 'users', 'licenses', 'security', 'devices', 'priority', 'reports', 'sync'] as const;
 type TabKey = typeof TABS[number];
 
 export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }> = ({ companyId, embedded }) => {
@@ -40,7 +43,7 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
     const [connect, setConnect] = useState(false);
     const [busy, setBusy] = useState(false);
     const [runs, setRuns] = useState<M365SyncRun[]>([]);
-    const tab = (TABS.includes(params.get('tab') as TabKey) ? params.get('tab') : 'users') as TabKey;
+    const tab = (TABS.includes(params.get('tab') as TabKey) ? params.get('tab') : 'overview') as TabKey;
     const load = useCallback(() => api.m365ByCompany(companyId).then(r => {
         setRow(r);
         if (r.tenant) api.m365Runs(r.tenant.id).then(setRuns).catch(() => undefined);
@@ -92,7 +95,7 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
         <Box data-testid="m365-company">
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mb: 2 }}>
                 <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, flexWrap: 'wrap' }}>
-                    <MsIcon color="primary" sx={{ fontSize: 36 }} />
+                    {t.last_sync_at && s.health ? <HealthRing health={s.health} size={64} /> : <MsIcon color="primary" sx={{ fontSize: 36 }} />}
                     <Box sx={{ flex: 1, minWidth: 240 }}>
                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                             <Typography variant={embedded ? 'h6' : 'h5'} fontWeight={700}>{t.display_name || row.company}</Typography>
@@ -117,25 +120,19 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
                 {t.missing_permissions.length > 0 && <Alert severity="warning" sx={{ mt: 1.5 }}>הטננט לא אישר את כל ההרשאות: {t.missing_permissions.join(', ')} — חלק מהנתונים לא ייקראו. הוסיפו אותן לאפליקציה וחברו מחדש.</Alert>}
             </Paper>
 
-            {t.last_sync_at && (
-                <Box sx={{ display: 'grid', gap: 1.5, mb: 2, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(4, 1fr)', xl: 'repeat(7, 1fr)' } }}>
-                    <Kpi label="משתמשים פעילים" value={s.enabled ?? 0} sub={`${s.unlicensed || 0} ללא רישיון · ${s.shared || 0} משותפות · ${s.guests || 0} אורחים`} onClick={() => setTab('users')} />
-                    <Kpi label="ללא 2FA" value={s.mfa_known ? s.mfa_missing ?? 0 : '—'} tone={s.mfa_missing ? 'error.main' : 'success.main'} sub={s.mfa_known ? `${s.mfa_protected || 0} מוגנים` : 'אין נתון'} onClick={() => setTab('security')} />
-                    <Kpi label="מנהלים ללא 2FA" value={s.admins_no_mfa ?? 0} tone={s.admins_no_mfa ? 'error.main' : undefined} sub={`${s.admins || 0} מנהלים`} onClick={() => setTab('security')} />
-                    <Kpi label="רישיונות" value={`${s.licenses_used ?? 0} מתוך ${s.licenses_total ?? 0}`} sub={`${s.licenses_free || 0} פנויים`} tone={s.licenses_free ? 'warning.dark' : undefined} onClick={() => setTab('licenses')} />
-                    <Kpi label="חידוש / סיום קרוב" value={s.next_renewal ? <DueChip date={s.next_renewal} /> : '—'} sub={`${s.expiring_30 || 0} מנויים ב-30 יום${s.expired ? ` · ${s.expired} בבעיה` : ''}`} onClick={() => setTab('licenses')} />
-                    <Kpi label="לא פעילים 30 יום" value={s.inactive_30 ?? '—'} tone={s.inactive_30 ? 'warning.dark' : undefined} sub="עם רישיון" onClick={() => setTab('users')} />
-                    <Kpi label="חסומים עם רישיון" value={s.disabled_licensed ?? 0} tone={s.disabled_licensed ? 'warning.dark' : undefined} sub={`${s.mailbox_near_quota || 0} תיבות מעל 90%`} />
-                </Box>
-            )}
-
             <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: 1, borderColor: 'divider', mb: 2 }} variant="scrollable">
-                <Tab value="users" label="משתמשים" /><Tab value="licenses" label="רישיונות" /><Tab value="security" label="אבטחה ו-2FA" />
+                <Tab value="overview" label="סקירה" data-testid="m365-tab-overview" />
+                <Tab value="users" label={`משתמשים${s.enabled != null ? ` (${s.enabled})` : ''}`} />
+                <Tab value="licenses" label={s.expiring_30 || s.in_grace ? <Box component="span" sx={{ color: 'warning.dark' }}>רישיונות ⚠</Box> : 'רישיונות'} />
+                <Tab value="security" data-testid="m365-tab-security" label={s.events_high_7d || s.admins_no_mfa ? <Box component="span" sx={{ color: 'error.main' }}>אבטחה ⚠</Box> : 'אבטחה'} />
+                {(t.capabilities.devices || (s.devices || 0) > 0) && <Tab value="devices" label={`מכשירים (${s.devices || 0})`} />}
                 {canPush && <Tab value="priority" label="שליחה ל-Priority" />}<Tab value="reports" label="דוחות" /><Tab value="sync" label="סנכרון ופרטים" />
             </Tabs>
+            {tab === 'overview' && <M365TenantOverview tenant={t} onTab={v => setTab(v as TabKey)} />}
+            {tab === 'devices' && <M365Devices tenant={t.id} />}
             {tab === 'users' && <M365Users tenant={t.id} height={embedded ? 'calc(100vh - 520px)' : 'calc(100vh - 560px)'} />}
             {tab === 'licenses' && <M365Licenses tenant={t.id} />}
-            {tab === 'security' && <M365Security tenant={t.id} />}
+            {tab === 'security' && <M365SecurityCenter tenant={t.id} />}
             {tab === 'priority' && canPush && <PriorityPush companyId={companyId} canWrite={checkPermission(user, 'm365.priority', 'write')} />}
             {tab === 'reports' && <M365Reports tenant={t.id} />}
             {tab === 'sync' && (
@@ -149,10 +146,14 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
                             <TableRow><TableCell>הרשאות שאושרו</TableCell><TableCell>{t.mode === 'demo' ? 'הדגמה' : t.granted_roles.map(r => <Chip key={r} size="small" label={r} sx={{ m: 0.25, height: 20 }} dir="ltr" />)}</TableCell></TableRow>
                         </TableBody></Table>
                         {canSettings && <Box sx={{ mt: 1.5 }}>
-                            <FormControlLabel control={<Switch checked={t.auto_sync} onChange={async e => { await api.m365TenantOptions(t.id, { auto_sync: e.target.checked, import_unlicensed: t.options.import_unlicensed ?? null }); load(); }} />}
+                            <FormControlLabel control={<Switch checked={t.auto_sync} onChange={async e => { await api.m365TenantOptions(t.id, { auto_sync: e.target.checked, import_unlicensed: t.options.import_unlicensed ?? null, allowed_countries: t.options.allowed_countries ?? null }); load(); }} />}
                                 label="סנכרון אוטומטי כל לילה" />
-                            <FormControlLabel control={<Switch checked={!!t.options.import_unlicensed} onChange={async e => { await api.m365TenantOptions(t.id, { auto_sync: t.auto_sync, import_unlicensed: e.target.checked }); load(); }} />}
+                            <FormControlLabel control={<Switch checked={!!t.options.import_unlicensed} onChange={async e => { await api.m365TenantOptions(t.id, { auto_sync: t.auto_sync, import_unlicensed: e.target.checked, allowed_countries: t.options.allowed_countries ?? null }); load(); }} />}
                                 label="לייבא ל«עובדים» גם משתמשים ללא רישיון" />
+                            <TextField size="small" fullWidth sx={{ mt: 1.5 }} label="מדינות כניסה מותרות ללקוח הזה (ריק = ההגדרה הכללית)" defaultValue={(t.options.allowed_countries || []).join(', ')}
+                                inputProps={{ dir: 'ltr' }} helperText="קודים בני 2 אותיות, למשל IL, CY — חל מהסנכרון הבא"
+                                onBlur={async e => { const v = e.target.value.split(/[,\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
+                                    await api.m365TenantOptions(t.id, { auto_sync: t.auto_sync, import_unlicensed: t.options.import_unlicensed ?? null, allowed_countries: v.length ? v : null }); load(); }} />
                         </Box>}
                     </Paper>
                     <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>

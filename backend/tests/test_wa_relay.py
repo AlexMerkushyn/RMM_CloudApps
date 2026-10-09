@@ -62,7 +62,8 @@ def ctx(app_client):
                             group_id=none.id)
             db.add_all([*users, outsider])
             await db.flush()
-            techs = [WrTechnician(user_id=u.id, display_name=n, phone=f"{TECH}{i:04d}", order=i)
+            # order -2 / -1: the test technicians come first even when the dev database has its own technicians
+            techs = [WrTechnician(user_id=u.id, display_name=n, phone=f"{TECH}{i:04d}", order=i - 2)
                      for i, (u, n) in enumerate(zip(users[:2], ["אבי", "בני"]))]
             db.add_all(techs)
             await db.commit()
@@ -193,7 +194,7 @@ def test_full_flow_photos_and_both_ways(ctx):
     assert sess.status == "menu" and run.to(c)[0]["buttons"] == [("שליחת תמונות לטכנאי", "שליחת תמונות לטכנאי")]
     run((c, "שליחת תמונות לטכנאי"))
     techs_msg = run.to(c)[-1]
-    assert [b[1] for b in techs_msg["buttons"]] == ["אבי", "בני"] and "1. אבי" in techs_msg["text"]
+    assert [b[1] for b in techs_msg["buttons"]][:2] == ["אבי", "בני"] and "1. אבי" in techs_msg["text"]
     run((c, "1"))
     sess = session_of(ctx, c)
     assert sess.status == "waiting_tech" and sess.tech_name == "אבי"
@@ -246,7 +247,8 @@ def test_busy_decline_and_no_channel(ctx):
     assert "אין ערוץ פתוח" in run.texts(T0)[-1]
     # «לא זמין» hides the technician from the list
     run((T1, "לא זמין"), (a, "שוב"), (a, "1"))
-    assert [x[1] for x in run.to(a)[-1]["buttons"]] == ["אבי"]
+    titles = [x[1] for x in run.to(a)[-1]["buttons"]]
+    assert titles[0] == "אבי" and "בני" not in titles
     run((T1, "זמין"))
 
 
@@ -361,6 +363,7 @@ def test_api_settings_technicians_and_permissions(ctx):
     before = cl.get("/api/wa-relay/technicians", headers=h).json()
     mine = [t for t in before if t["phone"].startswith(TECH)]
     assert [t["display_name"] for t in mine] == ["אבי", "בני"] and all("in_window" in t for t in mine)
+    # the PUT keeps the given order; the test technicians keep theirs (first)
     others = [{k: t[k] for k in ("user_id", "display_name", "phone", "active", "available", "order")} for t in before if not t["phone"].startswith(TECH)]
     body = others + [{"user_id": t["user_id"], "display_name": t["display_name"], "phone": t["phone"], "active": t["active"],
                       "available": t["available"], "order": t["order"]} for t in mine]

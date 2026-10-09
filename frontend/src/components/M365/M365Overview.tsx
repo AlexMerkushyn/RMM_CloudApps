@@ -15,7 +15,8 @@ import type { M365CompanyRow, M365Overview as Ov } from '../../types/m365';
 import { apiErrorText } from '../../utils/passwords';
 import { ConnectDialog, DueChip, Kpi, MfaChip, TenantChip, UsageBar } from './m365Common';
 import { MfaBar } from './M365Security';
-import { MODE, ago } from './m365Util';
+import { MODE, ago, scoreColor } from './m365Util';
+import { M365Events } from './M365Events';
 
 export const M365OverviewTab: React.FC = () => {
     const navigate = useNavigate();
@@ -26,7 +27,7 @@ export const M365OverviewTab: React.FC = () => {
     if (error) return <Alert severity="error">{error}</Alert>;
     if (!d) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
     const t = d.totals;
-    const go = (companyId: string, tab = 'users') => navigate(`/m365/companies/${companyId}?tab=${tab}`);
+    const go = (companyId: string, tab = 'overview') => navigate(`/m365/companies/${companyId}?tab=${tab}`);
     if (!d.tenants.length) {
         return (
             <Paper variant="outlined" sx={{ p: 4, borderRadius: 3, textAlign: 'center' }}>
@@ -34,7 +35,7 @@ export const M365OverviewTab: React.FC = () => {
                 <Typography variant="h5" fontWeight={700} sx={{ mt: 1 }}>אין עדיין לקוחות מחוברים</Typography>
                 <Typography color="text.secondary" sx={{ my: 1.5, maxWidth: 680, mx: 'auto' }}>
                     {d.app.configured ? 'האפליקציה של הפורטל מוגדרת. עכשיו מחברים לקוחות: «חברות» ← «חיבור», ומאשרים בכניסה עם מנהל של הלקוח.'
-                        : 'שלב 1: רושמים אפליקציה אחת ב-Microsoft Entra של CloudApps (מדריך צעד-אחר-צעד ב«חיבור והגדרות»). שלב 2: מחברים כל לקוח בלחיצה ובאישור מנהל.'}
+                        : 'שלב 1: רושמים אפליקציה אחת ב-Microsoft Entra של CloudApps (מדריך צעד-אחר-צעד ב«ניהול» ← «מודולים» ← Microsoft 365). שלב 2: מחברים כל לקוח בלחיצה ובאישור מנהל.'}
                 </Typography>
                 <Box sx={{ display: 'flex', gap: 1, justifyContent: 'center' }}>
                     {!d.app.configured && checkPermission(user, 'm365.settings', 'read') && <Button variant="contained" onClick={() => navigate('/m365/settings')}>להגדרת האפליקציה</Button>}
@@ -47,7 +48,7 @@ export const M365OverviewTab: React.FC = () => {
         <Box>
             {d.app.secret_days_left !== null && d.app.secret_days_left <= 30 && (
                 <Alert severity={d.app.secret_days_left <= 7 ? 'error' : 'warning'} sx={{ mb: 2 }}>
-                    תוקף ה-Client secret של אפליקציית הפורטל מסתיים בעוד {d.app.secret_days_left} ימים — צרו secret חדש ב-Entra ועדכנו ב«חיבור והגדרות», אחרת הסנכרון ייעצר אצל כל הלקוחות.
+                    תוקף ה-Client secret של אפליקציית הפורטל מסתיים בעוד {d.app.secret_days_left} ימים — צרו secret חדש ב-Entra ועדכנו ב«ניהול» ← «מודולים» ← Microsoft 365, אחרת הסנכרון ייעצר אצל כל הלקוחות.
                 </Alert>
             )}
             <Box sx={{ display: 'grid', gap: 1.5, mb: 2, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(4, 1fr)', xl: 'repeat(8, 1fr)' } }}>
@@ -65,7 +66,8 @@ export const M365OverviewTab: React.FC = () => {
                     <Typography variant="subtitle1" fontWeight={700} gutterBottom>לקוחות</Typography>
                     <Table size="small" data-testid="m365-overview-tenants">
                         <TableHead><TableRow>
-                            <TableCell>חברה</TableCell><TableCell>מצב</TableCell><TableCell>משתמשים</TableCell><TableCell sx={{ minWidth: 200 }}>2FA</TableCell>
+                            <TableCell>חברה</TableCell><TableCell>ציון</TableCell><TableCell>מצב</TableCell><TableCell>משתמשים</TableCell><TableCell sx={{ minWidth: 200 }}>2FA</TableCell>
+                            <TableCell>אירועים חשודים (7 ימים)</TableCell>
                             <TableCell sx={{ minWidth: 140 }}>רישיונות</TableCell><TableCell>חידוש קרוב</TableCell><TableCell>סנכרון</TableCell>
                         </TableRow></TableHead>
                         <TableBody>
@@ -75,9 +77,13 @@ export const M365OverviewTab: React.FC = () => {
                                     <TableRow key={x.id} hover sx={{ cursor: 'pointer' }} onClick={() => go(x.company_id)}>
                                         <TableCell><Typography variant="body2" fontWeight={600}>{x.company}</Typography>
                                             <Typography variant="caption" color="text.secondary">{x.display_name}{x.mode !== 'multi' ? ` · ${MODE[x.mode]}` : ''}</Typography></TableCell>
+                                        <TableCell>{s.health ? <Tooltip title={`${s.health.grade} — לפי הממצאים`}><Chip size="small" label={s.health.score}
+                                            sx={{ fontWeight: 700, color: '#fff', bgcolor: scoreColor(s.health.score) }} /></Tooltip> : '—'}</TableCell>
                                         <TableCell><TenantChip status={x.status} error={x.last_error} /></TableCell>
                                         <TableCell>{s.enabled ?? '—'}</TableCell>
-                                        <TableCell>{s.mfa_known ? <MfaBar protectedN={s.mfa_protected || 0} registered={Math.max(0, (s.enabled || 0) - (s.mfa_protected || 0) - (s.mfa_missing || 0))} missing={s.mfa_missing || 0} /> : '—'}</TableCell>
+                                        <TableCell>{s.mfa_known ? <MfaBar protectedN={s.mfa_protected || 0} registered={Math.max(0, (s.enabled || 0) - (s.mfa_protected || 0) - (s.mfa_missing || 0) - (s.mfa_unknown || 0))} missing={s.mfa_missing || 0} unknown={s.mfa_unknown || 0} /> : '—'}</TableCell>
+                                        <TableCell onClick={e => { e.stopPropagation(); go(x.company_id, 'security'); }}>{s.events_7d == null ? '—'
+                                            : s.events_high_7d ? <Chip size="small" color="error" label={`${s.events_7d} · ${s.events_high_7d} גבוהים`} /> : s.events_7d}</TableCell>
                                         <TableCell>{s.licenses_total ? <UsageBar used={s.licenses_used || 0} total={s.licenses_total} /> : '—'}</TableCell>
                                         <TableCell>{s.next_renewal ? <DueChip date={s.next_renewal} /> : '—'}</TableCell>
                                         <TableCell>{x.last_sync_at ? ago(x.last_sync_at) : '—'}</TableCell>
@@ -88,6 +94,11 @@ export const M365OverviewTab: React.FC = () => {
                     </Table>
                 </Paper>
                 <Box sx={{ display: 'grid', gap: 2, alignContent: 'start' }}>
+                    <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }} data-testid="m365-recent-events">
+                        <Typography variant="subtitle1" fontWeight={700} gutterBottom>אירועי אבטחה אחרונים (בכל הלקוחות)</Typography>
+                        <M365Events days={7} compact />
+                        <Button size="small" sx={{ mt: 1 }} onClick={() => navigate('/m365/events')}>לכל האירועים</Button>
+                    </Paper>
                     <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
                         <Typography variant="subtitle1" fontWeight={700} gutterBottom>2FA בכל הלקוחות</Typography>
                         <MfaBar protectedN={d.mfa.protected || 0} registered={d.mfa.registered || 0} missing={d.mfa.missing || 0} unknown={d.mfa.unknown || 0} />

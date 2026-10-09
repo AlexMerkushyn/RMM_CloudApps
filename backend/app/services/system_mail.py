@@ -31,6 +31,7 @@ USAGE = [
     {"key": "tls", "label": "התראה על תעודת SSL של הפורטל שעומדת לפוג", "source": "system"},
     {"key": "domains", "label": "מעקב דומיינים — התראות", "source": "domain_module"},
     {"key": "mail2priority", "label": "Mail2Priority — מענה אוטומטי", "source": "own"},
+    {"key": "m365_alerts", "label": "Microsoft 365 — התראות (רישיונות, אבטחה, כניסות חשודות)", "source": "system"},
     {"key": "priority_sync", "label": "סנכרון עובדים ↔ Priority — מחיקות ממתינות (לקבוצת Creator)", "source": "system"},
 ]
 

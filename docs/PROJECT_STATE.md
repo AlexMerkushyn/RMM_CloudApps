@@ -899,6 +899,29 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - **После согласия Microsoft** пользователь без `m365.view` возвращается во вкладку компании.
   - **Миграция `f9b1d3e5a7c9`:** `m365.view` → `portfolio.m365` (запись — при `m365.settings:write`).
 
+- **Безопасность, находки, тренды, оповещения** (с 2026-10-09, `docs/m365/SECURITY.md`).
+  - **Новые части синхронизации** (`services/m365/security.py`), все только на чтение и необязательные (нет разрешения или лицензии — заметка, остальное работает):
+    - Secure Score с действиями;
+    - пользователи и обнаружения риска;
+    - анализ журнала входов: другие страны, невозможное путешествие, подбор паролей, spray, устаревшие протоколы;
+    - журнал изменений: новые администраторы, согласия, Conditional Access;
+    - Defender;
+    - правила почты: пересылка наружу и прячущие правила;
+    - рискованные приложения;
+    - сбои Microsoft;
+    - устройства Intune.
+  - **Новые разрешения Graph** (7, в `graph.PERMISSIONS`): SecurityEvents, SecurityAlert, IdentityRiskyUser, IdentityRiskEvent, MailboxSettings.Read, ServiceHealth, DeviceManagementManagedDevices. Чтобы они заработали, каждый клиент заново даёт согласие.
+  - **Таблицы** `m365_events` (по ключу, 180 дней), `m365_devices`, `m365_daily` (снимок в день), `m365_alert_rules` / `_log` / `_sends`, миграция `p7r9t1v3x5z7`.
+  - **Находки и оценка 0–100** (`findings.py`).
+  - **Оповещения на e-mail** (`alerts.py`): 23 типа; проверяются после каждой синхронизации (глобальный тип — раз в день); дедупликация по ключу пункта; системный SMTP; демо никогда не отправляет.
+  - **UI**: вкладка клиента «סקירה» по умолчанию, центр безопасности, устройства; в модуле — «אירועי אבטחה», «מכשירים», «התראות במייל».
+  - **Исправлено**:
+    - сбой чтения лицензий больше не помечает всех ушедшими и не запускает `auto_deactivate`;
+    - `next_date` пересчитывается;
+    - `sync_hour=0` работает;
+    - `expired` / `in_grace` / `mfa_unknown` считаются правильно;
+    - аудит опций тенанта.
+
 ### 5.19 Синхронизация «עובדים» ↔ контакты в Priority: `services/priority_sync/`, `routers/priority_sync.py`, `tasks/priority_sync_tasks.py` (с 2026-10-08, `docs/PRIORITY_SYNC.md`)
 - **Что синхронизируется.** Сотрудники компании ↔ `CUSTOMERS('<custname>')/CUSTPERSONNEL_SUBFORM` клиента из «דף הבית». Все 47 колонок контакта — поля «עובדים» (`priority` у поля). Пароль портала `EPIL_SITEPASS` не синхронизируется никогда. Статус «עזב» ↔ `INACTIVE`.
 - **Как решаются расхождения.** По колонке: снимок прошлого запуска (`priority_fields["_sync"]`), правило конфликта, направление колонки. Новые записи создаются с обеих сторон. Если контакт удалён в Priority — по настройке.
@@ -970,7 +993,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/mail2priority`, `/mail2priority/contacts`, `/mail2priority/settings` | Mail2PriorityPage: панель и журнал, импорт контактов, настройки (вкладки по правам) | RequireAuth `mail2priority` + флаг модуля |
 | `/whatsapp`, `/whatsapp/simulator`, `/whatsapp/settings` | WhatsAppPage: обращения и журнал, симулятор, настройки (§5.16) | RequireAuth `whatsapp` + флаг модуля |
 | `/wa-relay`, `/wa-relay/simulator` | WaRelayPage «בוט טכנאים»: каналы и журнал, симулятор клиент + техник; настройки — в хабе модулей (§5.21) | RequireAuth `wa_relay` + флаг модуля |
-| `/m365`, `/m365/companies[/:id]`, `/m365/users`, `/m365/licenses`, `/m365/security`, `/m365/reports`, `/m365/settings`, `/m365/consent` | M365Page: обзор, компании (подключение), пользователи, лицензии, безопасность, отчёты, настройки; M365ConsentPage — возврат от Microsoft (§5.18) | RequireAuth `m365` + флаг модуля (consent — `m365.settings:write`) |
+| `/m365`, `/m365/companies[/:id]`, `/m365/users`, `/m365/licenses`, `/m365/security`, `/m365/events`, `/m365/devices`, `/m365/reports`, `/m365/alerts`, `/m365/settings`, `/m365/consent` | M365Page: обзор, компании (подключение), пользователи, лицензии, безопасность, события безопасности, устройства, отчёты, оповещения на e-mail, настройки; M365ConsentPage — возврат от Microsoft (§5.18) | RequireAuth `m365` + флаг модуля (consent — `m365.settings:write`) |
 | `/acronis`, `/acronis/customers[/:uuid]`, `/acronis/devices`, `/acronis/alerts`, `/acronis/reports`, `/acronis/billing`, `/acronis/settings`, `/acronis/explorer` | AcronisPage: обзор, клиенты, устройства, алерты, отчёты, подключение и синхронизация, проводник API (Creator) (§5.17) | RequireAuth `acronis` + флаг модуля, вкладки по правам |
 | `/login/duo-callback` | DuoCallbackPage (возврат из Duo: завершение входа или включения 2FA) | публичный |
 | `/internal-kms` | InternalKmsPage → KmsLayout | RequireAuth + флаг модуля |

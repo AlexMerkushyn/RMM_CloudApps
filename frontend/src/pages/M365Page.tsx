@@ -16,6 +16,9 @@ import { M365Reports } from '../components/M365/M365Reports';
 import { M365Security } from '../components/M365/M365Security';
 import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 import { M365Users } from '../components/M365/M365Users';
+import { M365Events } from '../components/M365/M365Events';
+import { M365Devices } from '../components/M365/M365Devices';
+import { M365Alerts } from '../components/M365/M365Alerts';
 
 const M365Page: React.FC = () => {
     const { user } = useAuth();
@@ -23,13 +26,17 @@ const M365Page: React.FC = () => {
     const params = useParams();
     const [search] = useSearchParams();
     const canView = checkPermission(user, 'm365.view', 'read');
+    // the module page needs m365.view; «התראות במייל» also opens with m365.settings alone
     const tabs = [
         { path: '/m365', label: 'סקירה', show: canView },
         { path: '/m365/companies', label: 'חברות', show: canView },
         { path: '/m365/users', label: 'משתמשים', show: canView },
         { path: '/m365/licenses', label: 'רישיונות וחידושים', show: canView },
         { path: '/m365/security', label: 'אבטחה ו-2FA', show: canView },
+        { path: '/m365/events', label: 'אירועי אבטחה', show: canView },
+        { path: '/m365/devices', label: 'מכשירים', show: canView },
         { path: '/m365/reports', label: 'דוחות', show: canView },
+        { path: '/m365/alerts', label: 'התראות במייל', show: checkPermission(user, 'm365.settings', 'read') },
     ].filter(t => t.show);
     const clean = pathname.replace(/\/$/, '');
     // the settings moved to «ניהול» → «מודולים» → Microsoft 365 (2026-10-08); old links land there
@@ -64,6 +71,9 @@ const M365Page: React.FC = () => {
             {current.path === '/m365/licenses' && <M365Licenses />}
             {current.path === '/m365/security' && <M365Security />}
             {current.path === '/m365/reports' && <M365Reports />}
+            {current.path === '/m365/events' && <M365Events days={30} />}
+            {current.path === '/m365/devices' && <M365Devices />}
+            {current.path === '/m365/alerts' && <M365Alerts canWrite={checkPermission(user, 'm365.settings', 'write')} />}
         </Box>
     );
 };

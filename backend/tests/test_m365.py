@@ -237,7 +237,7 @@ def test_consent_round_trip(ctx, monkeypatch):
     assert client.put("/api/m365/settings", headers=h["viewer"], json=body).status_code == 403
     st = client.put("/api/m365/settings", headers=h["admin"], json=body).json()
     assert st["secret_set"] and "client_secret" not in st and st["redirect_uri"] == "https://portal.example.com:4444/m365/consent"
-    assert len(st["permissions"]) == 7 and st["options"]["priority_fields"][0]["field"] == "NAME"
+    assert len(st["permissions"]) == 14 and st["options"]["priority_fields"][0]["field"] == "NAME"
     r = client.post("/api/m365/connect/start", headers=h["admin"], json={"company_id": c2}).json()
     assert r["url"].startswith("https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=11111111")
     state = r["url"].split("state=")[1]

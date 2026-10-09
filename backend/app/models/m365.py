@@ -185,3 +185,108 @@ class M365PushRun(Base):
     started_at = Column(DateTime(timezone=True), server_default=func.now())
     counts = Column(JSONB, nullable=False, default=dict, server_default="{}")
     rows = Column(JSONB, nullable=False, default=list, server_default="[]")   # [{name, action, status, message}]
+
+
+# ---- security, devices, history and e-mail alerts (2026-10-09, docs/m365/SECURITY.md) ----
+
+class M365Event(Base):
+    """A security event found by the sync: a suspicious sign-in, a risky user, a Defender alert, an admin role added,
+    an external mail-forwarding rule, a risky app consent, a notable change in the audit log. `key` is stable per
+    event (dedupe across syncs and alerts)."""
+    __tablename__ = "m365_events"
+    __table_args__ = (UniqueConstraint("tenant_ref", "key", name="uq_m365_event"),)
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    tenant_ref = Column(Integer, ForeignKey("m365_tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    key = Column(String(255), nullable=False)
+    kind = Column(String(40), nullable=False, index=True)
+    severity = Column(String(10), nullable=False)          # high | medium | low | info
+    title = Column(Text, nullable=False)
+    user_upn = Column(String(255), nullable=True)
+    details = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    occurred_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    first_seen = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_seen = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class M365Device(Base):
+    """Intune managed devices (DeviceManagementManagedDevices.Read.All)."""
+    __tablename__ = "m365_devices"
+    __table_args__ = (UniqueConstraint("tenant_ref", "device_id", name="uq_m365_device"),)
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    tenant_ref = Column(Integer, ForeignKey("m365_tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id = Column(String(64), nullable=False)
+    name = Column(String(255), nullable=True)
+    os = Column(String(60), nullable=True)
+    os_version = Column(String(60), nullable=True)
+    compliance = Column(String(30), nullable=True)          # compliant | noncompliant | inGracePeriod | unknown …
+    owner_upn = Column(String(255), nullable=True)
+    owner_type = Column(String(20), nullable=True)          # company | personal
+    model = Column(String(120), nullable=True)
+    manufacturer = Column(String(120), nullable=True)
+    serial = Column(String(120), nullable=True)
+    encrypted = Column(Boolean, nullable=True)
+    jailbroken = Column(String(20), nullable=True)
+    last_sync = Column(DateTime(timezone=True), nullable=True)
+    enrolled = Column(DateTime(timezone=True), nullable=True)
+
+
+class M365Daily(Base):
+    """One snapshot a day per tenant (the last sync of the day) — the trends on the customer's page."""
+    __tablename__ = "m365_daily"
+    __table_args__ = (UniqueConstraint("tenant_ref", "day", name="uq_m365_daily"),)
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    tenant_ref = Column(Integer, ForeignKey("m365_tenants.id", ondelete="CASCADE"), nullable=False, index=True)
+    day = Column(DateTime(timezone=True), nullable=False)   # midnight UTC of the Israel date
+    metrics = Column(JSONB, nullable=False, default=dict, server_default="{}")
+
+
+class M365AlertRule(Base):
+    """An e-mail alert: what to watch (`kind` of services/m365/alerts.KINDS with its params), for which tenants
+    (`tenants` = null → all), to whom (`recipients` empty → the default recipients in m365_settings.options)."""
+    __tablename__ = "m365_alert_rules"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(200), nullable=False)
+    kind = Column(String(40), nullable=False)
+    enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    params = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    tenants = Column(JSONB, nullable=True)
+    recipients = Column(Text, nullable=True)
+    repeat_days = Column(Integer, nullable=True)            # null → the kind's default; 0 → once per item
+    created_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class M365AlertLog(Base):
+    """What was already sent (dedupe): one row per rule / tenant / item."""
+    __tablename__ = "m365_alert_log"
+    __table_args__ = (UniqueConstraint("rule_id", "tenant_ref", "item_key", name="uq_m365_alert_item"),)
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    rule_id = Column(Integer, ForeignKey("m365_alert_rules.id", ondelete="CASCADE"), nullable=False, index=True)
+    tenant_ref = Column(Integer, ForeignKey("m365_tenants.id", ondelete="CASCADE"), nullable=True)
+    item_key = Column(String(255), nullable=False)
+    first_sent_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_sent_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    times = Column(Integer, nullable=False, default=1, server_default="1")
+
+
+class M365AlertSend(Base):
+    """Every alert e-mail (or its failure) — the history in «התראות»."""
+    __tablename__ = "m365_alert_sends"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    rule_id = Column(Integer, ForeignKey("m365_alert_rules.id", ondelete="SET NULL"), nullable=True, index=True)
+    tenant_ref = Column(Integer, ForeignKey("m365_tenants.id", ondelete="SET NULL"), nullable=True)
+    company = Column(String(255), nullable=True)
+    rule_name = Column(String(200), nullable=True)
+    subject = Column(Text, nullable=True)
+    recipients = Column(Text, nullable=True)
+    items = Column(JSONB, nullable=False, default=list, server_default="[]")
+    status = Column(String(10), nullable=False)             # sent | error | test
+    error = Column(Text, nullable=True)
+    sent_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)

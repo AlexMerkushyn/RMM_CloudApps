@@ -1,9 +1,12 @@
 /** Microsoft 365 of the customers (backend routers/m365.py, docs/m365/README.md). */
 export interface M365Summary {
     users?: number; people?: number; enabled?: number; disabled_licensed?: number; unlicensed?: number; shared?: number; rooms?: number;
-    guests?: number; mfa_missing?: number; mfa_protected?: number; mfa_known?: boolean; admins?: number; admins_no_mfa?: number;
+    guests?: number; mfa_missing?: number; mfa_protected?: number; mfa_known?: boolean; mfa_unknown?: number; admins?: number; admins_no_mfa?: number;
     inactive_30?: number | null; licenses_total?: number; licenses_used?: number; licenses_free?: number; licenses_warning?: number;
-    expiring_30?: number; next_renewal?: string | null; expired?: number; mailbox_near_quota?: number; deleted?: number;
+    expiring_30?: number; next_renewal?: string | null; expired?: number; in_grace?: number; mailbox_near_quota?: number; deleted?: number;
+    health?: { score: number; grade: string; counts: Record<string, number> }; secure_pct?: number | null; events_7d?: number; events_high_7d?: number;
+    risky_users?: number; defender_open?: number | null; signins_failed?: number | null; signins_foreign?: number | null; legacy_signins?: number | null;
+    forward_rules?: number; risky_apps?: number; devices?: number; devices_noncompliant?: number; service_issues?: number;
 }
 export interface M365Security {
     security_defaults?: boolean | null; ca_mfa_all?: boolean;
@@ -12,7 +15,7 @@ export interface M365Security {
 export interface M365Tenant {
     id: number; company_id: string; company: string; tenant_id: string; mode: 'multi' | 'own' | 'demo'; display_name: string | null;
     default_domain: string | null; domains: string[]; status: 'pending' | 'ok' | 'error' | 'revoked'; last_error: string | null;
-    auto_sync: boolean; options: { import_unlicensed?: boolean }; summary: M365Summary; security: M365Security;
+    auto_sync: boolean; options: { import_unlicensed?: boolean; allowed_countries?: string[] }; summary: M365Summary; security: M365Security;
     capabilities: Record<string, boolean>; granted_roles: string[]; missing_permissions: string[];
     connected_at: string | null; connected_by: string | null; last_sync_at: string | null; last_sync_status: string | null;
 }
@@ -70,3 +73,59 @@ export interface M365Plan {
     counts: Record<string, number>; rules: M365PriorityRule[]; mock: boolean; demo: boolean;
 }
 export interface M365PushRun { id: number; custname: string; trigger: string; user_name: string | null; at: string; counts: Record<string, number>; rows: { name: string; action: string; status: string; message: string }[] }
+
+/* ---- security, findings, history, devices, e-mail alerts (2026-10-09, docs/m365/SECURITY.md) ---- */
+export type M365Severity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+export interface M365Finding {
+    key: string; severity: M365Severity; category: 'security' | 'licenses' | 'usage' | 'devices' | 'sync'; title: string; detail: string; advice: string;
+    items: { name: string; upn: string | null; extra?: string }[]; count: number; link: string | null;
+}
+export interface M365Health { score: number; grade: string; counts: Record<string, number> }
+export interface M365SecureScore {
+    score: number; max: number; pct: number; avg_all: number | null; date: string; history: { date: string; score: number; max: number }[];
+    actions: { id: string; title: string; gain: number; category: string; url: string | null; cost: string | null; impact: string | null; threats?: string[] }[];
+}
+export interface M365SignIns {
+    days: number; total: number; success: number; failed: number; truncated: boolean; allowed: string[];
+    countries: { country: string; success: number; failed: number; allowed: boolean }[]; foreign_success: number;
+    foreign: { upn: string; country: string; city: string | null; ip: string | null; app: string | null; client: string | null; time: string | null }[];
+    legacy: number; legacy_users: string[]; top_failed: { upn: string; count: number }[]; spray_ips: { ip: string; users: number }[];
+    apps: { app: string; count: number }[];
+}
+export interface M365SecurityFull extends M365Security {
+    secure_score?: M365SecureScore; signins?: M365SignIns;
+    risky_users?: { upn: string; name: string; level: string; state: string; detail: string; updated: string }[];
+    audit?: { date: string; activity: string; actor: string; target: string; role: string | null; result: string; severity: string; category: string }[];
+    defender?: { open: number; by_severity: Record<string, number>; alerts: { id: string; title: string; severity: string; status: string; category: string; source: string; created: string; users: string[]; url: string | null; description: string }[] };
+    mail_rules?: { upn: string; rule: string; to: string[]; kind: 'forward' | 'hide' }[];
+    apps?: { id: string; name: string; publisher: string | null; verified: boolean; scopes: string[]; all_users: boolean; users: number }[];
+    service_issues?: { id: string; title: string; service: string; classification: string; status: string; start: string; impact: string }[];
+}
+export interface M365Insight {
+    tenant_ref: number; company: string; company_id: string; status: string; mode: string; health: M365Health | null;
+    findings: M365Finding[] | null; findings_count: number; summary: M365Summary & Record<string, unknown>;
+    history?: ({ day: string } & Record<string, number | null>)[]; security?: M365SecurityFull; capabilities?: Record<string, boolean>;
+    organization?: Record<string, unknown>; domains?: string[]; allowed_countries?: string[] | null; tenant_id?: string; missing_permissions?: string[];
+}
+export interface M365Event {
+    id: number; tenant_ref: number; company: string; kind: string; kind_he: string; severity: string; title: string; user: string | null;
+    details: Record<string, unknown>; occurred_at: string | null; first_seen: string | null; last_seen: string | null;
+}
+export interface M365Device {
+    id: number; tenant_ref: number; company: string; name: string; os: string | null; os_version: string | null; compliance: string | null; owner: string | null;
+    owner_type: string | null; model: string | null; manufacturer: string | null; serial: string | null; encrypted: boolean | null; jailbroken: string | null;
+    last_sync: string | null; enrolled: string | null;
+}
+export interface M365AlertParam { key: string; label: string; type: 'int' | 'bool' | 'select'; default: unknown; min?: number; max?: number; options?: [string, string][] }
+export interface M365AlertKind { kind: string; label: string; description: string; category: string; category_he: string; repeat: number; global: boolean; params: M365AlertParam[] }
+export interface M365AlertRule {
+    id?: number; name: string; kind: string; label?: string; enabled: boolean; params: Record<string, unknown>; tenants: number[] | null;
+    recipients: string | null; repeat_days: number | null; created_by?: string | null; updated_at?: string | null;
+}
+export interface M365AlertSend { id: number; rule_id: number | null; rule: string | null; company: string | null; subject: string | null; recipients: string | null;
+    items: { title: string; detail: string; severity: string }[]; status: 'sent' | 'error' | 'test'; error: string | null; sent_at: string | null }
+export interface M365AlertsPage {
+    catalog: M365AlertKind[]; rules: M365AlertRule[]; tenants: { id: number; company: string; demo: boolean }[]; smtp_ready: boolean; sends: M365AlertSend[];
+    settings: { alert_recipients: string; allowed_countries: string[]; signin_days: number; failed_per_user: number; spray_users: number; travel_hours: number };
+}
+export interface M365AlertPreview { tenants: { tenant_ref: number | null; company: string; demo?: boolean; items: { key: string; title: string; detail: string; severity: string }[]; new: { key: string }[] }[]; recipients: string[] }

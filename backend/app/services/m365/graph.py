@@ -41,6 +41,14 @@ PERMISSIONS = [
     ("UserAuthenticationMethod.Read.All", "שיטות 2FA של כל משתמש ומצב MFA אישי"),
     ("Reports.Read.All", "פעילות אחרונה בשירותים, נפח תיבות דואר ו-OneDrive"),
     ("Policy.Read.All", "ברירות מחדל לאבטחה ומדיניות גישה מותנית"),
+    # security (2026-10-09, docs/m365/SECURITY.md) — every one is optional: without it that part is just not shown
+    ("SecurityEvents.Read.All", "Secure Score והפעולות המומלצות לשיפור"),
+    ("SecurityAlert.Read.All", "התראות Microsoft Defender"),
+    ("IdentityRiskyUser.Read.All", "משתמשים בסיכון (Entra ID Protection, פרטים מלאים ב-P2)"),
+    ("IdentityRiskEvent.Read.All", "זיהויי סיכון בכניסות (P2)"),
+    ("MailboxSettings.Read", "כללי דואר: העברה החוצה וכללים שמסתירים הודעות"),
+    ("ServiceHealth.Read.All", "תקלות פתוחות בשירותי Microsoft"),
+    ("DeviceManagementManagedDevices.Read.All", "מכשירים ב-Intune: תאימות, הצפנה, סנכרון"),
 ]
 
 AADSTS = {

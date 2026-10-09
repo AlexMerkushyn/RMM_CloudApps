@@ -18,6 +18,13 @@ DEFAULT_OPTIONS = {
     "auto_deactivate": True,      # a user who left → INACTIVE in Priority automatically (owner's choice 2026-10-05)
     "fill_home": True,            # fill «דף הבית» of the company (domains, address, licenses…) after every sync
     "redirect_base": "",          # the portal's public address for the consent redirect; empty = system portal URL / origin
+    # security (docs/m365/SECURITY.md); allowed_countries can be overridden per tenant (m365_tenants.options)
+    "allowed_countries": ["IL"],  # a successful sign-in from another country is suspicious
+    "signin_days": 7,             # sign-ins read on every sync
+    "failed_per_user": 10,        # failed sign-ins of one user in that period → event
+    "spray_users": 5,             # failures of that many users from one IP → password spray
+    "travel_hours": 3,            # two countries within N hours → impossible travel
+    "alert_recipients": "",       # default recipients of the e-mail alerts (m365_alert_rules)
 }
 
 
