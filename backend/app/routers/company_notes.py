@@ -12,11 +12,29 @@ from app.models.company_note import CompanyNote
 from pydantic import BaseModel, Field
 
 
+# The three note colors (owner's rule 2026-10-09): the site's status palette, light tones (frontend theme/colors.ts
+# success / warning / error .light) — the same green / yellow / red as everywhere on the portal. Any other value
+# (old notes, old clients) becomes the nearest of them.
+NOTE_COLORS = {"green": "#69F0AE", "yellow": "#FFD54F", "red": "#FF8A80"}
+DEFAULT_NOTE_COLOR = NOTE_COLORS["yellow"]
+_OLD_TO_NEW = {"#ccff90": "green", "#69f0ae": "green", "#ff80ab": "red", "#ff8a80": "red"}
+
+
+def note_color(value: str | None) -> str:
+    v = (value or "").strip().lower()
+    if v in NOTE_COLORS:
+        return NOTE_COLORS[v]
+    for hex_ in NOTE_COLORS.values():
+        if v == hex_.lower():
+            return hex_
+    return NOTE_COLORS[_OLD_TO_NEW.get(v, "yellow")]
+
+
 # Pydantic Schemas
 class NoteBase(BaseModel):
     title: str = Field(default="", max_length=200)
     content: str = Field(default="")
-    color: str = Field(default="#fff740", max_length=20)
+    color: str = Field(default=DEFAULT_NOTE_COLOR, max_length=20)
     position_x: int = Field(default=0)
     position_y: int = Field(default=0)
 
@@ -78,7 +96,7 @@ async def create_note(
         company_id=company_id,
         title=note.title,
         content=note.content,
-        color=note.color,
+        color=note_color(note.color),
         position_x=note.position_x,
         position_y=note.position_y,
         created_by=current_user.id
@@ -112,6 +130,8 @@ async def update_note(
         raise HTTPException(status_code=404, detail="ההערה לא נמצאה")
     
     update_data = note_update.model_dump(exclude_unset=True)
+    if "color" in update_data:
+        update_data["color"] = note_color(update_data["color"])
     for field, value in update_data.items():
         setattr(db_note, field, value)
     

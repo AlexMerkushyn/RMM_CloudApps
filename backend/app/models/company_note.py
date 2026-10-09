@@ -12,7 +12,7 @@ class CompanyNote(Base):
     company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
     title = Column(String(200), default="")
     content = Column(Text, default="")
-    color = Column(String(20), default="#fff740")
+    color = Column(String(20), default="#FFD54F")   # one of routers/company_notes.NOTE_COLORS (green / yellow / red)
     position_x = Column(Integer, default=0)
     position_y = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

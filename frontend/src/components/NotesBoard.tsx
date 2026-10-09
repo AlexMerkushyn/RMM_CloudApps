@@ -10,12 +10,14 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { useSnackbar } from 'notistack';
 import { api, type CompanyNote, type NoteUpdate } from '../api/client';
 import { apiErrorText } from '../utils/passwords';
+import { colors } from '../theme/colors';
 
 interface Props { companyId: string; canWrite?: boolean }
 
+// three colors, the site's own green / yellow / red (theme/colors.ts, light tones so the text stays readable) —
+// the same as everywhere on the portal (owner's rule 2026-10-09; backend routers/company_notes.NOTE_COLORS)
 const COLOR_PALETTE = [
-    { name: 'צהוב', value: '#fff740' }, { name: 'כתום', value: '#ffaa40' }, { name: 'ורוד', value: '#ff80ab' }, { name: 'סגול', value: '#e1bee7' },
-    { name: 'תכלת', value: '#80deea' }, { name: 'ירוק', value: '#ccff90' }, { name: 'אפור', value: '#e0e0e0' }, { name: 'לבן', value: '#ffffff' },
+    { name: 'ירוק', value: colors.success.light }, { name: 'צהוב', value: colors.warning.light }, { name: 'אדום', value: colors.error.light },
 ];
 
 const when = (v?: string) => (v ? new Date(v.endsWith('Z') || v.includes('+') ? v : `${v}Z`).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '');
@@ -57,7 +59,7 @@ export const NotesBoard: React.FC<Props> = ({ companyId, canWrite = false }) => 
 
     const handleCreate = async () => {
         try {
-            const n = await api.createNote(companyId, { title: '', content: '', color: '#fff740' });
+            const n = await api.createNote(companyId, { title: '', content: '', color: colors.warning.light });
             setNotes(prev => [n, ...prev]);
             if (editingId) flush(editingId);
             setEditingId(n.id);
@@ -146,7 +148,8 @@ export const NotesBoard: React.FC<Props> = ({ companyId, canWrite = false }) => 
             )}
             <Menu anchorEl={colorMenu?.el} open={!!colorMenu} onClose={() => setColorMenu(null)} TransitionComponent={Fade}>
                 {COLOR_PALETTE.map(c => (
-                    <MenuItem key={c.value} onClick={() => colorMenu && handleColor(colorMenu.noteId, c.value)} sx={{ gap: 1.5 }}>
+                    <MenuItem key={c.value} selected={notes.find(n => n.id === colorMenu?.noteId)?.color?.toLowerCase() === c.value.toLowerCase()}
+                        onClick={() => colorMenu && handleColor(colorMenu.noteId, c.value)} sx={{ gap: 1.5 }} data-testid={`note-color-${c.name}`}>
                         <Box sx={{ width: 22, height: 22, borderRadius: 1, bgcolor: c.value, border: '1px solid rgba(0,0,0,0.2)' }} />
                         <Typography variant="body2">{c.name}</Typography>
                     </MenuItem>
