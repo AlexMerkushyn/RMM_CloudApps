@@ -157,10 +157,10 @@ async def port_for(db: AsyncSession) -> Port:
     from app.services.mail2priority.settings_store import get_settings, snapshot_of
     row = await get_settings(db)
     if row is None:
-        raise SyncError("חיבור Priority לא הוגדר (Mail2Priority ← הגדרות)")
+        raise SyncError("חיבור Priority לא הוגדר (ניהול ← מודולים ← חיבורים משותפים ← חיבור ל-Priority)")
     s = snapshot_of(row)
     if not s.get("is_mock_mode") and not s.get("priority_base_url"):
-        raise SyncError("חיבור Priority לא הוגדר (Mail2Priority ← הגדרות)")
+        raise SyncError("חיבור Priority לא הוגדר (ניהול ← מודולים ← חיבורים משותפים ← חיבור ל-Priority)")
     return Port(PriorityAPIClient(s.get("priority_base_url") or "http://mock", s.get("priority_api_user") or "",
                                   s.get("priority_api_pass") or "", is_mock=bool(s.get("is_mock_mode"))))
 

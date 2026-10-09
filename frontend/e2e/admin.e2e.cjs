@@ -32,7 +32,7 @@ const NAME = `e2eadm ${Date.now().toString(36)}`;
         const nav = page.getByRole('navigation', { name: 'אזורי ניהול' });
         await nav.waitFor();
         const labels = await nav.getByRole('button').allInnerTexts();
-        check('all sections for Creator', ['סקירה', 'חברות', 'דואר יוצא', 'מודולים', 'גיבוי ושחזור', 'תעודת SSL', 'אבטחת כניסה'].every(l => labels.some(x => x.includes(l))), labels.map(x => x.split('\n')[0]).join(', '));
+        check('all sections for Creator', ['סקירה', 'חברות', 'דואר יוצא', 'מודולים', 'גיבוי ושחזור', 'אבטחה וגישה'].every(l => labels.some(x => x.includes(l))), labels.map(x => x.split('\n')[0]).join(', '));
         await page.getByText('גרסת הפורטל').waitFor();
         check('overview cards', await page.getByText('דואר יוצא (SMTP)').count() === 1 && await page.getByText('תעודת SSL', { exact: true }).count() >= 1);
         await shot('overview');
@@ -153,7 +153,13 @@ const NAME = `e2eadm ${Date.now().toString(36)}`;
         await page.goto(`${BASE}/admin/backup`);
         await page.getByTestId('admin-panel').getByText('גיבוי ושחזור נתונים').waitFor();
         check('backup inline', await page.getByRole('dialog').count() === 0);
+        // «אבטחה וגישה» (2026-10-09): SSL / Duo / remote access as cards; the old addresses lead there
         await page.goto(`${BASE}/admin/security`);
+        await page.getByTestId('security-hub').waitFor();
+        await page.locator('[data-testid^="module-card-"] [data-testid^="state-"]').nth(2).waitFor({ timeout: 15000 });
+        check('security: three cards with a state', await page.locator('[data-testid^="module-card-"]').count() === 3
+            && await page.locator('[data-testid^="module-card-"] [data-testid^="state-"]').count() === 3);
+        await page.goto(`${BASE}/admin/security/login`);
         await page.getByTestId('admin-panel').getByText('אימות דו-שלבי — Cisco Duo').waitFor();
         check('Duo inline', true);
 

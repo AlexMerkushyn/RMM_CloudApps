@@ -4,7 +4,7 @@
  * each module). ?wizard=1 opens the wizard (after switching on a module that is not set up).
  */
 import React, { useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import {
     Alert, Avatar, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Switch, Tab, Tabs, Typography,
 } from '@mui/material';
@@ -13,29 +13,32 @@ import { useSnackbar } from 'notistack';
 import type { ModuleStatus } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { checkPermission } from '../PermissionGuard';
-import { NOOP, moduleByKey } from './catalog';
+import { MODULES, NOOP, type ModuleDef } from './catalog';
 import { ModuleWizard } from './ModuleWizard';
-import { ago, useModuleToggle, useModulesStatus } from './moduleState';
+import { ago, useModuleToggle, useModulesStatus, type StatusLoader } from './moduleState';
 import { StateChip } from './ModuleParts';
 
-export const ModulePage: React.FC<{ moduleKey: string }> = ({ moduleKey }) => {
-    const def = moduleByKey(moduleKey);
+interface Props { moduleKey: string; defs?: ModuleDef[]; base?: string; backLabel?: string; loader?: StatusLoader }
+
+export const ModulePage: React.FC<Props> = ({ moduleKey, defs = MODULES, base = '/admin/modules', backLabel = 'כל המודולים', loader }) => {
+    const def = defs.find(m => m.key === moduleKey);
     const { user } = useAuth();
     const navigate = useNavigate();
     const { enqueueSnackbar } = useSnackbar();
     const [params, setParams] = useSearchParams();
-    const { data, error, load } = useModulesStatus();
+    const { data, error, load } = useModulesStatus(loader);
     const { toggle, busy, dialog, set } = useModuleToggle(() => { load(); });
     const [tab, setTab] = useState(0);
     const [wizardBtn, setWizard] = useState(false);
     const wizard = wizardBtn || params.get('wizard') === '1';     // ?wizard=1 — after switching on a module that is not set up
     const [leave, setLeave] = useState(false);
 
-    if (!def) return <Alert severity="error">מודול לא ידוע — <Link to="/admin/modules">לכל המודולים</Link></Alert>;
+    if (!def) return <Alert severity="error">לא נמצא — <Link to={base}>{backLabel}</Link></Alert>;
     const canToggle = checkPermission(user, 'system.modules', 'write');
     const canRead = canToggle || checkPermission(user, def.settings, 'read');
     const canWrite = checkPermission(user, def.settings, 'write');
     if (!canRead) return <Alert severity="warning">אין הרשאה להגדרות של {def.title}</Alert>;
+    if (def.page) return <Navigate to={def.page} replace />;      // e.g. the system mail server has its own «ניהול» page
     const s: ModuleStatus | undefined = data?.[def.key];
     const on = s?.enabled ?? false;
 
@@ -49,7 +52,7 @@ export const ModulePage: React.FC<{ moduleKey: string }> = ({ moduleKey }) => {
 
     return (
         <Box data-testid={`module-page-${def.key}`}>
-            <Button component={Link} to="/admin/modules" size="small" startIcon={<BackIcon />} sx={{ mb: 1 }} data-testid="module-back">כל המודולים</Button>
+            <Button component={Link} to={base} size="small" startIcon={<BackIcon />} sx={{ mb: 1 }} data-testid="module-back">{backLabel}</Button>
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mb: 2, borderTop: 4, borderTopColor: on ? def.color : 'action.disabled' }}>
                 <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 2, flexWrap: 'wrap' }}>
                     <Avatar sx={{ bgcolor: on ? def.color : 'action.disabledBackground', color: on ? '#fff' : 'text.disabled', width: 56, height: 56 }}>{def.icon}</Avatar>
@@ -69,7 +72,7 @@ export const ModulePage: React.FC<{ moduleKey: string }> = ({ moduleKey }) => {
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                         {on && def.open && <Button variant="outlined" component={Link} to={def.open} startIcon={<OpenIcon />}>פתיחת המודול</Button>}
                         {def.wizard && on && canWrite && <Button variant="outlined" startIcon={<WizardIcon />} onClick={() => setWizard(true)} data-testid="module-wizard-open">אשף הגדרה</Button>}
-                        {busy === def.key ? <CircularProgress size={24} /> : (
+                        {def.shared || def.fixed ? null : busy === def.key ? <CircularProgress size={24} /> : (
                             <Box sx={{ display: 'flex', alignItems: 'center' }}>
                                 <Typography variant="body2" fontWeight={600}>{on ? 'פעיל' : 'כבוי'}</Typography>
                                 <Switch checked={on} disabled={!canToggle || !s} onChange={e => toggle(def, e.target.checked, s)} inputProps={{ 'aria-label': `${def.title} פעיל` }} data-testid="module-page-switch" />
@@ -106,12 +109,12 @@ export const ModulePage: React.FC<{ moduleKey: string }> = ({ moduleKey }) => {
                     <Box data-testid="module-settings">{def.tabs[tab]?.render({ canWrite, noop: NOOP })}</Box>
                 </>
             )}
-            {def.wizard && wizard && on && <ModuleWizard def={def} open canWrite={canWrite} onClose={closeWizard} />}
+            {def.wizard && wizard && on && <ModuleWizard def={def} open canWrite={canWrite} onClose={closeWizard} loader={loader} />}
             <Dialog open={leave} onClose={() => setLeave(false)} maxWidth="xs" fullWidth>
                 <DialogTitle>ההגדרה לא הושלמה</DialogTitle>
                 <DialogContent><Typography>המודול פעיל אבל עוד לא מוגדר עד הסוף. להשאיר אותו פעיל ולהמשיך אחר כך, או לכבות?</Typography></DialogContent>
                 <DialogActions>
-                    <Button onClick={async () => { setLeave(false); await set(def, false); navigate('/admin/modules'); }} color="inherit">לכבות</Button>
+                    <Button onClick={async () => { setLeave(false); await set(def, false); navigate(base); }} color="inherit">לכבות</Button>
                     <Button variant="contained" onClick={() => setLeave(false)}>להשאיר פעיל</Button>
                 </DialogActions>
             </Dialog>

@@ -13,7 +13,7 @@ log = logging.getLogger(__name__)
 
 def client_from(snapshot: dict) -> PriorityAPIClient:
     if not snapshot.get("is_mock") and not snapshot.get("priority_base_url"):
-        raise PriorityError("חיבור Priority לא הוגדר (Mail2Priority ← הגדרות, או חיבור נפרד בהגדרות הוואטסאפ)")
+        raise PriorityError("חיבור Priority לא הוגדר (ניהול ← מודולים ← חיבור ל-Priority, או חיבור נפרד בהגדרות הוואטסאפ)")
     return PriorityAPIClient(snapshot.get("priority_base_url") or "http://mock", snapshot.get("priority_api_user") or "",
                              snapshot.get("priority_api_pass") or "", is_mock=bool(snapshot.get("is_mock")))
 

@@ -19,9 +19,10 @@ const storeKey = (k: string) => `modwiz:${k}`;
 const readStep = (k: string) => { try { return Number(localStorage.getItem(storeKey(k)) || 0) || 0; } catch { return 0; } };
 const writeStep = (k: string, n: number | null) => { try { if (n === null) localStorage.removeItem(storeKey(k)); else localStorage.setItem(storeKey(k), String(n)); } catch { /* private mode */ } };
 
-interface Props { def: ModuleDef; open: boolean; canWrite: boolean; onClose: (finished: boolean, status: ModuleStatus | null) => void }
+interface Props { def: ModuleDef; open: boolean; canWrite: boolean; onClose: (finished: boolean, status: ModuleStatus | null) => void;
+    loader?: () => Promise<{ modules: Record<string, ModuleStatus> }> }
 
-export const ModuleWizard: React.FC<Props> = ({ def, open, canWrite, onClose }) => {
+export const ModuleWizard: React.FC<Props> = ({ def, open, canWrite, onClose, loader = api.modulesStatus }) => {
     const theme = useTheme();
     const narrow = useMediaQuery(theme.breakpoints.down('md'));
     const steps = def.wizard || [];
@@ -33,9 +34,9 @@ export const ModuleWizard: React.FC<Props> = ({ def, open, canWrite, onClose }) 
 
     const check = useCallback(async () => {
         setChecking(true);
-        try { const r = await api.modulesStatus(); setStatus(r.modules[def.key] || null); return r.modules[def.key] || null; }
+        try { const r = await loader(); setStatus(r.modules[def.key] || null); return r.modules[def.key] || null; }
         catch { return null; } finally { setChecking(false); }
-    }, [def.key]);
+    }, [def.key, loader]);
     useEffect(() => { if (open) writeStep(def.key, step); }, [open, step, def.key]);
     useEffect(() => { if (open && step === last - 1) check(); }, [open, step, last, check]);
 

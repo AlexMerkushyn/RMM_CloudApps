@@ -24,8 +24,10 @@ class SettingsIn(BaseModel):
     """
 
     # ─── Priority API ─────────────────────────────────────────────────────────
-    priority_base_url: str = Field(default="", description="URL Priority ODATA API")
-    priority_api_user: str = Field(default="", description="Priority login")
+    # The shared Priority connection has its own page since 2026-10-09 (routers/priority_connection.py):
+    # None = keep (the Mail2Priority form no longer sends these)
+    priority_base_url: str | None = Field(default=None, description="URL Priority ODATA API")
+    priority_api_user: str | None = Field(default=None, description="Priority login")
     # Empty string = "keep the current password"
     priority_api_pass: str = Field(default="", description="Priority password (plain)")
 
@@ -40,7 +42,7 @@ class SettingsIn(BaseModel):
     # ─── Logic ────────────────────────────────────────────────────────────────
     # The fallback customer was REMOVED. If the email is not found in PHONEBOOK, no ticket is created.
     poll_interval_seconds: int = Field(default=60, ge=10, le=86400)
-    is_mock_mode: bool = Field(default=True)
+    is_mock_mode: bool | None = Field(default=None)     # None = keep (the shared Priority connection's MOCK)
 
     # ─── Attachments ──────────────────────────────────────────────────────────
     attachments_restrict_enabled: bool = Field(default=False)

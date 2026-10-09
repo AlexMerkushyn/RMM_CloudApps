@@ -7,19 +7,19 @@ import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Box, List, ListItemButton, ListItemIcon, ListItemText, Paper, Tab, Tabs, Typography, useMediaQuery, useTheme } from '@mui/material';
 import {
     Backup as BackupIcon, Business as CompaniesIcon, Dashboard as OverviewIcon, Email as MailIcon, Extension as ModulesIcon,
-    Lock as SslIcon, Public as RemoteIcon, Security as SecurityIcon,
+    Security as SecurityIcon,
 } from '@mui/icons-material';
 import { useAuth } from '../contexts/AuthContext';
 import { MODULE_SETTINGS_KEYS, OVERVIEW_KEYS, checkAnyPermission, checkPermission } from '../components/PermissionGuard';
 import { AdminOverview } from '../components/Admin/AdminOverview';
 import { CompaniesSection } from '../components/Admin/CompaniesSection';
 import { MailSection } from '../components/Admin/MailSection';
-import { RemoteAccessSection } from '../components/Admin/RemoteAccessSection';
 import { ModulesHub } from '../components/Modules/ModulesHub';
 import { ModulePage } from '../components/Modules/ModulePage';
+import { SecurityHub } from '../components/Modules/SecurityHub';
+import { SECURITY } from '../components/Modules/securityCatalog';
+import { api } from '../api/client';
 import { BackupRestoreDialog } from '../components/BackupRestoreDialog';
-import DuoSettingsDialog from '../components/Mfa/DuoSettingsDialog';
-import SslPage from './SslPage';
 
 export interface AdminSection {
     key: string;
@@ -47,16 +47,16 @@ export default function AdminPage() {
         { key: 'modules', label: 'מודולים ואינטגרציות', hint: 'הפעלה, אשפים והגדרות של כל מודול', icon: <ModulesIcon />,
           show: checkAnyPermission(user, MODULE_SETTINGS_KEYS, 'read') },
         { key: 'backup', label: 'גיבוי ושחזור', hint: 'גיבוי ידני ואוטומטי', icon: <BackupIcon />, show: checkPermission(user, 'system.backup', 'read') },
-        { key: 'ssl', label: 'תעודת SSL', hint: 'HTTPS של הפורטל', icon: <SslIcon />, show: su },
-        { key: 'security', label: 'אבטחת כניסה', hint: 'אימות דו-שלבי (Duo)', icon: <SecurityIcon />, show: su },
-        { key: 'remote', label: 'גישה מרחוק', hint: 'Cloudflare Tunnel + Duo', icon: <RemoteIcon />, show: su },
+        { key: 'security', label: 'אבטחה וגישה', hint: 'SSL, אימות דו-שלבי, גישה מרחוק', icon: <SecurityIcon />, show: su },
     ].filter(s => s.show);
 
     // «סנכרון עובדים ↔ Priority» is a module since 2026-10-08 (docs/MODULES_HUB.md); old links land there
     if (section === 'priority-sync') return <Navigate to="/admin/modules/priority_sync" replace />;
+    // SSL / Duo / remote access are one section since 2026-10-09 (docs/MODULES_HUB.md § אבטחה וגישה)
+    if (section === 'ssl' || section === 'remote') return <Navigate to={`/admin/security/${section}`} replace />;
     const current = sections.find(s => s.key === (section || 'overview'));
     if (!current) return sections.length ? <Navigate to={`/admin/${sections[0].key}`} replace /> : <Navigate to="/" replace />;
-    if (sub && current.key !== 'modules') return <Navigate to={`/admin/${current.key}`} replace />;
+    if (sub && current.key !== 'modules' && current.key !== 'security') return <Navigate to={`/admin/${current.key}`} replace />;
     const go = (key: string) => navigate(key === 'overview' ? '/admin' : `/admin/${key}`);
 
     const content = (() => {
@@ -65,9 +65,8 @@ export default function AdminPage() {
             case 'mail': return <MailSection />;
             case 'modules': return sub ? <ModulePage key={sub} moduleKey={sub} /> : <ModulesHub />;
             case 'backup': return <BackupRestoreDialog open onClose={noop} inline />;
-            case 'ssl': return <SslPage embedded />;
-            case 'remote': return <RemoteAccessSection />;
-            case 'security': return <Box sx={{ maxWidth: 720 }}><DuoSettingsDialog open onClose={noop} inline /></Box>;
+            case 'security': return sub ? <ModulePage key={sub} moduleKey={sub} defs={SECURITY} base="/admin/security" backLabel="אבטחה וגישה" loader={api.securityStatus} />
+                : <SecurityHub />;
             default: return <AdminOverview sections={sections} onOpen={go} />;
         }
     })();

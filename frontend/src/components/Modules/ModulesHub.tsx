@@ -18,17 +18,18 @@ import { StateChip } from './ModuleParts';
 type Filter = 'all' | 'on' | 'attention' | 'off';
 const needsAttention = (s?: ModuleStatus) => !!s && s.enabled && ['warn', 'error', 'setup'].includes(s.state);
 
-const ModuleCard: React.FC<{ def: ModuleDef; status?: ModuleStatus; canToggle: boolean; canSettings: boolean; busy: boolean;
-    onToggle: (on: boolean) => void }> = ({ def, status, canToggle, canSettings, busy, onToggle }) => {
+export const ModuleCard: React.FC<{ def: ModuleDef; status?: ModuleStatus; canToggle: boolean; canSettings: boolean; busy: boolean;
+    onToggle: (on: boolean) => void; base?: string }> = ({ def, status, canToggle, canSettings, busy, onToggle, base = '/admin/modules' }) => {
     const navigate = useNavigate();
     const on = status?.enabled ?? true;
+    const target = def.page || `${base}/${def.key}`;
     return (
         <Paper variant="outlined" data-testid={`module-card-${def.key}`}
             sx={{ p: 2, borderRadius: 3, display: 'flex', flexDirection: 'column', gap: 1.25, height: '100%', position: 'relative', overflow: 'hidden',
                 transition: 'box-shadow .15s, transform .15s', cursor: canSettings ? 'pointer' : 'default',
                 '&:hover': canSettings ? { boxShadow: 4, transform: 'translateY(-1px)' } : undefined,
                 '&::before': { content: '""', position: 'absolute', insetInline: 0, top: 0, height: 4, bgcolor: on ? def.color : 'action.disabled' } }}
-            onClick={() => canSettings && navigate(`/admin/modules/${def.key}`)}>
+            onClick={() => canSettings && navigate(target)}>
             <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5 }}>
                 <Avatar sx={{ bgcolor: on ? def.color : 'action.disabledBackground', color: on ? '#fff' : 'text.disabled', width: 44, height: 44 }}>{def.icon}</Avatar>
                 <Box sx={{ flex: 1, minWidth: 0 }}>
@@ -36,7 +37,7 @@ const ModuleCard: React.FC<{ def: ModuleDef; status?: ModuleStatus; canToggle: b
                     <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.5 }}>{def.short}</Typography>
                 </Box>
                 <Box onClick={e => e.stopPropagation()} sx={{ display: 'flex', alignItems: 'center' }}>
-                    {busy ? <CircularProgress size={22} sx={{ m: 1 }} /> : (
+                    {def.fixed ? null : def.shared ? <Chip size="small" variant="outlined" label="משותף" /> : busy ? <CircularProgress size={22} sx={{ m: 1 }} /> : (
                         <Tooltip title={canToggle ? (on ? 'כיבוי המודול' : 'הפעלת המודול') : 'רק בעלי הרשאת «מודולים» מפעילים ומכבים'}>
                             <span><Switch checked={on} disabled={!canToggle || !status} onChange={e => onToggle(e.target.checked)}
                                 inputProps={{ 'aria-label': `${def.title} פעיל` }} data-testid={`module-switch-${def.key}`} /></span>
@@ -69,7 +70,7 @@ const ModuleCard: React.FC<{ def: ModuleDef; status?: ModuleStatus; canToggle: b
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, borderTop: 1, borderColor: 'divider', pt: 1 }} onClick={e => e.stopPropagation()}>
                 <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>{status?.enabled && status.last_activity ? `פעילות אחרונה ${ago(status.last_activity)}` : ''}</Typography>
                 {on && def.open && <Button size="small" component={Link} to={def.open} startIcon={<OpenIcon />}>פתיחה</Button>}
-                {canSettings && <Button size="small" component={Link} to={`/admin/modules/${def.key}`} startIcon={<SettingsIcon />} data-testid={`module-settings-${def.key}`}>הגדרות</Button>}
+                {canSettings && <Button size="small" component={Link} to={target} startIcon={<SettingsIcon />} data-testid={`module-settings-${def.key}`}>הגדרות</Button>}
             </Box>
         </Paper>
     );

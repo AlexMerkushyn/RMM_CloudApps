@@ -11,7 +11,7 @@ import {
     Button, Paper, Table, TableBody, TableCell, TableHead, TableRow, Typography,
 } from '@mui/material';
 import {
-    AccountTree as AdIcon, ConfirmationNumber as TicketIcon, FolderShared as PortfolioIcon, ForwardToInbox as MailIcon, Language as DomainIcon,
+    AccountTree as AdIcon, Email as SmtpIcon, Hub as PriorityIcon, ConfirmationNumber as TicketIcon, FolderShared as PortfolioIcon, ForwardToInbox as MailIcon, Language as DomainIcon,
     MenuBook as KmsIcon, Microsoft as MsIcon, Shield as AcronisIcon, Sync as SyncIcon, WhatsApp as WaIcon,
 } from '@mui/icons-material';
 import M2pSettingsTab from '../Mail2Priority/M2pSettingsTab';
@@ -24,9 +24,11 @@ import IntegrationsDialog from '../Domains/IntegrationsDialog';
 import { PrioritySyncSection } from '../Admin/PrioritySyncSection';
 import { Lead, Steps, Tip } from './guide';
 import { AdCompanies, Info, M365Redirect, PortfolioParts, TicketForms, WaWebhook } from './ModuleParts';
+import { PriorityConnectionForm } from './PriorityConnection';
 
-export type ModuleGroup = 'priority' | 'cloud' | 'work';
+export type ModuleGroup = 'shared' | 'priority' | 'cloud' | 'work';
 export const GROUPS: { key: ModuleGroup; title: string; hint: string }[] = [
+    { key: 'shared', title: 'חיבורים משותפים', hint: 'הגדרות שכמה מודולים משתמשים בהן — מגדירים פעם אחת, במקום אחד' },
     { key: 'priority', title: 'Priority — קריאות ואנשי קשר', hint: 'פתיחת קריאות שירות וסנכרון נתונים עם Priority' },
     { key: 'cloud', title: 'ענן, גיבוי ותשתית', hint: 'חיבור לשירותים של הלקוחות — קריאה בלבד' },
     { key: 'work', title: 'כלי עבודה בפורטל', hint: 'חלקים של הפורטל עצמו' },
@@ -51,6 +53,9 @@ export interface ModuleDef {
     settings: string;                // permission key to read / write its settings
     wizard?: WizardStep[];           // undefined: switching on is immediate
     tabs: ModuleTab[];
+    shared?: boolean;                // a shared connection: no switch, used by several modules
+    fixed?: boolean;                 // always there (security settings): no switch, no chip
+    page?: string;                   // its settings live on another «ניהול» page (the system mail server)
 }
 
 /* ---------------- the modules ---------------- */
@@ -59,19 +64,14 @@ const m2p: ModuleDef = {
     key: 'mail2priority', title: 'Mail2Priority', group: 'priority', icon: <MailIcon />, color: '#1976d2', open: '/mail2priority', settings: 'mail2priority.settings',
     short: 'מיילים לתיבת התמיכה הופכים לקריאות שירות ב-Priority',
     about: ['קורא את תיבת הדואר של התמיכה (IMAP) כל כמה שניות', 'מזהה את הלקוח לפי כתובת השולח ופותח קריאת שירות ב-Priority, או מוסיף תגובה לקריאה קיימת',
-        'שולח מענה אוטומטי ללקוח (אופציונלי)', 'החיבור ל-Priority שמוגדר כאן משמש גם את WhatsApp ואת סנכרון העובדים'],
-    prepare: ['כתובת ה-API של Priority (OData) ומשתמש API עם סיסמה', 'תיבת דואר של התמיכה: שרת IMAP, כתובת וסיסמה (ב-Microsoft 365 / Gmail — סיסמת אפליקציה)'],
+        'שולח מענה אוטומטי ללקוח (אופציונלי)', 'משתמש בחיבור המשותף ל-Priority'],
+    prepare: ['חיבור ל-Priority — משותף; אם עוד לא הוגדר, מגדירים אותו באשף', 'תיבת דואר של התמיכה: שרת IMAP, כתובת וסיסמה (ב-Microsoft 365 / Gmail — סיסמת אפליקציה)'],
     minutes: 10,
-    offEffects: ['הסריקה של תיבת הדואר נעצרת — מיילים חדשים לא יהפכו לקריאות', 'המודול נעלם מהתפריט של כולם', 'סנכרון העובדים ו-WhatsApp ממשיכים להשתמש בחיבור ל-Priority', 'ההגדרות והיומן נשמרים'],
+    offEffects: ['הסריקה של תיבת הדואר נעצרת — מיילים חדשים לא יהפכו לקריאות', 'המודול נעלם מהתפריט של כולם', 'החיבור המשותף ל-Priority נשאר — WhatsApp וסנכרון העובדים ממשיכים לעבוד', 'ההגדרות והיומן נשמרים'],
     wizard: [
-        { title: 'חיבור ל-Priority', render: () => <>
-            <Lead>הפורטל פותח קריאות דרך ה-REST API (OData) של Priority. צריך כתובת ומשתמש API.</Lead>
-            <Steps items={[
-                { t: 'כתובת ה-API נראית כך:', d: <span dir="ltr">https://&lt;שרת&gt;/odata/Priority/tabula.ini/&lt;חברה&gt;/</span> },
-                { t: 'במערכת Priority פתחו משתמש ייעודי ל-API (עם רישיון API) והרשאות לקוחות, אנשי קשר וקריאות שירות.' },
-                { t: 'שימו לב לסיסמה — תזינו אותה בשלב «הזנת הפרטים». היא נשמרת מוצפנת ולא מוצגת שוב.' },
-            ]} />
-            <Tip>החיבור הזה משותף: גם WhatsApp וגם סנכרון העובדים עם Priority משתמשים בו.</Tip>
+        { title: 'חיבור ל-Priority (משותף)', render: () => <>
+            <Tip>החיבור ל-Priority משותף ל-Mail2Priority, WhatsApp וסנכרון העובדים. אם כבר הוגדר — רק בודקים ועוברים לשלב הבא.</Tip>
+            <PriorityConnectionForm />
         </> },
         { title: 'תיבת הדואר', render: () => <>
             <Lead>המיילים נקראים מתיבת התמיכה ב-IMAP. אחרי טיפול המייל מועבר לתיקייה, כך שלא יטופל פעמיים.</Lead>
@@ -82,12 +82,12 @@ const m2p: ModuleDef = {
             ]} />
         </> },
         { title: 'הזנת הפרטים ובדיקה', render: ({ canWrite, noop }) => <>
-            <Tip>מלאו את הפרטים, לחצו על כפתורי הבדיקה («בדוק חיבור ל-Priority», «בדוק תיבת דואר») ושמרו. אפשר להשאיר את המענה האוטומטי לאחר כך.</Tip>
+            <Tip>מלאו את פרטי תיבת הדואר, «בדוק תיבת דואר» ושמרו. אפשר להשאיר את המענה האוטומטי לאחר כך.</Tip>
             <M2pSettingsTab canWrite={canWrite} onModeChange={noop} />
         </> },
         { title: 'מצב MOCK', render: () => <>
             <Lead>מודול חדש מתחיל במצב MOCK: הוא קורא מיילים ומראה ביומן מה היה עושה, אבל לא פותח קריאות אמיתיות ב-Priority.</Lead>
-            <Steps items={['השאירו MOCK יום אחד ובדקו ביומן של Mail2Priority שהלקוחות מזוהים נכון.', 'כשהכול תקין — כבו את «מצב MOCK» בהגדרות (כאן, בלשונית ההגדרות של המודול).']} />
+            <Steps items={['השאירו MOCK יום אחד ובדקו ביומן של Mail2Priority שהלקוחות מזוהים נכון.', 'כשהכול תקין — עברו ל-LIVE ב«חיבורים משותפים» ← «חיבור ל-Priority».']} />
             <Tip severity="warning">ב-LIVE כל מייל שמזוהה פותח קריאה אמיתית ב-Priority.</Tip>
         </> },
     ],
@@ -98,7 +98,7 @@ const wa: ModuleDef = {
     key: 'whatsapp', title: 'WhatsApp', group: 'priority', icon: <WaIcon />, color: '#25d366', open: '/whatsapp', settings: 'whatsapp.settings',
     short: 'בוט שפותח קריאות שירות ב-Priority מהודעות WhatsApp',
     about: ['לקוח שולח הודעה למספר של התמיכה, הבוט מזהה אותו לפי הטלפון ואוסף את פרטי התקלה', 'פותח קריאת שירות ב-Priority עם הטקסט והקבצים', 'תסריט, הודעות ומגבלות — הכול ניתן לעריכה', 'סימולטור לבדיקה בלי מספר אמיתי'],
-    prepare: ['ספק: Meta (WhatsApp Business Cloud API — רשמי) או Green-API (חיבור מהיר עם QR)', 'ב-Meta: אפליקציה ב-Meta for Developers, טוקן קבוע, Phone number ID ו-App secret', 'חיבור ל-Priority (משותף עם Mail2Priority, או נפרד)'],
+    prepare: ['ספק: Meta (WhatsApp Business Cloud API — רשמי) או Green-API (חיבור מהיר עם QR)', 'ב-Meta: אפליקציה ב-Meta for Developers, טוקן קבוע, Phone number ID ו-App secret', 'חיבור ל-Priority — המשותף (חיבורים משותפים) או נפרד'],
     minutes: 20,
     offEffects: ['הבוט מפסיק לענות ולא נפתחות קריאות מ-WhatsApp', 'המודול נעלם מהתפריט', 'השיחות, היומן וההגדרות נשמרים'],
     wizard: [
@@ -148,14 +148,13 @@ const prioritySync: ModuleDef = {
     key: 'priority_sync', title: 'סנכרון עובדים ↔ Priority', group: 'priority', icon: <SyncIcon />, color: '#7b1fa2', settings: 'priority_sync.settings',
     short: 'עובדי החברות ↔ אנשי קשר ב-Priority, וחברות ↔ לקוחות Priority',
     about: ['עובדים של כל חברה מסונכרנים עם אנשי הקשר של הלקוח ב-Priority — בשני הכיוונים', 'נתוני החברה מסונכרנים עם כרטיס הלקוח ב-Priority', 'מחיקה עוברת תקופת המתנה עם מייל ל-Creator ואפשרות ביטול', 'שינויים מ-Microsoft 365 ו-Active Directory מגיעים ל-Priority רק אחרי אישור'],
-    prepare: ['חיבור ל-Priority (מוגדר ב-Mail2Priority)', 'לכל חברה — «מספר לקוח ב-Priority» בדף הבית (או שיוך באשף «חברות ↔ לקוחות Priority»)'],
+    prepare: ['חיבור ל-Priority (חיבורים משותפים — מוגדר פעם אחת)', 'לכל חברה — «מספר לקוח ב-Priority» בדף הבית (או שיוך באשף «חברות ↔ לקוחות Priority»)'],
     minutes: 10,
     offEffects: ['כל הסנכרונים נעצרים, גם מחיקות שממתינות (ימשיכו אחרי הפעלה מחדש)', 'שינויים מ-Microsoft 365 / AD לא נשלחים ל-Priority', 'פס הסנכרון בדף העובדים נעלם', 'ההגדרות והיומן נשמרים'],
     wizard: [
-        { title: 'חיבור ל-Priority', render: () => <>
-            <Lead>הסנכרון משתמש בחיבור ל-Priority שמוגדר ב-Mail2Priority (כתובת API, משתמש וסיסמה) — אין צורך להזין אותו שוב.</Lead>
-            <Tip>אם החיבור עוד לא מוגדר, הגדירו אותו ב«ניהול» ← «מודולים» ← Mail2Priority (אפשר להשאיר את הסריקה של Mail2Priority כבויה).</Tip>
-            <Button component={Link} to="/admin/modules/mail2priority" variant="outlined">להגדרות Mail2Priority</Button>
+        { title: 'חיבור ל-Priority (משותף)', render: () => <>
+            <Lead>הסנכרון משתמש בחיבור המשותף ל-Priority. אם הוא כבר מוגדר (למשל בשביל Mail2Priority) — רק בודקים וממשיכים.</Lead>
+            <PriorityConnectionForm />
         </> },
         { title: 'שיוך חברות ללקוחות', render: () => <>
             <Lead>כל חברה צריכה להיות משויכת ללקוח שלה ב-Priority. שתי דרכים:</Lead>
@@ -316,7 +315,36 @@ const portfolio: ModuleDef = {
     tabs: [{ key: 'parts', label: 'לשוניות', render: ({ canWrite }) => <PortfolioParts canWrite={canWrite} /> }],
 };
 
-export const MODULES: ModuleDef[] = [m2p, wa, prioritySync, m365, acronis, ad, domains, ticket, kms, portfolio];
+const priority: ModuleDef = {
+    key: 'priority', title: 'חיבור ל-Priority', group: 'shared', shared: true, icon: <PriorityIcon />, color: '#6a1b9a', settings: 'system.priority',
+    short: 'כתובת ה-API, משתמש ומצב MOCK / LIVE — אחד לכל המודולים',
+    about: ['חיבור אחד ל-REST API (OData) של Priority', 'משמש את Mail2Priority, WhatsApp (החיבור המשותף) וסנכרון העובדים', 'מצב MOCK: הכול נרשם ביומן ושום דבר לא נכתב ב-Priority', 'ה-API בתשלום לפי קריאה — מספר הקריאות היום מוצג בכרטיס'],
+    prepare: ['כתובת ה-API (OData) של Priority', 'משתמש API עם רישיון API וסיסמה'],
+    minutes: 5, offEffects: [],
+    wizard: [
+        { title: 'איפה מוצאים את הפרטים', render: () => <>
+            <Lead>הפורטל עובד מול ה-REST API (OData) של Priority. צריך כתובת ומשתמש API.</Lead>
+            <Steps items={[
+                { t: 'כתובת ה-API נראית כך:', d: <span dir="ltr">https://&lt;שרת&gt;/odata/Priority/tabula.ini/&lt;חברה&gt;/</span> },
+                { t: 'ב-Priority פתחו משתמש ייעודי ל-API (עם רישיון API) והרשאות ללקוחות, אנשי קשר וקריאות שירות.' },
+                { t: 'הסיסמה נשמרת מוצפנת ולא מוצגת שוב.' },
+            ]} />
+        </> },
+        { title: 'הזנה ובדיקה', render: () => <>
+            <Tip>הזינו את הפרטים, «בדיקת חיבור» ושמרו. החיבור מתחיל במצב MOCK — עוברים ל-LIVE כשכל המודולים נבדקו.</Tip>
+            <PriorityConnectionForm />
+        </> },
+    ],
+    tabs: [{ key: 'connection', label: 'החיבור', render: () => <PriorityConnectionForm /> }],
+};
+
+const smtp: ModuleDef = {
+    key: 'smtp', title: 'דואר יוצא (SMTP)', group: 'shared', shared: true, icon: <SmtpIcon />, color: '#546e7a', settings: 'system.smtp', page: '/admin/mail',
+    short: 'שרת הדואר של המערכת — כל המיילים של הפורטל',
+    about: ['מיילים למשתמשים, התראות, דוחות של Acronis, התראות דומיינים, קודי כניסה'], prepare: [], offEffects: [], tabs: [],
+};
+
+export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, prioritySync, m365, acronis, ad, domains, ticket, kms, portfolio];
 // modules without own settings get the «what it does» card
 for (const m of MODULES) if (!m.tabs.length) m.tabs.push({ key: 'about', label: 'על המודול', render: () => <Info def={m} /> });
 

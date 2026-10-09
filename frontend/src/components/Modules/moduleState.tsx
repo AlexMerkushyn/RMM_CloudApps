@@ -32,11 +32,13 @@ export const ago = (v?: string | null) => {
     return `לפני ${Math.round(min / 1440)} ימים`;
 };
 
-export const useModulesStatus = () => {
+export type StatusLoader = () => Promise<{ modules: Record<string, ModuleStatus> }>;
+
+export const useModulesStatus = (loader: StatusLoader = api.modulesStatus) => {
     const [data, setData] = useState<Record<string, ModuleStatus> | null>(null);
     const [error, setError] = useState('');
-    const load = useCallback(() => api.modulesStatus().then(r => { setData(r.modules); setError(''); return r.modules; })
-        .catch(e => { setError(apiErrorText(e, 'טעינת מצב המודולים נכשלה')); return null; }), []);
+    const load = useCallback(() => loader().then(r => { setData(r.modules); setError(''); return r.modules; })
+        .catch(e => { setError(apiErrorText(e, 'טעינת מצב המודולים נכשלה')); return null; }), [loader]);
     useEffect(() => { load(); }, [load]);
     return { data, error, load };
 };

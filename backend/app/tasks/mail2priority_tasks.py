@@ -54,6 +54,10 @@ async def _pass(scheduled: bool) -> str:
             if not scheduled:
                 state.clear_queued()
             return "paused"
+        if not (row.imap_server and row.imap_email):   # the row may exist for the shared Priority connection only (2026-10-09)
+            if not scheduled:
+                state.clear_queued()
+            return "no mailbox"
         if scheduled and not state.due(row.poll_interval_seconds):
             return "not due"
         token = state.acquire_lock()

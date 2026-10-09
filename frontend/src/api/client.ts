@@ -127,6 +127,12 @@ export interface ModuleSettings {
     };
 }
 
+/** The shared Priority connection (backend routers/priority_connection.py) */
+export interface PriorityConnection {
+    base_url: string; api_user: string; api_pass_set: boolean; is_mock_mode: boolean; configured: boolean; updated_at: string | null;
+    used_by: { key: string; label: string; on: boolean; note: string }[];
+}
+
 /** «ניהול» → «מודולים ואינטגרציות»: the state of one module (backend services/module_status.py) */
 export interface ModuleStatus {
     enabled: boolean;
@@ -851,6 +857,12 @@ export const api = {
     // Module switches
     getModules: () => client.get<ModuleSettings>('/system/modules').then(r => r.data),
     updateModules: (data: ModuleSettings) => client.put<ModuleSettings>('/system/modules', data).then(r => r.data),
+    priorityConnection: () => client.get<PriorityConnection>('/priority-connection').then(r => r.data),
+    savePriorityConnection: (body: { base_url: string; api_user: string; api_pass: string; is_mock_mode: boolean }) =>
+        client.put<PriorityConnection>('/priority-connection', body).then(r => r.data),
+    testPriorityConnection: (body: { base_url: string; api_user: string; api_pass: string }) =>
+        client.post<{ ok: boolean; message: string; details: string[] }>('/priority-connection/test', body).then(r => r.data),
+    securityStatus: () => client.get<{ modules: Record<string, ModuleStatus> }>('/system/security/status').then(r => r.data),
     modulesStatus: () => client.get<{ modules: Record<string, ModuleStatus>; switches: ModuleSettings }>('/system/modules/status').then(r => r.data),
     toggleModule: (key: string, enabled: boolean) => client.patch<ModuleSettings>(`/system/modules/${key}`, { enabled }).then(r => r.data),
 

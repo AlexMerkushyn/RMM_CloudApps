@@ -145,8 +145,10 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
     old_interval = s.poll_interval_seconds
     changed_passwords = []
 
-    s.priority_base_url = body.priority_base_url
-    s.priority_api_user = body.priority_api_user
+    if body.priority_base_url is not None:
+        s.priority_base_url = body.priority_base_url
+    if body.priority_api_user is not None:
+        s.priority_api_user = body.priority_api_user
     if body.priority_api_pass:
         s.priority_api_pass_enc = encrypt_password(body.priority_api_pass)
         changed_passwords.append("priority")
@@ -161,7 +163,8 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
         changed_passwords.append("imap")
 
     s.poll_interval_seconds = body.poll_interval_seconds
-    s.is_mock_mode = body.is_mock_mode
+    if body.is_mock_mode is not None:
+        s.is_mock_mode = body.is_mock_mode
     s.attachments_restrict_enabled = body.attachments_restrict_enabled
     s.attachments_max_mb = body.attachments_max_mb
 

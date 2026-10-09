@@ -1,6 +1,7 @@
 /**
  * Mail2Priority settings (ported from the original settings page / static/js/settings.js):
- * Priority OData API, IMAP mailbox, attachments, auto-reply with SMTP, polling interval and MOCK mode.
+ * IMAP mailbox, attachments, auto-reply with SMTP, polling interval. The Priority connection and its MOCK mode are shared
+ * («חיבורים משותפים» → «חיבור ל-Priority», routers/priority_connection.py, 2026-10-09) — shown here read-only with a link.
  * Passwords are never loaded: an empty field keeps the stored one.
  */
 import React, { useEffect, useRef, useState } from 'react';
@@ -14,6 +15,7 @@ import {
     Reply as AutoReplyIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
+import { Link } from 'react-router-dom';
 import { api } from '../../api/client';
 import type { M2pCheck, M2pSettings, M2pSettingsIn } from '../../types/mail2priority';
 import { formatDateTime, m2pError } from './common';
@@ -141,7 +143,10 @@ const M2pSettingsTab: React.FC<Props> = ({ canWrite, onModeChange }) => {
                 smtp_port: Number(form.smtp_port) || 587,
                 smtp_user: form.smtp_user.trim(),
             };
-            populate(await api.m2pSaveSettings(payload));
+            // the shared Priority connection is not saved from here (its own page) — the backend keeps it
+            const { priority_base_url: _u, priority_api_user: _a, priority_api_pass: _p, is_mock_mode: _m, ...own } = payload;
+            void _u; void _a; void _p; void _m;
+            populate(await api.m2pSaveSettings(own as M2pSettingsIn));
             enqueueSnackbar('ההגדרות נשמרו בהצלחה', { variant: 'success' });
         } catch (err) {
             enqueueSnackbar('שגיאה בשמירת ההגדרות: ' + m2pError(err), { variant: 'error' });
@@ -207,9 +212,6 @@ const M2pSettingsTab: React.FC<Props> = ({ canWrite, onModeChange }) => {
         imap_server: form.imap_server, imap_port: Number(form.imap_port) || 993, imap_email: form.imap_email,
         imap_password: form.imap_password, imap_folder: form.imap_folder || 'INBOX', scan_since: form.scan_since || null,
     });
-    const testPriority = () => api.m2pTestPriority({
-        priority_base_url: form.priority_base_url, priority_api_user: form.priority_api_user, priority_api_pass: form.priority_api_pass,
-    });
     const testImap = () => api.m2pTestImap(imapBody());
     const testSmtp = () => api.m2pTestSmtp({
         ...imapBody(), smtp_server: form.smtp_server, smtp_port: Number(form.smtp_port) || 587, smtp_security: form.smtp_security,
@@ -238,14 +240,16 @@ const M2pSettingsTab: React.FC<Props> = ({ canWrite, onModeChange }) => {
             <Box component="form" onSubmit={save} noValidate>
                 {!canWrite && <Alert severity="info" sx={{ mb: 2 }}>צפייה בלבד — אין לך הרשאת עריכה להגדרות.</Alert>}
 
-                <Section icon={<PriorityIcon />} title="הגדרות Priority ODATA API" desc="פרטי התחברות לשרת Priority">
-                    <TextField {...text('priority_base_url')} InputLabelProps={{ required: true }} label="כתובת בסיס (Base URL)" type="url" spellCheck={false}
-                        placeholder="https://host/ODATA/Priority/tabula.ini/compuc/" inputProps={ltr} helperText="חייב להסתיים ב-/" />
-                    <Row>
-                        <TextField {...text('priority_api_user')} InputLabelProps={{ required: true }} label="שם משתמש API" placeholder="api_user" inputProps={ltr} autoComplete="off" />
-                        {passwordField('priority_api_pass', saved.priority_api_pass_is_set, 'סיסמת API')}
-                    </Row>
-                    {canWrite && <CheckButton label="בדוק חיבור ל-Priority" run={testPriority} />}
+                <Section icon={<PriorityIcon />} title="חיבור ל-Priority" desc="משותף ל-Mail2Priority, WhatsApp וסנכרון העובדים — מוגדר במקום אחד">
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }} data-testid="m2p-priority-shared">
+                        <Box sx={{ flex: 1, minWidth: 220 }}>
+                            {saved.priority_base_url
+                                ? <Typography variant="body2" dir="ltr" sx={{ textAlign: 'right', wordBreak: 'break-all' }}>{saved.priority_api_user} @ {saved.priority_base_url}</Typography>
+                                : <Typography variant="body2" color="error">החיבור ל-Priority עוד לא הוגדר</Typography>}
+                        </Box>
+                        <Chip size="small" color={saved.is_mock_mode ? 'warning' : 'success'} label={saved.is_mock_mode ? 'MOCK' : 'LIVE'} sx={{ fontWeight: 700 }} />
+                        <Button component={Link} to="/admin/modules/priority" variant="outlined" size="small">להגדרות החיבור</Button>
+                    </Box>
                 </Section>
 
                 <Section icon={<ImapIcon />} title="הגדרות תיבת דואר IMAP" desc="חשבון הדואר שיסרק לקריאות חדשות">
@@ -358,14 +362,8 @@ const M2pSettingsTab: React.FC<Props> = ({ canWrite, onModeChange }) => {
                 <Section icon={<GeneralIcon />} title="הגדרות כלליות" desc="מרווח סריקה ומצב פעולה">
                     <TextField {...num('poll_interval_seconds', 60)} label="מרווח סריקת דואר (שניות)" inputProps={{ ...ltr, min: 10, max: 86400 }} sx={{ maxWidth: 320 }}
                         helperText="מינימום 10 שניות · ברירת מחדל 60" />
-                    <FormControlLabel disabled={!canWrite} control={<Switch checked={form.is_mock_mode} onChange={e => set('is_mock_mode', e.target.checked)} />}
-                        label={<Box><Typography fontWeight={600}>מצב MOCK (הדמיה)</Typography>
-                            <Typography variant="body2" color="text.secondary">
-                                כאשר פעיל — לא נשלחות בקשות אמיתיות ל-Priority. הלוג מציג את ה-Payload שהיה נשלח,
-                                ומוחזר מספר קריאה מדומה SC99999999.
-                            </Typography></Box>} />
-                    {form.is_mock_mode && (
-                        <Alert severity="warning"><strong>מצב MOCK:</strong> לאחר השמירה המערכת לא תיצור קריאות שירות אמיתיות.</Alert>
+                    {saved.is_mock_mode && (
+                        <Alert severity="warning"><strong>מצב MOCK:</strong> לא נוצרות קריאות שירות אמיתיות (מספר מדומה SC99999999). המעבר ל-LIVE — בהגדרות החיבור ל-Priority.</Alert>
                     )}
                     <CheckButton label="בדוק את סוכן הסריקה" run={testAgent} />
                 </Section>

@@ -83,7 +83,7 @@ def mapping_of(options: dict) -> list[dict]:
 
 def _client(snapshot: dict) -> PriorityAPIClient:
     if not snapshot.get("is_mock_mode") and not snapshot.get("priority_base_url"):
-        raise PushError("חיבור Priority לא הוגדר (Mail2Priority ← הגדרות)")
+        raise PushError("חיבור Priority לא הוגדר (ניהול ← מודולים ← חיבור ל-Priority)")
     return PriorityAPIClient(snapshot.get("priority_base_url") or "http://mock", snapshot.get("priority_api_user") or "",
                              snapshot.get("priority_api_pass") or "", is_mock=bool(snapshot.get("is_mock_mode")))
 
@@ -92,7 +92,7 @@ async def priority_client(db: AsyncSession) -> PriorityAPIClient:
     from app.services.mail2priority.settings_store import get_settings, snapshot_of
     row = await get_settings(db)
     if row is None:
-        raise PushError("חיבור Priority לא הוגדר (Mail2Priority ← הגדרות)")
+        raise PushError("חיבור Priority לא הוגדר (ניהול ← מודולים ← חיבור ל-Priority)")
     return _client(snapshot_of(row))
 
 

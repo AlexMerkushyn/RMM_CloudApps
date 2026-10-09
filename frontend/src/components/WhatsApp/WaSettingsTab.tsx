@@ -12,6 +12,7 @@ import {
     ContentCopy as CopyIcon, DeleteOutline as DeleteIcon, ExpandLess, ExpandMore, FactCheck as TestIcon, RestartAlt as DefaultIcon,
     Upload as UploadIcon,
 } from '@mui/icons-material';
+import { Link } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { WaCheck, WaFlow, WaSettings, WaSettingsIn } from '../../types/whatsapp';
@@ -300,9 +301,15 @@ export const WaSettingsTab: React.FC<{ canWrite: boolean; onSaved?: (s: WaSettin
                     actions={<FormControlLabel control={<Switch checked={form.is_mock_mode} disabled={ro} onChange={e => set('is_mock_mode', e.target.checked)} />}
                         label={form.is_mock_mode ? <Chip color="warning" label="MOCK — Priority לא נקרא" /> : <Chip color="success" label="LIVE" />} />}>
                     <RadioGroup row value={form.priority_source} onChange={e => set('priority_source', e.target.value as 'm2p' | 'own')}>
-                        <FormControlLabel value="m2p" disabled={ro} control={<Radio />} label="אותו חיבור כמו Mail2Priority" />
-                        <FormControlLabel value="own" disabled={ro} control={<Radio />} label="חיבור נפרד" />
+                        <FormControlLabel value="m2p" disabled={ro} control={<Radio />} label="החיבור המשותף ל-Priority" />
+                        <FormControlLabel value="own" disabled={ro} control={<Radio />} label="חיבור נפרד ל-WhatsApp" />
                     </RadioGroup>
+                    {form.priority_source === 'm2p' && (
+                        <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                            הכתובת, המשתמש והסיסמה מוגדרים במקום אחד לכל המודולים: <Link to="/admin/modules/priority">חיבורים משותפים ← חיבור ל-Priority</Link>.
+                            מצב MOCK כאן חל רק על WhatsApp.
+                        </Typography>
+                    )}
                     {form.priority_source === 'own' && (
                         <Grid cols={3}>
                             <TextField size="small" label="כתובת ODATA" value={form.priority_base_url || ''} disabled={ro} onChange={e => set('priority_base_url', e.target.value)} inputProps={{ dir: 'ltr' }}

@@ -19,8 +19,9 @@ from app.core.permissions import module_enabled
 log = logging.getLogger(__name__)
 
 # key → the switch in system_settings.module_settings (portfolio is a dict with its own «enabled»)
-MODULE_KEYS = ("mail2priority", "whatsapp", "priority_sync", "m365", "acronis", "ad", "domain_tracking",
+MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "priority_sync", "m365", "acronis", "ad", "domain_tracking",
                "open_ticket", "internal_kms", "portfolio")
+SHARED = ("priority", "smtp")          # shared connections: no switch, used by several modules (2026-10-09)
 PORTFOLIO_SUBMODULES = ("employees", "kb", "network_map", "diagram")
 
 
@@ -61,7 +62,38 @@ async def priority_connection(db: AsyncSession) -> bool:
     return bool(s and s.priority_base_url and s.priority_api_user and s.priority_api_pass_enc)
 
 
-NEED_PRIORITY = {"key": "mail2priority", "label": "חיבור ל-Priority (בהגדרות Mail2Priority)"}
+NEED_PRIORITY = {"key": "priority", "label": "חיבור ל-Priority (חיבורים משותפים)"}
+
+
+async def _priority(db: AsyncSession) -> dict:
+    """The shared Priority connection (routers/priority_connection.py)."""
+    from app.models.mail2priority import Mail2PrioritySettings
+    from app.routers.priority_connection import users_of
+    s = await db.get(Mail2PrioritySettings, 1)
+    used = [u for u in await users_of(db) if u["on"]]
+    metrics = [{"label": "מודולים משתמשים", "value": len(used)}]
+    try:                                 # the Priority API is paid per call (counted by priority_sync/port.py)
+        from app.services.priority_sync.port import usage
+        today = (await asyncio.to_thread(usage, 1))[0]
+        metrics.append({"label": "קריאות API היום", "value": today.get("total", 0)})
+    except Exception:
+        pass
+    upd = dict(updated=s.updated_at if s else None)
+    if not (s and s.priority_base_url and s.priority_api_user and s.priority_api_pass_enc):
+        return _out("setup", "לא הוגדר — " + (", ".join(u["label"] for u in used) + " צריכים אותו" if used else "אף מודול לא משתמש בו כרגע"),
+                    metrics, configured=False, next_step="להזין כתובת API, משתמש וסיסמה ולבדוק", **upd)
+    if s.is_mock_mode:
+        return _out("warn", "מצב MOCK — שום דבר לא נכתב ב-Priority באמת", metrics, next_step="לעבור ל-LIVE כשהכול נבדק", **upd)
+    return _out("ok", "LIVE · " + (s.priority_base_url or "")[:60], metrics, **upd)
+
+
+async def _smtp(db: AsyncSession) -> dict:
+    """The system mail server («ניהול» → «דואר יוצא»): all portal mail goes through it."""
+    from app.services import system_mail
+    cfg = await system_mail.system_config(db)
+    if not system_mail.is_server(cfg):
+        return _out("setup", "לא הוגדר — מיילים מהפורטל לא יישלחו", configured=False, next_step="«ניהול» ← «דואר יוצא»")
+    return _out("ok", f"{cfg.host} · {cfg.sender_email or ''}")
 
 
 async def _mail2priority(db: AsyncSession) -> dict:
@@ -263,12 +295,15 @@ async def _portfolio(db: AsyncSession) -> dict:
 
 
 COMPUTE: dict[str, Callable] = {
+    "priority": _priority, "smtp": _smtp,
     "mail2priority": _mail2priority, "whatsapp": _whatsapp, "priority_sync": _priority_sync, "m365": _m365, "acronis": _acronis,
     "ad": _ad, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
 }
 
 
 def is_on(ms: dict, key: str) -> bool:
+    if key in SHARED:
+        return True
     if key == "portfolio":
         return (ms.get("portfolio") or {}).get("enabled", True) is not False
     return module_enabled(ms, key)

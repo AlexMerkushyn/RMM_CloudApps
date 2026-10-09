@@ -9,8 +9,7 @@
 | דואר יוצא | `/admin/mail` | `system.smtp` | `MailSection.tsx`: системный SMTP, таблица «кто через что шлёт», уведомления о тикетах по компаниям, письма пользователям (Creator) |
 | מודולים ואינטגרציות | `/admin/modules`, `/admin/modules/<key>` | `system.modules` или право настроек любого модуля (`MODULE_SETTINGS_KEYS`) | витрина модулей, мастера настройки и все настройки интеграций (docs/MODULES_HUB.md, с 2026-10-08) |
 | גיבוי ושחזור | `/admin/backup` | `system.backup:read` | `BackupRestoreDialog` в режиме `inline` |
-| תעודת SSL | `/admin/ssl` | Creator | `SslPage embedded` (раньше был пункт в меню профиля) |
-| אבטחת כניסה | `/admin/security` | Creator | `DuoSettingsDialog` в режиме `inline` |
+| אבטחה וגישה | `/admin/security`, `/admin/security/<ssl\|login\|remote>` | Creator | карточки SSL, «כניסה ואימות דו-שלבי» (Duo), «גישה מרחוק» с состоянием, страницами и мастерами (docs/MODULES_HUB.md § אבטחה וגישה, с 2026-10-09) |
 
 Старые адреса перенаправляют на новые: `/companies` → `/admin/companies`, `/global-smtp` и `/companies/:id/smtp` → `/admin/mail`, `/ssl` → `/admin/ssl`, `/admin/priority-sync` → `/admin/modules/priority_sync`, вкладки настроек модулей (`/m365/settings` и др.) → `/admin/modules/<key>`. `/companies/:id/form` (конструктор формы) остался на месте.
 

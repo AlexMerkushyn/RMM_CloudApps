@@ -134,6 +134,8 @@ CATALOG: List[Dict[str, Any]] = [
             {"key": "system.smtp", "label": "הגדרות SMTP"},
             {"key": "system.modules", "label": "ניהול מודולים", "levels": ["none", "write"]},
             {"key": "system.backup", "label": "גיבויים", "description": "יצירה ומחיקה של גיבויים. שחזור – רק Creator"},
+            {"key": "system.priority", "label": "חיבור ל-Priority",
+             "description": "צפייה: כתובת, משתמש ומצב MOCK; עריכה: שינוי החיבור, בדיקה ומעבר בין MOCK ל-LIVE — משותף ל-Mail2Priority, WhatsApp וסנכרון העובדים"},
         ],
     },
 ]
@@ -273,6 +275,7 @@ _LEGACY_SOURCES = {
     "system.smtp": "management",
     "system.modules": None,   # same
     "system.backup": "management",
+    "system.priority": None,  # 2026-10-09: granted by migration g8i0k2m4o6q8 from mail2priority.settings / priority_sync.settings
     "mail2priority.journal": None,    # modules added after the rework start at none
     "mail2priority.settings": None,
     "mail2priority.contacts": None,

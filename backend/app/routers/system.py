@@ -4,7 +4,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from app.dependencies import check_any_permission, check_permission, client_ip, get_current_user
+from app.dependencies import check_any_permission, check_permission, client_ip, get_current_user, require_superuser
 from app.models.user import User
 from app.routers.backup import get_or_create_settings
 from app.services import remote_access
@@ -39,7 +39,7 @@ class ModuleSettings(BaseModel):
 
 
 # «ניהול» → «מודולים ואינטגרציות» (docs/MODULES_HUB.md): who may open the page — the switches, or any module's settings
-HUB_KEYS = ["system.modules", "mail2priority.settings", "whatsapp.settings", "priority_sync.settings", "m365.settings",
+HUB_KEYS = ["system.modules", "system.priority", "system.smtp", "mail2priority.settings", "whatsapp.settings", "priority_sync.settings", "m365.settings",
             "acronis.settings", "portfolio.ad", "domains", "tickets.forms", "kms.general", "companies"]
 TOGGLE_KEYS = ("open_ticket", "domain_tracking", "internal_kms", "mail2priority", "whatsapp", "acronis", "m365", "priority_sync", "ad",
                "portfolio", "portfolio.employees", "portfolio.kb", "portfolio.network_map", "portfolio.diagram")
@@ -77,6 +77,13 @@ async def modules_status(db: AsyncSession = Depends(get_db), _u: User = Depends(
     settings = await get_or_create_settings(db)
     ms = ModuleSettings.model_validate(settings.module_settings or {}).model_dump()
     return {"modules": await module_status.status(db, ms), "switches": ms}
+
+
+@router.get("/security/status")
+async def security_status(db: AsyncSession = Depends(get_db), _u: User = Depends(require_superuser)):
+    """«ניהול» → «אבטחה וגישה»: SSL, login (Duo), remote access — services/security_status.py (Creator only, like the pages)."""
+    from app.services import security_status
+    return {"modules": await security_status.status(db)}
 
 
 class ToggleIn(BaseModel):

@@ -13,7 +13,7 @@ from app.models.user import User
 from app.models.user_group import UserGroup
 
 PREFIX = "modhubtest"
-KEYS = {"mail2priority", "whatsapp", "priority_sync", "m365", "acronis", "ad", "domain_tracking", "open_ticket", "internal_kms", "portfolio"}
+KEYS = {"priority", "smtp", "mail2priority", "whatsapp", "priority_sync", "m365", "acronis", "ad", "domain_tracking", "open_ticket", "internal_kms", "portfolio"}
 
 
 @pytest.fixture(scope="module")
@@ -28,7 +28,7 @@ def ctx(app_client):
     async def setup():
         async with AsyncSessionLocal() as db:
             tokens = {}
-            for n, perms in (("admin", {"system.modules": "write", "priority_sync.settings": "write"}), ("m365", {"m365.settings": "read"}), ("none", {})):
+            for n, perms in (("admin", {"system.modules": "write", "priority_sync.settings": "write", "system.priority": "write"}), ("m365", {"m365.settings": "read"}), ("none", {})):
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()
@@ -94,3 +94,37 @@ def test_switch_off_stops_the_module(ctx):
         client.patch("/api/system/modules/priority_sync", json={"enabled": before.get("priority_sync", True)}, headers=h["admin"])
         client.patch("/api/system/modules/ad", json={"enabled": before.get("ad", True)}, headers=h["admin"])
     assert client.get("/api/priority-sync/settings", headers=h["admin"]).status_code == 200
+
+
+def test_shared_priority_connection(ctx):
+    """«חיבור ל-Priority» — one page for the connection Mail2Priority / WhatsApp / the sync share. The owner's real
+    connection on dev is saved first and written back as it was."""
+    from app.models.mail2priority import Mail2PrioritySettings
+    from app.services.mail2priority.settings_store import get_or_create_settings
+    client, h = ctx
+
+    async def snap():
+        async with AsyncSessionLocal() as db:
+            r = await get_or_create_settings(db)
+            await db.commit()
+            return r.priority_base_url, r.priority_api_user, r.priority_api_pass_enc, r.is_mock_mode
+
+    async def restore(v):
+        async with AsyncSessionLocal() as db:
+            r = await db.get(Mail2PrioritySettings, 1)
+            r.priority_base_url, r.priority_api_user, r.priority_api_pass_enc, r.is_mock_mode = v
+            await db.commit()
+    saved = client.portal.call(snap)
+    try:
+        assert client.get("/api/priority-connection", headers=h["m365"]).status_code == 403
+        g = client.get("/api/priority-connection", headers=h["admin"]).json()
+        assert {u["key"] for u in g["used_by"]} == {"mail2priority", "whatsapp", "priority_sync"} and "api_pass" not in g
+        r = client.put("/api/priority-connection", headers=h["admin"],
+                       json={"base_url": "https://prio.example.com/odata/Priority/tabula.ini/demo", "api_user": "api", "api_pass": "p", "is_mock_mode": True})
+        assert r.status_code == 200 and r.json()["base_url"].endswith("/demo/") and r.json()["configured"] and r.json()["is_mock_mode"]
+        assert client.put("/api/priority-connection", headers=h["admin"], json={"base_url": "ftp://x", "api_user": "a"}).status_code == 422
+        st = client.get("/api/system/modules/status", headers=h["admin"]).json()["modules"]
+        assert st["priority"]["state"] == "warn" and st["priority"]["enabled"] is True          # MOCK, and no switch
+        assert all(n["key"] == "priority" for n in st["priority_sync"]["needs"])
+    finally:
+        client.portal.call(restore, saved)
