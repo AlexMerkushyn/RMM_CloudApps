@@ -241,7 +241,8 @@ async def get_page(company_id: UUID, db: AsyncSession = Depends(get_db), user: U
         pinned = (await db.execute(q.where(KnowledgeArticle.is_pinned.is_(True)).order_by(KnowledgeArticle.title).limit(8))).all()
         recent = (await db.execute(q.order_by(changed.desc().nulls_last()).limit(6))).all()
         item = lambda r: {"id": str(r[0]), "title": r[1], "changed_at": r[2].isoformat() if r[2] else None}
-        out["kb"] = {"pinned": [item(r) for r in pinned], "recent": [item(r) for r in recent]}
+        procedures = (await db.execute(q.where(KnowledgeArticle.is_procedure.is_(True)).order_by(KnowledgeArticle.title))).all()
+        out["kb"] = {"pinned": [item(r) for r in pinned], "recent": [item(r) for r in recent], "procedures": [item(r) for r in procedures]}
     if allowed("portfolio.network_map", "network_map"):
         stats["topologies"] = await count(NetworkTopology)
     if allowed("portfolio.diagram", "diagram"):

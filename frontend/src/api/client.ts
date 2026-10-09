@@ -398,6 +398,8 @@ export interface KnowledgeArticle {
     warnings?: string[]; // import only
     attachments_count?: number;
     related_articles?: { id: string; title: string; updated_at: string }[];
+    is_procedure?: boolean;      // «נהלי החברה» (2026-10-09): changed only with portfolio.procedures
+    updated_by?: string | null;
 }
 
 export interface ArticleSearchResult extends KnowledgeArticle {
@@ -427,6 +429,7 @@ export interface ArticleCreate {
     order?: number;
     folder_id?: string;
     related_article_ids?: string[];
+    is_procedure?: boolean;
 }
 
 export interface ArticleUpdate {
@@ -703,6 +706,8 @@ export const api = {
         const response = await client.put(`/companies/${companyId}/articles/reorder`, updates);
         return response.data;
     },
+    setProcedure: (companyId: string, articleId: string, isProcedure: boolean) =>
+        client.put<KnowledgeArticle>(`/companies/${companyId}/articles/${articleId}/procedure`, { is_procedure: isProcedure }).then(r => r.data),
     getKbTree: async (companyId: string) => {
         const response = await client.get<KBTreeResponse>(`/companies/${companyId}/kb`);
         return response.data;

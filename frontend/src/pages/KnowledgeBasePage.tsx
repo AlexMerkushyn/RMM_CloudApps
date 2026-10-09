@@ -31,6 +31,10 @@ import { motion } from 'framer-motion';
 import { api, KnowledgeArticle, KnowledgeFolder, KBItemOrderUpdate, Company, ArticleVersion, ArticleVersionList } from '../api/client';
 import { KbSidebar, type KbReveal } from '../components/KnowledgeBase/KbSidebar';
 import { KbImportDialog } from '../components/KnowledgeBase/KbImportDialog';
+import { ProceduresBlock } from '../components/KnowledgeBase/ProceduresBlock';
+import { MAX_PROCEDURES, PROCEDURE_COLOR } from '../components/KnowledgeBase/procedures';
+import { TextField as MuiTextField } from '@mui/material';
+import { Policy as ProcedureIcon } from '@mui/icons-material';
 import { folderPath } from '../components/KnowledgeBase/kbTree';
 import ReactDiffViewer from 'react-diff-viewer';
 import { useSnackbar } from 'notistack';
@@ -78,6 +82,12 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
         setDiagramLinkOpen(false);
     };
     const canEdit = checkPermission(user, 'portfolio.kb', 'write');
+    // «נהלי החברה» (2026-10-09): a procedure is changed only with portfolio.procedures (backend guard_procedure)
+    const canProcedures = checkPermission(user, 'portfolio.procedures', 'write');
+    const canChange = (a?: KnowledgeArticle | null) => canEdit && (!a?.is_procedure || canProcedures);
+    const [editAsProcedure, setEditAsProcedure] = useState(false);
+    const [markOpen, setMarkOpen] = useState(false);
+    const [markPick, setMarkPick] = useState<KnowledgeArticle | null>(null);
 
     const [articles, setArticles] = useState<KnowledgeArticle[]>([]);
     const [folders, setFolders] = useState<KnowledgeFolder[]>([]);
@@ -368,7 +378,8 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
         setIsEditing(false);
     };
 
-    const handleCreateNew = (folderId: string | null = null) => {
+    const handleCreateNew = (folderId: string | null = null, asProcedure = false) => {
+        setEditAsProcedure(asProcedure);
         setSelectedArticle(null);
         setDraftFiles([]);
         setDraftDiagrams([]);
@@ -419,7 +430,8 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                     tags: editTags,
                     folder_id: editFolderId || undefined,
                     related_article_ids: editRelatedArticleIds,
-                    order: articles.length
+                    order: articles.length,
+                    is_procedure: editAsProcedure || undefined,
                 });
                 setArticles(prev => [...prev, created]);
                 setSelectedArticle(created);
@@ -488,7 +500,11 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
     };
 
     const handleDeleteArticle = async (article: KnowledgeArticle) => {
-        if (!company || !window.confirm(`למחוק את המאמר «${article.title}»?`)) return;
+        if (article.is_procedure && !canProcedures) {
+            enqueueSnackbar('זה נוהל של החברה — רק בעלי ההרשאה «נהלי החברה» יכולים למחוק אותו', { variant: 'warning' });
+            return;
+        }
+        if (!company || !window.confirm(`למחוק את ${article.is_procedure ? 'הנוהל' : 'המאמר'} «${article.title}»?`)) return;
         try {
             await api.deleteArticle(company.id, article.id);
             setArticles(prev => prev.filter(a => a.id !== article.id));
@@ -502,6 +518,17 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
         }
     };
     const handleDelete = () => { if (selectedArticle) handleDeleteArticle(selectedArticle); };
+
+    const procedures = articles.filter(a => a.is_procedure);
+    const setProcedure = async (article: KnowledgeArticle, on: boolean) => {
+        if (!company) return;
+        try {
+            const updated = await api.setProcedure(company.id, article.id, on);
+            setArticles(prev => prev.map(a => a.id === updated.id ? { ...a, ...updated } : a));
+            if (selectedArticle?.id === updated.id) setSelectedArticle({ ...selectedArticle, ...updated });
+            enqueueSnackbar(on ? 'המאמר נקבע כנוהל של החברה' : 'המאמר הוסר מהנהלים', { variant: 'success' });
+        } catch (e) { enqueueSnackbar(apiError(e, 'השינוי נכשל'), { variant: 'error' }); }
+    };
 
     const handleTogglePin = async () => {
         if (!selectedArticle) return;
@@ -609,6 +636,9 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                         onReorder={handleReorder}
                         onHide={isMobile ? () => setMobileSidebarOpen(false) : () => setSidebarHidden(true)}
                         hideLabel={isMobile ? 'סגור' : 'הסתר את רשימת המאמרים'}
+                        top={<ProceduresBlock procedures={procedures} selectedId={selectedArticle?.id ?? null} canManage={canProcedures && canEdit}
+                            onOpen={(a) => { handleSelectArticle(a); if (isMobile) setMobileSidebarOpen(false); }}
+                            onCreate={() => handleCreateNew(null, true)} onMarkExisting={() => { setMarkPick(null); setMarkOpen(true); }} />}
                     />
                 );
                 if (isMobile) {
@@ -694,7 +724,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                         <ArrowBackIcon />
                                     </IconButton>
                                     <Typography variant="h5" fontWeight={700}>
-                                        {selectedArticle ? 'עריכת מאמר' : 'מאמר חדש'}
+                                        {selectedArticle ? (selectedArticle.is_procedure ? 'עריכת נוהל' : 'עריכת מאמר') : editAsProcedure ? 'נוהל חדש של החברה' : 'מאמר חדש'}
                                     </Typography>
                                     <Box flexGrow={1} />
                                     <Button
@@ -855,7 +885,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                                         <ListItemIcon><DownloadIcon fontSize="small" /></ListItemIcon>
                                                         <ListItemText>ייצוא</ListItemText>
                                                     </MenuItem>
-                                                    {canEdit && (
+                                                    {canChange(selectedArticle) && (
                                                         <MenuItem onClick={() => { handleTogglePin(); setMobileActionsAnchorEl(null); }}>
                                                             <ListItemIcon><PushPinIcon fontSize="small" color={selectedArticle.is_pinned ? "secondary" : "inherit"} /></ListItemIcon>
                                                             <ListItemText>{selectedArticle.is_pinned ? "ביטול הצמדה" : "הצמדה"}</ListItemText>
@@ -865,7 +895,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                                         <ListItemIcon><HistoryIcon fontSize="small" /></ListItemIcon>
                                                         <ListItemText>היסטוריה</ListItemText>
                                                     </MenuItem>
-                                                    {canEdit && [
+                                                    {canChange(selectedArticle) && [
                                                         <MenuItem key="edit" onClick={() => { handleEditCurrent(); setMobileActionsAnchorEl(null); }}>
                                                             <ListItemIcon><EditIcon fontSize="small" /></ListItemIcon>
                                                             <ListItemText>עריכה</ListItemText>
@@ -897,7 +927,15 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                                         <HistoryIcon />
                                                     </IconButton>
                                                 </Tooltip>
-                                                {canEdit && (
+                                                {canProcedures && canEdit && (selectedArticle.is_procedure || procedures.length < MAX_PROCEDURES) && (
+                                                    <Tooltip title={selectedArticle.is_procedure ? 'הסרה מנהלי החברה' : 'קביעה כנוהל של החברה'}>
+                                                        <IconButton onClick={() => setProcedure(selectedArticle, !selectedArticle.is_procedure)} aria-label="נוהל של החברה" data-testid="kb-procedure-toggle"
+                                                            sx={{ border: 1, borderColor: selectedArticle.is_procedure ? PROCEDURE_COLOR : 'divider', bgcolor: selectedArticle.is_procedure ? 'rgba(249,168,37,.15)' : 'transparent' }}>
+                                                            <ProcedureIcon sx={{ color: selectedArticle.is_procedure ? PROCEDURE_COLOR : 'inherit' }} />
+                                                        </IconButton>
+                                                    </Tooltip>
+                                                )}
+                                                {canChange(selectedArticle) && (
                                                     <Tooltip title={selectedArticle.is_pinned ? "ביטול הצמדה" : "הצמדה"}>
                                                         <IconButton
                                                             onClick={() => handleTogglePin()}
@@ -908,7 +946,7 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                                         </IconButton>
                                                     </Tooltip>
                                                 )}
-                                                {canEdit && (
+                                                {canChange(selectedArticle) && (
                                                     <>
                                                         <IconButton
                                                             onClick={handleEditCurrent}
@@ -932,6 +970,20 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                     </Box>
                                 </Box>
 
+                                {selectedArticle.is_procedure && (
+                                    <Box data-testid="kb-procedure-banner" sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 2, px: 2, py: 1.25, borderRadius: 2,
+                                        bgcolor: 'rgba(249,168,37,.12)', border: 1, borderColor: 'rgba(249,168,37,.45)', borderInlineStart: `4px solid ${PROCEDURE_COLOR}` }}>
+                                        <ProcedureIcon sx={{ color: PROCEDURE_COLOR }} />
+                                        <Box sx={{ flex: 1 }}>
+                                            <Typography variant="subtitle2" fontWeight={800}>נוהל של החברה</Typography>
+                                            <Typography variant="caption" color="text.secondary">
+                                                יש להכיר לפני עבודה אצל הלקוח · עודכן {new Date(selectedArticle.updated_at || selectedArticle.created_at).toLocaleDateString('he-IL')}
+                                                {selectedArticle.updated_by ? ` ע״י ${selectedArticle.updated_by}` : ''}
+                                                {canEdit && !canProcedures ? ' · שינויים — רק בעלי ההרשאה «נהלי החברה»' : ''}
+                                            </Typography>
+                                        </Box>
+                                    </Box>
+                                )}
                                 <Box mb={4} display="flex" gap={1} flexWrap="wrap">
                                     <Chip
                                         label={`עודכן: ${new Date(selectedArticle.updated_at || selectedArticle.created_at).toLocaleDateString()}`}
@@ -996,6 +1048,17 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                                 <DescriptionIcon sx={{ fontSize: 100, color: 'action.disabled' }} />
                             </motion.div>
                             <Typography variant="h6" color="textSecondary">בחר מאמר לצפייה או צור חדש</Typography>
+                            {procedures.length > 0 && (
+                                <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', justifyContent: 'center', mt: 1 }} data-testid="kb-procedures-landing">
+                                    {procedures.map(p => (
+                                        <Button key={p.id} onClick={() => handleSelectArticle(p)} startIcon={<ProcedureIcon sx={{ color: PROCEDURE_COLOR }} />}
+                                            sx={{ border: 1, borderColor: 'rgba(249,168,37,.6)', bgcolor: 'rgba(249,168,37,.10)', color: 'text.primary', borderRadius: 2, px: 2, py: 1, fontWeight: 700,
+                                                '&:hover': { bgcolor: 'rgba(249,168,37,.22)' } }}>
+                                            נוהל: {p.title}
+                                        </Button>
+                                    ))}
+                                </Box>
+                            )}
                             {canEdit && (
                                 <Button variant="outlined" startIcon={<AddIcon />} onClick={() => handleCreateNew()}>{articles.length ? 'מאמר חדש' : 'צור מאמר ראשון'}</Button>
                             )}
@@ -1004,6 +1067,22 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
                     }
                 </Box >
             </MotionBox >
+
+            <Dialog open={markOpen} onClose={() => setMarkOpen(false)} maxWidth="sm" fullWidth>
+                <DialogTitle>קביעת מאמר קיים כנוהל של החברה</DialogTitle>
+                <DialogContent>
+                    <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                        הנוהל יופיע בראש מאגר המידע של החברה לכל המשתמשים, ורק בעלי ההרשאה «נהלי החברה» יוכלו לשנות או למחוק אותו. עד {MAX_PROCEDURES} נהלים לחברה.
+                    </Typography>
+                    <Autocomplete options={articles.filter(a => !a.is_procedure)} getOptionLabel={o => o.title} value={markPick} onChange={(_, v) => setMarkPick(v)}
+                        renderInput={p => <MuiTextField {...p} label="מאמר" autoFocus inputProps={{ ...p.inputProps, 'data-testid': 'kb-procedure-pick' }} />} />
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setMarkOpen(false)}>ביטול</Button>
+                    <Button variant="contained" disabled={!markPick} data-testid="kb-procedure-pick-save"
+                        onClick={async () => { if (markPick) { await setProcedure(markPick, true); setMarkOpen(false); handleSelectArticle({ ...markPick, is_procedure: true }); } }}>קביעה כנוהל</Button>
+                </DialogActions>
+            </Dialog>
 
             {/* Menus */}
 

@@ -52,6 +52,8 @@ async def upload_attachment(
     article = result.scalars().first()
     if not article:
         raise HTTPException(status_code=404, detail="Article not found")
+    from app.routers.knowledge import guard_procedure
+    guard_procedure(current_user, article)          # «נהלי החברה»: files of a procedure need its permission
     
     file.file.seek(0, 2)
     file_size = file.file.tell()
@@ -153,6 +155,8 @@ async def delete_attachment(
     
     if not attachment:
         raise HTTPException(status_code=404, detail="Attachment not found")
+    from app.routers.knowledge import guard_procedure
+    guard_procedure(current_user, await db.get(KnowledgeArticle, attachment.article_id))
     
     file_path = UPLOAD_DIR / attachment.stored_filename
     if file_path.exists():

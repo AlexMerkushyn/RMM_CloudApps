@@ -13,7 +13,7 @@ class ArticleBase(BaseModel):
     related_article_ids: Optional[List[UUID]] = []
 
 class ArticleCreate(ArticleBase):
-    pass
+    is_procedure: Optional[bool] = False          # needs portfolio.procedures (routers/knowledge.py)
 
 class ArticleUpdate(ArticleBase):
     title: Optional[str] = None
@@ -44,6 +44,8 @@ class ArticleRead(ArticleBase):
     created_at: datetime
     updated_at: Optional[datetime] = None
     related_articles: List[ArticleShort] = []
+    is_procedure: bool = False
+    updated_by: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

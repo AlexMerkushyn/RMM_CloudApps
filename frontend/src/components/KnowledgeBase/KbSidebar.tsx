@@ -25,7 +25,7 @@ import {
     CreateNewFolder as NewFolderIcon, Delete as DeleteIcon, DescriptionOutlined as ArticleIcon, DriveFileMove as MoveIcon, Check as CheckIcon,
     DriveFileRenameOutline as RenameIcon, ExpandMore as ExpandMoreIcon, FolderOpen as FolderOpenIcon,
     FolderZip as ZipIcon, KeyboardDoubleArrowRight as HideIcon, MoreHoriz as MoreIcon, MoreVert as RowMenuIcon,
-    OpenInNew as OpenIcon, PushPin as PinIcon, Search as SearchIcon, UnfoldLess as CollapseAllIcon,
+    OpenInNew as OpenIcon, Policy as ProcedureIcon, PushPin as PinIcon, Search as SearchIcon, UnfoldLess as CollapseAllIcon,
     UnfoldMore as ExpandAllIcon, UploadFile as ImportIcon,
 } from '@mui/icons-material';
 import {
@@ -83,6 +83,8 @@ export interface KbSidebarProps {
     /** desktop: hide the sidebar; mobile: close the drawer */
     onHide?: () => void;
     hideLabel?: string;
+    /** under «מאמר חדש»: the company's procedures (ProceduresBlock) — the portfolio KB only */
+    top?: React.ReactNode;
 }
 
 type Item = { type: 'folder'; item: KnowledgeFolder } | { type: 'article'; item: KnowledgeArticle };
@@ -204,6 +206,7 @@ const TreeRow: React.FC<RowProps> = ({ entry, depth, selected, focused, expanded
             }}>
                 {label}
             </Typography>
+            {!isFolder && (item as KnowledgeArticle).is_procedure && <ProcedureIcon sx={{ fontSize: 15, color: '#f9a825', flexShrink: 0 }} titleAccess="נוהל של החברה" />}
             {item.is_pinned && <PinIcon sx={{ fontSize: 14, color: 'secondary.main', transform: 'rotate(45deg)', flexShrink: 0 }} titleAccess="מוצמד" />}
             {attachments > 0 && (
                 <Tooltip title={`${attachments} קבצים מצורפים`}><AttachIcon sx={{ fontSize: 14, color: 'text.disabled', flexShrink: 0 }} /></Tooltip>
@@ -696,6 +699,7 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
                         </IconButton>
                     </Tooltip>
                 </Box>
+                {props.top}
             </Box>
 
             {/* ─── Body ─── */}

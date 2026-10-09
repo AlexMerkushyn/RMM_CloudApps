@@ -300,6 +300,23 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Тесты:** `tests/test_employees.py`, `e2e/employees.e2e.cjs`.
 
 ### 5.4 База знаний компании (KB): `knowledge.py`, `article_attachments.py`
+
+- **«נהלי החברה»** (с 2026-10-09, просьба владельца). У каждой компании — до двух статей-«норм» (`MAX_PROCEDURES`), которые всегда на виду.
+  - **Модель:** `knowledge_articles.is_procedure`, `updated_by`, миграция `h9j1l3n5p7r9`.
+  - **Право** — `portfolio.procedures` («נהלי החברה», уровни none/write, модуль `kb`). Без него норму можно только читать.
+  - **Что проверяет сервер** (`guard_procedure`, иначе 403 «זה נוהל של החברה…»):
+    - назначить статью нормой: при создании (`is_procedure`) или через `PUT /companies/{cid}/articles/{aid}/procedure` `{is_procedure}`;
+    - изменить, удалить или восстановить версию нормы;
+    - загрузить и удалить её файлы.
+  - Третья норма — 409.
+  - **Где видны:**
+    - в боковой панели, сразу под «מאמר חדש», — жёлтый блок `components/KnowledgeBase/ProceduresBlock.tsx` (слот `top` в `KbSidebar`). Без норм и без права блок не показывается;
+    - значок у статьи в дереве;
+    - плашка «נוהל של החברה» на статье — кто и когда обновил;
+    - карточки на пустой странице базы знаний;
+    - строка «נהלי החברה» в шапке «דף הבית» (`GET /portfolio-home` → `kb.procedures`).
+  - **Как назначить:** в блоке «הוספה» → «נוהל חדש» или «מאמר קיים», либо кнопкой со значком на самой статье.
+  - **Проверки:** `tests/test_kb_procedures.py`, `e2e/kb-procedures.e2e.cjs` (нужны токен Creator, токен пользователя только с `portfolio.kb` и тестовая компания).
 - Таблицы: `knowledge_articles` (HTML content, tags, is_pinned, order, `search_vector` поддерживается триггером), `kb_folders` (дерево), `kb_article_relations` (связанные статьи), `article_versions`, `article_attachments`.
 - **Создание статьи** (`POST /companies/{id}/articles`). Связанные статьи — только этой компании — передаются в конструктор объекта. До 2026-10-07 их присваивали уже добавленной статье, это вызывало ленивую загрузку: `MissingGreenlet`, ответ 500 при создании статьи со связанными. Тест — `tests/test_kb_tree.py::test_create_article_with_related`.
 - **Файлы и диаграммы при создании** (`components/ArticleDraftExtras.tsx`, с 2026-10-07). В новой статье файлы (до 600 МБ каждый) и диаграммы компании выбираются до первого сохранения. Сразу после создания статьи `KnowledgeBasePage.handleSave` загружает файлы (`POST /articles/{id}/attachments`) и привязывает диаграммы (`POST /infra-diagrams/{id}/articles`). Что не удалось, перечисляется в сообщении. e2e — `e2e/kb-create.e2e.cjs`.

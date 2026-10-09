@@ -22,7 +22,7 @@ export interface HomePage {
     data: HomeData | null;           // null: no portfolio.home read (notes only)
     from_template: boolean;          // the page was never saved — the data is the template
     stats: { employees?: number; articles?: number; topologies?: number; diagrams?: number; notes?: number };
-    kb: { pinned: HomeKbItem[]; recent: HomeKbItem[] } | null;
+    kb: { pinned: HomeKbItem[]; recent: HomeKbItem[]; procedures?: HomeKbItem[] } | null;   // procedures: «נהלי החברה»
     acronis: HomeAcronis | null;     // null: no acronis.view or the module is off
     m365: HomeM365 | null;           // null: no m365.view or the module is off
     autofill?: ('m365' | 'ad')[];    // sources that can fill the page now (portfolio.home write only)

@@ -5,6 +5,8 @@ from sqlalchemy import desc, select, true
 import re
 from sqlalchemy.orm import selectinload
 from typing import List, Optional
+
+from pydantic import BaseModel
 from uuid import UUID
 import shutil
 import os
@@ -285,6 +287,48 @@ async def delete_folder(
     await db.commit()
     return {"ok": True, "moved_to": parent_id}
 
+# ── «נהלי החברה» (docs/PROJECT_STATE.md §5.4, 2026-10-09) ──
+MAX_PROCEDURES = 2
+PROCEDURE_DENIED = "זה נוהל של החברה — רק בעלי ההרשאה «נהלי החברה» יכולים לשנות או למחוק אותו"
+
+
+def guard_procedure(user: User, article) -> None:
+    """A procedure article is changed / deleted only with portfolio.procedures (everyone with portfolio.kb reads it)."""
+    if article is not None and getattr(article, "is_procedure", False) and not user_can(user, "portfolio.procedures", "write"):
+        raise HTTPException(status_code=403, detail=PROCEDURE_DENIED)
+
+
+async def _procedure_room(db: AsyncSession, company_id: UUID, except_id: Optional[UUID] = None) -> None:
+    q = select(func.count()).select_from(KnowledgeArticle).where(KnowledgeArticle.company_id == company_id, KnowledgeArticle.is_procedure.is_(True))
+    if except_id:
+        q = q.where(KnowledgeArticle.id != except_id)
+    if ((await db.execute(q)).scalar() or 0) >= MAX_PROCEDURES:
+        raise HTTPException(status_code=409, detail=f"לחברה אפשר לקבוע עד {MAX_PROCEDURES} נהלים — הסירו נוהל קיים קודם")
+
+
+class ProcedureIn(BaseModel):
+    is_procedure: bool
+
+
+@router.put("/companies/{company_id}/articles/{article_id}/procedure", response_model=ArticleRead)
+async def set_procedure(company_id: UUID, article_id: UUID, body: ProcedureIn, db: AsyncSession = Depends(get_db),
+                        current_user: User = Depends(check_permission("portfolio.procedures", "write"))):
+    """Makes an article one of the company's procedures, or a normal article again."""
+    article = await db.get(KnowledgeArticle, article_id, options=[selectinload(KnowledgeArticle.related_articles)])
+    if not article or article.company_id != company_id:
+        raise HTTPException(status_code=404, detail="Article not found")
+    if body.is_procedure and not article.is_procedure:
+        await _procedure_room(db, company_id, article_id)
+    article.is_procedure = body.is_procedure
+    article.updated_by = current_user.username
+    await db.commit()
+    await db.refresh(article)
+    await db.refresh(article, ["related_articles"])
+    count = (await db.execute(select(func.count(ArticleAttachment.id)).filter(ArticleAttachment.article_id == article_id))).scalar() or 0
+    article.attachments_count = count
+    return article
+
+
 @router.post("/companies/{company_id}/articles", response_model=ArticleRead)
 async def create_article(
     company_id: UUID, 
@@ -294,6 +338,10 @@ async def create_article(
 ):
     if article.folder_id is not None:
         _check_parent(await _company_folders(db, company_id), None, article.folder_id)
+    if article.is_procedure:                      # a new procedure: the permission and the limit
+        if not user_can(current_user, "portfolio.procedures", "write"):
+            raise HTTPException(status_code=403, detail=PROCEDURE_DENIED)
+        await _procedure_room(db, company_id)
     # related articles (only of this company) are set when the object is built: assigning the relationship to a
     # pending object afterwards lazy-loads it — MissingGreenlet / 500 (fixed 2026-10-07)
     related = []
@@ -306,6 +354,8 @@ async def create_article(
         content=prepare_article_html(article.content) if article.content else None,
         tags=article.tags,
         is_pinned=article.is_pinned,
+        is_procedure=bool(article.is_procedure),
+        updated_by=current_user.username,
         order=article.order,
         folder_id=article.folder_id,
         company_id=company_id,
@@ -469,6 +519,7 @@ async def update_article(
     db_article = await db.get(KnowledgeArticle, article_id, options=[selectinload(KnowledgeArticle.related_articles)])
     if not db_article or db_article.company_id != company_id:
         raise HTTPException(status_code=404, detail="Article not found")
+    guard_procedure(current_user, db_article)
     
     # Create a version before updating
     version_count_result = await db.execute(
@@ -499,6 +550,7 @@ async def update_article(
     for key, value in update_data.items():
         setattr(db_article, key, value)
     db_article.updated_at = datetime.now(timezone.utc)
+    db_article.updated_by = current_user.username
     
     # Sync relations
     if article_update.related_article_ids is not None:
@@ -584,6 +636,7 @@ async def restore_article_version(
     article = await db.get(KnowledgeArticle, article_id)
     if not article or article.company_id != company_id:
         raise HTTPException(status_code=404, detail="Article not found")
+    guard_procedure(current_user, article)
 
     version_count_result = await db.execute(
         select(func.count(ArticleVersion.id)).filter(ArticleVersion.article_id == article_id)
@@ -625,6 +678,7 @@ async def delete_article(
     db_article = await db.get(KnowledgeArticle, article_id)
     if not db_article or db_article.company_id != company_id:
         raise HTTPException(status_code=404, detail="Article not found")
+    guard_procedure(current_user, db_article)
 
     # Attachment rows cascade in the DB; their files are removed here
     from app.routers.article_attachments import UPLOAD_DIR as ATTACHMENT_DIR

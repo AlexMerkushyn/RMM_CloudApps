@@ -30,6 +30,8 @@ CATALOG: List[Dict[str, Any]] = [
             {"key": "portfolio.home", "label": "דף הבית של החברה", "description": "כרטיס החברה ונתוני התיק"},
             {"key": "portfolio.employees", "label": "עובדים", "module": "employees"},
             {"key": "portfolio.kb", "label": "מאגר מידע", "module": "kb", "description": "מאמרים, תיקיות, קבצים מצורפים, ייבוא וייצוא"},
+            {"key": "portfolio.procedures", "label": "נהלי החברה", "module": "kb", "levels": ["none", "write"],
+             "description": "קביעת הנהלים של החברה (עד 2 מאמרים בראש מאגר המידע) ועריכה ומחיקה שלהם. כולם רואים אותם; בלי ההרשאה — קריאה בלבד"},
             {"key": "portfolio.notes", "label": "פתקים"},
             {"key": "portfolio.network_map", "label": "מפת רשת", "module": "network_map"},
             {"key": "portfolio.diagram", "label": "דיאגרמת תשתית", "module": "diagram"},
@@ -259,6 +261,7 @@ _LEGACY_SOURCES = {
     "portfolio.home": "portfolio.home",
     "portfolio.employees": "portfolio.employees",
     "portfolio.kb": "portfolio.kb",
+    "portfolio.procedures": None,   # 2026-10-09: only groups that are given it (Creator always)
     "portfolio.notes": "portfolio",
     "portfolio.network_map": "portfolio.network_map",
     "portfolio.diagram": "portfolio.diagram",
