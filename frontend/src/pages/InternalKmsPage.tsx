@@ -1,52 +1,77 @@
-import React, { useState } from 'react';
-import { useLocation } from 'react-router-dom';
-import { Box, Typography, Tabs, Tab } from '@mui/material';
+/**
+ * «מאגר מידע פנימי» — the internal knowledge base (docs/INTERNAL_KMS.md). Tabs: «אישי» (everyone, own only),
+ * «כללי» (kms.general:read; a badge = articles waiting for my read confirmation) and «בקשות לאישור» (kms.approve;
+ * a badge = pending requests). The tab and the open article live in the address: ?zone=general&open=<id>, ?requests=1.
+ */
+import React, { useCallback, useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { Autocomplete, Badge, Box, Chip, InputAdornment, Tab, Tabs, TextField, Typography } from '@mui/material';
+import { Search as SearchIcon } from '@mui/icons-material';
+import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
-import { PermissionGuard } from '../components/PermissionGuard';
+import { checkPermission } from '../components/PermissionGuard';
 import { KmsLayout } from '../components/InternalKms/KmsLayout';
+import { KmsPromotions } from '../components/InternalKms/KmsPromotions';
+import { api } from '../api/client';
+import { KIND_LABEL, type KmsArticleShort, type KmsCounts, type KmsZone } from '../types/kms';
+
+type TabKey = KmsZone | 'requests';
 
 export function InternalKmsPage() {
-    const { settings } = useSettings();
-    const location = useLocation();
-    // links copied from the sidebar carry ?zone=general&open=<id>
-    const [activeZone, setActiveZone] = useState<'personal' | 'general'>(
-        () => (new URLSearchParams(location.search).get('zone') === 'general' ? 'general' : 'personal'));
+    const { user } = useAuth();
+    const { isModuleEnabled } = useSettings();
+    const [params, setParams] = useSearchParams();
+    const [counts, setCounts] = useState<KmsCounts | null>(null);
+    const canGeneral = checkPermission(user, 'kms.general', 'read');
+    const canApprove = checkPermission(user, 'kms.approve', 'write');
+    const loadCounts = useCallback(() => { api.getKmsCounts().then(setCounts).catch(() => undefined); }, []);
+    useEffect(() => { loadCounts(); }, [loadCounts]);
+    // «חיפוש בכל המאגר»: my personal articles and the general zone together (backend /kms/search?zone=all)
+    const [q, setQ] = useState('');
+    const [found, setFound] = useState<KmsArticleShort[]>([]);
+    useEffect(() => {
+        if (q.trim().length < 2) return;
+        const t = window.setTimeout(() => { api.searchKmsArticles('all', q.trim()).then(setFound).catch(() => setFound([])); }, 300);
+        return () => window.clearTimeout(t);
+    }, [q]);
 
-    // Check if module is globally enabled
-    if (!settings?.internal_kms) {
-        return (
-            <Box display="flex" justifyContent="center" alignItems="center" height="50vh">
-                <Typography variant="h5" color="textSecondary">המודול מנותק</Typography>
-            </Box>
-        );
+    if (!isModuleEnabled('internal_kms')) {
+        return <Box sx={{ p: { xs: 1.5, md: 3 } }}><Typography variant="h6" color="text.secondary">המודול כבוי</Typography></Box>;
     }
-
-    const handleZoneChange = (event: React.SyntheticEvent, newValue: 'personal' | 'general') => {
-        setActiveZone(newValue);
-    };
+    const wanted: TabKey = params.get('requests') ? 'requests' : params.get('zone') === 'general' ? 'general' : 'personal';
+    const tab: TabKey = (wanted === 'general' && !canGeneral) || (wanted === 'requests' && !canApprove) ? 'personal' : wanted;
+    const go = (t: TabKey) => setParams(t === 'requests' ? { requests: '1' } : t === 'general' ? { zone: 'general' } : {});
+    const open = (id: string, zone: KmsZone) => setParams({ ...(zone === 'general' ? { zone: 'general' } : {}), open: id });
 
     return (
-        <Box sx={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 120px)' }}>
-            <Box sx={{ borderBottom: 1, borderColor: 'divider', mb: 2, display: 'flex', alignItems: 'center', gap: 2 }}>
-                <Typography variant="h5" sx={{ fontWeight: 'bold', mr: 2 }}>בסיס ידע פנימי</Typography>
-                <Tabs value={activeZone} onChange={handleZoneChange}>
-                    <Tab label="אישי" value="personal" />
-                    <PermissionGuard module="kms.general">
-                        <Tab label="כללי" value="general" />
-                    </PermissionGuard>
+        <Box sx={{ p: { xs: 1.5, md: 3 }, display: 'flex', flexDirection: 'column', height: { md: 'calc(100vh - 72px)' }, minHeight: 0 }} data-testid="kms-page">
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap', mb: 2 }}>
+                <Box sx={{ flex: 1, minWidth: 220 }}>
+                    <Typography variant="h4" fontWeight={700}>מאגר מידע פנימי</Typography>
+                    <Typography variant="body2" color="text.secondary">«אישי» — הידע שלך: הוראות, סקריפטים וקוד. «כללי» — הידע של כל הארגון.</Typography>
+                </Box>
+                <Autocomplete<KmsArticleShort, false, false, false> sx={{ width: { xs: '100%', sm: 300 } }} size="small" options={q.trim().length < 2 ? [] : found}
+                    filterOptions={x => x} getOptionLabel={o => o.title} inputValue={q} onInputChange={(_, v) => setQ(v)} value={null}
+                    noOptionsText={q.trim().length < 2 ? 'לפחות 2 תווים' : 'לא נמצא'}
+                    onChange={(_, o) => { if (o) { open(o.id, o.zone); setQ(''); } }}
+                    renderOption={(props, o) => <li {...props} key={o.id}><Box sx={{ display: 'flex', gap: 1, alignItems: 'center', width: '100%' }}>
+                        <Typography variant="body2" sx={{ flex: 1 }}>{o.title}</Typography>
+                        <Chip size="small" variant="outlined" label={KIND_LABEL[o.kind]} />
+                        <Chip size="small" color={o.zone === 'general' ? 'primary' : 'default'} label={o.zone === 'general' ? 'כללי' : 'אישי'} />
+                    </Box></li>}
+                    renderInput={p => <TextField {...p} placeholder="חיפוש בכל המאגר…" inputProps={{ ...p.inputProps, 'data-testid': 'kms-search-all' }}
+                        InputProps={{ ...p.InputProps, startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }} />} />
+                <Tabs value={tab} onChange={(_, v) => go(v)} variant="scrollable" allowScrollButtonsMobile>
+                    <Tab value="personal" label="אישי" data-testid="kms-tab-personal" />
+                    {canGeneral && <Tab value="general" data-testid="kms-tab-general"
+                        label={<Badge color="warning" badgeContent={counts?.to_confirm || 0} sx={{ '& .MuiBadge-badge': { insetInlineEnd: -12 } }}>כללי</Badge>} />}
+                    {canApprove && <Tab value="requests" data-testid="kms-tab-requests"
+                        label={<Badge color="error" badgeContent={counts?.to_approve || 0} sx={{ '& .MuiBadge-badge': { insetInlineEnd: -12 } }}>בקשות לאישור</Badge>} />}
                 </Tabs>
             </Box>
-
-            {/* Check if trying to view general without permission, fallback to personal */}
-            {activeZone === 'general' ? (
-                <PermissionGuard module="kms.general" fallback={
-                    <Box p={3}><Typography color="error">אין לך הרשאה לאזור הכללי.</Typography></Box>
-                }>
-                    <KmsLayout zone={activeZone} />
-                </PermissionGuard>
-            ) : (
-                <KmsLayout zone={activeZone} />
-            )}
+            {tab === 'requests'
+                ? <Box sx={{ overflowY: 'auto' }}><KmsPromotions onDecided={loadCounts} onOpen={open} /></Box>
+                : <KmsLayout key={tab} zone={tab} onCountsChanged={loadCounts} onOpen={open} />}
         </Box>
     );
 }

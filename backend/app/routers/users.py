@@ -401,6 +401,10 @@ async def delete_user(
     if is_superuser(user) and user.is_active and await _active_superusers(db) <= 1:
         _forbid("לא ניתן למחוק את ה-Creator הפעיל האחרון")
     before = _snapshot(user)
+    # «מאגר מידע פנימי»: the personal articles go with the user (FK cascade) — their files are removed here
+    from app.models.kms_article import KmsArticle
+    from app.routers.internal_kms import remove_attachment_files
+    await remove_attachment_files(db, (await db.execute(select(KmsArticle.id).where(KmsArticle.owner_id == user.id))).scalars().all())
     await db.delete(user)
     await db.commit()
     await log_audit_event(

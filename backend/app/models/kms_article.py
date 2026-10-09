@@ -25,6 +25,13 @@ class KmsArticle(Base):
     # Compliance: mandatory read confirmation
     requires_read_confirmation = Column(Boolean, default=False)
 
+    # What it is (docs/INTERNAL_KMS.md): article | howto | script | code; language of a script / code snippet
+    kind = Column(String(20), nullable=False, default="article", server_default="article")
+    language = Column(String(30), nullable=True)
+    # the personal article a general one was approved from, or the general one a personal copy was made from
+    origin_article_id = Column(UUID(as_uuid=True), nullable=True)
+    updated_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+
     # Audit
     created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
@@ -40,6 +47,7 @@ class KmsArticle(Base):
     folder = relationship("KmsFolder", back_populates="articles")
     owner = relationship("User", foreign_keys=[owner_id])
     creator = relationship("User", foreign_keys=[created_by])
+    editor = relationship("User", foreign_keys=[updated_by])
     versions = relationship("KmsArticleVersion", back_populates="article", cascade="all, delete-orphan")
     attachments = relationship("KmsAttachment", back_populates="article", cascade="all, delete-orphan")
     read_confirmations = relationship("KmsReadConfirmation", back_populates="article", cascade="all, delete-orphan")

@@ -31,6 +31,7 @@ export const Header = () => {
     const navItems = [
         { to: '/new-ticket', label: 'פתיחת קריאה', active: path === '/new-ticket', show: isModuleEnabled('open_ticket') && checkPermission(user, 'tickets.submit', 'read') },
         { to: '/admin', label: 'ניהול', active: path.startsWith('/admin') || path.startsWith('/companies'), show: !!user && checkAnyPermission(user, MANAGEMENT_KEYS, 'read') },
+        { to: '/internal-kms', label: 'מאגר מידע פנימי', active: path.startsWith('/internal-kms'), show: !!user && isModuleEnabled('internal_kms') },
         { to: '/portfolio', label: 'תיק לקוח', active: path.startsWith('/portfolio'), show: !!user && isModuleEnabled('portfolio') && hasPortfolioRead },
         { to: '/users', label: 'משתמשים', active: path === '/users', show: !!user && checkAnyPermission(user, ['users', 'users.groups', 'users.audit'], 'read') },
         { to: '/domains', label: 'מעקב דומיינים', active: path.startsWith('/domains'), show: !!user && isModuleEnabled('domain_tracking') && checkPermission(user, 'domains', 'read') },
@@ -161,11 +162,6 @@ export const Header = () => {
                             open={Boolean(anchorEl)}
                             onClose={handleClose}
                         >
-                            {isModuleEnabled('internal_kms') && (
-                                <MenuItem onClick={handleClose} component={Link} to="/internal-kms">
-                                    מאגר ידע (KMS)
-                                </MenuItem>
-                            )}
                             {user?.is_superuser && (
                                 <MenuItem onClick={handleClose} component={Link} to="/feedback">דיווחים והצעות</MenuItem>
                             )}

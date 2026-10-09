@@ -1,85 +1,45 @@
-import React, { useState, useEffect } from 'react';
-import { Dialog, DialogTitle, DialogContent, DialogActions, Button, List, ListItem, ListItemText, IconButton, Typography, Box } from '@mui/material';
-import RestoreFromTrashIcon from '@mui/icons-material/RestoreFromTrash';
-import DeleteForeverIcon from '@mui/icons-material/DeleteForever';
-import { api } from '../../../api/client';
+/** The trash of a zone of «מאגר מידע פנימי»: deleted articles stay 30 days (tasks/kms_tasks.py), restore or delete for good. */
+import React, { useCallback, useEffect, useState } from 'react';
+import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, List, ListItem, ListItemText, Tooltip, Typography } from '@mui/material';
+import { DeleteForever as DeleteForeverIcon, RestoreFromTrash as RestoreIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
+import { api } from '../../../api/client';
+import { KIND_LABEL, type KmsArticleShort, type KmsZone } from '../../../types/kms';
+import { apiErrorText } from '../../../utils/passwords';
 
-interface Props {
-    open: boolean;
-    onClose: () => void;
-}
+const DAYS = 30;
+const left = (deleted?: string | null) => (deleted ? Math.max(0, DAYS - Math.floor((Date.now() - new Date(deleted).getTime()) / 86400000)) : DAYS);
 
-export function KmsTrashDialog({ open, onClose }: Props) {
-    const [trashItems, setTrashItems] = useState<any[]>([]);
+export function KmsTrashDialog({ open, zone, onClose }: { open: boolean; zone: KmsZone; onClose: (changed: boolean) => void }) {
+    const [items, setItems] = useState<KmsArticleShort[]>([]);
+    const [changed, setChanged] = useState(false);
     const { enqueueSnackbar } = useSnackbar();
-
-    useEffect(() => {
-        if (open) {
-            fetchTrash();
-        }
-    }, [open]);
-
-    const fetchTrash = async () => {
-        try {
-            const data = await api.getKmsTrash();
-            setTrashItems(data);
-        } catch (e) {
-            enqueueSnackbar('שגיאה בטעינת סל המחזור', { variant: 'error' });
-        }
+    const load = useCallback(() => api.getKmsTrash(zone).then(setItems).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה בטעינת סל המחזור'), { variant: 'error' })), [zone, enqueueSnackbar]);
+    useEffect(() => { if (open) load(); }, [open, load]);
+    const act = async (fn: () => Promise<unknown>, msg: string) => {
+        try { await fn(); enqueueSnackbar(msg, { variant: 'success' }); setChanged(true); load(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
     };
-
-    const handleRestore = async (id: string) => {
-        try {
-            await api.restoreKmsTrash(id);
-            enqueueSnackbar('המאמר שוחזר', { variant: 'success' });
-            fetchTrash();
-        } catch (e) {
-            enqueueSnackbar('שגיאה בשחזור', { variant: 'error' });
-        }
-    };
-
-    const handleHardDelete = async (id: string) => {
-        if (!window.confirm('מחיקה זו היא לצמיתות ולא ניתנת לביטול. להמשיך?')) return;
-        try {
-            await api.deleteKmsTrash(id);
-            enqueueSnackbar('המאמר נמחק לצמיתות', { variant: 'success' });
-            fetchTrash();
-        } catch (e) {
-            enqueueSnackbar('שגיאה במחיקה', { variant: 'error' });
-        }
-    };
-
     return (
-        <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
-            <DialogTitle>סל מחזור (אזור כללי)</DialogTitle>
+        <Dialog open={open} onClose={() => { onClose(changed); setChanged(false); }} maxWidth="sm" fullWidth data-testid="kms-trash">
+            <DialogTitle>סל המחזור — {zone === 'personal' ? 'האזור האישי שלי' : 'האזור הכללי'}</DialogTitle>
             <DialogContent dividers>
-                {trashItems.length === 0 ? (
-                    <Typography color="textSecondary" align="center">סל המחזור ריק</Typography>
-                ) : (
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>מאמרים שנמחקו נשמרים כאן {DAYS} ימים ואז נמחקים לצמיתות.</Typography>
+                {!items.length ? <Typography color="text.secondary" align="center" sx={{ py: 3 }}>סל המחזור ריק</Typography> : (
                     <List>
-                        {trashItems.map(item => (
-                            <ListItem key={item.id} divider>
-                                <ListItemText 
-                                    primary={item.title} 
-                                    secondary={`נמחק ב-${new Date(item.deleted_at || new Date()).toLocaleString('he-IL')}`} 
-                                />
-                                <Box>
-                                    <IconButton title="שחזר" onClick={() => handleRestore(item.id)} color="primary">
-                                        <RestoreFromTrashIcon />
-                                    </IconButton>
-                                    <IconButton title="מחק לצמיתות" onClick={() => handleHardDelete(item.id)} color="error">
-                                        <DeleteForeverIcon />
-                                    </IconButton>
-                                </Box>
+                        {items.map(it => (
+                            <ListItem key={it.id} divider secondaryAction={<Box>
+                                <Tooltip title="שחזור"><IconButton color="primary" onClick={() => act(() => api.restoreKmsTrash(it.id), 'המאמר שוחזר')} aria-label="שחזור"><RestoreIcon /></IconButton></Tooltip>
+                                <Tooltip title="מחיקה לצמיתות"><IconButton color="error" aria-label="מחיקה לצמיתות"
+                                    onClick={() => window.confirm(`למחוק לצמיתות את «${it.title}»? אי אפשר לבטל.`) && act(() => api.deleteKmsTrash(it.id), 'נמחק לצמיתות')}><DeleteForeverIcon /></IconButton></Tooltip>
+                            </Box>}>
+                                <ListItemText primary={`${it.title} · ${KIND_LABEL[it.kind] || ''}`}
+                                    secondary={`נמחק ${it.deleted_at ? new Date(it.deleted_at).toLocaleString('he-IL') : ''} · יימחק לצמיתות בעוד ${left(it.deleted_at)} ימים`} />
                             </ListItem>
                         ))}
                     </List>
                 )}
             </DialogContent>
-            <DialogActions>
-                <Button onClick={onClose}>סגור</Button>
-            </DialogActions>
+            <DialogActions><Button onClick={() => { onClose(changed); setChanged(false); }}>סגירה</Button></DialogActions>
         </Dialog>
     );
 }

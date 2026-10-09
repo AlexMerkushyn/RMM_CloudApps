@@ -1,180 +1,155 @@
-import React, { useState, useEffect } from 'react';
-import { Box, Button, TextField, Typography, FormControlLabel, Checkbox, Chip, Stack } from '@mui/material';
-import { api } from '../../../api/client';
+/**
+ * Editor of an article in «מאגר מידע פנימי» (docs/INTERNAL_KMS.md): kind (article / how-to / script / code — a script or
+ * code starts as a code block in its language), folder, tags, change note, and in the general zone the read confirmation
+ * (who must confirm, «ask everyone again»). Unsaved changes are protected (leaving the page / «ביטול» ask first).
+ */
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+    Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, FormControlLabel, MenuItem, Paper, TextField, ToggleButton,
+    ToggleButtonGroup, Typography,
+} from '@mui/material';
 import { useSnackbar } from 'notistack';
-import { KmsReadConfirmSelect } from './KmsReadConfirmSelect';
-import { PermissionGuard } from '../../PermissionGuard';
+import { api } from '../../../api/client';
+import { KIND_LABEL, type KmsFolder, type KmsKind, type KmsZone } from '../../../types/kms';
 import { RichTextEditor } from '../../RichTextEditor/RichTextEditor';
 import { normalizeNbsp } from '../../../utils/articleHtml';
+import { apiErrorText } from '../../../utils/passwords';
+import { KmsReadConfirmSelect } from './KmsReadConfirmSelect';
+import { KIND_ICON } from '../kindIcons';
+
+const LANGUAGES = ['powershell', 'bash', 'cmd', 'python', 'sql', 'javascript', 'json', 'yaml', 'xml', 'html', 'css', 'php', 'csharp', 'vbscript', 'text'];
+const codeTemplate = (lang: string) => `<pre><code class="language-${lang || 'text'}"></code></pre><p></p>`;
 
 interface Props {
-    zone: 'personal' | 'general';
+    zone: KmsZone;
     articleId: string | null;
     folderId: string | null;
-    /** the saved article (a new one gets selected in the tree) */
+    folders: KmsFolder[];
     onSave: (article?: { id: string }) => void;
     onCancel: () => void;
 }
 
-export function KmsArticleEditor({ zone, articleId, folderId, onSave, onCancel }: Props) {
+export function KmsArticleEditor({ zone, articleId, folderId, folders, onSave, onCancel }: Props) {
+    const { enqueueSnackbar } = useSnackbar();
+    const [loading, setLoading] = useState(!!articleId);
+    const [saving, setSaving] = useState(false);
     const [title, setTitle] = useState('');
     const [content, setContent] = useState('');
     const [tags, setTags] = useState<string[]>([]);
-    const [tagInput, setTagInput] = useState('');
-    const [requiresReadConf, setRequiresReadConf] = useState(false);
+    const [kind, setKind] = useState<KmsKind>('article');
+    const [language, setLanguage] = useState('');
+    const [folder, setFolder] = useState<string | null>(folderId);
+    const [requires, setRequires] = useState(false);
     const [assignees, setAssignees] = useState<string[]>([]);
-    const [changeSummary, setChangeSummary] = useState('');
-    // The editor is uncontrolled: remount it once the article has been loaded
-    const [loadedVersion, setLoadedVersion] = useState(0);
-    // An edited article stays in its own folder (the layout's selected folder is only for new articles)
-    const [articleFolderId, setArticleFolderId] = useState<string | null>(null);
-    
-    const { enqueueSnackbar } = useSnackbar();
+    const [hadConfirmations, setHadConfirmations] = useState(false);
+    const [reconfirm, setReconfirm] = useState(false);
+    const [summary, setSummary] = useState('');
+    const [editorKey, setEditorKey] = useState(0);         // the editor is uncontrolled: remount after loading / a template
+    const [dirty, setDirty] = useState(false);
 
     useEffect(() => {
-        if (articleId) {
-            fetchArticle();
-        }
-    }, [articleId]);
+        if (!articleId) return;
+        (async () => {
+            try {
+                const a = await api.getKmsArticle(articleId);
+                setTitle(a.title); setContent(a.content || ''); setTags(a.tags || []); setKind(a.kind || 'article'); setLanguage(a.language || '');
+                setFolder(a.folder_id ?? null); setRequires(!!a.requires_read_confirmation);
+                if (zone === 'general' && a.requires_read_confirmation) {
+                    const c = await api.getKmsConfirmations(articleId);
+                    setAssignees(c.map(x => x.user_id)); setHadConfirmations(c.some(x => x.confirmed_at));
+                }
+                setEditorKey(k => k + 1);
+            } catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה בטעינת המאמר'), { variant: 'error' }); }
+            finally { setLoading(false); }
+        })();
+    }, [articleId, zone, enqueueSnackbar]);
 
-    const fetchArticle = async () => {
-        try {
-            const data = await api.getKmsArticle(articleId!);
-            setTitle(data.title);
-            setArticleFolderId(data.folder_id ?? null);
-            setContent(data.content || '');
-            setLoadedVersion(v => v + 1);
-            setTags(data.tags || []);
-            setRequiresReadConf(data.requires_read_confirmation);
-            
-            if (zone === 'general' && data.requires_read_confirmation) {
-                const confs = await api.getKmsConfirmations(articleId!);
-                setAssignees(confs.map((c: any) => c.user_id));
-            }
-        } catch (e) {
-            enqueueSnackbar('שגיאה בטעינת מאמר', { variant: 'error' });
+    useEffect(() => {          // leaving the page with unsaved changes asks first
+        if (!dirty) return;
+        const h = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+        window.addEventListener('beforeunload', h);
+        return () => window.removeEventListener('beforeunload', h);
+    }, [dirty]);
+
+    const touch = <T,>(set: (v: T) => void) => (v: T) => { set(v); setDirty(true); };
+    const chooseKind = (k: KmsKind | null) => {
+        if (!k) return;
+        setKind(k); setDirty(true);
+        const empty = !content.replace(/<[^>]+>/g, '').trim();
+        if ((k === 'script' || k === 'code') && empty) {
+            const lang = language || (k === 'script' ? 'powershell' : 'text');
+            setLanguage(lang); setContent(codeTemplate(lang)); setEditorKey(n => n + 1);
         }
     };
+    const folderPaths = useMemo(() => {
+        const by = new Map(folders.map(f => [f.id, f]));
+        const path = (f: KmsFolder): string => (f.parent_id && by.get(f.parent_id) ? `${path(by.get(f.parent_id)!)} / ` : '') + f.name;
+        return folders.map(f => ({ id: f.id, label: path(f) })).sort((a, b) => a.label.localeCompare(b.label, 'he'));
+    }, [folders]);
 
-    const handleAddTag = (e: React.KeyboardEvent) => {
-        if (e.key === 'Enter' && tagInput.trim() !== '') {
-            e.preventDefault();
-            if (!tags.includes(tagInput.trim())) {
-                setTags([...tags, tagInput.trim()]);
-            }
-            setTagInput('');
-        }
-    };
-
-    const handleRemoveTag = (tagToRemove: string) => {
-        setTags(tags.filter(t => t !== tagToRemove));
-    };
-
-    const handleSave = async () => {
-        if (!title.trim()) {
-            enqueueSnackbar('חובה להזין כותרת', { variant: 'warning' });
-            return;
-        }
-
-        const payload = {
-            title,
-            content: normalizeNbsp(content),
-            tags,
-            folder_id: articleId ? articleFolderId : folderId,
-            requires_read_confirmation: requiresReadConf,
-            assignees: requiresReadConf ? assignees : [],
-            zone,
-            change_summary: changeSummary
+    const save = async () => {
+        if (!title.trim()) { enqueueSnackbar('חובה להזין כותרת', { variant: 'warning' }); return; }
+        setSaving(true);
+        const body = {
+            title: title.trim(), content: normalizeNbsp(content), tags, folder_id: folder, kind,
+            language: (kind === 'script' || kind === 'code') ? (language || null) : null,
+            ...(zone === 'general' ? { requires_read_confirmation: requires, assignees: requires ? assignees : [], reconfirm: requires && reconfirm } : {}),
         };
-
         try {
-            let saved;
-            if (articleId) {
-                saved = await api.updateKmsArticle(articleId, payload);
-                enqueueSnackbar('המאמר עודכן', { variant: 'success' });
-            } else {
-                saved = await api.createKmsArticle(payload);
-                enqueueSnackbar('המאמר נוצר', { variant: 'success' });
-            }
+            const saved = articleId
+                ? await api.updateKmsArticle(articleId, { ...body, change_summary: summary.trim() || undefined })
+                : await api.createKmsArticle({ ...body, zone });
+            enqueueSnackbar(articleId ? 'המאמר עודכן' : 'המאמר נוצר', { variant: 'success' });
+            setDirty(false);
             onSave(saved);
-        } catch (e) {
-            enqueueSnackbar('שגיאה בשמירת מאמר', { variant: 'error' });
-        }
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+        finally { setSaving(false); }
     };
+    const cancel = () => { if (!dirty || window.confirm('לבטל את השינויים שלא נשמרו?')) onCancel(); };
 
+    if (loading) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
     return (
-        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 3, height: '100%' }}>
-            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <Typography variant="h5">{articleId ? 'עריכת מאמר' : 'מאמר חדש'}</Typography>
-                <Box>
-                    <Button onClick={onCancel} sx={{ mr: 1 }}>ביטול</Button>
-                    <Button variant="contained" onClick={handleSave}>שמור</Button>
-                </Box>
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2.5 }} data-testid="kms-editor">
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                <Typography variant="h5" fontWeight={700} sx={{ flex: 1 }}>{articleId ? 'עריכה' : 'חדש'} — {zone === 'personal' ? 'אזור אישי' : 'אזור כללי'}</Typography>
+                <Button onClick={cancel} disabled={saving}>ביטול</Button>
+                <Button variant="contained" onClick={save} disabled={saving} startIcon={saving ? <CircularProgress size={14} color="inherit" /> : undefined} data-testid="kms-save">שמירה</Button>
             </Box>
-
-            <TextField 
-                label="כותרת המאמר" 
-                value={title} 
-                onChange={(e) => setTitle(e.target.value)} 
-                fullWidth 
-                required
-            />
-
-            {articleId && zone === 'general' && (
-                <TextField
-                    label="תקציר שינויים (נשמר בהיסטוריית גרסאות)"
-                    value={changeSummary}
-                    onChange={(e) => setChangeSummary(e.target.value)}
-                    size="small"
-                    fullWidth
-                    placeholder="לדוגמה: תוקן באג בהוראות..."
-                />
+            <ToggleButtonGroup exclusive size="small" value={kind} onChange={(_, v) => chooseKind(v)} aria-label="סוג">
+                {(Object.keys(KIND_LABEL) as KmsKind[]).map(k => <ToggleButton key={k} value={k} sx={{ gap: 0.75, px: 1.5 }} data-testid={`kms-kind-${k}`}>{KIND_ICON[k]}{KIND_LABEL[k]}</ToggleButton>)}
+            </ToggleButtonGroup>
+            <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: (kind === 'script' || kind === 'code') ? '2fr 1fr 1fr' : '2fr 1fr' } }}>
+                <TextField label="כותרת" value={title} onChange={e => touch(setTitle)(e.target.value)} required autoFocus={!articleId} inputProps={{ 'data-testid': 'kms-title' }} />
+                {(kind === 'script' || kind === 'code') && (
+                    <Autocomplete freeSolo options={LANGUAGES} value={language} onInputChange={(_, v) => touch(setLanguage)(v)}
+                        renderInput={p => <TextField {...p} label="שפה" helperText="להדגשה ולתבנית" />} />
+                )}
+                <TextField select label="תיקייה" value={folder ?? ''} onChange={e => touch(setFolder)(e.target.value || null)}>
+                    <MenuItem value="">ללא תיקייה (ברמה העליונה)</MenuItem>
+                    {folderPaths.map(f => <MenuItem key={f.id} value={f.id}>{f.label}</MenuItem>)}
+                </TextField>
+            </Box>
+            {(kind === 'script' || kind === 'code') && (
+                <Alert severity="info" sx={{ py: 0 }}>הקוד נכתב בתוך בלוק הקוד (כפתור &lt;/&gt; בסרגל). בתצוגה יש לו כפתור העתקה. מתחת אפשר להוסיף הסבר — מתי ואיך להשתמש.</Alert>
             )}
-
-            <RichTextEditor
-                key={`${articleId || 'new'}-${loadedVersion}`}
-                value={content}
-                onChange={setContent}
-                uploadImage={async file => (await api.uploadFile(file)).url}
-                onError={msg => enqueueSnackbar(msg, { variant: 'error' })}
-                minHeight={320}
-            />
-
-            <Box>
-                <TextField
-                    label="הוסף תגית (לחץ אנטר)"
-                    size="small"
-                    value={tagInput}
-                    onChange={(e) => setTagInput(e.target.value)}
-                    onKeyDown={handleAddTag}
-                    sx={{ width: 250, mb: 1 }}
-                />
-                <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-                    {tags.map(tag => (
-                        <Chip key={tag} label={tag} onDelete={() => handleRemoveTag(tag)} />
-                    ))}
-                </Stack>
-            </Box>
-
+            <RichTextEditor key={`${articleId || 'new'}-${editorKey}`} value={content} onChange={v => { setContent(v); setDirty(true); }}
+                uploadImage={async file => (await api.uploadFile(file)).url} onError={msg => enqueueSnackbar(msg, { variant: 'error' })} minHeight={320} />
+            <Autocomplete multiple freeSolo options={[] as string[]} value={tags} onChange={(_, v) => touch(setTags)(Array.from(new Set(v.map(x => x.trim()).filter(Boolean))))}
+                renderTags={(v, getTagProps) => v.map((t, i) => <Chip size="small" label={t} {...getTagProps({ index: i })} key={t} />)}
+                renderInput={p => <TextField {...p} label="תגיות" placeholder="Enter להוספה — למשל: Exchange, VPN, הדפסה" />} />
+            {articleId && (
+                <TextField size="small" label="מה השתנה (יופיע בהיסטוריית הגרסאות)" value={summary} onChange={e => setSummary(e.target.value)} placeholder="למשל: עודכנו הוראות ההתקנה" />
+            )}
             {zone === 'general' && (
-                <PermissionGuard module="kms.general">
-                    <Box sx={{ p: 2, bgcolor: 'background.default', borderRadius: 1 }}>
-                        <FormControlLabel
-                            control={
-                                <Checkbox 
-                                    checked={requiresReadConf} 
-                                    onChange={(e) => setRequiresReadConf(e.target.checked)} 
-                                />
-                            }
-                            label="דורש אישור קריאה (קומפליינס)"
-                        />
-                        {requiresReadConf && (
-                            <Box sx={{ mt: 2 }}>
-                                <KmsReadConfirmSelect value={assignees} onChange={setAssignees} />
-                            </Box>
-                        )}
-                    </Box>
-                </PermissionGuard>
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+                    <FormControlLabel control={<Checkbox checked={requires} onChange={e => touch(setRequires)(e.target.checked)} />}
+                        label={<Box><Typography fontWeight={600}>דורש אישור קריאה</Typography><Typography variant="caption" color="text.secondary">המשתמשים שנבחרו יראו אותו ב«לקריאה» ויאשרו «קראתי והבנתי»</Typography></Box>} />
+                    {requires && <Box sx={{ mt: 1.5, display: 'grid', gap: 1 }}>
+                        <KmsReadConfirmSelect value={assignees} onChange={v => { setAssignees(v); setDirty(true); }} />
+                        {hadConfirmations && <FormControlLabel control={<Checkbox checked={reconfirm} onChange={e => setReconfirm(e.target.checked)} />}
+                            label="השינוי מהותי — לבקש מכולם לאשר שוב (מי שכבר אישר יתבקש שוב)" />}
+                    </Box>}
+                </Paper>
             )}
         </Box>
     );

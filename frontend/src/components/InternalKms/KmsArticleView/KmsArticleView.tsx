@@ -1,170 +1,163 @@
-import React, { useState, useEffect } from 'react';
-import { Box, Typography, Button, Divider, Chip, IconButton, Drawer, List, ListItem, ListItemText, Alert } from '@mui/material';
-import EditIcon from '@mui/icons-material/Edit';
-import DeleteIcon from '@mui/icons-material/Delete';
-import HistoryIcon from '@mui/icons-material/History';
-import { api } from '../../../api/client';
+/**
+ * One article of «מאגר מידע פנימי» (docs/INTERNAL_KMS.md): kind, who wrote / edited it, favorite, «קראתי והבנתי»,
+ * the text (code blocks have a copy button), files, history with a preview of every version, and by zone:
+ * personal — «הצעה לאזור הכללי» and the state of the request; general — «העתקה לאזור האישי» and, for editors,
+ * who confirmed reading. Actions follow `can_edit` from the backend.
+ */
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+    Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton, LinearProgress,
+    List, ListItemButton, ListItemText, Paper, Tooltip, Typography,
+} from '@mui/material';
+import {
+    ContentCopy as CopyIcon, Delete as DeleteIcon, Edit as EditIcon, History as HistoryIcon, Send as SendIcon, Star as StarIcon,
+    StarBorder as StarOffIcon,
+} from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
+import { api } from '../../../api/client';
+import { KIND_LABEL, type KmsArticle, type KmsConfirmation, type KmsVersion, type KmsVersionItem } from '../../../types/kms';
 import { SmartArticleRenderer } from '../../SmartArticleRenderer';
-import { PermissionGuard } from '../../PermissionGuard';
+import { apiErrorText } from '../../../utils/passwords';
+import { KIND_COLOR, KIND_ICON } from '../kindIcons';
 import { KmsAttachmentsList } from './KmsAttachmentsList';
+import { KmsPromoteDialog } from './KmsPromoteDialog';
+
+const when = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '');
 
 interface Props {
     articleId: string;
-    zone: 'personal' | 'general';
-    onEdit: () => void;
-    onDelete: () => void;
+    readOnly?: boolean;                      // an approver looking at a personal article that waits for a decision
+    onEdit?: () => void;
+    onDelete?: (a: KmsArticle) => void;
+    onOpen?: (id: string, zone: 'personal' | 'general') => void;
+    onChanged?: () => void;
 }
 
-export function KmsArticleView({ articleId, zone, onEdit, onDelete }: Props) {
-    const [article, setArticle] = useState<any>(null);
-    const [historyOpen, setHistoryOpen] = useState(false);
-    const [versions, setVersions] = useState<any[]>([]);
-    const [myStatus, setMyStatus] = useState<any>(null);
+export function KmsArticleView({ articleId, readOnly, onEdit, onDelete, onOpen, onChanged }: Props) {
     const { enqueueSnackbar } = useSnackbar();
+    const [a, setA] = useState<KmsArticle | null>(null);
+    const [err, setErr] = useState('');
+    const [needsConfirm, setNeedsConfirm] = useState(false);
+    const [versions, setVersions] = useState<KmsVersionItem[] | null>(null);
+    const [preview, setPreview] = useState<KmsVersion | null>(null);
+    const [confirmations, setConfirmations] = useState<KmsConfirmation[] | null>(null);
+    const [promote, setPromote] = useState(false);
 
-    useEffect(() => {
-        fetchArticle();
-        if (zone === 'general') {
-            checkComplianceStatus();
+    const load = useCallback(() => api.getKmsArticle(articleId).then(art => {
+        setA(art); setErr('');
+        if (art.zone === 'general') {
+            api.getKmsMyStatus(articleId).then(s => setNeedsConfirm(s.needs_confirmation)).catch(() => undefined);
+            if (art.can_edit && art.requires_read_confirmation) api.getKmsConfirmations(articleId).then(setConfirmations).catch(() => undefined);
+            else setConfirmations(null);
         }
-    }, [articleId]);
+    }).catch(e => setErr(apiErrorText(e, 'המאמר לא נמצא'))), [articleId]);
+    useEffect(() => { load(); }, [load]);
 
-    const fetchArticle = async () => {
-        try {
-            const data = await api.getKmsArticle(articleId);
-            setArticle(data);
-        } catch (e) {
-            enqueueSnackbar('שגיאה בטעינת מאמר', { variant: 'error' });
-        }
+    const act = async (fn: () => Promise<unknown>, ok: string, after?: () => void) => {
+        try { await fn(); enqueueSnackbar(ok, { variant: 'success' }); after?.(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
     };
+    const openHistory = () => api.getKmsArticleVersions(articleId).then(setVersions).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה בטעינת ההיסטוריה'), { variant: 'error' }));
 
-    const checkComplianceStatus = async () => {
-        try {
-            const data = await api.getKmsMyStatus(articleId);
-            setMyStatus(data);
-        } catch (e) {
-            // Ignore if no compliance setup
-        }
-    };
-
-    const fetchVersions = async () => {
-        try {
-            const data = await api.getKmsArticleVersions(articleId);
-            setVersions(data);
-            setHistoryOpen(true);
-        } catch (e) {
-            enqueueSnackbar('שגיאה בטעינת היסטוריה', { variant: 'error' });
-        }
-    };
-
-    const handleRestoreVersion = async (versionId: string) => {
-        if (!window.confirm('האם אתה בטוח שברצונך לשחזר גרסה זו? המצב הנוכחי יישמר כגרסה חדשה בהיסטוריה.')) return;
-        try {
-            await api.restoreKmsArticleVersion(articleId, versionId);
-            enqueueSnackbar('המאמר שוחזר', { variant: 'success' });
-            setHistoryOpen(false);
-            fetchArticle();
-        } catch (e) {
-            enqueueSnackbar('שגיאה בשחזור גרסה', { variant: 'error' });
-        }
-    };
-
-    const handleDelete = async () => {
-        if (!window.confirm('האם למחוק את המאמר?')) return;
-        try {
-            await api.deleteKmsArticle(articleId);
-            enqueueSnackbar('המאמר נמחק', { variant: 'success' });
-            onDelete();
-        } catch (e) {
-            enqueueSnackbar('שגיאה במחיקת מאמר', { variant: 'error' });
-        }
-    };
-
-    const handleConfirmRead = async () => {
-        try {
-            await api.confirmKmsRead(articleId);
-            enqueueSnackbar('קריאתך אושרה, תודה', { variant: 'success' });
-            setMyStatus({ needs_confirmation: false });
-        } catch (e) {
-            enqueueSnackbar('שגיאה באישור הקריאה', { variant: 'error' });
-        }
-    };
-
-    if (!article) return <Box>טוען...</Box>;
+    if (err) return <Alert severity="warning">{err}</Alert>;
+    if (!a) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
+    const edit = a.can_edit && !readOnly;
+    const p = a.promotion;
+    const confirmed = confirmations?.filter(c => c.confirmed_at).length ?? 0;
 
     return (
-        <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 2 }}>
-            <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-                <Box>
-                    <Typography variant="h4" fontWeight="bold" gutterBottom>{article.title}</Typography>
-                    <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 2 }}>
-                        {article.tags?.map((t: string) => <Chip key={t} label={t} size="small" />)}
+        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }} data-testid="kms-view">
+            <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, flexWrap: 'wrap' }}>
+                <Box sx={{ flex: 1, minWidth: 260 }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                        <Chip size="small" icon={KIND_ICON[a.kind]} label={KIND_LABEL[a.kind]} sx={{ bgcolor: `${KIND_COLOR[a.kind]}1a`, color: KIND_COLOR[a.kind], '& .MuiChip-icon': { color: KIND_COLOR[a.kind] } }} />
+                        {a.language && <Chip size="small" variant="outlined" label={a.language} dir="ltr" />}
+                        <Chip size="small" variant="outlined" label={a.zone === 'personal' ? 'אישי' : 'כללי'} />
                     </Box>
-                    <Typography variant="caption" color="textSecondary">
-                        נוצר ב: {new Date(article.created_at).toLocaleString('he-IL')} 
-                        {article.updated_at && ` | עודכן ב: ${new Date(article.updated_at).toLocaleString('he-IL')}`}
+                    <Typography variant="h4" fontWeight={800} sx={{ mt: 1, color: 'primary.dark' }}>{a.title}</Typography>
+                    <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }}>
+                        {a.created_by_name ? `נכתב ע״י ${a.created_by_name} · ` : ''}{when(a.created_at)}
+                        {a.updated_at && a.updated_at !== a.created_at ? ` · עודכן ${when(a.updated_at)}${a.updated_by_name ? ` ע״י ${a.updated_by_name}` : ''}` : ''}
                     </Typography>
+                    {!!a.tags?.length && <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 1 }}>{a.tags.map(t => <Chip key={t} size="small" label={t} color="primary" variant="outlined" />)}</Box>}
                 </Box>
-                
-                <Box sx={{ display: 'flex', gap: 1 }}>
-                    {zone === 'general' ? (
-                        <PermissionGuard module="kms.general">
-                            <Button startIcon={<HistoryIcon />} onClick={fetchVersions} size="small">היסטוריה</Button>
-                            <Button startIcon={<EditIcon />} onClick={onEdit} variant="outlined" size="small">ערוך</Button>
-                            <Button startIcon={<DeleteIcon />} onClick={handleDelete} color="error" size="small">מחק</Button>
-                        </PermissionGuard>
-                    ) : (
-                        <>
-                            <Button startIcon={<EditIcon />} onClick={onEdit} variant="outlined" size="small">ערוך</Button>
-                            <Button startIcon={<DeleteIcon />} onClick={handleDelete} color="error" size="small">מחק</Button>
-                        </>
+                <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+                    {!readOnly && <Tooltip title={a.is_favorite ? 'הסרה מהמועדפים' : 'הוספה למועדפים'}>
+                        <IconButton onClick={() => act(() => api.setKmsFavorite(a.id, !a.is_favorite), a.is_favorite ? 'הוסר מהמועדפים' : 'נוסף למועדפים', () => { setA({ ...a, is_favorite: !a.is_favorite }); onChanged?.(); })}
+                            sx={{ border: 1, borderColor: 'divider' }} aria-label="מועדף" data-testid="kms-favorite">
+                            {a.is_favorite ? <StarIcon sx={{ color: '#f9a825' }} /> : <StarOffIcon />}
+                        </IconButton></Tooltip>}
+                    <Tooltip title="היסטוריית גרסאות"><IconButton onClick={openHistory} sx={{ border: 1, borderColor: 'divider' }} aria-label="היסטוריה"><HistoryIcon /></IconButton></Tooltip>
+                    {a.zone === 'general' && !readOnly && <Tooltip title="עותק לאזור האישי שלי — להתאמה לעצמי">
+                        <IconButton onClick={() => act(() => api.copyKmsToPersonal(a.id), 'נוצר עותק באזור האישי', onChanged)} sx={{ border: 1, borderColor: 'divider' }} aria-label="העתקה לאישי" data-testid="kms-copy-personal"><CopyIcon /></IconButton>
+                    </Tooltip>}
+                    {a.zone === 'personal' && edit && p?.status !== 'pending' && (
+                        <Button variant="outlined" startIcon={<SendIcon />} onClick={() => setPromote(true)} data-testid="kms-promote">הצעה לאזור הכללי</Button>
                     )}
+                    {edit && <Button variant="contained" startIcon={<EditIcon />} onClick={onEdit} data-testid="kms-edit">עריכה</Button>}
+                    {edit && <Tooltip title="העברה לסל המחזור"><IconButton color="error" onClick={() => onDelete?.(a)} sx={{ border: 1, borderColor: 'divider' }} aria-label="מחיקה"><DeleteIcon /></IconButton></Tooltip>}
                 </Box>
             </Box>
 
-            <Divider />
-
-            {myStatus?.needs_confirmation && (
-                <Alert 
-                    severity="warning" 
-                    action={<Button color="inherit" size="small" onClick={handleConfirmRead}>קראתי והבנתי</Button>}
-                >
-                    מאמר זה דורש אישור קריאה. נא לאשר לאחר קריאת ההוראות.
+            {p?.status === 'pending' && !readOnly && (
+                <Alert severity="info" data-testid="kms-promotion-pending" action={<Button color="inherit" size="small" onClick={() => act(() => api.cancelKmsPromotion(p.id), 'הבקשה בוטלה', load)}>ביטול הבקשה</Button>}>
+                    נשלח לאישור להעברה לאזור הכללי ({when(p.requested_at)}). תקבל/י מייל כשתתקבל החלטה.
                 </Alert>
             )}
-
-            <Box sx={{ flex: 1, overflowY: 'auto', px: 1 }} className="article-content">
-                <SmartArticleRenderer content={article.content || ''} />
-            </Box>
+            {p?.status === 'rejected' && <Alert severity="warning">הבקשה להעברה לאזור הכללי נדחתה{p.decided_by_name ? ` ע״י ${p.decided_by_name}` : ''}{p.decision_note ? `: ${p.decision_note}` : ''}. אפשר לתקן ולשלוח שוב.</Alert>}
+            {p?.status === 'approved' && p.result_article_id && (
+                <Alert severity="success" action={<Button color="inherit" size="small" onClick={() => onOpen?.(p.result_article_id!, 'general')}>לעותק הכללי</Button>}>
+                    אושר לאזור הכללי{p.decided_by_name ? ` ע״י ${p.decided_by_name}` : ''}.
+                </Alert>
+            )}
+            {needsConfirm && (
+                <Alert severity="warning" action={<Button color="inherit" size="small" variant="outlined" data-testid="kms-confirm-read"
+                    onClick={() => act(() => api.confirmKmsRead(a.id), 'קריאתך אושרה, תודה', () => { setNeedsConfirm(false); onChanged?.(); })}>קראתי והבנתי</Button>}>
+                    המאמר דורש אישור קריאה — קראו אותו עד הסוף ואשרו.
+                </Alert>
+            )}
+            {confirmations && (
+                <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }} data-testid="kms-confirmations">
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1 }}>
+                        <Typography variant="subtitle2" fontWeight={700}>אישורי קריאה: {confirmed} מתוך {confirmations.length}</Typography>
+                        <LinearProgress variant="determinate" value={confirmations.length ? (confirmed / confirmations.length) * 100 : 0} sx={{ flex: 1, height: 8, borderRadius: 4 }} />
+                    </Box>
+                    <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
+                        {confirmations.map(c => <Chip key={c.id} size="small" color={c.confirmed_at ? 'success' : 'default'} variant={c.confirmed_at ? 'filled' : 'outlined'}
+                            label={`${c.user_name}${c.confirmed_at ? ` · ${when(c.confirmed_at)}` : ' · ממתין'}`} />)}
+                    </Box>
+                </Paper>
+            )}
 
             <Divider />
-            
-            <Box sx={{ minHeight: 150 }}>
-                <KmsAttachmentsList articleId={articleId} zone={zone} />
-            </Box>
+            <SmartArticleRenderer content={a.content || ''} />
+            <Divider />
+            <KmsAttachmentsList articleId={a.id} canEdit={edit} />
 
-            <Drawer anchor="left" open={historyOpen} onClose={() => setHistoryOpen(false)}>
-                <Box sx={{ width: 350, p: 2 }}>
+            <KmsPromoteDialog articleId={a.id} title={a.title} open={promote} onClose={sent => { setPromote(false); if (sent) { load(); onChanged?.(); } }} />
+
+            <Drawer anchor="left" open={versions !== null} onClose={() => setVersions(null)}>
+                <Box sx={{ width: { xs: '100vw', sm: 380 }, p: 2 }} data-testid="kms-history">
                     <Typography variant="h6" gutterBottom>היסטוריית גרסאות</Typography>
-                    <List>
-                        {versions.map(v => (
-                            <ListItem key={v.id} divider sx={{ flexDirection: 'column', alignItems: 'flex-start' }}>
-                                <Box sx={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}>
-                                    <Typography variant="subtitle2">גרסה v{v.version_number}</Typography>
-                                    <Button size="small" onClick={() => handleRestoreVersion(v.id)}>שחזר לגרסה זו</Button>
-                                </Box>
-                                <Typography variant="caption" color="textSecondary">
-                                    {new Date(v.created_at).toLocaleString('he-IL')} ע"י {v.created_by_name}
-                                </Typography>
-                                {v.change_summary && (
-                                    <Typography variant="body2" sx={{ mt: 1 }}>{v.change_summary}</Typography>
-                                )}
-                            </ListItem>
-                        ))}
-                    </List>
+                    {!versions?.length ? <Typography color="text.secondary">אין גרסאות קודמות — הגרסה נשמרת בכל שינוי של הכותרת, הטקסט או התגיות.</Typography> : (
+                        <List>
+                            {versions.map(v => (
+                                <ListItemButton key={v.id} divider onClick={() => api.getKmsArticleVersion(a.id, v.id).then(setPreview).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }))}>
+                                    <ListItemText primary={`גרסה ${v.version_number}${v.change_summary ? ` — ${v.change_summary}` : ''}`} secondary={`${when(v.created_at)} · ${v.created_by_name}`} />
+                                </ListItemButton>
+                            ))}
+                        </List>
+                    )}
                 </Box>
             </Drawer>
+            <Dialog open={!!preview} onClose={() => setPreview(null)} maxWidth="md" fullWidth>
+                <DialogTitle>גרסה {preview?.version_number}: {preview?.title}</DialogTitle>
+                <DialogContent dividers><SmartArticleRenderer content={preview?.content || ''} /></DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setPreview(null)}>סגירה</Button>
+                    {edit && preview && <Button variant="contained" onClick={() => window.confirm('לשחזר את הגרסה הזו? המצב הנוכחי יישמר בהיסטוריה.') &&
+                        act(() => api.restoreKmsArticleVersion(a.id, preview.id), 'הגרסה שוחזרה', () => { setPreview(null); setVersions(null); load(); onChanged?.(); })}>שחזור הגרסה</Button>}
+                </DialogActions>
+            </Dialog>
         </Box>
     );
 }

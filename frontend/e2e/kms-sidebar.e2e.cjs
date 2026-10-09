@@ -58,7 +58,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
 
         // edit and save: the article stays in its folder
         await page.getByRole('button', { name: /ערוך|עריכה/ }).first().click();
-        await page.getByRole('button', { name: /^שמור/ }).first().click();
+        await page.getByRole('button', { name: /^(שמור|שמירה)/ }).first().click();
         await page.waitForTimeout(1200);
         check('editing keeps the article in its folder', (await tree()).articles.get('KMSE2E מאמר בתיקייה').folder_id === fA.id);
 
@@ -93,6 +93,9 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             for (const a of t.articles.values()) if (a.title.startsWith('KMSE2E')) await api('DELETE', `/kms/articles/${a.id}`);
             for (const f of t.folders.values()) if (f.name.startsWith('KMSE2E')) await api('DELETE', `/kms/folders/${f.id}`);
         }
+        // deleted personal articles go to the trash since 2026-10-09 — empty it too
+        const trash = await api('GET', '/kms/trash?zone=personal').catch(() => null);
+        for (const a of (trash?.body || trash || [])) if (a?.title?.startsWith('KMSE2E')) await api('DELETE', `/kms/trash/${a.id}`);
         await browser.close();
     }
     const failed = results.filter(r => !r).length;

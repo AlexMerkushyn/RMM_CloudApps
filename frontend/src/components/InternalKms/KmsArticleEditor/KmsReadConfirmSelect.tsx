@@ -1,81 +1,30 @@
-import React, { useState, useEffect } from 'react';
-import { Autocomplete, TextField, Checkbox, Box } from '@mui/material';
-import CheckBoxOutlineBlankIcon from '@mui/icons-material/CheckBoxOutlineBlank';
-import CheckBoxIcon from '@mui/icons-material/CheckBox';
-import { api, User } from '../../../api/client';
+/** Who must confirm reading a general article: users who can read the general zone (backend /kms/assignable-users). */
+import React, { useEffect, useState } from 'react';
+import { Autocomplete, Checkbox, TextField } from '@mui/material';
+import { CheckBox as CheckedIcon, CheckBoxOutlineBlank as BlankIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
+import { api } from '../../../api/client';
+import { apiErrorText } from '../../../utils/passwords';
 
-const icon = <CheckBoxOutlineBlankIcon fontSize="small" />;
-const checkedIcon = <CheckBoxIcon fontSize="small" />;
+type U = { id: string; name: string; username: string };
+const ALL: U = { id: '__all__', name: 'כל המשתמשים', username: '' };
 
-interface Props {
-    value: string[]; // array of user IDs
-    onChange: (userIds: string[]) => void;
-}
-
-export function KmsReadConfirmSelect({ value, onChange }: Props) {
-    const [users, setUsers] = useState<User[]>([]);
+export function KmsReadConfirmSelect({ value, onChange }: { value: string[]; onChange: (ids: string[]) => void }) {
+    const [users, setUsers] = useState<U[]>([]);
     const { enqueueSnackbar } = useSnackbar();
-
-    useEffect(() => {
-        const fetchUsers = async () => {
-            try {
-                const data = await api.getUsers();
-                setUsers(data);
-            } catch (e) {
-                enqueueSnackbar('שגיאה בטעינת משתמשים', { variant: 'error' });
-            }
-        };
-        fetchUsers();
-    }, []);
-
-    // Helper to select all
-    const handleToggleSelectAll = () => {
-        if (value.length === users.length) {
-            onChange([]);
-        } else {
-            onChange(users.map(u => u.id));
-        }
-    };
-
+    useEffect(() => { api.getKmsAssignableUsers().then(setUsers).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה בטעינת המשתמשים'), { variant: 'error' })); }, [enqueueSnackbar]);
+    const selected = users.filter(u => value.includes(u.id));
     return (
-        <Box>
-            <Autocomplete
-                multiple
-                options={users}
-                disableCloseOnSelect
-                getOptionLabel={(option) => `${option.full_name || option.username}`}
-                value={users.filter(u => value.includes(u.id))}
-                onChange={(e, newValue) => {
-                    onChange(newValue.map(v => v.id));
-                }}
-                renderOption={(props, option, { selected }) => (
-                    <li {...props}>
-                        <Checkbox
-                            icon={icon}
-                            checkedIcon={checkedIcon}
-                            style={{ marginRight: 8 }}
-                            checked={selected}
-                        />
-                        {option.full_name || option.username}
-                    </li>
-                )}
-                renderInput={(params) => (
-                    <TextField 
-                        {...params} 
-                        label="בחר משתמשים לאישור קריאה" 
-                        placeholder="חפש משתמש..." 
-                        helperText={
-                            <span 
-                                style={{ cursor: 'pointer', color: '#1976d2', textDecoration: 'underline' }} 
-                                onClick={handleToggleSelectAll}
-                            >
-                                בחר הכל / נקה הכל
-                            </span>
-                        }
-                    />
-                )}
-            />
-        </Box>
+        <Autocomplete multiple disableCloseOnSelect options={[ALL, ...users]} value={selected} getOptionLabel={o => o.name}
+            isOptionEqualToValue={(a, b) => a.id === b.id}
+            onChange={(_, v) => onChange(v.some(o => o.id === ALL.id) ? (selected.length === users.length ? [] : users.map(u => u.id)) : v.map(o => o.id))}
+            renderOption={(props, o, { selected: sel }) => (
+                <li {...props} key={o.id}>
+                    <Checkbox icon={<BlankIcon fontSize="small" />} checkedIcon={<CheckedIcon fontSize="small" />} sx={{ mr: 1 }}
+                        checked={o.id === ALL.id ? users.length > 0 && selected.length === users.length : sel} />
+                    {o.name}{o.username && o.username !== o.name ? ` (${o.username})` : ''}
+                </li>
+            )}
+            renderInput={p => <TextField {...p} label="מי צריך לאשר קריאה" placeholder={selected.length ? '' : 'בחירת משתמשים'} />} />
     );
 }

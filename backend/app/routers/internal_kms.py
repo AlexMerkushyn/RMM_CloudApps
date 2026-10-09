@@ -1,72 +1,118 @@
+"""
+«מאגר מידע פנימי» — the internal knowledge base (docs/INTERNAL_KMS.md), prefix /api/kms.
+
+Two zones:
+- general («כללי»): the organization's articles, not tied to a customer — read with kms.general:read, written with
+  kms.general:write (versions, trash, read confirmations);
+- personal («אישי»): every user's own articles, how-tos, scripts and code snippets — only the owner sees them.
+A personal article reaches the general zone only through a request approved by a user with kms.approve
+(a copy is made in the general zone; the personal one is kept or moved to the owner's trash, as the requester chose).
+
+Every check of an article goes through `_readable` / `_writable`; nothing here returns which user owns what.
+"""
+import asyncio
+import logging
 import re
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
-from fastapi.responses import StreamingResponse, FileResponse
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc, or_, and_, update, func
-from sqlalchemy.orm import selectinload
+import shutil
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import List, Optional
 from uuid import UUID
-import uuid
-import os
-import shutil
-from pathlib import Path
-from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi.responses import FileResponse
+from sqlalchemy import delete as sa_delete, desc, func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.db.session import get_db
-from app.models.user import User
-from app.dependencies import get_current_user, check_permission, check_kms_enabled, user_can
-from app.models.kms_folder import KmsFolder
+from app.dependencies import check_kms_enabled, check_permission, client_ip, get_current_user, user_can
 from app.models.kms_article import KmsArticle
 from app.models.kms_article_version import KmsArticleVersion
 from app.models.kms_attachment import KmsAttachment
+from app.models.kms_folder import KmsFolder
+from app.models.kms_promotion import KmsFavorite, KmsPromotion
 from app.models.kms_read_confirmation import KmsReadConfirmation
-
+from app.models.user import User
+from app.routers.knowledge import _check_parent as check_parent   # same tree rules as the company KB
 from app.schemas.internal_kms import (
-    KmsFolderCreate, KmsFolderUpdate, KmsFolderRead,
-    KmsArticleCreate, KmsArticleUpdate, KmsArticleRead, KmsArticleShort,
-    KmsArticleVersionRead, KmsArticleVersionList,
-    KmsAttachmentRead, KmsReadConfirmationRead, KmsMyStatus,
-    KmsTreeResponse, KmsItemOrderUpdate
+    KmsArticleCreate, KmsArticleRead, KmsArticleShort, KmsArticleUpdate, KmsArticleVersionList, KmsArticleVersionRead,
+    KmsAttachmentRead, KmsDecisionIn, KmsFolderCreate, KmsFolderRead, KmsFolderUpdate, KmsItemOrderUpdate, KmsMyStatus,
+    KmsPromoteIn, KmsPromotionRead, KmsReadConfirmationRead, KmsTreeResponse,
 )
+from app.utils.audit_logger import log_audit_event
+from app.utils.kb_html import prepare_article_html
 
+log = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(check_kms_enabled)])
 
 UPLOAD_DIR = Path("data/uploads/kms_attachments")
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 MAX_FILE_SIZE = 600 * 1024 * 1024
-
-from app.utils.kb_html import prepare_article_html
-from app.routers.knowledge import _check_parent as check_parent   # same tree rules as the company KB
-
-# -----------------
-# Helper functions
-# -----------------
 ZONES = ("personal", "general")
+TRASH_DAYS = 30            # tasks/kms_tasks.py empties the trash after that
 
 
-def kms_general_access(level: str):
-    """
-    Whether the user has kms.general at `level`, without raising: the personal zone is open to
-    every signed-in user (own items only), the general zone needs the permission.
-    """
-    async def dependency(current_user: User = Depends(get_current_user)) -> bool:
-        return user_can(current_user, "kms.general", level)
-    return dependency
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
-def require_zone(zone: str, allowed_general: bool):
+# ───────────────────────── access ─────────────────────────
+
+def can_general(user: User, level: str) -> bool:
+    return user_can(user, "kms.general", level)
+
+
+def can_approve(user: User) -> bool:
+    return user_can(user, "kms.approve", "write")
+
+
+def require_zone(zone: str, user: User, level: str) -> None:
     if zone not in ZONES:
-        raise HTTPException(status_code=400, detail="Unknown zone")
-    if zone == "general" and not allowed_general:
-        raise HTTPException(status_code=403, detail="Access denied")
+        raise HTTPException(status_code=400, detail="אזור לא ידוע")
+    if zone == "general" and not can_general(user, level):
+        raise HTTPException(status_code=403, detail="אין הרשאה לאזור הכללי")
 
 
-def require_item_access(item, current_user: User, allowed_general: bool):
-    """Personal items: owner only. General items: kms.general at the endpoint's level."""
-    if item.zone == "personal" and item.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Access denied")
-    if item.zone == "general" and not allowed_general:
-        raise HTTPException(status_code=403, detail="Access denied")
+async def _pending_promotion(db: AsyncSession, article_id) -> Optional[KmsPromotion]:
+    return (await db.execute(select(KmsPromotion).where(KmsPromotion.article_id == article_id, KmsPromotion.status == "pending"))).scalars().first()
+
+
+async def _readable(db: AsyncSession, article: Optional[KmsArticle], user: User, trash: bool = False) -> KmsArticle:
+    """The article, if the user may read it: general — kms.general:read; personal — the owner, or an approver while a
+    request to move it is pending. Trashed articles only with trash=True."""
+    if article is None or (article.deleted_at is not None) != trash:
+        raise HTTPException(status_code=404, detail="המאמר לא נמצא")
+    if article.zone == "general":
+        if not can_general(user, "read"):
+            raise HTTPException(status_code=403, detail="אין הרשאה לאזור הכללי")
+    elif article.owner_id != user.id:
+        if not (can_approve(user) and await _pending_promotion(db, article.id)):
+            raise HTTPException(status_code=404, detail="המאמר לא נמצא")
+    return article
+
+
+def _writable(article: Optional[KmsArticle], user: User, trash: bool = False) -> KmsArticle:
+    if article is None or (article.deleted_at is not None) != trash:
+        raise HTTPException(status_code=404, detail="המאמר לא נמצא")
+    if article.zone == "general":
+        if not can_general(user, "write"):
+            raise HTTPException(status_code=403, detail="אין הרשאת עריכה באזור הכללי")
+    elif article.owner_id != user.id:
+        raise HTTPException(status_code=404, detail="המאמר לא נמצא")
+    return article
+
+
+def _folder_writable(folder: Optional[KmsFolder], user: User) -> KmsFolder:
+    if folder is None:
+        raise HTTPException(status_code=404, detail="התיקייה לא נמצאה")
+    if folder.zone == "general":
+        if not can_general(user, "write"):
+            raise HTTPException(status_code=403, detail="אין הרשאת עריכה באזור הכללי")
+    elif folder.owner_id != user.id:
+        raise HTTPException(status_code=404, detail="התיקייה לא נמצאה")
+    return folder
 
 
 async def zone_folders(db: AsyncSession, zone: str, owner_id) -> dict:
@@ -83,649 +129,703 @@ async def remove_attachment_files(db: AsyncSession, article_ids) -> None:
     if not ids:
         return
     names = (await db.execute(select(KmsAttachment.stored_filename).where(KmsAttachment.article_id.in_(ids)))).scalars().all()
-    for name in names:
+
+    def _rm():
+        for name in names:
+            try:
+                (UPLOAD_DIR / name).unlink(missing_ok=True)
+            except OSError:
+                pass
+    await asyncio.to_thread(_rm)
+
+
+async def _audit(request: Optional[Request], user: User, action: str, details: dict) -> None:
+    await log_audit_event(user_id=user.id, user_name=user.username, action=action, module="kms",
+                          ip_address=client_ip(request) if request else None, details=details)
+
+
+async def _names(db: AsyncSession, ids) -> dict:
+    ids = {i for i in ids if i}
+    if not ids:
+        return {}
+    return {i: (n or u) for i, n, u in (await db.execute(select(User.id, User.full_name, User.username).where(User.id.in_(ids)))).all()}
+
+
+async def _out(db: AsyncSession, article: KmsArticle, user: User) -> dict:
+    """The full article for the page: who wrote / edited it, files, favorite, the latest move request, can_edit."""
+    data = KmsArticleRead.model_validate(article, from_attributes=True).model_dump()
+    names = await _names(db, [article.created_by, article.updated_by])
+    data["created_by_name"], data["updated_by_name"] = names.get(article.created_by), names.get(article.updated_by)
+    data["attachments_count"] = (await db.execute(select(func.count(KmsAttachment.id)).where(KmsAttachment.article_id == article.id))).scalar() or 0
+    data["is_favorite"] = (await db.execute(select(KmsFavorite.article_id).where(KmsFavorite.user_id == user.id, KmsFavorite.article_id == article.id))).first() is not None
+    data["can_edit"] = article.deleted_at is None and (article.owner_id == user.id if article.zone == "personal" else can_general(user, "write"))
+    if article.zone == "personal":
+        p = (await db.execute(select(KmsPromotion).where(KmsPromotion.article_id == article.id).order_by(desc(KmsPromotion.requested_at)).limit(1))).scalars().first()
+        if p:
+            data["promotion"] = {"id": p.id, "status": p.status, "requested_at": p.requested_at, "decided_at": p.decided_at,
+                                 "decision_note": p.decision_note, "result_article_id": p.result_article_id,
+                                 "decided_by_name": (await _names(db, [p.decided_by])).get(p.decided_by)}
+    return data
+
+
+async def _snapshot(db: AsyncSession, article: KmsArticle, user: User, summary: str) -> None:
+    """A version of the article as it is now (before a change of its title / text / tags)."""
+    n = (await db.execute(select(func.coalesce(func.max(KmsArticleVersion.version_number), 0)).where(KmsArticleVersion.article_id == article.id))).scalar() or 0
+    db.add(KmsArticleVersion(article_id=article.id, version_number=n + 1, title=article.title, content=article.content,
+                             tags=article.tags, changed_by=user.id, change_summary=summary[:300],
+                             created_at=article.updated_at or article.created_at))
+
+
+async def _assignable(db: AsyncSession, ids) -> list:
+    """Users that may be asked to confirm reading: active and able to read the general zone (others would get 403)."""
+    ids = list(dict.fromkeys(ids or []))
+    if not ids:
+        return []
+    from sqlalchemy.orm import selectinload
+    users = (await db.execute(select(User).options(selectinload(User.group)).where(User.id.in_(ids), User.is_active.isnot(False)))).scalars().all()
+    return [u.id for u in users if can_general(u, "read")]
+
+
+async def _notify_assigned(db: AsyncSession, article: KmsArticle, user_ids, by: User) -> None:
+    """E-mail to users newly asked to confirm reading a general article (never blocks the save)."""
+    ids = list(user_ids or [])
+    if not ids:
+        return
+    to = [e for (e,) in (await db.execute(select(User.email).where(User.id.in_(ids), User.email.isnot(None)))).all() if e]
+    url = await _portal_url(db)
+    await _mail(db, to, f"לקריאה ואישור: {article.title}",
+                f"<div dir='rtl' style='font-family:Arial,sans-serif'><p>{_esc(by.full_name or by.username)} ביקש/ה ממך לקרוא ולאשר את המאמר "
+                f"«{_esc(article.title)}» במאגר המידע הפנימי.</p>"
+                + (f"<p><a href='{url}/internal-kms?zone=general&open={article.id}'>לפתיחת המאמר</a> — בסופו «קראתי והבנתי».</p>" if url else "") + "</div>")
+
+
+async def _copy_attachments(db: AsyncSession, src_id, dst_id, user_id) -> None:
+    rows = (await db.execute(select(KmsAttachment).where(KmsAttachment.article_id == src_id))).scalars().all()
+    for a in rows:
+        new_name = f"{uuid.uuid4()}{Path(a.filename).suffix}"
         try:
-            (UPLOAD_DIR / name).unlink(missing_ok=True)
+            await asyncio.to_thread(shutil.copyfile, UPLOAD_DIR / a.stored_filename, UPLOAD_DIR / new_name)
         except OSError:
-            pass
+            continue
+        db.add(KmsAttachment(article_id=dst_id, filename=a.filename, stored_filename=new_name, file_size=a.file_size,
+                             mime_type=a.mime_type, uploaded_by=user_id))
 
 
-# -----------------
-# Folders API
-# -----------------
+# ───────────────────────── folders ─────────────────────────
 
 @router.get("/folders", response_model=List[KmsFolderRead])
-async def get_folders(
-    zone: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_read_general: bool = Depends(kms_general_access("read"))
-):
-    require_zone(zone, can_read_general)
-
-    query = select(KmsFolder).where(KmsFolder.zone == zone)
+async def get_folders(zone: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Folders of a zone (the move dialog and the «move to general» request pick a folder here)."""
+    require_zone(zone, user, "read")
+    q = select(KmsFolder).where(KmsFolder.zone == zone).order_by(KmsFolder.order, KmsFolder.name)
     if zone == "personal":
-        query = query.where(KmsFolder.owner_id == current_user.id)
-        
-    query = query.order_by(KmsFolder.order)
-    result = await db.execute(query)
-    return result.scalars().all()
+        q = q.where(KmsFolder.owner_id == user.id)
+    return (await db.execute(q)).scalars().all()
 
 
 @router.post("/folders", response_model=KmsFolderRead)
-async def create_folder(
-    folder: KmsFolderCreate,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_write_general: bool = Depends(kms_general_access("write"))
-):
-    require_zone(folder.zone, can_write_general)
-    check_parent(await zone_folders(db, folder.zone, current_user.id), None, folder.parent_id)
-
-    db_folder = KmsFolder(
-        **folder.model_dump(),
-        owner_id=current_user.id if folder.zone == "personal" else None
-    )
-    db.add(db_folder)
+async def create_folder(folder: KmsFolderCreate, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    require_zone(folder.zone, user, "write")
+    check_parent(await zone_folders(db, folder.zone, user.id), None, folder.parent_id)
+    row = KmsFolder(**folder.model_dump(), owner_id=user.id if folder.zone == "personal" else None)
+    db.add(row)
     await db.commit()
-    await db.refresh(db_folder)
-    return db_folder
+    await db.refresh(row)
+    return row
 
 
 @router.put("/folders/{folder_id}", response_model=KmsFolderRead)
-async def update_folder(
-    folder_id: UUID,
-    folder_update: KmsFolderUpdate,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_write_general: bool = Depends(kms_general_access("write"))
-):
-    folder = await db.get(KmsFolder, folder_id)
-    if not folder:
-        raise HTTPException(status_code=404, detail="Folder not found")
-        
-    if folder.zone == "personal" and folder.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Access denied")
-    if folder.zone == "general" and not can_write_general:
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    update_data = folder_update.model_dump(exclude_unset=True)
-    if "parent_id" in update_data:
-        check_parent(await zone_folders(db, folder.zone, current_user.id), folder.id, update_data["parent_id"])
-    for k, v in update_data.items():
+async def update_folder(folder_id: UUID, body: KmsFolderUpdate, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    folder = _folder_writable(await db.get(KmsFolder, folder_id), user)
+    data = body.model_dump(exclude_unset=True)
+    if data.get("name") is None:
+        data.pop("name", None)
+    if "parent_id" in data:
+        check_parent(await zone_folders(db, folder.zone, user.id), folder.id, data["parent_id"])
+    for k, v in data.items():
         setattr(folder, k, v)
-        
     await db.commit()
     await db.refresh(folder)
     return folder
 
 
 @router.delete("/folders/{folder_id}")
-async def delete_folder(
-    folder_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_write_general: bool = Depends(kms_general_access("write"))
-):
-    folder = await db.get(KmsFolder, folder_id)
-    if not folder:
-        raise HTTPException(status_code=404, detail="Folder not found")
-        
-    if folder.zone == "personal" and folder.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Access denied")
-    if folder.zone == "general" and not can_write_general:
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    # Subfolders move up to the deleted folder's parent (the DB cascade used to delete them and drop their
-    # articles to the top level); the folder's own articles follow the zone rule below.
+async def delete_folder(folder_id: UUID, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Subfolders move up one level; the folder's articles go to the trash of their zone (restorable 30 days)."""
+    folder = _folder_writable(await db.get(KmsFolder, folder_id), user)
     await db.execute(update(KmsFolder).where(KmsFolder.parent_id == folder_id).values(parent_id=folder.parent_id))
-    # If general zone, articles inside should be soft-deleted. Personal zone = hard delete.
-    if folder.zone == "general":
-        await db.execute(update(KmsArticle).where(KmsArticle.folder_id == folder_id).values(deleted_at=datetime.now(timezone.utc)))
-    else:
-        # Personal zone articles are hard deleted via DB cascade ideally or here
-        # folder_id is SET NULL in the model, so personal articles are deleted explicitly
-        ids = (await db.execute(select(KmsArticle.id).where(KmsArticle.folder_id == folder_id))).scalars().all()
-        await remove_attachment_files(db, ids)
-        await db.execute(KmsArticle.__table__.delete().where(KmsArticle.folder_id == folder_id))
-
-    moved_to = folder.parent_id
+    trashed = (await db.execute(update(KmsArticle).where(KmsArticle.folder_id == folder_id, KmsArticle.deleted_at.is_(None))
+                                .values(deleted_at=_now(), folder_id=None).returning(KmsArticle.id))).scalars().all()
+    moved_to, zone, name = folder.parent_id, folder.zone, folder.name
     await db.flush()
     db.expire(folder)
     await db.delete(folder)
     await db.commit()
-    return {"ok": True, "moved_to": moved_to}
+    if zone == "general":
+        await _audit(request, user, "KMS_FOLDER_DELETE", {"folder": name, "articles_to_trash": len(trashed)})
+    return {"ok": True, "moved_to": moved_to, "trashed": len(trashed)}
 
 
-# -----------------
-# Articles API
-# -----------------
+# ───────────────────────── tree / search / lists ─────────────────────────
+
+SHORT_COLS = (KmsArticle.id, KmsArticle.title, KmsArticle.zone, KmsArticle.folder_id, KmsArticle.tags, KmsArticle.is_pinned,
+              KmsArticle.order, KmsArticle.kind, KmsArticle.language, KmsArticle.requires_read_confirmation,
+              KmsArticle.updated_at, KmsArticle.created_at, KmsArticle.deleted_at)
+
 
 @router.get("/tree", response_model=KmsTreeResponse)
-async def get_tree(
-    zone: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_read_general: bool = Depends(kms_general_access("read"))
-):
-    require_zone(zone, can_read_general)
-    # Retrieve folders and articles for tree view
-    folder_query = select(KmsFolder).where(KmsFolder.zone == zone).order_by(KmsFolder.order)
-    article_query = select(KmsArticle).where(KmsArticle.zone == zone, KmsArticle.deleted_at.is_(None)).order_by(KmsArticle.order)
-    
+async def get_tree(zone: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    require_zone(zone, user, "read")
+    fq = select(KmsFolder).where(KmsFolder.zone == zone).order_by(KmsFolder.order)
+    aq = select(KmsArticle).options(load_only(*SHORT_COLS)).where(KmsArticle.zone == zone, KmsArticle.deleted_at.is_(None)).order_by(KmsArticle.order)
     if zone == "personal":
-        folder_query = folder_query.where(KmsFolder.owner_id == current_user.id)
-        article_query = article_query.where(KmsArticle.owner_id == current_user.id)
-        
-    folders = (await db.execute(folder_query)).scalars().all()
-    articles = (await db.execute(article_query)).scalars().all()
-    
-    return {"folders": folders, "articles": articles}
+        fq, aq = fq.where(KmsFolder.owner_id == user.id), aq.where(KmsArticle.owner_id == user.id)
+    return {"folders": (await db.execute(fq)).scalars().all(), "articles": (await db.execute(aq)).scalars().all()}
+
 
 @router.put("/reorder")
-async def reorder_items(
-    updates: List[KmsItemOrderUpdate],
-    zone: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_write_general: bool = Depends(kms_general_access("write"))
-):
-    require_zone(zone, can_write_general)
+async def reorder_items(updates: List[KmsItemOrderUpdate], zone: str, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    require_zone(zone, user, "write")
     if any(u.item_type not in ("article", "folder") for u in updates):
         raise HTTPException(status_code=422, detail="item_type must be article or folder")
-    parents = await zone_folders(db, zone, current_user.id)
+    parents = await zone_folders(db, zone, user.id)
     planned = dict(parents)
     for u in updates:
         if u.item_type == "folder":
             if u.id not in parents:
-                raise HTTPException(status_code=404, detail="Folder not found")
+                raise HTTPException(status_code=404, detail="התיקייה לא נמצאה")
             planned[u.id] = u.parent_id
     for u in updates:
         check_parent(planned if u.item_type == "folder" else parents, u.id if u.item_type == "folder" else None, u.parent_id)
-
     article_ids = [u.id for u in updates if u.item_type == "article"]
     folder_ids = [u.id for u in updates if u.item_type == "folder"]
-    
-    articles_db = {}
+    articles_db, folders_db = {}, {}
     if article_ids:
-        q = select(KmsArticle).filter(KmsArticle.id.in_(article_ids), KmsArticle.zone == zone)
-        if zone == "personal": q = q.filter(KmsArticle.owner_id == current_user.id)
+        q = select(KmsArticle).where(KmsArticle.id.in_(article_ids), KmsArticle.zone == zone, KmsArticle.deleted_at.is_(None))
+        if zone == "personal":
+            q = q.where(KmsArticle.owner_id == user.id)
         articles_db = {a.id: a for a in (await db.execute(q)).scalars().all()}
-        
-    folders_db = {}
     if folder_ids:
-        q = select(KmsFolder).filter(KmsFolder.id.in_(folder_ids), KmsFolder.zone == zone)
-        if zone == "personal": q = q.filter(KmsFolder.owner_id == current_user.id)
+        q = select(KmsFolder).where(KmsFolder.id.in_(folder_ids), KmsFolder.zone == zone)
+        if zone == "personal":
+            q = q.where(KmsFolder.owner_id == user.id)
         folders_db = {f.id: f for f in (await db.execute(q)).scalars().all()}
-        
     if len(articles_db) != len(set(article_ids)):
-        raise HTTPException(status_code=404, detail="Article not found")
-
-    for update_ in updates:
-        if update_.item_type == "article" and update_.id in articles_db:
-            articles_db[update_.id].order = update_.order
-            articles_db[update_.id].folder_id = update_.parent_id
-            articles_db[update_.id].is_pinned = update_.is_pinned
-        elif update_.item_type == "folder" and update_.id in folders_db:
-            folders_db[update_.id].order = update_.order
-            folders_db[update_.id].parent_id = update_.parent_id
-            folders_db[update_.id].is_pinned = update_.is_pinned
-            
+        raise HTTPException(status_code=404, detail="המאמר לא נמצא")
+    for u in updates:
+        row = articles_db.get(u.id) if u.item_type == "article" else folders_db.get(u.id)
+        if row is None:
+            continue
+        row.order, row.is_pinned = u.order, u.is_pinned
+        if u.item_type == "article":
+            row.folder_id = u.parent_id
+        else:
+            row.parent_id = u.parent_id
     await db.commit()
     return {"ok": True}
 
-@router.post("/articles", response_model=KmsArticleRead)
-async def create_article(
-    article: KmsArticleCreate,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_write_general: bool = Depends(kms_general_access("write"))
-):
-    require_zone(article.zone, can_write_general)
-    if article.folder_id is not None:
-        check_parent(await zone_folders(db, article.zone, current_user.id), None, article.folder_id)
 
-    db_article = KmsArticle(
-        id=uuid.uuid4(),
-        zone=article.zone,
-        owner_id=current_user.id if article.zone == "personal" else None,
-        created_by=current_user.id,
-        title=article.title,
-        content=prepare_article_html(article.content) if article.content else None,
-        tags=article.tags,
-        is_pinned=article.is_pinned,
-        order=article.order,
-        folder_id=article.folder_id,
-        requires_read_confirmation=article.requires_read_confirmation if article.zone == "general" else False
-    )
-    db.add(db_article)
-    await db.commit()
-    
-    # Handle read confirmations for general zone
-    if db_article.zone == "general" and db_article.requires_read_confirmation and article.assignees:
-        for u_id in article.assignees:
-            conf = KmsReadConfirmation(
-                article_id=db_article.id,
-                user_id=u_id,
-                assigned_by=current_user.id
-            )
-            db.add(conf)
-        await db.commit()
-    
-    await db.refresh(db_article)
-    db_article.attachments_count = 0
-    return db_article
-
-@router.get("/articles/{article_id}", response_model=KmsArticleRead)
-async def get_article(
-    article_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_read_general: bool = Depends(kms_general_access("read"))
-):
-    article = await db.get(KmsArticle, article_id)
-    if not article or article.deleted_at is not None:
-        raise HTTPException(status_code=404, detail="Article not found")
-        
-    if article.zone == "personal" and article.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Access denied")
-    if article.zone == "general" and not can_read_general:
-        raise HTTPException(status_code=403, detail="Access denied")
-        
-    count_res = await db.execute(select(func.count(KmsAttachment.id)).filter(KmsAttachment.article_id == article.id))
-    article.attachments_count = count_res.scalar() or 0
-    return article
-
-@router.put("/articles/{article_id}", response_model=KmsArticleRead)
-async def update_article(
-    article_id: UUID,
-    update_data: KmsArticleUpdate,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_write_general: bool = Depends(kms_general_access("write"))
-):
-    article = await db.get(KmsArticle, article_id)
-    if not article or article.deleted_at is not None:
-        raise HTTPException(status_code=404, detail="Article not found")
-        
-    if article.zone == "personal" and article.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Access denied")
-    if article.zone == "general" and not can_write_general:
-        raise HTTPException(status_code=403, detail="Access denied")
-
-    # Snapshot version for general zone
-    if article.zone == "general":
-        v_count = (await db.execute(select(func.count(KmsArticleVersion.id)).filter(KmsArticleVersion.article_id == article.id))).scalar()
-        version = KmsArticleVersion(
-            article_id=article.id,
-            version_number=v_count + 1,
-            title=article.title,
-            content=article.content,
-            tags=article.tags,
-            changed_by=current_user.id,
-            change_summary=update_data.change_summary or "Update",
-            created_at=article.updated_at or article.created_at
-        )
-        db.add(version)
-
-    data = update_data.model_dump(exclude_unset=True, exclude={'change_summary', 'assignees'})
-    if data.get('folder_id') is not None:
-        check_parent(await zone_folders(db, article.zone, current_user.id), None, data['folder_id'])
-    if 'content' in data:
-        data['content'] = prepare_article_html(data['content'])
-        
-    for k, v in data.items():
-        setattr(article, k, v)
-        
-    if 'requires_read_confirmation' in data and article.zone == 'general':
-        # Update assignees
-        if update_data.assignees is not None:
-            # Delete existing unconfirmed? Or just add new? Let's just reset
-            await db.execute(KmsReadConfirmation.__table__.delete().where(KmsReadConfirmation.article_id == article.id))
-            for u_id in update_data.assignees:
-                db.add(KmsReadConfirmation(article_id=article.id, user_id=u_id, assigned_by=current_user.id))
-
-    await db.commit()
-    await db.refresh(article)
-    
-    count_res = await db.execute(select(func.count(KmsAttachment.id)).filter(KmsAttachment.article_id == article.id))
-    article.attachments_count = count_res.scalar() or 0
-    return article
-
-@router.delete("/articles/{article_id}")
-async def delete_article(
-    article_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_write_general: bool = Depends(kms_general_access("write"))
-):
-    article = await db.get(KmsArticle, article_id)
-    if not article or article.deleted_at is not None:
-        raise HTTPException(status_code=404, detail="Article not found")
-        
-    if article.zone == "personal" and article.owner_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Access denied")
-    if article.zone == "general" and not can_write_general:
-        raise HTTPException(status_code=403, detail="Access denied")
-        
-    if article.zone == "general":
-        article.deleted_at = datetime.now(timezone.utc)
-        await db.commit()
-    else:
-        await remove_attachment_files(db, [article.id])
-        await db.delete(article)
-        await db.commit()
-    return {"ok": True}
-
-# -----------------
-# Search
-# -----------------
-@router.get("/search", response_model=List[KmsArticleRead])
-async def search_articles(
-    q: str,
-    zone: str,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_read_general: bool = Depends(kms_general_access("read"))
-):
-    if not q:
-        return []
-    require_zone(zone, can_read_general)
-    # only word characters reach to_tsquery ("'", ":", "&" in user input used to raise a 500)
-    words = re.findall(r"\w+", q)
+@router.get("/search", response_model=List[KmsArticleShort])
+async def search_articles(q: str, zone: str, kind: Optional[str] = None, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Full-text search (title, text, tags; every word as a prefix). zone=all — my personal + the general zone (if I may).
+    Returns the list fields, not the texts."""
+    if zone != "all":
+        require_zone(zone, user, "read")
+    words = re.findall(r"\w+", q or "")      # only word characters reach to_tsquery
     if not words:
         return []
-    search_q = " & ".join(f"{word}:*" for word in words)
-    search_query = func.to_tsquery('simple', search_q)
-    
-    query = select(KmsArticle).where(
-        KmsArticle.zone == zone,
-        KmsArticle.deleted_at.is_(None),
-        KmsArticle.search_vector.bool_op("@@")(search_query)
-    ).order_by(desc(func.ts_rank(KmsArticle.search_vector, search_query))).limit(50)
-    
+    tsq = func.to_tsquery("simple", " & ".join(f"{w}:*" for w in words))
+    query = (select(KmsArticle).options(load_only(*SHORT_COLS))
+             .where(KmsArticle.deleted_at.is_(None), KmsArticle.search_vector.bool_op("@@")(tsq))
+             .order_by(desc(func.ts_rank(KmsArticle.search_vector, tsq))).limit(50))
+    if zone in ZONES:
+        query = query.where(KmsArticle.zone == zone)
     if zone == "personal":
-        query = query.where(KmsArticle.owner_id == current_user.id)
-        
-    result = await db.execute(query)
-    articles = result.scalars().all()
-    # Mock attachments_count
-    for a in articles: a.attachments_count = 0
-    return articles
-
-# -----------------
-# Trash (General Zone Only)
-# -----------------
-@router.get("/trash", response_model=List[KmsArticleShort])
-async def get_trash(
-    db: AsyncSession = Depends(get_db),
-    general_write_user: User = Depends(check_permission("kms.general", "write"))
-):
-    query = select(KmsArticle).where(KmsArticle.zone == "general", KmsArticle.deleted_at.is_not(None)).order_by(desc(KmsArticle.deleted_at))
+        query = query.where(KmsArticle.owner_id == user.id)
+    elif zone == "all":
+        from sqlalchemy import or_
+        mine = (KmsArticle.zone == "personal") & (KmsArticle.owner_id == user.id)
+        query = query.where(or_(mine, KmsArticle.zone == "general") if can_general(user, "read") else mine)
+    if kind:
+        query = query.where(KmsArticle.kind == kind)
     return (await db.execute(query)).scalars().all()
 
-@router.post("/trash/{article_id}/restore", response_model=KmsArticleRead)
-async def restore_trash(
-    article_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    general_write_user: User = Depends(check_permission("kms.general", "write"))
-):
-    article = await db.get(KmsArticle, article_id)
-    if not article or article.zone != "general":
-        raise HTTPException(status_code=404)
-    article.deleted_at = None
+
+# ───────────────────────── articles ─────────────────────────
+
+@router.post("/articles", response_model=KmsArticleRead)
+async def create_article(article: KmsArticleCreate, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    require_zone(article.zone, user, "write")
+    if article.folder_id is not None:
+        check_parent(await zone_folders(db, article.zone, user.id), None, article.folder_id)
+    general = article.zone == "general"
+    row = KmsArticle(id=uuid.uuid4(), zone=article.zone, owner_id=None if general else user.id, created_by=user.id, updated_by=user.id,
+                     title=article.title, content=prepare_article_html(article.content) if article.content else None,
+                     tags=[t.strip() for t in article.tags if t and t.strip()][:30], is_pinned=article.is_pinned, order=article.order,
+                     folder_id=article.folder_id, kind=article.kind, language=(article.language or None),
+                     requires_read_confirmation=bool(article.requires_read_confirmation and general))
+    db.add(row)
+    assigned = await _assignable(db, article.assignees) if row.requires_read_confirmation else []
+    for uid in assigned:
+        db.add(KmsReadConfirmation(article_id=row.id, user_id=uid, assigned_by=user.id))
+    await db.commit()                          # one commit: the article and its confirmations together
+    await db.refresh(row)
+    await _notify_assigned(db, row, assigned, user)
+    if general:
+        await _audit(request, user, "KMS_ARTICLE_CREATE", {"title": row.title, "kind": row.kind})
+    return await _out(db, row, user)
+
+
+@router.get("/articles/{article_id}", response_model=KmsArticleRead)
+async def get_article(article_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    article = await _readable(db, await db.get(KmsArticle, article_id), user)
+    return await _out(db, article, user)
+
+
+@router.put("/articles/{article_id}", response_model=KmsArticleRead)
+async def update_article(article_id: UUID, body: KmsArticleUpdate, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    article = _writable(await db.get(KmsArticle, article_id), user)
+    data = body.model_dump(exclude_unset=True, exclude={"change_summary", "assignees", "reconfirm"})
+    for k in ("title", "kind"):                  # explicit nulls of required fields are ignored (they used to give a 500)
+        if k in data and data[k] is None:
+            data.pop(k)
+    if data.get("tags") is None:
+        data.pop("tags", None)
+    if data.get("folder_id") is not None:
+        check_parent(await zone_folders(db, article.zone, user.id), None, data["folder_id"])
+    if "content" in data:
+        data["content"] = prepare_article_html(data["content"] or "")
+    if article.zone == "personal":
+        data.pop("requires_read_confirmation", None)
+    changed_text = any(k in data and data[k] != getattr(article, k) for k in ("title", "content", "tags"))
+    if changed_text:                             # a version only when the text really changed (not a move / pin)
+        await _snapshot(db, article, user, body.change_summary or "עריכה")
+    for k, v in data.items():
+        setattr(article, k, v)
+    article.updated_by = user.id
+    notify: list = []
+    if article.zone == "general":
+        if not article.requires_read_confirmation:
+            await db.execute(sa_delete(KmsReadConfirmation).where(KmsReadConfirmation.article_id == article.id))
+        else:
+            existing = {c.user_id: c for c in (await db.execute(select(KmsReadConfirmation).where(KmsReadConfirmation.article_id == article.id))).scalars().all()}
+            if body.assignees is not None:       # exactly these users; the ones who already confirmed keep their date
+                wanted = set(await _assignable(db, body.assignees))
+                for uid, c in existing.items():
+                    if uid not in wanted:
+                        await db.delete(c)
+                for uid in wanted - set(existing):
+                    db.add(KmsReadConfirmation(article_id=article.id, user_id=uid, assigned_by=user.id))
+                    notify.append(uid)
+            if body.reconfirm:                   # everyone confirms the new text again
+                await db.execute(update(KmsReadConfirmation).where(KmsReadConfirmation.article_id == article.id)
+                                 .values(confirmed_at=None, assigned_at=_now(), assigned_by=user.id))
+                notify = list(set(notify) | set(existing))
     await db.commit()
     await db.refresh(article)
-    article.attachments_count = 0
-    return article
+    await _notify_assigned(db, article, notify, user)
+    if article.zone == "general":
+        await _audit(request, user, "KMS_ARTICLE_UPDATE", {"title": article.title, "text_changed": changed_text, "reconfirm": body.reconfirm})
+    return await _out(db, article, user)
+
+
+@router.delete("/articles/{article_id}")
+async def delete_article(article_id: UUID, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """To the trash of its zone (both zones; restorable for 30 days)."""
+    article = _writable(await db.get(KmsArticle, article_id), user)
+    article.deleted_at = _now()
+    await db.execute(update(KmsPromotion).where(KmsPromotion.article_id == article.id, KmsPromotion.status == "pending")
+                     .values(status="cancelled", decided_at=_now(), decision_note="המאמר נמחק"))
+    await db.commit()
+    if article.zone == "general":
+        await _audit(request, user, "KMS_ARTICLE_DELETE", {"title": article.title})
+    return {"ok": True, "trash_days": TRASH_DAYS}
+
+
+@router.post("/articles/{article_id}/copy-to-personal", response_model=KmsArticleRead)
+async def copy_to_personal(article_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """A personal copy of a general article (to adapt for yourself); files are copied too."""
+    src = await _readable(db, await db.get(KmsArticle, article_id), user)
+    if src.zone != "general":
+        raise HTTPException(status_code=400, detail="רק מאמר מהאזור הכללי")
+    row = KmsArticle(id=uuid.uuid4(), zone="personal", owner_id=user.id, created_by=user.id, updated_by=user.id, title=src.title,
+                     content=src.content, tags=list(src.tags or []), kind=src.kind, language=src.language, origin_article_id=src.id)
+    db.add(row)
+    await db.flush()
+    await _copy_attachments(db, src.id, row.id, user.id)
+    await db.commit()
+    await db.refresh(row)
+    return await _out(db, row, user)
+
+
+@router.put("/articles/{article_id}/favorite")
+async def set_favorite(article_id: UUID, on: bool = True, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    await _readable(db, await db.get(KmsArticle, article_id), user)
+    if on:
+        if not (await db.execute(select(KmsFavorite).where(KmsFavorite.user_id == user.id, KmsFavorite.article_id == article_id))).first():
+            db.add(KmsFavorite(user_id=user.id, article_id=article_id))
+    else:
+        await db.execute(sa_delete(KmsFavorite).where(KmsFavorite.user_id == user.id, KmsFavorite.article_id == article_id))
+    await db.commit()
+    return {"ok": True, "is_favorite": on}
+
+
+@router.get("/favorites", response_model=List[KmsArticleShort])
+async def favorites(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """My favorites from both zones (only what I can still read)."""
+    q = (select(KmsArticle).options(load_only(*SHORT_COLS, KmsArticle.owner_id)).join(KmsFavorite, KmsFavorite.article_id == KmsArticle.id)
+         .where(KmsFavorite.user_id == user.id, KmsArticle.deleted_at.is_(None)).order_by(desc(KmsFavorite.created_at)))
+    out = []
+    for a in (await db.execute(q)).scalars().all():
+        if (a.zone == "general" and can_general(user, "read")) or (a.zone == "personal" and a.owner_id == user.id):
+            out.append(a)
+    return out
+
+
+# ───────────────────────── trash (both zones) ─────────────────────────
+
+@router.get("/trash", response_model=List[KmsArticleShort])
+async def get_trash(zone: str = "general", db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    require_zone(zone, user, "write")
+    q = select(KmsArticle).options(load_only(*SHORT_COLS)).where(KmsArticle.zone == zone, KmsArticle.deleted_at.isnot(None)).order_by(desc(KmsArticle.deleted_at))
+    if zone == "personal":
+        q = q.where(KmsArticle.owner_id == user.id)
+    return (await db.execute(q)).scalars().all()
+
+
+@router.post("/trash/{article_id}/restore", response_model=KmsArticleRead)
+async def restore_trash(article_id: UUID, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    article = _writable(await db.get(KmsArticle, article_id), user, trash=True)
+    article.deleted_at = None
+    if article.folder_id and not await db.get(KmsFolder, article.folder_id):
+        article.folder_id = None
+    await db.commit()
+    await db.refresh(article)
+    if article.zone == "general":
+        await _audit(request, user, "KMS_ARTICLE_RESTORE", {"title": article.title})
+    return await _out(db, article, user)
+
 
 @router.delete("/trash/{article_id}")
-async def hard_delete_trash(
-    article_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    general_write_user: User = Depends(check_permission("kms.general", "write"))
-):
-    article = await db.get(KmsArticle, article_id)
-    if not article or article.zone != "general" or article.deleted_at is None:
-        raise HTTPException(status_code=404)
+async def hard_delete_trash(article_id: UUID, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    article = _writable(await db.get(KmsArticle, article_id), user, trash=True)
+    title, zone = article.title, article.zone
     await remove_attachment_files(db, [article.id])
     await db.delete(article)
     await db.commit()
+    if zone == "general":
+        await _audit(request, user, "KMS_ARTICLE_PURGE", {"title": title})
     return {"ok": True}
 
-# -----------------
-# Versions
-# -----------------
+
+# ───────────────────────── versions (both zones) ─────────────────────────
+
 @router.get("/articles/{article_id}/versions", response_model=List[KmsArticleVersionList])
-async def get_versions(
-    article_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    general_read_user: User = Depends(check_permission("kms.general", "read"))
-):
-    result = await db.execute(
-        select(KmsArticleVersion, User.full_name)
-        .outerjoin(User, User.id == KmsArticleVersion.changed_by)
-        .where(KmsArticleVersion.article_id == article_id)
-        .order_by(desc(KmsArticleVersion.version_number))
-    )
-    res = []
-    for ver, fname in result.all():
-        res.append({
-            "id": ver.id,
-            "version_number": ver.version_number,
-            "created_at": ver.created_at,
-            "created_by_name": fname or "Unknown",
-            "change_summary": ver.change_summary
-        })
-    return res
+async def get_versions(article_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    await _readable(db, await db.get(KmsArticle, article_id), user)
+    rows = (await db.execute(select(KmsArticleVersion, User.full_name, User.username).outerjoin(User, User.id == KmsArticleVersion.changed_by)
+                             .where(KmsArticleVersion.article_id == article_id).order_by(desc(KmsArticleVersion.version_number)))).all()
+    return [{"id": v.id, "version_number": v.version_number, "created_at": v.created_at, "created_by_name": fn or un or "—",
+             "change_summary": v.change_summary} for v, fn, un in rows]
+
 
 @router.get("/articles/{article_id}/versions/{version_id}", response_model=KmsArticleVersionRead)
-async def get_version(
-    article_id: UUID, version_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    general_read_user: User = Depends(check_permission("kms.general", "read"))
-):
+async def get_version(article_id: UUID, version_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    await _readable(db, await db.get(KmsArticle, article_id), user)
     ver = await db.get(KmsArticleVersion, version_id)
     if not ver or ver.article_id != article_id:
-        raise HTTPException(status_code=404)
+        raise HTTPException(status_code=404, detail="הגרסה לא נמצאה")
     return ver
 
-@router.post("/articles/{article_id}/versions/{version_id}/restore", response_model=KmsArticleRead)
-async def restore_version(
-    article_id: UUID, version_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    general_write_user: User = Depends(check_permission("kms.general", "write")),
-    current_user: User = Depends(get_current_user)
-):
-    article = await db.get(KmsArticle, article_id)
-    ver = await db.get(KmsArticleVersion, version_id)
-    if not article or not ver or ver.article_id != article_id or article.zone != "general":
-        raise HTTPException(status_code=404)
 
-    # Snapshot current
-    v_count = (await db.execute(select(func.count(KmsArticleVersion.id)).filter(KmsArticleVersion.article_id == article.id))).scalar()
-    snap = KmsArticleVersion(
-        article_id=article.id,
-        version_number=v_count + 1,
-        title=article.title,
-        content=article.content,
-        tags=article.tags,
-        changed_by=current_user.id,
-        change_summary=f"Restore from v{ver.version_number}",
-        created_at=article.updated_at or article.created_at
-    )
-    db.add(snap)
-    
-    article.title = ver.title
-    article.content = ver.content
-    article.tags = ver.tags
+@router.post("/articles/{article_id}/versions/{version_id}/restore", response_model=KmsArticleRead)
+async def restore_version(article_id: UUID, version_id: UUID, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    article = _writable(await db.get(KmsArticle, article_id), user)
+    ver = await db.get(KmsArticleVersion, version_id)
+    if not ver or ver.article_id != article_id:
+        raise HTTPException(status_code=404, detail="הגרסה לא נמצאה")
+    await _snapshot(db, article, user, f"לפני שחזור גרסה {ver.version_number}")
+    article.title, article.content, article.tags, article.updated_by = ver.title, ver.content, ver.tags, user.id
     await db.commit()
     await db.refresh(article)
-    article.attachments_count = 0
-    return article
+    if article.zone == "general":
+        await _audit(request, user, "KMS_VERSION_RESTORE", {"title": article.title, "version": ver.version_number})
+    return await _out(db, article, user)
 
-# -----------------
-# Confirmations
-# -----------------
+
+# ───────────────────────── read confirmations ─────────────────────────
+
+@router.get("/assignable-users")
+async def assignable_users(db: AsyncSession = Depends(get_db), user: User = Depends(check_permission("kms.general", "write"))):
+    """Who can be asked to confirm reading (active users who can read the general zone) — without needing users:read."""
+    from sqlalchemy.orm import selectinload
+    rows = (await db.execute(select(User).options(selectinload(User.group)).where(User.is_active.isnot(False)).order_by(User.full_name))).scalars().all()
+    return [{"id": str(u.id), "name": u.full_name or u.username, "username": u.username} for u in rows if can_general(u, "read")]
+
+
 @router.get("/articles/{article_id}/confirmations", response_model=List[KmsReadConfirmationRead])
-async def get_confirmations(
-    article_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    general_write_user: User = Depends(check_permission("kms.general", "write"))
-):
-    result = await db.execute(
-        select(KmsReadConfirmation, User.full_name)
-        .outerjoin(User, User.id == KmsReadConfirmation.user_id)
-        .where(KmsReadConfirmation.article_id == article_id)
-    )
-    res = []
-    for c, fname in result.all():
-        cdict = KmsReadConfirmationRead.model_validate(c).model_dump()
-        cdict['user_name'] = fname
-        res.append(cdict)
-    return res
+async def get_confirmations(article_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    article = _writable(await db.get(KmsArticle, article_id), user)
+    if article.zone != "general":
+        return []
+    rows = (await db.execute(select(KmsReadConfirmation, User.full_name, User.username).outerjoin(User, User.id == KmsReadConfirmation.user_id)
+                             .where(KmsReadConfirmation.article_id == article_id).order_by(KmsReadConfirmation.confirmed_at.is_(None).desc(), User.full_name))).all()
+    out = []
+    for c, fn, un in rows:
+        d = KmsReadConfirmationRead.model_validate(c).model_dump()
+        d["user_name"] = fn or un
+        out.append(d)
+    return out
+
 
 @router.post("/articles/{article_id}/confirmations/confirm")
-async def confirm_read(
-    article_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-):
-    conf = (await db.execute(
-        select(KmsReadConfirmation)
-        .where(KmsReadConfirmation.article_id == article_id, KmsReadConfirmation.user_id == current_user.id)
-    )).scalars().first()
+async def confirm_read(article_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    await _readable(db, await db.get(KmsArticle, article_id), user)
+    conf = (await db.execute(select(KmsReadConfirmation).where(KmsReadConfirmation.article_id == article_id, KmsReadConfirmation.user_id == user.id))).scalars().first()
     if conf and not conf.confirmed_at:
-        conf.confirmed_at = datetime.now(timezone.utc)
+        conf.confirmed_at = _now()
         await db.commit()
     return {"ok": True}
 
+
 @router.get("/articles/{article_id}/my-status", response_model=KmsMyStatus)
-async def my_confirmation_status(
-    article_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-):
-    conf = (await db.execute(
-        select(KmsReadConfirmation)
-        .where(KmsReadConfirmation.article_id == article_id, KmsReadConfirmation.user_id == current_user.id)
-    )).scalars().first()
+async def my_confirmation_status(article_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    await _readable(db, await db.get(KmsArticle, article_id), user)
+    conf = (await db.execute(select(KmsReadConfirmation).where(KmsReadConfirmation.article_id == article_id, KmsReadConfirmation.user_id == user.id))).scalars().first()
     if conf and not conf.confirmed_at:
         return {"needs_confirmation": True, "confirmation_id": conf.id}
     return {"needs_confirmation": False, "confirmation_id": None}
 
-# -----------------
-# Attachments
-# -----------------
-@router.post("/articles/{article_id}/attachments", response_model=KmsAttachmentRead, status_code=status.HTTP_201_CREATED)
-async def upload_attachment(
-    article_id: UUID,
-    file: UploadFile = File(...),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_write_general: bool = Depends(kms_general_access("write"))
-):
-    article = await db.get(KmsArticle, article_id)
-    if not article or article.deleted_at is not None:
-        raise HTTPException(status_code=404)
-        
-    if article.zone == "personal" and article.owner_id != current_user.id:
-        raise HTTPException(status_code=403)
-    if article.zone == "general" and not can_write_general:
-        raise HTTPException(status_code=403)
-        
-    file.file.seek(0, 2)
-    file_size = file.file.tell()
-    file.file.seek(0)
-    
-    if file_size > MAX_FILE_SIZE:
-        raise HTTPException(status_code=413, detail="File too large")
-        
-    original_filename = file.filename or "unnamed_file"
-    stored_filename = f"{uuid.uuid4()}{Path(original_filename).suffix}"
-    file_path = UPLOAD_DIR / stored_filename
-    
+
+@router.get("/my-confirmations", response_model=List[KmsArticleShort])
+async def my_pending_confirmations(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """General articles I was asked to read and did not confirm yet («לקריאה»)."""
+    if not can_general(user, "read"):
+        return []
+    q = (select(KmsArticle).options(load_only(*SHORT_COLS)).join(KmsReadConfirmation, KmsReadConfirmation.article_id == KmsArticle.id)
+         .where(KmsReadConfirmation.user_id == user.id, KmsReadConfirmation.confirmed_at.is_(None), KmsArticle.deleted_at.is_(None),
+                KmsArticle.zone == "general", KmsArticle.requires_read_confirmation.is_(True))
+         .order_by(desc(KmsReadConfirmation.assigned_at)))
+    return (await db.execute(q)).scalars().all()
+
+
+# ───────────────────────── personal → general ─────────────────────────
+
+async def _approvers(db: AsyncSession) -> list[str]:
+    from sqlalchemy.orm import selectinload
+    users = (await db.execute(select(User).options(selectinload(User.group)).where(User.is_active.isnot(False)))).scalars().all()
+    return [u.email for u in users if u.email and can_approve(u)]
+
+
+async def _mail(db: AsyncSession, to: list[str], subject: str, html: str) -> None:
+    """Portal mail through the system SMTP; a failed or unconfigured mail never blocks the request."""
+    if not to:
+        return
     try:
-        with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+        from app.services import system_mail
+        from app.services.domain_email_service import send_html
+        if not system_mail.is_server(await system_mail.system_config(db)):
+            return
+        await send_html(await system_mail.system_smtp(db), to, subject, html)
+    except Exception as e:
+        log.warning("kms mail: %s", e)
+
+
+async def _portal_url(db: AsyncSession) -> str:
+    from app.routers.backup import get_or_create_settings
+    return ((await get_or_create_settings(db)).portal_url or "").rstrip("/")
+
+
+def _esc(s) -> str:
+    import html
+    return html.escape(str(s or ""))
+
+
+async def _promotion_out(db: AsyncSession, rows: list[KmsPromotion]) -> list[dict]:
+    arts = {a.id: a for a in (await db.execute(select(KmsArticle).options(load_only(KmsArticle.id, KmsArticle.title, KmsArticle.kind))
+                                                .where(KmsArticle.id.in_([p.article_id for p in rows] or [uuid.uuid4()])))).scalars().all()}
+    folders = {f.id: f.name for f in (await db.execute(select(KmsFolder).where(KmsFolder.id.in_([p.target_folder_id for p in rows if p.target_folder_id] or [uuid.uuid4()])))).scalars().all()}
+    names = await _names(db, [p.requested_by for p in rows] + [p.decided_by for p in rows])
+    return [{"id": p.id, "article_id": p.article_id, "article_title": arts[p.article_id].title if p.article_id in arts else "—",
+             "article_kind": arts[p.article_id].kind if p.article_id in arts else "article", "requested_by_name": names.get(p.requested_by),
+             "requested_at": p.requested_at, "note": p.note, "target_folder_id": p.target_folder_id, "target_folder_name": folders.get(p.target_folder_id),
+             "keep_copy": p.keep_copy, "status": p.status, "decided_by_name": names.get(p.decided_by), "decided_at": p.decided_at,
+             "decision_note": p.decision_note, "result_article_id": p.result_article_id} for p in rows]
+
+
+@router.post("/articles/{article_id}/promote", response_model=KmsPromotionRead)
+async def request_promotion(article_id: UUID, body: KmsPromoteIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """The owner asks to move a personal article to the general zone; users with kms.approve get an e-mail."""
+    article = _writable(await db.get(KmsArticle, article_id), user)
+    if article.zone != "personal":
+        raise HTTPException(status_code=400, detail="רק מאמר אישי")
+    if await _pending_promotion(db, article.id):
+        raise HTTPException(status_code=409, detail="כבר יש בקשה ממתינה למאמר הזה")
+    folder = None
+    if body.target_folder_id:
+        folder = await db.get(KmsFolder, body.target_folder_id)
+        if not folder or folder.zone != "general":
+            raise HTTPException(status_code=404, detail="התיקייה לא נמצאה")
+    p = KmsPromotion(article_id=article.id, requested_by=user.id, note=(body.note or "").strip() or None,
+                     target_folder_id=folder.id if folder else None, keep_copy=body.keep_copy)
+    db.add(p)
+    await db.commit()
+    await db.refresh(p)
+    await _audit(request, user, "KMS_PROMOTION_REQUEST", {"title": article.title})
+    url = await _portal_url(db)
+    await _mail(db, await _approvers(db), f"בקשה להעברת מאמר לאזור הכללי: {article.title}",
+                f"<div dir='rtl' style='font-family:Arial,sans-serif'><h3>בקשה חדשה במאגר המידע הפנימי</h3>"
+                f"<p><b>{_esc(user.full_name or user.username)}</b> מבקש להעביר לאזור הכללי את המאמר «{_esc(article.title)}».</p>"
+                + (f"<p>הערה: {_esc(p.note)}</p>" if p.note else "")
+                + (f"<p><a href='{url}/internal-kms?requests=1'>לבקשות הממתינות</a></p>" if url else "") + "</div>")
+    return (await _promotion_out(db, [p]))[0]
+
+
+@router.get("/promotions", response_model=List[KmsPromotionRead])
+async def list_promotions(state: str = "pending", db: AsyncSession = Depends(get_db), user: User = Depends(check_permission("kms.approve", "write"))):
+    q = select(KmsPromotion).order_by(desc(KmsPromotion.requested_at)).limit(200)
+    if state != "all":
+        q = q.where(KmsPromotion.status == state)
+    return await _promotion_out(db, (await db.execute(q)).scalars().all())
+
+
+@router.get("/promotions/mine", response_model=List[KmsPromotionRead])
+async def my_promotions(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    rows = (await db.execute(select(KmsPromotion).where(KmsPromotion.requested_by == user.id).order_by(desc(KmsPromotion.requested_at)).limit(100))).scalars().all()
+    return await _promotion_out(db, rows)
+
+
+@router.get("/promotions/count")
+async def promotions_count(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Pending requests (for approvers — the badge) and my own still pending."""
+    pending = (await db.execute(select(func.count()).select_from(KmsPromotion).where(KmsPromotion.status == "pending"))).scalar() if can_approve(user) else 0
+    mine = (await db.execute(select(func.count()).select_from(KmsPromotion).where(KmsPromotion.status == "pending", KmsPromotion.requested_by == user.id))).scalar()
+    confirm = len(await my_pending_confirmations(db, user))
+    return {"to_approve": pending or 0, "mine_pending": mine or 0, "to_confirm": confirm, "can_approve": can_approve(user)}
+
+
+async def _decide(db: AsyncSession, promotion_id: UUID) -> tuple[KmsPromotion, KmsArticle]:
+    p = await db.get(KmsPromotion, promotion_id)
+    if not p or p.status != "pending":
+        raise HTTPException(status_code=404, detail="הבקשה לא נמצאה או שכבר טופלה")
+    article = await db.get(KmsArticle, p.article_id)
+    if not article or article.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="המאמר לא נמצא")
+    return p, article
+
+
+@router.post("/promotions/{promotion_id}/approve", response_model=KmsPromotionRead)
+async def approve_promotion(promotion_id: UUID, body: KmsDecisionIn, request: Request, db: AsyncSession = Depends(get_db),
+                            user: User = Depends(check_permission("kms.approve", "write"))):
+    """A copy in the general zone (author = the requester, files copied); the personal article stays or goes to the
+    requester's trash, as asked. The requester gets an e-mail."""
+    p, src = await _decide(db, promotion_id)
+    folder_id = body.folder_id or p.target_folder_id
+    if folder_id:
+        f = await db.get(KmsFolder, folder_id)
+        if not f or f.zone != "general":
+            raise HTTPException(status_code=404, detail="התיקייה לא נמצאה")
+    row = KmsArticle(id=uuid.uuid4(), zone="general", owner_id=None, created_by=p.requested_by, updated_by=user.id,
+                     title=body.title or src.title, content=src.content, tags=list(src.tags or []), kind=src.kind, language=src.language,
+                     folder_id=folder_id, origin_article_id=src.id)
+    db.add(row)
+    await db.flush()
+    await _copy_attachments(db, src.id, row.id, p.requested_by)
+    p.status, p.decided_by, p.decided_at, p.decision_note, p.result_article_id = "approved", user.id, _now(), (body.note or "").strip() or None, row.id
+    if not p.keep_copy:
+        src.deleted_at = _now()
+    await db.commit()
+    await _audit(request, user, "KMS_PROMOTION_APPROVE", {"title": row.title})
+    requester = await db.get(User, p.requested_by) if p.requested_by else None
+    url = await _portal_url(db)
+    if requester and requester.email:
+        await _mail(db, [requester.email], f"המאמר «{row.title}» אושר לאזור הכללי",
+                    f"<div dir='rtl' style='font-family:Arial,sans-serif'><p>הבקשה שלך אושרה ע״י {_esc(user.full_name or user.username)}: "
+                    f"המאמר «{_esc(row.title)}» נמצא עכשיו באזור הכללי של מאגר המידע הפנימי.</p>"
+                    + (f"<p>{_esc(p.decision_note)}</p>" if p.decision_note else "")
+                    + (f"<p><a href='{url}/internal-kms?zone=general&open={row.id}'>לפתיחת המאמר</a></p>" if url else "") + "</div>")
+    return (await _promotion_out(db, [p]))[0]
+
+
+@router.post("/promotions/{promotion_id}/reject", response_model=KmsPromotionRead)
+async def reject_promotion(promotion_id: UUID, body: KmsDecisionIn, request: Request, db: AsyncSession = Depends(get_db),
+                           user: User = Depends(check_permission("kms.approve", "write"))):
+    p, src = await _decide(db, promotion_id)
+    p.status, p.decided_by, p.decided_at, p.decision_note = "rejected", user.id, _now(), (body.note or "").strip() or None
+    await db.commit()
+    await _audit(request, user, "KMS_PROMOTION_REJECT", {"title": src.title})
+    requester = await db.get(User, p.requested_by) if p.requested_by else None
+    if requester and requester.email:
+        await _mail(db, [requester.email], f"הבקשה להעביר את «{src.title}» לאזור הכללי נדחתה",
+                    f"<div dir='rtl' style='font-family:Arial,sans-serif'><p>הבקשה נדחתה ע״י {_esc(user.full_name or user.username)}.</p>"
+                    + (f"<p>סיבה: {_esc(p.decision_note)}</p>" if p.decision_note else "") + "<p>המאמר נשאר באזור האישי שלך.</p></div>")
+    return (await _promotion_out(db, [p]))[0]
+
+
+@router.delete("/promotions/{promotion_id}")
+async def cancel_promotion(promotion_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    p = await db.get(KmsPromotion, promotion_id)
+    if not p or p.requested_by != user.id or p.status != "pending":
+        raise HTTPException(status_code=404, detail="הבקשה לא נמצאה")
+    p.status, p.decided_at = "cancelled", _now()
+    await db.commit()
+    return {"ok": True}
+
+
+# ───────────────────────── attachments ─────────────────────────
+
+@router.post("/articles/{article_id}/attachments", response_model=KmsAttachmentRead, status_code=status.HTTP_201_CREATED)
+async def upload_attachment(article_id: UUID, file: UploadFile = File(...), db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    _writable(await db.get(KmsArticle, article_id), user)
+    file.file.seek(0, 2)
+    size = file.file.tell()
+    file.file.seek(0)
+    if size > MAX_FILE_SIZE:
+        raise HTTPException(status_code=413, detail="הקובץ גדול מדי (עד 600MB)")
+    original = Path(file.filename or "file").name[:255] or "file"
+    stored = f"{uuid.uuid4()}{Path(original).suffix[:16]}"
+
+    def _write():
+        with open(UPLOAD_DIR / stored, "wb") as buf:
+            shutil.copyfileobj(file.file, buf)
+    try:
+        await asyncio.to_thread(_write)
     finally:
         file.file.close()
-        
-    attachment = KmsAttachment(
-        article_id=article_id,
-        filename=original_filename,
-        stored_filename=stored_filename,
-        file_size=file_size,
-        mime_type=file.content_type or "application/octet-stream",
-        uploaded_by=current_user.id
-    )
-    db.add(attachment)
+    att = KmsAttachment(article_id=article_id, filename=original, stored_filename=stored, file_size=size,
+                        mime_type=(file.content_type or "application/octet-stream")[:100], uploaded_by=user.id)
+    db.add(att)
     await db.commit()
-    await db.refresh(attachment)
-    return attachment
+    await db.refresh(att)
+    return att
+
 
 @router.get("/articles/{article_id}/attachments", response_model=List[KmsAttachmentRead])
-async def get_attachments(
-    article_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_read_general: bool = Depends(kms_general_access("read"))
-):
-    article = await db.get(KmsArticle, article_id)
-    if not article or article.deleted_at is not None:
-        raise HTTPException(status_code=404)
-        
-    if article.zone == "personal" and article.owner_id != current_user.id:
-        raise HTTPException(status_code=403)
-    if article.zone == "general" and not can_read_general:
-        raise HTTPException(status_code=403)
-        
-    return (await db.execute(
-        select(KmsAttachment).where(KmsAttachment.article_id == article_id).order_by(desc(KmsAttachment.uploaded_at))
-    )).scalars().all()
+async def get_attachments(article_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    await _readable(db, await db.get(KmsArticle, article_id), user)
+    return (await db.execute(select(KmsAttachment).where(KmsAttachment.article_id == article_id).order_by(desc(KmsAttachment.uploaded_at)))).scalars().all()
+
 
 @router.get("/attachments/{attachment_id}/download")
-async def download_attachment(
-    attachment_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_read_general: bool = Depends(kms_general_access("read"))
-):
+async def download_attachment(attachment_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     att = await db.get(KmsAttachment, attachment_id)
     if not att:
-        raise HTTPException(status_code=404)
-    article = await db.get(KmsArticle, att.article_id)
-    if not article:
-        raise HTTPException(status_code=404)
-    require_item_access(article, current_user, can_read_general)
+        raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+    await _readable(db, await db.get(KmsArticle, att.article_id), user)
+    path = UPLOAD_DIR / att.stored_filename
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="הקובץ לא נמצא בשרת")
+    return FileResponse(path=path, filename=att.filename, media_type=att.mime_type)
 
-    file_path = UPLOAD_DIR / att.stored_filename
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail="File not found on disk")
-        
-    return FileResponse(path=file_path, filename=att.filename, media_type=att.mime_type)
 
 @router.delete("/attachments/{attachment_id}")
-async def delete_attachment(
-    attachment_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-    can_write_general: bool = Depends(kms_general_access("write"))
-):
+async def delete_attachment(attachment_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     att = await db.get(KmsAttachment, attachment_id)
     if not att:
-        raise HTTPException(status_code=404)
-        
-    article = await db.get(KmsArticle, att.article_id)
-    if article.zone == "personal" and article.owner_id != current_user.id:
-        raise HTTPException(status_code=403)
-    if article.zone == "general" and not can_write_general:
-        raise HTTPException(status_code=403)
-        
-    file_path = UPLOAD_DIR / att.stored_filename
-    if file_path.exists():
-        os.remove(file_path)
-        
+        raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+    _writable(await db.get(KmsArticle, att.article_id), user)
+    name = att.stored_filename
     await db.delete(att)
     await db.commit()
+    await asyncio.to_thread(lambda: (UPLOAD_DIR / name).unlink(missing_ok=True))
     return {"ok": True}

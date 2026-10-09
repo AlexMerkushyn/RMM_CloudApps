@@ -285,8 +285,17 @@ async def _open_ticket(db: AsyncSession) -> dict:
 
 
 async def _kms(db: AsyncSession) -> dict:
+    """«מאגר מידע פנימי» (routers/internal_kms.py): general articles, users with a personal zone, requests waiting."""
     from app.models.kms_article import KmsArticle
-    return _out("ok", "מאגר ידע פנימי לצוות", [{"label": "מאמרים", "value": await _count(db, select(func.count()).select_from(KmsArticle))}])
+    from app.models.kms_promotion import KmsPromotion
+    general = await _count(db, select(func.count()).select_from(KmsArticle).where(KmsArticle.zone == "general", KmsArticle.deleted_at.is_(None)))
+    writers = await _count(db, select(func.count(func.distinct(KmsArticle.owner_id))).where(KmsArticle.zone == "personal", KmsArticle.deleted_at.is_(None)))
+    pending = await _count(db, select(func.count()).select_from(KmsPromotion).where(KmsPromotion.status == "pending"))
+    metrics = [{"label": "מאמרים כלליים", "value": general}, {"label": "משתמשים עם ידע אישי", "value": writers},
+               {"label": "בקשות ממתינות", "value": pending}]
+    if pending:
+        return _out("warn", f"{pending} בקשות להעברה לאזור הכללי ממתינות לאישור", metrics, next_step="«מאגר מידע פנימי» ← «בקשות»")
+    return _out("ok", "ידע כללי של הארגון וידע אישי של כל משתמש", metrics)
 
 
 async def _portfolio(db: AsyncSession) -> dict:

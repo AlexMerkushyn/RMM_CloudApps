@@ -1,5 +1,6 @@
 import type { AdOptions, AdState, AdUserRow } from '../types/adSync';
 import type { PsUsageDay, PsApplyResult, PsCustomer, PsMatch, EmployeeDeleteResult, PsCompany, PsCompanyState, PsDeletion, PsOptions, PsRun, PsSettings } from '../types/prioritySync';
+import type { KmsArticle, KmsArticleIn, KmsArticleShort, KmsConfirmation, KmsCounts, KmsFolder, KmsPromotion, KmsVersion, KmsVersionItem, KmsZone } from '../types/kms';
 import type { ApplyResult, AutofillResult, HomeData, HomePage, HomeTemplate } from '../types/portfolioHome';
 import type {
     M365CompanyRow, M365Overview, M365Plan, M365PushRun, M365Report, M365ReportMeta, M365Request, M365SecurityRow, M365Settings, M365Sku,
@@ -1410,38 +1411,54 @@ export const api = {
     cleanupAuditLogs: (days: number) =>
         client.post<{ deleted_count: number }>('/audit/cleanup', null, { params: { days } }).then(r => r.data),
 
-    // Internal KMS
-    getKmsTree: (zone: string) => client.get(`/kms/tree?zone=${zone}`).then(r => r.data),
-    reorderKmsItems: (zone: string, data: any[]) => client.put(`/kms/reorder?zone=${zone}`, data).then(r => r.data),
-    createKmsFolder: (data: any) => client.post('/kms/folders', data).then(r => r.data),
-    updateKmsFolder: (id: string, data: any) => client.put(`/kms/folders/${id}`, data).then(r => r.data),
-    deleteKmsFolder: (id: string) => client.delete(`/kms/folders/${id}`).then(r => r.data),
-    createKmsArticle: (data: any) => client.post('/kms/articles', data).then(r => r.data),
-    getKmsArticle: (id: string) => client.get(`/kms/articles/${id}`).then(r => r.data),
-    updateKmsArticle: (id: string, data: any) => client.put(`/kms/articles/${id}`, data).then(r => r.data),
-    deleteKmsArticle: (id: string) => client.delete(`/kms/articles/${id}`).then(r => r.data),
+    // «מאגר מידע פנימי» (backend routers/internal_kms.py, docs/INTERNAL_KMS.md)
+    getKmsTree: (zone: KmsZone) => client.get<{ folders: KmsFolder[]; articles: KmsArticleShort[] }>('/kms/tree', { params: { zone } }).then(r => r.data),
+    getKmsFolders: (zone: KmsZone) => client.get<KmsFolder[]>('/kms/folders', { params: { zone } }).then(r => r.data),
+    reorderKmsItems: (zone: KmsZone, data: KBItemOrderUpdate[]) => client.put(`/kms/reorder`, data, { params: { zone } }).then(r => r.data),
+    createKmsFolder: (data: { name: string; zone: KmsZone; parent_id?: string | null }) => client.post<KmsFolder>('/kms/folders', data).then(r => r.data),
+    updateKmsFolder: (id: string, data: { name?: string; color?: string | null; parent_id?: string | null }) => client.put<KmsFolder>(`/kms/folders/${id}`, data).then(r => r.data),
+    deleteKmsFolder: (id: string) => client.delete<{ ok: boolean; trashed: number }>(`/kms/folders/${id}`).then(r => r.data),
+    createKmsArticle: (data: KmsArticleIn) => client.post<KmsArticle>('/kms/articles', data).then(r => r.data),
+    getKmsArticle: (id: string) => client.get<KmsArticle>(`/kms/articles/${id}`).then(r => r.data),
+    updateKmsArticle: (id: string, data: KmsArticleIn) => client.put<KmsArticle>(`/kms/articles/${id}`, data).then(r => r.data),
+    deleteKmsArticle: (id: string) => client.delete<{ ok: boolean; trash_days: number }>(`/kms/articles/${id}`).then(r => r.data),
     // params (not string concatenation): '&', '#', '+' in the query used to cut or change it
-    searchKmsArticles: (zone: string, q: string) => client.get('/kms/search', { params: { zone, q } }).then(r => r.data),
-    
-    getKmsTrash: () => client.get('/kms/trash').then(r => r.data),
-    restoreKmsTrash: (id: string) => client.post(`/kms/trash/${id}/restore`).then(r => r.data),
+    searchKmsArticles: (zone: KmsZone | 'all', q: string) => client.get<KmsArticleShort[]>('/kms/search', { params: { zone, q } }).then(r => r.data),
+    copyKmsToPersonal: (id: string) => client.post<KmsArticle>(`/kms/articles/${id}/copy-to-personal`).then(r => r.data),
+    setKmsFavorite: (id: string, on: boolean) => client.put(`/kms/articles/${id}/favorite`, null, { params: { on } }).then(r => r.data),
+    getKmsFavorites: () => client.get<KmsArticleShort[]>('/kms/favorites').then(r => r.data),
+
+    getKmsTrash: (zone: KmsZone) => client.get<KmsArticleShort[]>('/kms/trash', { params: { zone } }).then(r => r.data),
+    restoreKmsTrash: (id: string) => client.post<KmsArticle>(`/kms/trash/${id}/restore`).then(r => r.data),
     deleteKmsTrash: (id: string) => client.delete(`/kms/trash/${id}`).then(r => r.data),
-    
-    getKmsArticleVersions: (articleId: string) => client.get(`/kms/articles/${articleId}/versions`).then(r => r.data),
-    getKmsArticleVersion: (articleId: string, versionId: string) => client.get(`/kms/articles/${articleId}/versions/${versionId}`).then(r => r.data),
-    restoreKmsArticleVersion: (articleId: string, versionId: string) => client.post(`/kms/articles/${articleId}/versions/${versionId}/restore`).then(r => r.data),
-    
+
+    getKmsArticleVersions: (articleId: string) => client.get<KmsVersionItem[]>(`/kms/articles/${articleId}/versions`).then(r => r.data),
+    getKmsArticleVersion: (articleId: string, versionId: string) => client.get<KmsVersion>(`/kms/articles/${articleId}/versions/${versionId}`).then(r => r.data),
+    restoreKmsArticleVersion: (articleId: string, versionId: string) => client.post<KmsArticle>(`/kms/articles/${articleId}/versions/${versionId}/restore`).then(r => r.data),
+
     uploadKmsAttachment: (articleId: string, file: File) => {
         const formData = new FormData();
         formData.append('file', file);
         return client.post(`/kms/articles/${articleId}/attachments`, formData).then(r => r.data);
     },
-    getKmsAttachments: (articleId: string) => client.get(`/kms/articles/${articleId}/attachments`).then(r => r.data),
+    getKmsAttachments: (articleId: string) => client.get<{ id: string; filename: string; file_size: number; mime_type: string; uploaded_at: string }[]>(`/kms/articles/${articleId}/attachments`).then(r => r.data),
     deleteKmsAttachment: (id: string) => client.delete(`/kms/attachments/${id}`).then(r => r.data),
     downloadKmsAttachment: (id: string) =>
         client.get(`/kms/attachments/${id}/download`, { responseType: 'blob' }).then(r => r.data as Blob),
-    
-    getKmsConfirmations: (articleId: string) => client.get(`/kms/articles/${articleId}/confirmations`).then(r => r.data),
+
+    getKmsConfirmations: (articleId: string) => client.get<KmsConfirmation[]>(`/kms/articles/${articleId}/confirmations`).then(r => r.data),
     confirmKmsRead: (articleId: string) => client.post(`/kms/articles/${articleId}/confirmations/confirm`).then(r => r.data),
-    getKmsMyStatus: (articleId: string) => client.get(`/kms/articles/${articleId}/my-status`).then(r => r.data),
+    getKmsMyStatus: (articleId: string) => client.get<{ needs_confirmation: boolean }>(`/kms/articles/${articleId}/my-status`).then(r => r.data),
+    getKmsMyConfirmations: () => client.get<KmsArticleShort[]>('/kms/my-confirmations').then(r => r.data),
+    getKmsAssignableUsers: () => client.get<{ id: string; name: string; username: string }[]>('/kms/assignable-users').then(r => r.data),
+
+    requestKmsPromotion: (articleId: string, body: { note?: string; target_folder_id?: string | null; keep_copy: boolean }) =>
+        client.post<KmsPromotion>(`/kms/articles/${articleId}/promote`, body).then(r => r.data),
+    getKmsPromotions: (state = 'pending') => client.get<KmsPromotion[]>('/kms/promotions', { params: { state } }).then(r => r.data),
+    getKmsMyPromotions: () => client.get<KmsPromotion[]>('/kms/promotions/mine').then(r => r.data),
+    getKmsCounts: () => client.get<KmsCounts>('/kms/promotions/count').then(r => r.data),
+    approveKmsPromotion: (id: string, body: { note?: string; folder_id?: string | null; title?: string }) =>
+        client.post<KmsPromotion>(`/kms/promotions/${id}/approve`, body).then(r => r.data),
+    rejectKmsPromotion: (id: string, note: string) => client.post<KmsPromotion>(`/kms/promotions/${id}/reject`, { note }).then(r => r.data),
+    cancelKmsPromotion: (id: string) => client.delete(`/kms/promotions/${id}`).then(r => r.data),
 };

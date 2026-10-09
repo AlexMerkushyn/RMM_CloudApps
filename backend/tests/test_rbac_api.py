@@ -259,13 +259,14 @@ def test_kms_personal_zone(env):
     r = env.client.post("/api/kms/articles", headers=owner, json={"zone": "personal", "title": "mine", "content": "<p>x</p>"})
     assert r.status_code == 200, r.text
     art = r.json()["id"]
-    assert env.client.get(f"/api/kms/articles/{art}", headers=other).status_code == 403
+    # someone else's personal article: 404 — it does not say that it exists (2026-10-09)
+    assert env.client.get(f"/api/kms/articles/{art}", headers=other).status_code == 404
     assert env.client.get("/api/kms/tree?zone=general", headers=owner).status_code == 403
     files = {"file": ("a.txt", b"secret", "text/plain")}
     up = env.client.post(f"/api/kms/articles/{art}/attachments", headers=owner, files=files)
     assert up.status_code == 201, up.text
     att = up.json()["id"]
-    assert env.client.get(f"/api/kms/attachments/{att}/download", headers=other).status_code == 403
+    assert env.client.get(f"/api/kms/attachments/{att}/download", headers=other).status_code == 404
     assert env.client.get(f"/api/kms/attachments/{att}/download", headers=owner).status_code == 200
     assert env.client.delete(f"/api/kms/articles/{art}", headers=owner).status_code == 200
 

@@ -10,6 +10,10 @@ logger = logging.getLogger(__name__)
 
 async def _purge_deleted_articles():
     async with AsyncSessionLocal() as db:
+        from app.core.permissions import module_enabled
+        from app.dependencies import get_module_settings
+        if not module_enabled(await get_module_settings(db), "internal_kms"):   # «מודולים»: off stops it too
+            return
         try:
             cutoff_date = datetime.now(timezone.utc) - timedelta(days=30)
             
@@ -37,7 +41,7 @@ async def _purge_deleted_articles():
 @shared_task(name='purge_deleted_kms_articles')
 def purge_deleted_kms_articles():
     """
-    Physically deletes KMS articles from the trash that are older than 30 days.
+    Physically deletes articles of both zones of «מאגר מידע פנימי» that are in the trash for over 30 days (and their files).
     """
     logger.info("Starting purge of deleted KMS articles...")
     run_async(_purge_deleted_articles())
