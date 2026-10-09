@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, DateTime, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -20,6 +20,11 @@ class KmsReadConfirmation(Base):
     assigned_at = Column(DateTime(timezone=True), server_default=func.now())
     # NULL = not yet confirmed, NOT NULL = confirmed
     confirmed_at = Column(DateTime(timezone=True), nullable=True)
+    # the answer (docs/INTERNAL_KMS.md § Подтверждение): pending | confirmed («read, understood and approve») | question
+    status = Column(String(12), nullable=False, default="pending", server_default="pending")
+    comment = Column(Text, nullable=True)                  # the question / remark of the user
+    responded_at = Column(DateTime(timezone=True), nullable=True)
+    reminded_at = Column(DateTime(timezone=True), nullable=True)   # the last reminder e-mail (button or the daily task)
 
     __table_args__ = (
         UniqueConstraint("article_id", "user_id", name="uq_kms_read_confirmation"),

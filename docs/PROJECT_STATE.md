@@ -440,6 +440,10 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - 500 при пустом или null заголовке;
 - безвозвратное удаление личных статей.
 
+**«Прочитать, понять и одобрить»** (2026-10-09). Пользователь с правом `kms.confirm_request` просит выбранных пользователей или целые группы одобрить общую статью, можно со сроком. Пользователи отвечают «מאשר/ת» или «יש לי שאלה» с комментарием, который уходит письмом запросившему. Есть «שליחת תזכורת», ежедневные напоминания о сроке (`kms_confirmation_reminders`), вкладка «אישורי קריאה» с прогрессом и выгрузка в CSV. Миграция `k2m4o6q8s0u2`.
+
+**Вход** — через меню пользователя (значок в шапке).
+
 **Тесты:** `tests/test_kms_overhaul.py`, `tests/test_kms_tree.py`; e2e: `e2e/kms.e2e.cjs`, `e2e/kms-sidebar.e2e.cjs`.
 
 ### 5.6 Формы и тикеты: `forms.py`, `tickets.py`
@@ -914,6 +918,9 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Куда идут данные.** `ad_users` → «עובדים» (источник `ad`, та же модель полей и то же одобрение, что у M365) → Priority после одобрения (общий endpoint `/priority-sync/company/{id}/approval|approve`).
 - **Интерфейс.** Вкладка «Active Directory» в «תיק לקוח» (право `portfolio.ad`): токен, скрипт, состояние push, настройки, пользователи.
 - **Отключение.** «ניתוק והסרה»: на портале токен отзывается сразу (`/disconnect`, по желанию удаляется `ad_users`); на сервере `cloudapps-ad-remove.ps1` (`/uninstall-script`) удаляет задание и файлы. Тесты: `tests/test_priority_sync.py`, `e2e/priority-sync.e2e.cjs`.
+
+
+- **Иконка сайта** (2026-10-09): `frontend/public/favicon.svg` — замок CloudApps из `CA-logo sign.pdf`, в тёмной теме его чёрная часть белая. Плюс `favicon.ico` (16/32/48 с утолщёнными линиями), `favicon-32.png`, `apple-touch-icon.png` (белый фон), `icon-192/512.png`, `site.webmanifest`; ссылки на них — в `index.html`, заголовок «CloudApps». Иконки собраны из PDF: `pdftocairo -svg` для SVG, `pdftoppm` + Pillow для растровых.
 
 ## 6. Frontend
 

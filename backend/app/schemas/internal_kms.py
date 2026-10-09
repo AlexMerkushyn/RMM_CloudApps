@@ -1,5 +1,5 @@
 """Schemas of the internal knowledge base «מאגר מידע פנימי» (routers/internal_kms.py, docs/INTERNAL_KMS.md)."""
-from datetime import datetime
+from datetime import date, datetime
 from typing import List, Optional
 from uuid import UUID
 
@@ -65,6 +65,7 @@ class KmsArticleBase(BaseModel):
     order: int = 0
     folder_id: Optional[UUID] = None
     requires_read_confirmation: bool = False
+    confirm_due_at: Optional[date] = None
     kind: str = "article"
     language: Optional[str] = Field(None, max_length=30)
 
@@ -89,6 +90,7 @@ class KmsArticleUpdate(BaseModel):
     order: Optional[int] = None
     folder_id: Optional[UUID] = None
     requires_read_confirmation: Optional[bool] = None
+    confirm_due_at: Optional[date] = None
     kind: Optional[str] = None
     language: Optional[str] = Field(None, max_length=30)
     change_summary: Optional[str] = Field(None, max_length=300)
@@ -114,6 +116,7 @@ class KmsArticleShort(BaseModel):
     kind: str = "article"
     language: Optional[str] = None
     requires_read_confirmation: bool = False
+    confirm_due_at: Optional[date] = None
     updated_at: Optional[datetime] = None
     created_at: datetime
     deleted_at: Optional[datetime] = None
@@ -180,12 +183,40 @@ class KmsReadConfirmationRead(BaseModel):
     user_name: Optional[str] = None
     assigned_at: datetime
     confirmed_at: Optional[datetime] = None
+    status: str = "pending"
+    comment: Optional[str] = None
+    responded_at: Optional[datetime] = None
+    reminded_at: Optional[datetime] = None
     model_config = ConfigDict(from_attributes=True)
 
 
 class KmsMyStatus(BaseModel):
-    needs_confirmation: bool
+    needs_confirmation: bool                  # asked and not confirmed yet (pending or a question)
     confirmation_id: Optional[UUID] = None
+    status: Optional[str] = None
+    comment: Optional[str] = None
+    due: Optional[date] = None
+
+
+class KmsConfirmIn(BaseModel):
+    status: str = "confirmed"                 # confirmed | question
+    comment: Optional[str] = Field(None, max_length=2000)
+
+
+class KmsConfirmRequestRow(BaseModel):
+    """«אישורי קריאה»: one general article that asks users to read and approve it."""
+    id: UUID
+    title: str
+    kind: str = "article"
+    created_by_name: Optional[str] = None
+    requested_by_name: Optional[str] = None
+    confirm_due_at: Optional[date] = None
+    total: int
+    confirmed: int
+    questions: int
+    pending: int
+    overdue: bool
+    updated_at: Optional[datetime] = None
 
 
 class KmsTreeResponse(BaseModel):

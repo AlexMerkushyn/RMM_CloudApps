@@ -61,6 +61,8 @@ CATALOG: List[Dict[str, Any]] = [
         "permissions": [
             {"key": "kms.general", "label": "האזור הכללי", "module": "internal_kms",
              "description": "צפייה: מאמרי הארגון; עריכה: כתיבה, תיקיות, סל המחזור ואישורי קריאה. האזור האישי — לכל משתמש ורק לבעליו"},
+            {"key": "kms.confirm_request", "label": "בקשת אישור קריאה", "module": "internal_kms", "levels": ["none", "write"],
+             "description": "לבקש ממשתמשים לקרוא מאמר כללי, להבין ולאשר אותו (עם מייל, תאריך יעד ותזכורות), ולראות מי אישר"},
             {"key": "kms.approve", "label": "אישור העברה לאזור הכללי", "module": "internal_kms", "levels": ["none", "write"],
              "description": "קבלה או דחייה של בקשות להעביר מאמר אישי לאזור הכללי (מקבל מייל על כל בקשה חדשה)"},
         ],
@@ -274,7 +276,8 @@ _LEGACY_SOURCES = {
     "tickets.forms": "management",
     "domains": "domain_tracking",
     "kms.general": "internal_kms",
-    "kms.approve": None,      # 2026-10-09: given explicitly (Creator always)
+    "kms.approve": None,
+    "kms.confirm_request": None,   # granted by migration k2m4o6q8s0u2 to groups with kms.general:write      # 2026-10-09: given explicitly (Creator always)
     "users": "users",
     "users.groups": None,     # was part of management:write; granted explicitly now
     "users.audit": "users",

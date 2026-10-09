@@ -7,15 +7,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
     Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton, LinearProgress,
-    List, ListItemButton, ListItemText, Paper, Tooltip, Typography,
+    List, ListItemButton, ListItemText, Paper, TextField, Tooltip, Typography,
 } from '@mui/material';
 import {
-    ContentCopy as CopyIcon, Delete as DeleteIcon, Edit as EditIcon, History as HistoryIcon, Send as SendIcon, Star as StarIcon,
+    ContentCopy as CopyIcon, Delete as DeleteIcon, FileDownload as CsvIcon, NotificationsActive as RemindIcon, Edit as EditIcon, History as HistoryIcon, Send as SendIcon, Star as StarIcon,
     StarBorder as StarOffIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../../api/client';
-import { KIND_LABEL, type KmsArticle, type KmsConfirmation, type KmsVersion, type KmsVersionItem } from '../../../types/kms';
+import { KIND_LABEL, type KmsArticle, type KmsConfirmation, type KmsMyStatus, type KmsVersion, type KmsVersionItem } from '../../../types/kms';
+import { useAuth } from '../../../contexts/AuthContext';
+import { checkPermission } from '../../PermissionGuard';
 import { SmartArticleRenderer } from '../../SmartArticleRenderer';
 import { apiErrorText } from '../../../utils/passwords';
 import { KIND_COLOR, KIND_ICON } from '../kindIcons';
@@ -37,7 +39,10 @@ export function KmsArticleView({ articleId, readOnly, onEdit, onDelete, onOpen, 
     const { enqueueSnackbar } = useSnackbar();
     const [a, setA] = useState<KmsArticle | null>(null);
     const [err, setErr] = useState('');
-    const [needsConfirm, setNeedsConfirm] = useState(false);
+    const { user } = useAuth();
+    const canRequest = checkPermission(user, 'kms.confirm_request', 'write');
+    const [my, setMy] = useState<KmsMyStatus | null>(null);
+    const [question, setQuestion] = useState<string | null>(null);
     const [versions, setVersions] = useState<KmsVersionItem[] | null>(null);
     const [preview, setPreview] = useState<KmsVersion | null>(null);
     const [confirmations, setConfirmations] = useState<KmsConfirmation[] | null>(null);
@@ -46,11 +51,11 @@ export function KmsArticleView({ articleId, readOnly, onEdit, onDelete, onOpen, 
     const load = useCallback(() => api.getKmsArticle(articleId).then(art => {
         setA(art); setErr('');
         if (art.zone === 'general') {
-            api.getKmsMyStatus(articleId).then(s => setNeedsConfirm(s.needs_confirmation)).catch(() => undefined);
-            if (art.can_edit && art.requires_read_confirmation) api.getKmsConfirmations(articleId).then(setConfirmations).catch(() => undefined);
+            api.getKmsMyStatus(articleId).then(setMy).catch(() => undefined);
+            if ((art.can_edit || canRequest) && art.requires_read_confirmation) api.getKmsConfirmations(articleId).then(setConfirmations).catch(() => undefined);
             else setConfirmations(null);
         }
-    }).catch(e => setErr(apiErrorText(e, 'המאמר לא נמצא'))), [articleId]);
+    }).catch(e => setErr(apiErrorText(e, 'המאמר לא נמצא'))), [articleId, canRequest]);
     useEffect(() => { load(); }, [load]);
 
     const act = async (fn: () => Promise<unknown>, ok: string, after?: () => void) => {
@@ -62,7 +67,18 @@ export function KmsArticleView({ articleId, readOnly, onEdit, onDelete, onOpen, 
     if (!a) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
     const edit = a.can_edit && !readOnly;
     const p = a.promotion;
-    const confirmed = confirmations?.filter(c => c.confirmed_at).length ?? 0;
+    const confirmed = confirmations?.filter(c => c.status === 'confirmed').length ?? 0;
+    const questions = confirmations?.filter(c => c.status === 'question').length ?? 0;
+    const overdue = !!a.confirm_due_at && a.confirm_due_at < new Date().toISOString().slice(0, 10);
+    const dueText = a.confirm_due_at ? new Date(a.confirm_due_at).toLocaleDateString('he-IL') : '';
+    const answer = async (status: 'confirmed' | 'question', comment?: string) => act(() => api.confirmKmsRead(a.id, { status, comment }),
+        status === 'confirmed' ? 'תודה — האישור נשמר' : 'השאלה נשלחה למבקש/ת', () => { setQuestion(null); load(); onChanged?.(); });
+    const csv = async () => {
+        try {
+            const url = URL.createObjectURL(await api.downloadKmsConfirmationsCsv(a.id));
+            const el = document.createElement('a'); el.href = url; el.download = `${a.title} - אישורים.csv`; document.body.appendChild(el); el.click(); el.remove(); URL.revokeObjectURL(url);
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'הייצוא נכשל'), { variant: 'error' }); }
+    };
 
     return (
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }} data-testid="kms-view">
@@ -109,24 +125,52 @@ export function KmsArticleView({ articleId, readOnly, onEdit, onDelete, onOpen, 
                     אושר לאזור הכללי{p.decided_by_name ? ` ע״י ${p.decided_by_name}` : ''}.
                 </Alert>
             )}
-            {needsConfirm && (
-                <Alert severity="warning" action={<Button color="inherit" size="small" variant="outlined" data-testid="kms-confirm-read"
-                    onClick={() => act(() => api.confirmKmsRead(a.id), 'קריאתך אושרה, תודה', () => { setNeedsConfirm(false); onChanged?.(); })}>קראתי והבנתי</Button>}>
-                    המאמר דורש אישור קריאה — קראו אותו עד הסוף ואשרו.
+            {my?.needs_confirmation && !readOnly && (
+                <Alert severity={overdue ? 'error' : 'warning'} data-testid="kms-answer">
+                    <Typography fontWeight={700}>התבקשת לקרוא, להבין ולאשר את המאמר{dueText ? ` עד ${dueText}` : ''}{overdue ? ' — עבר התאריך' : ''}</Typography>
+                    {my.status === 'question' && <Typography variant="body2" sx={{ mt: 0.5 }}>שאלת: «{my.comment}». כשהכול ברור — אשר/י.</Typography>}
+                    <Box sx={{ display: 'flex', gap: 1, mt: 1, flexWrap: 'wrap' }}>
+                        <Button size="small" variant="contained" color="success" onClick={() => answer('confirmed')} data-testid="kms-confirm-read">קראתי, הבנתי ומאשר/ת</Button>
+                        <Button size="small" variant="outlined" color="inherit" onClick={() => setQuestion(my.status === 'question' ? my.comment || '' : '')} data-testid="kms-ask">יש לי שאלה</Button>
+                    </Box>
                 </Alert>
             )}
             {confirmations && (
                 <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }} data-testid="kms-confirmations">
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1 }}>
-                        <Typography variant="subtitle2" fontWeight={700}>אישורי קריאה: {confirmed} מתוך {confirmations.length}</Typography>
-                        <LinearProgress variant="determinate" value={confirmations.length ? (confirmed / confirmations.length) * 100 : 0} sx={{ flex: 1, height: 8, borderRadius: 4 }} />
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1, flexWrap: 'wrap' }}>
+                        <Typography variant="subtitle2" fontWeight={700}>אישרו {confirmed} מתוך {confirmations.length}{questions ? ` · ${questions} שאלות` : ''}</Typography>
+                        {dueText && <Chip size="small" color={overdue && confirmed < confirmations.length ? 'error' : 'default'} label={`עד ${dueText}`} />}
+                        <LinearProgress variant="determinate" color={confirmed === confirmations.length ? 'success' : 'primary'} value={confirmations.length ? (confirmed / confirmations.length) * 100 : 0}
+                            sx={{ flex: 1, minWidth: 120, height: 8, borderRadius: 4 }} />
+                        {canRequest && confirmed < confirmations.length && <Button size="small" startIcon={<RemindIcon />} data-testid="kms-remind"
+                            onClick={() => act(() => api.remindKms(a.id), 'התזכורת נשלחה')}>שליחת תזכורת</Button>}
+                        <Button size="small" startIcon={<CsvIcon />} onClick={csv}>ייצוא</Button>
                     </Box>
                     <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
-                        {confirmations.map(c => <Chip key={c.id} size="small" color={c.confirmed_at ? 'success' : 'default'} variant={c.confirmed_at ? 'filled' : 'outlined'}
-                            label={`${c.user_name}${c.confirmed_at ? ` · ${when(c.confirmed_at)}` : ' · ממתין'}`} />)}
+                        {confirmations.map(c => (
+                            <Tooltip key={c.id} title={c.status === 'question' ? `שאלה: ${c.comment}` : c.status === 'confirmed' ? `אישר/ה ${when(c.responded_at || c.confirmed_at)}` : `נשלח ${when(c.assigned_at)}${c.reminded_at ? ` · תזכורת ${when(c.reminded_at)}` : ''}`}>
+                                <Chip size="small" color={c.status === 'confirmed' ? 'success' : c.status === 'question' ? 'warning' : overdue ? 'error' : 'default'}
+                                    variant={c.status === 'pending' ? 'outlined' : 'filled'}
+                                    label={`${c.user_name}${c.status === 'confirmed' ? ' · אישר/ה' : c.status === 'question' ? ' · שאלה' : ' · ממתין'}`} />
+                            </Tooltip>
+                        ))}
                     </Box>
+                    {confirmations.filter(c => c.status === 'question').map(c => (
+                        <Typography key={c.id} variant="body2" sx={{ mt: 1 }}><b>{c.user_name}</b> שאל/ה: «{c.comment}»</Typography>
+                    ))}
                 </Paper>
             )}
+            <Dialog open={question !== null} onClose={() => setQuestion(null)} maxWidth="sm" fullWidth>
+                <DialogTitle>שאלה או הערה למבקש/ת</DialogTitle>
+                <DialogContent>
+                    <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>המבקש/ת יקבל/תקבל מייל עם השאלה. אחרי שתקבל/י תשובה — חזור/י לאשר.</Typography>
+                    <TextField autoFocus fullWidth multiline minRows={3} value={question || ''} onChange={e => setQuestion(e.target.value)} inputProps={{ 'data-testid': 'kms-question' }} />
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setQuestion(null)}>ביטול</Button>
+                    <Button variant="contained" disabled={!question?.trim()} onClick={() => answer('question', question || '')} data-testid="kms-question-send">שליחה</Button>
+                </DialogActions>
+            </Dialog>
 
             <Divider />
             <SmartArticleRenderer content={a.content || ''} />

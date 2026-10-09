@@ -16,6 +16,8 @@ import { normalizeNbsp } from '../../../utils/articleHtml';
 import { apiErrorText } from '../../../utils/passwords';
 import { KmsReadConfirmSelect } from './KmsReadConfirmSelect';
 import { KIND_ICON } from '../kindIcons';
+import { useAuth } from '../../../contexts/AuthContext';
+import { checkPermission } from '../../PermissionGuard';
 
 const LANGUAGES = ['powershell', 'bash', 'cmd', 'python', 'sql', 'javascript', 'json', 'yaml', 'xml', 'html', 'css', 'php', 'csharp', 'vbscript', 'text'];
 const codeTemplate = (lang: string) => `<pre><code class="language-${lang || 'text'}"></code></pre><p></p>`;
@@ -31,6 +33,8 @@ interface Props {
 
 export function KmsArticleEditor({ zone, articleId, folderId, folders, onSave, onCancel }: Props) {
     const { enqueueSnackbar } = useSnackbar();
+    const { user } = useAuth();
+    const canRequest = checkPermission(user, 'kms.confirm_request', 'write');   // «בקשת אישור קריאה»
     const [loading, setLoading] = useState(!!articleId);
     const [saving, setSaving] = useState(false);
     const [title, setTitle] = useState('');
@@ -40,6 +44,7 @@ export function KmsArticleEditor({ zone, articleId, folderId, folders, onSave, o
     const [language, setLanguage] = useState('');
     const [folder, setFolder] = useState<string | null>(folderId);
     const [requires, setRequires] = useState(false);
+    const [due, setDue] = useState('');
     const [assignees, setAssignees] = useState<string[]>([]);
     const [hadConfirmations, setHadConfirmations] = useState(false);
     const [reconfirm, setReconfirm] = useState(false);
@@ -53,16 +58,16 @@ export function KmsArticleEditor({ zone, articleId, folderId, folders, onSave, o
             try {
                 const a = await api.getKmsArticle(articleId);
                 setTitle(a.title); setContent(a.content || ''); setTags(a.tags || []); setKind(a.kind || 'article'); setLanguage(a.language || '');
-                setFolder(a.folder_id ?? null); setRequires(!!a.requires_read_confirmation);
-                if (zone === 'general' && a.requires_read_confirmation) {
+                setFolder(a.folder_id ?? null); setRequires(!!a.requires_read_confirmation); setDue(a.confirm_due_at || '');
+                if (zone === 'general' && a.requires_read_confirmation && checkPermission(user, 'kms.confirm_request', 'write')) {
                     const c = await api.getKmsConfirmations(articleId);
-                    setAssignees(c.map(x => x.user_id)); setHadConfirmations(c.some(x => x.confirmed_at));
+                    setAssignees(c.map(x => x.user_id)); setHadConfirmations(c.some(x => x.status !== 'pending'));
                 }
                 setEditorKey(k => k + 1);
             } catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה בטעינת המאמר'), { variant: 'error' }); }
             finally { setLoading(false); }
         })();
-    }, [articleId, zone, enqueueSnackbar]);
+    }, [articleId, zone, enqueueSnackbar, user]);
 
     useEffect(() => {          // leaving the page with unsaved changes asks first
         if (!dirty) return;
@@ -93,7 +98,8 @@ export function KmsArticleEditor({ zone, articleId, folderId, folders, onSave, o
         const body = {
             title: title.trim(), content: normalizeNbsp(content), tags, folder_id: folder, kind,
             language: (kind === 'script' || kind === 'code') ? (language || null) : null,
-            ...(zone === 'general' ? { requires_read_confirmation: requires, assignees: requires ? assignees : [], reconfirm: requires && reconfirm } : {}),
+            ...(zone === 'general' && canRequest ? { requires_read_confirmation: requires, assignees: requires ? assignees : [], reconfirm: requires && reconfirm,
+                confirm_due_at: requires && due ? due : null } : {}),
         };
         try {
             const saved = articleId
@@ -140,12 +146,15 @@ export function KmsArticleEditor({ zone, articleId, folderId, folders, onSave, o
             {articleId && (
                 <TextField size="small" label="מה השתנה (יופיע בהיסטוריית הגרסאות)" value={summary} onChange={e => setSummary(e.target.value)} placeholder="למשל: עודכנו הוראות ההתקנה" />
             )}
-            {zone === 'general' && (
-                <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
+            {zone === 'general' && canRequest && (
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }} data-testid="kms-request-section">
                     <FormControlLabel control={<Checkbox checked={requires} onChange={e => touch(setRequires)(e.target.checked)} />}
-                        label={<Box><Typography fontWeight={600}>דורש אישור קריאה</Typography><Typography variant="caption" color="text.secondary">המשתמשים שנבחרו יראו אותו ב«לקריאה» ויאשרו «קראתי והבנתי»</Typography></Box>} />
-                    {requires && <Box sx={{ mt: 1.5, display: 'grid', gap: 1 }}>
+                        label={<Box><Typography fontWeight={600}>בקשת אישור: לקרוא, להבין ולאשר</Typography><Typography variant="caption" color="text.secondary">המשתמשים שנבחרו מקבלים מייל, רואים את המאמר ב«לקריאה» ועונים «קראתי, הבנתי ומאשר/ת» או «יש לי שאלה». את מצב התשובות רואים במאמר וב«אישורי קריאה».</Typography></Box>}
+                        data-testid="kms-requires" />
+                    {requires && <Box sx={{ mt: 1.5, display: 'grid', gap: 1.5 }}>
                         <KmsReadConfirmSelect value={assignees} onChange={v => { setAssignees(v); setDirty(true); }} />
+                        <TextField type="date" label="לאשר עד (אופציונלי)" value={due} onChange={e => touch(setDue)(e.target.value)} InputLabelProps={{ shrink: true }}
+                            sx={{ maxWidth: 240 }} helperText="יום לפני ואחרי התאריך — תזכורת אוטומטית במייל" inputProps={{ 'data-testid': 'kms-due' }} />
                         {hadConfirmations && <FormControlLabel control={<Checkbox checked={reconfirm} onChange={e => setReconfirm(e.target.checked)} />}
                             label="השינוי מהותי — לבקש מכולם לאשר שוב (מי שכבר אישר יתבקש שוב)" />}
                     </Box>}

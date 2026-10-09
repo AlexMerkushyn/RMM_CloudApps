@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, Text, DateTime, ForeignKey, Boolean, Integer
+from sqlalchemy import Column, Date, String, Text, DateTime, ForeignKey, Boolean, Integer
 from sqlalchemy.dialects.postgresql import UUID, JSONB, TSVECTOR
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -24,6 +24,7 @@ class KmsArticle(Base):
 
     # Compliance: mandatory read confirmation
     requires_read_confirmation = Column(Boolean, default=False)
+    confirm_due_at = Column(Date, nullable=True)            # answer until (reminders before / after it)
 
     # What it is (docs/INTERNAL_KMS.md): article | howto | script | code; language of a script / code snippet
     kind = Column(String(20), nullable=False, default="article", server_default="article")

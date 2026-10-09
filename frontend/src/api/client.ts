@@ -1,6 +1,6 @@
 import type { AdOptions, AdState, AdUserRow } from '../types/adSync';
 import type { PsUsageDay, PsApplyResult, PsCustomer, PsMatch, EmployeeDeleteResult, PsCompany, PsCompanyState, PsDeletion, PsOptions, PsRun, PsSettings } from '../types/prioritySync';
-import type { KmsArticle, KmsArticleIn, KmsArticleShort, KmsConfirmation, KmsCounts, KmsFolder, KmsPromotion, KmsVersion, KmsVersionItem, KmsZone } from '../types/kms';
+import type { KmsArticle, KmsArticleIn, KmsArticleShort, KmsAssignable, KmsConfirmRequestRow, KmsConfirmation, KmsCounts, KmsMyStatus, KmsFolder, KmsPromotion, KmsVersion, KmsVersionItem, KmsZone } from '../types/kms';
 import type { ApplyResult, AutofillResult, HomeData, HomePage, HomeTemplate } from '../types/portfolioHome';
 import type {
     M365CompanyRow, M365Overview, M365Plan, M365PushRun, M365Report, M365ReportMeta, M365Request, M365SecurityRow, M365Settings, M365Sku,
@@ -1447,10 +1447,14 @@ export const api = {
         client.get(`/kms/attachments/${id}/download`, { responseType: 'blob' }).then(r => r.data as Blob),
 
     getKmsConfirmations: (articleId: string) => client.get<KmsConfirmation[]>(`/kms/articles/${articleId}/confirmations`).then(r => r.data),
-    confirmKmsRead: (articleId: string) => client.post(`/kms/articles/${articleId}/confirmations/confirm`).then(r => r.data),
-    getKmsMyStatus: (articleId: string) => client.get<{ needs_confirmation: boolean }>(`/kms/articles/${articleId}/my-status`).then(r => r.data),
+    confirmKmsRead: (articleId: string, body: { status: 'confirmed' | 'question'; comment?: string } = { status: 'confirmed' }) =>
+        client.post<{ ok: boolean; status: string | null }>(`/kms/articles/${articleId}/confirmations/confirm`, body).then(r => r.data),
+    getKmsMyStatus: (articleId: string) => client.get<KmsMyStatus>(`/kms/articles/${articleId}/my-status`).then(r => r.data),
+    remindKms: (articleId: string) => client.post<{ ok: boolean; sent: number }>(`/kms/articles/${articleId}/confirmations/remind`).then(r => r.data),
+    downloadKmsConfirmationsCsv: (articleId: string) => client.get(`/kms/articles/${articleId}/confirmations.csv`, { responseType: 'blob' }).then(r => r.data as Blob),
+    getKmsConfirmationRequests: (mine: boolean) => client.get<KmsConfirmRequestRow[]>('/kms/confirmation-requests', { params: { mine } }).then(r => r.data),
     getKmsMyConfirmations: () => client.get<KmsArticleShort[]>('/kms/my-confirmations').then(r => r.data),
-    getKmsAssignableUsers: () => client.get<{ id: string; name: string; username: string }[]>('/kms/assignable-users').then(r => r.data),
+    getKmsAssignableUsers: () => client.get<KmsAssignable[]>('/kms/assignable-users').then(r => r.data),
 
     requestKmsPromotion: (articleId: string, body: { note?: string; target_folder_id?: string | null; keep_copy: boolean }) =>
         client.post<KmsPromotion>(`/kms/articles/${articleId}/promote`, body).then(r => r.data),

@@ -12,10 +12,11 @@ import { useSettings } from '../contexts/SettingsContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { KmsLayout } from '../components/InternalKms/KmsLayout';
 import { KmsPromotions } from '../components/InternalKms/KmsPromotions';
+import { KmsConfirmTracker } from '../components/InternalKms/KmsConfirmTracker';
 import { api } from '../api/client';
 import { KIND_LABEL, type KmsArticleShort, type KmsCounts, type KmsZone } from '../types/kms';
 
-type TabKey = KmsZone | 'requests';
+type TabKey = KmsZone | 'requests' | 'confirmations';
 
 export function InternalKmsPage() {
     const { user } = useAuth();
@@ -24,6 +25,7 @@ export function InternalKmsPage() {
     const [counts, setCounts] = useState<KmsCounts | null>(null);
     const canGeneral = checkPermission(user, 'kms.general', 'read');
     const canApprove = checkPermission(user, 'kms.approve', 'write');
+    const canRequest = checkPermission(user, 'kms.confirm_request', 'write') && canGeneral;
     const loadCounts = useCallback(() => { api.getKmsCounts().then(setCounts).catch(() => undefined); }, []);
     useEffect(() => { loadCounts(); }, [loadCounts]);
     // «חיפוש בכל המאגר»: my personal articles and the general zone together (backend /kms/search?zone=all)
@@ -38,9 +40,9 @@ export function InternalKmsPage() {
     if (!isModuleEnabled('internal_kms')) {
         return <Box sx={{ p: { xs: 1.5, md: 3 } }}><Typography variant="h6" color="text.secondary">המודול כבוי</Typography></Box>;
     }
-    const wanted: TabKey = params.get('requests') ? 'requests' : params.get('zone') === 'general' ? 'general' : 'personal';
-    const tab: TabKey = (wanted === 'general' && !canGeneral) || (wanted === 'requests' && !canApprove) ? 'personal' : wanted;
-    const go = (t: TabKey) => setParams(t === 'requests' ? { requests: '1' } : t === 'general' ? { zone: 'general' } : {});
+    const wanted: TabKey = params.get('requests') ? 'requests' : params.get('confirmations') ? 'confirmations' : params.get('zone') === 'general' ? 'general' : 'personal';
+    const tab: TabKey = (wanted === 'general' && !canGeneral) || (wanted === 'requests' && !canApprove) || (wanted === 'confirmations' && !canRequest) ? 'personal' : wanted;
+    const go = (t: TabKey) => setParams(t === 'requests' ? { requests: '1' } : t === 'confirmations' ? { confirmations: '1' } : t === 'general' ? { zone: 'general' } : {});
     const open = (id: string, zone: KmsZone) => setParams({ ...(zone === 'general' ? { zone: 'general' } : {}), open: id });
 
     return (
@@ -65,12 +67,14 @@ export function InternalKmsPage() {
                     <Tab value="personal" label="אישי" data-testid="kms-tab-personal" />
                     {canGeneral && <Tab value="general" data-testid="kms-tab-general"
                         label={<Badge color="warning" badgeContent={counts?.to_confirm || 0} sx={{ '& .MuiBadge-badge': { insetInlineEnd: -12 } }}>כללי</Badge>} />}
+                    {canRequest && <Tab value="confirmations" label="אישורי קריאה" data-testid="kms-tab-confirmations" />}
                     {canApprove && <Tab value="requests" data-testid="kms-tab-requests"
                         label={<Badge color="error" badgeContent={counts?.to_approve || 0} sx={{ '& .MuiBadge-badge': { insetInlineEnd: -12 } }}>בקשות לאישור</Badge>} />}
                 </Tabs>
             </Box>
             {tab === 'requests'
                 ? <Box sx={{ overflowY: 'auto' }}><KmsPromotions onDecided={loadCounts} onOpen={open} /></Box>
+                : tab === 'confirmations' ? <Box sx={{ overflowY: 'auto' }}><KmsConfirmTracker onOpen={id => open(id, 'general')} /></Box>
                 : <KmsLayout key={tab} zone={tab} onCountsChanged={loadCounts} onOpen={open} />}
         </Box>
     );

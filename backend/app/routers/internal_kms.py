@@ -39,7 +39,7 @@ from app.routers.knowledge import _check_parent as check_parent   # same tree ru
 from app.schemas.internal_kms import (
     KmsArticleCreate, KmsArticleRead, KmsArticleShort, KmsArticleUpdate, KmsArticleVersionList, KmsArticleVersionRead,
     KmsAttachmentRead, KmsDecisionIn, KmsFolderCreate, KmsFolderRead, KmsFolderUpdate, KmsItemOrderUpdate, KmsMyStatus,
-    KmsPromoteIn, KmsPromotionRead, KmsReadConfirmationRead, KmsTreeResponse,
+    KmsConfirmIn, KmsConfirmRequestRow, KmsPromoteIn, KmsPromotionRead, KmsReadConfirmationRead, KmsTreeResponse,
 )
 from app.utils.audit_logger import log_audit_event
 from app.utils.kb_html import prepare_article_html
@@ -66,6 +66,14 @@ def can_general(user: User, level: str) -> bool:
 
 def can_approve(user: User) -> bool:
     return user_can(user, "kms.approve", "write")
+
+
+def can_request(user: User) -> bool:
+    """«בקשת אישור קריאה»: ask users to read, understand and approve a general article."""
+    return user_can(user, "kms.confirm_request", "write")
+
+
+NO_REQUEST = "אין הרשאה לבקש אישור קריאה («בקשת אישור קריאה»)"
 
 
 def require_zone(zone: str, user: User, level: str) -> None:
@@ -194,9 +202,10 @@ async def _notify_assigned(db: AsyncSession, article: KmsArticle, user_ids, by: 
     to = [e for (e,) in (await db.execute(select(User.email).where(User.id.in_(ids), User.email.isnot(None)))).all() if e]
     url = await _portal_url(db)
     await _mail(db, to, f"לקריאה ואישור: {article.title}",
-                f"<div dir='rtl' style='font-family:Arial,sans-serif'><p>{_esc(by.full_name or by.username)} ביקש/ה ממך לקרוא ולאשר את המאמר "
-                f"«{_esc(article.title)}» במאגר המידע הפנימי.</p>"
-                + (f"<p><a href='{url}/internal-kms?zone=general&open={article.id}'>לפתיחת המאמר</a> — בסופו «קראתי והבנתי».</p>" if url else "") + "</div>")
+                f"<div dir='rtl' style='font-family:Arial,sans-serif'><p>{_esc(by.full_name or by.username)} ביקש/ה ממך לקרוא, להבין ולאשר את המאמר "
+                f"«{_esc(article.title)}» במאגר המידע הפנימי"
+                + (f" עד {article.confirm_due_at.strftime('%d/%m/%Y')}" if article.confirm_due_at else "") + ".</p>"
+                + (f"<p><a href='{url}/internal-kms?zone=general&open={article.id}'>לפתיחת המאמר</a> — בסופו «קראתי, הבנתי ומאשר/ת» (או «יש לי שאלה»).</p>" if url else "") + "</div>")
 
 
 async def _copy_attachments(db: AsyncSession, src_id, dst_id, user_id) -> None:
@@ -269,7 +278,7 @@ async def delete_folder(folder_id: UUID, request: Request, db: AsyncSession = De
 # ───────────────────────── tree / search / lists ─────────────────────────
 
 SHORT_COLS = (KmsArticle.id, KmsArticle.title, KmsArticle.zone, KmsArticle.folder_id, KmsArticle.tags, KmsArticle.is_pinned,
-              KmsArticle.order, KmsArticle.kind, KmsArticle.language, KmsArticle.requires_read_confirmation,
+              KmsArticle.order, KmsArticle.kind, KmsArticle.language, KmsArticle.requires_read_confirmation, KmsArticle.confirm_due_at,
               KmsArticle.updated_at, KmsArticle.created_at, KmsArticle.deleted_at)
 
 
@@ -359,11 +368,14 @@ async def create_article(article: KmsArticleCreate, request: Request, db: AsyncS
     if article.folder_id is not None:
         check_parent(await zone_folders(db, article.zone, user.id), None, article.folder_id)
     general = article.zone == "general"
+    if general and article.requires_read_confirmation and not can_request(user):
+        raise HTTPException(status_code=403, detail=NO_REQUEST)
     row = KmsArticle(id=uuid.uuid4(), zone=article.zone, owner_id=None if general else user.id, created_by=user.id, updated_by=user.id,
                      title=article.title, content=prepare_article_html(article.content) if article.content else None,
                      tags=[t.strip() for t in article.tags if t and t.strip()][:30], is_pinned=article.is_pinned, order=article.order,
                      folder_id=article.folder_id, kind=article.kind, language=(article.language or None),
-                     requires_read_confirmation=bool(article.requires_read_confirmation and general))
+                     requires_read_confirmation=bool(article.requires_read_confirmation and general),
+                     confirm_due_at=article.confirm_due_at if article.requires_read_confirmation and general else None)
     db.add(row)
     assigned = await _assignable(db, article.assignees) if row.requires_read_confirmation else []
     for uid in assigned:
@@ -397,6 +409,13 @@ async def update_article(article_id: UUID, body: KmsArticleUpdate, request: Requ
         data["content"] = prepare_article_html(data["content"] or "")
     if article.zone == "personal":
         data.pop("requires_read_confirmation", None)
+        data.pop("confirm_due_at", None)
+    elif not can_request(user):                  # an editor without «בקשת אישור קריאה» keeps the request as it is
+        existing_ids = set((await db.execute(select(KmsReadConfirmation.user_id).where(KmsReadConfirmation.article_id == article.id))).scalars().all())
+        if (("requires_read_confirmation" in data and bool(data["requires_read_confirmation"]) != bool(article.requires_read_confirmation))
+                or ("confirm_due_at" in data and data["confirm_due_at"] != article.confirm_due_at)
+                or (body.assignees is not None and set(body.assignees) != existing_ids) or body.reconfirm):
+            raise HTTPException(status_code=403, detail=NO_REQUEST)
     changed_text = any(k in data and data[k] != getattr(article, k) for k in ("title", "content", "tags"))
     if changed_text:                             # a version only when the text really changed (not a move / pin)
         await _snapshot(db, article, user, body.change_summary or "עריכה")
@@ -419,7 +438,8 @@ async def update_article(article_id: UUID, body: KmsArticleUpdate, request: Requ
                     notify.append(uid)
             if body.reconfirm:                   # everyone confirms the new text again
                 await db.execute(update(KmsReadConfirmation).where(KmsReadConfirmation.article_id == article.id)
-                                 .values(confirmed_at=None, assigned_at=_now(), assigned_by=user.id))
+                                 .values(confirmed_at=None, status="pending", comment=None, responded_at=None, reminded_at=None,
+                                         assigned_at=_now(), assigned_by=user.id))
                 notify = list(set(notify) | set(existing))
     await db.commit()
     await db.refresh(article)
@@ -556,45 +576,152 @@ async def restore_version(article_id: UUID, version_id: UUID, request: Request, 
 # ───────────────────────── read confirmations ─────────────────────────
 
 @router.get("/assignable-users")
-async def assignable_users(db: AsyncSession = Depends(get_db), user: User = Depends(check_permission("kms.general", "write"))):
+async def assignable_users(db: AsyncSession = Depends(get_db), user: User = Depends(check_permission("kms.confirm_request", "write"))):
     """Who can be asked to confirm reading (active users who can read the general zone) — without needing users:read."""
     from sqlalchemy.orm import selectinload
     rows = (await db.execute(select(User).options(selectinload(User.group)).where(User.is_active.isnot(False)).order_by(User.full_name))).scalars().all()
-    return [{"id": str(u.id), "name": u.full_name or u.username, "username": u.username} for u in rows if can_general(u, "read")]
+    return [{"id": str(u.id), "name": u.full_name or u.username, "username": u.username, "group_id": str(u.group_id) if u.group_id else None,
+             "group": u.group.name if u.group else None} for u in rows if can_general(u, "read")]
 
 
 @router.get("/articles/{article_id}/confirmations", response_model=List[KmsReadConfirmationRead])
 async def get_confirmations(article_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    article = _writable(await db.get(KmsArticle, article_id), user)
+    """Who was asked, who approved, who asked a question (editors of the general zone and «בקשת אישור קריאה»)."""
+    article = await _readable(db, await db.get(KmsArticle, article_id), user)
     if article.zone != "general":
         return []
+    if not (can_request(user) or can_general(user, "write")):
+        raise HTTPException(status_code=403, detail=NO_REQUEST)
+    return await _confirmation_rows(db, article_id)
+
+
+async def _confirmation_rows(db: AsyncSession, article_id) -> list:
+    order = {"question": 0, "pending": 1, "confirmed": 2}
     rows = (await db.execute(select(KmsReadConfirmation, User.full_name, User.username).outerjoin(User, User.id == KmsReadConfirmation.user_id)
-                             .where(KmsReadConfirmation.article_id == article_id).order_by(KmsReadConfirmation.confirmed_at.is_(None).desc(), User.full_name))).all()
+                             .where(KmsReadConfirmation.article_id == article_id))).all()
     out = []
     for c, fn, un in rows:
         d = KmsReadConfirmationRead.model_validate(c).model_dump()
         d["user_name"] = fn or un
         out.append(d)
-    return out
+    return sorted(out, key=lambda d: (order.get(d["status"], 3), d["user_name"] or ""))
 
 
 @router.post("/articles/{article_id}/confirmations/confirm")
-async def confirm_read(article_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    await _readable(db, await db.get(KmsArticle, article_id), user)
+async def confirm_read(article_id: UUID, body: Optional[KmsConfirmIn] = None, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """My answer: «קראתי, הבנתי ומאשר/ת» (confirmed), or «יש לי שאלה» (question + comment → an e-mail to who asked)."""
+    article = await _readable(db, await db.get(KmsArticle, article_id), user)
+    body = body or KmsConfirmIn()
     conf = (await db.execute(select(KmsReadConfirmation).where(KmsReadConfirmation.article_id == article_id, KmsReadConfirmation.user_id == user.id))).scalars().first()
-    if conf and not conf.confirmed_at:
-        conf.confirmed_at = _now()
-        await db.commit()
-    return {"ok": True}
+    if not conf:
+        return {"ok": True, "status": None}
+    comment = (body.comment or "").strip() or None
+    if body.status == "question":
+        if not comment:
+            raise HTTPException(status_code=422, detail="כתבו את השאלה או ההערה")
+        conf.status, conf.comment, conf.confirmed_at, conf.responded_at = "question", comment, None, _now()
+    else:
+        conf.status, conf.comment, conf.confirmed_at, conf.responded_at = "confirmed", comment, _now(), _now()
+    asker = await db.get(User, conf.assigned_by) if conf.assigned_by else None
+    await db.commit()
+    if body.status == "question" and asker and asker.email:
+        url = await _portal_url(db)
+        await _mail(db, [asker.email], f"שאלה על «{article.title}»",
+                    f"<div dir='rtl' style='font-family:Arial,sans-serif'><p><b>{_esc(user.full_name or user.username)}</b> לא אישר/ה עדיין את "
+                    f"«{_esc(article.title)}» ושאל/ה:</p><blockquote>{_esc(comment)}</blockquote>"
+                    + (f"<p><a href='{url}/internal-kms?zone=general&open={article.id}'>לפתיחת המאמר</a></p>" if url else "") + "</div>")
+    return {"ok": True, "status": conf.status}
 
 
 @router.get("/articles/{article_id}/my-status", response_model=KmsMyStatus)
 async def my_confirmation_status(article_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    await _readable(db, await db.get(KmsArticle, article_id), user)
+    article = await _readable(db, await db.get(KmsArticle, article_id), user)
     conf = (await db.execute(select(KmsReadConfirmation).where(KmsReadConfirmation.article_id == article_id, KmsReadConfirmation.user_id == user.id))).scalars().first()
-    if conf and not conf.confirmed_at:
-        return {"needs_confirmation": True, "confirmation_id": conf.id}
-    return {"needs_confirmation": False, "confirmation_id": None}
+    if not conf or not article.requires_read_confirmation:
+        return {"needs_confirmation": False}
+    return {"needs_confirmation": conf.status != "confirmed", "confirmation_id": conf.id, "status": conf.status,
+            "comment": conf.comment, "due": article.confirm_due_at}
+
+
+@router.post("/articles/{article_id}/confirmations/remind")
+async def remind(article_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """«שליחת תזכורת»: an e-mail to everyone who did not approve yet (not again within an hour)."""
+    article = await _readable(db, await db.get(KmsArticle, article_id), user)
+    if not can_request(user):
+        raise HTTPException(status_code=403, detail=NO_REQUEST)
+    sent = await send_reminders(db, article, user)
+    return {"ok": True, "sent": sent}
+
+
+async def send_reminders(db: AsyncSession, article: KmsArticle, by: Optional[User], min_gap_hours: int = 1) -> int:
+    from datetime import timedelta
+    rows = (await db.execute(select(KmsReadConfirmation, User.email).join(User, User.id == KmsReadConfirmation.user_id)
+                             .where(KmsReadConfirmation.article_id == article.id, KmsReadConfirmation.status == "pending",
+                                    User.is_active.isnot(False)))).all()
+    rows = [(c, e) for c, e in rows if e and (not c.reminded_at or _now() - c.reminded_at > timedelta(hours=min_gap_hours))]
+    if not rows:
+        return 0
+    url = await _portal_url(db)
+    due = f" עד {article.confirm_due_at.strftime('%d/%m/%Y')}" if article.confirm_due_at else ""
+    overdue = article.confirm_due_at and article.confirm_due_at < _now().date()
+    await _mail(db, [e for _, e in rows], f"{'באיחור: ' if overdue else 'תזכורת: '}לקרוא ולאשר את «{article.title}»",
+                f"<div dir='rtl' style='font-family:Arial,sans-serif'><p>תזכורת{(' מ-' + _esc(by.full_name or by.username)) if by else ''}: "
+                f"יש לקרוא את «{_esc(article.title)}» במאגר המידע הפנימי ולאשר{due}.</p>"
+                + (f"<p><a href='{url}/internal-kms?zone=general&open={article.id}'>לפתיחת המאמר</a> — בסופו «קראתי, הבנתי ומאשר/ת».</p>" if url else "") + "</div>")
+    for c, _ in rows:
+        c.reminded_at = _now()
+    await db.commit()
+    return len(rows)
+
+
+@router.get("/articles/{article_id}/confirmations.csv")
+async def confirmations_csv(article_id: UUID, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Who approved / asked / did not answer — a CSV (Excel, UTF-8 with BOM)."""
+    import csv, io
+    from fastapi.responses import Response
+    article = await _readable(db, await db.get(KmsArticle, article_id), user)
+    if not (can_request(user) or can_general(user, "write")):
+        raise HTTPException(status_code=403, detail=NO_REQUEST)
+    label = {"confirmed": "אישר/ה", "question": "שאלה", "pending": "ממתין"}
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["משתמש", "מצב", "תאריך תשובה", "הערה", "נשלח", "תזכורת אחרונה"])
+    fmt = lambda d: d.astimezone().strftime("%d/%m/%Y %H:%M") if d else ""
+    for r in await _confirmation_rows(db, article_id):
+        w.writerow([r["user_name"], label.get(r["status"], r["status"]), fmt(r["responded_at"]), r["comment"] or "", fmt(r["assigned_at"]), fmt(r["reminded_at"])])
+    from urllib.parse import quote
+    return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f"attachment; filename=confirmations.csv; filename*=UTF-8''{quote(article.title[:60] + ' - אישורים.csv')}"})
+
+
+@router.get("/confirmation-requests", response_model=List[KmsConfirmRequestRow])
+async def confirmation_requests(mine: bool = False, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """«אישורי קריאה»: the general articles that ask for approval, with their progress (mine — the ones I asked)."""
+    if not can_request(user):
+        raise HTTPException(status_code=403, detail=NO_REQUEST)
+    arts = (await db.execute(select(KmsArticle).options(load_only(*SHORT_COLS, KmsArticle.created_by))
+                             .where(KmsArticle.zone == "general", KmsArticle.deleted_at.is_(None), KmsArticle.requires_read_confirmation.is_(True))
+                             .order_by(desc(KmsArticle.updated_at)))).scalars().all()
+    if not arts:
+        return []
+    confs = (await db.execute(select(KmsReadConfirmation).where(KmsReadConfirmation.article_id.in_([a.id for a in arts])))).scalars().all()
+    by: dict = {}
+    for c in confs:
+        by.setdefault(c.article_id, []).append(c)
+    askers = {a.id: next((c.assigned_by for c in by.get(a.id, []) if c.assigned_by), None) for a in arts}
+    names = await _names(db, [a.created_by for a in arts] + list(askers.values()))
+    today = _now().date()
+    out = []
+    for a in arts:
+        cs = by.get(a.id, [])
+        if mine and user.id not in {a.created_by, askers[a.id]} and not any(c.assigned_by == user.id for c in cs):
+            continue
+        pending = sum(1 for c in cs if c.status == "pending")
+        out.append({"id": a.id, "title": a.title, "kind": a.kind, "created_by_name": names.get(a.created_by), "requested_by_name": names.get(askers[a.id]),
+                    "confirm_due_at": a.confirm_due_at, "total": len(cs), "confirmed": sum(1 for c in cs if c.status == "confirmed"),
+                    "questions": sum(1 for c in cs if c.status == "question"), "pending": pending,
+                    "overdue": bool(a.confirm_due_at and a.confirm_due_at < today and pending), "updated_at": a.updated_at})
+    return out
 
 
 @router.get("/my-confirmations", response_model=List[KmsArticleShort])
@@ -603,7 +730,7 @@ async def my_pending_confirmations(db: AsyncSession = Depends(get_db), user: Use
     if not can_general(user, "read"):
         return []
     q = (select(KmsArticle).options(load_only(*SHORT_COLS)).join(KmsReadConfirmation, KmsReadConfirmation.article_id == KmsArticle.id)
-         .where(KmsReadConfirmation.user_id == user.id, KmsReadConfirmation.confirmed_at.is_(None), KmsArticle.deleted_at.is_(None),
+         .where(KmsReadConfirmation.user_id == user.id, KmsReadConfirmation.status != "confirmed", KmsArticle.deleted_at.is_(None),
                 KmsArticle.zone == "general", KmsArticle.requires_read_confirmation.is_(True))
          .order_by(desc(KmsReadConfirmation.assigned_at)))
     return (await db.execute(q)).scalars().all()

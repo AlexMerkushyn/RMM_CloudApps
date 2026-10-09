@@ -6,7 +6,7 @@ export const KIND_LABEL: Record<KmsKind, string> = { article: 'מאמר', howto:
 
 export interface KmsArticleShort {
     id: string; title: string; zone: KmsZone; folder_id?: string | null; tags?: string[]; is_pinned: boolean; order: number;
-    kind: KmsKind; language?: string | null; requires_read_confirmation: boolean; updated_at?: string | null; created_at: string;
+    kind: KmsKind; language?: string | null; requires_read_confirmation: boolean; confirm_due_at?: string | null; updated_at?: string | null; created_at: string;
     deleted_at?: string | null;
 }
 export interface KmsPromotionState {
@@ -22,7 +22,17 @@ export interface KmsFolder {
 }
 export interface KmsVersionItem { id: string; version_number: number; created_at: string; created_by_name: string; change_summary?: string | null }
 export interface KmsVersion { id: string; version_number: number; title: string; content?: string | null; tags?: string[]; created_at: string; change_summary?: string | null }
-export interface KmsConfirmation { id: string; user_id: string; user_name?: string | null; assigned_at: string; confirmed_at?: string | null }
+export type KmsAnswer = 'pending' | 'confirmed' | 'question';
+export interface KmsConfirmation {
+    id: string; user_id: string; user_name?: string | null; assigned_at: string; confirmed_at?: string | null; status: KmsAnswer;
+    comment?: string | null; responded_at?: string | null; reminded_at?: string | null;
+}
+export interface KmsMyStatus { needs_confirmation: boolean; status?: KmsAnswer | null; comment?: string | null; due?: string | null }
+export interface KmsConfirmRequestRow {
+    id: string; title: string; kind: KmsKind; created_by_name?: string | null; requested_by_name?: string | null; confirm_due_at?: string | null;
+    total: number; confirmed: number; questions: number; pending: number; overdue: boolean; updated_at?: string | null;
+}
+export interface KmsAssignable { id: string; name: string; username: string; group_id?: string | null; group?: string | null }
 export interface KmsPromotion {
     id: string; article_id: string; article_title: string; article_kind: KmsKind; requested_by_name?: string | null; requested_at: string;
     note?: string | null; target_folder_id?: string | null; target_folder_name?: string | null; keep_copy: boolean;
@@ -31,6 +41,6 @@ export interface KmsPromotion {
 }
 export interface KmsCounts { to_approve: number; mine_pending: number; to_confirm: number; can_approve: boolean }
 export interface KmsArticleIn {
-    title?: string; content?: string; tags?: string[]; folder_id?: string | null; requires_read_confirmation?: boolean; kind?: KmsKind;
+    title?: string; content?: string; tags?: string[]; folder_id?: string | null; requires_read_confirmation?: boolean; confirm_due_at?: string | null; kind?: KmsKind;
     language?: string | null; change_summary?: string; assignees?: string[]; reconfirm?: boolean; zone?: KmsZone; is_pinned?: boolean; order?: number;
 }

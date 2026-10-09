@@ -56,6 +56,10 @@ celery_app.conf.beat_schedule = {
         'schedule': 10.0,
         'options': {'expires': 10},
     },
+    'kms-confirmation-reminders-daily': {          # «מאגר מידע פנימי»: read & approve reminders, 09:00 Israel
+        'task': 'kms_confirmation_reminders',
+        'schedule': crontab(hour=6, minute=0),
+    },
     'purge-deleted-kms-articles-daily': {
         'task': 'purge_deleted_kms_articles',
         'schedule': crontab(hour=3, minute=0),

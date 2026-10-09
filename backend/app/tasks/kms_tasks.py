@@ -45,3 +45,33 @@ def purge_deleted_kms_articles():
     """
     logger.info("Starting purge of deleted KMS articles...")
     run_async(_purge_deleted_articles())
+
+
+async def _confirmation_reminders():
+    """«מאגר מידע פנימי»: a day before the due date and every day after it (up to 14 days) everyone who did not approve
+    a general article gets a reminder (routers/internal_kms.send_reminders; at most one a day per user)."""
+    from datetime import date, timedelta as td
+    from app.core.permissions import module_enabled
+    from app.dependencies import get_module_settings
+    from app.routers.internal_kms import send_reminders
+    async with AsyncSessionLocal() as db:
+        if not module_enabled(await get_module_settings(db), "internal_kms"):
+            return 0
+        today = date.today()
+        arts = (await db.execute(select(KmsArticle).where(
+            KmsArticle.zone == "general", KmsArticle.deleted_at.is_(None), KmsArticle.requires_read_confirmation.is_(True),
+            KmsArticle.confirm_due_at.isnot(None), KmsArticle.confirm_due_at <= today + td(days=1),
+            KmsArticle.confirm_due_at >= today - td(days=14)))).scalars().all()
+        sent = 0
+        for a in arts:
+            try:
+                sent += await send_reminders(db, a, None, min_gap_hours=20)
+            except Exception as e:          # one article never stops the others
+                logger.warning("kms reminder %s: %s", a.id, e)
+                await db.rollback()
+        return sent
+
+
+@shared_task(name='kms_confirmation_reminders')
+def kms_confirmation_reminders():
+    return run_async(_confirmation_reminders())

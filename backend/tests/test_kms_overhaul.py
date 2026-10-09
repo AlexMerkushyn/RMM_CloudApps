@@ -31,7 +31,7 @@ async def _cleanup():
 async def _setup():
     async with AsyncSessionLocal() as db:
         out = {}
-        for n, perms in (("alice", {}), ("bob", {}), ("writer", {"kms.general": "write"}), ("reader", {"kms.general": "read"}),
+        for n, perms in (("alice", {}), ("bob", {}), ("writer", {"kms.general": "write", "kms.confirm_request": "write"}), ("editor", {"kms.general": "write"}), ("reader", {"kms.general": "read"}),
                          ("approver", {"kms.general": "read", "kms.approve": "write"})):
             g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
             db.add(g)
@@ -166,3 +166,43 @@ def test_search_everywhere(ctx):
     assert titles("alice") == {"kmso zebrafind mine"}                        # no general access
     assert titles("writer") == {"kmso zebrafind general"}
     c.delete(f"/api/kms/articles/{g['id']}", headers=h["writer"])
+
+
+
+def test_read_and_approve(ctx):
+    """«בקשת אישור קריאה»: only with the permission; an answer is «approve» or a question with a comment; reminders,
+    the due date, the tracker and the CSV."""
+    c, h, uid = ctx
+    body = {"zone": "general", "title": "kmso approve me", "content": "<p>x</p>", "requires_read_confirmation": True,
+            "assignees": [uid["reader"], uid["approver"]], "confirm_due_at": "2020-01-01"}
+    assert c.post("/api/kms/articles", headers=h["editor"], json=body).status_code == 403          # no «בקשת אישור קריאה»
+    art = c.post("/api/kms/articles", headers=h["writer"], json=body).json()
+    assert art["confirm_due_at"] == "2020-01-01"
+    # an editor without the permission may edit the text, not the request
+    assert c.put(f"/api/kms/articles/{art['id']}", headers=h["editor"], json={"content": "<p>y</p>", "requires_read_confirmation": True,
+                                                                             "assignees": [uid["reader"], uid["approver"]]}).status_code == 200
+    assert c.put(f"/api/kms/articles/{art['id']}", headers=h["editor"], json={"assignees": [uid["reader"]]}).status_code == 403
+    # a question needs a comment; then approve
+    assert c.post(f"/api/kms/articles/{art['id']}/confirmations/confirm", headers=h["reader"], json={"status": "question"}).status_code == 422
+    assert c.post(f"/api/kms/articles/{art['id']}/confirmations/confirm", headers=h["reader"], json={"status": "question", "comment": "מה עם VPN?"}).json()["status"] == "question"
+    st = c.get(f"/api/kms/articles/{art['id']}/my-status", headers=h["reader"]).json()
+    assert st["needs_confirmation"] and st["status"] == "question" and st["due"] == "2020-01-01"
+    rows = {r["user_id"]: r for r in c.get(f"/api/kms/articles/{art['id']}/confirmations", headers=h["writer"]).json()}
+    assert rows[uid["reader"]]["comment"] == "מה עם VPN?" and rows[uid["approver"]]["status"] == "pending"
+    c.post(f"/api/kms/articles/{art['id']}/confirmations/confirm", headers=h["approver"], json={})        # default: approve
+    # reminders only to who did not answer, not twice within an hour
+    assert c.post(f"/api/kms/articles/{art['id']}/confirmations/remind", headers=h["reader"]).status_code == 403
+    first = c.post(f"/api/kms/articles/{art['id']}/confirmations/remind", headers=h["writer"]).json()["sent"]
+    assert first == 0          # reader asked a question, approver approved — nobody is «pending»
+    # the tracker and the CSV
+    row = next(r for r in c.get("/api/kms/confirmation-requests", headers=h["writer"], params={"mine": True}).json() if r["id"] == art["id"])
+    assert (row["total"], row["confirmed"], row["questions"], row["pending"], row["overdue"]) == (2, 1, 1, 0, False)
+    assert c.get("/api/kms/confirmation-requests", headers=h["editor"]).status_code == 403
+    csv = c.get(f"/api/kms/articles/{art['id']}/confirmations.csv", headers=h["writer"])
+    assert csv.status_code == 200 and "אישר/ה" in csv.text and "מה עם VPN?" in csv.text
+    # «ask everyone again» resets the answers
+    c.put(f"/api/kms/articles/{art['id']}", headers=h["writer"], json={"reconfirm": True})
+    assert {r["status"] for r in c.get(f"/api/kms/articles/{art['id']}/confirmations", headers=h["writer"]).json()} == {"pending"}
+    users = c.get("/api/kms/assignable-users", headers=h["writer"]).json()
+    assert all("group" in u for u in users)
+    c.delete(f"/api/kms/articles/{art['id']}", headers=h["writer"])

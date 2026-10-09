@@ -26,7 +26,10 @@ const api = async (method, url, body) => {
     try {
         await page.goto(`${BASE}/internal-kms`);
         await page.getByTestId('kms-home').waitFor({ timeout: 20000 });
-        check('menu: «מאגר מידע פנימי» in the main navigation', await page.getByRole('link', { name: 'מאגר מידע פנימי' }).count() >= 1);
+        // in the user menu (the user icon), not in the main navigation — the owner's choice 2026-10-09
+        await page.getByRole('button', { name: 'account of current user' }).click();
+        check('menu: «מאגר מידע פנימי» in the user menu', await page.getByTestId('menu-kms').count() === 1);
+        await page.keyboard.press('Escape');
         // the general tab works (it was not clickable inside a PermissionGuard)
         await page.getByTestId('kms-tab-general').click();
         await page.waitForURL(/zone=general/);
@@ -97,6 +100,29 @@ const api = async (method, url, body) => {
         await page.getByRole('dialog').getByText('e2e kms סקריפט ניקוי', { exact: false }).first().waitFor();
         check('history: a version with a preview', true);
         await page.keyboard.press('Escape');
+
+        // read & approve: a general article asks me to read it; a question, then approve; the tracker shows it
+        const me = (await api('GET', '/auth/me')).body;
+        const ask = (await api('POST', '/kms/articles', { zone: 'general', title: 'e2e kms נוהל לאישור', content: '<p>לקרוא ולאשר</p>',
+            requires_read_confirmation: true, assignees: [me.id], confirm_due_at: '2099-12-31' })).body;
+        await page.goto(`${BASE}/internal-kms?zone=general&open=${ask.id}`);
+        await page.getByTestId('kms-answer').waitFor({ timeout: 15000 });
+        await page.getByTestId('kms-ask').click();
+        await page.getByTestId('kms-question').fill('למי לפנות אם יש תקלה?');
+        await page.getByTestId('kms-question-send').click();
+        await page.getByTestId('kms-answer').getByText('שאלת:').waitFor();
+        await page.getByTestId('kms-confirmations').getByText('שאל/ה').waitFor();
+        check('read & approve: a question goes to the requester and is shown', true);
+        await page.getByTestId('kms-confirm-read').click();
+        await page.getByTestId('kms-confirmations').getByText('אישרו 1 מתוך 1').waitFor();
+        check('read & approve: approved, the requester sees who approved', await page.getByTestId('kms-answer').count() === 0);
+        await page.goto(`${BASE}/internal-kms?confirmations=1`);
+        await page.getByTestId('kms-tracker').waitFor();
+        check('tracker «אישורי קריאה» lists it', await page.getByTestId('kms-tracker-row').filter({ hasText: 'e2e kms נוהל לאישור' }).getByText('אישרו 1/1').count() === 1);
+        await shot('tracker');
+        // the user menu
+        await page.goto(`${BASE}/internal-kms`);
+        await page.getByTestId('kms-home').waitFor();
 
         // personal delete → trash → restore
         const one = mine[0];
