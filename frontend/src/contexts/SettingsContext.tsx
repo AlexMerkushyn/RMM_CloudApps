@@ -19,6 +19,7 @@ const defaultSettings: ModuleSettings = {
     internal_kms: true,
     mail2priority: true,
     whatsapp: true,
+    wa_relay: true,
     acronis: true,
     m365: true,
     priority_sync: true,
@@ -68,6 +69,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (path === 'internal_kms') return settings.internal_kms;
         if (path === 'mail2priority') return settings.mail2priority !== false;
         if (path === 'whatsapp') return settings.whatsapp !== false;
+        if (path === 'wa_relay') return settings.wa_relay !== false;
         if (path === 'acronis') return settings.acronis !== false;
         if (path === 'm365') return settings.m365 !== false;
         if (path === 'priority_sync') return settings.priority_sync !== false;

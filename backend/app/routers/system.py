@@ -31,6 +31,7 @@ class ModuleSettings(BaseModel):
     internal_kms: bool = True
     mail2priority: bool = True
     whatsapp: bool = True
+    wa_relay: bool = True          # «בוט טכנאים» (2026-10-09)
     acronis: bool = True
     m365: bool = True
     priority_sync: bool = True     # employees ↔ Priority contacts / companies ↔ customers (2026-10-08)
@@ -39,9 +40,9 @@ class ModuleSettings(BaseModel):
 
 
 # «ניהול» → «מודולים ואינטגרציות» (docs/MODULES_HUB.md): who may open the page — the switches, or any module's settings
-HUB_KEYS = ["system.modules", "system.priority", "system.smtp", "mail2priority.settings", "whatsapp.settings", "priority_sync.settings", "m365.settings",
+HUB_KEYS = ["system.modules", "system.priority", "system.smtp", "mail2priority.settings", "whatsapp.settings", "wa_relay.settings", "priority_sync.settings", "m365.settings",
             "acronis.settings", "portfolio.ad", "domains", "tickets.forms", "kms.general", "companies"]
-TOGGLE_KEYS = ("open_ticket", "domain_tracking", "internal_kms", "mail2priority", "whatsapp", "acronis", "m365", "priority_sync", "ad",
+TOGGLE_KEYS = ("open_ticket", "domain_tracking", "internal_kms", "mail2priority", "whatsapp", "wa_relay", "acronis", "m365", "priority_sync", "ad",
                "portfolio", "portfolio.employees", "portfolio.kb", "portfolio.network_map", "portfolio.diagram")
 
 

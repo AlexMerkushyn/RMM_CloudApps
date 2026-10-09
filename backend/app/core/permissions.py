@@ -88,6 +88,15 @@ CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "key": "wa_relay", "label": "בוט טכנאים (WhatsApp: תמונות מלקוחות לטכנאים)",
+        "permissions": [
+            {"key": "wa_relay.journal", "label": "ערוצים ויומן", "module": "wa_relay",
+             "description": "צפייה: ערוצים, הודעות ותמונות שעברו ויומן; עריכה: סגירת ערוץ מהפורטל וסימולטור"},
+            {"key": "wa_relay.settings", "label": "הגדרות", "module": "wa_relay",
+             "description": "חיבור WhatsApp, טכנאים ומספרי הטלפון שלהם, זמנים, תבניות והודעות. סודות לעולם לא מוצגים"},
+        ],
+    },
+    {
         "key": "acronis", "label": "Acronis Cyber Protect (קריאה בלבד)",
         "permissions": [
             {"key": "acronis.view", "label": "צפייה בנתוני Acronis", "module": "acronis", "levels": ["none", "read"],
@@ -290,6 +299,8 @@ _LEGACY_SOURCES = {
     "mail2priority.contacts": None,
     "whatsapp.journal": None,
     "whatsapp.settings": None,
+    "wa_relay.journal": None,
+    "wa_relay.settings": None,
     "acronis.view": None,
     "acronis.settings": None,
     "acronis.reports": None,

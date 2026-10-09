@@ -19,7 +19,7 @@ from app.core.permissions import module_enabled
 log = logging.getLogger(__name__)
 
 # key → the switch in system_settings.module_settings (portfolio is a dict with its own «enabled»)
-MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "priority_sync", "m365", "acronis", "ad", "domain_tracking",
+MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "priority_sync", "m365", "acronis", "ad", "domain_tracking",
                "open_ticket", "internal_kms", "portfolio")
 SHARED = ("priority", "smtp")          # shared connections: no switch, used by several modules (2026-10-09)
 PORTFOLIO_SUBMODULES = ("employees", "kb", "network_map", "diagram")
@@ -165,6 +165,32 @@ async def _whatsapp(db: AsyncSession) -> dict:
                 updated=s.updated_at, updated_by=s.updated_by)
 
 
+async def _wa_relay(db: AsyncSession) -> dict:
+    from app.models.wa_relay import WrSession, WrSettings, WrTechnician
+    from app.services.wa_relay import state
+    s = await db.get(WrSettings, 1)
+    techs = await _count(db, select(func.count()).select_from(WrTechnician).where(WrTechnician.active.is_(True)))
+    week = await _count(db, select(func.count()).select_from(WrSession).where(WrSession.started_at >= _now() - timedelta(days=7),
+                                                                              WrSession.simulated.is_(False)))
+    open_now = await _count(db, select(func.count()).select_from(WrSession).where(WrSession.status.in_(("collecting", "open")),
+                                                                                  WrSession.simulated.is_(False)))
+    metrics = [{"label": "טכנאים", "value": techs}, {"label": "פניות בשבוע", "value": week}, {"label": "ערוצים פתוחים", "value": open_now}]
+    upd = {"updated": s.updated_at if s else None, "updated_by": s.updated_by if s else None}
+    if s is None or s.provider != "meta":
+        return _out("setup", "לא חובר מספר WhatsApp (כרגע סימולטור בלבד)", metrics, configured=False,
+                    next_step="אשף ההגדרה: מספר נפרד ב-Meta וטכנאים", **upd)
+    if not s.meta_phone_number_id or not (s.meta_access_token_enc or s.meta_reuse_ticket_bot):
+        return _out("setup", "חסרים פרטי Meta", metrics, configured=False, **upd)
+    if not techs:
+        return _out("setup", "אין טכנאים פעילים", metrics, configured=False, next_step="להוסיף טכנאים בהגדרות", **upd)
+    if not s.enabled:
+        return _out("idle", "הבוט כבוי בהגדרות — לא עונה להודעות", metrics, next_step="להפעיל בהגדרות", **upd)
+    st = await asyncio.to_thread(state.get_state)
+    if st.get("last_error"):
+        return _out("warn", f"שגיאה אחרונה: {str(st['last_error'])[:160]}", metrics, **upd)
+    return _out("ok", "מעביר תמונות והודעות בין לקוחות לטכנאים", metrics, **upd)
+
+
 async def _priority_sync(db: AsyncSession) -> dict:
     from app.models.priority_sync import PrioritySyncCompany, PrioritySyncDeletion, PrioritySyncSettings
     row = (await db.execute(select(PrioritySyncSettings).limit(1))).scalars().first()
@@ -305,7 +331,7 @@ async def _portfolio(db: AsyncSession) -> dict:
 
 COMPUTE: dict[str, Callable] = {
     "priority": _priority, "smtp": _smtp,
-    "mail2priority": _mail2priority, "whatsapp": _whatsapp, "priority_sync": _priority_sync, "m365": _m365, "acronis": _acronis,
+    "mail2priority": _mail2priority, "whatsapp": _whatsapp, "wa_relay": _wa_relay, "priority_sync": _priority_sync, "m365": _m365, "acronis": _acronis,
     "ad": _ad, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
 }
 

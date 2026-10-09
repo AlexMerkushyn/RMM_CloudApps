@@ -37,6 +37,7 @@ export const Header = () => {
         { to: '/acronis', label: 'Acronis', active: path.startsWith('/acronis'), show: !!user && isModuleEnabled('acronis') && checkPermission(user, 'acronis', 'read') },
         { to: '/m365', label: 'Microsoft 365', active: path.startsWith('/m365'), show: !!user && isModuleEnabled('m365') && checkPermission(user, 'm365', 'read') },
         { to: '/whatsapp', label: 'WhatsApp', active: path.startsWith('/whatsapp'), show: !!user && isModuleEnabled('whatsapp') && checkPermission(user, 'whatsapp', 'read') },
+        { to: '/wa-relay', label: 'בוט טכנאים', active: path.startsWith('/wa-relay'), show: !!user && isModuleEnabled('wa_relay') && checkPermission(user, 'wa_relay', 'read') },
         { to: '/mail2priority', label: 'Mail2Priority', active: path.startsWith('/mail2priority'), show: !!user && isModuleEnabled('mail2priority') && checkPermission(user, 'mail2priority', 'read') },
     ].filter(i => i.show);
     const navSx = (active: boolean) => ({

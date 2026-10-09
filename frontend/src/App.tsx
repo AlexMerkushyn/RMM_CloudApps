@@ -26,6 +26,7 @@ const FeedbackPage = React.lazy(() => import('./pages/FeedbackPage'));
 const DuoCallbackPage = React.lazy(() => import('./pages/DuoCallbackPage'));
 const Mail2PriorityPage = React.lazy(() => import('./pages/Mail2PriorityPage'));
 const WhatsAppPage = React.lazy(() => import('./pages/WhatsAppPage'));
+const WaRelayPage = React.lazy(() => import('./pages/WaRelayPage'));
 const AcronisPage = React.lazy(() => import('./pages/AcronisPage'));
 const M365Page = React.lazy(() => import('./pages/M365Page'));
 const M365ConsentPage = React.lazy(() => import('./pages/M365ConsentPage'));
@@ -99,6 +100,7 @@ function App() {
                       <Route path="/domains" element={<RequireAuth permission="domains" module="domain_tracking"><DomainsPage /></RequireAuth>} />
                       <Route path="/mail2priority/*" element={<RequireAuth permission="mail2priority" module="mail2priority"><Mail2PriorityPage /></RequireAuth>} />
                       <Route path="/whatsapp/*" element={<RequireAuth permission="whatsapp" module="whatsapp"><WhatsAppPage /></RequireAuth>} />
+                      <Route path="/wa-relay/*" element={<RequireAuth permission="wa_relay" module="wa_relay"><WaRelayPage /></RequireAuth>} />
                       <Route path="/acronis/*" element={<RequireAuth permission="acronis" module="acronis"><AcronisPage /></RequireAuth>} />
                       <Route path="/m365/consent" element={<RequireAuth permission={['m365.settings', 'portfolio.m365']} level="write" module="m365"><M365ConsentPage /></RequireAuth>} />
                       <Route path="/m365/*" element={<RequireAuth permission="m365" module="m365"><M365Page /></RequireAuth>} />

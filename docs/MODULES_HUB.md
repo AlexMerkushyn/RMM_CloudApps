@@ -36,7 +36,7 @@
 
 ## Модули и переключатели
 
-- Ключи: `mail2priority`, `whatsapp`, `priority_sync`, `m365`, `acronis`, `ad`, `domain_tracking`, `open_ticket`, `internal_kms`, `portfolio`.
+- Ключи: `mail2priority`, `whatsapp`, `wa_relay` («בוט טכנאים», группа «כלי עבודה», `docs/WA_RELAY.md`), `priority_sync`, `m365`, `acronis`, `ad`, `domain_tracking`, `open_ticket`, `internal_kms`, `portfolio`.
 - Новые с 2026-10-08:
   - **`priority_sync`**:
     - права `priority_sync.*` привязаны к модулю, при выключении — 403;

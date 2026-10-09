@@ -929,6 +929,23 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 
 - **Иконка сайта** (2026-10-09): `frontend/public/favicon.svg` — замок CloudApps из `CA-logo sign.pdf`, в тёмной теме его чёрная часть белая. Плюс `favicon.ico` (16/32/48 с утолщёнными линиями), `favicon-32.png`, `apple-touch-icon.png` (белый фон), `icon-192/512.png`, `site.webmanifest`; ссылки на них — в `index.html`, заголовок «CloudApps». Иконки собраны из PDF: `pdftocairo -svg` для SVG, `pdftoppm` + Pillow для растровых.
 
+### 5.21 «בוט טכנאים» — WhatsApp: фото клиентов техникам: `routers/wa_relay.py`, `services/wa_relay/`, `tasks/wa_relay_tasks.py` (с 2026-10-09, `docs/WA_RELAY.md`)
+- **Отдельный номер Meta.** Номер бота заявок использовать нельзя. Если номер в том же приложении Meta, включают «אותה אפליקציה»: общий webhook делится по `phone_number_id` (`MetaProvider.split_by_number`).
+- **Сценарий.**
+  1. Клиент получает меню услуг; сейчас услуга одна — «שליחת תמונות לטכנאי».
+  2. Клиент выбирает техника кнопкой. У техника один канал за раз; если он занят, клиент получает «עסוק».
+  3. Технику уходит «открыть канал?» с кнопками כן / לא. Если ответа нет, через 60 с уходит напоминание (клиенту — «מנסים ליצור קשר»), ещё через 60 с клиент получает «לא זמין».
+  4. Клиент отправляет до 5 фото и нажимает «סיימתי». Всё уходит технику, дальше сообщения пересылаются в обе стороны.
+  5. Через 10 минут тишины технику уходит «לסגור?»: «כן» закрывает канал, «לא» оставляет его открытым, без ответа он закрывается через 30 минут.
+  6. Сообщение техника без канала не пересылается.
+  7. Все тексты, слова, интервалы и переключатели лежат в `wr_settings.flow` (`flow_config.py`).
+- **Номер техника** (`wr_technicians.phone`) используется только для отправки ему; плейсхолдера с ним нет.
+- **Окно 24 часа Meta.** Запрос технику вне окна уходит одобренным шаблоном (`flow.templates`).
+- **Обработка** идёт только в Celery: `wa_relay_process` / `wa_relay_tick` (каждые 5 с) под одной Redis-блокировкой `wr:lock`.
+- **Симулятор:** клиенты `sim…`, техники — псевдонимы `simt…`.
+- **Права:** `wa_relay.journal`, `wa_relay.settings`. Флаг модуля `wa_relay`. Миграция `o6q8s0u2w4y6`.
+- **Тесты:** `tests/test_wa_relay.py`, `e2e/wa-relay.e2e.cjs`.
+
 ## 6. Frontend
 
 ### Каркас
@@ -952,6 +969,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/feedback` | FeedbackPage (отчёты и предложения) | RequireAuth superuser |
 | `/mail2priority`, `/mail2priority/contacts`, `/mail2priority/settings` | Mail2PriorityPage: панель и журнал, импорт контактов, настройки (вкладки по правам) | RequireAuth `mail2priority` + флаг модуля |
 | `/whatsapp`, `/whatsapp/simulator`, `/whatsapp/settings` | WhatsAppPage: обращения и журнал, симулятор, настройки (§5.16) | RequireAuth `whatsapp` + флаг модуля |
+| `/wa-relay`, `/wa-relay/simulator` | WaRelayPage «בוט טכנאים»: каналы и журнал, симулятор клиент + техник; настройки — в хабе модулей (§5.21) | RequireAuth `wa_relay` + флаг модуля |
 | `/m365`, `/m365/companies[/:id]`, `/m365/users`, `/m365/licenses`, `/m365/security`, `/m365/reports`, `/m365/settings`, `/m365/consent` | M365Page: обзор, компании (подключение), пользователи, лицензии, безопасность, отчёты, настройки; M365ConsentPage — возврат от Microsoft (§5.18) | RequireAuth `m365` + флаг модуля (consent — `m365.settings:write`) |
 | `/acronis`, `/acronis/customers[/:uuid]`, `/acronis/devices`, `/acronis/alerts`, `/acronis/reports`, `/acronis/billing`, `/acronis/settings`, `/acronis/explorer` | AcronisPage: обзор, клиенты, устройства, алерты, отчёты, подключение и синхронизация, проводник API (Creator) (§5.17) | RequireAuth `acronis` + флаг модуля, вкладки по правам |
 | `/login/duo-callback` | DuoCallbackPage (возврат из Duo: завершение входа или включения 2FA) | публичный |
@@ -1068,6 +1086,7 @@ Header показывает пункты меню по правам и флаг�
 - Тикеты шлют почту через FastAPI BackgroundTasks, не через Celery.
 - `mail2priority-tick` → `mail2priority_tick`, каждые 10 с (`expires` 10 с): проход по ящику Mail2Priority, только когда прошёл интервал из настроек (§5.15). `mail2priority_run` — проход сразу (кнопка «הפעל כעת», «נסה שוב», выбор клиента), ставится из API через `mail2priority_tasks.queue_run`.
 - `whatsapp-tick` → `whatsapp_tick`, каждые 5 с: опрос Green-API (`receive_mode=polling`), закрытие неактивных обращений, «зависшие» submit → review, просроченные таймеры напоминания / «את/ה כאן?» (§5.16). `whatsapp_process(phone)` ставится из webhook и симулятора, `whatsapp_retry(id)` — кнопкой на портале.
+- `wa-relay-tick` → `wa_relay_tick`, каждые 5 с: если есть необработанные сообщения или активные обращения «בוט טכנאים» — `RelayEngine.process_all` (сообщения по порядку, затем таймеры) под `wr:lock`. `wa_relay_process` ставится из webhook и симулятора, `wa_relay_close(id)` — из портала (§5.21).
 - `priority-sync-tick` → `priority_sync_tick` каждые 5 минут: сначала удаления, у которых наступил срок, затем компании, у которых подошёл интервал (при включённой синхронизации). Ручной запуск — `priority_sync_run`. Redis-блокировка `priority_sync:run`.
 - `acronis_fetch_reports` (без расписания): отчёты Acronis за прошлые месяцы по кнопке «טעינה מ-Acronis», одно задание за раз (Redis-блокировка).
 - `m365-tick` → `m365_tick`, каждую минуту: раз в сутки (час `sync_hour`, Израиль) синхронизирует каждый тенант с `auto_sync`, затем автоматически помечает неактивными в Priority ушедших сотрудников; чистит журнал запросов (14 дней). `m365_sync_now` — кнопка «סנכרון עכשיו» и первая синхронизация после подключения (§5.18).

@@ -26,9 +26,10 @@ const SAMPLE: Record<string, string> = {
     portal_password: '••••••', companies_menu: '1. חברה א\n2. חברה ב', bot_name: 'בוט',
 };
 
-const Section: React.FC<{ id: string; title: string; desc?: React.ReactNode; actions?: React.ReactNode; children: React.ReactNode }> =
-    ({ id, title, desc, actions, children }) => (
-        <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: 2, md: 2.5 }, mb: 2.5, scrollMarginTop: 90 }} id={`wa-${id}`} data-testid={`wa-section-${id}`}>
+// shared with «בוט טכנאים» (components/WaRelay/WrSettingsTab.tsx); `prefix` keeps each page's ids apart
+export const Section: React.FC<{ id: string; title: string; desc?: React.ReactNode; actions?: React.ReactNode; children: React.ReactNode; prefix?: string }> =
+    ({ id, title, desc, actions, children, prefix = 'wa' }) => (
+        <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: 2, md: 2.5 }, mb: 2.5, scrollMarginTop: 90 }} id={`${prefix}-${id}`} data-testid={`${prefix}-section-${id}`}>
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start', mb: 2, flexWrap: 'wrap' }}>
                 <Box sx={{ flex: 1, minWidth: 220 }}>
                     <Typography variant="h6" fontWeight={700}>{title}</Typography>
@@ -40,18 +41,18 @@ const Section: React.FC<{ id: string; title: string; desc?: React.ReactNode; act
         </Paper>
     );
 
-const Grid: React.FC<{ children: React.ReactNode; cols?: number }> = ({ children, cols = 2 }) => (
+export const Grid: React.FC<{ children: React.ReactNode; cols?: number }> = ({ children, cols = 2 }) => (
     <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: `repeat(${cols}, 1fr)` } }}>{children}</Box>
 );
 
-const Words: React.FC<{ label: string; value: string[]; onChange: (v: string[]) => void; disabled?: boolean; help?: string }> = ({ label, value, onChange, disabled, help }) => (
+export const Words: React.FC<{ label: string; value: string[]; onChange: (v: string[]) => void; disabled?: boolean; help?: string }> = ({ label, value, onChange, disabled, help }) => (
     <Autocomplete multiple freeSolo options={[]} value={value} disabled={disabled}
         onChange={(_, v) => onChange((v as string[]).map(x => x.trim()).filter(Boolean))}
         renderTags={(v, getTagProps) => v.map((o, i) => <Chip {...getTagProps({ index: i })} key={o} label={o} size="small" />)}
         renderInput={p => <TextField {...p} size="small" label={label} helperText={help || 'Enter אחרי כל מילה; ההתאמה מדויקת (בלי סימני פיסוק)'} />} />
 );
 
-const Check: React.FC<{ label: string; run: () => Promise<WaCheck>; disabled?: boolean }> = ({ label, run, disabled }) => {
+export const Check: React.FC<{ label: string; run: () => Promise<WaCheck>; disabled?: boolean }> = ({ label, run, disabled }) => {
     const [busy, setBusy] = useState(false);
     const [res, setRes] = useState<WaCheck | null>(null);
     return (
@@ -70,7 +71,7 @@ const Check: React.FC<{ label: string; run: () => Promise<WaCheck>; disabled?: b
     );
 };
 
-const SecretField: React.FC<{ label: string; isSet: boolean; value: string; onChange: (v: string) => void; onClear?: () => void; disabled?: boolean; help?: string }> =
+export const SecretField: React.FC<{ label: string; isSet: boolean; value: string; onChange: (v: string) => void; onClear?: () => void; disabled?: boolean; help?: string }> =
     ({ label, isSet, value, onChange, onClear, disabled, help }) => (
         <TextField size="small" type="password" label={label} value={value} disabled={disabled} onChange={e => onChange(e.target.value)}
             placeholder={isSet ? '•••••••• (שמור)' : ''} helperText={help || (isSet ? 'ריק = להשאיר את הערך השמור' : 'נשמר מוצפן ולא מוצג')}

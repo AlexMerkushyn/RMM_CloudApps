@@ -12,10 +12,11 @@ import {
 } from '@mui/material';
 import {
     AccountTree as AdIcon, Email as SmtpIcon, Hub as PriorityIcon, ConfirmationNumber as TicketIcon, FolderShared as PortfolioIcon, ForwardToInbox as MailIcon, Language as DomainIcon,
-    MenuBook as KmsIcon, Microsoft as MsIcon, Shield as AcronisIcon, Sync as SyncIcon, WhatsApp as WaIcon,
+    MenuBook as KmsIcon, Microsoft as MsIcon, Shield as AcronisIcon, Sync as SyncIcon, WhatsApp as WaIcon, Engineering as TechIcon,
 } from '@mui/icons-material';
 import M2pSettingsTab from '../Mail2Priority/M2pSettingsTab';
 import { WaSettingsTab } from '../WhatsApp/WaSettingsTab';
+import { WrSettingsTab } from '../WaRelay/WrSettingsTab';
 import { M365SettingsTab } from '../M365/M365Settings';
 import { ConnectionTab, SyncPanel } from '../Acronis/AcrSettings';
 import DomainSettingsDialog from '../Domains/DomainSettingsDialog';
@@ -142,6 +143,48 @@ const wa: ModuleDef = {
         </> },
     ],
     tabs: [{ key: 'settings', label: 'הגדרות', render: ({ canWrite }) => <WaSettingsTab canWrite={canWrite} /> }],
+};
+
+const waRelay: ModuleDef = {
+    key: 'wa_relay', title: 'בוט טכנאים', group: 'work', icon: <TechIcon />, color: '#1565c0', open: '/wa-relay', settings: 'wa_relay.settings',
+    short: 'לקוחות שולחים תמונות לטכנאי דרך WhatsApp — המספר של הטכנאי נשאר מוסתר',
+    about: ['הלקוח כותב למספר של הבוט, בוחר שירות וטכנאי (כפתורים)', 'הטכנאי מקבל בקשה «לפתוח ערוץ?» — רק אחרי «כן» הלקוח שולח תמונות', 'הבוט מעביר תמונות והודעות בשני הכיוונים; הטכנאי והלקוח לא רואים את המספרים האישיים', 'אין פעילות — הטכנאי נשאל אם לסגור; כל ההודעות, הזמנים והמילים ניתנים לעריכה'],
+    prepare: ['מספר WhatsApp נוסף ב-Meta (נפרד מבוט הקריאות) — אפשר באותו חשבון ובאותה אפליקציה', 'לכל טכנאי — משתמש בפורטל ומספר WhatsApp אישי', 'תבנית מאושרת ב-Meta לבקשה הראשונה לטכנאי (אם לא כתב לבוט 24 שעות)'],
+    minutes: 30,
+    offEffects: ['הבוט מפסיק לענות ולהעביר הודעות', 'המודול נעלם מהתפריט', 'הפניות, היומן, הטכנאים וההגדרות נשמרים'],
+    wizard: [
+        { title: 'מספר נפרד ב-Meta', render: () => <>
+            <Lead>לבוט הטכנאים צריך מספר WhatsApp משלו. הכי פשוט — להוסיף אותו לאותו חשבון WhatsApp Business ולאותה אפליקציה של בוט הקריאות:</Lead>
+            <Steps items={[
+                { t: 'ב-WhatsApp Manager ← Phone numbers הוסיפו מספר ואמתו אותו (SMS / שיחה).' },
+                { t: 'ב-Meta for Developers ← WhatsApp ← API Setup בחרו את המספר החדש והעתיקו את ה-Phone number ID שלו.' },
+                { t: 'אם האפליקציה שונה מזו של בוט הקריאות — צרו לה webhook עם הכתובת מההגדרות (שלב 4) והירשמו לשדה messages.' },
+            ]} />
+            <Tip>אותה אפליקציה: ל-Meta יש webhook אחד לכל אפליקציה — הפורטל מזהה את המספר ומעביר כל הודעה לבוט הנכון.</Tip>
+        </> },
+        { title: 'תבנית לבקשה לטכנאי', render: () => <>
+            <Lead>WhatsApp לא מאפשר לבוט לכתוב ראשון למי שלא כתב לו ב-24 השעות האחרונות — אלא בתבנית מאושרת.</Lead>
+            <Steps items={[
+                { t: 'WhatsApp Manager ← Message templates ← Create: קטגוריה Utility, שפה עברית.' },
+                { t: 'גוף לדוגמה: «לקוח/ה {{1}} מבקש/ת לשלוח לך תמונות. לפתוח ערוץ?»' },
+                { t: 'הוסיפו שני כפתורי Quick reply: «כן» ו«לא» — בדיוק כמו המילים של הטכנאי בהגדרות.' },
+                { t: 'אחרי האישור (בדרך כלל דקות) — הזינו את שם התבנית בהגדרות ← «תבנית Meta».' },
+            ]} />
+            <Tip severity="warning">בלי תבנית: טכנאי שלא כתב לבוט יממה לא יקבל את הבקשה. טיפ — כל טכנאי שולח לבוט «זמין» בתחילת יום העבודה.</Tip>
+        </> },
+        { title: 'טכנאים', render: ({ canWrite }) => <>
+            <Lead>בחרו משתמשי פורטל, השם שהלקוח יראה על הכפתור והמספר האישי של כל טכנאי. המספר לא נשלח ללקוחות אף פעם.</Lead>
+            <WrSettingsTab canWrite={canWrite} />
+        </> },
+        { title: 'חיבור ובדיקה', render: () => <>
+            <Steps items={[
+                { t: 'בהגדרות ← «חיבור»: Meta, ה-Phone number ID, ו«אותה אפליקציה» אם זה המקרה; «בדיקת חיבור» ושמירה.' },
+                { t: 'בדקו את כל התהליך בלשונית «סימולטור» של בוט הטכנאים — לקוח וטכנאי זה לצד זה, בלי לשלוח לוואטסאפ.' },
+                { t: 'שלחו «שליחת בדיקה ← התבנית» לטלפון שלכם, ואז הפעילו את המתג «הבוט עונה ללקוחות».' },
+            ]} />
+        </> },
+    ],
+    tabs: [{ key: 'settings', label: 'הגדרות וטכנאים', render: ({ canWrite }) => <WrSettingsTab canWrite={canWrite} /> }],
 };
 
 const prioritySync: ModuleDef = {
@@ -347,7 +390,7 @@ const smtp: ModuleDef = {
     about: ['מיילים למשתמשים, התראות, דוחות של Acronis, התראות דומיינים, קודי כניסה'], prepare: [], offEffects: [], tabs: [],
 };
 
-export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, prioritySync, m365, acronis, ad, domains, ticket, kms, portfolio];
+export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, acronis, ad, domains, ticket, kms, portfolio];
 // modules without own settings get the «what it does» card
 for (const m of MODULES) if (!m.tabs.length) m.tabs.push({ key: 'about', label: 'על המודול', render: () => <Info def={m} /> });
 

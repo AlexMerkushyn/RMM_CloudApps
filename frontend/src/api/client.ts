@@ -63,6 +63,7 @@ import type {
 } from '../types/mail2priority';
 import type { AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
+import type { WrEvent, WrSession, WrSessionDetail, WrSettings, WrSettingsIn, WrStatusOut, WrTechnician, WrUser } from '../types/waRelay';
 
 // Interfaces
 export interface Token {
@@ -118,6 +119,7 @@ export interface ModuleSettings {
     internal_kms: boolean;
     mail2priority: boolean;
     whatsapp?: boolean;
+    wa_relay?: boolean;        // «בוט טכנאים» (2026-10-09)
     acronis?: boolean;
     m365?: boolean;
     priority_sync?: boolean;   // employees ↔ Priority (2026-10-08)
@@ -1237,6 +1239,40 @@ export const api = {
     },
     waSimThread: (phone: string, after = 0) =>
         client.get<{ events: WaEvent[]; pending: number }>('/whatsapp/simulator/thread', { params: { phone, after } }).then(r => r.data),
+
+    // «בוט טכנאים» (docs/WA_RELAY.md)
+    wrGetSettings: () => client.get<WrSettings>('/wa-relay/settings').then(r => r.data),
+    wrSaveSettings: (data: WrSettingsIn) => client.put<WrSettings>('/wa-relay/settings', data).then(r => r.data),
+    wrClearSecret: (name: 'meta_access_token' | 'meta_app_secret') => client.post<WrSettings>('/wa-relay/settings/clear-secret', { name }).then(r => r.data),
+    wrRotateWebhook: () => client.post<WrSettings>('/wa-relay/settings/webhook-token').then(r => r.data),
+    wrTechnicians: () => client.get<WrTechnician[]>('/wa-relay/technicians').then(r => r.data),
+    wrSaveTechnicians: (list: WrTechnician[]) => client.put<WrTechnician[]>('/wa-relay/technicians', list.map(t => ({
+        user_id: t.user_id, display_name: t.display_name, phone: t.phone, active: t.active, available: t.available, order: t.order }))).then(r => r.data),
+    wrUsers: () => client.get<WrUser[]>('/wa-relay/users').then(r => r.data),
+    wrTestProvider: (settings?: WrSettingsIn) => client.post<WaCheck>('/wa-relay/test/provider', { settings }).then(r => r.data),
+    wrMetaSubscribe: (settings?: WrSettingsIn) => client.post<WaCheck>('/wa-relay/test/meta-subscribe', { settings }).then(r => r.data),
+    wrTestSend: (to: string, template = false) => client.post<WaCheck>('/wa-relay/test/send', { to, template }).then(r => r.data),
+    wrStatus: () => client.get<WrStatusOut>('/wa-relay/status').then(r => r.data),
+    wrSessions: (params: { status?: string; q?: string; days?: number; simulated?: boolean; technician_id?: string }) =>
+        client.get<WrSession[]>('/wa-relay/sessions', { params }).then(r => r.data),
+    wrSession: (id: string) => client.get<WrSessionDetail>(`/wa-relay/sessions/${id}`).then(r => r.data),
+    wrEvents: (params: { phone?: string; errors?: boolean; limit?: number }) => client.get<WrEvent[]>('/wa-relay/events', { params }).then(r => r.data),
+    wrCloseSession: (id: string) => client.post(`/wa-relay/sessions/${id}/close`).then(r => r.data),
+    wrFileUrl: async (sid: string, fid: string) => {
+        const r = await client.get(`/wa-relay/sessions/${sid}/files/${fid}`, { responseType: 'blob' });
+        return URL.createObjectURL(r.data as Blob);
+    },
+    wrSimSend: (who: { phone?: string; technician_id?: string }, text?: string, file?: File) => {
+        const form = new FormData();
+        if (who.phone) form.append('phone', who.phone);
+        if (who.technician_id) form.append('technician_id', who.technician_id);
+        if (text) form.append('text', text);
+        if (file) form.append('file', file);
+        return client.post<{ ok: boolean; address: string }>('/wa-relay/simulator/send', form).then(r => r.data);
+    },
+    wrSimThread: (who: { phone?: string; technician_id?: string }, after = 0) =>
+        client.get<{ events: WrEvent[]; pending: number; address: string }>('/wa-relay/simulator/thread', { params: { ...who, after } }).then(r => r.data),
+    wrSimReset: () => client.post<{ ok: boolean; closed: number }>('/wa-relay/simulator/reset').then(r => r.data),
 
     m2pGetSettings: () => client.get<M2pSettings>('/mail2priority/settings').then(r => r.data),
     m2pSaveSettings: (data: M2pSettingsIn) => client.post<M2pSettings>('/mail2priority/settings', data).then(r => r.data),

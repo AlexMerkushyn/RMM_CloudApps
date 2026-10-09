@@ -21,7 +21,7 @@ celery_app.conf.result_backend_transport_options = {
 }
 
 # Explicitly include the task modules here
-celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.tasks.kms_tasks', 'app.tasks.tls_tasks', 'app.tasks.mail2priority_tasks', 'app.tasks.whatsapp_tasks', 'app.tasks.acronis_tasks', 'app.tasks.m365_tasks', 'app.tasks.priority_sync_tasks', 'app.worker'])
+celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.tasks.kms_tasks', 'app.tasks.tls_tasks', 'app.tasks.mail2priority_tasks', 'app.tasks.whatsapp_tasks', 'app.tasks.wa_relay_tasks', 'app.tasks.acronis_tasks', 'app.tasks.m365_tasks', 'app.tasks.priority_sync_tasks', 'app.worker'])
 
 from celery.schedules import crontab
 
@@ -30,6 +30,7 @@ celery_app.conf.beat_schedule = {
     'm365-tick': {'task': 'm365_tick', 'schedule': 60.0, 'options': {'expires': 60}},
     'priority-sync-tick': {'task': 'priority_sync_tick', 'schedule': 300.0, 'options': {'expires': 300}},
     'whatsapp-tick': {'task': 'whatsapp_tick', 'schedule': 5.0, 'options': {'expires': 5}},
+    'wa-relay-tick': {'task': 'wa_relay_tick', 'schedule': 5.0, 'options': {'expires': 5}},
     'check-backup-every-hour': {
         'task': 'check_auto_backup',
         'schedule': crontab(minute=0),

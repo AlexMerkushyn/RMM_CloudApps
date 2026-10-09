@@ -80,6 +80,14 @@ class Provider:
         raise NotImplementedError
 
     def send_image(self, to: str, data: bytes, mime: str, filename: str, caption: str = "") -> Sent: raise NotImplementedError
+
+    def send_document(self, to: str, data: bytes, mime: str, filename: str, caption: str = "") -> Sent:
+        raise NotImplementedError
+
+    def send_template(self, to: str, name: str, language: str, params: list[str]) -> Sent:
+        """An approved template (Meta: needed outside the 24-hour window, «בוט טכנאים»); only Meta and the simulator."""
+        raise ProviderError("הספק לא תומך בתבניות")
+
     def download(self, media: dict) -> tuple[bytes, str]: raise NotImplementedError
     def check(self) -> dict: raise NotImplementedError
     def poll(self, limit: int = 20) -> list: return []
@@ -103,6 +111,14 @@ class SimulatorProvider(Provider):
 
     def send_buttons(self, to, text, buttons):
         self.outbox.append({"to": to, "text": text, "buttons": list(buttons)})
+        return Sent(f"sim-out-{len(self.outbox)}")
+
+    def send_document(self, to, data, mime, filename, caption=""):
+        self.outbox.append({"to": to, "document": filename, "caption": caption})
+        return Sent(f"sim-out-{len(self.outbox)}")
+
+    def send_template(self, to, name, language, params):
+        self.outbox.append({"to": to, "template": name, "language": language, "params": list(params)})
         return Sent(f"sim-out-{len(self.outbox)}")
 
     def download(self, media):
@@ -157,14 +173,32 @@ class MetaProvider(Provider):
                                                                     "to": digits(to), "type": "interactive", "interactive": inter})
         return Sent((data.get("messages") or [{}])[0].get("id"))
 
-    def send_image(self, to, data, mime, filename, caption=""):
+    def _send_media(self, kind, to, data, mime, filename, caption=""):
         up = self._post(f"{self.phone_number_id}/media", data={"messaging_product": "whatsapp", "type": mime},
                         files={"file": (filename, data, mime)})
-        body = {"messaging_product": "whatsapp", "to": digits(to), "type": "image", "image": {"id": up.get("id")}}
+        body = {"messaging_product": "whatsapp", "to": digits(to), "type": kind, kind: {"id": up.get("id")}}
         if caption:
-            body["image"]["caption"] = caption[:1024]
+            body[kind]["caption"] = caption[:1024]
+        if kind == "document":
+            body[kind]["filename"] = filename[:240]
         res = self._post(f"{self.phone_number_id}/messages", json=body)
         return Sent((res.get("messages") or [{}])[0].get("id"))
+
+    def send_image(self, to, data, mime, filename, caption=""):
+        return self._send_media("image", to, data, mime, filename, caption)
+
+    def send_document(self, to, data, mime, filename, caption=""):
+        return self._send_media("document", to, data, mime, filename, caption)
+
+    def send_template(self, to, name, language, params):
+        """An approved template; `params` fill {{1}}, {{2}}… of its body. Its quick-reply buttons come back as type
+        "button" with their text (parse) — create them with the bot's «כן» / «לא» words."""
+        tpl = {"name": name, "language": {"code": language or "he"}}
+        if params:
+            tpl["components"] = [{"type": "body", "parameters": [{"type": "text", "text": (p or "—")[:1000]} for p in params]}]
+        data = self._post(f"{self.phone_number_id}/messages", json={"messaging_product": "whatsapp", "to": digits(to),
+                                                                    "type": "template", "template": tpl})
+        return Sent((data.get("messages") or [{}])[0].get("id"))
 
     def download(self, media):
         try:
@@ -242,6 +276,18 @@ class MetaProvider(Provider):
             return False
         expected = hmac.new(app_secret.encode(), raw, hashlib.sha256).hexdigest()
         return hmac.compare_digest(expected, header[7:])
+
+    @staticmethod
+    def split_by_number(payload: dict) -> dict:
+        """{phone_number_id or "": payload with only that number's changes} — one Meta app may serve the ticket bot's
+        number and the «בוט טכנאים» number with one webhook (docs/WA_RELAY.md)."""
+        out: dict = {}
+        for entry in payload.get("entry") or []:
+            for change in entry.get("changes") or []:
+                pnid = str(((change.get("value") or {}).get("metadata") or {}).get("phone_number_id") or "")
+                part = out.setdefault(pnid, {"object": payload.get("object"), "entry": []})
+                part["entry"].append({**{k: v for k, v in entry.items() if k != "changes"}, "changes": [change]})
+        return out
 
     @staticmethod
     def parse(payload: dict) -> tuple[list[Incoming], list[Delivery]]:
@@ -429,6 +475,15 @@ class UnconfiguredProvider(Provider):
         raise ProviderError(self.reason)
 
     def send_image(self, to, data, mime, filename, caption=""):
+        raise ProviderError(self.reason)
+
+    def send_buttons(self, to, text, buttons):
+        raise ProviderError(self.reason)
+
+    def send_document(self, to, data, mime, filename, caption=""):
+        raise ProviderError(self.reason)
+
+    def send_template(self, to, name, language, params):
         raise ProviderError(self.reason)
 
     def download(self, media):

@@ -90,12 +90,30 @@ async def webhook_receive(token: str, request: Request, db: AsyncSession = Depen
         if not MetaProvider.signature_ok(snap["meta_app_secret"], raw, request.headers.get("x-hub-signature-256")):
             state.mark(last_webhook_at=state.now_ts(), last_error="חתימת webhook שגויה (App secret)")
             raise HTTPException(status_code=403, detail="bad signature")
-        incoming, deliveries = MetaProvider.parse(payload)
+        # one Meta app may also serve «בוט טכנאים» (its own number): that number's part goes there (docs/WA_RELAY.md)
+        from app.routers.wa_relay import relay_number, store_meta as relay_store
+        other = await relay_number(db)
+        mine = (snap.get("meta_phone_number_id") or "").strip()
+        if other and other != mine:
+            parts = MetaProvider.split_by_number(payload)
+            if other in parts:
+                await relay_store(db, parts.pop(other))
+                payload = {"object": payload.get("object"), "entry": [e for p in parts.values() for e in p["entry"]]}
+        return await store_meta(db, payload)
     elif snap["provider"] == "green":
         incoming, deliveries = GreenProvider.parse(payload)
     else:
         return {"ok": True, "ignored": "simulator"}
     phones = await inbox.store(db, snap["provider"], incoming, deliveries)
+    state.mark(last_webhook_at=state.now_ts(), last_webhook_note=f"{len(incoming)} הודעות, {len(deliveries)} סטטוסים")
+    _queue(phones)
+    return {"ok": True}
+
+
+async def store_meta(db: AsyncSession, payload: dict) -> dict:
+    """The ticket bot's part of a Meta payload (also called from the «בוט טכנאים» webhook when one app serves both)."""
+    incoming, deliveries = MetaProvider.parse(payload)
+    phones = await inbox.store(db, "meta", incoming, deliveries)
     state.mark(last_webhook_at=state.now_ts(), last_webhook_note=f"{len(incoming)} הודעות, {len(deliveries)} סטטוסים")
     _queue(phones)
     return {"ok": True}
