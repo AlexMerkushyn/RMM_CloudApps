@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, DateTime, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -25,6 +25,7 @@ class KmsReadConfirmation(Base):
     comment = Column(Text, nullable=True)                  # the question / remark of the user
     responded_at = Column(DateTime(timezone=True), nullable=True)
     reminded_at = Column(DateTime(timezone=True), nullable=True)   # the last reminder e-mail (button or the daily task)
+    quiz_attempts = Column(Integer, nullable=False, default=0, server_default="0")   # submits of the quiz (when the article has one)
 
     __table_args__ = (
         UniqueConstraint("article_id", "user_id", name="uq_kms_read_confirmation"),

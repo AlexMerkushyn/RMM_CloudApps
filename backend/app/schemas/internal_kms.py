@@ -66,6 +66,7 @@ class KmsArticleBase(BaseModel):
     folder_id: Optional[UUID] = None
     requires_read_confirmation: bool = False
     confirm_due_at: Optional[date] = None
+    confirm_quiz: Optional[List[dict]] = None      # routers/internal_kms.normalize_quiz
     kind: str = "article"
     language: Optional[str] = Field(None, max_length=30)
 
@@ -91,6 +92,7 @@ class KmsArticleUpdate(BaseModel):
     folder_id: Optional[UUID] = None
     requires_read_confirmation: Optional[bool] = None
     confirm_due_at: Optional[date] = None
+    confirm_quiz: Optional[List[dict]] = None
     kind: Optional[str] = None
     language: Optional[str] = Field(None, max_length=30)
     change_summary: Optional[str] = Field(None, max_length=300)
@@ -135,6 +137,7 @@ class KmsPromotionState(BaseModel):
 
 class KmsArticleRead(KmsArticleShort):
     content: Optional[str] = None
+    confirm_quiz: Optional[List[dict]] = None          # without «correct» for those who answer it
     owner_id: Optional[UUID] = None
     created_by: Optional[UUID] = None
     created_by_name: Optional[str] = None
@@ -187,6 +190,7 @@ class KmsReadConfirmationRead(BaseModel):
     comment: Optional[str] = None
     responded_at: Optional[datetime] = None
     reminded_at: Optional[datetime] = None
+    quiz_attempts: int = 0
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -201,6 +205,7 @@ class KmsMyStatus(BaseModel):
 class KmsConfirmIn(BaseModel):
     status: str = "confirmed"                 # confirmed | question
     comment: Optional[str] = Field(None, max_length=2000)
+    answers: Optional[List[int]] = None       # the quiz: the chosen option of every question (when the article has one)
 
 
 class KmsConfirmRequestRow(BaseModel):

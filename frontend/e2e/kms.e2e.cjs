@@ -120,6 +120,22 @@ const api = async (method, url, body) => {
         await page.getByTestId('kms-tracker').waitFor();
         check('tracker «אישורי קריאה» lists it', await page.getByTestId('kms-tracker-row').filter({ hasText: 'e2e kms נוהל לאישור' }).getByText('אישרו 1/1').count() === 1);
         await shot('tracker');
+        // the optional quiz: a wrong answer is refused, all right — approved
+        const quizArt = (await api('POST', '/kms/articles', { zone: 'general', title: 'e2e kms נוהל עם בוחן', content: '<p>הפורט הוא 443</p>',
+            requires_read_confirmation: true, assignees: [me.id], confirm_quiz: [{ q: 'מה הפורט?', options: ['80', '443'], correct: 1 }] })).body;
+        await page.goto(`${BASE}/internal-kms?zone=general&open=${quizArt.id}`);
+        await page.getByTestId('kms-answer').waitFor({ timeout: 15000 });
+        await page.getByTestId('kms-confirm-read').click();
+        await page.getByTestId('kms-quiz').waitFor();
+        await page.getByTestId('kms-quiz-answer-0-0').click();
+        await page.getByTestId('kms-quiz-submit').click();
+        await page.getByTestId('kms-quiz').getByText(/לא נכון/).waitFor();
+        check('quiz: a wrong answer does not approve', (await api('GET', `/kms/articles/${quizArt.id}/my-status`)).body.needs_confirmation === true);
+        await page.getByTestId('kms-quiz-answer-0-1').click();
+        await page.getByTestId('kms-quiz-submit').click();
+        await page.getByText('כל התשובות נכונות — האישור נשמר').waitFor();
+        check('quiz: all right — approved', (await api('GET', `/kms/articles/${quizArt.id}/my-status`)).body.needs_confirmation === false);
+
         // the user menu
         await page.goto(`${BASE}/internal-kms`);
         await page.getByTestId('kms-home').waitFor();

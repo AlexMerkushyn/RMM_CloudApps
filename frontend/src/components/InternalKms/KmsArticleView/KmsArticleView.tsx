@@ -7,7 +7,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
     Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton, LinearProgress,
-    List, ListItemButton, ListItemText, Paper, TextField, Tooltip, Typography,
+    FormControlLabel, List, ListItemButton, ListItemText, Paper, Radio, RadioGroup, TextField, Tooltip, Typography,
 } from '@mui/material';
 import {
     ContentCopy as CopyIcon, Delete as DeleteIcon, FileDownload as CsvIcon, NotificationsActive as RemindIcon, Edit as EditIcon, History as HistoryIcon, Send as SendIcon, Star as StarIcon,
@@ -43,6 +43,7 @@ export function KmsArticleView({ articleId, readOnly, onEdit, onDelete, onOpen, 
     const canRequest = checkPermission(user, 'kms.confirm_request', 'write');
     const [my, setMy] = useState<KmsMyStatus | null>(null);
     const [question, setQuestion] = useState<string | null>(null);
+    const [quiz, setQuiz] = useState<{ answers: (number | null)[]; wrong: number[]; busy: boolean } | null>(null);
     const [versions, setVersions] = useState<KmsVersionItem[] | null>(null);
     const [preview, setPreview] = useState<KmsVersion | null>(null);
     const [confirmations, setConfirmations] = useState<KmsConfirmation[] | null>(null);
@@ -71,8 +72,20 @@ export function KmsArticleView({ articleId, readOnly, onEdit, onDelete, onOpen, 
     const questions = confirmations?.filter(c => c.status === 'question').length ?? 0;
     const overdue = !!a.confirm_due_at && a.confirm_due_at < new Date().toISOString().slice(0, 10);
     const dueText = a.confirm_due_at ? new Date(a.confirm_due_at).toLocaleDateString('he-IL') : '';
-    const answer = async (status: 'confirmed' | 'question', comment?: string) => act(() => api.confirmKmsRead(a.id, { status, comment }),
-        status === 'confirmed' ? 'תודה — האישור נשמר' : 'השאלה נשלחה למבקש/ת', () => { setQuestion(null); load(); onChanged?.(); });
+    const answer = async (status: 'confirmed' | 'question', comment?: string) => {
+        if (status === 'confirmed' && a.confirm_quiz?.length) { setQuiz({ answers: a.confirm_quiz.map(() => null), wrong: [], busy: false }); return; }
+        act(() => api.confirmKmsRead(a.id, { status, comment }), status === 'confirmed' ? 'תודה — האישור נשמר' : 'השאלה נשלחה למבקש/ת',
+            () => { setQuestion(null); load(); onChanged?.(); });
+    };
+    const submitQuiz = async () => {
+        if (!quiz) return;
+        setQuiz({ ...quiz, busy: true });
+        try {
+            const r = await api.confirmKmsRead(a.id, { status: 'confirmed', answers: quiz.answers.map(x => x ?? -1) });
+            if (r.ok) { setQuiz(null); enqueueSnackbar('כל התשובות נכונות — האישור נשמר', { variant: 'success' }); load(); onChanged?.(); }
+            else setQuiz({ ...quiz, wrong: r.wrong || [], busy: false });
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'השליחה נכשלה'), { variant: 'error' }); setQuiz({ ...quiz, busy: false }); }
+    };
     const csv = async () => {
         try {
             const url = URL.createObjectURL(await api.downloadKmsConfirmationsCsv(a.id));
@@ -128,6 +141,7 @@ export function KmsArticleView({ articleId, readOnly, onEdit, onDelete, onOpen, 
             {my?.needs_confirmation && !readOnly && (
                 <Alert severity={overdue ? 'error' : 'warning'} data-testid="kms-answer">
                     <Typography fontWeight={700}>התבקשת לקרוא, להבין ולאשר את המאמר{dueText ? ` עד ${dueText}` : ''}{overdue ? ' — עבר התאריך' : ''}</Typography>
+                    {!!a.confirm_quiz?.length && <Typography variant="body2">לפני האישור — בוחן קצר של {a.confirm_quiz.length} שאלות על המאמר.</Typography>}
                     {my.status === 'question' && <Typography variant="body2" sx={{ mt: 0.5 }}>שאלת: «{my.comment}». כשהכול ברור — אשר/י.</Typography>}
                     <Box sx={{ display: 'flex', gap: 1, mt: 1, flexWrap: 'wrap' }}>
                         <Button size="small" variant="contained" color="success" onClick={() => answer('confirmed')} data-testid="kms-confirm-read">קראתי, הבנתי ומאשר/ת</Button>
@@ -148,7 +162,8 @@ export function KmsArticleView({ articleId, readOnly, onEdit, onDelete, onOpen, 
                     </Box>
                     <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
                         {confirmations.map(c => (
-                            <Tooltip key={c.id} title={c.status === 'question' ? `שאלה: ${c.comment}` : c.status === 'confirmed' ? `אישר/ה ${when(c.responded_at || c.confirmed_at)}` : `נשלח ${when(c.assigned_at)}${c.reminded_at ? ` · תזכורת ${when(c.reminded_at)}` : ''}`}>
+                            <Tooltip key={c.id} title={(c.status === 'question' ? `שאלה: ${c.comment}` : c.status === 'confirmed' ? `אישר/ה ${when(c.responded_at || c.confirmed_at)}` : `נשלח ${when(c.assigned_at)}${c.reminded_at ? ` · תזכורת ${when(c.reminded_at)}` : ''}`)
+                                + (c.quiz_attempts ? ` · ניסיונות בבוחן: ${c.quiz_attempts}` : '')}>
                                 <Chip size="small" color={c.status === 'confirmed' ? 'success' : c.status === 'question' ? 'warning' : overdue ? 'error' : 'default'}
                                     variant={c.status === 'pending' ? 'outlined' : 'filled'}
                                     label={`${c.user_name}${c.status === 'confirmed' ? ' · אישר/ה' : c.status === 'question' ? ' · שאלה' : ' · ממתין'}`} />
@@ -160,6 +175,24 @@ export function KmsArticleView({ articleId, readOnly, onEdit, onDelete, onOpen, 
                     ))}
                 </Paper>
             )}
+            <Dialog open={!!quiz} onClose={() => setQuiz(null)} maxWidth="sm" fullWidth data-testid="kms-quiz">
+                <DialogTitle>בוחן קצר לפני האישור</DialogTitle>
+                <DialogContent dividers sx={{ display: 'grid', gap: 2 }}>
+                    {quiz && quiz.wrong.length > 0 && <Alert severity="error">לא נכון ב{quiz.wrong.length === 1 ? 'שאלה' : `-${quiz.wrong.length} שאלות`} {quiz.wrong.map(i => i + 1).join(', ')}. כדאי לקרוא שוב את המאמר ולנסות שוב.</Alert>}
+                    {quiz && a.confirm_quiz?.map((q, i) => (
+                        <Box key={i} sx={{ p: 1, borderRadius: 1.5, border: 1, borderColor: quiz.wrong.includes(i) ? 'error.main' : 'transparent' }}>
+                            <Typography fontWeight={700} gutterBottom>{i + 1}. {q.q}</Typography>
+                            <RadioGroup value={quiz.answers[i] ?? ''} onChange={e => setQuiz({ ...quiz, wrong: quiz.wrong.filter(w => w !== i), answers: quiz.answers.map((x, j) => (j === i ? Number(e.target.value) : x)) })}>
+                                {q.options.map((o, k) => <FormControlLabel key={k} value={k} control={<Radio size="small" />} label={o} data-testid={`kms-quiz-answer-${i}-${k}`} />)}
+                            </RadioGroup>
+                        </Box>
+                    ))}
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setQuiz(null)}>חזרה למאמר</Button>
+                    <Button variant="contained" color="success" disabled={!quiz || quiz.busy || quiz.answers.some(x => x == null)} onClick={submitQuiz} data-testid="kms-quiz-submit">בדיקה ואישור</Button>
+                </DialogActions>
+            </Dialog>
             <Dialog open={question !== null} onClose={() => setQuestion(null)} maxWidth="sm" fullWidth>
                 <DialogTitle>שאלה או הערה למבקש/ת</DialogTitle>
                 <DialogContent>

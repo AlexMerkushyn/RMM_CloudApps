@@ -25,6 +25,8 @@ class KmsArticle(Base):
     # Compliance: mandatory read confirmation
     requires_read_confirmation = Column(Boolean, default=False)
     confirm_due_at = Column(Date, nullable=True)            # answer until (reminders before / after it)
+    # optional quiz before approving: [{"q", "options": [..], "correct": i}] (routers/internal_kms.normalize_quiz)
+    confirm_quiz = Column(JSONB, nullable=True)
 
     # What it is (docs/INTERNAL_KMS.md): article | howto | script | code; language of a script / code snippet
     kind = Column(String(20), nullable=False, default="article", server_default="article")

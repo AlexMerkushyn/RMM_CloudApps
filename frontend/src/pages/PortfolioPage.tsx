@@ -131,19 +131,13 @@ export const PortfolioPage = () => {
         setTopologyKey(prev => prev + 1); // Cause Map to remount and fetch
     };
 
-    const [sidebarOpen, setSidebarOpen] = useState(true);
-
-    // Auto-collapse sidebar when switching to functional pages
-    useEffect(() => {
-        const functionalPaths = ['/kb', '/employees', '/home', '/topology', '/diagram'];
-        if (functionalPaths.some(path => location.pathname.includes(path))) {
-            setSidebarOpen(false);
-        } else {
-            setSidebarOpen(true);
-        }
-    }, [location.pathname]);
-
-    const handleToggleSidebar = () => setSidebarOpen(!sidebarOpen);
+    // The company list stays collapsed on every tab of a company (/portfolio/<id>/<tab> — home, KB, Acronis, Microsoft 365,
+    // AD… and any future one); it is open by itself only on /portfolio without a company (owner's request 2026-10-09:
+    // the Acronis / M365 / AD tabs used to open it because they were missing from a fixed list). Opening / closing it by
+    // hand holds until the page changes.
+    const [manual, setManual] = useState<{ path: string; open: boolean } | null>(null);
+    const sidebarOpen = manual?.path === location.pathname ? manual.open : !/^\/portfolio\/[^/]+\/[^/]+/.test(location.pathname);
+    const handleToggleSidebar = () => setManual({ path: location.pathname, open: !sidebarOpen });
 
     return (
         <Box display="flex" height="calc(100vh - 64px)">

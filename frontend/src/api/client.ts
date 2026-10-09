@@ -1447,8 +1447,8 @@ export const api = {
         client.get(`/kms/attachments/${id}/download`, { responseType: 'blob' }).then(r => r.data as Blob),
 
     getKmsConfirmations: (articleId: string) => client.get<KmsConfirmation[]>(`/kms/articles/${articleId}/confirmations`).then(r => r.data),
-    confirmKmsRead: (articleId: string, body: { status: 'confirmed' | 'question'; comment?: string } = { status: 'confirmed' }) =>
-        client.post<{ ok: boolean; status: string | null }>(`/kms/articles/${articleId}/confirmations/confirm`, body).then(r => r.data),
+    confirmKmsRead: (articleId: string, body: { status: 'confirmed' | 'question'; comment?: string; answers?: number[] } = { status: 'confirmed' }) =>
+        client.post<{ ok: boolean; status: string | null; wrong?: number[]; attempts?: number }>(`/kms/articles/${articleId}/confirmations/confirm`, body).then(r => r.data),
     getKmsMyStatus: (articleId: string) => client.get<KmsMyStatus>(`/kms/articles/${articleId}/my-status`).then(r => r.data),
     remindKms: (articleId: string) => client.post<{ ok: boolean; sent: number }>(`/kms/articles/${articleId}/confirmations/remind`).then(r => r.data),
     downloadKmsConfirmationsCsv: (articleId: string) => client.get(`/kms/articles/${articleId}/confirmations.csv`, { responseType: 'blob' }).then(r => r.data as Blob),

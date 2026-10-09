@@ -74,6 +74,29 @@ def can_request(user: User) -> bool:
 
 
 NO_REQUEST = "אין הרשאה לבקש אישור קריאה («בקשת אישור קריאה»)"
+MAX_QUIZ, MAX_OPTIONS = 5, 6
+
+
+def normalize_quiz(raw) -> Optional[list]:
+    """The optional quiz before approving (docs/INTERNAL_KMS.md § Тест): up to 5 questions, 2–6 options each, one correct.
+    Empty → None. Anything malformed → 422 (the editor shows which question)."""
+    if not raw:
+        return None
+    if not isinstance(raw, list) or len(raw) > MAX_QUIZ:
+        raise HTTPException(status_code=422, detail=f"עד {MAX_QUIZ} שאלות")
+    out = []
+    for n, q in enumerate(raw, 1):
+        text = str((q or {}).get("q") or "").strip()[:300] if isinstance(q, dict) else ""
+        opts = [str(o or "").strip()[:200] for o in (q.get("options") or [])] if isinstance(q, dict) and isinstance(q.get("options"), list) else []
+        opts = [o for o in opts if o]
+        try:
+            correct = int(q.get("correct"))
+        except (TypeError, ValueError, AttributeError):
+            correct = -1
+        if not text or not 2 <= len(opts) <= MAX_OPTIONS or not 0 <= correct < len(opts):
+            raise HTTPException(status_code=422, detail=f"שאלה {n}: צריך טקסט, 2–{MAX_OPTIONS} תשובות ותשובה נכונה מסומנת")
+        out.append({"q": text, "options": opts, "correct": correct})
+    return out or None
 
 
 def require_zone(zone: str, user: User, level: str) -> None:
@@ -166,6 +189,8 @@ async def _out(db: AsyncSession, article: KmsArticle, user: User) -> dict:
     data["created_by_name"], data["updated_by_name"] = names.get(article.created_by), names.get(article.updated_by)
     data["attachments_count"] = (await db.execute(select(func.count(KmsAttachment.id)).where(KmsAttachment.article_id == article.id))).scalar() or 0
     data["is_favorite"] = (await db.execute(select(KmsFavorite.article_id).where(KmsFavorite.user_id == user.id, KmsFavorite.article_id == article.id))).first() is not None
+    if data.get("confirm_quiz") and not (can_request(user) or can_general(user, "write")):    # never the answers to who takes it
+        data["confirm_quiz"] = [{"q": q["q"], "options": q["options"]} for q in data["confirm_quiz"]]
     data["can_edit"] = article.deleted_at is None and (article.owner_id == user.id if article.zone == "personal" else can_general(user, "write"))
     if article.zone == "personal":
         p = (await db.execute(select(KmsPromotion).where(KmsPromotion.article_id == article.id).order_by(desc(KmsPromotion.requested_at)).limit(1))).scalars().first()
@@ -375,7 +400,8 @@ async def create_article(article: KmsArticleCreate, request: Request, db: AsyncS
                      tags=[t.strip() for t in article.tags if t and t.strip()][:30], is_pinned=article.is_pinned, order=article.order,
                      folder_id=article.folder_id, kind=article.kind, language=(article.language or None),
                      requires_read_confirmation=bool(article.requires_read_confirmation and general),
-                     confirm_due_at=article.confirm_due_at if article.requires_read_confirmation and general else None)
+                     confirm_due_at=article.confirm_due_at if article.requires_read_confirmation and general else None,
+                     confirm_quiz=normalize_quiz(article.confirm_quiz) if article.requires_read_confirmation and general else None)
     db.add(row)
     assigned = await _assignable(db, article.assignees) if row.requires_read_confirmation else []
     for uid in assigned:
@@ -407,13 +433,17 @@ async def update_article(article_id: UUID, body: KmsArticleUpdate, request: Requ
         check_parent(await zone_folders(db, article.zone, user.id), None, data["folder_id"])
     if "content" in data:
         data["content"] = prepare_article_html(data["content"] or "")
+    if "confirm_quiz" in data:
+        data["confirm_quiz"] = normalize_quiz(data["confirm_quiz"])
     if article.zone == "personal":
         data.pop("requires_read_confirmation", None)
         data.pop("confirm_due_at", None)
+        data.pop("confirm_quiz", None)
     elif not can_request(user):                  # an editor without «בקשת אישור קריאה» keeps the request as it is
         existing_ids = set((await db.execute(select(KmsReadConfirmation.user_id).where(KmsReadConfirmation.article_id == article.id))).scalars().all())
         if (("requires_read_confirmation" in data and bool(data["requires_read_confirmation"]) != bool(article.requires_read_confirmation))
                 or ("confirm_due_at" in data and data["confirm_due_at"] != article.confirm_due_at)
+                or ("confirm_quiz" in data and data["confirm_quiz"] != article.confirm_quiz)
                 or (body.assignees is not None and set(body.assignees) != existing_ids) or body.reconfirm):
             raise HTTPException(status_code=403, detail=NO_REQUEST)
     changed_text = any(k in data and data[k] != getattr(article, k) for k in ("title", "content", "tags"))
@@ -438,7 +468,7 @@ async def update_article(article_id: UUID, body: KmsArticleUpdate, request: Requ
                     notify.append(uid)
             if body.reconfirm:                   # everyone confirms the new text again
                 await db.execute(update(KmsReadConfirmation).where(KmsReadConfirmation.article_id == article.id)
-                                 .values(confirmed_at=None, status="pending", comment=None, responded_at=None, reminded_at=None,
+                                 .values(confirmed_at=None, status="pending", comment=None, responded_at=None, reminded_at=None, quiz_attempts=0,
                                          assigned_at=_now(), assigned_by=user.id))
                 notify = list(set(notify) | set(existing))
     await db.commit()
@@ -616,6 +646,13 @@ async def confirm_read(article_id: UUID, body: Optional[KmsConfirmIn] = None, db
     if not conf:
         return {"ok": True, "status": None}
     comment = (body.comment or "").strip() or None
+    if body.status != "question" and article.confirm_quiz:       # the quiz first: approved only when every answer is right
+        conf.quiz_attempts = (conf.quiz_attempts or 0) + 1
+        answers = list(body.answers or [])
+        wrong = [i for i, q in enumerate(article.confirm_quiz) if i >= len(answers) or answers[i] != q["correct"]]
+        if wrong:
+            await db.commit()
+            return {"ok": False, "status": conf.status, "wrong": wrong, "attempts": conf.quiz_attempts}
     if body.status == "question":
         if not comment:
             raise HTTPException(status_code=422, detail="כתבו את השאלה או ההערה")
@@ -685,10 +722,11 @@ async def confirmations_csv(article_id: UUID, db: AsyncSession = Depends(get_db)
     label = {"confirmed": "אישר/ה", "question": "שאלה", "pending": "ממתין"}
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["משתמש", "מצב", "תאריך תשובה", "הערה", "נשלח", "תזכורת אחרונה"])
+    w.writerow(["משתמש", "מצב", "תאריך תשובה", "הערה", "נשלח", "תזכורת אחרונה", "ניסיונות בבוחן"])
     fmt = lambda d: d.astimezone().strftime("%d/%m/%Y %H:%M") if d else ""
     for r in await _confirmation_rows(db, article_id):
-        w.writerow([r["user_name"], label.get(r["status"], r["status"]), fmt(r["responded_at"]), r["comment"] or "", fmt(r["assigned_at"]), fmt(r["reminded_at"])])
+        w.writerow([r["user_name"], label.get(r["status"], r["status"]), fmt(r["responded_at"]), r["comment"] or "", fmt(r["assigned_at"]), fmt(r["reminded_at"]),
+                    r.get("quiz_attempts") or ""])
     from urllib.parse import quote
     return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f"attachment; filename=confirmations.csv; filename*=UTF-8''{quote(article.title[:60] + ' - אישורים.csv')}"})

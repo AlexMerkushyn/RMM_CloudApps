@@ -10,11 +10,12 @@ import {
 } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../../api/client';
-import { KIND_LABEL, type KmsFolder, type KmsKind, type KmsZone } from '../../../types/kms';
+import { KIND_LABEL, type KmsFolder, type KmsKind, type KmsQuizQuestion, type KmsZone } from '../../../types/kms';
 import { RichTextEditor } from '../../RichTextEditor/RichTextEditor';
 import { normalizeNbsp } from '../../../utils/articleHtml';
 import { apiErrorText } from '../../../utils/passwords';
 import { KmsReadConfirmSelect } from './KmsReadConfirmSelect';
+import { KmsQuizEditor, quizProblem } from './KmsQuizEditor';
 import { KIND_ICON } from '../kindIcons';
 import { useAuth } from '../../../contexts/AuthContext';
 import { checkPermission } from '../../PermissionGuard';
@@ -45,6 +46,8 @@ export function KmsArticleEditor({ zone, articleId, folderId, folders, onSave, o
     const [folder, setFolder] = useState<string | null>(folderId);
     const [requires, setRequires] = useState(false);
     const [due, setDue] = useState('');
+    const [quizOn, setQuizOn] = useState(false);
+    const [quiz, setQuiz] = useState<KmsQuizQuestion[]>([]);
     const [assignees, setAssignees] = useState<string[]>([]);
     const [hadConfirmations, setHadConfirmations] = useState(false);
     const [reconfirm, setReconfirm] = useState(false);
@@ -59,6 +62,7 @@ export function KmsArticleEditor({ zone, articleId, folderId, folders, onSave, o
                 const a = await api.getKmsArticle(articleId);
                 setTitle(a.title); setContent(a.content || ''); setTags(a.tags || []); setKind(a.kind || 'article'); setLanguage(a.language || '');
                 setFolder(a.folder_id ?? null); setRequires(!!a.requires_read_confirmation); setDue(a.confirm_due_at || '');
+                setQuiz(a.confirm_quiz || []); setQuizOn(!!a.confirm_quiz?.length);
                 if (zone === 'general' && a.requires_read_confirmation && checkPermission(user, 'kms.confirm_request', 'write')) {
                     const c = await api.getKmsConfirmations(articleId);
                     setAssignees(c.map(x => x.user_id)); setHadConfirmations(c.some(x => x.status !== 'pending'));
@@ -94,12 +98,15 @@ export function KmsArticleEditor({ zone, articleId, folderId, folders, onSave, o
 
     const save = async () => {
         if (!title.trim()) { enqueueSnackbar('חובה להזין כותרת', { variant: 'warning' }); return; }
+        const useQuiz = zone === 'general' && canRequest && requires && quizOn && quiz.length > 0;
+        if (useQuiz && quizProblem(quiz)) { enqueueSnackbar(quizProblem(quiz), { variant: 'warning' }); return; }
         setSaving(true);
         const body = {
             title: title.trim(), content: normalizeNbsp(content), tags, folder_id: folder, kind,
             language: (kind === 'script' || kind === 'code') ? (language || null) : null,
             ...(zone === 'general' && canRequest ? { requires_read_confirmation: requires, assignees: requires ? assignees : [], reconfirm: requires && reconfirm,
-                confirm_due_at: requires && due ? due : null } : {}),
+                confirm_due_at: requires && due ? due : null,
+                confirm_quiz: useQuiz ? quiz.map(q => ({ ...q, options: q.options.map(o => o.trim()) })) : null } : {}),
         };
         try {
             const saved = articleId
@@ -155,6 +162,10 @@ export function KmsArticleEditor({ zone, articleId, folderId, folders, onSave, o
                         <KmsReadConfirmSelect value={assignees} onChange={v => { setAssignees(v); setDirty(true); }} />
                         <TextField type="date" label="לאשר עד (אופציונלי)" value={due} onChange={e => touch(setDue)(e.target.value)} InputLabelProps={{ shrink: true }}
                             sx={{ maxWidth: 240 }} helperText="יום לפני ואחרי התאריך — תזכורת אוטומטית במייל" inputProps={{ 'data-testid': 'kms-due' }} />
+                        <FormControlLabel control={<Checkbox checked={quizOn} onChange={e => { touch(setQuizOn)(e.target.checked); if (e.target.checked && !quiz.length) setQuiz([{ q: '', options: ['', ''], correct: 0 }]); }} />}
+                            data-testid="kms-quiz-on"
+                            label={<Box><Typography fontWeight={600}>בוחן קצר לפני האישור (אופציונלי)</Typography><Typography variant="caption" color="text.secondary">2–5 שאלות; אפשר לאשר רק אחרי שעונים נכון על כולן. התשובות הנכונות לא מוצגות למשיבים.</Typography></Box>} />
+                        {quizOn && <KmsQuizEditor value={quiz} onChange={q => { setQuiz(q); setDirty(true); }} />}
                         {hadConfirmations && <FormControlLabel control={<Checkbox checked={reconfirm} onChange={e => setReconfirm(e.target.checked)} />}
                             label="השינוי מהותי — לבקש מכולם לאשר שוב (מי שכבר אישר יתבקש שוב)" />}
                     </Box>}

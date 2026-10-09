@@ -206,3 +206,25 @@ def test_read_and_approve(ctx):
     users = c.get("/api/kms/assignable-users", headers=h["writer"]).json()
     assert all("group" in u for u in users)
     c.delete(f"/api/kms/articles/{art['id']}", headers=h["writer"])
+
+
+def test_quiz_before_approving(ctx):
+    """An optional quiz: approved only with every answer right; the answers never reach who takes it; attempts counted."""
+    c, h, uid = ctx
+    quiz = [{"q": "באיזה פורט?", "options": ["443", "80", "22"], "correct": 0}, {"q": "מי מאשר?", "options": ["Creator", "כל אחד"], "correct": 0}]
+    bad = {"zone": "general", "title": "kmso quiz bad", "requires_read_confirmation": True, "assignees": [uid["reader"]],
+           "confirm_quiz": [{"q": "x", "options": ["only one"], "correct": 0}]}
+    assert c.post("/api/kms/articles", headers=h["writer"], json=bad).status_code == 422
+    art = c.post("/api/kms/articles", headers=h["writer"], json={**bad, "title": "kmso quiz", "confirm_quiz": quiz}).json()
+    assert art["confirm_quiz"][0]["correct"] == 0                         # the requester sees the answers
+    seen = c.get(f"/api/kms/articles/{art['id']}", headers=h["reader"]).json()["confirm_quiz"]
+    assert seen and all("correct" not in q for q in seen)                # the reader does not
+    r = c.post(f"/api/kms/articles/{art['id']}/confirmations/confirm", headers=h["reader"], json={"answers": [0, 1]}).json()
+    assert r["ok"] is False and r["wrong"] == [1] and r["attempts"] == 1
+    assert c.post(f"/api/kms/articles/{art['id']}/confirmations/confirm", headers=h["reader"], json={}).json()["wrong"] == [0, 1]
+    assert c.post(f"/api/kms/articles/{art['id']}/confirmations/confirm", headers=h["reader"], json={"answers": [0, 0]}).json()["status"] == "confirmed"
+    row = next(x for x in c.get(f"/api/kms/articles/{art['id']}/confirmations", headers=h["writer"]).json() if x["user_id"] == uid["reader"])
+    assert row["status"] == "confirmed" and row["quiz_attempts"] == 3
+    # an editor without «בקשת אישור קריאה» cannot change the quiz; the question answer still works without the quiz
+    assert c.put(f"/api/kms/articles/{art['id']}", headers=h["editor"], json={"confirm_quiz": []}).status_code == 403
+    c.delete(f"/api/kms/articles/{art['id']}", headers=h["writer"])

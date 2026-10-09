@@ -13,7 +13,9 @@ export interface KmsPromotionState {
     id: string; status: 'pending' | 'approved' | 'rejected' | 'cancelled'; requested_at: string; decided_at?: string | null;
     decision_note?: string | null; decided_by_name?: string | null; result_article_id?: string | null;
 }
+export interface KmsQuizQuestion { q: string; options: string[]; correct?: number }   // «correct» only for who asks
 export interface KmsArticle extends KmsArticleShort {
+    confirm_quiz?: KmsQuizQuestion[] | null;
     content?: string | null; owner_id?: string | null; created_by?: string | null; created_by_name?: string | null; updated_by_name?: string | null;
     origin_article_id?: string | null; attachments_count: number; is_favorite: boolean; promotion?: KmsPromotionState | null; can_edit: boolean;
 }
@@ -25,7 +27,7 @@ export interface KmsVersion { id: string; version_number: number; title: string;
 export type KmsAnswer = 'pending' | 'confirmed' | 'question';
 export interface KmsConfirmation {
     id: string; user_id: string; user_name?: string | null; assigned_at: string; confirmed_at?: string | null; status: KmsAnswer;
-    comment?: string | null; responded_at?: string | null; reminded_at?: string | null;
+    comment?: string | null; responded_at?: string | null; reminded_at?: string | null; quiz_attempts?: number;
 }
 export interface KmsMyStatus { needs_confirmation: boolean; status?: KmsAnswer | null; comment?: string | null; due?: string | null }
 export interface KmsConfirmRequestRow {
@@ -41,6 +43,7 @@ export interface KmsPromotion {
 }
 export interface KmsCounts { to_approve: number; mine_pending: number; to_confirm: number; can_approve: boolean }
 export interface KmsArticleIn {
-    title?: string; content?: string; tags?: string[]; folder_id?: string | null; requires_read_confirmation?: boolean; confirm_due_at?: string | null; kind?: KmsKind;
+    title?: string; content?: string; tags?: string[]; folder_id?: string | null; requires_read_confirmation?: boolean; confirm_due_at?: string | null;
+    confirm_quiz?: KmsQuizQuestion[] | null; kind?: KmsKind;
     language?: string | null; change_summary?: string; assignees?: string[]; reconfirm?: boolean; zone?: KmsZone; is_pinned?: boolean; order?: number;
 }
