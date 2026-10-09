@@ -79,7 +79,7 @@ export const WaSimulator: React.FC = () => {
                 </Box>
                 <Box sx={{ height: 'calc(100vh - 430px)', minHeight: 320, overflow: 'auto' }}>
                     {!valid ? <Alert severity="info" sx={{ m: 2 }}>הזינו מספר טלפון של איש קשר ב-Priority כדי לדמות פנייה ממנו.</Alert>
-                        : <><WaTimeline events={events} labels={labels} showSystem={showSystem} /><div ref={endRef} /></>}
+                        : <><WaTimeline events={events} labels={labels} showSystem={showSystem} onButton={id => { if (!busy) send(id); }} /><div ref={endRef} /></>}
                 </Box>
                 <Box sx={{ display: 'flex', gap: 0.75, p: 1, flexWrap: 'wrap', borderTop: 1, borderColor: 'divider' }}>
                     {quick.map(w => <Chip key={w} label={w} onClick={() => send(w)} disabled={!valid || busy} clickable color="success" variant="outlined" />)}

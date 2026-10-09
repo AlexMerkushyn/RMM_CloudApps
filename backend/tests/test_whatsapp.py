@@ -362,3 +362,89 @@ def test_api_settings_webhook_and_simulator(client, monkeypatch):
         client.portal.call(restore, saved)
         from app.services.whatsapp import state
         state.r().delete(state.STATE)       # the test webhook calls wrote the dashboard heartbeat
+
+
+def _set(client, conv_id, **fields):
+    async def go():
+        async with AsyncSessionLocal() as db:
+            c = await db.get(WhatsAppConversation, conv_id)
+            for k, v in fields.items():
+                setattr(c, k, v)
+            await db.commit()
+    client.portal.call(go)
+
+
+def test_buttons_nudge_and_presence(client):
+    """Every choice is a button (ids = the answers); after the customer's pause the «finish / cancel» buttons come again;
+    after a silence «are you still there?» — yes continues, no cancels, anything else is a normal message."""
+    phone = PHONE + "020"
+    past = datetime.now(timezone.utc) - timedelta(seconds=1)
+    conv, evs, _, prov = run(client, phone, ["קריאה חדשה"], FakePriority())
+    assert prov.outbox[-1]["buttons"] == [("סיימתי", "סיימתי"), ("ביטול", "ביטול")]
+    assert [b["id"] for b in evs[-1].details["buttons"]] == ["סיימתי", "ביטול"]
+    assert conv.presence_due_at is not None and conv.nudge_due_at is None
+    conv, _, _, _ = run(client, phone, ["המדפסת לא מדפיסה"], FakePriority())
+    assert conv.nudge_due_at is not None and conv.presence_due_at > conv.nudge_due_at
+    # the nudge: due → «collect_prompt» with the buttons, nothing else
+    _set(client, conv.id, nudge_due_at=past)
+    conv, evs, _, prov = run(client, phone, [], FakePriority())
+    assert outs(evs)[-1] == "collect_prompt" and prov.outbox[-1]["buttons"][0][0] == "סיימתי" and conv.nudge_due_at is None
+    # «are you there?» → yes: the bot says what it waits for, the «yes» is not part of the description
+    _set(client, conv.id, presence_due_at=past)
+    conv, evs, _, prov = run(client, phone, [], FakePriority())
+    assert outs(evs)[-1] == "still_there" and prov.outbox[-1]["buttons"] == [("כן", "כן"), ("לא", "לא")] and conv.presence_asked_at
+    conv, evs, _, _ = run(client, phone, ["כן"], FakePriority())
+    assert outs(evs)[-1] == "resume_collect" and [t["text"] for t in conv.texts] == ["המדפסת לא מדפיסה"] and conv.presence_asked_at is None
+    # asked again, the customer just writes on — a normal message
+    _set(client, conv.id, presence_due_at=past)
+    run(client, phone, [], FakePriority())
+    conv, _, _, _ = run(client, phone, ["גם הסורק"], FakePriority())
+    assert [t["text"] for t in conv.texts][-1] == "גם הסורק" and conv.status == "collecting"
+    # asked again → no = cancel
+    _set(client, conv.id, presence_due_at=past)
+    run(client, phone, [], FakePriority())
+    conv, evs, _, prov = run(client, phone, ["לא"], FakePriority())
+    assert conv.status == "cancelled" and outs(evs)[-1] == "cancelled" and prov.outbox[-1]["buttons"] == [("קריאה חדשה", "קריאה חדשה")]
+
+
+def test_company_menu_buttons_and_fallback(client):
+    phone = PHONE + "021"
+    contacts = [Contact(1, "דנה", "d@x.com", "C1", "חברה א", "050"), Contact(2, "דנה", "d@x.com", "C2", "חברה ב", "050")]
+    conv, _, _, prov = run(client, phone, ["קריאה חדשה"], FakePriority(contacts=contacts))
+    assert prov.outbox[-1]["buttons"] == [("1", "חברה א"), ("2", "חברה ב"), ("ביטול", "ביטול")]
+    # buttons off: plain text only
+    s = snap(interaction__buttons=False)
+    conv, _, _, prov = run(client, PHONE + "022", ["קריאה חדשה"], FakePriority(), s=s)
+    assert "buttons" not in prov.outbox[-1] and conv.nudge_due_at is None
+
+    class NoButtons(SimulatorProvider):
+        def send_buttons(self, to, text, buttons):
+            from app.services.whatsapp.providers import ProviderError
+            raise ProviderError("not supported")
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            def work(sess):
+                e = Engine(sess, snap(), NoButtons(), priority_factory=lambda _s: FakePriority())
+                e.say(None, "972500000123", "idle_help")
+                return e.provider.outbox[-1], sess.execute(select(WhatsAppEvent).where(WhatsAppEvent.phone == "972500000123")
+                                                            .order_by(WhatsAppEvent.id.desc())).scalars().first().details
+            return await db.run_sync(work)
+    sent, details = client.portal.call(go)
+    assert "buttons" not in sent and "קריאה חדשה" in sent["text"] and details["buttons_fallback"] == "not supported"
+
+
+def test_button_replies_are_parsed_as_their_id():
+    meta = {"entry": [{"changes": [{"value": {"messages": [
+        {"from": "972501112233", "id": "w1", "type": "interactive", "interactive": {"type": "button_reply", "button_reply": {"id": "סיימתי", "title": "סיימתי"}}},
+        {"from": "972501112233", "id": "w2", "type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": "2", "title": "חברה ב"}}}]}}]}]}
+    msgs, _ = MetaProvider.parse(meta)
+    assert [(m.kind, m.text) for m in msgs] == [("text", "סיימתי"), ("text", "2")]
+    green = {"typeWebhook": "incomingMessageReceived", "idMessage": "G2", "senderData": {"chatId": "972501112233@c.us"},
+             "messageData": {"typeMessage": "interactiveButtonsResponse", "interactiveButtonsResponse": {"selectedId": "כן", "selectedDisplayText": "כן"}}}
+    msgs, _ = GreenProvider.parse(green)
+    assert msgs[0].kind == "text" and msgs[0].text == "כן"
+    flow = normalize_flow({"interaction": {"presence_seconds": 2, "collect_prompt_seconds": 9999, "presence_yes": []}})
+    assert flow["interaction"]["presence_seconds"] == 15 and flow["interaction"]["collect_prompt_seconds"] == 600 and flow["interaction"]["presence_yes"] == ["כן"]
+    from app.services.whatsapp.flow_config import validate_flow
+    assert any("«כן»" in p for p in validate_flow(normalize_flow({"interaction": {"presence_yes": ["סיימתי"]}})))

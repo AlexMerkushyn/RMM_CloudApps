@@ -14,7 +14,8 @@ PLACEHOLDERS = {
     "filename": "שם הקובץ", "open_count": "קריאות פתוחות", "limit": "מגבלת קריאות", "portal_url": "כתובת פורטל הקריאות",
     "portal_user": "שם משתמש בפורטל", "portal_password": "סיסמה בפורטל", "credentials": "בלוק פרטי הכניסה",
     "new_ticket_hint": "הנחיה לקריאה חדשה", "over_limit_note": "הערת חריגה מקבצים", "companies_menu": "רשימת החברות",
-    "timeout": "זמן חוסר פעילות (דקות)", "bot_name": "שם הבוט",
+    "timeout": "זמן חוסר פעילות (דקות)", "bot_name": "שם הבוט", "yes_word": "תשובת «כן»", "no_word": "תשובת «לא»",
+    "presence_seconds": "שניות עד בדיקת הנוכחות",
 }
 
 # key → (label, description, default enabled, default text)
@@ -73,6 +74,14 @@ MESSAGES: dict[str, tuple[str, str, bool, str]] = {
                 "הפנייה נסגרה בגלל חוסר פעילות ({timeout} דקות) והקריאה לא נפתחה. לפתיחת קריאה חדשה כתבו: {new_word}"),
     "error": ("תקלה פנימית", "תקלה לא צפויה בטיפול בהודעה", True,
               "אירעה תקלה בטיפול בפנייה. הפנייה נשמרה לבדיקה של צוות התמיכה."),
+    "collect_prompt": ("כפתורי סיום וביטול", "נשלחת אחרי הפסקה קצרה של הלקוח בזמן איסוף הפרטים — כדי שהכפתורים יהיו תמיד בתחתית הצ'אט", True,
+                       "אפשר להמשיך לכתוב ולצרף קבצים. כשסיימתם — לחצו «{finish_word}»."),
+    "still_there": ("בדיקת נוכחות", "אין תגובה מהלקוח זמן מה באמצע הפנייה; התשובה «לא» = ביטול", True,
+                    "אנחנו עדיין מחכים לך 🙂 את/ה כאן?"),
+    "resume_collect": ("ממשיכים — איסוף פרטים", "הלקוח ענה «כן» לבדיקת הנוכחות", True,
+                       "מצוין, ממשיכים. תארו את הבעיה וצרפו קבצים, ובסיום לחצו «{finish_word}»."),
+    "resume_choose": ("ממשיכים — בחירת חברה", "הלקוח ענה «כן» כשהבוט מחכה לבחירת חברה", True,
+                      "מצוין, ממשיכים. בחרו את החברה:\n{companies_menu}"),
 }
 
 TICKET_HEADER = ""     # the entry line already has the contact name and the time (format_ticket_entry)
@@ -96,6 +105,10 @@ DEFAULT_FLOW: dict[str, Any] = {
         "purge_files": True,
         "log_password": True,      # the portal password visible in the portal's log (False = "••••••")
     },
+    # buttons and waiting (owner's request 2026-10-09): every choice as a button (text answers still work),
+    # the «finish / cancel» buttons again after the customer's pause, «are you still there?» after a silence
+    "interaction": {"buttons": True, "collect_prompt": True, "collect_prompt_seconds": 10,
+                    "presence_check": True, "presence_seconds": 40, "presence_yes": ["כן"], "presence_no": ["לא"]},
     "messages": {k: {"enabled": v[2], "text": v[3]} for k, v in MESSAGES.items()},
 }
 
@@ -144,6 +157,12 @@ def normalize_flow(saved: Any) -> dict:
     s = flow["session"]
     s["timeout_minutes"] = max(5, min(s["timeout_minutes"], 24 * 60))
     s["idle_help_cooldown_minutes"] = max(0, min(s["idle_help_cooldown_minutes"], 24 * 60))
+    it = flow["interaction"]
+    it["collect_prompt_seconds"] = max(3, min(it["collect_prompt_seconds"], 600))
+    it["presence_seconds"] = max(15, min(it["presence_seconds"], 3600))
+    for key in ("presence_yes", "presence_no"):
+        if not it[key]:
+            it[key] = deepcopy(DEFAULT_FLOW["interaction"][key])
     for key in ("finish", "cancel"):
         if not flow["commands"][key]:
             flow["commands"][key] = deepcopy(DEFAULT_FLOW["commands"][key])
@@ -161,6 +180,9 @@ def validate_flow(flow: dict) -> list[str]:
             words.setdefault(w.strip().lower(), []).append(label)
     for w in flow["start"]["keywords"]:
         words.setdefault(w.strip().lower(), []).append("פתיחה")
+    for group, label in (("presence_yes", "«כן»"), ("presence_no", "«לא»")):
+        for w in flow["interaction"][group]:
+            words.setdefault(w.strip().lower(), []).append(label)
     for w, groups in words.items():
         if len(set(groups)) > 1:
             problems.append(f"המילה «{w}» מוגדרת גם כ{' וגם כ'.join(sorted(set(groups)))}")

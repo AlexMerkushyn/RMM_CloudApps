@@ -122,6 +122,8 @@ class Engine:
             "files_count": conv.files_accepted if conv else 0, "open_count": (conv.open_count if conv else 0) or 0,
             "limit": f["limit"]["max_open"], "portal_url": f["ticket"]["portal_url"],
             "timeout": f["session"]["timeout_minutes"], "bot_name": self.snap.get("bot_name") or "",
+            "yes_word": f["interaction"]["presence_yes"][0], "no_word": f["interaction"]["presence_no"][0],
+            "presence_seconds": f["interaction"]["presence_seconds"],
         }
         if conv and conv.candidates:
             v["companies_menu"] = "\n".join(f"{i}. {x.get('custdes') or x.get('custname')}" for i, x in enumerate(conv.candidates, 1))
@@ -134,9 +136,36 @@ class Engine:
             return None
         return render(m["text"], values)
 
+    # ---------- buttons (owner's request 2026-10-09: every choice is a button; typed answers still work) ----------
+    def _finish_cancel(self) -> list:
+        f, c = self.flow["commands"]["finish"][0], self.flow["commands"]["cancel"][0]
+        return [(f, f), (c, c)]
+
+    def _menu(self, conv: Optional[WhatsAppConversation]) -> list:
+        items = [(str(i), (x.get("custdes") or x.get("custname") or str(i))) for i, x in enumerate((conv.candidates if conv else None) or [], 1)]
+        c = self.flow["commands"]["cancel"][0]
+        return items + [(c, c)] if len(items) < 10 else items
+
+    def buttons_for(self, key: str, conv: Optional[WhatsAppConversation]) -> Optional[list]:
+        """The choices that go with a message as buttons; the ids are the answers themselves (a command word / a number)."""
+        it = self.flow["interaction"]
+        if key in ("welcome", "collect_prompt", "resume_collect", "no_description"):
+            return self._finish_cancel()
+        if key in ("choose_company", "choose_invalid", "resume_choose"):
+            return self._menu(conv)
+        if key == "still_there":
+            y, n = it["presence_yes"][0], it["presence_no"][0]
+            return [(y, y), (n, n)]
+        if key in ("idle_help", "cancelled", "expired") and self.flow["start"]["mode"] == "keywords":
+            w = self.flow["start"]["keywords"][0]
+            return [(w, w)]
+        return None
+
     def say(self, conv: Optional[WhatsAppConversation], phone: str, key: str, extra: Optional[dict] = None,
             secret: Optional[str] = None, image: Optional[tuple] = None) -> bool:
-        """Sends a flow message (if enabled). `secret` is masked in the log; `image` = (name, mime, bytes) with caption."""
+        """Sends a flow message (if enabled), with its buttons when the flow uses buttons (`buttons_for`; a provider that
+        cannot send buttons gets the plain text — the texts name the words to type). `secret` is masked in the log;
+        `image` = (name, mime, bytes) with caption."""
         text = self.message_text(key, self.values(conv, extra))
         if text is None:
             if key not in QUIET_SKIP:
@@ -145,15 +174,26 @@ class Engine:
         if self.snap.get("signature_enabled") and self.snap.get("signature"):
             text = f"{text}\n\n{self.snap['signature']}"
         logged = text.replace(secret, "••••••") if secret else text
+        buttons = self.buttons_for(key, conv) if self.flow["interaction"]["buttons"] and not image else None
+        details: dict = {"image": image[0]} if image else {}
         try:
             if image:
                 sent = self.prov(phone).send_image(real_phone(phone), image[2], image[1], image[0], caption=text)
+            elif buttons:
+                try:
+                    sent = self.prov(phone).send_buttons(real_phone(phone), text, buttons)
+                    details["buttons"] = [{"id": b, "title": t} for b, t in buttons]
+                except (ProviderError, NotImplementedError) as e:
+                    if isinstance(e, ProviderError) and e.transient:
+                        raise
+                    details["buttons_fallback"] = str(e)[:200] or "הספק לא תומך בכפתורים"
+                    sent = self.prov(phone).send_text(real_phone(phone), text)
             else:
                 sent = self.prov(phone).send_text(real_phone(phone), text)
         except ProviderError as e:
             self.event(conv, phone, "error", f"message:{key}", logged, {"error": str(e)}, ok=False)
             return False
-        self.event(conv, phone, "out", f"message:{key}", logged, {"image": image[0]} if image else None, pmid=sent.message_id)
+        self.event(conv, phone, "out", f"message:{key}", logged, details or None, pmid=sent.message_id)
         return True
 
     def _recent(self, phone: str, kind: str, minutes: int) -> bool:
@@ -185,6 +225,10 @@ class Engine:
     def process_phone(self, phone: str) -> int:
         rows = self.s.execute(select(WhatsAppInbound).where(WhatsAppInbound.phone == phone, WhatsAppInbound.processed_at.is_(None))
                               .order_by(WhatsAppInbound.id)).scalars().all()
+        if not rows:                     # the tick queued the phone for a timer (buttons / «are you there?»)
+            if self.run_timers(phone):
+                self.s.commit()
+            return 0
         for row in rows:
             try:
                 self.handle(row)
@@ -212,18 +256,90 @@ class Engine:
             conv = self.start(row)
             if conv:
                 ev.conversation_id = conv.id
+                self.schedule(conv)          # waiting for the description / the company from now on
             row.conversation_id = conv.id if conv else None
             return
         row.conversation_id = conv.id
         conv.last_activity_at = now()
         if row.profile_name and not conv.profile_name:
             conv.profile_name = row.profile_name
+        if conv.presence_asked_at is not None and conv.status in ("choosing", "collecting"):
+            conv.presence_asked_at = None
+            if self.on_presence_answer(conv, row):
+                self.schedule(conv, row, nudge=False)
+                return
+        was = conv.status
         if conv.status == "choosing":
             self.on_choice(conv, row)
         elif conv.status == "collecting":
             self.on_collect(conv, row)
         elif conv.status == "submitting":
             self.say(conv, phone, "busy")
+        self.schedule(conv, row, nudge=was == "collecting")     # a chosen company gets the welcome (with buttons), not a nudge
+
+    # ---------- waiting for the customer (flow «interaction») ----------
+    def schedule(self, conv: WhatsAppConversation, row: Optional[WhatsAppInbound] = None, nudge: bool = True):
+        """After every step: «are you there?» after the configured silence; in «collecting», the «finish / cancel»
+        buttons again after a short pause of the customer (so they are always at the bottom of the chat)."""
+        it = self.flow["interaction"]
+        if conv.status not in ("choosing", "collecting"):
+            conv.nudge_due_at = conv.presence_due_at = conv.presence_asked_at = None
+            return
+        conv.presence_due_at = now() + timedelta(seconds=it["presence_seconds"]) if it["presence_check"] else None
+        content = row is not None and (row.kind in MEDIA or (row.kind == "text" and not self._is_command(row.text or "")))
+        conv.nudge_due_at = (now() + timedelta(seconds=it["collect_prompt_seconds"])
+                             if nudge and it["collect_prompt"] and it["buttons"] and conv.status == "collecting" and content else None)
+
+    def _is_command(self, text: str) -> bool:
+        ip = self.flow["match"]["ignore_punctuation"]
+        words = self.flow["commands"]["finish"] + self.flow["commands"]["cancel"] + self.flow["start"]["keywords"]
+        return norm_command(text, ip) in {norm_command(w, ip) for w in words}
+
+    def on_presence_answer(self, conv: WhatsAppConversation, row: WhatsAppInbound) -> bool:
+        """The answer to «are you still there?»: yes → what the bot waits for at this step; no → cancel. Anything else is
+        a normal message (the customer is here) — returns False and it is handled as usual."""
+        if row.kind != "text":
+            return False
+        ip = self.flow["match"]["ignore_punctuation"]
+        t = norm_command(row.text or "", ip)
+        it = self.flow["interaction"]
+        if t in {norm_command(w, ip) for w in it["presence_no"]}:
+            self.event(conv, conv.phone, "system", "presence:no", row.text)
+            self.cancel(conv)
+            return True
+        if t in {norm_command(w, ip) for w in it["presence_yes"]}:
+            self.event(conv, conv.phone, "system", "presence:yes", row.text)
+            self.say(conv, conv.phone, "resume_choose" if conv.status == "choosing" else "resume_collect")
+            return True
+        return False
+
+    def cancel(self, conv: WhatsAppConversation, text: Optional[str] = None):
+        if text is not None:
+            self.event(conv, conv.phone, "system", "command:cancel", text)
+        for f in self.s.execute(select(WhatsAppFile).where(WhatsAppFile.conversation_id == conv.id)).scalars():
+            self.s.delete(f)
+        conv.texts = []
+        self.close_conv(conv, "cancelled")
+        conv.nudge_due_at = conv.presence_due_at = conv.presence_asked_at = None
+        self.say(conv, conv.phone, "cancelled")
+
+    def run_timers(self, phone: str) -> bool:
+        """Sends what is due for the phone's active request (called by whatsapp_process under the phone lock, only
+        when no message of the customer waits). «Are you there?» wins over the buttons when both are due."""
+        conv = self.active_conversation(phone)
+        if conv is None or conv.status not in ("choosing", "collecting"):
+            return False
+        t = now()
+        if conv.presence_due_at and conv.presence_due_at <= t and conv.presence_asked_at is None:
+            conv.presence_due_at = conv.nudge_due_at = None
+            conv.presence_asked_at = t
+            self.say(conv, phone, "still_there")
+            return True
+        if conv.nudge_due_at and conv.nudge_due_at <= t and conv.status == "collecting":
+            conv.nudge_due_at = None
+            self.say(conv, phone, "collect_prompt")
+            return True
+        return False
 
     def is_start(self, row: WhatsAppInbound) -> bool:
         if self.flow["start"]["mode"] == "any":
@@ -314,9 +430,7 @@ class Engine:
     def on_choice(self, conv: WhatsAppConversation, row: WhatsAppInbound):
         text = norm_command(row.text or "", True) if row.kind == "text" else ""
         if text in {norm_command(w) for w in self.flow["commands"]["cancel"]}:
-            self.event(conv, conv.phone, "system", "command:cancel", row.text)
-            self.close_conv(conv, "cancelled")
-            self.say(conv, conv.phone, "cancelled")
+            self.cancel(conv, row.text)
             return
         if text.isdigit() and 1 <= int(text) <= len(conv.candidates or []):
             chosen = conv.candidates[int(text) - 1]
@@ -331,12 +445,7 @@ class Engine:
         if row.kind == "text":
             cmd = norm_command(row.text or "", ip)
             if cmd in {norm_command(w, ip) for w in self.flow["commands"]["cancel"]}:
-                self.event(conv, conv.phone, "system", "command:cancel", row.text)
-                for f in self.s.execute(select(WhatsAppFile).where(WhatsAppFile.conversation_id == conv.id)).scalars():
-                    self.s.delete(f)
-                conv.texts = []
-                self.close_conv(conv, "cancelled")
-                self.say(conv, conv.phone, "cancelled")
+                self.cancel(conv, row.text)
                 return
             if cmd in {norm_command(w, ip) for w in self.flow["commands"]["finish"]}:
                 self.event(conv, conv.phone, "system", "command:finish", row.text)

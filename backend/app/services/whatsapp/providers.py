@@ -73,6 +73,12 @@ class Provider:
     supports_polling = False
 
     def send_text(self, to: str, text: str) -> Sent: raise NotImplementedError
+
+    def send_buttons(self, to: str, text: str, buttons: list[tuple[str, str]]) -> Sent:
+        """A message with choices [(id, title)]; the customer's tap comes back as a text message with the id.
+        Raises ProviderError / NotImplementedError when the provider cannot — the engine then sends plain text."""
+        raise NotImplementedError
+
     def send_image(self, to: str, data: bytes, mime: str, filename: str, caption: str = "") -> Sent: raise NotImplementedError
     def download(self, media: dict) -> tuple[bytes, str]: raise NotImplementedError
     def check(self) -> dict: raise NotImplementedError
@@ -93,6 +99,10 @@ class SimulatorProvider(Provider):
 
     def send_image(self, to, data, mime, filename, caption=""):
         self.outbox.append({"to": to, "image": filename, "caption": caption})
+        return Sent(f"sim-out-{len(self.outbox)}")
+
+    def send_buttons(self, to, text, buttons):
+        self.outbox.append({"to": to, "text": text, "buttons": list(buttons)})
         return Sent(f"sim-out-{len(self.outbox)}")
 
     def download(self, media):
@@ -127,6 +137,24 @@ class MetaProvider(Provider):
         data = self._post(f"{self.phone_number_id}/messages", json={
             "messaging_product": "whatsapp", "recipient_type": "individual", "to": digits(to), "type": "text",
             "text": {"body": text[:4096], "preview_url": True}})
+        return Sent((data.get("messages") or [{}])[0].get("id"))
+
+    def send_buttons(self, to, text, buttons):
+        """Up to 3 choices: reply buttons (title ≤ 20); up to 10: a list (title ≤ 24). The body ≤ 1024 —
+        a longer text goes first as its own message."""
+        if not buttons or len(buttons) > 10:
+            raise ProviderError("מספר כפתורים לא נתמך")
+        if len(text) > 1024:
+            self.send_text(to, text)
+            text = "בחרו:"
+        if len(buttons) <= 3:
+            action = {"buttons": [{"type": "reply", "reply": {"id": bid[:256], "title": title[:20]}} for bid, title in buttons]}
+            inter = {"type": "button", "body": {"text": text}, "action": action}
+        else:
+            rows = [{"id": bid[:200], "title": title[:24]} for bid, title in buttons]
+            inter = {"type": "list", "body": {"text": text}, "action": {"button": "בחירה", "sections": [{"title": "אפשרויות", "rows": rows}]}}
+        data = self._post(f"{self.phone_number_id}/messages", json={"messaging_product": "whatsapp", "recipient_type": "individual",
+                                                                    "to": digits(to), "type": "interactive", "interactive": inter})
         return Sent((data.get("messages") or [{}])[0].get("id"))
 
     def send_image(self, to, data, mime, filename, caption=""):
@@ -237,7 +265,8 @@ class MetaProvider(Provider):
                     elif t == "interactive":
                         it = m.get("interactive") or {}
                         reply = it.get("button_reply") or it.get("list_reply") or {}
-                        inc.kind, inc.text = "text", reply.get("title")
+                        # our buttons carry the answer itself as the id (a command word / a menu number) — see send_buttons
+                        inc.kind, inc.text = "text", reply.get("id") or reply.get("title")
                     elif t != "location":
                         inc.kind = "other"
                     if inc.message_id and inc.phone:
@@ -280,6 +309,16 @@ class GreenProvider(Provider):
 
     def send_text(self, to, text):
         d = self._call("POST", "sendMessage", json={"chatId": self.chat_id(to), "message": text[:20000]})
+        return Sent((d or {}).get("idMessage"))
+
+    def send_buttons(self, to, text, buttons):
+        """Green-API reply buttons (up to 3; a beta of Green-API — when the account does not support them the call fails
+        and the engine sends the text instead)."""
+        if not buttons or len(buttons) > 3:
+            raise ProviderError("Green-API: עד 3 כפתורים")
+        d = self._call("POST", "sendInteractiveButtonsReply", json={
+            "chatId": self.chat_id(to), "body": text[:4096],
+            "buttons": [{"buttonId": bid[:100], "buttonText": title[:25]} for bid, title in buttons]})
         return Sent((d or {}).get("idMessage"))
 
     def send_image(self, to, data, mime, filename, caption=""):
@@ -358,10 +397,14 @@ class GreenProvider(Provider):
             inc.kind = "sticker"
         elif tm == "locationMessage":
             inc.kind = "location"
-        elif tm in ("buttonsResponseMessage", "listResponseMessage", "templateButtonsReplyMessage"):
+        elif tm in ("buttonsResponseMessage", "listResponseMessage", "templateButtonsReplyMessage", "interactiveButtonsResponse",
+                    "interactiveButtonsReply", "interactiveButtonReply"):
             inc.kind = "text"
-            d = md.get("buttonsResponseMessage") or md.get("listResponseMessage") or md.get("templateButtonReplyMessage") or {}
-            inc.text = d.get("selectedButtonText") or d.get("title") or d.get("selectedDisplayText")
+            d = (md.get(tm) or md.get(tm + "Data") or md.get("buttonsResponseMessage") or md.get("listResponseMessage")
+                 or md.get("templateButtonReplyMessage") or md.get("interactiveButtonsResponse") or {})
+            # the id first: our buttons carry the answer itself (a command word / a menu number)
+            inc.text = (d.get("selectedButtonId") or d.get("selectedId") or d.get("rowId") or d.get("buttonId")
+                        or d.get("selectedButtonText") or d.get("title") or d.get("selectedDisplayText"))
         return ([inc] if inc.message_id and inc.phone else []), []
 
 

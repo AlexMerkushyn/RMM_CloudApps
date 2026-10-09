@@ -13,6 +13,9 @@ export interface WaFlow {
     files: { max_files: number; max_mb: number; kinds: string[]; allowed_ext: string };
     limit: { enabled: boolean; max_open: number; statuses: string[]; scope: 'contact' | 'customer' };
     session: { timeout_minutes: number; idle_help_cooldown_minutes: number; send_logo_with_welcome: boolean };
+    // buttons and waiting (backend flow_config «interaction», 2026-10-09)
+    interaction: { buttons: boolean; collect_prompt: boolean; collect_prompt_seconds: number; presence_check: boolean; presence_seconds: number;
+        presence_yes: string[]; presence_no: string[] };
     ticket: {
         subject: string; technician: string; header: string; message_times: boolean; portal_url: string;
         send_credentials: boolean; credentials_entity: string; user_field: string; password_field: string; purge_files: boolean; log_password: boolean;

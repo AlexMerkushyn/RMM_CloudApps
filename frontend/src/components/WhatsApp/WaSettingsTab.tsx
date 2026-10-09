@@ -5,8 +5,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-    Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, Collapse, FormControlLabel, IconButton, InputAdornment,
-    MenuItem, Paper, Radio, RadioGroup, Switch, TextField, Tooltip, Typography,
+    Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, Collapse, FormControlLabel, IconButton, InputAdornment, MenuItem, Paper, Radio, RadioGroup, Switch, TextField, Tooltip, Typography,
 } from '@mui/material';
 import {
     ContentCopy as CopyIcon, DeleteOutline as DeleteIcon, ExpandLess, ExpandMore, FactCheck as TestIcon, RestartAlt as DefaultIcon,
@@ -137,7 +136,7 @@ const MessageRow: React.FC<{
     );
 };
 
-const NAV: [string, string][] = [['connection', 'חיבור'], ['branding', 'מיתוג'], ['priority', 'Priority'], ['flow', 'תהליך ופקודות'],
+const NAV: [string, string][] = [['connection', 'חיבור'], ['branding', 'מיתוג'], ['priority', 'Priority'], ['flow', 'תהליך ופקודות'], ['interaction', 'כפתורים והמתנה'],
     ['files', 'קבצים'], ['limit', 'מגבלת קריאות'], ['ticket', 'הקריאה'], ['messages', 'הודעות'], ['alerts', 'התראות']];
 
 export const WaSettingsTab: React.FC<{ canWrite: boolean; onSaved?: (s: WaSettings) => void }> = ({ canWrite, onSaved }) => {
@@ -356,6 +355,36 @@ export const WaSettingsTab: React.FC<{ canWrite: boolean; onSaved?: (s: WaSettin
                             <FormControlLabel disabled={ro || f.start.mode !== 'any'} label="ההודעה הראשונה היא חלק מהתיאור" control={<Checkbox checked={f.start.include_first_message} onChange={e => setFlow('start', { include_first_message: e.target.checked })} />} />
                         </Box>
                     </Grid>
+                </Section>
+
+                <Section id="interaction" title="כפתורים והמתנה" desc="ללקוח קל יותר ללחוץ מאשר לכתוב: הבחירות נשלחות ככפתורים, וכשהלקוח שותק הבוט מזכיר לו מה הוא מחכה לו">
+                    <Grid>
+                        <Box sx={{ gridColumn: '1 / -1' }}>
+                            <FormControlLabel disabled={ro} control={<Switch checked={f.interaction.buttons} onChange={e => setFlow('interaction', { buttons: e.target.checked })} />}
+                                label={<Box><Typography fontWeight={600}>בחירות ככפתורים</Typography><Typography variant="caption" color="text.secondary">
+                                    «{f.commands.finish[0]}» / «{f.commands.cancel[0]}», בחירת חברה, «{f.start.keywords[0]}», כן / לא. ב-Meta עד 3 כפתורים או רשימה עד 10; ב-Green-API עד 3 (תכונת בטא — אם החשבון לא תומך נשלח טקסט).
+                                    הקלדת המילים והמספרים ממשיכה לעבוד תמיד.</Typography></Box>} data-testid="wa-buttons" />
+                        </Box>
+                        <Box>
+                            <FormControlLabel disabled={ro || !f.interaction.buttons} control={<Switch checked={f.interaction.collect_prompt} onChange={e => setFlow('interaction', { collect_prompt: e.target.checked })} />}
+                                label={<Box><Typography fontWeight={600}>כפתורי סיום וביטול בתחתית</Typography><Typography variant="caption" color="text.secondary">
+                                    WhatsApp לא מאפשר כפתורים קבועים בתחתית הצ'אט — לכן אחרי הפסקה קצרה של הלקוח הבוט שולח שוב הודעה קצרה עם «{f.commands.finish[0]}» ו«{f.commands.cancel[0]}», והם תמיד למטה.</Typography></Box>} />
+                            <TextField size="small" type="number" label="אחרי כמה שניות של שקט" value={f.interaction.collect_prompt_seconds} disabled={ro || !f.interaction.collect_prompt || !f.interaction.buttons}
+                                onChange={e => setFlow('interaction', { collect_prompt_seconds: Number(e.target.value) })} inputProps={{ min: 3, max: 600 }} sx={{ mt: 1 }} />
+                        </Box>
+                        <Box>
+                            <FormControlLabel disabled={ro} control={<Switch checked={f.interaction.presence_check} onChange={e => setFlow('interaction', { presence_check: e.target.checked })} />}
+                                label={<Box><Typography fontWeight={600}>«את/ה כאן?» כשהלקוח לא מגיב</Typography><Typography variant="caption" color="text.secondary">
+                                    כן — הבוט חוזר על מה שהוא מחכה לו בשלב הזה וממשיך לחכות; לא — הפנייה מבוטלת. אחרי כל פעולה של הלקוח הספירה מתחילה מחדש. סגירה סופית — לפי «סגירה אחרי חוסר פעילות».</Typography></Box>} />
+                            <TextField size="small" type="number" label="אחרי כמה שניות ללא תגובה" value={f.interaction.presence_seconds} disabled={ro || !f.interaction.presence_check}
+                                onChange={e => setFlow('interaction', { presence_seconds: Number(e.target.value) })} inputProps={{ min: 15, max: 3600 }} sx={{ mt: 1 }} data-testid="wa-presence-seconds" />
+                        </Box>
+                        <Words label="תשובות «כן»" value={f.interaction.presence_yes} disabled={ro || !f.interaction.presence_check} onChange={v => setFlow('interaction', { presence_yes: v })} help="הראשונה היא הכיתוב על הכפתור" />
+                        <Words label="תשובות «לא» (= ביטול)" value={f.interaction.presence_no} disabled={ro || !f.interaction.presence_check} onChange={v => setFlow('interaction', { presence_no: v })} />
+                    </Grid>
+                    <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 1 }}>
+                        הטקסטים: «כפתורי סיום וביטול», «בדיקת נוכחות», «ממשיכים — איסוף פרטים», «ממשיכים — בחירת חברה» — בסעיף «הודעות».
+                    </Typography>
                 </Section>
 
                 <Section id="files" title="קבצים" desc="מה אפשר לצרף לקריאה">

@@ -31,7 +31,7 @@ const PHONE = `05000${String(Date.now()).slice(-5)}`;
         await page.getByTestId('wa-section-connection').waitFor();
         original = (await api('GET', '/whatsapp/settings')).json;
         if (!original.is_mock_mode) throw new Error('Priority is LIVE — switch the module to MOCK before running this test');
-        check('settings sections', (await page.locator('[data-testid^="wa-section-"]').count()) === 9);
+        check('settings sections', (await page.locator('[data-testid^="wa-section-"]').count()) === 10);
         // with the simulator saved there is no webhook URL yet (a real provider saved shows it — the owner's dev may have one)
         check('webhook URL shown for a real provider only after choosing it', original.provider !== 'simulator' || await page.getByTestId('wa-webhook-url').count() === 0, original.provider);
         await page.getByText('Green-API', { exact: true }).click();
@@ -43,6 +43,10 @@ const PHONE = `05000${String(Date.now()).slice(-5)}`;
         const box = row.locator('textarea').first();
         await box.fill('ברוכים הבאים {first_name}! כתבו {finish_word} בסיום.');
         check('live preview with sample values', await row.getByText('ברוכים הבאים דנה! כתבו סיימתי בסיום.').count() === 1);
+        // «כפתורים והמתנה»: short timers so the test can see the reminder and the presence question
+        check('interaction section with the buttons switch', await page.getByTestId('wa-buttons').count() === 1);
+        await page.getByTestId('wa-section-interaction').locator('input[type=number]').first().fill('3');
+        await page.getByTestId('wa-presence-seconds').locator('input').fill('15');
         await page.getByTestId('wa-save').click();
         await page.getByText('ההגדרות נשמרו').waitFor();
         check('settings saved', true);
@@ -59,7 +63,10 @@ const PHONE = `05000${String(Date.now()).slice(-5)}`;
         await page.getByTestId('sim-file').setInputFiles({ name: 'screen.png', mimeType: 'image/png', buffer: Buffer.from('89504e470d0a1a0a' + '00'.repeat(64), 'hex') });
         await page.getByText('הקובץ התקבל (1/5).').waitFor({ timeout: 20000 });
         check('file accepted with counter', true);
-        await page.getByRole('button', { name: 'סיימתי' }).click();
+        // a few seconds of silence → the «סיימתי / ביטול» reminder with buttons at the bottom of the chat
+        await page.getByText(/כשסיימתם — לחצו/).waitFor({ timeout: 20000 });
+        check('collect reminder with buttons', await page.getByTestId('wa-buttons-row').last().getByTestId('wa-btn-סיימתי').count() === 1);
+        await page.getByTestId('wa-btn-סיימתי').last().click();
         await page.getByText(/קריאת שירות מספר SC99999999 נפתחה/).waitFor({ timeout: 30000 });
         const final = await page.getByText(/קריאת שירות מספר SC99999999 נפתחה/).innerText();
         check('success message with portal and the password (log_password on)', final.includes('scall.cloudapps.co.il') && final.includes('Demo-1234'));
@@ -87,10 +94,13 @@ const PHONE = `05000${String(Date.now()).slice(-5)}`;
         await page.goto(`${BASE}/whatsapp/simulator`);
         await page.getByTestId('sim-phone').fill(PHONE);
         await page.getByRole('button', { name: 'קריאה חדשה' }).click();
-        await page.waitForTimeout(2500);
-        await page.getByRole('button', { name: 'ביטול' }).click();
+        await page.getByText('ברוכים הבאים').last().waitFor({ timeout: 20000 });
+        // no answer → «את/ה כאן?» with כן / לא; «לא» = cancel
+        await page.getByText(/את\/ה כאן\?/).waitFor({ timeout: 40000 });
+        check('presence question with yes/no buttons', await page.getByTestId('wa-btn-כן').count() >= 1 && await page.getByTestId('wa-btn-לא').count() >= 1);
+        await page.getByTestId('wa-btn-לא').last().click();
         await page.getByText(/הפנייה בוטלה/).waitFor({ timeout: 20000 });
-        check('cancel closes the request', true);
+        check('«לא» cancels the request', true);
 
         // phone width
         await page.setViewportSize({ width: 390, height: 800 });

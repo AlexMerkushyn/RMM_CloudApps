@@ -1,7 +1,8 @@
 """
 WhatsApp bot tasks (docs/WHATSAPP_MODULE.md). The flow itself never runs in the API process.
 - whatsapp_process(phone): handles the phone's pending messages in order under a Redis lock (re-queued if busy)
-- whatsapp_tick (beat, every 5 s): polling of Green-API (receive_mode=polling), closing idle requests, stuck submits
+- whatsapp_tick (beat, every 5 s): polling of Green-API (receive_mode=polling), the timers of active requests (the
+  «finish / cancel» buttons, «are you there?» — sent by whatsapp_process), closing idle requests, stuck submits
 - whatsapp_retry(conversation_id): «נסה שוב» from the portal for a request in review
 """
 import logging
@@ -147,6 +148,22 @@ async def _poll():
         return phones
 
 
+async def _due_phones():
+    """Phones whose active request has a timer due (the «finish / cancel» buttons, «are you there?» — 2026-10-09);
+    whatsapp_process sends it under the phone's lock (engine.run_timers)."""
+    from datetime import datetime, timezone
+    from sqlalchemy import and_, or_, select
+    from app.db.session import AsyncSessionLocal
+    from app.models.whatsapp import WhatsAppConversation as C
+    async with AsyncSessionLocal() as db:
+        if await _ready(db) is None:
+            return []
+        t = datetime.now(timezone.utc)
+        rows = (await db.execute(select(C.phone).where(C.status.in_(("choosing", "collecting")), or_(
+            C.nudge_due_at <= t, and_(C.presence_due_at <= t, C.presence_asked_at.is_(None)))).limit(200))).scalars().all()
+        return list(dict.fromkeys(rows))
+
+
 @celery_app.task(name="whatsapp_tick")
 def whatsapp_tick():
     from app.services.whatsapp import state
@@ -154,6 +171,8 @@ def whatsapp_tick():
         return "busy"
     try:
         for phone in run_async(_poll()):
+            whatsapp_process.delay(phone)
+        for phone in run_async(_due_phones()):
             whatsapp_process.delay(phone)
         result = run_async(_run_engine(housekeeping=True))
         state.mark(last_tick_at=state.now_ts())

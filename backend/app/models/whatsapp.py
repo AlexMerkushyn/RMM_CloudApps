@@ -81,6 +81,11 @@ class WhatsAppConversation(Base):
     started_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_activity_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
     closed_at = Column(DateTime(timezone=True), nullable=True)
+    # timers of the flow (engine.run_timers; flow «interaction»): the «finish / cancel» buttons after the customer's pause,
+    # the «are you still there?» question, and when it was asked (the next «yes» / «no» answers it)
+    nudge_due_at = Column(DateTime(timezone=True), nullable=True)
+    presence_due_at = Column(DateTime(timezone=True), nullable=True)
+    presence_asked_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class WhatsAppInbound(Base):

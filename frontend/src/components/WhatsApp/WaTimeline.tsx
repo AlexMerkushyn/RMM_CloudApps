@@ -1,6 +1,8 @@
 /**
  * The life of one request as a chat: customer messages (right), bot answers (left, green, with delivery marks),
  * and between them the system / Priority steps and errors. Used by the conversation drawer and the simulator.
+ * Bot messages sent with buttons (details.buttons, Engine.say) show them under the bubble; only the simulator passes
+ * `onButton` (a click sends the button id, like a customer's tap) — elsewhere they are shown disabled.
  */
 import React from 'react';
 import { Box, Chip, Tooltip, Typography } from '@mui/material';
@@ -16,13 +18,18 @@ const bubble = (mine: boolean) => ({
     bgcolor: mine ? '#ffffff' : '#d9fdd3', borderStartStartRadius: mine ? 4 : undefined, borderStartEndRadius: mine ? undefined : 4,
 });
 
-export const WaTimeline: React.FC<{ events: WaEvent[]; labels?: Record<string, string>; showSystem?: boolean }> = ({ events, labels = {}, showSystem = true }) => (
+type WaButton = { id: string; title: string };
+
+export const WaTimeline: React.FC<{
+    events: WaEvent[]; labels?: Record<string, string>; showSystem?: boolean; onButton?: (id: string) => void;
+}> = ({ events, labels = {}, showSystem = true, onButton }) => (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75, p: 1.5, bgcolor: '#efeae2', borderRadius: 2, minHeight: 120 }}
         data-testid="wa-timeline">
         {events.length === 0 && <Typography variant="body2" color="text.secondary" textAlign="center" py={3}>אין עדיין אירועים</Typography>}
         {events.map(e => {
             if (e.direction === 'in' || e.direction === 'out') {
                 const mine = e.direction === 'in';
+                const buttons = (!mine && Array.isArray(e.details?.buttons) ? e.details.buttons : []) as WaButton[];
                 return (
                     <Box key={e.id} sx={{ display: 'flex', justifyContent: mine ? 'flex-start' : 'flex-end' }} data-testid={`wa-msg-${e.direction}`}>
                         <Box sx={bubble(mine)}>
@@ -31,6 +38,15 @@ export const WaTimeline: React.FC<{ events: WaEvent[]; labels?: Record<string, s
                             <Typography variant="caption" color="text.secondary" display="block" sx={{ textAlign: 'end', mt: 0.25 }}>
                                 {fmtClock(e.created_at)}{!mine && e.delivery ? ` · ${DELIVERY_MARK[e.delivery] || e.delivery}` : ''}
                             </Typography>
+                            {buttons.length > 0 && (
+                                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, mt: 0.75 }} data-testid="wa-buttons-row">
+                                    {buttons.map(b => (
+                                        <Chip key={b.id} label={b.title} clickable={!!onButton} disabled={!onButton}
+                                            onClick={onButton ? () => onButton(b.id) : undefined} data-testid={`wa-btn-${b.id}`}
+                                            sx={{ bgcolor: '#fff', color: '#027eb5', fontWeight: 600, '&.Mui-disabled': { opacity: 0.85 } }} />
+                                    ))}
+                                </Box>
+                            )}
                         </Box>
                     </Box>
                 );

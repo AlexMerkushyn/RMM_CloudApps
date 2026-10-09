@@ -830,6 +830,11 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Права:** `whatsapp.journal` (панель, журнал, действия, симулятор), `whatsapp.settings`. Флаг модуля `whatsapp`.
 - **Секреты** — `*_enc`, никогда не возвращаются. Пароль портала берётся из Priority при отправке; виден в журнале, пока включено `ticket.log_password` (по умолчанию), иначе маскируется.
 - **Симулятор:** номера `sim…` никогда не уходят к провайдеру.
+- **Кнопки и ожидание** (`flow.interaction`, с 2026-10-09, `docs/WHATSAPP_MODULE.md` «Кнопки и ожидание ответа»):
+  - выбор кнопками (Meta button / list, Green-API `sendInteractiveButtonsReply`), id кнопки = сам ответ; при отказе провайдера — текст;
+  - напоминание «סיימתי / ביטול» после паузы во время сбора (`collect_prompt`, 10 с);
+  - «את/ה כאן?» после N секунд без действия (40 с): «כן» — повтор того, что бот ждёт, «לא» = отмена;
+  - таймеры `wa_conversations.nudge_due_at` / `presence_due_at` / `presence_asked_at` (миграция `m4o6q8s0u2w4`), их проверяет `whatsapp_tick`.
 - **Тесты:** `tests/test_whatsapp.py`, `e2e/whatsapp.e2e.cjs`.
 
 ### 5.17 Acronis Cyber Protect Cloud (только чтение): `routers/acronis.py`, `services/acronis/` (с 2026-10-03, `docs/acronis/`)
@@ -1062,7 +1067,7 @@ Header показывает пункты меню по правам и флаг�
 - Запуск: `celery -A app.celery_app worker|beat`.
 - Тикеты шлют почту через FastAPI BackgroundTasks, не через Celery.
 - `mail2priority-tick` → `mail2priority_tick`, каждые 10 с (`expires` 10 с): проход по ящику Mail2Priority, только когда прошёл интервал из настроек (§5.15). `mail2priority_run` — проход сразу (кнопка «הפעל כעת», «נסה שוב», выбор клиента), ставится из API через `mail2priority_tasks.queue_run`.
-- `whatsapp-tick` → `whatsapp_tick`, каждые 5 с: опрос Green-API (`receive_mode=polling`), закрытие неактивных обращений, «зависшие» submit → review (§5.16). `whatsapp_process(phone)` ставится из webhook и симулятора, `whatsapp_retry(id)` — кнопкой на портале.
+- `whatsapp-tick` → `whatsapp_tick`, каждые 5 с: опрос Green-API (`receive_mode=polling`), закрытие неактивных обращений, «зависшие» submit → review, просроченные таймеры напоминания / «את/ה כאן?» (§5.16). `whatsapp_process(phone)` ставится из webhook и симулятора, `whatsapp_retry(id)` — кнопкой на портале.
 - `priority-sync-tick` → `priority_sync_tick` каждые 5 минут: сначала удаления, у которых наступил срок, затем компании, у которых подошёл интервал (при включённой синхронизации). Ручной запуск — `priority_sync_run`. Redis-блокировка `priority_sync:run`.
 - `acronis_fetch_reports` (без расписания): отчёты Acronis за прошлые месяцы по кнопке «טעינה מ-Acronis», одно задание за раз (Redis-блокировка).
 - `m365-tick` → `m365_tick`, каждую минуту: раз в сутки (час `sync_hour`, Израиль) синхронизирует каждый тенант с `auto_sync`, затем автоматически помечает неактивными в Priority ушедших сотрудников; чистит журнал запросов (14 дней). `m365_sync_now` — кнопка «סנכרון עכשיו» и первая синхронизация после подключения (§5.18).
