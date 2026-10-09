@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, ForeignKey, Boolean, Integer, DateTime
+from sqlalchemy import Column, String, ForeignKey, Boolean, Integer, DateTime, CheckConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -7,6 +7,7 @@ from app.models.base import Base
 
 class KnowledgeFolder(Base):
     __tablename__ = "kb_folders"
+    __table_args__ = (CheckConstraint("parent_id IS NULL OR parent_id <> id", name="ck_kb_folders_not_own_parent"),)   # migration n5p7r9t1v3x5
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name = Column(String, nullable=False)

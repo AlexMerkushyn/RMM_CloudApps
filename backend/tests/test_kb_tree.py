@@ -160,3 +160,48 @@ def test_create_article_with_related(ctx):
                                                                     "related_article_ids": [r1, other]})
     assert r.status_code == 200, r.text
     assert [x["id"] for x in r.json()["related_articles"]] == [r1]
+
+
+def test_surviving_parent_cuts_loops():
+    from app.routers.knowledge import _surviving_parent
+    a, b, c, d = "a", "b", "c", "d"
+    assert _surviving_parent({a: None, b: a}, b) == a
+    assert _surviving_parent({a: a}, a) is None                    # its own parent (old production data)
+    assert _surviving_parent({a: b, b: a}, a) is None              # a loop through another folder
+    assert _surviving_parent({a: b, b: c, c: b, d: a}, a) == b     # a loop above it that does not reach it: keep the parent
+
+
+def test_delete_folder_in_a_loop(ctx):
+    """Old data: folders whose parent chain loops back (before _check_parent). Deleting one must work, the rest goes up."""
+    from app.db.session import AsyncSessionLocal
+    client, a, b, h = ctx
+    x = _folder(client, h, a, "loop x")
+    y = _folder(client, h, a, "loop y", x)
+    art = _article(client, h, a, "in x", x)
+
+    async def make_loop():
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("UPDATE kb_folders SET parent_id = :y WHERE id = :x"), {"x": x, "y": y})
+            await db.commit()
+    client.portal.call(make_loop)
+    r = client.delete(f"/api/companies/{a}/folders/{x}", headers=h)
+    assert r.status_code == 200 and r.json()["moved_to"] is None
+    folders, articles = _tree(client, h, a)
+    assert x not in folders and folders[y]["parent_id"] is None and articles[art]["folder_id"] is None
+
+
+def test_folder_cannot_be_its_own_parent_in_db(ctx):
+    from sqlalchemy.exc import IntegrityError
+    from app.db.session import AsyncSessionLocal
+    client, a, b, h = ctx
+    x = _folder(client, h, a, "self")
+
+    async def self_parent():
+        async with AsyncSessionLocal() as db:
+            try:
+                await db.execute(text("UPDATE kb_folders SET parent_id = id WHERE id = :x"), {"x": x})
+                await db.commit()
+                return False
+            except IntegrityError:
+                return True
+    assert client.portal.call(self_parent)

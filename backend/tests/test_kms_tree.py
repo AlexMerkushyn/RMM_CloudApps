@@ -111,6 +111,23 @@ def test_delete_moves_subfolders_up_and_colors(ctx):
     assert client.put(f"/api/kms/folders/{leaf}", headers=ha, json={"color": None}).json()["color"] is None
 
 
+def test_delete_folder_in_a_loop(ctx):
+    """Old data: a parent chain that loops back (before check_parent) — the delete works, the rest goes to the top level."""
+    client, ha, hb = ctx
+    x = _folder(client, ha, "loop-x")
+    y = _folder(client, ha, "loop-y", parent=x)
+
+    async def make_loop():
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("UPDATE kms_folders SET parent_id = :y WHERE id = :x"), {"x": x, "y": y})
+            await db.commit()
+    client.portal.call(make_loop)
+    r = client.delete(f"/api/kms/folders/{x}", headers=ha)
+    assert r.status_code == 200 and r.json()["moved_to"] is None
+    folders, _ = _tree(client, ha)
+    assert x not in folders and folders[y]["parent_id"] is None
+
+
 def test_search_odd_input(ctx):
     client, ha, hb = ctx
     for q in ("it's", "a:b", "x & (y", "::"):

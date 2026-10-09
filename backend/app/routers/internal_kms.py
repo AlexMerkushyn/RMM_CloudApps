@@ -35,7 +35,7 @@ from app.models.kms_folder import KmsFolder
 from app.models.kms_promotion import KmsFavorite, KmsPromotion
 from app.models.kms_read_confirmation import KmsReadConfirmation
 from app.models.user import User
-from app.routers.knowledge import _check_parent as check_parent   # same tree rules as the company KB
+from app.routers.knowledge import _check_parent as check_parent, _surviving_parent   # same tree rules as the company KB
 from app.schemas.internal_kms import (
     KmsArticleCreate, KmsArticleRead, KmsArticleShort, KmsArticleUpdate, KmsArticleVersionList, KmsArticleVersionRead,
     KmsAttachmentRead, KmsDecisionIn, KmsFolderCreate, KmsFolderRead, KmsFolderUpdate, KmsItemOrderUpdate, KmsMyStatus,
@@ -287,10 +287,12 @@ async def update_folder(folder_id: UUID, body: KmsFolderUpdate, db: AsyncSession
 async def delete_folder(folder_id: UUID, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     """Subfolders move up one level; the folder's articles go to the trash of their zone (restorable 30 days)."""
     folder = _folder_writable(await db.get(KmsFolder, folder_id), user)
-    await db.execute(update(KmsFolder).where(KmsFolder.parent_id == folder_id).values(parent_id=folder.parent_id))
+    parent_id = _surviving_parent(await zone_folders(db, folder.zone, folder.owner_id), folder_id)   # a looped chain → top level
+    await db.execute(update(KmsFolder).where(KmsFolder.id == folder_id).values(parent_id=None))
+    await db.execute(update(KmsFolder).where(KmsFolder.parent_id == folder_id).values(parent_id=parent_id))
     trashed = (await db.execute(update(KmsArticle).where(KmsArticle.folder_id == folder_id, KmsArticle.deleted_at.is_(None))
                                 .values(deleted_at=_now(), folder_id=None).returning(KmsArticle.id))).scalars().all()
-    moved_to, zone, name = folder.parent_id, folder.zone, folder.name
+    moved_to, zone, name = parent_id, folder.zone, folder.name
     await db.flush()
     db.expire(folder)
     await db.delete(folder)

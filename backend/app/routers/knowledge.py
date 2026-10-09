@@ -60,6 +60,18 @@ def _check_parent(parents: dict, folder_id: Optional[UUID], parent_id: Optional[
         seen.add(node)
         node = parents.get(node)
 
+
+def _surviving_parent(parents: dict, folder_id: UUID) -> Optional[UUID]:
+    """Where a deleted folder's content goes: its parent, or the top level when the parent chain loops back to the folder
+    (old data from before `_check_parent`: a folder that is its own parent made the delete fail with CircularDependencyError)."""
+    node, seen = parents.get(folder_id), set()
+    while node is not None and node not in seen:
+        if node == folder_id:
+            return None
+        seen.add(node)
+        node = parents.get(node)
+    return parents.get(folder_id)
+
 UPLOAD_DIR = "data/uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
@@ -276,9 +288,10 @@ async def delete_folder(
     if not db_folder or db_folder.company_id != company_id:
         raise HTTPException(status_code=404, detail="Folder not found")
 
-    # Subfolders and articles move up to the deleted folder's parent (not to the top level)
-    parent_id = db_folder.parent_id
+    # Subfolders and articles move up to the deleted folder's parent (not to the top level); a looped chain → top level
+    parent_id = _surviving_parent(await _company_folders(db, company_id), folder_id)
     from sqlalchemy import update as sa_update
+    await db.execute(sa_update(KnowledgeFolder).where(KnowledgeFolder.id == folder_id).values(parent_id=None))
     await db.execute(sa_update(KnowledgeFolder).where(KnowledgeFolder.parent_id == folder_id).values(parent_id=parent_id))
     await db.execute(sa_update(KnowledgeArticle).where(KnowledgeArticle.folder_id == folder_id).values(folder_id=parent_id))
     await db.flush()
