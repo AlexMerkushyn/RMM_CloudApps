@@ -1,0 +1,100 @@
+"""
+The FortiOS configuration the portal generates for one company (docs/FIREWALL.md): Automation Stitches that run read-only
+CLI commands and send their output to the portal by a webhook (outbound HTTPS only). Nothing else is changed on the
+FortiGate; the block removes cleanly (`removal`).
+
+  cloudapps-daily    scheduled once a day: status (model, firmware, HA, VPN, interfaces, FortiGuard) + the configuration
+  cloudapps-change   on a configuration change: the configuration (a backup of every change)
+  cloudapps-reboot / -ha / -license   events: reboot, HA failover, licence about to expire
+
+The token is the first line of every body («cloudapps-token: …») — no HTTP headers (their syntax differs between 7.0 and
+7.2+) and it never shows in a URL / web server log. FortiOS 7.0 uses «set action …» in a stitch, 7.2+ «config actions».
+"""
+from urllib.parse import urlparse
+
+STATUS_COMMANDS = [
+    "get system status",
+    "get system performance status",
+    "get system ha status",
+    "get vpn ipsec tunnel summary",
+    "get system interface physical",
+    "diagnose autoupdate versions",
+]
+CONFIG_COMMANDS = ["get system status", "show"]
+PREFIX = "cloudapps"
+
+
+def target(base_url: str) -> tuple[str, int]:
+    u = urlparse(base_url if "://" in base_url else f"https://{base_url}")
+    return u.hostname or "", u.port or 443
+
+
+def _script(cmds: list[str]) -> str:
+    return "\n".join(cmds)
+
+
+def render(base_url: str, token: str, hour: int = 2, minute: int = 17, syntax: str = "7.2", events: bool = True) -> str:
+    host, port = target(base_url)
+    path = "/api/integrations/fortigate/push"
+
+    def webhook(name: str, kind: str, body: str, extra: str = "") -> str:
+        return (f'    edit "{PREFIX}-{name}-send"\n'
+                f'        set action-type webhook\n'
+                f'        set protocol https\n'
+                f'        set uri "{host}{path}?kind={kind}{extra}"\n'
+                f'        set port {port}\n'
+                f'        set method post\n'
+                f'        set http-body "cloudapps-token: {token}\n{body}"\n'
+                f'    next\n')
+
+    def cli(name: str, cmds: list[str]) -> str:
+        return (f'    edit "{PREFIX}-{name}"\n'
+                f'        set action-type cli-script\n'
+                f'        set script "{_script(cmds)}"\n'
+                f'        set accprofile "super_admin"\n'
+                f'    next\n')
+
+    actions = ("config system automation-action\n"
+               + cli("status", STATUS_COMMANDS) + webhook("status", "status", f"%%results.{PREFIX}-status%%")
+               + cli("config", CONFIG_COMMANDS) + webhook("config", "config", f"%%results.{PREFIX}-config%%", "&trigger=schedule")
+               + webhook("change", "config", f"%%results.{PREFIX}-config%%", "&trigger=change")
+               + (webhook("event", "event", "%%log%%") if events else "")
+               + "end\n")
+    triggers = ("config system automation-trigger\n"
+                f'    edit "{PREFIX}-daily"\n        set trigger-type scheduled\n        set trigger-frequency daily\n'
+                f'        set trigger-hour {hour}\n        set trigger-minute {minute}\n    next\n'
+                f'    edit "{PREFIX}-change"\n        set event-type config-change\n    next\n')
+    if events:
+        triggers += (f'    edit "{PREFIX}-reboot"\n        set event-type reboot\n    next\n'
+                     f'    edit "{PREFIX}-ha"\n        set event-type ha-failover\n    next\n'
+                     f'    edit "{PREFIX}-license"\n        set event-type license-near-expiry\n    next\n')
+    triggers += "end\n"
+
+    def stitch(name: str, trigger: str, acts: list[str]) -> str:
+        head = f'    edit "{PREFIX}-{name}"\n        set trigger "{PREFIX}-{trigger}"\n'
+        if syntax == "7.0":
+            return head + "        set action " + " ".join(f'"{PREFIX}-{a}"' for a in acts) + "\n    next\n"
+        body = "".join(f"            edit {i}\n                set action \"{PREFIX}-{a}\"\n                set required enable\n            next\n"
+                       for i, a in enumerate(acts, 1))
+        return head + "        config actions\n" + body + "        end\n    next\n"
+
+    stitches = ("config system automation-stitch\n"
+                + stitch("daily", "daily", ["status", "status-send", "config", "config-send"])
+                + stitch("change", "change", ["config", "change-send"])
+                + ((stitch("reboot", "reboot", ["event-send"]) + stitch("ha", "ha", ["event-send"]) + stitch("license", "license", ["event-send"]))
+                   if events else "")
+                + "end\n")
+    return actions + triggers + stitches
+
+
+def test_commands() -> str:
+    return (f"diagnose automation test {PREFIX}-daily\n"
+            f"diagnose automation test {PREFIX}-change\n")
+
+
+def removal(events: bool = True) -> str:
+    stitches = ["daily", "change"] + (["reboot", "ha", "license"] if events else [])
+    triggers = stitches
+    actions = ["status", "status-send", "config", "config-send", "change-send"] + (["event-send"] if events else [])
+    block = lambda section, names: f"config {section}\n" + "".join(f'    delete "{PREFIX}-{n}"\n' for n in names) + "end\n"  # noqa: E731
+    return block("system automation-stitch", stitches) + block("system automation-trigger", triggers) + block("system automation-action", actions)

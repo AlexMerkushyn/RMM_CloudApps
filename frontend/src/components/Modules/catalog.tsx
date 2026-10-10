@@ -12,7 +12,7 @@ import {
 } from '@mui/material';
 import {
     AccountTree as AdIcon, Email as SmtpIcon, Hub as PriorityIcon, ConfirmationNumber as TicketIcon, FolderShared as PortfolioIcon, ForwardToInbox as MailIcon, Language as DomainIcon,
-    MenuBook as KmsIcon, Microsoft as MsIcon, Shield as AcronisIcon, Sync as SyncIcon, WhatsApp as WaIcon, Engineering as TechIcon,
+    MenuBook as KmsIcon, Microsoft as MsIcon, Shield as AcronisIcon, Sync as SyncIcon, WhatsApp as WaIcon, Engineering as TechIcon, Security as FwIcon,
 } from '@mui/icons-material';
 import M2pSettingsTab from '../Mail2Priority/M2pSettingsTab';
 import { WaSettingsTab } from '../WhatsApp/WaSettingsTab';
@@ -185,6 +185,41 @@ const waRelay: ModuleDef = {
         </> },
     ],
     tabs: [{ key: 'settings', label: 'הגדרות וטכנאים', render: ({ canWrite }) => <WrSettingsTab canWrite={canWrite} /> }],
+};
+
+const firewall: ModuleDef = {
+    key: 'firewall', title: 'פיירוולים (FortiGate)', group: 'cloud', icon: <FwIcon />, color: '#da291c', open: '/firewall', settings: 'firewall.settings',
+    short: 'FortiGate של כל לקוח: דגם, קושחה, רישיונות, VPN, בדיקות אבטחה וגיבויי תצורה — ה-FortiGate מדווח בעצמו',
+    about: ['ה-FortiGate שולח לפורטל בעצמו (Automation Stitch + Webhook, HTTPS יוצא בלבד) — הפורטל לא מתחבר לפיירוול ולא שומר אצלו סיסמה',
+        'פעם ביום: דגם, קושחה, HA, עומס, רישיונות FortiGuard, מנהרות VPN, ממשקים, וגיבוי של התצורה',
+        'בכל שינוי תצורה — גיבוי מיד; נשמרת גרסה רק כשמשהו השתנה, עם השוואה בין גרסאות',
+        'בדיקות אבטחה של התצורה: ניהול פתוח מהאינטרנט, מנהלים בלי 2FA / Trusted hosts, מדיניות "הכול מותר", פורטים פתוחים'],
+    prepare: ['גישת מנהל (super_admin) ל-CLI של ה-FortiGate — פעם אחת, להדבקת ההגדרות', 'FortiOS 7.0 ומעלה', 'ה-FortiGate צריך לצאת ב-HTTPS לכתובת הפורטל'],
+    minutes: 5,
+    offEffects: ['דיווחים מה-FortiGate נדחים', 'המודול נעלם מהתפריט ומ«תיק לקוח»', 'הנתונים והגיבויים נשמרים'],
+    wizard: [
+        { title: 'איך זה עובד', render: () => <>
+            <Lead>בכל FortiGate מוסיפים אוטומציה מובנית של FortiOS: פעם ביום ובכל שינוי היא מריצה פקודות קריאה בלבד ושולחת את הפלט לפורטל.</Lead>
+            <Steps items={[
+                { t: 'בחברה (מודול «פיירוולים» ← «חברות», או «תיק לקוח» ← «פיירוול») לוחצים «חיבור FortiGate».', d: 'נוצר טוקן לחברה ובלוק הגדרות — מוצג פעם אחת.' },
+                { t: 'מדביקים את הבלוק ב-CLI של ה-FortiGate (Dashboard ← CLI Console או SSH).' },
+                { t: 'מריצים את פקודת הבדיקה מהחלון — ה-FortiGate מופיע בפורטל תוך שניות.' },
+            ]} />
+            <Tip>לבדיקה של מה שבאמת הגיע: «מה הגיע» בדף החברה מציג כל דיווח, גודלו והתוצאה.</Tip>
+        </> },
+        { title: 'אבטחה', render: () => <>
+            <Steps items={[
+                { t: 'הפורטל לא פונה לפיירוול: ממשק הניהול נשאר סגור לאינטרנט.' },
+                { t: 'הטוקן נשמר בפורטל רק כ-SHA-256; טוקן חדש מבטל את הקודם; אפשר לבטל בכל רגע.' },
+                { t: 'גיבויי התצורה מכילים סודות — הם נשמרים מוצפנים, והורדה / השוואה רק בהרשאה «הורדת גיבויי תצורה» ונרשמות ביומן.' },
+                { t: 'FortiGate של חברה אחת לא יכול להירשם בטוקן של חברה אחרת (מזוהה במספר הסידורי).' },
+            ]} />
+        </> },
+    ],
+    tabs: [{ key: 'companies', label: 'חיבור לקוחות', render: () => <>
+        <Lead>החיבור נעשה לכל חברה בנפרד, מדף החברה.</Lead>
+        <Button component={Link} to="/firewall/companies" variant="contained">לרשימת החברות</Button>
+    </> }],
 };
 
 const prioritySync: ModuleDef = {
@@ -390,7 +425,7 @@ const smtp: ModuleDef = {
     about: ['מיילים למשתמשים, התראות, דוחות של Acronis, התראות דומיינים, קודי כניסה'], prepare: [], offEffects: [], tabs: [],
 };
 
-export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, acronis, ad, domains, ticket, kms, portfolio];
+export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, acronis, firewall, ad, domains, ticket, kms, portfolio];
 // modules without own settings get the «what it does» card
 for (const m of MODULES) if (!m.tabs.length) m.tabs.push({ key: 'about', label: 'על המודול', render: () => <Info def={m} /> });
 

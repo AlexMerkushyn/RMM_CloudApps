@@ -63,6 +63,7 @@ import type {
 } from '../types/mail2priority';
 import type { AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
+import type { FwCli, FwCompany, FwConfigRow, FwDevice, FwOverview, FwPush } from '../types/firewall';
 import type { WrEvent, WrSession, WrSessionDetail, WrSettings, WrSettingsIn, WrStatusOut, WrTechnician, WrUser } from '../types/waRelay';
 
 // Interfaces
@@ -120,6 +121,7 @@ export interface ModuleSettings {
     mail2priority: boolean;
     whatsapp?: boolean;
     wa_relay?: boolean;        // «בוט טכנאים» (2026-10-09)
+    firewall?: boolean;        // FortiGate (2026-10-10)
     acronis?: boolean;
     m365?: boolean;
     priority_sync?: boolean;   // employees ↔ Priority (2026-10-08)
@@ -1250,6 +1252,26 @@ export const api = {
     },
     waSimThread: (phone: string, after = 0) =>
         client.get<{ events: WaEvent[]; pending: number }>('/whatsapp/simulator/thread', { params: { phone, after } }).then(r => r.data),
+
+    // firewalls — FortiGate push (docs/FIREWALL.md)
+    fwOverview: () => client.get<FwOverview>('/firewall/overview').then(r => r.data),
+    fwCompanies: () => client.get<{ company_id: string; company: string; token_set: boolean; last_push_at: string | null; devices: number }[]>('/firewall/companies').then(r => r.data),
+    fwCompany: (cid: string) => client.get<FwCompany>(`/firewall/company/${cid}`).then(r => r.data),
+    fwCli: (cid: string, syntax: string, events = true) => client.get<FwCli>(`/firewall/company/${cid}/cli`, { params: { syntax, events } }).then(r => r.data),
+    fwNewToken: (cid: string, body: { syntax: string; hour?: number | null; events: boolean }) => client.post<FwCli>(`/firewall/company/${cid}/token`, body).then(r => r.data),
+    fwRevoke: (cid: string) => client.delete(`/firewall/company/${cid}/token`).then(r => r.data),
+    fwDevice: (id: number) => client.get<FwDevice>(`/firewall/devices/${id}`).then(r => r.data),
+    fwDeleteDevice: (id: number) => client.delete(`/firewall/devices/${id}`).then(r => r.data),
+    fwConfigs: (id: number) => client.get<FwConfigRow[]>(`/firewall/devices/${id}/configs`).then(r => r.data),
+    fwDownload: async (cfgId: number, name: string) => {
+        const r = await client.get(`/firewall/configs/${cfgId}/download`, { responseType: 'blob' });
+        const url = URL.createObjectURL(r.data as Blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = name; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+    },
+    fwDiff: (a: number, b: number) => client.get<{ from: string; to: string; diff: string; added: number; removed: number }>('/firewall/configs/diff', { params: { a, b } }).then(r => r.data),
+    fwPushes: (company?: string) => client.get<FwPush[]>('/firewall/pushes', { params: company ? { company } : {} }).then(r => r.data),
 
     // «בוט טכנאים» (docs/WA_RELAY.md)
     wrGetSettings: () => client.get<WrSettings>('/wa-relay/settings').then(r => r.data),

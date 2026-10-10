@@ -1,0 +1,312 @@
+/**
+ * The firewalls of one company (docs/FIREWALL.md) — in «תיק לקוח» → «פיירוול» and in the module (/firewall/companies/:id):
+ * the connection (token + the FortiOS block to paste, shown once), the FortiGates it sent, and one FortiGate in detail:
+ * model / firmware / HA / load, FortiGuard licences, VPN tunnels, interfaces, security checks of its configuration,
+ * configuration backups (download / compare — firewall.backups), events and what arrived (the setup check).
+ */
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+    Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, LinearProgress,
+    MenuItem, Paper, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
+} from '@mui/material';
+import {
+    CompareArrows as DiffIcon, ContentCopy as CopyIcon, DeleteOutline as DeleteIcon, Download as DownloadIcon, Key as KeyIcon,
+    Refresh as RefreshIcon, Security as FwIcon,
+} from '@mui/icons-material';
+import { useSnackbar } from 'notistack';
+import { api } from '../../api/client';
+import { useAuth } from '../../contexts/AuthContext';
+import { checkAnyPermission, checkPermission } from '../PermissionGuard';
+import type { FwCli, FwCompany, FwConfigRow, FwDevice, FwPush } from '../../types/firewall';
+import { apiErrorText } from '../../utils/passwords';
+import { ago, dt } from '../M365/m365Util';
+
+const SEV: Record<string, { label: string; color: 'error' | 'warning' | 'info' | 'default' }> = {
+    high: { label: 'גבוה', color: 'error' }, medium: { label: 'בינוני', color: 'warning' }, low: { label: 'נמוך', color: 'info' }, info: { label: 'מידע', color: 'default' },
+};
+const days = (d?: string | null) => (d ? Math.ceil((new Date(d).getTime() - Date.now()) / 86400000) : null);
+
+const CodeBox: React.FC<{ text: string; testid?: string; height?: number }> = ({ text, testid, height = 320 }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    return (
+        <Box sx={{ position: 'relative' }}>
+            <Box component="pre" dir="ltr" data-testid={testid}
+                sx={{ m: 0, p: 1.5, bgcolor: '#1e1e1e', color: '#d4d4d4', borderRadius: 2, fontSize: 12, maxHeight: height, overflow: 'auto', whiteSpace: 'pre', textAlign: 'left' }}>{text}</Box>
+            <Tooltip title="העתקה"><IconButton size="small" aria-label="העתקה" sx={{ position: 'absolute', top: 6, left: 6, color: '#ddd' }}
+                onClick={() => navigator.clipboard?.writeText(text).then(() => enqueueSnackbar('הועתק', { variant: 'success' }))}><CopyIcon fontSize="small" /></IconButton></Tooltip>
+        </Box>
+    );
+};
+
+/** Connecting: a new token + the FortiOS block with it (shown once), the test command, the removal block. */
+const SetupDialog: React.FC<{ cid: string; company: string; open: boolean; onClose: () => void; onDone: () => void }> = ({ cid, company, open, onClose, onDone }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [syntax, setSyntax] = useState('7.2');
+    const [hour, setHour] = useState(2);
+    const [events, setEvents] = useState(true);
+    const [res, setRes] = useState<FwCli | null>(null);
+    const [busy, setBusy] = useState(false);
+    const go = async () => {
+        setBusy(true);
+        try { setRes(await api.fwNewToken(cid, { syntax, hour, events })); onDone(); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); } finally { setBusy(false); }
+    };
+    return (
+        <Dialog open={open} onClose={() => { setRes(null); onClose(); }} maxWidth="md" fullWidth>
+            <DialogTitle>חיבור FortiGate — {company}</DialogTitle>
+            <DialogContent dividers>
+                {!res ? (<>
+                    <Typography variant="body2" sx={{ mb: 2 }}>
+                        הפורטל ייצור טוקן ובלוק הגדרות ל-FortiGate. ה-FortiGate עצמו שולח לפורטל (HTTPS יוצא בלבד) פעם ביום את המצב והגיבוי, ומיד כשהתצורה משתנה.
+                        הפורטל לא מתחבר לפיירוול, לא שומר אצלו סיסמה, וב-FortiGate נוספות רק אוטומציות שמריצות פקודות קריאה (get / show / diagnose).
+                    </Typography>
+                    <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
+                        <TextField select size="small" label="גרסת FortiOS" value={syntax} onChange={e => setSyntax(e.target.value)} helperText="משנה רק את תחביר ה-Stitch">
+                            <MenuItem value="7.2">7.2 ומעלה</MenuItem><MenuItem value="7.0">7.0</MenuItem>
+                        </TextField>
+                        <TextField select size="small" label="שעת הדיווח היומי" value={hour} onChange={e => setHour(Number(e.target.value))}>
+                            {Array.from({ length: 24 }, (_, h) => <MenuItem key={h} value={h}>{`${h}:xx`}</MenuItem>)}
+                        </TextField>
+                    </Box>
+                    <FormControlLabel sx={{ mt: 1 }} control={<Checkbox checked={events} onChange={e => setEvents(e.target.checked)} />} label="לשלוח גם אירועים: אתחול, החלפה ב-HA, רישיון שעומד לפוג" />
+                    <Alert severity="warning" sx={{ mt: 1 }}>טוקן חדש מבטל מיד את הקודם — FortiGate שכבר מחובר יפסיק לדווח עד שתדביקו את הבלוק החדש.</Alert>
+                </>) : (<>
+                    <Alert severity="success" sx={{ mb: 1.5 }}>הטוקן נוצר. <b>הבלוק מוצג פעם אחת</b> — העתיקו אותו עכשיו.</Alert>
+                    <Typography variant="subtitle2" gutterBottom>1. הדביקו ב-CLI של ה-FortiGate (Dashboard ← CLI Console, או SSH):</Typography>
+                    <CodeBox text={res.cli} testid="fw-cli" />
+                    <Typography variant="subtitle2" sx={{ mt: 2 }} gutterBottom>2. בדיקה מיידית (שולח עכשיו מצב וגיבוי):</Typography>
+                    <CodeBox text={res.test} height={80} />
+                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>אחרי הבדיקה רעננו את הדף: ה-FortiGate יופיע, וב«מה הגיע» רואים כל דיווח שהתקבל.</Typography>
+                    <Typography variant="subtitle2" sx={{ mt: 2 }} gutterBottom>להסרה מה-FortiGate (אם תרצו בעתיד):</Typography>
+                    <CodeBox text={res.removal} height={120} />
+                </>)}
+            </DialogContent>
+            <DialogActions>
+                <Button onClick={() => { setRes(null); onClose(); }}>{res ? 'סגירה' : 'ביטול'}</Button>
+                {!res && <Button variant="contained" onClick={go} disabled={busy} startIcon={busy ? <CircularProgress size={14} /> : <KeyIcon />} data-testid="fw-create-token">יצירת טוקן והגדרות</Button>}
+            </DialogActions>
+        </Dialog>
+    );
+};
+
+const Line: React.FC<{ k: string; v: React.ReactNode }> = ({ k, v }) => (
+    <TableRow><TableCell sx={{ color: 'text.secondary', width: 190, py: 0.6 }}>{k}</TableCell><TableCell sx={{ py: 0.6 }}>{v ?? '—'}</TableCell></TableRow>
+);
+
+const Backups: React.FC<{ device: FwDevice }> = ({ device }) => {
+    const { user } = useAuth();
+    const { enqueueSnackbar } = useSnackbar();
+    const can = checkPermission(user, 'firewall.backups', 'read');
+    const [rows, setRows] = useState<FwConfigRow[] | null>(null);
+    const [pick, setPick] = useState<number[]>([]);
+    const [diff, setDiff] = useState<{ diff: string; added: number; removed: number; from: string; to: string } | null>(null);
+    useEffect(() => { api.fwConfigs(device.id).then(setRows).catch(() => setRows([])); }, [device.id]);
+    if (!rows) return <CircularProgress size={20} />;
+    if (!rows.length) return <Alert severity="info">עוד לא התקבל גיבוי — הוא נשלח בדיווח היומי ובכל שינוי תצורה.</Alert>;
+    const name = (r: FwConfigRow) => `${(device.hostname || device.serial).replace(/\s+/g, '_')}_${(r.received_at || '').slice(0, 16).replace(/[:T]/g, '-')}.conf`;
+    return (
+        <Box data-testid="fw-backups">
+            {!can && <Alert severity="info" sx={{ mb: 1 }}>הורדה והשוואה דורשות הרשאת «הורדת גיבויי תצורה» (הגיבוי מכיל סודות).</Alert>}
+            {can && <Box sx={{ display: 'flex', gap: 1, mb: 1, alignItems: 'center' }}>
+                <Button size="small" variant="outlined" startIcon={<DiffIcon />} disabled={pick.length !== 2} data-testid="fw-diff"
+                    onClick={async () => { try { setDiff(await api.fwDiff(pick[0], pick[1])); } catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); } }}>
+                    השוואה בין שני גיבויים
+                </Button>
+                <Typography variant="caption" color="text.secondary">סמנו שניים</Typography>
+            </Box>}
+            <Paper variant="outlined" sx={{ borderRadius: 2, maxHeight: 420, overflow: 'auto' }}>
+                <Table size="small" stickyHeader>
+                    <TableHead><TableRow>{can && <TableCell />}<TableCell>מתי נשמר</TableCell><TableCell>סיבה</TableCell><TableCell>גודל</TableCell><TableCell>נשלח שוב לאחרונה</TableCell>{can && <TableCell />}</TableRow></TableHead>
+                    <TableBody>{rows.map(r => (
+                        <TableRow key={r.id}>
+                            {can && <TableCell padding="checkbox"><Checkbox size="small" checked={pick.includes(r.id)} onChange={e => setPick(e.target.checked ? [...pick.slice(-1), r.id] : pick.filter(x => x !== r.id))} /></TableCell>}
+                            <TableCell>{dt(r.received_at)}</TableCell>
+                            <TableCell>{r.trigger === 'change' ? <Chip size="small" color="warning" variant="outlined" label="שינוי תצורה" /> : 'דיווח יומי'}</TableCell>
+                            <TableCell>{Math.max(1, Math.round(r.size / 1024))} KB</TableCell>
+                            <TableCell>{r.last_seen_at && r.last_seen_at !== r.received_at ? ago(r.last_seen_at) : '—'}</TableCell>
+                            {can && <TableCell><Tooltip title="הורדה (נרשם ביומן)"><IconButton size="small" aria-label="הורדה" onClick={() => api.fwDownload(r.id, name(r))}><DownloadIcon fontSize="small" /></IconButton></Tooltip></TableCell>}
+                        </TableRow>
+                    ))}</TableBody>
+                </Table>
+            </Paper>
+            <Typography variant="caption" color="text.secondary">נשמרת גרסה חדשה רק כשהתצורה השתנתה. הגיבויים מוצפנים בפורטל; כל הורדה והשוואה נרשמות ביומן הביקורת.</Typography>
+            <Dialog open={!!diff} onClose={() => setDiff(null)} maxWidth="lg" fullWidth>
+                <DialogTitle>מה השתנה · +{diff?.added} / −{diff?.removed} שורות</DialogTitle>
+                <DialogContent dividers>
+                    <Box component="pre" dir="ltr" sx={{ m: 0, fontSize: 12, textAlign: 'left' }}>
+                        {(diff?.diff || 'אין הבדלים').split('\n').map((l, i) => (
+                            <Box key={i} component="span" sx={{ display: 'block', bgcolor: l.startsWith('+') && !l.startsWith('+++') ? 'rgba(12,163,12,.12)' : l.startsWith('-') && !l.startsWith('---') ? 'rgba(208,59,59,.12)' : undefined }}>{l}</Box>
+                        ))}
+                    </Box>
+                </DialogContent>
+                <DialogActions><Button onClick={() => setDiff(null)}>סגירה</Button></DialogActions>
+            </Dialog>
+        </Box>
+    );
+};
+
+export const FwDeviceView: React.FC<{ id: number; onDeleted?: () => void }> = ({ id, onDeleted }) => {
+    const { user } = useAuth();
+    const { enqueueSnackbar } = useSnackbar();
+    const [d, setD] = useState<FwDevice | null>(null);
+    const [tab, setTab] = useState(0);
+    useEffect(() => { api.fwDevice(id).then(setD).catch(() => undefined); }, [id]);
+    if (!d) return <Box textAlign="center" py={4}><CircularProgress /></Box>;
+    const lic = d.licenses || [];
+    const checks = d.checks_list || [];
+    return (
+        <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }} data-testid="fw-device">
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1 }}>
+                <FwIcon color="primary" />
+                <Typography variant="h6" fontWeight={700}>{d.hostname || d.serial}</Typography>
+                <Chip size="small" label={d.online ? 'מדווח' : 'לא דיווח יותר מיממה'} color={d.online ? 'success' : 'warning'} />
+                <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>{d.model} · <span dir="ltr">{d.serial}</span></Typography>
+                {checkPermission(user, 'firewall.settings', 'write') && <Tooltip title="הסרה מהפורטל (כולל הגיבויים). ב-FortiGate לא משתנה דבר">
+                    <IconButton aria-label="הסרה" onClick={async () => { if (window.confirm('להסיר את הפיירוול מהפורטל? הגיבויים שלו יימחקו.')) { try { await api.fwDeleteDevice(d.id); onDeleted?.(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); } } }}><DeleteIcon /></IconButton>
+                </Tooltip>}
+            </Box>
+            <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" sx={{ borderBottom: 1, borderColor: 'divider', mb: 1.5 }}>
+                <Tab label="סקירה" /><Tab label={`בדיקות אבטחה (${checks.length})`} /><Tab label="VPN וממשקים" /><Tab label="גיבויי תצורה" /><Tab label="נתונים גולמיים" />
+            </Tabs>
+            {tab === 0 && (
+                <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' } }}>
+                    <Table size="small"><TableBody>
+                        <Line k="דגם" v={d.model} />
+                        <Line k="קושחה (FortiOS)" v={<><b dir="ltr">v{d.version}</b> build {d.build} {d.release && <Chip size="small" variant="outlined" label={d.release} sx={{ height: 20 }} />}</>} />
+                        <Line k="מספר סידורי" v={<span dir="ltr">{d.serial}</span>} />
+                        <Line k="HA" v={d.ha?.mode ? `${d.ha.mode}${d.ha.members?.length ? ` · ${d.ha.members.map(m => `${m.role === 'primary' ? 'ראשי' : 'משני'}: ${m.serial}`).join(', ')}` : ''}` : (d.info?.ha_mode || '—')} />
+                        <Line k="זמן פעולה" v={d.perf?.uptime} />
+                        <Line k="אתחול אחרון" v={d.info?.last_reboot} />
+                        <Line k="מצב" v={d.info?.op_mode} />
+                        <Line k="חתימות AV / IPS" v={<span dir="ltr">{[d.info?.av_db, d.info?.ips_db].filter(Boolean).join(' · ')}</span>} />
+                        <Line k="דיווח אחרון" v={`${ago(d.last_status_at)} · מ-${d.last_ip || '—'}`} />
+                        <Line k="גיבוי אחרון" v={d.last_config_at ? ago(d.last_config_at) : '—'} />
+                    </TableBody></Table>
+                    <Box sx={{ display: 'grid', gap: 2, alignContent: 'start' }}>
+                        <Box>
+                            <Typography variant="subtitle2" gutterBottom>עומס</Typography>
+                            {([['מעבד', d.perf?.cpu], ['זיכרון', d.perf?.mem_pct]] as [string, number | undefined][]).map(([k, v]) => (
+                                <Box key={k} sx={{ mb: 1 }}><Box sx={{ display: 'flex', justifyContent: 'space-between' }}><Typography variant="caption">{k}</Typography><Typography variant="caption">{v ?? '—'}%</Typography></Box>
+                                    <LinearProgress variant="determinate" value={v || 0} color={(v || 0) >= 85 ? 'error' : (v || 0) >= 70 ? 'warning' : 'primary'} sx={{ height: 6, borderRadius: 3 }} /></Box>
+                            ))}
+                            <Typography variant="caption" color="text.secondary">{d.perf?.sessions ?? '—'} סשנים · {d.perf?.net_in_kbps ?? '—'} / {d.perf?.net_out_kbps ?? '—'} kbps</Typography>
+                        </Box>
+                        <Box>
+                            <Typography variant="subtitle2" gutterBottom>רישיונות FortiGuard</Typography>
+                            {lic.length ? lic.map(l => {
+                                const n = days(l.expires);
+                                return (
+                                    <Box key={l.name + l.expires} sx={{ display: 'flex', justifyContent: 'space-between', py: 0.4, borderBottom: 1, borderColor: 'divider' }}>
+                                        <Typography variant="body2">{l.name}</Typography>
+                                        <Chip size="small" label={l.expires ? `${new Date(l.expires).toLocaleDateString('he-IL')}${n !== null ? ` · ${n < 0 ? 'פג' : `עוד ${n} ימים`}` : ''}` : l.expires_text}
+                                            color={n !== null && n < 0 ? 'error' : n !== null && n <= 45 ? 'warning' : 'default'} variant="outlined" sx={{ height: 22 }} />
+                                    </Box>
+                                );
+                            }) : <Typography variant="body2" color="text.secondary">לא התקבלו נתוני רישיונות</Typography>}
+                        </Box>
+                    </Box>
+                </Box>
+            )}
+            {tab === 1 && (checks.length ? (
+                <Table size="small" data-testid="fw-checks"><TableHead><TableRow><TableCell>חומרה</TableCell><TableCell>ממצא</TableCell><TableCell>פרטים</TableCell></TableRow></TableHead>
+                    <TableBody>{[...checks].sort((a, b) => ['high', 'medium', 'low', 'info'].indexOf(a.severity) - ['high', 'medium', 'low', 'info'].indexOf(b.severity)).map(c => (
+                        <TableRow key={c.key}><TableCell><Chip size="small" label={SEV[c.severity]?.label} color={SEV[c.severity]?.color} variant={c.severity === 'high' ? 'filled' : 'outlined'} /></TableCell>
+                            <TableCell>{c.title}</TableCell><TableCell dir="auto" sx={{ color: 'text.secondary' }}>{c.detail}</TableCell></TableRow>))}
+                    </TableBody></Table>
+            ) : <Alert severity={d.last_config_at ? 'success' : 'info'}>{d.last_config_at ? 'לא נמצאו בעיות בתצורה' : 'הבדיקות נעשות על הגיבוי — עוד לא התקבל'}</Alert>)}
+            {tab === 2 && (
+                <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' } }}>
+                    <Box><Typography variant="subtitle2" gutterBottom>מנהרות IPsec ({d.vpn?.length || 0})</Typography>
+                        <Table size="small"><TableHead><TableRow><TableCell>שם</TableCell><TableCell>צד שני</TableCell><TableCell>מצב</TableCell></TableRow></TableHead>
+                            <TableBody>{(d.vpn || []).map(v => <TableRow key={v.name}><TableCell>{v.name}</TableCell><TableCell dir="ltr">{v.remote}</TableCell>
+                                <TableCell><Chip size="small" label={v.status === 'up' ? 'פעילה' : v.status === 'partial' ? `חלקית ${v.up}/${v.selectors}` : 'למטה'} color={v.status === 'up' ? 'success' : 'error'} variant="outlined" /></TableCell></TableRow>)}</TableBody></Table></Box>
+                    <Box><Typography variant="subtitle2" gutterBottom>ממשקים</Typography>
+                        <Table size="small"><TableHead><TableRow><TableCell>ממשק</TableCell><TableCell>כתובת</TableCell><TableCell>מצב</TableCell><TableCell>מהירות</TableCell></TableRow></TableHead>
+                            <TableBody>{(d.interfaces || []).map(i => <TableRow key={i.name}><TableCell>{i.name}</TableCell><TableCell dir="ltr">{i.ip || '—'}{i.mode === 'dhcp' ? ' (DHCP)' : ''}</TableCell>
+                                <TableCell>{i.status === 'up' ? <Chip size="small" color="success" variant="outlined" label="up" /> : <Chip size="small" label={i.status || '—'} />}</TableCell><TableCell dir="ltr">{i.speed}</TableCell></TableRow>)}</TableBody></Table></Box>
+                </Box>
+            )}
+            {tab === 3 && <Backups device={d} />}
+            {tab === 4 && (d.raw_status ? <CodeBox text={d.raw_status} height={480} /> : <Alert severity="info">אין</Alert>)}
+        </Paper>
+    );
+};
+
+export const FwCompanyView: React.FC<{ companyId: string }> = ({ companyId }) => {
+    const { user } = useAuth();
+    const canManage = checkAnyPermission(user, ['firewall.settings', 'portfolio.firewall'], 'write');
+    const [c, setC] = useState<FwCompany | null>(null);
+    const [sel, setSel] = useState<number | null>(null);
+    const [setup, setSetup] = useState(false);
+    const [log, setLog] = useState<FwPush[] | null>(null);
+    const [error, setError] = useState('');
+    const load = useCallback(() => api.fwCompany(companyId).then(x => { setC(x); setSel(s => s ?? x.devices[0]?.id ?? null); }).catch(e => setError(apiErrorText(e, 'שגיאה'))), [companyId]);
+    useEffect(() => { load(); }, [load]);
+    if (error) return <Alert severity="error">{error}</Alert>;
+    if (!c) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
+    const src = c.source;
+    return (
+        <Box sx={{ display: 'grid', gap: 2 }} data-testid="fw-company">
+            <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
+                <FwIcon color="primary" sx={{ fontSize: 34 }} />
+                <Box sx={{ flex: 1, minWidth: 240 }}>
+                    <Typography fontWeight={700}>{src.token_set ? 'FortiGate מחובר בדחיפה' : 'עוד לא חובר FortiGate'}</Typography>
+                    <Typography variant="caption" color="text.secondary">
+                        {src.token_set ? `טוקן ${src.token_hint}… נוצר ${dt(src.token_created_at)} ע״י ${src.token_created_by} · דיווח אחרון: ${src.last_push_at ? ago(src.last_push_at) : 'עוד לא'}${src.last_ip ? ` מ-${src.last_ip}` : ''}`
+                            : 'יוצרים טוקן והגדרות, מדביקים ב-CLI של ה-FortiGate — והוא מתחיל לדווח לבד (HTTPS יוצא בלבד).'}
+                    </Typography>
+                </Box>
+                <Button startIcon={<RefreshIcon />} onClick={load}>רענון</Button>
+                <Button onClick={() => api.fwPushes(companyId).then(setLog)} data-testid="fw-pushes-btn">מה הגיע</Button>
+                {canManage && <Button variant={src.token_set ? 'outlined' : 'contained'} startIcon={<KeyIcon />} onClick={() => setSetup(true)} data-testid="fw-setup">
+                    {src.token_set ? 'טוקן והגדרות חדשים' : 'חיבור FortiGate'}</Button>}
+                {canManage && src.token_set && <Button color="error" onClick={async () => { if (window.confirm('לבטל את הטוקן? ה-FortiGate יפסיק לדווח (הנתונים והגיבויים נשמרים).')) { await api.fwRevoke(companyId); load(); } }}>ביטול טוקן</Button>}
+            </Paper>
+            {c.devices.length > 0 && (
+                <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
+                    {c.devices.map(d => (
+                        <Paper key={d.id} variant="outlined" onClick={() => setSel(d.id)} data-testid="fw-device-card"
+                            sx={{ p: 1.5, borderRadius: 3, cursor: 'pointer', minWidth: 240, borderColor: sel === d.id ? 'primary.main' : undefined, borderWidth: sel === d.id ? 2 : 1 }}>
+                            <Typography fontWeight={700}>{d.hostname || d.serial}</Typography>
+                            <Typography variant="body2" color="text.secondary">{d.model} · <b dir="ltr">v{d.version}</b></Typography>
+                            <Box sx={{ display: 'flex', gap: 0.5, mt: 0.5, flexWrap: 'wrap' }}>
+                                <Chip size="small" label={d.online ? 'מדווח' : 'לא מדווח'} color={d.online ? 'success' : 'warning'} sx={{ height: 20 }} />
+                                {d.vpn_down > 0 && <Chip size="small" color="error" label={`${d.vpn_down} VPN למטה`} sx={{ height: 20 }} />}
+                                {d.checks_high > 0 && <Chip size="small" color="error" variant="outlined" label={`${d.checks_high} בעיות אבטחה`} sx={{ height: 20 }} />}
+                                {d.license_next && (days(d.license_next) ?? 999) <= 45 && <Chip size="small" color="warning" label="רישיון מסתיים" sx={{ height: 20 }} />}
+                            </Box>
+                        </Paper>
+                    ))}
+                </Box>
+            )}
+            {sel && <FwDeviceView key={sel} id={sel} onDeleted={() => { setSel(null); load(); }} />}
+            {!c.devices.length && src.token_set && <Alert severity="info">הטוקן נוצר — ממתינים לדיווח הראשון. הריצו ב-FortiGate את פקודת הבדיקה מחלון ההגדרות, ובדקו ב«מה הגיע».</Alert>}
+            {c.events.length > 0 && (
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
+                    <Typography variant="subtitle1" fontWeight={700} gutterBottom>אירועים</Typography>
+                    {c.events.slice(0, 20).map(e => (
+                        <Box key={e.id} sx={{ display: 'flex', gap: 1, py: 0.4 }}><Typography variant="body2" sx={{ minWidth: 140 }} color="text.secondary">{dt(e.received_at)}</Typography><Typography variant="body2">{e.title}</Typography></Box>
+                    ))}
+                </Paper>
+            )}
+            <SetupDialog cid={companyId} company={c.company} open={setup} onClose={() => setSetup(false)} onDone={load} />
+            <Dialog open={!!log} onClose={() => setLog(null)} maxWidth="lg" fullWidth>
+                <DialogTitle>מה הגיע מה-FortiGate (100 האחרונים)</DialogTitle>
+                <DialogContent dividers data-testid="fw-pushes">
+                    {log && !log.length && <Alert severity="info">עוד לא הגיע דבר. בדקו שה-FortiGate יכול לפנות ל-{c.base_url} (HTTPS יוצא).</Alert>}
+                    {log?.map(p => (
+                        <Box key={p.id} sx={{ mb: 1.5 }}>
+                            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+                                <Chip size="small" label={p.ok ? 'תקין' : 'בעיה'} color={p.ok ? 'success' : 'error'} variant="outlined" />
+                                <Chip size="small" label={p.kind} /><Typography variant="body2">{dt(p.received_at)} · {Math.round(p.size / 1024)} KB · מ-{p.ip}</Typography>
+                                <Typography variant="body2" fontWeight={600}>{p.result}</Typography>
+                            </Box>
+                            {p.preview && <Box component="pre" dir="ltr" sx={{ m: 0, mt: 0.5, p: 1, bgcolor: 'action.hover', borderRadius: 1, fontSize: 11, maxHeight: 160, overflow: 'auto', textAlign: 'left' }}>{p.preview}</Box>}
+                        </Box>
+                    ))}
+                </DialogContent>
+                <DialogActions><Button onClick={() => setLog(null)}>סגירה</Button></DialogActions>
+            </Dialog>
+        </Box>
+    );
+};

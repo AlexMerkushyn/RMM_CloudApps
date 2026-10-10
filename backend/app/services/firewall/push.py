@@ -1,0 +1,143 @@
+"""
+What a FortiGate pushes (docs/FIREWALL.md): the company is found by the token (first line of the body, SHA-256 in
+fw_sources), the device by its serial number («get system status» in the same output). Every push is logged in fw_pushes
+(a configuration never gets a preview — it holds secrets). A configuration is stored only when it changed: gzip + Fernet.
+"""
+import gzip
+import hashlib
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.security import get_cipher_suite
+from app.models.firewall import FwConfig, FwDevice, FwEvent, FwPush, FwSource
+from app.services.firewall import parse
+
+KINDS = ("status", "config", "event", "test")
+PREVIEW = 4000
+KEEP_CONFIGS = 400        # changed versions kept per device (old ones beyond that are removed)
+
+
+class PushError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def source_for(db: AsyncSession, token: Optional[str]) -> FwSource:
+    if not token or len(token) < 20:
+        raise PushError(401, "invalid token")
+    src = (await db.execute(select(FwSource).where(FwSource.token_hash == token_hash(token)))).scalars().first()
+    if src is None or not src.enabled:
+        raise PushError(401, "invalid token")
+    return src
+
+
+def encrypt(text: str) -> bytes:
+    return get_cipher_suite().encrypt(gzip.compress(text.encode("utf-8", "replace")))
+
+
+def decrypt(blob: bytes) -> str:
+    return gzip.decompress(get_cipher_suite().decrypt(bytes(blob))).decode("utf-8", "replace")
+
+
+async def _device(db: AsyncSession, src: FwSource, st: dict, now: datetime, ip: str) -> Optional[FwDevice]:
+    serial = (st.get("serial") or "").strip()
+    if not serial:
+        return None
+    d = (await db.execute(select(FwDevice).where(FwDevice.serial == serial))).scalars().first()
+    if d is None:
+        d = FwDevice(company_id=src.company_id, serial=serial, first_seen=now)
+        db.add(d)
+    elif d.company_id != src.company_id:
+        raise PushError(409, "this FortiGate belongs to another company")    # a token of another company cannot take it over
+    for k in ("hostname", "model", "version", "build", "release"):
+        if st.get(k):
+            setattr(d, k, st[k][:250])
+    d.last_ip = ip
+    return d
+
+
+async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str, trigger: Optional[str] = None,
+                 event: Optional[str] = None) -> dict:
+    now = datetime.now(timezone.utc)
+    if kind not in KINDS:
+        raise PushError(400, "unknown kind")
+    log = FwPush(company_id=src.company_id, kind=kind, size=len(text.encode("utf-8", "replace")), ip=ip, received_at=now)
+    db.add(log)
+    src.last_push_at, src.last_ip = now, ip
+    st = parse.status(text)
+    if not st.get("serial"):        # an event log line: devid="FGT…" devname="…"
+        import re
+        m = re.search(r'\bdevid="?([A-Z0-9]{8,})"?', text)
+        if m:
+            st["serial"] = m.group(1)
+            n = re.search(r'\bdevname="?([^"\s]+)"?', text)
+            if n:
+                st["hostname"] = n.group(1)
+    dev = await _device(db, src, st, now, ip)
+    await db.flush()
+    log.device_id = dev.id if dev else None
+    result: dict = {"ok": True, "kind": kind, "serial": dev.serial if dev else None}
+    if kind in ("status", "test"):
+        log.preview = text[:PREVIEW]
+        if dev is None:
+            log.ok, log.result = False, "לא נמצא מספר סידורי («get system status») בפלט"
+            await db.commit()
+            return {**result, "ok": False, "result": log.result}
+        sec = parse.sections(text)
+        d = dev
+        d.ha, d.perf, d.vpn, d.interfaces = sec["ha"], sec["perf"], sec["vpn"], sec["interfaces"]
+        if sec["licenses"]:
+            d.licenses = sec["licenses"]
+        d.info = {k: v for k, v in sec["status"].items() if k not in ("model", "version", "build", "release", "serial", "hostname")}
+        d.raw_status = text[:200000]
+        d.last_status_at = now
+        log.result = (f"{d.model or '?'} v{d.version or '?'} · {len(sec['vpn'])} מנהרות · {len(sec['interfaces'])} ממשקים · "
+                      f"{len(sec['licenses'])} רישיונות")
+    elif kind == "config":
+        cfg = parse.config_body(text)
+        if dev is None:
+            log.ok, log.result = False, "לא נמצא מספר סידורי — הגיבוי לא נשמר"
+            await db.commit()
+            return {**result, "ok": False, "result": log.result}
+        if not cfg.strip().startswith(("#config-version", "config ")):
+            log.ok, log.result = False, f"הפלט לא נראה כמו תצורה ({len(cfg)} תווים) — הגיבוי לא נשמר"
+            log.preview = cfg[:300]
+            await db.commit()
+            return {**result, "ok": False, "result": log.result}
+        sha = hashlib.sha256(cfg.encode("utf-8", "replace")).hexdigest()
+        last = (await db.execute(select(FwConfig).where(FwConfig.device_id == dev.id).order_by(FwConfig.id.desc()).limit(1))).scalars().first()
+        dev.checks = parse.checks(cfg)
+        dev.last_config_at = now
+        if last is not None and last.sha256 == sha:
+            last.last_seen_at = now
+            log.result = "התצורה לא השתנתה (הגיבוי האחרון נשאר)"
+            result["changed"] = False
+        else:
+            db.add(FwConfig(device_id=dev.id, sha256=sha, size=len(cfg), header=parse.config_header(cfg), data_enc=encrypt(cfg),
+                            received_at=now, last_seen_at=now, trigger=(trigger or "schedule")[:20]))
+            log.result = f"גיבוי חדש נשמר ({len(cfg) // 1024} KB){' — אחרי שינוי' if trigger == 'change' else ''}"
+            result["changed"] = True
+            if last is not None and trigger == "change":
+                db.add(FwEvent(company_id=src.company_id, device_id=dev.id, kind="config_change", title="התצורה שונתה", received_at=now))
+            await db.flush()
+            old = (await db.execute(select(FwConfig.id).where(FwConfig.device_id == dev.id).order_by(FwConfig.id.desc()).offset(KEEP_CONFIGS))).scalars().all()
+            for oid in old:
+                await db.delete(await db.get(FwConfig, oid))
+    else:   # event
+        log.preview = text[:PREVIEW]
+        title = {"reboot": "הפיירוול אותחל", "ha": "החלפה בצמד HA", "license": "רישיון עומד לפוג"}.get(event or "", event or "אירוע")
+        db.add(FwEvent(company_id=src.company_id, device_id=dev.id if dev else None, kind=(event or "event")[:40], title=title,
+                       details={"log": text[:4000]}, received_at=now))
+        if dev:
+            dev.last_event_at = now
+        log.result = title
+    await db.commit()
+    return {**result, "result": log.result}

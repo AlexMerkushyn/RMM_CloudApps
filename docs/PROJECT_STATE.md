@@ -970,6 +970,14 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Права:** `wa_relay.journal`, `wa_relay.settings`. Флаг модуля `wa_relay`. Миграция `o6q8s0u2w4y6`.
 - **Тесты:** `tests/test_wa_relay.py`, `e2e/wa-relay.e2e.cjs`.
 
+### 5.22 Межсетевые экраны клиентов — FortiGate: `routers/firewall.py`, `services/firewall/` (с 2026-10-10, `docs/FIREWALL.md`)
+- **Схема:** FortiGate сам отправляет данные — Automation Stitch (по расписанию и по событиям) запускает команды чтения и передаёт их вывод через webhook на `POST /api/integrations/fortigate/push` (только исходящий HTTPS). Портал никогда не подключается к межсетевому экрану.
+- **Подключение:** блок FortiOS для каждой компании генерирует портал (`cli.py`). Токен компании хранится только как SHA-256 и передаётся первой строкой тела.
+- **Что видно:** модель, прошивка, HA, нагрузка, лицензии FortiGuard, VPN, интерфейсы, проверки безопасности конфигурации.
+- **Резервные копии конфигурации:** только при изменении, gzip + Fernet, сравнение версий. Скачивание и сравнение — по праву `firewall.backups`, с записью в аудит.
+- **Права:** `firewall.view` / `firewall.backups` / `firewall.settings` / `portfolio.firewall`. Флаг модуля `firewall`. Миграция `q8s0u2w4y6a8`.
+- **Тесты:** `tests/test_firewall.py`, `e2e/firewall.e2e.cjs`.
+
 ## 6. Frontend
 
 ### Каркас

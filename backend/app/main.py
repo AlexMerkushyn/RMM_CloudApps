@@ -7,7 +7,7 @@ from app.db.session import engine
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi import Request, Response
 
-from app.routers import companies, smtp_config, forms, tickets, employees, knowledge, auth, users, company_notes, article_attachments, domains, domain_settings, domain_recipients, domain_integrations, network_topology, infrastructure_diagram, internal_kms, feedback, mfa, tls, mail2priority, mail_templates, whatsapp, wa_relay, acronis, acronis_data, portfolio_home, m365, acronis_billing, priority_sync, ad_sync, priority_connection
+from app.routers import companies, smtp_config, forms, tickets, employees, knowledge, auth, users, company_notes, article_attachments, domains, domain_settings, domain_recipients, domain_integrations, network_topology, infrastructure_diagram, internal_kms, feedback, mfa, tls, mail2priority, mail_templates, whatsapp, wa_relay, firewall, acronis, acronis_data, portfolio_home, m365, acronis_billing, priority_sync, ad_sync, priority_connection
 from fastapi.staticfiles import StaticFiles
 import os
 
@@ -152,6 +152,7 @@ app.include_router(priority_connection.router, prefix="/api")
 app.include_router(mail_templates.router, prefix="/api")
 app.include_router(whatsapp.router, prefix="/api")
 app.include_router(wa_relay.router, prefix="/api")
+app.include_router(firewall.router, prefix="/api")
 app.include_router(acronis.router, prefix="/api")
 app.include_router(acronis_data.router, prefix="/api")
 app.include_router(network_topology.router, prefix="/api/topology", tags=["topology"])

@@ -19,7 +19,7 @@ from app.core.permissions import module_enabled
 log = logging.getLogger(__name__)
 
 # key → the switch in system_settings.module_settings (portfolio is a dict with its own «enabled»)
-MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "priority_sync", "m365", "acronis", "ad", "domain_tracking",
+MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "domain_tracking",
                "open_ticket", "internal_kms", "portfolio")
 SHARED = ("priority", "smtp")          # shared connections: no switch, used by several modules (2026-10-09)
 PORTFOLIO_SUBMODULES = ("employees", "kb", "network_map", "diagram")
@@ -191,6 +191,19 @@ async def _wa_relay(db: AsyncSession) -> dict:
     return _out("ok", "מעביר תמונות והודעות בין לקוחות לטכנאים", metrics, **upd)
 
 
+async def _firewall(db: AsyncSession) -> dict:
+    from app.models.firewall import FwDevice, FwSource
+    devs = (await db.execute(select(FwDevice))).scalars().all()
+    tokens = await _count(db, select(func.count()).select_from(FwSource).where(FwSource.token_hash.isnot(None)))
+    online = [d for d in devs if (d.last_status_at or d.last_config_at) and _aware(d.last_status_at or d.last_config_at) > _now() - timedelta(hours=26)]
+    metrics = [{"label": "פיירוולים", "value": len(devs)}, {"label": "מדווחים", "value": len(online)}, {"label": "חברות מחוברות", "value": tokens}]
+    if not tokens:
+        return _out("setup", "עוד לא חובר אף FortiGate", metrics, configured=False, next_step="בחברה: «פיירוול» ← יצירת הגדרות FortiOS")
+    if len(online) < len(devs):
+        return _out("warn", f"{len(devs) - len(online)} פיירוולים לא דיווחו יותר מיממה", metrics)
+    return _out("ok", "הפיירוולים מדווחים", metrics)
+
+
 async def _priority_sync(db: AsyncSession) -> dict:
     from app.models.priority_sync import PrioritySyncCompany, PrioritySyncDeletion, PrioritySyncSettings
     row = (await db.execute(select(PrioritySyncSettings).limit(1))).scalars().first()
@@ -331,7 +344,7 @@ async def _portfolio(db: AsyncSession) -> dict:
 
 COMPUTE: dict[str, Callable] = {
     "priority": _priority, "smtp": _smtp,
-    "mail2priority": _mail2priority, "whatsapp": _whatsapp, "wa_relay": _wa_relay, "priority_sync": _priority_sync, "m365": _m365, "acronis": _acronis,
+    "mail2priority": _mail2priority, "whatsapp": _whatsapp, "wa_relay": _wa_relay, "firewall": _firewall, "priority_sync": _priority_sync, "m365": _m365, "acronis": _acronis,
     "ad": _ad, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
 }
 

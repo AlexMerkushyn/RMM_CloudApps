@@ -1,0 +1,98 @@
+"""
+Firewalls of the customers — FortiGate (docs/FIREWALL.md, services/firewall/). The FortiGate itself pushes: an
+Automation Stitch (scheduled / on events) runs read-only CLI commands and sends their output by a webhook (outbound HTTPS)
+to POST /api/integrations/fortigate/push. The portal never connects to a firewall and keeps no password of it.
+
+fw_sources    one per company: the push token (only its SHA-256), the last push
+fw_devices    one FortiGate (by serial number): model, firmware, HA, licences, VPN, interfaces, checks — from its last status
+fw_configs    configuration backups: a row only when the configuration changed (SHA-256), gzip + Fernet encrypted
+fw_events     events the FortiGate sent (reboot, HA failover, licence, configuration change…)
+fw_pushes     every push (kind, size, result, a short preview) — what really arrived (the setup check)
+"""
+import uuid
+
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, LargeBinary, String, Text, func
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+
+from app.models.base import Base
+
+
+class FwSource(Base):
+    __tablename__ = "fw_sources"
+
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), primary_key=True)
+    enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    token_hash = Column(String(64), nullable=True, unique=True, index=True)
+    token_hint = Column(String(16), nullable=True)
+    token_created_at = Column(DateTime(timezone=True), nullable=True)
+    token_created_by = Column(String(255), nullable=True)
+    options = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    last_push_at = Column(DateTime(timezone=True), nullable=True)
+    last_ip = Column(String(64), nullable=True)
+
+
+class FwDevice(Base):
+    __tablename__ = "fw_devices"
+
+    id = Column(Integer, primary_key=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    serial = Column(String(64), nullable=False, unique=True)
+    hostname = Column(String(255), nullable=True)
+    model = Column(String(120), nullable=True)
+    version = Column(String(40), nullable=True)          # 7.2.8
+    build = Column(String(20), nullable=True)
+    release = Column(String(40), nullable=True)          # GA.M / GA.F / Feature …
+    ha = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    perf = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    licenses = Column(JSONB, nullable=False, default=list, server_default="[]")
+    vpn = Column(JSONB, nullable=False, default=list, server_default="[]")
+    interfaces = Column(JSONB, nullable=False, default=list, server_default="[]")
+    checks = Column(JSONB, nullable=False, default=list, server_default="[]")     # security checks of the configuration
+    info = Column(JSONB, nullable=False, default=dict, server_default="{}")       # the rest of «get system status»
+    raw_status = Column(Text, nullable=True)
+    first_seen = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_status_at = Column(DateTime(timezone=True), nullable=True)
+    last_config_at = Column(DateTime(timezone=True), nullable=True)
+    last_event_at = Column(DateTime(timezone=True), nullable=True)
+    last_ip = Column(String(64), nullable=True)
+
+
+class FwConfig(Base):
+    __tablename__ = "fw_configs"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    device_id = Column(Integer, ForeignKey("fw_devices.id", ondelete="CASCADE"), nullable=False, index=True)
+    sha256 = Column(String(64), nullable=False)
+    size = Column(Integer, nullable=False)
+    header = Column(String(255), nullable=True)         # #config-version=…
+    data_enc = Column(LargeBinary, nullable=False)      # Fernet(gzip(configuration))
+    received_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
+    last_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)   # the same configuration sent again
+    trigger = Column(String(20), nullable=True)         # schedule | change | manual
+
+
+class FwEvent(Base):
+    __tablename__ = "fw_events"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id = Column(Integer, ForeignKey("fw_devices.id", ondelete="SET NULL"), nullable=True, index=True)
+    kind = Column(String(40), nullable=False)
+    title = Column(Text, nullable=True)
+    details = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    received_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
+
+
+class FwPush(Base):
+    __tablename__ = "fw_pushes"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=True, index=True)
+    device_id = Column(Integer, ForeignKey("fw_devices.id", ondelete="SET NULL"), nullable=True)
+    kind = Column(String(20), nullable=False)
+    size = Column(Integer, nullable=False, default=0)
+    ip = Column(String(64), nullable=True)
+    ok = Column(Boolean, nullable=False, default=True)
+    result = Column(Text, nullable=True)
+    preview = Column(Text, nullable=True)               # status / event: the beginning of the text; config: never (secrets)
+    received_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)

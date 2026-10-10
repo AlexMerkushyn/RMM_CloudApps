@@ -1,0 +1,308 @@
+"""
+Firewalls of the customers — FortiGate (docs/FIREWALL.md). The FortiGate pushes by itself (Automation Stitch → webhook);
+the portal never connects to a firewall and keeps no password of it.
+
+POST /integrations/fortigate/push?kind=status|config|event|test   PUBLIC: the company token (first line of the body)
+GET  /firewall/overview                         every FortiGate, with its company                    firewall.view
+GET  /firewall/companies                        every company: token set, last push, devices         firewall.view
+GET  /firewall/company/{id}                     one company: state, devices, events                  firewall.view | portfolio.firewall
+GET  /firewall/company/{id}/cli                 the FortiOS block (token placeholder)               firewall.view | portfolio.firewall
+POST /firewall/company/{id}/token               a new token + the block with it (shown once)        firewall.settings | portfolio.firewall write
+DELETE /firewall/company/{id}/token             pushes refused                                       idem
+GET  /firewall/devices/{id}                     one FortiGate: everything it sent                    firewall.view | portfolio.firewall
+DELETE /firewall/devices/{id}                   forget it (its backups too)                          firewall.settings
+GET  /firewall/devices/{id}/configs             the backups (no content)                             firewall.view | portfolio.firewall
+GET  /firewall/configs/{id}/download            one backup (audited)                                 firewall.backups
+GET  /firewall/configs/diff?a=&b=               what changed between two backups (audited)           firewall.backups
+GET  /firewall/pushes?company=                  what arrived (the setup check)                       firewall.view | portfolio.firewall
+"""
+import difflib
+import random
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.session import get_db
+from app.dependencies import check_any_permission, check_permission, client_ip
+from app.models.company import Company
+from app.models.firewall import FwConfig, FwDevice, FwEvent, FwPush, FwSource
+from app.models.user import User
+from app.services.firewall import cli, push as fw
+from app.utils.audit_logger import log_audit_event
+
+router = APIRouter(tags=["firewall"])
+view = check_permission("firewall.view", "read")
+view_any = check_any_permission(["firewall.view", "portfolio.firewall"], "read")
+manage = check_any_permission(["firewall.settings", "portfolio.firewall"], "write")
+settings_w = check_permission("firewall.settings", "write")
+backups = check_permission("firewall.backups", "read")
+MAX_BODY = 20 * 1024 * 1024
+ONLINE_HOURS = 26          # a daily status → «מחובר» while the last one is younger than that
+
+
+def _iso(v):
+    return v.isoformat() if v else None
+
+
+# ---------- the push (public) ----------
+
+@router.post("/integrations/fortigate/push")
+async def fortigate_push(request: Request, kind: str = "status", trigger: Optional[str] = None, event: Optional[str] = None,
+                         db: AsyncSession = Depends(get_db)):
+    """A FortiGate webhook. The token: the first body line «cloudapps-token: …» (or Authorization: Bearer). Never says which check failed."""
+    if int(request.headers.get("content-length") or 0) > MAX_BODY:
+        return JSONResponse({"detail": "too large"}, status_code=413)
+    raw = await request.body()
+    if len(raw) > MAX_BODY:
+        return JSONResponse({"detail": "too large"}, status_code=413)
+    text = raw.decode("utf-8-sig", "replace").replace("\r\n", "\n")
+    token, body = fw.parse.split_token(text)
+    auth = request.headers.get("authorization") or ""
+    if not token and auth.lower().startswith("bearer "):
+        token = auth[7:].strip()
+    try:
+        src = await fw.source_for(db, token)
+    except fw.PushError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    from app.core.permissions import module_enabled
+    from app.dependencies import get_module_settings
+    if not module_enabled(await get_module_settings(db), "firewall"):
+        return JSONResponse({"detail": "invalid token"}, status_code=401)
+    try:                                    # at most 60 pushes a minute per company (a loop / a leaked token cannot flood)
+        import redis
+        from app.core.config import settings
+        r = redis.from_url(settings.REDIS_URL, socket_timeout=2)
+        key = f"fw:push:{src.company_id}:{datetime.now(timezone.utc).strftime('%H%M')}"
+        n = r.incr(key)
+        r.expire(key, 70)
+        if n > 60:
+            return JSONResponse({"detail": "too many pushes"}, status_code=429)
+    except Exception:
+        pass
+    ip = client_ip(request)
+    try:
+        res = await fw.handle(db, src, kind, body, ip, trigger=trigger, event=event)
+    except fw.PushError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    if kind == "config" and res.get("changed"):
+        await log_audit_event(user_id=None, user_name="FortiGate push", action="FW_CONFIG_BACKUP", module="firewall",
+                              target_id=str(src.company_id), ip_address=ip, details={"serial": res.get("serial"), "trigger": trigger})
+    return res
+
+
+# ---------- screens ----------
+
+def _online(d: FwDevice) -> bool:
+    t = d.last_status_at or d.last_config_at
+    return bool(t and t > datetime.now(timezone.utc) - timedelta(hours=ONLINE_HOURS))
+
+
+def _lic_soon(d: FwDevice) -> Optional[str]:
+    dates = sorted(l.get("expires") for l in d.licenses or [] if l.get("expires"))
+    return dates[0] if dates else None
+
+
+def _device_out(d: FwDevice, company: Optional[str] = None, full: bool = False) -> dict:
+    out = {"id": d.id, "company_id": str(d.company_id), "company": company, "serial": d.serial, "hostname": d.hostname, "model": d.model,
+           "version": d.version, "build": d.build, "release": d.release, "online": _online(d), "ha": d.ha or {}, "perf": d.perf or {},
+           "vpn_total": len(d.vpn or []), "vpn_down": len([v for v in d.vpn or [] if v.get("status") != "up"]),
+           "checks_high": len([c for c in d.checks or [] if c.get("severity") == "high"]), "checks": len(d.checks or []),
+           "license_next": _lic_soon(d), "first_seen": _iso(d.first_seen), "last_status_at": _iso(d.last_status_at),
+           "last_config_at": _iso(d.last_config_at), "last_event_at": _iso(d.last_event_at), "last_ip": d.last_ip}
+    if full:
+        out.update({"licenses": d.licenses or [], "vpn": d.vpn or [], "interfaces": d.interfaces or [], "checks_list": d.checks or [],
+                    "info": d.info or {}, "raw_status": d.raw_status})
+    return out
+
+
+async def _company(db: AsyncSession, cid: UUID) -> Company:
+    c = await db.get(Company, cid)
+    if not c:
+        raise HTTPException(status_code=404, detail="החברה לא נמצאה")
+    return c
+
+
+async def _base_url(db: AsyncSession, request: Request) -> str:
+    from app.models.system_settings import SystemSettings
+    s = (await db.execute(select(SystemSettings).limit(1))).scalars().first()
+    return ((s.portal_url if s else "") or request.headers.get("origin") or str(request.base_url)).strip().rstrip("/")
+
+
+@router.get("/firewall/overview")
+async def overview(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    names = {c.id: c.name for c in (await db.execute(select(Company))).scalars()}
+    devs = (await db.execute(select(FwDevice).order_by(FwDevice.hostname))).scalars().all()
+    rows = [_device_out(d, names.get(d.company_id)) for d in devs]
+    since = datetime.now(timezone.utc) - timedelta(days=7)
+    events = (await db.execute(select(FwEvent).where(FwEvent.received_at >= since).order_by(desc(FwEvent.id)).limit(100))).scalars().all()
+    return {"devices": rows, "totals": {"devices": len(rows), "online": len([r for r in rows if r["online"]]),
+                                        "companies": len({r["company_id"] for r in rows}), "vpn_down": sum(r["vpn_down"] for r in rows),
+                                        "checks_high": sum(r["checks_high"] for r in rows)},
+            "events": [{"id": e.id, "company": names.get(e.company_id), "company_id": str(e.company_id), "device_id": e.device_id, "kind": e.kind,
+                        "title": e.title, "received_at": _iso(e.received_at)} for e in events]}
+
+
+@router.get("/firewall/companies")
+async def companies(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    srcs = {s.company_id: s for s in (await db.execute(select(FwSource))).scalars()}
+    counts = dict((await db.execute(select(FwDevice.company_id, func.count()).group_by(FwDevice.company_id))).all())
+    out = []
+    for c in (await db.execute(select(Company).where(Company.is_active.isnot(False)).order_by(Company.name))).scalars():
+        s = srcs.get(c.id)
+        out.append({"company_id": str(c.id), "company": c.name, "token_set": bool(s and s.token_hash), "last_push_at": _iso(s.last_push_at) if s else None,
+                    "devices": counts.get(c.id, 0)})
+    return out
+
+
+@router.get("/firewall/company/{cid}")
+async def company(cid: UUID, request: Request, db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
+    c = await _company(db, cid)
+    s = await db.get(FwSource, cid)
+    devs = (await db.execute(select(FwDevice).where(FwDevice.company_id == cid).order_by(FwDevice.hostname))).scalars().all()
+    events = (await db.execute(select(FwEvent).where(FwEvent.company_id == cid).order_by(desc(FwEvent.id)).limit(50))).scalars().all()
+    return {"company_id": str(c.id), "company": c.name, "base_url": await _base_url(db, request),
+            "source": {"token_set": bool(s and s.token_hash), "token_hint": s.token_hint if s else None, "token_created_at": _iso(s.token_created_at) if s else None,
+                       "token_created_by": s.token_created_by if s else None, "last_push_at": _iso(s.last_push_at) if s else None,
+                       "last_ip": s.last_ip if s else None, "options": (s.options if s else {}) or {}},
+            "devices": [_device_out(d, c.name) for d in devs],
+            "events": [{"id": e.id, "device_id": e.device_id, "kind": e.kind, "title": e.title, "details": e.details, "received_at": _iso(e.received_at)} for e in events]}
+
+
+class CliIn(BaseModel):
+    syntax: str = Field("7.2", pattern="^(7.0|7.2)$")
+    hour: Optional[int] = Field(None, ge=0, le=23)
+    events: bool = True
+
+
+@router.get("/firewall/company/{cid}/cli")
+async def company_cli(cid: UUID, request: Request, syntax: str = Query("7.2", pattern="^(7.0|7.2)$"), events: bool = True,
+                      db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
+    await _company(db, cid)
+    s = await db.get(FwSource, cid)
+    o = (s.options if s else {}) or {}
+    base = await _base_url(db, request)
+    return {"cli": cli.render(base, "<TOKEN>", o.get("hour", 2), o.get("minute", 17), syntax, events), "test": cli.test_commands(),
+            "removal": cli.removal(events), "base_url": base}
+
+
+@router.post("/firewall/company/{cid}/token")
+async def new_token(cid: UUID, body: CliIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(manage)):
+    """A new token (the previous one stops at once) and the FortiOS block with it — shown once."""
+    c = await _company(db, cid)
+    s = await db.get(FwSource, cid)
+    if s is None:
+        s = FwSource(company_id=cid, enabled=True, options={})
+        db.add(s)
+    token = "fgt_" + secrets.token_urlsafe(32)
+    s.token_hash, s.token_hint = fw.token_hash(token), token[:8]
+    s.token_created_at, s.token_created_by, s.enabled = datetime.now(timezone.utc), user.username, True
+    o = dict(s.options or {})
+    o.setdefault("minute", random.randint(5, 55))           # not every customer at the same minute
+    if body.hour is not None:
+        o["hour"] = body.hour
+    o.setdefault("hour", 2)
+    o["syntax"], o["events"] = body.syntax, body.events
+    s.options = o
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="FW_TOKEN", module="firewall", target_id=str(cid),
+                          ip_address=client_ip(request), details={"company": c.name, "hint": s.token_hint})
+    base = await _base_url(db, request)
+    return {"token": token, "cli": cli.render(base, token, o["hour"], o["minute"], body.syntax, body.events), "test": cli.test_commands(),
+            "removal": cli.removal(body.events), "base_url": base}
+
+
+@router.delete("/firewall/company/{cid}/token")
+async def drop_token(cid: UUID, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(manage)):
+    s = await db.get(FwSource, cid)
+    if s:
+        s.token_hash, s.token_hint = None, None
+        await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="FW_TOKEN_REVOKE", module="firewall", target_id=str(cid),
+                          ip_address=client_ip(request), details={})
+    return {"ok": True}
+
+
+async def _dev(db: AsyncSession, did: int) -> FwDevice:
+    d = await db.get(FwDevice, did)
+    if not d:
+        raise HTTPException(status_code=404, detail="הפיירוול לא נמצא")
+    return d
+
+
+@router.get("/firewall/devices/{did}")
+async def device(did: int, db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
+    d = await _dev(db, did)
+    c = await db.get(Company, d.company_id)
+    return _device_out(d, c.name if c else None, full=True)
+
+
+@router.delete("/firewall/devices/{did}")
+async def device_delete(did: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_w)):
+    d = await _dev(db, did)
+    await log_audit_event(user_id=user.id, user_name=user.username, action="FW_DEVICE_DELETE", module="firewall", target_id=str(d.company_id),
+                          ip_address=client_ip(request), details={"serial": d.serial, "hostname": d.hostname})
+    await db.delete(d)
+    await db.commit()
+    return {"ok": True}
+
+
+@router.get("/firewall/devices/{did}/configs")
+async def device_configs(did: int, db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
+    await _dev(db, did)
+    rows = (await db.execute(select(FwConfig.id, FwConfig.sha256, FwConfig.size, FwConfig.header, FwConfig.received_at, FwConfig.last_seen_at,
+                                    FwConfig.trigger).where(FwConfig.device_id == did).order_by(desc(FwConfig.id)))).all()
+    return [{"id": r[0], "sha256": r[1], "size": r[2], "header": r[3], "received_at": _iso(r[4]), "last_seen_at": _iso(r[5]), "trigger": r[6]} for r in rows]
+
+
+async def _config(db: AsyncSession, cfg_id: int) -> FwConfig:
+    c = await db.get(FwConfig, cfg_id)
+    if not c:
+        raise HTTPException(status_code=404, detail="הגיבוי לא נמצא")
+    return c
+
+
+@router.get("/firewall/configs/{cfg_id}/download")
+async def config_download(cfg_id: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(backups)):
+    c = await _config(db, cfg_id)
+    d = await db.get(FwDevice, c.device_id)
+    await log_audit_event(user_id=user.id, user_name=user.username, action="FW_CONFIG_DOWNLOAD", module="firewall", target_id=str(d.company_id),
+                          ip_address=client_ip(request), details={"serial": d.serial, "config": c.id})
+    name = f"{(d.hostname or d.serial)}_{c.received_at.strftime('%Y%m%d-%H%M')}.conf".replace(" ", "_")
+    return Response(content=fw.decrypt(c.data_enc).encode(), media_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+
+@router.get("/firewall/configs/diff")
+async def config_diff(a: int, b: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(backups)):
+    ca, cb = await _config(db, a), await _config(db, b)
+    if ca.device_id != cb.device_id:
+        raise HTTPException(status_code=422, detail="שני הגיבויים צריכים להיות של אותו פיירוול")
+    old, new = (ca, cb) if ca.id < cb.id else (cb, ca)
+    lines = list(difflib.unified_diff(fw.decrypt(old.data_enc).splitlines(), fw.decrypt(new.data_enc).splitlines(),
+                                      fromfile=old.received_at.isoformat(), tofile=new.received_at.isoformat(), n=3, lineterm=""))
+    d = await db.get(FwDevice, ca.device_id)
+    await log_audit_event(user_id=user.id, user_name=user.username, action="FW_CONFIG_DIFF", module="firewall", target_id=str(d.company_id),
+                          ip_address=client_ip(request), details={"serial": d.serial, "a": old.id, "b": new.id})
+    return {"from": _iso(old.received_at), "to": _iso(new.received_at), "diff": "\n".join(lines[:20000]),
+            "added": len([x for x in lines if x.startswith("+") and not x.startswith("+++")]),
+            "removed": len([x for x in lines if x.startswith("-") and not x.startswith("---")])}
+
+
+@router.get("/firewall/pushes")
+async def pushes(company: Optional[UUID] = None, limit: int = Query(100, ge=1, le=1000), db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
+    from app.dependencies import user_can
+    if not company and not user_can(user, "firewall.view", "read"):
+        raise HTTPException(status_code=403, detail="אין הרשאה")
+    stmt = select(FwPush)
+    if company:
+        stmt = stmt.where(FwPush.company_id == company)
+    rows = (await db.execute(stmt.order_by(desc(FwPush.id)).limit(limit))).scalars().all()
+    return [{"id": p.id, "company_id": str(p.company_id) if p.company_id else None, "device_id": p.device_id, "kind": p.kind, "size": p.size,
+             "ip": p.ip, "ok": p.ok, "result": p.result, "preview": p.preview, "received_at": _iso(p.received_at)} for p in rows]

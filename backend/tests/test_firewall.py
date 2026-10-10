@@ -1,0 +1,258 @@
+"""
+Firewalls — FortiGate push (services/firewall/*, routers/firewall.py, docs/FIREWALL.md): parsing of the CLI output, the
+generated FortiOS block, the push (status, configuration backups — encrypted, only when changed — events), the screens and
+permissions. Companies / users fwtest*; the FortiGate serials FGTTEST*.
+"""
+import pytest
+from sqlalchemy import delete, select, text
+
+from app.core import security
+from app.core.permissions import normalize_permissions
+from app.db.session import AsyncSessionLocal
+from app.models.company import Company
+from app.models.firewall import FwConfig, FwDevice, FwEvent
+from app.models.user import User
+from app.models.user_group import UserGroup
+from app.services.firewall import cli, parse
+from app.services.firewall.push import decrypt
+
+PREFIX = "fwtest"
+STATUS = """FGT60F # get system status
+Version: FortiGate-60F v7.2.8,build1639,240313 (GA.M)
+First GA patch build date: 220331
+Security Level: 1
+Firmware Signature: certified
+Virus-DB: 92.03001(2024-10-10 03:24)
+IPS-DB: 28.00893(2024-10-09 01:30)
+Serial-Number: FGTTEST0000001
+BIOS version: 05000029
+Hostname: FGT-Office
+Operation Mode: NAT
+Current HA mode: standalone
+Last reboot reason: warm reboot
+
+FGT60F # get system performance status
+CPU states: 3% user 1% system 0% nice 96% idle 0% iowait 0% irq 0% softirq
+Memory: 1983444k total, 1024484k used (51.6%), 795664k free (40.1%), 163296k freeable (8.3%)
+Average network usage: 26 / 6 kbps in 1 minute, 25 / 6 kbps in 10 minutes
+Average sessions: 107 sessions in 1 minute, 120 sessions in 10 minutes
+Uptime: 23 days,  2 hours,  31 minutes
+
+FGT60F # get vpn ipsec tunnel summary
+'HQ-VPN' 82.80.1.1:0  selectors(total,up): 2/2  rx(pkt,err): 12345/0  tx(pkt,err): 23456/0
+'Branch' 31.168.2.2:0  selectors(total,up): 1/0  rx(pkt,err): 0/0  tx(pkt,err): 4/0
+
+FGT60F # get system interface physical
+== [onboard]
+        ==[wan1]
+                mode: dhcp
+                ip: 82.81.10.20 255.255.255.0
+                status: up
+                speed: 1000Mbps (Duplex: full)
+        ==[internal1]
+                mode: static
+                ip: 0.0.0.0 0.0.0.0
+                status: down
+                speed: n/a
+
+FGT60F # diagnose autoupdate versions
+AV Engine
+---------
+Version: 7.00025 signed
+Contract Expiry Date: Thu Jan 15 2026
+Last Updated using manual update on Mon Sep 30 07:19:00 2024
+
+IPS Attack Engine
+---------
+Version: 7.00534 signed
+Contract Expiry Date: Thu Jan 15 2026
+
+Industrial Attack Definitions
+---------
+Version: 6.00741 signed
+Contract Expiry Date: Mon Mar 02 2026
+"""
+CONFIG = """FGT60F # get system status
+Serial-Number: FGTTEST0000001
+Hostname: FGT-Office
+
+FGT60F # show
+#config-version=FGT60F-7.2.8-FW-build1639-240313:opmode=0:vdom=0:user=admin
+#conf_file_ver=1234
+config system global
+    set hostname "FGT-Office"
+end
+config system interface
+    edit "wan1"
+        set role wan
+        set allowaccess ping https ssh http
+    next
+    edit "internal"
+        set allowaccess ping https ssh
+    next
+end
+config system admin
+    edit "admin"
+        set accprofile "super_admin"
+    next
+end
+config firewall policy
+    edit 1
+        set name "temp"
+        set srcintf "internal"
+        set dstintf "wan1"
+        set action accept
+        set srcaddr "all"
+        set dstaddr "all"
+        set service "ALL"
+    next
+end
+config firewall vip
+    edit "RDP"
+        set mappedip "192.168.1.10"
+        set mappedport 3389
+    next
+end
+"""
+
+
+def test_parse_status_and_config():
+    st = parse.status(STATUS)
+    assert st["model"] == "FortiGate 60F" and st["version"] == "7.2.8" and st["build"] == "1639" and st["release"] == "GA.M"
+    assert st["serial"] == "FGTTEST0000001" and st["hostname"] == "FGT-Office" and st["ha_mode"] == "standalone"
+    p = parse.perf(STATUS)
+    assert p["cpu"] == 4 and p["mem_pct"] == 51.6 and p["sessions"] == 107 and p["uptime_days"] == 23
+    v = parse.vpn(STATUS)
+    assert [(t["name"], t["status"]) for t in v] == [("HQ-VPN", "up"), ("Branch", "down")]
+    i = parse.interfaces(STATUS)
+    assert i[0] == {"name": "wan1", "mode": "dhcp", "ip": "82.81.10.20", "status": "up", "speed": "1000Mbps (Duplex: full)"} and i[1]["ip"] is None
+    lic = parse.licenses(STATUS)
+    assert {(l["name"], l["expires"]) for l in lic} == {("AV Engine", "2026-01-15"), ("IPS Attack Engine", "2026-01-15"), ("Industrial Attack Definitions", "2026-03-02")}
+    cfg = parse.config_body(CONFIG)
+    assert cfg.startswith("#config-version=") and parse.config_header(cfg).startswith("FGT60F-7.2.8")
+    keys = {c["key"] for c in parse.checks(cfg)}
+    assert {"wan_admin:wan1", "cleartext:wan1", "admin_trust:admin", "admin_2fa:admin", "admin_default", "any_any:1", "vips", "admin_port"} <= keys
+    assert "wan_admin:internal" not in keys
+    assert parse.split_token("cloudapps-token: abc123\nhello\nworld") == ("abc123", "hello\nworld")
+    assert parse.split_token("hello") == (None, "hello")
+
+
+def test_cli_block():
+    block = cli.render("https://portal.example.com:4444", "fgt_TOKEN", 3, 17, "7.2")
+    assert 'set uri "portal.example.com/api/integrations/fortigate/push?kind=status"' in block and "set port 4444" in block
+    assert 'set http-body "cloudapps-token: fgt_TOKEN\n%%results.cloudapps-status%%"' in block
+    assert "config actions" in block and "set trigger-hour 3" in block and "set event-type config-change" in block
+    assert "Authorization" not in block and "token=" not in block                    # never in a header / URL
+    for cmd in ("execute", "delete", "purge", "set admin"):                           # read-only commands only
+        assert all(cmd not in line for line in block.splitlines() if line.strip().startswith(("get", "show", "diagnose")) or "script" in line)
+    old = cli.render("https://portal.example.com", "x" * 30, syntax="7.0")
+    assert 'set action "cloudapps-status" "cloudapps-status-send" "cloudapps-config" "cloudapps-config-send"' in old and "set port 443" in old
+    rm = cli.removal()
+    assert 'delete "cloudapps-daily"' in rm and 'delete "cloudapps-event-send"' in rm
+
+
+@pytest.fixture(scope="module")
+def ctx(app_client):
+    async def cleanup():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(FwDevice).where(FwDevice.serial.like("FGTTEST%")))
+            await db.execute(delete(Company).where(Company.name.like(PREFIX + "%")))
+            await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(PREFIX + "%")))
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": PREFIX + "%"})
+            await db.commit()
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            c1, c2 = Company(name=PREFIX + " אחת", slug=PREFIX + "-1"), Company(name=PREFIX + " שתיים", slug=PREFIX + "-2")
+            db.add_all([c1, c2])
+            tokens = {}
+            for n, perms in {"admin": {"firewall.view": "read", "firewall.settings": "write", "firewall.backups": "read"},
+                             "viewer": {"firewall.view": "read"}, "tab": {"portfolio.firewall": "write"}, "none": {"tickets.submit": "write"}}.items():
+                g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
+                db.add(g)
+                await db.flush()
+                u = User(username=f"{PREFIX}_{n}", email=f"{PREFIX}_{n}@example.com", hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+                db.add(u)
+                await db.flush()
+                tokens[n] = {"Authorization": f"Bearer {security.create_user_token(u)}"}
+            await db.commit()
+            return tokens, str(c1.id), str(c2.id)
+    try:
+        app_client.portal.call(cleanup)
+        tokens, c1, c2 = app_client.portal.call(setup)
+    except Exception as exc:  # pragma: no cover
+        pytest.skip(f"database not available: {exc}")
+    yield app_client, tokens, c1, c2
+    app_client.portal.call(cleanup)
+
+
+def _push(client, token, kind, body, **q):
+    return client.post("/api/integrations/fortigate/push", params={"kind": kind, **q}, content=f"cloudapps-token: {token}\n{body}".encode())
+
+
+def test_push_flow_backups_and_permissions(ctx):
+    client, h, c1, c2 = ctx
+    assert client.post(f"/api/firewall/company/{c1}/token", headers=h["viewer"], json={}).status_code == 403
+    r = client.post(f"/api/firewall/company/{c1}/token", headers=h["tab"], json={"syntax": "7.2", "hour": 4})
+    assert r.status_code == 200
+    tok = r.json()["token"]
+    assert tok in r.json()["cli"] and "set trigger-hour 4" in r.json()["cli"]
+    assert client.get(f"/api/firewall/company/{c1}/cli", headers=h["viewer"]).json()["cli"].count("<TOKEN>") >= 3   # never the token again
+    # bad tokens / no token
+    assert _push(client, "x" * 40, "status", STATUS).status_code == 401
+    assert client.post("/api/integrations/fortigate/push", params={"kind": "status"}, content=STATUS.encode()).status_code == 401
+    # status → the device
+    r = _push(client, tok, "status", STATUS)
+    assert r.status_code == 200 and r.json()["serial"] == "FGTTEST0000001"
+    comp = client.get(f"/api/firewall/company/{c1}", headers=h["tab"]).json()
+    dev = comp["devices"][0]
+    assert dev["model"] == "FortiGate 60F" and dev["version"] == "7.2.8" and dev["online"] and dev["vpn_down"] == 1 and dev["license_next"] == "2026-01-15"
+    full = client.get(f"/api/firewall/devices/{dev['id']}", headers=h["viewer"]).json()
+    assert len(full["licenses"]) == 3 and full["perf"]["sessions"] == 107 and full["interfaces"][0]["name"] == "wan1"
+    # configuration: stored encrypted, once per content; a change → a new version + an event
+    assert _push(client, tok, "config", CONFIG, trigger="schedule").json()["changed"] is True
+    assert _push(client, tok, "config", CONFIG, trigger="schedule").json()["changed"] is False
+    changed = CONFIG.replace('set name "temp"', 'set name "temp2"')
+    assert _push(client, tok, "config", changed, trigger="change").json()["changed"] is True
+    assert _push(client, tok, "config", "FGT60F # get system status\nSerial-Number: FGTTEST0000001\nCommand fail.").json()["ok"] is False
+
+    async def stored():
+        async with AsyncSessionLocal() as db:
+            rows = (await db.execute(select(FwConfig).join(FwDevice).where(FwDevice.serial == "FGTTEST0000001").order_by(FwConfig.id))).scalars().all()
+            ev = (await db.execute(select(FwEvent).where(FwEvent.kind == "config_change"))).scalars().all()
+            return [(r.id, bytes(r.data_enc)) for r in rows], len(ev)
+    rows, nev = client.portal.call(stored)
+    assert len(rows) == 2 and nev >= 1 and b"set hostname" not in rows[0][1] and "set hostname" in decrypt(rows[0][1])
+    cfgs = client.get(f"/api/firewall/devices/{dev['id']}/configs", headers=h["tab"]).json()
+    assert len(cfgs) == 2 and "data_enc" not in cfgs[0] and cfgs[0]["trigger"] == "change"
+    full = client.get(f"/api/firewall/devices/{dev['id']}", headers=h["viewer"]).json()
+    assert any(c["key"] == "wan_admin:wan1" and c["severity"] == "high" for c in full["checks_list"])
+    # backups: download / diff only with firewall.backups (and audited)
+    assert client.get(f"/api/firewall/configs/{cfgs[0]['id']}/download", headers=h["tab"]).status_code == 403
+    assert client.get(f"/api/firewall/configs/{cfgs[0]['id']}/download", headers=h["viewer"]).status_code == 403
+    dl = client.get(f"/api/firewall/configs/{cfgs[0]['id']}/download", headers=h["admin"])
+    assert dl.status_code == 200 and b'set name "temp2"' in dl.content and "attachment" in dl.headers["content-disposition"]
+    d = client.get("/api/firewall/configs/diff", headers=h["admin"], params={"a": cfgs[1]["id"], "b": cfgs[0]["id"]}).json()
+    assert d["added"] == 1 and d["removed"] == 1 and '+        set name "temp2"' in d["diff"]
+    # the push log: status has a preview, a configuration never (secrets)
+    log = client.get("/api/firewall/pushes", headers=h["tab"], params={"company": c1}).json()
+    assert {p["kind"] for p in log} >= {"status", "config"} and all(p["preview"] is None for p in log if p["kind"] == "config" and p["ok"])
+    assert client.get("/api/firewall/pushes", headers=h["tab"]).status_code == 403          # all companies: firewall.view only
+    # an event (log line with devid)
+    r = _push(client, tok, "event", 'date=2026-10-10 time=10:00:00 devname="FGT-Office" devid="FGTTEST0000001" logid="0100032001" msg="FortiGate rebooted"', event="reboot")
+    assert r.json()["serial"] == "FGTTEST0000001"
+    assert client.get(f"/api/firewall/company/{c1}", headers=h["viewer"]).json()["events"][0]["kind"] in ("reboot", "config_change")
+    # another company's token cannot take this FortiGate
+    tok2 = client.post(f"/api/firewall/company/{c2}/token", headers=h["admin"], json={}).json()["token"]
+    assert _push(client, tok2, "status", STATUS).status_code == 409
+    # overview / permissions
+    ov = client.get("/api/firewall/overview", headers=h["viewer"]).json()
+    assert any(x["serial"] == "FGTTEST0000001" for x in ov["devices"])
+    assert client.get("/api/firewall/overview", headers=h["tab"]).status_code == 403
+    assert client.get(f"/api/firewall/company/{c1}", headers=h["none"]).status_code == 403
+    # a revoked token stops the pushes
+    assert client.delete(f"/api/firewall/company/{c1}/token", headers=h["tab"]).status_code == 200
+    assert _push(client, tok, "status", STATUS).status_code == 401
+    assert client.delete(f"/api/firewall/devices/{dev['id']}", headers=h["tab"]).status_code == 403
+    assert client.delete(f"/api/firewall/devices/{dev['id']}", headers=h["admin"]).status_code == 200

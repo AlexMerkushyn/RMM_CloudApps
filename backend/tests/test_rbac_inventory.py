@@ -23,6 +23,8 @@ PUBLIC = {("POST", "/api/auth/token"), ("GET", "/"),
           ("GET", "/api/whatsapp/webhook/{token}"), ("POST", "/api/whatsapp/webhook/{token}"),
           # «בוט טכנאים» webhook (Meta): random token in the path + X-Hub-Signature-256, routers/wa_relay.py
           ("GET", "/api/wa-relay/webhook/{token}"), ("POST", "/api/wa-relay/webhook/{token}"),
+          # FortiGate push: the company token in the first line of the body (SHA-256 in fw_sources), routers/firewall.py
+          ("POST", "/api/integrations/fortigate/push"),
           # Active Directory push of a company's script: only its token (Bearer, SHA-256 in the DB), routers/ad_sync.py
           ("POST", "/api/integrations/ad/sync"),
           # Seamless login through Cloudflare Access: only on the tunnel ingress, bound to the signed Access JWT

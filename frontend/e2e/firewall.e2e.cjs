@@ -1,0 +1,97 @@
+/*
+ * End-to-end test of the firewalls module (pages/FirewallPage.tsx, components/Firewall/*, docs/FIREWALL.md).
+ *   E2E_TOKEN=<JWT of a Creator> E2E_BASE=http://127.0.0.1 node e2e/firewall.e2e.cjs     (optional E2E_CHROME, E2E_SHOTS)
+ * A temporary company «e2e-fw-…»; the test plays the FortiGate (pushes a status and two configurations to the public
+ * endpoint with the company token). The company and its data are deleted at the end.
+ */
+const { chromium } = require('playwright-core');
+const BASE = process.env.E2E_BASE || 'http://127.0.0.1';
+const TOKEN = process.env.E2E_TOKEN;
+const SHOTS = process.env.E2E_SHOTS;
+if (!TOKEN) { console.error('E2E_TOKEN is required'); process.exit(2); }
+const results = [];
+const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra ? ` — ${extra}` : ''}`); };
+const H = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' };
+const call = async (method, path, body) => {
+    const r = await fetch(`${BASE}/api${path}`, { method, headers: H, body: body ? JSON.stringify(body) : undefined });
+    return { status: r.status, json: await r.json().catch(() => null) };
+};
+const SERIAL = `FGTE2E${String(Date.now()).slice(-8)}`;
+const STATUS = `FGT # get system status\nVersion: FortiGate-60F v7.2.8,build1639,240313 (GA.M)\nSerial-Number: ${SERIAL}\nHostname: E2E-FW\nCurrent HA mode: standalone\n\n`
+    + 'FGT # get system performance status\nCPU states: 3% user 1% system 0% nice 96% idle\nMemory: 1983444k total, 1024484k used (51.6%), 1k free\nAverage sessions: 107 sessions in 1 minute\nUptime: 23 days,  2 hours,  31 minutes\n\n'
+    + "FGT # get vpn ipsec tunnel summary\n'HQ' 82.80.1.1:0  selectors(total,up): 1/1  rx(pkt,err): 1/0  tx(pkt,err): 1/0\n'Branch' 31.1.1.1:0  selectors(total,up): 1/0  rx(pkt,err): 0/0  tx(pkt,err): 0/0\n\n"
+    + 'FGT # diagnose autoupdate versions\nAV Engine\n---------\nVersion: 7.00025 signed\nContract Expiry Date: Thu Jan 15 2026\n';
+const CONFIG = n => `FGT # get system status\nSerial-Number: ${SERIAL}\n\nFGT # show\n#config-version=FGT60F-7.2.8-FW-build1639:opmode=0\nconfig system interface\n    edit "wan1"\n        set role wan\n        set allowaccess ping https ssh\n    next\nend\nconfig firewall address\n    edit "a${n}"\n    next\nend\n`;
+
+(async () => {
+    const name = `e2e-fw-${Date.now()}`;
+    const company = (await call('POST', '/companies/', { name, slug: name })).json;
+    if (!company?.id) { console.error('cannot create the company'); process.exit(2); }
+    const browser = await chromium.launch({ executablePath: process.env.E2E_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+    const page = await browser.newPage({ viewport: { width: 1500, height: 950 }, locale: 'he-IL' });
+    const errors = [];
+    page.on('pageerror', e => errors.push(String(e)));
+    page.on('dialog', d => d.accept());
+    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    const shot = async n => SHOTS && page.screenshot({ path: `${SHOTS}/fw-${n}.png`, fullPage: true });
+    try {
+        // connect in the UI: the token + the FortiOS block (shown once)
+        await page.goto(`${BASE}/firewall/companies/${company.id}`);
+        await page.getByTestId('fw-setup').click();
+        await page.getByTestId('fw-create-token').click();
+        const cli = await page.getByTestId('fw-cli').innerText({ timeout: 15000 });
+        const tok = (cli.match(/cloudapps-token: (\S+)/) || [])[1];
+        check('the FortiOS block with the token', !!tok && cli.includes('config system automation-stitch') && cli.includes('kind=status'));
+        await shot('setup');
+        await page.keyboard.press('Escape');
+        // play the FortiGate
+        const push = (kind, body, q = '') => fetch(`${BASE}/api/integrations/fortigate/push?kind=${kind}${q}`, { method: 'POST', body: `cloudapps-token: ${tok}\n${body}` }).then(r => r.json());
+        const s = await push('status', STATUS);
+        const c1 = await push('config', CONFIG(1), '&trigger=schedule');
+        const c2 = await push('config', CONFIG(2), '&trigger=change');
+        check('pushes accepted', s.serial === SERIAL && c1.changed && c2.changed, JSON.stringify([s.result, c1.result]));
+        await page.reload();
+        await page.getByTestId('fw-device-card').first().waitFor({ timeout: 15000 });
+        check('the device card: model, version, VPN down', (await page.getByTestId('fw-device-card').first().innerText()).includes('v7.2.8')
+            && await page.getByText('1 VPN למטה').count() >= 1);
+        await page.getByTestId('fw-device').getByText('רישיונות FortiGuard').waitFor();
+        check('overview: licences and load', await page.getByTestId('fw-device').getByText('AV Engine').count() === 1);
+        await page.getByRole('tab', { name: /בדיקות אבטחה/ }).click();
+        check('security checks of the configuration', await page.getByTestId('fw-checks').getByText(/ניהול פתוח מהאינטרנט בממשק wan1/).count() === 1);
+        await page.getByRole('tab', { name: 'גיבויי תצורה' }).click();
+        await page.getByTestId('fw-backups').locator('tbody tr').nth(1).waitFor();
+        await page.getByTestId('fw-backups').locator('tbody tr input[type=checkbox]').nth(0).check();
+        await page.getByTestId('fw-backups').locator('tbody tr input[type=checkbox]').nth(1).check();
+        await page.getByTestId('fw-diff').click();
+        const diffOk = await page.getByRole('dialog').getByText(/edit "a2"/).first().waitFor({ timeout: 10000 }).then(() => true, () => false);
+        check('compare two backups', diffOk);
+        await shot('diff');
+        await page.keyboard.press('Escape');
+        await page.getByTestId('fw-pushes-btn').click();
+        await page.getByTestId('fw-pushes').getByText('status').first().waitFor();
+        check('what arrived (push log)', await page.getByTestId('fw-pushes').getByText(/גיבוי חדש נשמר/).count() >= 2);
+        await page.keyboard.press('Escape');
+        // the module list and «תיק לקוח»
+        await page.goto(`${BASE}/firewall`);
+        await page.locator('.MuiDataGrid-row', { hasText: 'E2E-FW' }).waitFor({ timeout: 15000 });
+        check('all firewalls list', true);
+        await page.goto(`${BASE}/portfolio/${company.id}/firewall`);
+        await page.getByTestId('fw-company').waitFor({ timeout: 15000 });
+        check('portfolio tab', await page.getByTestId('fw-device-card').count() === 1);
+        await page.setViewportSize({ width: 390, height: 800 });
+        await page.goto(`${BASE}/firewall`);
+        await page.getByText('פיירוולים').first().waitFor();
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        check('phone: no horizontal page scroll', overflow <= 1, String(overflow));
+    } catch (e) {
+        check('no exception', false, String(e).slice(0, 400));
+        await shot('error');
+    } finally {
+        check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));
+        await browser.close();
+        await call('DELETE', `/companies/${company.id}`);
+        const failed = results.filter(x => !x).length;
+        console.log(`\n${results.length - failed}/${results.length} passed`);
+        process.exit(failed ? 1 : 0);
+    }
+})();
