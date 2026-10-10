@@ -5,7 +5,8 @@ fw_sources), the device by its serial number («get system status» in the same 
 """
 import gzip
 import hashlib
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from sqlalchemy import select
@@ -74,7 +75,6 @@ async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str,
     src.last_push_at, src.last_ip = now, ip
     st = parse.status(text)
     if not st.get("serial"):        # an event log line: devid="FGT…" devname="…"
-        import re
         m = re.search(r'\bdevid="?([A-Z0-9]{8,})"?', text)
         if m:
             st["serial"] = m.group(1)
@@ -93,14 +93,28 @@ async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str,
             return {**result, "ok": False, "result": log.result}
         sec = parse.sections(text)
         d = dev
-        d.ha, d.perf, d.vpn, d.interfaces = sec["ha"], sec["perf"], sec["vpn"], sec["interfaces"]
-        if sec["licenses"]:
+        got = []           # a status comes in parts (cli.STATUS_PARTS): each one updates only what it carries
+        if "CPU states" in text or "Uptime:" in text:
+            d.perf = sec["perf"]
+            got.append("עומס")
+        if "HA Health" in text or re.search(r"^\s*Mode:", text, re.M) or "get system ha status" in text:
+            d.ha = sec["ha"]
+            got.append("HA")
+        if "ipsec tunnel summary" in text or "selectors(total,up)" in text:
+            d.vpn = sec["vpn"]
+            got.append(f"{len(sec['vpn'])} מנהרות")
+        if "interface physical" in text or "==[" in text:
+            d.interfaces = sec["interfaces"]
+            got.append(f"{len(sec['interfaces'])} ממשקים")
+        if "autoupdate versions" in text or "Contract Expiry" in text:
             d.licenses = sec["licenses"]
-        d.info = {k: v for k, v in sec["status"].items() if k not in ("model", "version", "build", "release", "serial", "hostname")}
-        d.raw_status = text[:200000]
+            got.append(f"{len(sec['licenses'])} רישיונות")
+        info = {k: v for k, v in sec["status"].items() if k not in ("model", "version", "build", "release", "serial", "hostname")}
+        if len(info) > 1:
+            d.info = info
+        d.raw_status = ((d.raw_status or "") if d.last_status_at and d.last_status_at > now - timedelta(minutes=10) else "")[:150000] + "\n\n" + text[:150000]
         d.last_status_at = now
-        log.result = (f"{d.model or '?'} v{d.version or '?'} · {len(sec['vpn'])} מנהרות · {len(sec['interfaces'])} ממשקים · "
-                      f"{len(sec['licenses'])} רישיונות")
+        log.result = f"{d.model or '?'} v{d.version or '?'}" + (f" · {' · '.join(got)}" if got else "")
     elif kind == "config":
         cfg = parse.config_body(text)
         if dev is None:
@@ -112,10 +126,16 @@ async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str,
             log.preview = cfg[:300]
             await db.commit()
             return {**result, "ok": False, "result": log.result}
-        sha = hashlib.sha256(cfg.encode("utf-8", "replace")).hexdigest()
-        last = (await db.execute(select(FwConfig).where(FwConfig.device_id == dev.id).order_by(FwConfig.id.desc()).limit(1))).scalars().first()
         dev.checks = parse.checks(cfg)
         dev.last_config_at = now
+        if not parse.config_complete(cfg):      # cut by the webhook size limit — never kept as a backup
+            log.ok = False
+            log.result = (f"התצורה הגיעה חתוכה ({len(cfg) // 1024} KB) — לא נשמרה כגיבוי. "
+                          "הבדיקות חושבו על החלק שהגיע; גיבוי מלא דורש שליחה בדרך אחרת (SFTP)")
+            await db.commit()
+            return {**result, "ok": False, "changed": False, "result": log.result}
+        sha = hashlib.sha256(cfg.encode("utf-8", "replace")).hexdigest()
+        last = (await db.execute(select(FwConfig).where(FwConfig.device_id == dev.id).order_by(FwConfig.id.desc()).limit(1))).scalars().first()
         if last is not None and last.sha256 == sha:
             last.last_seen_at = now
             log.result = "התצורה לא השתנתה (הגיבוי האחרון נשאר)"
@@ -133,7 +153,6 @@ async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str,
                 await db.delete(await db.get(FwConfig, oid))
     else:   # event
         log.preview = text[:PREVIEW]
-        import re
         desc = re.search(r'\blogdesc="([^"]+)"', text) or re.search(r'\bmsg="([^"]+)"', text)
         title = {"reboot": "הפיירוול אותחל", "ha": "החלפה בצמד HA", "license": "רישיון עומד לפוג"}.get(event or "") or (desc.group(1)[:200] if desc else "אירוע")
         db.add(FwEvent(company_id=src.company_id, device_id=dev.id if dev else None, kind=(event or "event")[:40], title=title,

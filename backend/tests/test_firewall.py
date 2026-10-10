@@ -152,7 +152,9 @@ def test_cli_block():
     for cmd in ("execute", "delete", "purge", "set admin"):                           # read-only commands only
         assert all(cmd not in line for line in block.splitlines() if line.strip().startswith(("get", "show", "diagnose")) or "script" in line)
     old = cli.render("https://portal.example.com", "x" * 30, syntax="7.0")
-    assert 'set action "cloudapps-status" "cloudapps-status-send" "cloudapps-config" "cloudapps-config-send"' in old and "set port 443" in old
+    assert ('set action "cloudapps-status" "cloudapps-status-send" "cloudapps-network" "cloudapps-network-send" "cloudapps-licenses" '
+            '"cloudapps-licenses-send" "cloudapps-config" "cloudapps-config-send"') in old and "set port 443" in old
+    assert block.count("get system status | grep Serial-Number") == 2       # every status part names its device
     rm = cli.removal()
     assert 'delete "cloudapps-daily"' in rm and 'delete "cloudapps-event-send"' in rm
 
@@ -211,8 +213,13 @@ def test_push_flow_backups_and_permissions(ctx):
     assert _push(client, "x" * 40, "status", STATUS).status_code == 401
     assert client.post("/api/integrations/fortigate/push", params={"kind": "status"}, content=STATUS.encode()).status_code == 401
     assert client.post("/api/integrations/fortigate/push", params={"kind": "status"}, content=f"cloudapps-token: {'y' * 30}\n".encode()).status_code == 401   # the query form still works
-    # status → the device
-    r = _push(client, tok, "status", STATUS)
+    # status in parts (the webhook body is limited to ~16 KB): each part updates only what it carries
+    part_a, rest = STATUS.split("FGT60F # get vpn ipsec tunnel summary")
+    part_b, part_c = rest.split("FGT60F # diagnose autoupdate versions")
+    serial = "FGT60F # get system status | grep Serial-Number\nSerial-Number: FGTTEST0000001\n\n"
+    assert _push(client, tok, "status", serial + "FGT60F # diagnose autoupdate versions" + part_c).json()["ok"]
+    assert _push(client, tok, "status", serial + "FGT60F # get vpn ipsec tunnel summary" + part_b).json()["ok"]
+    r = _push(client, tok, "status", part_a)
     assert r.status_code == 200 and r.json()["serial"] == "FGTTEST0000001"
     comp = client.get(f"/api/firewall/company/{c1}", headers=h["tab"]).json()
     dev = comp["devices"][0]
@@ -225,6 +232,8 @@ def test_push_flow_backups_and_permissions(ctx):
     changed = CONFIG.replace('set name "temp"', 'set name "temp2"')
     assert _push(client, tok, "config", changed, trigger="change").json()["changed"] is True
     assert _push(client, tok, "config", "FGT60F # get system status\nSerial-Number: FGTTEST0000001\nCommand fail.").json()["ok"] is False
+    cut = _push(client, tok, "config", CONFIG[:CONFIG.index("config firewall vip") + 40])          # cut by the webhook limit
+    assert cut.json()["ok"] is False and "חתוכה" in cut.json()["result"]
 
     async def stored():
         async with AsyncSessionLocal() as db:

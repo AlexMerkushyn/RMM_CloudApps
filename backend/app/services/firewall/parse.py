@@ -237,3 +237,9 @@ def checks(cfg: str) -> list[dict]:
 def sections(text: str) -> dict:
     """Everything a status push can carry."""
     return {"status": status(text), "perf": perf(text), "ha": ha(text), "vpn": vpn(text), "interfaces": interfaces(text), "licenses": licenses(text)}
+
+
+def config_complete(cfg: str) -> bool:
+    """A whole configuration ends with the «end» of its last section; a body cut by the webhook limit stops in the middle."""
+    lines = [l for l in cfg.rstrip().split("\n") if l.strip()]
+    return bool(lines) and lines[-1].strip() == "end" and cfg.count("\nconfig ") <= cfg.count("\nend") + 1
