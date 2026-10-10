@@ -7,7 +7,7 @@ import { ArrowForward as BackIcon, Search as SearchIcon, Security as FwIcon } fr
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { api } from '../api/client';
-import type { FwDevice, FwOverview } from '../types/firewall';
+import type { FwAdvisory, FwDevice, FwOverview } from '../types/firewall';
 import { FwCompanyView } from '../components/Firewall/FwCompanyView';
 import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 import { ago, dt } from '../components/M365/m365Util';
@@ -33,6 +33,10 @@ const Devices: React.FC = () => {
         { field: 'hostname', headerName: 'שם', flex: 1, minWidth: 140 },
         { field: 'model', headerName: 'דגם', width: 150 },
         { field: 'version', headerName: 'קושחה', width: 110, renderCell: p => <b dir="ltr">v{p.row.version}</b> },
+        { field: 'firmware', headerName: 'פגיעויות', width: 150, sortable: true, valueGetter: (_v, r) => (r.firmware?.exploited || 0) * 1000 + (r.firmware?.count || 0),
+            renderCell: p => { const f = p.row.firmware; if (!f) return '—';
+                return f.count ? <Chip size="small" color={f.exploited || f.critical ? 'error' : 'warning'} label={`${f.count}${f.exploited ? ` · ${f.exploited} מנוצלות` : ''}`} />
+                    : <Chip size="small" color="success" variant="outlined" label="אין ידועות" />; } },
         { field: 'online', headerName: 'מדווח', width: 110, renderCell: p => <Chip size="small" label={p.row.online ? 'כן' : 'לא'} color={p.row.online ? 'success' : 'warning'} variant="outlined" /> },
         { field: 'vpn_down', headerName: 'VPN למטה', width: 100, type: 'number', renderCell: p => (p.row.vpn_down ? <b style={{ color: '#c62828' }}>{p.row.vpn_down}</b> : `0/${p.row.vpn_total}`) },
         { field: 'checks_high', headerName: 'בעיות אבטחה', width: 120, type: 'number', renderCell: p => (p.row.checks_high ? <Chip size="small" color="error" label={p.row.checks_high} /> : p.row.checks) },
@@ -43,10 +47,11 @@ const Devices: React.FC = () => {
     if (!d) return null;
     return (
         <Box>
-            <Box sx={{ display: 'grid', gap: 1.5, mb: 2, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(5, 1fr)' } }}>
+            <Box sx={{ display: 'grid', gap: 1.5, mb: 2, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(6, 1fr)' } }}>
                 <Stat label="פיירוולים" value={d.totals.devices} /><Stat label="מדווחים" value={d.totals.online} tone={d.totals.online < d.totals.devices ? 'warning.dark' : undefined} />
                 <Stat label="לקוחות" value={d.totals.companies} /><Stat label="מנהרות VPN למטה" value={d.totals.vpn_down} tone={d.totals.vpn_down ? 'error.main' : undefined} />
                 <Stat label="בעיות אבטחה חמורות" value={d.totals.checks_high} tone={d.totals.checks_high ? 'error.main' : undefined} />
+                <Stat label="קושחה פגיעה" value={d.totals.vulnerable ?? 0} tone={d.totals.exploited ? 'error.main' : d.totals.vulnerable ? 'warning.dark' : undefined} />
             </Box>
             {!d.devices.length && <Alert severity="info" sx={{ mb: 2 }}>עוד לא דיווח אף FortiGate. בלשונית «חברות» בוחרים חברה ← «חיבור FortiGate».</Alert>}
             <TextField size="small" placeholder="חיפוש…" value={q} onChange={e => setQ(e.target.value)} sx={{ mb: 1, width: 280 }}
@@ -57,6 +62,41 @@ const Devices: React.FC = () => {
             </Box>
             {d.events.length > 0 && <Box sx={{ mt: 2 }}><Typography variant="subtitle1" fontWeight={700}>אירועים (7 ימים)</Typography>
                 {d.events.slice(0, 15).map(e => <Typography key={e.id} variant="body2">{dt(e.received_at)} · {e.company} · {e.title}</Typography>)}</Box>}
+        </Box>
+    );
+};
+
+const Advisories: React.FC = () => {
+    const navigate = useNavigate();
+    const [d, setD] = useState<{ advisories: FwAdvisory[]; refreshed_at: string | null; error: string | null } | null>(null);
+    const [only, setOnly] = useState(true);
+    useEffect(() => { api.fwAdvisories().then(setD).catch(() => undefined); }, []);
+    if (!d) return null;
+    const rows = d.advisories.filter(a => !only || a.devices.length);
+    return (
+        <Box data-testid="fw-advisories">
+            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 1, flexWrap: 'wrap' }}>
+                <Chip label="רק כאלה שנוגעים לפיירוולים שלנו" color={only ? 'primary' : 'default'} variant={only ? 'filled' : 'outlined'} onClick={() => setOnly(!only)} />
+                <Typography variant="body2" color="text.secondary">{d.advisories.length} עלונים של FortiOS · עודכן {d.refreshed_at ? ago(d.refreshed_at) : 'עוד לא'}</Typography>
+                {d.error && <Alert severity="warning" sx={{ py: 0 }}>{d.error}</Alert>}
+            </Box>
+            {!rows.length ? <Alert severity="success">אין עלונים שנוגעים לגרסאות של הפיירוולים 👍</Alert> : rows.map(a => (
+                <Card key={a.id} variant="outlined" sx={{ borderRadius: 3, mb: 1 }}><CardContent sx={{ py: 1.5, '&:last-child': { pb: 1.5 } }}>
+                    <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <Chip size="small" label={`CVSS ${a.cvss ?? '—'}`} color={Number(a.cvss) >= 9 ? 'error' : Number(a.cvss) >= 7 ? 'warning' : 'default'} />
+                        {a.exploited && <Chip size="small" color="error" label="מנוצל בפועל (CISA)" />}
+                        <a href={a.url || '#'} target="_blank" rel="noreferrer" dir="ltr">{a.id}</a>
+                        <Typography variant="body2" dir="ltr" sx={{ flex: 1 }}>{a.title}</Typography>
+                        <Typography variant="caption" color="text.secondary">{a.published ? new Date(a.published).toLocaleDateString('he-IL') : ''}</Typography>
+                    </Box>
+                    <Typography variant="caption" color="text.secondary" display="block" dir="ltr" sx={{ textAlign: 'start' }}>
+                        affected: {a.affected.join(', ')} · fix: {Object.entries(a.fixed).map(([b, v]) => `${b} → ${v === 'migrate' ? 'migrate' : v}`).join(', ')}
+                    </Typography>
+                    {a.devices.length > 0 && <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 0.5 }}>
+                        {a.devices.map(x => <Chip key={x.id} size="small" variant="outlined" label={`${x.company} · ${x.name} · v${x.version}`} onClick={() => navigate(`/firewall/companies/${x.company_id}`)} />)}
+                    </Box>}
+                </CardContent></Card>
+            ))}
         </Box>
     );
 };
@@ -89,7 +129,7 @@ const FirewallPage: React.FC = () => {
     const { pathname } = useLocation();
     const params = useParams();
     const canView = checkPermission(user, 'firewall.view', 'read');
-    const tabs = [{ path: '/firewall', label: 'פיירוולים' }, { path: '/firewall/companies', label: 'חברות' }];
+    const tabs = [{ path: '/firewall', label: 'פיירוולים' }, { path: '/firewall/advisories', label: 'פגיעויות FortiOS' }, { path: '/firewall/companies', label: 'חברות' }];
     const clean = pathname.replace(/\/$/, '');
     const companyId = params['*']?.startsWith('companies/') ? params['*'].split('/')[1] : undefined;
     if (!canView) return <Navigate to="/" replace />;
@@ -115,6 +155,7 @@ const FirewallPage: React.FC = () => {
             </Tabs>
             {current === '/firewall' && <Devices />}
             {current === '/firewall/companies' && <Companies />}
+            {current === '/firewall/advisories' && <Advisories />}
         </Box>
     );
 };

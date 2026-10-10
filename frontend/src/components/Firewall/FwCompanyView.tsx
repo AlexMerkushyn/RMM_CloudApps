@@ -148,6 +148,48 @@ const Backups: React.FC<{ device: FwDevice }> = ({ device }) => {
     );
 };
 
+/** Firmware: the known vulnerabilities of this FortiOS version (Fortinet PSIRT) and what to upgrade to. */
+export const FirmwareBox: React.FC<{ d: FwDevice }> = ({ d }) => {
+    const f = d.firmware;
+    if (!f || !d.version) return null;
+    const sev = f.exploited ? 'error' : f.critical ? 'error' : f.count ? 'warning' : 'success';
+    return (
+        <Alert severity={sev} icon={false} sx={{ borderRadius: 2 }} data-testid="fw-firmware">
+            <Typography fontWeight={700}>
+                FortiOS <span dir="ltr">{d.version}</span>: {f.count ? `${f.count} פגיעויות ידועות${f.exploited ? ` · ${f.exploited} מנוצלות בפועל!` : ''}${f.critical ? ` · ${f.critical} חמורות` : ''}` : 'אין פגיעויות ידועות'}
+            </Typography>
+            {f.upgrade_to && <Typography variant="body2">מומלץ לעדכן לפחות ל-<b dir="ltr">{f.upgrade_to}</b> (באותו ענף).</Typography>}
+            {f.migrate && <Typography variant="body2">חלק מהפגיעויות לא יתוקנו בענף {f.branch} — {f.migrate_to ? <>יש לעבור ל-<b dir="ltr">{f.migrate_to}</b> (אם הדגם תומך)</> : 'יש לעבור לענף חדש יותר'}.</Typography>}
+            {f.newer_known && !f.upgrade_to && <Typography variant="body2">גרסה חדשה יותר ידועה בענף: <b dir="ltr">{f.latest_known}</b>.</Typography>}
+            <Typography variant="caption" color="text.secondary">לפי עלוני האבטחה של Fortinet (PSIRT) ורשימת הניצול הפעיל של CISA.</Typography>
+        </Alert>
+    );
+};
+
+const Licenses: React.FC<{ lic: FwDevice['licenses'] }> = ({ lic }) => {
+    const [open, setOpen] = useState<string | null>(null);
+    const groups = new Map<string, string[]>();
+    (lic || []).forEach(l => { const k = l.expires || 'n/a'; groups.set(k, [...(groups.get(k) || []), l.name]); });
+    if (!groups.size) return <Typography variant="body2" color="text.secondary">לא התקבלו נתוני רישיונות</Typography>;
+    return (
+        <Box data-testid="fw-licenses">
+            {[...groups.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([date, names]) => {
+                const n = days(date === 'n/a' ? null : date);
+                return (
+                    <Box key={date} sx={{ py: 0.5, borderBottom: 1, borderColor: 'divider' }}>
+                        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }} onClick={() => setOpen(open === date ? null : date)}>
+                            <Typography variant="body2">{date === 'n/a' ? 'ללא תאריך תפוגה' : `${names.length} שירותי FortiGuard`}</Typography>
+                            {date !== 'n/a' && <Chip size="small" label={`${new Date(date).toLocaleDateString('he-IL')}${n !== null ? ` · ${n < 0 ? 'פג' : `עוד ${n} ימים`}` : ''}`}
+                                color={n !== null && n < 0 ? 'error' : n !== null && n <= 45 ? 'warning' : 'success'} variant="outlined" sx={{ height: 22 }} />}
+                        </Box>
+                        {open === date && <Typography variant="caption" color="text.secondary">{names.join(' · ')}</Typography>}
+                    </Box>
+                );
+            })}
+        </Box>
+    );
+};
+
 export const FwDeviceView: React.FC<{ id: number; onDeleted?: () => void }> = ({ id, onDeleted }) => {
     const { user } = useAuth();
     const { enqueueSnackbar } = useSnackbar();
@@ -170,7 +212,9 @@ export const FwDeviceView: React.FC<{ id: number; onDeleted?: () => void }> = ({
             </Box>
             <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" sx={{ borderBottom: 1, borderColor: 'divider', mb: 1.5 }}>
                 <Tab label="סקירה" /><Tab label={`בדיקות אבטחה (${checks.length})`} /><Tab label="VPN וממשקים" /><Tab label="גיבויי תצורה" /><Tab label="נתונים גולמיים" />
+                <Tab label={`פגיעויות קושחה (${d.firmware?.count ?? 0})`} data-testid="fw-tab-vulns" />
             </Tabs>
+            {tab === 0 && <Box sx={{ mb: 2 }}><FirmwareBox d={d} /></Box>}
             {tab === 0 && (
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' } }}>
                     <Table size="small"><TableBody>
@@ -178,7 +222,7 @@ export const FwDeviceView: React.FC<{ id: number; onDeleted?: () => void }> = ({
                         <Line k="קושחה (FortiOS)" v={<><b dir="ltr">v{d.version}</b> build {d.build} {d.release && <Chip size="small" variant="outlined" label={d.release} sx={{ height: 20 }} />}</>} />
                         <Line k="מספר סידורי" v={<span dir="ltr">{d.serial}</span>} />
                         <Line k="HA" v={d.ha?.mode ? `${d.ha.mode}${d.ha.members?.length ? ` · ${d.ha.members.map(m => `${m.role === 'primary' ? 'ראשי' : 'משני'}: ${m.serial}`).join(', ')}` : ''}` : (d.info?.ha_mode || '—')} />
-                        <Line k="זמן פעולה" v={d.perf?.uptime} />
+                        <Line k="זמן פעולה" v={d.perf?.uptime ? <span dir="ltr">{d.perf.uptime}</span> : null} />
                         <Line k="אתחול אחרון" v={d.info?.last_reboot} />
                         <Line k="מצב" v={d.info?.op_mode} />
                         <Line k="חתימות AV / IPS" v={<span dir="ltr">{[d.info?.av_db, d.info?.ips_db].filter(Boolean).join(' · ')}</span>} />
@@ -196,16 +240,7 @@ export const FwDeviceView: React.FC<{ id: number; onDeleted?: () => void }> = ({
                         </Box>
                         <Box>
                             <Typography variant="subtitle2" gutterBottom>רישיונות FortiGuard</Typography>
-                            {lic.length ? lic.map(l => {
-                                const n = days(l.expires);
-                                return (
-                                    <Box key={l.name + l.expires} sx={{ display: 'flex', justifyContent: 'space-between', py: 0.4, borderBottom: 1, borderColor: 'divider' }}>
-                                        <Typography variant="body2">{l.name}</Typography>
-                                        <Chip size="small" label={l.expires ? `${new Date(l.expires).toLocaleDateString('he-IL')}${n !== null ? ` · ${n < 0 ? 'פג' : `עוד ${n} ימים`}` : ''}` : l.expires_text}
-                                            color={n !== null && n < 0 ? 'error' : n !== null && n <= 45 ? 'warning' : 'default'} variant="outlined" sx={{ height: 22 }} />
-                                    </Box>
-                                );
-                            }) : <Typography variant="body2" color="text.secondary">לא התקבלו נתוני רישיונות</Typography>}
+                            <Licenses lic={lic} />
                         </Box>
                     </Box>
                 </Box>
@@ -231,6 +266,17 @@ export const FwDeviceView: React.FC<{ id: number; onDeleted?: () => void }> = ({
             )}
             {tab === 3 && <Backups device={d} />}
             {tab === 4 && (d.raw_status ? <CodeBox text={d.raw_status} height={480} /> : <Alert severity="info">אין</Alert>)}
+            {tab === 5 && (d.firmware?.vulns?.length ? (
+                <Table size="small" data-testid="fw-vulns"><TableHead><TableRow><TableCell>עלון</TableCell><TableCell>CVSS</TableCell><TableCell>תיקון</TableCell><TableCell>פורסם</TableCell></TableRow></TableHead>
+                    <TableBody>{d.firmware.vulns.map(v => (
+                        <TableRow key={v.id}>
+                            <TableCell><a href={v.url || '#'} target="_blank" rel="noreferrer" dir="ltr">{v.id}</a> {v.exploited && <Chip size="small" color="error" label="מנוצל בפועל" sx={{ height: 20 }} />}
+                                <Typography variant="caption" display="block" dir="ltr" sx={{ textAlign: 'start' }}>{v.title}{v.cves.length ? ` · ${v.cves.join(', ')}` : ''}</Typography></TableCell>
+                            <TableCell><Chip size="small" label={v.cvss ?? '—'} color={(v.cvss || 0) >= 9 ? 'error' : (v.cvss || 0) >= 7 ? 'warning' : 'default'} variant="outlined" /></TableCell>
+                            <TableCell dir="ltr">{v.fix && v.fix !== 'migrate' ? `${v.fix}+` : 'ענף חדש'}</TableCell>
+                            <TableCell>{v.published ? new Date(v.published).toLocaleDateString('he-IL') : '—'}</TableCell>
+                        </TableRow>))}</TableBody></Table>
+            ) : <Alert severity="success">אין פגיעויות ידועות לגרסה הזו (לפי העלונים שנאספו).</Alert>)}
         </Paper>
     );
 };

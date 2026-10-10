@@ -55,7 +55,11 @@ const CONFIG = n => `FGT # get system status\nSerial-Number: ${SERIAL}\n\nFGT # 
         check('the device card: model, version, VPN down', (await page.getByTestId('fw-device-card').first().innerText()).includes('v7.2.8')
             && await page.getByText('1 VPN למטה').count() >= 1);
         await page.getByTestId('fw-device').getByText('רישיונות FortiGuard').waitFor();
-        check('overview: licences and load', await page.getByTestId('fw-device').getByText('AV Engine').count() === 1);
+        check('overview: licences grouped by date, firmware state', await page.getByTestId('fw-licenses').getByText(/שירותי FortiGuard/).count() >= 1
+            && await page.getByTestId('fw-firmware').count() === 1);
+        await page.getByTestId('fw-tab-vulns').click();
+        check('firmware vulnerabilities tab', await page.getByTestId('fw-vulns').count() + await page.getByText('אין פגיעויות ידועות לגרסה הזו').count() >= 1);
+        await page.getByRole('tab', { name: 'סקירה' }).click();
         await page.getByRole('tab', { name: /בדיקות אבטחה/ }).click();
         check('security checks of the configuration', await page.getByTestId('fw-checks').getByText(/ניהול פתוח מהאינטרנט בממשק wan1/).count() === 1);
         await page.getByRole('tab', { name: 'גיבויי תצורה' }).click();
@@ -77,7 +81,11 @@ const CONFIG = n => `FGT # get system status\nSerial-Number: ${SERIAL}\n\nFGT # 
         await page.getByTestId('fw-settings').waitFor({ timeout: 15000 });
         check('settings: SFTP receiver and the guide', await page.getByTestId('fw-sftp-port').count() === 1
             && await page.getByText('הפעלת גיבוי מלא ב-SFTP — שלב אחר שלב').count() === 1 && await page.getByText('איך המודול עובד').count() === 1);
+        check('settings: e-mail alerts and PSIRT', await page.getByTestId('fw-alerts').count() === 1 && await page.getByText('קושחה ופגיעויות').count() >= 1);
         await shot('settings');
+        await page.goto(`${BASE}/firewall/advisories`);
+        await page.getByTestId('fw-advisories').waitFor({ timeout: 15000 });
+        check('FortiOS advisories tab', true);
         // the module list and «תיק לקוח»
         await page.goto(`${BASE}/firewall`);
         await page.locator('.MuiDataGrid-row', { hasText: 'E2E-FW' }).waitFor({ timeout: 15000 });

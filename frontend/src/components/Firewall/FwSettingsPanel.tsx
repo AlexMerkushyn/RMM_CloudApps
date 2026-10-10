@@ -10,7 +10,7 @@ import {
 import { ExpandMore } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
-import type { FwSettings } from '../../types/firewall';
+import type { FwAlertsCfg, FwSettings } from '../../types/firewall';
 import { apiErrorText } from '../../utils/passwords';
 
 const Guide: React.FC<{ title: string; children: React.ReactNode; open?: boolean }> = ({ title, children, open }) => (
@@ -19,6 +19,60 @@ const Guide: React.FC<{ title: string; children: React.ReactNode; open?: boolean
         <AccordionDetails sx={{ pt: 0, '& li': { mb: 0.75 }, '& code': { bgcolor: 'action.hover', px: 0.5, borderRadius: 0.5, direction: 'ltr', unicodeBidi: 'embed' } }}>{children}</AccordionDetails>
     </Accordion>
 );
+
+/** E-mail alerts (services/firewall/alerts.py): recipients, a switch and a threshold per kind, a test e-mail; the PSIRT state. */
+const AlertsBox: React.FC<{ s: FwSettings; canWrite: boolean; onSaved: () => void }> = ({ s, canWrite, onSaved }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [a, setA] = useState<FwAlertsCfg>(s.alerts);
+    const [busy, setBusy] = useState(false);
+    const sw = (k: keyof FwAlertsCfg, label: React.ReactNode, extra?: React.ReactNode) => {
+        const v = a[k] as { enabled: boolean };
+        return (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', py: 0.25 }}>
+                <FormControlLabel disabled={!canWrite} sx={{ minWidth: 260 }} control={<Switch size="small" checked={v.enabled} onChange={e => setA({ ...a, [k]: { ...v, enabled: e.target.checked } })} />} label={label} />
+                {extra}
+            </Box>
+        );
+    };
+    const num = (k: 'offline' | 'license' | 'backup' | 'vulns', field: 'hours' | 'days' | 'min_cvss', label: string, step = 1) => (
+        <TextField size="small" type="number" label={label} sx={{ width: 150 }} disabled={!canWrite || !(a[k] as { enabled: boolean }).enabled}
+            value={(a[k] as unknown as Record<string, number>)[field]} inputProps={{ step }} onChange={e => setA({ ...a, [k]: { ...a[k], [field]: Number(e.target.value) } })} />
+    );
+    return (
+        <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3 }} data-testid="fw-alerts">
+            <Typography variant="h6" fontWeight={700} gutterBottom>התראות במייל</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>נבדקות כל 10 דקות לכל הפיירוולים המחוברים. כל פריט נשלח פעם אחת (או שוב אחרי פרק זמן קבוע לכל סוג), מייל אחד לכל פיירוול, דרך שרת הדואר של המערכת.</Typography>
+            <TextField fullWidth size="small" label="נמענים" value={a.recipients} disabled={!canWrite} onChange={e => setA({ ...a, recipients: e.target.value })}
+                inputProps={{ dir: 'ltr', 'data-testid': 'fw-alert-recipients' }} helperText="כמה כתובות מופרדות בפסיק; ריק = בלי התראות" sx={{ mb: 1.5 }} />
+            {sw('offline', 'הפיירוול לא דיווח', num('offline', 'hours', 'אחרי שעות'))}
+            {sw('license', 'רישיון FortiGuard מסתיים', num('license', 'days', 'ימים לפני'))}
+            {sw('vulns', 'הקושחה פגיעה (מנוצלות בפועל — תמיד)', num('vulns', 'min_cvss', 'מ-CVSS', 0.1))}
+            {sw('vpn_down', 'מנהרת VPN למטה')}
+            {sw('backup', 'לא התקבל גיבוי (כשה-SFTP פעיל)', num('backup', 'days', 'אחרי ימים'))}
+            {sw('reboot', 'אתחול / החלפה ב-HA')}
+            {sw('config_change', 'כל שינוי תצורה')}
+            {sw('checks_high', 'בעיית אבטחה חמורה בתצורה')}
+            {canWrite && <Box sx={{ display: 'flex', gap: 1, mt: 1.5 }}>
+                <Button variant="contained" disabled={busy} data-testid="fw-alerts-save" onClick={async () => {
+                    setBusy(true);
+                    try { await api.fwSaveAlerts(a); enqueueSnackbar('נשמר', { variant: 'success' }); onSaved(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
+                }}>שמירה</Button>
+                <Button disabled={busy || !s.alerts.recipients} onClick={async () => {
+                    try { const r = await api.fwTestAlerts(); enqueueSnackbar(`נשלח מייל בדיקה אל ${r.to.join(', ')}`, { variant: 'success' }); } catch (e) { enqueueSnackbar(apiErrorText(e, 'השליחה נכשלה'), { variant: 'error' }); }
+                }}>מייל בדיקה</Button>
+            </Box>}
+            <Box sx={{ mt: 2, pt: 1.5, borderTop: 1, borderColor: 'divider', display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                <Typography variant="body2" sx={{ flex: 1 }}>
+                    עלוני אבטחה של Fortinet (PSIRT) לגרסאות FortiOS: עודכנו {s.psirt_at ? new Date(s.psirt_at).toLocaleString('he-IL') : 'עוד לא'} (פעמיים ביום, אוטומטית).
+                    {s.psirt_error && <Typography component="span" color="error" variant="body2"> שגיאה: {s.psirt_error}</Typography>}
+                </Typography>
+                {canWrite && <Button size="small" onClick={async () => {
+                    try { const r = await api.fwRefreshAdvisories(); enqueueSnackbar(`עודכן: ${r.added} עלונים חדשים`, { variant: 'success' }); onSaved(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'העדכון נכשל'), { variant: 'error' }); }
+                }}>עדכון עכשיו</Button>}
+            </Box>
+        </Paper>
+    );
+};
 
 export const FwSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const { enqueueSnackbar } = useSnackbar();
@@ -83,6 +137,8 @@ export const FwSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                 </Box>
             </Paper>
 
+            <AlertsBox key={JSON.stringify(s.alerts)} s={s} canWrite={canWrite} onSaved={() => api.fwSettings().then(apply).catch(() => undefined)} />
+
             <Box>
                 <Guide title="איך המודול עובד" open>
                     <ol>
@@ -93,6 +149,15 @@ export const FwSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                         <li><b>אירועים:</b> אתחול, החלפה ב-HA, רישיון שעומד לפוג — נשלחים מיד.</li>
                         <li>הפורטל <b>אף פעם לא מתחבר לפיירוול</b> ולא שומר אצלו סיסמה של הפיירוול. כל התקשורת יוצאת מה-FortiGate.</li>
                     </ol>
+                </Guide>
+                <Guide title="קושחה ופגיעויות">
+                    <ul>
+                        <li>פעמיים ביום הפורטל קורא את עלוני האבטחה הרשמיים של Fortinet (PSIRT — RSS וקובצי CSAF) ושומר את אלה שנוגעים ל-FortiOS: אילו גרסאות פגיעות ובאיזו גרסה זה תוקן בכל ענף.</li>
+                        <li>מרשימת CISA (Known Exploited Vulnerabilities) מסומנות פגיעויות שמנוצלות בפועל.</li>
+                        <li>לכל פיירוול: כמה פגיעויות ידועות לגרסה שלו, לאיזו גרסה לעדכן באותו ענף, ואם התיקון קיים רק בענף חדש — לאיזו גרסה לעבור (אם הדגם תומך).</li>
+                        <li>מגבלה: ה-RSS של Fortinet מכיל רק את 50 העלונים האחרונים — הרשימה בפורטל מצטברת מיום ההפעלה.</li>
+                        <li>הפורטל לא מעדכן קושחה — העדכון נעשה ידנית ב-FortiGate.</li>
+                    </ul>
                 </Guide>
                 <Guide title="הפעלת גיבוי מלא ב-SFTP — שלב אחר שלב">
                     <ol>

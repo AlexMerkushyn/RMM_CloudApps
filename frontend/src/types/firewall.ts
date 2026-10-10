@@ -10,6 +10,21 @@ export interface FwDevice {
     vpn_total: number; vpn_down: number; checks_high: number; checks: number; license_next: string | null; first_seen: string | null;
     last_status_at: string | null; last_config_at: string | null; last_event_at: string | null; last_ip: string | null;
     licenses?: FwLicense[]; vpn?: FwVpn[]; interfaces?: FwInterface[]; checks_list?: FwCheck[]; info?: Record<string, string>; raw_status?: string | null;
+    firmware?: FwFirmware;
+}
+export interface FwVuln { id: string; title: string; url: string | null; cvss: number | null; severity: string | null; exploited: boolean; cves: string[]; fix: string | null; published: string | null }
+export interface FwFirmware {
+    version?: string | null; branch?: string; vulns?: FwVuln[]; count: number; exploited: number; critical: number; upgrade_to: string | null;
+    migrate: boolean; migrate_to: string | null; latest_known: string | null; newer_known: boolean;
+}
+export interface FwAdvisory {
+    id: string; title: string; url: string | null; published: string | null; cvss: string | null; severity: string | null; exploited: boolean;
+    cves: string[]; affected: string[]; fixed: Record<string, string>; devices: { id: number; name: string; company: string | null; company_id: string; version: string | null }[];
+}
+export interface FwAlertsCfg {
+    recipients: string; offline: { enabled: boolean; hours: number }; license: { enabled: boolean; days: number }; vpn_down: { enabled: boolean };
+    vulns: { enabled: boolean; min_cvss: number }; backup: { enabled: boolean; days: number }; config_change: { enabled: boolean };
+    reboot: { enabled: boolean }; checks_high: { enabled: boolean };
 }
 export interface FwEvent { id: number; device_id: number | null; kind: string; title: string | null; details?: Record<string, unknown>; received_at: string | null; company?: string | null; company_id?: string }
 export interface FwCompany {
@@ -25,5 +40,6 @@ export interface FwSettings {
     sftp_enabled: boolean; sftp_port: number | null; sftp_public_host: string | null; sftp_public_port: number | null; max_mb: number;
     effective_host: string; effective_port: number | null; fingerprint: string | null; accounts: number;
     state: { listening?: string; port?: string; error?: string; since?: string; last_upload?: string; last_auth_fail?: string; heartbeat?: string };
+    alerts: FwAlertsCfg; psirt_at: string | null; psirt_error: string | null;
     updated_at: string | null; updated_by: string | null;
 }

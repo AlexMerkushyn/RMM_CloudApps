@@ -148,16 +148,31 @@ async def _base_url(db: AsyncSession, request: Request) -> str:
     return ((s.portal_url if s else "") or request.headers.get("origin") or str(request.base_url)).strip().rstrip("/")
 
 
+async def _advisories(db: AsyncSession) -> tuple[list, list[str]]:
+    from app.models.firewall import FwAdvisory
+    advs = (await db.execute(select(FwAdvisory))).scalars().all()
+    seen = [v for v in (await db.execute(select(FwDevice.version).where(FwDevice.version.isnot(None)))).scalars().all()]
+    return advs, seen
+
+
+def _fw_short(f: dict) -> dict:
+    return {k: f[k] for k in ("count", "exploited", "critical", "upgrade_to", "migrate", "migrate_to", "latest_known", "newer_known")}
+
+
 @router.get("/firewall/overview")
 async def overview(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    from app.services.firewall import psirt
     names = {c.id: c.name for c in (await db.execute(select(Company))).scalars()}
     devs = (await db.execute(select(FwDevice).order_by(FwDevice.hostname))).scalars().all()
-    rows = [_device_out(d, names.get(d.company_id)) for d in devs]
+    advs, seen = await _advisories(db)
+    rows = [{**_device_out(d, names.get(d.company_id)), "firmware": _fw_short(psirt.firmware(d.version, advs, seen))} for d in devs]
     since = datetime.now(timezone.utc) - timedelta(days=7)
     events = (await db.execute(select(FwEvent).where(FwEvent.received_at >= since).order_by(desc(FwEvent.id)).limit(100))).scalars().all()
     return {"devices": rows, "totals": {"devices": len(rows), "online": len([r for r in rows if r["online"]]),
                                         "companies": len({r["company_id"] for r in rows}), "vpn_down": sum(r["vpn_down"] for r in rows),
-                                        "checks_high": sum(r["checks_high"] for r in rows)},
+                                        "checks_high": sum(r["checks_high"] for r in rows),
+                                        "vulnerable": len([r for r in rows if r["firmware"]["count"]]),
+                                        "exploited": len([r for r in rows if r["firmware"]["exploited"]])},
             "events": [{"id": e.id, "company": names.get(e.company_id), "company_id": str(e.company_id), "device_id": e.device_id, "kind": e.kind,
                         "title": e.title, "received_at": _iso(e.received_at)} for e in events]}
 
@@ -270,9 +285,11 @@ async def _dev(db: AsyncSession, did: int) -> FwDevice:
 
 @router.get("/firewall/devices/{did}")
 async def device(did: int, db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
+    from app.services.firewall import psirt
     d = await _dev(db, did)
     c = await db.get(Company, d.company_id)
-    return _device_out(d, c.name if c else None, full=True)
+    advs, seen = await _advisories(db)
+    return {**_device_out(d, c.name if c else None, full=True), "firmware": psirt.firmware(d.version, advs, seen)}
 
 
 @router.delete("/firewall/devices/{did}")
@@ -373,6 +390,8 @@ async def _settings_out(db: AsyncSession, request: Request) -> dict:
             "effective_port": ((row.sftp_public_port or row.sftp_port) if row else None), "fingerprint": fp,
             "state": {k: st.get(k) for k in ("listening", "port", "error", "since", "last_upload", "last_auth_fail", "heartbeat")},
             "accounts": (await db.execute(select(func.count()).select_from(FwSource).where(FwSource.sftp_user.isnot(None)))).scalar(),
+            "alerts": __import__("app.services.firewall.alerts", fromlist=["normalize"]).normalize(row.alerts if row else {}),
+            "psirt_at": _iso(row.psirt_at) if row else None, "psirt_error": row.psirt_error if row else None,
             "updated_at": _iso(row.updated_at) if row else None, "updated_by": row.updated_by if row else None}
 
 
@@ -403,3 +422,93 @@ async def fw_settings_save(body: SettingsIn, request: Request, db: AsyncSession 
     await log_audit_event(user_id=user.id, user_name=user.username, action="FW_SFTP_SETTINGS", module="firewall", ip_address=client_ip(request),
                           details={"before": before, "after": {"enabled": body.sftp_enabled, "port": body.sftp_port, "public": [host, body.sftp_public_port]}})
     return await _settings_out(db, request)
+
+
+
+# ---------- FortiOS advisories and e-mail alerts ----------
+
+@router.get("/firewall/advisories")
+async def advisories(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    """Fortinet PSIRT advisories of FortiOS (newest first) with the FortiGates each one concerns."""
+    from app.services.firewall import psirt
+    advs, seen = await _advisories(db)
+    names = {c.id: c.name for c in (await db.execute(select(Company))).scalars()}
+    devs = (await db.execute(select(FwDevice))).scalars().all()
+    out = []
+    for a in sorted(advs, key=lambda x: x.published or datetime.min.replace(tzinfo=timezone.utc), reverse=True):
+        hit = [d for d in devs if d.version and any(v["id"] == a.id for v in psirt.vulns_for(d.version, [a]))]
+        out.append({"id": a.id, "title": a.title, "url": a.url, "published": _iso(a.published), "cvss": a.cvss, "severity": a.severity,
+                    "exploited": a.exploited, "cves": a.cves, "affected": a.affected, "fixed": a.fixed,
+                    "devices": [{"id": d.id, "name": d.hostname or d.serial, "company": names.get(d.company_id), "company_id": str(d.company_id),
+                                 "version": d.version} for d in hit]})
+    from app.models.firewall import FwSettings
+    st = await db.get(FwSettings, 1)
+    return {"advisories": out, "refreshed_at": _iso(st.psirt_at) if st else None, "error": st.psirt_error if st else None}
+
+
+@router.post("/firewall/advisories/refresh")
+async def advisories_refresh(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_w)):
+    from app.models.firewall import FwSettings
+    from app.services.firewall import psirt
+    try:
+        res = await psirt.refresh(db)
+        err = None
+    except Exception as e:
+        res, err = {}, str(e)[:500]
+    st = await db.get(FwSettings, 1)
+    if st is None:
+        st = FwSettings(id=1)
+        db.add(st)
+    st.psirt_at, st.psirt_error = datetime.now(timezone.utc), err
+    await db.commit()
+    if err:
+        raise HTTPException(status_code=502, detail=f"לא ניתן לקרוא את עדכוני Fortinet: {err}")
+    return res
+
+
+class AlertsIn(BaseModel):
+    alerts: dict
+
+
+@router.put("/firewall/settings/alerts")
+async def alerts_save(body: AlertsIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_w)):
+    from app.models.firewall import FwSettings
+    from app.services.firewall import alerts as al
+    from app.services.system_mail import split_recipients
+    cfg = al.normalize(body.alerts)
+    bad = [r for r in split_recipients(cfg["recipients"]) if "@" not in r or " " in r]
+    if bad:
+        raise HTTPException(status_code=422, detail=f"כתובת לא תקינה: {bad[0]}")
+    st = await db.get(FwSettings, 1)
+    if st is None:
+        st = FwSettings(id=1)
+        db.add(st)
+    st.alerts, st.updated_by = cfg, user.username
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="FW_ALERTS", module="firewall", ip_address=client_ip(request),
+                          details={k: v for k, v in cfg.items() if k != "recipients"})
+    return cfg
+
+
+@router.post("/firewall/alerts/test")
+async def alerts_test(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_w)):
+    """A test e-mail to the alert recipients (what each FortiGate would get now — nothing is marked as sent)."""
+    from app.models.firewall import FwSettings
+    from app.services.firewall import alerts as al
+    from app.services.system_mail import split_recipients
+    st = await db.get(FwSettings, 1)
+    cfg = al.normalize(st.alerts if st else {})
+    to = split_recipients(cfg["recipients"])
+    if not to:
+        raise HTTPException(status_code=422, detail="אין נמענים")
+    advs, seen = await _advisories(db)
+    d = (await db.execute(select(FwDevice).order_by(desc(FwDevice.last_status_at)).limit(1))).scalars().first()
+    if d is None:
+        raise HTTPException(status_code=409, detail="אין עדיין פיירוול מדווח")
+    items = al.evaluate(d, cfg, advs, seen, bool(st and st.sftp_enabled), [], datetime.now(timezone.utc)) or \
+        [{"kind": "reboot", "key": "test", "title": "הודעת בדיקה", "detail": "כרגע אין התראות לפיירוול הזה"}]
+    c = await db.get(Company, d.company_id)
+    res = await al._send(db, to, f"[בדיקה] {c.name if c else ''}", d, items)
+    if not res["ok"]:
+        raise HTTPException(status_code=502, detail=f"השליחה נכשלה: {res['error']}")
+    return {"ok": True, "to": to, "items": len(items)}

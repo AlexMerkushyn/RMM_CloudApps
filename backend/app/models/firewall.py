@@ -46,6 +46,9 @@ class FwSettings(Base):
     sftp_public_port = Column(Integer, nullable=True)      # if NAT maps another outside port (empty = sftp_port)
     host_key_enc = Column(LargeBinary, nullable=True)      # the server's SSH key (Fernet) — the fingerprint stays the same
     max_mb = Column(Integer, nullable=False, default=20, server_default="20")
+    alerts = Column(JSONB, nullable=False, default=dict, server_default="{}")      # services/firewall/alerts.normalize
+    psirt_at = Column(DateTime(timezone=True), nullable=True)                      # last refresh of the advisories
+    psirt_error = Column(Text, nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by = Column(String(255), nullable=True)
 
@@ -115,3 +118,32 @@ class FwPush(Base):
     result = Column(Text, nullable=True)
     preview = Column(Text, nullable=True)               # status / event: the beginning of the text; config: never (secrets)
     received_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
+
+
+class FwAdvisory(Base):
+    """A Fortinet PSIRT advisory that concerns FortiOS (services/firewall/psirt.py): from the RSS feed and its CSAF file."""
+    __tablename__ = "fw_advisories"
+
+    id = Column(String(32), primary_key=True)            # FG-IR-26-175
+    title = Column(Text, nullable=False)
+    url = Column(String(255), nullable=True)
+    csaf_url = Column(String(500), nullable=True)
+    published = Column(DateTime(timezone=True), nullable=True, index=True)
+    cvss = Column(String(8), nullable=True)               # the highest CVSSv3 score
+    severity = Column(String(10), nullable=True)          # critical | high | medium | low
+    cves = Column(JSONB, nullable=False, default=list, server_default="[]")
+    affected = Column(JSONB, nullable=False, default=list, server_default="[]")   # FortiOS specs: «7.4 all versions», «>=7.4.0|<=7.4.8», «7.2.5»
+    fixed = Column(JSONB, nullable=False, default=dict, server_default="{}")      # {"7.4": "7.4.9" | "migrate"}
+    exploited = Column(Boolean, nullable=False, default=False, server_default="false")   # in CISA KEV
+    fetched_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class FwAlertLog(Base):
+    """E-mail alerts already sent (dedupe): one row per device / kind / item."""
+    __tablename__ = "fw_alert_log"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    device_id = Column(Integer, ForeignKey("fw_devices.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(30), nullable=False)
+    item_key = Column(String(255), nullable=False)
+    sent_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

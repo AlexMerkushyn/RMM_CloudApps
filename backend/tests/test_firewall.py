@@ -427,3 +427,122 @@ def test_sftp_listener_follows_settings(app_client, monkeypatch):
         return out
     listening, moved, busy_error, stopped = app_client.portal.call(go)
     assert listening[0] and moved == (True, True) and busy_error == (True, True) and stopped is True
+
+
+CSAF = {"vulnerabilities": [
+    {"cve": "CVE-2026-0001", "scores": [{"cvss_v3": {"baseScore": 9.8}}],
+     "product_status": {"known_affected": ["FortiOS >=7.4.0|<=7.4.12", "FortiOS 7.2 all versions", "FortiOS-6K7K 7.4 all versions", "FortiProxy 7.4 all versions"],
+                        "known_not_affected": ["FortiOS/ 7.6 all versions"]},
+     "remediations": [{"category": "vendor_fix", "details": "FortiOS 7.6: Not Applicable\nFortiOS 7.4: Upgrade to 7.4.13 or above\nFortiOS 7.2: Migrate to a fixed release"}]},
+]}
+
+
+def test_psirt_parse_and_firmware():
+    from types import SimpleNamespace as NS
+    from app.services.firewall import psirt
+    p = psirt.parse_csaf(CSAF)
+    assert p["cves"] == ["CVE-2026-0001"] and p["cvss"] == 9.8
+    assert p["affected"] == [">=7.4.0|<=7.4.12", "7.2 all versions"]                 # not FortiOS-6K7K / FortiProxy
+    assert p["fixed"] == {"7.4": "7.4.13", "7.2": "migrate"}
+    assert psirt.matches("7.4.12", ">=7.4.0|<=7.4.12") and not psirt.matches("7.4.13", ">=7.4.0|<=7.4.12")
+    assert psirt.matches("7.2.9", "7.2 all versions") and not psirt.matches("7.4.1", "7.2 all versions")
+    assert psirt.matches("7.0.5", "7.0.0 through 7.0.16") and psirt.matches("7.2.5", "7.2.5") and not psirt.matches("7.2.6", "7.2.5")
+    a = NS(id="FG-IR-26-1", title="t", url="u", cvss="9.8", severity="critical", exploited=True, cves=p["cves"], affected=p["affected"],
+           fixed=p["fixed"], published=None)
+    b = NS(id="FG-IR-26-2", title="t2", url="u", cvss="5.0", severity="medium", exploited=False, cves=[], affected=["7.4 all versions", "7.2 all versions"],
+           fixed={"7.4": "migrate", "7.2": "migrate", "7.6": "7.6.7"}, published=None)
+    f = psirt.firmware("7.4.12", [a, b], ["7.4.12", "7.4.14"])
+    assert f["count"] == 2 and f["exploited"] == 1 and f["upgrade_to"] == "7.4.13" and f["migrate"] and f["migrate_to"] == "7.6.7"
+    assert f["latest_known"] == "7.4.14" and f["newer_known"]
+    assert psirt.firmware("7.4.13", [a], [])["count"] == 0                           # fixed release
+    assert psirt.firmware("7.2.9", [a], [])["migrate_to"] == "7.4.13"                  # 7.2 has no fix: the next branch that fixes it
+
+
+def test_psirt_refresh_with_fake_feed(app_client):
+    from app.models.firewall import FwAdvisory
+    from app.services.firewall import psirt
+    rss = ("<rss><channel><item><title>Test advisory</title><link>https://fortiguard.fortinet.com/psirt/FG-IR-99-001</link>"
+           "<pubDate>Thu, 01 Oct 2026 00:00:00 -0700</pubDate><csaf:link>https://x/csaf_a.json</csaf:link></item>"
+           "<item><title>Other product</title><link>https://fortiguard.fortinet.com/psirt/FG-IR-99-002</link>"
+           "<csaf:link>https://x/csaf_b.json</csaf:link></item></channel></rss>")
+
+    class Resp:
+        def __init__(self, text=None, js=None):
+            self.text, self._js = text, js
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._js
+
+    class Client:
+        async def get(self, url):
+            return {psirt.RSS: Resp(text=rss), "https://x/csaf_a.json": Resp(js=CSAF),
+                    "https://x/csaf_b.json": Resp(js={"vulnerabilities": [{"cve": "CVE-X", "product_status": {"known_affected": ["FortiProxy 7.4 all versions"]}}]}),
+                    psirt.KEV: Resp(js={"vulnerabilities": [{"cveID": "CVE-2026-0001", "vendorProject": "Fortinet"}]})}[url]
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(FwAdvisory).where(FwAdvisory.id.like("FG-IR-99-%")))
+            await db.commit()
+            res = await psirt.refresh(db, Client())
+            rows = (await db.execute(select(FwAdvisory).where(FwAdvisory.id.like("FG-IR-99-%")))).scalars().all()
+            out = (res, [(r.id, r.severity, r.exploited, r.fixed) for r in rows])
+            await db.execute(delete(FwAdvisory).where(FwAdvisory.id.like("FG-IR-99-%")))
+            await db.commit()
+            return out
+    res, rows = app_client.portal.call(go)
+    assert res["added"] == 1 and rows == [("FG-IR-99-001", "critical", True, {"7.4": "7.4.13", "7.2": "migrate"})]
+
+
+def test_firewall_alerts_evaluate_and_dedupe(ctx, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace as NS
+    from app.models.firewall import FwAlertLog, FwSettings
+    from app.services.firewall import alerts
+    cfg = alerts.normalize({"recipients": "noc@example.com", "config_change": {"enabled": True}})
+    now = datetime.now(timezone.utc)
+    d = NS(id=1, last_status_at=now - timedelta(hours=40), last_config_at=None, version="7.4.12", vpn=[{"name": "HQ", "status": "down", "remote": "1.1.1.1", "up": 0, "selectors": 1}],
+           licenses=[{"name": "AV Engine", "expires": (now + timedelta(days=10)).date().isoformat()}, {"name": "IPS", "expires": (now + timedelta(days=10)).date().isoformat()}],
+           checks=[], hostname="FGT", serial="S")
+    adv = NS(id="FG-IR-26-9", title="x", url="u", cvss="9.1", severity="critical", exploited=False, cves=[], affected=["7.4 all versions"],
+             fixed={"7.4": "7.4.13"}, published=None)
+    ev = [NS(id=5, device_id=1, kind="config_change", title="שונתה", received_at=now)]
+    items = alerts.evaluate(d, cfg, [adv], [], True, ev, now)
+    kinds = sorted(i["kind"] for i in items)
+    assert kinds == ["backup", "config_change", "license", "offline", "vpn_down", "vulns"]            # one licence row per date
+    assert alerts.normalize({"offline": {"hours": "x"}})["offline"]["hours"] == 30
+    # run(): one e-mail per device, then nothing new (dedupe)
+    client, h, c1, c2 = ctx
+    sent = []
+
+    async def fake_send(db, to, company, dev, its):
+        sent.append((to, dev.serial, len(its)))
+        return {"ok": True, "error": None}
+    monkeypatch.setattr(alerts, "_send", fake_send)
+    tok = client.post(f"/api/firewall/company/{c1}/token", headers=h["admin"], json={}).json()["token"]
+    _push(client, tok, "status", STATUS.replace("FGTTEST0000001", "FGTTEST0000003"))
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            st = await db.get(FwSettings, 1)
+            keep = dict(st.alerts or {}) if st else {}
+            if st is None:
+                st = FwSettings(id=1)
+                db.add(st)
+            st.alerts = {"recipients": "noc@example.com"}
+            await db.commit()
+            try:
+                first = await alerts.run(db, now=now + timedelta(days=3))
+                again = await alerts.run(db, now=now + timedelta(days=3))
+            finally:
+                st = await db.get(FwSettings, 1)
+                st.alerts = keep
+                await db.execute(delete(FwAlertLog).where(FwAlertLog.device_id.in_(select(FwDevice.id).where(FwDevice.serial.like("FGTTEST%")))))
+                await db.commit()
+            return first, again
+    first, again = client.portal.call(go)
+    mine = [x for x in first if x["device"] == "FGT-Office"]
+    assert mine and mine[0]["ok"] and not [x for x in again if x["device"] == "FGT-Office"]
+    assert any(s[1] == "FGTTEST0000003" for s in sent)
