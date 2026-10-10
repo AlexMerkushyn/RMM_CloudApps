@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.16.0] - 2026-10-10
+
 ### Межсетевые экраны: какую версию FortiOS ставить
 - **Каталог версий по модели.** Раз в сутки портал читает из Fortinet Upgrade Path Tool все версии FortiOS для моделей клиентов (код модели — по серийному номеру) и показывает: последнюю в ветке, последнюю Mature, самую новую и **рекомендуемую** — ближайшую Mature без известных уязвимостей PSIRT, с путём обновления по шагам и ссылками на release notes.
 - **Запасной источник — сам FortiGate.** В ежедневный блок добавлена последняя часть: `diagnose test application forticldd 14` и `diagnose fdsm image-list` (только чтение) — что FortiGuard предлагает устройству. Нужно вставить обновлённый блок.

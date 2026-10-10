@@ -21,7 +21,7 @@ if settings.SECRET_KEY in ("default_secret", "") or len(settings.SECRET_KEY) < 3
 
 app = FastAPI(
     title="Service Desk API",
-    version="2.15.1",   # keep in sync with frontend/package.json and src/version.ts on release
+    version="2.16.0",   # keep in sync with frontend/package.json and src/version.ts on release
     debug=settings.DEBUG,
     docs_url="/api/docs",
     openapi_url="/api/openapi.json"
