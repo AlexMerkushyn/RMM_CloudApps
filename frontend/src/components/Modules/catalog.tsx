@@ -17,6 +17,7 @@ import {
 import M2pSettingsTab from '../Mail2Priority/M2pSettingsTab';
 import { WaSettingsTab } from '../WhatsApp/WaSettingsTab';
 import { WrSettingsTab } from '../WaRelay/WrSettingsTab';
+import { FwSettingsPanel } from '../Firewall/FwSettingsPanel';
 import { M365SettingsTab } from '../M365/M365Settings';
 import { ConnectionTab, SyncPanel } from '../Acronis/AcrSettings';
 import DomainSettingsDialog from '../Domains/DomainSettingsDialog';
@@ -207,6 +208,10 @@ const firewall: ModuleDef = {
             ]} />
             <Tip>לבדיקה של מה שבאמת הגיע: «מה הגיע» בדף החברה מציג כל דיווח, גודלו והתוצאה.</Tip>
         </> },
+        { title: 'גיבוי מלא (SFTP)', render: ({ canWrite }) => <>
+            <Lead>גוף ה-webhook של FortiGate מוגבל לכ-16KB, לכן גיבוי מלא של התצורה עובר ב-SFTP למקלט בפורטל — בפורט שתאשרו.</Lead>
+            <FwSettingsPanel canWrite={canWrite} />
+        </> },
         { title: 'אבטחה', render: () => <>
             <Steps items={[
                 { t: 'הפורטל לא פונה לפיירוול: ממשק הניהול נשאר סגור לאינטרנט.' },
@@ -216,10 +221,13 @@ const firewall: ModuleDef = {
             ]} />
         </> },
     ],
-    tabs: [{ key: 'companies', label: 'חיבור לקוחות', render: () => <>
-        <Lead>החיבור נעשה לכל חברה בנפרד, מדף החברה.</Lead>
-        <Button component={Link} to="/firewall/companies" variant="contained">לרשימת החברות</Button>
-    </> }],
+    tabs: [
+        { key: 'settings', label: 'הגדרות, גיבוי והסבר', render: ({ canWrite }) => <FwSettingsPanel canWrite={canWrite} /> },
+        { key: 'companies', label: 'חיבור לקוחות', render: () => <>
+            <Lead>החיבור נעשה לכל חברה בנפרד, מדף החברה.</Lead>
+            <Button component={Link} to="/firewall/companies" variant="contained">לרשימת החברות</Button>
+        </> },
+    ],
 };
 
 const prioritySync: ModuleDef = {

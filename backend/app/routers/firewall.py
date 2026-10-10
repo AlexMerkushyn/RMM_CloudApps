@@ -17,6 +17,7 @@ GET  /firewall/configs/diff?a=&b=               what changed between two backups
 GET  /firewall/pushes?company=                  what arrived (the setup check)                       firewall.view | portfolio.firewall
 """
 import difflib
+import re
 import random
 import secrets
 from datetime import datetime, timedelta, timezone
@@ -180,7 +181,9 @@ async def company(cid: UUID, request: Request, db: AsyncSession = Depends(get_db
     devs = (await db.execute(select(FwDevice).where(FwDevice.company_id == cid).order_by(FwDevice.hostname))).scalars().all()
     events = (await db.execute(select(FwEvent).where(FwEvent.company_id == cid).order_by(desc(FwEvent.id)).limit(50))).scalars().all()
     return {"company_id": str(c.id), "company": c.name, "base_url": await _base_url(db, request),
-            "source": {"token_set": bool(s and s.token_hash), "token_hint": s.token_hint if s else None, "token_created_at": _iso(s.token_created_at) if s else None,
+            "sftp_on": bool(await _sftp_target(db, request)),
+            "source": {"token_set": bool(s and s.token_hash), "sftp_user": s.sftp_user if s else None,
+                       "sftp_last_at": _iso(s.sftp_last_at) if s else None, "token_hint": s.token_hint if s else None, "token_created_at": _iso(s.token_created_at) if s else None,
                        "token_created_by": s.token_created_by if s else None, "last_push_at": _iso(s.last_push_at) if s else None,
                        "last_ip": s.last_ip if s else None, "options": (s.options if s else {}) or {}},
             "devices": [_device_out(d, c.name) for d in devs],
@@ -200,8 +203,20 @@ async def company_cli(cid: UUID, request: Request, syntax: str = Query("7.2", pa
     s = await db.get(FwSource, cid)
     o = (s.options if s else {}) or {}
     base = await _base_url(db, request)
-    return {"cli": cli.render(base, "<TOKEN>", o.get("hour", 2), o.get("minute", 17), syntax, events), "test": cli.test_commands(),
-            "removal": cli.removal(events), "base_url": base}
+    target = await _sftp_target(db, request)
+    sftp_cfg = {**target, "user": "<SFTP_USER>", "password": "<SFTP_PASSWORD>"} if target else None
+    return {"cli": cli.render(base, "<TOKEN>", o.get("hour", 2), o.get("minute", 17), syntax, events, sftp_cfg), "test": cli.test_commands(),
+            "removal": cli.removal(events), "base_url": base, "sftp": bool(sftp_cfg)}
+
+
+async def _sftp_target(db: AsyncSession, request: Request) -> Optional[dict]:
+    """Where the FortiGate sends backups by SFTP — only while the receiver is on with a port (fw_settings)."""
+    from app.models.firewall import FwSettings
+    row = await db.get(FwSettings, 1)
+    if not row or not row.sftp_enabled or not row.sftp_port:
+        return None
+    host = (row.sftp_public_host or "").strip() or cli.target(await _base_url(db, request))[0]
+    return {"host": host, "port": row.sftp_public_port or row.sftp_port}
 
 
 @router.post("/firewall/company/{cid}/token")
@@ -222,12 +237,17 @@ async def new_token(cid: UUID, body: CliIn, request: Request, db: AsyncSession =
     o.setdefault("hour", 2)
     o["syntax"], o["events"] = body.syntax, body.events
     s.options = o
+    from app.services.firewall import sftp as fw_sftp
+    sftp_user, sftp_password = fw_sftp.new_account()     # the SFTP drop account changes with the token (shown once too)
+    s.sftp_user, s.sftp_pass_hash = sftp_user, fw_sftp.pass_hash(sftp_password)
+    target = await _sftp_target(db, request)
     await db.commit()
     await log_audit_event(user_id=user.id, user_name=user.username, action="FW_TOKEN", module="firewall", target_id=str(cid),
                           ip_address=client_ip(request), details={"company": c.name, "hint": s.token_hint})
     base = await _base_url(db, request)
-    return {"token": token, "cli": cli.render(base, token, o["hour"], o["minute"], body.syntax, body.events), "test": cli.test_commands(),
-            "removal": cli.removal(body.events), "base_url": base}
+    sftp_cfg = {**target, "user": sftp_user, "password": sftp_password} if target else None
+    return {"token": token, "cli": cli.render(base, token, o["hour"], o["minute"], body.syntax, body.events, sftp_cfg), "test": cli.test_commands(),
+            "removal": cli.removal(body.events), "base_url": base, "sftp": bool(sftp_cfg)}
 
 
 @router.delete("/firewall/company/{cid}/token")
@@ -318,3 +338,68 @@ async def pushes(company: Optional[UUID] = None, limit: int = Query(100, ge=1, l
     rows = (await db.execute(stmt.order_by(desc(FwPush.id)).limit(limit))).scalars().all()
     return [{"id": p.id, "company_id": str(p.company_id) if p.company_id else None, "device_id": p.device_id, "kind": p.kind, "size": p.size,
              "ip": p.ip, "ok": p.ok, "result": p.result, "preview": p.preview, "received_at": _iso(p.received_at)} for p in rows]
+
+
+
+# ---------- settings: the SFTP receiver of full backups (services/firewall/sftp.py) ----------
+
+RESERVED_PORTS = {22, 80, 443, 3000, 5432, 6379, 8000, 8010, 8080}
+
+
+class SettingsIn(BaseModel):
+    sftp_enabled: bool = False
+    sftp_port: Optional[int] = Field(None, ge=1024, le=65535)
+    sftp_public_host: Optional[str] = Field(None, max_length=255)
+    sftp_public_port: Optional[int] = Field(None, ge=1, le=65535)
+    max_mb: int = Field(20, ge=1, le=200)
+
+
+async def _settings_out(db: AsyncSession, request: Request) -> dict:
+    from app.models.firewall import FwSettings
+    from app.services.firewall import sftp as fw_sftp
+    row = await db.get(FwSettings, 1)
+    if row is not None:
+        await db.refresh(row)            # after a commit the row is expired (async: no lazy load)
+    st = fw_sftp.state()
+    fp = None
+    if row and row.host_key_enc:
+        fp = fw_sftp.fingerprint(await fw_sftp.host_key(db))
+        await db.refresh(row)
+    base = await _base_url(db, request)
+    host = ((row.sftp_public_host if row else None) or "").strip() or cli.target(base)[0]
+    return {"sftp_enabled": bool(row and row.sftp_enabled), "sftp_port": row.sftp_port if row else None,
+            "sftp_public_host": row.sftp_public_host if row else None, "sftp_public_port": row.sftp_public_port if row else None,
+            "max_mb": row.max_mb if row else 20, "effective_host": host,
+            "effective_port": ((row.sftp_public_port or row.sftp_port) if row else None), "fingerprint": fp,
+            "state": {k: st.get(k) for k in ("listening", "port", "error", "since", "last_upload", "last_auth_fail", "heartbeat")},
+            "accounts": (await db.execute(select(func.count()).select_from(FwSource).where(FwSource.sftp_user.isnot(None)))).scalar(),
+            "updated_at": _iso(row.updated_at) if row else None, "updated_by": row.updated_by if row else None}
+
+
+@router.get("/firewall/settings")
+async def fw_settings(request: Request, db: AsyncSession = Depends(get_db), _u: User = Depends(check_permission("firewall.settings", "read"))):
+    return await _settings_out(db, request)
+
+
+@router.put("/firewall/settings")
+async def fw_settings_save(body: SettingsIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_w)):
+    """Turns the receiver on / off and sets the approved port; the API picks it up within ~20 seconds."""
+    from app.models.firewall import FwSettings
+    if body.sftp_enabled and not body.sftp_port:
+        raise HTTPException(status_code=422, detail="כדי להפעיל צריך פורט מאושר")
+    if body.sftp_port in RESERVED_PORTS:
+        raise HTTPException(status_code=422, detail=f"הפורט {body.sftp_port} תפוס על ידי שירות אחר של השרת — בחרו פורט אחר (1024–65535)")
+    host = (body.sftp_public_host or "").strip()
+    if host and not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+        raise HTTPException(status_code=422, detail="שם השרת לא תקין (בלי https:// ובלי פורט)")
+    row = await db.get(FwSettings, 1)
+    if row is None:
+        row = FwSettings(id=1)
+        db.add(row)
+    before = {"enabled": row.sftp_enabled, "port": row.sftp_port}
+    row.sftp_enabled, row.sftp_port, row.sftp_public_host = body.sftp_enabled, body.sftp_port, host or None
+    row.sftp_public_port, row.max_mb, row.updated_by = body.sftp_public_port, body.max_mb, user.username
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="FW_SFTP_SETTINGS", module="firewall", ip_address=client_ip(request),
+                          details={"before": before, "after": {"enabled": body.sftp_enabled, "port": body.sftp_port, "public": [host, body.sftp_public_port]}})
+    return await _settings_out(db, request)

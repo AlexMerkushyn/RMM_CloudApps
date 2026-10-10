@@ -63,7 +63,7 @@ import type {
 } from '../types/mail2priority';
 import type { AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
-import type { FwCli, FwCompany, FwConfigRow, FwDevice, FwOverview, FwPush } from '../types/firewall';
+import type { FwCli, FwCompany, FwConfigRow, FwDevice, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { WrEvent, WrSession, WrSessionDetail, WrSettings, WrSettingsIn, WrStatusOut, WrTechnician, WrUser } from '../types/waRelay';
 
 // Interfaces
@@ -1271,6 +1271,8 @@ export const api = {
         setTimeout(() => URL.revokeObjectURL(url), 5000);
     },
     fwDiff: (a: number, b: number) => client.get<{ from: string; to: string; diff: string; added: number; removed: number }>('/firewall/configs/diff', { params: { a, b } }).then(r => r.data),
+    fwSettings: () => client.get<FwSettings>('/firewall/settings').then(r => r.data),
+    fwSaveSettings: (body: Partial<FwSettings>) => client.put<FwSettings>('/firewall/settings', body).then(r => r.data),
     fwPushes: (company?: string) => client.get<FwPush[]>('/firewall/pushes', { params: company ? { company } : {} }).then(r => r.data),
 
     // «בוט טכנאים» (docs/WA_RELAY.md)

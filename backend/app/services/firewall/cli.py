@@ -36,7 +36,10 @@ def _script(cmds: list[str]) -> str:
     return "\n".join(cmds)
 
 
-def render(base_url: str, token: str, hour: int = 2, minute: int = 17, syntax: str = "7.2", events: bool = True) -> str:
+def render(base_url: str, token: str, hour: int = 2, minute: int = 17, syntax: str = "7.2", events: bool = True,
+           sftp: dict | None = None) -> str:
+    """`sftp` = {host, port, user, password}: the whole configuration goes by `execute backup config sftp` (the webhook body is
+    cut at ~16 KB); without it the configuration goes by webhook — only its security checks, never a backup."""
     host, port = target(base_url)
     path = "/api/integrations/fortigate/push"
 
@@ -60,8 +63,10 @@ def render(base_url: str, token: str, hour: int = 2, minute: int = 17, syntax: s
 
     actions = ("config system automation-action\n"
                + "".join(cli(part, cmds) + webhook(part, "status", "%%results%%") for part, cmds in STATUS_PARTS.items())
-               + cli("config", CONFIG_COMMANDS) + webhook("config", "config", "%%results%%", "/schedule")
-               + webhook("change", "config", "%%results%%", "/change")
+               + (cli("backup", [f"execute backup config sftp cloudapps.conf {sftp['host']}:{sftp['port']} {sftp['user']} {sftp['password']}"])
+                  + cli("backup-change", [f"execute backup config sftp cloudapps-change.conf {sftp['host']}:{sftp['port']} {sftp['user']} {sftp['password']}"])
+                  if sftp else
+                  cli("config", CONFIG_COMMANDS) + webhook("config", "config", "%%results%%", "/schedule") + webhook("change", "config", "%%results%%", "/change"))
                + (webhook("event", "event", "%%log%%") if events else "")
                + "end\n")
     triggers = ("config system automation-trigger\n"
@@ -83,8 +88,8 @@ def render(base_url: str, token: str, hour: int = 2, minute: int = 17, syntax: s
         return head + "        config actions\n" + body + "        end\n    next\n"
 
     stitches = ("config system automation-stitch\n"
-                + stitch("daily", "daily", [a for part in STATUS_PARTS for a in (part, f"{part}-send")] + ["config", "config-send"])
-                + stitch("change", "change", ["config", "change-send"])
+                + stitch("daily", "daily", [a for part in STATUS_PARTS for a in (part, f"{part}-send")] + (["backup"] if sftp else ["config", "config-send"]))
+                + stitch("change", "change", ["backup-change"] if sftp else ["config", "change-send"])
                 + ((stitch("reboot", "reboot", ["event-send"]) + stitch("ha", "ha", ["event-send"]) + stitch("license", "license", ["event-send"]))
                    if events else "")
                 + "end\n")
@@ -99,6 +104,7 @@ def test_commands() -> str:
 def removal(events: bool = True) -> str:
     stitches = ["daily", "change"] + (["reboot", "ha", "license"] if events else [])
     triggers = stitches
-    actions = [a for part in STATUS_PARTS for a in (part, f"{part}-send")] + ["config", "config-send", "change-send"] + (["event-send"] if events else [])
+    actions = ([a for part in STATUS_PARTS for a in (part, f"{part}-send")] + ["config", "config-send", "change-send", "backup", "backup-change"]
+               + (["event-send"] if events else []))
     block = lambda section, names: f"config {section}\n" + "".join(f'    delete "{PREFIX}-{n}"\n' for n in names) + "end\n"  # noqa: E731
     return block("system automation-stitch", stitches) + block("system automation-trigger", triggers) + block("system automation-action", actions)

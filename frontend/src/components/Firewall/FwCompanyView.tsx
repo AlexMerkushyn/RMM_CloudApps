@@ -72,6 +72,9 @@ const SetupDialog: React.FC<{ cid: string; company: string; open: boolean; onClo
                     <Alert severity="warning" sx={{ mt: 1 }}>טוקן חדש מבטל מיד את הקודם — FortiGate שכבר מחובר יפסיק לדווח עד שתדביקו את הבלוק החדש.</Alert>
                 </>) : (<>
                     <Alert severity="success" sx={{ mb: 1.5 }}>הטוקן נוצר. <b>הבלוק מוצג פעם אחת</b> — העתיקו אותו עכשיו.</Alert>
+                    {res.sftp ? <Alert severity="info" sx={{ mb: 1.5 }}>הבלוק כולל גיבוי מלא ב-SFTP עם חשבון נפרד לחברה.</Alert>
+                        : <Alert severity="warning" sx={{ mb: 1.5 }}>מקלט ה-SFTP כבוי — יתקבלו המצב ובדיקות האבטחה, <b>בלי גיבוי מלא</b>. להפעלה: ניהול ← מודולים ← פיירוולים ← «הגדרות, גיבוי והסבר», ואז ליצור כאן בלוק חדש.</Alert>}
+                    <Typography variant="subtitle2" gutterBottom>0. אם כבר הודבק בלוק קודם — קודם בלוק ההסרה (בתחתית), ואחר כך החדש.</Typography>
                     <Typography variant="subtitle2" gutterBottom>1. הדביקו ב-CLI של ה-FortiGate (Dashboard ← CLI Console, או SSH):</Typography>
                     <CodeBox text={res.cli} testid="fw-cli" />
                     <Typography variant="subtitle2" sx={{ mt: 2 }} gutterBottom>2. בדיקה מיידית (שולח עכשיו מצב וגיבוי):</Typography>
@@ -253,6 +256,7 @@ export const FwCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                     <Typography fontWeight={700}>{src.token_set ? 'FortiGate מחובר בדחיפה' : 'עוד לא חובר FortiGate'}</Typography>
                     <Typography variant="caption" color="text.secondary">
                         {src.token_set ? `טוקן ${src.token_hint}… נוצר ${dt(src.token_created_at)} ע״י ${src.token_created_by} · דיווח אחרון: ${src.last_push_at ? ago(src.last_push_at) : 'עוד לא'}${src.last_ip ? ` מ-${src.last_ip}` : ''}`
+                            + ` · גיבוי SFTP: ${!c.sftp_on ? 'כבוי בהגדרות' : src.sftp_last_at ? ago(src.sftp_last_at) : 'עוד לא התקבל'}`
                             : 'יוצרים טוקן והגדרות, מדביקים ב-CLI של ה-FortiGate — והוא מתחיל לדווח לבד (HTTPS יוצא בלבד).'}
                     </Typography>
                 </Box>

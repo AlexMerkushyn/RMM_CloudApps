@@ -9,6 +9,7 @@ python-dotenv==1.0.1
 celery==5.4.0
 redis==5.2.1
 cryptography==50.0.1
+asyncssh==2.21.1             # firewalls: the SFTP receiver of FortiGate configuration backups (services/firewall/sftp.py)
 python-jose[cryptography]==3.3.0
 passlib[argon2]==1.7.4
 python-multipart==0.0.20

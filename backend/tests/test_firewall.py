@@ -274,3 +274,156 @@ def test_push_flow_backups_and_permissions(ctx):
     assert _push(client, tok, "status", STATUS).status_code == 401
     assert client.delete(f"/api/firewall/devices/{dev['id']}", headers=h["tab"]).status_code == 403
     assert client.delete(f"/api/firewall/devices/{dev['id']}", headers=h["admin"]).status_code == 200
+
+
+def test_sftp_receiver_upload_only(ctx):
+    """The SFTP drop account: a whole configuration is stored as a backup; reading / listing / deleting / a wrong password /
+    a file over the limit are refused (services/firewall/sftp.py) — a real SSH client against a local port."""
+    client, h, c1, c2 = ctx
+    import asyncio
+    import asyncssh
+    from app.models.firewall import FwSource
+    from app.services.firewall import sftp
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            src = await db.get(FwSource, __import__("uuid").UUID(c2))
+            user, pw = sftp.new_account()
+            src.sftp_user, src.sftp_pass_hash, src.enabled = user, sftp.pass_hash(pw), True
+            await db.commit()
+            return user, pw
+    # the FortiGate of c2 reports first (its device), then backs up by SFTP; a new token also renews the SFTP account
+    tok2 = client.post(f"/api/firewall/company/{c2}/token", headers=h["admin"], json={}).json()["token"]
+    user, pw = client.portal.call(setup)
+    st2 = STATUS.replace("FGTTEST0000001", "FGTTEST0000002").replace("FGT-Office", "FGT-Branch")
+    assert _push(client, tok2, "status", st2).json()["serial"] == "FGTTEST0000002"
+    full = CONFIG.split("FGT60F # show\n")[1].replace('"FGT-Office"', '"FGT-Branch"')
+
+    async def go():
+        key = asyncssh.generate_private_key("ssh-ed25519")
+        server_cls, sftp_cls = sftp._build(len(full) + 100)
+        srv = await asyncssh.create_server(server_cls, "127.0.0.1", 0, server_host_keys=[key], sftp_factory=sftp_cls, allow_scp=False)
+        port = srv.sockets[0].getsockname()[1]
+        out = {}
+        try:
+            async with asyncssh.connect("127.0.0.1", port, username=user, password=pw, known_hosts=None) as conn:
+                async with conn.start_sftp_client() as s:
+                    async with s.open("cloudapps.conf", "wb") as f:
+                        await f.write(full.encode())
+                    for name, op in (("read", lambda: s.open("cloudapps.conf", "rb")), ("list", lambda: s.listdir(".")),
+                                     ("remove", lambda: s.remove("cloudapps.conf")), ("mkdir", lambda: s.mkdir("x"))):
+                        try:
+                            r = op()
+                            if asyncio.iscoroutine(r) or hasattr(r, "__aenter__"):
+                                await (r if asyncio.iscoroutine(r) else r.__aenter__())
+                            out[name] = "allowed"
+                        except (asyncssh.SFTPError, OSError):
+                            out[name] = "denied"
+                    try:
+                        async with s.open("big.conf", "wb") as f:
+                            await f.write(b"x" * (len(full) + 500))
+                        out["big"] = "allowed"
+                    except asyncssh.SFTPError:
+                        out["big"] = "denied"
+                try:
+                    await conn.run("id", check=True)
+                    out["exec"] = "allowed"
+                except Exception:
+                    out["exec"] = "denied"
+            try:
+                await asyncssh.connect("127.0.0.1", port, username=user, password="wrong", known_hosts=None)
+                out["wrong"] = "allowed"
+            except asyncssh.PermissionDenied:
+                out["wrong"] = "denied"
+        finally:
+            srv.close()
+        return out
+    out = client.portal.call(go)
+    assert out == {"read": "denied", "list": "denied", "remove": "denied", "mkdir": "denied", "big": "denied", "exec": "denied", "wrong": "denied"}, out
+
+    async def stored():
+        async with AsyncSessionLocal() as db:
+            rows = (await db.execute(select(FwConfig).join(FwDevice).where(FwDevice.serial == "FGTTEST0000002"))).scalars().all()
+            return [decrypt(r.data_enc) for r in rows]
+    cfgs = client.portal.call(stored)
+    assert len(cfgs) == 1 and cfgs[0].startswith("#config-version=") and '"FGT-Branch"' in cfgs[0]
+    log = client.get("/api/firewall/pushes", headers=h["admin"], params={"company": c2}).json()
+    assert any((p["result"] or "").startswith("SFTP: גיבוי מלא חדש נשמר") for p in log)
+
+
+def test_sftp_settings_and_cli(ctx):
+    client, h, c1, c2 = ctx
+    before = client.get("/api/firewall/settings", headers=h["admin"]).json()
+    keep = {k: before[k] for k in ("sftp_enabled", "sftp_port", "sftp_public_host", "sftp_public_port", "max_mb")}
+    try:
+        assert client.get("/api/firewall/settings", headers=h["viewer"]).status_code == 403
+        assert client.put("/api/firewall/settings", headers=h["admin"], json={"sftp_enabled": True}).status_code == 422          # no port
+        assert client.put("/api/firewall/settings", headers=h["admin"], json={"sftp_enabled": True, "sftp_port": 5432}).status_code == 422   # reserved
+        assert client.put("/api/firewall/settings", headers=h["admin"], json={"sftp_enabled": True, "sftp_port": 80}).status_code == 422     # < 1024
+        assert client.put("/api/firewall/settings", headers=h["admin"], json={"sftp_enabled": True, "sftp_port": 22999,
+                                                                             "sftp_public_host": "https://x"}).status_code == 422
+        # off: the block sends the configuration by webhook (checks only)
+        client.put("/api/firewall/settings", headers=h["admin"], json={**keep, "sftp_enabled": False})
+        r = client.post(f"/api/firewall/company/{c1}/token", headers=h["admin"], json={}).json()
+        assert not r["sftp"] and "execute backup" not in r["cli"] and "cloudapps-config-send" in r["cli"]
+        # on: execute backup config sftp to the public host / port, with the company's own account (shown once)
+        s = client.put("/api/firewall/settings", headers=h["admin"], json={"sftp_enabled": True, "sftp_port": 22999, "sftp_public_host": "backup.example.com",
+                                                                          "sftp_public_port": 2222, "max_mb": 30}).json()
+        assert s["effective_host"] == "backup.example.com" and s["effective_port"] == 2222
+        r = client.post(f"/api/firewall/company/{c1}/token", headers=h["admin"], json={}).json()
+        assert r["sftp"] and "execute backup config sftp cloudapps.conf backup.example.com:2222 fw" in r["cli"]
+        assert "cloudapps-config-send" not in r["cli"] and "cloudapps-backup-change" in r["cli"]
+        tpl = client.get(f"/api/firewall/company/{c1}/cli", headers=h["viewer"]).json()["cli"]
+        assert "<SFTP_USER> <SFTP_PASSWORD>" in tpl                               # never the password again
+        comp = client.get(f"/api/firewall/company/{c1}", headers=h["viewer"]).json()
+        assert comp["sftp_on"] and comp["source"]["sftp_user"].startswith("fw")
+    finally:
+        client.put("/api/firewall/settings", headers=h["admin"], json={**keep, "sftp_port": keep["sftp_port"]})
+
+
+def test_sftp_listener_follows_settings(app_client, monkeypatch):
+    """Listener.tick: listens while on with a port, moves to a new port, stops when off; a busy port → an error in the state."""
+    import asyncio
+    import asyncssh
+    import socket
+    from app.services.firewall import sftp
+
+    def free_port():
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        p = s.getsockname()[1]
+        s.close()
+        return p
+    monkeypatch.setattr(sftp, "BIND", "127.0.0.1")
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    lst = sftp.Listener()
+    conf = {"on": True, "port": free_port()}
+
+    async def fake_settings():
+        return conf["on"], conf["port"], 20, key
+    monkeypatch.setattr(lst, "_settings", fake_settings)
+    monkeypatch.setattr(lst, "_owner", lambda: True)
+    marks = []
+    monkeypatch.setattr(sftp, "mark", lambda **kw: marks.append(kw))
+
+    async def go():
+        out = []
+        await lst.tick()
+        out.append((lst.server is not None, lst.port))
+        first = conf["port"]
+        conf["port"] = free_port()
+        await lst.tick()
+        out.append((lst.server is not None, lst.port != first))
+        busy = socket.socket()
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        conf["port"] = busy.getsockname()[1]
+        await lst.tick()
+        out.append((lst.server is None, any("error" in m and m.get("error") for m in marks)))
+        busy.close()
+        conf["on"] = False
+        await lst.tick()
+        out.append(lst.server is None)
+        return out
+    listening, moved, busy_error, stopped = app_client.portal.call(go)
+    assert listening[0] and moved == (True, True) and busy_error == (True, True) and stopped is True

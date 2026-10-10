@@ -29,6 +29,25 @@ class FwSource(Base):
     options = Column(JSONB, nullable=False, default=dict, server_default="{}")
     last_push_at = Column(DateTime(timezone=True), nullable=True)
     last_ip = Column(String(64), nullable=True)
+    # SFTP drop account of the company (configuration backups, services/firewall/sftp.py): upload only, never read
+    sftp_user = Column(String(40), nullable=True, unique=True)
+    sftp_pass_hash = Column(String(64), nullable=True)
+    sftp_last_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class FwSettings(Base):
+    """One row (id=1): the SFTP receiver of configuration backups — off until an approved port is set (owner 2026-10-10)."""
+    __tablename__ = "fw_settings"
+
+    id = Column(Integer, primary_key=True, default=1)
+    sftp_enabled = Column(Boolean, nullable=False, default=False, server_default="false")
+    sftp_port = Column(Integer, nullable=True)            # the port the receiver listens on (on this server)
+    sftp_public_host = Column(String(255), nullable=True)  # what the FortiGate connects to (empty = the portal's host)
+    sftp_public_port = Column(Integer, nullable=True)      # if NAT maps another outside port (empty = sftp_port)
+    host_key_enc = Column(LargeBinary, nullable=True)      # the server's SSH key (Fernet) — the fingerprint stays the same
+    max_mb = Column(Integer, nullable=False, default=20, server_default="20")
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    updated_by = Column(String(255), nullable=True)
 
 
 class FwDevice(Base):

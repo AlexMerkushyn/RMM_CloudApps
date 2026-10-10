@@ -71,6 +71,13 @@ const CONFIG = n => `FGT # get system status\nSerial-Number: ${SERIAL}\n\nFGT # 
         await page.getByTestId('fw-pushes').getByText('status').first().waitFor();
         check('what arrived (push log)', await page.getByTestId('fw-pushes').getByText(/גיבוי חדש נשמר/).count() >= 2);
         await page.keyboard.press('Escape');
+        // the settings: the SFTP receiver (off) and the guide
+        await page.goto(`${BASE}/admin/modules/firewall`);
+        await page.getByText('הגדרות, גיבוי והסבר').first().click().catch(() => undefined);
+        await page.getByTestId('fw-settings').waitFor({ timeout: 15000 });
+        check('settings: SFTP receiver and the guide', await page.getByTestId('fw-sftp-port').count() === 1
+            && await page.getByText('הפעלת גיבוי מלא ב-SFTP — שלב אחר שלב').count() === 1 && await page.getByText('איך המודול עובד').count() === 1);
+        await shot('settings');
         // the module list and «תיק לקוח»
         await page.goto(`${BASE}/firewall`);
         await page.locator('.MuiDataGrid-row', { hasText: 'E2E-FW' }).waitFor({ timeout: 15000 });

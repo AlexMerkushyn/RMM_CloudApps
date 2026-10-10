@@ -13,11 +13,17 @@ export interface FwDevice {
 }
 export interface FwEvent { id: number; device_id: number | null; kind: string; title: string | null; details?: Record<string, unknown>; received_at: string | null; company?: string | null; company_id?: string }
 export interface FwCompany {
-    company_id: string; company: string; base_url: string;
-    source: { token_set: boolean; token_hint: string | null; token_created_at: string | null; token_created_by: string | null; last_push_at: string | null; last_ip: string | null; options: Record<string, unknown> };
+    company_id: string; company: string; base_url: string; sftp_on: boolean;
+    source: { token_set: boolean; sftp_user: string | null; sftp_last_at: string | null; token_hint: string | null; token_created_at: string | null; token_created_by: string | null; last_push_at: string | null; last_ip: string | null; options: Record<string, unknown> };
     devices: FwDevice[]; events: FwEvent[];
 }
-export interface FwCli { cli: string; test: string; removal: string; base_url: string; token?: string }
+export interface FwCli { cli: string; test: string; removal: string; base_url: string; token?: string; sftp?: boolean }
 export interface FwConfigRow { id: number; sha256: string; size: number; header: string | null; received_at: string | null; last_seen_at: string | null; trigger: string | null }
 export interface FwPush { id: number; company_id: string | null; device_id: number | null; kind: string; size: number; ip: string | null; ok: boolean; result: string | null; preview: string | null; received_at: string | null }
 export interface FwOverview { devices: FwDevice[]; totals: Record<string, number>; events: FwEvent[] }
+export interface FwSettings {
+    sftp_enabled: boolean; sftp_port: number | null; sftp_public_host: string | null; sftp_public_port: number | null; max_mb: number;
+    effective_host: string; effective_port: number | null; fingerprint: string | null; accounts: number;
+    state: { listening?: string; port?: string; error?: string; since?: string; last_upload?: string; last_auth_fail?: string; heartbeat?: string };
+    updated_at: string | null; updated_by: string | null;
+}

@@ -174,3 +174,15 @@ app.include_router(internal_kms.router, prefix="/api/kms", tags=["Internal-KMS"]
 @app.get("/")
 async def root():
     return {"message": "Service Desk API is running"}
+
+
+
+@app.on_event("startup")
+async def _firewall_sftp_receiver():
+    """The SFTP receiver of FortiGate backups (services/firewall/sftp.py) — listens only while it is on with an approved port."""
+    import asyncio
+    import sys
+    if "pytest" in sys.modules:
+        return
+    from app.services.firewall.sftp import listener
+    app.state.fw_sftp = asyncio.create_task(listener.run())

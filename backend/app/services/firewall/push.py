@@ -126,31 +126,12 @@ async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str,
             log.preview = cfg[:300]
             await db.commit()
             return {**result, "ok": False, "result": log.result}
-        dev.checks = parse.checks(cfg)
-        dev.last_config_at = now
-        if not parse.config_complete(cfg):      # cut by the webhook size limit — never kept as a backup
-            log.ok = False
-            log.result = (f"התצורה הגיעה חתוכה ({len(cfg) // 1024} KB) — לא נשמרה כגיבוי. "
-                          "הבדיקות חושבו על החלק שהגיע; גיבוי מלא דורש שליחה בדרך אחרת (SFTP)")
+        res = await store_config(db, src, dev, cfg, trigger, now)
+        log.ok, log.result = res["ok"], res["result"]
+        result["changed"] = res.get("changed", False)
+        if not res["ok"]:
             await db.commit()
-            return {**result, "ok": False, "changed": False, "result": log.result}
-        sha = hashlib.sha256(cfg.encode("utf-8", "replace")).hexdigest()
-        last = (await db.execute(select(FwConfig).where(FwConfig.device_id == dev.id).order_by(FwConfig.id.desc()).limit(1))).scalars().first()
-        if last is not None and last.sha256 == sha:
-            last.last_seen_at = now
-            log.result = "התצורה לא השתנתה (הגיבוי האחרון נשאר)"
-            result["changed"] = False
-        else:
-            db.add(FwConfig(device_id=dev.id, sha256=sha, size=len(cfg), header=parse.config_header(cfg), data_enc=encrypt(cfg),
-                            received_at=now, last_seen_at=now, trigger=(trigger or "schedule")[:20]))
-            log.result = f"גיבוי חדש נשמר ({len(cfg) // 1024} KB){' — אחרי שינוי' if trigger == 'change' else ''}"
-            result["changed"] = True
-            if last is not None and trigger == "change":
-                db.add(FwEvent(company_id=src.company_id, device_id=dev.id, kind="config_change", title="התצורה שונתה", received_at=now))
-            await db.flush()
-            old = (await db.execute(select(FwConfig.id).where(FwConfig.device_id == dev.id).order_by(FwConfig.id.desc()).offset(KEEP_CONFIGS))).scalars().all()
-            for oid in old:
-                await db.delete(await db.get(FwConfig, oid))
+            return {**result, "ok": False, "result": log.result}
     else:   # event
         log.preview = text[:PREVIEW]
         desc = re.search(r'\blogdesc="([^"]+)"', text) or re.search(r'\bmsg="([^"]+)"', text)
@@ -162,3 +143,30 @@ async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str,
         log.result = title
     await db.commit()
     return {**result, "result": log.result}
+
+
+async def store_config(db: AsyncSession, src: FwSource, dev: FwDevice, cfg: str, trigger: Optional[str], now: datetime,
+                       via: str = "webhook") -> dict:
+    """A configuration of `dev` (webhook or the SFTP receiver): security checks; a backup only when it is whole and changed
+    (gzip + Fernet), at most KEEP_CONFIGS versions; a change after the first one → event config_change."""
+    dev.checks = parse.checks(cfg)
+    dev.last_config_at = now
+    if not parse.config_complete(cfg):      # cut by the webhook size limit — never kept as a backup
+        return {"ok": False, "changed": False,
+                "result": (f"התצורה הגיעה חתוכה ({len(cfg) // 1024} KB) — לא נשמרה כגיבוי. "
+                           "הבדיקות חושבו על החלק שהגיע; גיבוי מלא — דרך SFTP (הגדרות המודול)")}
+    sha = hashlib.sha256(cfg.encode("utf-8", "replace")).hexdigest()
+    last = (await db.execute(select(FwConfig).where(FwConfig.device_id == dev.id).order_by(FwConfig.id.desc()).limit(1))).scalars().first()
+    if last is not None and last.sha256 == sha:
+        last.last_seen_at = now
+        return {"ok": True, "changed": False, "result": "התצורה לא השתנתה (הגיבוי האחרון נשאר)"}
+    db.add(FwConfig(device_id=dev.id, sha256=sha, size=len(cfg), header=parse.config_header(cfg), data_enc=encrypt(cfg),
+                    received_at=now, last_seen_at=now, trigger=(trigger or "schedule")[:20]))
+    if last is not None and trigger == "change":
+        db.add(FwEvent(company_id=src.company_id, device_id=dev.id, kind="config_change", title="התצורה שונתה", received_at=now))
+    await db.flush()
+    old = (await db.execute(select(FwConfig.id).where(FwConfig.device_id == dev.id).order_by(FwConfig.id.desc()).offset(KEEP_CONFIGS))).scalars().all()
+    for oid in old:
+        await db.delete(await db.get(FwConfig, oid))
+    return {"ok": True, "changed": True,
+            "result": f"גיבוי {'מלא ' if via == 'sftp' else ''}חדש נשמר ({len(cfg) // 1024} KB){' — אחרי שינוי' if trigger == 'change' else ''}"}
