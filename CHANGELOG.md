@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### FortiGate: вывод команд — `%%results%%`
+- `%%results.<имя действия>%%` FortiOS не подставляет: так обозначается поле результата, а не имя действия. Вывод предыдущего действия передаётся как `%%results%%`.
+- FortiOS вставляет его в виде JSON — строки с `\n` или объекта. Портал разворачивает его сам.
+
 ### FortiGate: адрес передачи без «?»
 - На реальном FGT60E строка `set uri "…/push?kind=status"` оборвалась при вставке: CLI FortiOS воспринимает `?` как подсказку. Данные уходили на `…/pushkind=status` и получали 404.
 - Теперь тип передаётся в пути: `/push/status`, `/push/config/schedule`, `/push/config/change`, `/push/event`. Старый вид адреса по-прежнему принимается.

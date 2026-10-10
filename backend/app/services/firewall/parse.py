@@ -17,13 +17,35 @@ from typing import Optional
 TOKEN_LINE = re.compile(r"^\s*(?:cloudapps-token|token)\s*[:=]\s*(\S+)\s*$", re.I)
 
 
+def unwrap(body: str) -> str:
+    """FortiOS puts %%results%% / %%log%% in as a JSON value: a quoted string with \\n — or an object. Plain text stays."""
+    import json
+    b = body.strip()
+    if not b or b[0] not in '"{[':
+        return body
+    try:
+        v = json.loads(b)
+    except ValueError:
+        return body
+    if isinstance(v, str):
+        return v
+    if isinstance(v, dict):
+        for k in ("output", "result", "results", "stdout", "log", "msg"):
+            if isinstance(v.get(k), str):
+                return v[k]
+        return "\n".join(f'{k}="{val}"' for k, val in v.items())
+    if isinstance(v, list):
+        return "\n".join(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False) for x in v)
+    return body
+
+
 def split_token(text: str) -> tuple[Optional[str], str]:
     """The first non-empty line «cloudapps-token: …» (the generated stitch puts it there) and the rest."""
     lines = text.split("\n")
     for i, line in enumerate(lines[:5]):
         m = TOKEN_LINE.match(line)
         if m:
-            return m.group(1), "\n".join(lines[i + 1:])
+            return m.group(1), unwrap("\n".join(lines[i + 1:]))
         if line.strip():
             break
     return None, text

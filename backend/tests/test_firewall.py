@@ -135,13 +135,18 @@ def test_parse_status_and_config():
     assert "wan_admin:internal" not in keys
     assert parse.split_token("cloudapps-token: abc123\nhello\nworld") == ("abc123", "hello\nworld")
     assert parse.split_token("hello") == (None, "hello")
+    # FortiOS inserts %%results%% as a JSON value: a quoted string with \n, or an object
+    import json
+    assert parse.split_token("cloudapps-token: abc123\n" + json.dumps(STATUS))[1] == STATUS
+    assert parse.split_token('cloudapps-token: t\n{"output": "Serial-Number: X"}')[1] == "Serial-Number: X"
+    assert parse.split_token('cloudapps-token: t\n{"devid": "FGT1", "logdesc": "Reboot"}')[1] == 'devid="FGT1"\nlogdesc="Reboot"'
 
 
 def test_cli_block():
     block = cli.render("https://portal.example.com:4444", "fgt_TOKEN", 3, 17, "7.2")
     assert 'set uri "portal.example.com/api/integrations/fortigate/push/status"' in block and "set port 4444" in block
     assert 'push/config/change"' in block and "?" not in block           # the FortiOS CLI cuts a line at «?» (help)
-    assert 'set http-body "cloudapps-token: fgt_TOKEN\n%%results.cloudapps-status%%"' in block
+    assert 'set http-body "cloudapps-token: fgt_TOKEN\n%%results%%"' in block and "%%results." not in block   # the previous action's output
     assert "config actions" in block and "set trigger-hour 3" in block and "set event-type config-change" in block
     assert "Authorization" not in block and "token=" not in block                    # never in a header / URL
     for cmd in ("execute", "delete", "purge", "set admin"):                           # read-only commands only

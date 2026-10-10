@@ -7,7 +7,9 @@ FortiGate; the block removes cleanly (`removal`).
   cloudapps-change   on a configuration change: the configuration (a backup of every change)
   cloudapps-reboot / -ha / -license   events: reboot, HA failover, licence about to expire
 
-The token is the first line of every body («cloudapps-token: …») — no HTTP headers (their syntax differs between 7.0 and
+`%%results%%` is the output of the previous action (the CLI script right before the webhook in the stitch) — FortiOS
+inserts it as a JSON value (a quoted string); `%%results.<x>%%` would be a property of it, not an action name (a FGT60E sent
+the placeholder literally, 2026-10-10). The token is the first line of every body («cloudapps-token: …») — no HTTP headers (their syntax differs between 7.0 and
 7.2+) and it never shows in a URL / web server log. FortiOS 7.0 uses «set action …» in a stitch, 7.2+ «config actions».
 """
 from urllib.parse import urlparse
@@ -56,9 +58,9 @@ def render(base_url: str, token: str, hour: int = 2, minute: int = 17, syntax: s
                 f'    next\n')
 
     actions = ("config system automation-action\n"
-               + cli("status", STATUS_COMMANDS) + webhook("status", "status", f"%%results.{PREFIX}-status%%")
-               + cli("config", CONFIG_COMMANDS) + webhook("config", "config", f"%%results.{PREFIX}-config%%", "/schedule")
-               + webhook("change", "config", f"%%results.{PREFIX}-config%%", "/change")
+               + cli("status", STATUS_COMMANDS) + webhook("status", "status", "%%results%%")
+               + cli("config", CONFIG_COMMANDS) + webhook("config", "config", "%%results%%", "/schedule")
+               + webhook("change", "config", "%%results%%", "/change")
                + (webhook("event", "event", "%%log%%") if events else "")
                + "end\n")
     triggers = ("config system automation-trigger\n"
