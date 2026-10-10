@@ -223,3 +223,226 @@ def test_admin_api(ctx, monkeypatch):
     assert len(calls) == n
     me = client.get("/api/remote-access/test/me", headers=bearer(tokens["c"])).json()
     assert me["ingress"] == "direct" and me["decisions"]
+
+
+# ---------- the setup wizard (services/cloudflare_setup.py, routers/remote_access.py /wizard/*) ----------
+
+class FakeCF:
+    """An in-memory Cloudflare API: accounts, zone, Zero Trust, tunnels, DNS, reusable policies, Access apps."""
+    def __init__(self):
+        self.tunnels, self.policies, self.apps = [], [], []
+        self.dns = [{"id": "d0", "type": "A", "name": "portal.example.com", "content": "203.0.113.10", "proxied": False}]
+        self.config = None
+        self.n = 0
+
+    def _id(self):
+        self.n += 1
+        return f"id{self.n}"
+
+    def handler(self, req):
+        import httpx
+        import json as _j
+        p, m = req.url.path.removeprefix("/client/v4"), req.method
+        body = _j.loads(req.content) if req.content else {}
+        ok = lambda r: httpx.Response(200, json={"success": True, "result": r})  # noqa: E731
+        if req.headers.get("authorization") != "Bearer good-token":
+            return httpx.Response(403, json={"success": False, "errors": [{"code": 9109, "message": "Invalid access token"}]})
+        if p == "/accounts":
+            return ok([{"id": "A", "name": "CloudApps"}])
+        if p == "/zones":
+            return ok([{"id": "Z", "name": "example.com", "account": {"id": "A"}}])
+        if p == "/accounts/A/access/organizations":
+            return ok({"auth_domain": TEAM})
+        if p == "/accounts/A/access/identity_providers":
+            return ok([{"id": "idp-duo", "name": "Duo", "type": "saml"}])
+        if p == "/accounts/A/cfd_tunnel" and m == "GET":
+            return ok([t for t in self.tunnels if t["name"] == req.url.params.get("name", t["name"])])
+        if p == "/accounts/A/cfd_tunnel" and m == "POST":
+            t = {"id": self._id(), "name": body["name"]}
+            self.tunnels.append(t)
+            return ok(t)
+        if p.endswith("/configurations"):
+            self.config = body
+            return ok({})
+        if p.endswith("/token"):
+            return ok("TUNNEL-TOKEN")
+        if p.startswith("/accounts/A/cfd_tunnel/") and m == "GET":
+            return ok({"status": "healthy", "connections": [{"colo_name": "tlv01"}]})
+        if p.startswith("/accounts/A/cfd_tunnel/") and m == "DELETE":
+            self.tunnels = [t for t in self.tunnels if not p.endswith(t["id"])]
+            return ok({})
+        if p == "/zones/Z/dns_records" and m == "GET":
+            return ok([d for d in self.dns if d["name"] == req.url.params.get("name", d["name"])])
+        if p == "/zones/Z/dns_records" and m == "POST":
+            d = {"id": self._id(), **{k: body[k] for k in ("type", "name", "content", "proxied")}}
+            self.dns.append(d)
+            return ok(d)
+        if p.startswith("/zones/Z/dns_records/") and m == "DELETE":
+            self.dns = [d for d in self.dns if d["id"] != p.rsplit("/", 1)[1]]
+            return ok({})
+        if p == "/zones/Z/bot_management":
+            return ok({"fight_mode": False})
+        for coll, base in ((self.policies, "/accounts/A/access/policies"), (self.apps, "/accounts/A/access/apps")):
+            if p == base and m == "GET":
+                return ok(coll)
+            if p == base and m == "POST":
+                x = {"id": self._id(), **body, **({"aud": "f" * 64} if coll is self.apps else {})}
+                coll.append(x)
+                return ok(x)
+            if p.startswith(base + "/") and p.count("/") == 5:
+                xid = p.rsplit("/", 1)[1]
+                x = next(x for x in coll if x["id"] == xid)
+                if m == "PUT":
+                    x.update(body)
+                    return ok(x)
+                if m == "DELETE":
+                    coll.remove(x)
+                    return ok({})
+        return httpx.Response(404, json={"success": False, "errors": [{"code": 7003, "message": f"no route {m} {p}"}]})
+
+
+def test_setup_wizard_end_to_end(ctx, monkeypatch):
+    import asyncio
+    import httpx
+    from app.services import cloudflare_setup as cfs
+    client, tokens, _, set_cfg = ctx
+    set_cfg({})
+    fake = FakeCF()
+    real_cf = cfs.CF
+    monkeypatch.setattr(cfs, "CF", lambda token, client=None: real_cf(token, httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))))
+    calls = []
+
+    async def helper(command, request=None):
+        calls.append(request)
+        return {"ok": True, "state": request}
+    monkeypatch.setattr(tls_service, "helper", helper)
+
+    async def db_state(portal=None, names=None, get=False):
+        async with AsyncSessionLocal() as db:
+            row = (await db.execute(select(SystemSettings).order_by(SystemSettings.id).limit(1))).scalars().first()
+            if get:
+                return row.portal_url, row.remote_access
+            row.portal_url, row.tls_server_names = portal, names
+            await db.commit()
+    keep_portal, _ = client.portal.call(db_state, None, None, True)
+    client.portal.call(db_state, "https://portal.example.com:4444", "portal.example.com")
+    c = bearer(tokens["c"])
+    try:
+        assert client.post("/api/remote-access/wizard/apply", headers=c, json={"account_id": "A", "zone_id": "Z", "host": "portal.example.com",
+                                                                              "emails": ["a@b.c"]}).status_code == 409        # no mode yet
+        assert client.put("/api/remote-access/wizard/mode", headers=bearer(tokens["s"]), json={"mode": "hybrid"}).status_code == 403
+        assert client.put("/api/remote-access/wizard/mode", headers=c, json={"mode": "cloudflare_only"}).status_code == 200
+        assert client.post("/api/remote-access/wizard/connect", headers=c, json={"token": "bad-token"}).status_code == 422
+        r = client.post("/api/remote-access/wizard/connect", headers=c, json={"token": "good-token"})
+        assert r.status_code == 200 and r.json()["zones"][0]["name"] == "example.com"
+        s = client.get("/api/remote-access/settings", headers=c).json()["settings"]
+        assert s["has_cf_token"] and "cf_token_enc" not in s and "good-token" not in str(s)             # never returned
+        chk = client.post("/api/remote-access/wizard/check", headers=c, json={"account_id": "A", "zone_id": "Z", "host": "portal.example.com"}).json()
+        assert all(x["ok"] for x in chk["permissions"]) and chk["idps"][0]["id"] == "idp-duo" and chk["dns"]["records"][0]["type"] == "A"
+        assert any(u["email"] == f"{PREFIX}_c@example.com" for u in chk["users"])
+        body = {"account_id": "A", "zone_id": "Z", "host": "portal.example.com", "idps": ["idp-duo"], "emails": [f"{PREFIX}_c@example.com"]}
+        r = client.post("/api/remote-access/wizard/apply", headers=c, json=body).json()
+        assert not r["ok"] and [x["key"] for x in r["steps"] if not x["ok"]] == ["dns"]               # the A record is not replaced silently
+        r = client.post("/api/remote-access/wizard/apply", headers=c, json={**body, "replace_dns": True}).json()
+        assert r["ok"], r["steps"]
+        assert r["command"] == "sudo bash scripts/install_cloudflared.sh TUNNEL-TOKEN"
+        st = r["settings"]
+        assert st["enabled"] and st["team_domain"] == TEAM and st["audiences"] == ["f" * 64] and st["tunnel_url"] == "https://portal.example.com"
+        assert set(cfs.MACHINE_PATHS) <= set(st["bypass_paths"]) and calls[-1]["tunnel"] == {"enabled": True, "port": 8088}
+        assert fake.config["config"]["ingress"][0] == {"hostname": "portal.example.com", "service": "http://127.0.0.1:8088", "originRequest": {}}
+        assert [d["type"] for d in fake.dns] == ["CNAME"] and fake.dns[0]["proxied"]
+        main = next(a for a in fake.apps if a["domain"] == "portal.example.com")
+        assert main["allowed_idps"] == ["idp-duo"] and main["auto_redirect_to_identity"] is True
+        assert sorted(a["domain"] for a in fake.apps if a is not main) == sorted(f"portal.example.com{p.rstrip('/')}" for p in cfs.MACHINE_PATHS)
+        assert {p["decision"] for p in fake.policies} == {"allow", "bypass"}
+        # again: nothing duplicated
+        assert client.post("/api/remote-access/wizard/apply", headers=c, json={**body, "replace_dns": True}).json()["ok"]
+        assert len(fake.apps) == 5 and len(fake.tunnels) == 1 and len(fake.policies) == 2 and len(fake.dns) == 1
+        con = client.get("/api/remote-access/wizard/connector", headers=c).json()
+        assert con["tunnel"]["connections"] == 1 and "TUNNEL-TOKEN" in con["command"]
+        # the tunnel ingress: the system paths pass without Access; the rest needs it
+        email = f"{PREFIX}_c@example.com"
+        assert client.post("/api/integrations/fortigate/push/status", headers=TUNNEL, content=b"cloudapps-token: x").status_code == 401   # the portal's own answer
+        assert client.post("/api/integrations/ad/sync", headers=TUNNEL, content=b"{}").status_code in (400, 401)
+        assert client.get("/api/auth/me", headers={**TUNNEL, **c}).json()["code"] == "cf_missing"
+        # the portal address → Cloudflare (links, FortiGate blocks, AD scripts, Duo, M365)
+        mig = client.get("/api/remote-access/wizard/migrate", headers=c).json()
+        assert not mig["portal_url_ok"] and mig["m365"]["redirect"] == "https://portal.example.com/m365/consent"
+        assert client.post("/api/remote-access/wizard/portal-url", headers=c).json()["portal_url"] == "https://portal.example.com"
+        assert client.get("/api/remote-access/wizard/migrate", headers=c).json()["portal_url_ok"]
+        # locking the direct address: only from a request through Cloudflare (no self lock-out)
+        assert client.put("/api/remote-access/wizard/lock", headers=c, json={"lock": True}).status_code == 409
+        jwt_h = {**TUNNEL, **c, "Cf-Access-Jwt-Assertion": cf_token(email, aud="f" * 64)}
+        r = client.put("/api/remote-access/wizard/lock", headers=jwt_h, json={"lock": True, "allow": ["192.168.0.0/16"]})
+        assert r.status_code == 200, r.text
+        outside = client.get("/api/auth/me", headers={**c, "X-Real-IP": "203.0.113.9"})
+        assert outside.status_code == 403 and outside.json()["code"] == "direct_locked" and outside.json()["url"] == "https://portal.example.com"
+        assert client.get("/api/auth/me", headers={**c, "X-Real-IP": "192.168.1.5"}).status_code == 200          # the office
+        assert client.get("/api/auth/me", headers=jwt_h).status_code == 200                                     # through Cloudflare
+        # emergency: on the server
+        from app import remote_unlock
+        client.portal.call(remote_unlock.main)
+        ra.invalidate()
+        assert client.get("/api/auth/me", headers={**c, "X-Real-IP": "203.0.113.9"}).status_code == 200
+        # undo: everything the wizard made is deleted, the replaced A record comes back
+        r = client.post("/api/remote-access/wizard/remove", headers=c).json()
+        assert all(x["ok"] for x in r["removed"]), r
+        assert fake.apps == [] and fake.tunnels == [] and fake.policies == [] and [(d["type"], d["content"]) for d in fake.dns] == [("A", "203.0.113.10")]
+        s = client.get("/api/remote-access/settings", headers=c).json()["settings"]
+        assert s["enabled"] is False and s["mode"] == "off" and s["cf"] == {} and s["has_cf_token"]
+        assert client.delete("/api/remote-access/wizard/token", headers=c).status_code == 200
+        assert client.get("/api/remote-access/settings", headers=c).json()["settings"]["has_cf_token"] is False
+    finally:
+        client.portal.call(db_state, keep_portal, None)
+
+
+def test_setup_wizard_probe_and_meta():
+    import asyncio
+    import httpx
+    from app.services import cloudflare_setup as cfs, meta_webhook
+
+    def site(req):
+        if req.url.path == "/":
+            return httpx.Response(302, headers={"location": f"https://{TEAM}/cdn-cgi/access/login/portal.example.com?x=1"})
+        if req.url.path.startswith("/api/integrations/ad"):          # Access not bypassed for AD
+            return httpx.Response(302, headers={"location": f"https://{TEAM}/cdn-cgi/access/login"})
+        if req.url.path.startswith("/api/wa-relay"):
+            return httpx.Response(403, headers={"content-type": "text/html"}, text="<html>bots</html>")
+        return httpx.Response(401, json={"detail": "invalid token"})
+    res = asyncio.run(cfs.probe("portal.example.com", TEAM, "cloudflare_only", httpx.AsyncClient(transport=httpx.MockTransport(site))))
+    assert [x["ok"] for x in res] == [True, True, False, True, False]
+    assert "Bypass" in res[4]["message"] and "Bot" in res[2]["message"]
+
+    posts = []
+
+    def graph(req):
+        q = dict(req.url.params)
+        if req.url.path.endswith("/debug_token"):
+            return httpx.Response(200, json={"data": {"app_id": "111"}})
+        if req.url.path.endswith("/111/subscriptions") and req.method == "GET":
+            assert q["access_token"] == "111|SECRET"
+            return httpx.Response(200, json={"data": [{"object": "whatsapp_business_account",
+                                                       "callback_url": "https://portal.example.com:4444/api/whatsapp/webhook/TOK",
+                                                       "fields": [{"name": "messages"}]}]})
+        if req.url.path.endswith("/subscribed_apps") and req.method == "GET":
+            return httpx.Response(200, json={"data": [{"whatsapp_business_api_data": {"id": "111"}}]})
+        posts.append((req.url.path, dict(x.split("=", 1) for x in req.content.decode().split("&"))))
+        return httpx.Response(200, json={"success": True})
+
+    async def mods(db):
+        return [{"key": "whatsapp", "label": "WA", "path": "/api/whatsapp/webhook/", "token": "T", "secret": "SECRET", "verify": "V",
+                 "waba": "W", "ver": "v21.0"},
+                {"key": "wa_relay", "label": "WR", "path": "/api/wa-relay/webhook/", "token": "T", "secret": "SECRET", "verify": "V2",
+                 "waba": "W", "ver": "v21.0"}]
+    import pytest as _p
+    mp = _p.MonkeyPatch()
+    mp.setattr(meta_webhook, "_modules", mods)
+    try:
+        out = asyncio.run(meta_webhook.move(None, "https://cf.example.com", httpx.AsyncClient(transport=httpx.MockTransport(graph))))
+    finally:
+        mp.undo()
+    assert len(posts) == 1                                           # one app, shared by both bots → moved once
+    path, data = posts[0]
+    from urllib.parse import unquote
+    assert path.endswith("/111/subscriptions") and unquote(data["callback_url"]) == "https://cf.example.com/api/whatsapp/webhook/TOK"
+    assert data["verify_token"] == "V" and out[0]["ok"]              # the verify token of the bot whose path it is

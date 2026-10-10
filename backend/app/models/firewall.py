@@ -33,6 +33,7 @@ class FwSource(Base):
     sftp_user = Column(String(40), nullable=True, unique=True)
     sftp_pass_hash = Column(String(64), nullable=True)
     sftp_last_at = Column(DateTime(timezone=True), nullable=True)
+    portal_host = Column(String(255), nullable=True)     # the portal address of the last push (Host)
 
 
 class FwSettings(Base):

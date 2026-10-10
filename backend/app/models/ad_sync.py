@@ -28,6 +28,7 @@ class AdSyncSource(Base):
     last_push_at = Column(DateTime(timezone=True), nullable=True)
     last_ip = Column(String(64), nullable=True)
     last_host = Column(String(255), nullable=True)
+    portal_host = Column(String(255), nullable=True)            # the portal address of the last push (Host)
     last_domain = Column(String(255), nullable=True)
     script_version = Column(String(20), nullable=True)
     last_counts = Column(JSONB, nullable=True)

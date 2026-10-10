@@ -63,19 +63,22 @@ async def _groups(db: AsyncSession) -> list:
 @router.get("/settings")
 async def get_settings(db: AsyncSession = Depends(get_db), _u: User = Depends(require_superuser)):
     row = await _row(db)
-    return {"settings": ra.normalize(row.remote_access), "groups": await _groups(db),
-            "nginx_managed": bool(row.tls_server_names), "server_names": (row.tls_server_names or "").split()}
+    from pathlib import Path
+    return {"settings": ra.public(ra.normalize(row.remote_access)), "groups": await _groups(db),
+            "nginx_managed": bool(row.tls_server_names), "server_names": (row.tls_server_names or "").split(),
+            "root": str(Path(__file__).resolve().parents[3]), "portal_url": row.portal_url,
+            "https_port": row.tls_https_port or 443}
 
 
 @router.put("/settings")
 async def save_settings(body: RemoteAccessIn, request: Request, db: AsyncSession = Depends(get_db),
                         user: User = Depends(require_superuser)):
-    cfg = ra.normalize(body.model_dump())
+    row = await _row(db)
+    before = ra.normalize(row.remote_access)
+    cfg = ra.normalize({**before, **body.model_dump()})       # the wizard's keys (mode, cf, token…) are not in this form
     problems = ra.validate(cfg)
     if problems:
         raise HTTPException(status_code=422, detail=" · ".join(problems))
-    row = await _row(db)
-    before = ra.normalize(row.remote_access)
     nginx_change = any(before[k] != cfg[k] for k in NGINX_KEYS)
     if nginx_change and not row.tls_server_names:
         raise HTTPException(status_code=409, detail="nginx של הפורטל לא מנוהל עדיין — יש להחיל קודם את הגדרות האתר בדף «תעודת SSL»")
@@ -96,7 +99,7 @@ async def save_settings(body: RemoteAccessIn, request: Request, db: AsyncSession
     await log_audit_event(user_id=user.id, user_name=user.username, action="REMOTE_ACCESS_UPDATE", module="system",
                           ip_address=client_ip(request), details={"enabled": cfg["enabled"], "sso": cfg["sso_enabled"],
                                                                   "nginx": bool(applied)})
-    return {"settings": cfg, "nginx_applied": applied, "groups": await _groups(db),
+    return {"settings": ra.public(cfg), "nginx_applied": applied, "groups": await _groups(db),
             "nginx_managed": bool(row.tls_server_names), "server_names": (row.tls_server_names or "").split()}
 
 
@@ -192,3 +195,301 @@ async def recent_logins(limit: int = 50, db: AsyncSession = Depends(get_db), _u:
         if len(out) >= min(limit, 200):
             break
     return out
+
+
+# ---------- the setup wizard (services/cloudflare_setup.py, docs/REMOTE_ACCESS.md «אשף ההגדרה») ----------
+
+from app.core.security import decrypt_password, encrypt_password  # noqa: E402
+from app.services import cloudflare_setup as cfs  # noqa: E402
+
+
+async def _save(db: AsyncSession, row: SystemSettings, cfg: dict, user: User) -> Optional[bool]:
+    """Saves the settings; when the tunnel switch / port changed — nginx through the SSL helper (rolled back on failure)."""
+    before = ra.normalize(row.remote_access)
+    nginx_change = any(before[k] != cfg[k] for k in NGINX_KEYS)
+    if nginx_change and not row.tls_server_names:
+        raise HTTPException(status_code=409, detail="nginx של הפורטל לא מנוהל עדיין — פעם אחת: «אבטחה וגישה» ← «תעודת SSL» ← «החל על האתר»")
+    row.remote_access = cfg
+    await db.flush()
+    applied = None
+    if nginx_change:
+        from app.routers.tls import apply_settings
+        result = await apply_settings(db, row, user)
+        if not result.get("ok"):
+            row.remote_access = before
+            await db.commit()
+            ra.invalidate()
+            raise HTTPException(status_code=502, detail=f"החלה על nginx נכשלה, ההגדרות הקודמות נשמרו: {result.get('error')}")
+        applied = True
+    await db.commit()
+    ra.invalidate()
+    return applied
+
+
+def _token(cfg: dict) -> str:
+    if not cfg["cf_token_enc"]:
+        raise HTTPException(status_code=409, detail="אין טוקן Cloudflare — שלב «חיבור ל-Cloudflare»")
+    try:
+        return decrypt_password(cfg["cf_token_enc"].encode())
+    except Exception:
+        raise HTTPException(status_code=409, detail="הטוקן השמור לא נפתח — הזינו אותו שוב")
+
+
+def _cf_fail(e: Exception) -> HTTPException:
+    return HTTPException(status_code=502, detail=f"Cloudflare: {e}")
+
+
+class ModeIn(BaseModel):
+    mode: str = Field(..., pattern="^(off|hybrid|cloudflare_only)$")
+
+
+@router.put("/wizard/mode")
+async def wizard_mode(body: ModeIn, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
+    row = await _row(db)
+    cfg = ra.normalize(row.remote_access)
+    if cfg["enabled"] and cfg["mode"] != "off" and body.mode != cfg["mode"] and cfg["direct_lock"]:
+        raise HTTPException(status_code=409, detail="קודם פתחו את הגישה הישירה (השלב האחרון)")
+    cfg["mode"] = body.mode
+    if body.mode != "cloudflare_only":
+        cfg["direct_lock"] = False
+    await _save(db, row, ra.normalize(cfg), user)
+    return {"settings": ra.public(ra.normalize(row.remote_access))}
+
+
+class ConnectIn(BaseModel):
+    token: Optional[str] = Field(None, max_length=200)
+
+
+@router.post("/wizard/connect")
+async def wizard_connect(body: ConnectIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
+    """Checks the API token (a new one, or the saved one) and lists the accounts and domains it sees; a new token is saved encrypted."""
+    row = await _row(db)
+    cfg = ra.normalize(row.remote_access)
+    token = (body.token or "").strip() or _token(cfg)
+    try:
+        res = await cfs.connect(cfs.CF(token))
+    except cfs.CFError as e:
+        raise HTTPException(status_code=422, detail=f"הטוקן לא עובד: {e}")
+    if body.token:
+        cfg["cf_token_enc"] = encrypt_password(token).decode()
+        row.remote_access = cfg
+        await db.commit()
+        ra.invalidate()
+        await log_audit_event(user_id=user.id, user_name=user.username, action="REMOTE_ACCESS_CF_TOKEN", module="system",
+                              ip_address=client_ip(request), details={"accounts": len(res["accounts"])})
+    return {**res, "cf": cfg["cf"]}
+
+
+@router.delete("/wizard/token")
+async def wizard_forget(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
+    row = await _row(db)
+    cfg = ra.normalize(row.remote_access)
+    cfg["cf_token_enc"] = ""
+    row.remote_access = cfg
+    await db.commit()
+    ra.invalidate()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="REMOTE_ACCESS_CF_TOKEN_DELETE", module="system", ip_address=client_ip(request))
+    return {"ok": True}
+
+
+class AccountIn(BaseModel):
+    account_id: str = Field(..., max_length=64)
+    zone_id: Optional[str] = Field(None, max_length=64)
+    host: Optional[str] = Field(None, max_length=200)
+
+
+@router.post("/wizard/check")
+async def wizard_check(body: AccountIn, db: AsyncSession = Depends(get_db), _u: User = Depends(require_superuser)):
+    """What the token may do in that account / domain, the login methods of Zero Trust, the portal users, the DNS of the host."""
+    cfg = ra.normalize((await _row(db)).remote_access)
+    cf = cfs.CF(_token(cfg))
+    perms = await cfs.permissions(cf, body.account_id, body.zone_id)
+    out = {"permissions": perms, "idps": [], "team": None, "dns": None}
+    try:
+        out["idps"] = await cfs.identity_providers(cf, body.account_id)
+        out["team"] = await cfs.team(cf, body.account_id)
+    except cfs.CFError as e:
+        out["team_error"] = str(e)
+    if body.zone_id and body.host:
+        try:
+            out["dns"] = await cfs.dns_state(cf, body.zone_id, body.host.strip().lower())
+        except cfs.CFError as e:
+            out["dns_error"] = str(e)
+    users = (await db.execute(select(User).where(User.is_active.is_(True), User.email.isnot(None)).order_by(User.username))).scalars().all()
+    out["users"] = [{"username": u.username, "name": u.full_name, "email": u.email} for u in users if "@" in (u.email or "")]
+    return out
+
+
+class ApplyIn(BaseModel):
+    account_id: str = Field(..., max_length=64)
+    zone_id: str = Field(..., max_length=64)
+    host: str = Field(..., max_length=200, pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+    idps: List[str] = Field(default_factory=list, max_length=10)
+    emails: List[str] = Field(default_factory=list, max_length=500)
+    domains: List[str] = Field(default_factory=list, max_length=10)
+    replace_dns: bool = False
+
+
+@router.post("/wizard/apply")
+async def wizard_apply(body: ApplyIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
+    """Creates / updates everything in Cloudflare, then the portal side: team, AUD, the address, the system paths, nginx."""
+    row = await _row(db)
+    cfg = ra.normalize(row.remote_access)
+    if cfg["mode"] == "off":
+        raise HTTPException(status_code=409, detail="קודם בחרו מסלול (השלב הראשון)")
+    emails = sorted({e.strip().lower() for e in body.emails if "@" in e})
+    res = await cfs.apply(cfs.CF(_token(cfg)), cfg, {**body.model_dump(), "emails": emails, "mode": cfg["mode"], "port": cfg["tunnel_port"]})
+    cfg["cf"] = {**res["cf"], "emails": emails, "domains": body.domains}
+    ok = all(s["ok"] for s in res["steps"] if s["key"] != "bots") and res["aud"]
+    if ok:
+        cfg["team_domain"] = res["team"]
+        cfg["audiences"] = [res["aud"]]
+        cfg["tunnel_url"] = f"https://{body.host}"
+        if cfg["mode"] == "cloudflare_only":
+            cfg["bypass_paths"] = sorted(set(cfg["bypass_paths"]) | set(cfs.MACHINE_PATHS))
+        cfg["enabled"] = True
+    await _save(db, row, ra.normalize(cfg), user)
+    await log_audit_event(user_id=user.id, user_name=user.username, action="REMOTE_ACCESS_WIZARD_APPLY", module="system", ip_address=client_ip(request),
+                          details={"mode": cfg["mode"], "host": body.host, "ok": bool(ok), "steps": [(s["key"], s["ok"]) for s in res["steps"]]})
+    return {"ok": bool(ok), "steps": res["steps"], "settings": ra.public(ra.normalize(row.remote_access)),
+            "command": f"sudo bash scripts/install_cloudflared.sh {res['token']}" if res.get("token") else None}
+
+
+@router.get("/wizard/connector")
+async def wizard_connector(db: AsyncSession = Depends(get_db), _u: User = Depends(require_superuser)):
+    """The install command (with the tunnel token, fetched now — not stored) and whether the tunnel is connected."""
+    cfg = ra.normalize((await _row(db)).remote_access)
+    st = cfg["cf"]
+    if not st.get("tunnel_id"):
+        raise HTTPException(status_code=409, detail="ה-Tunnel עוד לא נוצר — שלב «יצירה ב-Cloudflare»")
+    cf = cfs.CF(_token(cfg))
+    try:
+        tok = await cfs.connector_token(cf, st["account_id"], st["tunnel_id"])
+        remote = await cfs.tunnel_status(cf, st["account_id"], st["tunnel_id"])
+    except cfs.CFError as e:
+        raise _cf_fail(e)
+    local = await test_cloudflared(_u)
+    return {"command": f"sudo bash scripts/install_cloudflared.sh {tok}", "tunnel": remote, "local": local,
+            "connected": remote["connections"] > 0 and local["ok"]}
+
+
+@router.post("/wizard/probe")
+async def wizard_probe(db: AsyncSession = Depends(get_db), _u: User = Depends(require_superuser)):
+    cfg = ra.normalize((await _row(db)).remote_access)
+    host = (cfg["cf"].get("host") or cfg["tunnel_url"].removeprefix("https://")).split(":")[0]
+    if not host:
+        raise HTTPException(status_code=409, detail="אין כתובת Cloudflare עדיין")
+    return {"checks": await cfs.probe(host, cfg["team_domain"], cfg["mode"])}
+
+
+@router.get("/wizard/migrate")
+async def wizard_migrate(db: AsyncSession = Depends(get_db), _u: User = Depends(require_superuser)):
+    """What still uses the old address: the portal address (e-mails, FortiGate blocks, AD scripts, Duo, M365), every
+    connected FortiGate and AD script (by the address of its last push), Microsoft 365's return address."""
+    from app.models.ad_sync import AdSyncSource
+    from app.models.company import Company
+    from app.models.firewall import FwSource
+    from app.models.m365 import M365Settings
+    row = await _row(db)
+    cfg = ra.normalize(row.remote_access)
+    host = cfg["tunnel_url"].removeprefix("https://").split(":")[0]
+    names = {c.id: c.name for c in (await db.execute(select(Company))).scalars()}
+
+    def item(company_id, portal_host, last):
+        h = (portal_host or "").split(":")[0]
+        return {"company_id": str(company_id), "company": names.get(company_id), "portal_host": portal_host,
+                "last_push_at": last.isoformat() if last else None, "ok": bool(host and h == host)}
+    fws = [item(s.company_id, s.portal_host, s.last_push_at) for s in (await db.execute(select(FwSource).where(FwSource.token_hash.isnot(None)))).scalars()]
+    ads = [item(s.company_id, s.portal_host, s.last_push_at) for s in (await db.execute(select(AdSyncSource).where(AdSyncSource.token_hash.isnot(None)))).scalars()]
+    m = (await db.execute(select(M365Settings).limit(1))).scalars().first()
+    redirect = f"{cfg['tunnel_url']}/m365/consent" if cfg["tunnel_url"] else None
+    return {"portal_url": row.portal_url, "tunnel_url": cfg["tunnel_url"], "portal_url_ok": bool(cfg["tunnel_url"] and (row.portal_url or "").rstrip("/") == cfg["tunnel_url"]),
+            "firewalls": fws, "ad": ads,
+            "m365": {"client_id": m.client_id if m else None, "redirect": redirect,
+                     "link": f"https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationMenuBlade/~/Authentication/appId/{m.client_id}" if m and m.client_id else None}}
+
+
+@router.post("/wizard/portal-url")
+async def wizard_portal_url(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
+    """«Only through Cloudflare»: the portal address (links in e-mails, FortiGate blocks, AD scripts, Duo, M365) → the Cloudflare one."""
+    row = await _row(db)
+    cfg = ra.normalize(row.remote_access)
+    if cfg["mode"] != "cloudflare_only" or not cfg["tunnel_url"] or not cfg["enabled"]:
+        raise HTTPException(status_code=409, detail="רק במסלול «הכול דרך Cloudflare», אחרי שהכתובת נוצרה")
+    old = row.portal_url
+    row.portal_url = cfg["tunnel_url"]
+    cfg["links_via"] = "tunnel"
+    row.remote_access = cfg
+    await db.commit()
+    ra.invalidate()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="REMOTE_ACCESS_PORTAL_URL", module="system", ip_address=client_ip(request),
+                          details={"from": old, "to": row.portal_url})
+    return {"portal_url": row.portal_url, "previous": old}
+
+
+@router.get("/wizard/meta")
+async def wizard_meta(db: AsyncSession = Depends(get_db), _u: User = Depends(require_superuser)):
+    from app.services import meta_webhook
+    return {"bots": await meta_webhook.status(db)}
+
+
+@router.post("/wizard/meta")
+async def wizard_meta_move(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
+    """On the person's click only: Meta's webhook URL(s) of the bots → the same path on the Cloudflare address."""
+    from app.services import meta_webhook
+    cfg = ra.normalize((await _row(db)).remote_access)
+    if not cfg["tunnel_url"] or cfg["mode"] != "cloudflare_only":
+        raise HTTPException(status_code=409, detail="רק במסלול «הכול דרך Cloudflare», אחרי שהכתובת נוצרה")
+    res = await meta_webhook.move(db, cfg["tunnel_url"])
+    await log_audit_event(user_id=user.id, user_name=user.username, action="REMOTE_ACCESS_META_WEBHOOK", module="system",
+                          ip_address=client_ip(request), details={"results": [(r["label"], r["ok"]) for r in res]})
+    return {"results": res}
+
+
+class LockIn(BaseModel):
+    lock: bool
+    allow: List[str] = Field(default_factory=list, max_length=30)
+
+
+@router.put("/wizard/lock")
+async def wizard_lock(body: LockIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
+    """Locks / opens the direct address. Locking is accepted only from a request that came through Cloudflare with a
+    valid Access login — so it can't lock out the person doing it."""
+    row = await _row(db)
+    cfg = ra.normalize(row.remote_access)
+    if body.lock:
+        if cfg["mode"] != "cloudflare_only" or not cfg["enabled"]:
+            raise HTTPException(status_code=409, detail="נעילה רק במסלול «הכול דרך Cloudflare» כשהוא פעיל")
+        if getattr(request.state, "ingress", "direct") != "tunnel" or not getattr(request.state, "cf_identity", None):
+            raise HTTPException(status_code=409, detail="כדי שלא תינעלו בחוץ — נועלים רק כשנכנסים דרך הכתובת של Cloudflare. "
+                                                        f"פתחו {cfg['tunnel_url']} והמשיכו משם")
+    cfg["direct_lock"] = body.lock
+    if body.allow or not body.lock:
+        cfg["direct_allow"] = body.allow
+    cfg = ra.normalize(cfg)
+    problems = ra.validate(cfg)
+    if problems:
+        raise HTTPException(status_code=422, detail=" · ".join(problems))
+    row.remote_access = cfg
+    await db.commit()
+    ra.invalidate()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="REMOTE_ACCESS_DIRECT_LOCK", module="system",
+                          ip_address=client_ip(request), details={"lock": body.lock, "allow": cfg["direct_allow"]})
+    return {"settings": ra.public(cfg)}
+
+
+@router.post("/wizard/remove")
+async def wizard_remove(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
+    """Undo: deletes what the wizard made in Cloudflare (by the saved ids; a replaced DNS record comes back) and turns the
+    remote access off. The portal address is not changed back by itself — the result says what it is."""
+    row = await _row(db)
+    cfg = ra.normalize(row.remote_access)
+    removed = []
+    if cfg["cf"].get("account_id"):
+        removed = await cfs.remove(cfs.CF(_token(cfg)), cfg["cf"])
+    cfg.update(cf={}, enabled=False, mode="off", direct_lock=False, audiences=[], tunnel_url="", links_via="direct",
+               bypass_paths=["/api/whatsapp/webhook/"])
+    await _save(db, row, ra.normalize(cfg), user)
+    await log_audit_event(user_id=user.id, user_name=user.username, action="REMOTE_ACCESS_WIZARD_REMOVE", module="system",
+                          ip_address=client_ip(request), details={"removed": [(r["label"], r["ok"]) for r in removed]})
+    return {"removed": removed, "portal_url": row.portal_url}

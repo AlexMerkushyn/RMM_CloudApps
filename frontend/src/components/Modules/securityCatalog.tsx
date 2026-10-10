@@ -9,6 +9,7 @@ import { Lock as SslIcon, Public as RemoteIcon, VerifiedUser as LoginIcon } from
 import SslPage from '../../pages/SslPage';
 import DuoSettingsDialog from '../Mfa/DuoSettingsDialog';
 import { RemoteAccessSection } from '../Admin/RemoteAccessSection';
+import { RemoteAccessWizard } from '../Admin/RemoteAccessWizard';
 import type { ModuleDef } from './catalog';
 import { CopyValue, Lead, Steps, Tip } from './guide';
 
@@ -78,34 +79,18 @@ const login: ModuleDef = {
 const remote: ModuleDef = {
     key: 'remote', title: 'גישה מרחוק', group: 'work', fixed: true, icon: <RemoteIcon />, color: '#ef6c00', settings: 'system.modules',
     short: 'גישה לפורטל מבחוץ דרך Cloudflare — בלי לפתוח פורטים',
-    about: ['כתובת נוספת לפורטל דרך Cloudflare Tunnel — השרת רק יוצא החוצה, שום פורט לא נפתח', 'לפני הפורטל — כניסה ב-Cloudflare Access (למשל עם Duo)', 'אופציונלי: כניסה לפורטל בלי טופס אחרי Cloudflare', 'כבוי כברירת מחדל — הכתובת הישירה ממשיכה לעבוד כרגיל'],
-    prepare: ['חשבון Cloudflare Zero Trust והדומיין ב-Cloudflare', 'גישת sudo לשרת (התקנת cloudflared פעם אחת)'],
+    about: ['שני מסלולים: «היברידי» — הכתובת הקיימת נשארת + כתובת דרך Cloudflare לעבודה מבחוץ; «הכול דרך Cloudflare» — כל התנועה, גם של המערכות, ואפשר לסגור את הפורטים לשרת',
+            'הפורטל יוצר בעצמו ב-Cloudflare את ה-Tunnel, ה-DNS, הכניסה (Access) והנתיבים למערכות — אתם רק יוצרים טוקן ומריצים פקודה אחת בשרת',
+            'בודק מבחוץ, מעביר את ה-Webhook של WhatsApp ב-Meta, ומראה אילו FortiGate / סקריפטי AD עוד לא עברו', 'כבוי כברירת מחדל — הכתובת הישירה ממשיכה לעבוד כרגיל'],
+    prepare: ['חשבון Cloudflare שהדומיין של הפורטל מנוהל בו', 'גישת sudo לשרת (פקודה אחת)', 'ל-Duo כשיטת כניסה: גישה ל-Duo Admin Panel (אפשר גם קוד במייל)'],
     minutes: 30, offEffects: [],
     wizard: [
-        { title: 'איך זה עובד', render: () => <>
-            <Lead>משתמש מבחוץ ← Cloudflare Access (כניסה) ← Tunnel ← cloudflared בשרת ← הפורטל. השרת מתחבר ל-Cloudflare מבפנים — אין פורט פתוח לאינטרנט.</Lead>
-            <Tip>לפני הכול, פעם אחת בשרת: <span dir="ltr">sudo bash scripts/install_tls_helper.sh</span> ואז «החל על האתר» בתעודת SSL.</Tip>
-        </> },
-        { title: 'Cloudflare: כניסה ו-Tunnel', render: () => <Steps items={[
-            { t: 'Zero Trust ← Settings ← Authentication ← Add new: חיבור ל-Duo (SAML או OIDC), ואז Test.' },
-            { t: 'Networks ← Tunnels ← Create a tunnel (Cloudflared). העתיקו את הטוקן.' },
-            { t: 'בשרת:', d: <span dir="ltr">sudo bash scripts/install_cloudflared.sh &lt;token&gt;</span> },
-            { t: 'Public Hostname בטאנל: למשל portal2.cloudapps.co.il ← Service: HTTP ← 127.0.0.1:8088 (הפורט שבהגדרות כאן).' },
-        ]} /> },
-        { title: 'Cloudflare: Access', render: () => <>
-            <Steps items={[
-                { t: 'Access ← Applications ← Add ← Self-hosted על הכתובת של הטאנל.' },
-                { t: 'מדיניות Allow: שיטת כניסה Duo, ורשימת מיילים או קבוצה.' },
-                { t: 'העתיקו את Application Audience (AUD) Tag ואת שם הצוות (<team>.cloudflareaccess.com).' },
-            ]} />
-            <Tip severity="warning">המייל של המשתמש בפורטל חייב להיות זהה למייל שאיתו הוא נכנס ב-Cloudflare — אחרת הכניסה דרך הטאנל תידחה.</Tip>
-        </> },
-        { title: 'הזנת הפרטים ובדיקה', render: () => <>
-            <Tip>מלאו Team domain, AUD, הכתובת הישירה וכתובת הטאנל, הפעילו ושמרו. בדקו «מצב cloudflared» ו«מפתחות Cloudflare», ואז היכנסו מהכתובת של הטאנל ולחצו «בדיקת הכניסה שלי».</Tip>
-            <RemoteAccessSection />
-        </> },
+        { title: 'אשף ההגדרה', render: () => <RemoteAccessWizard /> },
     ],
-    tabs: [{ key: 'remote', label: 'הגדרות', render: () => <RemoteAccessSection /> }],
+    tabs: [
+        { key: 'wizard', label: 'אשף ההגדרה', render: () => <RemoteAccessWizard /> },
+        { key: 'remote', label: 'הגדרות מתקדמות', render: () => <RemoteAccessSection /> },
+    ],
 };
 
 export const SECURITY: ModuleDef[] = [ssl, login, remote];

@@ -202,6 +202,12 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Проверка:** через туннель каждый `/api` требует подписанный `Cf-Access-Jwt-Assertion` (`RemoteAccessMiddleware`, `services/remote_access.verify`), а email должен совпадать с пользователем портала.
 - **Бесшовный вход:** `POST /auth/sso/cloudflare` → `issue_session(method="cloudflare")`, claim `ing=tunnel`.
 - **Публичные маршруты:** `GET /auth/sso/status`, `POST /auth/sso/cloudflare`.
+- **Мастер настройки** (с 2026-10-10, «אבטחה וגישה» ← «גישה מרחוק» ← «אשף ההגדרה», `RemoteAccessWizard.tsx`, `/remote-access/wizard/*`, `services/cloudflare_setup.py`):
+  - два маршрута — `mode`: `hybrid` (прямой адрес остаётся + адрес Cloudflare) и `cloudflare_only` (всё через Cloudflare, пути систем — Access Bypass);
+  - по API-токену Cloudflare (Fernet в `remote_access.cf_token_enc`, никогда не возвращается) портал сам создаёт Tunnel `cloudapps-portal` с публичным адресом, CNAME, приложение Access (политика по email пользователей портала), Bypass-приложения для `MACHINE_PATHS`; сохраняет team / AUD / адрес / bypass и включает вход туннеля в nginx; идемпотентно; «ביטול» удаляет только созданное (по id) и возвращает заменённую DNS-запись;
+  - установка cloudflared — одна команда с токеном туннеля (не хранится), мастер ждёт подключения; проверка снаружи (`probe`): страница за Access, пути систем отвечает сам портал;
+  - перенос (`cloudflare_only`): `portal_url`, webhook Meta по кнопке (`services/meta_webhook.py`: debug_token → app id, `/{app}/subscriptions` и override WABA, меняется только адрес), список FortiGate / AD-скриптов по адресу последнего push (`fw_sources.portal_host`, `ad_sync_sources.portal_host`, миграция `u3w5y7a9c1e3`), Redirect URI Azure со ссылкой;
+  - блокировка прямого адреса (`direct_lock`, `direct_allow`; `RemoteAccessMiddleware` → 403 `direct_locked`) — включается только запросом через Cloudflare с действующим Access; аварийно: `venv/bin/python -m app.remote_unlock` на сервере.
 
 ### Пароли
 - Политика (`app/core/passwords.py`, дублирована подсказкой во frontend `utils/passwords.ts`): 10–128 символов, без пробелов по краям, не содержит имя пользователя, не из списка частых, минимум 4 разных символа. Применяется при создании, смене и сбросе.

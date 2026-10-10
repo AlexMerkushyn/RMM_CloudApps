@@ -100,6 +100,7 @@ async def fortigate_push(request: Request, kind: str = "status", trigger: Option
     except Exception:
         pass
     ip = client_ip(request)
+    src.portal_host = (request.headers.get("host") or "")[:255] or None     # which portal address the block uses (remote-access wizard)
     try:
         res = await fw.handle(db, src, kind, body, ip, trigger=trigger, event=event)
     except fw.PushError as e:

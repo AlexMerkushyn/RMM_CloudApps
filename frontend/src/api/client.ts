@@ -255,8 +255,29 @@ export interface RemoteAccessSettings {
     team_domain: string; audiences: string[]; verify_every_request: boolean; bypass_paths: string[];
     sso_enabled: boolean; sso_match: 'email' | 'username'; sso_groups: string[]; trust_cf_mfa: boolean; sso_tunnel_only: boolean;
     sso_session_hours: number; logout_via_access: boolean; sso_fallback_form: boolean; trusted_proxies: string[]; leeway_seconds: number;
+    mode?: 'off' | 'hybrid' | 'cloudflare_only'; direct_lock?: boolean; direct_allow?: string[]; cf?: RaCfState; has_cf_token?: boolean;
 }
-export interface RemoteAccessOut { settings: RemoteAccessSettings; groups: { id: string; name: string }[]; nginx_managed: boolean; server_names: string[] }
+export interface RemoteAccessOut { settings: RemoteAccessSettings; groups: { id: string; name: string }[]; nginx_managed: boolean; server_names: string[];
+    root?: string; portal_url?: string | null; https_port?: number }
+/** What the setup wizard made in Cloudflare (services/cloudflare_setup.py) */
+export interface RaCfState {
+    account_id?: string; zone_id?: string; host?: string; mode?: string; tunnel_id?: string; app_id?: string; idps?: string[];
+    emails?: string[]; domains?: string[]; bypass_ids?: Record<string, string>; dns_replaced?: { type: string; content: string }[];
+}
+export interface RaStep { key: string; label: string; ok: boolean; message: string }
+export interface RaCheckItem { label: string; ok: boolean; message: string }
+export interface RaConnect { accounts: { id: string; name: string }[]; zones: { id: string; name: string; account_id: string | null }[]; cf: RaCfState }
+export interface RaCheck {
+    permissions: RaCheckItem[]; idps: { id: string; name: string; type: string }[]; team: string | null; team_error?: string;
+    dns: { records: { id: string; type: string; content: string; proxied: boolean }[] } | null; dns_error?: string;
+    users: { username: string; name: string | null; email: string }[];
+}
+export interface RaPush { company_id: string; company: string | null; portal_host: string | null; last_push_at: string | null; ok: boolean }
+export interface RaMigrate {
+    portal_url: string | null; tunnel_url: string; portal_url_ok: boolean; firewalls: RaPush[]; ad: RaPush[];
+    m365: { client_id: string | null; redirect: string | null; link: string | null };
+}
+export interface RaMetaBot { key: string; label: string; path: string; app_id: string | null; callback: string | null; override: string | null; error: string | null }
 export interface RemoteAccessMe {
     ingress: 'tunnel' | 'direct'; client_ip: string | null; peer: string | null; peer_trusted: boolean; header_present: boolean; enabled: boolean;
     claims: Record<string, unknown> | null; error: string | null; matched_user: string[] | null; decisions: string[];
@@ -1099,6 +1120,20 @@ export const api = {
     raTestMe: () => client.get<RemoteAccessMe>('/remote-access/test/me').then(r => r.data),
     raTestCloudflared: () => client.get<{ ok: boolean; message: string; details: string[] }>('/remote-access/test/cloudflared').then(r => r.data),
     raLogins: () => client.get<RemoteLogin[]>('/remote-access/logins').then(r => r.data),
+    raWizMode: (mode: string) => client.put<{ settings: RemoteAccessSettings }>('/remote-access/wizard/mode', { mode }).then(r => r.data),
+    raWizConnect: (token?: string) => client.post<RaConnect>('/remote-access/wizard/connect', { token: token || null }).then(r => r.data),
+    raWizForgetToken: () => client.delete('/remote-access/wizard/token').then(r => r.data),
+    raWizCheck: (data: { account_id: string; zone_id?: string; host?: string }) => client.post<RaCheck>('/remote-access/wizard/check', data).then(r => r.data),
+    raWizApply: (data: { account_id: string; zone_id: string; host: string; idps: string[]; emails: string[]; domains: string[]; replace_dns: boolean }) =>
+        client.post<{ ok: boolean; steps: RaStep[]; settings: RemoteAccessSettings; command: string | null }>('/remote-access/wizard/apply', data, { timeout: 120000 }).then(r => r.data),
+    raWizConnector: () => client.get<{ command: string; tunnel: { status: string; connections: number; colos: string[] }; local: { ok: boolean; message: string; details: string[] }; connected: boolean }>('/remote-access/wizard/connector').then(r => r.data),
+    raWizProbe: () => client.post<{ checks: RaCheckItem[] }>('/remote-access/wizard/probe', {}, { timeout: 90000 }).then(r => r.data),
+    raWizMigrate: () => client.get<RaMigrate>('/remote-access/wizard/migrate').then(r => r.data),
+    raWizPortalUrl: () => client.post<{ portal_url: string; previous: string | null }>('/remote-access/wizard/portal-url').then(r => r.data),
+    raWizMeta: () => client.get<{ bots: RaMetaBot[] }>('/remote-access/wizard/meta').then(r => r.data),
+    raWizMetaMove: () => client.post<{ results: RaCheckItem[] }>('/remote-access/wizard/meta').then(r => r.data),
+    raWizLock: (lock: boolean, allow: string[]) => client.put<{ settings: RemoteAccessSettings }>('/remote-access/wizard/lock', { lock, allow }).then(r => r.data),
+    raWizRemove: () => client.post<{ removed: { label: string; ok: boolean; message?: string }[]; portal_url: string | null }>('/remote-access/wizard/remove', {}, { timeout: 120000 }).then(r => r.data),
 
     // Acronis billing (routers/acronis_billing.py, docs/acronis/BILLING.md)
     acrBillAvailable: (from: string, to: string, level: string) => client.get<AcrUsageAvailable>('/acronis/billing/available', { params: { from, to, level } }).then(r => r.data),

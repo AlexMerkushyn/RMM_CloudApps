@@ -46,7 +46,14 @@ DEFAULTS: dict[str, Any] = {
     "sso_fallback_form": True,        # unknown user / SSO refused → show the normal login form
     "trusted_proxies": ["127.0.0.1", "::1"],
     "leeway_seconds": 60,
+    # the setup wizard (services/cloudflare_setup.py)
+    "mode": "off",                    # off | hybrid (direct + a Cloudflare address) | cloudflare_only (everything through Cloudflare)
+    "direct_lock": False,             # cloudflare_only: the direct address answers only `direct_allow` (+ this server)
+    "direct_allow": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+    "cf": {},                         # what the wizard made: account / zone / host / tunnel / Access ids
+    "cf_token_enc": "",               # the Cloudflare API token, Fernet — never returned
 }
+LOOPBACK = ["127.0.0.0/8", "::1/128"]
 TEAM_RE = re.compile(r"^[a-z0-9-]{1,63}\.cloudflareaccess\.com$")
 AUD_RE = re.compile(r"^[A-Za-z0-9]{16,128}$")
 URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+(:\d{1,5})?$")
@@ -78,6 +85,11 @@ def normalize(saved: Any) -> dict:
     out["sso_groups"] = [str(g) for g in out["sso_groups"] or []]
     out["trusted_proxies"] = [str(x).strip() for x in out["trusted_proxies"] or [] if str(x).strip()] or ["127.0.0.1", "::1"]
     out["links_via"] = out["links_via"] if out["links_via"] in ("direct", "tunnel") else "direct"
+    out["mode"] = out["mode"] if out["mode"] in ("off", "hybrid", "cloudflare_only") else "off"
+    out["direct_lock"] = bool(out["direct_lock"]) and out["mode"] == "cloudflare_only"
+    out["direct_allow"] = [str(x).strip() for x in out["direct_allow"] or [] if str(x).strip()]
+    out["cf"] = dict(out["cf"]) if isinstance(out["cf"], dict) else {}
+    out["cf_token_enc"] = str(out["cf_token_enc"] or "")
     out["sso_match"] = out["sso_match"] if out["sso_match"] in ("email", "username") else "email"
     for k in ("direct_url", "tunnel_url"):
         out[k] = str(out[k] or "").strip().rstrip("/")
@@ -98,7 +110,7 @@ def validate(cfg: dict) -> list[str]:
     for k, label in (("direct_url", "הכתובת הישירה"), ("tunnel_url", "כתובת המנהרה")):
         if cfg[k] and not URL_RE.match(cfg[k]):
             problems.append(f"{label} חייבת להיות https://שם[:פורט] בלי נתיב")
-    for ip in cfg["trusted_proxies"]:
+    for ip in cfg["trusted_proxies"] + cfg["direct_allow"]:
         try:
             ipaddress.ip_network(ip, strict=False)
         except ValueError:
@@ -260,6 +272,23 @@ async def verify(token: Optional[str], cfg: dict) -> dict:
     return claims
 
 
+def public(cfg: dict) -> dict:
+    """The settings for the screens: without the token."""
+    out = {k: v for k, v in cfg.items() if k != "cf_token_enc"}
+    out["has_cf_token"] = bool(cfg.get("cf_token_enc"))
+    return out
+
+
+def direct_refused(request: Request, cfg: dict) -> bool:
+    """«Only through Cloudflare» with the direct address locked: a direct request from outside `direct_allow` is refused
+    (this server itself always passes — the emergency way back: `python -m app.remote_unlock`)."""
+    if not (cfg["enabled"] and cfg["mode"] == "cloudflare_only" and cfg["direct_lock"]):
+        return False
+    if ingress(request, cfg) == "tunnel":
+        return False
+    return not _trusted(client_ip(request), LOOPBACK + cfg["direct_allow"])
+
+
 def bypassed(path: str, cfg: dict) -> bool:
     return any(path.startswith(p) for p in cfg["bypass_paths"])
 
@@ -268,6 +297,6 @@ def public_url(cfg: dict) -> Optional[str]:
     """The address for links in e-mails (None = keep the old behaviour)."""
     if not cfg["enabled"]:
         return None
-    if cfg["links_via"] == "tunnel" and cfg["tunnel_url"]:
+    if (cfg["links_via"] == "tunnel" or cfg["mode"] == "cloudflare_only") and cfg["tunnel_url"]:
         return cfg["tunnel_url"]
     return cfg["direct_url"] or None

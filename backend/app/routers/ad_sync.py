@@ -81,6 +81,7 @@ async def push(request: Request, db: AsyncSession = Depends(get_db)):
     except Exception:
         pass
     ip = client_ip(request)
+    src.portal_host = (request.headers.get("host") or "")[:255] or None     # which portal address the script uses (remote-access wizard)
     try:
         res = await ad.handle(db, src, payload, ip)
     except ad.PushError as e:

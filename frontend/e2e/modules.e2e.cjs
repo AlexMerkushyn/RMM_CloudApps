@@ -28,7 +28,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('module-card-m365').waitFor({ timeout: 20000 });
         await page.locator('[data-testid^="module-card-"] [data-testid^="state-"]').first().waitFor({ timeout: 20000 });
         const cards = await page.locator('[data-testid^="module-card-"]').count();
-        check('hub: every module is a card', cards === 12, String(cards));
+        check('hub: every module is a card', cards === 14, String(cards));
         check('hub: three groups', await page.getByText('ענן, גיבוי ותשתית').count() === 1 && await page.getByText('כלי עבודה בפורטל').count() === 1);
         check('hub: shared connections first, without a switch', await page.getByText('חיבורים משותפים', { exact: true }).count() === 1
             && await page.getByTestId('module-switch-priority').count() === 0);
@@ -37,6 +37,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('Priority connection: one page, used by three modules', await page.getByTestId('priority-connection').getByText('למודול').count() === 3);
         await page.goto(`${BASE}/admin/modules`);
         await page.getByTestId('module-card-m365').waitFor();
+        await page.locator('[data-testid^="module-card-"] [data-testid^="state-"]').first().waitFor({ timeout: 20000 });
         const states = await page.locator('[data-testid^="module-card-"] [data-testid^="state-"]').count();
         check('hub: every card has a state', states === cards, `${states}/${cards}`);
         await shot('hub');

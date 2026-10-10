@@ -178,17 +178,22 @@ const NAME = `e2eadm ${Date.now().toString(36)}`;
 
         // remote access (docs/REMOTE_ACCESS.md): off by default, nothing is saved here (validation only)
         await page.goto(`${BASE}/admin/remote`);
+        await page.getByRole('tab', { name: 'הגדרות מתקדמות' }).click();       // the first tab is the setup wizard (e2e/remote-wizard.e2e.cjs)
         await page.getByTestId('ra-status').waitFor();
-        check('remote access: sections, off by default', await page.getByTestId('ra-sso').count() === 1
-            && !(await page.getByTestId('ra-status').getByRole('switch').first().isChecked()));
-        await page.getByTestId('ra-status').getByRole('switch').first().check();
-        await page.getByTestId('ra-save').click();
-        await page.getByText(/Team domain חייב/).waitFor({ timeout: 8000 });
-        check('remote access: enabling without Cloudflare data is refused', true);
+        // the switch shows the saved state (a host where remote access is set up — e.g. the dev server — has it on)
+        const raOn = (await api('GET', '/remote-access/settings')).json.settings.enabled;
+        check('remote access: sections, the switch as saved', await page.getByTestId('ra-sso').count() === 1
+            && (await page.getByTestId('ra-status').getByRole('switch').first().isChecked()) === raOn);
+        if (!raOn) {
+            await page.getByTestId('ra-status').getByRole('switch').first().check();
+            await page.getByTestId('ra-save').click();
+            await page.getByText(/Team domain חייב/).waitFor({ timeout: 8000 });
+            check('remote access: enabling without Cloudflare data is refused', true);
+        }
         await page.getByRole('button', { name: 'בדיקת הכניסה שלי' }).click();
         await page.getByTestId('ra-me').waitFor();
         check('remote access: «my login» says direct', (await page.getByTestId('ra-me').innerText()).includes('ישירות'));
-        await page.getByRole('button', { name: 'ביטול שינויים' }).click();
+        if (!raOn) await page.getByRole('button', { name: 'ביטול שינויים' }).click();
 
         // phone width: tabs instead of the side list
         await page.setViewportSize({ width: 390, height: 800 });

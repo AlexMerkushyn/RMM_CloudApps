@@ -95,6 +95,9 @@ class RemoteAccessMiddleware(BaseHTTPMiddleware):
         request.state.ingress = ra.ingress(request, cfg)
         request.state.cf_identity = None
         path = request.url.path
+        if path.startswith("/api") and ra.direct_refused(request, cfg):
+            return JSONResponse({"detail": f"הפורטל זמין רק דרך {cfg['tunnel_url'] or 'Cloudflare'}", "code": "direct_locked",
+                                 "url": cfg["tunnel_url"]}, status_code=403)
         if request.state.ingress == "tunnel" and path.startswith("/api") and not ra.bypassed(path, cfg) \
                 and (cfg["verify_every_request"] or path.startswith("/api/auth/sso")):
             try:

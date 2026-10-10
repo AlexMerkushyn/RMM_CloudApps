@@ -27,7 +27,44 @@
 | UI | `components/Admin/RemoteAccessSection.tsx` (статус, проверки, инструкция, входы, Cloudflare, SSO, дополнительно, журнал); `LoginPage` — автовход и кнопка «כניסה כ-…»; `AuthContext` — выход через `/cdn-cgi/access/logout`, перезагрузка страницы, когда сессия Access истекла; карточка в «סקירה» |
 | cloudflared | `scripts/install_cloudflared.sh <token>`: пакет Cloudflare, служба, metrics на 127.0.0.1:20241. Токен хранит только служба cloudflared |
 
-Пути без Access (`bypass_paths`) по умолчанию — `/api/whatsapp/webhook/`. Сейчас это ни на что не влияет: WhatsApp через туннель не работает. Путь нужен на будущее, вместе с политикой Bypass в Cloudflare.
+Пути без Access (`bypass_paths`) по умолчанию — `/api/whatsapp/webhook/`. В маршруте «הכול דרך Cloudflare» мастер добавляет все пути систем (`cloudflare_setup.MACHINE_PATHS`) и такие же Bypass-приложения в Cloudflare.
+
+## Мастер настройки (с 2026-10-10)
+
+«ניהול» → «אבטחה וגישה» → «גישה מרחוק» → вкладка «אשף ההגדרה» (первая; ручная форма — «הגדרות מתקדמות»). Только Creator. Цель — чтобы настроить мог человек, не знающий Cloudflare: всё, что можно, делает портал.
+
+### Два маршрута (`remote_access.mode`)
+| | `hybrid` — «היברידי, שתי כתובות» | `cloudflare_only` — «הכול דרך Cloudflare» |
+|---|---|---|
+| Прямой адрес | остаётся как есть (офис, Meta, FortiGate, AD) | в конце закрывается (`direct_lock`) |
+| Адрес Cloudflare | для работы снаружи (люди, Access + Duo) | для всех — людей и систем |
+| Пути систем | не нужны | Bypass в Access + `bypass_paths` в портале |
+| Перенастройка интеграций | не нужна | `portal_url`, Meta (кнопкой), блоки FortiGate, скрипты AD, Redirect URI Azure |
+
+### Шаги
+1. **מסלול** — выбор маршрута (`PUT /remote-access/wizard/mode`).
+2. **חיבור ל-Cloudflare** — инструкция создания API-токена (5 прав: Account · Cloudflare Tunnel · Edit; Account · Access: Apps and Policies · Edit; Account · Access: Organizations, Identity Providers, and Groups · Read; Zone · DNS · Edit; Zone · Zone · Read), `POST /wizard/connect` (проверка, список аккаунтов и доменов; токен — Fernet в `cf_token_enc`, не возвращается), `POST /wizard/check` (что токен может прочитать, Zero Trust / team, способы входа, пользователи портала, DNS имени). Если Zero Trust не включён — инструкция.
+3. **כתובת ומי נכנס** — поддомен + домен из списка; проверка занятости (замена существующей записи только с явной галочкой, при отмене возвращается); способ входа (IdP из Zero Trust; инструкция подключения Duo SAML со значениями Entity ID / ACS для этого team); кто входит — активные пользователи портала с email (email должен совпадать) + дополнительные.
+4. **יצירה אוטומטית** — `POST /wizard/apply` (`cloudflare_setup.apply`, идемпотентно): Tunnel `cloudapps-portal` (config_src cloudflare, ingress host → `http://127.0.0.1:<tunnel_port>`), CNAME `<tunnel>.cfargotunnel.com` (proxied), переиспользуемая политика Allow (emails) + приложение Access на host (allowed_idps, auto_redirect при одном IdP); в `cloudflare_only` — политика Bypass (everyone) и по приложению на каждый путь системы; проверка Bot Fight Mode. Потом в портале: team, AUD, `tunnel_url`, bypass, `enabled` → nginx через помощник SSL.
+5. **התקנה בשרת** — `GET /wizard/connector`: команда `cd <root> && sudo bash scripts/install_cloudflared.sh <tunnel token>` (токен туннеля берётся из Cloudflare при каждом запросе, не хранится); экран опрашивает каждые 5 с, пока Tunnel не подключён (Cloudflare + локальный `/ready`). Предупреждение, если на сервере уже работает другой cloudflared.
+6. **בדיקה** — `POST /wizard/probe` (`cloudflare_setup.probe`): запросы с сервера на `https://<host>` — `/` должен вести на вход Access; в `cloudflare_only` каждый путь системы должен ответить JSON самого портала (не 302 Access, не 403 HTML Bot Fight / WAF, не 530). Плюс «הכניסה שלכם» при входе через Cloudflare.
+7. `cloudflare_only` — **העברת השירותים** (`GET /wizard/migrate`): `portal_url` → адрес Cloudflare (`POST /wizard/portal-url`, тогда блоки FortiGate / скрипты AD / Duo / M365 / письма берут его); Meta — `GET/POST /wizard/meta` (`services/meta_webhook.py`: app id через `debug_token`, подписка `/{app}/subscriptions` и override WABA `/{waba}/subscribed_apps`; меняется только схема + хост, путь с токеном остаётся; общая для двух ботов app меняется один раз с verify token того бота, чей путь в URL; только по нажатию); таблицы FortiGate и AD-скриптов по `portal_host` последнего push (✓ после первого push на новый адрес); Redirect URI Azure со ссылкой прямо на Authentication приложения.
+   `hybrid` — **סיום**: какой адрес в письмах (`links_via`), Redirect URI Azure для подключений M365 снаружи.
+8. `cloudflare_only` — **סגירת הגישה הישירה**: `PUT /wizard/lock` — включается **только запросом, пришедшим через Cloudflare с действующим Access** (иначе 409 — нельзя запереть себя); `direct_allow` — сети, которым прямой адрес остаётся открыт (по умолчанию частные сети; сам сервер — всегда). `RemoteAccessMiddleware`: прямой `/api` не из списка → 403 `direct_locked` с адресом Cloudflare. Инструкция закрыть проброс портов 443 / 80 / внешний HTTPS-порт на пограничном межсетевом экране (SFTP для FortiGate — оставить, ограничив IP клиентов). Аварийно на сервере: `cd backend && venv/bin/python -m app.remote_unlock`.
+
+Внизу мастера: «מחיקת טוקן ה-API» (`DELETE /wizard/token`) и «ביטול והסרה מ-Cloudflare» (`POST /wizard/remove`: удаляет Bypass-приложения, приложение Access, политики, CNAME, Tunnel по сохранённым id; заменённые DNS-записи создаются заново; выключает удалённый доступ; `portal_url` не трогает — ответ его называет).
+
+### Чего мастер не делает
+- Не устанавливает cloudflared сам (нужен sudo; правило sudoers помощника SSL не расширяем) — одна команда.
+- Не создаёт IdP Duo (нужны данные из Duo Admin) — пошаговая инструкция с готовыми значениями; без IdP работает One-time PIN Cloudflare.
+- Не меняет ничего на FortiGate / серверах AD клиентов (портал к ним не подключается) — показывает, кто ещё не перешёл.
+- Не закрывает порты на пограничном межсетевом экране — инструкция.
+- SFTP-приёмник FortiGate через Cloudflare Tunnel не проходит (не HTTP).
+
+### Тесты
+- `tests/test_remote_access.py::test_setup_wizard_end_to_end` — поддельный API Cloudflare (`FakeCF`): маршрут, токен (не возвращается), проверка, отказ занятого DNS, создание и повторное (без дублей), команда, bypass через туннель, `portal_url`, блокировка только через Cloudflare, офисная сеть, аварийная разблокировка, удаление с возвратом A-записи, удаление токена.
+- `test_setup_wizard_probe_and_meta` — проверка снаружи (Access / Bypass / Bot Fight) и перенос webhook Meta (одна общая app — одно изменение, verify token нужного бота).
+- `e2e/remote-wizard.e2e.cjs` — маршруты, шаги каждого, шаг токена, блокировка только через Cloudflare, телефон; к Cloudflare не подключается.
 
 ## Настройка (один раз)
 
