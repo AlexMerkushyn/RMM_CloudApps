@@ -13,9 +13,9 @@
 
 | Stitch | Триггер | Что отправляет |
 |---|---|---|
-| `cloudapps-daily` | раз в день (час выбирается, минута случайная) | статус (`kind=status`) и конфигурацию (`kind=config&trigger=schedule`) |
-| `cloudapps-change` | `config-change` | конфигурацию (`trigger=change`) — резервная копия каждого изменения |
-| `cloudapps-reboot` / `-ha` / `-license` | reboot, ha-failover, license-near-expiry | событие (`kind=event&event=…`, тело — `%%log%%`) |
+| `cloudapps-daily` | раз в день (час выбирается, минута случайная) | статус (`/push/status`) и конфигурацию (`/push/config/schedule`) |
+| `cloudapps-change` | `config-change` | конфигурацию (`/push/config/change`) — резервная копия каждого изменения |
+| `cloudapps-reboot` / `-ha` / `-license` | reboot, ha-failover, license-near-expiry | событие (`/push/event`, тело — `%%log%%`; заголовок события берётся из `logdesc` / `msg`) |
 
 **Команды статуса:** `get system status`, `get system performance status`, `get system ha status`, `get vpn ipsec tunnel summary`, `get system interface physical`, `diagnose autoupdate versions`.
 
@@ -27,11 +27,13 @@
 
 **Синтаксис:** по умолчанию FortiOS 7.2+ (`config actions` в stitch); для 7.0 — `set action "…" "…"`.
 
+**Без `?` в URI.** CLI FortiOS воспринимает `?` как подсказку и обрывает вставленную строку. Это проверено на FGT60E 2026-10-10: адрес превратился в `…/pushkind=status` → 404. Поэтому тип передаётся в пути: `/push/{kind}[/{trigger|event}]`. Старый вид `?kind=` по-прежнему принимается.
+
 **Проверка сразу после вставки:** `diagnose automation test cloudapps-daily`.
 
 **Удаление:** блок `removal` (тоже показывается в окне).
 
-## Приём (`POST /api/integrations/fortigate/push`, публичный — в `PUBLIC` у `test_rbac_inventory.py`)
+## Приём (`POST /api/integrations/fortigate/push[/{kind}[/{sub}]]`, публичный — в `PUBLIC` у `test_rbac_inventory.py`)
 
 - **Токен:**
   - первая строка тела, иначе `Authorization: Bearer`;

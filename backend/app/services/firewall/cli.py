@@ -38,10 +38,11 @@ def render(base_url: str, token: str, hour: int = 2, minute: int = 17, syntax: s
     path = "/api/integrations/fortigate/push"
 
     def webhook(name: str, kind: str, body: str, extra: str = "") -> str:
+        # no «?» in the URI: the FortiOS CLI treats it as help and cuts the line — the kind is in the path
         return (f'    edit "{PREFIX}-{name}-send"\n'
                 f'        set action-type webhook\n'
                 f'        set protocol https\n'
-                f'        set uri "{host}{path}?kind={kind}{extra}"\n'
+                f'        set uri "{host}{path}/{kind}{extra}"\n'
                 f'        set port {port}\n'
                 f'        set method post\n'
                 f'        set http-body "cloudapps-token: {token}\n{body}"\n'
@@ -56,8 +57,8 @@ def render(base_url: str, token: str, hour: int = 2, minute: int = 17, syntax: s
 
     actions = ("config system automation-action\n"
                + cli("status", STATUS_COMMANDS) + webhook("status", "status", f"%%results.{PREFIX}-status%%")
-               + cli("config", CONFIG_COMMANDS) + webhook("config", "config", f"%%results.{PREFIX}-config%%", "&trigger=schedule")
-               + webhook("change", "config", f"%%results.{PREFIX}-config%%", "&trigger=change")
+               + cli("config", CONFIG_COMMANDS) + webhook("config", "config", f"%%results.{PREFIX}-config%%", "/schedule")
+               + webhook("change", "config", f"%%results.{PREFIX}-config%%", "/change")
                + (webhook("event", "event", "%%log%%") if events else "")
                + "end\n")
     triggers = ("config system automation-trigger\n"

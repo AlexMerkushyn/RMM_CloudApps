@@ -53,6 +53,18 @@ def _iso(v):
 
 # ---------- the push (public) ----------
 
+@router.post("/integrations/fortigate/push/{kind}")
+async def fortigate_push_kind(kind: str, request: Request, db: AsyncSession = Depends(get_db)):
+    """The generated block uses the path (/push/status, /push/config/change …): the FortiOS CLI treats «?» as help, so a
+    URI with a query string cannot be pasted (tested on a FGT60E, 2026-10-10)."""
+    return await fortigate_push(request, kind=kind, db=db)
+
+
+@router.post("/integrations/fortigate/push/{kind}/{sub}")
+async def fortigate_push_kind_sub(kind: str, sub: str, request: Request, db: AsyncSession = Depends(get_db)):
+    return await fortigate_push(request, kind=kind, trigger=sub if kind == "config" else None, event=sub if kind == "event" else None, db=db)
+
+
 @router.post("/integrations/fortigate/push")
 async def fortigate_push(request: Request, kind: str = "status", trigger: Optional[str] = None, event: Optional[str] = None,
                          db: AsyncSession = Depends(get_db)):

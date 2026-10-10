@@ -139,7 +139,8 @@ def test_parse_status_and_config():
 
 def test_cli_block():
     block = cli.render("https://portal.example.com:4444", "fgt_TOKEN", 3, 17, "7.2")
-    assert 'set uri "portal.example.com/api/integrations/fortigate/push?kind=status"' in block and "set port 4444" in block
+    assert 'set uri "portal.example.com/api/integrations/fortigate/push/status"' in block and "set port 4444" in block
+    assert 'push/config/change"' in block and "?" not in block           # the FortiOS CLI cuts a line at «?» (help)
     assert 'set http-body "cloudapps-token: fgt_TOKEN\n%%results.cloudapps-status%%"' in block
     assert "config actions" in block and "set trigger-hour 3" in block and "set event-type config-change" in block
     assert "Authorization" not in block and "token=" not in block                    # never in a header / URL
@@ -188,7 +189,9 @@ def ctx(app_client):
 
 
 def _push(client, token, kind, body, **q):
-    return client.post("/api/integrations/fortigate/push", params={"kind": kind, **q}, content=f"cloudapps-token: {token}\n{body}".encode())
+    """Like the generated block: the kind (and the trigger / event) in the path."""
+    sub = q.get("trigger") or q.get("event")
+    return client.post(f"/api/integrations/fortigate/push/{kind}" + (f"/{sub}" if sub else ""), content=f"cloudapps-token: {token}\n{body}".encode())
 
 
 def test_push_flow_backups_and_permissions(ctx):
@@ -202,6 +205,7 @@ def test_push_flow_backups_and_permissions(ctx):
     # bad tokens / no token
     assert _push(client, "x" * 40, "status", STATUS).status_code == 401
     assert client.post("/api/integrations/fortigate/push", params={"kind": "status"}, content=STATUS.encode()).status_code == 401
+    assert client.post("/api/integrations/fortigate/push", params={"kind": "status"}, content=f"cloudapps-token: {'y' * 30}\n".encode()).status_code == 401   # the query form still works
     # status → the device
     r = _push(client, tok, "status", STATUS)
     assert r.status_code == 200 and r.json()["serial"] == "FGTTEST0000001"

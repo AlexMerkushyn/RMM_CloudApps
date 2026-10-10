@@ -133,7 +133,9 @@ async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str,
                 await db.delete(await db.get(FwConfig, oid))
     else:   # event
         log.preview = text[:PREVIEW]
-        title = {"reboot": "הפיירוול אותחל", "ha": "החלפה בצמד HA", "license": "רישיון עומד לפוג"}.get(event or "", event or "אירוע")
+        import re
+        desc = re.search(r'\blogdesc="([^"]+)"', text) or re.search(r'\bmsg="([^"]+)"', text)
+        title = {"reboot": "הפיירוול אותחל", "ha": "החלפה בצמד HA", "license": "רישיון עומד לפוג"}.get(event or "") or (desc.group(1)[:200] if desc else "אירוע")
         db.add(FwEvent(company_id=src.company_id, device_id=dev.id if dev else None, kind=(event or "event")[:40], title=title,
                        details={"log": text[:4000]}, received_at=now))
         if dev:

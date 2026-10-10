@@ -41,7 +41,7 @@ const CONFIG = n => `FGT # get system status\nSerial-Number: ${SERIAL}\n\nFGT # 
         await page.getByTestId('fw-create-token').click();
         const cli = await page.getByTestId('fw-cli').innerText({ timeout: 15000 });
         const tok = (cli.match(/cloudapps-token: (\S+)/) || [])[1];
-        check('the FortiOS block with the token', !!tok && cli.includes('config system automation-stitch') && cli.includes('kind=status'));
+        check('the FortiOS block with the token', !!tok && cli.includes('config system automation-stitch') && cli.includes('/push/status"') && !cli.includes('?'));
         await shot('setup');
         await page.keyboard.press('Escape');
         // play the FortiGate
