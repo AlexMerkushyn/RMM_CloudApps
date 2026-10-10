@@ -184,7 +184,7 @@ export const M365Alerts: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                             inputProps={{ dir: 'ltr', 'data-testid': 'm365-alert-recipients' }} helperText="כמה כתובות מופרדות בפסיק; כלל עם נמענים משלו שולח רק אליהם" />
                         <Autocomplete multiple freeSolo size="small" options={['IL', 'US', 'GB', 'DE', 'FR', 'NL', 'CY', 'GR', 'IT', 'ES']} value={st.allowed_countries} disabled={!canWrite}
                             onChange={(_, v) => setSt({ ...st, allowed_countries: (v as string[]).map(x => x.trim().toUpperCase()).filter(x => /^[A-Z]{2}$/.test(x)) })}
-                            renderInput={p => <TextField {...p} label="מדינות מותרות לכניסה (קוד בן 2 אותיות)" helperText="כניסה מוצלחת ממדינה אחרת = אירוע חשוד. אפשר לשנות ללקוח מסוים בלשונית «סנכרון ופרטים» שלו" />} />
+                            renderInput={p => <TextField {...p} label="מדינות שכניסה מהן לא נחשבת חשודה (קוד בן 2 אותיות)" helperText="בדיקה בפורטל בלבד: כניסה מוצלחת ממדינה אחרת = אירוע חשוד. ב-Microsoft 365 לא משתנה דבר ושום כניסה לא נחסמת. אפשר רשימה אחרת ללקוח מסוים בלשונית «סנכרון ופרטים» שלו" />} />
                         <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'repeat(2, 1fr)' }}>
                             <TextField size="small" type="number" label="ימי יומן כניסות לבדיקה" value={st.signin_days} disabled={!canWrite} onChange={e => setSt({ ...st, signin_days: Number(e.target.value) })} inputProps={{ min: 1, max: 30 }} />
                             <TextField size="small" type="number" label="כשלונות של משתמש = אירוע" value={st.failed_per_user} disabled={!canWrite} onChange={e => setSt({ ...st, failed_per_user: Number(e.target.value) })} inputProps={{ min: 3, max: 1000 }} />

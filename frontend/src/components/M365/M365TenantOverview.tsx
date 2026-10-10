@@ -160,7 +160,7 @@ export const M365TenantOverview: React.FC<{ tenant: M365Tenant; onTab: (t: strin
                         {(org.technical_mails as string[] | undefined)?.length ? <Line label="איש קשר טכני" value={<span dir="ltr">{(org.technical_mails as string[]).join(', ')}</span>} /> : null}
                         <Line label="סנכרון מ-AD מקומי" value={org.on_prem_sync ? `כן · ${org.on_prem_last_sync ? ago(String(org.on_prem_last_sync)) : ''}` : 'לא (ענן בלבד)'} />
                         {org.created ? <Line label="הטננט נוצר" value={date(String(org.created))} /> : null}
-                        <Line label="מדינות כניסה מותרות" value={(d.allowed_countries || sec.signins?.allowed || ['IL']).join(', ')} />
+                        <Line label="מדינות שכניסה מהן לא חשודה" value={(d.allowed_countries || sec.signins?.allowed || ['IL']).join(', ')} />
                         <Divider sx={{ my: 1 }} />
                         <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
                             {ADMIN_LINKS.map(([l, u]) => <MuiLink key={u} href={u} target="_blank" rel="noreferrer" variant="caption" sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.25, mx: 0.5 }}>{l}<OpenInNew sx={{ fontSize: 12 }} /></MuiLink>)}

@@ -179,8 +179,8 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
                                 label="סנכרון אוטומטי כל לילה" />
                             <FormControlLabel control={<Switch checked={!!t.options.import_unlicensed} onChange={async e => { await api.m365TenantOptions(t.id, { auto_sync: t.auto_sync, import_unlicensed: e.target.checked, allowed_countries: t.options.allowed_countries ?? null }); load(); }} />}
                                 label="לייבא ל«עובדים» גם משתמשים ללא רישיון" />
-                            <TextField size="small" fullWidth sx={{ mt: 1.5 }} label="מדינות כניסה מותרות ללקוח הזה (ריק = ההגדרה הכללית)" defaultValue={(t.options.allowed_countries || []).join(', ')}
-                                inputProps={{ dir: 'ltr' }} helperText="קודים בני 2 אותיות, למשל IL, CY — חל מהסנכרון הבא"
+                            <TextField size="small" fullWidth sx={{ mt: 1.5 }} label="מדינות שכניסה מהן לא נחשבת חשודה (בדיקה בפורטל בלבד)" defaultValue={(t.options.allowed_countries || []).join(', ')}
+                                inputProps={{ dir: 'ltr' }} helperText="קודים בני 2 אותיות, למשל IL, CY. ריק = הרשימה הכללית («התראות במייל»). כניסה מוצלחת ממדינה אחרת תסומן כאירוע חשוד ותיכלל בהתראות. ב-Microsoft 365 לא משתנה דבר ושום כניסה לא נחסמת — חסימה לפי מדינה נעשית אצל הלקוח ב-Conditional Access. חל מהסנכרון הבא."
                                 onBlur={async e => { const v = e.target.value.split(/[,\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
                                     await api.m365TenantOptions(t.id, { auto_sync: t.auto_sync, import_unlicensed: t.options.import_unlicensed ?? null, allowed_countries: v.length ? v : null }); load(); }} />
                         </Box>}
