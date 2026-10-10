@@ -155,24 +155,46 @@ async def _advisories(db: AsyncSession) -> tuple[list, list[str]]:
     return advs, seen
 
 
+async def _releases(db: AsyncSession) -> dict:
+    from app.models.firewall import FwFirmware
+    return {r.model: r for r in (await db.execute(select(FwFirmware))).scalars()}
+
+
+def _known(seen: list[str], row) -> list[str]:
+    return seen + [v["version"] for v in (row.versions if row else []) or [] if v.get("version")]
+
+
+def _upd_short(u: dict) -> dict:
+    v = lambda x: x["version"] if x else None  # noqa: E731
+    return {"recommended": v(u["recommended"]), "update": u["update"], "branch_update": u["branch_update"],
+            "latest_in_branch": v(u["latest_in_branch"]), "newest": v(u["newest"]), "fetched_at": u["fetched_at"],
+            "offered": len((u["offered"] or {}).get("versions") or [])}
+
+
 def _fw_short(f: dict) -> dict:
     return {k: f[k] for k in ("count", "exploited", "critical", "upgrade_to", "migrate", "migrate_to", "latest_known", "newer_known")}
 
 
 @router.get("/firewall/overview")
 async def overview(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
-    from app.services.firewall import psirt
+    from app.services.firewall import catalog, psirt
     names = {c.id: c.name for c in (await db.execute(select(Company))).scalars()}
     devs = (await db.execute(select(FwDevice).order_by(FwDevice.hostname))).scalars().all()
     advs, seen = await _advisories(db)
-    rows = [{**_device_out(d, names.get(d.company_id)), "firmware": _fw_short(psirt.firmware(d.version, advs, seen))} for d in devs]
+    rel = await _releases(db)
+    rows = []
+    for d in devs:
+        row = rel.get(catalog.model_code(d.serial))
+        rows.append({**_device_out(d, names.get(d.company_id)), "firmware": _fw_short(psirt.firmware(d.version, advs, _known(seen, row))),
+                     "updates": _upd_short(catalog.for_device(d, row, advs))})
     since = datetime.now(timezone.utc) - timedelta(days=7)
     events = (await db.execute(select(FwEvent).where(FwEvent.received_at >= since).order_by(desc(FwEvent.id)).limit(100))).scalars().all()
     return {"devices": rows, "totals": {"devices": len(rows), "online": len([r for r in rows if r["online"]]),
                                         "companies": len({r["company_id"] for r in rows}), "vpn_down": sum(r["vpn_down"] for r in rows),
                                         "checks_high": sum(r["checks_high"] for r in rows),
                                         "vulnerable": len([r for r in rows if r["firmware"]["count"]]),
-                                        "exploited": len([r for r in rows if r["firmware"]["exploited"]])},
+                                        "exploited": len([r for r in rows if r["firmware"]["exploited"]]),
+                                        "updates": len([r for r in rows if r["updates"]["update"]])},
             "events": [{"id": e.id, "company": names.get(e.company_id), "company_id": str(e.company_id), "device_id": e.device_id, "kind": e.kind,
                         "title": e.title, "received_at": _iso(e.received_at)} for e in events]}
 
@@ -285,11 +307,13 @@ async def _dev(db: AsyncSession, did: int) -> FwDevice:
 
 @router.get("/firewall/devices/{did}")
 async def device(did: int, db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
-    from app.services.firewall import psirt
+    from app.services.firewall import catalog, psirt
     d = await _dev(db, did)
     c = await db.get(Company, d.company_id)
     advs, seen = await _advisories(db)
-    return {**_device_out(d, c.name if c else None, full=True), "firmware": psirt.firmware(d.version, advs, seen)}
+    row = (await _releases(db)).get(catalog.model_code(d.serial))
+    return {**_device_out(d, c.name if c else None, full=True), "firmware": psirt.firmware(d.version, advs, _known(seen, row)),
+            "updates": catalog.for_device(d, row, advs)}
 
 
 @router.delete("/firewall/devices/{did}")
@@ -391,7 +415,7 @@ async def _settings_out(db: AsyncSession, request: Request) -> dict:
             "state": {k: st.get(k) for k in ("listening", "port", "error", "since", "last_upload", "last_auth_fail", "heartbeat")},
             "accounts": (await db.execute(select(func.count()).select_from(FwSource).where(FwSource.sftp_user.isnot(None)))).scalar(),
             "alerts": __import__("app.services.firewall.alerts", fromlist=["normalize"]).normalize(row.alerts if row else {}),
-            "psirt_at": _iso(row.psirt_at) if row else None, "psirt_error": row.psirt_error if row else None,
+            "psirt_at": _iso(row.psirt_at) if row else None, "catalog_at": _iso(row.catalog_at) if row else None, "psirt_error": row.psirt_error if row else None,
             "updated_at": _iso(row.updated_at) if row else None, "updated_by": row.updated_by if row else None}
 
 
@@ -448,18 +472,24 @@ async def advisories(db: AsyncSession = Depends(get_db), _u: User = Depends(view
 
 @router.post("/firewall/advisories/refresh")
 async def advisories_refresh(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_w)):
+    """The PSIRT advisories and the FortiOS releases of our models (catalog.py) now, not at the next Celery refresh."""
     from app.models.firewall import FwSettings
-    from app.services.firewall import psirt
+    from app.services.firewall import catalog, psirt
     try:
         res = await psirt.refresh(db)
         err = None
     except Exception as e:
         res, err = {}, str(e)[:500]
+    try:
+        res = {**res, "catalog": await catalog.refresh(db)}
+    except Exception as e:          # the releases are optional: the advisories still count
+        res = {**res, "catalog_error": str(e)[:300]}
     st = await db.get(FwSettings, 1)
     if st is None:
         st = FwSettings(id=1)
         db.add(st)
     st.psirt_at, st.psirt_error = datetime.now(timezone.utc), err
+    st.catalog_at = datetime.now(timezone.utc)
     await db.commit()
     if err:
         raise HTTPException(status_code=502, detail=f"לא ניתן לקרוא את עדכוני Fortinet: {err}")
@@ -505,7 +535,7 @@ async def alerts_test(request: Request, db: AsyncSession = Depends(get_db), user
     d = (await db.execute(select(FwDevice).order_by(desc(FwDevice.last_status_at)).limit(1))).scalars().first()
     if d is None:
         raise HTTPException(status_code=409, detail="אין עדיין פיירוול מדווח")
-    items = al.evaluate(d, cfg, advs, seen, bool(st and st.sftp_enabled), [], datetime.now(timezone.utc)) or \
+    items = al.evaluate(d, cfg, advs, seen, bool(st and st.sftp_enabled), [], datetime.now(timezone.utc), await _releases(db)) or \
         [{"kind": "reboot", "key": "test", "title": "הודעת בדיקה", "detail": "כרגע אין התראות לפיירוול הזה"}]
     c = await db.get(Company, d.company_id)
     res = await al._send(db, to, f"[בדיקה] {c.name if c else ''}", d, items)

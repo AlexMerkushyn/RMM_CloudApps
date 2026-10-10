@@ -17,7 +17,7 @@ import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { checkAnyPermission, checkPermission } from '../PermissionGuard';
-import type { FwCli, FwCompany, FwConfigRow, FwDevice, FwPush } from '../../types/firewall';
+import type { FwCli, FwCompany, FwConfigRow, FwDevice, FwPathStep, FwPush, FwRelease, FwUpdates } from '../../types/firewall';
 import { apiErrorText } from '../../utils/passwords';
 import { ago, dt } from '../M365/m365Util';
 
@@ -151,6 +151,7 @@ const Backups: React.FC<{ device: FwDevice }> = ({ device }) => {
 /** Firmware: the known vulnerabilities of this FortiOS version (Fortinet PSIRT) and what to upgrade to. */
 export const FirmwareBox: React.FC<{ d: FwDevice }> = ({ d }) => {
     const f = d.firmware;
+    const u = d.updates as FwUpdates | undefined;
     if (!f || !d.version) return null;
     const sev = f.exploited ? 'error' : f.critical ? 'error' : f.count ? 'warning' : 'success';
     return (
@@ -161,6 +162,9 @@ export const FirmwareBox: React.FC<{ d: FwDevice }> = ({ d }) => {
             {f.upgrade_to && <Typography variant="body2">מומלץ לעדכן לפחות ל-<b dir="ltr">{f.upgrade_to}</b> (באותו ענף).</Typography>}
             {f.migrate && <Typography variant="body2">חלק מהפגיעויות לא יתוקנו בענף {f.branch} — {f.migrate_to ? <>יש לעבור ל-<b dir="ltr">{f.migrate_to}</b> (אם הדגם תומך)</> : 'יש לעבור לענף חדש יותר'}.</Typography>}
             {f.newer_known && !f.upgrade_to && <Typography variant="body2">גרסה חדשה יותר ידועה בענף: <b dir="ltr">{f.latest_known}</b>.</Typography>}
+            {u?.recommended && <Typography variant="body2" data-testid="fw-recommended">{u.update
+                ? <>גרסה מומלצת לדגם: <b dir="ltr">{u.recommended.version}</b>{u.recommended.type === 'M' ? ' (Mature)' : ''} — פרטים ומסלול שדרוג בלשונית «עדכוני קושחה».</>
+                : <>זו הגרסה המומלצת לדגם כרגע.</>}</Typography>}
             <Typography variant="caption" color="text.secondary">לפי עלוני האבטחה של Fortinet (PSIRT) ורשימת הניצול הפעיל של CISA.</Typography>
         </Alert>
     );
@@ -190,6 +194,81 @@ const Licenses: React.FC<{ lic: FwDevice['licenses'] }> = ({ lic }) => {
     );
 };
 
+const LINK_LABEL: Record<string, string> = {
+    'upgrade-information': 'הוראות שדרוג', 'special-notices': 'הודעות חשובות', 'known-issues': 'בעיות ידועות',
+    'resolved-issues': 'תיקונים', 'changes-in-default-behavior': 'שינויי התנהגות', 'new-features': 'חידושים',
+};
+const Rel: React.FC<{ r: FwRelease | null; cur?: string | null }> = ({ r, cur }) => (r ? <>
+    <b dir="ltr">{r.version}</b>{r.build && <Typography component="span" variant="caption" color="text.secondary"> build {r.build}</Typography>}{' '}
+    {r.type && <Chip size="small" variant="outlined" label={r.type === 'M' ? 'Mature' : 'Feature'} color={r.type === 'M' ? 'success' : 'default'} sx={{ height: 20 }} />}
+    {cur && r.version === cur && <Chip size="small" label="מותקנת" sx={{ height: 20, ms: 0.5 }} />}
+</> : <>—</>);
+
+const Path: React.FC<{ steps: FwPathStep[]; testid?: string }> = ({ steps, testid }) => (
+    <Box sx={{ display: 'grid', gap: 1 }} data-testid={testid}>
+        {steps.map((s, i) => (
+            <Box key={s.version} sx={{ display: 'flex', gap: 1, alignItems: 'baseline', flexWrap: 'wrap' }}>
+                <Chip size="small" label={i === 0 ? 'מותקנת' : `שלב ${i}`} color={i === 0 ? 'default' : 'primary'} variant={i === 0 ? 'outlined' : 'filled'} sx={{ height: 22 }} />
+                <Rel r={s} />
+                {i > 0 && Object.entries(s.links || {}).map(([k, url]) => (
+                    <a key={k} href={url} target="_blank" rel="noreferrer" style={{ fontSize: 13 }}>{LINK_LABEL[k] || k}</a>))}
+            </Box>))}
+    </Box>
+);
+
+/** FortiOS releases of the model (Fortinet Upgrade Path Tool) and what FortiGuard offers the device itself. */
+const Updates: React.FC<{ d: FwDevice }> = ({ d }) => {
+    const u = d.updates as FwUpdates | undefined;
+    const [raw, setRaw] = useState(false);
+    if (!u) return null;
+    const off = u.offered?.versions || [];
+    return (
+        <Box sx={{ display: 'grid', gap: 2 }} data-testid="fw-updates">
+            {!u.versions ? <Alert severity="info">{u.error || 'רשימת הגרסאות לדגם עוד לא נקראה — היא מתעדכנת פעם ביום (או «עדכון עכשיו» בהגדרות המודול).'}</Alert>
+                : u.update && u.recommended ? (
+                    <Alert severity="warning" icon={false} sx={{ borderRadius: 2 }}>
+                        <Typography fontWeight={700}>מומלץ לעדכן: <span dir="ltr">{d.version}</span> ← <span dir="ltr">{u.recommended.version}</span>{u.recommended.build ? ` (build ${u.recommended.build})` : ''}</Typography>
+                        <Typography variant="body2">{u.reason}</Typography>
+                    </Alert>
+                ) : <Alert severity="success" sx={{ borderRadius: 2 }}>{u.reason || 'הגרסה המותקנת היא המומלצת'}{u.newest && u.newest.version !== d.version ? ` · קיימת גרסה חדשה יותר (${u.newest.version}${u.newest.type === 'F' ? ', Feature' : ''}) — לא נדרש לעבור אליה.` : ''}</Alert>}
+            {!!u.versions && (
+                <Table size="small"><TableBody>
+                    <Line k={`דגם (${u.model})`} v={u.model_name || d.model} />
+                    <Line k="מותקנת" v={<><b dir="ltr">{d.version}</b> build {d.build}{!u.known && <Typography component="span" variant="caption" color="warning.main"> · לא ברשימת הגרסאות הרשמית לדגם</Typography>}</>} />
+                    <Line k="מומלצת" v={<Rel r={u.recommended} cur={d.version} />} />
+                    <Line k={`העדכנית בענף ${d.firmware?.branch || ''}`} v={<Rel r={u.latest_in_branch} cur={d.version} />} />
+                    <Line k="הבשלה (Mature) העדכנית" v={<Rel r={u.latest_mature} cur={d.version} />} />
+                    <Line k="החדשה ביותר" v={<Rel r={u.newest} cur={d.version} />} />
+                </TableBody></Table>
+            )}
+            {u.path && u.path.length > 1 && <Box>
+                <Typography variant="subtitle2" gutterBottom>מסלול שדרוג מומלץ (Fortinet) אל {u.recommended?.version}</Typography>
+                <Path steps={u.path} testid="fw-upgrade-path" />
+            </Box>}
+            {u.newest_path && u.newest_path.length > 1 && <Box>
+                <Typography variant="subtitle2" gutterBottom>מסלול אל הגרסה החדשה ביותר ({u.newest?.version})</Typography>
+                <Path steps={u.newest_path} />
+            </Box>}
+            <Box>
+                <Typography variant="subtitle2" gutterBottom>מה FortiGuard מציע לפיירוול עצמו</Typography>
+                {u.offered?.at ? (off.length ? (
+                    <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }} data-testid="fw-offered">
+                        {off.map(o => <Chip key={o.version} size="small" variant="outlined" color={o.upgrade === false ? 'default' : 'primary'}
+                            label={<span dir="ltr">{o.version}{o.build ? ` b${o.build}` : ''}{o.type ? ` ${o.type}` : ''}</span>} />)}
+                    </Box>
+                ) : <Typography variant="body2" color="text.secondary">הפיירוול דיווח, אבל לא נמצאה רשימת גרסאות בפלט (אין חוזה FortiCare / אין גישה ל-FortiGuard / פורמט אחר) — ראו את הפלט.</Typography>)
+                    : <Typography variant="body2" color="text.secondary">עוד לא התקבל. נשלח בדיווח היומי — אחרי הדבקת הבלוק המעודכן («טוקן והגדרות חדשים»).</Typography>}
+                {u.offered?.at && <Typography variant="caption" color="text.secondary" display="block">התקבל {ago(u.offered.at)}{u.offered.raw ? <> · <a href="#" onClick={e => { e.preventDefault(); setRaw(!raw); }}>{raw ? 'הסתרת הפלט' : 'הפלט המלא'}</a></> : null}</Typography>}
+                {raw && u.offered?.raw && <CodeBox text={u.offered.raw} height={240} />}
+            </Box>
+            <Typography variant="caption" color="text.secondary">
+                מקור: כלי מסלולי השדרוג של Fortinet (docs.fortinet.com/upgrade-tool){u.fetched_at ? `, עודכן ${ago(u.fetched_at)}` : ''}. Mature = גרסה בשלה לסביבת ייצור; Feature = גרסה עם יכולות חדשות.
+                הפורטל לא מעדכן את הפיירוול — לפני עדכון: גיבוי, קריאת «הודעות חשובות» ו«בעיות ידועות», ועדכון לפי המסלול שלב אחרי שלב.
+            </Typography>
+        </Box>
+    );
+};
+
 export const FwDeviceView: React.FC<{ id: number; onDeleted?: () => void }> = ({ id, onDeleted }) => {
     const { user } = useAuth();
     const { enqueueSnackbar } = useSnackbar();
@@ -213,6 +292,7 @@ export const FwDeviceView: React.FC<{ id: number; onDeleted?: () => void }> = ({
             <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" sx={{ borderBottom: 1, borderColor: 'divider', mb: 1.5 }}>
                 <Tab label="סקירה" /><Tab label={`בדיקות אבטחה (${checks.length})`} /><Tab label="VPN וממשקים" /><Tab label="גיבויי תצורה" /><Tab label="נתונים גולמיים" />
                 <Tab label={`פגיעויות קושחה (${d.firmware?.count ?? 0})`} data-testid="fw-tab-vulns" />
+                <Tab label={(d.updates as FwUpdates | undefined)?.update ? 'עדכוני קושחה ●' : 'עדכוני קושחה'} data-testid="fw-tab-updates" />
             </Tabs>
             {tab === 0 && <Box sx={{ mb: 2 }}><FirmwareBox d={d} /></Box>}
             {tab === 0 && (
@@ -277,6 +357,7 @@ export const FwDeviceView: React.FC<{ id: number; onDeleted?: () => void }> = ({
                             <TableCell>{v.published ? new Date(v.published).toLocaleDateString('he-IL') : '—'}</TableCell>
                         </TableRow>))}</TableBody></Table>
             ) : <Alert severity="success">אין פגיעויות ידועות לגרסה הזו (לפי העלונים שנאספו).</Alert>)}
+            {tab === 6 && <Updates d={d} />}
         </Paper>
     );
 };

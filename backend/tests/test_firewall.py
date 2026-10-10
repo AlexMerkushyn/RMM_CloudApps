@@ -154,7 +154,7 @@ def test_cli_block():
     old = cli.render("https://portal.example.com", "x" * 30, syntax="7.0")
     assert ('set action "cloudapps-status" "cloudapps-status-send" "cloudapps-network" "cloudapps-network-send" "cloudapps-licenses" '
             '"cloudapps-licenses-send" "cloudapps-config" "cloudapps-config-send"') in old and "set port 443" in old
-    assert block.count("get system status | grep Serial-Number") == 2       # every status part names its device
+    assert block.count("get system status | grep Serial-Number") == 3       # every status part names its device
     rm = cli.removal()
     assert 'delete "cloudapps-daily"' in rm and 'delete "cloudapps-event-send"' in rm
 
@@ -546,3 +546,105 @@ def test_firewall_alerts_evaluate_and_dedupe(ctx, monkeypatch):
     mine = [x for x in first if x["device"] == "FGT-Office"]
     assert mine and mine[0]["ok"] and not [x for x in again if x["device"] == "FGT-Office"]
     assert any(s[1] == "FGTTEST0000003" for s in sent)
+
+
+OFFER = """FGT # diagnose test application forticldd 14
+Serial-Number: FGTTEST0000004
+  FGT60F-v7.6.7-build3704 Mature upgrade
+  v7.4.13 build2950 (M) upgrade
+  7.2.11 b1740 Feature downgrade
+  gw 5.6.7.8 sig 6.00741 93.08074
+"""
+
+
+def test_firmware_catalog_advise_offered_and_cli():
+    from types import SimpleNamespace as NS
+    from app.services.firewall import catalog
+    assert catalog.model_code("FGT60FTK25009700") == "FGT60F" and catalog.model_code("x") is None
+    vs = [{"version": "7.4.11", "type": "M", "build": "2878"}, {"version": "7.4.12", "type": "M", "build": "2902"},
+          {"version": "7.6.4", "type": "F", "build": "3596"}, {"version": "7.6.7", "type": "M", "build": "3704"},
+          {"version": "8.0.1", "type": "F", "build": "0245"}]
+    low = NS(id="A", title="t", url="u", cvss="5.0", severity="medium", exploited=False, cves=[], affected=["7.4 all versions"],
+             fixed={"7.4": "migrate", "7.6": "7.6.5"}, published=None)
+    a = catalog.advise("7.4.12", vs, [low])
+    assert a["recommended"]["version"] == "7.6.7" and a["update"] and not a["branch_update"]       # 7.4 is not clean, 7.6.7 is
+    assert a["latest_in_branch"]["version"] == "7.4.12" and a["newest"]["version"] == "8.0.1" and a["latest_mature"]["version"] == "7.6.7"
+    a = catalog.advise("7.4.11", vs, [])
+    assert a["recommended"]["version"] == "7.4.12" and a["update"] and a["branch_update"]          # clean: stay in the branch
+    assert catalog.advise("7.6.7", vs, [])["update"] is False
+    assert catalog.advise("7.4.12", [], [])["recommended"] is None
+    # what the FortiGate itself says (layout not documented: every line with a FortiOS version; no IPs / signature numbers)
+    got = parse.offered(OFFER)
+    assert [(x["version"], x["build"], x["type"], x["upgrade"]) for x in got] == [
+        ("7.6.7", "3704", "M", True), ("7.4.13", "2950", "M", True), ("7.2.11", "1740", "F", False)]
+    # the block: the firmware part is read-only and the LAST action of the daily stitch (it never stops status / backup)
+    block = cli.render("https://portal.example.com", "fgt_TOKEN", sftp={"host": "p", "port": 2222, "user": "u", "password": "p"})
+    daily = block[block.index('edit "cloudapps-daily"', block.index("config system automation-stitch")):]
+    daily = daily[:daily.index("    next\n    edit")]
+    assert daily.rindex("cloudapps-firmware-send") > daily.rindex("cloudapps-backup") and 'push/status/firmware"' in block
+    assert all(c.startswith(("get ", "diagnose ")) for c in cli.FIRMWARE_PART) and "fds-update" not in block
+    assert 'delete "cloudapps-firmware-send"' in cli.removal()
+
+
+def test_firmware_catalog_refresh_push_and_alert(ctx, monkeypatch):
+    from datetime import datetime, timezone
+    from app.models.firewall import FwFirmware
+    from app.services.firewall import alerts, catalog
+    client, h, c1, c2 = ctx
+    tok = client.post(f"/api/firewall/company/{c1}/token", headers=h["admin"], json={}).json()["token"]
+    st = STATUS.replace("FGTTEST0000001", "FGTTEST0000004")
+    assert _push(client, tok, "status", st).status_code == 200
+    r = _push(client, tok, "status/firmware", OFFER)                     # the 4th part of the daily stitch
+    assert r.status_code == 200 and "3 גרסאות קושחה מוצעות" in r.json()["result"]
+    calls = []
+
+    class Resp:
+        def __init__(self, js):
+            self._js = js
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._js
+
+    class Client:
+        async def get(self, url):
+            calls.append(url)
+            if "/models?" in url:
+                return Resp([{"name": "FortiGate-Test", "value": "FGTTES"}])
+            if "from=" in url:
+                return Resp({"path": [{"version": "7.4.12", "type": "M", "build": "2902", "links": {"known-issues": "https://docs.fortinet.com/a", "x": "https://evil/"}},
+                                      {"version": "7.6.7", "type": "M", "build": "3704", "links": {}}]})
+            return Resp({"availableTo": [{"version": "7.4.12", "type": "M", "build": "2902"}, {"version": "7.6.7", "type": "M", "build": "3704"}]})
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(FwFirmware).where(FwFirmware.model == "FGTTES"))
+            await db.commit()
+            return await catalog.refresh(db, Client(), serial_like="FGTTEST%")
+    try:
+        res = client.portal.call(go)
+        assert res["models"] == 1 and res["errors"] == 0
+        assert not any("FGT60F" in u for u in calls)                         # only the devices asked for
+        did = [d for d in client.get("/api/firewall/overview", headers=h["viewer"]).json()["devices"] if d["serial"] == "FGTTEST0000004"][0]
+        assert did["updates"]["recommended"] in ("7.4.12", "7.6.7") and did["updates"]["offered"] == 3
+        dev = client.get(f"/api/firewall/devices/{did['id']}", headers=h["viewer"]).json()
+        u = dev["updates"]
+        assert u["model_name"] == "FortiGate-Test" and u["newest"]["version"] == "7.6.7" and u["offered"]["versions"][0]["version"] == "7.6.7"
+        if u["update"]:
+            assert [s["version"] for s in u["path"]] == ["7.4.12", "7.6.7"] and u["path"][0]["links"] == {"known-issues": "https://docs.fortinet.com/a"}
+
+        async def ev():
+            async with AsyncSessionLocal() as db:
+                d = (await db.execute(select(FwDevice).where(FwDevice.serial == "FGTTEST0000004"))).scalars().first()
+                row = await db.get(FwFirmware, "FGTTES")
+                return alerts.evaluate(d, alerts.normalize({}), [], [], False, [], datetime.now(timezone.utc), {"FGTTES": row})
+        items = client.portal.call(ev)
+        assert [i["kind"] for i in items if i["kind"] == "firmware_update"] == ["firmware_update"]     # 7.2.8 → a newer Mature release
+    finally:
+        async def clean():
+            async with AsyncSessionLocal() as db:
+                await db.execute(delete(FwFirmware).where(FwFirmware.model == "FGTTES"))
+                await db.commit()
+        client.portal.call(clean)

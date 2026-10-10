@@ -243,3 +243,34 @@ def config_complete(cfg: str) -> bool:
     """A whole configuration ends with the «end» of its last section; a body cut by the webhook limit stops in the middle."""
     lines = [l for l in cfg.rstrip().split("\n") if l.strip()]
     return bool(lines) and lines[-1].strip() == "end" and cfg.count("\nconfig ") <= cfg.count("\nend") + 1
+
+
+OFFER_CMDS = ("forticldd", "fdsm")
+_VER = re.compile(r"(?<![\d.])v?(\d)\.(\d{1,2})\.(\d{1,2})(?!\d|\.\d)")
+
+
+def offered(text: str) -> list[dict]:
+    """The FortiOS images FortiGuard offers this FortiGate (cli.STATUS_PARTS["firmware"]: `diagnose test application forticldd 14`,
+    `diagnose fdsm image-list`). The exact layout of these outputs is not documented, so every line with a FortiOS version
+    (5.x – 9.x, not an IP / a signature number) counts: {version, build, type M|F|None, upgrade True|False|None}."""
+    out: dict[str, dict] = {}
+    for line in text.splitlines():
+        low = line.lower()
+        if any(c in low for c in OFFER_CMDS) and ("diag" in low or "#" in line):
+            continue                                 # the echoed command line
+        if re.search(r"serial-number|\bversion:\s*fortigate", low):
+            continue                                 # the serial line / the device's own version
+        for m in _VER.finditer(line):
+            if not 5 <= int(m.group(1)) <= 9:
+                continue
+            v = f"{m.group(1)}.{m.group(2)}.{m.group(3)}"
+            b = re.search(r"(?:build|\bb)\s*0*(\d{2,5})", line[m.end():] + " " + line[:m.start()], re.I)
+            t = "M" if "mature" in low or re.search(r"\bGA\.M\b|\(M\)", line) else \
+                "F" if "feature" in low or re.search(r"\bGA\.F\b|\(F\)", line) else None
+            up = True if "upgrade" in low else False if "downgrade" in low else None
+            cur = out.get(v) or {"version": v, "build": None, "type": None, "upgrade": None}
+            cur["build"] = cur["build"] or (b.group(1) if b else None)
+            cur["type"] = cur["type"] or t
+            cur["upgrade"] = cur["upgrade"] if cur["upgrade"] is not None else up
+            out[v] = cur
+    return sorted(out.values(), key=lambda x: tuple(int(p) for p in x["version"].split(".")), reverse=True)

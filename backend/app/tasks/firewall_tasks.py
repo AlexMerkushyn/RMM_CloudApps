@@ -1,6 +1,7 @@
 """
 Firewalls (docs/FIREWALL.md) — firewall_tick (beat, every 10 minutes): the Fortinet PSIRT advisories of FortiOS twice a
-day (services/firewall/psirt.py), then the e-mail alerts (services/firewall/alerts.py). Nothing here talks to a FortiGate.
+day (services/firewall/psirt.py), the FortiOS releases of our models once a day or when a new model appears
+(services/firewall/catalog.py), then the e-mail alerts (services/firewall/alerts.py). Nothing here talks to a FortiGate.
 """
 import logging
 from datetime import datetime, timedelta, timezone
@@ -15,8 +16,8 @@ async def _tick() -> dict:
     from app.core.permissions import module_enabled
     from app.db.session import AsyncSessionLocal
     from app.dependencies import get_module_settings
-    from app.models.firewall import FwDevice, FwSettings
-    from app.services.firewall import alerts, psirt
+    from app.models.firewall import FwDevice, FwFirmware, FwSettings
+    from app.services.firewall import alerts, catalog, psirt
     from sqlalchemy import select
     out: dict = {}
     async with AsyncSessionLocal() as db:
@@ -38,6 +39,18 @@ async def _tick() -> dict:
                 st = await db.get(FwSettings, 1)
                 st.psirt_at, st.psirt_error = datetime.now(timezone.utc), str(e)[:500]
             await db.commit()
+        if has_devices:
+            codes = {catalog.model_code(s) for s in (await db.execute(select(FwDevice.serial))).scalars()} - {None}
+            have = set((await db.execute(select(FwFirmware.model))).scalars())
+            st = await db.get(FwSettings, 1)
+            if (codes - have) or st.catalog_at is None or st.catalog_at < datetime.now(timezone.utc) - timedelta(hours=24):
+                try:
+                    out["catalog"] = await catalog.refresh(db)
+                except Exception as e:      # docs.fortinet.com unreachable / changed: the old lists stay
+                    log.warning("fortios catalog: %s", e)
+                st = await db.get(FwSettings, 1)
+                st.catalog_at = datetime.now(timezone.utc)
+                await db.commit()
         out["alerts"] = await alerts.run(db)
     return out
 

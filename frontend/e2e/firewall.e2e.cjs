@@ -47,6 +47,7 @@ const CONFIG = n => `FGT # get system status\nSerial-Number: ${SERIAL}\n\nFGT # 
         // play the FortiGate
         const push = (kind, body, q = '') => fetch(`${BASE}/api/integrations/fortigate/push?kind=${kind}${q}`, { method: 'POST', body: `cloudapps-token: ${tok}\n${body}` }).then(r => r.json());
         const s = await push('status', STATUS);
+        await push('status', `FGT # diagnose test application forticldd 14\nSerial-Number: ${SERIAL}\n  FGT60F-v7.6.7-build3704 Mature upgrade\n  v7.4.13 build2950 (M) upgrade\n`);
         const c1 = await push('config', CONFIG(1), '&trigger=schedule');
         const c2 = await push('config', CONFIG(2), '&trigger=change');
         check('pushes accepted', s.serial === SERIAL && c1.changed && c2.changed, JSON.stringify([s.result, c1.result]));
@@ -59,6 +60,9 @@ const CONFIG = n => `FGT # get system status\nSerial-Number: ${SERIAL}\n\nFGT # 
             && await page.getByTestId('fw-firmware').count() === 1);
         await page.getByTestId('fw-tab-vulns').click();
         check('firmware vulnerabilities tab', await page.getByTestId('fw-vulns').count() + await page.getByText('אין פגיעויות ידועות לגרסה הזו').count() >= 1);
+        await page.getByTestId('fw-tab-updates').click();
+        await page.getByTestId('fw-updates').waitFor();
+        check('firmware updates tab: what FortiGuard offers the device', await page.getByTestId('fw-offered').getByText('7.6.7 b3704 M').count() === 1);
         await page.getByRole('tab', { name: 'סקירה' }).click();
         await page.getByRole('tab', { name: /בדיקות אבטחה/ }).click();
         check('security checks of the configuration', await page.getByTestId('fw-checks').getByText(/ניהול פתוח מהאינטרנט בממשק wan1/).count() === 1);

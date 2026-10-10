@@ -12,8 +12,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.company import Company
-from app.models.firewall import FwAdvisory, FwAlertLog, FwDevice, FwEvent, FwSettings, FwSource
-from app.services.firewall import psirt
+from app.models.firewall import FwAdvisory, FwAlertLog, FwDevice, FwEvent, FwFirmware, FwSettings, FwSource
+from app.services.firewall import catalog, psirt
 
 log = logging.getLogger(__name__)
 
@@ -27,10 +27,12 @@ DEFAULTS = {
     "config_change": {"enabled": False},                # every configuration change
     "reboot": {"enabled": True},                        # reboot / HA failover events
     "checks_high": {"enabled": False},                  # a high finding in the configuration
+    "firmware_update": {"enabled": True},               # a recommended FortiOS release (catalog.advise) newer than the device's
 }
-REPEAT = {"offline": 1, "license": 7, "vpn_down": 1, "vulns": 0, "backup": 2, "config_change": 0, "reboot": 0, "checks_high": 0}
+REPEAT = {"offline": 1, "license": 7, "vpn_down": 1, "vulns": 0, "backup": 2, "config_change": 0, "reboot": 0, "checks_high": 0, "firmware_update": 0}
 LABEL = {"offline": "לא מדווח", "license": "רישיון מסתיים", "vpn_down": "מנהרת VPN למטה", "vulns": "קושחה פגיעה",
-         "backup": "אין גיבוי", "config_change": "התצורה שונתה", "reboot": "אתחול / HA", "checks_high": "בעיית אבטחה בתצורה"}
+         "backup": "אין גיבוי", "config_change": "התצורה שונתה", "reboot": "אתחול / HA", "checks_high": "בעיית אבטחה בתצורה",
+         "firmware_update": "עדכון קושחה"}
 
 
 def normalize(saved) -> dict:
@@ -59,9 +61,18 @@ def _aware(d):
     return d.replace(tzinfo=timezone.utc) if d is not None and d.tzinfo is None else d
 
 
-def evaluate(d: FwDevice, cfg: dict, advisories: list, seen: list[str], sftp_on: bool, events: list, now: datetime) -> list[dict]:
-    """[{kind, key, title, detail}] of one FortiGate."""
+def evaluate(d: FwDevice, cfg: dict, advisories: list, seen: list[str], sftp_on: bool, events: list, now: datetime,
+             releases: dict | None = None) -> list[dict]:
+    """[{kind, key, title, detail}] of one FortiGate. `releases` = {model code: FwFirmware}."""
     out = []
+    row = (releases or {}).get(catalog.model_code(d.serial))
+    if cfg["firmware_update"]["enabled"] and d.version and row and row.versions:
+        a = catalog.advise(d.version, row.versions, advisories)
+        r = a["recommended"]
+        if a["update"] and r:
+            out.append({"kind": "firmware_update", "key": f"fw:{d.version}>{r['version']}",
+                        "title": f"מומלץ לעדכן FortiOS {d.version} ← {r['version']}" + (f" (build {r['build']})" if r.get("build") else ""),
+                        "detail": f"{a['reason']} · לפני העדכון: לבדוק את מסלול השדרוג ואת ה-Release Notes (בפורטל, לשונית «עדכוני קושחה»)"})
     last = _aware(d.last_status_at or d.last_config_at)
     if cfg["offline"]["enabled"] and last and last < now - timedelta(hours=cfg["offline"]["hours"]):
         out.append({"kind": "offline", "key": f"offline:{last.date()}", "title": "הפיירוול לא דיווח",
@@ -122,13 +133,14 @@ async def run(db: AsyncSession, now=None, send: bool = True) -> list[dict]:
     seen = [d.version for d in devices if d.version]
     events = (await db.execute(select(FwEvent).where(FwEvent.received_at >= now - timedelta(days=2)))).scalars().all()
     names = {c.id: c.name for c in (await db.execute(select(Company))).scalars()}
+    releases = {r.model: r for r in (await db.execute(select(FwFirmware))).scalars()}
     srcs = {s.company_id: s for s in (await db.execute(select(FwSource))).scalars()}
     out = []
     for d in devices:
         src = srcs.get(d.company_id)
         if src is None or not src.token_hash:            # disconnected companies are not watched
             continue
-        items = evaluate(d, cfg, advisories, seen, sftp_on, events, now)
+        items = evaluate(d, cfg, advisories, seen, sftp_on, events, now, releases)
         if not items:
             continue
         sent = {(r.kind, r.item_key): r for r in (await db.execute(select(FwAlertLog).where(FwAlertLog.device_id == d.id))).scalars()}

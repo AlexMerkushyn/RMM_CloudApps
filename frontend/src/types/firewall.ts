@@ -11,6 +11,21 @@ export interface FwDevice {
     last_status_at: string | null; last_config_at: string | null; last_event_at: string | null; last_ip: string | null;
     licenses?: FwLicense[]; vpn?: FwVpn[]; interfaces?: FwInterface[]; checks_list?: FwCheck[]; info?: Record<string, string>; raw_status?: string | null;
     firmware?: FwFirmware;
+    updates?: FwUpdates | FwUpdatesShort;
+}
+export interface FwRelease { version: string; type: 'M' | 'F' | null; build: string | null }
+export interface FwPathStep extends FwRelease { links: Record<string, string> }
+export interface FwOffered { version: string; build: string | null; type: 'M' | 'F' | null; upgrade: boolean | null }
+/** catalog.for_device: the FortiOS releases of the model (Fortinet Upgrade Path Tool) + what FortiGuard offers the device. */
+export interface FwUpdates {
+    model: string | null; model_name: string | null; fetched_at: string | null; error: string | null; versions: number; known: boolean;
+    latest_in_branch: FwRelease | null; newest: FwRelease | null; latest_mature: FwRelease | null; recommended: FwRelease | null; reason: string | null;
+    update: boolean; branch_update: boolean; path: FwPathStep[] | null; newest_path: FwPathStep[] | null;
+    offered: { at?: string; versions?: FwOffered[]; raw?: string };
+}
+/** The list (/firewall/overview). */
+export interface FwUpdatesShort {
+    recommended: string | null; update: boolean; branch_update: boolean; latest_in_branch: string | null; newest: string | null; fetched_at: string | null; offered: number;
 }
 export interface FwVuln { id: string; title: string; url: string | null; cvss: number | null; severity: string | null; exploited: boolean; cves: string[]; fix: string | null; published: string | null }
 export interface FwFirmware {
@@ -24,7 +39,7 @@ export interface FwAdvisory {
 export interface FwAlertsCfg {
     recipients: string; offline: { enabled: boolean; hours: number }; license: { enabled: boolean; days: number }; vpn_down: { enabled: boolean };
     vulns: { enabled: boolean; min_cvss: number }; backup: { enabled: boolean; days: number }; config_change: { enabled: boolean };
-    reboot: { enabled: boolean }; checks_high: { enabled: boolean };
+    reboot: { enabled: boolean }; checks_high: { enabled: boolean }; firmware_update: { enabled: boolean };
 }
 export interface FwEvent { id: number; device_id: number | null; kind: string; title: string | null; details?: Record<string, unknown>; received_at: string | null; company?: string | null; company_id?: string }
 export interface FwCompany {
@@ -40,6 +55,6 @@ export interface FwSettings {
     sftp_enabled: boolean; sftp_port: number | null; sftp_public_host: string | null; sftp_public_port: number | null; max_mb: number;
     effective_host: string; effective_port: number | null; fingerprint: string | null; accounts: number;
     state: { listening?: string; port?: string; error?: string; since?: string; last_upload?: string; last_auth_fail?: string; heartbeat?: string };
-    alerts: FwAlertsCfg; psirt_at: string | null; psirt_error: string | null;
+    alerts: FwAlertsCfg; psirt_at: string | null; psirt_error: string | null; catalog_at?: string | null;
     updated_at: string | null; updated_by: string | null;
 }

@@ -52,6 +52,7 @@ const AlertsBox: React.FC<{ s: FwSettings; canWrite: boolean; onSaved: () => voi
             {sw('reboot', 'אתחול / החלפה ב-HA')}
             {sw('config_change', 'כל שינוי תצורה')}
             {sw('checks_high', 'בעיית אבטחה חמורה בתצורה')}
+            {sw('firmware_update', 'גרסת קושחה מומלצת חדשה (פעם אחת לכל גרסה)')}
             {canWrite && <Box sx={{ display: 'flex', gap: 1, mt: 1.5 }}>
                 <Button variant="contained" disabled={busy} data-testid="fw-alerts-save" onClick={async () => {
                     setBusy(true);
@@ -64,10 +65,11 @@ const AlertsBox: React.FC<{ s: FwSettings; canWrite: boolean; onSaved: () => voi
             <Box sx={{ mt: 2, pt: 1.5, borderTop: 1, borderColor: 'divider', display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
                 <Typography variant="body2" sx={{ flex: 1 }}>
                     עלוני אבטחה של Fortinet (PSIRT) לגרסאות FortiOS: עודכנו {s.psirt_at ? new Date(s.psirt_at).toLocaleString('he-IL') : 'עוד לא'} (פעמיים ביום, אוטומטית).
+                    {' '}רשימת גרסאות FortiOS לכל דגם (כלי מסלולי השדרוג של Fortinet): {s.catalog_at ? new Date(s.catalog_at).toLocaleString('he-IL') : 'עוד לא'} (פעם ביום).
                     {s.psirt_error && <Typography component="span" color="error" variant="body2"> שגיאה: {s.psirt_error}</Typography>}
                 </Typography>
                 {canWrite && <Button size="small" onClick={async () => {
-                    try { const r = await api.fwRefreshAdvisories(); enqueueSnackbar(`עודכן: ${r.added} עלונים חדשים`, { variant: 'success' }); onSaved(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'העדכון נכשל'), { variant: 'error' }); }
+                    try { const r = await api.fwRefreshAdvisories(); enqueueSnackbar(`עודכן: ${r.added} עלונים חדשים${r.catalog ? ` · גרסאות ל-${r.catalog.models} דגמים` : ''}${r.catalog_error ? ` · רשימת הגרסאות נכשלה: ${r.catalog_error}` : ''}`, { variant: r.catalog_error ? 'warning' : 'success' }); onSaved(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'העדכון נכשל'), { variant: 'error' }); }
                 }}>עדכון עכשיו</Button>}
             </Box>
         </Paper>
@@ -157,6 +159,16 @@ export const FwSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                         <li>לכל פיירוול: כמה פגיעויות ידועות לגרסה שלו, לאיזו גרסה לעדכן באותו ענף, ואם התיקון קיים רק בענף חדש — לאיזו גרסה לעבור (אם הדגם תומך).</li>
                         <li>מגבלה: ה-RSS של Fortinet מכיל רק את 50 העלונים האחרונים — הרשימה בפורטל מצטברת מיום ההפעלה.</li>
                         <li>הפורטל לא מעדכן קושחה — העדכון נעשה ידנית ב-FortiGate.</li>
+                    </ul>
+                </Guide>
+                <Guide title="עדכוני קושחה — איזו גרסה להתקין">
+                    <ul>
+                        <li><b>רשימת הגרסאות לכל דגם:</b> פעם ביום הפורטל קורא מכלי מסלולי השדרוג הציבורי של Fortinet (docs.fortinet.com/upgrade-tool) את כל גרסאות FortiOS שיצאו לדגם (לפי 6 התווים הראשונים של המספר הסידורי, למשל FGT60F), כולל build וסוג: <b>Mature</b> (בשלה, לייצור) או <b>Feature</b> (יכולות חדשות).</li>
+                        <li><b>הגרסה המומלצת:</b> מבין הגרסאות הבשלות העדכניות של הענף הנוכחי ושל הענפים החדשים יותר — הנמוכה ביותר שאין לה פגיעויות ידועות (לפי עלוני PSIRT). אם לכולן יש — זו עם הכי מעט פגיעויות חמורות.</li>
+                        <li><b>מסלול השדרוג:</b> לגרסה המומלצת (ולחדשה ביותר) — השלבים ש-Fortinet ממליצה, עם קישורים ל-Release Notes: הוראות שדרוג, הודעות חשובות, בעיות ידועות.</li>
+                        <li><b>מהפיירוול עצמו (גיבוי):</b> הדיווח היומי מסתיים בפקודות קריאה <code dir="ltr">diagnose test application forticldd 14</code> ו-<code dir="ltr">diagnose fdsm image-list</code> — מה ש-FortiGuard מציע למכשיר הזה (דורש חוזה FortiCare בתוקף). הן האחרונות בשרשרת, כך שאם הן לא נתמכות בגרסה מסוימת — שאר הדיווח והגיבוי לא נפגעים. כדי לקבל אותן צריך להדביק את הבלוק המעודכן.</li>
+                        <li>התראה במייל «גרסת קושחה מומלצת חדשה» נשלחת פעם אחת לכל צירוף גרסה מותקנת ← מומלצת.</li>
+                        <li>כלי מסלולי השדרוג אינו API מתועד של Fortinet; אם הוא ישתנה או לא יהיה זמין — יוצג «אין נתונים» והמודול ימשיך לעבוד על נתוני PSIRT.</li>
                     </ul>
                 </Guide>
                 <Guide title="הפעלת גיבוי מלא ב-SFTP — שלב אחר שלב">

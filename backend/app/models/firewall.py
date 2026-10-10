@@ -49,6 +49,7 @@ class FwSettings(Base):
     alerts = Column(JSONB, nullable=False, default=dict, server_default="{}")      # services/firewall/alerts.normalize
     psirt_at = Column(DateTime(timezone=True), nullable=True)                      # last refresh of the advisories
     psirt_error = Column(Text, nullable=True)
+    catalog_at = Column(DateTime(timezone=True), nullable=True)                    # last read of the Upgrade Path Tool
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by = Column(String(255), nullable=True)
 
@@ -77,6 +78,7 @@ class FwDevice(Base):
     last_config_at = Column(DateTime(timezone=True), nullable=True)
     last_event_at = Column(DateTime(timezone=True), nullable=True)
     last_ip = Column(String(64), nullable=True)
+    offered = Column(JSONB, nullable=False, default=dict, server_default="{}")   # what FortiGuard offers this device (parse.offered)
 
 
 class FwConfig(Base):
@@ -147,3 +149,15 @@ class FwAlertLog(Base):
     kind = Column(String(30), nullable=False)
     item_key = Column(String(255), nullable=False)
     sent_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class FwFirmware(Base):
+    """The FortiOS releases of one FortiGate model (services/firewall/catalog.py): Fortinet's Upgrade Path Tool, read daily."""
+    __tablename__ = "fw_firmware"
+
+    model = Column(String(16), primary_key=True)         # FGT60F = the first 6 characters of the serial number
+    name = Column(String(120), nullable=True)             # FortiGate-60F
+    versions = Column(JSONB, nullable=False, default=list, server_default="[]")   # [{version, type M|F, build}]
+    paths = Column(JSONB, nullable=False, default=dict, server_default="{}")      # {"7.4.12>7.6.7": [{version, type, build, links}]}
+    fetched_at = Column(DateTime(timezone=True), nullable=True)
+    error = Column(Text, nullable=True)

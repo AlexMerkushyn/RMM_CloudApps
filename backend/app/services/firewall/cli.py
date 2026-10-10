@@ -4,6 +4,7 @@ CLI commands and send their output to the portal by a webhook (outbound HTTPS on
 FortiGate; the block removes cleanly (`removal`).
 
   cloudapps-daily    scheduled once a day: status (model, firmware, HA, VPN, interfaces, FortiGuard) + the configuration
+                     + last, the FortiOS images FortiGuard offers the device
   cloudapps-change   on a configuration change: the configuration (a backup of every change)
   cloudapps-reboot / -ha / -license   events: reboot, HA failover, licence about to expire
 
@@ -23,6 +24,9 @@ STATUS_PARTS = {
     "licenses": [SERIAL, "diagnose autoupdate versions"],
 }
 STATUS_COMMANDS = [c for part in STATUS_PARTS.values() for c in part]
+# what FortiGuard offers this device (catalog.py fallback, parse.offered): the LAST actions of the daily stitch, so a FortiOS
+# without one of these commands (or without a FortiCare contract) never stops the status / backup before it
+FIRMWARE_PART = [SERIAL, "diagnose test application forticldd 14", "diagnose fdsm image-list"]
 CONFIG_COMMANDS = ["get system status", "show"]
 PREFIX = "cloudapps"
 
@@ -67,6 +71,7 @@ def render(base_url: str, token: str, hour: int = 2, minute: int = 17, syntax: s
                   + cli("backup-change", [f"execute backup config sftp cloudapps-change.conf {sftp['host']}:{sftp['port']} {sftp['user']} {sftp['password']}"])
                   if sftp else
                   cli("config", CONFIG_COMMANDS) + webhook("config", "config", "%%results%%", "/schedule") + webhook("change", "config", "%%results%%", "/change"))
+               + cli("firmware", FIRMWARE_PART) + webhook("firmware", "status", "%%results%%", "/firmware")
                + (webhook("event", "event", "%%log%%") if events else "")
                + "end\n")
     triggers = ("config system automation-trigger\n"
@@ -88,7 +93,8 @@ def render(base_url: str, token: str, hour: int = 2, minute: int = 17, syntax: s
         return head + "        config actions\n" + body + "        end\n    next\n"
 
     stitches = ("config system automation-stitch\n"
-                + stitch("daily", "daily", [a for part in STATUS_PARTS for a in (part, f"{part}-send")] + (["backup"] if sftp else ["config", "config-send"]))
+                + stitch("daily", "daily", [a for part in STATUS_PARTS for a in (part, f"{part}-send")] + (["backup"] if sftp else ["config", "config-send"])
+                         + ["firmware", "firmware-send"])
                 + stitch("change", "change", ["backup-change"] if sftp else ["config", "change-send"])
                 + ((stitch("reboot", "reboot", ["event-send"]) + stitch("ha", "ha", ["event-send"]) + stitch("license", "license", ["event-send"]))
                    if events else "")
@@ -104,7 +110,7 @@ def test_commands() -> str:
 def removal(events: bool = True) -> str:
     stitches = ["daily", "change"] + (["reboot", "ha", "license"] if events else [])
     triggers = stitches
-    actions = ([a for part in STATUS_PARTS for a in (part, f"{part}-send")] + ["config", "config-send", "change-send", "backup", "backup-change"]
+    actions = ([a for part in STATUS_PARTS for a in (part, f"{part}-send")] + ["config", "config-send", "change-send", "backup", "backup-change", "firmware", "firmware-send"]
                + (["event-send"] if events else []))
     block = lambda section, names: f"config {section}\n" + "".join(f'    delete "{PREFIX}-{n}"\n' for n in names) + "end\n"  # noqa: E731
     return block("system automation-stitch", stitches) + block("system automation-trigger", triggers) + block("system automation-action", actions)

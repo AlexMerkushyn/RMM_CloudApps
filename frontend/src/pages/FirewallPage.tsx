@@ -7,7 +7,7 @@ import { ArrowForward as BackIcon, Search as SearchIcon, Security as FwIcon } fr
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { api } from '../api/client';
-import type { FwAdvisory, FwDevice, FwOverview } from '../types/firewall';
+import type { FwAdvisory, FwDevice, FwOverview, FwUpdatesShort } from '../types/firewall';
 import { FwCompanyView } from '../components/Firewall/FwCompanyView';
 import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 import { ago, dt } from '../components/M365/m365Util';
@@ -37,6 +37,9 @@ const Devices: React.FC = () => {
             renderCell: p => { const f = p.row.firmware; if (!f) return '—';
                 return f.count ? <Chip size="small" color={f.exploited || f.critical ? 'error' : 'warning'} label={`${f.count}${f.exploited ? ` · ${f.exploited} מנוצלות` : ''}`} />
                     : <Chip size="small" color="success" variant="outlined" label="אין ידועות" />; } },
+        { field: 'updates', headerName: 'עדכון מומלץ', width: 130, valueGetter: (_v, r) => (r.updates as FwUpdatesShort | undefined)?.recommended || '',
+            renderCell: p => { const u = p.row.updates as FwUpdatesShort | undefined; if (!u?.recommended) return '—';
+                return u.update ? <Chip size="small" color="warning" label={<span dir="ltr">→ {u.recommended}</span>} /> : <Chip size="small" color="success" variant="outlined" label="מעודכן" />; } },
         { field: 'online', headerName: 'מדווח', width: 110, renderCell: p => <Chip size="small" label={p.row.online ? 'כן' : 'לא'} color={p.row.online ? 'success' : 'warning'} variant="outlined" /> },
         { field: 'vpn_down', headerName: 'VPN למטה', width: 100, type: 'number', renderCell: p => (p.row.vpn_down ? <b style={{ color: '#c62828' }}>{p.row.vpn_down}</b> : `0/${p.row.vpn_total}`) },
         { field: 'checks_high', headerName: 'בעיות אבטחה', width: 120, type: 'number', renderCell: p => (p.row.checks_high ? <Chip size="small" color="error" label={p.row.checks_high} /> : p.row.checks) },
@@ -47,11 +50,12 @@ const Devices: React.FC = () => {
     if (!d) return null;
     return (
         <Box>
-            <Box sx={{ display: 'grid', gap: 1.5, mb: 2, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(6, 1fr)' } }}>
+            <Box sx={{ display: 'grid', gap: 1.5, mb: 2, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(7, 1fr)' } }}>
                 <Stat label="פיירוולים" value={d.totals.devices} /><Stat label="מדווחים" value={d.totals.online} tone={d.totals.online < d.totals.devices ? 'warning.dark' : undefined} />
                 <Stat label="לקוחות" value={d.totals.companies} /><Stat label="מנהרות VPN למטה" value={d.totals.vpn_down} tone={d.totals.vpn_down ? 'error.main' : undefined} />
                 <Stat label="בעיות אבטחה חמורות" value={d.totals.checks_high} tone={d.totals.checks_high ? 'error.main' : undefined} />
                 <Stat label="קושחה פגיעה" value={d.totals.vulnerable ?? 0} tone={d.totals.exploited ? 'error.main' : d.totals.vulnerable ? 'warning.dark' : undefined} />
+                <Stat label="עדכון קושחה מומלץ" value={d.totals.updates ?? 0} tone={d.totals.updates ? 'warning.dark' : undefined} />
             </Box>
             {!d.devices.length && <Alert severity="info" sx={{ mb: 2 }}>עוד לא דיווח אף FortiGate. בלשונית «חברות» בוחרים חברה ← «חיבור FortiGate».</Alert>}
             <TextField size="small" placeholder="חיפוש…" value={q} onChange={e => setQ(e.target.value)} sx={{ mb: 1, width: 280 }}

@@ -1274,7 +1274,7 @@ export const api = {
     fwSettings: () => client.get<FwSettings>('/firewall/settings').then(r => r.data),
     fwSaveSettings: (body: Partial<FwSettings>) => client.put<FwSettings>('/firewall/settings', body).then(r => r.data),
     fwAdvisories: () => client.get<{ advisories: FwAdvisory[]; refreshed_at: string | null; error: string | null }>('/firewall/advisories').then(r => r.data),
-    fwRefreshAdvisories: () => client.post<{ added: number; items: number; exploited: number }>('/firewall/advisories/refresh').then(r => r.data),
+    fwRefreshAdvisories: () => client.post<{ added: number; items: number; exploited: number; catalog?: { models: number; paths: number; errors: number }; catalog_error?: string }>('/firewall/advisories/refresh').then(r => r.data),
     fwSaveAlerts: (alerts: FwAlertsCfg) => client.put<FwAlertsCfg>('/firewall/settings/alerts', { alerts }).then(r => r.data),
     fwTestAlerts: () => client.post<{ ok: boolean; to: string[]; items: number }>('/firewall/alerts/test').then(r => r.data),
     fwPushes: (company?: string) => client.get<FwPush[]>('/firewall/pushes', { params: company ? { company } : {} }).then(r => r.data),
