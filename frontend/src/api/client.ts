@@ -880,7 +880,7 @@ export const api = {
     m365Requests: (tenant?: string) => client.get<M365Request[]>('/m365/requests', { params: tenant ? { tenant } : {} }).then(r => r.data),
     m365ConnectStart: (companyId: string) => client.post<{ url: string; redirect_uri: string }>('/m365/connect/start', { company_id: companyId }).then(r => r.data),
     m365ConnectFinish: (body: Record<string, string | null>) =>
-        client.post<{ company_id: string; company: string; tenant: M365Tenant; sync_queued: boolean }>('/m365/connect/finish', body).then(r => r.data),
+        client.post<{ company_id: string; company: string; tenant: M365Tenant; sync_queued: boolean; refreshed?: boolean; added?: string[] }>('/m365/connect/finish', body).then(r => r.data),
     m365ConnectOwn: (body: { company_id: string; tenant_id: string; client_id: string; client_secret: string }) =>
         client.post<{ tenant: M365Tenant; sync_queued: boolean }>('/m365/connect/own', body).then(r => r.data),
     m365ConnectDemo: (companyId: string) => client.post<{ tenant: M365Tenant }>('/m365/connect/demo', { company_id: companyId }).then(r => r.data),

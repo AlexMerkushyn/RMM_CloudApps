@@ -249,9 +249,12 @@ def test_consent_round_trip(ctx, monkeypatch):
     res = client.post("/api/m365/connect/finish", headers=h["admin"], json={"state": st2, "error": "access_denied"})
     assert res.status_code == 400 and "בוטל" in res.json()["detail"]
 
+    granted = ["User.Read.All", "Directory.Read.All"]
+
     async def fake_probe(db, tenant, attempts=1):
-        tenant.status, tenant.display_name = "ok", "Contoso"
+        tenant.status, tenant.display_name, tenant.granted_roles = "ok", "Contoso", list(granted)
     monkeypatch.setattr(router, "_probe", fake_probe)
+    monkeypatch.setattr(router.asyncio, "sleep", lambda s: __import__("asyncio").sleep(0))
     monkeypatch.setattr(router, "_queue_sync", lambda tid: False)
     r = client.post("/api/m365/connect/start", headers=h["admin"], json={"company_id": c2}).json()
     st3 = r["url"].split("state=")[1]
@@ -261,6 +264,21 @@ def test_consent_round_trip(ctx, monkeypatch):
     assert res.json()["tenant"]["mode"] == "multi" and res.json()["tenant"]["display_name"] == "Contoso"
     assert client.post("/api/m365/connect/finish", headers=h["admin"], json={"state": st3, "tenant": tenant_id, "admin_consent": "True"}).status_code == 400  # used once
     tid = res.json()["tenant"]["id"]
+    assert res.json()["refreshed"] is False and len(res.json()["tenant"]["missing_permissions"]) == 12
+    # «עדכון הרשאות»: the same tenant consents again after the app got new permissions — same row, data kept, the new roles reported
+    async def mark():
+        async with AsyncSessionLocal() as db:
+            t = await db.get(M365Tenant, tid)
+            t.summary = {"users": 7}
+            await db.commit()
+    client.portal.call(mark)
+    granted[:] = [n for n, _ in __import__("app.services.m365.graph", fromlist=["PERMISSIONS"]).PERMISSIONS]
+    st4 = client.post("/api/m365/connect/start", headers=h["admin"], json={"company_id": c2}).json()["url"].split("state=")[1]
+    res = client.post("/api/m365/connect/finish", headers=h["admin"], json={"state": st4, "tenant": tenant_id, "admin_consent": "True"})
+    assert res.status_code == 200, res.text
+    out = res.json()
+    assert out["refreshed"] is True and out["tenant"]["id"] == tid and out["tenant"]["summary"] == {"users": 7}
+    assert "SecurityEvents.Read.All" in out["added"] and "User.Read.All" not in out["added"] and out["tenant"]["missing_permissions"] == []
     assert client.delete(f"/api/m365/tenants/{tid}", headers=h["admin"]).json()["ok"]
 
 

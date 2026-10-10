@@ -254,16 +254,27 @@ async def connect_finish(body: FinishIn, request: Request, db: AsyncSession = De
         await db.delete(tenant)          # another tenant was linked: its copy goes away
         await db.flush()
         tenant = None
+    # the same tenant again = «עדכון הרשאות» (the app got new permissions): its data stays, only the consent is renewed
+    refreshed = tenant is not None
+    before = set(tenant.granted_roles or []) if tenant else set()
     if not tenant:
         tenant = M365Tenant(company_id=company.id, tenant_id=body.tenant, mode="multi")
         db.add(tenant)
-    tenant.mode, tenant.connected_by, tenant.connected_at = "multi", user.username, datetime.now(timezone.utc)
+        tenant.connected_by, tenant.connected_at = user.username, datetime.now(timezone.utc)
+    tenant.mode = "multi"
     await db.flush()
     await _probe(db, tenant, attempts=3)
+    wanted = {n for n, _ in PERMISSIONS}
+    if refreshed and tenant.status == "ok" and wanted - set(tenant.granted_roles or []):
+        await asyncio.sleep(5)          # a fresh consent can take a little longer to reach the token
+        await _probe(db, tenant, attempts=3)
     await db.commit()
     queued = tenant.status == "ok" and _queue_sync(tenant.id)
-    await _audit(request, user, "M365_CONNECT", {"company": company.name, "tenant": body.tenant, "status": tenant.status}, str(company.id))
-    return {"company_id": str(company.id), "company": company.name, "tenant": await _tenant_out(db, tenant), "sync_queued": queued}
+    added = sorted(set(tenant.granted_roles or []) - before)
+    await _audit(request, user, "M365_REFRESH_PERMISSIONS" if refreshed else "M365_CONNECT",
+                 {"company": company.name, "tenant": body.tenant, "status": tenant.status, "added": added}, str(company.id))
+    return {"company_id": str(company.id), "company": company.name, "tenant": await _tenant_out(db, tenant), "sync_queued": queued,
+            "refreshed": refreshed, "added": added}
 
 
 @router.post("/connect/own")

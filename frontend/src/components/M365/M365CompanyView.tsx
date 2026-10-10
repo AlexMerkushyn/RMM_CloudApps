@@ -9,7 +9,7 @@ import {
     Alert, Box, Button, Chip, CircularProgress, FormControlLabel, Paper, Switch, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs,
     TextField, Tooltip, Typography,
 } from '@mui/material';
-import { CloudSync as SyncIcon, LinkOff as DisconnectIcon, Microsoft as MsIcon } from '@mui/icons-material';
+import { CloudSync as SyncIcon, LinkOff as DisconnectIcon, Microsoft as MsIcon, VerifiedUser as PermIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
@@ -89,6 +89,18 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
         if (!window.confirm(`לנתק את ${row.company} מ-Microsoft 365? הנתונים שנקראו יימחקו מהפורטל (העובדים נשארים). ב-Microsoft לא משתנה דבר — להסרה מלאה הלקוח מוחק את האפליקציה ב-Enterprise applications.`)) return;
         try { await api.m365Disconnect(t.id); enqueueSnackbar('נותק', { variant: 'success' }); load(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); }
     };
+    // «עדכון הרשאות»: the admin-consent round trip again for the same tenant — it grants whatever the portal app has now
+    // (after permissions were added to the app in the CloudApps tenant); the customer's data stays
+    const refreshPermissions = async () => {
+        if (!window.confirm(`עדכון ההרשאות של ${row.company}:\n\nתועברו לדף של Microsoft. היכנסו עם מנהל גלובלי של ${row.company} ולחצו «Accept» — `
+            + 'הלקוח יקבל את כל ההרשאות שיש עכשיו באפליקציה של הפורטל (קריאה בלבד). הנתונים של הלקוח בפורטל נשמרים, ובחזרה רץ סנכרון.')) return;
+        try {
+            const r = await api.m365ConnectStart(companyId);
+            try { sessionStorage.setItem('m365.consent.company', companyId); } catch { /* private mode */ }
+            window.location.href = r.url;          // Microsoft's admin-consent page (not a portal API URL)
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן להתחיל את העדכון'), { variant: 'error', autoHideDuration: 9000 }); }
+    };
+    const missing = t.missing_permissions.length > 0;
     const setTab = (v: TabKey) => setParams(p => { const n = new URLSearchParams(p); n.set('tab', v); return n; }, { replace: true });
 
     return (
@@ -112,12 +124,25 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
                     </Box>
                     {canManage && <Box sx={{ display: 'flex', gap: 1 }}>
                         {(t.status === 'revoked' || t.status === 'error') && t.mode === 'multi' && <Button variant="outlined" onClick={() => setConnect(true)}>חיבור מחדש</Button>}
+                        {t.mode === 'multi' && t.status !== 'revoked' && (
+                            <Tooltip title={missing ? `חסרות ${t.missing_permissions.length} הרשאות — לחצו כדי שהלקוח יאשר אותן` : 'אחרי שהוספתם הרשאות לאפליקציה של הפורטל — הלקוח מאשר אותן מחדש'}>
+                                <Button variant={missing ? 'contained' : 'outlined'} color={missing ? 'warning' : 'primary'} startIcon={<PermIcon />}
+                                    onClick={refreshPermissions} data-testid="m365-refresh-permissions">עדכון הרשאות</Button>
+                            </Tooltip>
+                        )}
                         <Button variant="outlined" startIcon={busy ? <CircularProgress size={14} /> : <SyncIcon />} onClick={sync} disabled={busy} data-testid="m365-sync">סנכרון עכשיו</Button>
                         <Tooltip title="ניתוק"><Button color="error" onClick={disconnect} sx={{ minWidth: 0 }} aria-label="ניתוק"><DisconnectIcon /></Button></Tooltip>
                     </Box>}
                 </Box>
                 {t.last_error && <Alert severity={t.status === 'revoked' ? 'error' : 'warning'} sx={{ mt: 1.5 }}>{t.last_error}</Alert>}
-                {t.missing_permissions.length > 0 && <Alert severity="warning" sx={{ mt: 1.5 }}>הטננט לא אישר את כל ההרשאות: {t.missing_permissions.join(', ')} — חלק מהנתונים לא ייקראו. הוסיפו אותן לאפליקציה וחברו מחדש.</Alert>}
+                {missing && (
+                    <Alert severity="warning" sx={{ mt: 1.5 }} data-testid="m365-missing-permissions"
+                        action={canManage && t.mode === 'multi' ? <Button color="inherit" size="small" onClick={refreshPermissions}>עדכון הרשאות</Button> : undefined}>
+                        הלקוח עוד לא אישר {t.missing_permissions.length} הרשאות: <span dir="ltr">{t.missing_permissions.join(', ')}</span> — החלקים האלה לא נקראים.{' '}
+                        {t.mode === 'own' ? 'החיבור הוא דרך אפליקציה של הלקוח: הוסיפו את ההרשאות באפליקציה שלו (Application permissions + Grant admin consent) ולחצו «סנכרון עכשיו».'
+                            : 'לחצו «עדכון הרשאות» והיכנסו עם מנהל של הלקוח.'}
+                    </Alert>
+                )}
             </Paper>
 
             <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: 1, borderColor: 'divider', mb: 2 }} variant="scrollable">
@@ -143,7 +168,11 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
                             <TableRow><TableCell>Tenant ID</TableCell><TableCell dir="ltr">{t.tenant_id}</TableCell></TableRow>
                             <TableRow><TableCell>אופן חיבור</TableCell><TableCell>{MODE[t.mode]}</TableCell></TableRow>
                             <TableRow><TableCell>חובר</TableCell><TableCell>{dt(t.connected_at)} · {t.connected_by}</TableCell></TableRow>
-                            <TableRow><TableCell>הרשאות שאושרו</TableCell><TableCell>{t.mode === 'demo' ? 'הדגמה' : t.granted_roles.map(r => <Chip key={r} size="small" label={r} sx={{ m: 0.25, height: 20 }} dir="ltr" />)}</TableCell></TableRow>
+                            <TableRow><TableCell>הרשאות</TableCell><TableCell>{t.mode === 'demo' ? 'הדגמה' : <>
+                                {t.granted_roles.map(r => <Chip key={r} size="small" label={`✓ ${r}`} color="success" variant="outlined" sx={{ m: 0.25, height: 20 }} dir="ltr" />)}
+                                {t.missing_permissions.map(r => <Chip key={r} size="small" label={`✗ ${r}`} color="warning" sx={{ m: 0.25, height: 20 }} dir="ltr" />)}
+                                {canManage && t.mode === 'multi' && <Box><Button size="small" startIcon={<PermIcon />} onClick={refreshPermissions} sx={{ mt: 0.5 }}>עדכון הרשאות</Button></Box>}
+                            </>}</TableCell></TableRow>
                         </TableBody></Table>
                         {canSettings && <Box sx={{ mt: 1.5 }}>
                             <FormControlLabel control={<Switch checked={t.auto_sync} onChange={async e => { await api.m365TenantOptions(t.id, { auto_sync: e.target.checked, import_unlicensed: t.options.import_unlicensed ?? null, allowed_countries: t.options.allowed_countries ?? null }); load(); }} />}

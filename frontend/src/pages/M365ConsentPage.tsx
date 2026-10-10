@@ -25,10 +25,19 @@ const M365ConsentPage: React.FC = () => {
         api.m365ConnectFinish({ state: get('state') || '', tenant: get('tenant'), admin_consent: get('admin_consent'), error: get('error'),
             error_description: get('error_description') })
             .then(r => {
-                enqueueSnackbar(r.tenant.status === 'ok' ? `${r.company} חוברה ל-Microsoft 365 — הסנכרון הראשון רץ ברקע`
-                    : `${r.company} חוברה, אבל הבדיקה נכשלה: ${r.tenant.last_error}`, { variant: r.tenant.status === 'ok' ? 'success' : 'warning', autoHideDuration: 9000 });
+                const missing = r.tenant.missing_permissions || [];
+                if (r.tenant.status !== 'ok') {
+                    enqueueSnackbar(`${r.company} חוברה, אבל הבדיקה נכשלה: ${r.tenant.last_error}`, { variant: 'warning', autoHideDuration: 10000 });
+                } else if (r.refreshed) {        // «עדכון הרשאות»
+                    enqueueSnackbar(`ההרשאות של ${r.company} עודכנו${r.added?.length ? ` — נוספו: ${r.added.join(', ')}` : ''}.`
+                        + (missing.length ? ` עדיין חסרות: ${missing.join(', ')} (לפעמים לוקח ל-Microsoft כמה דקות — נסו «סנכרון עכשיו» בעוד רגע).` : ' הסנכרון רץ ברקע.'),
+                    { variant: missing.length ? 'warning' : 'success', autoHideDuration: 12000 });
+                } else {
+                    enqueueSnackbar(`${r.company} חוברה ל-Microsoft 365 — הסנכרון הראשון רץ ברקע`, { variant: 'success', autoHideDuration: 9000 });
+                }
+                const tab = r.refreshed ? 'overview' : 'sync';
                 // without the module's own screens (only «תיק לקוח» → Microsoft 365) back to the company's tab
-                navigate(checkPermission(user, 'm365.view', 'read') ? `/m365/companies/${r.company_id}?tab=sync` : `/portfolio/${r.company_id}/m365?tab=sync`, { replace: true });
+                navigate(checkPermission(user, 'm365.view', 'read') ? `/m365/companies/${r.company_id}?tab=${tab}` : `/portfolio/${r.company_id}/m365?tab=${tab}`, { replace: true });
             })
             .catch(e => setError(apiErrorText(e, 'החיבור נכשל')));
     }, [params, navigate, enqueueSnackbar, user]);

@@ -80,7 +80,8 @@ const call = async (method, path, body) => {
         await shot('security');
         await page.getByRole('tab', { name: /^מכשירים/ }).click();
         await page.getByTestId('m365-devices').locator('.MuiDataGrid-row').first().waitFor({ timeout: 15000 });
-        check('devices (Intune): list and non-compliant', await page.getByTestId('m365-devices').getByText('לא תואם').count() >= 1);
+        const nc = await page.getByTestId('m365-devices').getByText('לא תואם', { exact: true }).first().waitFor({ timeout: 10000 }).then(() => true, () => false);
+        check('devices (Intune): list and non-compliant', nc);
         await page.getByRole('tab', { name: 'שליחה ל-Priority' }).click();
         await page.getByText(/לא נמצא ב-Priority/).first().waitFor({ timeout: 30000 });
         check('priority: unknown customer is reported, nothing sent', await page.getByText(/לא נמצא ב-Priority/).count() >= 1 && await page.getByTestId('m365-push').count() === 0);
