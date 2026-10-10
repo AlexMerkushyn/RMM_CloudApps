@@ -33,6 +33,7 @@ export interface AcrCustomerRow {
 }
 export interface AcrCustomer {
     uuid: string; name: string; kind: string; path: string | null; enabled: boolean | null; info: Record<string, unknown> | null;
+    consoles?: { connection_id: number; name: string; url: string; datacenter: string }[];
     units: { uuid: string; name: string; enabled: boolean | null }[];
     usages: { tenant_uuid: string; name: string; usage_name: string | null; type: string | null; edition: string | null; value: number | null; unit: string | null; quota: number | null }[];
     vaults: { id: string; name: string | null; storage_type: string | null; archives: number | null; backups: number | null; occupied: number | null;

@@ -13,7 +13,7 @@ export interface M365Security {
     ca_policies?: { name: string; state: string; mfa: boolean; all_users: boolean }[];
 }
 export interface M365Tenant {
-    id: number; company_id: string; company: string; tenant_id: string; mode: 'multi' | 'own' | 'demo'; display_name: string | null;
+    id: number; admin_url: string | null; company_id: string; company: string; tenant_id: string; mode: 'multi' | 'own' | 'demo'; display_name: string | null;
     default_domain: string | null; domains: string[]; status: 'pending' | 'ok' | 'error' | 'revoked'; last_error: string | null;
     auto_sync: boolean; options: { import_unlicensed?: boolean; allowed_countries?: string[] }; summary: M365Summary; security: M365Security;
     capabilities: Record<string, boolean>; granted_roles: string[]; missing_permissions: string[];
@@ -55,7 +55,7 @@ export interface M365PriorityRule { field: string; source: string; mode: 'always
 export interface M365Settings {
     enabled: boolean; client_id: string | null; secret_set: boolean; secret_expires: string | null; secret_days_left: number | null;
     home_tenant_id: string | null; redirect_uri: string;
-    options: { sync_hour: number; import_unlicensed: boolean; auto_deactivate: boolean; fill_home?: boolean; redirect_base: string; priority_fields: M365PriorityRule[] };
+    options: { sync_hour: number; import_unlicensed: boolean; auto_deactivate: boolean; fill_home?: boolean; redirect_base: string; priority_fields: M365PriorityRule[]; admin_link?: 'partner' | 'direct' };
     permissions: { name: string; why: string }[];
     priority_catalog: { fields: { field: string; label: string; max: number }[]; sources: { key: string; label: string }[]; modes: { key: string; label: string }[] };
     updated_at: string | null; updated_by: string | null;

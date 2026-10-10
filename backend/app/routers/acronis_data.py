@@ -177,6 +177,20 @@ async def _tenant(db: AsyncSession, uid: str) -> AcrTenant:
     return t
 
 
+async def _consoles(db: AsyncSession, t: AcrTenant, units: list) -> list[dict]:
+    """The Acronis management portals this customer's data comes from (its connection, and those of its units and devices) —
+    the customer's name opens the portal at this customer (2026-10-10); several → the user picks one."""
+    from app.models.acronis import AcronisSettings
+    ids = {t.connection_id} | {u.connection_id for u in units}
+    ids |= set((await db.execute(select(AcrDevice.connection_id).where(AcrDevice.customer_uuid == t.uuid).distinct())).scalars().all())
+    ids.discard(None)
+    if not ids:
+        return []
+    rows = (await db.execute(select(AcronisSettings).where(AcronisSettings.id.in_(ids)).order_by(AcronisSettings.id))).scalars().all()
+    return [{"connection_id": c.id, "name": c.name or c.datacenter_url, "url": f"{c.datacenter_url.rstrip('/')}/mc/app;group={t.uuid}",
+             "datacenter": c.datacenter_url} for c in rows if c.datacenter_url]
+
+
 @router.get("/customers/{uid}")
 async def customer(uid: str, db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
     await _scope(db, user, uid)
@@ -186,6 +200,7 @@ async def customer(uid: str, db: AsyncSession = Depends(get_db), user: User = De
     usages = (await db.execute(select(AcrUsage).where(AcrUsage.tenant_uuid.in_(tenant_ids)).order_by(AcrUsage.name))).scalars().all()
     vaults = (await db.execute(select(AcrVault).where(AcrVault.customer_uuid == uid))).scalars().all()
     return {"uuid": t.uuid, "name": t.name, "kind": t.kind, "path": t.path, "enabled": t.enabled, "info": t.raw,
+            "consoles": await _consoles(db, t, units),
             "units": [{"uuid": u.uuid, "name": u.name, "enabled": u.enabled} for u in units],
             "usages": [{"tenant_uuid": u.tenant_uuid, "name": u.name, "usage_name": u.usage_name, "type": u.type, "edition": u.edition,
                         "value": u.value, "unit": u.unit, "quota": u.quota} for u in usages],

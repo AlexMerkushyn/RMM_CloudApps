@@ -117,6 +117,14 @@ export const M365SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                     <FormControlLabel control={<Switch checked={opts.fill_home !== false} disabled={!canWrite} onChange={e => setOpts({ ...opts, fill_home: e.target.checked })} />}
                         label="למלא את «דף הבית» של החברה (דומיינים, כתובת, טלפון, רישיונות) — ערכים שהוזנו ידנית לא משתנים" />
                 </Box>
+                <TextField select size="small" fullWidth sx={{ mt: 2 }} label="לחיצה על שם הלקוח פותחת את מרכז הניהול של Microsoft 365" value={opts.admin_link || 'partner'}
+                    disabled={!canWrite} onChange={e => setOpts({ ...opts, admin_link: e.target.value as 'partner' | 'direct' })} data-testid="m365-admin-link"
+                    helperText={(opts.admin_link || 'partner') === 'partner'
+                        ? 'גישת שותף (CSP / GDAP): נכנסים עם המשתמש שלכם ב-CloudApps ומגיעים ישר למרכז הניהול של הלקוח — דורש הרשאות ניהול מואצלות (Partner Center ← Customers ← Admin relationships)'
+                        : 'כניסה רגילה: נפתח admin.microsoft.com ונכנסים עם חשבון המנהל של הלקוח'}>
+                    <MenuItem value="partner">גישת שותף — ישר לטננט של הלקוח (מומלץ ל-CSP)</MenuItem>
+                    <MenuItem value="direct">כניסה רגילה עם חשבון המנהל של הלקוח</MenuItem>
+                </TextField>
                 <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
                     משתמשים חדשים ושינויים מגיעים ל«עובדים» של החברה אוטומטית. ל-Priority נשלחים רק אחרי אישור בלשונית «שליחה ל-Priority» של החברה.
                 </Typography>

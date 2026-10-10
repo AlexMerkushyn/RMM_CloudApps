@@ -5,9 +5,9 @@ import { DataGrid, type GridColDef } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
 import {
     Alert, Autocomplete, Box, Button, Card, CardActionArea, CardContent, Chip, CircularProgress, InputAdornment, LinearProgress, Menu, MenuItem, Paper, Tab, Table, TableBody,
-    TableCell, TableHead, TableRow, Tabs, TextField, Typography,
+    TableCell, TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material';
-import { Assessment as ReportIcon, Search as SearchIcon } from '@mui/icons-material';
+import { Assessment as ReportIcon, OpenInNew, Search as SearchIcon } from '@mui/icons-material';
 import { api } from '../../api/client';
 import type { AcrCustomer, AcrCustomerRow, AcrOverview } from '../../types/acronis';
 import { apiErrorText } from '../../utils/passwords';
@@ -234,6 +234,38 @@ const CustomerReportButton: React.FC<{ uid: string }> = ({ uid }) => {
     );
 };
 
+/** The customer's name opens the Acronis management portal at this customer — on the data center its data comes from;
+ * several connections → a menu to pick one (2026-10-10). Nothing changes in Acronis; the portal only opens a link. */
+const ConsoleLink: React.FC<{ name: string; consoles: { connection_id: number; name: string; url: string; datacenter: string }[] }> = ({ name, consoles }) => {
+    const [el, setEl] = useState<HTMLElement | null>(null);
+    const sx = { color: 'inherit', textDecoration: 'none', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 0.5,
+        '&:hover': { color: 'primary.main', textDecoration: 'underline' } };
+    if (!consoles.length) return <Typography variant="h5" fontWeight={700}>{name}</Typography>;
+    if (consoles.length === 1) return (
+        <Tooltip title={`פתיחה במסוף הניהול של Acronis (${consoles[0].datacenter})`}>
+            <Typography component="a" href={consoles[0].url} target="_blank" rel="noreferrer" variant="h5" fontWeight={700} sx={sx} data-testid="acr-console-link">
+                {name}<OpenInNew sx={{ fontSize: 18, opacity: 0.6 }} />
+            </Typography>
+        </Tooltip>
+    );
+    return (
+        <>
+            <Tooltip title="הלקוח מגיע מכמה שרתים של Acronis — בחרו איזה לפתוח">
+                <Typography component="button" type="button" variant="h5" fontWeight={700} onClick={e => setEl(e.currentTarget)} data-testid="acr-console-link"
+                    sx={{ ...sx, background: 'none', border: 0, p: 0, font: 'inherit' }}>{name}<OpenInNew sx={{ fontSize: 18, opacity: 0.6 }} /></Typography>
+            </Tooltip>
+            <Menu open={!!el} anchorEl={el} onClose={() => setEl(null)}>
+                <MenuItem disabled sx={{ opacity: '1 !important', fontSize: 13 }}>באיזה שרת לפתוח?</MenuItem>
+                {consoles.map(c => (
+                    <MenuItem key={c.connection_id} component="a" href={c.url} target="_blank" rel="noreferrer" onClick={() => setEl(null)}>
+                        <Box><Typography variant="body2" fontWeight={600}>{c.name}</Typography><Typography variant="caption" color="text.secondary" dir="ltr">{c.datacenter}</Typography></Box>
+                    </MenuItem>
+                ))}
+            </Menu>
+        </>
+    );
+};
+
 export const CustomerView: React.FC<{ uid: string; row?: AcrCustomerRow; embedded?: boolean }> = ({ uid, row, embedded = false }) => {
     const [c, setC] = useState<AcrCustomer | null>(null);
     const [tab, setTab] = useState(0);
@@ -244,7 +276,7 @@ export const CustomerView: React.FC<{ uid: string; row?: AcrCustomerRow; embedde
     return (
         <Box>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5, flexWrap: 'wrap' }}>
-                <Typography variant="h5" fontWeight={700}>{c.name}</Typography>
+                <ConsoleLink name={c.name} consoles={c.consoles || []} />
                 {c.enabled === false && <Chip label="מושבת" />}
                 {row?.no_access && <Chip color="warning" label="הלקוח חסם גישה של השותף — נתוני גיבוי לא זמינים" />}
                 <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>{c.path}</Typography>

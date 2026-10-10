@@ -9,7 +9,7 @@ import {
     Alert, Box, Button, Chip, CircularProgress, FormControlLabel, Paper, Switch, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs,
     TextField, Tooltip, Typography,
 } from '@mui/material';
-import { CloudSync as SyncIcon, LinkOff as DisconnectIcon, Microsoft as MsIcon, VerifiedUser as PermIcon } from '@mui/icons-material';
+import { CloudSync as SyncIcon, LinkOff as DisconnectIcon, Microsoft as MsIcon, OpenInNew as OpenInNewIcon, VerifiedUser as PermIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
@@ -110,7 +110,14 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
                     {t.last_sync_at && s.health ? <HealthRing health={s.health} size={64} /> : <MsIcon color="primary" sx={{ fontSize: 36 }} />}
                     <Box sx={{ flex: 1, minWidth: 240 }}>
                         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
-                            <Typography variant={embedded ? 'h6' : 'h5'} fontWeight={700}>{t.display_name || row.company}</Typography>
+                            {t.admin_url ? (
+                                <Tooltip title="פתיחת מרכז הניהול של Microsoft 365 של הלקוח (בחלון חדש)">
+                                    <Typography component="a" href={t.admin_url} target="_blank" rel="noreferrer" variant={embedded ? 'h6' : 'h5'} fontWeight={700} data-testid="m365-admin-link-name"
+                                        sx={{ color: 'inherit', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 0.5, '&:hover': { color: 'primary.main', textDecoration: 'underline' } }}>
+                                        {t.display_name || row.company}<OpenInNewIcon sx={{ fontSize: 18, opacity: 0.6 }} />
+                                    </Typography>
+                                </Tooltip>
+                            ) : <Typography variant={embedded ? 'h6' : 'h5'} fontWeight={700}>{t.display_name || row.company}</Typography>}
                             <TenantChip status={t.status} error={t.last_error} />
                             <Chip size="small" variant="outlined" label={MODE[t.mode]} />
                         </Box>

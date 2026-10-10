@@ -123,6 +123,8 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
         opts["allowed_countries"] = _countries(o["allowed_countries"])
     if "alert_recipients" in o:
         opts["alert_recipients"] = str(o["alert_recipients"] or "")[:2000]
+    if o.get("admin_link") in ("partner", "direct"):
+        opts["admin_link"] = o["admin_link"]
     if "redirect_base" in o:
         base = str(o["redirect_base"] or "").strip().rstrip("/")
         if base and not base.startswith("https://"):
@@ -344,7 +346,9 @@ async def _tenant_out(db: AsyncSession, t: M365Tenant, company_name: Optional[st
         c = await db.get(Company, t.company_id)
         company_name = c.name if c else "—"
     missing = [n for n, _ in PERMISSIONS if t.granted_roles and n not in t.granted_roles and t.mode != "demo"]
-    return {"id": t.id, "company_id": str(t.company_id), "company": company_name, "tenant_id": t.tenant_id, "mode": t.mode,
+    from app.services.m365.store import admin_url
+    link = None if t.mode == "demo" else admin_url(t.tenant_id, options(await get_or_create(db)).get("admin_link"))
+    return {"id": t.id, "admin_url": link, "company_id": str(t.company_id), "company": company_name, "tenant_id": t.tenant_id, "mode": t.mode,
             "display_name": t.display_name, "default_domain": t.default_domain, "domains": t.domains or [], "status": t.status,
             "last_error": t.last_error, "auto_sync": t.auto_sync, "options": t.options or {}, "summary": t.summary or {},
             "security": t.security or {}, "capabilities": t.capabilities or {}, "granted_roles": t.granted_roles or [],

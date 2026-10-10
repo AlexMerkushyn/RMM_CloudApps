@@ -265,6 +265,11 @@ def test_consent_round_trip(ctx, monkeypatch):
     assert client.post("/api/m365/connect/finish", headers=h["admin"], json={"state": st3, "tenant": tenant_id, "admin_consent": "True"}).status_code == 400  # used once
     tid = res.json()["tenant"]["id"]
     assert res.json()["refreshed"] is False and len(res.json()["tenant"]["missing_permissions"]) == 12
+    # the company name opens the customer's admin center: partner access (GDAP) by default, or a plain sign-in
+    assert res.json()["tenant"]["admin_url"] == f"https://admin.microsoft.com/Partner/BeginClientSession.aspx?CTID={tenant_id}&CSDEST=o365admincenter"
+    client.put("/api/m365/settings", headers=h["admin"], json={**body, "client_secret": None, "options": {**body["options"], "admin_link": "direct"}})
+    assert client.get(f"/api/m365/tenants/by-company/{c2}", headers=h["admin"]).json()["tenant"]["admin_url"] == "https://admin.microsoft.com/"
+    client.put("/api/m365/settings", headers=h["admin"], json={**body, "client_secret": None, "options": {**body["options"], "admin_link": "partner"}})
     # «עדכון הרשאות»: the same tenant consents again after the app got new permissions — same row, data kept, the new roles reported
     async def mark():
         async with AsyncSessionLocal() as db:

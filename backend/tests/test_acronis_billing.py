@@ -451,3 +451,31 @@ def test_portfolio_acronis_tab_permission(ctx):
         assert client.get("/api/acronis/customers/btest-pa-linked", headers=w).status_code == 403
     finally:
         client.portal.call(cleanup, cid)
+
+
+def test_customer_consoles_link_to_its_data_centers(ctx):
+    """The customer's name opens the Acronis management portal of the data center(s) its data comes from (2026-10-10):
+    the tenant's connection plus the connections of its devices; one link per connection (nothing is called in Acronis)."""
+    client, _ = ctx
+    from app.models.acronis import AcronisSettings, AcrDevice
+    from app.routers.acronis_data import _consoles
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            a = AcronisSettings(name=f"{PREFIX} IL", datacenter_url="https://il01-cloud.acronis.com/")
+            b = AcronisSettings(name=f"{PREFIX} UK", datacenter_url="https://uk01-cloud.acronis.com")
+            db.add_all([a, b])
+            await db.flush()
+            t = AcrTenant(uuid="btest-console", name="c", kind="customer", path="c", customer_uuid="btest-console", connection_id=a.id)
+            db.add(t)
+            await db.flush()
+            one = await _consoles(db, t, [])
+            db.add(AcrDevice(resource_id="btest-console-dev", customer_uuid="btest-console", tenant_uuid="btest-console", name="pc",
+                             type="resource.machine", connection_id=b.id))
+            await db.flush()
+            two = await _consoles(db, t, [])
+            await db.rollback()
+            return one, two
+    one, two = client.portal.call(go)
+    assert [c["url"] for c in one] == ["https://il01-cloud.acronis.com/mc/app;group=btest-console"]
+    assert [c["name"] for c in two] == [f"{PREFIX} IL", f"{PREFIX} UK"] and two[1]["url"].startswith("https://uk01-cloud.acronis.com/mc/")

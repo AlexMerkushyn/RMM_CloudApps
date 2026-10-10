@@ -32,8 +32,14 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         const name = (await page.locator('.MuiDataGrid-row[data-id]').first().locator('[data-field="name"]').innerText()).split('\n')[0];
         await page.locator('.MuiDataGrid-row[data-id]').first().click();
         await page.waitForURL(/\/acronis\/customers\/[0-9a-f-]{36}$/);
-        await page.getByRole('heading', { name }).waitFor({ timeout: 20000 });
+        const link = page.getByTestId('acr-console-link');
+        await link.or(page.getByRole('heading', { name })).first().waitFor({ timeout: 20000 });
         check('customer page from the grid', true, name);
+        // the name opens the Acronis management portal of the customer's data center (a link only — nothing is called in Acronis)
+        if (await link.count()) {
+            const href = await link.getAttribute('href');
+            check('customer name links to the Acronis console', (href || '').includes('/mc/app;group=') || (await link.getAttribute('type')) === 'button', href || 'menu');
+        }
         const customerUrl = page.url();
         await page.locator('.MuiDataGrid-row[data-id]').first().waitFor({ timeout: 20000 });
         await page.getByRole('combobox', { name: 'מעבר ללקוח' }).click();

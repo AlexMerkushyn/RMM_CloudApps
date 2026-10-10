@@ -25,7 +25,16 @@ DEFAULT_OPTIONS = {
     "spray_users": 5,             # failures of that many users from one IP → password spray
     "travel_hours": 3,            # two countries within N hours → impossible travel
     "alert_recipients": "",       # default recipients of the e-mail alerts (m365_alert_rules)
+    # the company name opens the customer's Microsoft 365 admin center (2026-10-10):
+    # partner = GDAP / delegated admin of a CSP partner (opens directly in the customer's tenant); direct = sign in as the customer's admin
+    "admin_link": "partner",
 }
+
+
+def admin_url(tenant_id: str, mode: str) -> str:
+    if mode == "direct":
+        return "https://admin.microsoft.com/"
+    return f"https://admin.microsoft.com/Partner/BeginClientSession.aspx?CTID={tenant_id}&CSDEST=o365admincenter"
 
 
 async def get_or_create(db: AsyncSession) -> M365Settings:
