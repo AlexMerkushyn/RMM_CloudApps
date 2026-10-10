@@ -246,6 +246,11 @@ def config_complete(cfg: str) -> bool:
 
 
 OFFER_CMDS = ("forticldd", "fdsm")
+# `diagnose fdsm image-list` (seen on a FGT60F, FortiOS 7.4.12, 2026-10-10):
+#   07006000FIMG0024206007<TAB>v7.6 MR6-GA-M P7 b3704 (upgrade)      → 7.6.7, Mature, build 3704
+#   07004000FIMG0024204000<TAB>v7.4 MR4-GA-F b2360 (downgrade)       → 7.4.0 (no «P» = patch 0), Feature
+#   06004000FIMG0024204009<TAB>v6.4 MR4-GA- P9 b1966 (downgrade)     → old images carry no M / F
+_FDSM = re.compile(r"\bv(\d+)\.(\d+)\s+(?:MR\d+-)?GA-?([MF]?)\s+(?:P(\d+)\s+)?b(\d+)\s*(?:\((upgrade|downgrade)\))?", re.I)
 _VER = re.compile(r"(?<![\d.])v?(\d)\.(\d{1,2})\.(\d{1,2})(?!\d|\.\d)")
 
 
@@ -255,6 +260,12 @@ def offered(text: str) -> list[dict]:
     (5.x – 9.x, not an IP / a signature number) counts: {version, build, type M|F|None, upgrade True|False|None}."""
     out: dict[str, dict] = {}
     for line in text.splitlines():
+        m = _FDSM.search(line)
+        if m:
+            v = f"{int(m.group(1))}.{int(m.group(2))}.{int(m.group(4) or 0)}"
+            out.setdefault(v, {"version": v, "build": m.group(5), "type": (m.group(3) or "").upper() or None,
+                               "upgrade": None if not m.group(6) else m.group(6).lower() == "upgrade"})
+            continue
         low = line.lower()
         if any(c in low for c in OFFER_CMDS) and ("diag" in low or "#" in line):
             continue                                 # the echoed command line

@@ -111,7 +111,7 @@ async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str,
             got.append(f"{len(sec['licenses'])} רישיונות")
         if any(c in text for c in parse.OFFER_CMDS):       # cli.FIRMWARE_PART: what FortiGuard offers this device
             imgs = parse.offered(text)
-            d.offered = {"at": now.isoformat(), "versions": imgs[:60], "raw": text[:20000]}
+            d.offered = {"at": now.isoformat(), "versions": imgs[:200], "raw": text[:20000]}
             got.append(f"{len(imgs)} גרסאות קושחה מוצעות" if imgs else "אין רשימת קושחה מ-FortiGuard")
         info = {k: v for k, v in sec["status"].items() if k not in ("model", "version", "build", "release", "serial", "hostname")}
         if len(info) > 1:

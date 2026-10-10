@@ -220,8 +220,11 @@ const Path: React.FC<{ steps: FwPathStep[]; testid?: string }> = ({ steps, testi
 const Updates: React.FC<{ d: FwDevice }> = ({ d }) => {
     const u = d.updates as FwUpdates | undefined;
     const [raw, setRaw] = useState(false);
+    const [allOld, setAllOld] = useState(false);
     if (!u) return null;
     const off = u.offered?.versions || [];
+    const ups = off.filter(o => o.upgrade !== false);         // upgrade / unknown
+    const downs = off.filter(o => o.upgrade === false);
     return (
         <Box sx={{ display: 'grid', gap: 2 }} data-testid="fw-updates">
             {!u.versions ? <Alert severity="info">{u.error || 'רשימת הגרסאות לדגם עוד לא נקראה — היא מתעדכנת פעם ביום (או «עדכון עכשיו» בהגדרות המודול).'}</Alert>
@@ -251,12 +254,22 @@ const Updates: React.FC<{ d: FwDevice }> = ({ d }) => {
             </Box>}
             <Box>
                 <Typography variant="subtitle2" gutterBottom>מה FortiGuard מציע לפיירוול עצמו</Typography>
-                {u.offered?.at ? (off.length ? (
+                {u.offered?.at ? (off.length ? (<>
+                    <Typography variant="body2" sx={{ mb: 0.75 }}>{ups.length ? `${ups.length} גרסאות זמינות לעדכון:` : 'אין גרסאות חדשות יותר — המכשיר מעודכן לפי FortiGuard.'}</Typography>
                     <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }} data-testid="fw-offered">
-                        {off.map(o => <Chip key={o.version} size="small" variant="outlined" color={o.upgrade === false ? 'default' : 'primary'}
-                            label={<span dir="ltr">{o.version}{o.build ? ` b${o.build}` : ''}{o.type ? ` ${o.type}` : ''}</span>} />)}
+                        {ups.map(o => {
+                            const rec = o.version === u.recommended?.version;
+                            return <Chip key={o.version} size="small" variant={rec ? 'filled' : 'outlined'} color={rec ? 'warning' : o.type === 'M' ? 'success' : 'default'}
+                                label={<span dir="ltr">{o.version}{o.build ? ` b${o.build}` : ''}{o.type ? ` ${o.type}` : ''}{rec ? ' ★' : ''}</span>} />;
+                        })}
                     </Box>
-                ) : <Typography variant="body2" color="text.secondary">הפיירוול דיווח, אבל לא נמצאה רשימת גרסאות בפלט (אין חוזה FortiCare / אין גישה ל-FortiGuard / פורמט אחר) — ראו את הפלט.</Typography>)
+                    {!!downs.length && <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>
+                        ועוד {downs.length} גרסאות ישנות יותר (downgrade){' '}
+                        <a href="#" onClick={e => { e.preventDefault(); setAllOld(!allOld); }}>{allOld ? 'הסתרה' : 'הצגה'}</a>
+                        {allOld && <Box component="span" dir="ltr" sx={{ display: 'block', mt: 0.5 }}>{downs.map(o => `${o.version}${o.type ? ` ${o.type}` : ''}`).join(' · ')}</Box>}
+                    </Typography>}
+                    {u.recommended && ups.some(o => o.version === u.recommended?.version) && <Typography variant="caption" color="text.secondary" display="block">★ הגרסה המומלצת — FortiGuard מציע אותה למכשיר הזה.</Typography>}
+                </>) : <Typography variant="body2" color="text.secondary">הפיירוול דיווח, אבל לא נמצאה רשימת גרסאות בפלט (אין חוזה FortiCare / אין גישה ל-FortiGuard / פורמט אחר) — ראו את הפלט.</Typography>)
                     : <Typography variant="body2" color="text.secondary">עוד לא התקבל. נשלח בדיווח היומי — אחרי הדבקת הבלוק המעודכן («טוקן והגדרות חדשים»).</Typography>}
                 {u.offered?.at && <Typography variant="caption" color="text.secondary" display="block">התקבל {ago(u.offered.at)}{u.offered.raw ? <> · <a href="#" onClick={e => { e.preventDefault(); setRaw(!raw); }}>{raw ? 'הסתרת הפלט' : 'הפלט המלא'}</a></> : null}</Typography>}
                 {raw && u.offered?.raw && <CodeBox text={u.offered.raw} height={240} />}

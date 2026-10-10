@@ -577,6 +577,12 @@ def test_firmware_catalog_advise_offered_and_cli():
     got = parse.offered(OFFER)
     assert [(x["version"], x["build"], x["type"], x["upgrade"]) for x in got] == [
         ("7.6.7", "3704", "M", True), ("7.4.13", "2950", "M", True), ("7.2.11", "1740", "F", False)]
+    # the real `diagnose fdsm image-list` (FGT60F, 7.4.12, 2026-10-10)
+    real = ("FGT60E-KDEL  diagnose fdsm image-list\nLast update: 0 secs ago. Total: 90\n\n"
+            "08000000FIMG0024200001\tv8.0 GA-F P1 b0245 (upgrade)\n07006000FIMG0024206007\tv7.6 MR6-GA-M P7 b3704 (upgrade)\n"
+            "07004000FIMG0024204000\tv7.4 MR4-GA-F b2360 (downgrade)\n06004000FIMG0024204009\tv6.4 MR4-GA- P9 b1966 (downgrade)\n")
+    assert [(x["version"], x["build"], x["type"], x["upgrade"]) for x in parse.offered(real)] == [
+        ("8.0.1", "0245", "F", True), ("7.6.7", "3704", "M", True), ("7.4.0", "2360", "F", False), ("6.4.9", "1966", None, False)]
     # the block: the firmware part is read-only and the LAST action of the daily stitch (it never stops status / backup)
     block = cli.render("https://portal.example.com", "fgt_TOKEN", sftp={"host": "p", "port": 2222, "user": "u", "password": "p"})
     daily = block[block.index('edit "cloudapps-daily"', block.index("config system automation-stitch")):]
