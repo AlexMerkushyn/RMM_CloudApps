@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-    Alert, Box, Button, Checkbox, Chip, DialogActions, DialogContent, DialogTitle, FormControlLabel,
+    Alert, Paper, Box, Button, Checkbox, Chip, DialogActions, DialogContent, DialogTitle, FormControlLabel,
     Radio, RadioGroup, Stack, Switch, Tab, Tabs, TextField, Typography,
 } from '@mui/material';
 import { useSnackbar } from 'notistack';
@@ -38,7 +38,7 @@ export default function DomainSettingsDialog({ open, canWrite, onClose, inline }
                 setForm({
                     smtp_source: s.smtp_source, smtp_host: s.smtp_host, smtp_port: s.smtp_port, smtp_username: s.smtp_username,
                     sender_email: s.sender_email, email_template: s.email_template, notify_types: { ...s.notify_types },
-                    sources: { ...s.sources },
+                    sources: { ...s.sources }, digest_enabled: s.digest_enabled ?? true, digest_hour: s.digest_hour ?? 8,
                 });
                 setDaysText(s.notify_days_before.join(', '));
                 setKeyless(integrations.keyless);
@@ -132,6 +132,26 @@ export default function DomainSettingsDialog({ open, canWrite, onClose, inline }
                     </Stack>
                 ) : tab === 1 ? (
                     <Stack spacing={2} sx={{ mt: 1 }}>
+                        <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }} data-testid="dom-digest">
+                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                                <FormControlLabel control={<Switch disabled={ro} checked={!!form.digest_enabled} onChange={e => set('digest_enabled', e.target.checked)} />}
+                                    label={<b>סיכום יומי במקום מייל לכל אירוע</b>} />
+                                <TextField select size="small" label="שעת שליחה" disabled={ro || !form.digest_enabled} value={form.digest_hour ?? 8}
+                                    onChange={e => set('digest_hour', Number(e.target.value))} sx={{ width: 140 }} SelectProps={{ native: true }}
+                                    inputProps={{ 'data-testid': 'dom-digest-hour' }}>
+                                    {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{`${String(h).padStart(2, '0')}:00`}</option>)}
+                                </TextField>
+                                {canWrite && <Button size="small" onClick={async () => {
+                                    try { const r = await api.sendDomainDigest(); enqueueSnackbar(`הסיכום נשלח (${r.items} פריטים) אל ${r.to.join(', ')}`, { variant: 'success' }); }
+                                    catch (e) { enqueueSnackbar(apiErrorText(e, 'השליחה נכשלה'), { variant: 'warning' }); }
+                                }}>שליחת סיכום עכשיו</Button>}
+                            </Box>
+                            <Typography variant="caption" color="text.secondary" component="div">
+                                {form.digest_enabled
+                                    ? `מייל אחד ביום ב-${String(form.digest_hour ?? 8).padStart(2, '0')}:00 (שעון ישראל): מה דורש טיפול, מה עומד לפוג ומה השתנה מאז הסיכום הקודם — לפי הנושאים שמסומנים למטה. מיילים נפרדים לכל אירוע לא נשלחים.${settings.digest_last_at ? ` נשלח לאחרונה: ${new Date(settings.digest_last_at + 'Z').toLocaleString('he-IL')}.` : ''}`
+                                    : 'כבוי: מייל נפרד לכל אירוע — תפוגה (לפי הימים למטה), תעודה לא תקינה, שינויים אחרי כל בדיקה מלאה.'}
+                            </Typography>
+                        </Paper>
                         <TextField label="ימים לפני תפוגה לשליחת התראה" disabled={ro} value={daysText}
                             onChange={e => setDaysText(e.target.value)} inputProps={{ dir: 'ltr' }}
                             helperText="לדוגמה: 30, 14, 7, 2, 1. אחרי שפג התוקף — התראה ביום התפוגה ואחר כך פעם בשבוע (עד 8 שבועות)." />

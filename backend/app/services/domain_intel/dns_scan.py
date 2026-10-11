@@ -164,7 +164,7 @@ async def cloudflare_zone(domain: str, ctx, client, sources: dict) -> dict | Non
     if not accounts:
         sources["cloudflare"] = {"status": "not_configured"}
         return None
-    errors = []
+    errors, denied = [], []
     for acc in accounts:
         try:
             zone = await ig.cloudflare_find_zone(client, acc["secret"], domain)
@@ -174,8 +174,17 @@ async def cloudflare_zone(domain: str, ctx, client, sources: dict) -> dict | Non
                 sources["cloudflare"] = {"status": "ok", "count": len(data["records"]), "account": acc["name"]}
                 return data
         except Exception as e:
-            errors.append(f"{acc['name']}: {short_error(e)}")
-    sources["cloudflare"] = {"status": "error", "error": "; ".join(errors)} if errors else {"status": "not_found"}
+            msg = short_error(e)
+            if "(403)" in msg:          # the zone is in the account, but the token has no DNS:Read on it
+                denied.append(acc["name"])
+                continue
+            errors.append(f"{acc['name']}: {msg}")
+    if errors:
+        sources["cloudflare"] = {"status": "error", "error": "; ".join(errors)}
+    elif denied:
+        sources["cloudflare"] = {"status": "no_access", "error": f"לטוקן של {', '.join(denied)} אין הרשאת DNS:Read לאזור הזה"}
+    else:
+        sources["cloudflare"] = {"status": "not_found"}
     return None
 
 

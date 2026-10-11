@@ -1,13 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import {
-    Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, Link, Paper, Table, TableBody, TableCell,
+    Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, Collapse, IconButton, Link, Paper, Table, TableBody, TableCell,
     TableContainer, TableHead, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import { Download as DownloadIcon, ExpandMore as ExpandMoreIcon } from '@mui/icons-material';
+import { ContentCopy as CopyIcon, Download as DownloadIcon, ExpandLess, ExpandMore, ExpandMore as ExpandMoreIcon } from '@mui/icons-material';
+import { useSnackbar } from 'notistack';
+import { Help } from './domainHelp';
 import type { DnsRecord, Finding, IpInfo, ScanReport, Severity } from '../../types/domain';
 import { ExpiryCell, Ltr, SeverityIcon, SourceChips } from './domainUi';
-import { downloadCsv, fmtDate, SEVERITY_COLOR, SEVERITY_HE, SOURCE_STATUS_HE, SSL_STATUS_HE } from './domainFormat';
+import { downloadCsv, fmtDate, SOURCE_STATUS_HE, SSL_STATUS_HE } from './domainFormat';
 
 /** Tab contents of the domain page; each takes the scan report (backend domain_intel/scanner.py). */
 
@@ -19,10 +21,10 @@ const SOURCE_LABEL: Record<string, string> = {
     abuseipdb: 'AbuseIPDB',
 };
 
-export const Section: React.FC<{ title: string; children: React.ReactNode; action?: React.ReactNode }> = ({ title, children, action }) => (
+export const Section: React.FC<{ title: React.ReactNode; children: React.ReactNode; action?: React.ReactNode }> = ({ title, children, action }) => (
     <Paper variant="outlined" sx={{ p: 2, mb: 2 }}>
         <Box sx={{ display: 'flex', alignItems: 'center', mb: 1.5, gap: 1 }}>
-            <Typography variant="subtitle1" fontWeight={700} sx={{ flexGrow: 1 }}>{title}</Typography>
+            <Typography variant="subtitle1" fontWeight={700} component="div" sx={{ flexGrow: 1 }}>{title}</Typography>
             {action}
         </Box>
         {children}
@@ -48,22 +50,72 @@ const Yes: React.FC<{ ok: boolean | null | undefined; yes?: string; no?: string;
     return <Chip size="small" color={good ? 'success' : 'error'} label={ok ? yes : no} />;
 };
 
+const TIER_COLOR = { action: 'error', improve: 'warning', info: 'info', ok: 'success' } as const;
+const TIER_HE = { action: 'דורש טיפול', improve: 'מומלץ לשפר', info: 'מידע', ok: 'תקין' } as const;
+const tierOf = (f: Finding) => f.tier || (f.severity === 'fail' ? 'action' : f.severity === 'warn' ? 'improve' : f.severity);
+
+/** The ready fix of a finding (backend domain_intel/fixes.py): the record to copy. */
+const FixBox: React.FC<{ fix: NonNullable<Finding['fix']> }> = ({ fix }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const copy = (v: string) => navigator.clipboard?.writeText(v).then(() => enqueueSnackbar('הועתק', { variant: 'success' }), () => undefined);
+    return (
+        <Box sx={{ mt: 0.75, p: 1, borderRadius: 1, bgcolor: 'action.hover', border: 1, borderColor: 'divider' }} data-testid="dom-fix">
+            <Help k="fix"><Typography variant="caption" fontWeight={700} sx={{ cursor: 'help' }}>
+                {fix.type === 'dns' ? `תיקון מוכן — רשומת ${fix.rtype}` : 'תיקון מוכן — כותרת בשרת'}</Typography></Help>
+            <Box sx={{ display: 'grid', gridTemplateColumns: 'auto 1fr auto', gap: 0.5, alignItems: 'center', mt: 0.5 }}>
+                <Typography variant="caption" color="text.secondary">{fix.type === 'dns' ? 'שם' : 'כותרת'}</Typography>
+                <Typography variant="body2" dir="ltr" sx={{ fontFamily: 'monospace', textAlign: 'left', wordBreak: 'break-all' }}>{fix.name}</Typography>
+                <Tooltip title="העתקה"><IconButton size="small" onClick={() => copy(fix.name)}><CopyIcon sx={{ fontSize: 16 }} /></IconButton></Tooltip>
+                <Typography variant="caption" color="text.secondary">ערך</Typography>
+                <Typography variant="body2" dir="ltr" sx={{ fontFamily: 'monospace', textAlign: 'left', wordBreak: 'break-all' }}>{fix.value}</Typography>
+                <Tooltip title="העתקה"><IconButton size="small" onClick={() => copy(fix.value)}><CopyIcon sx={{ fontSize: 16 }} /></IconButton></Tooltip>
+            </Box>
+            {fix.note && <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.25 }}>{fix.note}</Typography>}
+        </Box>
+    );
+};
+
 export const FindingsList: React.FC<{ findings: Finding[]; hideOk?: boolean }> = ({ findings, hideOk }) => {
-    const items = [...findings].filter(f => !hideOk || f.severity !== 'ok').sort((a, b) => ORDER[a.severity] - ORDER[b.severity]);
+    const order = { action: 0, improve: 1, info: 2, ok: 3 } as const;
+    const items = [...findings].filter(f => !hideOk || f.severity !== 'ok').sort((a, b) => order[tierOf(a)] - order[tierOf(b)] || ORDER[a.severity] - ORDER[b.severity]);
     if (!items.length) return <Typography variant="body2" color="text.secondary">אין ממצאים בקטגוריה זו.</Typography>;
     return (
         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.75 }}>
-            {items.map((f, i) => (
-                <Box key={`${f.id}-${i}`} sx={theme => ({ display: 'flex', gap: 1, alignItems: 'flex-start', p: 1, borderRadius: 1,
-                    bgcolor: f.severity === 'fail' ? alpha(theme.palette.error.main, 0.06) : f.severity === 'warn' ? alpha(theme.palette.warning.main, 0.08) : undefined,
-                    border: 1, borderColor: f.severity === 'fail' ? 'error.light' : f.severity === 'warn' ? 'warning.light' : 'divider' })}>
-                    <Box sx={{ pt: 0.25 }}><SeverityIcon severity={f.severity} /></Box>
-                    <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-                        <Typography variant="body2" fontWeight={600}>{f.title}</Typography>
-                        {f.detail && <Typography variant="caption" component="div" dir="auto" sx={{ wordBreak: 'break-word', color: 'text.secondary' }}>{f.detail}</Typography>}
-                        {f.advice && <Typography variant="caption" component="div" sx={{ mt: 0.25 }}>💡 {f.advice}</Typography>}
+            {items.map((f, i) => {
+                const t = tierOf(f);
+                return (
+                    <Box key={`${f.id}-${i}`} data-testid={`finding-${t}`} sx={theme => ({ display: 'flex', gap: 1, alignItems: 'flex-start', p: 1, borderRadius: 1,
+                        bgcolor: t === 'action' ? alpha(theme.palette.error.main, 0.06) : t === 'improve' ? alpha(theme.palette.warning.main, 0.08) : undefined,
+                        border: 1, borderColor: t === 'action' ? 'error.light' : t === 'improve' ? 'warning.light' : 'divider' })}>
+                        <Box sx={{ pt: 0.25 }}><SeverityIcon severity={t === 'action' ? 'fail' : t === 'improve' ? 'warn' : f.severity} /></Box>
+                        <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+                            <Typography variant="body2" fontWeight={600}>{f.title}</Typography>
+                            {f.detail && <Typography variant="caption" component="div" dir="auto" sx={{ wordBreak: 'break-word', color: 'text.secondary' }}>{f.detail}</Typography>}
+                            {f.advice && <Typography variant="caption" component="div" sx={{ mt: 0.25 }}>💡 {f.advice}</Typography>}
+                            {f.fix && <FixBox fix={f.fix} />}
+                        </Box>
+                        <Help k={`tier_${t}`}><Chip size="small" variant="outlined" color={TIER_COLOR[t]} label={TIER_HE[t]} sx={{ cursor: 'help' }} /></Help>
                     </Box>
-                    <Chip size="small" variant="outlined" color={SEVERITY_COLOR[f.severity]} label={SEVERITY_HE[f.severity]} />
+                );
+            })}
+        </Box>
+    );
+};
+
+/** The overview's findings: «דורש טיפול» and «מומלץ לשפר» open, «מידע» and «תקין» folded. */
+const TieredFindings: React.FC<{ findings: Finding[] }> = ({ findings }) => {
+    const [open, setOpen] = React.useState<Record<string, boolean>>({ action: true, improve: true });
+    const groups = (['action', 'improve', 'info', 'ok'] as const).map(t => [t, findings.filter(f => tierOf(f) === t)] as const).filter(([, l]) => l.length);
+    if (!groups.length) return <Typography variant="body2" color="text.secondary">אין ממצאים.</Typography>;
+    return (
+        <Box sx={{ display: 'grid', gap: 1.5 }}>
+            {groups.map(([t, list]) => (
+                <Box key={t} data-testid={`tier-${t}`}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, cursor: 'pointer', mb: 0.75 }} onClick={() => setOpen(o => ({ ...o, [t]: !o[t] }))}>
+                        <Help k={`tier_${t}`}><Chip size="small" color={TIER_COLOR[t]} label={`${TIER_HE[t]} (${list.length})`} /></Help>
+                        {open[t] ? <ExpandLess fontSize="small" /> : <ExpandMore fontSize="small" />}
+                    </Box>
+                    <Collapse in={!!open[t]}><FindingsList findings={list} /></Collapse>
                 </Box>
             ))}
         </Box>
@@ -92,9 +144,10 @@ export const OverviewTab: React.FC<{ report: ScanReport }> = ({ report }) => {
     const reg = report.registration;
     const primary = report.tls.find(t => t.host === report.primary_host);
     const sources = Object.entries(report.sources);
-    const card = (title: string, body: React.ReactNode) => (
+    const card = (title: string, body: React.ReactNode, help?: string) => (
         <Paper variant="outlined" sx={{ p: 1.5 }}>
-            <Typography variant="caption" color="text.secondary">{title}</Typography>
+            {help ? <Help k={help}><Typography variant="caption" color="text.secondary" sx={{ cursor: 'help', borderBottom: '1px dotted', borderColor: 'text.disabled' }}>{title}</Typography></Help>
+                : <Typography variant="caption" color="text.secondary">{title}</Typography>}
             <Box sx={{ mt: 0.5 }}>{body}</Box>
         </Paper>
     );
@@ -104,16 +157,16 @@ export const OverviewTab: React.FC<{ report: ScanReport }> = ({ report }) => {
                 {card('רישום הדומיין', reg?.expires ? <ExpiryCell date={reg.expires} /> : <Typography variant="body2">{reg?.error || (reg?.expires_raw === 'N/A' ? 'ללא תאריך תפוגה' : '—')}</Typography>)}
                 {card(`תעודת SSL${report.primary_host ? ` (${report.primary_host})` : ''}`, primary?.cert
                     ? <ExpiryCell date={primary.cert.not_after} bad={primary.status !== 'valid'} note={primary.status !== 'valid' ? SSL_STATUS_HE[primary.status] : primary.cert.issuer} />
-                    : <Typography variant="body2">{report.primary_host ? SSL_STATUS_HE[primary?.status || ''] || '—' : 'אין אתר (דואר בלבד)'}</Typography>)}
-                {card('בעלים', <Typography variant="body2" fontWeight={600}>{reg?.registrant?.name || reg?.registrant?.organization || (reg?.registrant_redacted ? 'מוסתר' : '—')}</Typography>)}
-                {card('רשם', <Typography variant="body2">{reg?.registrar || '—'}</Typography>)}
-                {card('ספק DNS', <Typography variant="body2">{report.dns_provider || '—'} · {report.nameservers?.ns.length ?? 0} שרתים</Typography>)}
-                {card('דואר', <Typography variant="body2">{report.mail?.providers.join(', ') || (report.mail?.mx.length ? report.mail.mx[0].host : 'אין MX')}</Typography>)}
-                {card('שמות פעילים באזור', <Typography variant="body2">{report.dns.hosts.length} שמות · {report.dns.records.length} רשומות</Typography>)}
-                {card('כתובות IP', <Typography variant="body2">{Object.keys(report.ips).length} כתובות</Typography>)}
+                    : <Typography variant="body2">{report.primary_host ? SSL_STATUS_HE[primary?.status || ''] || '—' : 'אין אתר (דואר בלבד)'}</Typography>, 'ssl')}
+                {card('בעלים', <Typography variant="body2" fontWeight={600}>{reg?.registrant?.name || reg?.registrant?.organization || (reg?.registrant_redacted ? 'מוסתר' : '—')}</Typography>, 'owner')}
+                {card('רשם', <Typography variant="body2">{reg?.registrar || '—'}</Typography>, 'registrar')}
+                {card('ספק DNS', <Typography variant="body2">{report.dns_provider || '—'} · {report.nameservers?.ns.length ?? 0} שרתים</Typography>, 'dns_provider')}
+                {card('דואר', <Typography variant="body2">{report.mail?.providers.join(', ') || (report.mail?.mx.length ? report.mail.mx[0].host : 'אין MX')}</Typography>, 'mail')}
+                {card('שמות פעילים באזור', <Typography variant="body2">{report.dns.hosts.length} שמות · {report.dns.records.length} רשומות</Typography>, 'hosts')}
+                {card('כתובות IP', <Typography variant="body2">{Object.keys(report.ips).length} כתובות</Typography>, 'ips')}
             </Box>
-            <Section title={`ממצאים (${report.counts.fail} בעיות, ${report.counts.warn} אזהרות, ${report.counts.info} מידע)`}>
-                <FindingsList findings={report.findings} />
+            <Section title="מה למצוא ולתקן">
+                <TieredFindings findings={report.findings} />
             </Section>
             <Section title="מקורות מידע בבדיקה זו">
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>

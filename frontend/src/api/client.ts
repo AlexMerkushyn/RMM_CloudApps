@@ -12,7 +12,7 @@ import type {
     LinkedArticle, LinkedDiagram,
 } from '../types/diagram';
 import type {
-    CloudflareZone, Domain, DomainChange, DomainCreateResult, DomainIntegration, DomainRecipient, DomainSettings,
+    CloudflareZone, Domain, DomainChange, DomainsOverview, DomainCreateResult, DomainIntegration, DomainRecipient, DomainSettings,
     DomainSettingsUpdate, IntegrationsListing, NotificationLog, ScanDetail, ScanSummary, SkippedDomain,
 } from '../types/domain';
 import type { FeedbackCreate, FeedbackReport, FeedbackSettings } from '../types/feedback';
@@ -994,6 +994,14 @@ export const api = {
     // Domains (backend/app/routers/domains.py)
     getDomains: () =>
         client.get<Domain[]>('/domains').then(r => r.data),
+    getDomainsOverview: () => client.get<DomainsOverview>('/domains/overview').then(r => r.data),
+    setDomainCompany: (id: string, company_id: string | null, dismiss = false) =>
+        client.put<Domain>(`/domains/${id}/company`, { company_id, dismiss }).then(r => r.data),
+    acceptDomainSuggestions: (data: { ids?: string[]; confidence?: 'high' | 'medium' | 'low' }) =>
+        client.post<{ linked: number }>('/domains/company-suggestions/accept', { ids: data.ids || [], confidence: data.confidence || null }).then(r => r.data),
+    refreshDomainSuggestions: () => client.post<{ suggested: number }>('/domains/company-suggestions/refresh').then(r => r.data),
+    getCompanyDomains: (companyId: string) => client.get<Domain[]>(`/domains/by-company/${companyId}`).then(r => r.data),
+    sendDomainDigest: () => client.post<{ sent: boolean; items: number; to: string[] }>('/domain-settings/digest/send').then(r => r.data),
 
     createDomains: (urls: string[]) =>
         client.post<DomainCreateResult>('/domains', { urls }).then(r => r.data),

@@ -5,6 +5,8 @@ import {
 } from '@mui/icons-material';
 import type { Health, Severity } from '../../types/domain';
 import { daysLeft, expiryColor, fmtDate, HEALTH_HE, SEVERITY_COLOR, SOURCE_HE } from './domainFormat';
+import { Help } from './domainHelp';
+import { HELP } from './domainHelpText';
 
 /** Small widgets of the domain monitoring pages (labels and formatters: domainFormat.ts). */
 
@@ -57,4 +59,38 @@ export const Ltr: React.FC<{ children: React.ReactNode; mono?: boolean; title?: 
         </Box>
     );
     return title ? <Tooltip title={title}>{content}</Tooltip> : content;
+};
+
+/** «דורש טיפול / מומלץ לשפר / תקין» + the score, with the explanation on hover (domainHelp.tsx). */
+export const LevelChip: React.FC<{ health: Health | null | undefined; score?: number | null; size?: 'small' | 'medium' }> = ({ health, score, size = 'small' }) => {
+    const key = !health ? 'level_none' : `level_${health}`;
+    const color = !health ? 'default' : health === 'ok' ? 'success' : health === 'warn' ? 'warning' : 'error';
+    const label = !health ? 'לא נבדק' : health === 'fail' ? 'דורש טיפול' : health === 'warn' ? 'מומלץ לשפר' : 'תקין';
+    return (
+        <Help k={key} extra={score !== null && score !== undefined ? `ציון: ${score}/100 — ${HELP.score.d}` : undefined}>
+            <Chip size={size} color={color} variant={health ? 'filled' : 'outlined'} sx={{ cursor: 'help', fontWeight: 600 }} data-testid="dom-level"
+                label={<span>{label}{score !== null && score !== undefined ? <b style={{ marginInlineStart: 6, opacity: 0.9 }}>{score}</b> : null}</span>} />
+        </Help>
+    );
+};
+
+/** DMARC of the list, with what it means. */
+export const DmarcChip: React.FC<{ dmarc?: string; mail?: boolean }> = ({ dmarc, mail }) => {
+    if (!dmarc || mail === false && dmarc === 'missing') return null;
+    const k = ['none', 'quarantine', 'reject', 'missing'].includes(dmarc) ? `dmarc_${dmarc}` : 'dmarc_none';
+    const color = dmarc === 'reject' || dmarc === 'quarantine' ? 'success' : dmarc === 'none' ? 'warning' : 'default';
+    const label = dmarc === 'missing' ? 'בלי DMARC' : `DMARC ${dmarc}`;
+    return <Help k={k}><Chip size="small" variant="outlined" color={color} label={label} sx={{ height: 20, fontSize: 11, cursor: 'help' }} /></Help>;
+};
+
+/** Days left as one chip (the date on hover). */
+export const DaysChip: React.FC<{ date: string | null; help: string; bad?: boolean; empty?: string }> = ({ date, help, bad, empty = '—' }) => {
+    const days = daysLeft(date);
+    if (!date || days === null) return <Help k={help}><Typography variant="body2" color="text.secondary" sx={{ cursor: 'help' }}>{empty}</Typography></Help>;
+    return (
+        <Help k={help} extra={`תאריך: ${fmtDate(date)}`}>
+            <Chip size="small" color={bad ? 'error' : expiryColor(days)} sx={{ cursor: 'help', minWidth: 64 }}
+                label={days < 0 ? `פג לפני ${-days}` : days === 0 ? 'היום' : `${days} ימים`} />
+        </Help>
+    );
 };

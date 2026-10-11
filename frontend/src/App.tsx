@@ -95,6 +95,7 @@ function App() {
                       <Route path="/portfolio/:id/topology" element={<RequireAuth permission="portfolio.network_map" module="network_map"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/diagram" element={<RequireAuth permission="portfolio.diagram" module="diagram"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/acronis" element={<RequireAuth permission="portfolio.acronis" module="acronis"><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/domains" element={<RequireAuth permission={['portfolio.domains', 'domains']} module="domain_tracking"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/firewall" element={<RequireAuth permission="portfolio.firewall" module="firewall"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/m365" element={<RequireAuth permission="portfolio.m365" module="m365"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/ad" element={<RequireAuth permission="portfolio.ad" module="ad"><PortfolioPage /></RequireAuth>} />

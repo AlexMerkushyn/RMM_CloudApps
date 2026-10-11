@@ -148,6 +148,31 @@ def _smtp_probe(host: str, timeout: float = 12.0) -> dict:
     return out
 
 
+# Is port 25 open from THIS server at all? Many providers block outgoing 25 — then every MX "doesn't answer" and that
+# is our network, not the customer's mail. Big always-on MX servers of different providers are tried once an hour;
+# only when NONE answers is the SMTP check skipped (with the reason in the report).
+PORT25_REFERENCE = ["inbound-smtp.eu-west-1.amazonaws.com", "gmail-smtp-in.l.google.com", "mx1.mail.ovh.net",
+                    "microsoft-com.mail.protection.outlook.com"]
+_port25: dict = {"at": 0.0, "open": None}
+
+
+def _port25_open() -> bool:
+    import socket
+    import time
+    if _port25["open"] is not None and time.monotonic() - _port25["at"] < 3600:
+        return _port25["open"]
+    ok = False
+    for host in PORT25_REFERENCE:
+        try:
+            with socket.create_connection((host, 25), timeout=6):
+                ok = True
+                break
+        except OSError:
+            continue
+    _port25.update(at=time.monotonic(), open=ok)
+    return ok
+
+
 # --- blacklists ----------------------------------------------------------------------------------
 
 async def dnsbl_ip(resolver, ip: str) -> list[dict]:
@@ -248,7 +273,9 @@ async def check_mail(domain: str, resolver, ctx, client: httpx.AsyncClient, apex
     bimi = await resolve(resolver, f"default._bimi.{domain}", "TXT")
 
     smtp = []
-    if ctx.source_enabled("smtp") and mx and not null_mx:
+    if ctx.source_enabled("smtp") and mx and not null_mx and not await asyncio.to_thread(_port25_open):
+        sources["smtp"] = {"status": "blocked", "error": "יציאה בפורט 25 חסומה בשרת הפורטל — שרתי הדואר לא נבדקו"}
+    elif ctx.source_enabled("smtp") and mx and not null_mx:
         res = await asyncio.gather(*(asyncio.to_thread(_smtp_probe, m["host"]) for m in mx[:4]), return_exceptions=True)
         smtp = [r for r in res if isinstance(r, dict)]
         sources["smtp"] = {"status": "ok", "count": len(smtp)}

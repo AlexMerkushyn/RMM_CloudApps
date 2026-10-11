@@ -482,3 +482,158 @@ def test_findings_hostname_mismatch_lists_covered_names():
                      "sans": ["mail.example.co.il", "autodiscover.example.co.il"]}}]
     f = _by_id(_report(primary_host="example.co.il", tls=tls))["tls.hostname_mismatch"]
     assert f.severity == "fail" and "mail.example.co.il, autodiscover.example.co.il" in f.detail and "example.co.il" in f.advice
+
+
+# --- the 2026-10-11 overhaul: noise, levels, fixes, companies, digest ----------------------------
+
+def test_diff_needs_two_scans_and_ignores_cloudflare_ips():
+    def rep(records, hosts):
+        r = _report()
+        r["dns"] = {**r["dns"], "records": [{"name": n, "type": t, "value": v} for n, t, v in records],
+                    "hosts": [{"name": h, "a": ["1.2.3.4"]} for h in hosts]}
+        return r
+    base = [("example.co.il", "TXT", "v=spf1 -all"), ("_dmarc.example.co.il", "TXT", "v=DMARC1; p=none"), ("x.example.co.il", "A", "104.21.33.153")]
+    full = rep(base, ["x.example.co.il", "y.example.co.il"])
+    blink = rep(base[:1] + base[2:], ["x.example.co.il"])                    # DMARC and y «gone» for one scan
+    # one scan without it: nothing yet (a lost answer is not a removal)
+    assert diff_reports(full, blink, full) == []
+    # back again: not «added» either (it was there two scans ago)
+    assert diff_reports(blink, full, full) == []
+    # two scans in a row without it: removed
+    gone = diff_reports(blink, blink, full)
+    assert {(c["category"], c["kind"]) for c in gone} == {("dns", "removed"), ("hosts", "removed")}
+    # a Cloudflare proxy address rotating is no change
+    moved = rep([*base[:2], ("x.example.co.il", "A", "172.67.168.161")], ["x.example.co.il", "y.example.co.il"])
+    assert diff_reports(full, moved, full) == []
+    # a really new record shows at once
+    new = rep([*base, ("new.example.co.il", "A", "5.5.5.5")], ["x.example.co.il", "y.example.co.il"])
+    assert [c["subject"] for c in diff_reports(full, new, full)] == ["new.example.co.il A 5.5.5.5"]
+
+
+def test_levels_score_merge_and_fixes():
+    from app.services.domain_intel.scanner import finish
+    now = datetime.utcnow()
+    cert = lambda h, st, d: {"host": h, "status": st, "cert": {"issuer": "Let's Encrypt R10", "not_after": (now + timedelta(days=d)).isoformat(), "days_left": d}}  # noqa: E731
+    m = {**_report()["mail"], "dmarc": {"record": None, "count": 0, "tags": {}}, "spf": {"records": [], "record": None, "lookups": 0, "errors": []}}
+    r = finish(_report(primary_host="example.co.il", mail=m,
+                       tls=[cert("example.co.il", "valid", 5), cert("www.example.co.il", "valid", 5), cert("cam.example.co.il", "self_signed", 300)],
+                       registration={**_report()["registration"], "expires": (now + timedelta(days=40)).isoformat()}))
+    by = {}
+    for f in r["findings"]:
+        by.setdefault(f["id"], []).append(f)
+    exp = by["tls.expiring"]
+    assert len(exp) == 1 and exp[0]["hosts"] == ["example.co.il", "www.example.co.il"]        # merged: host + www
+    assert exp[0]["tier"] == "action" and exp[0]["title"].startswith("example.co.il, www.example.co.il:")
+    assert by["tls.self_signed"][0]["tier"] == "improve"                                      # a device name, not the site
+    assert by["reg.expiring_soon"][0]["tier"] == "improve"                                    # 40 days: plan, not urgent
+    assert by["mail.dmarc_missing"][0]["tier"] == "improve"
+    assert r["health"] == "fail" and r["counts"]["action"] >= 1 and 0 < r["score"] < 100
+    assert r["top_issue"].startswith("example.co.il, www.example.co.il")
+    # ready fixes built from the scan
+    assert by["mail.dmarc_missing"][0]["fix"]["name"] == "_dmarc.example.co.il" and "p=none" in by["mail.dmarc_missing"][0]["fix"]["value"]
+    assert by["mail.spf_missing"][0]["fix"]["value"] == "v=spf1 include:spf.protection.outlook.com ~all"   # Microsoft 365 found in MX
+    assert by["dns.no_caa"][0]["fix"]["value"] == '0 issue "letsencrypt.org"'
+    assert r["summary"]["dmarc"] == "missing" and "mail.dmarc_missing" in r["summary"]["issues"]
+    clean = finish(_report())
+    assert clean["health"] in ("ok", "warn") and clean["score"] >= 90
+
+
+def test_port25_closed_on_our_side_is_not_the_domains_problem(monkeypatch):
+    r = _report(sources={"smtp": {"status": "blocked", "error": "x"}})
+    f = _by_id(r)
+    assert f["mail.smtp_not_checked"].severity == "info" and "mail.smtp_unreachable" not in f
+    monkeypatch.setattr(mail_mod, "_port25", {"at": 0.0, "open": None})
+
+    class Sock:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+    import socket
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: (_ for _ in ()).throw(OSError("blocked")))
+    assert mail_mod._port25_open() is False
+    monkeypatch.setattr(mail_mod, "_port25", {"at": 0.0, "open": None})
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: Sock())
+    assert mail_mod._port25_open() is True
+
+
+def test_digest_due_hour():
+    from types import SimpleNamespace as NS
+    from zoneinfo import ZoneInfo
+    from app.services import domain_digest as dg
+    tz = ZoneInfo("Asia/Jerusalem")
+    s = NS(digest_enabled=True, digest_hour=8, digest_last_at=None)
+    assert not dg.due(s, datetime(2026, 10, 11, 7, 59, tzinfo=tz))
+    assert dg.due(s, datetime(2026, 10, 11, 8, 5, tzinfo=tz))
+    s.digest_last_at = datetime(2026, 10, 11, 5, 5)          # 08:05 Israel time, stored UTC
+    assert not dg.due(s, datetime(2026, 10, 11, 20, 0, tzinfo=tz))
+    assert dg.due(s, datetime(2026, 10, 12, 8, 0, tzinfo=tz))
+    assert not dg.due(NS(digest_enabled=False, digest_hour=8, digest_last_at=None), datetime(2026, 10, 11, 9, 0, tzinfo=tz))
+
+
+def test_overview_company_link_and_portfolio_tab(ctx):
+    import uuid
+    from app.models.company import Company
+    from app.models.employee import Employee
+    from app.services import domain_companies
+    client, h = ctx
+    cid = uuid.uuid4()
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            db.add(Company(id=cid, name=PREFIX + " Co", slug=f"rbdm{cid.hex[:8]}"))
+            await db.flush()
+            for i in range(5):
+                db.add(Employee(company_id=cid, full_name=f"E{i}", email=f"e{i}@shop{SUFFIX}"))
+            await db.commit()
+
+    async def cleanup():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(Domain).where(Domain.url.like("%" + SUFFIX)))
+            await db.execute(text("DELETE FROM employees WHERE company_id = :c"), {"c": cid})
+            await db.execute(text("DELETE FROM companies WHERE id = :c"), {"c": cid})
+            await db.commit()
+    client.portal.call(setup)
+    try:
+        r = client.post("/api/domains", headers=h["w"], json={"urls": [f"shop{SUFFIX}"]})
+        d = r.json()["created"][0]
+        got = client.get(f"/api/domains/{d['id']}", headers=h["r"]).json()
+        assert got["company_suggestion"]["company_id"] == str(cid) and got["company_suggestion"]["confidence"] == "high"
+        assert "5 עובדים" in got["company_suggestion"]["reason"]
+        ov = client.get("/api/domains/overview", headers=h["r"]).json()
+        assert ov["suggestions"] >= 1 and {"action", "improve", "ok", "ssl_30", "common", "avg_score"} <= set(ov)
+        assert client.put(f"/api/domains/{d['id']}/company", headers=h["r"], json={"company_id": str(cid)}).status_code == 403
+        assert client.post("/api/domains/company-suggestions/accept", headers=h["w"], json={"ids": [d["id"]]}).json()["linked"] == 1   # only ids: never the real domains of this database
+        got = client.get(f"/api/domains/{d['id']}", headers=h["r"]).json()
+        assert got["company_id"] == str(cid) and got["company"] == PREFIX + " Co" and got["company_suggestion"] is None
+        assert [x["url"] for x in client.get(f"/api/domains/by-company/{cid}", headers=h["r"]).json()] == [f"shop{SUFFIX}"]
+        assert client.get(f"/api/domains/by-company/{cid}", headers=h["n"]).status_code == 403
+        # «not this one» hides the suggestion until a person links it
+        client.put(f"/api/domains/{d['id']}/company", headers=h["w"], json={"company_id": None})
+        client.put(f"/api/domains/{d['id']}/company", headers=h["w"], json={"dismiss": True})
+
+        async def again():
+            async with AsyncSessionLocal() as db:
+                await domain_companies.refresh(db)
+        client.portal.call(again)
+        assert client.get(f"/api/domains/{d['id']}", headers=h["r"]).json()["company_suggestion"].get("dismissed") is True
+        s = client.put("/api/domain-settings", headers=h["w"], json={"digest_enabled": True, "digest_hour": 9}).json()
+        assert s["digest_enabled"] is True and s["digest_hour"] == 9
+        assert client.put("/api/domain-settings", headers=h["w"], json={"digest_hour": 24}).status_code == 422
+        client.put("/api/domain-settings", headers=h["w"], json={"digest_hour": 8})
+    finally:
+        client.portal.call(cleanup)
+
+
+def test_backup_mx_closed_is_not_broken_mail():
+    m = {**_report()["mail"], "smtp": [{"host": "inbound-smtp.eu-west-1.amazonaws.com", "error": None, "starttls": True, "tls": {"status": "valid"}},
+                                       {"host": "mail.own.example", "error": "timeout"}]}
+    f = _by_id(_report(mail=m))
+    assert "mail.smtp_unreachable" not in f and f["mail.smtp_backup_unreachable"].severity == "warn"
+    from app.services.domain_intel.scanner import finish
+    tiers = {x["id"]: x["tier"] for x in finish(_report(mail=m))["findings"]}
+    assert tiers["mail.smtp_backup_unreachable"] == "improve"
+    dead = {**m, "smtp": [{"host": "mail.own.example", "error": "timeout"}]}
+    tiers = {x["id"]: x["tier"] for x in finish(_report(mail=dead))["findings"]}
+    assert tiers["mail.smtp_unreachable"] == "action"           # no MX answers: incoming mail may not arrive

@@ -130,6 +130,17 @@ def _text(rdata, rtype: str) -> str:
 
 
 async def resolve(resolver, name: str, rtype: str) -> DnsAnswer:
+    """One query; a timeout / SERVFAIL is asked once more — a lost packet must not look like a missing record
+    (it made DMARC / SPF «disappear» and come back between scans)."""
+    ans = await _resolve_once(resolver, name, rtype)
+    if ans.error in ("TIMEOUT", "SERVFAIL", "ERROR"):
+        again = await _resolve_once(resolver, name, rtype)
+        if again.values or again.error in (None, "NXDOMAIN", "NOANSWER"):
+            return again
+    return ans
+
+
+async def _resolve_once(resolver, name: str, rtype: str) -> DnsAnswer:
     try:
         ans = await resolver.resolve(name, rtype, raise_on_no_answer=False)
     except dns.resolver.NXDOMAIN:

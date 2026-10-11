@@ -30,7 +30,23 @@ export interface Domain {
     last_scan_at: string | null;
     scan_status: 'idle' | 'queued' | 'running';
     scan_error: string | null;
+    score?: number | null;
+    top_issue?: string | null;
+    summary?: DomainSummary | null;
+    company_id?: string | null;
+    company?: string | null;
+    company_suggestion?: { company_id?: string; company?: string; reason?: string; confidence?: 'high' | 'medium' | 'low'; dismissed?: boolean } | null;
 }
+/** scanner.summary: the short facts of the list */
+export interface DomainSummary {
+    mail: boolean; dmarc: string; spf: 'strict' | 'soft' | 'weak' | 'missing'; dnssec: 'on' | 'partial' | 'off';
+    https_redirect: boolean | null; old_tls: boolean; issues: string[];
+}
+export interface DomainsOverview {
+    total: number; action: number; improve: number; ok: number; unscanned: number; ssl_30: number; reg_30: number; avg_score: number;
+    no_company: number; suggestions: number; common: { id: string; label: string; count: number }[];
+}
+export interface FindingFix { type: 'dns' | 'header'; name: string; rtype: string; value: string; note: string }
 
 export interface SkippedDomain { url: string; reason: string }
 export interface DomainCreateResult { created: Domain[]; skipped: SkippedDomain[] }
@@ -42,6 +58,9 @@ export interface Finding {
     title: string;
     detail: string;
     advice: string;
+    tier?: 'action' | 'improve' | 'info' | 'ok';
+    fix?: FindingFix;
+    hosts?: string[];
 }
 
 export interface Registrant {
@@ -185,7 +204,9 @@ export interface ScanReport {
     errors: Record<string, string>;
     dns_provider: string | null;
     findings: Finding[];
-    counts: Record<Severity, number>;
+    counts: Record<Severity, number> & { action?: number; improve?: number };
+    score?: number;
+    top_issue?: string | null;
     health: Health;
 }
 
@@ -221,6 +242,9 @@ export interface DomainSettings {
     sources: Record<string, boolean>;
     system_smtp_configured: boolean;
     updated_at: string | null;
+    digest_enabled?: boolean;
+    digest_hour?: number;
+    digest_last_at?: string | null;
 }
 
 export interface DomainSettingsUpdate extends Partial<Omit<DomainSettings, 'id' | 'has_password' | 'default_template' | 'system_smtp_configured' | 'updated_at'>> {

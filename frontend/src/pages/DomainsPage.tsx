@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
     Box, Button, Card, CardActionArea, CardContent, Chip, CircularProgress, Collapse, Dialog, DialogActions,
     DialogContent, DialogTitle, IconButton, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow,
-    TableSortLabel, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
+    TableSortLabel, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography, MenuItem, useMediaQuery, useTheme,
 } from '@mui/material';
 import {
     Add as AddIcon, Delete as DeleteIcon, Edit as EditIcon, Email as EmailIcon, ExpandLess, ExpandMore,
@@ -12,19 +12,20 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
-import type { Domain, DomainChange, SkippedDomain } from '../types/domain';
+import type { Domain, DomainChange, DomainsOverview, SkippedDomain } from '../types/domain';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { apiErrorText } from '../utils/passwords';
-import { ExpiryCell, HealthChip, Ltr } from '../components/Domains/domainUi';
+import { DaysChip, DmarcChip, LevelChip, Ltr } from '../components/Domains/domainUi';
+import { Help } from '../components/Domains/domainHelp';
+import { useCompanies } from '../components/Domains/useCompanies';
 import { CHANGE_CATEGORY_HE, CHANGE_KIND_HE, daysLeft, fmtAgo, fmtDateTime, SSL_STATUS_HE } from '../components/Domains/domainFormat';
 import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 
 type ViewMode = 'grid' | 'list';
-type SortField = 'url' | 'health' | 'ssl' | 'domain' | 'registrant' | 'registrar' | 'dns' | 'mail' | 'scan';
-type Filter = 'all' | 'fail' | 'warn' | 'expiring' | 'unscanned';
+type SortField = 'url' | 'health' | 'ssl' | 'domain' | 'company' | 'issue' | 'mail' | 'scan';
+type Filter = 'all' | 'fail' | 'warn' | 'ok' | 'expiring' | 'unscanned' | 'nocompany';
 
-const HEALTH_RANK: Record<string, number> = { fail: 0, warn: 1, ok: 2 };
 const VIEW_KEY = 'domains.viewMode';
 const BAD_SSL = new Set(['expired', 'hostname_mismatch', 'self_signed', 'incomplete_chain', 'untrusted', 'not_yet_valid', 'old_protocol']);
 
@@ -59,6 +60,14 @@ export default function DomainsPage() {
     const [sortAsc, setSortAsc] = useState(true);
     const [changes, setChanges] = useState<DomainChange[]>([]);
     const [changesOpen, setChangesOpen] = useState(false);
+    const [allChanges, setAllChanges] = useState(false);
+    const [ov, setOv] = useState<DomainsOverview | null>(null);
+    const [issue, setIssue] = useState<string | null>(null);
+    const [companyFilter, setCompanyFilter] = useState('');
+    const [suggestOpen, setSuggestOpen] = useState(false);
+    const companies = useCompanies();
+    const theme = useTheme();
+    const narrow = useMediaQuery(theme.breakpoints.down('md'));
 
     const [addOpen, setAddOpen] = useState(false);
     const [newDomains, setNewDomains] = useState('');
@@ -72,6 +81,7 @@ export default function DomainsPage() {
         try {
             if (!quiet) setLoading(true);
             setDomains(await api.getDomains());
+            api.getDomainsOverview().then(setOv).catch(() => undefined);
         } catch (e) {
             enqueueSnackbar(apiErrorText(e, 'שגיאה בטעינת דומיינים'), { variant: 'error' });
         } finally {
@@ -207,35 +217,42 @@ export default function DomainsPage() {
         }
     };
 
+    const isExpiring = (d: Domain) => { const m = minDays(d); return m !== null && m <= 30; };
     const counts = useMemo(() => ({
         all: domains.length,
-        fail: domains.filter(d => d.health === 'fail' || BAD_SSL.has(d.ssl_status || '')).length,
+        fail: domains.filter(d => d.health === 'fail').length,
         warn: domains.filter(d => d.health === 'warn').length,
-        expiring: domains.filter(d => { const m = minDays(d); return m !== null && m <= 30; }).length,
+        ok: domains.filter(d => d.health === 'ok').length,
+        expiring: domains.filter(isExpiring).length,
         unscanned: domains.filter(d => !d.last_scan_at).length,
+        nocompany: domains.filter(d => !d.company_id).length,
     }), [domains]);
+    const suggestions = domains.filter(d => !d.company_id && d.company_suggestion?.company_id && !d.company_suggestion.dismissed);
 
     const visible = useMemo(() => {
         const q = search.trim().toLowerCase();
-        let list = domains.filter(d => !q || [d.url, d.registrar_name, d.registrant_name, d.dns_provider, d.mail_provider]
+        let list = domains.filter(d => !q || [d.url, d.company, d.top_issue, d.registrar_name, d.registrant_name, d.dns_provider, d.mail_provider]
             .some(v => v && v.toLowerCase().includes(q)));
+        if (companyFilter) list = list.filter(d => d.company_id === companyFilter);
+        if (issue) list = list.filter(d => d.summary?.issues?.includes(issue));
         list = list.filter(d => {
             switch (filter) {
-                case 'fail': return d.health === 'fail' || BAD_SSL.has(d.ssl_status || '');
+                case 'fail': return d.health === 'fail';
                 case 'warn': return d.health === 'warn';
-                case 'expiring': { const m = minDays(d); return m !== null && m <= 30; }
+                case 'ok': return d.health === 'ok';
+                case 'expiring': return isExpiring(d);
                 case 'unscanned': return !d.last_scan_at;
+                case 'nocompany': return !d.company_id;
                 default: return true;
             }
         });
         const key = (d: Domain): string | number => {
             switch (sortField) {
-                case 'health': return d.health ? HEALTH_RANK[d.health] : 3;
+                case 'health': return d.score ?? 999;
                 case 'ssl': return d.ssl_expiry_date || '9999';
                 case 'domain': return d.domain_expiry_date || '9999';
-                case 'registrant': return (d.registrant_name || '~').toLowerCase();
-                case 'registrar': return (d.registrar_name || '~').toLowerCase();
-                case 'dns': return (d.dns_provider || '~').toLowerCase();
+                case 'company': return (d.company || '~').toLowerCase();
+                case 'issue': return (d.top_issue || '~').toLowerCase();
                 case 'mail': return (d.mail_provider || '~').toLowerCase();
                 case 'scan': return d.last_scan_at || '';
                 default: return d.url;
@@ -246,7 +263,7 @@ export default function DomainsPage() {
             const c = x < y ? -1 : x > y ? 1 : a.url.localeCompare(b.url);
             return sortAsc ? c : -c;
         });
-    }, [domains, search, filter, sortField, sortAsc]);
+    }, [domains, search, filter, sortField, sortAsc, issue, companyFilter]);
 
     const sortBy = (f: SortField) => {
         if (f === sortField) setSortAsc(!sortAsc);
@@ -275,15 +292,12 @@ export default function DomainsPage() {
         </Box>
     );
 
-    const head = (f: SortField, label: string) => (
-        <TableCell sortDirection={sortField === f ? (sortAsc ? 'asc' : 'desc') : false}>
-            <TableSortLabel active={sortField === f} direction={sortAsc ? 'asc' : 'desc'} onClick={() => sortBy(f)}>{label}</TableSortLabel>
+    const head = (f: SortField, label: string, help?: string) => (
+        <TableCell sortDirection={sortField === f ? (sortAsc ? 'asc' : 'desc') : false} sx={{ whiteSpace: 'nowrap' }}>
+            <TableSortLabel active={sortField === f} direction={sortAsc ? 'asc' : 'desc'} onClick={() => sortBy(f)}>
+                {help ? <Help k={help}><span style={{ borderBottom: '1px dotted', cursor: 'help' }}>{label}</span></Help> : label}
+            </TableSortLabel>
         </TableCell>
-    );
-
-    const filterChip = (f: Filter, label: string, color: 'default' | 'error' | 'warning' | 'info' = 'default') => (
-        <Chip label={`${label} (${counts[f]})`} color={filter === f ? (color === 'default' ? 'primary' : color) : 'default'}
-            variant={filter === f ? 'filled' : 'outlined'} onClick={() => setFilter(f)} />
     );
 
     if (loading) {
@@ -312,18 +326,55 @@ export default function DomainsPage() {
                 </Box>
             </Box>
 
+            <Box sx={{ display: 'grid', gap: 1.5, mb: 2, gridTemplateColumns: { xs: '1fr 1fr', sm: 'repeat(3, 1fr)', lg: 'repeat(6, 1fr)' } }} data-testid="dom-tiles">
+                {([
+                    ['fail', 'דורש טיפול', counts.fail, 'error.main', 'level_fail'],
+                    ['warn', 'מומלץ לשפר', counts.warn, 'warning.dark', 'level_warn'],
+                    ['ok', 'תקין', counts.ok, 'success.main', 'level_ok'],
+                    ['expiring', 'תוקף מסתיים ב-30 יום', counts.expiring, counts.expiring ? 'warning.dark' : undefined, 'ssl'],
+                    [null, 'ציון ממוצע', ov?.avg_score ?? '—', undefined, 'score'],
+                    ['nocompany', 'בלי לקוח', counts.nocompany, undefined, 'company'],
+                ] as const).map(([f, label, value, color, help]) => (
+                    <Help key={label} k={help}>
+                        <Card variant="outlined" sx={{ borderRadius: 3, borderColor: f && filter === f ? 'primary.main' : 'divider', borderWidth: f && filter === f ? 2 : 1 }}>
+                            <CardActionArea disabled={!f} onClick={() => f && setFilter(filter === f ? 'all' : f)} sx={{ p: 1.5 }} data-testid={f ? `dom-tile-${f}` : undefined}>
+                                <Typography variant="caption" color="text.secondary">{label}</Typography>
+                                <Typography variant="h5" fontWeight={700} sx={{ color }}>{value}</Typography>
+                                {f === 'nocompany' && suggestions.length > 0 && (
+                                    <Chip size="small" color="primary" label={`${suggestions.length} הצעות שיוך`} sx={{ mt: 0.5 }} data-testid="dom-suggestions"
+                                        onClick={e => { e.stopPropagation(); setSuggestOpen(true); }} />
+                                )}
+                            </CardActionArea>
+                        </Card>
+                    </Help>
+                ))}
+            </Box>
+
+            {ov && ov.common.length > 0 && (
+                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', mb: 2 }} data-testid="dom-common">
+                    <Typography variant="body2" color="text.secondary">בעיות נפוצות:</Typography>
+                    {ov.common.map(c => (
+                        <Chip key={c.id} size="small" label={`${c.label} (${c.count})`} color={issue === c.id ? 'primary' : 'default'}
+                            variant={issue === c.id ? 'filled' : 'outlined'} onClick={() => setIssue(issue === c.id ? null : c.id)} />
+                    ))}
+                    {issue && <Button size="small" onClick={() => setIssue(null)}>ניקוי</Button>}
+                </Box>
+            )}
+
             {changes.length > 0 && (
                 <Paper variant="outlined" sx={{ mb: 2 }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', px: 2, py: 1, cursor: 'pointer' }} onClick={() => setChangesOpen(!changesOpen)}>
-                        <Typography fontWeight={600} sx={{ flexGrow: 1 }}>
-                            שינויים ב-7 הימים האחרונים ({changes.length})
-                            {changes.some(c => c.severity === 'warn') && <Chip size="small" color="warning" label="יש שינויים חשובים" sx={{ mr: 1 }} />}
-                        </Typography>
+                    <Box sx={{ display: 'flex', alignItems: 'center', px: 2, py: 1, cursor: 'pointer', gap: 1 }} onClick={() => setChangesOpen(!changesOpen)}>
+                        <Help k="changes_important"><Typography fontWeight={600} sx={{ flexGrow: 1 }}>
+                            שינויים חשובים ב-7 הימים האחרונים ({changes.filter(c => c.severity === 'warn').length})
+                        </Typography></Help>
+                        <Box sx={{ flexGrow: 1 }} />
+                        <Typography variant="caption" color="text.secondary">{changes.length} בסך הכול</Typography>
                         {changesOpen ? <ExpandLess /> : <ExpandMore />}
                     </Box>
                     <Collapse in={changesOpen}>
+                        <Box sx={{ px: 2 }}><Chip size="small" variant="outlined" label={allChanges ? 'רק חשובים' : 'הצג הכול (כולל DNS ושמות)'} onClick={() => setAllChanges(!allChanges)} /></Box>
                         <Box sx={{ maxHeight: 280, overflow: 'auto', px: 2, pb: 1 }}>
-                            {changes.slice(0, 100).map(c => (
+                            {(allChanges ? changes : changes.filter(c => c.severity === 'warn')).slice(0, 150).map(c => (
                                 <Box key={c.id} sx={{ display: 'flex', gap: 1, alignItems: 'baseline', py: 0.5, borderTop: 1, borderColor: 'divider', flexWrap: 'wrap', cursor: 'pointer' }}
                                     onClick={() => navigate(`/domains/${c.domain_id}?tab=history`)}>
                                     <Typography variant="caption" color="text.secondary" sx={{ minWidth: 110 }}>{fmtDateTime(c.detected_at)}</Typography>
@@ -340,22 +391,19 @@ export default function DomainsPage() {
                 </Paper>
             )}
 
-            <Box sx={{ mb: 2, display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
-                {filterChip('all', 'הכל')}
-                {filterChip('fail', 'בעיות', 'error')}
-                {filterChip('warn', 'אזהרות', 'warning')}
-                {filterChip('expiring', 'פג תוקף ב-30 יום', 'warning')}
-                {filterChip('unscanned', 'לא נבדקו', 'info')}
-            </Box>
-
-            <Box sx={{ mb: 2, display: 'flex', gap: 2, flexWrap: 'wrap', alignItems: 'center' }}>
-                <TextField size="small" placeholder="חיפוש: דומיין, בעלים, רשם, ספק DNS או דואר..." value={search}
+            <Box sx={{ mb: 2, display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+                <TextField size="small" placeholder="חיפוש: דומיין, לקוח, בעיה, בעלים, ספק..." value={search}
                     onChange={e => setSearch(e.target.value)} sx={{ flexGrow: 1, minWidth: 220 }}
                     InputProps={{ startAdornment: <SearchIcon sx={{ ml: 1, color: 'text.secondary' }} /> }} />
-                <ToggleButtonGroup value={viewMode} exclusive size="small" onChange={(_, v) => v && setView(v)}>
+                <TextField select size="small" label="לקוח" value={companyFilter} onChange={e => setCompanyFilter(e.target.value)} sx={{ minWidth: 200 }}>
+                    <MenuItem value="">כל הלקוחות</MenuItem>
+                    {companies.filter(c => domains.some(d => d.company_id === c.id)).map(c => <MenuItem key={c.id} value={c.id}>{c.name}</MenuItem>)}
+                </TextField>
+                {filter !== 'all' && <Chip label={`סינון: ${({ fail: 'דורש טיפול', warn: 'מומלץ לשפר', ok: 'תקין', expiring: 'תוקף מסתיים', unscanned: 'לא נבדקו', nocompany: 'בלי לקוח' } as Record<string, string>)[filter]}`} onDelete={() => setFilter('all')} />}
+                {!narrow && <ToggleButtonGroup value={viewMode} exclusive size="small" onChange={(_, v) => v && setView(v)}>
                     <ToggleButton value="list"><Tooltip title="טבלה"><ListViewIcon /></Tooltip></ToggleButton>
                     <ToggleButton value="grid"><Tooltip title="כרטיסים"><GridViewIcon /></Tooltip></ToggleButton>
-                </ToggleButtonGroup>
+                </ToggleButtonGroup>}
                 <Tooltip title="רענן"><IconButton onClick={() => loadDomains(true)} size="small"><RefreshIcon /></IconButton></Tooltip>
             </Box>
 
@@ -365,26 +413,25 @@ export default function DomainsPage() {
                 </Paper>
             )}
 
-            {viewMode === 'grid' ? (
-                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 2 }}>
+            {viewMode === 'grid' || narrow ? (
+                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: 1.5 }} data-testid="dom-cards">
                     {visible.map(d => (
-                        <Card key={d.id} variant="outlined">
+                        <Card key={d.id} variant="outlined" sx={{ borderRadius: 3 }}>
                             <CardActionArea onClick={() => navigate(`/domains/${d.id}`)}>
-                                <CardContent>
-                                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, mb: 1.5 }}>
-                                        <Typography variant="h6" noWrap dir="ltr">{d.url}</Typography>
-                                        <HealthChip health={d.health} counts={d.health_counts} />
+                                <CardContent sx={{ pb: 1 }}>
+                                    <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1 }}>
+                                        <Typography variant="subtitle1" fontWeight={700} noWrap dir="ltr">{d.url}</Typography>
+                                        <LevelChip health={d.health} score={d.score} />
                                     </Box>
-                                    <Typography variant="caption" color="text.secondary">SSL</Typography>
-                                    <ExpiryCell date={d.ssl_expiry_date} note={sslNote(d)} bad={BAD_SSL.has(d.ssl_status || '')} />
-                                    <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>רישום הדומיין</Typography>
-                                    <ExpiryCell date={d.domain_expiry_date} />
-                                    <Typography variant="body2" sx={{ mt: 1.5 }} noWrap>
-                                        {d.registrant_name || '—'} · {d.registrar_name || '—'}
-                                    </Typography>
-                                    <Typography variant="caption" color="text.secondary" noWrap component="div">
-                                        DNS: {d.dns_provider || '—'} · דואר: {d.mail_provider || '—'}
-                                    </Typography>
+                                    <Typography variant="caption" color="text.secondary" component="div" noWrap>{d.company || 'לא משויך ללקוח'}</Typography>
+                                    {d.top_issue && <Typography variant="body2" sx={{ mt: 1, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{d.top_issue}</Typography>}
+                                    <Box sx={{ display: 'flex', gap: 1, mt: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+                                        <Typography variant="caption" color="text.secondary">SSL</Typography>
+                                        <DaysChip date={d.ssl_expiry_date} help="ssl" bad={BAD_SSL.has(d.ssl_status || '')} empty={sslNote(d) || '—'} />
+                                        <Typography variant="caption" color="text.secondary">רישום</Typography>
+                                        <DaysChip date={d.domain_expiry_date} help="registration" />
+                                        <DmarcChip dmarc={d.summary?.dmarc} mail={d.summary?.mail} />
+                                    </Box>
                                 </CardContent>
                             </CardActionArea>
                             {canWrite && <Box sx={{ px: 1, pb: 1 }}>{actions(d)}</Box>}
@@ -392,50 +439,88 @@ export default function DomainsPage() {
                     ))}
                 </Box>
             ) : visible.length > 0 && (
-                <TableContainer component={Paper} variant="outlined">
-                    <Table size="small">
+                <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 3 }}>
+                    <Table size="small" data-testid="dom-table" sx={{ '& td': { py: 0.75 } }}>
                         <TableHead>
                             <TableRow>
-                                {head('url', 'דומיין')}
-                                {head('health', 'מצב')}
-                                {head('ssl', 'תעודת SSL')}
-                                {head('domain', 'רישום הדומיין')}
-                                {head('registrant', 'בעלים')}
-                                {head('registrar', 'רשם')}
-                                {head('dns', 'DNS')}
-                                {head('mail', 'דואר')}
-                                {head('scan', 'בדיקה מלאה')}
-                                {canWrite && <TableCell>פעולות</TableCell>}
+                                {head('url', 'דומיין', 'company')}
+                                {head('health', 'מצב', 'score')}
+                                {head('issue', 'הבעיה העיקרית', 'top_issue')}
+                                {head('ssl', 'SSL', 'ssl')}
+                                {head('domain', 'רישום', 'registration')}
+                                {head('mail', 'דואר', 'mail')}
+                                {head('scan', 'בדיקה', 'last_scan')}
+                                {canWrite && <TableCell />}
                             </TableRow>
                         </TableHead>
                         <TableBody>
                             {visible.map(d => (
                                 <TableRow key={d.id} hover sx={{ cursor: 'pointer' }} onClick={() => navigate(`/domains/${d.id}`)}>
-                                    <TableCell>
-                                        <Typography fontWeight={600} dir="ltr" sx={{ textAlign: 'right' }}>{d.url}</Typography>
-                                        {d.last_check_status === 'error' && (
-                                            <Tooltip title={d.error_message || ''}><Typography variant="caption" color="warning.main">בדיקה אחרונה לא הושלמה</Typography></Tooltip>
-                                        )}
+                                    <TableCell sx={{ maxWidth: 220 }}>
+                                        <Typography fontWeight={600} dir="ltr" noWrap sx={{ textAlign: 'right' }}>{d.url}</Typography>
+                                        <Typography variant="caption" color={d.company ? 'text.secondary' : 'text.disabled'} noWrap component="div">
+                                            {d.company || (d.company_suggestion?.company && !d.company_suggestion.dismissed ? `הצעה: ${d.company_suggestion.company}` : 'בלי לקוח')}
+                                        </Typography>
                                     </TableCell>
-                                    <TableCell><HealthChip health={d.health} counts={d.health_counts} /></TableCell>
-                                    <TableCell><ExpiryCell date={d.ssl_expiry_date} note={sslNote(d)} bad={BAD_SSL.has(d.ssl_status || '')} /></TableCell>
-                                    <TableCell><ExpiryCell date={d.domain_expiry_date} /></TableCell>
-                                    <TableCell sx={{ maxWidth: 180 }}><Typography variant="body2" noWrap>{d.registrant_name || '—'}</Typography></TableCell>
-                                    <TableCell sx={{ maxWidth: 180 }}><Typography variant="body2" noWrap>{d.registrar_name || '—'}</Typography></TableCell>
-                                    <TableCell><Typography variant="body2" noWrap>{d.dns_provider || '—'}</Typography></TableCell>
-                                    <TableCell sx={{ maxWidth: 160 }}><Typography variant="body2" noWrap>{d.mail_provider || '—'}</Typography></TableCell>
-                                    <TableCell>
+                                    <TableCell><LevelChip health={d.health} score={d.score} /></TableCell>
+                                    <TableCell sx={{ maxWidth: 380 }}>
+                                        {d.top_issue ? <Tooltip title={d.top_issue}><Typography variant="body2" noWrap>{d.top_issue}</Typography></Tooltip>
+                                            : <Typography variant="body2" color="text.secondary">{d.last_scan_at ? '—' : 'עוד לא נבדק'}</Typography>}
+                                    </TableCell>
+                                    <TableCell><DaysChip date={d.ssl_expiry_date} help="ssl" bad={BAD_SSL.has(d.ssl_status || '')} empty={sslNote(d) || '—'} /></TableCell>
+                                    <TableCell><DaysChip date={d.domain_expiry_date} help="registration" /></TableCell>
+                                    <TableCell sx={{ maxWidth: 200 }}>
+                                        <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center', flexWrap: 'nowrap', overflow: 'hidden' }}>
+                                            <Help k="mail" extra={d.mail_provider || undefined}><Typography variant="body2" noWrap dir="auto" sx={{ minWidth: 0, cursor: 'help' }}>{d.summary?.mail === false ? 'אין דואר' : (d.mail_provider || '—').split(',')[0]}</Typography></Help>
+                                            <DmarcChip dmarc={d.summary?.dmarc} mail={d.summary?.mail} />
+                                        </Box>
+                                    </TableCell>
+                                    <TableCell sx={{ whiteSpace: 'nowrap' }}>
                                         {d.scan_status !== 'idle'
                                             ? <Chip size="small" color="info" label={d.scan_status === 'queued' ? 'בתור' : 'רצה...'} />
                                             : <Typography variant="caption" color="text.secondary">{fmtAgo(d.last_scan_at)}</Typography>}
                                     </TableCell>
-                                    {canWrite && <TableCell>{actions(d)}</TableCell>}
+                                    {canWrite && <TableCell sx={{ whiteSpace: 'nowrap' }}>{actions(d)}</TableCell>}
                                 </TableRow>
                             ))}
                         </TableBody>
                     </Table>
                 </TableContainer>
             )}
+
+            <Dialog open={suggestOpen} onClose={() => setSuggestOpen(false)} maxWidth="md" fullWidth>
+                <DialogTitle>שיוך דומיינים ללקוחות</DialogTitle>
+                <DialogContent>
+                    <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                        הפורטל מצא לקוח מתאים לפי דומיינים מאומתים ב-Microsoft 365, כתובות מייל של עובדים ושם הבעלים ברישום. מאשרים אחד-אחד או את כל ההצעות הבטוחות.
+                    </Typography>
+                    <Table size="small" data-testid="dom-suggest-table">
+                        <TableHead><TableRow><TableCell>דומיין</TableCell><TableCell>לקוח מוצע</TableCell><TableCell>למה</TableCell><TableCell /></TableRow></TableHead>
+                        <TableBody>{suggestions.map(d => (
+                            <TableRow key={d.id}>
+                                <TableCell><Ltr>{d.url}</Ltr></TableCell>
+                                <TableCell><b>{d.company_suggestion?.company}</b>{' '}
+                                    <Chip size="small" variant="outlined" color={d.company_suggestion?.confidence === 'high' ? 'success' : d.company_suggestion?.confidence === 'medium' ? 'warning' : 'default'}
+                                        label={({ high: 'בטוח', medium: 'סביר', low: 'חלש' } as Record<string, string>)[d.company_suggestion?.confidence || 'low']} /></TableCell>
+                                <TableCell><Typography variant="caption">{d.company_suggestion?.reason}</Typography></TableCell>
+                                <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                                    <Button size="small" onClick={async () => { await api.setDomainCompany(d.id, d.company_suggestion!.company_id!); loadDomains(true); }}>אישור</Button>
+                                    <Button size="small" color="inherit" onClick={async () => { await api.setDomainCompany(d.id, null, true); loadDomains(true); }}>לא זה</Button>
+                                </TableCell>
+                            </TableRow>))}
+                        </TableBody>
+                    </Table>
+                    {!suggestions.length && <Typography sx={{ mt: 2 }} color="text.secondary">אין הצעות פתוחות.</Typography>}
+                </DialogContent>
+                <DialogActions>
+                    {canWrite && <Button onClick={async () => { const r = await api.refreshDomainSuggestions(); enqueueSnackbar(`${r.suggested} הצעות`, { variant: 'info' }); loadDomains(true); }}>חיפוש הצעות מחדש</Button>}
+                    <Box sx={{ flex: 1 }} />
+                    <Button onClick={() => setSuggestOpen(false)}>סגירה</Button>
+                    {canWrite && <Button variant="contained" disabled={!suggestions.some(d => d.company_suggestion?.confidence === 'high')} data-testid="dom-accept-high"
+                        onClick={async () => { const r = await api.acceptDomainSuggestions({ confidence: 'high' }); enqueueSnackbar(`שויכו ${r.linked} דומיינים`, { variant: 'success' }); loadDomains(true); }}>
+                        אישור כל ההצעות הבטוחות</Button>}
+                </DialogActions>
+            </Dialog>
 
             <Dialog open={addOpen} onClose={() => setAddOpen(false)} maxWidth="sm" fullWidth>
                 <DialogTitle>הוספת דומיינים</DialogTitle>

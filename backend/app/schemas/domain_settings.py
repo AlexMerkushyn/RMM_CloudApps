@@ -16,6 +16,8 @@ class SettingsUpdate(BaseModel):
     notify_days_before: Optional[List[int]] = None
     notify_types: Optional[dict[str, bool]] = None
     sources: Optional[dict[str, bool]] = None
+    digest_enabled: Optional[bool] = None
+    digest_hour: Optional[int] = Field(default=None, ge=0, le=23)
 
     @field_validator("notify_days_before")
     @classmethod
@@ -42,3 +44,6 @@ class SettingsResponse(BaseModel):
     sources: dict[str, bool] = {}
     system_smtp_configured: bool = False
     updated_at: Optional[datetime] = None
+    digest_enabled: bool = True
+    digest_hour: int = 8
+    digest_last_at: Optional[datetime] = None

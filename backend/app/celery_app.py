@@ -52,6 +52,12 @@ celery_app.conf.beat_schedule = {
         'task': 'scan_all_domains_periodic',
         'schedule': crontab(hour=1, minute=30),
     },
+    # «מעקב דומיינים»: the daily digest goes out once its hour (domain_settings.digest_hour, Israel time) has come
+    'domain-digest-tick': {
+        'task': 'domain_digest_tick',
+        'schedule': 600.0,
+        'options': {'expires': 300},
+    },
     # Mail2Priority: the pass itself runs only when its poll interval (settings, >= 10 s) has elapsed
     'mail2priority-tick': {
         'task': 'mail2priority_tick',

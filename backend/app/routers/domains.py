@@ -4,15 +4,16 @@ checks, scans and notifications need domains:write. Network work never runs sync
 event loop: the quick check is async, the full scan goes to Celery (task scan_domain).
 """
 from datetime import datetime, timedelta
-from typing import List
+from typing import List, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from app.dependencies import check_permission
+from app.dependencies import check_any_permission, check_permission
 from app.models.domain import Domain
 from app.models.domain_notification_log import DomainNotificationLog
 from app.models.domain_scan import DomainChange, DomainScan
@@ -70,10 +71,113 @@ async def _add_urls(db: AsyncSession, raw_urls: list[str]) -> tuple[list[Domain]
     return created, skipped
 
 
+async def _with_company(db: AsyncSession, rows: list[Domain]) -> list[DomainResponse]:
+    from app.models.company import Company
+    names = {c.id: c.name for c in (await db.execute(select(Company))).scalars()}
+    out = []
+    for d in rows:
+        item = DomainResponse.model_validate(_fresh_status(d))
+        item.company = names.get(d.company_id) if d.company_id else None
+        out.append(item)
+    return out
+
+
 @router.get("", response_model=List[DomainResponse])
 async def list_domains(db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "read"))):
     result = await db.execute(select(Domain).order_by(Domain.url))
-    return [_fresh_status(d) for d in result.scalars().all()]
+    return await _with_company(db, result.scalars().all())
+
+
+ISSUE_HE = {   # the portfolio summary: the common improvements, by finding id
+    "mail.dmarc_missing": "בלי DMARC", "mail.dmarc_none": "DMARC במצב ניטור בלבד", "tls.old_versions": "מאפשרים TLS 1.0/1.1",
+    "web.no_redirect": "HTTP לא מפנה ל-HTTPS", "mail.spf_missing": "בלי SPF", "mail.spf_neutral": "SPF לא חוסם", "sec.vulns": "CVE לפי Shodan",
+    "reg.unlocked": "לא נעולים להעברה", "dnssec.no_ds": "DNSSEC בלי DS", "tls.hostname_mismatch": "תעודה לא מתאימה לשם",
+    "reg.expiring_soon": "רישום מסתיים בעוד 31–45 ימים", "dns.dangling_cname": "CNAME ליעד שלא קיים", "web.error": "האתר מחזיר שגיאה",
+    "mail.smtp_backup_unreachable": "שרת דואר משני לא עונה", "mail.smtp_unreachable": "שרת הדואר לא עונה", "dns.no_caa": "בלי CAA",
+    "web.no_hsts": "בלי HSTS", "tls.unreachable": "האתר לא זמין ב-443", "mail.no_starttls": "דואר בלי הצפנה",
+}
+
+
+@router.get("/overview")
+async def overview(db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "read"))):
+    """The top of the list: how many need action / improvement / are fine, what expires within 30 days, the most common
+    issues (each one filters the list), the open company suggestions."""
+    rows = (await db.execute(select(Domain))).scalars().all()
+    today = datetime.utcnow().date()
+    days = lambda d: (d.date() - today).days if d else None  # noqa: E731
+    issues: dict = {}
+    for d in rows:
+        for i in (d.summary or {}).get("issues") or []:
+            issues[i] = issues.get(i, 0) + 1
+    common = sorted(({"id": k, "label": ISSUE_HE.get(k, k), "count": v} for k, v in issues.items() if v >= 2), key=lambda x: -x["count"])[:8]
+    return {
+        "total": len(rows),
+        "action": sum(1 for d in rows if d.health == "fail"), "improve": sum(1 for d in rows if d.health == "warn"),
+        "ok": sum(1 for d in rows if d.health == "ok"), "unscanned": sum(1 for d in rows if not d.last_scan_at),
+        "ssl_30": sum(1 for d in rows if (n := days(d.ssl_expiry_date)) is not None and n <= 30),
+        "reg_30": sum(1 for d in rows if (n := days(d.domain_expiry_date)) is not None and n <= 30),
+        "avg_score": round(sum(d.score for d in rows if d.score is not None) / max(1, sum(1 for d in rows if d.score is not None))),
+        "no_company": sum(1 for d in rows if not d.company_id),
+        "suggestions": sum(1 for d in rows if not d.company_id and (d.company_suggestion or {}).get("company_id")),
+        "common": common,
+    }
+
+
+class CompanyIn(BaseModel):
+    company_id: Optional[UUID] = None
+    dismiss: bool = False          # «not this one»: the suggestion is hidden until someone links it
+
+
+@router.put("/{domain_id}/company", response_model=DomainResponse)
+async def set_company(domain_id: UUID, body: CompanyIn, db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "write"))):
+    from app.models.company import Company
+    d = await _get(db, domain_id)
+    if body.company_id and not await db.get(Company, body.company_id):
+        raise HTTPException(status_code=404, detail="החברה לא נמצאה")
+    if body.dismiss:
+        d.company_suggestion = {**(d.company_suggestion or {}), "dismissed": True}
+    else:
+        d.company_id = body.company_id
+        if body.company_id:
+            d.company_suggestion = None
+    await db.commit()
+    await db.refresh(d)
+    return (await _with_company(db, [d]))[0]
+
+
+class AcceptIn(BaseModel):
+    ids: List[UUID] = []
+    confidence: Optional[str] = Field(None, pattern="^(high|medium|low)$")   # accept every open suggestion of at least this
+
+
+@router.post("/company-suggestions/accept")
+async def accept_suggestions(body: AcceptIn, db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "write"))):
+    order = {"high": 0, "medium": 1, "low": 2}
+    rows = (await db.execute(select(Domain).where(Domain.company_id.is_(None)))).scalars().all()
+    n = 0
+    for d in rows:
+        s = d.company_suggestion or {}
+        if not s.get("company_id") or s.get("dismissed"):
+            continue
+        if d.id in body.ids or (body.confidence and order.get(s.get("confidence"), 9) <= order[body.confidence]):
+            d.company_id, d.company_suggestion = UUID(s["company_id"]), None
+            n += 1
+    await db.commit()
+    return {"linked": n}
+
+
+@router.post("/company-suggestions/refresh")
+async def refresh_suggestions(db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "write"))):
+    from app.services import domain_companies
+    return {"suggested": await domain_companies.refresh(db)}
+
+
+@router.get("/by-company/{company_id}", response_model=List[DomainResponse])
+async def by_company(company_id: UUID, db: AsyncSession = Depends(get_db),
+                     _user=Depends(check_any_permission(["domains", "portfolio.domains"], "read"))):
+    """«תיק לקוח» → «דומיינים»: only that company's domains."""
+    rows = (await db.execute(select(Domain).where(Domain.company_id == company_id).order_by(Domain.url))).scalars().all()
+    return await _with_company(db, rows)
 
 
 @router.post("", response_model=DomainCreateResult)
@@ -81,6 +185,9 @@ async def create_domains(domain_data: DomainCreate, db: AsyncSession = Depends(g
                          _user=Depends(check_permission("domains", "write"))):
     """Bulk add; addresses are normalized (scheme, path, case, IDN), duplicates and invalid ones are reported."""
     created, skipped = await _add_urls(db, domain_data.urls)
+    if created:
+        from app.services import domain_companies
+        await domain_companies.refresh(db)
     return DomainCreateResult(created=created, skipped=skipped)
 
 
@@ -163,7 +270,7 @@ async def scan_all(_user=Depends(check_permission("domains", "write"))):
 
 @router.get("/{domain_id}", response_model=DomainResponse)
 async def get_domain(domain_id: UUID, db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "read"))):
-    return _fresh_status(await _get(db, domain_id))
+    return (await _with_company(db, [await _get(db, domain_id)]))[0]
 
 
 @router.delete("/{domain_id}")

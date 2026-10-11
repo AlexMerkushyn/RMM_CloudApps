@@ -174,9 +174,11 @@ async def run_full_scan(db: AsyncSession, domain_id, trigger: str = "manual") ->
     domain = await db.get(Domain, domain_id)
     if not domain:          # deleted while scanning
         return None
-    prev = (await db.execute(
+    prevs = (await db.execute(
         select(DomainScan).where(DomainScan.domain_id == domain.id, DomainScan.result.isnot(None))
-        .order_by(DomainScan.started_at.desc()).limit(1))).scalars().first()
+        .order_by(DomainScan.started_at.desc()).limit(2))).scalars().all()
+    prev = prevs[0] if prevs else None
+    older = prevs[1] if len(prevs) > 1 else None
     now = datetime.utcnow()
     scan = DomainScan(domain_id=domain.id, started_at=started, finished_at=now, duration_ms=report["duration_ms"],
                       trigger=trigger, health=report["health"], counts=report["counts"], result=report)
@@ -188,13 +190,16 @@ async def run_full_scan(db: AsyncSession, domain_id, trigger: str = "manual") ->
                                     "registration": report.get("registration")}, now)
     domain.health = report["health"]
     domain.health_counts = report["counts"]
+    domain.score = report.get("score")
+    domain.top_issue = report.get("top_issue")
+    domain.summary = report.get("summary")
     domain.dns_provider = (report.get("dns_provider") or "")[:100] or None
     domain.mail_provider = _mail_provider(report)
     domain.last_scan_at = now
     domain.scan_status = "idle"
     domain.scan_error = "; ".join(f"{k}: {v}" for k, v in report.get("errors", {}).items())[:1000] or None
 
-    changes = diff_reports(prev.result if prev else None, report)
+    changes = diff_reports(prev.result if prev else None, report, older.result if older else None)
     rows = []
     for c in changes:
         row = DomainChange(domain_id=domain.id, scan_id=scan.id, detected_at=now, category=c["category"], kind=c["kind"],
@@ -287,7 +292,7 @@ async def notify_ssl_invalid(db: AsyncSession, domain: Domain, prev_status: str 
 
 async def notify_changes(db: AsyncSession, domain: Domain, rows: list, prev_ssl: str | None):
     settings = await get_settings(db)
-    if not settings:
+    if not settings or settings.digest_enabled:      # the daily digest tells it instead (domain_digest.py)
         return
     emails = await active_recipients(db)
     if not emails:
@@ -316,3 +321,22 @@ async def notify_changes(db: AsyncSession, domain: Domain, rows: list, prev_ssl:
     for r, _ in wanted:
         r.notified = ok
     await db.commit()
+
+
+async def rescore_all(db: AsyncSession) -> int:
+    """Re-reads the latest stored scan of every domain with the current rules (findings, levels, score) — after a
+    rules change, without scanning again. Also used by the overhaul migration's logic (scanner.finish)."""
+    from app.services.domain_intel.scanner import finish
+    rows = (await db.execute(select(DomainScan).where(DomainScan.result.isnot(None))
+                             .order_by(DomainScan.domain_id, DomainScan.started_at.desc())
+                             .distinct(DomainScan.domain_id))).scalars().all()
+    n = 0
+    for scan in rows:
+        r = finish(dict(scan.result))
+        scan.result, scan.health, scan.counts = r, r["health"], r["counts"]
+        d = await db.get(Domain, scan.domain_id)
+        if d:
+            d.health, d.health_counts, d.score, d.top_issue, d.summary = r["health"], r["counts"], r["score"], r["top_issue"], r["summary"]
+            n += 1
+    await db.commit()
+    return n

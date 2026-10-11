@@ -55,7 +55,7 @@ async def _check_and_notify_domains():
                 log.exception("quick check of %s failed", domain.url)
                 await db.rollback()
                 continue
-            if smtp:
+            if smtp and not settings.digest_enabled:     # the daily digest tells it instead (domain_digest.py)
                 try:
                     await svc.notify_expiry(db, domain, settings, emails, smtp)
                     await svc.notify_ssl_invalid(db, domain, prev_ssl, settings, emails, smtp)
@@ -80,6 +80,12 @@ async def _scan_all():
                 log.exception("scheduled scan of %s failed", domain_id)
                 await db.rollback()
             await asyncio.sleep(PAUSE_BETWEEN_SCANS)
+        try:                       # which customer each new domain belongs to (a suggestion — a person confirms)
+            from app.services import domain_companies
+            await domain_companies.refresh(db)
+        except Exception:
+            log.exception("domain company suggestions")
+            await db.rollback()
 
 
 async def _scan_one(domain_id: str):
@@ -87,6 +93,29 @@ async def _scan_one(domain_id: str):
 
     async with AsyncSessionLocal() as db:
         await svc.run_full_scan(db, domain_id, trigger="manual")
+
+
+async def _digest():
+    from app.db.session import AsyncSessionLocal
+    from app.services import domain_digest
+    async with AsyncSessionLocal() as db:
+        if not await _module_on(db):
+            return {"skipped": "module off"}
+        return await domain_digest.send(db)
+
+
+@celery_app.task(name="domain_digest_tick")
+def domain_digest_tick():
+    """Every 10 minutes: sends the daily digest once its hour (Israel time) has come."""
+    import redis
+    from app.core.config import settings
+    r = redis.from_url(settings.REDIS_URL, socket_timeout=5)
+    if not r.set("domains:digest", "1", nx=True, ex=300):
+        return "busy"
+    try:
+        return run_async(_digest())
+    finally:
+        r.delete("domains:digest")
 
 
 def check_all_domains_periodic():

@@ -13,7 +13,9 @@ import type { Domain, DomainChange, NotificationLog, ScanDetail, ScanSummary } f
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { apiErrorText } from '../utils/passwords';
-import { ExpiryCell, HealthChip, Ltr } from '../components/Domains/domainUi';
+import { ExpiryCell, LevelChip, Ltr } from '../components/Domains/domainUi';
+import { CompanyLink } from '../components/Domains/CompanyLink';
+import { Help } from '../components/Domains/domainHelp';
 import { CHANGE_CATEGORY_HE, CHANGE_KIND_HE, fmtAgo, fmtDateTime, NOTIFICATION_KIND_HE, SSL_STATUS_HE } from '../components/Domains/domainFormat';
 import {
     DnsTab, MailTab, NameserversTab, OverviewTab, RegistrationTab, SecurityTab, Section, WebTab,
@@ -45,6 +47,7 @@ export default function DomainDetailPage() {
     const [scans, setScans] = useState<ScanSummary[]>([]);
     const [changes, setChanges] = useState<DomainChange[]>([]);
     const [logs, setLogs] = useState<NotificationLog[]>([]);
+    const [allChanges, setAllChanges] = useState(false);
     const [loading, setLoading] = useState(true);
     const [notFound, setNotFound] = useState(false);
     const [checking, setChecking] = useState(false);
@@ -146,6 +149,7 @@ export default function DomainDetailPage() {
     }
 
     const report = scan?.result || null;
+    const shownChanges = allChanges ? changes : changes.filter(c => c.severity === 'warn');
     const isLatest = !scans.length || scan?.id === scans[0].id;
     const siteHost = report?.primary_host || domain.ssl_host;
 
@@ -154,7 +158,7 @@ export default function DomainDetailPage() {
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1 }}>
                 <Tooltip title="חזרה לרשימה"><IconButton onClick={() => navigate('/domains')}><BackIcon /></IconButton></Tooltip>
                 <Typography variant="h4" fontWeight={700} dir="ltr">{domain.url}</Typography>
-                <HealthChip health={report?.health ?? domain.health} counts={report?.counts ?? domain.health_counts} size="medium" />
+                <LevelChip health={report?.health ?? domain.health} score={report?.score ?? domain.score} size="medium" />
                 {siteHost && (
                     <Tooltip title="פתח את האתר">
                         <IconButton component={Link} href={`https://${siteHost}`} target="_blank" rel="noopener noreferrer"><OpenIcon /></IconButton>
@@ -174,18 +178,19 @@ export default function DomainDetailPage() {
                 )}
             </Box>
 
+            <Box sx={{ mb: 1.5, pr: 6 }}><CompanyLink domain={domain} canWrite={canWrite} onChange={setDomain} /></Box>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: 'repeat(3, 1fr)' }, gap: 1.5, mb: 2 }}>
                 <Paper variant="outlined" sx={{ p: 1.5 }}>
-                    <Typography variant="caption" color="text.secondary">תעודת SSL{domain.ssl_host ? ` (${domain.ssl_host})` : ''}</Typography>
+                    <Help k="ssl"><Typography variant="caption" color="text.secondary" sx={{ cursor: 'help' }}>תעודת SSL{domain.ssl_host ? ` (${domain.ssl_host})` : ''}</Typography></Help>
                     <ExpiryCell date={domain.ssl_expiry_date} bad={!!domain.ssl_status && !['valid', 'none'].includes(domain.ssl_status)}
                         note={domain.ssl_status === 'none' ? 'אין אתר (דואר בלבד)' : domain.ssl_status && domain.ssl_status !== 'valid' ? SSL_STATUS_HE[domain.ssl_status] : domain.ssl_issuer} />
                 </Paper>
                 <Paper variant="outlined" sx={{ p: 1.5 }}>
-                    <Typography variant="caption" color="text.secondary">רישום הדומיין</Typography>
+                    <Help k="registration"><Typography variant="caption" color="text.secondary" sx={{ cursor: 'help' }}>רישום הדומיין</Typography></Help>
                     <ExpiryCell date={domain.domain_expiry_date} note={domain.registrar_name} />
                 </Paper>
                 <Paper variant="outlined" sx={{ p: 1.5 }}>
-                    <Typography variant="caption" color="text.secondary">בדיקות</Typography>
+                    <Help k="last_scan"><Typography variant="caption" color="text.secondary" sx={{ cursor: 'help' }}>בדיקות</Typography></Help>
                     <Typography variant="body2">מהירה: {fmtAgo(domain.last_check_at)} · מלאה: {fmtAgo(domain.last_scan_at)}</Typography>
                     {domain.last_check_status === 'error' && <Typography variant="caption" color="warning.main" component="div">{domain.error_message}</Typography>}
                 </Paper>
@@ -227,12 +232,16 @@ export default function DomainDetailPage() {
                     {report && tab === 'security' && <SecurityTab report={report} />}
                     {tab === 'history' && (
                         <>
-                            <Section title={`שינויים שזוהו (${changes.length})`}>
-                                {!changes.length ? <Typography variant="body2" color="text.secondary">לא זוהו שינויים בין הבדיקות.</Typography> : (
+                            <Section title={<Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                                <Help k="changes"><span style={{ cursor: 'help' }}>שינויים שזוהו ({shownChanges.length}{allChanges ? '' : ` חשובים מתוך ${changes.length}`})</span></Help>
+                                <Chip size="small" variant={allChanges ? 'outlined' : 'filled'} color="primary" label={allChanges ? 'הצג רק חשובים' : 'הצג הכול'}
+                                    onClick={() => setAllChanges(!allChanges)} />
+                            </Box>}>
+                                {!shownChanges.length ? <Typography variant="body2" color="text.secondary">{changes.length ? 'אין שינויים חשובים — «הצג הכול» לשינויי DNS ושמות.' : 'לא זוהו שינויים בין הבדיקות.'}</Typography> : (
                                     <Table size="small">
                                         <TableHead><TableRow><TableCell>מתי</TableCell><TableCell>מה</TableCell><TableCell>פרטים</TableCell><TableCell>התראה</TableCell></TableRow></TableHead>
                                         <TableBody>
-                                            {changes.map(c => (
+                                            {shownChanges.map(c => (
                                                 <TableRow key={c.id}>
                                                     <TableCell sx={{ whiteSpace: 'nowrap' }}>{fmtDateTime(c.detected_at)}</TableCell>
                                                     <TableCell><Chip size="small" color={c.severity === 'warn' ? 'warning' : 'default'}
@@ -257,7 +266,7 @@ export default function DomainDetailPage() {
                                                     <TableCell>{fmtDateTime(s.started_at)}</TableCell>
                                                     <TableCell>{s.trigger === 'scheduled' ? 'אוטומטית' : 'ידנית'}</TableCell>
                                                     <TableCell>{s.duration_ms ? `${Math.round(s.duration_ms / 1000)} ש׳` : '—'}</TableCell>
-                                                    <TableCell><HealthChip health={s.health} counts={s.counts} /></TableCell>
+                                                    <TableCell><LevelChip health={s.health} /></TableCell>
                                                     <TableCell><Button size="small" onClick={() => { openScan(s.id); setTab('overview'); }}>הצג</Button></TableCell>
                                                 </TableRow>
                                             ))}

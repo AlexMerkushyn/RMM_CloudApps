@@ -31,7 +31,7 @@ export const SOURCE_HE: Record<string, string> = {
 };
 
 export const SOURCE_STATUS_HE: Record<string, string> = {
-    ok: 'פעיל', error: 'שגיאה', disabled: 'כבוי', skipped: 'דולג', not_configured: 'לא מוגדר', not_found: 'האזור לא נמצא',
+    ok: 'פעיל', error: 'שגיאה', disabled: 'כבוי', skipped: 'דולג', not_configured: 'לא מוגדר', not_found: 'האזור לא נמצא', no_access: 'אין הרשאה לאזור', blocked: 'פורט 25 חסום בשרת',
 };
 
 export const CHANGE_CATEGORY_HE: Record<string, string> = {

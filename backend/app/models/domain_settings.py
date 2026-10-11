@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import Column, String, Integer, DateTime, Text, ARRAY, LargeBinary
+from sqlalchemy import Column, String, Integer, DateTime, Text, ARRAY, LargeBinary, Boolean
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from app.models.base import Base
 
@@ -24,5 +24,9 @@ class DomainSettings(Base):
     notify_days_before = Column(ARRAY(Integer), default=lambda: [1, 2, 7])
     notify_types = Column(JSONB, nullable=True)   # keys of DEFAULT_NOTIFY_TYPES; missing key = default
     sources = Column(JSONB, nullable=True)        # keyless sources on/off (integrations.KEYLESS_SOURCES); missing = on
+    # one e-mail a day with everything (domain_digest.py) instead of a mail per event; the hour is Israel time
+    digest_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    digest_hour = Column(Integer, nullable=False, default=8, server_default="8")
+    digest_last_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

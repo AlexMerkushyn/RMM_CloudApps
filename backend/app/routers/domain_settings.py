@@ -28,7 +28,8 @@ async def _response(db: AsyncSession, s) -> SettingsResponse:
         "id": s.id, "smtp_source": s.smtp_source or "module", "smtp_host": s.smtp_host, "smtp_port": s.smtp_port,
         "smtp_username": s.smtp_username, "has_password": bool(s.smtp_password_enc), "sender_email": s.sender_email,
         "email_template": s.email_template, "notify_days_before": sorted(s.notify_days_before or [1, 2, 7], reverse=True),
-        "updated_at": s.updated_at,
+        "updated_at": s.updated_at, "digest_enabled": bool(s.digest_enabled), "digest_hour": s.digest_hour if s.digest_hour is not None else 8,
+        "digest_last_at": s.digest_last_at,
     })
 
 
@@ -58,6 +59,8 @@ async def update_settings(data: SettingsUpdate, db: AsyncSession = Depends(get_d
         fields["sources"] = {**svc.sources(s), **(fields["sources"] or {})}
     if fields.get("email_template") == "":
         fields["email_template"] = None
+    if fields.get("digest_enabled") and not s.digest_enabled:
+        s.digest_last_at = None          # switched on: the first digest goes at the next chosen hour (domain_digest.send)
     for k, v in fields.items():
         setattr(s, k, v)
     await db.commit()
@@ -81,3 +84,14 @@ async def test_smtp(db: AsyncSession = Depends(get_db), current_user=Depends(che
     if not ok:
         raise HTTPException(status_code=502, detail=f"שליחת המייל נכשלה: {err}")
     return {"message": f"Test email sent to {current_user.email}"}
+
+
+@router.post("/digest/send")
+async def digest_send(db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "write"))):
+    """The daily digest now (to the recipients), whatever the hour; the scheduled one still goes at its hour."""
+    from app.services import domain_digest
+    res = await domain_digest.send(db, force=True)
+    if not res.get("sent"):
+        raise HTTPException(status_code=409 if res.get("reason") == "nothing to report" else 502,
+                            detail={"nothing to report": "אין כרגע על מה לדווח", "no recipients": "אין נמענים פעילים"}.get(res.get("reason"), res.get("reason") or res.get("error") or "השליחה נכשלה"))
+    return res

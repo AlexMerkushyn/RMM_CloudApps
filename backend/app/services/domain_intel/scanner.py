@@ -181,11 +181,47 @@ async def full_scan(host: str, ctx: ScanContext) -> dict:
         "dns_provider": dns_provider((nameservers or {}).get("ns") or []),
     }
     report = jsonable(report)
-    findings = build_findings(report)
-    report["findings"] = [f.as_dict() for f in findings.items]
-    counts = {s: 0 for s in ("ok", "info", "warn", "fail")}
-    for f in findings.items:
-        counts[f.severity] += 1
+    return finish(report)
+
+
+def finish(report: dict) -> dict:
+    """Findings → merged with levels, the counts, the score and the health (scoring.py)."""
+    cf = (report.get("sources") or {}).get("cloudflare") or {}
+    if cf.get("status") == "error" and "(403)" in (cf.get("error") or ""):      # reports before 2026-10-11: a zone without DNS:Read
+        report["sources"]["cloudflare"] = {"status": "no_access", "error": "לטוקן Cloudflare אין הרשאת DNS:Read לאזור הזה"}
+    from .scoring import summarize
+    d = report.get("domain") or ""
+    site = {d, f"www.{d}", report.get("primary_host") or d}
+    s = summarize([f.as_dict() for f in build_findings(report).items], site)
+    from .fixes import attach
+    attach(report, s["findings"])
+    report["findings"] = s["findings"]
+    counts = {k: 0 for k in ("ok", "info", "warn", "fail")}
+    for f in s["findings"]:
+        counts[f["severity"]] += 1
+    counts.update(action=s["action"], improve=s["improve"])
     report["counts"] = counts
-    report["health"] = "fail" if counts["fail"] else ("warn" if counts["warn"] else "ok")
+    report.update(health=s["health"], score=s["score"], top_issue=s["top_issue"])
+    report["summary"] = summary(report)
     return report
+
+
+def summary(r: dict) -> dict:
+    """The short facts the list shows (domains.summary): mail protection, DNSSEC, HTTPS."""
+    m = r.get("mail") or {}
+    receives = bool(m.get("mx")) and not m.get("null_mx")
+    dm = (m.get("dmarc") or {})
+    spf = ((m.get("spf") or {}).get("record") or "").lower()
+    ns = (r.get("nameservers") or {}).get("dnssec") or {}
+    ids = {f["id"] for f in r.get("findings") or []}
+    web = next((w for w in r.get("web") or [] if w.get("host") in (r.get("domain"), f"www.{r.get('domain')}")), None) or {}
+    return {
+        "mail": receives,
+        "dmarc": (dm.get("tags") or {}).get("p", "?").lower() if dm.get("record") else "missing",
+        "spf": ("strict" if spf.rstrip().endswith("-all") else "soft" if spf.rstrip().endswith("~all") else "weak") if spf else "missing",
+        "dnssec": "on" if ns.get("signed") and ns.get("ds") else "partial" if ns.get("signed") else "off",
+        "https_redirect": (web.get("http") or {}).get("redirects_to_https") if web else None,
+        "old_tls": "tls.old_versions" in ids,
+        # the ids of what needs action / improvement — the list filters by them («30 domains without DMARC»)
+        "issues": sorted({f["id"] for f in r.get("findings") or [] if f.get("tier") in ("action", "improve")}),
+    }

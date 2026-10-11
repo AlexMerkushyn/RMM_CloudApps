@@ -49,15 +49,42 @@ const TEMP = `zz-e2e-${Date.now()}.example`;
         await page.locator('tbody tr').first().waitFor({ timeout: 20000 });
         const rows = await page.locator('tbody tr').count();
         check('list shows domains', rows > 0, `${rows} rows`);
-        check('filter chips', await page.getByText(/^בעיות \(\d+\)$/).count() === 1);
+        check('summary tiles: action / improve / ok / expiring / score / no company', await page.getByTestId('dom-tiles').locator('.MuiCard-root').count() === 6);
+        check('levels instead of «N warnings»', await page.getByTestId('dom-level').first().innerText().then(t => /דורש טיפול|מומלץ לשפר|תקין|לא נבדק/.test(t)));
         await shot('01-list');
+        // a tile filters the list
+        const action = Number((await page.getByTestId('dom-tile-fail').innerText()).replace(/\D+/g, ''));
+        await page.getByTestId('dom-tile-fail').click();
+        const filtered = await page.locator('tbody tr').count();
+        check('tile «דורש טיפול» filters', filtered === action || (action === 0 && filtered === 0), `${filtered}/${action}`);
+        await page.getByTestId('dom-tile-fail').click();
+        // a common issue filters too
+        if (await page.getByTestId('dom-common').count()) {
+            await page.getByTestId('dom-common').locator('.MuiChip-root').first().click();
+            const n = await page.locator('tbody tr').count();
+            check('common issue filters', n > 0 && n < rows, String(n));
+            await page.getByRole('button', { name: 'ניקוי' }).click();
+        }
+        // explanation on hover
+        await page.getByTestId('dom-level').first().hover();
+        check('explanation on hover', await page.getByRole('tooltip').getByText(/ציון|דורש טיפול|מומלץ לשפר|תקין|לא נבדק/).first().waitFor({ timeout: 5000 }).then(() => true, () => false));
+        await page.mouse.move(0, 0);
 
-        // sorting by a column works (it did not before: setSortField was never called)
-        await page.getByRole('button', { name: 'רשם' }).click();
-        const firstRegistrar = await page.locator('tbody tr').first().locator('td').nth(5).innerText();
-        await page.getByRole('button', { name: 'רשם' }).click();
-        const lastRegistrar = await page.locator('tbody tr').first().locator('td').nth(5).innerText();
-        check('column sort toggles', firstRegistrar !== lastRegistrar || rows < 2, `${firstRegistrar} / ${lastRegistrar}`);
+        // sorting by a column works
+        await page.getByRole('button', { name: 'מצב', exact: true }).click();
+        const first = await page.locator('tbody tr').first().locator('td').first().innerText();
+        await page.mouse.move(0, 0);
+        await page.waitForTimeout(400);
+        await page.getByRole('button', { name: 'מצב', exact: true }).click();
+        const last = await page.locator('tbody tr').first().locator('td').first().innerText();
+        check('column sort toggles', first !== last || rows < 2, `${first.split('\n')[0]} / ${last.split('\n')[0]}`);
+        // company suggestions dialog
+        if (await page.getByTestId('dom-suggestions').count()) {
+            await page.getByTestId('dom-suggestions').click();
+            check('company suggestions with reasons', await page.getByTestId('dom-suggest-table').locator('tbody tr').count() > 0);
+            await shot('01b-suggestions');
+            await page.getByRole('button', { name: 'סגירה' }).click();
+        }
 
         // Excel export of everything
         const [download] = await Promise.all([
@@ -79,7 +106,8 @@ const TEMP = `zz-e2e-${Date.now()}.example`;
         await page.waitForURL(/\/domains\/[0-9a-f-]+/);
         await page.getByRole('tab', { name: /סקירה/ }).waitFor({ timeout: 20000 });
         check('row click opens the domain page', page.url().includes('/domains/'));
-        check('overview has findings', await page.getByText(/^ממצאים \(/).count() === 1);
+        check('overview: findings by level', await page.getByText('מה למצוא ולתקן').count() === 1 && await page.locator('[data-testid^="tier-"]').count() > 0);
+        check('domain page: customer link / suggestion', await page.getByTestId('dom-company').count() === 1);
         await shot('02-overview');
 
         const tabs = [
@@ -108,6 +136,22 @@ const TEMP = `zz-e2e-${Date.now()}.example`;
         await page.getByRole('button', { name: /^MX \(\d+\)$/ }).click().catch(() => {});
         const mx = await records.count();
         check('DNS type filter', mx > 0 && mx <= all, `${mx}/${all}`);
+
+        // a domain with a ready fix: DMARC record to copy
+        const withFix = (list0 => list0.find(d => (d.summary?.issues || []).includes('mail.dmarc_missing') || (d.summary?.issues || []).includes('mail.dmarc_none')))((await api('GET', '/domains')).body || []);
+        if (withFix) {
+            await page.goto(`${BASE}/domains/${withFix.id}`);
+            await page.getByText('מה למצוא ולתקן').waitFor({ timeout: 20000 });
+            check('ready DNS fix under the finding', await page.getByTestId('dom-fix').first().getByText('_dmarc.').count() > 0);
+            await shot('04-fix');
+        }
+        // phone: cards, no horizontal scroll
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto(`${BASE}/domains`);
+        await page.getByTestId('dom-cards').waitFor({ timeout: 20000 });
+        const sw = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+        check('phone: cards, no horizontal scroll', sw <= 1, String(sw));
+        await shot('05-phone');
 
         check('no page errors', errors.length === 0, errors.join(' | '));
     } catch (e) {

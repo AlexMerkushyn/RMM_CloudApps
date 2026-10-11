@@ -40,6 +40,12 @@ class DomainResponse(DomainBase):
     last_scan_at: Optional[datetime] = None
     scan_status: str = "idle"
     scan_error: Optional[str] = None
+    score: Optional[int] = None
+    top_issue: Optional[str] = None
+    summary: Optional[dict] = None
+    company_id: Optional[UUID] = None
+    company: Optional[str] = None
+    company_suggestion: Optional[dict] = None
 
     class Config:
         from_attributes = True

@@ -61,8 +61,11 @@ def _registration(r: dict, f: Findings):
     elif days <= 14:
         f.add("reg.expiring", "fail", "registration", f"רישום הדומיין יפוג בעוד {days} ימים",
               f"תאריך תפוגה: {_date(reg['expires'])}", "יש לחדש את הדומיין אצל הרשם.")
-    elif days <= 45:
+    elif days <= 30:
         f.add("reg.expiring", "warn", "registration", f"רישום הדומיין יפוג בעוד {days} ימים",
+              f"תאריך תפוגה: {_date(reg['expires'])}", "יש לחדש את הדומיין אצל הרשם, או לוודא שהחידוש האוטומטי פעיל.")
+    elif days <= 45:
+        f.add("reg.expiring_soon", "warn", "registration", f"רישום הדומיין יפוג בעוד {days} ימים",
               f"תאריך תפוגה: {_date(reg['expires'])}", "מומלץ לחדש מראש או להפעיל חידוש אוטומטי.")
     else:
         f.add("reg.valid", "ok", "registration", f"הדומיין רשום ובתוקף עד {_date(reg['expires'])}")
@@ -289,10 +292,19 @@ def _mail(r: dict, f: Findings):
                           "יש לבקש מספק האינטרנט רשומת PTR שמתאימה לשם השרת.")
                 elif not p.get("fcrdns"):
                     f.add("mail.ptr_mismatch", "info", "mail", f"PTR של {x['host']} לא מצביע בחזרה לכתובת", f"{ip} → {p['name']}")
-        for s in m.get("smtp") or []:
-            if s.get("error"):
+        if (r.get("sources") or {}).get("smtp", {}).get("status") == "blocked":
+            f.add("mail.smtp_not_checked", "info", "mail", "שרתי הדואר לא נבדקו בפורט 25",
+                  "יציאה בפורט 25 חסומה בשרת הפורטל (אצל ספק האינטרנט של השרת) — זו לא בעיה של הדומיין.",
+                  "כדי לבדוק גם את שרתי הדואר: לפתוח יציאה בפורט 25 בשרת הפורטל.")
+        probes = m.get("smtp") or []
+        answering = [p for p in probes if not p.get("error")]
+        for s in probes:
+            if s.get("error") and answering:     # another MX takes the mail: a backup that is closed to us
+                f.add("mail.smtp_backup_unreachable", "warn", "mail", f"שרת דואר משני {s['host']} לא עונה בפורט 25", s["error"],
+                      f"הדואר מתקבל דרך {answering[0]['host']}. אם השרת הזה מקבל דואר רק משירות הסינון — זה תקין; אחרת כדאי להסיר אותו מה-MX.")
+            elif s.get("error"):
                 f.add("mail.smtp_unreachable", "warn", "mail", f"שרת הדואר {s['host']} לא עונה בפורט 25", s["error"],
-                      "ייתכן שהשרת מקבל חיבורים רק משירות סינון דואר מסוים.")
+                      "אף שרת דואר של הדומיין לא ענה — ייתכן שדואר נכנס לא מגיע. לבדוק את השרת ואת הפיירוול שלפניו.")
             elif not s.get("starttls"):
                 f.add("mail.no_starttls", "warn", "mail", f"שרת הדואר {s['host']} לא תומך ב-STARTTLS", "",
                       "דואר אל השרת עובר ללא הצפנה.")
