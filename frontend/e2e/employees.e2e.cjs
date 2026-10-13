@@ -1,7 +1,8 @@
 /*
  * End-to-end test of the employee list (pages/EmployeesPage.tsx, components/Employees/*) on /portfolio/<company>/employees.
  *
- *   E2E_TOKEN=<JWT with portfolio.employees:write> E2E_COMPANY=<company used only for the test, may have old (v1) settings> \
+ *   E2E_TOKEN=<JWT with portfolio.employees:write + portfolio.employee_passwords:write> E2E_COMPANY=<a fresh company used only for the test, with old v1
+ *   settings: hidden username / position / work_phone / full_name / email, own fields שם פרטי, שם משפחה, תפקיד, מייל> \
  *     E2E_BASE=http://127.0.0.1 E2E_API=http://127.0.0.1:8000 node e2e/employees.e2e.cjs
  * Optional: E2E_CHROME, E2E_SHOTS.
  *
@@ -102,6 +103,17 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await wiz.getByRole('button', { name: 'סגירה' }).click();
         await page.waitForTimeout(800);
         check('table shows the imported employees', (await page.locator('.MuiDataGrid-row').count()) === 3);
+
+        // «סיסמה לאתר» (the token's user has portfolio.employee_passwords): hidden, a new one is shown once and waits for Priority
+        const cell = page.locator('.MuiDataGrid-row').first().locator('[data-testid="emp-sitepass"]');
+        check('site password column, empty at first', (await cell.locator('[data-testid="emp-sitepass-value"]').innerText()).trim() === '—');
+        await cell.locator('[data-testid="emp-sitepass-new"]').click();
+        await page.waitForTimeout(800);
+        const pw = (await cell.locator('[data-testid="emp-sitepass-value"]').innerText()).trim();
+        check('a new site password: 8 characters, shown, waits for «סנכרון עם Priority»',
+            pw.length === 8 && /[A-Z]/.test(pw) && /[a-z]/.test(pw) && /\d/.test(pw) && await cell.locator('[data-testid="emp-sitepass-push"]').count() === 1, pw);
+        await cell.locator('[data-testid="emp-sitepass-show"]').click();
+        check('the eye hides it again', (await cell.locator('[data-testid="emp-sitepass-value"]').innerText()).includes('•'));
 
         // ── search, bulk status, filter ──
         await page.getByLabel('חיפוש עובדים').fill('כספים');

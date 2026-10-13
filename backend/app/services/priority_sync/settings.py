@@ -27,6 +27,13 @@ DEFAULTS = {
         "require_permission": True,   # deleting a linked employee needs priority_sync.delete (write)
     },
     "fields": {},                     # column → {"label": …, "direction": …} (defaults from columns.COLUMNS)
+    # the customer site (owner 2026-10-13): «איש קשר לאתר שירות» on for a new / approved contact; a password for one that
+    # has none; the rules of every generated password (also the «סיסמה» button on «עובדים»)
+    "site": {
+        "contact_flag": True,
+        "password_auto": True,
+        "password": {"length": 8, "upper": 1, "lower": 1, "digits": 1, "symbols": 1, "symbol_set": "!@#$%*-_+", "no_ambiguous": True},
+    },
     # company data ↔ the Priority customer (services/priority_sync/customers.py)
     "customers": {
         "enabled": False,             # the automatic two-way sync of linked companies
@@ -83,6 +90,10 @@ def normalize(raw: Optional[dict]) -> dict:
         "cache_hours": _int(c.get("cache_hours"), 24, 1, 24 * 30),
         "mapping": normalize_mapping(c.get("mapping")),
     }
+    from app.services.site_password import normalize_policy
+    st = r.get("site") if isinstance(r.get("site"), dict) else {}
+    out["site"] = {"contact_flag": bool(st.get("contact_flag", True)), "password_auto": bool(st.get("password_auto", True)),
+                   "password": normalize_policy(st.get("password"))}
     fields = r.get("fields") if isinstance(r.get("fields"), dict) else {}
     out["fields"] = {}
     for col, meta in COLUMNS.items():

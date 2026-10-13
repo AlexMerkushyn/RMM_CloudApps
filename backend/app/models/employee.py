@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, ForeignKey, DateTime
+from sqlalchemy import LargeBinary, Boolean, Column, String, ForeignKey, DateTime
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 import uuid
@@ -37,12 +37,20 @@ class Employee(Base):
     # Microsoft 365 → the portal at once, → Priority only after an approval (services/priority_sync/approval.py):
     # {"new": true} (not in Priority yet) / {"fields": [Priority columns M365 changed], "status": true}; None = nothing waits
     m365_pending = Column(JSONB, nullable=True)
+    # «סיסמה לאתר» (EPIL_SITEPASS, services/site_password.py): Fernet; dirty = changed on the portal, not in Priority yet
+    site_password_enc = Column(LargeBinary, nullable=True)
+    site_password_at = Column(DateTime(timezone=True), nullable=True)
+    site_password_dirty = Column(Boolean, nullable=False, default=False, server_default="false")
 
     company = relationship("Company", back_populates="employees")
     
     @property
     def priority_linked(self) -> bool:
         return bool((self.priority_key or {}).get("NAME"))
+
+    @property
+    def has_site_password(self) -> bool:
+        return bool(self.site_password_enc)
 
     @property
     def is_terminated(self):

@@ -305,14 +305,12 @@ class FakePort:
         return {c: self.read(c) for c in custnames if c == "C900"}
 
     def create(self, custname, fields):
-        assert "EPIL_SITEPASS" not in fields
         self.calls.append(("POST", custname, dict(fields)))
         rec = {**fields, "FIRM": "לקוח בדיקה", "INACTIVE": ""}
         self.contacts.append(rec)
         return dict(rec)
 
     def update(self, custname, key, fields):
-        assert "EPIL_SITEPASS" not in fields
         self.calls.append(("PATCH", custname, dict(key), dict(fields)))
         c = next(c for c in self.contacts if c["NAME"] == key["NAME"] and c["FIRM"] == key["FIRM"])
         c.update(fields)

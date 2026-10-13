@@ -32,7 +32,8 @@ from app.models.priority_sync import PrioritySyncCompany, PrioritySyncRun
 from app.services import employee_fields as ef
 from app.services import portfolio_home as ph
 from app.services.mail2priority.priority_client import PriorityError, phone_keys
-from app.services.priority_sync.columns import COLUMNS, STATUS
+from app.services import site_password as sp
+from app.services.priority_sync.columns import COLUMNS, PASSWORD, SITE_CONTACT, STATUS
 from app.services.priority_sync.port import Port, SyncError
 from app.services.priority_sync.settings import pulls, pushes
 
@@ -281,15 +282,26 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                             v = to_priority(col, portal_raw(e, fmap[col]))
                             if v not in (None, ""):
                                 fields[col] = v
+                    # the customer site (owner 2026-10-13): a new contact gets «איש קשר לאתר שירות» and a password
+                    new_pw = None
+                    if fields.get("NAME"):
+                        if opts["site"]["contact_flag"]:
+                            fields[SITE_CONTACT] = "Y"
+                        new_pw = sp.decrypt(e.site_password_enc) or (sp.generate(opts["site"]["password"]) if opts["site"]["password_auto"] else None)
                     if not fields.get("NAME"):
                         row["action"] = "skipped"
                         row["warnings"].append("אין שם — לא נוצר איש קשר")
                     else:
                         row["action"] = "create_priority"
                         row["push"] = {k: ["", v] for k, v in fields.items()}
+                        if new_pw:
+                            fields[PASSWORD] = new_pw             # never in the row (the row only says it is set)
+                            row["password"] = "set"
                         if not dry_run:
                             try:
                                 answer = await run_in_threadpool(port.create, custname, fields) or {}
+                                if new_pw:
+                                    e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(new_pw), now, False
                                 if str(e.id) in approve:
                                     e.m365_pending = None
                                 if answer.get("NAME"):          # Priority answers with the new contact: its key, no read-back
@@ -353,18 +365,41 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
             elif sd == "pull":
                 row["status"] = "left" if qs else "back"
             new_snap[STATUS] = ps if sd == "push" else qs if sd == "pull" else (ps if ps == qs else snap.get(STATUS, ps))
+            # the customer site (owner 2026-10-13) — written with the PATCH, the password never shown in the row:
+            # a password changed on the portal goes when the employee is approved / pushed by a person; Priority's one
+            # comes to the portal while the portal has no unsent change; an approved contact without a password gets one;
+            # «איש קשר לאתר שירות» is turned on for an approved contact
+            extra, approved = {}, str(e.id) in approve
+            ppw, mine = (c.get(PASSWORD) or "").strip(), sp.decrypt(e.site_password_enc)
+            pw_pull = None
+            if e.site_password_dirty and mine and approved:
+                if mine != ppw:
+                    extra[PASSWORD] = mine
+                    row["password"] = "update"
+            elif not e.site_password_dirty and ppw and ppw != mine:
+                pw_pull = ppw
+                row["password"] = "from_priority"
+            elif approved and not ppw and not mine and opts["site"]["password_auto"]:
+                extra[PASSWORD] = sp.generate(opts["site"]["password"])
+                row["password"] = "set"
+            if approved and opts["site"]["contact_flag"] and (c.get(SITE_CONTACT) or "") != "Y":
+                extra[SITE_CONTACT] = "Y"
             row["push"] = {k: [v[0], v[1]] for k, v in push.items()}
+            if SITE_CONTACT in extra:
+                row["push"][SITE_CONTACT] = [c.get(SITE_CONTACT) or "", "Y"]
             row["pull"] = {k: [v[0], v[1]] for k, v in pull.items()}
             if how in ("phone", "name"):
                 row["warnings"].append("זוהה לפי " + ("טלפון" if how == "phone" else "שם") + " — ודאו שזה אותו אדם")
-            row["action"] = "update" if (push or pull or sd) else ("linked" if how != "key" else "unchanged")
-            counts["pushed"] += bool(push)
+            row["action"] = "update" if (push or pull or sd or extra) else ("linked" if how != "key" else "unchanged")
+            counts["pushed"] += bool(push or extra)
             counts["pulled"] += bool(pull) or sd == "pull"
             counts["status"] += bool(sd)
             counts["linked"] += how != "key"
             if not dry_run:
-                if push:
-                    fields = {k: v[1] for k, v in push.items()}
+                if pw_pull:
+                    e.site_password_enc, e.site_password_at = sp.encrypt(pw_pull), now
+                if push or extra:
+                    fields = {**{k: v[1] for k, v in push.items()}, **extra}
                     try:
                         try:
                             await run_in_threadpool(port.update, custname, key, fields)
@@ -377,6 +412,8 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                             row["warnings"].append("השם לא עודכן ב-Priority")
                         if "NAME" in fields:
                             key = {"NAME": str(fields["NAME"]), "FIRM": key["FIRM"]}
+                        if PASSWORD in extra:
+                            e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(extra[PASSWORD]), now, False
                     except PriorityError as err:
                         row["action"], row["error"] = "error", str(err)[:300]
                         counts["errors"] += 1
@@ -442,7 +479,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
         status, error = "error", str(e)
     except Exception as e:           # never leave the run «running»
         await db.rollback()
-        log.exception("priority sync %s", company.id)
+        log.exception("priority sync %s", company_id)    # company is expired after the rollback
         status, error = "error", f"{type(e).__name__}: {e}"[:500]
     rec = await db.get(PrioritySyncRun, run_id)
     rec.custname, rec.status, rec.error, rec.counts, rec.rows = custname, status, error, counts, rows[:3000]

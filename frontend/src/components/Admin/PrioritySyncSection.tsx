@@ -79,6 +79,8 @@ const SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     if (!data || !o) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
     const set = (p: Partial<PsOptions>) => setO({ ...o, ...p });
     const setDel = (p: Partial<PsOptions['delete']>) => setO({ ...o, delete: { ...o.delete, ...p } });
+    const setSite = (p: Partial<PsOptions['site']>) => setO({ ...o, site: { ...o.site, ...p } });
+    const setPol = (p: Partial<PsOptions['site']['password']>) => setO({ ...o, site: { ...o.site, password: { ...o.site.password, ...p } } });
     const setField = (col: string, p: Partial<PsOptions['fields'][string]>) => setO({ ...o, fields: { ...o.fields, [col]: { ...o.fields[col], ...p } } });
     const save = async () => {
         if (o.enabled && !data.options.enabled && !window.confirm('הסנכרון יכתוב לאנשי הקשר ב-Priority (הייצור). להפעיל? מומלץ להריץ «בדיקה» לחברה קודם.')) return;
@@ -120,6 +122,25 @@ const SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                     onChange={e => set({ priority_missing: e.target.value as PsOptions['priority_missing'] })}>
                     <MenuItem value="terminate">לסמן את העובד כעזב</MenuItem><MenuItem value="unlink">רק לבטל את הקישור</MenuItem><MenuItem value="ignore">לא לעשות דבר</MenuItem>
                 </TextField>
+            </Paper>
+
+            <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, display: 'grid', gap: 1.5 }} data-testid="ps-site">
+                <Typography variant="subtitle1" fontWeight={700}>אתר הלקוחות — איש קשר וסיסמה</Typography>
+                <Typography variant="body2" color="text.secondary">לאנשי קשר חדשים ולעובדים שאושרו (מ-Microsoft 365 / AD) בלבד — אנשי קשר קיימים לא משתנים.</Typography>
+                <Toggle disabled={d} label="לסמן «איש קשר לאתר שירות»" checked={o.site.contact_flag} onChange={v => setSite({ contact_flag: v })} />
+                <Toggle disabled={d} label="ליצור «סיסמה לאתר» כשאין" hint="הסיסמה נשמרת מוצפנת; רואים אותה רק בעלי ההרשאה «סיסמאות לאתר של העובדים»" checked={o.site.password_auto} onChange={v => setSite({ password_auto: v })} />
+                <Typography variant="body2" fontWeight={600}>כללי הסיסמה (גם ליצירה ידנית בדף «עובדים»)</Typography>
+                <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(5, 1fr)' } }}>
+                    {([['length', 'אורך (עד 16)'], ['upper', 'אותיות גדולות לפחות'], ['lower', 'אותיות קטנות לפחות'], ['digits', 'ספרות לפחות'], ['symbols', 'סימנים לפחות']] as const).map(([k, label]) => (
+                        <TextField key={k} disabled={d} size="small" type="number" label={label} value={o.site.password[k]}
+                            onChange={e => setPol({ [k]: Number(e.target.value) })} inputProps={{ min: 0, max: 16 }} />
+                    ))}
+                </Box>
+                <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <TextField disabled={d} size="small" label="אילו סימנים" value={o.site.password.symbol_set} onChange={e => setPol({ symbol_set: e.target.value })}
+                        inputProps={{ dir: 'ltr' }} sx={{ width: 200 }} />
+                    <Toggle disabled={d} label="בלי תווים דומים (O/0, I/l/1)" checked={o.site.password.no_ambiguous} onChange={v => setPol({ no_ambiguous: v })} />
+                </Box>
             </Paper>
 
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, display: 'grid', gap: 1.5 }}>

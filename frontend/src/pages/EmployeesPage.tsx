@@ -16,10 +16,9 @@ import {
     Add as AddIcon, CheckBoxOutlined as YesIcon, DeleteOutline as DeleteIcon, Download as DownloadIcon,
     EditOutlined as EditIcon, Close as ClearIcon, PersonOff as LeftIcon, PersonOutline as ActiveIcon,
     Search as SearchIcon, TableChart as TemplateIcon, Tune as FieldsIcon, UploadFile as ImportIcon,
-    Key as KeyIcon, ContentCopy as CopyIcon, Autorenew as AgainIcon, ViewColumn as ViewIcon, Star as StarIcon,
+    ViewColumn as ViewIcon, Star as StarIcon, SupportAgent as ServiceMainIcon,
 } from '@mui/icons-material';
-import { Popover } from '@mui/material';
-import { generatePassword } from '../components/Users/passwordGen';
+import { SitePasswordCell } from '../components/Employees/SitePasswordCell';
 import { EmployeeViewDialog } from '../components/Employees/EmployeeViewDialog';
 import type { EmpView } from '../components/Employees/employeeFields';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
@@ -60,11 +59,22 @@ const ValueCell: React.FC<{ field: EmpField; value: unknown }> = ({ field, value
     return <span title={text}>{text}</span>;
 };
 
+const SERVICE_MAIN = 'EPIL_SITESERVMAIN';
+const ServiceMainCell: React.FC<{ on: boolean; onToggle: () => void }> = ({ on, onToggle }) => (
+    <Tooltip title={on ? 'איש קשר ראשי לשירות — לחצו להסרה (מתעדכן ב-Priority)' : 'סימון כאיש קשר ראשי לשירות (מתעדכן ב-Priority)'}>
+        <IconButton size="small" color={on ? 'primary' : 'default'} onClick={ev => { ev.stopPropagation(); onToggle(); }}
+            aria-label="איש קשר ראשי לשירות" data-testid="emp-service-main" sx={{ opacity: on ? 1 : 0.35 }}>
+            <ServiceMainIcon fontSize="small" /></IconButton>
+    </Tooltip>
+);
+
 export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: EmployeesPageProps) => {
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
     const params = useParams();
     const canEdit = checkPermission(user, 'portfolio.employees', 'write');
+    const canSeePw = checkPermission(user, 'portfolio.employee_passwords', 'read');      // «סיסמה לאתר» (every view is audited)
+    const canPw = checkPermission(user, 'portfolio.employee_passwords', 'write');
     const syncModuleOn = useSettings().isModuleEnabled('priority_sync');   // «ניהול» → «מודולים»: the sync bar only while it is on
 
     // /companies/:id/employees renders the page without a company: load it (the route used to load forever)
@@ -86,7 +96,6 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const [exportAnchor, setExportAnchor] = useState<HTMLElement | null>(null);
     const [syncKey, setSyncKey] = useState(0);
 
-    const [pw, setPw] = useState<{ anchor: HTMLElement; value: string; name: string } | null>(null);
     // what Microsoft 365 / AD brought and is not approved yet: it waits on its own tab, not here (owner 2026-10-13)
     const [waiting, setWaiting] = useState<{ m365: number; ad: number; uses_priority: boolean } | null>(null);
     const load = useCallback(async () => {
@@ -196,6 +205,19 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
         }
     };
 
+    const patchEmployee = (id: string, patch: Partial<Employee>) => setEmployees(prev => prev.map(x => (x.id === id ? { ...x, ...patch } : x)));
+    // «איש קשר ראשי לשירות»: written to Priority at once (backend routers/employee_site.py)
+    const toggleServiceMain = async (e: Employee, f: EmpField) => {
+        const on = !fieldValue(e, f);
+        try {
+            await api.setServiceMain(company!.id, e.id, on);
+            patchEmployee(e.id, f.builtin ? { [f.key]: on } as Partial<Employee> : { extra_data: { ...(e.extra_data || {}), [f.key]: on } });
+            enqueueSnackbar(on ? `«${e.full_name}» סומן כאיש קשר ראשי לשירות ועודכן ב-Priority` : 'הסימון הוסר ועודכן ב-Priority', { variant: 'success' });
+        } catch (err) {
+            enqueueSnackbar(apiErrorText(err, 'העדכון ב-Priority נכשל'), { variant: 'error' });
+        }
+    };
+
     const columns: GridColDef[] = useMemo(() => [
         ...colFields.map((f): GridColDef => ({
             field: `f_${f.key}`,
@@ -206,8 +228,15 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                 const v = fieldValue(row, f);
                 return f.type === 'number' || f.type === 'checkbox' ? v : formatValue(f, v);
             },
-            renderCell: (p: GridRenderCellParams) => <ValueCell field={f} value={fieldValue(p.row as Employee, f)} />,
+            renderCell: (p: GridRenderCellParams) => (f.priority === SERVICE_MAIN && canEdit && syncModuleOn && (p.row as Employee).priority_linked
+                ? <ServiceMainCell on={!!fieldValue(p.row as Employee, f)} onToggle={() => toggleServiceMain(p.row as Employee, f)} />
+                : <ValueCell field={f} value={fieldValue(p.row as Employee, f)} />),
         })),
+        ...(canSeePw ? [{
+            field: 'site_password', headerName: 'סיסמה לאתר', width: 200, sortable: false, filterable: false,
+            renderCell: (p: GridRenderCellParams) => <SitePasswordCell companyId={company!.id} employee={p.row as Employee} canWrite={canPw}
+                onChanged={patch => patchEmployee((p.row as Employee).id, patch)} />,
+        } as GridColDef] : []),
         {
             // where the employee came from, and whether it is in Priority / waits for the M365 approval
             field: 'origin', headerName: 'מקור', width: 170, sortable: true,
@@ -238,18 +267,16 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             },
         },
         {
-            field: 'actions', headerName: '', width: canEdit ? 128 : 52, sortable: false, filterable: false, disableColumnMenu: true,
+            field: 'actions', headerName: '', width: canEdit ? 92 : 20, sortable: false, filterable: false, disableColumnMenu: true,
             renderCell: (p: GridRenderCellParams) => (
                 <Box>
-                    <Tooltip title="יצירת סיסמה"><IconButton size="small" aria-label="יצירת סיסמה" data-testid="emp-password"
-                        onClick={e => setPw({ anchor: e.currentTarget, value: generatePassword(14), name: (p.row as Employee).full_name })}><KeyIcon fontSize="small" /></IconButton></Tooltip>
                     {canEdit && <Tooltip title="עריכה"><IconButton size="small" onClick={() => setEditing(p.row as Employee)} aria-label="עריכה"><EditIcon fontSize="small" /></IconButton></Tooltip>}
                     {canEdit && !(p.row as Employee).delete_due_at && <Tooltip title="מחיקה"><IconButton size="small" color="error" onClick={() => remove(p.row as Employee)} aria-label="מחיקה"><DeleteIcon fontSize="small" /></IconButton></Tooltip>}
                 </Box>
             ),
         } as GridColDef,
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    ], [colFields, canEdit, company]);
+    ], [colFields, canEdit, canSeePw, canPw, syncModuleOn, company]);
 
     if (!company || !settings) {
         return <Box display="flex" justifyContent="center" mt={6}>{loading || !company ? <CircularProgress /> : null}</Box>;
@@ -363,17 +390,6 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                         await saveViews(views.filter(x => x.id !== id), settings.default_view === id ? '' : (settings.default_view || ''));
                         pickView(''); setViewDlg(null);
                     } : undefined} />
-                <Popover open={!!pw} anchorEl={pw?.anchor} onClose={() => setPw(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}>
-                    {pw && <Box sx={{ p: 1.5, minWidth: 260 }} data-testid="emp-password-box">
-                        <Typography variant="caption" color="text.secondary">סיסמה חדשה{pw.name ? ` — ${pw.name}` : ''}</Typography>
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.5 }}>
-                            <Typography dir="ltr" sx={{ fontFamily: 'monospace', fontSize: 17, flex: 1, userSelect: 'all' }} data-testid="emp-password-value">{pw.value}</Typography>
-                            <Tooltip title="העתקה"><IconButton size="small" onClick={() => navigator.clipboard?.writeText(pw.value).then(() => enqueueSnackbar('הועתק', { variant: 'success' }), () => undefined)}><CopyIcon fontSize="small" /></IconButton></Tooltip>
-                            <Tooltip title="סיסמה אחרת"><IconButton size="small" onClick={() => setPw({ ...pw, value: generatePassword(14) })}><AgainIcon fontSize="small" /></IconButton></Tooltip>
-                        </Box>
-                        <Typography variant="caption" color="text.secondary" component="div">14 תווים: אותיות גדולות וקטנות, ספרות וסימנים. לא נשמרת בפורטל.</Typography>
-                    </Box>}
-                </Popover>
                 <EmployeeFormDialog open={editing !== undefined} companyId={company.id} settings={settings} employee={editing ?? null}
                     onClose={() => setEditing(undefined)} onSaved={() => { setEditing(undefined); load(); }} />
                 <EmployeeFieldsDialog open={fieldsOpen} companyId={company.id} settings={settings} employees={employees}

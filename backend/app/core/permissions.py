@@ -29,6 +29,8 @@ CATALOG: List[Dict[str, Any]] = [
         "permissions": [
             {"key": "portfolio.home", "label": "דף הבית של החברה", "description": "כרטיס החברה ונתוני התיק"},
             {"key": "portfolio.employees", "label": "עובדים", "module": "employees"},
+            {"key": "portfolio.employee_passwords", "label": "סיסמאות לאתר של העובדים", "module": "employees",
+             "description": "צפייה: הצגת «סיסמה לאתר» של עובד (כל הצגה נרשמת ביומן); עריכה: יצירת סיסמה חדשה ושליחתה ל-Priority"},
             {"key": "portfolio.kb", "label": "מאגר מידע", "module": "kb", "description": "מאמרים, תיקיות, קבצים מצורפים, ייבוא וייצוא"},
             {"key": "portfolio.procedures", "label": "נהלי החברה", "module": "kb", "levels": ["none", "write"],
              "description": "קביעת הנהלים של החברה (עד 2 מאמרים בראש מאגר המידע) ועריכה ומחיקה שלהם. כולם רואים אותם; בלי ההרשאה — קריאה בלבד"},
@@ -290,6 +292,7 @@ _LEGACY_SOURCES = {
     "companies": "management",
     "portfolio.home": "portfolio.home",
     "portfolio.employees": "portfolio.employees",
+    "portfolio.employee_passwords": None,   # 2026-10-13: only groups that are given it (Creator always)
     "portfolio.kb": "portfolio.kb",
     "portfolio.procedures": None,   # 2026-10-09: only groups that are given it (Creator always)
     "portfolio.notes": "portfolio",

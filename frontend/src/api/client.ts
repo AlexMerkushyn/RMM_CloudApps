@@ -401,6 +401,10 @@ export interface Employee {
     source?: string | null;
     /** from Microsoft 365, waiting for the approval before Priority */
     m365_pending?: { new?: boolean; fields?: string[]; status?: boolean; at?: string } | null;
+    /** «סיסמה לאתר» is kept (the value only through getSitePassword, portfolio.employee_passwords) */
+    has_site_password?: boolean;
+    /** a new password not yet sent to Priority */
+    site_password_dirty?: boolean;
 }
 
 export interface KnowledgeFolder {
@@ -655,6 +659,15 @@ export const api = {
         client.put<EmpSettings>(`/companies/${companyId}/employees/views`, { views, default_view }).then(r => r.data),
     saveEmployeeSettings: (companyId: string, settings: EmpSettings) =>
         client.put<{ settings: EmpSettings; purged_employees: number }>(`/companies/${companyId}/employees/settings`, settings).then(r => r.data),
+    // «סיסמה לאתר» / «איש קשר ראשי לשירות» (backend routers/employee_site.py)
+    getSitePassword: (companyId: string, id: string) =>
+        client.get<{ password: string | null; dirty: boolean }>(`/companies/${companyId}/employees/${id}/password`).then(r => r.data),
+    newSitePassword: (companyId: string, id: string, push = false) =>
+        client.post<{ password: string; dirty: boolean }>(`/companies/${companyId}/employees/${id}/password`, { push }).then(r => r.data),
+    pushSitePassword: (companyId: string, id: string) =>
+        client.post<{ dirty: boolean }>(`/companies/${companyId}/employees/${id}/password/push`).then(r => r.data),
+    setServiceMain: (companyId: string, id: string, value: boolean) =>
+        client.post<{ value: boolean }>(`/companies/${companyId}/employees/${id}/service-main`, { value }).then(r => r.data),
     bulkEmployeeStatus: (companyId: string, ids: string[], terminatedDate: string | null) =>
         client.post<{ updated: number }>(`/companies/${companyId}/employees/bulk-status`, { ids, terminated_date: terminatedDate }).then(r => r.data),
     previewEmployeeImport: (companyId: string, file: File, sheet?: string | null, headerRow?: number | null) => {

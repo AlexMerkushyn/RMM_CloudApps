@@ -51,14 +51,13 @@ class FakePriority:
         return next(c for c in self.contacts[custname] if c["NAME"] == key["NAME"] and c["FIRM"] == key["FIRM"])
 
     def create(self, custname, fields):
-        assert "EPIL_SITEPASS" not in fields and "FIRM" not in fields
+        assert "FIRM" not in fields
         self.calls.append(("POST", custname, dict(fields)))
         rec = {"FIRM": "F-" + custname, "PHONE": len(self.contacts[custname]) + 100, **fields}
         self.contacts[custname].append(rec)
         return dict(rec) if self.answer_created else None
 
     def update(self, custname, key, fields):
-        assert "EPIL_SITEPASS" not in fields
         self.calls.append(("PATCH", custname, dict(key), dict(fields)))
         self._find(custname, key).update(fields)
 
@@ -138,7 +137,8 @@ def ctx(app_client):
 def test_columns_and_settings():
     o = normalize({})
     assert o["enabled"] is False and o["interval_hours"] == 48 and o["delete"]["delay_days"] == 7 and o["delete"]["mode"] == "delete"
-    assert "EPIL_SITEPASS" not in COLUMNS and "EPIL_SITEPASS" not in select_list() and "INACTIVE" in select_list()
+    # the site password is read with the contacts (kept encrypted on the employee) but is not a column
+    assert "EPIL_SITEPASS" not in COLUMNS and "EPIL_SITEPASS" in select_list() and "INACTIVE" in select_list()
     assert len(COLUMNS) == 47                                    # 49 in $metadata − the portal password − INACTIVE (the status)
     # columns Priority computes are never written, whatever the setting says
     o = normalize({"fields": {"STATDES": {"direction": "both"}, "FIRSTNAME": {"label": "  שם  ", "direction": "off"}}, "interval_hours": 0})
@@ -214,7 +214,14 @@ def test_two_way_sync(ctx):
     assert avi.priority_key == {"custname": "P1", "NAME": "אבי כהן", "FIRM": "F1"}
     assert avi.extra_data[by_col["DEPARTMENT"]["key"]] == "IT" and avi.extra_data[by_col["MAILAPP"]["key"]] is True
     assert avi.extra_data[by_col["STATDES"]["key"]] == "פעיל"
-    assert "secret" not in str(avi.extra_data) and "secret" not in str(avi.priority_fields)
+    assert "secret" not in str(avi.extra_data) and "secret" not in str(avi.priority_fields) and "secret" not in str(r["rows"])
+    from app.services import site_password as sp
+    assert sp.decrypt(avi.site_password_enc) == "secret" and not avi.site_password_dirty      # Priority's password, kept encrypted
+    created = next(c for c in fake.calls if c[0] == "POST")[2]
+    pw = created["EPIL_SITEPASS"]                                               # a new contact: «איש קשר לאתר שירות» and a password
+    assert created["EPIL_SITESERV"] == "Y" and len(pw) == 8 and sp.decrypt(emps["חדש בפורטל"].site_password_enc) == pw
+    assert any(ch.isupper() for ch in pw) and any(ch.islower() for ch in pw) and any(ch.isdigit() for ch in pw)
+    assert any(ch in "!@#$%*-_+" for ch in pw) and pw not in str(r["rows"])
     patch = next(c for c in fake.calls if c[0] == "PATCH")
     assert patch[3] == {"POSITIONDES": "מנהל"}                                  # the portal had a value Priority did not
     new = next(c for c in fake.contacts["P1"] if c["NAME"] == "חדש בפורטל")
@@ -279,6 +286,79 @@ def test_two_way_sync(ctx):
     fake2.contacts = {}
     r = _run(client, cid, fake2, opts)
     assert r["status"] == "error" and "לא נמצא" in r["error"]
+
+
+def test_site_password_and_service_main(ctx, monkeypatch):
+    """«סיסמה לאתר»: a separate permission, every reveal audited, a new one waits for «סנכרון עם Priority»;
+    «איש קשר ראשי לשירות» goes to Priority at once (owner 2026-10-13)."""
+    import uuid as _uuid
+    from app.routers import employee_site as site_mod
+    from app.services import site_password as sp
+    client, cid, h = ctx
+    fake = FakePriority()
+    fake.contacts["P1"] = [{"NAME": "סיסמה בדיקה", "FIRM": "F1", "PHONE": 9, "EMAIL": "pw@x.co.il", "INACTIVE": None}]
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            e = Employee(company_id=_uuid.UUID(cid), full_name="סיסמה בדיקה", email="pw@x.co.il", extra_data={},
+                         priority_key={"custname": "P1", "NAME": "סיסמה בדיקה", "FIRM": "F1"})
+            db.add(e)
+            await db.commit()
+            return str(e.id)
+    eid = client.portal.call(add)
+
+    async def factory(_db):
+        return fake
+    import app.services.priority_sync.port as pm
+    monkeypatch.setattr(pm, "port_for", factory)
+    base = f"/api/companies/{cid}/employees/{eid}"
+    assert client.get(base + "/password", headers=h["emp"]).status_code == 403          # employees:write is not enough
+    assert client.post(base + "/password", headers=h["emp"], json={}).status_code == 403
+    lst = client.get(f"/api/companies/{cid}/employees/?scope=all", headers=h["emp"]).json()
+    me = next(x for x in lst if x["id"] == eid)
+    assert me["has_site_password"] is False and "password" not in str(me).lower().replace("has_site_password", "").replace("site_password_dirty", "")
+
+    r = client.post(base + "/password", headers=h["creator"], json={})
+    assert r.status_code == 200 and r.json()["dirty"] is True and len(r.json()["password"]) == 8
+    pw = r.json()["password"]
+    assert not [c for c in fake.calls if c[0] == "PATCH"]                                 # not sent until a person asks
+    assert client.get(base + "/password", headers=h["creator"]).json() == {"password": pw, "dirty": True}
+    r = client.post(base + "/password/push", headers=h["creator"])
+    assert r.status_code == 200 and r.json() == {"dirty": False}
+    assert fake.calls[-1] == ("PATCH", "P1", {"NAME": "סיסמה בדיקה", "FIRM": "F1"}, {"EPIL_SITEPASS": pw})
+
+    async def audits():
+        async with AsyncSessionLocal() as db:
+            return [a for (a,) in await db.execute(text("SELECT action FROM audit_logs WHERE target_id = :t"), {"t": eid})]
+    acts = client.portal.call(audits)
+    assert {"EMPLOYEE_SITE_PASSWORD_NEW", "EMPLOYEE_SITE_PASSWORD_VIEW", "EMPLOYEE_SITE_PASSWORD_PUSH"} <= set(acts)
+
+    # a sync while the portal has no unsent change brings Priority's password
+    fake.contacts["P1"][0]["EPIL_SITEPASS"] = "FromPri-1"
+    async def employee():
+        async with AsyncSessionLocal() as db:
+            return await db.get(Employee, _uuid.UUID(eid))
+    _run(client, cid, fake, normalize({"enabled": True}))
+    assert sp.decrypt(client.portal.call(employee).site_password_enc) == "FromPri-1"
+
+    # «איש קשר ראשי לשירות»
+    r = client.post(base + "/service-main", headers=h["emp"], json={"value": True})
+    assert r.status_code == 200, r.text
+    assert fake.calls[-1][3] == {"EPIL_SITESERVMAIN": "Y"} and fake.contacts["P1"][0]["EPIL_SITESERVMAIN"] == "Y"
+    e = client.portal.call(employee)
+    assert e.priority_fields["_sync"]["EPIL_SITESERVMAIN"] == "Y"
+    assert site_mod.router is not None
+
+
+def test_site_password_policy():
+    from app.services import site_password as sp
+    pol = sp.normalize_policy({"length": 12, "upper": 2, "lower": 2, "digits": 3, "symbols": 2, "symbol_set": "!#"})
+    for _ in range(50):
+        pw = sp.generate(pol)
+        assert len(pw) == 12 and sum(c.isupper() for c in pw) >= 2 and sum(c.isdigit() for c in pw) >= 3
+        assert sum(c in "!#" for c in pw) >= 2 and not set(pw) & set("O0Il1")
+    assert len(sp.generate(sp.normalize_policy({"length": 40}))) == 16                     # Priority keeps 16 characters
+    assert sp.decrypt(sp.encrypt("abc")) == "abc" and sp.decrypt(None) is None
 
 
 def test_delete_waits_and_can_be_cancelled(ctx, monkeypatch):

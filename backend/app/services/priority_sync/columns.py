@@ -5,8 +5,11 @@ Each column: Hebrew label (the default name of the employee field — renamed pe
 settings), field type on the portal, Priority max length, whether the portal may write it, and the built-in employee
 field it maps to (others become own fields with `priority` = the column).
 
-Never synced: EPIL_SITEPASS (the customer's portal password — read from Priority only by the WhatsApp bot when sending)
-and INACTIVE (it is the employee's status: «עזב» ↔ INACTIVE='Y'). FIRM and PHONE are the contact's identity (read only).
+The customer-site password EPIL_SITEPASS («סיסמה לאתר») is NOT a column: since 2026-10-13 (owner) it is read with the
+contacts and kept on the employee encrypted (services/site_password.py), shown only with portfolio.employee_passwords and
+written to Priority only by a person (the «סנכרון עם Priority» button) or for a new / approved contact without one —
+never in plan rows, snapshots, logs or exports. INACTIVE is the employee's status («עזב» ↔ INACTIVE='Y').
+FIRM and PHONE are the contact's identity (read only).
 """
 
 # column: (label, type, max length, writable, built-in employee field)
@@ -53,13 +56,16 @@ COLUMNS = {
     "CONSINGEEFLAG": ("נמען משלוח (CONSINGEEFLAG)", "checkbox", 1, True, None),
     "NOTIFYFLAG": ("התראות (NOTIFYFLAG)", "checkbox", 1, True, None),
     "GWREGISTERED": ("רשום ל-Gateway", "checkbox", 1, False, None),
-    "EPIL_SITESERV": ("גישה לאתר הלקוחות", "checkbox", 1, True, None),
-    "EPIL_SITESERVMAIN": ("משתמש ראשי באתר הלקוחות", "checkbox", 1, True, None),
+    "EPIL_SITESERV": ("איש קשר לאתר שירות", "checkbox", 1, True, None),
+    "EPIL_SITESERVMAIN": ("איש קשר ראשי לשירות", "checkbox", 1, True, None),
     "EXTFILENAME": ("קובץ מצורף ב-Priority", "text", 66, False, None),
     "FIRM": ("מזהה הלקוח (FIRM)", "text", 48, False, None),
     "PHONE": ("מזהה איש הקשר ב-Priority", "number", None, False, None),
 }
-NEVER = ("EPIL_SITEPASS", "INACTIVE")
+PASSWORD = "EPIL_SITEPASS"        # «סיסמה לאתר» — max 16 characters in Priority
+PASSWORD_MAX = 16
+SITE_CONTACT, SERVICE_MAIN = "EPIL_SITESERV", "EPIL_SITESERVMAIN"
+NEVER = ("INACTIVE",)              # not a column of the field list (the password has its own way, see above)
 STATUS = "INACTIVE"
 # What a column does by default: both ways, only from Priority to the portal, only from the portal, or not at all.
 DIRECTIONS = ("both", "from_priority", "to_priority", "off")
@@ -75,5 +81,5 @@ def default_direction(col: str) -> str:
 
 
 def select_list() -> str:
-    """The $select of a read: every column except the portal password (Priority returns it otherwise)."""
-    return ",".join(list(COLUMNS) + [STATUS])
+    """The $select of a read: every column, the status and the site password (kept encrypted, never in the rows)."""
+    return ",".join(list(COLUMNS) + [STATUS, PASSWORD])

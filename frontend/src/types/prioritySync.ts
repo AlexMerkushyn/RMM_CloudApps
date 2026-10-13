@@ -10,7 +10,10 @@ export interface PsOptions {
         notify_creators: boolean; extra_recipients: string; notify_done: boolean; require_permission: boolean;
     };
     fields: Record<string, { label: string; direction: PsDirection }>;
+    /** the customer site (backend settings.py «site», site_password.py) */
+    site: { contact_flag: boolean; password_auto: boolean; password: PsPasswordPolicy };
 }
+export interface PsPasswordPolicy { length: number; upper: number; lower: number; digits: number; symbols: number; symbol_set: string; no_ambiguous: boolean }
 export interface PsColumn { column: string; label: string; type: string; max_length: number | null; writable: boolean; builtin: string | null }
 export interface PsSettings { options: PsOptions; columns: PsColumn[]; customer_columns: PsCustomerColumn[]; updated_by: string | null; updated_at: string | null }
 export interface PsCompany {

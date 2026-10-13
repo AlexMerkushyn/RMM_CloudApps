@@ -21,7 +21,7 @@
 
 Колонки взяты из `$metadata` Priority 2026-10-08: у `CUSTPERSONNEL` 49 свойств.
 
-- **Пароль портала.** `EPIL_SITEPASS` не синхронизируется никогда, даже в `$select` его нет. Пароль читает только бот WhatsApp при отправке.
+- **Пароль портала «סיסמה לאתר».** `EPIL_SITEPASS` — не колонка (нет поля, строки плана, снимка). С 2026-10-13 он читается вместе с контактами и хранится у сотрудника зашифрованным; подробно — раздел «Сайт клиентов» ниже. Бот WhatsApp по-прежнему читает его из Priority сам при отправке.
 - **Статус.** `INACTIVE` — это статус сотрудника: «עזב» ↔ `INACTIVE='Y'`.
 - **Поля сотрудника.** Остальные 47 колонок (`columns.COLUMNS`) — поля «עובדים» компании.
   - Пять колонок отображаются на встроенные поля: `NAME` → `full_name`, `EMAIL` → `email`, `CELLPHONE` → `mobile_phone`, `PHONENUM` → `work_phone`, `POSITIONDES` → `position`.
@@ -179,6 +179,28 @@
   - Проверка циклов — та же, что в «חברות».
   - Требует права `companies:write`.
 
+## Сайт клиентов: «סיסמה לאתר», «איש קשר לאתר שירות», «איש קשר ראשי לשירות» (с 2026-10-13)
+
+Решения владельца: пароль хранится в портале и виден по отдельному праву; новые пароли уходят в Priority только по кнопке; флаг и автопароль — только для **новых и одобренных** контактов.
+
+- **Хранение.** `employees.site_password_enc` (Fernet), `site_password_at`, `site_password_dirty` («создан в портале, ещё не в Priority»). Модуль `services/site_password.py`: `normalize_policy`, `generate` (`secrets`, без похожих символов), `encrypt` (не длиннее 16 — предел Priority), `decrypt`.
+- **В `engine.run`:**
+  - пара портал ↔ контакт: если в портале нет неотправленного пароля, а в Priority другой — берём из Priority (`row["password"]="from_priority"`, сам пароль в строку не попадает);
+  - сотрудник одобрен (`approve`) и у него неотправленный пароль — уходит тем же PATCH; одобрен и пароля нет нигде — создаётся (`site.password_auto`); одобренному ставится `EPIL_SITESERV=Y` (`site.contact_flag`), если ещё не стоит;
+  - новый контакт (`port.create`): `EPIL_SITESERV=Y` и пароль (из портала или созданный).
+- **API** (`routers/employee_site.py`, `/api/companies/{id}/employees/{eid}`):
+
+| Путь | Право | Что делает |
+|---|---|---|
+| `GET /password` | `portfolio.employee_passwords` чтение | показать пароль; запись `EMPLOYEE_SITE_PASSWORD_VIEW` в аудите |
+| `POST /password` `{push}` | … запись | новый пароль по правилам, `dirty=true` (`push=true` — сразу отправить) |
+| `POST /password/push` | … запись | PATCH `EPIL_SITEPASS` контакта, `dirty=false` |
+| `POST /service-main` `{value}` | `portfolio.employees` запись | PATCH `EPIL_SITESERVMAIN`, значение поля и снимка `_sync` |
+
+  Отправка требует включённого модуля `priority_sync` и сотрудника, уже связанного с контактом (иначе пароль уйдёт при создании контакта).
+- **Настройки** (`options.site`): `contact_flag`, `password_auto`, `password` {length 8, upper 1, lower 1, digits 1, symbols 1, symbol_set `!@#$%*-_+`, no_ambiguous}. UI — блок «אתר הלקוחות — איש קשר וסיסמה».
+- **Тесты:** `test_priority_sync.py::test_two_way_sync` (пароль из Priority, новый контакт с флагом и паролем, пароля нет в строках), `test_site_password_and_service_main`, `test_site_password_policy`; e2e `employees.e2e.cjs` (колонка, создание, кнопка синхронизации, скрытие).
+
 ## Права (`app/core/permissions.py`, «קבוצות והרשאות»)
 
 | Ключ | Что даёт |
@@ -187,6 +209,7 @@
 | `priority_sync.settings` | Все правила, колонки, удаления, письма |
 | `priority_sync.delete` (только запись) | Удаление сотрудника, у которого есть контакт в Priority |
 | `priority_sync.cancel` (только запись) | Отмена ожидающего удаления |
+| `portfolio.employee_passwords` | Чтение: показать «סיסמה לאתר» (в аудите). Запись: создать и отправить в Priority. У старых групп нет |
 | `priority_sync.customers` | Чтение: клиенты Priority, сопоставление, «בדיקה». Запись: привязка, создание компаний (плюс `companies:write`), синхронизация данных компаний |
 
 Полоса на странице «עובדים» и список ожидающих этой компании видны также с правом `portfolio.employees` (чтение).
