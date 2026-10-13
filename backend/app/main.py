@@ -19,9 +19,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 if settings.SECRET_KEY in ("default_secret", "") or len(settings.SECRET_KEY) < 32:
     raise RuntimeError("SECRET_KEY is not set (or shorter than 32 characters) in backend/.env")
 
+from app.version import VERSION as APP_VERSION  # noqa: E402
+
 app = FastAPI(
     title="Service Desk API",
-    version="2.17.0",   # keep in sync with frontend/package.json and src/version.ts on release
+    version=APP_VERSION,   # app/version.py — bumped on every release (CLAUDE.md «Releases»)
     debug=settings.DEBUG,
     docs_url="/api/docs",
     openapi_url="/api/openapi.json"
@@ -161,7 +163,8 @@ app.include_router(acronis_data.router, prefix="/api")
 app.include_router(network_topology.router, prefix="/api/topology", tags=["topology"])
 app.include_router(infrastructure_diagram.router, prefix="/api/infra-diagrams", tags=["infrastructure-diagrams"])
 
-from app.routers import backup, rbac, audit, system, remote_access
+from app.routers import backup, rbac, audit, system, remote_access, release_mail
+app.include_router(release_mail.router, prefix="/api")
 app.include_router(backup.router, prefix="/api")
 app.include_router(rbac.router, prefix="/api")
 app.include_router(audit.router, prefix="/api")

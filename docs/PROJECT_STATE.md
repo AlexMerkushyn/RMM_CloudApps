@@ -560,6 +560,14 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 
 ⚠ После смены `ENCRYPTION_KEY` нужно заново ввести пароль SMTP модуля и ключи интеграций: старые не расшифруются. Интеграция тогда пропускается с предупреждением в логе.
 
+### 5.8a Письмо о выпуске («דוח גרסה», с 2026-10-13): `services/release_mail.py`, `routers/release_mail.py`, `app/release_notes/*.json`
+- Для каждой версии в репозитории лежит описание на иврите `backend/app/release_notes/<версия>.json`: title, summary, highlights, sections (features / improvements / fixes / security; у пункта title, text, area), admin. Версия портала — `backend/app/version.py`.
+- Celery `release_mail_tick` (каждые 15 минут) сравнивает `VERSION` с `system_settings.release_mail.last_version` и один раз отправляет письмо через системный SMTP (`resolve_any_smtp`). Получатели — из настроек, пусто = активные пользователи Creator. После 5 неудач подряд по той же версии повторы прекращаются, ошибка видна на странице. Миграция `w5y7a9c1e3g5`.
+- Письмо: таблицы и инлайн-стили (Outlook / Gmail), RTL, шапка с версией и датой, итог, карточки «главное», разделы с цветом и модулем пункта, блок для администраторов, кнопка «כניסה לפורטל»; на телефоне карточки идут друг под другом.
+- «ניהול» → «דואר יוצא» → «דוח גרסה» (`ReleaseMailSection.tsx`): включение, получатели, список версий с предпросмотром (iframe без скриптов), «בדיקה אליי» (тест, не отмечает версию отправленной), «לכל הנמענים», журнал. Права: чтение — `system.smtp:read`, изменение и отправка — `system.smtp:write`.
+- На dev автоотправка выключена: письма шлёт только production.
+- Тесты: `tests/test_release_mail.py` (у текущей версии есть описание, описания полные, письмо экранировано и RTL, отправка один раз, права).
+
 ### 5.8 Исходящая почта: `smtp_config.py`, `services/system_mail.py`, таблица `smtp_configs` (переработано 2026-10-01, `docs/ADMIN_MODULE.md`)
 - `company_id=NULL` — **системный SMTP** («ניהול» → «דואר יוצא»). Через него шлёт всё без своей настройки: письма пользователям, код входа по почте, репорты, предупреждения SSL, уведомления о тикетах, модуль доменов при `smtp_source=system`. `resolve_any_smtp` берёт только его (fallback на SMTP доменов убран). Свой SMTP — только у «מעקב דומיינים» (`smtp_source=module`) и Mail2Priority.
 - Поля: `host`, `port`, `security` (starttls/ssl/none), `username` (пусто = relay), `password_enc` (Fernet, не возвращается), `verify_certs`, `sender_email`, `sender_name`, `recipients`; серверные поля nullable.
@@ -1137,7 +1145,7 @@ Header показывает пункты меню по правам и флаг�
 | `auto_cleanup_audit_logs` (180 дней) | 00:00 UTC |
 | `purge_deleted_kms_articles` (30 дней) | 03:00 UTC |
 
-Плюс `check-domains-every-5-hours` → `check_all_domains_periodic`, `crontab(minute=0, hour='*/5')` (быстрая проверка доменов), и `scan-domains-daily` → `scan_all_domains_periodic`, 01:30 UTC (полная проверка всех доменов по очереди). `domain-digest-tick` → `domain_digest_tick` каждые 10 минут: ежедневная сводка «מעקב דומיינים», когда наступил её час (§5.7). Задача `scan_domain` (одна полная проверка) ставится из API через `domain_tasks.queue_scan` — задачи привязаны к `celery_app` (брокер Redis), а не через `shared_task` к приложению по умолчанию.
+Плюс `check-domains-every-5-hours` → `check_all_domains_periodic`, `crontab(minute=0, hour='*/5')` (быстрая проверка доменов), и `scan-domains-daily` → `scan_all_domains_periodic`, 01:30 UTC (полная проверка всех доменов по очереди). `release-mail-tick` → `release_mail_tick` каждые 15 минут: письмо «что нового» один раз на развёрнутую версию (§5.8a). `domain-digest-tick` → `domain_digest_tick` каждые 10 минут: ежедневная сводка «מעקב דומיינים», когда наступил её час (§5.7). Задача `scan_domain` (одна полная проверка) ставится из API через `domain_tasks.queue_scan` — задачи привязаны к `celery_app` (брокер Redis), а не через `shared_task` к приложению по умолчанию.
 
 - Расписание задаётся **только** в `celery_app.py`. Раньше `worker.py` перезаписывал `beat_schedule`, и автобэкап, очистка аудита и корзины KMS не запускались ни разу; исправлено 2026-09-26.
 - Sync-задачи вызывают async-код через `app.tasks.async_runner.run_async`: один event loop на процесс, совместимый с общим asyncpg-пулом. `asyncio.run` в задачах не использовать.

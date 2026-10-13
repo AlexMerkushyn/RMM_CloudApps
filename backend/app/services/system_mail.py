@@ -33,6 +33,7 @@ USAGE = [
     {"key": "mail2priority", "label": "Mail2Priority — מענה אוטומטי", "source": "own"},
     {"key": "firewall_alerts", "label": "פיירוולים — התראות (לא מדווח, רישיון, VPN, קושחה פגיעה, גיבוי)", "source": "system"},
     {"key": "m365_alerts", "label": "Microsoft 365 — התראות (רישיונות, אבטחה, כניסות חשודות)", "source": "system"},
+    {"key": "release_mail", "label": "דוח גרסה — מה חדש בכל גרסה של הפורטל (פעם אחת לכל גרסה)", "source": "system"},
     {"key": "priority_sync", "label": "סנכרון עובדים ↔ Priority — מחיקות ממתינות (לקבוצת Creator)", "source": "system"},
 ]
 

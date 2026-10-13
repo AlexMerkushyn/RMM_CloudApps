@@ -116,6 +116,12 @@ const NAME = `e2eadm ${Date.now().toString(36)}`;
         await page.getByRole('dialog').getByRole('button', { name: 'שמירה' }).click();
         await page.getByTestId('mail-companies').getByText('boss@example.com, it@example.com').waitFor();
         check('company recipients saved', true);
+        // «דוח גרסה»: the release e-mail, one row per version, the preview exactly as sent (nothing is sent here)
+        await page.getByTestId('mail-release').waitFor();
+        await page.getByTestId('mail-release').locator('[data-testid^="release-preview-"]').first().click();
+        const frame = page.frameLocator('[data-testid="release-frame"]');
+        check('release e-mail: preview in Hebrew with sections', await frame.getByText('חדש בגרסה').first().waitFor({ timeout: 8000 }).then(() => true, () => false));
+        await page.getByRole('button', { name: 'סגירה' }).click();
         check('usage lists modules with own SMTP', await page.getByTestId('mail-usage').getByText('SMTP משלו').count() === 1
             && await page.getByTestId('mail-usage').getByText('הגדרה של המודול (מעקב דומיינים)').count() === 1);
         check('user mail templates inline (Creator)', await page.getByTestId('mail-templates').getByText('מיילים למשתמשים').count() === 1);

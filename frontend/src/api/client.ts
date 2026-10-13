@@ -264,6 +264,11 @@ export interface RaCfState {
     account_id?: string; zone_id?: string; host?: string; mode?: string; tunnel_id?: string; app_id?: string; idps?: string[];
     emails?: string[]; domains?: string[]; bypass_ids?: Record<string, string>; dns_replaced?: { type: string; content: string }[];
 }
+export interface ReleaseMailOut {
+    settings: { enabled: boolean; recipients: string }; last_version: string | null; last_at: string | null; current: string; has_notes: boolean;
+    history: { version: string; at: string; to: string[]; ok: boolean; error: string | null; test?: boolean }[];
+    versions: { version: string; date: string | null; title: string | null; counts: Record<string, number> }[]; default_recipients: string[];
+}
 export interface RaStep { key: string; label: string; ok: boolean; message: string }
 export interface RaCheckItem { label: string; ok: boolean; message: string }
 export interface RaConnect { accounts: { id: string; name: string }[]; zones: { id: string; name: string; account_id: string | null }[]; cf: RaCfState }
@@ -1127,6 +1132,10 @@ export const api = {
     raTestJwks: (team_domain: string) => client.post<{ ok: boolean; message: string; details: string[] }>('/remote-access/test/jwks', { team_domain }).then(r => r.data),
     raTestMe: () => client.get<RemoteAccessMe>('/remote-access/test/me').then(r => r.data),
     raTestCloudflared: () => client.get<{ ok: boolean; message: string; details: string[] }>('/remote-access/test/cloudflared').then(r => r.data),
+    releaseMail: () => client.get<ReleaseMailOut>('/system/release-mail').then(r => r.data),
+    saveReleaseMail: (data: { enabled: boolean; recipients: string }) => client.put<ReleaseMailOut>('/system/release-mail', data).then(r => r.data),
+    releaseMailPreview: (version: string) => client.get<string>(`/system/release-mail/preview/${version}`, { responseType: 'text' }).then(r => r.data),
+    sendReleaseMail: (version: string, to?: string[]) => client.post<ReleaseMailOut & { to: string[] }>('/system/release-mail/send', { version, to: to || null }, { timeout: 90000 }).then(r => r.data),
     raLogins: () => client.get<RemoteLogin[]>('/remote-access/logins').then(r => r.data),
     raWizMode: (mode: string) => client.put<{ settings: RemoteAccessSettings }>('/remote-access/wizard/mode', { mode }).then(r => r.data),
     raWizConnect: (token?: string, account_id?: string) => client.post<RaConnect>('/remote-access/wizard/connect', { token: token || null, account_id: account_id || null }).then(r => r.data),

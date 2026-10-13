@@ -17,6 +17,7 @@ import { checkPermission } from '../PermissionGuard';
 import { apiErrorText } from '../../utils/passwords';
 import { MailTemplatesDialog } from '../Users/MailTemplatesDialog';
 import { SmtpServerForm } from './SmtpServerForm';
+import { ReleaseMailSection } from './ReleaseMailSection';
 import { emptyServer, serverFrom, serverValid } from './smtpForm';
 
 const SOURCE: Record<string, { label: string; color: 'primary' | 'secondary' | 'default'; link?: string; linkLabel?: string }> = {
@@ -259,6 +260,8 @@ export const MailSection: React.FC = () => {
                     </Table>
                 )}
             </Section>
+
+            <ReleaseMailSection />
 
             {user?.is_superuser && (
                 <Box sx={{ mb: 2.5 }} data-testid="mail-templates">
