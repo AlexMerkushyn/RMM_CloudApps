@@ -258,6 +258,7 @@ async def wizard_mode(body: ModeIn, db: AsyncSession = Depends(get_db), user: Us
 
 class ConnectIn(BaseModel):
     token: Optional[str] = Field(None, max_length=200)
+    account_id: Optional[str] = Field(None, max_length=64)       # only when the portal cannot find the account itself
 
 
 @router.post("/wizard/connect")
@@ -267,7 +268,7 @@ async def wizard_connect(body: ConnectIn, request: Request, db: AsyncSession = D
     cfg = ra.normalize(row.remote_access)
     token = (body.token or "").strip() or _token(cfg)
     try:
-        res = await cfs.connect(cfs.CF(token))
+        res = await cfs.connect(cfs.CF(token), body.account_id or (cfg["cf"] or {}).get("account_id"))
     except cfs.CFError as e:
         raise HTTPException(status_code=422, detail=f"הטוקן לא עובד: {e}")
     if body.token:

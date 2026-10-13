@@ -69,6 +69,8 @@ export const RemoteAccessWizard: React.FC = () => {
     const [out, setOut] = useState<RemoteAccessOut | null>(null);
     const [step, setStep] = useState(0);
     const [token, setToken] = useState('');
+    const [manualAcc, setManualAcc] = useState('');
+    const [connErr, setConnErr] = useState('');
     const [conn, setConn] = useState<RaConnect | null>(null);
     const [chk, setChk] = useState<RaCheck | null>(null);
     const [acc, setAcc] = useState('');
@@ -192,17 +194,28 @@ export const RemoteAccessWizard: React.FC = () => {
                 { t: <>היכנסו ל-<a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noreferrer">dash.cloudflare.com ← My Profile ← API Tokens</a> (הקישור פותח את הדף ישירות).</> },
                 { t: 'לחצו «Create Token», גללו למטה ל-«Custom token» ולחצו «Get started».', d: 'Token name: למשל CloudApps portal' },
                 { t: 'בחלק Permissions הוסיפו 5 שורות בדיוק כך (כל שורה: שלוש רשימות — סוג, שם, רמה; «+ Add more» לשורה נוספת):', d: <Table size="small" dir="ltr" sx={{ mt: 1, maxWidth: 560 }}><TableBody>{PERMS.map(p => <TableRow key={p[1]}><TableCell dir="ltr">{p[0]}</TableCell><TableCell dir="ltr">{p[1]}</TableCell><TableCell dir="ltr"><b>{p[2]}</b></TableCell></TableRow>)}</TableBody></Table> },
-                { t: 'Account Resources: Include ← החשבון שלכם. Zone Resources: Include ← Specific zone ← הדומיין של הפורטל.' },
+                { t: 'Account Resources: Include ← החשבון שלכם. Zone Resources: Include ← Specific zone ← הדומיין של הפורטל.', d: 'רשות, אבל עוזר לפורטל למצוא את החשבון לבד: שורה נוספת Account · Account Settings · Read.' },
                 { t: 'למטה «Continue to summary» ← «Create Token». העתיקו את הטוקן (הוא מוצג פעם אחת) והדביקו כאן:' },
             ]} />
             <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', mb: 1 }}>
                 <TextField size="small" sx={{ flex: 1, minWidth: 260 }} label={s.has_cf_token ? 'טוקן שמור — להחלפה הדביקו חדש' : 'API Token'} value={token} onChange={e => setToken(e.target.value)}
                     inputProps={{ dir: 'ltr', 'data-testid': 'ra-token' }} type="password" autoComplete="off" />
                 <Busy label={s.has_cf_token && !token ? 'בדיקה שוב' : 'בדיקה ושמירה'} testid="ra-connect" disabled={!token && !s.has_cf_token} run={async () => {
-                    try { const c = await api.raWizConnect(token || undefined); setConn(c); setToken(''); if (c.accounts.length === 1) setAcc(c.accounts[0].id); await load(); enqueueSnackbar('הטוקן עובד', { variant: 'success' }); }
-                    catch (e) { err(e, 'הטוקן לא עובד'); }
+                    try {
+                        const c = await api.raWizConnect(token || undefined, manualAcc || undefined);
+                        setConn(c); setToken(''); setConnErr(''); if (c.accounts.length === 1) setAcc(c.accounts[0].id); await load();
+                        enqueueSnackbar('הטוקן עובד', { variant: 'success' });
+                    } catch (e) { setConnErr(apiErrorText(e, 'הטוקן לא עובד')); }
                 }} />
             </Box>
+            {connErr && <Alert severity="error" sx={{ mb: 1 }} data-testid="ra-connect-error">{connErr}</Alert>}
+            {(connErr || manualAcc) && (
+                <Box sx={{ mb: 1.5 }}>
+                    <TextField size="small" label="Account ID (רק אם הפורטל לא מוצא את החשבון)" value={manualAcc} onChange={e => setManualAcc(e.target.value.trim())}
+                        inputProps={{ dir: 'ltr', 'data-testid': 'ra-account-id' }} sx={{ minWidth: 360 }}
+                        helperText="32 תווים. איפה: dash.cloudflare.com ← בוחרים את החשבון — הוא מופיע בכתובת (dash.cloudflare.com/<Account ID>) וגם בדף של כל דומיין, בעמודה הימנית למטה «Account ID». אחרי שמזינים — שוב «בדיקה ושמירה» (עם הטוקן)." />
+                </Box>
+            )}
             {conn && <>
                 {conn.accounts.length > 1 && <TextField select size="small" label="חשבון Cloudflare" value={acc} onChange={e => setAcc(e.target.value)} sx={{ minWidth: 280, mb: 1.5 }}>
                     {conn.accounts.map(a => <MenuItem key={a.id} value={a.id}>{a.name}</MenuItem>)}</TextField>}

@@ -72,14 +72,43 @@ class CF:
 
 # ---------- connect ----------
 
-async def connect(cf: CF) -> dict:
-    """The accounts and active zones the token sees (the wizard offers them as lists — nothing to type)."""
-    accounts = await cf.call("GET", "/accounts", params={"per_page": 50})
-    zones = await cf.call("GET", "/zones", params={"per_page": 100, "status": "active"})
-    if not accounts:
-        raise CFError("הטוקן לא רואה אף חשבון Cloudflare")
-    return {"accounts": [{"id": a["id"], "name": a.get("name")} for a in accounts],
-            "zones": [{"id": z["id"], "name": z["name"], "account_id": (z.get("account") or {}).get("id")} for z in zones or []]}
+ACCOUNT_ID = __import__("re").compile(r"^[0-9a-f]{32}$")
+
+
+async def connect(cf: CF, account_id: Optional[str] = None) -> dict:
+    """The accounts and active zones the token sees (the wizard offers them as lists — nothing to type).
+
+    /accounts is often EMPTY for a token without «Account Settings: Read» (seen on production 2026-10-13) although the
+    token works — so the accounts also come from the zones it sees (every zone names its account), and as the last
+    resort the person types the Account ID (it is checked right away against the tunnel API)."""
+    async def safe(path, params=None):
+        try:
+            return await cf.call("GET", path, params=params) or []
+        except CFError:
+            return None
+    verify = await safe("/user/tokens/verify")
+    accounts = await safe("/accounts", {"per_page": 50}) or []
+    zones = await safe("/zones", {"per_page": 100, "status": "active"}) or []
+    found = {a["id"]: {"id": a["id"], "name": a.get("name")} for a in accounts if a.get("id")}
+    for z in zones:
+        acc = z.get("account") or {}
+        if acc.get("id") and acc["id"] not in found:
+            found[acc["id"]] = {"id": acc["id"], "name": acc.get("name") or acc["id"]}
+    manual = (account_id or "").strip().lower()
+    if manual:
+        if not ACCOUNT_ID.match(manual):
+            raise CFError("Account ID הוא 32 תווים (0-9, a-f) — מופיע בכתובת dash.cloudflare.com/<Account ID> או בדף הדומיין, בעמודה הימנית")
+        if await safe(f"/accounts/{manual}/cfd_tunnel", {"per_page": 1}) is None:
+            raise CFError("החשבון לא נגיש לטוקן — בדקו את ה-Account ID ושב-Account Resources של הטוקן נבחר החשבון הזה")
+        found.setdefault(manual, {"id": manual, "name": manual})
+    if not found:
+        state = "הטוקן תקין" if isinstance(verify, dict) and verify.get("status") == "active" else \
+            "הטוקן לא אומת (אולי זה טוקן של חשבון — זה בסדר)" if verify is None else "הטוקן לא פעיל"
+        raise CFError(f"{state}, אבל לא נמצא חשבון: הטוקן לא רואה אף דומיין ואף חשבון. "
+                      "הוסיפו לטוקן Zone Resources ← Include ← Specific zone ← הדומיין של הפורטל (עם Zone · Zone · Read), "
+                      "או הזינו כאן את ה-Account ID")
+    return {"accounts": list(found.values()),
+            "zones": [{"id": z["id"], "name": z["name"], "account_id": (z.get("account") or {}).get("id")} for z in zones]}
 
 
 async def permissions(cf: CF, account_id: str, zone_id: Optional[str]) -> list[dict]:

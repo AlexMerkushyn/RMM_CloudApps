@@ -234,6 +234,7 @@ class FakeCF:
         self.dns = [{"id": "d0", "type": "A", "name": "portal.example.com", "content": "203.0.113.10", "proxied": False}]
         self.config = None
         self.n = 0
+        self.no_accounts = self.no_zones = False
 
     def _id(self):
         self.n += 1
@@ -247,10 +248,14 @@ class FakeCF:
         ok = lambda r: httpx.Response(200, json={"success": True, "result": r})  # noqa: E731
         if req.headers.get("authorization") != "Bearer good-token":
             return httpx.Response(403, json={"success": False, "errors": [{"code": 9109, "message": "Invalid access token"}]})
+        if p == "/user/tokens/verify":
+            return ok({"status": "active"})
         if p == "/accounts":
-            return ok([{"id": "A", "name": "CloudApps"}])
+            return ok([] if self.no_accounts else [{"id": "A", "name": "CloudApps"}])
         if p == "/zones":
-            return ok([{"id": "Z", "name": "example.com", "account": {"id": "A"}}])
+            return ok([] if self.no_zones else [{"id": "Z", "name": "example.com", "account": {"id": "A", "name": "CloudApps"}}])
+        if p == "/accounts/0123456789abcdef0123456789abcdef/cfd_tunnel":
+            return ok([])
         if p == "/accounts/A/access/organizations":
             return ok({"auth_domain": TEAM})
         if p == "/accounts/A/access/identity_providers":
@@ -333,6 +338,18 @@ def test_setup_wizard_end_to_end(ctx, monkeypatch):
         assert client.put("/api/remote-access/wizard/mode", headers=bearer(tokens["s"]), json={"mode": "hybrid"}).status_code == 403
         assert client.put("/api/remote-access/wizard/mode", headers=c, json={"mode": "cloudflare_only"}).status_code == 200
         assert client.post("/api/remote-access/wizard/connect", headers=c, json={"token": "bad-token"}).status_code == 422
+        # /accounts empty (a token without «Account Settings: Read» — production 2026-10-13): the account comes from the zones
+        fake.no_accounts = True
+        r = client.post("/api/remote-access/wizard/connect", headers=c, json={"token": "good-token"})
+        assert r.status_code == 200 and r.json()["accounts"] == [{"id": "A", "name": "CloudApps"}], r.text
+        # no zones either: a clear message, then the Account ID typed by hand
+        fake.no_zones = True
+        r = client.post("/api/remote-access/wizard/connect", headers=c, json={"token": "good-token"})
+        assert r.status_code == 422 and "Account ID" in r.json()["detail"] and "הטוקן תקין" in r.json()["detail"]
+        assert client.post("/api/remote-access/wizard/connect", headers=c, json={"token": "good-token", "account_id": "nope"}).status_code == 422
+        r = client.post("/api/remote-access/wizard/connect", headers=c, json={"token": "good-token", "account_id": "0123456789abcdef0123456789abcdef"})
+        assert r.status_code == 200 and r.json()["accounts"][0]["id"] == "0123456789abcdef0123456789abcdef"
+        fake.no_accounts = fake.no_zones = False
         r = client.post("/api/remote-access/wizard/connect", headers=c, json={"token": "good-token"})
         assert r.status_code == 200 and r.json()["zones"][0]["name"] == "example.com"
         s = client.get("/api/remote-access/settings", headers=c).json()["settings"]

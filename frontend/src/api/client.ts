@@ -1129,7 +1129,7 @@ export const api = {
     raTestCloudflared: () => client.get<{ ok: boolean; message: string; details: string[] }>('/remote-access/test/cloudflared').then(r => r.data),
     raLogins: () => client.get<RemoteLogin[]>('/remote-access/logins').then(r => r.data),
     raWizMode: (mode: string) => client.put<{ settings: RemoteAccessSettings }>('/remote-access/wizard/mode', { mode }).then(r => r.data),
-    raWizConnect: (token?: string) => client.post<RaConnect>('/remote-access/wizard/connect', { token: token || null }).then(r => r.data),
+    raWizConnect: (token?: string, account_id?: string) => client.post<RaConnect>('/remote-access/wizard/connect', { token: token || null, account_id: account_id || null }).then(r => r.data),
     raWizForgetToken: () => client.delete('/remote-access/wizard/token').then(r => r.data),
     raWizCheck: (data: { account_id: string; zone_id?: string; host?: string }) => client.post<RaCheck>('/remote-access/wizard/check', data).then(r => r.data),
     raWizApply: (data: { account_id: string; zone_id: string; host: string; idps: string[]; emails: string[]; domains: string[]; replace_dns: boolean }) =>
