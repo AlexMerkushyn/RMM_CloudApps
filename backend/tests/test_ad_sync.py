@@ -231,3 +231,87 @@ def test_disconnect_and_uninstall_script(ctx):
     assert client.post("/api/integrations/ad/sync", headers={"Authorization": f"Bearer {token}"}, json={"users": []}).status_code == 401
     emps, _s = _emps(client, cid)
     assert emps                                                                 # the employees stay
+
+
+def test_one_person_one_row_and_the_core_list(ctx):
+    """Owner 2026-10-13: AD first, then Microsoft 365 — the same person stays ONE row (the AD objectGUID M365 keeps for a
+    synced user, else the e-mail); old pairs are merged; «עובדים» shows only the company's employees, what M365 / AD
+    brought waits on its tab until approved (a company without Priority: approval adds it at once)."""
+    import base64
+    from datetime import datetime, timezone
+    from app.models.ad_sync import AdUser
+    from app.models.m365 import M365Tenant, M365User
+    from app.services import employee_identity as ident
+    from app.services.ad_sync import push, settings as ads
+    from app.services.m365 import employees_sync
+    client, _cid, h = ctx
+    g1, g2 = "aaaaaaaa-1111-4222-8333-444444444444", "bbbbbbbb-1111-4222-8333-444444444444"
+    imm = base64.b64encode(uuid.UUID(g1).bytes_le).decode()
+    assert ident.guid_from_immutable(imm) == g1 and ident.guid_from_immutable("bad") is None
+
+    async def scenario():
+        async with AsyncSessionLocal() as db:
+            c = Company(name=PREFIX + " dup", slug=PREFIX + "-dup", portfolio_data={})       # no Priority customer: local approval
+            db.add(c)
+            await db.flush()
+            db.add(Employee(company_id=c.id, full_name="ידני", email="manual@dup.co.il", extra_data={}))
+            db.add_all([AdUser(company_id=c.id, object_guid=g1, sam="dana", upn="dana@dup.local", display_name="Dana AD", given_name="Dana",
+                               surname="AD", mail="dana@dup.co.il", enabled=True, seen_at=datetime.now(timezone.utc)),
+                        AdUser(company_id=c.id, object_guid=g2, sam="eli", upn="eli@dup.local", display_name="Eli AD", given_name="Eli",
+                               surname="AD", mail="eli@dup.co.il", enabled=True, seen_at=datetime.now(timezone.utc))])
+            await db.flush()
+            await push.apply_employees(db, c, ads.normalize({}))                       # AD first: AD owns, 2 rows waiting
+            t = M365Tenant(company_id=c.id, tenant_id="dup-tenant", mode="demo", status="ok")
+            db.add(t)
+            await db.flush()
+            # Dana: synced from AD (the GUID in onPremisesImmutableId), a different e-mail in M365; Eli: cloud-only, same e-mail
+            db.add_all([M365User(tenant_ref=t.id, object_id="m-dana", upn="dana.levi@dup.onmicrosoft.com", mail="dana.l@dup.co.il",
+                                 display_name="Dana Levi", kind="person", enabled=True, on_prem_guid=ident.guid_from_immutable(imm)),
+                        M365User(tenant_ref=t.id, object_id="m-eli", upn="eli@dup.co.il", mail="eli@dup.co.il", display_name="Eli Cohen",
+                                 kind="person", enabled=True)])
+            await db.flush()
+            await employees_sync.sync_company(db, t, {})
+            await db.commit()
+            rows = (await db.execute(select(Employee).where(Employee.company_id == c.id))).scalars().all()
+            return str(c.id), [(e.full_name, e.source, e.m365_id, e.ad_guid) for e in rows]
+    cid, rows = client.portal.call(scenario)
+    assert len(rows) == 3, rows                                                 # manual + Dana + Eli — no duplicates
+    by_m = {r[2]: r for r in rows if r[2]}
+    assert by_m["m-dana"][3] == g1 and by_m["m-eli"][3] == g2                  # both ids on one row each
+
+    async def old_pair():                                                       # a pair from before: merged
+        async with AsyncSessionLocal() as db:
+            c = await db.get(Company, uuid.UUID(cid))
+            db.add_all([Employee(company_id=c.id, full_name="Old M365", email="old@dup.co.il", source="m365", m365_id="m-old",
+                                 external_id="m-old", extra_data={"x": "1"}),
+                        Employee(company_id=c.id, full_name="Old AD", email="old@dup.co.il", source="ad", ad_guid="cccccccc-0000-0000-0000-000000000000",
+                                 external_id="cccccccc-0000-0000-0000-000000000000", position="מנהל", extra_data={}, m365_pending={"new": True})])
+            await db.flush()
+            res = await ident.merge_duplicates(db, c)
+            await db.commit()
+            left = (await db.execute(select(Employee).where(Employee.company_id == c.id, Employee.email == "old@dup.co.il"))).scalars().all()
+            return res, [(e.m365_id, e.ad_guid, e.position, (e.extra_data or {}).get("x")) for e in left]
+    res, left = client.portal.call(old_pair)
+    assert res["merged"] == 1 and left == [("m-old", "cccccccc-0000-0000-0000-000000000000", "מנהל", "1")]
+
+    # «עובדים»: only the manual employee; the imported ones wait on their tabs
+    hw = {**h["write"]}
+
+    async def grant():
+        async with AsyncSessionLocal() as db:
+            g = (await db.execute(select(UserGroup).where(UserGroup.name == f"{PREFIX}_write"))).scalars().first()
+            g.permissions = normalize_permissions({**(g.permissions or {}), "portfolio.employees": "read", "priority_sync.run": "write"})
+            await db.commit()
+    client.portal.call(grant)
+    names = [e["full_name"] for e in client.get(f"/api/companies/{cid}/employees/", headers=hw).json()]
+    assert "ידני" in names and not any(n.startswith(("Dana", "Eli")) for n in names), names
+    assert len(client.get(f"/api/companies/{cid}/employees/?scope=all", headers=hw).json()) >= 4
+    w = client.get(f"/api/companies/{cid}/employees/waiting", headers=hw).json()
+    assert w["uses_priority"] is False and w["m365"] + w["ad"] >= 2
+    plan = client.get(f"/api/priority-sync/company/{cid}/approval?source=m365", headers=hw).json()
+    assert plan["local"] is True and plan["rows"] and all(r["source"] == "m365" for r in plan["rows"])
+    one = plan["rows"][0]
+    r = client.post(f"/api/priority-sync/company/{cid}/approve", headers=hw, json={"employee_ids": [one["employee_id"]]})
+    assert r.status_code == 200 and r.json()["counts"]["add_local"] == 1
+    names = [e["full_name"] for e in client.get(f"/api/companies/{cid}/employees/", headers=hw).json()]
+    assert one["name"] in names                                                 # approved → on «עובדים»

@@ -602,7 +602,8 @@ export const api = {
         client.get<PsDeletion[]>('/priority-sync/deletions', { params: { ...(status ? { status } : {}), ...(companyId ? { company: companyId } : {}) } }).then(r => r.data),
     psCancelDeletion: (id: string) => client.post<PsDeletion>(`/priority-sync/deletions/${id}/cancel`).then(r => r.data),
     // the approval of what M365 / AD brought (generic) and the AD push of a company (routers/ad_sync.py)
-    psApprovalPlan: (companyId: string) => client.get<M365Plan>(`/priority-sync/company/${companyId}/approval`).then(r => r.data),
+    psApprovalPlan: (companyId: string, source?: 'm365' | 'ad') => client.get<M365Plan>(`/priority-sync/company/${companyId}/approval`, { params: source ? { source } : {} }).then(r => r.data),
+    employeesWaiting: (companyId: string) => client.get<{ m365: number; ad: number; uses_priority: boolean }>(`/companies/${companyId}/employees/waiting`).then(r => r.data),
     psApprove: (companyId: string, ids: string[]) =>
         client.post<{ id: number; custname: string; counts: Record<string, number>; rows: M365PushRun['rows'] }>(`/priority-sync/company/${companyId}/approve`, { employee_ids: ids }).then(r => r.data),
     psApprovals: (companyId: string) => client.get<M365PushRun[]>(`/priority-sync/company/${companyId}/approvals`).then(r => r.data),

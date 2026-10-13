@@ -117,8 +117,13 @@ const call = async (method, path, body) => {
         await page.getByText(`${name} חידושים`).waitFor({ timeout: 10000 });
         check('alerts: rule saved', true);
         await shot('alerts');
-        const emps = await call('GET', `/companies/${company.id}/employees/`);
-        check('employees filled from Microsoft 365', Array.isArray(emps.json) ? emps.json.length === 21 : (emps.json?.items || []).length === 21, String(emps.status));
+        const emps = await call('GET', `/companies/${company.id}/employees/?scope=all`);
+        check('employees filled from Microsoft 365', Array.isArray(emps.json) && emps.json.length === 21, String(emps.status));
+        // 2026-10-13: until approved they wait on the M365 tab, not on «עובדים»
+        const core = await call('GET', `/companies/${company.id}/employees/`);
+        const waitingNow = await call('GET', `/companies/${company.id}/employees/waiting`);
+        check('not approved yet: on the M365 tab, not on «עובדים»', Array.isArray(core.json) && !core.json.some(e => e.source === 'm365' && e.m365_pending?.new)
+            && waitingNow.json.m365 >= 1, JSON.stringify(waitingNow.json));
         // settings: the guide with the redirect address and the permissions
         await page.goto(`${BASE}/m365/settings`);
         await page.getByTestId('m365-settings').waitFor({ timeout: 15000 });

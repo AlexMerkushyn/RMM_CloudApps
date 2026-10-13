@@ -90,6 +90,7 @@ class M365User(Base):
     created = Column(DateTime(timezone=True), nullable=True)
     password_changed = Column(DateTime(timezone=True), nullable=True)
     on_prem_sync = Column(Boolean, nullable=True)
+    on_prem_guid = Column(String(64), nullable=True, index=True)   # the AD objectGUID of a synced user (onPremisesImmutableId)
     licenses = Column(JSONB, nullable=False, default=list, server_default="[]")   # [sku_id, ...]
     mfa = Column(JSONB, nullable=False, default=dict, server_default="{}")        # {registered, methods[], default, per_user, source}
     admin_roles = Column(JSONB, nullable=False, default=list, server_default="[]")

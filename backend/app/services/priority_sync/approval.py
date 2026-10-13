@@ -45,12 +45,45 @@ def _action(row: dict) -> str:
     return "unchanged" if a in ("update", "linked", "unchanged") else "none"
 
 
-async def plan(db: AsyncSession, company: Company, port, opts: dict, demo: bool = False) -> dict:
+async def local_plan(db: AsyncSession, company: Company, source: Optional[str] = None) -> dict:
+    """A company without Priority (no customer number / the sync off): what M365 / AD brought waits for an approval
+    that only adds it to «עובדים» (nothing goes anywhere)."""
+    from app.services import employee_identity as ident
+    q = select(Employee).where(Employee.company_id == company.id, Employee.delete_due_at.is_(None), Employee.source.in_(ident.IMPORTED))
+    if source:
+        q = q.where(Employee.source == source)
+    rows = [{"employee_id": str(e.id), "name": e.full_name, "email": e.email or "", "source": e.source, "match": "", "action": "add_local",
+             "changes": [], "warnings": [], "terminated": e.terminated_date is not None, "pending": e.m365_pending, "key": None}
+            for e in (await db.execute(q.order_by(Employee.full_name))).scalars().all() if ident.pending_new(e)]
+    return {"local": True, "custname": None, "customer": None, "rows": rows, "only_in_priority": [],
+            "counts": {"add_local": len(rows)}, "rules": [], "mock": False, "demo": False}
+
+
+async def approve_local(db: AsyncSession, company: Company, ids: set) -> dict:
+    """…and its approval: the rows join «עובדים» (their «new» mark is cleared)."""
+    rows = (await db.execute(select(Employee).where(Employee.company_id == company.id))).scalars().all()
+    n = 0
+    for e in rows:
+        if str(e.id) in ids and (e.m365_pending or {}).get("new"):
+            e.m365_pending = None
+            n += 1
+    await db.commit()
+    return {"counts": {"add_local": n}, "rows": []}
+
+
+async def plan(db: AsyncSession, company: Company, port, opts: dict, demo: bool = False, source: Optional[str] = None) -> dict:
+    """What approving would write to Priority. `source` = only what M365 («m365») or AD («ad») brought — each tab
+    shows its own people. Imported rows that are not Priority contacts and wait for nothing (from before the approval
+    gate) are offered too, so nobody falls between «עובדים» and the tab."""
+    from app.services import employee_identity as ident
     custname = ph.custname_of(company.portfolio_data)
     if not custname:
         raise SyncError("לחברה לא הוגדר מספר לקוח ב-Priority — מלאו אותו בדף הבית (מידע כללי ← «מספר לקוח ב-Priority»)")
-    employees = (await db.execute(select(Employee).where(Employee.company_id == company.id, Employee.m365_pending.isnot(None),
-                                                         Employee.delete_due_at.is_(None)))).scalars().all()
+    q = select(Employee).where(Employee.company_id == company.id, Employee.delete_due_at.is_(None))
+    if source:
+        q = q.where(Employee.source == source)
+    employees = [e for e in (await db.execute(q)).scalars().all()
+                 if e.m365_pending is not None or ((e.source or "") in ident.IMPORTED and not e.priority_linked and e.terminated_date is None)]
     ids = {str(e.id) for e in employees}
     by_id = {str(e.id): e for e in employees}
     rows = []

@@ -31,7 +31,7 @@ log = logging.getLogger(__name__)
 
 USER_SELECT = ("id,displayName,givenName,surname,mail,userPrincipalName,mobilePhone,businessPhones,faxNumber,jobTitle,department,"
                "officeLocation,companyName,employeeId,city,country,streetAddress,usageLocation,preferredLanguage,accountEnabled,"
-               "userType,createdDateTime,lastPasswordChangeDateTime,onPremisesSyncEnabled,assignedLicenses")
+               "userType,createdDateTime,lastPasswordChangeDateTime,onPremisesSyncEnabled,onPremisesImmutableId,assignedLicenses")
 METHOD_KIND = {
     "microsoftAuthenticatorAuthenticationMethod": "authenticator", "phoneAuthenticationMethod": "phone",
     "fido2AuthenticationMethod": "fido2", "windowsHelloForBusinessAuthenticationMethod": "hello",
@@ -294,6 +294,8 @@ async def run(db: AsyncSession, tenant: M365Tenant, graph, trigger: str, options
             row.enabled, row.user_type = u.get("accountEnabled"), u.get("userType")
             row.created, row.password_changed = ts(u.get("createdDateTime")), ts(u.get("lastPasswordChangeDateTime"))
             row.on_prem_sync = u.get("onPremisesSyncEnabled")
+            from app.services.employee_identity import guid_from_immutable
+            row.on_prem_guid = guid_from_immutable(u.get("onPremisesImmutableId"))   # the same person in the company's AD
             row.licenses = [l.get("skuId") for l in u.get("assignedLicenses") or [] if l.get("skuId")]
             row.admin_roles = sorted(set(roles.get(uid, [])))
             if caps.get("sign_in"):

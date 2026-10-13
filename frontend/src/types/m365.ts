@@ -64,11 +64,13 @@ export interface M365SyncRun { id: number; trigger: string; started_at: string |
 export interface M365Request { id: number; tenant_id: string | null; method: string; path: string; status: number | null; duration_ms: number | null; error: string | null; at: string }
 export interface M365PlanChange { field: string; label: string; old: string; new: string }
 export interface M365PlanRow {
-    employee_id: string; name: string; email: string; source: string; match: string; action: 'create' | 'update' | 'deactivate' | 'unchanged' | 'none';
+    employee_id: string; name: string; email: string; source: string; match: string; action: 'create' | 'update' | 'deactivate' | 'unchanged' | 'none' | 'add_local';
     changes: M365PlanChange[]; warnings: string[]; terminated: boolean; key: { NAME: string; FIRM: string } | null;
 }
 export interface M365Plan {
-    custname: string; customer: { custname: string; custdes: string; status: string }; rows: M365PlanRow[];
+    custname: string | null; customer: { custname: string; custdes: string; status: string } | null; rows: M365PlanRow[];
+    /** a company without Priority: the approval only adds them to «עובדים» */
+    local?: boolean;
     only_in_priority: { NAME: string; EMAIL: string | null; CELLPHONE: string | null; inactive: boolean }[];
     counts: Record<string, number>; rules: M365PriorityRule[]; mock: boolean; demo: boolean;
 }

@@ -595,14 +595,18 @@ async def _approval_ctx(db: AsyncSession):
 
 @router.get("/priority/{company_id}/plan")
 async def priority_plan(company_id: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(push_read)):
-    """What waits for the approval (employees from M365) and what it would write to Priority."""
+    """What waits for the approval (the people M365 brought — this tab's own) and what it would write to Priority.
+    A company without Priority: the approval only adds them to «עובדים»."""
+    from app.services import employee_identity as ident
     from app.services.priority_sync import approval
     from app.services.priority_sync.port import SyncError
     company = await _company(db, company_id)
+    if not await ident.uses_priority(db, company):
+        return await approval.local_plan(db, company, "m365")
     tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
     port, popts = await _approval_ctx(db)
     try:
-        return await approval.plan(db, company, port, popts, demo=bool(tenant and tenant.mode == "demo"))
+        return await approval.plan(db, company, port, popts, demo=bool(tenant and tenant.mode == "demo"), source="m365")
     except SyncError as e:
         raise HTTPException(status_code=409, detail=str(e))
 
@@ -613,8 +617,13 @@ async def priority_push(company_id: UUID, body: PushIn, request: Request, db: As
     company = await _company(db, company_id)
     if not body.employee_ids:
         raise HTTPException(status_code=422, detail="לא נבחרו שורות לשליחה")
+    from app.services import employee_identity as ident
     from app.services.priority_sync import approval
     from app.services.priority_sync.port import SyncError
+    if not await ident.uses_priority(db, company):
+        res = await approval.approve_local(db, company, {str(i) for i in body.employee_ids})
+        await _audit(request, user, "EMPLOYEES_APPROVE_LOCAL", {"company": company.name, "counts": res["counts"]}, str(company.id))
+        return {"id": None, "custname": None, **res}
     tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
     port, popts = await _approval_ctx(db)
     if tenant is not None and tenant.mode == "demo" and not port.mock:

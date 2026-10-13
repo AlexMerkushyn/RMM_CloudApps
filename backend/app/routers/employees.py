@@ -93,10 +93,30 @@ def _apply(settings: dict, employee: Employee, data: Dict[str, Any], extra: Opti
 
 
 @router.get("/", response_model=List[EmployeeRead])
-async def get_employees(company_id: UUID, db: AsyncSession = Depends(get_db), _user: User = Depends(read_perm)):
-    await _company(db, company_id)
-    result = await db.execute(select(Employee).where(Employee.company_id == company_id).order_by(Employee.full_name))
-    return result.scalars().all()
+async def get_employees(company_id: UUID, scope: str = "core", db: AsyncSession = Depends(get_db), _user: User = Depends(read_perm)):
+    """scope=core (default): the company's employees — in Priority, or typed / from Excel; what M365 / AD brought waits on
+    its own tab until approved (services/employee_identity.is_core). scope=all: every row."""
+    from app.services import employee_identity as ident
+    company = await _company(db, company_id)
+    rows = (await db.execute(select(Employee).where(Employee.company_id == company_id).order_by(Employee.full_name))).scalars().all()
+    if scope == "all":
+        return rows
+    up = await ident.uses_priority(db, company)
+    return [e for e in rows if ident.is_core(e, up)]
+
+
+@router.get("/waiting")
+async def waiting_counts(company_id: UUID, db: AsyncSession = Depends(get_db), _user: User = Depends(read_perm)):
+    """How many people M365 / AD brought that are not on «עובדים» yet (they wait for an approval on their tab)."""
+    from app.services import employee_identity as ident
+    company = await _company(db, company_id)
+    up = await ident.uses_priority(db, company)
+    rows = (await db.execute(select(Employee).where(Employee.company_id == company_id, Employee.delete_due_at.is_(None)))).scalars().all()
+    out = {"m365": 0, "ad": 0, "uses_priority": up}
+    for e in rows:
+        if not ident.is_core(e, up) and e.terminated_date is None:
+            out[e.source] = out.get(e.source, 0) + 1
+    return out
 
 
 @router.post("/", response_model=EmployeeRead, status_code=status.HTTP_201_CREATED)
@@ -515,10 +535,14 @@ async def import_template(company_id: UUID, db: AsyncSession = Depends(get_db), 
 @router.get("/export")
 async def export_employees(company_id: UUID, format: str = "excel", db: AsyncSession = Depends(get_db),
                            _user: User = Depends(read_perm)):
-    """All employees, visible fields in the portal order and names, plus the termination date."""
+    """The employees of «עובדים» (the same rows as the tab), visible fields in the portal order and names, plus the
+    termination date."""
+    from app.services import employee_identity as ident
     company = await _company(db, company_id)
     settings = _settings(company)
     employees = (await db.execute(select(Employee).where(Employee.company_id == company_id).order_by(Employee.full_name))).scalars().all()
+    up = await ident.uses_priority(db, company)
+    employees = [e for e in employees if ident.is_core(e, up)]
     cols = _columns(settings)
     headers = [f["label"] for f in cols] + ["סטטוס", "תאריך פיטורין"]
     rows, terminated = [], set()

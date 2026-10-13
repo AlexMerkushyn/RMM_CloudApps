@@ -138,7 +138,17 @@ async def apply_employees(db: AsyncSession, company: Company, opts: dict) -> dic
     meaning = {m: ef.meaning_field(settings, m) for m in ("email", "mobile_phone", "work_phone")}
     users = (await db.execute(select(AdUser).where(AdUser.company_id == company.id))).scalars().all()
     employees = (await db.execute(select(Employee).where(Employee.company_id == company.id))).scalars().all()
-    by_ext = {e.external_id: e for e in employees if e.source == "ad" and e.external_id}
+    # one person = one row (services/employee_identity.py): the AD id, then the M365 row of the same person (M365 keeps
+    # the objectGUID of a user synced from AD), then e-mail / UPN / name of a row AD does not know yet
+    from app.models.m365 import M365User
+    by_ext = {e.ad_guid: e for e in employees if e.ad_guid}
+    by_ext.update({e.external_id.lower(): e for e in employees if e.source == "ad" and e.external_id and e.external_id.lower() not in by_ext})
+    by_m365 = {e.m365_id: e for e in employees if e.m365_id}
+    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company.id))).scalars().first()
+    guid_to_m365 = {}
+    if tenant:
+        guid_to_m365 = {g: oid for oid, g in (await db.execute(select(M365User.object_id, M365User.on_prem_guid).where(
+            M365User.tenant_ref == tenant.id, M365User.on_prem_guid.isnot(None)))).all()}
     by_email, by_user, by_name = {}, {}, {}
     for e in employees:
         if e.email:
@@ -154,11 +164,12 @@ async def apply_employees(db: AsyncSession, company: Company, opts: dict) -> dic
         person = is_person(u, opts)
         wanted = person and u.enabled and u.deleted_at is None
         v = values_of(u)
-        emp = by_ext.get(u.object_guid)
+        guid = (u.object_guid or "").lower()
+        emp = by_ext.get(guid) or by_m365.get(guid_to_m365.get(guid, ""))
         if emp is None and person:
             emp = (by_email.get(v["email"]) if v["email"] else None) or (by_user.get((u.upn or "").lower()) if u.upn else None) \
                 or (by_email.get((u.upn or "").lower()) if u.upn else None) or by_name.get(v["full_name"])
-            if emp is not None and emp.source == "ad" and emp.external_id and emp.external_id != u.object_guid:
+            if emp is not None and emp.ad_guid and emp.ad_guid != guid:
                 emp = None
         if not person:                               # service accounts, excluded names: never employees
             counts["skipped"] += 1
@@ -187,6 +198,7 @@ async def apply_employees(db: AsyncSession, company: Company, opts: dict) -> dic
             if v.get(label) and (not secondary or not extra.get(key)):
                 extra[key] = v[label]
         emp.extra_data = extra
+        emp.ad_guid = guid
         if secondary:
             counts["secondary"] += 1                 # Microsoft 365 owns it: AD only filled empty fields
         else:
@@ -209,6 +221,8 @@ async def apply_employees(db: AsyncSession, company: Company, opts: dict) -> dic
     if schema_changed:
         company.employee_settings = settings
     await db.flush()
+    from app.services.employee_identity import merge_duplicates
+    counts.update(await merge_duplicates(db, company))      # pairs from before 2026-10-13
     return counts
 
 

@@ -165,7 +165,7 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
             {tab === 'users' && <M365Users tenant={t.id} height={embedded ? 'calc(100vh - 520px)' : 'calc(100vh - 560px)'} />}
             {tab === 'licenses' && <M365Licenses tenant={t.id} />}
             {tab === 'security' && <M365SecurityCenter tenant={t.id} />}
-            {tab === 'priority' && canPush && <PriorityPush companyId={companyId} canWrite={checkPermission(user, 'm365.priority', 'write')} />}
+            {tab === 'priority' && canPush && <PriorityPush companyId={companyId} source="m365" canWrite={checkPermission(user, 'm365.priority', 'write')} />}
             {tab === 'reports' && <M365Reports tenant={t.id} />}
             {tab === 'sync' && (
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' } }}>

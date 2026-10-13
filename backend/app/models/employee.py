@@ -22,8 +22,11 @@ class Employee(Base):
     terminated_date = Column(DateTime(timezone=True), nullable=True)
 
     # Microsoft 365 (services/m365/employees_sync.py): where the row comes from and its user there
-    source = Column(String(16), nullable=True)                 # None (manual / Excel) | m365
-    external_id = Column(String(64), nullable=True, index=True)   # the M365 user's object id
+    source = Column(String(16), nullable=True)                 # None (manual) | excel | m365 | ad | priority — who owns the row
+    external_id = Column(String(64), nullable=True, index=True)   # the owner's id (M365 object id / AD objectGUID) — legacy
+    # one person = one row, whatever brought it (services/employee_identity.py, 2026-10-13): both systems' ids
+    m365_id = Column(String(64), nullable=True, index=True)       # Microsoft 365 user object id
+    ad_guid = Column(String(64), nullable=True, index=True)       # Active Directory objectGUID (lower-case, hyphens)
     synced_at = Column(DateTime(timezone=True), nullable=True)
     # Priority (services/m365/priority_push.py): the contact in CUSTOMERS(custname)/CUSTPERSONNEL_SUBFORM
     priority_key = Column(JSONB, nullable=True)                # {"custname", "NAME", "FIRM"}

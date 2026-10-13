@@ -5,11 +5,11 @@
  * Rendered inside the portfolio (company passed in) or at /companies/:id/employees (loaded here).
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link as RouterLink, useParams } from 'react-router-dom';
 import { DataGrid, type GridColDef, type GridRenderCellParams, type GridRowSelectionModel } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
 import {
-    Box, Button, Chip, CircularProgress, IconButton, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem,
+    Alert, Box, Button, Chip, CircularProgress, IconButton, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem,
     Paper, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
 import {
@@ -81,12 +81,15 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const [exportAnchor, setExportAnchor] = useState<HTMLElement | null>(null);
     const [syncKey, setSyncKey] = useState(0);
 
+    // what Microsoft 365 / AD brought and is not approved yet: it waits on its own tab, not here (owner 2026-10-13)
+    const [waiting, setWaiting] = useState<{ m365: number; ad: number; uses_priority: boolean } | null>(null);
     const load = useCallback(async () => {
         if (!company) return;
         try {
             const [list, s] = await Promise.all([api.getEmployees(company.id), api.getEmployeeSettings(company.id)]);
             setEmployees(list);
             setSettings(s);
+            api.employeesWaiting(company.id).then(setWaiting).catch(() => setWaiting(null));
         } catch {
             enqueueSnackbar('שגיאה בטעינת עובדים', { variant: 'error' });
         } finally {
@@ -240,6 +243,16 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     {canEdit && <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>הוספת עובד</Button>}
                 </Box>
 
+                {waiting && (waiting.m365 > 0 || waiting.ad > 0) && (
+                    <Alert severity="info" sx={{ mb: 1.5 }} data-testid="employees-waiting">
+                        כאן מוצגים העובדים של החברה{waiting.uses_priority ? ' שנמצאים ב-Priority' : ''} (ומי שהוזנו בפורטל).
+                        {' '}עובדים שהגיעו ממערכות אחרות ממתינים לאישור בלשונית שלהם:
+                        {waiting.m365 > 0 && <> <RouterLink to={`/portfolio/${company.id}/m365?tab=priority`}>{waiting.m365} מ-Microsoft 365</RouterLink></>}
+                        {waiting.m365 > 0 && waiting.ad > 0 && ' ·'}
+                        {waiting.ad > 0 && <> <RouterLink to={`/portfolio/${company.id}/ad?tab=approve`}>{waiting.ad} מ-Active Directory</RouterLink></>}
+                        {waiting.uses_priority ? ' — אחרי האישור הם נוצרים ב-Priority ומופיעים כאן.' : ' — אחרי האישור הם מופיעים כאן.'}
+                    </Alert>
+                )}
                 {syncModuleOn && <EmployeesSyncBar companyId={company.id} reloadKey={syncKey} onChanged={load} pendingCount={employees.filter(e => e.m365_pending && !e.delete_due_at).length}
                     labels={Object.fromEntries(settings.fields.filter(f => f.priority).map(f => [f.priority as string, f.label]))} />}
 

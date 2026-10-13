@@ -4,7 +4,7 @@
  * pushes, the one-time token + install command + the script, the options, and the users of the last push.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Link as RouterLink } from 'react-router-dom';
+import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import {
     Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, InputAdornment, MenuItem, Paper, Switch, Tab, Tabs, TextField,
     Tooltip, Typography,
@@ -15,7 +15,8 @@ import { ContentCopy as CopyIcon, Download as DownloadIcon, Key as KeyIcon, Refr
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
-import { checkPermission } from '../PermissionGuard';
+import { checkAnyPermission, checkPermission } from '../PermissionGuard';
+import { PriorityPush } from '../M365/PriorityPush';
 import type { AdOptions, AdState, AdUserRow } from '../../types/adSync';
 import { apiErrorText } from '../../utils/passwords';
 
@@ -42,7 +43,10 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
     const canWrite = checkPermission(user, 'portfolio.ad', 'write');
     const [s, setS] = useState<AdState | null>(null);
     const [opts, setOpts] = useState<AdOptions | null>(null);
-    const [tab, setTab] = useState(0);
+    const [params] = useSearchParams();
+    // «אישור לעובדים»: what AD brought waits here (not on «עובדים») until approved — then Priority, then «עובדים»
+    const canApprove = checkAnyPermission(user, ['priority_sync.run', 'm365.priority'], 'read');
+    const [tab, setTab] = useState(params.get('tab') === 'approve' && canApprove ? 4 : 0);
     const [fresh, setFresh] = useState<{ token: string; install: string } | null>(null);
     const [waiting, setWaiting] = useState(false);
     const [users, setUsers] = useState<AdUserRow[] | null>(null);
@@ -145,7 +149,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                     {c.employees?.secondary ? ` · ${c.employees.secondary} של Microsoft 365 (רק השלמת שדות ריקים)` : ''}
                 </Typography>}
                 {(s.employees_from_ad > 0 || s.pending_priority > 0) && <Typography variant="body2" sx={{ mt: 0.5 }}>
-                    {s.employees_from_ad} עובדים מ-Active Directory · {s.pending_priority} ממתינים לאישור ל-Priority — <RouterLink to={`/portfolio/${companyId}/employees`}>ל«עובדים» ולאישור</RouterLink>
+                    {s.employees_from_ad} עובדים מ-Active Directory · {s.pending_priority} ממתינים לאישור{canApprove && <> — <Button size="small" onClick={() => setTab(4)}>לאישור</Button></>}
                 </Typography>}
             </Paper>
 
@@ -207,6 +211,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
             <Box>
                 <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ borderBottom: 1, borderColor: 'divider', mb: 2 }}>
                     <Tab label="הגדרות" /><Tab label="מה נאסף ואיך" /><Tab label={`משתמשים (${s.users_enabled + s.users_disabled})`} /><Tab label="סביבה ורשת" data-testid="ad-env-tab" />
+                    {canApprove && <Tab label={`אישור לעובדים${s.pending_priority ? ` (${s.pending_priority})` : ''}`} data-testid="ad-approve-tab" />}
                 </Tabs>
                 {tab === 0 && (
                     <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, display: 'grid', gap: 1.5 }} data-testid="ad-settings">
@@ -258,6 +263,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                         </Typography>
                     </Paper>
                 )}
+                {tab === 4 && canApprove && <PriorityPush companyId={companyId} generic source="ad" canWrite={checkAnyPermission(user, ['priority_sync.run', 'm365.priority'], 'write')} />}
                 {tab === 3 && <AdEnvironmentView s={s} canWrite={canWrite} companyId={companyId} onState={setS} />}
                 {tab === 2 && (
                     <Paper variant="outlined" sx={{ height: 'calc(100vh - 420px)', minHeight: 360, borderRadius: 3 }}>

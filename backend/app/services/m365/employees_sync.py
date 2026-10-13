@@ -150,7 +150,13 @@ async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> d
 
     users = (await db.execute(select(M365User).where(M365User.tenant_ref == tenant.id))).scalars().all()
     employees = (await db.execute(select(Employee).where(Employee.company_id == company.id))).scalars().all()
-    by_ext = {e.external_id: e for e in employees if e.external_id}
+    # one person = one row (services/employee_identity.py): the M365 id, then the AD row of the same person (the
+    # objectGUID M365 keeps for a user synced from AD), then the e-mail of a row M365 does not know yet
+    from app.services.employee_identity import owner as id_owner
+    by_ext = {e.m365_id: e for e in employees if e.m365_id}
+    by_ext.update({e.external_id: e for e in employees if e.source == "m365" and e.external_id and e.external_id not in by_ext})
+    by_guid = {e.ad_guid: e for e in employees if e.ad_guid}
+    first = await id_owner(db, company)
 
     def email_of(e: Employee) -> str:
         extra = e.extra_data or {}
@@ -172,15 +178,17 @@ async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> d
         # a shared mailbox, blocked or deleted = left the company)
         wanted = u.deleted_at is None and bool(u.enabled) and importable(u, options)
         v = values_of(u)
-        emp = by_ext.get(u.object_id)
+        emp = by_ext.get(u.object_id) or (by_guid.get(u.on_prem_guid) if u.on_prem_guid else None)
         if emp is None and wanted:
             emp = by_email.get(v["email"]) if v["email"] else None
-            if emp is not None and emp.external_id and emp.external_id != u.object_id:
+            if emp is not None and emp.m365_id and emp.m365_id != u.object_id:
                 emp = None
             if emp is None and v["full_name"]:
                 emp = by_name.get(v["full_name"])
                 if emp is not None and emp.external_id:
                     emp = None
+        # the AD row of the same person while AD owns the people: M365 only fills empty fields (like AD does for M365)
+        secondary = emp is not None and emp.source == "ad" and first == "ad"
         if emp is None:
             if not wanted:
                 continue
@@ -194,18 +202,24 @@ async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> d
                   emp.terminated_date)
         linked_before = {} if created else _linked(emp, settings)
         for k in ("full_name", "email", "mobile_phone", "work_phone", "position", "username"):
-            if v[k]:
+            if v[k] and (not secondary or not getattr(emp, k)):
                 setattr(emp, k, v[k])
         extra = dict(emp.extra_data or {})
         for m, key in meaning.items():           # the company keeps e.g. the e-mail in its own «מייל» field
-            if key and key not in ef.BUILTIN_KEYS and v.get(m):
+            if key and key not in ef.BUILTIN_KEYS and v.get(m) and (not secondary or not extra.get(key)):
                 extra[key] = v[m]
         for label, key in extra_keys.items():
-            if v.get(label):
+            if v.get(label) and (not secondary or not extra.get(key)):
                 extra[key] = v[label]
         emp.extra_data = extra
-        emp.source, emp.external_id, emp.synced_at = "m365", u.object_id, now
-        if wanted and emp.terminated_date is not None:
+        emp.m365_id = u.object_id
+        if secondary:
+            emp.synced_at = now
+        else:
+            emp.source, emp.external_id, emp.synced_at = "m365", u.object_id, now
+        if secondary:
+            pass                                 # AD owns: its leaving / returning counts, not M365's
+        elif wanted and emp.terminated_date is not None:
             emp.terminated_date = None
             counts["restored"] += 1
         elif not wanted and emp.terminated_date is None:
@@ -228,4 +242,6 @@ async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> d
     if schema_changed:
         company.employee_settings = settings
     await db.flush()
+    from app.services.employee_identity import merge_duplicates
+    counts.update(await merge_duplicates(db, company))      # pairs from before 2026-10-13
     return counts
