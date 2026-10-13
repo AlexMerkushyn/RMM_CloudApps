@@ -41,7 +41,7 @@ export default function MfaDialog({ open, onClose }: { open: boolean; onClose: (
                     <Alert severity="success">
                         האימות הדו-שלבי מופעל{status.mfa_enabled_at ? ` מאז ${new Date(status.mfa_enabled_at).toLocaleDateString('he-IL')}` : ''}.
                         כל כניסה דורשת אישור ב-Duo.
-                        {!status.can_disable && <Typography variant="body2" sx={{ mt: 1 }}>ביטול אפשרי רק דרך מנהל המערכת (Creator).</Typography>}
+                        {!status.can_disable && <Typography variant="body2" sx={{ mt: 1 }}>ביטול אפשרי רק למי שיש לו הרשאת «אימות דו-שלבי של משתמשים» (ובכל מקרה ל-Creator).</Typography>}
                         {status.can_disable && <Typography variant="body2" sx={{ mt: 1 }}>ביטול — בדף המשתמשים.</Typography>}
                     </Alert>
                 ) : !status.duo_active ? (

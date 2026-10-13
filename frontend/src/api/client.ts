@@ -175,6 +175,8 @@ export interface UserCreate {
     group_id: string;
     /** e-mail the login details to the user (default true) */
     send_email?: boolean;
+    /** two-factor (Duo) on from the start — Duo enrolls the phone at the first login */
+    mfa_enabled?: boolean;
 }
 
 /** Result of sending a login-details e-mail: null = not requested */

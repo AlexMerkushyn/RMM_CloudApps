@@ -21,7 +21,7 @@ from sqlalchemy.orm import selectinload
 from app.core.limiter import limiter
 from app.core.security import encrypt_password
 from app.db.session import get_db
-from app.dependencies import client_ip, get_current_user, is_superuser, require_superuser
+from app.dependencies import check_permission, client_ip, get_current_user, is_superuser, require_superuser, user_can
 from app.models.system_settings import SystemSettings
 from app.models.user import User
 from app.routers.auth import LoginResponse, issue_session, start_second_factor
@@ -210,7 +210,7 @@ async def email_verify(request: Request, body: EmailCodeIn, db: AsyncSession = D
 async def mfa_status(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     cfg = await mfa.load_duo(db)
     return {"duo_active": cfg.active, "mfa_enabled": bool(user.mfa_enabled), "mfa_enabled_at": user.mfa_enabled_at,
-            "can_disable": is_superuser(user), "duo_username": mfa.duo_username(cfg, user)}
+            "can_disable": user_can(user, "users.mfa", "write"), "duo_username": mfa.duo_username(cfg, user)}
 
 
 @router.post("/auth/mfa/enroll", response_model=LoginResponse, response_model_exclude_none=True)
@@ -231,15 +231,23 @@ async def mfa_enroll(request: Request, user: User = Depends(get_current_user), d
     return out
 
 
-# --- Creator -------------------------------------------------------------------------------------
+# --- users.mfa (Creator always) -------------------------------------------------------------------
 
 @router.put("/users/{user_id}/mfa")
 async def set_user_mfa(user_id: UUID, body: MfaToggle, request: Request, db: AsyncSession = Depends(get_db),
-                       actor: User = Depends(require_superuser)):
-    """Creator turns two-factor on or off for any user (the only way to turn it off)."""
-    target = await db.get(User, user_id)
+                       actor: User = Depends(check_permission("users.mfa", "write"))):
+    """Two-factor on / off for a user — the only way to turn it off. Needs users.mfa:write (Creator always) and, like
+    every user management, only for users whose permissions are not higher than the actor's (owner 2026-10-13)."""
+    from sqlalchemy.orm import selectinload
+    target = (await db.execute(select(User).options(selectinload(User.group)).where(User.id == user_id))).scalars().first()
     if not target:
         _fail("User not found", 404)
+    if not is_superuser(actor) and target.id != actor.id:
+        from app.routers.users import _group_within_actor
+        if not target.group or not _group_within_actor(actor, target.group):
+            _fail("אין הרשאה לשנות אימות דו-שלבי של משתמש עם הרשאות גבוהות משלך", 403)
+    if body.enabled and not target.mfa_enabled and not (await mfa.load_duo(db)).active:
+        _fail("Duo לא מוגדר במערכת — אי אפשר להפעיל אימות דו-שלבי")
     before = bool(target.mfa_enabled)
     target.mfa_enabled = body.enabled
     target.mfa_enabled_at = datetime.utcnow() if body.enabled and not before else (target.mfa_enabled_at if body.enabled else None)

@@ -16,7 +16,7 @@ import { PanelOrDialog } from '../Admin/PanelOrDialog';
 
 const PLACEHOLDER_LABELS: Record<string, string> = {
     name: 'שם המשתמש המלא', username: 'שם משתמש', email: 'דוא"ל', password: 'סיסמה זמנית',
-    portal_url: 'כתובת הפורטל', admin: 'מי שיצר / איפס',
+    portal_url: 'כתובת הפורטל', admin: 'מי שיצר / איפס', duo_step: 'שלב Duo (לפי המשתמש: «כבר מופעל» או «להפעיל בעצמכם»)',
 };
 
 export const MailTemplatesDialog: React.FC<{ open: boolean; onClose: () => void; inline?: boolean }> = ({ open, onClose, inline }) => {
@@ -75,7 +75,7 @@ export const MailTemplatesDialog: React.FC<{ open: boolean; onClose: () => void;
     };
     const sample: Record<string, string> = {
         name: 'ישראל ישראלי', username: 'israel', email: 'israel@example.com', password: 'Temp-Example-2026',
-        portal_url: portalUrl || 'https://portal.example.com', admin: 'מנהל המערכת',
+        portal_url: portalUrl || 'https://portal.example.com', admin: 'מנהל המערכת', duo_step: 'חובה להפעיל אימות דו-שלבי (Duo) — ההוראות לפי המשתמש',
     };
     const fill = (s: string) => s.replace(/\{(\w+)\}/g, (m, k) => (k in sample ? sample[k] : m));
 

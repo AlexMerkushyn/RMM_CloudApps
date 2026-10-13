@@ -25,7 +25,7 @@ from app.services.domain_email_service import MailAttachment, SmtpNotConfigured,
 log = logging.getLogger(__name__)
 
 KEYS = ("user_welcome", "password_reset")
-PLACEHOLDERS = ("name", "username", "email", "password", "portal_url", "admin")
+PLACEHOLDERS = ("name", "username", "email", "password", "portal_url", "admin", "duo_step")
 MAX_ATTACHMENT = 10 * 1024 * 1024
 MAX_BODY = 20000
 
@@ -33,6 +33,13 @@ _DUO_STEP = (
     "חובה להפעיל אימות דו-שלבי (Duo):\n"
     "   • התקינו בטלפון את האפליקציה Duo Mobile (App Store / Google Play).\n"
     "   • בפורטל לחצו על שם המשתמש שלכם בפינה העליונה ← «אימות דו-שלבי» ← «הפעל דרך Duo» והשלימו את הרישום.\n"
+    "   • מעכשיו כל כניסה תדרוש, בנוסף לסיסמה, אישור באפליקציה."
+)
+# the user was created with two-factor already on (owner 2026-10-13): nothing to switch on — Duo enrolls at the first login
+_DUO_PRESET = (
+    "האימות הדו-שלבי (Duo) כבר מופעל עבורכם:\n"
+    "   • התקינו בטלפון את האפליקציה Duo Mobile (App Store / Google Play).\n"
+    "   • בכניסה הראשונה, אחרי הסיסמה, יופיע מסך של Duo לרישום הטלפון — עקבו אחרי ההוראות שבו.\n"
     "   • מעכשיו כל כניסה תדרוש, בנוסף לסיסמה, אישור באפליקציה."
 )
 
@@ -50,7 +57,7 @@ DEFAULTS = {
             "הוראות לכניסה הראשונה:\n"
             "1. היכנסו לכתובת הפורטל והתחברו עם שם המשתמש והסיסמה הזמנית.\n"
             "2. המערכת תבקש לבחור סיסמה חדשה ואישית (לפחות 10 תווים, בלי שם המשתמש). הסיסמה הזמנית תפסיק לעבוד.\n"
-            f"3. {_DUO_STEP}\n\n"
+            "3. {duo_step}\n\n"
             "מטעמי אבטחה אל תעבירו את הסיסמה לאף אחד ומחקו מייל זה אחרי הכניסה הראשונה.\n"
             "אם לא ביקשתם משתמש — פנו אלינו.\n\n"
             "בברכה,\n"
@@ -78,7 +85,7 @@ DEFAULTS = {
 }
 
 SAMPLE = {"name": "ישראל ישראלי", "username": "israel", "email": "israel@example.com",
-          "password": "Temp-Example-2026", "admin": "מנהל המערכת"}
+          "password": "Temp-Example-2026", "admin": "מנהל המערכת", "duo_step": _DUO_STEP}
 
 
 def render(template: str, values: dict) -> str:
@@ -162,5 +169,5 @@ async def send(db: AsyncSession, key: str, to: str, values: dict, subject_prefix
 async def send_login_details(db: AsyncSession, key: str, user: User, password: str, request: Optional[Request], admin: User) -> tuple[bool, Optional[str]]:
     values = {"name": user.full_name or user.username, "username": user.username, "email": user.email,
               "password": password, "portal_url": await portal_url(db, request),
-              "admin": admin.full_name or admin.username}
+              "admin": admin.full_name or admin.username, "duo_step": _DUO_PRESET if user.mfa_enabled else _DUO_STEP}
     return await send(db, key, user.email, values)

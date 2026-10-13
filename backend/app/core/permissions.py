@@ -154,6 +154,8 @@ CATALOG: List[Dict[str, Any]] = [
         "key": "users", "label": "משתמשים והרשאות",
         "permissions": [
             {"key": "users", "label": "משתמשים", "description": "עריכה: יצירה, עריכה והשבתה של משתמשים עם הרשאות שאינן גבוהות משלך. איפוס סיסמאות – רק Creator"},
+            {"key": "users.mfa", "label": "אימות דו-שלבי של משתמשים", "levels": ["none", "write"],
+             "description": "הפעלה וביטול של אימות דו-שלבי (Duo) למשתמשים — רק למשתמשים שההרשאות שלהם לא גבוהות משלך. בלי ההרשאה אי אפשר לבטל אימות דו-שלבי שהופעל (להפעיל ביצירת משתמש אפשר תמיד)"},
             {"key": "users.groups", "label": "קבוצות והרשאות", "description": "עריכה: קבוצות עם הרשאות שאינן גבוהות משלך"},
             {"key": "users.audit", "label": "יומן ביקורת", "levels": ["none", "read"]},
         ],
@@ -304,6 +306,7 @@ _LEGACY_SOURCES = {
     "kms.confirm_request": None,   # granted by migration k2m4o6q8s0u2 to groups with kms.general:write      # 2026-10-09: given explicitly (Creator always)
     "users": "users",
     "users.groups": None,     # was part of management:write; granted explicitly now
+    "users.mfa": None,        # 2026-10-13: turning 2FA on / off for others — given explicitly (Creator always)
     "users.audit": "users",
     "system.smtp": "management",
     "system.modules": None,   # same

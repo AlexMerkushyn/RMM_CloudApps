@@ -3,7 +3,7 @@ Two-factor login (Duo) and the Creator-only e-mail fallback. Duo and SMTP are re
 Redis (pending logins) is the real one. Temporary users rbactest_mfa*.
 """
 import pytest
-from sqlalchemy import delete, text, update
+from sqlalchemy import delete, select, text, update
 
 from app.core import security
 from app.core.permissions import normalize_permissions
@@ -243,3 +243,51 @@ def test_duo_settings_reject_http_portal_url(client, duo):
     body = {"enabled": False, "client_id": None, "api_host": None, "username_field": "username", "portal_url": "http://portal.test"}
     r = client.put("/api/auth/duo/settings", headers={"Authorization": f"Bearer {token}"}, json=body)
     assert r.status_code == 422 and "https://" in r.text
+
+
+def test_create_with_2fa_and_only_users_mfa_turns_it_off(client, duo):
+    """Owner 2026-10-13: 2FA can be switched on when the user is created (no self-enrolment needed); turning it off —
+    only with users.mfa:write (Creator always), and only for users not above the actor."""
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            mgr_g = UserGroup(name=PREFIX + "_m", permissions=normalize_permissions({"users": "write", "users.mfa": "write", "domains": "read"}))
+            hr_g = UserGroup(name=PREFIX + "_h", permissions=normalize_permissions({"users": "write", "domains": "read"}))
+            db.add_all([mgr_g, hr_g])
+            await db.flush()
+            out = {"tech_group": str((await db.execute(select(UserGroup).where(UserGroup.name == PREFIX + "_t"))).scalars().first().id)}
+            for name, g in (("mgr", mgr_g), ("hr", hr_g)):
+                u = User(username=f"{PREFIX}_{name}", email=f"{PREFIX}_{name}@example.com", full_name=name,
+                         hashed_password=security.get_password_hash(PASSWORD), group_id=g.id)
+                db.add(u)
+                await db.flush()
+                out[name] = security.create_user_token(u)
+            creator = (await db.execute(select(User).where(User.username == f"{PREFIX}_c"))).scalars().first()
+            out["creator_id"] = str(creator.id)
+            await db.commit()
+            return out
+    t = client.portal.call(setup)
+    hm, hh = {"Authorization": f"Bearer {t['mgr']}"}, {"Authorization": f"Bearer {t['hr']}"}
+    body = {"username": f"{PREFIX}_born2fa", "email": f"{PREFIX}_born2fa@example.com", "password": "Strong-Pass-2026x",
+            "group_id": t["tech_group"], "send_email": False, "mfa_enabled": True}
+    # HR (users:write, no users.mfa) may create a user with 2FA already on — it only adds protection
+    r = client.post("/api/users/", headers=hh, json=body)
+    assert r.status_code == 200 and r.json()["mfa_enabled"] is True, r.text
+    new_id = r.json()["id"]
+    r = client.post("/api/auth/token", data={"username": f"{PREFIX}_born2fa", "password": "Strong-Pass-2026x"})
+    assert r.json().get("mfa_required") is True                 # straight to Duo — no self-enrolment step
+    # without Duo configured the option is refused (the user could not log in)
+    duo["active"] = False
+    r = client.post("/api/users/", headers=hh, json={**body, "username": f"{PREFIX}_nodu", "email": f"{PREFIX}_nodu@example.com"})
+    assert r.status_code == 400 and "Duo" in r.json()["detail"]
+    duo["active"] = True
+    # turning it off: not with users:write alone
+    assert client.put(f"/api/users/{new_id}/mfa", headers=hh, json={"enabled": False}).status_code == 403
+    assert client.get("/api/auth/mfa/status", headers=hh).json()["can_disable"] is False
+    # with users.mfa — yes, for a user not above the actor
+    assert client.get("/api/auth/mfa/status", headers=hm).json()["can_disable"] is True
+    r = client.put(f"/api/users/{new_id}/mfa", headers=hm, json={"enabled": False})
+    assert r.status_code == 200 and r.json()["mfa_enabled"] is False
+    assert client.put(f"/api/users/{new_id}/mfa", headers=hm, json={"enabled": True}).status_code == 200
+    # never for someone with more permissions (the Creator)
+    r = client.put(f"/api/users/{t['creator_id']}/mfa", headers=hm, json={"enabled": False})
+    assert r.status_code == 403 and "גבוהות" in r.json()["detail"]

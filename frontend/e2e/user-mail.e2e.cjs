@@ -29,7 +29,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         const body = dlg.getByLabel('תוכן המייל');
         await body.waitFor();
         const text = await body.inputValue();
-        check('default welcome text with first-login and Duo instructions', text.includes('{password}') && text.includes('Duo Mobile') && text.includes('אימות דו-שלבי'));
+        check('default welcome text with first-login and the Duo step', text.includes('{password}') && text.includes('{duo_step}'));                // «already on» / «switch it on» per user (2026-10-13)
+        check('preview shows the Duo instructions', await dlg.getByText(/אימות דו-שלבי \(Duo\)/).count() > 0);
         await body.fill('שלום {name}\nסיסמה: ');
         await dlg.getByRole('button', { name: /סיסמה זמנית/ }).click();
         check('placeholder chip inserts at the cursor', (await body.inputValue()).endsWith('סיסמה: {password}'));
@@ -43,7 +44,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await dlg.getByRole('button', { name: 'הסרת הקובץ המצורף' }).click();
         await dlg.getByRole('button', { name: 'ברירת מחדל' }).click();
         await page.getByText('הוחזר טקסט ברירת המחדל').waitFor({ timeout: 8000 });
-        check('back to the default text', (await body.inputValue()).includes('Duo Mobile'));
+        check('back to the default text', (await body.inputValue()).includes('{duo_step}'));
         await dlg.getByRole('tab', { name: 'איפוס סיסמה' }).click();
         check('reset template tab', (await body.inputValue()).includes('אופסה'));
         await dlg.getByRole('button', { name: 'סגירה' }).click();
@@ -54,7 +55,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await form.getByLabel('שם משתמש').fill('e2etest_umail_new');
         await form.getByLabel('אימייל').fill('e2etest_umail_new@example.com');
         await form.getByRole('combobox').click();
-        await page.getByRole('option').first().click();
+        // never the Creator group: the test user must not become a superuser (it once did and was left behind)
+        await page.getByRole('option').filter({ hasNotText: /creator/i }).first().click();
         await form.getByRole('button', { name: 'יצירת סיסמה' }).click();
         const pw = await form.getByLabel('סיסמה זמנית').inputValue();
         check('generated password is shown and strong', pw.length >= 14 && /[A-Z]/.test(pw) && /\d/.test(pw), pw.replace(/./g, '•'));
@@ -66,12 +68,18 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             form.getByRole('button', { name: 'שמור' }).click(),
         ]);
         check('create request carries send_email=false', JSON.parse(req.postData()).send_email === false);
+        check('2FA on from the start by default (when Duo is set up)', JSON.parse(req.postData()).mfa_enabled === await form.getByTestId('user-new-mfa').locator('input').isEnabled().catch(() => false));
         await shot('02-created');
         check('no page errors', errors.length === 0, errors.join(' | '));
     } catch (e) {
         check('unexpected error', false, String(e));
         await shot('99-error');
     } finally {
+        await page.evaluate(async t => {          // remove the test user (left behind before 2026-10-13)
+            const h = { Authorization: `Bearer ${t}` };
+            const users = await (await fetch('/api/users/', { headers: h })).json();
+            for (const u of users.filter(x => x.username === 'e2etest_umail_new')) await fetch(`/api/users/${u.id}`, { method: 'DELETE', headers: h });
+        }, TOKEN).catch(() => undefined);
         await browser.close();
     }
     const failed = results.filter(r => !r).length;

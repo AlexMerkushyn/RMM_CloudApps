@@ -6,6 +6,7 @@ Users. Rules (docs/RBAC_REWORK_PLAN.md §2.3–2.5):
 - everyone changes their own password (old password required) and their own profile;
 - the last active Creator cannot be removed, and nobody deletes or deactivates themselves.
 """
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -39,6 +40,7 @@ class UserCreate(BaseModel):
     full_name: str | None = None
     group_id: UUID
     send_email: bool = True          # e-mail the login details (services/user_mail.py, template user_welcome)
+    mfa_enabled: bool = False        # two-factor (Duo) on from the start: Duo enrolls the phone at the first login
 
     @field_validator("username")
     @classmethod
@@ -271,6 +273,10 @@ async def create_user(
     if res.scalars().first():
         raise HTTPException(status_code=400, detail="שם המשתמש או האימייל כבר רשומים")
     _check_password(user.password, user.username)
+    if user.mfa_enabled:
+        from app.services import mfa_service
+        if not (await mfa_service.load_duo(db)).active:
+            raise HTTPException(status_code=400, detail="Duo לא מוגדר במערכת — אי אפשר להפעיל אימות דו-שלבי (אבטחה וגישה ← כניסה ואימות דו-שלבי)")
 
     # The initial password is temporary: the user must replace it at first login
     db_user = User(
@@ -280,6 +286,8 @@ async def create_user(
         full_name=user.full_name,
         group_id=group.id,
         force_password_change=True,
+        mfa_enabled=user.mfa_enabled,
+        mfa_enabled_at=datetime.utcnow() if user.mfa_enabled else None,
     )
     db.add(db_user)
     await db.commit()
@@ -287,7 +295,8 @@ async def create_user(
     sent, error = None, None
     if user.send_email:
         sent, error = await user_mail.send_login_details(db, "user_welcome", created, user.password, request, current_user)
-    await _audit(request, current_user, "USER_CREATE", created, {"after": _snapshot(created), "email_sent": sent, "email_error": error})
+    await _audit(request, current_user, "USER_CREATE", created, {"after": _snapshot(created), "email_sent": sent, "email_error": error,
+                                                                 "mfa_enabled": user.mfa_enabled})
     out = UserCreatedOut.model_validate(created)
     out.email_sent, out.email_error = sent, error
     return out

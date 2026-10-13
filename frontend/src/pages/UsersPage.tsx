@@ -55,6 +55,8 @@ export const UsersPage = () => {
     const [resetUser, setResetUser] = useState<User | null>(null);
     const [resetPassword, setResetPassword] = useState('');
     const [sendEmail, setSendEmail] = useState(true);
+    const [newMfa, setNewMfa] = useState(true);
+    const [duoActive, setDuoActive] = useState(false);
     const [resetSendEmail, setResetSendEmail] = useState(true);
     const [showPassword, setShowPassword] = useState(false);
     const [mailOpen, setMailOpen] = useState(false);
@@ -76,6 +78,8 @@ export const UsersPage = () => {
     const { enqueueSnackbar } = useSnackbar();
     const { user: currentUser } = useAuth();
     const isSuperuser = !!currentUser?.is_superuser;
+    const canMfa = checkPermission(currentUser, 'users.mfa', 'write');      // turning 2FA on / off for others (Creator always)
+    useEffect(() => { api.getMfaStatus().then(s => setDuoActive(!!s.duo_active)).catch(() => undefined); }, []);
     const canReadUsers = checkPermission(currentUser, 'users', 'read');
     const canWriteUsers = checkPermission(currentUser, 'users', 'write');
     const canGroups = checkPermission(currentUser, 'users.groups', 'read');
@@ -133,6 +137,7 @@ export const UsersPage = () => {
             setEditingUser(null);
             setFormData(EMPTY_FORM);
             setSendEmail(true);
+            setNewMfa(true);
         }
         setShowPassword(false);
         setOpen(true);
@@ -160,7 +165,7 @@ export const UsersPage = () => {
                 }
                 const created = await api.createUser({
                     username: formData.username, email: formData.email, password: formData.password,
-                    full_name: formData.full_name, group_id: formData.group_id, send_email: sendEmail,
+                    full_name: formData.full_name, group_id: formData.group_id, send_email: sendEmail, mfa_enabled: duoActive && newMfa,
                 });
                 enqueueSnackbar('המשתמש נוצר. בכניסה הראשונה יתבקש להחליף את הסיסמה', { variant: 'success' });
                 reportMail(created, formData.email);
@@ -211,7 +216,7 @@ export const UsersPage = () => {
 
     const editingSelf = !!editingUser && editingUser.id === currentUser?.id;
 
-    /** Creator only: turn a user's two-factor login on or off (users can turn it on for themselves, never off). */
+    /** users.mfa:write (Creator always): turn a user's two-factor login on or off (users can turn it on for themselves, never off). */
     const toggleMfa = async (u: User) => {
         const next = !u.mfa_enabled;
         if (!next && !window.confirm(`לבטל את האימות הדו-שלבי של ${u.username}? מעכשיו יספיק לו רק סיסמה.`)) return;
@@ -288,7 +293,7 @@ export const UsersPage = () => {
                                         </Box>
                                     </TableCell>
                                     <TableCell>
-                                        {isSuperuser ? (
+                                        {canMfa ? (
                                             <Tooltip title={u.mfa_enabled ? 'לחץ לביטול האימות הדו-שלבי' : 'לחץ להפעלת אימות דו-שלבי'}>
                                                 <Chip size="small" icon={<SecurityIcon />} clickable onClick={() => toggleMfa(u)}
                                                     label={u.mfa_enabled ? 'Duo פעיל' : 'כבוי'} color={u.mfa_enabled ? 'success' : 'default'}
@@ -387,6 +392,16 @@ export const UsersPage = () => {
                                     control={<Checkbox checked={sendEmail} onChange={(e) => setSendEmail(e.target.checked)} />}
                                     label={`שליחת פרטי הכניסה במייל${formData.email ? ` אל ${formData.email}` : ''} (כולל הוראות כניסה והפעלת Duo)`}
                                 />
+                                <Box data-testid="user-new-mfa">
+                                    <FormControlLabel disabled={!duoActive}
+                                        control={<Checkbox checked={duoActive && newMfa} onChange={(e) => setNewMfa(e.target.checked)} />}
+                                        label="אימות דו-שלבי (Duo) מופעל מההתחלה" />
+                                    <Typography variant="caption" color="text.secondary" component="div" sx={{ mr: 4, mt: -0.5 }}>
+                                        {duoActive
+                                            ? 'בכניסה הראשונה Duo ינחה את המשתמש לרשום את הטלפון — הוא לא צריך להפעיל דבר בעצמו. ביטול — רק למי שיש הרשאת «אימות דו-שלבי של משתמשים».'
+                                            : 'Duo לא מוגדר במערכת (אבטחה וגישה ← כניסה ואימות דו-שלבי) — אי אפשר להפעיל עכשיו.'}
+                                    </Typography>
+                                </Box>
                             </>
                         )}
                         {editingUser && (

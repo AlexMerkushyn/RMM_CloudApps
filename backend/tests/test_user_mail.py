@@ -23,7 +23,13 @@ def test_render_and_html():
     assert "&lt;b&gt;" in h and "<br>" in h and 'href="https://portal.example.com:4444/x"' in h and 'dir="rtl"' in h
     for key in user_mail.KEYS:
         body = user_mail.DEFAULTS[key]["body"]
-        assert "Duo" in body and "{password}" in body and "{username}" in body and "{portal_url}" in body
+        assert "{password}" in body and "{username}" in body and "{portal_url}" in body
+        assert "Duo" in user_mail.render(body, user_mail.SAMPLE)              # the mandatory Duo step stays
+    # created with 2FA on (owner 2026-10-13): «already on — Duo enrolls at the first login», not «switch it on yourself»
+    welcome = user_mail.DEFAULTS["user_welcome"]["body"]
+    on = user_mail.render(welcome, {**user_mail.SAMPLE, "duo_step": user_mail._DUO_PRESET})
+    off = user_mail.render(welcome, {**user_mail.SAMPLE, "duo_step": user_mail._DUO_STEP})
+    assert "כבר מופעל" in on and "«הפעל דרך Duo»" not in on and "«הפעל דרך Duo»" in off
 
 
 @pytest.fixture(scope="module")
