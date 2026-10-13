@@ -315,3 +315,106 @@ def test_one_person_one_row_and_the_core_list(ctx):
     assert r.status_code == 200 and r.json()["counts"]["add_local"] == 1
     names = [e["full_name"] for e in client.get(f"/api/companies/{cid}/employees/", headers=hw).json()]
     assert one["name"] in names                                                 # approved → on «עובדים»
+
+
+def test_existing_priority_contact_is_completed_not_duplicated(ctx, monkeypatch):
+    """Owner 2026-10-13: an AD / M365 employee whose e-mail is already a contact of the company's Priority customer is
+    linked to it (no new contact); Priority's filled values stay untouched and stay on later runs, only its empty ones are filled.
+    A person already in Priority under another source keeps its values when AD brings them (AD only fills empty fields)."""
+    from app.routers import priority_sync as ps
+    client, cid, h = ctx
+
+    class Fake:
+        mock = False
+
+        def __init__(self):
+            self.contacts = [{"NAME": "Noa Existing", "FIRM": "F1", "EMAIL": "noa@corp.co.il", "CELLPHONE": "0529999999",
+                              "POSITIONDES": "", "INACTIVE": ""}]
+            self.calls = []
+
+        def customer(self, c):
+            return {"CUSTNAME": c}
+
+        def read(self, c):
+            return [dict(x) for x in self.contacts]
+
+        def create(self, c, fields):
+            self.calls.append(("POST", dict(fields)))
+            return {**fields, "FIRM": "F2"}
+
+        def update(self, c, key, fields):
+            self.calls.append(("PATCH", dict(key), dict(fields)))
+
+        def done(self):
+            pass
+    fake = Fake()
+
+    async def factory(_db):
+        return fake
+    monkeypatch.setattr(ps, "port_for", factory)
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            e = Employee(company_id=uuid.UUID(cid), full_name="נועה מ-AD", email="Noa@corp.co.il", mobile_phone="0501111111",
+                         position="מנהלת חשבונות", source="ad", ad_guid="99999999-9999-9999-9999-999999999999",
+                         external_id="99999999-9999-9999-9999-999999999999", extra_data={}, m365_pending={"new": True})
+            db.add(e)
+            await db.commit()
+            return str(e.id)
+    eid = client.portal.call(add)
+    plan = client.get(f"/api/priority-sync/company/{cid}/approval?source=ad", headers=h["write"]).json()
+    row = next(r for r in plan["rows"] if r["employee_id"] == eid)
+    assert row["action"] != "create" and row["match"] == "email", row             # found by e-mail: no new contact
+    client.post(f"/api/priority-sync/company/{cid}/approve", headers=h["write"], json={"employee_ids": [eid]})
+    assert not [c for c in fake.calls if c[0] == "POST"]
+    patch = [c for c in fake.calls if c[0] == "PATCH"]
+    assert patch and patch[0][1]["NAME"] == "Noa Existing" and "CELLPHONE" not in patch[0][2] and "NAME" not in patch[0][2]
+    assert patch[0][2].get("POSITIONDES") == "מנהלת חשבונות"                     # Priority's empty field is filled
+
+    async def read():
+        async with AsyncSessionLocal() as db:
+            e = await db.get(Employee, uuid.UUID(eid))
+            return e.priority_key, e.mobile_phone, e.full_name, e.m365_pending
+    key, mobile, name, pend = client.portal.call(read)
+    assert key["NAME"] == "Noa Existing" and pend is None
+    # the next run (nothing changed on either side) leaves Priority's values alone — no ping-pong
+    fake.calls.clear()
+    from app.services.priority_sync import engine
+    from app.services.priority_sync.settings import normalize as pnorm
+
+    async def again():
+        async with AsyncSessionLocal() as db:
+            company = await db.get(Company, uuid.UUID(cid))
+            fake.contacts[0]["POSITIONDES"] = "מנהלת חשבונות"
+            await engine.run(db, company, fake, pnorm({"enabled": True, "create_on_portal": False}), "manual", PREFIX, only={eid})
+            await db.commit()
+    client.portal.call(again)
+    assert not [c for c in fake.calls if c[0] == "PATCH"], fake.calls
+
+
+def test_import_only_fills_a_person_already_in_priority(ctx):
+    from datetime import datetime, timezone
+    from app.models.ad_sync import AdUser
+    from app.services.ad_sync import push, settings as ads
+    client, _cid, _h = ctx
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            c = Company(name=PREFIX + " filled", slug=PREFIX + "-filled", portfolio_data={})
+            db.add(c)
+            await db.flush()
+            db.add(Employee(company_id=c.id, full_name="משה מ-Priority", email="moshe@f.co.il", position="", mobile_phone="0507777777",
+                            source="priority", priority_key={"custname": "x", "NAME": "משה מ-Priority", "FIRM": "1"}, extra_data={}))
+            db.add(AdUser(company_id=c.id, object_guid="12121212-1212-1212-1212-121212121212", sam="moshe", upn="moshe@f.local",
+                          display_name="Moshe AD", given_name="Moshe", surname="AD", mail="moshe@f.co.il", title="רכש",
+                          mobile="0521234567", enabled=True, seen_at=datetime.now(timezone.utc)))
+            await db.flush()
+            await push.apply_employees(db, c, ads.normalize({"primary": "ad", "create_when_secondary": True}))
+            await db.commit()
+            rows = (await db.execute(select(Employee).where(Employee.company_id == c.id))).scalars().all()
+            return [(e.full_name, e.source, e.position, e.mobile_phone, e.ad_guid) for e in rows]
+    rows = client.portal.call(go)
+    assert len(rows) == 1, rows                                                    # no second row
+    name, source, position, mobile, guid = rows[0]
+    assert name == "משה מ-Priority" and source == "priority" and mobile == "0507777777"   # its values stay
+    assert position == "רכש" and guid == "12121212-1212-1212-1212-121212121212"           # the empty one is filled, the AD id kept

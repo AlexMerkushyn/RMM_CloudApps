@@ -38,7 +38,9 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
     const fetchAll = useCallback(() => Promise.all([
         loadPlan(companyId).then(p => {
             setPlan(p); setError('');
-            setChosen(new Set(p.rows.filter(r => DO.includes(r.action)).map(r => r.employee_id)));
+            // new people are NOT ticked: each one is chosen on purpose (service accounts come too); updates of people
+            // already in Priority are (owner 2026-10-13)
+            setChosen(new Set(p.rows.filter(r => r.action === 'update' || r.action === 'deactivate').map(r => r.employee_id)));
         }).catch(e => { setError(apiErrorText(e, 'ההשוואה עם Priority נכשלה')); setPlan(null); }),
         loadRuns(companyId).then(setRuns).catch(() => undefined),
     ]), [companyId, loadPlan, loadRuns]);
@@ -111,6 +113,7 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
                 </ToggleButtonGroup>
                 {canWrite && <>
                     <Button size="small" onClick={() => setChosen(new Set(actionable.map(r => r.employee_id)))}>סימון הכול</Button>
+                    <Button size="small" onClick={() => setChosen(new Set([...chosen, ...shown.filter(r => DO.includes(r.action)).map(r => r.employee_id)]))}>סימון המוצגים</Button>
                     <Button size="small" onClick={() => setChosen(new Set())}>ניקוי</Button>
                 </>}
             </Box>

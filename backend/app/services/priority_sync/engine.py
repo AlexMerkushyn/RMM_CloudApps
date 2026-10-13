@@ -311,6 +311,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
 
             key = {"NAME": (c.get("NAME") or "").strip(), "FIRM": (c.get("FIRM") or "").strip()}
             push, pull, new_snap = {}, {}, {}
+            kept, new_kept = dict((e.priority_fields or {}).get("_kept") or {}), {}
             for col in cols:
                 f = fmap[col]
                 p, q = canon(col, portal_raw(e, f)), canon(col, c.get(col))
@@ -323,6 +324,15 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                     new_snap[col] = snap.get(col)
                     if new_snap[col] is None:
                         new_snap.pop(col)
+                    continue
+                # an M365 / AD employee and a contact that is already in Priority: Priority is the company's main list — a
+                # value it HAS stays as it is (only its empty fields are filled), and stays while neither side changes it
+                # (`_kept` remembers it; a later change in M365 goes, after an approval, as any change) — owner 2026-10-13
+                if e.source in ("m365", "ad") and p != "" and q != "" and p != q and (
+                        col not in snap or (kept.get(col) == q and snap.get(col) == p)):
+                    d = None
+                    new_kept[col] = q
+                    new_snap[col] = p
                     continue
                 if d == "push" and col == "NAME" and not p:
                     d = None
@@ -376,7 +386,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                 if sd == "pull":
                     e.terminated_date = now if qs else None
                 e.priority_key = {"custname": custname, **key}
-                e.priority_fields = {**(e.priority_fields or {}), SNAP: new_snap}
+                e.priority_fields = {**(e.priority_fields or {}), SNAP: new_snap, "_kept": new_kept}
                 e.priority_synced_at = now
                 if str(e.id) in approve and row["action"] != "error":
                     e.m365_pending = None

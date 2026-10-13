@@ -188,7 +188,8 @@ async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> d
                 if emp is not None and emp.external_id:
                     emp = None
         # the AD row of the same person while AD owns the people: M365 only fills empty fields (like AD does for M365)
-        secondary = emp is not None and emp.source == "ad" and first == "ad"
+        # …and a person who is already in Priority (the main list) under another source: M365 only fills empty fields
+        secondary = emp is not None and ((emp.source == "ad" and first == "ad") or (emp.priority_linked and emp.source not in ("m365", "ad")))
         if emp is None:
             if not wanted:
                 continue

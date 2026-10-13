@@ -174,7 +174,9 @@ async def apply_employees(db: AsyncSession, company: Company, opts: dict) -> dic
         if not person:                               # service accounts, excluded names: never employees
             counts["skipped"] += 1
             continue
-        secondary = emp is not None and emp.source == "m365" and primary == "m365"
+        # Microsoft 365 owns its people; a person already in Priority under another source (typed, Excel, from Priority) keeps
+        # its values too — AD only fills empty fields (owner 2026-10-13)
+        secondary = emp is not None and ((emp.source == "m365" and primary == "m365") or (emp.priority_linked and emp.source not in ("m365", "ad")))
         if emp is None:
             if not wanted or (primary == "m365" and not opts["create_when_secondary"]):
                 continue

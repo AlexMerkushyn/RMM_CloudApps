@@ -367,7 +367,9 @@ def test_priority_plan_push_and_auto_deactivate(ctx, monkeypatch):
     assert plan["custname"] == "C900" and plan["demo"] is True
     rows = {r["email"]: r for r in plan["rows"]}
     upd = rows[first["mail"].lower()]
-    assert upd["action"] == "update" and upd["match"] == "email" and any(c["field"] == "NAME" and c["old"] == "שם ישן" for c in upd["changes"])
+    # first link to a contact already in Priority (by e-mail): Priority's filled values stay — the name is not overwritten,
+    # only empty Priority fields are filled (owner 2026-10-13)
+    assert upd["action"] == "update" and upd["match"] == "email" and not any(c["field"] == "NAME" for c in upd["changes"]), upd
     assert any(c["field"] == "INACTIVE" and c["new"] == "Y" for c in rows[left["mail"].lower()]["changes"])
     assert plan["counts"]["create"] == 19 and not fake.calls                    # a plan writes nothing
     # a demo tenant never goes to a real Priority
@@ -403,7 +405,7 @@ def test_priority_plan_push_and_auto_deactivate(ctx, monkeypatch):
     kinds = [c[0] for c in fake.calls]
     assert kinds.count("POST") == 1 and kinds.count("PATCH") == 1
     patch = next(c for c in fake.calls if c[0] == "PATCH")
-    assert patch[2] == {"NAME": "שם ישן", "FIRM": "לקוח בדיקה"} and patch[3]["NAME"]
+    assert patch[2] == {"NAME": "שם ישן", "FIRM": "לקוח בדיקה"} and "NAME" not in patch[3] and patch[3], patch
     e1 = {str(e.id): e for e in client.portal.call(emps).values()}
     assert e1[upd["employee_id"]].m365_pending is None and e1[create_id].m365_pending is None
     assert sum(1 for e in e1.values() if e.m365_pending) == len(e1) - 2
