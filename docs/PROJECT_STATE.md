@@ -703,12 +703,12 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - Проверка из браузера и переход после применения используют этот же порт.
   - Смена порта считается рискованной (подтверждение или откат).
   - Внутренние IP и `localhost` в `server_names` не требуют покрытия сертификатом: публичный CA на IP не выпускает, и nginx всё равно обслуживает их как default server. Но хотя бы одно имя сертификат покрывать должен.
-- **Production (со слов владельца, 2026-09-29):**
-  - домен `portal.cloudapps.co.il` в Cloudflare, внешний IP 37.19.114.115, порты 80 и 443 на нём заняты;
-  - межсетевой экран pfSense пробрасывает нестандартные порты на 172.22.15.120;
-  - сертификат — Let's Encrypt DNS-01 через Cloudflare, HTTPS-порт 11443;
-  - настройка описана в `deployment_guide.md`, раздел про pfSense.
-  - **2026-09-30:** production переехал в новую подсеть с новым внешним IP за **FortiGate**, внешний порт **4444** (проброс 4444 → 4444, не на 443: перенаправление 497 строит адрес по `$server_port`). Пошаговая инструкция — `deployment_guide.md`, раздел про FortiGate. Код менять не нужно: порт задаётся полем «פורט HTTPS חיצוני», адрес Duo — «כתובת הפורטל». Новые адреса в документации пока не записаны: владелец их не сообщил.
+- **Production (по отчёту агента production, 2026-10-13; схема с pfSense / 11443 / 172.22.15.120 устарела):**
+  - сервер 172.18.100.53 за **FortiGate**; код в `/opt/servicedesk/app`, пользователь приложения `servicedesk`; деплой — GitHub Actions → `/opt/servicedesk/update.sh` (пользователь `compu`, без root);
+  - прямой вход `https://portal.cloudapps.co.il:4444`: nginx слушает 443 и 4444, HTTP → `:4444` (308); сертификат GoDaddy `*.cloudapps.co.il` до 27.12.2026, загружен вручную (без автопродления — продлить вручную до срока);
+  - удалённый доступ — **hybrid**, настроен владельцем вручную: офис — напрямую на `:4444`, удалённые — `https://portalSSO.cloudapps.co.il` (Cloudflare Access с Duo → Tunnel → cloudflared 2026.10.0 → nginx `127.0.0.1:8088`); `remote_access`: enabled, tunnel_port 8088, sso_enabled, sso_tunnel_only;
+  - **помощник nginx обновляется только вручную** (`sudo bash scripts/install_tls_helper.sh`): `update.sh` этого не может. 2026-10-13 на production стоял помощник v2 от 2026-10-01, он молча проигнорировал `tunnel` и не создал вход 8088 → Cloudflare 502 (исправлено переустановкой и «החל על האתר»).
+- **Версия помощника** (с 2026-10-13): `HELPER_VERSION` в `scripts/tls/servicedesk-nginx` (сейчас 3, `features`) и `tls_service.MIN_HELPER_VERSION`. Помощник отказывает на незнакомые поля запроса; приложение (`tls_service.helper_outdated`) считает ответ старого помощника (нет версии / меньше минимальной / вход туннеля не применён, хотя запрошен) ошибкой с инструкцией. «תעודת SSL» показывает предупреждение, «מצב cloudflared» в «גישה מרחוק» проверяет ещё и ответ nginx на `127.0.0.1:<tunnel_port>` и версию помощника. **Любое изменение шаблона или протокола помощника = поднять `HELPER_VERSION` и `MIN_HELPER_VERSION` и написать в CHANGELOG «на сервере выполнить install_tls_helper.sh».**
 - **Режим очереди** (2026-09-29). На production юнит API запущен с `NoNewPrivileges=yes`, поэтому `sudo` там невозможен («no new privileges flag is set»). Как это работает:
   1. `install_tls_helper.sh` создаёт `/var/lib/servicedesk-tls/{in,out}` (root, группа приложения, 0770) и юниты `servicedesk-nginx.path` (`DirectoryNotEmpty=…/in`) и `servicedesk-nginx.service` (`servicedesk-nginx spool`).
   2. Приложение (`tls_service.helper`) пишет `in/<32hex>.json` = `{"command": "apply"|"status", "request"}`: сначала во временный `.файл`, затем атомарный rename.

@@ -33,6 +33,12 @@ TLS_DIR = "/etc/servicedesk/tls"
 BACKUP_DIR = "/etc/servicedesk/backup"
 NAME_RE = re.compile(r"^(?=.{1,253}$)(\*\.)?([A-Za-z0-9-]{1,63}\.)*[A-Za-z0-9-]{1,63}$|^\d{1,3}(\.\d{1,3}){3}$")
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+# Bump HELPER_VERSION on EVERY change of the template or of the request / answer (the app refuses an older helper:
+# backend/app/services/tls_service.MIN_HELPER_VERSION). A v2 helper of 2026-10-01 silently ignored "tunnel" and wrote
+# nginx without the tunnel ingress — production 502 on 2026-10-13.
+HELPER_VERSION = 3
+FEATURES = ["https_port", "tunnel", "strip_ingress_headers"]
+KNOWN_KEYS = {"https", "redirect", "hsts", "server_names", "cert_id", "https_port", "tunnel"}
 REQUIRED = ("site_file", "frontend_dist", "drawio_dir", "uploads_dir", "api_upstream", "acme_webroot", "store_dir")
 
 
@@ -60,6 +66,10 @@ def read_request() -> dict:
         out(False, error="request is not JSON")
     if not isinstance(req, dict):
         out(False, error="request must be an object")
+    unknown = sorted(set(req) - KNOWN_KEYS) + sorted(f"tunnel.{k}" for k in set((req.get("tunnel") or {}) if isinstance(req.get("tunnel"), dict) else {}) - {"enabled", "port"})
+    if unknown:     # never ignore what the app asked for: it would believe nginx does it
+        out(False, error=f"unknown fields {', '.join(unknown)} — this helper (v{HELPER_VERSION}) does not match the portal; "
+                         "run: sudo bash scripts/install_tls_helper.sh", version=HELPER_VERSION)
     names = req.get("server_names") or []
     if not isinstance(names, list) or not 1 <= len(names) <= 20 or not all(isinstance(n, str) and NAME_RE.match(n) for n in names):
         out(False, error="server_names: 1-20 host names or IPv4 addresses")
@@ -311,7 +321,7 @@ def apply(cfg: dict, req: dict):
     state = {**req, "applied_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
     with open(STATE, "w") as f:
         json.dump(state, f)
-    out(True, state=state)
+    out(True, state=state, version=HELPER_VERSION, features=FEATURES)
 
 
 def status(cfg: dict):
@@ -332,7 +342,7 @@ def status(cfg: dict):
             managed = "Managed by /usr/local/sbin/servicedesk-nginx" in f.read(300)
     except OSError:
         pass
-    out(True, state=state, managed=managed, installed_cert=cert, version=2)
+    out(True, state=state, managed=managed, installed_cert=cert, version=HELPER_VERSION, features=FEATURES)
 
 
 SPOOL = "/var/lib/servicedesk-tls"

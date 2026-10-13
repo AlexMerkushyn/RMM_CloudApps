@@ -200,7 +200,7 @@ def test_admin_api(ctx, monkeypatch):
 
     async def helper(command, request=None):
         calls.append(request)
-        return {"ok": True, "state": request}
+        return {"ok": True, "state": request, "version": 3}
     monkeypatch.setattr(tls_service, "helper", helper)
     assert client.get("/api/remote-access/settings", headers=bearer(tokens["s"])).status_code == 403
     s = client.get("/api/remote-access/settings", headers=bearer(tokens["c"])).json()
@@ -319,7 +319,7 @@ def test_setup_wizard_end_to_end(ctx, monkeypatch):
 
     async def helper(command, request=None):
         calls.append(request)
-        return {"ok": True, "state": request}
+        return {"ok": True, "state": request, "version": 3}
     monkeypatch.setattr(tls_service, "helper", helper)
 
     async def db_state(portal=None, names=None, get=False):
@@ -463,3 +463,24 @@ def test_setup_wizard_probe_and_meta():
     from urllib.parse import unquote
     assert path.endswith("/111/subscriptions") and unquote(data["callback_url"]) == "https://cf.example.com/api/whatsapp/webhook/TOK"
     assert data["verify_token"] == "V" and out[0]["ok"]              # the verify token of the bot whose path it is
+
+
+
+def test_old_helper_is_an_error_not_a_silent_success(ctx, monkeypatch):
+    client, tokens, _, set_cfg = ctx
+    set_cfg({})
+
+    async def old_helper(command, request=None):        # v2: ignores "tunnel", says ok
+        return {"ok": True, "installed": True, "managed": True, "state": {k: v for k, v in (request or {}).items() if k != "tunnel"}, "version": 2}
+    monkeypatch.setattr(tls_service, "helper", old_helper)
+
+    async def names(v):
+        async with AsyncSessionLocal() as db:
+            row = (await db.execute(select(SystemSettings).order_by(SystemSettings.id).limit(1))).scalars().first()
+            row.tls_server_names = v
+            await db.commit()
+    client.portal.call(names, "portal.example.com")
+    s = client.get("/api/remote-access/settings", headers=bearer(tokens["c"])).json()["settings"]
+    r = client.put("/api/remote-access/settings", headers=bearer(tokens["c"]), json={**s, **base_cfg()})
+    assert r.status_code == 502 and "install_tls_helper" in r.json()["detail"]
+    assert client.get("/api/remote-access/settings", headers=bearer(tokens["c"])).json()["settings"]["enabled"] is False   # rolled back

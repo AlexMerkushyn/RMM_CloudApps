@@ -150,9 +150,20 @@ async def test_me(request: Request, db: AsyncSession = Depends(get_db), user: Us
     return out
 
 
+async def _tunnel_ingress(port: int) -> dict:
+    """Does nginx answer on 127.0.0.1:<tunnel_port> — the address cloudflared sends to? (Cloudflare shows 502 when not.)"""
+    try:
+        async with httpx.AsyncClient(timeout=4) as c:
+            r = await c.get(f"http://127.0.0.1:{port}/")
+        return {"ok": r.status_code < 500, "status": r.status_code}
+    except httpx.HTTPError as e:
+        return {"ok": False, "error": type(e).__name__}
+
+
 @router.get("/test/cloudflared")
-async def test_cloudflared(_u: User = Depends(require_superuser)):
-    """Whether the cloudflared service runs on this host and is connected to Cloudflare (its metrics /ready)."""
+async def test_cloudflared(_u: User = Depends(require_superuser), db: AsyncSession = Depends(get_db)):
+    """Whether the cloudflared service runs on this host and is connected to Cloudflare (its metrics /ready), whether
+    nginx answers on the tunnel port, and whether the nginx helper is new enough to write that port."""
     proc = await asyncio.create_subprocess_exec("systemctl", "is-active", "cloudflared", stdout=asyncio.subprocess.PIPE,
                                                 stderr=asyncio.subprocess.STDOUT)
     try:
@@ -174,11 +185,28 @@ async def test_cloudflared(_u: User = Depends(require_superuser)):
                 ready = {"port": port, "status": r.status_code}
             break
     connections = (ready or {}).get("readyConnections")
-    ok = active == "active" and bool(ready) and ready.get("status") == 200
-    msg = ("cloudflared פעיל ומחובר" + (f" ({connections} חיבורים)" if connections is not None else "")) if ok else \
-        ("השירות cloudflared לא מותקן או לא רץ (sudo bash scripts/install_cloudflared.sh <token>)" if active != "active"
-         else "השירות רץ אבל לא מחובר ל-Cloudflare (בדקו את ה-token ואת הגישה החוצה ל-443/7844)")
-    return {"ok": ok, "message": msg, "details": [f"systemctl: {active}", f"metrics: {ready}" if ready else "metrics: לא זמין"]}
+    connected = active == "active" and bool(ready) and ready.get("status") == 200
+    cfg = ra.normalize((await _row(db)).remote_access)
+    ingress = await _tunnel_ingress(cfg["tunnel_port"])
+    from app.services import tls_service
+    try:
+        stale = tls_service.helper_outdated(await tls_service.helper("status"))
+    except Exception:
+        stale = None
+    ok = connected and ingress["ok"] and not stale
+    if not connected:
+        msg = ("השירות cloudflared לא מותקן או לא רץ (sudo bash scripts/install_cloudflared.sh <token>)" if active != "active"
+               else "השירות רץ אבל לא מחובר ל-Cloudflare (בדקו את ה-token ואת הגישה החוצה ל-443/7844)")
+    elif not ingress["ok"]:
+        msg = (f"cloudflared מחובר, אבל nginx לא עונה בכניסת המנהרה 127.0.0.1:{cfg['tunnel_port']} — Cloudflare יציג 502. "
+               + ("הגישה מרחוק כבויה בפורטל — הפעילו ושמרו." if not cfg["enabled"] else stale or
+                  "שמרו שוב את ההגדרות (או «החל על האתר» בתעודת SSL) כדי שהכניסה תיכתב ל-nginx."))
+    elif stale:
+        msg = stale
+    else:
+        msg = "cloudflared פעיל ומחובר" + (f" ({connections} חיבורים)" if connections is not None else "") + f", nginx עונה ב-127.0.0.1:{cfg['tunnel_port']}"
+    return {"ok": ok, "message": msg, "details": [f"systemctl: {active}", f"metrics: {ready}" if ready else "metrics: לא זמין",
+                                                  f"nginx 127.0.0.1:{cfg['tunnel_port']}: {ingress.get('status') or ingress.get('error')}"]}
 
 
 @router.get("/logins")
@@ -369,7 +397,7 @@ async def wizard_connector(db: AsyncSession = Depends(get_db), _u: User = Depend
         remote = await cfs.tunnel_status(cf, st["account_id"], st["tunnel_id"])
     except cfs.CFError as e:
         raise _cf_fail(e)
-    local = await test_cloudflared(_u)
+    local = await test_cloudflared(_u, db)
     return {"command": f"sudo bash scripts/install_cloudflared.sh {tok}", "tunnel": remote, "local": local,
             "connected": remote["connections"] > 0 and local["ok"]}
 

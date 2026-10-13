@@ -178,6 +178,12 @@ export default function SslPage({ embedded = false }: { embedded?: boolean }) {
                     שינוי בהגדרות ה-HTTPS ממתין לאישור. אם לא יאושר עד {fmtTime(status.pending.deadline + 'Z')}, ההגדרות הקודמות יחזרו אוטומטית.
                 </Alert>
             )}
+            {helper.ok && helper.outdated && (
+                <Alert severity="error" sx={{ mb: 2 }} data-testid="ssl-helper-outdated">
+                    {helper.outdated}
+                    <Typography variant="body2" sx={{ mt: 1 }}>על השרת, בתיקיית הפורטל: <code dir="ltr">sudo bash scripts/install_tls_helper.sh</code> — ואז «החל על האתר» כאן.</Typography>
+                </Alert>
+            )}
             {!helper.installed || !helper.ok ? (
                 <Alert severity="error" sx={{ mb: 2 }}>
                     רכיב הניהול של nginx אינו זמין: {helper.error}

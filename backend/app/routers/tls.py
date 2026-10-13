@@ -159,7 +159,8 @@ async def status(db: AsyncSession = Depends(get_db), _user=Depends(require_super
     await db.commit()
     return {
         "helper": {"installed": helper.get("installed", False), "ok": helper.get("ok", False), "managed": helper.get("managed", False),
-                   "error": helper.get("error"), "applied": applied, "unmanaged_https": unmanaged_https},
+                   "error": helper.get("error"), "applied": applied, "unmanaged_https": unmanaged_https,
+                   "version": helper.get("version"), "min_version": tls.MIN_HELPER_VERSION, "outdated": tls.helper_outdated(helper)},
         "settings": {"https": bool(s.tls_https), "redirect": s.tls_redirect is not False, "hsts": bool(s.tls_hsts),
                      "server_names": names, "active_cert_id": s.tls_active_cert_id, "applied_at": s.tls_applied_at,
                      "https_port": int(s.tls_https_port or 443)},
@@ -349,6 +350,9 @@ async def apply_settings(db: AsyncSession, s: SystemSettings, user: User | None)
     ra = remote_cfg(s.remote_access)
     request["tunnel"] = {"enabled": ra["enabled"], "port": ra["tunnel_port"]}   # loopback ingress for cloudflared
     result = await tls.helper("apply", request)
+    stale = tls.helper_outdated(result, request)
+    if stale:       # an old helper applied part of it and said ok (production 2026-10-13) — that is a failure
+        result = {**result, "ok": False, "error": stale, "outdated": True}
     msg = ("HTTPS " + ("פעיל" if request["https"] else "כבוי") + f" · {' '.join(names)}") if result.get("ok") \
         else f"{result.get('error')}\n{result.get('detail') or ''}".strip()
     if result.get("ok"):

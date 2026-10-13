@@ -235,7 +235,7 @@ def fake_helper(monkeypatch):
 
     async def helper(command, request=None):
         calls.append((command, request))
-        return {"ok": True, "installed": True, "managed": True, "state": request or {}}
+        return {"ok": True, "installed": True, "managed": True, "state": request or {}, "version": 3}
 
     async def live(name, port=443):
         return {"ok": False, "error": "test"}
@@ -385,3 +385,24 @@ def test_wildcard_cert_with_only_ip_names_explains(ctx, fake_helper):
     assert r.status_code == 200
     client.put("/api/tls/settings", headers=h["c"], json={"https": False, "server_names": ["portal.example.com"]})
     client.post("/api/tls/confirm", headers=h["c"])
+
+
+
+def test_helper_v3_refuses_unknown_fields_and_app_refuses_old_helper(monkeypatch):
+    """Production 2026-10-13: a v2 helper ignored "tunnel", answered ok, and Cloudflare showed 502."""
+    import io
+    import sys
+    h = _helper()
+    assert h.HELPER_VERSION >= tls.MIN_HELPER_VERSION
+    for bad in ('{"https": false, "server_names": ["a.b"], "future": 1}',
+                '{"https": false, "server_names": ["a.b"], "tunnel": {"enabled": true, "port": 8088, "x": 1}}'):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(bad))
+        with pytest.raises(SystemExit) as e:
+            h.read_request()
+        assert e.value.code == 1
+    want = {"tunnel": {"enabled": True, "port": 8088}}
+    assert "ישן" in tls.helper_outdated({"ok": True, "version": 2, "state": want}, want)
+    assert "ישן" in tls.helper_outdated({"ok": True, "state": want}, want)                    # no version = before v3
+    assert "בלי כניסת המנהרה" in tls.helper_outdated({"ok": True, "version": 3, "state": {"tunnel": {"enabled": False}}}, want)
+    assert tls.helper_outdated({"ok": True, "version": 3, "state": want}, want) is None
+    assert tls.helper_outdated({"ok": False, "error": "x"}, want) is None

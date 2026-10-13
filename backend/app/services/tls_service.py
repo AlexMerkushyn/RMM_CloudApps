@@ -373,6 +373,27 @@ async def _via_spool(command: str, request: dict | None) -> dict:
             "servicedesk-nginx.path && sudo systemctl restart servicedesk-nginx.path)"}
 
 
+# the oldest servicedesk-nginx this code works with (scripts/tls/servicedesk-nginx HELPER_VERSION); the helper is
+# installed by hand (sudo bash scripts/install_tls_helper.sh) — a deploy does not update it
+MIN_HELPER_VERSION = 3
+HELPER_FIX = "sudo bash scripts/install_tls_helper.sh (בתיקיית הפורטל בשרת), ואז «החל על האתר»"
+
+
+def helper_outdated(answer: dict, request: dict | None = None) -> str | None:
+    """Hebrew reason when the installed helper is older than this code, or when it applied less than was asked."""
+    if not answer.get("ok") or not answer.get("installed", True):
+        return None
+    v = answer.get("version")
+    if not isinstance(v, int) or v < MIN_HELPER_VERSION:
+        return (f"רכיב ה-nginx בשרת ישן (גרסה {v or 'לא ידועה'}, נדרשת {MIN_HELPER_VERSION}) — הוא לא מכיר חלק מההגדרות "
+                f"(כניסת המנהרה של Cloudflare, הסרת כותרות Cloudflare בכניסה הישירה). לעדכון: {HELPER_FIX}")
+    want = (request or {}).get("tunnel") or {}
+    got = (answer.get("state") or {}).get("tunnel") or {}
+    if want.get("enabled") and (not got.get("enabled") or got.get("port") != want.get("port")):
+        return f"nginx הוחל בלי כניסת המנהרה שהתבקשה (פורט {want.get('port')}). לעדכון רכיב ה-nginx: {HELPER_FIX}"
+    return None
+
+
 async def helper(command: str, request: dict | None = None) -> dict:
     if spool_available():
         return await _via_spool(command, request)
