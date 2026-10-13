@@ -651,6 +651,8 @@ export const api = {
     // Employee field schema and the import wizard (components/Employees/*)
     getEmployeeSettings: (companyId: string) =>
         client.get<EmpSettings>(`/companies/${companyId}/employees/settings`).then(r => r.data),
+    saveEmployeeViews: (companyId: string, views: { id: string; name: string; columns: string[] }[], default_view: string) =>
+        client.put<EmpSettings>(`/companies/${companyId}/employees/views`, { views, default_view }).then(r => r.data),
     saveEmployeeSettings: (companyId: string, settings: EmpSettings) =>
         client.put<{ settings: EmpSettings; purged_employees: number }>(`/companies/${companyId}/employees/settings`, settings).then(r => r.data),
     bulkEmployeeStatus: (companyId: string, ids: string[], terminatedDate: string | null) =>

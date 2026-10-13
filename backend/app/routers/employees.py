@@ -192,7 +192,29 @@ async def bulk_status(company_id: UUID, body: BulkStatusIn, db: AsyncSession = D
 # ─── Field schema ──────────────────────────────────────────────────────────────
 @router.get("/settings")
 async def get_settings(company_id: UUID, db: AsyncSession = Depends(get_db), _user: User = Depends(read_perm)):
-    return _settings(await _company(db, company_id))
+    """The field schema, + `priority_order` — the Priority contact columns in Priority's order (the built-in view
+    «כמו ב-Priority»; not stored)."""
+    from app.services.priority_sync.columns import COLUMNS
+    return {**_settings(await _company(db, company_id)), "priority_order": list(COLUMNS)}
+
+
+@router.put("/views")
+async def save_views(company_id: UUID, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(write_perm)):
+    """The saved column views of «עובדים» and the main one (employee_fields.validate_views); the fields are not touched."""
+    company = await _company(db, company_id)
+    settings = _settings(company)
+    try:
+        body = await request.json()
+        views, default_view = ef.validate_views(body, settings)
+    except ef.FieldSchemaError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    except ValueError:
+        raise HTTPException(status_code=422, detail="מבנה לא תקין")
+    company.employee_settings = {**settings, "views": views, "default_view": default_view}
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_VIEWS", module="employees",
+                          target_id=str(company_id), details={"views": [v["name"] for v in views], "default": default_view})
+    return company.employee_settings
 
 
 @router.put("/settings")

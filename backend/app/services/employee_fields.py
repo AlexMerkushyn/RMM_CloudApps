@@ -81,8 +81,10 @@ def normalize_settings(raw: Optional[dict]) -> dict:
             if b["key"] not in seen:
                 fields.append(_field(b["key"], b["label"], b["type"], True, visible=False))
         display = [k for k in (raw.get("display_name_fields") or []) if k in seen] or ["full_name"]
+        views, default_view = normalize_views(raw.get("views"), raw.get("default_view"), seen)
         return {"version": 2, "page_title": str(raw.get("page_title") or "")[:MAX_LABEL], "fields": fields,
-                "display_name_fields": display, "import_mappings": dict(raw.get("import_mappings") or {})}
+                "display_name_fields": display, "import_mappings": dict(raw.get("import_mappings") or {}),
+                "views": views, "default_view": default_view}
 
     # version 1 or nothing
     labels = raw.get("labels") or {}
@@ -107,7 +109,7 @@ def normalize_settings(raw: Optional[dict]) -> dict:
         if first or last:
             display = [k for k in (first, last) if k]
     return {"version": 2, "page_title": str(labels.get("page_title") or "")[:MAX_LABEL], "fields": fields,
-            "display_name_fields": display, "import_mappings": {}}
+            "display_name_fields": display, "import_mappings": {}, "views": [], "default_view": ""}
 
 
 def validate_settings(body: dict, previous: dict) -> dict:
@@ -166,8 +168,50 @@ def validate_settings(body: dict, previous: dict) -> dict:
     if not any(k in visible_keys for k in display):
         raise FieldSchemaError("שם העובד מורכב רק משדות מוסתרים — בחרו שדה גלוי לשם העובד")
     mappings = {h: k for h, k in (previous.get("import_mappings") or {}).items() if k in keys or k == TERMINATED}
+    # the saved column views stay (they are changed only by save_views); a deleted field leaves them
+    views, default_view = normalize_views(previous.get("views"), previous.get("default_view"), set(keys))
     return {"version": 2, "page_title": str(body.get("page_title") or "").strip()[:MAX_LABEL], "fields": fields,
-            "display_name_fields": display, "import_mappings": mappings}
+            "display_name_fields": display, "import_mappings": mappings, "views": views, "default_view": default_view}
+
+
+# Saved column views of «עובדים» (owner 2026-10-13): {id, name, columns: [field keys, in order]}; `default_view` = the
+# view the page opens with for everyone: "" (the fields marked «in the table»), "priority" (built in: every Priority
+# column, as in Priority) or a view id. Built-in views are not stored.
+MAX_VIEWS, BUILTIN_VIEWS = 30, ("", "priority")
+
+
+def normalize_views(raw, default_view, keys: set) -> tuple:
+    out, seen = [], set()
+    for v in raw if isinstance(raw, list) else []:
+        if not isinstance(v, dict) or not re.fullmatch(r"v_[0-9a-f]{8}", str(v.get("id") or "")) or v["id"] in seen:
+            continue
+        cols = [str(c) for c in v.get("columns") or [] if str(c) in keys]
+        name = str(v.get("name") or "").strip()[:MAX_LABEL]
+        if not name or not cols:
+            continue
+        seen.add(v["id"])
+        out.append({"id": v["id"], "name": name, "columns": list(dict.fromkeys(cols))})
+    dv = str(default_view or "")
+    return out[:MAX_VIEWS], dv if dv in BUILTIN_VIEWS or dv in seen else ""
+
+
+def validate_views(body: dict, settings: dict) -> tuple:
+    """The views from the page (name required, unique names, known columns) → (views, default_view)."""
+    keys = {f["key"] for f in settings["fields"]}
+    raw = body.get("views") if isinstance(body, dict) else None
+    if not isinstance(raw, list) or len(raw) > MAX_VIEWS:
+        raise FieldSchemaError(f"עד {MAX_VIEWS} תצוגות")
+    names = set()
+    for v in raw:
+        name = str((v or {}).get("name") or "").strip()
+        if not name:
+            raise FieldSchemaError("לתצוגה חייב להיות שם")
+        if name in names:
+            raise FieldSchemaError(f"כבר יש תצוגה בשם «{name}»")
+        names.add(name)
+        if not [c for c in (v or {}).get("columns") or [] if c in keys]:
+            raise FieldSchemaError(f"בתצוגה «{name}» לא נבחרו עמודות")
+    return normalize_views(raw, body.get("default_view"), keys)
 
 
 def custom_keys(settings: dict) -> List[str]:

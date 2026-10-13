@@ -261,3 +261,31 @@ def test_template_and_export_follow_the_field_order(ctx):
     assert wb.active.max_row >= 4
     csv_text = client.get(f"{base}/export?format=csv", headers=h["r"]).content.decode("utf-8-sig")
     assert csv_text.splitlines()[0].split(",")[0] == visible[0]
+
+
+def test_saved_column_views(ctx):
+    """Owner 2026-10-13: named column views of «עובדים», one of them the main one; the built-in «כמו ב-Priority»;
+    saving the fields keeps the views, a deleted field leaves them."""
+    client, c, h = ctx
+    base = f"/api/companies/{c}/employees"
+    s = client.get(f"{base}/settings", headers=h["r"]).json()
+    assert s["views"] == [] and s["default_view"] == "" and s["priority_order"][0] == "NAME"
+    keys = [f["key"] for f in s["fields"] if f["visible"]]
+    body = {"views": [{"id": "v_0000aaaa", "name": "קצר", "columns": [keys[1], keys[0], "nope"]}], "default_view": "v_0000aaaa"}
+    assert client.put(f"{base}/views", headers=h["r"], json=body).status_code == 403
+    r = client.put(f"{base}/views", headers=h["w"], json=body)
+    assert r.status_code == 200 and r.json()["views"] == [{"id": "v_0000aaaa", "name": "קצר", "columns": [keys[1], keys[0]]}]
+    assert r.json()["default_view"] == "v_0000aaaa"
+    assert client.put(f"{base}/views", headers=h["w"], json={"views": [{"id": "v_0000bbbb", "name": "", "columns": [keys[0]]}]}).status_code == 422
+    two = [{"id": "v_0000aaaa", "name": "א", "columns": [keys[0]]}, {"id": "v_0000bbbb", "name": "א", "columns": [keys[1]]}]
+    assert "כבר יש" in client.put(f"{base}/views", headers=h["w"], json={"views": two}).json()["detail"]
+    assert client.put(f"{base}/views", headers=h["w"], json={"views": [], "default_view": "priority"}).json()["default_view"] == "priority"
+    client.put(f"{base}/views", headers=h["w"], json=body)
+    # saving the fields keeps the views; removing a field removes it from the views
+    s = client.get(f"{base}/settings", headers=h["r"]).json()
+    gone = keys[1]
+    fields = [f for f in s["fields"] if f["key"] != gone] if not next(f for f in s["fields"] if f["key"] == gone)["builtin"] else s["fields"]
+    r = client.put(f"{base}/settings", headers=h["w"], json={**s, "fields": fields})
+    assert r.status_code == 200, r.text
+    v = r.json()["settings"]["views"][0]
+    assert v["id"] == "v_0000aaaa" and (gone not in v["columns"] or fields is s["fields"])

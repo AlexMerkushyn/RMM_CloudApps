@@ -16,7 +16,12 @@ import {
     Add as AddIcon, CheckBoxOutlined as YesIcon, DeleteOutline as DeleteIcon, Download as DownloadIcon,
     EditOutlined as EditIcon, Close as ClearIcon, PersonOff as LeftIcon, PersonOutline as ActiveIcon,
     Search as SearchIcon, TableChart as TemplateIcon, Tune as FieldsIcon, UploadFile as ImportIcon,
+    Key as KeyIcon, ContentCopy as CopyIcon, Autorenew as AgainIcon, ViewColumn as ViewIcon, Star as StarIcon,
 } from '@mui/icons-material';
+import { Popover } from '@mui/material';
+import { generatePassword } from '../components/Users/passwordGen';
+import { EmployeeViewDialog } from '../components/Employees/EmployeeViewDialog';
+import type { EmpView } from '../components/Employees/employeeFields';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { useSnackbar } from 'notistack';
@@ -81,6 +86,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const [exportAnchor, setExportAnchor] = useState<HTMLElement | null>(null);
     const [syncKey, setSyncKey] = useState(0);
 
+    const [pw, setPw] = useState<{ anchor: HTMLElement; value: string; name: string } | null>(null);
     // what Microsoft 365 / AD brought and is not approved yet: it waits on its own tab, not here (owner 2026-10-13)
     const [waiting, setWaiting] = useState<{ m365: number; ad: number; uses_priority: boolean } | null>(null);
     const load = useCallback(async () => {
@@ -99,6 +105,29 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     useEffect(() => { setLoading(true); setSelection(EMPTY_SELECTION); load(); }, [load]);
 
     const visible = useMemo(() => settings?.fields.filter(f => f.visible) ?? [], [settings]);
+    // column views (owner 2026-10-13): '' = the fields «in the table», 'priority' = every Priority column as in Priority,
+    // or a saved view; the choice is remembered per company in this browser, the main one comes from the settings
+    const viewKey = `emp.view.${company?.id || ''}`;
+    const [viewPick, setViewPick] = useState<string | null>(() => { try { return localStorage.getItem(viewKey); } catch { return null; } });
+    const [viewDlg, setViewDlg] = useState<{ view: EmpView | null } | null>(null);
+    const views = useMemo(() => settings?.views || [], [settings]);
+    const viewId = viewPick !== null && (viewPick === '' || viewPick === 'priority' || views.some(v => v.id === viewPick)) ? viewPick : (settings?.default_view || '');
+    const pickView = (id: string) => { setViewPick(id); try { localStorage.setItem(viewKey, id); } catch { /* private mode */ } };
+    const colFields = useMemo(() => {
+        const all = settings?.fields || [];
+        if (viewId === 'priority') {
+            const order = settings?.priority_order || [];
+            return all.filter(f => f.priority).sort((a, b) => order.indexOf(a.priority as string) - order.indexOf(b.priority as string));
+        }
+        const v = views.find(x => x.id === viewId);
+        if (v) return v.columns.map(k => all.find(f => f.key === k)).filter((f): f is NonNullable<typeof f> => !!f);
+        return visible.filter(f => f.in_table);
+    }, [settings, viewId, views, visible]);
+    const saveViews = async (next: EmpView[], main: string) => {
+        if (!company) return;
+        try { const s2 = await api.saveEmployeeViews(company.id, next, main); setSettings(st => (st ? { ...st, views: s2.views, default_view: s2.default_view } : st)); enqueueSnackbar('התצוגה נשמרה', { variant: 'success' }); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); throw e; }
+    };
     const counts = useMemo(() => ({
         all: employees.length,
         active: employees.filter(e => !e.terminated_date).length,
@@ -168,7 +197,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     };
 
     const columns: GridColDef[] = useMemo(() => [
-        ...visible.filter(f => f.in_table).map((f): GridColDef => ({
+        ...colFields.map((f): GridColDef => ({
             field: `f_${f.key}`,
             headerName: f.label,
             flex: f.type === 'textarea' ? 1.6 : 1,
@@ -208,17 +237,19 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     : <Chip size="small" color="success" variant="outlined" label="פעיל" />;
             },
         },
-        ...(canEdit ? [{
-            field: 'actions', headerName: '', width: 96, sortable: false, filterable: false, disableColumnMenu: true,
+        {
+            field: 'actions', headerName: '', width: canEdit ? 128 : 52, sortable: false, filterable: false, disableColumnMenu: true,
             renderCell: (p: GridRenderCellParams) => (
                 <Box>
-                    <Tooltip title="עריכה"><IconButton size="small" onClick={() => setEditing(p.row as Employee)} aria-label="עריכה"><EditIcon fontSize="small" /></IconButton></Tooltip>
-                    {!(p.row as Employee).delete_due_at && <Tooltip title="מחיקה"><IconButton size="small" color="error" onClick={() => remove(p.row as Employee)} aria-label="מחיקה"><DeleteIcon fontSize="small" /></IconButton></Tooltip>}
+                    <Tooltip title="יצירת סיסמה"><IconButton size="small" aria-label="יצירת סיסמה" data-testid="emp-password"
+                        onClick={e => setPw({ anchor: e.currentTarget, value: generatePassword(14), name: (p.row as Employee).full_name })}><KeyIcon fontSize="small" /></IconButton></Tooltip>
+                    {canEdit && <Tooltip title="עריכה"><IconButton size="small" onClick={() => setEditing(p.row as Employee)} aria-label="עריכה"><EditIcon fontSize="small" /></IconButton></Tooltip>}
+                    {canEdit && !(p.row as Employee).delete_due_at && <Tooltip title="מחיקה"><IconButton size="small" color="error" onClick={() => remove(p.row as Employee)} aria-label="מחיקה"><DeleteIcon fontSize="small" /></IconButton></Tooltip>}
                 </Box>
             ),
-        } as GridColDef] : []),
+        } as GridColDef,
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    ], [visible, canEdit, company]);
+    ], [colFields, canEdit, company]);
 
     if (!company || !settings) {
         return <Box display="flex" justifyContent="center" mt={6}>{loading || !company ? <CircularProgress /> : null}</Box>;
@@ -256,6 +287,23 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                 {syncModuleOn && <EmployeesSyncBar companyId={company.id} reloadKey={syncKey} onChanged={load} pendingCount={employees.filter(e => e.m365_pending && !e.delete_due_at).length}
                     labels={Object.fromEntries(settings.fields.filter(f => f.priority).map(f => [f.priority as string, f.label]))} />}
 
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5, flexWrap: 'wrap' }} data-testid="emp-views">
+                    <ViewIcon color="action" />
+                    <TextField select size="small" label="תצוגת עמודות" value={viewId} onChange={e => pickView(e.target.value)} sx={{ minWidth: 220 }}
+                        inputProps={{ 'data-testid': 'emp-view-select' }}>
+                        <MenuItem value="">שדות הטבלה{settings.default_view === '' ? ' ★' : ''}</MenuItem>
+                        <MenuItem value="priority">כמו ב-Priority — כל העמודות{settings.default_view === 'priority' ? ' ★' : ''}</MenuItem>
+                        {views.map(v => <MenuItem key={v.id} value={v.id}>{v.name}{settings.default_view === v.id ? ' ★' : ''}</MenuItem>)}
+                    </TextField>
+                    <Tooltip title="כל העמודות של איש הקשר, בסדר ובשמות של Priority">
+                        <Button size="small" variant={viewId === 'priority' ? 'contained' : 'outlined'} onClick={() => pickView('priority')} data-testid="emp-view-priority">כמו ב-Priority</Button>
+                    </Tooltip>
+                    {canEdit && <Button size="small" onClick={() => setViewDlg({ view: null })} data-testid="emp-view-new">תצוגה חדשה</Button>}
+                    {canEdit && views.some(v => v.id === viewId) && <Button size="small" onClick={() => setViewDlg({ view: views.find(v => v.id === viewId) || null })}>עריכה</Button>}
+                    {canEdit && settings.default_view !== viewId && <Tooltip title="הדף ייפתח בתצוגה הזו לכולם">
+                        <Button size="small" startIcon={<StarIcon />} onClick={() => saveViews(views, viewId).catch(() => undefined)} data-testid="emp-view-main">קביעה כראשית</Button>
+                    </Tooltip>}
+                </Box>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.5, flexWrap: 'wrap' }}>
                     <ToggleButtonGroup size="small" exclusive value={status} onChange={(_, v) => v && setStatus(v)} aria-label="סינון לפי סטטוס">
                         <ToggleButton value="all">הכל ({counts.all})</ToggleButton>
@@ -302,6 +350,30 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     </MenuItem>
                 </Menu>
 
+                <EmployeeViewDialog open={!!viewDlg} view={viewDlg?.view || null} fields={settings.fields} initial={colFields.map(f => f.key)}
+                    isMain={!!viewDlg?.view && settings.default_view === viewDlg.view.id} onClose={() => setViewDlg(null)}
+                    onSave={async (v, main) => {
+                        const next = viewDlg?.view ? views.map(x => (x.id === v.id ? v : x)) : [...views, v];
+                        const cur = settings.default_view || '';
+                        await saveViews(next, main ? v.id : (cur === v.id ? '' : cur));
+                        pickView(v.id); setViewDlg(null);
+                    }}
+                    onDelete={viewDlg?.view ? async () => {
+                        const id = viewDlg.view!.id;
+                        await saveViews(views.filter(x => x.id !== id), settings.default_view === id ? '' : (settings.default_view || ''));
+                        pickView(''); setViewDlg(null);
+                    } : undefined} />
+                <Popover open={!!pw} anchorEl={pw?.anchor} onClose={() => setPw(null)} anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}>
+                    {pw && <Box sx={{ p: 1.5, minWidth: 260 }} data-testid="emp-password-box">
+                        <Typography variant="caption" color="text.secondary">סיסמה חדשה{pw.name ? ` — ${pw.name}` : ''}</Typography>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.5 }}>
+                            <Typography dir="ltr" sx={{ fontFamily: 'monospace', fontSize: 17, flex: 1, userSelect: 'all' }} data-testid="emp-password-value">{pw.value}</Typography>
+                            <Tooltip title="העתקה"><IconButton size="small" onClick={() => navigator.clipboard?.writeText(pw.value).then(() => enqueueSnackbar('הועתק', { variant: 'success' }), () => undefined)}><CopyIcon fontSize="small" /></IconButton></Tooltip>
+                            <Tooltip title="סיסמה אחרת"><IconButton size="small" onClick={() => setPw({ ...pw, value: generatePassword(14) })}><AgainIcon fontSize="small" /></IconButton></Tooltip>
+                        </Box>
+                        <Typography variant="caption" color="text.secondary" component="div">14 תווים: אותיות גדולות וקטנות, ספרות וסימנים. לא נשמרת בפורטל.</Typography>
+                    </Box>}
+                </Popover>
                 <EmployeeFormDialog open={editing !== undefined} companyId={company.id} settings={settings} employee={editing ?? null}
                     onClose={() => setEditing(undefined)} onSaved={() => { setEditing(undefined); load(); }} />
                 <EmployeeFieldsDialog open={fieldsOpen} companyId={company.id} settings={settings} employees={employees}

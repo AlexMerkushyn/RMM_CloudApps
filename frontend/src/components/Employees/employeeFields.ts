@@ -25,7 +25,13 @@ export interface EmpSettings {
     fields: EmpField[];
     display_name_fields: string[];
     import_mappings: Record<string, string>;
+    /** saved column views (backend employee_fields.normalize_views); default_view: '' | 'priority' | a view id */
+    views?: EmpView[];
+    default_view?: string;
+    /** the Priority contact columns in Priority's order (the built-in view «כמו ב-Priority»; not stored) */
+    priority_order?: string[];
 }
+export interface EmpView { id: string; name: string; columns: string[] }
 
 export const TERMINATED = 'terminated_date';
 
