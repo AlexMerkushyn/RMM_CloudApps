@@ -145,10 +145,11 @@ async def _setup():
         c = Company(name=PREFIX, slug=PREFIX, employee_settings=V1_REAL)
         gw = UserGroup(name=PREFIX + "_w", permissions=normalize_permissions({"portfolio.employees": "write"}))
         gr = UserGroup(name=PREFIX + "_r", permissions=normalize_permissions({"portfolio.employees": "read"}))
-        db.add_all([c, gw, gr])
+        gc = UserGroup(name=PREFIX + "_c", permissions={}, is_superuser=True)
+        db.add_all([c, gw, gr, gc])
         await db.flush()
         users = {}
-        for n, g in (("w", gw), ("r", gr)):
+        for n, g in (("w", gw), ("r", gr), ("c", gc)):
             u = User(username=f"{PREFIX}_{n}", email=f"{PREFIX}_{n}@example.com",
                      hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
             db.add(u)
@@ -261,6 +262,12 @@ def test_template_and_export_follow_the_field_order(ctx):
     assert wb.active.max_row >= 4
     csv_text = client.get(f"{base}/export?format=csv", headers=h["r"]).content.decode("utf-8-sig")
     assert csv_text.splitlines()[0].split(",")[0] == visible[0]
+    # the export follows the chosen view: its columns in its order, hidden fields too; unknown keys are ignored
+    by_label = {f["label"]: f for f in s["fields"]}
+    hidden = next(f for f in s["fields"] if not f["visible"]) if any(not f["visible"] for f in s["fields"]) else None
+    keys = [by_label[visible[1]]["key"], by_label[visible[0]]["key"]] + ([hidden["key"]] if hidden else []) + ["nope"]
+    wb = openpyxl.load_workbook(io.BytesIO(client.get(f"{base}/export", params={"columns": ",".join(keys)}, headers=h["r"]).content))
+    assert [c.value for c in wb.active[1]] == [visible[1], visible[0]] + ([hidden["label"]] if hidden else []) + ["סטטוס", "תאריך פיטורין"]
 
 
 def test_saved_column_views(ctx):
@@ -289,3 +296,41 @@ def test_saved_column_views(ctx):
     assert r.status_code == 200, r.text
     v = r.json()["settings"]["views"][0]
     assert v["id"] == "v_0000aaaa" and (gone not in v["columns"] or fields is s["fields"])
+
+
+def test_view_templates_for_all_companies(ctx):
+    """Owner 2026-10-13: a view saved as a template for every company — portable column references, Creator only for
+    «all companies» (the API apply-to-all is not run here: it would change the real companies of this server)."""
+    from app.services import employee_view_templates as vt
+    client, c, h = ctx
+    base = f"/api/companies/{c}/employees"
+    s = client.get(f"{base}/settings", headers=h["r"]).json()
+    own = next(f for f in s["fields"] if not f["builtin"])
+    keys = [own["key"], "email"]
+
+    # the references resolve in another company whose own field has another key, a Priority column by its column
+    other = {"version": 2, "fields": [{**own, "key": "cf_00000001"}, {"key": "x", "label": "מחלקה", "builtin": False, "priority": "DEPARTMENT",
+                                                                       "type": "text", "visible": True, "in_table": False, "required": False}]}
+    refs = vt.from_columns(s, keys) + [{"p": "DEPARTMENT"}, {"p": "FAX"}]
+    assert refs[:2] == [{"l": own["label"]}, {"b": "email"}]
+    new, n = vt.apply(other, {"id": "t_0000abcd", "name": "בדיקה", "columns": refs}, main=True)
+    v = next(x for x in new["views"] if x["id"] == "v_0000abcd")
+    assert v["columns"] == ["cf_00000001", "email", "x"] and new["default_view"] == "v_0000abcd" and n == 3
+    assert vt.apply({"version": 2, "fields": []}, {"id": "t_0000abcd", "name": "x", "columns": [{"p": "FAX"}]}, False)[0] is None
+
+    # API: only Creator saves a template; a company applies it to itself; «all companies» is Creator's
+    body = {"name": "rbactest_emp תבנית", "company_id": c, "columns": keys}
+    assert client.post("/api/employee-view-templates", headers=h["w"], json=body).status_code == 403
+    r = client.post("/api/employee-view-templates", headers=h["c"], json={**body, "main": False})
+    assert r.status_code == 200, r.text
+    tid = r.json()["template"]["id"]
+    try:
+        assert any(t["id"] == tid for t in client.get("/api/employee-view-templates", headers=h["r"]).json())
+        assert client.post(f"/api/employee-view-templates/{tid}/apply", headers=h["w"], json={}).status_code == 403   # all companies
+        r = client.post(f"/api/employee-view-templates/{tid}/apply", headers=h["w"], json={"company_id": c, "main": True})
+        assert r.status_code == 200 and r.json()["companies"] == 1
+        s2 = client.get(f"{base}/settings", headers=h["r"]).json()
+        assert s2["default_view"] == "v_" + tid[2:] and next(v for v in s2["views"] if v["id"] == s2["default_view"])["columns"] == keys
+    finally:
+        assert client.delete(f"/api/employee-view-templates/{tid}", headers=h["c"]).status_code == 200
+    assert not any(t["id"] == tid for t in client.get("/api/employee-view-templates", headers=h["r"]).json())

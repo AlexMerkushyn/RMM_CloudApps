@@ -19,6 +19,7 @@ import {
     ViewColumn as ViewIcon, Star as StarIcon, SupportAgent as ServiceMainIcon,
 } from '@mui/icons-material';
 import { SitePasswordCell } from '../components/Employees/SitePasswordCell';
+import { ViewTemplatesMenu } from '../components/Employees/ViewTemplatesMenu';
 import { EmployeeViewDialog } from '../components/Employees/EmployeeViewDialog';
 import type { EmpView } from '../components/Employees/employeeFields';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
@@ -199,7 +200,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
         setExportAnchor(null);
         if (!company) return;
         try {
-            await api.exportEmployees(company.id, format);
+            await api.exportEmployees(company.id, format, colFields.map(f => f.key));   // the columns of the chosen view
         } catch {
             enqueueSnackbar('שגיאה בייצוא', { variant: 'error' });
         }
@@ -330,6 +331,12 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     {canEdit && settings.default_view !== viewId && <Tooltip title="הדף ייפתח בתצוגה הזו לכולם">
                         <Button size="small" startIcon={<StarIcon />} onClick={() => saveViews(views, viewId).catch(() => undefined)} data-testid="emp-view-main">קביעה כראשית</Button>
                     </Tooltip>}
+                    {canEdit && <ViewTemplatesMenu companyId={company.id} columns={colFields.map(f => f.key)} isCreator={!!user?.is_superuser}
+                        currentName={views.find(v => v.id === viewId)?.name || (viewId === 'priority' ? 'כמו ב-Priority' : '')}
+                        onApplied={(s2, vid) => {
+                            if (s2) { setSettings(st => (st ? { ...st, views: s2.views, default_view: s2.default_view } : st)); pickView(vid); }
+                            else api.getEmployeeSettings(company.id).then(s3 => { setSettings(s3); pickView(vid); }).catch(() => undefined);
+                        }} />}
                 </Box>
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.5, flexWrap: 'wrap' }}>
                     <ToggleButtonGroup size="small" exclusive value={status} onChange={(_, v) => v && setStatus(v)} aria-label="סינון לפי סטטוס">

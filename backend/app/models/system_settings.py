@@ -43,6 +43,8 @@ class SystemSettings(Base):
     # Remote access through Cloudflare Tunnel + Access (services/remote_access.py, docs/REMOTE_ACCESS.md); {} = off
     remote_access = Column(JSONB, nullable=False, default=dict, server_default="{}")
     release_mail = Column(JSONB, nullable=False, default=dict, server_default="{}")   # services/release_mail.normalize
+    # «עובדים» column-view templates for every company (services/employee_view_templates.py)
+    employee_view_templates = Column(JSONB, nullable=False, default=list, server_default="[]")
 
     # Excel import of companies (services/company_import.py): {normalized header: {target, label, type, section}}
     company_import_mapping = Column(JSONB, nullable=True)

@@ -384,6 +384,9 @@ export interface FormSchema {
     version: number;
 }
 
+/** a column-view template: portable column references (b = built-in key, p = Priority column, l = field label) */
+export interface EmpViewTemplate { id: string; name: string; columns: ({ b?: string; p?: string; l?: string })[]; by?: string; at?: string }
+
 export interface Employee {
     id: string;
     company_id: string;
@@ -655,6 +658,13 @@ export const api = {
     // Employee field schema and the import wizard (components/Employees/*)
     getEmployeeSettings: (companyId: string) =>
         client.get<EmpSettings>(`/companies/${companyId}/employees/settings`).then(r => r.data),
+    // «עובדים» column-view templates for every company (backend routers/employee_view_templates.py)
+    listEmployeeViewTemplates: () => client.get<EmpViewTemplate[]>('/employee-view-templates').then(r => r.data),
+    saveEmployeeViewTemplate: (body: { name: string; company_id: string; columns: string[]; apply_all: boolean; main: boolean }) =>
+        client.post<{ template: EmpViewTemplate; companies?: number; skipped?: number }>('/employee-view-templates', body).then(r => r.data),
+    applyEmployeeViewTemplate: (id: string, companyId: string | null, main: boolean) =>
+        client.post<{ companies: number; skipped: number; settings?: EmpSettings }>(`/employee-view-templates/${id}/apply`, { company_id: companyId, main }).then(r => r.data),
+    deleteEmployeeViewTemplate: (id: string) => client.delete(`/employee-view-templates/${id}`).then(r => r.data),
     saveEmployeeViews: (companyId: string, views: { id: string; name: string; columns: string[] }[], default_view: string) =>
         client.put<EmpSettings>(`/companies/${companyId}/employees/views`, { views, default_view }).then(r => r.data),
     saveEmployeeSettings: (companyId: string, settings: EmpSettings) =>
@@ -708,9 +718,10 @@ export const api = {
         return client.post<CoImportResult>('/companies/import', form).then(r => r.data);
     },
 
-    exportEmployees: async (companyId: string, format: 'excel' | 'csv' = 'excel') => {
+    /** columns: the field keys of the chosen view, in its order (none = the visible fields) */
+    exportEmployees: async (companyId: string, format: 'excel' | 'csv' = 'excel', columns?: string[]) => {
         const response = await client.get(`/companies/${companyId}/employees/export`, {
-            params: { format },
+            params: { format, ...(columns?.length ? { columns: columns.join(',') } : {}) },
             responseType: 'blob'
         });
         // Create download link

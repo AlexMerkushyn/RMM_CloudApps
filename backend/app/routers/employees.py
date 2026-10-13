@@ -555,10 +555,11 @@ async def import_template(company_id: UUID, db: AsyncSession = Depends(get_db), 
 
 
 @router.get("/export")
-async def export_employees(company_id: UUID, format: str = "excel", db: AsyncSession = Depends(get_db),
+async def export_employees(company_id: UUID, format: str = "excel", columns: Optional[str] = None, db: AsyncSession = Depends(get_db),
                            _user: User = Depends(read_perm)):
-    """The employees of «עובדים» (the same rows as the tab), visible fields in the portal order and names, plus the
-    termination date."""
+    """The employees of «עובדים» (the same rows as the tab) plus the status and the termination date. Columns: `columns`
+    = the field keys of the view on the screen, in its order (owner 2026-10-13: the export follows the chosen view —
+    hidden fields too, e.g. «כמו ב-Priority»); without it the visible fields in the portal order."""
     from app.services import employee_identity as ident
     company = await _company(db, company_id)
     settings = _settings(company)
@@ -566,6 +567,9 @@ async def export_employees(company_id: UUID, format: str = "excel", db: AsyncSes
     up = await ident.uses_priority(db, company)
     employees = [e for e in employees if ident.is_core(e, up)]
     cols = _columns(settings)
+    if columns:
+        by_key = {f["key"]: f for f in settings["fields"]}
+        cols = [by_key[k] for k in dict.fromkeys(columns.split(",")) if k in by_key] or cols
     headers = [f["label"] for f in cols] + ["סטטוס", "תאריך פיטורין"]
     rows, terminated = [], set()
     for i, e in enumerate(employees, start=2):
