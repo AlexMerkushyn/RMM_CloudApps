@@ -409,11 +409,15 @@ def test_priority_plan_push_and_auto_deactivate(ctx, monkeypatch):
     assert sum(1 for e in e1.values() if e.m365_pending) == len(e1) - 2
     assert len(client.get(f"/api/m365/priority/{c1}/runs", headers=h["admin"]).json()) >= 1
 
-    # Priority does not overwrite on the portal what M365 owns (no ping-pong)
+    # Priority is the main list (owner 2026-10-13): the portal shows Priority's name, M365's waits as a proposal
+    e_upd = e1[upd["employee_id"]]
+    assert e_upd.full_name == "שם ישן" and e_upd.proposed["NAME"]["new"] == first["name"] and e_upd.proposed["NAME"]["src"] == "m365"
+    fake.calls.clear()
     fake.contacts[0]["NAME"] = "שונה ב-Priority"
     client.portal.call(general_run)
     e2 = {str(e.id): e for e in client.portal.call(emps).values()}
-    assert e2[upd["employee_id"]].full_name == first["name"]
+    assert e2[upd["employee_id"]].full_name == "שונה ב-Priority" and e2[upd["employee_id"]].proposed["NAME"]["new"] == first["name"]
+    assert not [c for c in fake.calls if c[0] == "PATCH"]                       # nothing goes by itself
 
     # nightly: an approved employee who left M365 is deactivated without an approval (auto_deactivate)
     async def leave_first():

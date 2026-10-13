@@ -350,6 +350,60 @@ def test_site_password_and_service_main(ctx, monkeypatch):
     assert site_mod.router is not None
 
 
+def test_priority_values_and_proposals(ctx, monkeypatch):
+    """Owner 2026-10-13 «Значения Priority + отметка»: a Priority-linked employee shows Priority's values; an edit (or what
+    M365 / AD / Excel bring) waits as a proposal, nothing goes by itself; «עדכון ב-Priority» sends it, «ביטול» drops it."""
+    import uuid as _uuid
+    client, cid, h = ctx
+    fake = FakePriority()
+    fake.contacts["P1"] = [{"NAME": "הצעה בדיקה", "FIRM": "F1", "PHONE": 7, "EMAIL": "prop@x.co.il", "POSITIONDES": "מנהל", "INACTIVE": None}]
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            e = Employee(company_id=_uuid.UUID(cid), full_name="הצעה בדיקה", email="prop@x.co.il", position="מנהל", extra_data={})
+            db.add(e)
+            await db.commit()
+            return str(e.id)
+    eid = client.portal.call(add)
+    opts = normalize({"enabled": True, "create_on_portal": False})
+    _run(client, cid, fake, opts)                                               # links the employee to the contact
+
+    async def factory(_db):
+        return fake
+    import app.services.priority_sync.port as pm
+    monkeypatch.setattr(pm, "port_for", factory)
+    base = f"/api/companies/{cid}/employees"
+    r = client.put(f"{base}/{eid}", headers=h["emp"], json={"position": "סמנכ\"ל"})
+    assert r.status_code == 200 and r.json()["position"] == "מנהל", r.json()                   # Priority's value is shown
+    assert r.json()["proposed"]["POSITIONDES"]["new"] == "סמנכ\"ל" and r.json()["proposed"]["POSITIONDES"]["src"] == "manual"
+    assert client.get(f"{base}/waiting", headers=h["emp"]).json()["changes"] >= 1
+
+    fake.calls.clear()
+    _run(client, cid, fake, opts)                                               # the sync does not send it by itself
+    assert not [c for c in fake.calls if c[0] == "PATCH"]
+    r = client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": [eid]})
+    assert r.status_code == 200, r.text
+    patch = next(c for c in fake.calls if c[0] == "PATCH")
+    assert patch[3] == {"POSITIONDES": "סמנכ\"ל"}, patch                                      # only the change (no site flags)
+    emps, _s = _emps(client, cid)
+    assert emps["הצעה בדיקה"].position == "סמנכ\"ל" and not emps["הצעה בדיקה"].proposed
+
+    # «ביטול»: dismissed, and the same value from the same source is not raised again
+    r = client.put(f"{base}/{eid}", headers=h["emp"], json={"position": "יועץ"})
+    assert r.json()["proposed"]["POSITIONDES"]["new"] == "יועץ"
+    assert client.post(f"{base}/proposals/discard", headers=h["emp"], json={"ids": [eid]}).json() == {"employees": 1}
+    r = client.put(f"{base}/{eid}", headers=h["emp"], json={"position": "יועץ"})
+    assert r.json()["proposed"]["POSITIONDES"].get("dismissed") is True and r.json()["position"] == "סמנכ\"ל"
+    assert client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": [eid]}).status_code == 422   # nothing active
+
+    # Priority takes the proposed value itself → the proposal is gone
+    r = client.put(f"{base}/{eid}", headers=h["emp"], json={"position": "מנכ\"ל"})
+    fake.contacts["P1"][0]["POSITIONDES"] = "מנכ\"ל"
+    _run(client, cid, fake, opts)
+    emps, _s = _emps(client, cid)
+    assert emps["הצעה בדיקה"].position == "מנכ\"ל" and "POSITIONDES" not in (emps["הצעה בדיקה"].proposed or {})
+
+
 def test_site_password_policy():
     from app.services import site_password as sp
     pol = sp.normalize_policy({"length": 12, "upper": 2, "lower": 2, "digits": 3, "symbols": 2, "symbol_set": "!#"})

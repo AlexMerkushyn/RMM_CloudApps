@@ -64,9 +64,10 @@ export const EmployeeFormDialog: React.FC<Props> = ({ open, companyId, settings,
         setError('');
         const payload = { ...builtin, extra_data: extra, terminated_date: left ? (leftDate ?? new Date()).toISOString() : null } as Partial<Employee>;
         try {
-            if (employee) await api.updateEmployee(companyId, employee.id, payload);
-            else await api.createEmployee(companyId, payload);
-            enqueueSnackbar(employee ? 'העובד עודכן' : 'העובד נוסף', { variant: 'success' });
+            const saved: Employee | null = employee ? await api.updateEmployee(companyId, employee.id, payload) : await api.createEmployee(companyId, payload).then(() => null);
+            const waits = saved && Object.values(saved.proposed || {}).some(p => !p.dismissed && p.at && Date.now() - new Date(p.at).getTime() < 60000);
+            enqueueSnackbar(waits ? 'נשמר. השינויים בשדות של Priority מסומנים בטבלה וממתינים ל«עדכון ב-Priority»' : employee ? 'העובד עודכן' : 'העובד נוסף',
+                { variant: waits ? 'info' : 'success' });
             onSaved();
         } catch (err) {
             const detail = (err as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
@@ -109,6 +110,7 @@ export const EmployeeFormDialog: React.FC<Props> = ({ open, companyId, settings,
         <Dialog open={open} onClose={onClose} fullWidth maxWidth="md" PaperProps={{ sx: { borderRadius: 3 } }}>
             <DialogTitle sx={{ fontWeight: 700 }}>{employee ? `עריכת עובד · ${employee.full_name}` : 'הוספת עובד'}</DialogTitle>
             <DialogContent dividers>
+                {employee?.priority_linked && <Alert severity="info" sx={{ mb: 2 }}>העובד מקושר ל-Priority: מוצגים הערכים של Priority. שינוי בשדה של Priority יסומן בטבלה ויישלח רק בלחיצה על «עדכון ב-Priority».</Alert>}
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2, pt: 0.5 }}>
                     {fields.map(f => (
                         <Box key={f.key} sx={{ gridColumn: f.type === 'textarea' ? '1 / -1' : undefined }}>{input(f)}</Box>

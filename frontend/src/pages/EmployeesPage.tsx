@@ -16,7 +16,7 @@ import {
     Add as AddIcon, CheckBoxOutlined as YesIcon, DeleteOutline as DeleteIcon, Download as DownloadIcon,
     EditOutlined as EditIcon, Close as ClearIcon, PersonOff as LeftIcon, PersonOutline as ActiveIcon,
     Search as SearchIcon, TableChart as TemplateIcon, Tune as FieldsIcon, UploadFile as ImportIcon,
-    ViewColumn as ViewIcon, Star as StarIcon, SupportAgent as ServiceMainIcon,
+    ViewColumn as ViewIcon, Star as StarIcon, SupportAgent as ServiceMainIcon, CloudUpload as PushIcon, Undo as DiscardIcon,
 } from '@mui/icons-material';
 import { SitePasswordCell } from '../components/Employees/SitePasswordCell';
 import { ViewTemplatesMenu } from '../components/Employees/ViewTemplatesMenu';
@@ -61,6 +61,22 @@ const ValueCell: React.FC<{ field: EmpField; value: unknown }> = ({ field, value
 };
 
 const SERVICE_MAIN = 'EPIL_SITESERVMAIN';
+const PROPOSAL_SRC: Record<string, string> = { m365: 'Microsoft 365', ad: 'Active Directory', excel: 'ייבוא Excel', manual: 'עריכה בפורטל' };
+const activeProposals = (e: Employee) => Object.fromEntries(Object.entries(e.proposed || {}).filter(([, p]) => !p.dismissed));
+/** a field with a change waiting for «עדכון ב-Priority»: Priority's value + an orange dot; the new one on hover */
+const ProposalCell: React.FC<{ field: EmpField; value: unknown; proposal: { new: unknown; src: string; at: string } }> = ({ field, value, proposal }) => (
+    <Tooltip title={<Box sx={{ p: 0.5 }}>
+        <div>ב-Priority: <b>{formatValue(field, value) || '(ריק)'}</b></div>
+        <div>מוצע: <b>{formatValue(field, proposal.new) || '(ריק)'}</b></div>
+        <div style={{ opacity: 0.8 }}>מקור: {PROPOSAL_SRC[proposal.src] || proposal.src} · {new Date(proposal.at).toLocaleString('he-IL')}</div>
+        <div style={{ opacity: 0.8 }}>יישלח רק בלחיצה על «עדכון ב-Priority»</div>
+    </Box>}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, width: '100%', minWidth: 0 }} data-testid="emp-proposal">
+            <Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'warning.main', flex: 'none' }} />
+            <Box sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}><ValueCell field={field} value={value} /></Box>
+        </Box>
+    </Tooltip>
+);
 const ServiceMainCell: React.FC<{ on: boolean; onToggle: () => void }> = ({ on, onToggle }) => (
     <Tooltip title={on ? 'איש קשר ראשי לשירות — לחצו להסרה (מתעדכן ב-Priority)' : 'סימון כאיש קשר ראשי לשירות (מתעדכן ב-Priority)'}>
         <IconButton size="small" color={on ? 'primary' : 'default'} onClick={ev => { ev.stopPropagation(); onToggle(); }}
@@ -98,7 +114,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const [syncKey, setSyncKey] = useState(0);
 
     // what Microsoft 365 / AD brought and is not approved yet: it waits on its own tab, not here (owner 2026-10-13)
-    const [waiting, setWaiting] = useState<{ m365: number; ad: number; uses_priority: boolean } | null>(null);
+    const [waiting, setWaiting] = useState<{ m365: number; ad: number; uses_priority: boolean; changes: number } | null>(null);
     const load = useCallback(async () => {
         if (!company) return;
         try {
@@ -206,6 +222,20 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
         }
     };
 
+    // «עדכון ב-Priority» / «ביטול» of the changes waiting on Priority-linked employees (backend services/employee_proposals.py)
+    const pushProposals = async (ids: string[]) => {
+        try {
+            const r = await api.pushEmployeeProposals(company!.id, ids);
+            const bad = r.rows.filter(x => x.status === 'error');
+            enqueueSnackbar(bad.length ? `${ids.length - bad.length} עודכנו, ${bad.length} נכשלו: ${bad[0].message}` : `עודכן ב-Priority (${r.counts.update || ids.length})`,
+                { variant: bad.length ? 'warning' : 'success' });
+            load();
+        } catch (err) { enqueueSnackbar(apiErrorText(err, 'העדכון ב-Priority נכשל'), { variant: 'error' }); }
+    };
+    const discardProposals = async (ids: string[]) => {
+        if (!window.confirm(ids.length > 1 ? `לבטל את השינויים של ${ids.length} עובדים? הם לא יישלחו ל-Priority.` : 'לבטל את השינויים? הם לא יישלחו ל-Priority.')) return;
+        try { await api.discardEmployeeProposals(company!.id, ids); load(); } catch (err) { enqueueSnackbar(apiErrorText(err, 'הביטול נכשל'), { variant: 'error' }); }
+    };
     const patchEmployee = (id: string, patch: Partial<Employee>) => setEmployees(prev => prev.map(x => (x.id === id ? { ...x, ...patch } : x)));
     // «איש קשר ראשי לשירות»: written to Priority at once (backend routers/employee_site.py)
     const toggleServiceMain = async (e: Employee, f: EmpField) => {
@@ -229,9 +259,14 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                 const v = fieldValue(row, f);
                 return f.type === 'number' || f.type === 'checkbox' ? v : formatValue(f, v);
             },
-            renderCell: (p: GridRenderCellParams) => (f.priority === SERVICE_MAIN && canEdit && syncModuleOn && (p.row as Employee).priority_linked
-                ? <ServiceMainCell on={!!fieldValue(p.row as Employee, f)} onToggle={() => toggleServiceMain(p.row as Employee, f)} />
-                : <ValueCell field={f} value={fieldValue(p.row as Employee, f)} />),
+            renderCell: (p: GridRenderCellParams) => {
+                const e = p.row as Employee;
+                if (f.priority === SERVICE_MAIN && canEdit && syncModuleOn && e.priority_linked)
+                    return <ServiceMainCell on={!!fieldValue(e, f)} onToggle={() => toggleServiceMain(e, f)} />;
+                const pr = f.priority ? activeProposals(e)[f.priority] : undefined;
+                if (!pr) return <ValueCell field={f} value={fieldValue(e, f)} />;
+                return <ProposalCell field={f} value={fieldValue(e, f)} proposal={pr} />;
+            },
         })),
         ...(canSeePw ? [{
             field: 'site_password', headerName: 'סיסמה לאתר', width: 200, sortable: false, filterable: false,
@@ -240,7 +275,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
         } as GridColDef] : []),
         {
             // where the employee came from, and whether it is in Priority / waits for the M365 approval
-            field: 'origin', headerName: 'מקור', width: 170, sortable: true,
+            field: 'origin', headerName: 'מקור', width: 250, sortable: true,
             valueGetter: (_v: unknown, row: Employee) => SOURCE[row.source || '']?.label || 'ידני',
             renderCell: (p: GridRenderCellParams) => {
                 const e = p.row as Employee;
@@ -251,6 +286,14 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                         {e.m365_pending && <Tooltip title={e.m365_pending.new ? `הגיע מ-${src.label} — יישלח ל-Priority אחרי אישור («ממתינים לאישור» למעלה)` : `שינויים מ-${src.label} ממתינים לאישור לפני Priority`}>
                             <Chip size="small" color="warning" label="ממתין לאישור" sx={{ height: 20 }} /></Tooltip>}
                         {e.priority_linked && !e.m365_pending && <Tooltip title="מקושר לאיש קשר ב-Priority"><Chip size="small" color="success" variant="outlined" label="Priority ✓" sx={{ height: 20 }} /></Tooltip>}
+                        {Object.keys(activeProposals(e)).length > 0 && <Tooltip title="שינויים שממתינים ל«עדכון ב-Priority» — השדות מסומנים בנקודה כתומה">
+                            <Chip size="small" color="warning" label={`${Object.keys(activeProposals(e)).length} שינויים`} sx={{ height: 20 }} /></Tooltip>}
+                        {canEdit && syncModuleOn && Object.keys(activeProposals(e)).length > 0 && <>
+                            <Tooltip title="עדכון ב-Priority — שליחת השינויים המסומנים"><IconButton size="small" color="warning" onClick={ev => { ev.stopPropagation(); pushProposals([e.id]); }}
+                                aria-label="עדכון ב-Priority" data-testid="emp-proposal-push" sx={{ p: 0.25 }}><PushIcon fontSize="small" /></IconButton></Tooltip>
+                            <Tooltip title="ביטול השינויים — לא לשלוח ל-Priority"><IconButton size="small" onClick={ev => { ev.stopPropagation(); discardProposals([e.id]); }}
+                                aria-label="ביטול השינויים" data-testid="emp-proposal-discard" sx={{ p: 0.25 }}><DiscardIcon fontSize="small" /></IconButton></Tooltip>
+                        </>}
                     </Box>
                 );
             },
@@ -270,7 +313,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
         {
             field: 'actions', headerName: '', width: canEdit ? 92 : 20, sortable: false, filterable: false, disableColumnMenu: true,
             renderCell: (p: GridRenderCellParams) => (
-                <Box>
+                <Box sx={{ display: 'flex', flexWrap: 'nowrap', alignItems: 'center', height: '100%' }}>
                     {canEdit && <Tooltip title="עריכה"><IconButton size="small" onClick={() => setEditing(p.row as Employee)} aria-label="עריכה"><EditIcon fontSize="small" /></IconButton></Tooltip>}
                     {canEdit && !(p.row as Employee).delete_due_at && <Tooltip title="מחיקה"><IconButton size="small" color="error" onClick={() => remove(p.row as Employee)} aria-label="מחיקה"><DeleteIcon fontSize="small" /></IconButton></Tooltip>}
                 </Box>
@@ -302,10 +345,18 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     {canEdit && <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing(null)}>הוספת עובד</Button>}
                 </Box>
 
+                {waiting && waiting.changes > 0 && syncModuleOn && (
+                    <Alert severity="warning" sx={{ mb: 1.5 }} data-testid="employees-changes"
+                        action={canEdit ? <Button color="inherit" size="small" startIcon={<PushIcon />}
+                            onClick={() => pushProposals(employees.filter(e => Object.keys(activeProposals(e)).length > 0).map(e => e.id))}>עדכון כולם ב-Priority</Button> : undefined}>
+                        ל-{waiting.changes} עובדים יש שינויים (מ-Microsoft 365, AD, Excel או עריכה בפורטל) שעוד לא נשלחו ל-Priority. בטבלה מוצגים הערכים של Priority;
+                        {' '}שדה שהשתנה מסומן בנקודה כתומה — העבירו עליו את העכבר כדי לראות את הערך החדש.
+                    </Alert>
+                )}
                 {waiting && (waiting.m365 > 0 || waiting.ad > 0) && (
                     <Alert severity="info" sx={{ mb: 1.5 }} data-testid="employees-waiting">
                         כאן מוצגים העובדים של החברה{waiting.uses_priority ? ' שנמצאים ב-Priority' : ''} (ומי שהוזנו בפורטל).
-                        {' '}עובדים שהגיעו ממערכות אחרות ממתינים לאישור בלשונית שלהם:
+                        {' '}חדשים ממערכות אחרות מאז האישור האחרון — ממתינים לאישור בלשונית שלהם:
                         {waiting.m365 > 0 && <> <RouterLink to={`/portfolio/${company.id}/m365?tab=priority`}>{waiting.m365} מ-Microsoft 365</RouterLink></>}
                         {waiting.m365 > 0 && waiting.ad > 0 && ' ·'}
                         {waiting.ad > 0 && <> <RouterLink to={`/portfolio/${company.id}/ad?tab=approve`}>{waiting.ad} מ-Active Directory</RouterLink></>}
@@ -349,6 +400,11 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                             <Typography variant="body2" fontWeight={600} sx={{ mx: 1 }}>נבחרו {selectedIds.length}</Typography>
                             <Button size="small" startIcon={<LeftIcon />} onClick={() => bulkStatus(true)}>סימון כעזבו</Button>
                             <Button size="small" startIcon={<ActiveIcon />} onClick={() => bulkStatus(false)}>החזרה לפעילים</Button>
+                            {syncModuleOn && (() => {
+                                const ids = employees.filter(e => selectedIds.includes(e.id) && Object.keys(activeProposals(e)).length > 0).map(e => e.id);
+                                return ids.length > 0 && <Button size="small" color="warning" startIcon={<PushIcon />} onClick={() => pushProposals(ids)} data-testid="emp-proposals-push-selected">
+                                    עדכון ב-Priority ({ids.length})</Button>;
+                            })()}
                             <Button size="small" color="error" startIcon={<DeleteIcon />} onClick={bulkDelete}>מחיקה</Button>
                             <IconButton size="small" onClick={() => setSelection(EMPTY_SELECTION)} aria-label="ביטול הבחירה"><ClearIcon fontSize="small" /></IconButton>
                         </Paper>

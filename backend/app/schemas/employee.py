@@ -36,6 +36,7 @@ class EmployeeRead(EmployeeBase):
     priority_linked: bool = False                   # has a contact in Priority
     source: Optional[str] = None
     m365_pending: Optional[Dict[str, Any]] = None   # waits for the approval to go to Priority
+    proposed: Optional[Dict[str, Any]] = None       # changes waiting for «עדכון ב-Priority» {column: {new, src, at, dismissed?}}
     has_site_password: bool = False                 # «סיסמה לאתר» is kept (the value only via GET …/password)
     site_password_dirty: bool = False               # a new password not yet sent to Priority
 

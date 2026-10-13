@@ -107,16 +107,79 @@ async def get_employees(company_id: UUID, scope: str = "core", db: AsyncSession 
 
 @router.get("/waiting")
 async def waiting_counts(company_id: UUID, db: AsyncSession = Depends(get_db), _user: User = Depends(read_perm)):
-    """How many people M365 / AD brought that are not on «עובדים» yet (they wait for an approval on their tab)."""
+    """What «עובדים» tells about (owner 2026-10-13, only when something changed): people M365 / AD brought or changed
+    since the last approval on their tab (the ones left unchosen there are not counted again — the tab keeps showing them),
+    and employees with changes waiting for «עדכון ב-Priority» (`changes`)."""
+    from sqlalchemy import func
+    from app.models.m365 import M365PushRun
     from app.services import employee_identity as ident
+    from app.services import employee_proposals as prop
     company = await _company(db, company_id)
     up = await ident.uses_priority(db, company)
     rows = (await db.execute(select(Employee).where(Employee.company_id == company_id, Employee.delete_due_at.is_(None)))).scalars().all()
-    out = {"m365": 0, "ad": 0, "uses_priority": up}
+    last = (await db.execute(select(func.max(M365PushRun.started_at)).where(M365PushRun.company_id == company_id))).scalar()
+    out = {"m365": 0, "ad": 0, "uses_priority": up, "changes": 0}
     for e in rows:
-        if not ident.is_core(e, up) and e.terminated_date is None:
-            out[e.source] = out.get(e.source, 0) + 1
+        if not ident.is_core(e, up):
+            at = (e.m365_pending or {}).get("at")
+            if e.terminated_date is None and (last is None or not at or at > last.isoformat()):
+                out[e.source] = out.get(e.source, 0) + 1
+        elif e.priority_linked and prop.active(e):
+            out["changes"] += 1
     return out
+
+
+class ProposalsIn(BaseModel):
+    ids: List[UUID]
+    columns: Optional[List[str]] = None     # discard: only these (none = all of the employee)
+
+
+@router.post("/proposals/push")
+async def push_proposals(company_id: UUID, body: ProposalsIn, request: Request, db: AsyncSession = Depends(get_db),
+                         user: User = Depends(write_perm)):
+    """«עדכון ב-Priority»: the waiting changes of the chosen Priority-linked employees go to Priority now — one run of the
+    one Priority writer for them, as approved (services/priority_sync/approval.execute)."""
+    from app.core.permissions import module_enabled
+    from app.dependencies import get_module_settings
+    from app.services import employee_proposals as prop
+    from app.services.priority_sync import approval
+    from app.services.priority_sync.port import SyncError, port_for
+    from app.services.priority_sync.settings import load
+    if not module_enabled(await get_module_settings(db), "priority_sync"):
+        raise HTTPException(status_code=409, detail="מודול הסנכרון עם Priority כבוי")
+    company = await _company(db, company_id)
+    want = {str(i) for i in body.ids}
+    rows = (await db.execute(select(Employee).where(Employee.company_id == company_id))).scalars().all()
+    ids = {str(e.id) for e in rows if str(e.id) in want and e.priority_linked and prop.active(e)}
+    if not ids:
+        raise HTTPException(status_code=422, detail="אין שינויים שממתינים לעדכון בעובדים שנבחרו")
+    try:
+        port = await port_for(db)
+        _row, opts = await load(db)
+        run = await approval.execute(db, company, port, opts, ids, user.username, trigger="proposals")
+    except SyncError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_PROPOSALS_PUSH", module="employees",
+                          target_id=str(company_id), ip_address=client_ip(request), details={"employees": len(ids), "counts": run.counts})
+    return {"counts": run.counts, "rows": run.rows}
+
+
+@router.post("/proposals/discard")
+async def discard_proposals(company_id: UUID, body: ProposalsIn, request: Request, db: AsyncSession = Depends(get_db),
+                            user: User = Depends(write_perm)):
+    """«ביטול»: the change is not sent; the same value from the same source is not offered again."""
+    from app.services import employee_proposals as prop
+    want = {str(i) for i in body.ids}
+    rows = (await db.execute(select(Employee).where(Employee.company_id == company_id))).scalars().all()
+    n = 0
+    for e in rows:
+        if str(e.id) in want and prop.active(e):
+            prop.drop(e, set(body.columns) if body.columns else None, dismiss=True)
+            n += 1
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_PROPOSALS_DISCARD", module="employees",
+                          target_id=str(company_id), ip_address=client_ip(request), details={"employees": n, "columns": body.columns})
+    return {"employees": n}
 
 
 @router.post("/", response_model=EmployeeRead, status_code=status.HTTP_201_CREATED)
@@ -374,6 +437,8 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
             added_options.setdefault(field["label"], []).append(text)
 
     existing = (await db.execute(select(Employee).where(Employee.company_id == company_id))).scalars().all()
+    from app.services import employee_proposals as prop
+    pctx = await prop.load_context(db, settings)
     # e-mail / user name may live in the company's own fields ("מייל" with the system e-mail hidden)
     match_field = {k: (ef.meaning_field(settings, k) or k) for k in ("email", "username")}
 
@@ -454,11 +519,14 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
                 entry.update(action="update")
                 counts["update"] += 1
                 if not opts.dry_run:
+                    shown = prop.before(target, pctx)
                     for k in ef.BUILTIN_KEYS:
                         setattr(target, k, getattr(probe, k))
                     target.extra_data = probe.extra_data
                     target.terminated_date = probe.terminated_date
                     flag_modified(target, "extra_data")
+                    if prop.divert(target, pctx, shown, "excel"):
+                        entry["reason"] = "בעובד שמקושר ל-Priority: השינויים ממתינים ל«עדכון ב-Priority»"
         else:
             new = Employee(company_id=company_id, extra_data={}, source="excel")
             data = {k: builtin.get(k) for k in ef.BUILTIN_KEYS}
@@ -599,10 +667,16 @@ async def update_employee(company_id: UUID, employee_id: UUID, employee_update: 
         raise HTTPException(status_code=404, detail="Employee not found")
     data = employee_update.model_dump(exclude_unset=True)
     extra = data.pop("extra_data", None)
-    problems = _apply(_settings(company), employee, data, extra, partial=True)
+    from app.services import employee_proposals as prop
+    settings = _settings(company)
+    pctx = await prop.load_context(db, settings)
+    shown = prop.before(employee, pctx)
+    problems = _apply(settings, employee, data, extra, partial=True)
     if problems:
         raise HTTPException(status_code=422, detail="; ".join(problems))
     flag_modified(employee, "extra_data")
+    # a Priority-linked employee keeps Priority's values; the edit waits for «עדכון ב-Priority» (owner 2026-10-13)
+    prop.divert(employee, pctx, shown, "manual")
     await db.commit()
     await db.refresh(employee)
     return employee

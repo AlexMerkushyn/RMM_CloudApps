@@ -37,6 +37,10 @@ class Employee(Base):
     # Microsoft 365 → the portal at once, → Priority only after an approval (services/priority_sync/approval.py):
     # {"new": true} (not in Priority yet) / {"fields": [Priority columns M365 changed], "status": true}; None = nothing waits
     m365_pending = Column(JSONB, nullable=True)
+    # Priority is the main list (owner 2026-10-13): what M365 / AD / Excel / a person changes on a Priority-linked employee
+    # waits here — {column: {"new", "src", "at", "dismissed"?}} — the fields keep Priority's values until «עדכון ב-Priority»
+    # (services/employee_proposals.py)
+    proposed = Column(JSONB, nullable=True)
     # «סיסמה לאתר» (EPIL_SITEPASS, services/site_password.py): Fernet; dirty = changed on the portal, not in Priority yet
     site_password_enc = Column(LargeBinary, nullable=True)
     site_password_at = Column(DateTime(timezone=True), nullable=True)

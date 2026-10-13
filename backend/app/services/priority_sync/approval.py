@@ -67,6 +67,8 @@ async def approve_local(db: AsyncSession, company: Company, ids: set) -> dict:
         if str(e.id) in ids and (e.m365_pending or {}).get("new"):
             e.m365_pending = None
             n += 1
+    # the history row also tells «עובדים» which arrivals were already reviewed (routers/employees.waiting_counts)
+    db.add(M365PushRun(company_id=company.id, custname=None, trigger="local", user_name=None, counts={"add_local": n}, rows=[]))
     await db.commit()
     return {"counts": {"add_local": n}, "rows": []}
 

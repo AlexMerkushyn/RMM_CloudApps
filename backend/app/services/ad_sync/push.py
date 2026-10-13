@@ -136,6 +136,8 @@ async def apply_employees(db: AsyncSession, company: Company, opts: dict) -> dic
     _row, popts = await load_priority(db)
     settings, extra_keys, schema_changed = m365e._ensure_fields(settings, {c: v["label"] for c, v in popts["fields"].items()})
     meaning = {m: ef.meaning_field(settings, m) for m in ("email", "mobile_phone", "work_phone")}
+    from app.services import employee_proposals as prop
+    pctx = prop.context(settings, popts)       # a Priority-linked employee: changes become proposals (Priority = main list)
     users = (await db.execute(select(AdUser).where(AdUser.company_id == company.id))).scalars().all()
     employees = (await db.execute(select(Employee).where(Employee.company_id == company.id))).scalars().all()
     # one person = one row (services/employee_identity.py): the AD id, then the M365 row of the same person (M365 keeps
@@ -189,6 +191,7 @@ async def apply_employees(db: AsyncSession, company: Company, opts: dict) -> dic
         before = (emp.full_name, emp.email, emp.mobile_phone, emp.work_phone, emp.position, emp.username, dict(emp.extra_data or {}),
                   emp.terminated_date)
         linked_before = {} if created else m365e._linked(emp, settings)
+        shown = {} if created else prop.before(emp, pctx)
         extra = dict(emp.extra_data or {})
         for k in ("full_name", "email", "mobile_phone", "work_phone", "position", "username"):
             if v[k] and (not secondary or not getattr(emp, k)):
@@ -200,6 +203,8 @@ async def apply_employees(db: AsyncSession, company: Company, opts: dict) -> dic
             if v.get(label) and (not secondary or not extra.get(key)):
                 extra[key] = v[label]
         emp.extra_data = extra
+        if not created:
+            prop.divert(emp, pctx, shown, "ad")
         emp.ad_guid = guid
         if secondary:
             counts["secondary"] += 1                 # Microsoft 365 owns it: AD only filled empty fields

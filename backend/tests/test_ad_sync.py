@@ -412,9 +412,12 @@ def test_import_only_fills_a_person_already_in_priority(ctx):
             await push.apply_employees(db, c, ads.normalize({"primary": "ad", "create_when_secondary": True}))
             await db.commit()
             rows = (await db.execute(select(Employee).where(Employee.company_id == c.id))).scalars().all()
-            return [(e.full_name, e.source, e.position, e.mobile_phone, e.ad_guid) for e in rows]
+            return [(e.full_name, e.source, e.position, e.mobile_phone, e.ad_guid, e.proposed) for e in rows]
     rows = client.portal.call(go)
     assert len(rows) == 1, rows                                                    # no second row
-    name, source, position, mobile, guid = rows[0]
+    name, source, position, mobile, guid, proposed = rows[0]
     assert name == "משה מ-Priority" and source == "priority" and mobile == "0507777777"   # its values stay
-    assert position == "רכש" and guid == "12121212-1212-1212-1212-121212121212"           # the empty one is filled, the AD id kept
+    assert guid == "12121212-1212-1212-1212-121212121212"                                  # the AD id kept
+    # Priority is the main list (owner 2026-10-13): even an empty Priority field is filled only by «עדכון ב-Priority»
+    assert position == "" and proposed["POSITIONDES"]["new"] == "רכש" and proposed["POSITIONDES"]["src"] == "ad"
+    assert not {"NAME", "CELLPHONE", "EMAIL"} & set(proposed), proposed           # secondary: AD proposes only for empty fields
