@@ -374,9 +374,6 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                         <MenuItem value="priority">כמו ב-Priority — כל העמודות{settings.default_view === 'priority' ? ' ★' : ''}</MenuItem>
                         {views.map(v => <MenuItem key={v.id} value={v.id}>{v.name}{settings.default_view === v.id ? ' ★' : ''}</MenuItem>)}
                     </TextField>
-                    <Tooltip title="כל העמודות של איש הקשר, בסדר ובשמות של Priority">
-                        <Button size="small" variant={viewId === 'priority' ? 'contained' : 'outlined'} onClick={() => pickView('priority')} data-testid="emp-view-priority">כמו ב-Priority</Button>
-                    </Tooltip>
                     {canEdit && <Button size="small" onClick={() => setViewDlg({ view: null })} data-testid="emp-view-new">תצוגה חדשה</Button>}
                     {canEdit && views.some(v => v.id === viewId) && <Button size="small" onClick={() => setViewDlg({ view: views.find(v => v.id === viewId) || null })}>עריכה</Button>}
                     {canEdit && settings.default_view !== viewId && <Tooltip title="הדף ייפתח בתצוגה הזו לכולם">
