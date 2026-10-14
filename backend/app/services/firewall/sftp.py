@@ -79,8 +79,8 @@ def fingerprint(key) -> str:
 
 
 class _Upload:
-    def __init__(self, company_id, name: str, limit: int):
-        self.company_id, self.name, self.limit = company_id, name, limit
+    def __init__(self, company_id, name: str, limit: int, link_id=None):
+        self.company_id, self.name, self.limit, self.link_id = company_id, name, limit, link_id
         self.buf = bytearray()
 
 
@@ -105,17 +105,23 @@ def _build(max_bytes: int):
         async def validate_password(self, username, password):
             from sqlalchemy import select
             from app.db.session import AsyncSessionLocal
-            from app.models.firewall import FwSource
+            from app.models.firewall import FwLink, FwSource
+            link = None
             async with AsyncSessionLocal() as db:
                 src = (await db.execute(select(FwSource).where(FwSource.sftp_user == username))).scalars().first()
-            ok = bool(src and src.enabled and src.sftp_pass_hash and secrets.compare_digest(src.sftp_pass_hash, pass_hash(password)))
+                acc = src
+                if src is None:                  # one more FortiGate of a company (fw_links): its own account
+                    link = (await db.execute(select(FwLink).where(FwLink.sftp_user == username))).scalars().first()
+                    if link is not None and link.enabled:
+                        src, acc = await db.get(FwSource, link.company_id), link
+            ok = bool(src and acc and src.enabled and acc.sftp_pass_hash and secrets.compare_digest(acc.sftp_pass_hash, pass_hash(password)))
             if not ok:
                 n, _ = _fails.get(self.ip, (0, 0))
                 _fails[self.ip] = (n + 1, time.time() + BAN_SECONDS if n + 1 >= FAIL_LIMIT else 0)
                 mark(last_auth_fail=f"{self.ip} {username} {datetime.now(timezone.utc).isoformat()}")
                 return False
             _fails.pop(self.ip, None)
-            self.conn.set_extra_info(company_id=str(src.company_id))
+            self.conn.set_extra_info(company_id=str(src.company_id), link_id=link.id if link else None)
             return True
 
     class DropSFTP(asyncssh.SFTPServer):
@@ -124,6 +130,7 @@ def _build(max_bytes: int):
         def __init__(self, chan):
             super().__init__(chan, chroot=None)
             self.company_id = chan.get_connection().get_extra_info("company_id")
+            self.link_id = chan.get_connection().get_extra_info("link_id")
             self.ip = (chan.get_connection().get_extra_info("peername") or ("?",))[0]
 
         def _deny(self, *a, **k):
@@ -146,7 +153,7 @@ def _build(max_bytes: int):
         def open(self, path, pflags, attrs):
             if pflags & FXF_READ or not pflags & FXF_WRITE or not self.company_id:
                 self._deny()
-            return _Upload(self.company_id, os.path.basename(path.decode("utf-8", "replace"))[:120], max_bytes)
+            return _Upload(self.company_id, os.path.basename(path.decode("utf-8", "replace"))[:120], max_bytes, self.link_id)
 
         def fstat(self, file_obj):
             return SFTPAttrs(size=len(file_obj.buf), permissions=0o100600)
@@ -166,18 +173,42 @@ def _build(max_bytes: int):
 
         async def close(self, file_obj):
             if isinstance(file_obj, _Upload) and file_obj.buf:
-                await receive(file_obj.company_id, bytes(file_obj.buf), file_obj.name, self.ip)
+                await receive(file_obj.company_id, bytes(file_obj.buf), file_obj.name, self.ip, file_obj.link_id)
 
     return Server, DropSFTP
 
 
-async def receive(company_id: str, data: bytes, filename: str, ip: str) -> dict:
-    """A finished upload: the company's FortiGate (by hostname in the file, else the one that reported last) → store_config."""
+def pick_device(devs: list, text: str, link=None):
+    """Which FortiGate of the company a backup belongs to (2026-10-14, several FortiGates per company):
+    the hostname in the file (one device with it) → the device of the uploading connection (fw_links) → the only device
+    → the only device of the model in «#config-version=FG100F-…». Never a guess between several (None = not bound)."""
+    import re
+    m = re.search(r'^\s*set hostname "?([^"\n]+)"?', text, re.M)
+    host = m.group(1).strip() if m else None
+    same = [d for d in devs if host and d.hostname == host]
+    if len(same) == 1:
+        return same[0]
+    if link is not None and link.device_id:
+        d = next((d for d in devs if d.id == link.device_id), None)
+        if d is not None:
+            return d
+    if len(devs) == 1:
+        return devs[0]
+    h = re.search(r"^#config-version=([A-Z0-9]+)-", text, re.M)
+    if h:
+        model = [d for d in devs if (d.serial or "").startswith(h.group(1))]
+        if len(model) == 1:
+            return model[0]
+    return None
+
+
+async def receive(company_id: str, data: bytes, filename: str, ip: str, link_id=None) -> dict:
+    """A finished upload: the company's FortiGate (pick_device) → store_config."""
     import re
     import uuid
     from sqlalchemy import select
     from app.db.session import AsyncSessionLocal
-    from app.models.firewall import FwDevice, FwPush, FwSource
+    from app.models.firewall import FwDevice, FwLink, FwPush, FwSource
     from app.services.firewall import parse, push
     now = datetime.now(timezone.utc)
     text = data.decode("utf-8", "replace").replace("\r\n", "\n")
@@ -188,15 +219,18 @@ async def receive(company_id: str, data: bytes, filename: str, ip: str) -> dict:
             return {"ok": False}
         rec = FwPush(company_id=src.company_id, kind="config", size=len(data), ip=ip, received_at=now)
         db.add(rec)
-        src.sftp_last_at = now
+        link = await db.get(FwLink, link_id) if link_id else None
+        if link is not None:
+            link.sftp_last_at = now
+        else:
+            src.sftp_last_at = now
         devs = (await db.execute(select(FwDevice).where(FwDevice.company_id == src.company_id))).scalars().all()
-        m = re.search(r'^\s*set hostname "?([^"\n]+)"?', text, re.M)
-        host = m.group(1).strip() if m else None
-        dev = next((d for d in devs if host and d.hostname == host), None)
-        if dev is None and devs:
-            dev = max(devs, key=lambda d: d.last_status_at or datetime.min.replace(tzinfo=timezone.utc))
-        if dev is None:
+        dev = pick_device(devs, text, link)
+        if dev is None and not devs:
             rec.ok, rec.result = False, f"SFTP ({filename}): אין עדיין פיירוול של החברה שדיווח מצב — הגיבוי לא שויך"
+        elif dev is None:
+            rec.ok, rec.result = False, (f"SFTP ({filename}): לחברה כמה פיירוולים ולא ברור למי שייך הגיבוי (hostname בקובץ לא תואם) — "
+                                         "לא נשמר. חברו כל FortiGate בחיבור משלו («הוספת FortiGate»)")
         else:
             rec.device_id = dev.id
             cfg = parse.config_body(text)

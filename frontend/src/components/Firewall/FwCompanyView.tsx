@@ -11,7 +11,7 @@ import {
 } from '@mui/material';
 import {
     CompareArrows as DiffIcon, ContentCopy as CopyIcon, DeleteOutline as DeleteIcon, Download as DownloadIcon, Key as KeyIcon,
-    Refresh as RefreshIcon, Security as FwIcon,
+    Refresh as RefreshIcon, Security as FwIcon, Add as AddIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
@@ -39,27 +39,54 @@ const CodeBox: React.FC<{ text: string; testid?: string; height?: number }> = ({
 };
 
 /** Connecting: a new token + the FortiOS block with it (shown once), the test command, the removal block. */
-const SetupDialog: React.FC<{ cid: string; company: string; open: boolean; onClose: () => void; onDone: () => void }> = ({ cid, company, open, onClose, onDone }) => {
+/** Which connection the dialog makes a token for: the company's first FortiGate, one more, or an existing extra one. */
+type SetupTarget = { kind: 'main' } | { kind: 'new' } | { kind: 'link'; id: number; label: string | null; vdoms?: string[] | null; hour?: number; syntax?: string; events?: boolean };
+
+const SetupDialog: React.FC<{ cid: string; company: string; target: SetupTarget | null; suggestVdoms: string[]; mainOptions: Record<string, unknown>; onClose: () => void; onDone: () => void }> = (
+    { cid, company, target, suggestVdoms, mainOptions, onClose, onDone },
+) => {
     const { enqueueSnackbar } = useSnackbar();
     const [syntax, setSyntax] = useState('7.2');
     const [hour, setHour] = useState(2);
     const [events, setEvents] = useState(true);
+    const [multi, setMulti] = useState(false);
+    const [vdoms, setVdoms] = useState('');
+    const [label, setLabel] = useState('');
     const [res, setRes] = useState<FwCli | null>(null);
     const [busy, setBusy] = useState(false);
+    const [seen, setSeen] = useState<SetupTarget | null>(null);
+    if (target !== seen) {                    // a new opening: start from what this connection had
+        setSeen(target);
+        if (target) {
+            const o = (target.kind === 'link' ? { vdoms: target.vdoms, hour: target.hour, syntax: target.syntax, events: target.events } : target.kind === 'main' ? mainOptions : {}) as
+                { vdoms?: string[] | null; hour?: number; syntax?: string; events?: boolean };
+            setSyntax(o.syntax || '7.2'); setHour(typeof o.hour === 'number' ? o.hour : 2); setEvents(o.events !== false);
+            setMulti(!!o.vdoms); setVdoms((o.vdoms || suggestVdoms).join(', ')); setLabel(target.kind === 'link' ? target.label || '' : '');
+            setRes(null);
+        }
+    }
+    const names = vdoms.split(/[\s,;]+/).map(x => x.trim()).filter(Boolean);
     const go = async () => {
+        if (!target) return;
         setBusy(true);
-        try { setRes(await api.fwNewToken(cid, { syntax, hour, events })); onDone(); }
-        catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); } finally { setBusy(false); }
+        const body = { syntax, hour, events, vdoms: multi ? names : null, label: target.kind === 'main' ? undefined : label };
+        try {
+            setRes(target.kind === 'main' ? await api.fwNewToken(cid, body) : target.kind === 'new' ? await api.fwNewLink(cid, body) : await api.fwLinkToken(target.id, body));
+            onDone();
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); } finally { setBusy(false); }
     };
+    const close = () => { setRes(null); onClose(); };
+    const title = !target ? '' : target.kind === 'new' ? 'הוספת FortiGate' : target.kind === 'link' ? `טוקן חדש — ${target.label || 'FortiGate נוסף'}` : 'חיבור FortiGate';
     return (
-        <Dialog open={open} onClose={() => { setRes(null); onClose(); }} maxWidth="md" fullWidth>
-            <DialogTitle>חיבור FortiGate — {company}</DialogTitle>
+        <Dialog open={!!target} onClose={close} maxWidth="md" fullWidth>
+            <DialogTitle>{title} — {company}</DialogTitle>
             <DialogContent dividers>
                 {!res ? (<>
                     <Typography variant="body2" sx={{ mb: 2 }}>
                         הפורטל ייצור טוקן ובלוק הגדרות ל-FortiGate. ה-FortiGate עצמו שולח לפורטל (HTTPS יוצא בלבד) פעם ביום את המצב והגיבוי, ומיד כשהתצורה משתנה.
                         הפורטל לא מתחבר לפיירוול, לא שומר אצלו סיסמה, וב-FortiGate נוספות רק אוטומציות שמריצות פקודות קריאה (get / show / diagnose).
                     </Typography>
+                    {target?.kind !== 'main' && <TextField size="small" fullWidth label="שם לזיהוי (למשל «סניף חיפה» או «DC»)" value={label} onChange={e => setLabel(e.target.value)} sx={{ mb: 2 }} inputProps={{ maxLength: 120 }} />}
                     <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
                         <TextField select size="small" label="גרסת FortiOS" value={syntax} onChange={e => setSyntax(e.target.value)} helperText="משנה רק את תחביר ה-Stitch">
                             <MenuItem value="7.2">7.2 ומעלה</MenuItem><MenuItem value="7.0">7.0</MenuItem>
@@ -69,12 +96,22 @@ const SetupDialog: React.FC<{ cid: string; company: string; open: boolean; onClo
                         </TextField>
                     </Box>
                     <FormControlLabel sx={{ mt: 1 }} control={<Checkbox checked={events} onChange={e => setEvents(e.target.checked)} />} label="לשלוח גם אירועים: אתחול, החלפה ב-HA, רישיון שעומד לפוג" />
-                    <Alert severity="warning" sx={{ mt: 1 }}>טוקן חדש מבטל מיד את הקודם — FortiGate שכבר מחובר יפסיק לדווח עד שתדביקו את הבלוק החדש.</Alert>
+                    <FormControlLabel control={<Checkbox checked={multi} onChange={e => setMulti(e.target.checked)} data-testid="fw-vdom-mode" />}
+                        label="ב-FortiGate מוגדרים כמה VDOM (Virtual domain configuration: multiple)" />
+                    {multi && <TextField size="small" fullWidth label="שמות ה-VDOM" value={vdoms} onChange={e => setVdoms(e.target.value)} sx={{ mt: 1 }} inputProps={{ dir: 'ltr', 'data-testid': 'fw-vdoms' }}
+                        helperText={<>מופרדים בפסיק, בדיוק כמו ב-FortiGate (רשימה: <span dir="ltr">config global → diagnose sys vd list</span>, שורות name=). המנהרות יוצגו לכל VDOM; הגיבוי — כל התצורה.
+                            {suggestVdoms.length ? ` הפורטל ראה: ${suggestVdoms.join(', ')}.` : ''}</>} />}
+                    <Alert severity={target?.kind === 'main' ? 'warning' : 'info'} sx={{ mt: 1 }}>
+                        {target?.kind === 'new' ? 'ל-FortiGate הזה יהיו טוקן וחשבון גיבוי משלו — הפיירוולים האחרים של החברה ממשיכים לדווח כרגיל.'
+                            : target?.kind === 'link' ? 'טוקן חדש מבטל מיד את הקודם של ה-FortiGate הזה בלבד — הדביקו בו את הבלוק החדש.'
+                                : 'טוקן חדש מבטל מיד את הקודם של החיבור הראשי — FortiGate שכבר מחובר בו יפסיק לדווח עד שתדביקו את הבלוק החדש. לפיירוול נוסף — «הוספת FortiGate».'}
+                    </Alert>
                 </>) : (<>
                     <Alert severity="success" sx={{ mb: 1.5 }}>הטוקן נוצר. <b>הבלוק מוצג פעם אחת</b> — העתיקו אותו עכשיו.</Alert>
-                    {res.sftp ? <Alert severity="info" sx={{ mb: 1.5 }}>הבלוק כולל גיבוי מלא ב-SFTP עם חשבון נפרד לחברה.</Alert>
+                    {res.sftp ? <Alert severity="info" sx={{ mb: 1.5 }}>הבלוק כולל גיבוי מלא ב-SFTP עם חשבון נפרד.</Alert>
                         : <Alert severity="warning" sx={{ mb: 1.5 }}>מקלט ה-SFTP כבוי — יתקבלו המצב ובדיקות האבטחה, <b>בלי גיבוי מלא</b>. להפעלה: ניהול ← מודולים ← פיירוולים ← «הגדרות, גיבוי והסבר», ואז ליצור כאן בלוק חדש.</Alert>}
-                    <Typography variant="subtitle2" gutterBottom>0. אם כבר הודבק בלוק קודם — קודם בלוק ההסרה (בתחתית), ואחר כך החדש.</Typography>
+                    {multi && <Alert severity="info" sx={{ mb: 1.5 }}>מצב VDOM: הבלוק עטוף ב-<span dir="ltr">config global … end</span> — מדביקים אותו כמו שהוא מהשורה הראשית של ה-CLI.</Alert>}
+                    <Typography variant="subtitle2" gutterBottom>0. אם כבר הודבק בלוק קודם ב-FortiGate הזה — קודם בלוק ההסרה (בתחתית), ואחר כך החדש.</Typography>
                     <Typography variant="subtitle2" gutterBottom>1. הדביקו ב-CLI של ה-FortiGate (Dashboard ← CLI Console, או SSH):</Typography>
                     <CodeBox text={res.cli} testid="fw-cli" />
                     <Typography variant="subtitle2" sx={{ mt: 2 }} gutterBottom>2. בדיקה מיידית (שולח עכשיו מצב וגיבוי):</Typography>
@@ -85,8 +122,8 @@ const SetupDialog: React.FC<{ cid: string; company: string; open: boolean; onClo
                 </>)}
             </DialogContent>
             <DialogActions>
-                <Button onClick={() => { setRes(null); onClose(); }}>{res ? 'סגירה' : 'ביטול'}</Button>
-                {!res && <Button variant="contained" onClick={go} disabled={busy} startIcon={busy ? <CircularProgress size={14} /> : <KeyIcon />} data-testid="fw-create-token">יצירת טוקן והגדרות</Button>}
+                <Button onClick={close}>{res ? 'סגירה' : 'ביטול'}</Button>
+                {!res && <Button variant="contained" onClick={go} disabled={busy || (multi && !names.length)} startIcon={busy ? <CircularProgress size={14} /> : <KeyIcon />} data-testid="fw-create-token">יצירת טוקן והגדרות</Button>}
             </DialogActions>
         </Dialog>
     );
@@ -291,6 +328,7 @@ export const FwDeviceView: React.FC<{ id: number; onDeleted?: () => void }> = ({
     if (!d) return <Box textAlign="center" py={4}><CircularProgress /></Box>;
     const lic = d.licenses || [];
     const checks = d.checks_list || [];
+    const vdomCol = d.vdoms?.mode === 'multi' || (d.vpn || []).some(v => v.vdom) || (d.interfaces || []).some(i => i.vdom);
     return (
         <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }} data-testid="fw-device">
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1 }}>
@@ -348,12 +386,12 @@ export const FwDeviceView: React.FC<{ id: number; onDeleted?: () => void }> = ({
             {tab === 2 && (
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' } }}>
                     <Box><Typography variant="subtitle2" gutterBottom>מנהרות IPsec ({d.vpn?.length || 0})</Typography>
-                        <Table size="small"><TableHead><TableRow><TableCell>שם</TableCell><TableCell>צד שני</TableCell><TableCell>מצב</TableCell></TableRow></TableHead>
-                            <TableBody>{(d.vpn || []).map(v => <TableRow key={v.name}><TableCell>{v.name}</TableCell><TableCell dir="ltr">{v.remote}</TableCell>
+                        <Table size="small"><TableHead><TableRow><TableCell>שם</TableCell>{vdomCol && <TableCell>VDOM</TableCell>}<TableCell>צד שני</TableCell><TableCell>מצב</TableCell></TableRow></TableHead>
+                            <TableBody>{(d.vpn || []).map(v => <TableRow key={`${v.vdom || ''}/${v.name}`}><TableCell>{v.name}</TableCell>{vdomCol && <TableCell>{v.vdom || '—'}</TableCell>}<TableCell dir="ltr">{v.remote}</TableCell>
                                 <TableCell><Chip size="small" label={v.status === 'up' ? 'פעילה' : v.status === 'partial' ? `חלקית ${v.up}/${v.selectors}` : 'למטה'} color={v.status === 'up' ? 'success' : 'error'} variant="outlined" /></TableCell></TableRow>)}</TableBody></Table></Box>
                     <Box><Typography variant="subtitle2" gutterBottom>ממשקים</Typography>
-                        <Table size="small"><TableHead><TableRow><TableCell>ממשק</TableCell><TableCell>כתובת</TableCell><TableCell>מצב</TableCell><TableCell>מהירות</TableCell></TableRow></TableHead>
-                            <TableBody>{(d.interfaces || []).map(i => <TableRow key={i.name}><TableCell>{i.name}</TableCell><TableCell dir="ltr">{i.ip || '—'}{i.mode === 'dhcp' ? ' (DHCP)' : ''}</TableCell>
+                        <Table size="small"><TableHead><TableRow><TableCell>ממשק</TableCell>{vdomCol && <TableCell>VDOM</TableCell>}<TableCell>כתובת</TableCell><TableCell>מצב</TableCell><TableCell>מהירות</TableCell></TableRow></TableHead>
+                            <TableBody>{(d.interfaces || []).map(i => <TableRow key={i.name}><TableCell>{i.name}</TableCell>{vdomCol && <TableCell>{i.vdom || '—'}</TableCell>}<TableCell dir="ltr">{i.ip || '—'}{i.mode === 'dhcp' ? ' (DHCP)' : ''}</TableCell>
                                 <TableCell>{i.status === 'up' ? <Chip size="small" color="success" variant="outlined" label="up" /> : <Chip size="small" label={i.status || '—'} />}</TableCell><TableCell dir="ltr">{i.speed}</TableCell></TableRow>)}</TableBody></Table></Box>
                 </Box>
             )}
@@ -380,7 +418,7 @@ export const FwCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
     const canManage = checkAnyPermission(user, ['firewall.settings', 'portfolio.firewall'], 'write');
     const [c, setC] = useState<FwCompany | null>(null);
     const [sel, setSel] = useState<number | null>(null);
-    const [setup, setSetup] = useState(false);
+    const [setup, setSetup] = useState<SetupTarget | null>(null);
     const [log, setLog] = useState<FwPush[] | null>(null);
     const [error, setError] = useState('');
     const load = useCallback(() => api.fwCompany(companyId).then(x => { setC(x); setSel(s => s ?? x.devices[0]?.id ?? null); }).catch(e => setError(apiErrorText(e, 'שגיאה'))), [companyId]);
@@ -402,10 +440,36 @@ export const FwCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                 </Box>
                 <Button startIcon={<RefreshIcon />} onClick={load}>רענון</Button>
                 <Button onClick={() => api.fwPushes(companyId).then(setLog)} data-testid="fw-pushes-btn">מה הגיע</Button>
-                {canManage && <Button variant={src.token_set ? 'outlined' : 'contained'} startIcon={<KeyIcon />} onClick={() => setSetup(true)} data-testid="fw-setup">
+                {canManage && <Button variant={src.token_set ? 'outlined' : 'contained'} startIcon={<KeyIcon />} onClick={() => setSetup({ kind: 'main' })} data-testid="fw-setup">
                     {src.token_set ? 'טוקן והגדרות חדשים' : 'חיבור FortiGate'}</Button>}
+                {canManage && (src.token_set || c.links.length > 0) && <Tooltip title="פיירוול נוסף של החברה — עם טוקן משלו, בלי לנתק את הקיימים">
+                    <Button variant="outlined" startIcon={<AddIcon />} onClick={() => setSetup({ kind: 'new' })} data-testid="fw-add-link">הוספת FortiGate</Button></Tooltip>}
                 {canManage && src.token_set && <Button color="error" onClick={async () => { if (window.confirm('לבטל את הטוקן? ה-FortiGate יפסיק לדווח (הנתונים והגיבויים נשמרים).')) { await api.fwRevoke(companyId); load(); } }}>ביטול טוקן</Button>}
             </Paper>
+            {c.links.length > 0 && (
+                <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 3 }} data-testid="fw-links">
+                    <Typography variant="subtitle2" gutterBottom>חיבורים נוספים ({c.links.length}) — לכל FortiGate טוקן וחשבון גיבוי משלו</Typography>
+                    {c.links.map(l => {
+                        const dev = c.devices.find(d => d.id === l.device_id);
+                        return (
+                            <Box key={l.id} sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', py: 0.5, borderTop: 1, borderColor: 'divider' }}>
+                                <Typography fontWeight={600}>{l.label || 'FortiGate נוסף'}</Typography>
+                                {l.options?.vdoms && <Chip size="small" variant="outlined" label={`VDOM: ${l.options.vdoms.join(', ')}`} sx={{ height: 20 }} />}
+                                <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>
+                                    {l.token_set ? `טוקן ${l.token_hint}… · ` : 'בלי טוקן · '}
+                                    {dev ? `${dev.hostname || dev.serial} · ` : ''}דיווח אחרון: {l.last_push_at ? ago(l.last_push_at) : 'עוד לא'}
+                                    {c.sftp_on ? ` · גיבוי SFTP: ${l.sftp_last_at ? ago(l.sftp_last_at) : 'עוד לא'}` : ''}
+                                </Typography>
+                                {canManage && <Button size="small" startIcon={<KeyIcon />} onClick={() => setSetup({ kind: 'link', id: l.id, label: l.label, vdoms: l.options?.vdoms, hour: l.options?.hour, syntax: l.options?.syntax, events: l.options?.events })}>טוקן חדש</Button>}
+                                {canManage && <Button size="small" color="error" onClick={async () => {
+                                    if (!window.confirm(`למחוק את החיבור «${l.label || 'FortiGate נוסף'}»? הטוקן וחשבון הגיבוי שלו מפסיקים מיד; הנתונים והגיבויים של הפיירוול נשמרים. ב-FortiGate עצמו כדאי להדביק את בלוק ההסרה.`)) return;
+                                    try { await api.fwDeleteLink(l.id); load(); } catch (e) { setError(apiErrorText(e, 'שגיאה')); }
+                                }}>מחיקה</Button>}
+                            </Box>
+                        );
+                    })}
+                </Paper>
+            )}
             {c.devices.length > 0 && (
                 <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
                     {c.devices.map(d => (
@@ -415,6 +479,7 @@ export const FwCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                             <Typography variant="body2" color="text.secondary">{d.model} · <b dir="ltr">v{d.version}</b></Typography>
                             <Box sx={{ display: 'flex', gap: 0.5, mt: 0.5, flexWrap: 'wrap' }}>
                                 <Chip size="small" label={d.online ? 'מדווח' : 'לא מדווח'} color={d.online ? 'success' : 'warning'} sx={{ height: 20 }} />
+                                {d.vdoms?.mode === 'multi' && <Chip size="small" variant="outlined" label={`${d.vdoms.names?.length || ''} VDOM`} sx={{ height: 20 }} />}
                                 {d.vpn_down > 0 && <Chip size="small" color="error" label={`${d.vpn_down} VPN למטה`} sx={{ height: 20 }} />}
                                 {d.checks_high > 0 && <Chip size="small" color="error" variant="outlined" label={`${d.checks_high} בעיות אבטחה`} sx={{ height: 20 }} />}
                                 {d.license_next && (days(d.license_next) ?? 999) <= 45 && <Chip size="small" color="warning" label="רישיון מסתיים" sx={{ height: 20 }} />}
@@ -433,7 +498,8 @@ export const FwCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                     ))}
                 </Paper>
             )}
-            <SetupDialog cid={companyId} company={c.company} open={setup} onClose={() => setSetup(false)} onDone={load} />
+            <SetupDialog cid={companyId} company={c.company} target={setup} onClose={() => setSetup(null)} onDone={load} mainOptions={src.options || {}}
+                suggestVdoms={[...new Set(c.devices.flatMap(d => d.vdoms?.names || []))]} />
             <Dialog open={!!log} onClose={() => setLog(null)} maxWidth="lg" fullWidth>
                 <DialogTitle>מה הגיע מה-FortiGate (100 האחרונים)</DialogTitle>
                 <DialogContent dividers data-testid="fw-pushes">

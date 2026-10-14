@@ -96,7 +96,12 @@ def perf(text: str) -> dict:
     return out
 
 
+_SERIAL = re.compile(r"[A-Z][A-Z0-9]{9,}")
+
+
 def ha(text: str) -> dict:
+    """Older FortiOS: «Primary: <name>, <serial>, HA cluster index = 1»; 7.4: «Primary: <serial>, HA operating index = 0» with
+    the names in the member list «<name> , <serial>, HA cluster index = 1» (a FG100F on 7.4.12, 2026-10-14)."""
     out: dict = {}
     m = re.search(r"^\s*Mode:\s*(.+?)\s*$", text, re.M)
     if m:
@@ -104,13 +109,39 @@ def ha(text: str) -> dict:
     m = re.search(r"HA Health Status:\s*(.+?)\s*$", text, re.M)
     if m:
         out["health"] = m.group(1)
-    members = re.findall(r"^\s*(Primary|Secondary|Master|Slave)\s*:\s*(\S+)\s*,\s*(\S+)", text, re.M)
+    names = {serial: name.strip() for name, serial in re.findall(r"^\s*([^,\n:]+?)\s*,\s*([A-Z][A-Z0-9]{9,})\s*,\s*HA cluster index", text, re.M)}
+    members = []
+    for role, a, rest in re.findall(r"^\s*(Primary|Secondary|Master|Slave)\s*:\s*([^,\n]+?)\s*,\s*([^\n]*)$", text, re.M):
+        b = rest.split(",")[0].strip()
+        if _SERIAL.fullmatch(a.strip()):
+            serial, name = a.strip(), names.get(a.strip(), a.strip())
+        else:
+            serial, name = b, a.strip()
+        members.append({"role": "primary" if role in ("Primary", "Master") else "secondary", "name": name, "serial": serial})
     if members:
-        out["members"] = [{"role": "primary" if r in ("Primary", "Master") else "secondary", "name": n, "serial": s.rstrip(",")} for r, n, s in members]
+        out["members"] = members
     return out
 
 
 def vpn(text: str) -> list[dict]:
+    """The tunnels; on a multi-VDOM FortiGate each VDOM's list follows its «Current virtual domain: <name>» (cli.parts)."""
+    chunks = re.split(r"^\s*Current virtual domain:\s*(\S+)\s*$", text, flags=re.M)
+    out = _vpn(chunks[0])
+    for i in range(1, len(chunks) - 1, 2):
+        out += [{**t, "vdom": chunks[i]} for t in _vpn(chunks[i + 1])]
+    return out
+
+
+def vdom_names(text: str) -> list[str]:
+    """«diagnose sys vd list»: name=root/root … — the VDOMs (FortiOS's own vsys_* left out)."""
+    out = []
+    for n in re.findall(r"^name=([^/\s]+)/", text, re.M):
+        if not n.startswith("vsys_") and n not in out:
+            out.append(n)
+    return out
+
+
+def _vpn(text: str) -> list[dict]:
     out = []
     for m in re.finditer(r"^'([^']+)'\s+(\S+?):\d+\s+selectors\(total,up\):\s*(\d+)/(\d+)(?:\s+rx\(pkt,err\):\s*(\d+)/(\d+))?(?:\s+tx\(pkt,err\):\s*(\d+)/(\d+))?", text, re.M):
         total, up = int(m.group(3)), int(m.group(4))
@@ -189,7 +220,70 @@ def _set(body: str, key: str) -> Optional[str]:
     return m.group(1).strip().strip('"') if m else None
 
 
+def split_vdoms(cfg: str) -> Optional[tuple[str, dict]]:
+    """A multi-VDOM configuration (header vdom=1: «config global … end», then «config vdom / edit <name> … next … end»)
+    → (the global part, {vdom: its part}), each re-based so its sections start at the line start; None = one VDOM.
+    Only «config» / «end» lines count for the nesting, so it works with or without indentation."""
+    import textwrap
+    lines = cfg.split("\n")
+    if not any(l.strip() == "config global" for l in lines) or not any(l.strip() == "config vdom" for l in lines):
+        return None
+    depth, mode, cur = 0, None, None
+    glob: list = []
+    vds: dict = {}
+    for line in lines:
+        st = line.strip()
+        if depth == 0:
+            if st in ("config global", "config vdom"):
+                mode, cur, depth = st.split()[1], None, 1
+            elif st.startswith("config "):
+                mode, depth = None, 1
+            continue
+        if depth == 1 and st == "end":
+            depth, mode, cur = 0, None, None
+            continue
+        if mode == "vdom" and depth == 1:
+            if st.startswith("edit "):
+                cur = st[5:].strip().strip('"')
+                vds.setdefault(cur, [])
+                continue
+            if st == "next":
+                cur = None
+                continue
+        if st.startswith("config "):
+            depth += 1
+        elif st == "end":
+            depth -= 1
+        if mode == "global":
+            glob.append(line)
+        elif mode == "vdom" and cur:
+            vds[cur].append(line)
+    return textwrap.dedent("\n".join(glob)), {k: textwrap.dedent("\n".join(v)) for k, v in vds.items()}
+
+
+def interface_vdoms(cfg: str) -> dict:
+    """{interface: vdom} from «config system interface» (in the global part of a multi-VDOM configuration)."""
+    sp = split_vdoms(cfg)
+    if sp is None:
+        return {}
+    return {n: (_set(b, "vdom") or "") for n, b in _blocks(sp[0], "system interface") if _set(b, "vdom")}
+
+
 def checks(cfg: str) -> list[dict]:
+    """Security checks; a multi-VDOM configuration: the global part (interfaces, admins, global settings) and every VDOM
+    (policies, VIPs, SSL-VPN) — the findings of a VDOM carry its name."""
+    sp = split_vdoms(cfg)
+    if sp is None:
+        return _checks(cfg)
+    glob, vds = sp
+    out = _checks(glob)
+    for name, text in vds.items():
+        if text.strip():
+            out += [{**c, "key": f"{name}:{c['key']}", "title": f"{c['title']} · VDOM {name}", "vdom": name} for c in _checks(text)]
+    return out
+
+
+def _checks(cfg: str) -> list[dict]:
     """Security checks of the configuration (read from the text, nothing is changed). Each: key, severity, title, detail."""
     out = []
     ifaces = _blocks(cfg, "system interface")

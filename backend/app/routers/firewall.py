@@ -9,6 +9,9 @@ GET  /firewall/company/{id}                     one company: state, devices, eve
 GET  /firewall/company/{id}/cli                 the FortiOS block (token placeholder)               firewall.view | portfolio.firewall
 POST /firewall/company/{id}/token               a new token + the block with it (shown once)        firewall.settings | portfolio.firewall write
 DELETE /firewall/company/{id}/token             pushes refused                                       idem
+POST /firewall/company/{id}/links               one more FortiGate: its own token + block            idem
+POST /firewall/links/{id}/token                 a new token for that FortiGate only                  idem
+DELETE /firewall/links/{id}                     that FortiGate's connection removed                  idem
 GET  /firewall/devices/{id}                     one FortiGate: everything it sent                    firewall.view | portfolio.firewall
 DELETE /firewall/devices/{id}                   forget it (its backups too)                          firewall.settings
 GET  /firewall/devices/{id}/configs             the backups (no content)                             firewall.view | portfolio.firewall
@@ -33,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_db
 from app.dependencies import check_any_permission, check_permission, client_ip
 from app.models.company import Company
-from app.models.firewall import FwConfig, FwDevice, FwEvent, FwPush, FwSource
+from app.models.firewall import FwConfig, FwDevice, FwEvent, FwLink, FwPush, FwSource
 from app.models.user import User
 from app.services.firewall import cli, push as fw
 from app.utils.audit_logger import log_audit_event
@@ -81,7 +84,7 @@ async def fortigate_push(request: Request, kind: str = "status", trigger: Option
     if not token and auth.lower().startswith("bearer "):
         token = auth[7:].strip()
     try:
-        src = await fw.source_for(db, token)
+        src, link = await fw.source_for(db, token)
     except fw.PushError as e:
         return JSONResponse({"detail": str(e)}, status_code=e.status)
     from app.core.permissions import module_enabled
@@ -102,7 +105,7 @@ async def fortigate_push(request: Request, kind: str = "status", trigger: Option
     ip = client_ip(request)
     src.portal_host = (request.headers.get("host") or "")[:255] or None     # which portal address the block uses (remote-access wizard)
     try:
-        res = await fw.handle(db, src, kind, body, ip, trigger=trigger, event=event)
+        res = await fw.handle(db, src, kind, body, ip, trigger=trigger, event=event, link=link)
     except fw.PushError as e:
         return JSONResponse({"detail": str(e)}, status_code=e.status)
     if kind == "config" and res.get("changed"):
@@ -129,10 +132,13 @@ def _device_out(d: FwDevice, company: Optional[str] = None, full: bool = False) 
            "vpn_total": len(d.vpn or []), "vpn_down": len([v for v in d.vpn or [] if v.get("status") != "up"]),
            "checks_high": len([c for c in d.checks or [] if c.get("severity") == "high"]), "checks": len(d.checks or []),
            "license_next": _lic_soon(d), "first_seen": _iso(d.first_seen), "last_status_at": _iso(d.last_status_at),
-           "last_config_at": _iso(d.last_config_at), "last_event_at": _iso(d.last_event_at), "last_ip": d.last_ip}
+           "last_config_at": _iso(d.last_config_at), "last_event_at": _iso(d.last_event_at), "last_ip": d.last_ip,
+           "vdoms": {k: v for k, v in (d.vdoms or {}).items() if k != "interfaces"}}
     if full:
-        out.update({"licenses": d.licenses or [], "vpn": d.vpn or [], "interfaces": d.interfaces or [], "checks_list": d.checks or [],
-                    "info": d.info or {}, "raw_status": d.raw_status})
+        ivd = (d.vdoms or {}).get("interfaces") or {}
+        out.update({"licenses": d.licenses or [], "vpn": d.vpn or [],
+                    "interfaces": [{**i, "vdom": ivd.get(i.get("name"))} if ivd.get(i.get("name")) else i for i in d.interfaces or []],
+                    "checks_list": d.checks or [], "info": d.info or {}, "raw_status": d.raw_status})
     return out
 
 
@@ -225,26 +231,44 @@ async def company(cid: UUID, request: Request, db: AsyncSession = Depends(get_db
                        "token_created_by": s.token_created_by if s else None, "last_push_at": _iso(s.last_push_at) if s else None,
                        "last_ip": s.last_ip if s else None, "options": (s.options if s else {}) or {}},
             "devices": [_device_out(d, c.name) for d in devs],
+            "links": [_link_out(x) for x in (await db.execute(select(FwLink).where(FwLink.company_id == cid).order_by(FwLink.id))).scalars()],
             "events": [{"id": e.id, "device_id": e.device_id, "kind": e.kind, "title": e.title, "details": e.details, "received_at": _iso(e.received_at)} for e in events]}
+
+
+def _link_out(x: FwLink) -> dict:
+    return {"id": x.id, "label": x.label, "enabled": x.enabled, "token_set": bool(x.token_hash), "token_hint": x.token_hint,
+            "token_created_at": _iso(x.token_created_at), "token_created_by": x.token_created_by, "options": x.options or {},
+            "sftp_last_at": _iso(x.sftp_last_at), "device_id": x.device_id, "last_push_at": _iso(x.last_push_at), "last_ip": x.last_ip}
 
 
 class CliIn(BaseModel):
     syntax: str = Field("7.2", pattern="^(7.0|7.2)$")
     hour: Optional[int] = Field(None, ge=0, le=23)
     events: bool = True
+    # a multi-VDOM FortiGate: its VDOM names (None = one VDOM); cli.clean_vdoms keeps only valid FortiOS names
+    vdoms: Optional[list[str]] = None
+    label: Optional[str] = Field(None, max_length=120)
+
+
+def _vdoms(body: "CliIn") -> Optional[list[str]]:
+    v = cli.clean_vdoms(body.vdoms)
+    if body.vdoms is not None and not v:
+        raise HTTPException(status_code=422, detail="מצב VDOM: יש לרשום לפחות VDOM אחד (למשל root)")
+    return v
 
 
 @router.get("/firewall/company/{cid}/cli")
 async def company_cli(cid: UUID, request: Request, syntax: str = Query("7.2", pattern="^(7.0|7.2)$"), events: bool = True,
-                      db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
+                      vdoms: Optional[str] = None, db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
     await _company(db, cid)
     s = await db.get(FwSource, cid)
     o = (s.options if s else {}) or {}
     base = await _base_url(db, request)
     target = await _sftp_target(db, request)
     sftp_cfg = {**target, "user": "<SFTP_USER>", "password": "<SFTP_PASSWORD>"} if target else None
-    return {"cli": cli.render(base, "<TOKEN>", o.get("hour", 2), o.get("minute", 17), syntax, events, sftp_cfg), "test": cli.test_commands(),
-            "removal": cli.removal(events), "base_url": base, "sftp": bool(sftp_cfg)}
+    vd = cli.clean_vdoms(vdoms) if vdoms else None
+    return {"cli": cli.render(base, "<TOKEN>", o.get("hour", 2), o.get("minute", 17), syntax, events, sftp_cfg, vd), "test": cli.test_commands(vd),
+            "removal": cli.removal(events, vd), "base_url": base, "sftp": bool(sftp_cfg)}
 
 
 async def _sftp_target(db: AsyncSession, request: Request) -> Optional[dict]:
@@ -273,7 +297,8 @@ async def new_token(cid: UUID, body: CliIn, request: Request, db: AsyncSession =
     if body.hour is not None:
         o["hour"] = body.hour
     o.setdefault("hour", 2)
-    o["syntax"], o["events"] = body.syntax, body.events
+    vd = _vdoms(body)
+    o["syntax"], o["events"], o["vdoms"] = body.syntax, body.events, vd
     s.options = o
     from app.services.firewall import sftp as fw_sftp
     sftp_user, sftp_password = fw_sftp.new_account()     # the SFTP drop account changes with the token (shown once too)
@@ -284,8 +309,73 @@ async def new_token(cid: UUID, body: CliIn, request: Request, db: AsyncSession =
                           ip_address=client_ip(request), details={"company": c.name, "hint": s.token_hint})
     base = await _base_url(db, request)
     sftp_cfg = {**target, "user": sftp_user, "password": sftp_password} if target else None
-    return {"token": token, "cli": cli.render(base, token, o["hour"], o["minute"], body.syntax, body.events, sftp_cfg), "test": cli.test_commands(),
-            "removal": cli.removal(body.events), "base_url": base, "sftp": bool(sftp_cfg)}
+    return {"token": token, "cli": cli.render(base, token, o["hour"], o["minute"], body.syntax, body.events, sftp_cfg, vd), "test": cli.test_commands(vd),
+            "removal": cli.removal(body.events, vd), "base_url": base, "sftp": bool(sftp_cfg)}
+
+
+async def _link_token(db: AsyncSession, request: Request, user: User, link: FwLink, body: CliIn, company: Company) -> dict:
+    """A (new) token + SFTP account for one more FortiGate of the company — the other FortiGates keep working."""
+    from app.services.firewall import sftp as fw_sftp
+    vd = _vdoms(body)
+    token = "fgt_" + secrets.token_urlsafe(32)
+    link.token_hash, link.token_hint = fw.token_hash(token), token[:8]
+    link.token_created_at, link.token_created_by, link.enabled = datetime.now(timezone.utc), user.username, True
+    o = dict(link.options or {})
+    o.setdefault("minute", random.randint(5, 55))
+    o["hour"] = body.hour if body.hour is not None else o.get("hour", 2)
+    o["syntax"], o["events"], o["vdoms"] = body.syntax, body.events, vd
+    link.options = o
+    if body.label is not None:
+        link.label = body.label.strip()[:120] or None
+    sftp_user, sftp_password = fw_sftp.new_account()
+    link.sftp_user, link.sftp_pass_hash = sftp_user, fw_sftp.pass_hash(sftp_password)
+    target = await _sftp_target(db, request)
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="FW_LINK_TOKEN", module="firewall", target_id=str(company.id),
+                          ip_address=client_ip(request), details={"company": company.name, "link": link.id, "label": link.label, "hint": link.token_hint})
+    base = await _base_url(db, request)
+    sftp_cfg = {**target, "user": sftp_user, "password": sftp_password} if target else None
+    return {"token": token, "link_id": link.id, "cli": cli.render(base, token, o["hour"], o["minute"], body.syntax, body.events, sftp_cfg, vd),
+            "test": cli.test_commands(vd), "removal": cli.removal(body.events, vd), "base_url": base, "sftp": bool(sftp_cfg)}
+
+
+@router.post("/firewall/company/{cid}/links")
+async def new_link(cid: UUID, body: CliIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(manage)):
+    """One more FortiGate of the company (owner 2026-10-14): its own token and block; nothing changes for the others."""
+    c = await _company(db, cid)
+    if await db.get(FwSource, cid) is None:
+        db.add(FwSource(company_id=cid, enabled=True, options={}))      # the company's container (no token of its own)
+    if (await db.execute(select(func.count()).select_from(FwLink).where(FwLink.company_id == cid))).scalar() >= 20:
+        raise HTTPException(status_code=422, detail="עד 20 פיירוולים נוספים לחברה")
+    link = FwLink(company_id=cid, enabled=True, options={}, label=(body.label or "").strip()[:120] or None)
+    db.add(link)
+    await db.flush()
+    return await _link_token(db, request, user, link, body, c)
+
+
+async def _link(db: AsyncSession, lid: int) -> FwLink:
+    x = await db.get(FwLink, lid)
+    if not x:
+        raise HTTPException(status_code=404, detail="החיבור לא נמצא")
+    return x
+
+
+@router.post("/firewall/links/{lid}/token")
+async def link_token(lid: int, body: CliIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(manage)):
+    link = await _link(db, lid)
+    return await _link_token(db, request, user, link, body, await _company(db, link.company_id))
+
+
+@router.delete("/firewall/links/{lid}")
+async def link_delete(lid: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(manage)):
+    """The connection goes (its token and SFTP account stop at once); the FortiGate's data and backups stay."""
+    link = await _link(db, lid)
+    cid = link.company_id
+    await db.delete(link)
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="FW_LINK_DELETE", module="firewall", target_id=str(cid),
+                          ip_address=client_ip(request), details={"link": lid})
+    return {"ok": True}
 
 
 @router.delete("/firewall/company/{cid}/token")

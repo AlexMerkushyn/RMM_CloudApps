@@ -79,6 +79,21 @@ const CONFIG = n => `FGT # get system status\nSerial-Number: ${SERIAL}\n\nFGT # 
         await page.getByTestId('fw-pushes').getByText('status').first().waitFor();
         check('what arrived (push log)', await page.getByTestId('fw-pushes').getByText(/גיבוי חדש נשמר/).count() >= 2);
         await page.keyboard.press('Escape');
+        // one more FortiGate of the company, multi-VDOM: its own token, the block wrapped in «config global»; the first one keeps working
+        await page.getByTestId('fw-add-link').click();
+        await page.getByLabel('שם לזיהוי (למשל «סניף חיפה» או «DC»)').fill('DC e2e');
+        await page.getByTestId('fw-vdom-mode').check();
+        await page.getByTestId('fw-vdoms').fill('root, Shas_VL200');
+        await page.getByTestId('fw-create-token').click();
+        const cli2 = await page.getByTestId('fw-cli').innerText({ timeout: 15000 });
+        const tok2 = (cli2.match(/cloudapps-token: (\S+)/) || [])[1];
+        check('one more FortiGate: multi-VDOM block with its own token', cli2.trim().startsWith('config global') && cli2.includes('edit Shas_VL200') && !!tok2 && tok2 !== tok);
+        await page.keyboard.press('Escape');
+        const again = await push('status', STATUS);
+        check('the first FortiGate still reports with its token', again.serial === SERIAL, JSON.stringify(again));
+        await page.reload();
+        await page.getByTestId('fw-links').waitFor({ timeout: 15000 });
+        check('the connections list', await page.getByTestId('fw-links').getByText('DC e2e').count() === 1);
         // the settings: the SFTP receiver (off) and the guide
         await page.goto(`${BASE}/admin/modules/firewall`);
         await page.getByText('הגדרות, גיבוי והסבר').first().click().catch(() => undefined);

@@ -194,7 +194,9 @@ async def _wa_relay(db: AsyncSession) -> dict:
 async def _firewall(db: AsyncSession) -> dict:
     from app.models.firewall import FwDevice, FwSource
     devs = (await db.execute(select(FwDevice))).scalars().all()
-    tokens = await _count(db, select(func.count()).select_from(FwSource).where(FwSource.token_hash.isnot(None)))
+    from app.models.firewall import FwLink
+    tokens = len(set((await db.execute(select(FwSource.company_id).where(FwSource.token_hash.isnot(None)))).scalars().all())
+                 | set((await db.execute(select(FwLink.company_id).where(FwLink.token_hash.isnot(None)))).scalars().all()))
     online = [d for d in devs if (d.last_status_at or d.last_config_at) and _aware(d.last_status_at or d.last_config_at) > _now() - timedelta(hours=26)]
     metrics = [{"label": "פיירוולים", "value": len(devs)}, {"label": "מדווחים", "value": len(online)}, {"label": "חברות מחוברות", "value": tokens}]
     if not tokens:

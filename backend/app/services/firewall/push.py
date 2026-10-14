@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import get_cipher_suite
-from app.models.firewall import FwConfig, FwDevice, FwEvent, FwPush, FwSource
+from app.models.firewall import FwConfig, FwDevice, FwEvent, FwLink, FwPush, FwSource
 from app.services.firewall import parse
 
 KINDS = ("status", "config", "event", "test")
@@ -31,13 +31,20 @@ def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-async def source_for(db: AsyncSession, token: Optional[str]) -> FwSource:
+async def source_for(db: AsyncSession, token: Optional[str]) -> tuple[FwSource, Optional[FwLink]]:
+    """The company of a token: its first connection (fw_sources) or one more FortiGate of it (fw_links)."""
     if not token or len(token) < 20:
         raise PushError(401, "invalid token")
-    src = (await db.execute(select(FwSource).where(FwSource.token_hash == token_hash(token)))).scalars().first()
+    h = token_hash(token)
+    src = (await db.execute(select(FwSource).where(FwSource.token_hash == h))).scalars().first()
+    link = None
+    if src is None:
+        link = (await db.execute(select(FwLink).where(FwLink.token_hash == h))).scalars().first()
+        if link is not None and link.enabled:
+            src = await db.get(FwSource, link.company_id)
     if src is None or not src.enabled:
         raise PushError(401, "invalid token")
-    return src
+    return src, link
 
 
 def encrypt(text: str) -> bytes:
@@ -66,10 +73,12 @@ async def _device(db: AsyncSession, src: FwSource, st: dict, now: datetime, ip: 
 
 
 async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str, trigger: Optional[str] = None,
-                 event: Optional[str] = None) -> dict:
+                 event: Optional[str] = None, link: Optional[FwLink] = None) -> dict:
     now = datetime.now(timezone.utc)
     if kind not in KINDS:
         raise PushError(400, "unknown kind")
+    if link is not None:
+        link.last_push_at, link.last_ip = now, ip
     log = FwPush(company_id=src.company_id, kind=kind, size=len(text.encode("utf-8", "replace")), ip=ip, received_at=now)
     db.add(log)
     src.last_push_at, src.last_ip = now, ip
@@ -84,6 +93,8 @@ async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str,
     dev = await _device(db, src, st, now, ip)
     await db.flush()
     log.device_id = dev.id if dev else None
+    if link is not None and dev is not None:
+        link.device_id = dev.id                 # the FortiGate of this connection (its SFTP backups go to it)
     result: dict = {"ok": True, "kind": kind, "serial": dev.serial if dev else None}
     if kind in ("status", "test"):
         log.preview = text[:PREVIEW]
@@ -100,7 +111,10 @@ async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str,
         if "HA Health" in text or re.search(r"^\s*Mode:", text, re.M) or "get system ha status" in text:
             d.ha = sec["ha"]
             got.append("HA")
-        if "ipsec tunnel summary" in text or "selectors(total,up)" in text:
+        # multi-VDOM: the tunnels of every VDOM follow «Current virtual domain: …» (cli.parts) — the status part has it too,
+        # with «Version:» (no tunnels there)
+        if "ipsec tunnel summary" in text or "selectors(total,up)" in text or (
+                re.search(r"^\s*Current virtual domain:", text, re.M) and "Version:" not in text):
             d.vpn = sec["vpn"]
             got.append(f"{len(sec['vpn'])} מנהרות")
         if "interface physical" in text or "==[" in text:
@@ -113,6 +127,16 @@ async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str,
             imgs = parse.offered(text)
             d.offered = {"at": now.isoformat(), "versions": imgs[:200], "raw": text[:20000]}
             got.append(f"{len(imgs)} גרסאות קושחה מוצעות" if imgs else "אין רשימת קושחה מ-FortiGuard")
+        mode = sec["status"].get("vdom_mode")
+        names = parse.vdom_names(text)
+        if mode or names:
+            vd = dict(d.vdoms or {})
+            if mode:
+                vd["mode"] = "multi" if mode.lower().startswith("multi") else "single"
+            if names:
+                vd["names"] = names
+            vd["at"] = now.isoformat()
+            d.vdoms = vd if vd.get("mode") == "multi" or names else {}
         info = {k: v for k, v in sec["status"].items() if k not in ("model", "version", "build", "release", "serial", "hostname")}
         if len(info) > 1:
             d.info = info
@@ -155,6 +179,11 @@ async def store_config(db: AsyncSession, src: FwSource, dev: FwDevice, cfg: str,
     (gzip + Fernet), at most KEEP_CONFIGS versions; a change after the first one → event config_change."""
     dev.checks = parse.checks(cfg)
     dev.last_config_at = now
+    sp = parse.split_vdoms(cfg)
+    if sp is not None:                       # multi-VDOM: which VDOM every interface is in, and the VDOMs themselves
+        names = [n for n in sp[1] if not n.startswith("vsys_")]
+        dev.vdoms = {**(dev.vdoms or {}), "mode": "multi", "names": (dev.vdoms or {}).get("names") or names,
+                     "interfaces": parse.interface_vdoms(cfg), "at": now.isoformat()}
     if not parse.config_complete(cfg):      # cut by the webhook size limit — never kept as a backup
         return {"ok": False, "changed": False,
                 "result": (f"התצורה הגיעה חתוכה ({len(cfg) // 1024} KB) — לא נשמרה כגיבוי. "

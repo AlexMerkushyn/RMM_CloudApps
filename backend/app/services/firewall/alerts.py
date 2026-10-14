@@ -135,10 +135,12 @@ async def run(db: AsyncSession, now=None, send: bool = True) -> list[dict]:
     names = {c.id: c.name for c in (await db.execute(select(Company))).scalars()}
     releases = {r.model: r for r in (await db.execute(select(FwFirmware))).scalars()}
     srcs = {s.company_id: s for s in (await db.execute(select(FwSource))).scalars()}
+    from app.models.firewall import FwLink
+    linked = {x.company_id for x in (await db.execute(select(FwLink).where(FwLink.token_hash.isnot(None), FwLink.enabled.is_(True)))).scalars()}
     out = []
     for d in devices:
         src = srcs.get(d.company_id)
-        if src is None or not src.token_hash:            # disconnected companies are not watched
+        if src is None or not (src.token_hash or d.company_id in linked):     # disconnected companies are not watched
             continue
         items = evaluate(d, cfg, advisories, seen, sftp_on, events, now, releases)
         if not items:

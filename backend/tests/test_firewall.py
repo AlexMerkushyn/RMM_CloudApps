@@ -654,3 +654,186 @@ def test_firmware_catalog_refresh_push_and_alert(ctx, monkeypatch):
                 await db.execute(delete(FwFirmware).where(FwFirmware.model == "FGTTES"))
                 await db.commit()
         client.portal.call(clean)
+
+
+# ---- multi-VDOM and several FortiGates per company (2026-10-14; the layouts of a FG100F on FortiOS 7.4.12, serials changed) ----
+
+HA74 = """HA Health Status: OK
+Model: FortiGate-100F
+Mode: HA A-P
+Group Name: Test-HA
+Primary selected using:
+    <2026/05/16 04:45:38> vcluster-1: FGTTEST0000101 is selected as the primary because its override priority is larger than peer member FGTTEST0000102.
+Configuration Status:
+    FGTTEST0000101(updated 3 seconds ago): in-sync
+number of member: 2
+GW1   , FGTTEST0000101, HA cluster index = 1
+GW2   , FGTTEST0000102, HA cluster index = 0
+number of vcluster: 1
+vcluster 1: work 169.254.0.2
+Primary: FGTTEST0000101, HA operating index = 0
+Secondary: FGTTEST0000102, HA operating index = 1
+"""
+VDSTATUS = """Version: FortiGate-100F v7.4.12,build2902,260505 (GA.M)
+Serial-Number: FGTTEST0000101
+Hostname: GW1
+Current virtual domain: root
+Virtual domain configuration: multiple
+Current HA mode: a-p, primary
+name=root/root index=0 enabled fib_ver=1524 rpdb_ver=194 use=10987
+name=Shas_VL200/Shas_VL200 index=1 enabled fib_ver=289 rpdb_ver=0 use=463
+name=vsys_ha/vsys_ha index=2 enabled fib_ver=31 rpdb_ver=2 use=275
+name=vsys_fgfm/vsys_fgfm index=3 enabled fib_ver=15 rpdb_ver=0 use=263
+"""
+VDNETWORK = """Serial-Number: FGTTEST0000101
+== [onboard]
+        ==[port1]
+                mode: static
+                ip: 10.1.1.1 255.255.255.0
+                status: up
+                speed: 1000Mbps (Duplex: full)
+        ==[port10]
+                mode: static
+                ip: 172.15.140.201 255.255.255.252
+                status: up
+                speed: 100Mbps (Duplex: half)
+Current virtual domain: root
+Current HA mode: a-p, primary
+'HQ' 82.80.1.1:0  selectors(total,up): 1/1  rx(pkt,err): 5/0  tx(pkt,err): 6/0
+Current virtual domain: Shas_VL200
+Current HA mode: a-p, primary
+'Branch' 31.168.2.2:0  selectors(total,up): 2/0  rx(pkt,err): 0/0  tx(pkt,err): 0/0
+"""
+VDCONFIG = """#config-version=FG100F-7.04-FW-build2902-260505:opmode=0:vdom=1:user=admin
+#conf_file_ver=1
+#global_vdom=1
+config vdom
+edit root
+next
+edit Shas_VL200
+next
+end
+config global
+config system global
+    set hostname "GW1"
+    set admin-sport 443
+end
+config system interface
+    edit "port1"
+        set vdom "root"
+        set allowaccess ping https
+    next
+    edit "port10"
+        set vdom "Shas_VL200"
+        set role wan
+        set allowaccess ping https ssh
+    next
+end
+config system admin
+    edit "admin"
+        set accprofile "super_admin"
+    next
+end
+end
+config vdom
+edit root
+config firewall policy
+    edit 1
+        set name "open"
+        set action accept
+        set srcaddr "all"
+        set dstaddr "all"
+        set service "ALL"
+    next
+end
+next
+edit Shas_VL200
+config firewall vip
+    edit "RDP"
+        set mappedip "10.0.0.5"
+        set mappedport 3389
+    next
+end
+next
+end
+"""
+
+
+def test_multi_vdom_cli_and_parse():
+    sftp = {"host": "portal.example.com", "port": 2222, "user": "u1", "password": "p1"}
+    one = cli.render("https://portal.example.com:4444", "TOK", 2, 10, "7.2", True, sftp)
+    assert "config global" not in one and "config vdom" not in one                     # one VDOM: the block as before
+    multi = cli.render("https://portal.example.com:4444", "TOK", 2, 10, "7.2", True, sftp, ["root", "Shas_VL200"])
+    assert multi.startswith("config global\nconfig system automation-action\n") and multi.endswith("end\nend\n")
+    assert 'set script "config global\nexecute backup config sftp cloudapps.conf portal.example.com:2222 u1 p1\nend"' in multi
+    assert "edit Shas_VL200\nget system status | grep Current\nget vpn ipsec tunnel summary\nend" in multi
+    assert "diagnose sys vd list | grep name=" in multi
+    assert cli.removal(True, ["root"]).startswith("config global\n") and cli.test_commands(["root"]).startswith("config global\n")
+    assert cli.clean_vdoms("root, Shas_VL200 vsys_ha bad!name") == ["root", "Shas_VL200"] and cli.clean_vdoms(None) is None
+    # parsing
+    h = parse.ha(HA74)
+    assert h["members"] == [{"role": "primary", "name": "GW1", "serial": "FGTTEST0000101"}, {"role": "secondary", "name": "GW2", "serial": "FGTTEST0000102"}]
+    assert parse.ha("Mode: HA A-P\nPrimary: FW-A, FGTTEST0000201, HA cluster index = 1\n")["members"][0] == {"role": "primary", "name": "FW-A", "serial": "FGTTEST0000201"}
+    assert parse.vdom_names(VDSTATUS) == ["root", "Shas_VL200"]
+    v = parse.vpn(VDNETWORK)
+    assert [(t["name"], t["vdom"], t["status"]) for t in v] == [("HQ", "root", "up"), ("Branch", "Shas_VL200", "down")]
+    glob, vds = parse.split_vdoms(VDCONFIG)
+    assert "config system interface" in glob and set(vds) == {"root", "Shas_VL200"} and "firewall policy" in vds["root"]
+    assert parse.interface_vdoms(VDCONFIG) == {"port1": "root", "port10": "Shas_VL200"}
+    keys = {c["key"] for c in parse.checks(VDCONFIG)}
+    assert {"wan_admin:port10", "admin_default", "admin_port", "root:any_any:1", "Shas_VL200:vips"} <= keys
+    assert parse.config_complete(VDCONFIG) and parse.split_vdoms(CONFIG) is None
+
+
+def test_several_fortigates_and_vdom_push(ctx):
+    """One more FortiGate of a company gets its own connection: a new token for it never stops the other one; a backup
+    goes to the FortiGate of the connection that sent it, never a guess between several."""
+    from app.services.firewall import sftp as fw_sftp
+    client, h, c1, c2 = ctx
+    main = client.post(f"/api/firewall/company/{c2}/token", headers=h["tab"], json={"syntax": "7.2"}).json()["token"]
+    assert client.post(f"/api/firewall/company/{c2}/links", headers=h["viewer"], json={}).status_code == 403
+    assert client.post(f"/api/firewall/company/{c2}/links", headers=h["tab"], json={"vdoms": ["!!"]}).status_code == 422
+    r = client.post(f"/api/firewall/company/{c2}/links", headers=h["tab"], json={"syntax": "7.2", "label": "DC", "vdoms": ["root", "Shas_VL200"]})
+    assert r.status_code == 200, r.text
+    link_id, ltok = r.json()["link_id"], r.json()["token"]
+    assert r.json()["cli"].startswith("config global\n") and ltok in r.json()["cli"]
+
+    # the first FortiGate on the company token, the multi-VDOM one on its own
+    assert _push(client, main, "status", STATUS.replace("FGTTEST0000001", "FGTTEST0000301").replace("FGT-Office", "Office2")).status_code == 200
+    assert _push(client, ltok, "status", VDSTATUS + HA74).status_code == 200
+    assert _push(client, ltok, "status", VDNETWORK).status_code == 200
+    comp = client.get(f"/api/firewall/company/{c2}", headers=h["viewer"]).json()
+    assert {"FGTTEST0000301", "FGTTEST0000101"} <= {d["serial"] for d in comp["devices"]}     # (+ the earlier tests' one)
+    n_devices = len(comp["devices"])
+    link = next(x for x in comp["links"] if x["id"] == link_id)
+    vd_dev = next(d for d in comp["devices"] if d["serial"] == "FGTTEST0000101")
+    assert link["device_id"] == vd_dev["id"] and link["label"] == "DC" and link["options"]["vdoms"] == ["root", "Shas_VL200"]
+    assert vd_dev["vdoms"]["mode"] == "multi" and vd_dev["vdoms"]["names"] == ["root", "Shas_VL200"]
+    full = client.get(f"/api/firewall/devices/{vd_dev['id']}", headers=h["viewer"]).json()
+    assert [(t["name"], t["vdom"]) for t in full["vpn"]] == [("HQ", "root"), ("Branch", "Shas_VL200")]
+    assert full["ha"]["members"][0]["serial"] == "FGTTEST0000101"
+
+    # a new token for the second FortiGate does not stop the first one
+    r = client.post(f"/api/firewall/links/{link_id}/token", headers=h["tab"], json={"syntax": "7.2", "vdoms": ["root"]})
+    assert r.status_code == 200
+    assert _push(client, ltok, "status", VDNETWORK).status_code == 401                 # its old token stopped
+    assert _push(client, main, "status", STATUS.replace("FGTTEST0000001", "FGTTEST0000301")).status_code == 200
+    assert _push(client, r.json()["token"], "status", VDNETWORK).status_code == 200
+
+    # SFTP: the multi-VDOM backup of the connection's FortiGate; the device's interfaces get their VDOM
+    async def upload(link_id_, text_):
+        return await fw_sftp.receive(c2, text_.encode(), "cloudapps.conf", "127.0.0.1", link_id_)
+    res = client.portal.call(upload, link_id, VDCONFIG.replace('set hostname "GW1"', 'set hostname "other-name"'))
+    assert res["ok"], res
+    full = client.get(f"/api/firewall/devices/{vd_dev['id']}", headers=h["viewer"]).json()
+    assert {i["name"]: i.get("vdom") for i in full["interfaces"]} == {"port1": "root", "port10": "Shas_VL200"}
+    assert any(c["key"] == "root:any_any:1" for c in full["checks_list"])
+    assert len(client.get(f"/api/firewall/devices/{vd_dev['id']}/configs", headers=h["viewer"]).json()) == 1
+    # the company connection, two FortiGates, a hostname neither has, another model → not bound (no guess)
+    res = client.portal.call(upload, None, CONFIG.replace('"FGT-Office"', '"nobody"').replace("FGT60F-7.2.8", "FG200F-7.2.8"))
+    assert not res["ok"] and "כמה פיירוולים" in res["result"]
+
+    # removing the connection stops its token; the FortiGate and its backups stay
+    assert client.delete(f"/api/firewall/links/{link_id}", headers=h["tab"]).status_code == 200
+    assert _push(client, r.json()["token"], "status", VDNETWORK).status_code == 401
+    assert len(client.get(f"/api/firewall/company/{c2}", headers=h["viewer"]).json()["devices"]) == n_devices

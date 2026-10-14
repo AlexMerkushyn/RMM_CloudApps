@@ -33,7 +33,7 @@ from .mail_template import MailTemplate
 
 from .whatsapp import WhatsAppSettings, WhatsAppConversation, WhatsAppInbound, WhatsAppFile, WhatsAppEvent
 from .wa_relay import WrSettings, WrTechnician, WrSession, WrInbound, WrFile, WrEvent
-from .firewall import FwSource, FwSettings, FwDevice, FwConfig, FwEvent, FwPush, FwAdvisory, FwAlertLog, FwFirmware
+from .firewall import FwSource, FwLink, FwSettings, FwDevice, FwConfig, FwEvent, FwPush, FwAdvisory, FwAlertLog, FwFirmware
 from .acronis import AcronisSettings, AcronisRequest, AcrTenant, AcrDevice, AcrVault, AcrArchive, AcrAlert, AcrUsage, AcrSyncRun, AcrReportTemplate, AcrDaily, AcrCompanyLink, AcrUsageHistory, AcrBillingImport, AcrSku, AcrInvoiceLine, AcrUsageView, AcrInfra, AcrRemoteReport
 from .portfolio_home import PortfolioHomeTemplate
 from .m365 import M365Settings, M365Tenant, M365User, M365Sku, M365Subscription, M365SyncRun, M365Request, M365ConsentState, M365PushRun, M365Event, M365Device, M365Daily, M365AlertRule, M365AlertLog, M365AlertSend

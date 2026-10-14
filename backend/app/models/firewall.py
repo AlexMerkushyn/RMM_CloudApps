@@ -36,6 +36,29 @@ class FwSource(Base):
     portal_host = Column(String(255), nullable=True)     # the portal address of the last push (Host)
 
 
+class FwLink(Base):
+    """One more FortiGate of a company (2026-10-14): its own token, SFTP drop account and block options. The company's
+    first connection stays in fw_sources (unchanged); a new token here never stops the other FortiGates of the company."""
+    __tablename__ = "fw_links"
+
+    id = Column(Integer, primary_key=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    label = Column(String(120), nullable=True)
+    enabled = Column(Boolean, nullable=False, default=True, server_default="true")
+    token_hash = Column(String(64), nullable=True, unique=True, index=True)
+    token_hint = Column(String(16), nullable=True)
+    token_created_at = Column(DateTime(timezone=True), nullable=True)
+    token_created_by = Column(String(255), nullable=True)
+    options = Column(JSONB, nullable=False, default=dict, server_default="{}")     # hour, minute, syntax, events, vdoms
+    sftp_user = Column(String(40), nullable=True, unique=True)
+    sftp_pass_hash = Column(String(64), nullable=True)
+    sftp_last_at = Column(DateTime(timezone=True), nullable=True)
+    device_id = Column(Integer, ForeignKey("fw_devices.id", ondelete="SET NULL"), nullable=True)   # the FortiGate that pushes with it
+    last_push_at = Column(DateTime(timezone=True), nullable=True)
+    last_ip = Column(String(64), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class FwSettings(Base):
     """One row (id=1): the SFTP receiver of configuration backups — off until an approved port is set (owner 2026-10-10)."""
     __tablename__ = "fw_settings"
@@ -80,6 +103,9 @@ class FwDevice(Base):
     last_event_at = Column(DateTime(timezone=True), nullable=True)
     last_ip = Column(String(64), nullable=True)
     offered = Column(JSONB, nullable=False, default=dict, server_default="{}")   # what FortiGuard offers this device (parse.offered)
+    # multi-VDOM (2026-10-14): {"mode": "multi", "names": [...], "interfaces": {interface: vdom}, "at"} — from the status
+    # («diagnose sys vd list») and the backup («set vdom» of every interface); {} = one VDOM
+    vdoms = Column(JSONB, nullable=False, default=dict, server_default="{}")
 
 
 class FwConfig(Base):

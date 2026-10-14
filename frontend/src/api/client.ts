@@ -387,6 +387,9 @@ export interface FormSchema {
 /** a column-view template: portable column references (b = built-in key, p = Priority column, l = field label) */
 export interface EmpViewTemplate { id: string; name: string; columns: ({ b?: string; p?: string; l?: string })[]; by?: string; at?: string }
 
+/** the FortiOS block options (backend routers/firewall.CliIn); vdoms = the VDOM names of a multi-VDOM FortiGate (null = one VDOM) */
+export interface FwCliBody { syntax: string; hour?: number | null; events: boolean; vdoms?: string[] | null; label?: string | null }
+
 export interface Employee {
     id: string;
     company_id: string;
@@ -1345,7 +1348,11 @@ export const api = {
     fwCompanies: () => client.get<{ company_id: string; company: string; token_set: boolean; last_push_at: string | null; devices: number }[]>('/firewall/companies').then(r => r.data),
     fwCompany: (cid: string) => client.get<FwCompany>(`/firewall/company/${cid}`).then(r => r.data),
     fwCli: (cid: string, syntax: string, events = true) => client.get<FwCli>(`/firewall/company/${cid}/cli`, { params: { syntax, events } }).then(r => r.data),
-    fwNewToken: (cid: string, body: { syntax: string; hour?: number | null; events: boolean }) => client.post<FwCli>(`/firewall/company/${cid}/token`, body).then(r => r.data),
+    fwNewToken: (cid: string, body: FwCliBody) => client.post<FwCli>(`/firewall/company/${cid}/token`, body).then(r => r.data),
+    // one more FortiGate of the company: its own token (backend fw_links) — the others keep working
+    fwNewLink: (cid: string, body: FwCliBody) => client.post<FwCli>(`/firewall/company/${cid}/links`, body).then(r => r.data),
+    fwLinkToken: (lid: number, body: FwCliBody) => client.post<FwCli>(`/firewall/links/${lid}/token`, body).then(r => r.data),
+    fwDeleteLink: (lid: number) => client.delete(`/firewall/links/${lid}`).then(r => r.data),
     fwRevoke: (cid: string) => client.delete(`/firewall/company/${cid}/token`).then(r => r.data),
     fwDevice: (id: number) => client.get<FwDevice>(`/firewall/devices/${id}`).then(r => r.data),
     fwDeleteDevice: (id: number) => client.delete(`/firewall/devices/${id}`).then(r => r.data),
