@@ -1,0 +1,68 @@
+"""
+The bell next to the profile (owner 2026-10-17): what needs a look, for this user only — instead of a number on «ניהול».
+Computed on request from our DB (services/module_status.py, the firewall copy) — never an external call.
+
+  firewall   a FortiGate that has not reported for more than a day (one item per device → its company)
+             firewall.view (the module page) or portfolio.firewall (the company tab)
+  module     a switched-on module in «warn» / «error» → its page in «מודולים ואינטגרציות»; system.modules
+             (the firewall module's own «N not reporting» is left out — the devices above say it better)
+
+Each item: {key, kind, severity warn|error, title, text, link, at}. `key` changes when the condition changes (another
+day, another message), so the page can tell new ones from those already seen (kept per browser).
+"""
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+# the names of «מודולים ואינטגרציות» (frontend components/Modules/catalog.tsx) — the header does not load the catalog
+MODULE_TITLES = {
+    "priority": "חיבור ל-Priority", "smtp": "דואר יוצא (SMTP)", "mail2priority": "Mail2Priority", "whatsapp": "WhatsApp", "wa_relay": "בוט טכנאים",
+    "firewall": "פיירוולים (FortiGate)", "priority_sync": "סנכרון עובדים ↔ Priority", "m365": "Microsoft 365", "acronis": "Acronis",
+    "ad": "Active Directory מקומי", "domain_tracking": "מעקב דומיינים", "open_ticket": "פתיחת קריאה", "internal_kms": "מאגר מידע פנימי",
+    "portfolio": "תיק לקוח",
+}
+OFFLINE_HOURS = 26          # = routers/firewall.ONLINE_HOURS: a daily report a little late is not «offline»
+
+
+def _aware(d):
+    return d if d is None or d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+async def for_user(db: AsyncSession, user) -> list[dict]:
+    from app.dependencies import get_module_settings, user_can
+    from app.core.permissions import module_enabled
+    ms = await get_module_settings(db)
+    out: list[dict] = []
+    fw_full = user_can(user, "firewall.view", "read")
+    fw_tab = user_can(user, "portfolio.firewall", "read")
+    if module_enabled(ms, "firewall") and (fw_full or fw_tab):
+        from app.models.company import Company
+        from app.models.firewall import FwDevice
+        now = datetime.now(timezone.utc)
+        names = {c.id: c.name for c in (await db.execute(select(Company))).scalars()}
+        for d in (await db.execute(select(FwDevice))).scalars():
+            last = _aware(d.last_status_at or d.last_config_at)
+            if last is None or last > now - timedelta(hours=OFFLINE_HOURS):
+                continue
+            hours = int((now - last).total_seconds() // 3600)
+            ago = f"{hours // 24} ימים" if hours >= 48 else "יותר מיממה"
+            out.append({"key": f"fw:{d.id}:{last.date().isoformat()}", "kind": "firewall", "severity": "error" if hours >= 72 else "warn",
+                        "title": f"פיירוול לא מדווח: {d.hostname or d.serial}",
+                        "text": f"{names.get(d.company_id, '')} · דיווח אחרון לפני {ago}".strip(" ·"),
+                        "link": f"/firewall/companies/{d.company_id}" if fw_full else f"/portfolio/{d.company_id}/firewall",
+                        "at": last.isoformat()})
+    if user_can(user, "system.modules", "read"):
+        from app.routers.backup import get_or_create_settings
+        from app.routers.system import ModuleSettings
+        from app.services import module_status
+        switches = ModuleSettings.model_validate((await get_or_create_settings(db)).module_settings or {}).model_dump()
+        for key, m in (await module_status.status(db, switches)).items():
+            if not m.get("enabled") or m.get("state") not in ("warn", "error"):
+                continue
+            if key == "firewall" and any(i["kind"] == "firewall" for i in out):
+                continue
+            out.append({"key": f"mod:{key}:{m.get('state')}:{m.get('message')}", "kind": "module", "module": key, "severity": m["state"],
+                        "title": MODULE_TITLES.get(key, key), "text": m.get("message") or "", "link": f"/admin/modules/{key}", "at": m.get("last_activity")})
+    out.sort(key=lambda i: (i["severity"] != "error", i["kind"] != "firewall"))
+    return out

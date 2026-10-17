@@ -390,6 +390,9 @@ export interface EmpViewTemplate { id: string; name: string; columns: ({ b?: str
 /** the FortiOS block options (backend routers/firewall.CliIn); vdoms = the VDOM names of a multi-VDOM FortiGate (null = one VDOM) */
 export interface FwCliBody { syntax: string; hour?: number | null; events: boolean; vdoms?: string[] | null; label?: string | null }
 
+/** one item of the bell (backend services/notifications.py) */
+export interface AppNotification { key: string; kind: 'firewall' | 'module'; module?: string; severity: 'warn' | 'error'; title: string; text: string; link: string; at: string | null }
+
 export interface Employee {
     id: string;
     company_id: string;
@@ -937,6 +940,8 @@ export const api = {
     testPriorityConnection: (body: { base_url: string; api_user: string; api_pass: string }) =>
         client.post<{ ok: boolean; message: string; details: string[] }>('/priority-connection/test', body).then(r => r.data),
     securityStatus: () => client.get<{ modules: Record<string, ModuleStatus> }>('/system/security/status').then(r => r.data),
+    // the bell next to the profile (backend services/notifications.py)
+    notifications: () => client.get<{ items: AppNotification[] }>('/notifications').then(r => r.data),
     modulesStatus: () => client.get<{ modules: Record<string, ModuleStatus>; switches: ModuleSettings }>('/system/modules/status').then(r => r.data),
     toggleModule: (key: string, enabled: boolean) => client.patch<ModuleSettings>(`/system/modules/${key}`, { enabled }).then(r => r.data),
 
