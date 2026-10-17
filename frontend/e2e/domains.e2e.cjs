@@ -110,6 +110,29 @@ const TEMP = `zz-e2e-${Date.now()}.example`;
         check('domain page: customer link / suggestion', await page.getByTestId('dom-company').count() === 1);
         await shot('02-overview');
 
+        // a person's word on a finding (2026-10-17): «מקובל» moves it to «מקובלים»; «ביטול הסימון» brings it back (the domain is real — leave it as it was)
+        const act = page.getByTestId('finding-act').first();
+        if (await act.count()) {
+            const before = await page.locator('[data-testid="tier-accepted"]').count();
+            await act.click();
+            await page.getByTestId('ov-accepted').click();
+            await page.getByLabel('הערה (למה)').fill('e2e');
+            await page.getByTestId('ov-save').click();
+            await page.getByTestId('tier-accepted').waitFor({ timeout: 10000 });
+            check('«מקובל» moves the finding to «מקובלים»', await page.getByTestId('tier-accepted').count() === 1);
+            await page.getByTestId('tier-accepted').getByText(/מקובלים/).click();
+            const accepted = page.getByTestId('tier-accepted').getByTestId('finding-act');
+            await accepted.last().click();
+            await page.getByRole('button', { name: 'ביטול הסימון' }).click();
+            await page.waitForTimeout(1500);
+            check('«ביטול הסימון» restores it', await page.locator('[data-testid="tier-accepted"]').count() === before);
+        }
+        // the e-mail link «ביטול התראה» opens the question (cancelled here — nothing changes)
+        await page.goto(page.url().split('?')[0] + '?mute=ssl_expiry');
+        const asked = await page.getByTestId('mute-confirm').waitFor({ timeout: 10000 }).then(() => true, () => false);
+        check('the e-mail link opens «ביטול התראה»', asked);
+        if (asked) await page.getByRole('button', { name: 'ביטול', exact: true }).click();
+
         const tabs = [
             ['רישום ובעלים', 'מקור הנתונים'],
             ['רשומות DNS', /^כל הרשומות \(\d+\)$/],

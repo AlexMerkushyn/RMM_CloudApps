@@ -184,7 +184,7 @@ async def full_scan(host: str, ctx: ScanContext) -> dict:
     return finish(report)
 
 
-def finish(report: dict) -> dict:
+def finish(report: dict, overrides: dict | None = None) -> dict:
     """Findings → merged with levels, the counts, the score and the health (scoring.py)."""
     cf = (report.get("sources") or {}).get("cloudflare") or {}
     if cf.get("status") == "error" and "(403)" in (cf.get("error") or ""):      # reports before 2026-10-11: a zone without DNS:Read
@@ -192,13 +192,14 @@ def finish(report: dict) -> dict:
     from .scoring import summarize
     d = report.get("domain") or ""
     site = {d, f"www.{d}", report.get("primary_host") or d}
-    s = summarize([f.as_dict() for f in build_findings(report).items], site)
+    s = summarize([f.as_dict() for f in build_findings(report).items], site, overrides)
     from .fixes import attach
     attach(report, s["findings"])
     report["findings"] = s["findings"]
     counts = {k: 0 for k in ("ok", "info", "warn", "fail")}
+    counts["accepted"] = 0
     for f in s["findings"]:
-        counts[f["severity"]] += 1
+        counts["accepted" if f["tier"] == "accepted" else f["severity"]] += 1
     counts.update(action=s["action"], improve=s["improve"])
     report["counts"] = counts
     report.update(health=s["health"], score=s["score"], top_issue=s["top_issue"])
@@ -224,4 +225,7 @@ def summary(r: dict) -> dict:
         "old_tls": "tls.old_versions" in ids,
         # the ids of what needs action / improvement — the list filters by them («30 domains without DMARC»)
         "issues": sorted({f["id"] for f in r.get("findings") or [] if f.get("tier") in ("action", "improve")}),
+        # what the e-mails tell as «דורש טיפול» (not muted by a person) — domain_digest.py
+        "mail_action": [{"fp": f.get("fp"), "title": (f.get("title") or "")[:300]} for f in r.get("findings") or []
+                        if f.get("tier") == "action" and not f.get("muted")][:10],
     }

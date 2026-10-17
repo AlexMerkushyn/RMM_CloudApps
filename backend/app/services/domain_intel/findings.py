@@ -168,10 +168,19 @@ def _dns(r: dict, f: Findings):
     if axfr.get("open"):
         f.add("dns.axfr_open", "fail", "nameservers", "שרת שמות מאפשר העברת אזור (AXFR) לכל אחד",
               ", ".join(axfr["open"]), "כל רשומות האזור חשופות. יש להגביל AXFR לשרתים המשניים בלבד.")
-    dangling = []
+    # a CNAME without an address: dangerous only when its target does not exist (NXDOMAIN — a takeover risk). A target
+    # that exists without an address is normal for service names (_domainkey / _dmarc / _acme-challenge hold TXT) and only
+    # information for others (reports before 2026-10-17 lack «target»: those were always the «exists» case)
+    dangling, noaddr = [], []
     for h in dns.get("hosts", []):
         if h.get("cname") and not (h.get("a") or h.get("aaaa")):
-            dangling.append(h)
+            if h.get("target") == "nxdomain":
+                dangling.append(h)
+            elif not any(lbl.startswith("_") for lbl in h["name"].split(".")):
+                noaddr.append(h)
+    for h in noaddr:
+        f.add("dns.cname_noaddr", "info", "dns", f"CNAME ליעד בלי כתובת IP: {h['name']}", f"{h['name']} → {h['cname'][-1]}",
+              "היעד קיים אבל לא מחזיר כתובת. אם זה שם של אתר או שירות — הוא לא נגיש; אם זו רשומת אימות — זה תקין.")
     for h in dangling:
         target = h["cname"][-1]
         risky = target.endswith(TAKEOVER_SUFFIXES)

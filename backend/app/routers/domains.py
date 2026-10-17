@@ -7,13 +7,13 @@ from datetime import datetime, timedelta
 from typing import List, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from app.dependencies import check_any_permission, check_permission
+from app.dependencies import check_any_permission, check_permission, client_ip
 from app.models.domain import Domain
 from app.models.domain_notification_log import DomainNotificationLog
 from app.models.domain_scan import DomainChange, DomainScan
@@ -271,6 +271,89 @@ async def scan_all(_user=Depends(check_permission("domains", "write"))):
 @router.get("/{domain_id}", response_model=DomainResponse)
 async def get_domain(domain_id: UUID, db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "read"))):
     return (await _with_company(db, [await _get(db, domain_id)]))[0]
+
+
+class OverrideIn(BaseModel):
+    mode: str = Field(..., pattern="^(accepted|level|mute|none)$")    # none = back to the scanner's own judgement
+    level: Optional[str] = Field(None, pattern="^(action|improve|info)$")
+    note: Optional[str] = Field(None, max_length=500)
+    until: Optional[str] = Field(None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+@router.put("/{domain_id}/findings/{fp}", response_model=DomainResponse)
+async def set_finding_override(domain_id: UUID, fp: str, body: OverrideIn, request: Request, db: AsyncSession = Depends(get_db),
+                               user=Depends(check_permission("domains", "write"))):
+    """«מקובל» / «שינוי רמה» / «לא לשלוח במייל» for one finding of the latest scan (owner 2026-10-17); the level and the
+    score are recomputed from the stored scan at once."""
+    from sqlalchemy.orm.attributes import flag_modified
+    from app.services import domain_overrides as ov
+    from app.utils.audit_logger import log_audit_event
+    domain = await _get(db, domain_id)
+    scan = (await db.execute(select(DomainScan).where(DomainScan.domain_id == domain.id, DomainScan.result.isnot(None))
+                             .order_by(DomainScan.started_at.desc()).limit(1))).scalars().first()
+    finding = next((f for f in ((scan.result or {}).get("findings") or []) if f.get("fp") == fp), None) if scan else None
+    items = dict(domain.finding_overrides or {})
+    if body.mode == "none":
+        old = items.pop(fp, None)
+        title = (old or {}).get("title")
+    else:
+        if finding is None:
+            raise HTTPException(status_code=404, detail="הממצא לא נמצא בסריקה האחרונה — רעננו את הדף")
+        if body.mode == "level" and not body.level:
+            raise HTTPException(status_code=422, detail="יש לבחור רמה")
+        title = finding.get("title")
+        items[fp] = {"mode": body.mode, "level": body.level if body.mode == "level" else None, "note": (body.note or "").strip() or None,
+                     "until": body.until, "id": finding.get("id"), "title": (title or "")[:300], **ov.stamp(user)}
+    domain.finding_overrides = items
+    flag_modified(domain, "finding_overrides")
+    await svc.rescore_one(db, domain)
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="DOMAIN_FINDING_OVERRIDE", module="domains", target_id=str(domain.id),
+                          ip_address=client_ip(request), details={"domain": domain.url, "finding": title, "mode": body.mode, "level": body.level, "until": body.until})
+    return (await _with_company(db, [domain]))[0]
+
+
+class MuteIn(BaseModel):
+    key: str = Field(..., max_length=80)      # ssl_expiry | domain_expiry | chg:<category>:<hash>
+    on: bool = True
+    note: Optional[str] = Field(None, max_length=500)
+
+
+@router.put("/{domain_id}/mail-mutes", response_model=DomainResponse)
+async def set_mail_mute(domain_id: UUID, body: MuteIn, request: Request, db: AsyncSession = Depends(get_db),
+                        user=Depends(check_permission("domains", "write"))):
+    """«ביטול התראה»: an expiry is not e-mailed until it changes (a renewal brings the mails back); a record's changes are
+    not e-mailed any more."""
+    from sqlalchemy.orm.attributes import flag_modified
+    from app.services import domain_overrides as ov
+    from app.utils.audit_logger import log_audit_event
+    domain = await _get(db, domain_id)
+    mutes = dict(domain.mail_mutes or {})
+    entry = None
+    if not body.on:
+        mutes.pop(body.key, None)
+    elif body.key in ov.EXPIRY_KINDS:
+        d = domain.ssl_expiry_date if body.key == "ssl_expiry" else domain.domain_expiry_date
+        if not d:
+            raise HTTPException(status_code=422, detail="אין תאריך תפוגה לדומיין הזה")
+        entry = {"date": d.date().isoformat()}
+    elif body.key.startswith("chg:"):
+        rows = (await db.execute(select(DomainChange).where(DomainChange.domain_id == domain.id)
+                                 .order_by(DomainChange.detected_at.desc()).limit(1000))).scalars().all()
+        c = next((r for r in rows if ov.change_key(r.category, r.subject or "") == body.key), None)
+        if c is None:
+            raise HTTPException(status_code=404, detail="השינוי לא נמצא")
+        entry = {"category": c.category, "subject": (c.subject or "")[:300]}
+    else:
+        raise HTTPException(status_code=422, detail="סוג התראה לא מוכר")
+    if entry is not None:
+        mutes[body.key] = {**entry, "note": (body.note or "").strip() or None, **ov.stamp(user)}
+    domain.mail_mutes = mutes
+    flag_modified(domain, "mail_mutes")
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="DOMAIN_MAIL_MUTE", module="domains", target_id=str(domain.id),
+                          ip_address=client_ip(request), details={"domain": domain.url, "key": body.key, "on": body.on})
+    return (await _with_company(db, [domain]))[0]
 
 
 @router.delete("/{domain_id}")

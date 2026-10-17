@@ -251,7 +251,7 @@ async def check_mail(domain: str, resolver, ctx, client: httpx.AsyncClient, apex
     for sel, ans in zip(DKIM_SELECTORS, dkim_res):
         if isinstance(ans, Exception):
             continue
-        if ans.values or ans.cname_chain:
+        if ans.values or (ans.cname_chain and ans.error != "NXDOMAIN"):
             val = " ".join(ans.values)
             m = re.search(r"p=([A-Za-z0-9+/=]+)", val.replace(" ", ""))
             dkim.append({"selector": sel, "cname": ans.cname_chain[:1], "record": val[:300],

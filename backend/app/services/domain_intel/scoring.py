@@ -19,6 +19,9 @@ ACTION = {
 }
 # sec.vulns (Shodan InternetDB) is NOT action: its CVEs are guessed from service banners (CVE-2014-4078 on every IIS)
 PENALTY = {"fail": 30, "action": 15, "improve": 4}
+# bumped whenever findings / levels change: the digest tick then re-applies the rules to every stored scan once
+# (domain_service.rescore_all) — e.g. 2026-10-17: CNAME targets without an address (DKIM) are not «dangling» any more
+RULES_VERSION = "2026-10-17"
 HOST_PREFIX = re.compile(r"^([a-z0-9][a-z0-9.-]*\.[a-z]{2,}):\s+(.*)$", re.I)
 
 
@@ -63,18 +66,32 @@ def merge(items: list[dict]) -> list[dict]:
     return out
 
 
-def summarize(findings: list[dict], site: set[str] | None = None) -> dict:
-    """{findings (merged, with tier), score, health, top_issue, action, improve}; `site` = the domain's own web names."""
+def summarize(findings: list[dict], site: set[str] | None = None, overrides: dict | None = None) -> dict:
+    """{findings (merged, with tier), score, health, top_issue, action, improve}; `site` = the domain's own web names;
+    `overrides` = domains.finding_overrides (services/domain_overrides.py): «accepted» leaves the level and the score,
+    «level» sets another tier, «mute» only marks it (the e-mails leave it out)."""
+    from app.services.domain_overrides import active, fingerprint
     items = merge(findings)
     for f in items:
         f["tier"] = tier(f, site or set())
-    order = {"action": 0, "improve": 1, "info": 2, "ok": 3}
+        f["fp"] = fingerprint(f)
+        o = (overrides or {}).get(f["fp"])
+        if active(o):
+            f["override"] = {k: o.get(k) for k in ("mode", "level", "note", "until", "by", "at")}
+            if o["mode"] == "accepted":
+                f["tier"] = "accepted"
+            elif o["mode"] == "level" and o.get("level") in ("action", "improve", "info"):
+                f["tier"] = o["level"]
+            elif o["mode"] == "mute":
+                f["muted"] = True
+    order = {"action": 0, "improve": 1, "info": 2, "ok": 3, "accepted": 4}
     items.sort(key=lambda f: (order[f["tier"]], f["severity"] != "fail"))
     score, counted = 100, set()
     for f in items:
         if f["tier"] in ("action", "improve") and f["id"] not in counted:
             counted.add(f["id"])
-            score -= PENALTY["fail"] if f["severity"] == "fail" else PENALTY[f["tier"]]
+            levelled = (f.get("override") or {}).get("mode") == "level"
+            score -= PENALTY["fail"] if f["severity"] == "fail" and not levelled else PENALTY[f["tier"]]
     action = [f for f in items if f["tier"] == "action"]
     improve = [f for f in items if f["tier"] == "improve"]
     top = (action or improve or [None])[0]

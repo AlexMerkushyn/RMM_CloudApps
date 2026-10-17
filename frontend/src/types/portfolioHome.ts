@@ -26,6 +26,13 @@ export interface HomePage {
     acronis: HomeAcronis | null;     // null: no acronis.view or the module is off
     m365: HomeM365 | null;           // null: no m365.view or the module is off
     autofill?: ('m365' | 'ad')[];    // sources that can fill the page now (portfolio.home write only)
+    /** the company's domains in «מעקב דומיינים» (domains / portfolio.domains + the module on) — shown in the «דומיין» field */
+    domains?: HomeDomain[];
+    domains_page?: 'full' | 'portfolio';
+}
+export interface HomeDomain {
+    id: string; url: string; ssl_expiry: string | null; domain_expiry: string | null; ssl_status: string | null; health: string | null;
+    muted: string[];     // expiry e-mails stopped on purpose («ביטול התראה») until a renewal
 }
 export interface HomeM365 {
     connected: boolean; status?: string; name?: string | null; domain?: string | null; last_sync_at?: string | null; people?: number; enabled?: number;

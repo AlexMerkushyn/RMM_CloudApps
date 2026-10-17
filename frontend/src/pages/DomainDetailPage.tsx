@@ -20,6 +20,11 @@ import { CHANGE_CATEGORY_HE, CHANGE_KIND_HE, fmtAgo, fmtDateTime, NOTIFICATION_K
 import {
     DnsTab, MailTab, NameserversTab, OverviewTab, RegistrationTab, SecurityTab, Section, WebTab,
 } from '../components/Domains/ReportTabs';
+import { FindingActions } from '../components/Domains/findingActions';
+import { OverrideDialog } from '../components/Domains/OverrideDialog';
+import type { Finding, OverrideMode } from '../types/domain';
+import { Dialog, DialogActions, DialogContent, DialogTitle, TextField } from '@mui/material';
+import { NotificationsOff as MutedIcon } from '@mui/icons-material';
 
 const TABS = [
     { key: 'overview', label: 'סקירה' },
@@ -52,6 +57,11 @@ export default function DomainDetailPage() {
     const [notFound, setNotFound] = useState(false);
     const [checking, setChecking] = useState(false);
     const tab = (TABS.some(t => t.key === params.get('tab')) ? params.get('tab') : 'overview') as TabKey;
+    // a person's word on a finding / «ביטול התראה» (owner 2026-10-17) — also opened by the links in the e-mails
+    const [ovFinding, setOvFinding] = useState<Finding | null>(null);
+    const [ovInitial, setOvInitial] = useState<OverrideMode | undefined>(undefined);
+    const [mute, setMute] = useState<{ key: string; text: string } | null>(null);
+    const [muteNote, setMuteNote] = useState('');
 
     const loadAll = useCallback(async () => {
         try {
@@ -98,6 +108,67 @@ export default function DomainDetailPage() {
         const next = new URLSearchParams(params);
         if (key === 'overview') next.delete('tab'); else next.set('tab', key);
         setParams(next, { replace: true });
+    };
+
+    // the links of the e-mails: ?finding=<fp> (a finding), ?mute=ssl_expiry|domain_expiry|chg:… (an e-mail kind), ?changes=1
+    const report0 = scan?.result || null;
+    useEffect(() => {
+        if (!domain || loading) return;
+        const fp = params.get('finding'), mk = params.get('mute'), ch = params.get('changes');
+        if (!fp && !mk && !ch) return;
+        const next = new URLSearchParams(params);
+        ['finding', 'mute', 'changes'].forEach(k => next.delete(k));
+        if (ch) next.set('tab', 'history');
+        if (fp) {
+            const f = report0?.findings.find(x => x.fp === fp);
+            if (f && canWrite) { setOvInitial('mute'); setOvFinding(f); }
+            else enqueueSnackbar(f ? 'אין הרשאה לשנות התראות' : 'הממצא כבר לא קיים בבדיקה האחרונה', { variant: 'info' });
+        }
+        if (mk) {
+            if (!canWrite) enqueueSnackbar('אין הרשאה לשנות התראות', { variant: 'info' });
+            else if (mk === 'ssl_expiry' || mk === 'domain_expiry') setMute({ key: mk, text: muteText(mk) });
+            else {
+                const c = changes.find(x => x.mute_key === mk);
+                setMute({ key: mk, text: c ? `לא לשלוח יותר התראות על שינויים ב«${c.subject || CHANGE_CATEGORY_HE[c.category] || c.category}».` : 'לא לשלוח יותר התראות על השינוי הזה.' });
+            }
+        }
+        setParams(next, { replace: true });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [domain?.id, loading]);
+
+    const muteText = (k: string) => {
+        const d = k === 'ssl_expiry' ? domain?.ssl_expiry_date : domain?.domain_expiry_date;
+        const what = k === 'ssl_expiry' ? 'תעודת ה-SSL' : 'רישום הדומיין';
+        return `לא לשלוח התראות על תוקף ${what}${d ? ` (${new Date(d).toLocaleDateString('he-IL')})` : ''}. כשהתאריך ישתנה (חידוש) — ההתראות יחזרו.`;
+    };
+    const saveOverride = async (m: OverrideMode | 'none', level: string | null, note: string, until: string | null) => {
+        if (!ovFinding?.fp) return;
+        try {
+            setDomain(await api.setFindingOverride(id, ovFinding.fp, { mode: m, level, note, until }));
+            setScan(await api.getDomainReport(id));
+            setOvFinding(null);
+            enqueueSnackbar(m === 'none' ? 'הסימון בוטל' : 'נשמר', { variant: 'success' });
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+    };
+    const setMuted = async (key: string, on: boolean, note?: string) => {
+        try {
+            setDomain(await api.setDomainMailMute(id, key, on, note));
+            setMute(null); setMuteNote('');
+            enqueueSnackbar(on ? 'ההתראה בוטלה — לא תישלח שוב במייל' : 'ההתראות יישלחו שוב', { variant: 'success' });
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+    };
+    const expiryMuted = (k: 'ssl_expiry' | 'domain_expiry') => {
+        const m = domain?.mail_mutes?.[k];
+        const d = k === 'ssl_expiry' ? domain?.ssl_expiry_date : domain?.domain_expiry_date;
+        return !!(m && d && m.date === d.slice(0, 10));
+    };
+    const muteLine = (k: 'ssl_expiry' | 'domain_expiry') => {
+        const has = k === 'ssl_expiry' ? domain?.ssl_expiry_date : domain?.domain_expiry_date;
+        if (!has || !canWrite) return expiryMuted(k) ? <Chip size="small" icon={<MutedIcon />} label="בלי התראות במייל" sx={{ mt: 0.5, height: 20 }} /> : null;
+        return expiryMuted(k)
+            ? <Box sx={{ mt: 0.5 }}><Tooltip title={domain?.mail_mutes?.[k]?.note || `${domain?.mail_mutes?.[k]?.by || ''}`}><Chip size="small" icon={<MutedIcon />} label="בלי התראות במייל עד חידוש" sx={{ height: 20 }} /></Tooltip>
+                <Button size="small" onClick={() => setMuted(k, false)}>החזרה</Button></Box>
+            : <Button size="small" sx={{ mt: 0.25, px: 0 }} onClick={() => setMute({ key: k, text: muteText(k) })} data-testid={`mute-${k}`}>ביטול התראות תוקף</Button>;
     };
 
     const runScan = async () => {
@@ -184,10 +255,12 @@ export default function DomainDetailPage() {
                     <Help k="ssl"><Typography variant="caption" color="text.secondary" sx={{ cursor: 'help' }}>תעודת SSL{domain.ssl_host ? ` (${domain.ssl_host})` : ''}</Typography></Help>
                     <ExpiryCell date={domain.ssl_expiry_date} bad={!!domain.ssl_status && !['valid', 'none'].includes(domain.ssl_status)}
                         note={domain.ssl_status === 'none' ? 'אין אתר (דואר בלבד)' : domain.ssl_status && domain.ssl_status !== 'valid' ? SSL_STATUS_HE[domain.ssl_status] : domain.ssl_issuer} />
+                    {muteLine('ssl_expiry')}
                 </Paper>
                 <Paper variant="outlined" sx={{ p: 1.5 }}>
                     <Help k="registration"><Typography variant="caption" color="text.secondary" sx={{ cursor: 'help' }}>רישום הדומיין</Typography></Help>
                     <ExpiryCell date={domain.domain_expiry_date} note={domain.registrar_name} />
+                    {muteLine('domain_expiry')}
                 </Paper>
                 <Paper variant="outlined" sx={{ p: 1.5 }}>
                     <Help k="last_scan"><Typography variant="caption" color="text.secondary" sx={{ cursor: 'help' }}>בדיקות</Typography></Help>
@@ -223,6 +296,7 @@ export default function DomainDetailPage() {
                             בדיקה מ-{fmtDateTime(scan?.started_at)} · {Math.round((report.duration_ms || 0) / 1000)} שניות · {scan?.trigger === 'scheduled' ? 'אוטומטית' : 'ידנית'}
                         </Typography>
                     )}
+                    <FindingActions.Provider value={canWrite && isLatest ? { act: f => { setOvInitial(undefined); setOvFinding(f); } } : null}>
                     {report && tab === 'overview' && <OverviewTab report={report} />}
                     {report && tab === 'registration' && <RegistrationTab report={report} />}
                     {report && tab === 'dns' && <DnsTab report={report} />}
@@ -230,6 +304,7 @@ export default function DomainDetailPage() {
                     {report && tab === 'web' && <WebTab report={report} />}
                     {report && tab === 'nameservers' && <NameserversTab report={report} />}
                     {report && tab === 'security' && <SecurityTab report={report} />}
+                    </FindingActions.Provider>
                     {tab === 'history' && (
                         <>
                             <Section title={<Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
@@ -249,7 +324,15 @@ export default function DomainDetailPage() {
                                                     <TableCell sx={{ wordBreak: 'break-all' }}>
                                                         {c.kind === 'changed' ? <>{c.subject}: <Ltr mono>{c.old_value}</Ltr> → <Ltr mono>{c.new_value}</Ltr></> : <Ltr mono>{c.subject}</Ltr>}
                                                     </TableCell>
-                                                    <TableCell>{c.notified ? <Chip size="small" label="נשלחה" /> : '—'}</TableCell>
+                                                    <TableCell sx={{ whiteSpace: 'nowrap' }}>{c.notified ? <Chip size="small" label="נשלחה" /> : '—'}
+                                                        {c.mute_key && domain.mail_mutes?.[c.mute_key]
+                                                            ? <Tooltip title="שינויים ברשומה הזו לא נשלחים במייל">{canWrite
+                                                                ? <Chip size="small" icon={<MutedIcon />} label="מושתק" onDelete={() => setMuted(c.mute_key!, false)} sx={{ ms: 0.5 }} />
+                                                                : <Chip size="small" icon={<MutedIcon />} label="מושתק" sx={{ ms: 0.5 }} />}</Tooltip>
+                                                            : canWrite && c.mute_key && <Tooltip title="לא לשלוח יותר התראות על שינויים ברשומה הזו">
+                                                                <IconButton size="small" onClick={() => setMute({ key: c.mute_key!, text: `לא לשלוח יותר התראות על שינויים ב«${c.subject || CHANGE_CATEGORY_HE[c.category] || c.category}».` })}>
+                                                                    <MutedIcon sx={{ fontSize: 16 }} /></IconButton></Tooltip>}
+                                                    </TableCell>
                                                 </TableRow>
                                             ))}
                                         </TableBody>
@@ -295,6 +378,19 @@ export default function DomainDetailPage() {
                     )}
                 </>
             )}
+            <OverrideDialog finding={ovFinding} initial={ovInitial} onClose={() => setOvFinding(null)} onSave={saveOverride} />
+            <Dialog open={!!mute} onClose={() => setMute(null)} maxWidth="xs" fullWidth>
+                <DialogTitle>ביטול התראה</DialogTitle>
+                <DialogContent dividers sx={{ display: 'grid', gap: 1.5 }}>
+                    <Typography variant="body2">{mute?.text}</Typography>
+                    <TextField size="small" label="הערה (למה)" value={muteNote} onChange={e => setMuteNote(e.target.value)} inputProps={{ maxLength: 500 }}
+                        placeholder="למשל: הלקוח לא מחדש את התעודה" />
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setMute(null)}>ביטול</Button>
+                    <Button variant="contained" onClick={() => mute && setMuted(mute.key, true, muteNote)} data-testid="mute-confirm">לא לשלוח יותר</Button>
+                </DialogActions>
+            </Dialog>
             {!report && tab !== 'history' && changes.length + logs.length > 0 && (
                 <Button onClick={() => setTab('history')}>הצג היסטוריה</Button>
             )}

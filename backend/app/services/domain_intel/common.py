@@ -143,8 +143,18 @@ async def resolve(resolver, name: str, rtype: str) -> DnsAnswer:
 async def _resolve_once(resolver, name: str, rtype: str) -> DnsAnswer:
     try:
         ans = await resolver.resolve(name, rtype, raise_on_no_answer=False)
-    except dns.resolver.NXDOMAIN:
-        return DnsAnswer([], error="NXDOMAIN")
+    except dns.resolver.NXDOMAIN as e:
+        # a CNAME whose target does not exist answers NXDOMAIN — keep the chain (a dangling CNAME, 2026-10-17;
+        # before, it was lost and only a target without an address — a normal DKIM / ACME record — was flagged)
+        chain = []
+        try:
+            for resp in (e.responses() or {}).values():
+                for rrset in resp.answer:
+                    if rrset.rdtype == dns.rdatatype.CNAME:
+                        chain.extend(r.target.to_text().rstrip(".").lower() for r in rrset)
+        except Exception:
+            chain = []
+        return DnsAnswer([], cname_chain=list(dict.fromkeys(chain)), error="NXDOMAIN")
     except dns.resolver.NoNameservers:
         return DnsAnswer([], error="SERVFAIL")
     except (dns.exception.Timeout, dns.resolver.LifetimeTimeout):

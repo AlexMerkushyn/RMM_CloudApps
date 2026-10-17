@@ -249,6 +249,16 @@ async def get_page(company_id: UUID, db: AsyncSession = Depends(get_db), user: U
         stats["diagrams"] = await count(InfrastructureDiagram)
     if allowed("portfolio.notes"):
         stats["notes"] = await count(CompanyNote)
+    if (allowed("domains", "domain_tracking") or allowed("portfolio.domains", "domain_tracking")):
+        # the «דומיין» field shows every domain of the company (owner 2026-10-17): link + expiry marks
+        from app.models.domain import Domain
+        rows = (await db.execute(select(Domain).where(Domain.company_id == company_id).order_by(Domain.url))).scalars().all()
+        mutes = lambda d: (d.mail_mutes or {})  # noqa: E731
+        out["domains"] = [{"id": str(d.id), "url": d.url, "ssl_expiry": d.ssl_expiry_date.date().isoformat() if d.ssl_expiry_date else None,
+                           "domain_expiry": d.domain_expiry_date.date().isoformat() if d.domain_expiry_date else None,
+                           "ssl_status": d.ssl_status, "health": d.health,
+                           "muted": sorted(k for k in mutes(d) if k in ("ssl_expiry", "domain_expiry"))} for d in rows]
+        out["domains_page"] = "full" if user_can(user, "domains", "read") else "portfolio"
     if allowed("portfolio.acronis", "acronis"):
         out["acronis"] = await _acronis(db, company_id)
     if allowed("portfolio.m365", "m365"):

@@ -478,6 +478,17 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - Списка и обработки тикетов нет, статусы PENDING и CLOSED не используются.
 
 ### 5.7 Мониторинг доменов (переработан 2026-09-27, анализ — `docs/DOMAIN_EVALUATION.md`)
+- **Слово человека о находке и отключение писем** (с 2026-10-17, `services/domain_overrides.py`, миграция `c1e3g5i7k9m1`):
+  - у находки есть отпечаток `fp` (id + заголовок + детали). `domains.finding_overrides[fp]` = {mode: accepted | level | mute, level, note, until, by, at, id, title} применяется в `scanner.finish(report, overrides)` → `scoring.summarize`:
+    - **accepted** (`tier="accepted"`, группа «מקובלים») — не в уровне, не в оценке, не в письмах;
+    - **level** — другой tier;
+    - **mute** (`muted`) — в портале как есть, письма его пропускают (`summary.mail_action`).
+  - Изменился текст находки — это новая находка, она снова тревожит. Истёк `until` — переопределение не действует.
+  - `domains.mail_mutes`: `ssl_expiry` / `domain_expiry` {date} — письма о сроке не уходят, пока дата та же (продление их возвращает; `ssl_expiry` глушит и «SSL Certificate Problem»); `chg:<категория>:<хеш>` {subject} — изменения этой записи не отправляются.
+  - В ежедневной сводке и отдельных письмах у каждой строки «ביטול התראה» — ссылка в портал `/domains/{id}?finding=<fp>` / `?mute=<key>` / `?changes=1`. Действие происходит только в портале: вход, право `domains:write`, аудит `DOMAIN_FINDING_OVERRIDE` / `DOMAIN_MAIL_MUTE`.
+  - API: `PUT /domains/{id}/findings/{fp}` (mode none — снять), `PUT /domains/{id}/mail-mutes` {key, on, note}. UI: значок у находки (`OverrideDialog`), «ביטול התראות תוקף» на карточках SSL / регистрации, значок в истории изменений.
+- **Висящий CNAME** (исправлено 2026-10-17): раньше NXDOMAIN цели терял цепочку CNAME (опасный случай не находился), а «цель есть, адреса нет» считалось висящим. Из-за этого DKIM-записи (`*._domainkey` → `dkim.smtp2go.net`) были «критическими». Теперь `common.resolve` сохраняет цепочку при NXDOMAIN, хост получает `target: nxdomain | noaddr`. `dns.dangling_cname` — только при nxdomain; служебные имена с «_» без адреса — норма; прочие — `dns.cname_noaddr` (информация).
+- **Пересчёт при смене правил:** `scoring.RULES_VERSION`. Тик сводки (`domain_digest_tick`) один раз вызывает `rescore_all`, если версия в Redis (`domains:rules_version`) другая. Сохранённые отчёты получают новые правила без нового сканирования.
 Роутеры `domains.py`, `domain_settings.py`, `domain_recipients.py`, `domain_integrations.py`; движок `app/services/domain_intel/`; сервисный слой `app/services/domain_service.py`; письма `app/services/domain_email_service.py`; задачи `app/tasks/domain_tasks.py`. Все права — `domains` (чтение / запись).
 
 **Две проверки:**

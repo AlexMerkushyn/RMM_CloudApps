@@ -11,8 +11,9 @@ import {
     Email as EmailIcon, Phone as PhoneIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
-import type { HomeAuto, HomeContact, HomeField, HomeSection, HomeWidgets } from '../../types/portfolioHome';
-import { FIELD_TYPES, SECTION_PRESETS, WIDGET_LABELS, WIDTHS, fmtDate, href, newContact, newField, newId, yesNo } from './homeUtil';
+import type { HomeAuto, HomeContact, HomeDomain, HomeField, HomeSection, HomeWidgets } from '../../types/portfolioHome';
+import { HomeDomains } from './HomeDomains';
+import { FIELD_TYPES, SECTION_PRESETS, WIDGET_LABELS, WIDTHS, fmtDate, href, isDomainField, newContact, newField, newId, yesNo } from './homeUtil';
 
 const COPYABLE = new Set(['text', 'phone', 'email', 'url', 'ip', 'number', 'priority']);
 
@@ -49,7 +50,10 @@ export const FieldValue: React.FC<{ field: HomeField }> = ({ field }) => {
 
 const SOURCE: Record<string, string> = { m365: 'Microsoft 365', ad: 'Active Directory' };
 
-const FieldRow: React.FC<{ field: HomeField; auto?: HomeAuto }> = ({ field, auto }) => {
+/** the company's domains from «מעקב דומיינים» for the «דומיין» field (absent: no permission / the module off) */
+export interface DomainsCtx { list: HomeDomain[]; companyId: string; page?: 'full' | 'portfolio' }
+
+const FieldRow: React.FC<{ field: HomeField; auto?: HomeAuto; domains?: DomainsCtx }> = ({ field, auto, domains }) => {
     const copy = useCopy();
     const canCopy = COPYABLE.has(field.type) && !!field.value.trim();
     const filled = auto && auto.value === field.value && field.value ? Object.keys(auto.by).map(k => SOURCE[k] || k).join(' + ') : '';
@@ -59,7 +63,9 @@ const FieldRow: React.FC<{ field: HomeField; auto?: HomeAuto }> = ({ field, auto
             <Typography variant="body2" color="text.secondary" sx={{ wordBreak: 'break-word' }}><bdi>{field.label}</bdi>
                 {filled && <Tooltip title={`מולא אוטומטית מ-${filled}${auto?.at ? ` · ${fmtDate(auto.at)}` : ''} — מתעדכן כל עוד לא שונה ידנית`}>
                     <AutoIcon data-testid="home-auto" sx={{ fontSize: 13, color: 'primary.light', verticalAlign: 'middle', ms: 0.5 }} /></Tooltip>}</Typography>
-            <FieldValue field={field} />
+            {domains && isDomainField(field.label) && field.type !== 'yesno'
+                ? <HomeDomains value={field.value} domains={domains.list} companyId={domains.companyId} page={domains.page} />
+                : <FieldValue field={field} />}
             <Box sx={{ width: 28 }}>
                 {canCopy && <Tooltip title="העתקה"><IconButton className="copy" size="small" sx={{ opacity: { xs: 1, md: 0 }, transition: 'opacity .15s' }}
                     onClick={() => copy(field.value.trim())} aria-label={`העתקת ${field.label}`}><CopyIcon sx={{ fontSize: 15 }} /></IconButton></Tooltip>}
@@ -82,12 +88,12 @@ const ContactRow: React.FC<{ c: HomeContact }> = ({ c }) => (
     </Box>
 );
 
-export const SectionView: React.FC<{ s: HomeSection; hideEmpty: boolean; auto?: Record<string, HomeAuto> }> = ({ s, hideEmpty, auto }) => {
-    const fields = (s.fields || []).filter(f => !hideEmpty || f.value.trim());
+export const SectionView: React.FC<{ s: HomeSection; hideEmpty: boolean; auto?: Record<string, HomeAuto>; domains?: DomainsCtx }> = ({ s, hideEmpty, auto, domains }) => {
+    const fields = (s.fields || []).filter(f => !hideEmpty || f.value.trim() || (domains?.list.length && isDomainField(f.label)));
     return (
         <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, height: '100%' }} data-testid="home-section">
             <Typography variant="subtitle1" fontWeight={700} color="primary" sx={{ mb: 1 }}>{s.title}</Typography>
-            {s.kind === 'fields' && (fields.length ? fields.map(f => <FieldRow key={f.id} field={f} auto={auto?.[f.id]} />)
+            {s.kind === 'fields' && (fields.length ? fields.map(f => <FieldRow key={f.id} field={f} auto={auto?.[f.id]} domains={domains} />)
                 : <Typography variant="body2" color="text.secondary">אין פרטים</Typography>)}
             {s.kind === 'contacts' && ((s.contacts || []).length ? (s.contacts || []).map(c => <ContactRow key={c.id} c={c} />)
                 : <Typography variant="body2" color="text.secondary">לא הוגדרו אנשי קשר</Typography>)}

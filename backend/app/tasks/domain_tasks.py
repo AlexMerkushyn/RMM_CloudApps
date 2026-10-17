@@ -95,12 +95,15 @@ async def _scan_one(domain_id: str):
         await svc.run_full_scan(db, domain_id, trigger="manual")
 
 
-async def _digest():
+async def _digest(rescore: bool = False):
     from app.db.session import AsyncSessionLocal
     from app.services import domain_digest
     async with AsyncSessionLocal() as db:
         if not await _module_on(db):
             return {"skipped": "module off"}
+        if rescore:                  # the rules changed (scoring.RULES_VERSION): stored scans get them before any e-mail
+            from app.services.domain_service import rescore_all
+            await rescore_all(db)
         return await domain_digest.send(db)
 
 
@@ -113,7 +116,12 @@ def domain_digest_tick():
     if not r.set("domains:digest", "1", nx=True, ex=300):
         return "busy"
     try:
-        return run_async(_digest())
+        from app.services.domain_intel.scoring import RULES_VERSION
+        rescore = (r.get("domains:rules_version") or b"").decode() != RULES_VERSION
+        out = run_async(_digest(rescore))
+        if rescore and not (isinstance(out, dict) and out.get("skipped")):
+            r.set("domains:rules_version", RULES_VERSION)
+        return out
     finally:
         r.delete("domains:digest")
 

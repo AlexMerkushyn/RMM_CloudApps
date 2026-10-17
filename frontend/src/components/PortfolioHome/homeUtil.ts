@@ -85,3 +85,7 @@ export const WIDGET_LABELS: { key: keyof HomeWidgets; label: string; hint: strin
     { key: 'notes', label: 'לוח הערות', hint: '' },
     { key: 'hide_empty', label: 'הסתרת שדות ריקים', hint: 'שדות וסעיפים בלי ערך לא יוצגו' },
 ];
+
+/** the field that shows the company's domains from «מעקב דומיינים» (components/PortfolioHome/HomeDomains.tsx) */
+const DOMAIN_LABELS = new Set(['דומיין', 'דומיינים', 'domain', 'domains', 'אתר / דומיין']);
+export const isDomainField = (label: string) => DOMAIN_LABELS.has(label.trim().toLowerCase());

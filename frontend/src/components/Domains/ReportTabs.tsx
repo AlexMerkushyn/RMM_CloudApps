@@ -4,7 +4,8 @@ import {
     TableContainer, TableHead, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import { ContentCopy as CopyIcon, Download as DownloadIcon, ExpandLess, ExpandMore, ExpandMore as ExpandMoreIcon } from '@mui/icons-material';
+import { ContentCopy as CopyIcon, Download as DownloadIcon, ExpandLess, ExpandMore, ExpandMore as ExpandMoreIcon, NotificationsOff as MutedIcon, Tune as ActIcon } from '@mui/icons-material';
+import { FindingActions } from './findingActions';
 import { useSnackbar } from 'notistack';
 import { Help } from './domainHelp';
 import type { DnsRecord, Finding, IpInfo, ScanReport, Severity } from '../../types/domain';
@@ -50,8 +51,9 @@ const Yes: React.FC<{ ok: boolean | null | undefined; yes?: string; no?: string;
     return <Chip size="small" color={good ? 'success' : 'error'} label={ok ? yes : no} />;
 };
 
-const TIER_COLOR = { action: 'error', improve: 'warning', info: 'info', ok: 'success' } as const;
-const TIER_HE = { action: 'דורש טיפול', improve: 'מומלץ לשפר', info: 'מידע', ok: 'תקין' } as const;
+const TIER_COLOR = { action: 'error', improve: 'warning', info: 'info', ok: 'success', accepted: 'default' } as const;
+const TIER_HE = { action: 'דורש טיפול', improve: 'מומלץ לשפר', info: 'מידע', ok: 'תקין', accepted: 'מקובל' } as const;
+const OV_HE = { accepted: 'מקובל', level: 'רמה שונתה', mute: 'לא נשלח במייל' } as const;
 const tierOf = (f: Finding) => f.tier || (f.severity === 'fail' ? 'action' : f.severity === 'warn' ? 'improve' : f.severity);
 
 /** The ready fix of a finding (backend domain_intel/fixes.py): the record to copy. */
@@ -76,7 +78,8 @@ const FixBox: React.FC<{ fix: NonNullable<Finding['fix']> }> = ({ fix }) => {
 };
 
 export const FindingsList: React.FC<{ findings: Finding[]; hideOk?: boolean }> = ({ findings, hideOk }) => {
-    const order = { action: 0, improve: 1, info: 2, ok: 3 } as const;
+    const actions = React.useContext(FindingActions);
+    const order = { action: 0, improve: 1, info: 2, ok: 3, accepted: 4 } as const;
     const items = [...findings].filter(f => !hideOk || f.severity !== 'ok').sort((a, b) => order[tierOf(a)] - order[tierOf(b)] || ORDER[a.severity] - ORDER[b.severity]);
     if (!items.length) return <Typography variant="body2" color="text.secondary">אין ממצאים בקטגוריה זו.</Typography>;
     return (
@@ -87,14 +90,23 @@ export const FindingsList: React.FC<{ findings: Finding[]; hideOk?: boolean }> =
                     <Box key={`${f.id}-${i}`} data-testid={`finding-${t}`} sx={theme => ({ display: 'flex', gap: 1, alignItems: 'flex-start', p: 1, borderRadius: 1,
                         bgcolor: t === 'action' ? alpha(theme.palette.error.main, 0.06) : t === 'improve' ? alpha(theme.palette.warning.main, 0.08) : undefined,
                         border: 1, borderColor: t === 'action' ? 'error.light' : t === 'improve' ? 'warning.light' : 'divider' })}>
-                        <Box sx={{ pt: 0.25 }}><SeverityIcon severity={t === 'action' ? 'fail' : t === 'improve' ? 'warn' : f.severity} /></Box>
+                        <Box sx={{ pt: 0.25 }}><SeverityIcon severity={t === 'action' ? 'fail' : t === 'improve' ? 'warn' : t === 'accepted' ? 'info' : f.severity} /></Box>
                         <Box sx={{ flexGrow: 1, minWidth: 0 }}>
                             <Typography variant="body2" fontWeight={600}>{f.title}</Typography>
                             {f.detail && <Typography variant="caption" component="div" dir="auto" sx={{ wordBreak: 'break-word', color: 'text.secondary' }}>{f.detail}</Typography>}
                             {f.advice && <Typography variant="caption" component="div" sx={{ mt: 0.25 }}>💡 {f.advice}</Typography>}
                             {f.fix && <FixBox fix={f.fix} />}
                         </Box>
-                        <Help k={`tier_${t}`}><Chip size="small" variant="outlined" color={TIER_COLOR[t]} label={TIER_HE[t]} sx={{ cursor: 'help' }} /></Help>
+                        <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.5 }}>
+                            {t === 'accepted' ? <Chip size="small" variant="outlined" label="מקובל" />
+                                : <Help k={`tier_${t}`}><Chip size="small" variant="outlined" color={TIER_COLOR[t]} label={TIER_HE[t]} sx={{ cursor: 'help' }} /></Help>}
+                            {f.override && f.override.mode !== 'accepted' && <Tooltip title={[f.override.note, f.override.by].filter(Boolean).join(' · ')}>
+                                <Chip size="small" variant="outlined" icon={f.override.mode === 'mute' ? <MutedIcon /> : undefined} label={OV_HE[f.override.mode]} sx={{ height: 20 }} /></Tooltip>}
+                            {f.override?.mode === 'accepted' && (f.override.note || f.override.by) && <Typography variant="caption" color="text.secondary" sx={{ maxWidth: 220, textAlign: 'left' }}>
+                                {[f.override.note, f.override.by, f.override.until ? `עד ${new Date(f.override.until).toLocaleDateString('he-IL')}` : ''].filter(Boolean).join(' · ')}</Typography>}
+                            {actions && f.fp && f.severity !== 'ok' && <Tooltip title="מקובל / שינוי רמה / לא לשלוח במייל">
+                                <IconButton size="small" onClick={() => actions.act(f)} aria-label="פעולות על הממצא" data-testid="finding-act"><ActIcon sx={{ fontSize: 18 }} /></IconButton></Tooltip>}
+                        </Box>
                     </Box>
                 );
             })}
@@ -105,14 +117,16 @@ export const FindingsList: React.FC<{ findings: Finding[]; hideOk?: boolean }> =
 /** The overview's findings: «דורש טיפול» and «מומלץ לשפר» open, «מידע» and «תקין» folded. */
 const TieredFindings: React.FC<{ findings: Finding[] }> = ({ findings }) => {
     const [open, setOpen] = React.useState<Record<string, boolean>>({ action: true, improve: true });
-    const groups = (['action', 'improve', 'info', 'ok'] as const).map(t => [t, findings.filter(f => tierOf(f) === t)] as const).filter(([, l]) => l.length);
+    const groups = (['action', 'improve', 'info', 'ok', 'accepted'] as const).map(t => [t, findings.filter(f => tierOf(f) === t)] as const).filter(([, l]) => l.length);
     if (!groups.length) return <Typography variant="body2" color="text.secondary">אין ממצאים.</Typography>;
     return (
         <Box sx={{ display: 'grid', gap: 1.5 }}>
             {groups.map(([t, list]) => (
                 <Box key={t} data-testid={`tier-${t}`}>
                     <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, cursor: 'pointer', mb: 0.75 }} onClick={() => setOpen(o => ({ ...o, [t]: !o[t] }))}>
-                        <Help k={`tier_${t}`}><Chip size="small" color={TIER_COLOR[t]} label={`${TIER_HE[t]} (${list.length})`} /></Help>
+                        {t === 'accepted' ? <Tooltip title="ממצאים שסומנו «מקובל — כך צריך להיות»: לא נחשבים בציון ולא נשלחים במייל">
+                            <Chip size="small" label={`מקובלים (${list.length})`} /></Tooltip>
+                            : <Help k={`tier_${t}`}><Chip size="small" color={TIER_COLOR[t]} label={`${TIER_HE[t]} (${list.length})`} /></Help>}
                         {open[t] ? <ExpandLess fontSize="small" /> : <ExpandMore fontSize="small" />}
                     </Box>
                     <Collapse in={!!open[t]}><FindingsList findings={list} /></Collapse>

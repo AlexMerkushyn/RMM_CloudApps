@@ -54,34 +54,53 @@ async def build(db: AsyncSession, settings, since: datetime, portal: str = "") -
     names = {c.id: c.name for c in (await db.execute(select(Company))).scalars()}
     link = lambda d: f"<a href='{html.escape(portal)}/domains/{d.id}' style='color:#0b6bcb;text-decoration:none'><b dir='ltr'>{html.escape(d.url)}</b></a>" if portal else f"<b dir='ltr'>{html.escape(d.url)}</b>"  # noqa: E731
     comp = lambda d: html.escape(names.get(d.company_id, "")) if d.company_id else ""  # noqa: E731
+    # «ביטול התראה» next to every item (owner 2026-10-17): opens the domain in the portal with the question — sign-in and the
+    # permission are checked there (no action happens from the e-mail itself)
+    stop = lambda d, q: (f"<a href='{html.escape(portal)}/domains/{d.id}?{q}' style='color:#888;font-size:12px;text-decoration:underline;white-space:nowrap'>"  # noqa: E731
+                         "ביטול התראה</a>") if portal else ""
+    from urllib.parse import quote
+    from app.services.domain_overrides import change_key, change_muted, expiry_muted
 
-    action = [(link(d), comp(d), html.escape(d.top_issue or ""), str(d.score if d.score is not None else "—"))
-              for d in domains if d.health == "fail"]
+    action = []
+    for d in domains:
+        items = (d.summary or {}).get("mail_action")
+        if items is None:                        # a summary from before 2026-10-17
+            items = [{"fp": None, "title": d.top_issue or ""}] if d.health == "fail" else []
+        if items:
+            first = items[0]
+            more = f" <span style='color:#888'>(ועוד {len(items) - 1})</span>" if len(items) > 1 else ""
+            action.append((link(d), comp(d), html.escape(first["title"]) + more, str(d.score if d.score is not None else "—"),
+                           stop(d, f"finding={first['fp']}") if first.get("fp") else ""))
     expiring = []
     for d in domains:
-        for kind, date, on in (("תעודת SSL", d.ssl_expiry_date, types.get("ssl_expiry")), ("רישום הדומיין", d.domain_expiry_date, types.get("domain_expiry"))):
+        for key, kind, date, on in (("ssl_expiry", "תעודת SSL", d.ssl_expiry_date, types.get("ssl_expiry")),
+                                    ("domain_expiry", "רישום הדומיין", d.domain_expiry_date, types.get("domain_expiry"))):
             n = _days(date)
-            if on and n is not None and n <= (window if kind == "תעודת SSL" else max(window, 30)) and n >= -56:
+            if on and n is not None and n <= (window if kind == "תעודת SSL" else max(window, 30)) and n >= -56 and not expiry_muted(d, key):
                 expiring.append((n, link(d), comp(d), kind, date.strftime("%d/%m/%Y"),
-                                 f"<b style='color:{'#c62828' if n < 7 else '#b26a00'}'>{'פג לפני ' + str(-n) + ' ימים' if n < 0 else 'היום' if n == 0 else f'בעוד {n} ימים'}</b>"))
+                                 f"<b style='color:{'#c62828' if n < 7 else '#b26a00'}'>{'פג לפני ' + str(-n) + ' ימים' if n < 0 else 'היום' if n == 0 else f'בעוד {n} ימים'}</b>",
+                                 stop(d, f"mute={key}")))
     expiring.sort(key=lambda x: x[0])
     from app.services.domain_intel.diff import notify_keys
     changes = (await db.execute(select(DomainChange, Domain).join(Domain, Domain.id == DomainChange.domain_id)
                                 .where(DomainChange.detected_at >= since).order_by(DomainChange.detected_at.desc()).limit(400))).all()
     chg = [(link(d), CHANGE_HE.get(c.category, c.category) + " — " + KIND_HE.get(c.kind, c.kind),
-            f"<span dir='ltr'>{html.escape((c.old_value or '')[:120])}</span>", f"<span dir='ltr'>{html.escape((c.new_value or '')[:120])}</span>")
-           for c, d in changes if any(types.get(k) for k in notify_keys({"category": c.category, "kind": c.kind, "new_value": c.new_value}))][:80]
+            f"<span dir='ltr'>{html.escape((c.old_value or '')[:120])}</span>", f"<span dir='ltr'>{html.escape((c.new_value or '')[:120])}</span>",
+            stop(d, "mute=" + quote(change_key(c.category, c.subject or ""), safe="")))
+           for c, d in changes if any(types.get(k) for k in notify_keys({"category": c.category, "kind": c.kind, "new_value": c.new_value}))
+           and not change_muted(d, c.category, c.subject or "")][:80]
     if not (action or expiring or chg):
         return None
     parts = [f"<div dir='rtl' style='font-family:Arial,sans-serif;max-width:860px'><h2 style='margin:0 0 4px'>מעקב דומיינים — סיכום יומי</h2>"
              f"<div style='color:#666;font-size:13px;margin-bottom:16px'>{datetime.now(TZ).strftime('%d/%m/%Y')} · {len(domains)} דומיינים במעקב</div>"]
     if action:
-        parts.append(f"<h3 style='color:#c62828;margin:12px 0 4px'>דורש טיפול ({len(action)})</h3>" + _table(action, ("דומיין", "לקוח", "הבעיה העיקרית", "ציון")))
+        parts.append(f"<h3 style='color:#c62828;margin:12px 0 4px'>דורש טיפול ({len(action)})</h3>" + _table(action, ("דומיין", "לקוח", "הבעיה העיקרית", "ציון", "")))
     if expiring:
-        parts.append(f"<h3 style='color:#b26a00;margin:12px 0 4px'>תוקף מסתיים ({len(expiring)})</h3>" + _table([x[1:] for x in expiring], ("דומיין", "לקוח", "מה", "תאריך", "מתי")))
+        parts.append(f"<h3 style='color:#b26a00;margin:12px 0 4px'>תוקף מסתיים ({len(expiring)})</h3>" + _table([x[1:] for x in expiring], ("דומיין", "לקוח", "מה", "תאריך", "מתי", "")))
     if chg:
-        parts.append(f"<h3 style='margin:12px 0 4px'>שינויים מאז הסיכום הקודם ({len(chg)})</h3>" + _table(chg, ("דומיין", "שינוי", "היה", "עכשיו")))
-    parts.append("<p style='color:#888;font-size:12px'>הסיכום נשלח פעם ביום. שעה ואילו נושאים — בהגדרות «מעקב דומיינים» בפורטל.</p></div>")
+        parts.append(f"<h3 style='margin:12px 0 4px'>שינויים מאז הסיכום הקודם ({len(chg)})</h3>" + _table(chg, ("דומיין", "שינוי", "היה", "עכשיו", "")))
+    parts.append("<p style='color:#888;font-size:12px'>הסיכום נשלח פעם ביום. שעה ואילו נושאים — בהגדרות «מעקב דומיינים» בפורטל. "
+                 "«ביטול התראה» פותח את הדומיין בפורטל לאישור: הנושא לא יופיע שוב במייל, אלא אם הוא ישתנה.</p></div>")
     subject = f"מעקב דומיינים: {len(action)} דורשים טיפול · {len(expiring)} תוקף מסתיים · {len(chg)} שינויים"
     return subject, "".join(parts), len(action) + len(expiring) + len(chg)
 

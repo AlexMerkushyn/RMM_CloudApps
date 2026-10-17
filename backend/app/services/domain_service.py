@@ -5,6 +5,7 @@ history, expiry and change notifications.
 """
 import logging
 from datetime import datetime, timedelta
+from typing import Optional
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +21,7 @@ from app.services.domain_email_service import (
 )
 from app.services.domain_intel.common import registrable_domain
 from app.services.domain_intel.diff import diff_reports, notify_keys
+from app.services.domain_overrides import change_muted, expiry_muted
 from app.services.domain_intel.integrations import KEYLESS_SOURCES
 from app.services.domain_intel.registration import PROXY_RE
 from app.services.domain_intel.scanner import ScanContext, full_scan, quick_check
@@ -174,6 +176,9 @@ async def run_full_scan(db: AsyncSession, domain_id, trigger: str = "manual") ->
     domain = await db.get(Domain, domain_id)
     if not domain:          # deleted while scanning
         return None
+    if domain.finding_overrides:            # a person's word on findings (services/domain_overrides.py)
+        from app.services.domain_intel.scanner import finish
+        report = finish(report, domain.finding_overrides)
     prevs = (await db.execute(
         select(DomainScan).where(DomainScan.domain_id == domain.id, DomainScan.result.isnot(None))
         .order_by(DomainScan.started_at.desc()).limit(2))).scalars().all()
@@ -221,6 +226,21 @@ async def run_full_scan(db: AsyncSession, domain_id, trigger: str = "manual") ->
 
 # --- notifications -------------------------------------------------------------------------------
 
+async def _stop_link(db, domain: Domain, query: str) -> str:
+    """«ביטול התראה» under a per-event mail: opens the domain in the portal with the question (sign-in + permission there)."""
+    try:
+        from app.services.user_mail import portal_url
+        base = (await portal_url(db, None) or "").rstrip("/")
+    except Exception:
+        base = ""
+    if not base:
+        return ""
+    import html as _h
+    return (f"<p dir='rtl' style='font-family:Arial,sans-serif;font-size:12px;color:#888'>לא צריך את ההתראה הזו? "
+            f"<a href='{_h.escape(base)}/domains/{domain.id}?{_h.escape(query)}' style='color:#888'>ביטול התראה</a> — "
+            "היא לא תישלח שוב, אלא אם משהו ישתנה.</p>")
+
+
 async def _already_sent(db, domain_id, kind: str, since: datetime) -> bool:
     return (await db.execute(select(DomainNotificationLog.id).where(
         DomainNotificationLog.domain_id == domain_id, DomainNotificationLog.notification_type == kind,
@@ -249,7 +269,7 @@ async def notify_expiry(db: AsyncSession, domain: Domain, settings: DomainSettin
     sent = []
     for kind, date, label in (("ssl_expiry", domain.ssl_expiry_date, "SSL Certificate Expiring Soon"),
                               ("domain_expiry", domain.domain_expiry_date, "Domain Registration Expiring Soon")):
-        if not types.get(kind) or date is None:
+        if not types.get(kind) or date is None or expiry_muted(domain, kind):    # a person: «not renewed on purpose»
             continue
         days = (date.date() - today).days
         if not expiry_due(days, notify_days) or await _already_sent(db, domain.id, kind, start_of_day):
@@ -260,6 +280,7 @@ async def notify_expiry(db: AsyncSession, domain: Domain, settings: DomainSettin
                                ssl_expiry=domain.ssl_expiry_date.strftime("%Y-%m-%d") if domain.ssl_expiry_date else None,
                                domain_expiry=domain.domain_expiry_date.strftime("%Y-%m-%d") if domain.domain_expiry_date else None,
                                days_left=days)
+        body += await _stop_link(db, domain, f"mute={kind}")
         subject = f"{'Expired' if days < 0 else f'Domain Expiry Alert - {days} days left'}: {domain.url}"
         ok, err = await send_html(smtp, emails, subject, body)
         await _log(db, domain.id, emails, kind, ok)
@@ -274,6 +295,8 @@ async def notify_expiry(db: AsyncSession, domain: Domain, settings: DomainSettin
 async def notify_ssl_invalid(db: AsyncSession, domain: Domain, prev_status: str | None, settings, emails, smtp) -> bool:
     if not notify_types(settings).get("ssl_invalid") or domain.ssl_status not in BAD_SSL or prev_status in BAD_SSL:
         return False
+    if expiry_muted(domain, "ssl_expiry"):          # the certificate is not renewed on purpose
+        return False
     since = datetime.utcnow() - timedelta(days=1)
     if await _already_sent(db, domain.id, "ssl_invalid", since):
         return False
@@ -284,6 +307,7 @@ async def notify_ssl_invalid(db: AsyncSession, domain: Domain, prev_status: str 
                            ssl_expiry=domain.ssl_expiry_date.strftime("%Y-%m-%d") if domain.ssl_expiry_date else None,
                            domain_expiry=domain.domain_expiry_date.strftime("%Y-%m-%d") if domain.domain_expiry_date else None,
                            days_left=0, details_html=details)
+    body += await _stop_link(db, domain, "mute=ssl_expiry")
     ok, _ = await send_html(smtp, emails, f"SSL Certificate Problem: {domain.url}", body)
     await _log(db, domain.id, emails, "ssl_invalid", ok)
     await db.commit()
@@ -306,7 +330,8 @@ async def notify_changes(db: AsyncSession, domain: Domain, rows: list, prev_ssl:
         return
     await notify_ssl_invalid(db, domain, prev_ssl, settings, emails, smtp)
     types = notify_types(settings)
-    wanted = [(r, c) for r, c in rows if any(types.get(k) for k in notify_keys(c)) and c["category"] != "ssl_status"]
+    wanted = [(r, c) for r, c in rows if any(types.get(k) for k in notify_keys(c)) and c["category"] != "ssl_status"
+              and not change_muted(domain, c["category"], c.get("subject") or "")]
     if not wanted:
         return
     items = [{"label": f"{CHANGE_LABELS.get(c['category'], c['category'])} — {KIND_LABELS.get(c['kind'], c['kind'])}"
@@ -316,6 +341,12 @@ async def notify_changes(db: AsyncSession, domain: Domain, rows: list, prev_ssl:
                            ssl_expiry=domain.ssl_expiry_date.strftime("%Y-%m-%d") if domain.ssl_expiry_date else None,
                            domain_expiry=domain.domain_expiry_date.strftime("%Y-%m-%d") if domain.domain_expiry_date else None,
                            details_html=changes_html(items))
+    if len(wanted) == 1:
+        from urllib.parse import quote
+        from app.services.domain_overrides import change_key
+        body += await _stop_link(db, domain, "mute=" + quote(change_key(wanted[0][1]["category"], wanted[0][1].get("subject") or ""), safe=""))
+    else:
+        body += await _stop_link(db, domain, "changes=1")
     ok, _ = await send_html(smtp, emails, f"Domain Configuration Changed: {domain.url}", body)
     await _log(db, domain.id, emails, "changes", ok)
     for r, _ in wanted:
@@ -332,11 +363,24 @@ async def rescore_all(db: AsyncSession) -> int:
                              .distinct(DomainScan.domain_id))).scalars().all()
     n = 0
     for scan in rows:
-        r = finish(dict(scan.result))
-        scan.result, scan.health, scan.counts = r, r["health"], r["counts"]
         d = await db.get(Domain, scan.domain_id)
+        r = finish(dict(scan.result), (d.finding_overrides if d else None) or None)
+        scan.result, scan.health, scan.counts = r, r["health"], r["counts"]
         if d:
             d.health, d.health_counts, d.score, d.top_issue, d.summary = r["health"], r["counts"], r["score"], r["top_issue"], r["summary"]
             n += 1
     await db.commit()
     return n
+
+
+async def rescore_one(db: AsyncSession, domain: Domain) -> Optional[dict]:
+    """The latest stored scan of one domain again with its overrides (after a person changed one) — no new scan."""
+    from app.services.domain_intel.scanner import finish
+    scan = (await db.execute(select(DomainScan).where(DomainScan.domain_id == domain.id, DomainScan.result.isnot(None))
+                             .order_by(DomainScan.started_at.desc()).limit(1))).scalars().first()
+    if not scan:
+        return None
+    r = finish(dict(scan.result), domain.finding_overrides or None)
+    scan.result, scan.health, scan.counts = r, r["health"], r["counts"]
+    domain.health, domain.health_counts, domain.score, domain.top_issue, domain.summary = r["health"], r["counts"], r["score"], r["top_issue"], r["summary"]
+    return r

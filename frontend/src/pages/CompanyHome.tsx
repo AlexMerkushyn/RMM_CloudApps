@@ -197,7 +197,8 @@ export const CompanyHome: React.FC<Props> = ({ companyId, onUpdate }) => {
                         <Box key={s.id} sx={span(editing && (s.width === 'third' || s.width === 'quarter') ? 'half' : s.width)}>   {/* editors need room for 3 inputs per field */}
                             {editing ? <SectionEditor s={s} first={i === 0} last={i === sections.length - 1} onChange={ns => setSection(s.id, ns)} onMove={d => moveSection(i, d)}
                                 onDelete={() => change({ ...draft!, sections: draft!.sections.filter(x => x.id !== s.id) })} />
-                                : <SectionView s={s} hideEmpty={!!w?.hide_empty} auto={data.auto} />}
+                                : <SectionView s={s} hideEmpty={!!w?.hide_empty} auto={data.auto}
+                                    domains={page.domains ? { list: page.domains, companyId: page.company.id, page: page.domains_page } : undefined} />}
                         </Box>
                     ))}
                     {showKb && <Box sx={span('third')}><KbCard page={page} /></Box>}

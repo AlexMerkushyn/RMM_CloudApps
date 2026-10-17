@@ -224,13 +224,24 @@ def test_findings_spf_and_dmarc_problems():
 
 def test_findings_security():
     dns = {**_report()["dns"], "axfr": {"open": ["1.1.1.1"]},
-           "hosts": [{"name": "old.example.co.il", "a": [], "aaaa": [], "cname": ["gone.azurewebsites.net"]}]}
+           "hosts": [{"name": "old.example.co.il", "a": [], "aaaa": [], "cname": ["gone.azurewebsites.net"], "target": "nxdomain"}]}
     ns = {**_report()["nameservers"]}
     ns["servers"] = [dict(s, recursion=True) for s in ns["servers"]]
     ips = {"5.5.5.5": {"risky_ports": ["3389 (RDP)"], "internetdb": {"vulns": ["CVE-2020-0001"]}}}
     f = _by_id(_report(dns=dns, nameservers=ns, ips=ips))
     assert f["dns.axfr_open"].severity == "fail"
     assert f["dns.dangling_cname"].severity == "fail"       # takeover-prone target
+
+    # 2026-10-17: a target that exists without an address is not «dangling» — a DKIM / ACME name holds only TXT (the owner's
+    # s761703._domainkey → dkim.smtp2go.net was flagged as critical); another name is only information. Reports from before
+    # (no «target») were always this case.
+    dns2 = {**_report()["dns"], "hosts": [
+        {"name": "s761703._domainkey.example.co.il", "a": [], "aaaa": [], "cname": ["dkim.smtp2go.net"], "target": "noaddr"},
+        {"name": "old2._domainkey.example.co.il", "a": [], "aaaa": [], "cname": ["dkim.old.net"]},
+        {"name": "app.example.co.il", "a": [], "aaaa": [], "cname": ["app.vendor.net"], "target": "noaddr"}]}
+    f2 = _by_id(_report(dns=dns2))
+    assert "dns.dangling_cname" not in f2 and f2["dns.cname_noaddr"].severity == "info"
+    assert "app.example.co.il" in f2["dns.cname_noaddr"].title
     assert f["ns.recursion"].severity == "fail"
     assert f["sec.risky_ports"].severity == "warn" and f["sec.vulns"].severity == "warn"
 
@@ -637,3 +648,115 @@ def test_backup_mx_closed_is_not_broken_mail():
     dead = {**m, "smtp": [{"host": "mail.own.example", "error": "timeout"}]}
     tiers = {x["id"]: x["tier"] for x in finish(_report(mail=dead))["findings"]}
     assert tiers["mail.smtp_unreachable"] == "action"           # no MX answers: incoming mail may not arrive
+
+
+def test_overrides_mutes_digest_and_home_domains(ctx):
+    """Owner 2026-10-17: «מקובל» / «שינוי רמה» / «לא לשלוח במייל» on a finding (bound to its text — a changed finding alerts
+    again), «ביטול התראה» in the e-mails (expiry until a renewal, a record's changes), and every domain of a company on
+    «דף הבית»."""
+    import uuid
+    from app.models.company import Company
+    from app.models.domain_scan import DomainChange, DomainScan
+    from app.services import domain_digest, domain_overrides as ov
+    from app.services.domain_intel.scanner import finish
+    client, h = ctx
+    cid = uuid.uuid4()
+    dns = {**_report()["dns"], "hosts": [{"name": "old" + SUFFIX, "a": [], "aaaa": [], "cname": ["gone.azurewebsites.net"], "target": "nxdomain"}]}
+    report = finish(_report(domain="ovr" + SUFFIX, zone="ovr" + SUFFIX, dns=dns))
+    d = client.post("/api/domains", headers=h["w"], json={"urls": [f"ovr{SUFFIX}"]}).json()["created"][0]
+    exp = datetime.utcnow() + timedelta(days=3)
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            db.add(Company(id=cid, name=PREFIX + " Ovr", slug=f"rbov{cid.hex[:8]}"))
+            dom = await db.get(Domain, uuid.UUID(d["id"]))
+            dom.company_id, dom.ssl_expiry_date = cid, exp
+            dom.health, dom.score, dom.top_issue, dom.summary = report["health"], report["score"], report["top_issue"], report["summary"]
+            db.add(DomainScan(domain_id=dom.id, started_at=datetime.utcnow(), finished_at=datetime.utcnow(), trigger="manual",
+                              health=report["health"], counts=report["counts"], result=report))
+            db.add(DomainChange(domain_id=dom.id, detected_at=datetime.utcnow(), category="mx", kind="changed", subject="MX ovr" + SUFFIX,
+                                old_value="a", new_value="b", severity="info"))
+            await db.commit()
+
+    async def cleanup():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(Domain).where(Domain.url.like("%" + SUFFIX)))
+            await db.execute(text("DELETE FROM companies WHERE id = :c"), {"c": cid})
+            await db.commit()
+
+    async def digest():
+        async with AsyncSessionLocal() as db:
+            s = await svc.get_settings(db, create=True)
+            out = await domain_digest.build(db, s, datetime.utcnow() - timedelta(days=1), "https://portal.test")
+            return out[1] if out else ""
+    client.portal.call(setup)
+    try:
+        rep = client.get(f"/api/domains/{d['id']}/report", headers=h["r"]).json()
+        dang = next(f for f in rep["result"]["findings"] if f["id"] == "dns.dangling_cname")
+        assert dang["tier"] == "action" and dang["fp"] and client.get(f"/api/domains/{d['id']}", headers=h["r"]).json()["health"] == "fail"
+        body = client.portal.call(digest)
+        assert f"/domains/{d['id']}?finding={dang['fp']}" in body and f"/domains/{d['id']}?mute=ssl_expiry" in body     # «ביטול התראה»
+        key = ov.change_key("mx", "MX ovr" + SUFFIX)
+        assert "mute=" + key.replace(":", "%3A") in body
+
+        url = f"/api/domains/{d['id']}/findings/{dang['fp']}"
+        assert client.put(url, headers=h["r"], json={"mode": "accepted"}).status_code == 403
+        assert client.put(f"/api/domains/{d['id']}/findings/nope", headers=h["w"], json={"mode": "accepted"}).status_code == 404
+        # «לא לשלוח במייל»: stays «דורש טיפול», only the e-mail leaves it out
+        got = client.put(url, headers=h["w"], json={"mode": "mute"}).json()
+        assert got["health"] == "fail" and got["summary"]["mail_action"] == [] and f"finding={dang['fp']}" not in client.portal.call(digest)
+        # «שינוי רמה» → information: not counted
+        got = client.put(url, headers=h["w"], json={"mode": "level", "level": "info"}).json()
+        assert got["health"] != "fail" and got["score"] == 100
+        # «מקובל» with a note; the report shows it apart, the score is whole
+        got = client.put(url, headers=h["w"], json={"mode": "accepted", "note": "מכוון", "until": "2099-01-01"}).json()
+        assert got["score"] == 100 and got["finding_overrides"][dang["fp"]]["note"] == "מכוון"
+        f = next(x for x in client.get(f"/api/domains/{d['id']}/report", headers=h["r"]).json()["result"]["findings"] if x["fp"] == dang["fp"])
+        assert f["tier"] == "accepted" and f["override"]["by"] == PREFIX + "_w"
+        # an expired «until» counts no more; another target = another finding (alerts again)
+        got = client.put(url, headers=h["w"], json={"mode": "accepted", "until": "2001-01-01"}).json()
+        assert got["health"] == "fail"
+        client.put(url, headers=h["w"], json={"mode": "accepted"})
+        dns2 = {**dns, "hosts": [{**dns["hosts"][0], "cname": ["other.azurewebsites.net"]}]}
+        again = finish(_report(domain="ovr" + SUFFIX, zone="ovr" + SUFFIX, dns=dns2),
+                       client.get(f"/api/domains/{d['id']}", headers=h["r"]).json()["finding_overrides"])
+        assert again["health"] == "fail"
+        got = client.put(url, headers=h["w"], json={"mode": "none"}).json()
+        assert got["health"] == "fail" and not got["finding_overrides"]
+
+        # «ביטול התראה» on the expiry: until a renewal; on a record's changes
+        assert client.put(f"/api/domains/{d['id']}/mail-mutes", headers=h["w"], json={"key": "bad"}).status_code == 422
+        got = client.put(f"/api/domains/{d['id']}/mail-mutes", headers=h["w"], json={"key": "ssl_expiry"}).json()
+        assert got["mail_mutes"]["ssl_expiry"]["date"] == exp.date().isoformat()
+        got = client.put(f"/api/domains/{d['id']}/mail-mutes", headers=h["w"], json={"key": key}).json()
+        assert got["mail_mutes"][key]["subject"] == "MX ovr" + SUFFIX
+        body = client.portal.call(digest)
+        assert f"/domains/{d['id']}?mute=ssl_expiry" not in body and "mute=" + key.replace(":", "%3A") not in body
+
+        async def renew():
+            async with AsyncSessionLocal() as db:
+                dom = await db.get(Domain, uuid.UUID(d["id"]))
+                was = ov.expiry_muted(dom, "ssl_expiry")
+                dom.ssl_expiry_date = exp + timedelta(days=90)
+                return was, ov.expiry_muted(dom, "ssl_expiry")
+        assert client.portal.call(renew) == (True, False)
+
+        # «דף הבית»: the company's domains, with the expiry marks — only with a domains permission
+        async def home_user(perms):
+            async with AsyncSessionLocal() as db:
+                g = UserGroup(name=f"{PREFIX}_home{len(perms)}", permissions=normalize_permissions(perms))
+                db.add(g)
+                await db.flush()
+                u = User(username=f"{PREFIX}_home{len(perms)}", email=f"{PREFIX}_home{len(perms)}@example.com",
+                         hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+                db.add(u)
+                await db.commit()
+                return {"Authorization": f"Bearer {security.create_user_token(u)}"}
+        both = client.portal.call(home_user, {"portfolio.home": "read", "portfolio.domains": "read"})
+        only = client.portal.call(home_user, {"portfolio.home": "read"})
+        page = client.get(f"/api/portfolio-home/{cid}", headers=both).json()
+        assert [x["url"] for x in page["domains"]] == [f"ovr{SUFFIX}"] and page["domains"][0]["ssl_expiry"] == exp.date().isoformat()
+        assert page["domains"][0]["muted"] == ["ssl_expiry"] and page["domains_page"] == "portfolio"
+        assert "domains" not in client.get(f"/api/portfolio-home/{cid}", headers=only).json()
+    finally:
+        client.portal.call(cleanup)

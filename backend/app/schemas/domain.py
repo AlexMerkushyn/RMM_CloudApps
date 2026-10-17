@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Any, List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from uuid import UUID
 
 
@@ -46,6 +46,8 @@ class DomainResponse(DomainBase):
     company_id: Optional[UUID] = None
     company: Optional[str] = None
     company_suggestion: Optional[dict] = None
+    finding_overrides: Optional[dict] = None    # a person's word on findings (services/domain_overrides.py)
+    mail_mutes: Optional[dict] = None           # e-mails not to send
 
     class Config:
         from_attributes = True
@@ -92,6 +94,13 @@ class ChangeResponse(BaseModel):
     severity: str
     notified: bool
     domain_url: Optional[str] = None
+    mute_key: Optional[str] = None          # «ביטול התראה» for this record (services/domain_overrides.change_key)
+
+    @model_validator(mode="after")
+    def _key(self):
+        from app.services.domain_overrides import change_key
+        self.mute_key = change_key(self.category, self.subject or "")
+        return self
 
     class Config:
         from_attributes = True

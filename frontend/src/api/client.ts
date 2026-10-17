@@ -1067,6 +1067,13 @@ export const api = {
     scanAllDomains: () =>
         client.post('/domains/scan-all').then(r => r.data),
 
+    // «מקובל» / «שינוי רמה» / «לא לשלוח במייל» (mode 'none' = back to the scanner's own judgement)
+    setFindingOverride: (domainId: string, fp: string, body: { mode: 'accepted' | 'level' | 'mute' | 'none'; level?: string | null; note?: string | null; until?: string | null }) =>
+        client.put<Domain>(`/domains/${domainId}/findings/${fp}`, body).then(r => r.data),
+    // «ביטול התראה»: ssl_expiry / domain_expiry (until a renewal) or a record's changes (chg:…)
+    setDomainMailMute: (domainId: string, key: string, on: boolean, note?: string | null) =>
+        client.put<Domain>(`/domains/${domainId}/mail-mutes`, { key, on, note }).then(r => r.data),
+
     getDomainReport: (domainId: string) =>
         client.get<ScanDetail | null>(`/domains/${domainId}/report`).then(r => r.data),
 

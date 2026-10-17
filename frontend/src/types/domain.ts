@@ -36,6 +36,10 @@ export interface Domain {
     company_id?: string | null;
     company?: string | null;
     company_suggestion?: { company_id?: string; company?: string; reason?: string; confidence?: 'high' | 'medium' | 'low'; dismissed?: boolean } | null;
+    /** a person's word on findings (backend services/domain_overrides.py), by fingerprint */
+    finding_overrides?: Record<string, FindingOverride & { id?: string; title?: string }> | null;
+    /** e-mails not to send: ssl_expiry / domain_expiry {date} until a renewal; chg:<category>:<hash> {subject} */
+    mail_mutes?: Record<string, { date?: string; category?: string; subject?: string; note?: string | null; by?: string; at?: string }> | null;
 }
 /** scanner.summary: the short facts of the list */
 export interface DomainSummary {
@@ -51,6 +55,9 @@ export interface FindingFix { type: 'dns' | 'header'; name: string; rtype: strin
 export interface SkippedDomain { url: string; reason: string }
 export interface DomainCreateResult { created: Domain[]; skipped: SkippedDomain[] }
 
+export type OverrideMode = 'accepted' | 'level' | 'mute';
+export interface FindingOverride { mode: OverrideMode; level?: 'action' | 'improve' | 'info' | null; note?: string | null; until?: string | null; by?: string | null; at?: string | null }
+
 export interface Finding {
     id: string;
     severity: Severity;
@@ -58,7 +65,12 @@ export interface Finding {
     title: string;
     detail: string;
     advice: string;
-    tier?: 'action' | 'improve' | 'info' | 'ok';
+    tier?: 'action' | 'improve' | 'info' | 'ok' | 'accepted';
+    /** the finding's fingerprint (id + title + detail) — an override is bound to it */
+    fp?: string;
+    override?: FindingOverride;
+    /** «לא לשלוח במייל» */
+    muted?: boolean;
     fix?: FindingFix;
     hosts?: string[];
 }
@@ -221,6 +233,8 @@ export interface DomainChange {
     id: string; domain_id: string; scan_id: string | null; detected_at: string; category: string;
     kind: 'added' | 'removed' | 'changed'; subject: string | null; old_value: string | null; new_value: string | null;
     severity: Severity; notified: boolean; domain_url?: string | null;
+    /** «ביטול התראה» key of this record */
+    mute_key?: string;
 }
 
 export interface NotificationLog {

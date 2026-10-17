@@ -97,7 +97,11 @@ async def resolve_host(resolver, name: str) -> dict:
     a, aaaa = await asyncio.gather(resolve(resolver, name, "A"), resolve(resolver, name, "AAAA"))
     chain = a.cname_chain or aaaa.cname_chain
     status = "ok" if (a.values or aaaa.values or chain) else ("nxdomain" if a.error == "NXDOMAIN" else (a.error or "noanswer").lower())
-    return {"name": name, "a": a.values, "aaaa": aaaa.values, "cname": chain, "ttl": a.ttl or aaaa.ttl, "status": status}
+    out = {"name": name, "a": a.values, "aaaa": aaaa.values, "cname": chain, "ttl": a.ttl or aaaa.ttl, "status": status}
+    if chain and not (a.values or aaaa.values):
+        # the CNAME target does not exist (NXDOMAIN) — or exists without an address (DKIM / ACME targets hold only TXT)
+        out["target"] = "nxdomain" if a.error == "NXDOMAIN" else "noaddr"
+    return out
 
 
 async def collect_names(domain: str, book: NameBook, ctx, client, sources: dict, extra: dict):
