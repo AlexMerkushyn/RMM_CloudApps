@@ -7,7 +7,7 @@ import { Navigate, useNavigate, useParams } from 'react-router-dom';
 import { Box, List, ListItemButton, ListItemIcon, ListItemText, Paper, Tab, Tabs, Typography, useMediaQuery, useTheme } from '@mui/material';
 import {
     Backup as BackupIcon, Business as CompaniesIcon, Dashboard as OverviewIcon, Email as MailIcon, Extension as ModulesIcon,
-    Security as SecurityIcon,
+    MonitorHeart as DiagIcon, Security as SecurityIcon,
 } from '@mui/icons-material';
 import { useAuth } from '../contexts/AuthContext';
 import { MODULE_SETTINGS_KEYS, OVERVIEW_KEYS, checkAnyPermission, checkPermission } from '../components/PermissionGuard';
@@ -20,6 +20,7 @@ import { SecurityHub } from '../components/Modules/SecurityHub';
 import { SECURITY } from '../components/Modules/securityCatalog';
 import { api } from '../api/client';
 import { BackupRestoreDialog } from '../components/BackupRestoreDialog';
+import { DiagnosticsSection } from '../components/Admin/DiagnosticsSection';
 
 export interface AdminSection {
     key: string;
@@ -48,6 +49,7 @@ export default function AdminPage() {
           show: checkAnyPermission(user, MODULE_SETTINGS_KEYS, 'read') },
         { key: 'backup', label: 'גיבוי ושחזור', hint: 'גיבוי ידני ואוטומטי', icon: <BackupIcon />, show: checkPermission(user, 'system.backup', 'read') },
         { key: 'security', label: 'אבטחה וגישה', hint: 'SSL, אימות דו-שלבי, גישה מרחוק', icon: <SecurityIcon />, show: su },
+        { key: 'diagnostics', label: 'אבחון מערכת', hint: 'השרת, השירותים, מסד הנתונים, בדיקה מלאה', icon: <DiagIcon />, show: checkPermission(user, 'system.diagnostics', 'read') },
     ].filter(s => s.show);
 
     // «סנכרון עובדים ↔ Priority» is a module since 2026-10-08 (docs/MODULES_HUB.md); old links land there
@@ -65,6 +67,7 @@ export default function AdminPage() {
             case 'mail': return <MailSection />;
             case 'modules': return sub ? <ModulePage key={sub} moduleKey={sub} /> : <ModulesHub />;
             case 'backup': return <BackupRestoreDialog open onClose={noop} inline />;
+            case 'diagnostics': return <DiagnosticsSection />;
             case 'security': return sub ? <ModulePage key={sub} moduleKey={sub} defs={SECURITY} base="/admin/security" backLabel="אבטחה וגישה" loader={api.securityStatus} />
                 : <SecurityHub />;
             default: return <AdminOverview sections={sections} onOpen={go} />;

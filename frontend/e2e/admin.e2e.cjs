@@ -215,6 +215,11 @@ const NAME = `e2eadm ${Date.now().toString(36)}`;
     } finally {
         const list = await api('GET', '/companies/');
         for (const c of (list.json || []).filter(x => x.name.startsWith(NAME))) await api('DELETE', `/companies/${c.id}`);
+        // «אבחון מערכת» (2026-10-17): the summary — gauges, services, the database (the full check calls the internet: not here)
+        await page.goto(`${BASE}/admin/diagnostics`);
+        await page.getByTestId('diagnostics').waitFor({ timeout: 20000 });
+        check('diagnostics: gauges, services, database', await page.getByTestId('diag-gauge').count() >= 3
+            && await page.getByTestId('diag-services').locator('tbody tr').count() >= 3 && await page.getByTestId('diag-db').getByText('מעודכן').count() === 1);
         check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));
         await browser.close();
         const failed = results.filter(r => !r).length;

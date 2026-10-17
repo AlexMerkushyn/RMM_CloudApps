@@ -170,6 +170,8 @@ CATALOG: List[Dict[str, Any]] = [
         "key": "system", "label": "מערכת",
         "permissions": [
             {"key": "system.smtp", "label": "הגדרות SMTP"},
+            {"key": "system.diagnostics", "label": "אבחון מערכת", "levels": ["none", "read", "write"],
+             "description": "צפייה: מצב השרת, השירותים, מסד הנתונים וה-Redis; עריכה: גם «בדיקה מלאה». Creator תמיד"},
             {"key": "system.modules", "label": "ניהול מודולים", "levels": ["none", "write"]},
             {"key": "system.backup", "label": "גיבויים", "description": "יצירה ומחיקה של גיבויים. שחזור – רק Creator"},
             {"key": "system.priority", "label": "חיבור ל-Priority",
@@ -318,6 +320,7 @@ _LEGACY_SOURCES = {
     "users.audit": "users",
     "system.smtp": "management",
     "system.modules": None,   # same
+    "system.diagnostics": None,   # 2026-10-17: only groups that are given it (Creator always)
     "system.backup": "management",
     "system.priority": None,  # 2026-10-09: granted by migration g8i0k2m4o6q8 from mail2priority.settings / priority_sync.settings
     "mail2priority.journal": None,    # modules added after the rework start at none

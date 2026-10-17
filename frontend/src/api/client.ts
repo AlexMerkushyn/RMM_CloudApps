@@ -63,6 +63,7 @@ import type {
 } from '../types/mail2priority';
 import type { AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
+import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { WrEvent, WrSession, WrSessionDetail, WrSettings, WrSettingsIn, WrStatusOut, WrTechnician, WrUser } from '../types/waRelay';
 
@@ -945,6 +946,9 @@ export const api = {
     securityStatus: () => client.get<{ modules: Record<string, ModuleStatus> }>('/system/security/status').then(r => r.data),
     // the bell next to the profile (backend services/notifications.py)
     notifications: () => client.get<{ items: AppNotification[] }>('/notifications').then(r => r.data),
+    // «ניהול» → «אבחון מערכת» (backend routers/diagnostics.py)
+    diagnostics: (refresh = false) => client.get<DiagSummary>('/system/diagnostics', { params: refresh ? { refresh: true } : {} }).then(r => r.data),
+    diagnosticsFull: () => client.post<DiagFull>('/system/diagnostics/full', undefined, { timeout: 120000 }).then(r => r.data),
     modulesStatus: () => client.get<{ modules: Record<string, ModuleStatus>; switches: ModuleSettings }>('/system/modules/status').then(r => r.data),
     toggleModule: (key: string, enabled: boolean) => client.patch<ModuleSettings>(`/system/modules/${key}`, { enabled }).then(r => r.data),
 
