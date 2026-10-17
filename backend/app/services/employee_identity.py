@@ -48,6 +48,11 @@ def approved(e: Employee) -> bool:
     return bool((e.m365_pending or {}).get("approved"))
 
 
+def new_for_priority(e: Employee) -> bool:
+    """Typed / Excel, active, without a contact: becomes one only by «עדכון ב-Priority» (owner 2026-10-17)."""
+    return (e.source or "") not in IMPORTED and not e.priority_linked and e.terminated_date is None and e.delete_due_at is None
+
+
 def is_core(e: Employee, uses_priority: bool) -> bool:
     """Does the row belong on «עובדים»: not imported, or already a Priority contact, or approved (waiting for «עדכון ב-
     Priority»), or (no Priority) approved."""

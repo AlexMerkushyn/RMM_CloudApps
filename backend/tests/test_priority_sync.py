@@ -198,7 +198,8 @@ def test_two_way_sync(ctx):
     r = _run(client, cid, fake, opts, dry=True)
     assert r["status"] == "ok", r
     acts = {x["name"]: x["action"] for x in r["rows"]}
-    assert acts["אבי כהן"] == "update" and acts["חדש בפורטל"] == "create_priority" and acts["דנה לוי"] == "create_portal"
+    # a typed employee without a contact waits for «עדכון ב-Priority» (owner 2026-10-17) — nothing is created by the sync
+    assert acts["אבי כהן"] == "update" and acts["חדש בפורטל"] == "awaiting" and acts["דנה לוי"] == "create_portal"
     assert "ישן" not in acts and acts["עזב מזמן"] == "none"                       # inactive contacts are not imported by default
     assert not [c for c in fake.calls if c[0] != "GET"]
     emps, s = _emps(client, cid)
@@ -219,18 +220,29 @@ def test_two_way_sync(ctx):
     assert "secret" not in str(avi.extra_data) and "secret" not in str(avi.priority_fields) and "secret" not in str(r["rows"])
     from app.services import site_password as sp
     assert sp.decrypt(avi.site_password_enc) == "secret" and not avi.site_password_dirty      # Priority's password, kept encrypted
+    assert not [c for c in fake.calls if c[0] == "POST"]                        # the typed one is not created by the sync
+    patch = next(c for c in fake.calls if c[0] == "PATCH")
+    assert patch[3] == {"POSITIONDES": "מנהל"}                                  # the portal had a value Priority did not
+
+    # «עדכון ב-Priority» = a run that approves it: the new contact
+    async def push_new():
+        async with AsyncSessionLocal() as db:
+            company = await db.get(Company, __import__("uuid").UUID(cid))
+            e = (await db.execute(select(Employee).where(Employee.company_id == company.id, Employee.full_name == "חדש בפורטל"))).scalars().first()
+            rec = await engine.run(db, company, fake, opts, "manual", PREFIX, only={str(e.id)}, approve={str(e.id)})
+            return {"status": rec.status, "rows": rec.rows}
+    r = client.portal.call(push_new)
+    emps, s = _emps(client, cid)
     created = next(c for c in fake.calls if c[0] == "POST")[2]
     pw = created["EPIL_SITEPASS"]                                               # a new contact: «איש קשר לאתר שירות» and a password
     assert created["EPIL_SITESERV"] == "Y" and len(pw) == 8 and sp.decrypt(emps["חדש בפורטל"].site_password_enc) == pw
     assert any(ch.isupper() for ch in pw) and any(ch.islower() for ch in pw) and any(ch.isdigit() for ch in pw)
     assert any(ch in "!@#$%*-_+" for ch in pw) and pw not in str(r["rows"])
-    patch = next(c for c in fake.calls if c[0] == "PATCH")
-    assert patch[3] == {"POSITIONDES": "מנהל"}                                  # the portal had a value Priority did not
     new = next(c for c in fake.contacts["P1"] if c["NAME"] == "חדש בפורטל")
     assert new["EMAIL"] == "new@x.co.il" and new["CELLPHONE"] == "0549998877"
     assert emps["חדש בפורטל"].priority_key["FIRM"] == "F-P1"
     gets = [c for c in fake.calls if c[0] == "GET"]
-    assert len(gets) == 1, gets                                                 # the key came with the answer: no read-back
+    assert len(gets) == 2, gets                     # one read per run (the sync, the push) — the key came with the answer: no read-back
     assert emps["דנה לוי"].source == "priority" and emps["דנה לוי"].mobile_phone == "0521112233"
     fake.calls.clear()
 
@@ -807,3 +819,38 @@ def test_relink_needs_its_permission(ctx):
                 await db.execute(delete(PriorityCustomer).where(PriorityCustomer.custname.in_(["C103", "P1"])))
                 await db.commit()
         client.portal.call(back)
+
+
+def test_typed_employee_waits_for_push(ctx, monkeypatch):
+    """Owner 2026-10-17: a typed / Excel employee without a contact is not created by the sync — it waits on «עובדים»
+    («עוד לא ב-Priority», counted in the banner) and «עדכון ב-Priority» creates it."""
+    import uuid as _uuid
+    client, cid, h = ctx
+    fake = FakePriority()
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            e = Employee(company_id=_uuid.UUID(cid), full_name="ידני לבדיקה", email="typed@x.co.il", extra_data={})
+            db.add(e)
+            await db.commit()
+            return str(e.id)
+    eid = client.portal.call(add)
+
+    async def factory(_db):
+        return fake
+    import app.services.priority_sync.port as pm
+    monkeypatch.setattr(pm, "port_for", factory)
+    base = f"/api/companies/{cid}/employees"
+    try:
+        _run(client, cid, fake, normalize({"enabled": True, "create_on_portal": False}))
+        assert not [c for c in fake.calls if c[0] == "POST"]
+        assert client.get(f"{base}/waiting", headers=h["emp"]).json()["changes"] >= 1
+        r = client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": [eid]})
+        assert r.status_code == 200 and r.json()["counts"]["create"] == 1, r.text
+        assert any(c[0] == "POST" and c[2]["NAME"] == "ידני לבדיקה" for c in fake.calls)
+    finally:
+        async def rm():
+            async with AsyncSessionLocal() as db:
+                await db.execute(delete(Employee).where(Employee.id == _uuid.UUID(eid)))
+                await db.commit()
+        client.portal.call(rm)

@@ -10,7 +10,7 @@ DEFAULTS = {
     "companies": "selected",          # selected (enabled one by one) | all (every company with a Priority customer number)
     "direction": "both",              # both | to_priority | from_priority — the whole sync; columns narrow it further
     "conflict": "portal",             # a value changed on both sides since the last run: portal | priority wins
-    "create_in_priority": True,       # an employee without a contact → a new contact
+    "create_in_priority": True,       # an employee without a contact → a new contact — only by «עדכון ב-Priority» (2026-10-17)
     "create_on_portal": True,         # a contact without an employee → a new employee
     "import_inactive": False,         # … also contacts that are inactive in Priority (as «עזב»)
     "status_sync": True,              # «עזב» on the portal ↔ INACTIVE='Y' in Priority, both ways

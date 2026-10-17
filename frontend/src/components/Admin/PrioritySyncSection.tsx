@@ -110,7 +110,7 @@ const SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                     </TextField>
                 </Box>
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
-                    <Toggle disabled={d} label="עובד בלי איש קשר → איש קשר חדש ב-Priority" checked={o.create_in_priority} onChange={v => set({ create_in_priority: v })} />
+                    <Toggle disabled={d} label="עובד בלי איש קשר → איש קשר חדש ב-Priority (רק בלחיצה על «עדכון ב-Priority» בדף «עובדים»)" checked={o.create_in_priority} onChange={v => set({ create_in_priority: v })} />
                     <Toggle disabled={d} label="איש קשר בלי עובד → עובד חדש בפורטל" checked={o.create_on_portal} onChange={v => set({ create_on_portal: v })} />
                     <Toggle disabled={d} label="לייבא גם אנשי קשר לא פעילים (כעזבו)" checked={o.import_inactive} onChange={v => set({ import_inactive: v })} />
                     <Toggle disabled={d} label="סטטוס: «עזב» בפורטל ↔ «לא פעיל» ב-Priority" hint="בשני הכיוונים — חזרה לפעיל מחזירה גם שם" checked={o.status_sync} onChange={v => set({ status_sync: v })} />

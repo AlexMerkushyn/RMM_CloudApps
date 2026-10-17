@@ -8,7 +8,7 @@ One sync run of a company: its employees ↔ the contacts of its Priority custom
 3. Every column of a pair is compared with the value both sides had after the last run (employee.priority_fields["_sync"]):
    only the portal changed → pushed, only Priority changed → pulled, both → the `conflict` setting; the column's direction
    (both / from_priority / to_priority / off) and the sync's direction limit it. The status: «עזב» ↔ INACTIVE='Y'.
-4. An employee without a contact → a new contact (create_in_priority); a contact without an employee → a new employee
+4. An employee without a contact → a new contact (create_in_priority) — only by «עדכון ב-Priority» on «עובדים» (approve; 2026-10-17); a contact without an employee → a new employee
    (create_on_portal; inactive contacts only with import_inactive); a linked contact gone from Priority → `priority_missing`.
 Employees waiting for deletion are left out (services/priority_sync/deletions.py). A dry run (check) changes nothing.
 Microsoft 365 (2026-10-08): what M365 brought waits for an approval (employee.m365_pending) — a new M365 employee is not created
@@ -277,7 +277,14 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                     # from M365 / AD: Priority gets it only by «עדכון ב-Priority» on «עובדים» (approved = on the list, not sent)
                     row["action"] = "awaiting"
                     counts["awaiting"] = counts.get("awaiting", 0) + 1
-                elif e.terminated_date is None and (opts["create_in_priority"] or str(e.id) in approve) and opts["direction"] in ("both", "to_priority"):
+                elif (e.terminated_date is None and str(e.id) not in approve and opts["create_in_priority"]
+                      and opts["direction"] in ("both", "to_priority")):
+                    # typed / Excel without a contact (owner 2026-10-17): nothing goes by itself — a new contact is created
+                    # only by «עדכון ב-Priority» on «עובדים» (approve), like the approved people from M365 / AD
+                    row["action"] = "awaiting"
+                    counts["awaiting"] = counts.get("awaiting", 0) + 1
+                elif e.terminated_date is None and str(e.id) in approve and opts["direction"] in ("both", "to_priority") and (
+                        opts["create_in_priority"] or (e.source or "") in ("m365", "ad")):
                     fields = {}
                     for col in cols:
                         if pushes(opts, col) and COLUMNS[col][3]:
