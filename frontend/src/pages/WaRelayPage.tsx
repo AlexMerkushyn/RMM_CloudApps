@@ -5,6 +5,7 @@ import { Engineering as BrandIcon } from '@mui/icons-material';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { api } from '../api/client';
+import { BotStatsPanel } from '../components/WhatsApp/BotStatsPanel';
 import { WrDashboard } from '../components/WaRelay/WrDashboard';
 import { WrSimulator } from '../components/WaRelay/WrSimulator';
 import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
@@ -45,6 +46,7 @@ const WaRelayPage: React.FC = () => {
             <Tabs value={current.path} sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }}>
                 {tabs.map(t => <Tab key={t.path} value={t.path} label={t.label} component={Link} to={t.path} />)}
             </Tabs>
+            {current.path === '/wa-relay' && <BotStatsPanel base="wa-relay" canSettings={checkPermission(user, 'wa_relay.settings', 'write')} />}
             {current.path === '/wa-relay' && <WrDashboard canWrite={checkPermission(user, 'wa_relay.journal', 'write')} />}
             {current.path === '/wa-relay/simulator' && <WrSimulator />}
         </Box>

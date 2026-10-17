@@ -191,7 +191,8 @@ def test_full_flow_with_files_limit_and_credentials(client):
         async with AsyncSessionLocal() as db:
             return (await db.execute(select(WhatsAppFile.status, WhatsAppFile.data.is_(None)).where(WhatsAppFile.conversation_id == conv.id))).all()
     rows = client.portal.call(files)
-    assert sorted(r[0] for r in rows) == ["rejected_limit"] + ["uploaded"] * 5 and all(r[1] for r in rows)   # purged
+    # every file is kept with its content (owner 2026-10-17) — the one over the limit too, it is only not attached
+    assert sorted(r[0] for r in rows) == ["rejected_limit"] + ["uploaded"] * 5 and not any(r[1] for r in rows)
 
 
 def test_finish_without_text_and_cancel(client):
@@ -448,3 +449,34 @@ def test_button_replies_are_parsed_as_their_id():
     assert flow["interaction"]["presence_seconds"] == 15 and flow["interaction"]["collect_prompt_seconds"] == 600 and flow["interaction"]["presence_yes"] == ["כן"]
     from app.services.whatsapp.flow_config import validate_flow
     assert any("«כן»" in p for p in validate_flow(normalize_flow({"interaction": {"presence_yes": ["סיימתי"]}})))
+
+
+def test_file_outside_collecting_is_kept_and_stats(client):
+    """Owner 2026-10-17: the whole conversation is kept, its files too — a file sent while the customer still chooses
+    the company is kept with the conversation (not attached to the ticket); the bot's counters need the journal permission."""
+    phone = PHONE + "091"
+    contacts = [Contact(1, "דנה", "d@x.com", "C1", "חברה א", "050"), Contact(2, "דנה", "d@x.com", "C2", "חברה ב", "050")]
+    conv, _evs, _, _ = run(client, phone, ["קריאה חדשה"], FakePriority(contacts=contacts))
+    assert conv.status == "choosing"
+    conv, _evs, _, _ = run(client, phone, [img("early.png")], FakePriority(contacts=contacts))
+
+    async def files():
+        async with AsyncSessionLocal() as db:
+            return [(f.status, f.data is not None) for f in (await db.execute(select(WhatsAppFile).where(WhatsAppFile.conversation_id == conv.id))).scalars()]
+    assert client.portal.call(files) == [("archived", True)]
+
+    async def user(perms):
+        async with AsyncSessionLocal() as db:
+            g = UserGroup(name=f"{PREFIX}_st{len(perms)}", permissions=normalize_permissions(perms))
+            db.add(g)
+            await db.flush()
+            u = User(username=f"{PREFIX}_st{len(perms)}", email=f"{PREFIX}_st{len(perms)}@example.com",
+                     hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+            db.add(u)
+            await db.commit()
+            return {"Authorization": f"Bearer {security.create_user_token(u)}"}
+    reader, nobody = client.portal.call(user, {"whatsapp.journal": "read"}), client.portal.call(user, {})
+    st = client.get("/api/whatsapp/stats", headers=reader).json()
+    assert st["counts"]["total"] >= 0 and st["files"]["with_content"] >= 1 and "rows" in st["limits"]
+    assert client.get("/api/whatsapp/stats", headers=nobody).status_code == 403
+    assert client.post("/api/whatsapp/files/purge", headers=reader, json={"before": "2001-01-01"}).status_code == 403   # settings write

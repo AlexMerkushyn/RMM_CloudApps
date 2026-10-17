@@ -5,6 +5,7 @@ import { WhatsApp as BrandIcon } from '@mui/icons-material';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { api } from '../api/client';
+import { BotStatsPanel } from '../components/WhatsApp/BotStatsPanel';
 import { WaDashboard } from '../components/WhatsApp/WaDashboard';
 import { WaSimulator } from '../components/WhatsApp/WaSimulator';
 import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
@@ -48,6 +49,7 @@ const WhatsAppPage: React.FC = () => {
             <Tabs value={current.path} sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }}>
                 {tabs.map(t => <Tab key={t.path} value={t.path} label={t.label} component={Link} to={t.path} />)}
             </Tabs>
+            {current.path === '/whatsapp' && <BotStatsPanel base="whatsapp" canSettings={checkPermission(user, 'whatsapp.settings', 'write')} />}
             {current.path === '/whatsapp' && <WaDashboard canWrite={checkPermission(user, 'whatsapp.journal', 'write')} />}
             {current.path === '/whatsapp/simulator' && <WaSimulator />}
         </Box>

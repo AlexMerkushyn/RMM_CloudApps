@@ -13,6 +13,7 @@ import {
 import { Close as CloseIcon, LinkOff as CloseChannelIcon, Refresh as RefreshIcon, Search as SearchIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
+import { ConversationFiles } from '../WhatsApp/ConversationFiles';
 import type { WrEvent, WrSession, WrSessionDetail, WrStatusOut } from '../../types/waRelay';
 import { apiErrorText } from '../../utils/passwords';
 import { displayPhone, fmtAgo, fmtTime } from '../WhatsApp/waCommon';
@@ -23,6 +24,7 @@ const FILTERS: [string, string][] = [['', 'הכול'], ['active', 'פעילים'
     ['closed', 'נסגרו'], ['declined', 'הטכנאי סירב'], ['no_answer', 'לא ענה'], ['cancelled', 'בוטלו'], ['error', 'תקלה']];
 const FILE_STATUS: Record<string, string> = {
     stored: 'ממתין ל«סיימתי»', sent: 'הועבר', failed: 'ההעברה נכשלה', rejected_size: 'גדול מדי', rejected_limit: 'מעל המקסימום', discarded: 'לא הועבר',
+    rejected_type: 'סוג לא מועבר', archived: 'לפני פתיחת הערוץ',
 };
 
 const Stat: React.FC<{ label: string; value: React.ReactNode; hint?: React.ReactNode; tone?: 'success' | 'warning' | 'error' }> = ({ label, value, hint, tone }) => (
@@ -34,16 +36,6 @@ const Stat: React.FC<{ label: string; value: React.ReactNode; hint?: React.React
         </CardContent>
     </Card>
 );
-
-const Photo: React.FC<{ sid: string; fid: string; name: string }> = ({ sid, fid, name }) => {
-    const [url, setUrl] = useState<string | null>(null);
-    useEffect(() => {
-        let u: string | null = null;
-        api.wrFileUrl(sid, fid).then(x => { u = x; setUrl(x); }).catch(() => setUrl(null));
-        return () => { if (u) URL.revokeObjectURL(u); };
-    }, [sid, fid]);
-    return url ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={name} style={{ width: 96, height: 96, objectFit: 'cover', borderRadius: 8 }} /></a> : null;
-};
 
 const SessionDrawer: React.FC<{ id: string | null; onClose: () => void; canWrite: boolean; labels: Record<string, string>; onChanged: () => void }> =
     ({ id, onClose, canWrite, labels, onChanged }) => {
@@ -99,21 +91,8 @@ const SessionDrawer: React.FC<{ id: string | null; onClose: () => void; canWrite
                                     }}>סגירת הפנייה / הערוץ</Button>
                             </Box>
                         )}
-                        {shown.files.length > 0 && (
-                            <Box>
-                                <Typography variant="subtitle2" sx={{ mb: 0.5 }}>תמונות וקבצים</Typography>
-                                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                                    {shown.files.map(f => (
-                                        <Box key={f.id} sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.5, width: 110 }}>
-                                            {f.has_data && (f.mime || '').startsWith('image/') ? <Photo sid={shown.id} fid={f.id} name={f.filename} />
-                                                : <Box sx={{ width: 96, height: 96, borderRadius: 2, bgcolor: 'action.hover', display: 'grid', placeItems: 'center', fontSize: 12, textAlign: 'center', p: 0.5 }}>{f.filename}</Box>}
-                                            <Chip size="small" label={FILE_STATUS[f.status] || f.status} color={f.status === 'sent' ? 'success' : f.status === 'stored' ? 'info' : 'warning'} />
-                                        </Box>
-                                    ))}
-                                </Box>
-                                <Typography variant="caption" color="text.secondary">תוכן הקבצים נמחק מהפורטל אחרי ההעברה (אם האפשרות פעילה בהגדרות).</Typography>
-                            </Box>
-                        )}
+                        <ConversationFiles files={shown.files} load={fid => api.wrFileUrl(shown.id, fid)} status={FILE_STATUS}
+                            senders={{ client: shown.client_name || 'הלקוח', tech: shown.tech_name || 'הטכנאי' }} />
                         <Divider />
                         <Box sx={{ display: 'flex', alignItems: 'center' }}>
                             <Typography variant="subtitle2" sx={{ flex: 1 }}>מהלך הפנייה ({shown.events.length} אירועים)</Typography>

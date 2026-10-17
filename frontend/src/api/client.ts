@@ -394,6 +394,18 @@ export interface FwCliBody { syntax: string; hour?: number | null; events: boole
 /** one item of the bell (backend services/notifications.py) */
 export interface AppNotification { key: string; kind: 'firewall' | 'module'; module?: string; severity: 'warn' | 'error'; title: string; text: string; link: string; at: string | null }
 
+/** the two WhatsApp bots (backend services/whatsapp/bot_stats.py) */
+export type BotBase = 'whatsapp' | 'wa-relay';
+export interface BotLimits { daily_people?: number | null; daily_messages?: number | null; monthly_messages?: number | null; note?: string }
+export interface BotStats {
+    counts: { h24: number; today: number; d7: number; d30: number; month: number; total: number; failed_24h: number; templates_24h: number; template_people_24h: number; people_24h: number };
+    limits: { provider: string; manual: BotLimits;
+        meta: { tier: string | null; tier_he: string | null; quality: string | null; quality_he: string | null; throughput: string | null; name_status: string | null;
+            verified_name: string | null; display_phone: string | null; at: string | null; error?: string | null } | null;
+        rows: { key: string; label: string; used: number; limit: number | null; pct: number | null; source: 'meta' | 'manual'; hint: string }[] };
+    files: { files: number; with_content: number; bytes: number; oldest: string | null };
+}
+
 export interface Employee {
     id: string;
     company_id: string;
@@ -1338,6 +1350,15 @@ export const api = {
     waConversations: (params: { status?: string; q?: string; days?: number; simulated?: boolean }) =>
         client.get<WaConversation[]>('/whatsapp/conversations', { params }).then(r => r.data),
     waConversation: (id: string) => client.get<WaConversationDetail>(`/whatsapp/conversations/${id}`).then(r => r.data),
+    // the two WhatsApp bots: counters, limits, kept files (backend routers/bot_admin.py); base = 'whatsapp' | 'wa-relay'
+    botStats: (base: BotBase) => client.get<BotStats>(`/${base}/stats`).then(r => r.data),
+    botLimits: (base: BotBase, body: BotLimits) => client.put<{ limits: BotLimits }>(`/${base}/limits`, body).then(r => r.data),
+    botLimitsMeta: (base: BotBase) => client.post(`/${base}/limits/meta`).then(r => r.data),
+    botPurgeFiles: (base: BotBase, before: string) => client.post<{ files: number; bytes: number }>(`/${base}/files/purge`, { before }).then(r => r.data),
+    waFileUrl: async (convId: string, fileId: string) => {
+        const r = await client.get(`/whatsapp/conversations/${convId}/files/${fileId}`, { responseType: 'blob' });
+        return URL.createObjectURL(r.data as Blob);
+    },
     waDownloadFile: async (convId: string, fileId: string, filename: string) => {
         const r = await client.get(`/whatsapp/conversations/${convId}/files/${fileId}`, { responseType: 'blob' });
         const url = URL.createObjectURL(r.data);

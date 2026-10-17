@@ -213,6 +213,20 @@ class MetaProvider(Provider):
             raise ProviderError(f"הורדת הקובץ נכשלה: {type(e).__name__}", transient=True)
         return r.content, info.get("mime_type") or media.get("mime") or "application/octet-stream"
 
+    def account_info(self) -> dict:
+        """The phone number's limits as Meta reports them (read only): the messaging limit tier, quality, throughput,
+        name status — services/whatsapp/bot_stats.py. Fields a version does not know are simply missing."""
+        fields = "display_phone_number,verified_name,quality_rating,messaging_limit_tier,throughput,name_status,platform_type,status"
+        try:
+            r = self.http.get(f"{self.base}/{self.phone_number_id}", params={"fields": fields})
+            if r.status_code == 400:                  # an older API version: without the newer fields
+                r = self.http.get(f"{self.base}/{self.phone_number_id}", params={"fields": "display_phone_number,verified_name,quality_rating,messaging_limit_tier"})
+        except httpx.TransportError as e:
+            raise ProviderError(f"Meta לא זמין: {type(e).__name__}", transient=True)
+        if r.status_code >= 400:
+            raise ProviderError(_err(r))
+        return r.json()
+
     def check(self):
         try:
             r = self.http.get(f"{self.base}/{self.phone_number_id}",

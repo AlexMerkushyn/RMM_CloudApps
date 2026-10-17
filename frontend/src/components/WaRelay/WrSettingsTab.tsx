@@ -301,7 +301,7 @@ export const WrSettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
                     <Box>
                         <FormControlLabel disabled={ro || !f.photos.collect_first} label="טקסט לפני «סיימתי» נשלח יחד עם התמונות (אחרת — מיד)" control={<Checkbox checked={f.photos.collect_texts} onChange={e => setFlow('photos', { collect_texts: e.target.checked })} />} />
                         <FormControlLabel disabled={ro || !f.photos.collect_first} label="תמונות שממתינות נשלחות לבד כשאין פעילות (לפני «לסגור?»)" control={<Checkbox checked={f.photos.send_on_idle} onChange={e => setFlow('photos', { send_on_idle: e.target.checked })} />} />
-                        <FormControlLabel disabled={ro} label="למחוק את תוכן הקבצים מהפורטל אחרי ההעברה" control={<Checkbox checked={f.photos.purge} onChange={e => setFlow('photos', { purge: e.target.checked })} />} />
+                        <Typography variant="caption" color="text.secondary">כל הקבצים נשמרים עם השיחה (גם אחרי ההעברה). ניקוי קבצים ישנים — כפתור «ניקוי קבצים» בראש הדף «ערוצים ויומן».</Typography>
                     </Box>
                 </Section>
 
@@ -315,6 +315,12 @@ export const WrSettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
                         <Box>
                             <FormControlLabel disabled={ro || !f.interaction.buttons} label="כפתורי «סיימתי / ביטול» אחרי הפסקה" control={<Checkbox checked={f.timers.collect_prompt} onChange={e => setFlow('timers', { collect_prompt: e.target.checked })} />} />
                             {num('אחרי כמה שניות של שקט', f.timers.collect_prompt_seconds, v => setFlow('timers', { collect_prompt_seconds: v }), 3, 600)}
+                        </Box>
+                        <Box>
+                            <FormControlLabel disabled={ro || !f.interaction.buttons} label="בערוץ פתוח: תזכורת «הערוץ פתוח» עם כפתור «סגירה» אחרי הפסקה"
+                                control={<Checkbox checked={f.timers.open_prompt} onChange={e => setFlow('timers', { open_prompt: e.target.checked })} />} />
+                            {num('אחרי כמה שניות של שקט', f.timers.open_prompt_seconds, v => setFlow('timers', { open_prompt_seconds: v }), 5, 3600,
+                                'פעם אחת בכל הפסקה — כדי שכפתור הסגירה יהיה תמיד בתחתית הצ׳אט. הטקסטים: «הודעות» ← «תזכורת: הערוץ פתוח»')}
                         </Box>
                     </Grid>
                 </Section>

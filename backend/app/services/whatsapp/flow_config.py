@@ -102,7 +102,7 @@ DEFAULT_FLOW: dict[str, Any] = {
         "subject": "וואטסאפ {ref}", "technician": "מעבדה", "header": TICKET_HEADER, "message_times": True,
         "portal_url": "https://scall.cloudapps.co.il", "send_credentials": True,
         "credentials_entity": "CUSTPERSONNEL", "user_field": "EMAIL", "password_field": "EPIL_SITEPASS",
-        "purge_files": True,
+        "purge_files": False,         # obsolete (2026-10-17): files are always kept — «ניקוי קבצים» on the bot page
         "log_password": True,      # the portal password visible in the portal's log (False = "••••••")
     },
     # buttons and waiting (owner's request 2026-10-09): every choice as a button (text answers still work),
@@ -168,6 +168,7 @@ def normalize_flow(saved: Any) -> dict:
             flow["commands"][key] = deepcopy(DEFAULT_FLOW["commands"][key])
     if not flow["start"]["keywords"]:
         flow["start"]["keywords"] = deepcopy(DEFAULT_FLOW["start"]["keywords"])
+    flow["ticket"]["purge_files"] = False      # the owner (2026-10-17): every conversation keeps its files
     return flow
 
 

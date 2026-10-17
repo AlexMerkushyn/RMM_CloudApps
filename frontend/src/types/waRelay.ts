@@ -9,7 +9,7 @@ export interface WrFlow {
     match: { ignore_punctuation: boolean };
     photos: { collect_first: boolean; max_photos: number; max_mb: number; kinds: string[]; kinds_open: string[]; collect_texts: boolean; send_on_idle: boolean; purge: boolean };
     timers: { consent_seconds: number; consent_retry_seconds: number; inactivity_minutes: number; close_answer_minutes: number; menu_timeout_minutes: number;
-        collect_prompt: boolean; collect_prompt_seconds: number };
+        collect_prompt: boolean; collect_prompt_seconds: number; open_prompt: boolean; open_prompt_seconds: number };
     relay: { client_prefix: string; tech_prefix: string; client_can_close: boolean; notify_client_on_close: boolean; show_client_phone: boolean };
     interaction: { buttons: boolean };
     templates: { enabled: boolean; name: string; language: string; params: string[]; window_hours: number };
@@ -75,7 +75,7 @@ export interface WrEvent {
     ok: boolean; delivery: string | null; created_at: string | null;
 }
 
-export interface WrFile { id: string; filename: string; mime: string | null; size: number | null; status: string; caption: string | null; has_data: boolean; created_at: string | null }
+export interface WrFile { id: string; filename: string; mime: string | null; size: number | null; status: string; caption: string | null; has_data: boolean; created_at: string | null; sender?: 'client' | 'tech' | null }
 
 export interface WrSessionDetail extends WrSession { texts: { at: string; text: string }[]; events: WrEvent[]; files: WrFile[] }
 

@@ -51,6 +51,9 @@ class WhatsAppSettings(Base):
 
     flow = Column(JSONB, nullable=False, default=dict, server_default="{}")
     alert_emails = Column(Text, nullable=True)
+    # messaging limits (2026-10-17, services/whatsapp/bot_stats.py): typed by a person / read from Meta (phone number tier)
+    limits = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    meta_info = Column(JSONB, nullable=False, default=dict, server_default="{}")
 
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by = Column(String(255), nullable=True)
@@ -114,7 +117,7 @@ class WhatsAppFile(Base):
     filename = Column(String(255), nullable=False)
     mime = Column(String(100), nullable=True)
     size = Column(Integer, nullable=True)
-    data = Column(LargeBinary, nullable=True)       # removed after the ticket is done
+    data = Column(LargeBinary, nullable=True)       # kept (2026-10-17) until «ניקוי קבצים» removes the content of old ones
     # stored | uploaded | upload_failed | rejected_size | rejected_type | rejected_limit | download_failed
     status = Column(String(20), nullable=False)
     error = Column(Text, nullable=True)

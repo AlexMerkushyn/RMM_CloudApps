@@ -535,7 +535,6 @@ async def resolve(conv_id: uuid.UUID, body: ResolveIn, db: AsyncSession = Depend
     if body.ticket_no:
         c.ticket_no = body.ticket_no.strip()
     c.closed_at = c.closed_at or datetime.now(timezone.utc)
-    await db.execute(WhatsAppFile.__table__.update().where(WhatsAppFile.conversation_id == c.id).values(data=None))
     db.add(WhatsAppEvent(conversation_id=c.id, phone=c.phone, direction="system", kind="status",
                          text=f"{STATUS_LABELS.get(old, old)} ← טופלה ידנית ({user.username}){': ' + body.note if body.note else ''}"))
     await db.commit()
@@ -623,3 +622,11 @@ async def simulator_thread(phone: str, after: int = 0, db: AsyncSession = Depend
     pending = (await db.execute(select(func.count()).select_from(WhatsAppInbound).where(
         WhatsAppInbound.phone == SIM_PREFIX + d, WhatsAppInbound.processed_at.is_(None)))).scalar()
     return {"events": [_event_out(e) for e in rows], "pending": pending}
+
+
+# ---------- counters, limits, files (routers/bot_admin.py, 2026-10-17) ----------
+from app.routers import bot_admin as _ba  # noqa: E402
+from app.services.whatsapp.settings_store import build_snapshot as _wa_snap, get_or_create as _wa_row  # noqa: E402
+
+_ba.add_routes(router, module="whatsapp", event_model=WhatsAppEvent, file_model=WhatsAppFile, get_or_create=_wa_row,
+               build_snapshot=_wa_snap, read_perm=journal_read, write_perm=settings_write)

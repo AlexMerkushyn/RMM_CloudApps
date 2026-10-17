@@ -425,7 +425,7 @@ export const WaSettingsTab: React.FC<{ canWrite: boolean; onSaved?: (s: WaSettin
                         <Box>
                             <TextField fullWidth size="small" label="כתובת פורטל הקריאות" value={f.ticket.portal_url} disabled={ro} onChange={e => setFlow('ticket', { portal_url: e.target.value })} inputProps={{ dir: 'ltr' }} />
                             <FormControlLabel disabled={ro} label="שעה ליד כל הודעה בקריאה" control={<Checkbox checked={f.ticket.message_times} onChange={e => setFlow('ticket', { message_times: e.target.checked })} />} />
-                            <FormControlLabel disabled={ro} label="למחוק את הקבצים מהפורטל אחרי שצורפו" control={<Checkbox checked={f.ticket.purge_files} onChange={e => setFlow('ticket', { purge_files: e.target.checked })} />} />
+                            <Typography variant="caption" color="text.secondary" component="div">כל הקבצים נשמרים עם השיחה (גם אחרי שצורפו לקריאה). ניקוי קבצים ישנים — «ניקוי קבצים» בראש הדף «פניות ויומן».</Typography>
                         </Box>
                     </Grid>
                     <Paper variant="outlined" sx={{ p: 2, mt: 2, borderRadius: 2 }}>

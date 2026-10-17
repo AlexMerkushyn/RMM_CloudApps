@@ -39,6 +39,8 @@ class WrSettings(Base):
     bot_name = Column(String(120), nullable=True)
     flow = Column(JSONB, nullable=False, default=dict, server_default="{}")
     alert_emails = Column(Text, nullable=True)
+    limits = Column(JSONB, nullable=False, default=dict, server_default="{}")      # services/whatsapp/bot_stats.py
+    meta_info = Column(JSONB, nullable=False, default=dict, server_default="{}")
 
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by = Column(String(255), nullable=True)
@@ -117,7 +119,8 @@ class WrFile(Base):
     mime = Column(String(100), nullable=True)
     size = Column(Integer, nullable=True)
     caption = Column(Text, nullable=True)
-    data = Column(LargeBinary, nullable=True)        # removed after forwarding (flow.files.purge)
+    data = Column(LargeBinary, nullable=True)        # kept (2026-10-17) until «ניקוי קבצים» removes the content of old ones
+    sender = Column(String(10), nullable=True)       # client | tech — files of an open channel come from both sides
     status = Column(String(20), nullable=False)      # stored | sent | failed | rejected_size | rejected_type | rejected_limit | download_failed
     error = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

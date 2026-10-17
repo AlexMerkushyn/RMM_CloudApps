@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.wa_relay import WrEvent, WrFile, WrInbound, WrSession, WrTechnician
-from app.services.wa_relay.flow_config import PLACEHOLDERS, SERVICE_KEYS
+from app.services.wa_relay.flow_config import MEDIA_KINDS, PLACEHOLDERS, SERVICE_KEYS
 from app.services.whatsapp.providers import Provider, ProviderError, SimulatorProvider, guess_name
 
 log = logging.getLogger(__name__)
@@ -38,6 +38,7 @@ SIM_PREFIX = "sim"
 SIM_TECH = "simt"
 MORE_ID = "__more"
 PAGE = 9            # Meta lists have up to 10 rows: 9 technicians + «עוד»
+ARCHIVE_MAX_MB = 100  # the content of a file is kept up to this size (WhatsApp sends at most 100 MB)
 
 
 def now() -> datetime:
@@ -293,6 +294,8 @@ class RelayEngine:
         sess.last_activity_at = t
         text = row.text if row.kind == "text" else None
         st = sess.status
+        if row.kind in MEDIA_KINDS and st in ("menu", "choosing", "waiting_tech"):
+            self.keep(sess, row, "client", "archived")        # a file before the channel: kept, not passed on
         if st in ("menu", "choosing") and self.is_cmd(text, "cancel"):
             return self.cancel(sess)
         if st == "menu":
@@ -408,11 +411,12 @@ class RelayEngine:
                 self.relay(sess, row, "client")
             return
         if row.kind not in f["photos"]["kinds"]:
+            if row.kind in MEDIA_KINDS:
+                self.keep(sess, row, "client", "rejected_type")
             self.say(sess, sess.client_phone, "client", "unsupported")
             return
         if sess.photos >= f["photos"]["max_photos"]:
-            self.s.add(WrFile(session_id=sess.id, filename=guess_name(row.media or {}, row.kind, (row.media or {}).get("mime") or ""),
-                              mime=(row.media or {}).get("mime"), status="rejected_limit"))
+            self.keep(sess, row, "client", "rejected_limit")
             self.say(sess, sess.client_phone, "client", "photo_over_limit", buttons=self.finish_cancel())
             return
         try:
@@ -423,12 +427,40 @@ class RelayEngine:
             return
         name = guess_name(row.media or {}, row.kind, mime)
         if len(data) > f["photos"]["max_mb"] * 1024 * 1024:
-            self.s.add(WrFile(session_id=sess.id, filename=name, mime=mime, size=len(data), status="rejected_size"))
+            self.s.add(WrFile(session_id=sess.id, filename=name, mime=mime, size=len(data), status="rejected_size", sender="client",
+                              data=data if len(data) <= ARCHIVE_MAX_MB * 1024 * 1024 else None))
             self.say(sess, sess.client_phone, "client", "photo_too_big")
             return
-        self.s.add(WrFile(session_id=sess.id, filename=name, mime=mime, size=len(data), caption=row.text, data=data, status="stored"))
+        self.s.add(WrFile(session_id=sess.id, filename=name, mime=mime, size=len(data), caption=row.text, data=data, status="stored", sender="client"))
         sess.photos += 1
         self.say(sess, sess.client_phone, "client", "photo_received")
+
+    def keep(self, sess: WrSession, row: WrInbound, sender: str, status: str, data: Optional[bytes] = None, mime: Optional[str] = None) -> None:
+        """A file not passed on (too big, a kind not allowed, over the limit, before the channel is open) is kept with the
+        channel too (owner 2026-10-17): its content is downloaded when we do not have it yet (up to ARCHIVE_MAX_MB)."""
+        media = row.media or {}
+        if data is None:
+            try:
+                data, mime = self.prov(row.phone).download(media)
+            except (ProviderError, NotImplementedError):
+                data = None
+        mime = mime or media.get("mime")
+        self.s.add(WrFile(session_id=sess.id, filename=guess_name(media, row.kind, mime or ""), mime=mime, size=len(data) if data else None,
+                          caption=row.text, data=data if data and len(data) <= ARCHIVE_MAX_MB * 1024 * 1024 else None, status=status, sender=sender))
+
+    def schedule_open_prompt(self, sess: WrSession) -> None:
+        """An open channel: after the configured quiet («open_prompt_seconds», 10 by default) the bot reminds that the
+        channel is open, with the «סגירה» button — so it is always at the bottom of the chat (owner 2026-10-17). Once per
+        quiet moment: the next message starts the count again."""
+        tm = self.flow["timers"]
+        sess.nudge_due_at = (now() + timedelta(seconds=tm["open_prompt_seconds"])
+                             if sess.status == "open" and tm["open_prompt"] and self.flow["interaction"]["buttons"] else None)
+
+    def open_prompt(self, sess: WrSession) -> None:
+        close = [(self.flow["commands"]["close"][0],) * 2]
+        self.say(sess, sess.tech_address, "tech", "open_prompt_tech", buttons=close)
+        if self.flow["relay"]["client_can_close"]:
+            self.say(sess, sess.client_phone, "client", "open_prompt_client", buttons=close)
 
     def schedule_nudge(self, sess: WrSession) -> None:
         tm = self.flow["timers"]
@@ -455,9 +487,7 @@ class RelayEngine:
         for fl in files:
             ok = self.send_file(sess, to, "tech", "relay:photo", bytes(fl.data or b""), fl.mime or "image/jpeg", fl.filename, fl.caption or "")
             fl.status = "sent" if ok else "failed"
-            sent += ok
-            if self.flow["photos"]["purge"]:
-                fl.data = None
+            sent += ok                       # the content stays with the channel (owner 2026-10-17)
         sess.forwarded += sent
         sess.texts = []
         sess.nudge_due_at = None
@@ -467,6 +497,7 @@ class RelayEngine:
             sess.last_activity_at = now()
             if not quiet:
                 self.say(sess, sess.client_phone, "client", "photos_sent")
+        self.schedule_open_prompt(sess)
         return True
 
     def prefix(self, sess: WrSession, sender: str) -> str:
@@ -490,15 +521,23 @@ class RelayEngine:
                 self.say(sess, back, sender, fail_key)
                 return
             if len(data) > self.flow["photos"]["max_mb"] * 1024 * 1024:
+                self.keep(sess, row, sender, "rejected_size", data, mime)
                 self.say(sess, back, sender, "photo_too_big" if sender == "client" else fail_key)
                 return
             caption = f"{prefix} {row.text}".strip() if prefix and row.text else (row.text or prefix)
-            ok = self.send_file(sess, to, party, f"relay:{row.kind}", data, mime, guess_name(row.media or {}, row.kind, mime), caption)
+            name = guess_name(row.media or {}, row.kind, mime)
+            ok = self.send_file(sess, to, party, f"relay:{row.kind}", data, mime, name, caption)
+            # the whole conversation is kept, its files too (owner 2026-10-17)
+            self.s.add(WrFile(session_id=sess.id, filename=name, mime=mime, size=len(data), caption=row.text, data=data,
+                              status="sent" if ok else "failed", sender=sender))
         else:
+            if row.kind in MEDIA_KINDS:
+                self.keep(sess, row, sender, "rejected_type")
             self.say(sess, back, sender, unsupported)
             return
         if ok:
             sess.forwarded += 1
+            self.schedule_open_prompt(sess)
         else:
             self.say(sess, back, sender, fail_key)
 
@@ -563,6 +602,7 @@ class RelayEngine:
             self.schedule_nudge(sess)
         else:
             self.say(sess, sess.client_phone, "client", "channel_open_live")
+            self.schedule_open_prompt(sess)
 
     def consent_no(self, sess: WrSession) -> None:
         self.event(sess, None, None, "system", "declined", f"{sess.tech_name} סירב/ה")
@@ -578,8 +618,7 @@ class RelayEngine:
         sess.closed_at = now()
         sess.nudge_due_at = None
         for fl in self.stored_files(sess):
-            fl.status = "discarded" if status != "open" else fl.status
-            fl.data = None
+            fl.status = "discarded" if status != "open" else fl.status     # not forwarded — the content stays (owner 2026-10-17)
         self.event(sess, None, None, "system", "status", f"{STATUS_HE.get(old, old)} → {STATUS_HE.get(status, status)}", {"reason": reason})
 
     def cancel(self, sess: WrSession) -> None:
@@ -632,6 +671,10 @@ class RelayEngine:
                 if sess.status == "collecting" and nudge is not None and nudge <= t:
                     sess.nudge_due_at = None
                     self.say(sess, sess.client_phone, "client", "collect_prompt", buttons=self.finish_cancel())
+                    done += 1
+                elif sess.status == "open" and nudge is not None and nudge <= t and sess.close_asked_at is None:
+                    sess.nudge_due_at = None
+                    self.open_prompt(sess)
                     done += 1
                 asked = _aware(sess.close_asked_at)
                 if asked is None and act <= t - timedelta(minutes=tm["inactivity_minutes"]):

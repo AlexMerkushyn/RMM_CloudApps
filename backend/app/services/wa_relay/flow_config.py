@@ -92,6 +92,10 @@ MESSAGES: dict[str, tuple[str, str, str, bool, str]] = {
                            "📷 {client_name} שלח/ה {photos_count} תמונות:"),
     "tech_no_channel": ("אין ערוץ פתוח", "הטכנאי כתב לבוט כשאין לו ערוץ פתוח — ההודעה לא מועברת", "tech", True,
                         "אין ערוץ פתוח עם לקוח — ההודעה לא הועברה."),
+    "open_prompt_tech": ("תזכורת: הערוץ פתוח (לטכנאי)", "אחרי כמה שניות של שקט בערוץ פתוח — עם כפתור הסגירה, כדי שיהיה תמיד בתחתית הצ'אט", "tech", True,
+                         "הערוץ עם {client_name} פתוח — כל הודעה עוברת ללקוח. לסיום לחצו «{close_word}»."),
+    "open_prompt_client": ("תזכורת: השיחה פתוחה (ללקוח)", "אחרי כמה שניות של שקט בערוץ פתוח — עם כפתור הסגירה (אם הלקוח רשאי לסגור)", "client", False,
+                           "השיחה עם {tech_name} פתוחה. לסיום לחצו «{close_word}»."),
     "tech_close_question": ("לסגור את הערוץ?", "אין פעילות משני הצדדים זמן מה; כפתורי כן / לא", "tech", True,
                             "אין פעילות עם {client_name} כבר {minutes} דקות. לסגור את הערוץ?"),
     "tech_closed": ("הערוץ נסגר", "הטכנאי סגר (או סגירה אוטומטית)", "tech", True, "הערוץ עם {client_name} נסגר."),
@@ -121,7 +125,7 @@ DEFAULT_FLOW: dict[str, Any] = {
         "kinds_open": ["image", "document"],                           # what is passed once the channel is open
         "collect_texts": True,        # texts before «סיימתי» go with the photos (else: passed at once)
         "send_on_idle": True,         # photos still waiting when the channel goes quiet are sent before «לסגור?»
-        "purge": True,                # remove the file content from the portal after forwarding
+        "purge": False,               # obsolete (2026-10-17): files are always kept — «ניקוי קבצים» on the bot page
     },
     "timers": {
         "consent_seconds": 60,        # the technician's answer to «open a channel?» — then a reminder (and «trying» to the customer)
@@ -130,6 +134,8 @@ DEFAULT_FLOW: dict[str, Any] = {
         "close_answer_minutes": 30,   # no answer to that question → closed automatically (0 = stays open)
         "menu_timeout_minutes": 10,   # no choice of a service / technician → the request is closed
         "collect_prompt": True, "collect_prompt_seconds": 10,   # the «סיימתי / ביטול» buttons again after the customer's pause
+        # an open channel: after a quiet moment, «the channel is open — press «סגירה»» with the button (owner 2026-10-17)
+        "open_prompt": True, "open_prompt_seconds": 10,
     },
     "relay": {
         "client_prefix": "{client_name}:",   # before every text passed to the technician (empty = none)
@@ -184,6 +190,8 @@ def normalize_flow(saved: Any) -> dict:
     _clamp(t, "close_answer_minutes", 0, 24 * 60)
     _clamp(t, "menu_timeout_minutes", 1, 24 * 60)
     _clamp(t, "collect_prompt_seconds", 3, 600)
+    _clamp(t, "open_prompt_seconds", 5, 3600)
+    flow["photos"]["purge"] = False             # the owner (2026-10-17): every channel keeps its files
     tp = flow["templates"]
     _clamp(tp, "window_hours", 1, 24)
     tp["name"] = tp["name"].strip()

@@ -213,11 +213,12 @@ def test_full_flow_photos_and_both_ways(ctx):
     # from now on both ways at once
     run((T0, "אגיע מחר בבוקר"), (c, "תודה!"))
     assert run.texts(c)[-1] == "אבי: אגיע מחר בבוקר" and run.texts(T0)[-1] == "דנה: תודה!"
-    # files were purged after forwarding
+    # the files of the channel
     async def files():
         async with AsyncSessionLocal() as db:
             return (await db.execute(select(WrFile.status, WrFile.data.is_(None)).where(WrFile.session_id == sess.id))).all()
-    assert sorted(ctx["client"].portal.call(files)) == [("sent", True), ("sent", True)]
+    # the content is kept with the channel (owner 2026-10-17) — «ניקוי קבצים» removes old content
+    assert sorted(ctx["client"].portal.call(files)) == [("sent", False), ("sent", False)]
     # privacy: the technician's number never reached the customer
     assert not any(T0 in json.dumps(o, ensure_ascii=False) or "0590000000" in json.dumps(o, ensure_ascii=False) for o in run.to(c))
     # the technician closes → both told; the next customer message starts over
@@ -379,3 +380,53 @@ def test_api_settings_technicians_and_permissions(ctx):
     r = cl.post("/api/wa-relay/simulator/send", headers=h, data={"technician_id": ctx["techs"][0], "text": "בדיקה"})
     assert r.status_code == 200 and r.json()["address"].startswith("simt")
     assert cl.get("/api/wa-relay/status", headers=h).json()["technicians"] >= 2
+
+
+def test_open_channel_reminder_files_kept_stats_and_purge(ctx):
+    """Owner 2026-10-17: in an open channel, after a quiet moment, «the channel is open — press «סגירה»» with the button;
+    every file of the channel is kept with its content and its sender; the bot's counters; «ניקוי קבצים» before a date;
+    the limits (typed by hand; from Meta only with Meta)."""
+    close_all(ctx)
+    run, c = Run(ctx, s=snap(photos__collect_first=False)), f"{CLIENT}0091"
+    run((c, "שלום"))
+    run((c, "שליחת תמונות לטכנאי"))
+    run((c, "1"))
+    run((T0, "כן"))
+    sess = session_of(ctx, c)
+    assert sess.status == "open" and sess.nudge_due_at is not None                 # counting from the opening
+    run((c, ("image", "צילום")), (T0, ("image", None)))
+    shift(ctx, sess.id, nudge_due_at=1)
+    run(timers=True)
+    tip = run.to(T0)[-1]
+    assert "פתוח" in tip["text"] and tip["buttons"] == [("סגירה", "סגירה")]
+    assert not any("פתוחה" in (o.get("text") or "") for o in run.to(c))              # the customer's reminder is off by default
+    assert session_of(ctx, c).nudge_due_at is None                                   # once per quiet moment
+
+    async def files():
+        async with AsyncSessionLocal() as db:
+            return sorted((f.sender, f.status, f.data is not None) for f in (await db.execute(select(WrFile).where(WrFile.session_id == sess.id))).scalars())
+    assert ctx["client"].portal.call(files) == [("client", "sent", True), ("tech", "sent", True)]
+
+    h = ctx["h"]
+    st = ctx["client"].get("/api/wa-relay/stats", headers=h).json()
+    assert {"h24", "today", "d7", "d30", "month", "total", "templates_24h", "template_people_24h"} <= set(st["counts"])
+    assert st["files"]["with_content"] >= 2 and st["files"]["bytes"] > 0
+    assert ctx["client"].get("/api/wa-relay/stats", headers=ctx["outsider"]).status_code == 403
+    r = ctx["client"].put("/api/wa-relay/limits", headers=h, json={"daily_messages": 1000, "monthly_messages": 30000, "daily_people": 250})
+    assert r.status_code == 200 and r.json()["limits"]["daily_messages"] == 1000
+    rows = {x["key"]: x for x in ctx["client"].get("/api/wa-relay/stats", headers=h).json()["limits"]["rows"]}
+    assert rows["daily_messages"]["limit"] == 1000 and rows["daily_people"]["source"] == "manual" and rows["monthly_messages"]["limit"] == 30000
+    assert ctx["client"].post("/api/wa-relay/limits/meta", headers=h).status_code in (409, 502)   # Meta only (the test bot is not)
+    ctx["client"].put("/api/wa-relay/limits", headers=h, json={})
+    # «ניקוי קבצים» before a date: the test's files are moved to 2001 first — the purge never touches this server's real files
+    async def to_2001():
+        async with AsyncSessionLocal() as db:
+            await db.execute(update(WrFile).where(WrFile.session_id == sess.id).values(created_at=datetime(2001, 1, 1, tzinfo=timezone.utc)))
+            await db.commit()
+    ctx["client"].portal.call(to_2001)
+    tomorrow = "2001-06-01"
+    assert ctx["client"].post("/api/wa-relay/files/purge", headers=h, json={"before": "2000-01-01"}).json()["files"] == 0
+    r = ctx["client"].post("/api/wa-relay/files/purge", headers=h, json={"before": tomorrow})
+    assert r.status_code == 200 and r.json()["files"] == 2
+    assert ctx["client"].portal.call(files) == [("client", "sent", False), ("tech", "sent", False)]
+    assert ctx["client"].post("/api/wa-relay/files/purge", headers=ctx["outsider"], json={"before": tomorrow}).status_code == 403

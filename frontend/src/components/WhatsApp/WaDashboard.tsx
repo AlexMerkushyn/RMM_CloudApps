@@ -11,11 +11,12 @@ import {
     ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
 import {
-    Close as CloseIcon, Download as DownloadIcon, Refresh as RefreshIcon, Replay as RetryIcon, Search as SearchIcon,
+    Close as CloseIcon, Refresh as RefreshIcon, Replay as RetryIcon, Search as SearchIcon,
     Send as SendIcon, TaskAlt as ResolveIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
+import { ConversationFiles } from './ConversationFiles';
 import type { WaConversation, WaConversationDetail, WaEvent, WaStatusOut } from '../../types/whatsapp';
 import { apiErrorText } from '../../utils/passwords';
 import { WaTimeline } from './WaTimeline';
@@ -25,7 +26,7 @@ const FILTERS: [string, string][] = [['', 'הכול'], ['active', 'פעילות'
     ['rejected_unknown', 'לא מזוהה'], ['rejected_limit', 'מגבלה'], ['cancelled', 'בוטלו'], ['expired', 'פג תוקף']];
 const FILE_STATUS: Record<string, string> = {
     stored: 'ממתין', uploaded: 'צורף', upload_failed: 'הצירוף נכשל', rejected_size: 'גדול מדי', rejected_type: 'סוג לא מותר',
-    rejected_limit: 'מעל המקסימום', download_failed: 'ההורדה נכשלה',
+    rejected_limit: 'מעל המקסימום', download_failed: 'ההורדה נכשלה', archived: 'לא צורף (נשלח מחוץ לאיסוף)',
 };
 
 const Stat: React.FC<{ label: string; value: React.ReactNode; hint?: React.ReactNode; tone?: 'success' | 'warning' | 'error' }> = ({ label, value, hint, tone }) => (
@@ -116,22 +117,7 @@ const ConversationDrawer: React.FC<{ id: string | null; onClose: () => void; can
                                 )}
                             </Box>
                         )}
-                        {d.files.length > 0 && (
-                            <Box>
-                                <Typography variant="subtitle2" sx={{ mb: 0.5 }}>קבצים</Typography>
-                                {d.files.map(f => (
-                                    <Box key={f.id} sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 0.25 }}>
-                                        <Chip size="small" label={FILE_STATUS[f.status] || f.status}
-                                            color={f.status === 'uploaded' ? 'success' : f.status === 'stored' ? 'info' : 'warning'} />
-                                        <bdi>{f.filename}</bdi>
-                                        <Typography variant="caption" color="text.secondary">{f.size ? `${Math.max(1, Math.round(f.size / 1024))} KB` : ''} {f.error}</Typography>
-                                        {f.has_data && (
-                                            <Tooltip title="הורדה"><IconButton size="small" aria-label={`הורדת ${f.filename}`} onClick={() => api.waDownloadFile(d.id, f.id, f.filename)}><DownloadIcon fontSize="small" /></IconButton></Tooltip>
-                                        )}
-                                    </Box>
-                                ))}
-                            </Box>
-                        )}
+                        <ConversationFiles files={d.files} load={fid => api.waFileUrl(d.id, fid)} status={FILE_STATUS} />
                         <Divider />
                         <Box sx={{ display: 'flex', alignItems: 'center' }}>
                             <Typography variant="subtitle2" sx={{ flex: 1 }}>מהלך הפנייה ({d.events.length} אירועים)</Typography>

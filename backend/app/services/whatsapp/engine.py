@@ -30,6 +30,8 @@ log = logging.getLogger(__name__)
 ACTIVE = ("choosing", "collecting", "submitting")
 CLOSED_OK = ("done", "resolved")
 MEDIA = ("image", "document", "video", "audio")
+ARCHIVE_MAX_MB = 100           # the content of a file is kept up to this size (WhatsApp sends at most 100 MB)
+
 # disabled messages that are routine (not a step of the flow): no "not sent" line in the log
 STATUS_HE = {
     "choosing": "בחירת חברה", "collecting": "איסוף פרטים", "submitting": "פותח קריאה", "done": "קריאה נפתחה",
@@ -217,9 +219,25 @@ class Engine:
         self.event(conv, conv.phone, "system", "status", f"{STATUS_HE.get(old, old)} ← {STATUS_HE.get(status, status)}",
                    {"from": old, "to": status, "error": error}, ok=status not in ("error", "review"))
 
-    def purge_files(self, conv: WhatsAppConversation):
-        for f in self.s.execute(select(WhatsAppFile).where(WhatsAppFile.conversation_id == conv.id)).scalars():
-            f.data = None
+    def keep_content(self, rec: WhatsAppFile, media: dict, phone: str) -> None:
+        """Every attachment is kept with its content (owner 2026-10-17), also the ones not attached to the ticket —
+        «ניקוי קבצים» on the bot page removes the content of old ones. Up to ARCHIVE_MAX_MB; a failed download is noted."""
+        try:
+            data, mime = self.prov(phone).download(media)
+        except (ProviderError, NotImplementedError) as e:
+            rec.error = (rec.error or f"התוכן לא נשמר: {e}")[:500]
+            return
+        rec.mime, rec.size = mime or rec.mime, len(data)
+        if len(data) <= ARCHIVE_MAX_MB * 1024 * 1024:
+            rec.data = data
+
+    def archive(self, conv: WhatsAppConversation, row: WhatsAppInbound) -> None:
+        """A file sent outside the collecting step: kept with the conversation (not attached to a ticket)."""
+        media = row.media or {}
+        rec = WhatsAppFile(conversation_id=conv.id, filename=guess_name(media, row.kind, media.get("mime") or ""), mime=media.get("mime"),
+                           status="archived")
+        self.s.add(rec)
+        self.keep_content(rec, media, conv.phone)
 
     # ---------- inbound ----------
     def process_phone(self, phone: str) -> int:
@@ -269,6 +287,8 @@ class Engine:
                 self.schedule(conv, row, nudge=False)
                 return
         was = conv.status
+        if row.kind in MEDIA and conv.status != "collecting":
+            self.archive(conv, row)          # the whole conversation is kept, files too (owner 2026-10-17)
         if conv.status == "choosing":
             self.on_choice(conv, row)
         elif conv.status == "collecting":
@@ -474,12 +494,14 @@ class Engine:
         if row.kind not in f["kinds"]:
             rec.status = "rejected_type"
             conv.files_rejected += 1
+            self.keep_content(rec, media, conv.phone)
             self.event(conv, conv.phone, "system", "file_rejected", f"{name}: סוג {row.kind} לא מותר", ok=False)
             self.say(conv, conv.phone, "file_type", {"filename": name})
             return
         if conv.files_accepted >= f["max_files"]:
             rec.status = "rejected_limit"
             conv.files_over_limit += 1
+            self.keep_content(rec, media, conv.phone)
             self.event(conv, conv.phone, "system", "file_rejected", f"{name}: מעבר ל-{f['max_files']} קבצים", ok=False)
             self.say(conv, conv.phone, "file_over_limit", {"filename": name})
             return
@@ -488,6 +510,7 @@ class Engine:
         if allowed and ext not in allowed:
             rec.status = "rejected_type"
             conv.files_rejected += 1
+            self.keep_content(rec, media, conv.phone)
             self.event(conv, conv.phone, "system", "file_rejected", f"{name}: סיומת .{ext} לא ברשימה", ok=False)
             self.say(conv, conv.phone, "file_type", {"filename": name})
             return
@@ -505,6 +528,8 @@ class Engine:
         if len(data) > f["max_mb"] * 1024 * 1024:
             rec.status = "rejected_size"
             conv.files_rejected += 1
+            if len(data) <= ARCHIVE_MAX_MB * 1024 * 1024:
+                rec.data = data             # kept in the conversation, not attached to the ticket
             self.event(conv, conv.phone, "system", "file_rejected", f"{rec.filename}: {len(data) // 1024} KB — מעל {f['max_mb']}MB", ok=False)
             self.say(conv, conv.phone, "file_too_big", {"filename": rec.filename})
             return
@@ -643,9 +668,7 @@ class Engine:
                 self.event(conv, conv.phone, "priority", "credentials", "אין פרטי כניסה לאיש הקשר ב-Priority", ok=False)
         self.say(conv, conv.phone, "created", extra, secret=secret)
         self.close_conv(conv, "done")
-        if t["purge_files"]:
-            self.purge_files(conv)
-        self.s.commit()
+        self.s.commit()             # the files stay with the conversation (owner 2026-10-17) — «ניקוי קבצים» removes old content
 
     # ---------- housekeeping ----------
     def expire_idle(self) -> int:
@@ -656,7 +679,6 @@ class Engine:
         for conv in convs:
             self.close_conv(conv, "expired", f"אין פעילות {minutes} דקות")
             self.say(conv, conv.phone, "expired")
-            self.purge_files(conv)
             self.s.commit()
         return len(convs)
 

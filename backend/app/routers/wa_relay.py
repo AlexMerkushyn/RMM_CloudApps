@@ -459,10 +459,10 @@ async def session(sid: uuid.UUID, db: AsyncSession = Depends(get_db), _u: User =
     c = await _session(db, sid)
     events = (await db.execute(select(WrEvent).where(WrEvent.session_id == sid).order_by(WrEvent.id))).scalars().all()
     files = (await db.execute(select(WrFile.id, WrFile.filename, WrFile.mime, WrFile.size, WrFile.status, WrFile.caption,
-                                     WrFile.data.isnot(None), WrFile.created_at).where(WrFile.session_id == sid).order_by(WrFile.created_at))).all()
+                                     WrFile.data.isnot(None), WrFile.created_at, WrFile.sender).where(WrFile.session_id == sid).order_by(WrFile.created_at))).all()
     return {**_session_out(c), "texts": c.texts or [], "events": [_event_out(e) for e in events],
             "files": [{"id": str(f[0]), "filename": f[1], "mime": f[2], "size": f[3], "status": f[4], "caption": f[5], "has_data": f[6],
-                       "created_at": f[7].isoformat() if f[7] else None} for f in files]}
+                       "created_at": f[7].isoformat() if f[7] else None, "sender": f[8]} for f in files]}
 
 
 @router.get("/sessions/{sid}/files/{fid}")
@@ -553,3 +553,10 @@ async def simulator_reset(db: AsyncSession = Depends(get_db), user: User = Depen
         c.status, c.close_reason, c.closed_at = "closed", "simulator_reset", datetime.now(timezone.utc)
     await db.commit()
     return {"ok": True, "closed": len(rows)}
+
+
+# ---------- counters, limits, files (routers/bot_admin.py, 2026-10-17) ----------
+from app.routers import bot_admin as _ba  # noqa: E402
+
+_ba.add_routes(router, module="wa_relay", event_model=WrEvent, file_model=WrFile, get_or_create=get_or_create,
+               build_snapshot=build_snapshot, read_perm=journal_read, write_perm=settings_write)
