@@ -37,13 +37,14 @@ class ModuleSettings(BaseModel):
     m365: bool = True
     priority_sync: bool = True     # employees ↔ Priority contacts / companies ↔ customers (2026-10-08)
     ad: bool = True                # local Active Directory push (2026-10-08)
+    screenconnect: bool = True     # the computers from ScreenConnect, read-only (2026-10-17)
     portfolio: PortfolioModules = PortfolioModules()
 
 
 # «ניהול» → «מודולים ואינטגרציות» (docs/MODULES_HUB.md): who may open the page — the switches, or any module's settings
 HUB_KEYS = ["system.modules", "system.priority", "system.smtp", "mail2priority.settings", "whatsapp.settings", "wa_relay.settings", "firewall.settings", "priority_sync.settings", "m365.settings",
-            "acronis.settings", "portfolio.ad", "domains", "tickets.forms", "kms.general", "companies"]
-TOGGLE_KEYS = ("open_ticket", "domain_tracking", "internal_kms", "mail2priority", "whatsapp", "wa_relay", "firewall", "acronis", "m365", "priority_sync", "ad",
+            "acronis.settings", "screenconnect.settings", "portfolio.ad", "domains", "tickets.forms", "kms.general", "companies"]
+TOGGLE_KEYS = ("open_ticket", "domain_tracking", "internal_kms", "mail2priority", "whatsapp", "wa_relay", "firewall", "acronis", "m365", "priority_sync", "ad", "screenconnect",
                "portfolio", "portfolio.employees", "portfolio.kb", "portfolio.network_map", "portfolio.diagram")
 
 

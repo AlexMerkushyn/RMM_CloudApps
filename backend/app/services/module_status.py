@@ -19,7 +19,7 @@ from app.core.permissions import module_enabled
 log = logging.getLogger(__name__)
 
 # key → the switch in system_settings.module_settings (portfolio is a dict with its own «enabled»)
-MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "domain_tracking",
+MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "screenconnect", "domain_tracking",
                "open_ticket", "internal_kms", "portfolio")
 SHARED = ("priority", "smtp")          # shared connections: no switch, used by several modules (2026-10-09)
 PORTFOLIO_SUBMODULES = ("employees", "kb", "network_map", "diagram")
@@ -206,6 +206,33 @@ async def _firewall(db: AsyncSession) -> dict:
     return _out("ok", "הפיירוולים מדווחים", metrics)
 
 
+async def _screenconnect(db: AsyncSession) -> dict:
+    from app.models.screenconnect import ScGroupLink, ScMachine, ScSettings
+    row = await db.get(ScSettings, 1)
+    if not row or not row.base_url or not row.secret_enc:
+        return _out("setup", "עוד לא הוגדר חיבור ל-ScreenConnect", configured=False,
+                    next_step="להתקין בשרת ScreenConnect את RESTful API Manager ולהזין כתובת וסוד", updated=row.updated_at if row else None)
+    active = ScMachine.removed_at.is_(None)
+    total = await _count(db, select(func.count()).select_from(ScMachine).where(active))
+    online = await _count(db, select(func.count()).select_from(ScMachine).where(active, ScMachine.status == "online"))
+    linked = await _count(db, select(func.count()).select_from(ScGroupLink))
+    unlinked = await _count(db, select(func.count()).select_from(ScMachine).where(active, ScMachine.group_key.notin_(select(ScGroupLink.group_key))))
+    metrics = [{"label": "מחשבים", "value": total}, {"label": "מחוברים", "value": online}, {"label": "קבוצות משויכות", "value": linked},
+               {"label": "בלי חברה", "value": unlinked}]
+    last = row.last_sync or {}
+    upd = {"updated": row.updated_at, "updated_by": row.updated_by, "last_activity": last.get("at")}
+    if last and last.get("ok") is False:
+        return _out("error", f"הסנכרון האחרון נכשל: {str(last.get('error') or '')[:160]}", metrics, **upd)
+    if not row.enabled:
+        return _out("idle", "החיבור מוגדר — הסנכרון האוטומטי כבוי", metrics, next_step="להפעיל «סנכרון אוטומטי» בהגדרות", **upd)
+    full_every = timedelta(minutes=int(row.full_minutes or 60))
+    if not row.last_full_at or _aware(row.last_full_at) < _now() - 3 * full_every:
+        return _out("warn", "אין רשימה מלאה עדכנית מ-ScreenConnect", metrics, **upd)
+    if (last.get("counts") or {}).get("guard"):
+        return _out("warn", "הרשימה האחרונה קצרה בהרבה מהקודמת — מחשבים לא סומנו כמחוקים עד לבדיקה", metrics, **upd)
+    return _out("ok", "המחשבים של הלקוחות מתעדכנים מ-ScreenConnect (קריאה בלבד)", metrics, **upd)
+
+
 async def _priority_sync(db: AsyncSession) -> dict:
     from app.models.priority_sync import PrioritySyncCompany, PrioritySyncDeletion, PrioritySyncSettings
     row = (await db.execute(select(PrioritySyncSettings).limit(1))).scalars().first()
@@ -347,7 +374,7 @@ async def _portfolio(db: AsyncSession) -> dict:
 COMPUTE: dict[str, Callable] = {
     "priority": _priority, "smtp": _smtp,
     "mail2priority": _mail2priority, "whatsapp": _whatsapp, "wa_relay": _wa_relay, "firewall": _firewall, "priority_sync": _priority_sync, "m365": _m365, "acronis": _acronis,
-    "ad": _ad, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
+    "ad": _ad, "screenconnect": _screenconnect, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
 }
 
 

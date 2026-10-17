@@ -2,6 +2,7 @@ import React, { useEffect, useState, useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { PortfolioAcronis } from '../components/Acronis/AcrMonitor';
 import { FwCompanyView } from '../components/Firewall/FwCompanyView';
+import { ScCompanyView } from '../components/ScreenConnect/ScCompanyView';
 import { CompanyDomains } from '../components/Domains/CompanyDomains';
 import { M365CompanyView } from '../components/M365/M365CompanyView';
 import { AdCompanyView } from '../components/AD/AdCompanyView';
@@ -104,6 +105,7 @@ export const PortfolioPage = () => {
         { label: 'דומיינים', path: 'domains', enabled: isModuleEnabled('domain_tracking') && checkAnyPermission(user, ['portfolio.domains', 'domains'], 'read') },
         { label: 'פיירוול', path: 'firewall', enabled: isModuleEnabled('firewall') && checkAnyPermission(user, ['portfolio.firewall', 'firewall.view'], 'read') },
         { label: 'Active Directory', path: 'ad', enabled: isModuleEnabled('ad') && checkPermission(user, 'portfolio.ad', 'read') },
+        { label: 'מחשבים', path: 'computers', enabled: isModuleEnabled('screenconnect') && checkAnyPermission(user, ['portfolio.screenconnect', 'screenconnect.view'], 'read') },
     ];
 
     const visibleTabs = allTabs.filter(t => t.enabled);
@@ -335,6 +337,7 @@ export const PortfolioPage = () => {
                                 {currentPath === 'domains' && isModuleEnabled('domain_tracking') && id && <Box flex={1} overflow="auto" sx={{ p: { xs: 1, md: 2 } }}><CompanyDomains key={id} companyId={id} /></Box>}
                                 {currentPath === 'firewall' && isModuleEnabled('firewall') && id && <Box flex={1} overflow="auto" sx={{ p: { xs: 1, md: 2 } }}><FwCompanyView key={id} companyId={id} /></Box>}
                                 {currentPath === 'ad' && id && <Box flex={1} overflow="auto"><AdCompanyView key={id} companyId={id} /></Box>}
+                                {currentPath === 'computers' && isModuleEnabled('screenconnect') && id && <Box flex={1} overflow="auto" sx={{ p: { xs: 1, md: 2 } }}><ScCompanyView key={id} companyId={id} /></Box>}
                                 {currentPath === 'diagram' && isModuleEnabled('diagram') && (
                                     // DiagramWorkspace / DiagramList handle read-only themselves (draw.io viewer mode)
                                     <Box flex={1} height="100%" display="flex" flexDirection="column" overflow="auto">

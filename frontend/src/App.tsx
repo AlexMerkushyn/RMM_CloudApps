@@ -29,6 +29,7 @@ const WhatsAppPage = React.lazy(() => import('./pages/WhatsAppPage'));
 const WaRelayPage = React.lazy(() => import('./pages/WaRelayPage'));
 const FirewallPage = React.lazy(() => import('./pages/FirewallPage'));
 const AcronisPage = React.lazy(() => import('./pages/AcronisPage'));
+const ScreenConnectPage = React.lazy(() => import('./pages/ScreenConnectPage'));
 const M365Page = React.lazy(() => import('./pages/M365Page'));
 const M365ConsentPage = React.lazy(() => import('./pages/M365ConsentPage'));
 const FormBuilderPage = React.lazy(() => import('./pages/FormBuilderPage').then(m => ({ default: m.FormBuilderPage })));
@@ -99,6 +100,7 @@ function App() {
                       <Route path="/portfolio/:id/firewall" element={<RequireAuth permission="portfolio.firewall" module="firewall"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/m365" element={<RequireAuth permission="portfolio.m365" module="m365"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/ad" element={<RequireAuth permission="portfolio.ad" module="ad"><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/computers" element={<RequireAuth permission={['portfolio.screenconnect', 'screenconnect.view']} module="screenconnect"><PortfolioPage /></RequireAuth>} />
 
                       <Route path="/domains" element={<RequireAuth permission="domains" module="domain_tracking"><DomainsPage /></RequireAuth>} />
                       <Route path="/mail2priority/*" element={<RequireAuth permission="mail2priority" module="mail2priority"><Mail2PriorityPage /></RequireAuth>} />
@@ -106,6 +108,7 @@ function App() {
                       <Route path="/wa-relay/*" element={<RequireAuth permission="wa_relay" module="wa_relay"><WaRelayPage /></RequireAuth>} />
                       <Route path="/firewall/*" element={<RequireAuth permission="firewall" module="firewall"><FirewallPage /></RequireAuth>} />
                       <Route path="/acronis/*" element={<RequireAuth permission="acronis" module="acronis"><AcronisPage /></RequireAuth>} />
+                      <Route path="/screenconnect/*" element={<RequireAuth permission={['screenconnect.view', 'screenconnect.settings']} module="screenconnect"><ScreenConnectPage /></RequireAuth>} />
                       <Route path="/m365/consent" element={<RequireAuth permission={['m365.settings', 'portfolio.m365']} level="write" module="m365"><M365ConsentPage /></RequireAuth>} />
                       <Route path="/m365/*" element={<RequireAuth permission="m365" module="m365"><M365Page /></RequireAuth>} />
                       <Route path="/domains/:id" element={<RequireAuth permission="domains" module="domain_tracking"><DomainDetailPage /></RequireAuth>} />

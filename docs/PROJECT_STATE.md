@@ -1068,13 +1068,28 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - Сводка (кеш 15 с): сервер из `/proc` / `statvfs` (CPU, RAM, swap, диски, inodes, процессы портала), службы из `systemctl show`, PostgreSQL (размер, подключения, кеш, миграции против head, долгие запросы, крупные таблицы), Redis / Celery (очередь, beat), копии, сертификат, входы за 24 ч; предупреждения `_warnings`.
 - Полная проверка: одна за раз (Redis `diag:full`), с записью в аудит, таймаут у каждой проверки. Без Priority, Acronis и систем клиентов; SMTP — только подключение и EHLO. Задача Celery `diagnostics_echo`.
 
-### 5.24 ScreenConnect (план, не реализовано)
-- Анализ и план — `docs/SCREENCONNECT_PLAN.md` (2026-10-17). Решения владельца — §10 плана:
-  - только чтение через RESTful API Manager;
-  - привязка значения CP1 к компании выбором администратора;
-  - все поля машин;
-  - без webhook и действий.
-- Следующий шаг — разведка агентом на production (§11). Кода, таблиц и прав пока нет.
+### 5.24 ScreenConnect — компьютеры клиентов, только чтение: `routers/screenconnect.py`, `services/screenconnect/` (с 2026-10-17, `docs/screenconnect/README.md`)
+- **Источник.** ScreenConnect владельца (on-premise, `https://9119.co.il`, LAN 172.18.100.52, 26.6.6) через расширение RESTful API Manager.
+  - `client.py` вызывает только четыре метода чтения (`READ_METHODS`); остальные (`CreateSession`, `SendCommandToSession`…) — `ReadOnlyViolation` до отправки.
+  - Секрет `CTRLAuthHeader` — Fernet в `sc_settings.secret_enc`, наружу не отдаётся.
+  - `connect_ip` — подключение по LAN-адресу с проверкой сертификата по имени (SNI).
+- **Синхронизация** (Celery `screenconnect_tick` каждую минуту, Redis `sc:sync`):
+  - полный список `SessionType = 'Access'` раз в `full_minutes` (60);
+  - изменения `LastEventTime > …` раз в `delta_minutes` (5);
+  - только при «סנכרון אוטומטי»; «סנכרון עכשיו» — `screenconnect_sync_now`;
+  - машина помечается удалённой только после 2 полных списков без неё; список меньше половины прежнего ничего не помечает, пока не повторится того же размера.
+- **`sc_machines`**: все поля машины — колонки плюс `data` с остальным, очищенным.
+  - Никогда не хранятся скриншот, заметки, токен WOL, ключ агента, команды в очереди.
+  - Состояние online / offline / never.
+- **Группы.** Нормализованный CustomProperty1 привязывается к компании только человеком (`sc_group_links`); портал подсказывает по имени и slug.
+- **Экраны.**
+  - `/screenconnect`: все машины, фильтры, окно со всеми полями, «התחברות» — ссылка на Host самого ScreenConnect.
+  - `/screenconnect/groups`.
+  - «תיק לקוח» → «מחשבים» (`/portfolio/:id/computers`).
+  - Настройки — в «מודולים ואינטגרציות».
+- **Права:** `screenconnect.view` / `screenconnect.settings` / `portfolio.screenconnect`. Флаг модуля `screenconnect`. Миграция `e3g5i7k9m1o3`.
+- **Тесты:** `tests/test_screenconnect.py` (поддельный ScreenConnect на обезличенных образцах `tests/fixtures/screenconnect_samples.json`), `e2e/screenconnect.e2e.cjs`.
+- **Документация:** анализ `docs/screenconnect/PLAN.md`, разведка `DISCOVERY.md`, копии ConnectWise `vendor/`.
 
 ## 6. Frontend
 
@@ -1093,7 +1108,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/companies/:id/form` | FormBuilderPage | RequireAuth |
 | `/companies/:id/employees` | EmployeesPage (с 2026-10-01 сама загружает компанию по id) | RequireAuth |
 | `/users` | UsersPage + RbacManagementModal + AuditLogModal | RequireAuth |
-| `/portfolio[/:id/{home,employees,kb,topology,diagram,acronis}]` | PortfolioPage (сайдбар-дерево компаний, вкладки) | RequireAuth, гейтинг вкладок внутри |
+| `/portfolio[/:id/{home,employees,kb,topology,diagram,acronis,m365,domains,firewall,ad,computers}]` | PortfolioPage (сайдбар-дерево компаний, вкладки) | RequireAuth, гейтинг вкладок внутри |
 | `/domains` | DomainsPage (список) | RequireAuth |
 | `/domains/:id` | DomainDetailPage (отчёт по домену, вкладки) | RequireAuth |
 | `/feedback` | FeedbackPage (отчёты и предложения) | RequireAuth superuser |
@@ -1102,6 +1117,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | `/wa-relay`, `/wa-relay/simulator` | WaRelayPage «בוט טכנאים»: каналы и журнал, симулятор клиент + техник; настройки — в хабе модулей (§5.21) | RequireAuth `wa_relay` + флаг модуля |
 | `/m365`, `/m365/companies[/:id]`, `/m365/users`, `/m365/licenses`, `/m365/security`, `/m365/events`, `/m365/devices`, `/m365/reports`, `/m365/alerts`, `/m365/settings`, `/m365/consent` | M365Page: обзор, компании (подключение), пользователи, лицензии, безопасность, события безопасности, устройства, отчёты, оповещения на e-mail, настройки; M365ConsentPage — возврат от Microsoft (§5.18) | RequireAuth `m365` + флаг модуля (consent — `m365.settings:write`) |
 | `/acronis`, `/acronis/customers[/:uuid]`, `/acronis/devices`, `/acronis/alerts`, `/acronis/reports`, `/acronis/billing`, `/acronis/settings`, `/acronis/explorer` | AcronisPage: обзор, клиенты, устройства, алерты, отчёты, подключение и синхронизация, проводник API (Creator) (§5.17) | RequireAuth `acronis` + флаг модуля, вкладки по правам |
+| `/screenconnect`, `/screenconnect/groups` | ScreenConnectPage: все компьютеры клиентов из ScreenConnect, группы ↔ компании; настройки — в хабе модулей (§5.24) | RequireAuth `screenconnect.view` / `screenconnect.settings` + флаг модуля |
 | `/login/duo-callback` | DuoCallbackPage (возврат из Duo: завершение входа или включения 2FA) | публичный |
 | `/internal-kms` | InternalKmsPage → KmsLayout | RequireAuth + флаг модуля |
 
@@ -1221,6 +1237,7 @@ Header показывает пункты меню по правам и флаг�
 - `priority-sync-tick` → `priority_sync_tick` каждые 5 минут: сначала удаления, у которых наступил срок, затем компании, у которых подошёл интервал (при включённой синхронизации). Ручной запуск — `priority_sync_run`. Redis-блокировка `priority_sync:run`.
 - `acronis_fetch_reports` (без расписания): отчёты Acronis за прошлые месяцы по кнопке «טעינה מ-Acronis», одно задание за раз (Redis-блокировка).
 - `m365-tick` → `m365_tick`, каждую минуту: раз в сутки (час `sync_hour`, Израиль) синхронизирует каждый тенант с `auto_sync`, затем автоматически помечает неактивными в Priority ушедших сотрудников; чистит журнал запросов (14 дней). `m365_sync_now` — кнопка «סנכרון עכשיו» и первая синхронизация после подключения (§5.18).
+- `screenconnect-tick` → `screenconnect_tick`, каждую минуту: полный список компьютеров из ScreenConnect раз в `full_minutes` (60) или изменения раз в `delta_minutes` (5) — только при «סנכרון אוטומטי»; чистит журнал вызовов (14 дней). `screenconnect_sync_now` — кнопка «סנכרון עכשיו». Redis-блокировка `sc:sync` (§5.24).
 - `acronis-tick` → `acronis_tick`, каждую минуту: полная синхронизация Acronis только на чтение (раз в `options.sync_minutes`, по умолч. 60) или только алерты (раз в `alerts_minutes`, 10). Блокировка в Redis. `acronis_sync_now` — кнопка на портале (§5.17).
 
 ---
@@ -1232,11 +1249,12 @@ Header показывает пункты меню по правам и флаг�
 - **Тикеты:** `form_schemas`, `tickets`, `smtp_configs`.
 - **Домены:** `domains`, `domain_settings`, `domain_recipients`, `domain_notification_logs`, `domain_scans` (отчёты полных проверок, JSONB), `domain_changes`, `domain_integrations`.
 - **KMS:** `kms_folders`, `kms_articles`, `kms_article_versions`, `kms_attachments`, `kms_read_confirmations`.
+- **ScreenConnect:** `sc_settings` (id=1, секрет Fernet), `sc_machines` (компьютеры), `sc_group_links` (группа → компания), `sc_requests` (журнал вызовов, 14 дней).
 - **Mail2Priority:** `m2p_settings` (одна строка id=1, пароли `*_enc` — Fernet), `m2p_processed_emails` (журнал писем, уникальный `message_id`).
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `e6g8i0k2m4o6` (`ad_sync_sources`, `ad_users` — локальный AD клиентов, 2026-10-08; перед ней `d5f7h9j1l3n5` — `employees.m365_pending` — одобрение M365 перед Priority, 2026-10-08; перед ней `c4e6g8i0k2m4` — `priority_customers` — наша копия клиентов Priority, 2026-10-08; перед ней `b2d4f6h8j0l2` — `priority_customer_links` — компании ↔ клиенты Priority, 2026-10-08; перед ней `a1c3e5g7i9k1` — синхронизация «עובדים» ↔ Priority: `priority_sync_*`, `employees.delete_due_at`, 2026-10-08; перед ней `f9b1d3e5a7c9` — права `portfolio.acronis` / `portfolio.m365` для групп, видевших вкладки, 2026-10-07; перед ней `e8a0c2d4f6b8` — колонки отчёта Acronis в `acr_usage_history`, `acr_tariffs`, `acr_billing_plans`, `acr_invoices`, 2026-10-07; перед ней `d7f9b1c3e5a7` — `acr_remote_reports`, `acr_usage_history.sku`, 2026-10-07; перед ней `c5e7a9b1d3f5` — Acronis: несколько подключений, `connection_id`, 2026-10-06; перед ней `b4d6f8a0c2e4` — Acronis billing: `acr_usage_history`, `acr_billing_imports`, `acr_skus`, `acr_invoice_lines`, `acr_usage_views`, `acr_infra`, `acr_usages.infra_id`, 2026-10-06; перед ней `a3c5e7f9b1d3` — Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
+**Миграции:** одна линейная цепочка, head `e3g5i7k9m1o3` (`sc_settings`, `sc_machines`, `sc_group_links`, `sc_requests` — ScreenConnect, 2026-10-17; промежуточные ревизии — в `backend/alembic/versions`; ранее head был `e6g8i0k2m4o6` — `ad_sync_sources`, `ad_users` — локальный AD клиентов, 2026-10-08; перед ней `d5f7h9j1l3n5` — `employees.m365_pending` — одобрение M365 перед Priority, 2026-10-08; перед ней `c4e6g8i0k2m4` — `priority_customers` — наша копия клиентов Priority, 2026-10-08; перед ней `b2d4f6h8j0l2` — `priority_customer_links` — компании ↔ клиенты Priority, 2026-10-08; перед ней `a1c3e5g7i9k1` — синхронизация «עובדים» ↔ Priority: `priority_sync_*`, `employees.delete_due_at`, 2026-10-08; перед ней `f9b1d3e5a7c9` — права `portfolio.acronis` / `portfolio.m365` для групп, видевших вкладки, 2026-10-07; перед ней `e8a0c2d4f6b8` — колонки отчёта Acronis в `acr_usage_history`, `acr_tariffs`, `acr_billing_plans`, `acr_invoices`, 2026-10-07; перед ней `d7f9b1c3e5a7` — `acr_remote_reports`, `acr_usage_history.sku`, 2026-10-07; перед ней `c5e7a9b1d3f5` — Acronis: несколько подключений, `connection_id`, 2026-10-06; перед ней `b4d6f8a0c2e4` — Acronis billing: `acr_usage_history`, `acr_billing_imports`, `acr_skus`, `acr_invoice_lines`, `acr_usage_views`, `acr_infra`, `acr_usages.infra_id`, 2026-10-06; перед ней `a3c5e7f9b1d3` — Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;

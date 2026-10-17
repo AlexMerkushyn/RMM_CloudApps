@@ -65,6 +65,7 @@ import type { AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillin
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwOverview, FwPush, FwSettings } from '../types/firewall';
+import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type { WrEvent, WrSession, WrSessionDetail, WrSettings, WrSettingsIn, WrStatusOut, WrTechnician, WrUser } from '../types/waRelay';
 
 // Interfaces
@@ -127,6 +128,7 @@ export interface ModuleSettings {
     m365?: boolean;
     priority_sync?: boolean;   // employees ↔ Priority (2026-10-08)
     ad?: boolean;              // local Active Directory push (2026-10-08)
+    screenconnect?: boolean;   // the computers from ScreenConnect, read-only (2026-10-17)
     portfolio: {
         enabled: boolean;
         submodules: { employees: boolean; kb: boolean; network_map: boolean; diagram: boolean };
@@ -1384,6 +1386,20 @@ export const api = {
         client.get<{ events: WaEvent[]; pending: number }>('/whatsapp/simulator/thread', { params: { phone, after } }).then(r => r.data),
 
     // firewalls — FortiGate push (docs/FIREWALL.md)
+    // ScreenConnect — the computers of the customers, read-only (routers/screenconnect.py)
+    scSettings: () => client.get<ScSettings>('/screenconnect/settings').then(r => r.data),
+    scSaveSettings: (body: ScSettingsIn) => client.put<ScSettings>('/screenconnect/settings', body).then(r => r.data),
+    scCheck: (body: { base_url: string; connect_ip: string; secret?: string; verify_tls: boolean }) =>
+        client.post<{ ok: boolean; items?: number; duration_ms?: number; error?: string }>('/screenconnect/settings/check', body).then(r => r.data),
+    scSync: () => client.post<{ queued: boolean }>('/screenconnect/sync').then(r => r.data),
+    scSyncStatus: () => client.get<ScSyncStatus>('/screenconnect/sync/status').then(r => r.data),
+    scOverview: () => client.get<ScOverview>('/screenconnect/overview').then(r => r.data),
+    scMachines: (removed = false) => client.get<ScMachine[]>('/screenconnect/machines', { params: removed ? { removed: 1 } : {} }).then(r => r.data),
+    scMachine: (id: string) => client.get<ScMachineFull>(`/screenconnect/machines/${id}`).then(r => r.data),
+    scRefreshMachine: (id: string) => client.post<ScMachineFull>(`/screenconnect/machines/${id}/refresh`).then(r => r.data),
+    scGroups: () => client.get<ScGroup[]>('/screenconnect/groups').then(r => r.data),
+    scLinkGroup: (group_key: string, company_id: string | null) => client.put('/screenconnect/groups/link', { group_key, company_id }).then(r => r.data),
+    scCompany: (companyId: string) => client.get<ScCompany>(`/screenconnect/company/${companyId}`).then(r => r.data),
     fwOverview: () => client.get<FwOverview>('/firewall/overview').then(r => r.data),
     fwCompanies: () => client.get<{ company_id: string; company: string; token_set: boolean; last_push_at: string | null; devices: number }[]>('/firewall/companies').then(r => r.data),
     fwCompany: (cid: string) => client.get<FwCompany>(`/firewall/company/${cid}`).then(r => r.data),

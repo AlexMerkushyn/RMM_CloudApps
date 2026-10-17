@@ -28,7 +28,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('module-card-m365').waitFor({ timeout: 20000 });
         await page.locator('[data-testid^="module-card-"] [data-testid^="state-"]').first().waitFor({ timeout: 20000 });
         const cards = await page.locator('[data-testid^="module-card-"]').count();
-        check('hub: every module is a card', cards === 14, String(cards));
+        check('hub: every module is a card', cards === 15, String(cards));
         check('hub: three groups', await page.getByText('ענן, גיבוי ותשתית').count() === 1 && await page.getByText('כלי עבודה בפורטל').count() === 1);
         check('hub: shared connections first, without a switch', await page.getByText('חיבורים משותפים', { exact: true }).count() === 1
             && await page.getByTestId('module-switch-priority').count() === 0);

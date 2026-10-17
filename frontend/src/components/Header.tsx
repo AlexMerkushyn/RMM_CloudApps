@@ -33,6 +33,7 @@ export const Header = () => {
         { to: '/users', label: 'משתמשים', active: path === '/users', show: !!user && checkAnyPermission(user, ['users', 'users.groups', 'users.audit'], 'read') },
         { to: '/domains', label: 'מעקב דומיינים', active: path.startsWith('/domains'), show: !!user && isModuleEnabled('domain_tracking') && checkPermission(user, 'domains', 'read') },
         { to: '/firewall', label: 'פיירוולים', active: path.startsWith('/firewall'), show: !!user && isModuleEnabled('firewall') && checkPermission(user, 'firewall.view', 'read') },
+        { to: '/screenconnect', label: 'מחשבים', active: path.startsWith('/screenconnect'), show: !!user && isModuleEnabled('screenconnect') && checkPermission(user, 'screenconnect.view', 'read') },
         { to: '/acronis', label: 'Acronis', active: path.startsWith('/acronis'), show: !!user && isModuleEnabled('acronis') && checkPermission(user, 'acronis', 'read') },
         { to: '/m365', label: 'Microsoft 365', active: path.startsWith('/m365'), show: !!user && isModuleEnabled('m365') && checkPermission(user, 'm365', 'read') },
         { to: '/whatsapp', label: 'WhatsApp', active: path.startsWith('/whatsapp'), show: !!user && isModuleEnabled('whatsapp') && checkPermission(user, 'whatsapp', 'read') },

@@ -12,12 +12,14 @@ import {
 } from '@mui/material';
 import {
     AccountTree as AdIcon, Email as SmtpIcon, Hub as PriorityIcon, ConfirmationNumber as TicketIcon, FolderShared as PortfolioIcon, ForwardToInbox as MailIcon, Language as DomainIcon,
-    MenuBook as KmsIcon, Microsoft as MsIcon, Shield as AcronisIcon, Sync as SyncIcon, WhatsApp as WaIcon, Engineering as TechIcon, Security as FwIcon,
+    MenuBook as KmsIcon, Microsoft as MsIcon, Shield as AcronisIcon, Sync as SyncIcon, WhatsApp as WaIcon, Engineering as TechIcon, Security as FwIcon, Computer as PcIcon,
 } from '@mui/icons-material';
 import M2pSettingsTab from '../Mail2Priority/M2pSettingsTab';
 import { WaSettingsTab } from '../WhatsApp/WaSettingsTab';
 import { WrSettingsTab } from '../WaRelay/WrSettingsTab';
 import { FwSettingsPanel } from '../Firewall/FwSettingsPanel';
+import { ScSettingsPanel } from '../ScreenConnect/ScSettings';
+import { ScGroups } from '../ScreenConnect/ScGroups';
 import { M365SettingsTab } from '../M365/M365Settings';
 import { ConnectionTab, SyncPanel } from '../Acronis/AcrSettings';
 import DomainSettingsDialog from '../Domains/DomainSettingsDialog';
@@ -230,6 +232,41 @@ const firewall: ModuleDef = {
     ],
 };
 
+const screenconnect: ModuleDef = {
+    key: 'screenconnect', title: 'ScreenConnect — מחשבי הלקוחות', group: 'cloud', icon: <PcIcon />, color: '#ef6c00', open: '/screenconnect', settings: 'screenconnect.settings',
+    short: 'כל המחשבים של הלקוחות מ-ScreenConnect: מערכת, חומרה, רשת, משתמשים ומצב חיבור — קריאה בלבד',
+    about: ['הפורטל קורא מהשרת של ScreenConnect (on-premise) את כל המחשבים — גם אלה שלא מחוברים עכשיו',
+        'לכל מחשב: שם, משתמש מחובר, מערכת הפעלה, מעבד, זיכרון, יצרן ודגם, מספר סידורי, IP פנימי וחיצוני, MAC, גרסת סוכן, חיבור אחרון',
+        'קבוצה ב-ScreenConnect (CustomProperty1) משויכת לחברה — והמחשבים שלה מופיעים ב«תיק לקוח» ← «מחשבים»',
+        'קריאה בלבד: הפורטל לא מריץ פקודות, לא פותח סשנים ולא משנה דבר ב-ScreenConnect. «התחברות» פותחת את ScreenConnect עצמו'],
+    prepare: ['גישת מנהל ל-ScreenConnect — פעם אחת, להתקנת ההרחבה RESTful API Manager', 'הפורטל צריך להגיע לשרת ScreenConnect ב-HTTPS (ברשת הפנימית)'],
+    minutes: 15,
+    offEffects: ['הסנכרון נעצר', 'המודול נעלם מהתפריט ומ«תיק לקוח»', 'המחשבים, השיוכים וההגדרות נשמרים'],
+    wizard: [
+        { title: 'הרחבה ב-ScreenConnect', render: () => <>
+            <Lead>הפורטל קורא מ-ScreenConnect דרך ההרחבה הרשמית RESTful API Manager (ConnectWise Labs). מתקינים אותה פעם אחת בשרת:</Lead>
+            <Steps items={[
+                { t: 'ב-ScreenConnect: Administration ← Extensions ← Browse Extension Marketplace ← RESTful API Manager ← Install.', d: 'מומלץ מחוץ לשעות העבודה ואחרי גיבוי.' },
+                { t: 'מייצרים סוד אקראי ארוך — ב-PowerShell על השרת:', d: <code dir="ltr" style={{ display: 'block', textAlign: 'left', wordBreak: 'break-all' }}>{'$b = New-Object byte[] 48; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); [Convert]::ToBase64String($b)'}</code> },
+                { t: 'Extensions ← RESTful API Manager ← Options ← Edit Settings: מדביקים את הסוד ב-RESTfulAuthenticationSecret, משאירים את RESTfulAllowedOrigin ריק, Save.' },
+            ]} />
+            <Tip severity="warning">הסוד של ההרחבה פותח ב-ScreenConnect גם פעולות כתיבה (פקודות על המחשבים). הפורטל משתמש רק בארבע שיטות קריאה וחוסם כל שיטה אחרת עוד לפני השליחה; הסוד נשמר מוצפן ולא מוצג. לא לשלוח אותו בצ׳אט או בדוא״ל.</Tip>
+        </> },
+        { title: 'חיבור ובדיקה', render: ({ canWrite }) => <>
+            <Lead>כתובת השרת (השם שהתעודה שלו תקפה), הסוד, ובמידת הצורך הכתובת הפנימית. «בדיקת חיבור» שולחת קריאה אחת שלא מחזירה אף מחשב.</Lead>
+            <ScSettingsPanel canWrite={canWrite} />
+        </> },
+        { title: 'שיוך קבוצות לחברות', render: ({ canWrite }) => <>
+            <Lead>אחרי הסנכרון הראשון: לכל קבוצה ב-ScreenConnect בוחרים את החברה שלה בפורטל. אפשר גם מ«תיק לקוח» ← «מחשבים» של החברה.</Lead>
+            <ScGroups canWrite={canWrite} />
+        </> },
+    ],
+    tabs: [
+        { key: 'settings', label: 'חיבור וסנכרון', render: ({ canWrite }) => <ScSettingsPanel canWrite={canWrite} /> },
+        { key: 'groups', label: 'קבוצות וחברות', render: ({ canWrite }) => <ScGroups canWrite={canWrite} /> },
+    ],
+};
+
 const prioritySync: ModuleDef = {
     key: 'priority_sync', title: 'סנכרון עובדים ↔ Priority', group: 'priority', icon: <SyncIcon />, color: '#7b1fa2', settings: 'priority_sync.settings',
     short: 'עובדי החברות ↔ אנשי קשר ב-Priority, וחברות ↔ לקוחות Priority',
@@ -433,7 +470,7 @@ const smtp: ModuleDef = {
     about: ['מיילים למשתמשים, התראות, דוחות של Acronis, התראות דומיינים, קודי כניסה'], prepare: [], offEffects: [], tabs: [],
 };
 
-export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, acronis, firewall, ad, domains, ticket, kms, portfolio];
+export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, acronis, firewall, screenconnect, ad, domains, ticket, kms, portfolio];
 // modules without own settings get the «what it does» card
 for (const m of MODULES) if (!m.tabs.length) m.tabs.push({ key: 'about', label: 'על המודול', render: () => <Info def={m} /> });
 
