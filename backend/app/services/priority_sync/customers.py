@@ -203,6 +203,26 @@ def set_value(company: Company, page: dict, target: str, value: str, col: str) -
     _find(page, sec, lab, True, CUSTOMER_COLUMNS[col][1])["value"] = value
 
 
+async def company_of(db: AsyncSession, custname: str, exclude=None) -> Optional[Company]:
+    """The company linked to a Priority customer (its «מספר לקוח ב-Priority»)."""
+    cn = (custname or "").strip().upper()
+    for c in (await db.execute(select(Company))).scalars().all():
+        if c.id != exclude and (ph.custname_of(c.portfolio_data) or "").upper() == cn:
+            return c
+    return None
+
+
+async def forget_employee_links(db: AsyncSession, company_id) -> int:
+    """The company left its Priority customer: its employees are not contacts of it any more — their links and sync
+    snapshots go (else the next sync would mark them all «עזב» as missing). They are matched again by the next sync."""
+    from app.models.employee import Employee
+    n = 0
+    for e in (await db.execute(select(Employee).where(Employee.company_id == company_id, Employee.priority_key.isnot(None)))).scalars().all():
+        e.priority_key, e.priority_fields, e.priority_synced_at, e.proposed = None, None, None, None
+        n += 1
+    return n
+
+
 def set_custname(page: dict, custname: Optional[str]) -> dict:
     """Writes «מספר לקוח ב-Priority» (the field of type priority wherever it is, else a new one in «מידע כללי»)."""
     value = (custname or "").strip().upper()[:16]

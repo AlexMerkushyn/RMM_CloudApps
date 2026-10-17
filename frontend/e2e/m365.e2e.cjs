@@ -22,7 +22,7 @@ const call = async (method, path, body) => {
     const name = `e2e-m365-${Date.now()}`;
     const company = (await call('POST', '/companies/', { name, slug: name })).json;
     if (!company?.id) { console.error('cannot create the company'); process.exit(2); }
-    await call('PUT', `/portfolio-home/${company.id}`, { data: { version: 2, sections: [{ title: 'מידע כללי', fields: [{ label: 'מספר לקוח ב-Priority', value: 'E2E-NOPE', type: 'priority' }] }] } });
+    await call('PUT', `/portfolio-home/${company.id}`, { data: { version: 2, sections: [{ title: 'מידע כללי', fields: [{ label: 'מספר לקוח ב-Priority', value: `E2E-NOPE-${Date.now() % 100000}`, type: 'priority' }] }] } });
     const demo = await call('POST', '/m365/connect/demo', { company_id: company.id });
     const browser = await chromium.launch({ executablePath: process.env.E2E_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
     const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, locale: 'he-IL' });
@@ -82,7 +82,7 @@ const call = async (method, path, body) => {
         await page.getByTestId('m365-devices').locator('.MuiDataGrid-row').first().waitFor({ timeout: 15000 });
         const nc = await page.getByTestId('m365-devices').getByText('לא תואם', { exact: true }).first().waitFor({ timeout: 10000 }).then(() => true, () => false);
         check('devices (Intune): list and non-compliant', nc);
-        await page.getByRole('tab', { name: 'שליחה ל-Priority' }).click();
+        await page.getByRole('tab', { name: 'אישור לעובדים' }).click();
         await page.getByText(/לא נמצא ב-Priority/).first().waitFor({ timeout: 30000 });
         check('priority: unknown customer is reported, nothing sent', await page.getByText(/לא נמצא ב-Priority/).count() >= 1 && await page.getByTestId('m365-push').count() === 0);
         await page.getByRole('tab', { name: 'דוחות' }).last().click();

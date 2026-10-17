@@ -58,7 +58,7 @@ const M365Page: React.FC = () => {
                 <MsIcon color="primary" fontSize="large" />
                 <Box sx={{ flexGrow: 1 }}>
                     <Typography variant="h4" fontWeight={600}>Microsoft 365</Typography>
-                    <Typography variant="body2" color="text.secondary">משתמשים, רישיונות ומועדי חידוש, 2FA ואבטחה של כל הלקוחות — קריאה בלבד מ-Microsoft 365, עם עדכון «עובדים» ושליחה ל-Priority באישור</Typography>
+                    <Typography variant="body2" color="text.secondary">משתמשים, רישיונות ומועדי חידוש, 2FA ואבטחה של כל הלקוחות — קריאה בלבד מ-Microsoft 365, עם אישור לעובדים ועדכון ב-Priority בלחיצה</Typography>
                 </Box>
                 {checkPermission(user, 'm365.settings', 'read') && <ModuleSettingsLink module="m365" />}
             </Box>

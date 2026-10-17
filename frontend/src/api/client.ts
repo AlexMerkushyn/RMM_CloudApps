@@ -409,7 +409,7 @@ export interface Employee {
     priority_linked?: boolean;
     source?: string | null;
     /** from Microsoft 365, waiting for the approval before Priority */
-    m365_pending?: { new?: boolean; fields?: string[]; status?: boolean; at?: string } | null;
+    m365_pending?: { new?: boolean; fields?: string[]; status?: boolean; at?: string; approved?: { by?: string; at?: string } } | null;
     /** changes waiting for «עדכון ב-Priority» on a Priority-linked employee (the fields show Priority's values) */
     proposed?: Record<string, { new: unknown; src: string; at: string; dismissed?: boolean }> | null;
     /** «סיסמה לאתר» is kept (the value only through getSitePassword, portfolio.employee_passwords) */
@@ -662,6 +662,9 @@ export const api = {
         client.post<PsApplyResult[]>('/priority-sync/customers/parents', { rows, dry_run: dryRun }).then(r => r.data),
     psRefreshCustomers: () => client.post<{ customers: number; fetched_at: string | null }>('/priority-sync/customers/refresh').then(r => r.data),
     psUsage: () => client.get<{ days: PsUsageDay[]; customers_fetched_at: string | null }>('/priority-sync/usage').then(r => r.data),
+    // cancel / move a company's link to a Priority customer (priority_sync.relink; custname null = cancel)
+    psRelink: (companyId: string, custname: string | null) =>
+        client.post<{ ok: boolean; custname: string | null; moved_from: string | null }>('/priority-sync/customers/relink', { company_id: companyId, custname }).then(r => r.data),
     psApply: (rows: { custname: string; action: string; company_id?: string | null; rename?: boolean }[], first: string, dryRun: boolean) =>
         client.post<PsApplyResult[]>('/priority-sync/customers/apply', { rows, first, dry_run: dryRun }).then(r => r.data),
     psCustSync: (companyIds: string[] | null, dryRun: boolean, refresh = true) =>

@@ -52,11 +52,44 @@ async def local_plan(db: AsyncSession, company: Company, source: Optional[str] =
     q = select(Employee).where(Employee.company_id == company.id, Employee.delete_due_at.is_(None), Employee.source.in_(ident.IMPORTED))
     if source:
         q = q.where(Employee.source == source)
-    rows = [{"employee_id": str(e.id), "name": e.full_name, "email": e.email or "", "source": e.source, "match": "", "action": "add_local",
-             "changes": [], "warnings": [], "terminated": e.terminated_date is not None, "pending": e.m365_pending, "key": None}
-            for e in (await db.execute(q.order_by(Employee.full_name))).scalars().all() if ident.pending_new(e)]
+    every = (await db.execute(q.order_by(Employee.full_name))).scalars().all()
+    rows = [{"employee_id": str(e.id), "name": e.full_name, "email": e.email or "", "source": e.source, "match": "",
+             "action": "add_local" if ident.pending_new(e) else "in_employees", "changes": [], "warnings": [],
+             "terminated": e.terminated_date is not None, "pending": e.m365_pending, "approved": not ident.pending_new(e), "key": None}
+            for e in every]
     return {"local": True, "custname": None, "customer": None, "rows": rows, "only_in_priority": [],
-            "counts": {"add_local": len(rows)}, "rules": [], "mock": False, "demo": False}
+            "counts": {"add_local": sum(1 for r in rows if r["action"] == "add_local"), "in_employees": sum(1 for r in rows if r["action"] == "in_employees")},
+            "rules": [], "mock": False, "demo": False}
+
+
+async def mark(db: AsyncSession, company: Company, ids: set, user_name: str) -> dict:
+    """«אישור לעובדים» on the M365 / AD tab (owner 2026-10-17): the employees join «עובדים» marked «approved» — NOTHING is
+    written to Priority; «עדכון ב-Priority» there sends them (execute), «ביטול» there takes the approval back (unmark)."""
+    from datetime import datetime, timezone
+    from app.services import employee_identity as ident
+    rows = (await db.execute(select(Employee).where(Employee.company_id == company.id, Employee.delete_due_at.is_(None)))).scalars().all()
+    n = 0
+    for e in rows:
+        if str(e.id) not in ids or ident.approved(e):
+            continue
+        legacy = (e.source or "") in ident.IMPORTED and not e.priority_linked and e.terminated_date is None   # from before the gate
+        if e.m365_pending is None and not legacy:
+            continue
+        e.m365_pending = {**(e.m365_pending or {}), "approved": {"by": user_name, "at": datetime.now(timezone.utc).isoformat()}}
+        n += 1
+    db.add(M365PushRun(company_id=company.id, custname=ph.custname_of(company.portfolio_data), trigger="approved", user_name=user_name,
+                       counts={"approved": n}, rows=[]))
+    await db.commit()
+    return {"counts": {"approved": n}, "rows": []}
+
+
+def unmark(e: Employee) -> bool:
+    """«ביטול» on «עובדים» of an approved employee: the approval goes — back to its M365 / AD tab, nothing sent."""
+    p = dict(e.m365_pending or {})
+    if not p.pop("approved", None):
+        return False
+    e.m365_pending = p if set(p) - {"at"} else None
+    return True
 
 
 async def approve_local(db: AsyncSession, company: Company, ids: set) -> dict:
@@ -84,8 +117,11 @@ async def plan(db: AsyncSession, company: Company, port, opts: dict, demo: bool 
     q = select(Employee).where(Employee.company_id == company.id, Employee.delete_due_at.is_(None))
     if source:
         q = q.where(Employee.source == source)
-    employees = [e for e in (await db.execute(q)).scalars().all()
+    every = (await db.execute(q)).scalars().all()
+    employees = [e for e in every
                  if e.m365_pending is not None or ((e.source or "") in ident.IMPORTED and not e.priority_linked and e.terminated_date is None)]
+    # already on «עובדים» (sent to Priority) — shown on the tab marked, nothing to approve (owner 2026-10-17)
+    done = [e for e in every if e.m365_pending is None and e.priority_linked and (e.source or "") in ident.IMPORTED]
     ids = {str(e.id) for e in employees}
     by_id = {str(e.id): e for e in employees}
     rows = []
@@ -99,10 +135,14 @@ async def plan(db: AsyncSession, company: Company, port, opts: dict, demo: bool 
             e = by_id[r["employee_id"]]
             rows.append({"employee_id": r["employee_id"], "name": r["name"], "email": (e.email or ""), "source": e.source or "manual",
                          "match": r.get("match") or "", "action": _action(r), "changes": _changes(r), "warnings": r.get("warnings") or [],
-                         "terminated": e.terminated_date is not None, "pending": e.m365_pending,
+                         "terminated": e.terminated_date is not None, "pending": e.m365_pending, "approved": ident.approved(e),
                          "key": None if r.get("action") == "create_priority" else (e.priority_key and {"NAME": e.priority_key.get("NAME"), "FIRM": e.priority_key.get("FIRM")})})
+    for e in sorted(done, key=lambda x: x.full_name or ""):
+        rows.append({"employee_id": str(e.id), "name": e.full_name, "email": e.email or "", "source": e.source, "match": "", "action": "in_employees",
+                     "changes": [], "warnings": [], "terminated": e.terminated_date is not None, "pending": None, "approved": True, "key": None})
     cust = await db.get(PriorityCustomer, custname)
-    counts = {a: sum(1 for r in rows if r["action"] == a) for a in ("create", "update", "deactivate", "unchanged", "none")}
+    counts = {a: sum(1 for r in rows if r["action"] == a) for a in ("create", "update", "deactivate", "unchanged", "none", "in_employees")}
+    counts["approved"] = sum(1 for r in rows if r.get("approved") and r["action"] != "in_employees")
     return {"custname": custname, "customer": {"custname": custname, "custdes": cust.custdes if cust else "", "status": (cust.statdes or "") if cust else ""},
             "rows": rows, "only_in_priority": [], "counts": counts, "rules": [], "mock": bool(getattr(port, "mock", False)), "demo": demo}
 

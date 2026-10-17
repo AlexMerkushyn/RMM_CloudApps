@@ -251,6 +251,7 @@ async def cancel(did: UUID, request: Request, db: AsyncSession = Depends(get_db)
 
 from app.services.priority_sync import customers as cust  # noqa: E402
 
+relink_perm = check_permission("priority_sync.relink", "write")
 cust_read = check_permission("priority_sync.customers", "read")
 cust_write = check_permission("priority_sync.customers", "write")
 pick_read = check_any_permission(["priority_sync.run", "priority_sync.customers"], "read")
@@ -423,8 +424,9 @@ async def api_usage(days: int = Query(14, ge=1, le=40), db: AsyncSession = Depen
 
 # ---------- the approval of what Microsoft 365 / Active Directory brought (services/priority_sync/approval.py) ----------
 
-approval_read = check_any_permission(["priority_sync.run", "m365.priority"], "read")
-approval_write = check_any_permission(["priority_sync.run", "m365.priority"], "write")
+approval_read = check_any_permission(["priority_sync.run", "m365.priority", "portfolio.employee_approve"], "read")
+# approving people is its own permission (owner 2026-10-17; Creator always)
+approval_write = check_permission("portfolio.employee_approve", "write")
 
 
 @router.get("/company/{cid}/approval")
@@ -461,18 +463,11 @@ async def approval_execute(cid: UUID, body: ApproveIn, request: Request, db: Asy
         await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEES_APPROVE_LOCAL", module="priority_sync",
                               ip_address=client_ip(request), details={"company": company.name, "counts": res["counts"]})
         return {"id": None, "custname": None, **res}
-    port = await _port(db)
-    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == cid))).scalars().first()
-    if tenant is not None and tenant.mode == "demo" and not port.mock:
-        raise HTTPException(status_code=409, detail="נתוני הדגמה לא נשלחים ל-Priority אמיתי")
-    _row, opts = await load(db)
-    try:
-        run = await approval.execute(db, company, port, opts, {str(i) for i in body.employee_ids}, user.username)
-    except SyncError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    await log_audit_event(user_id=user.id, user_name=user.username, action="PRIORITY_APPROVE", module="priority_sync",
-                          ip_address=client_ip(request), details={"company": company.name, "counts": run.counts})
-    return {"id": run.id, "custname": run.custname, "counts": run.counts, "rows": run.rows}
+    # «אישור לעובדים»: they join «עובדים» marked approved — Priority gets them only by «עדכון ב-Priority» there (2026-10-17)
+    res = await approval.mark(db, company, {str(i) for i in body.employee_ids}, user.username)
+    await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEES_APPROVE", module="priority_sync",
+                          ip_address=client_ip(request), details={"company": company.name, "counts": res["counts"]})
+    return {"id": None, "custname": ph.custname_of(company.portfolio_data), **res}
 
 
 @router.get("/company/{cid}/approvals")
@@ -481,3 +476,47 @@ async def approval_runs(cid: UUID, db: AsyncSession = Depends(get_db), _u: User 
     rows = (await db.execute(select(M365PushRun).where(M365PushRun.company_id == cid).order_by(desc(M365PushRun.id)).limit(30))).scalars().all()
     return [{"id": r.id, "custname": r.custname, "trigger": r.trigger, "user_name": r.user_name, "at": _iso(r.started_at),
              "counts": r.counts, "rows": r.rows} for r in rows]
+
+
+# ---------- cancel / move a company's link to a Priority customer (owner 2026-10-17, priority_sync.relink) ----------
+
+class RelinkIn(BaseModel):
+    company_id: UUID
+    custname: Optional[str] = None       # None = cancel the link; a number = link this company to it (moved from another one)
+
+
+@router.post("/customers/relink")
+async def relink(body: RelinkIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(relink_perm)):
+    """Cancel a company's link (clears «מספר לקוח ב-Priority») or link it to another customer — a customer linked to another
+    company is moved from it. The employees of a company that changes customer lose their contact links (matched again by
+    the next sync — never marked «עזב»). Nothing is written to Priority."""
+    from sqlalchemy.orm.attributes import flag_modified
+    from app.services.priority_sync import customers as cust
+    company = await _company(db, body.company_id)
+    old = (ph.custname_of(company.portfolio_data) or "").upper()
+    new = (body.custname or "").strip().upper() or None
+    if new and new == old:
+        return {"ok": True, "custname": old}
+    moved_from = None
+    if new:
+        from app.models.priority_sync import PriorityCustomer
+        if await db.get(PriorityCustomer, new) is None:
+            raise HTTPException(status_code=404, detail=f"הלקוח {new} לא נמצא בעותק הלקוחות מ-Priority (רענון ברשימה)")
+        other = await cust.company_of(db, new, exclude=company.id)
+        if other is not None:
+            page = cust.page_of(other, await cust._template(db))
+            cust.set_custname(page, None)
+            other.portfolio_data = ph.normalize(page)
+            flag_modified(other, "portfolio_data")
+            await cust.forget_employee_links(db, other.id)
+            moved_from = other.name
+    page = cust.page_of(company, await cust._template(db))
+    cust.set_custname(page, new)
+    company.portfolio_data = ph.normalize(page)
+    flag_modified(company, "portfolio_data")
+    if old:
+        await cust.forget_employee_links(db, company.id)
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PRIORITY_RELINK", module="priority_sync", target_id=str(company.id),
+                          ip_address=client_ip(request), details={"company": company.name, "from": old or None, "to": new, "moved_from": moved_from})
+    return {"ok": True, "custname": new, "moved_from": moved_from}

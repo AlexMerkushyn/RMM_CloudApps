@@ -291,7 +291,20 @@ async def put_page(company_id: UUID, body: PageIn, db: AsyncSession = Depends(ge
     company = await db.get(Company, company_id)
     if not company:
         raise HTTPException(status_code=404, detail="החברה לא נמצאה")
-    company.portfolio_data = ph.normalize(body.data)
+    new = ph.normalize(body.data)
+    # a filled «מספר לקוח ב-Priority» is the company's link: changing / clearing it needs priority_sync.relink (owner 2026-10-17)
+    old_cn, new_cn = (ph.custname_of(company.portfolio_data) or "").upper(), (ph.custname_of(new) or "").upper()
+    if old_cn and new_cn != old_cn and not user_can(_u, "priority_sync.relink", "write"):
+        raise HTTPException(status_code=403, detail="שינוי או מחיקה של «מספר לקוח ב-Priority» שכבר מולא דורשים את ההרשאה «ביטול / החלפת שיוך ללקוח Priority»")
+    if new_cn and new_cn != old_cn:
+        from app.services.priority_sync import customers as cust
+        other = await cust.company_of(db, new_cn, exclude=company.id)
+        if other is not None:
+            raise HTTPException(status_code=409, detail=f"הלקוח {new_cn} כבר משויך לחברה «{other.name}»")
+    if old_cn and new_cn != old_cn:
+        from app.services.priority_sync import customers as cust
+        await cust.forget_employee_links(db, company.id)
+    company.portfolio_data = new
     await db.commit()
     return {"data": company.portfolio_data}
 

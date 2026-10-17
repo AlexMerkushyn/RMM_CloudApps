@@ -64,7 +64,10 @@ export interface M365SyncRun { id: number; trigger: string; started_at: string |
 export interface M365Request { id: number; tenant_id: string | null; method: string; path: string; status: number | null; duration_ms: number | null; error: string | null; at: string }
 export interface M365PlanChange { field: string; label: string; old: string; new: string }
 export interface M365PlanRow {
-    employee_id: string; name: string; email: string; source: string; match: string; action: 'create' | 'update' | 'deactivate' | 'unchanged' | 'none' | 'add_local';
+    employee_id: string; name: string; email: string; source: string; match: string; action: 'create' | 'update' | 'deactivate' | 'unchanged' | 'none' | 'add_local' | 'in_employees';
+    /** approved («אישור לעובדים»): on «עובדים»; in_employees = already sent to Priority (owner 2026-10-17) */
+    approved?: boolean;
+    pending?: { new?: boolean; fields?: string[]; status?: boolean; at?: string; approved?: { by?: string; at?: string } } | null;
     changes: M365PlanChange[]; warnings: string[]; terminated: boolean; key: { NAME: string; FIRM: string } | null;
 }
 export interface M365Plan {

@@ -273,8 +273,9 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                     if not dry_run and opts["priority_missing"] in ("terminate", "unlink"):
                         e.priority_key = None
                         e.priority_fields = {k: v for k, v in (e.priority_fields or {}).items() if k != SNAP}
-                elif pend and pend.get("new"):
-                    row["action"] = "awaiting"            # from M365: Priority gets it only after an approval
+                elif pend and (pend.get("new") or pend.get("approved")):
+                    # from M365 / AD: Priority gets it only by «עדכון ב-Priority» on «עובדים» (approved = on the list, not sent)
+                    row["action"] = "awaiting"
                     counts["awaiting"] = counts.get("awaiting", 0) + 1
                 elif e.terminated_date is None and (opts["create_in_priority"] or str(e.id) in approve) and opts["direction"] in ("both", "to_priority"):
                     fields = {}

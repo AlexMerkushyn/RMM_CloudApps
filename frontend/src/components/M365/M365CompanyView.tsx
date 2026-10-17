@@ -36,7 +36,7 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
     const canSettings = checkPermission(user, 'm365.settings', 'write');
     // connect / sync / disconnect this company's tenant: the module's settings or «תיק לקוח» → Microsoft 365 (write)
     const canManage = canSettings || checkPermission(user, 'portfolio.m365', 'write');
-    const canPush = checkPermission(user, 'm365.priority', 'read');
+    const canPush = checkPermission(user, 'portfolio.employee_approve', 'write');     // «אישור לעובדים» (owner 2026-10-17)
     const [params, setParams] = useSearchParams();
     const [row, setRow] = useState<M365CompanyRow | null>(null);
     const [error, setError] = useState('');
@@ -158,14 +158,14 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
                 <Tab value="licenses" label={s.expiring_30 || s.in_grace ? <Box component="span" sx={{ color: 'warning.dark' }}>רישיונות ⚠</Box> : 'רישיונות'} />
                 <Tab value="security" data-testid="m365-tab-security" label={s.events_high_7d || s.admins_no_mfa ? <Box component="span" sx={{ color: 'error.main' }}>אבטחה ⚠</Box> : 'אבטחה'} />
                 {(t.capabilities.devices || (s.devices || 0) > 0) && <Tab value="devices" label={`מכשירים (${s.devices || 0})`} />}
-                {canPush && <Tab value="priority" label="שליחה ל-Priority" />}<Tab value="reports" label="דוחות" /><Tab value="sync" label="סנכרון ופרטים" />
+                {canPush && <Tab value="priority" label="אישור לעובדים" />}<Tab value="reports" label="דוחות" /><Tab value="sync" label="סנכרון ופרטים" />
             </Tabs>
             {tab === 'overview' && <M365TenantOverview tenant={t} onTab={v => setTab(v as TabKey)} />}
             {tab === 'devices' && <M365Devices tenant={t.id} />}
             {tab === 'users' && <M365Users tenant={t.id} height={embedded ? 'calc(100vh - 520px)' : 'calc(100vh - 560px)'} />}
             {tab === 'licenses' && <M365Licenses tenant={t.id} />}
             {tab === 'security' && <M365SecurityCenter tenant={t.id} />}
-            {tab === 'priority' && canPush && <PriorityPush companyId={companyId} source="m365" canWrite={checkPermission(user, 'm365.priority', 'write')} />}
+            {tab === 'priority' && canPush && <PriorityPush companyId={companyId} source="m365" canWrite={canPush} />}
             {tab === 'reports' && <M365Reports tenant={t.id} />}
             {tab === 'sync' && (
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' } }}>

@@ -15,7 +15,7 @@ import { ContentCopy as CopyIcon, Download as DownloadIcon, Key as KeyIcon, Refr
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
-import { checkAnyPermission, checkPermission } from '../PermissionGuard';
+import { checkPermission } from '../PermissionGuard';
 import { PriorityPush } from '../M365/PriorityPush';
 import type { AdOptions, AdState, AdUserRow } from '../../types/adSync';
 import { apiErrorText } from '../../utils/passwords';
@@ -45,7 +45,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
     const [opts, setOpts] = useState<AdOptions | null>(null);
     const [params] = useSearchParams();
     // «אישור לעובדים»: what AD brought waits here (not on «עובדים») until approved — then Priority, then «עובדים»
-    const canApprove = checkAnyPermission(user, ['priority_sync.run', 'm365.priority'], 'read');
+    const canApprove = checkPermission(user, 'portfolio.employee_approve', 'write');     // «אישור לעובדים» (owner 2026-10-17)
     const [tab, setTab] = useState(params.get('tab') === 'approve' && canApprove ? 4 : 0);
     const [fresh, setFresh] = useState<{ token: string; install: string } | null>(null);
     const [waiting, setWaiting] = useState(false);
@@ -263,7 +263,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                         </Typography>
                     </Paper>
                 )}
-                {tab === 4 && canApprove && <PriorityPush companyId={companyId} generic source="ad" canWrite={checkAnyPermission(user, ['priority_sync.run', 'm365.priority'], 'write')} />}
+                {tab === 4 && canApprove && <PriorityPush companyId={companyId} generic source="ad" canWrite={checkPermission(user, 'portfolio.employee_approve', 'write')} />}
                 {tab === 3 && <AdEnvironmentView s={s} canWrite={canWrite} companyId={companyId} onState={setS} />}
                 {tab === 2 && (
                     <Paper variant="outlined" sx={{ height: 'calc(100vh - 420px)', minHeight: 360, borderRadius: 3 }}>

@@ -126,14 +126,14 @@ export const M365SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                     <MenuItem value="direct">כניסה רגילה עם חשבון המנהל של הלקוח</MenuItem>
                 </TextField>
                 <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
-                    משתמשים חדשים ושינויים מגיעים ל«עובדים» של החברה אוטומטית. ל-Priority נשלחים רק אחרי אישור בלשונית «שליחה ל-Priority» של החברה.
+                    משתמשים חדשים ממתינים בלשונית «אישור לעובדים» של החברה. אחרי אישור הם מופיעים ב«עובדים», ול-Priority נשלחים רק בלחיצה על «עדכון ב-Priority» שם.
                 </Typography>
             </Paper>
 
             <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3 }} data-testid="m365-field-model">
                 <Typography variant="h6" fontWeight={700}>שדות: Microsoft 365 ← «עובדים» ← Priority</Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-                    מודל שדות אחד: ערך מ-Microsoft 365 נכנס לשדה של העובד שמקושר לעמודה של איש הקשר ב-Priority, ומשם — רק אחרי אישור בלשונית «שליחה ל-Priority» — ל-Priority.
+                    מודל שדות אחד: ערך מ-Microsoft 365 נכנס לשדה של העובד שמקושר לעמודה של איש הקשר ב-Priority, ומשם — רק אחרי אישור («אישור לעובדים») ו«עדכון ב-Priority» בדף «עובדים» — ל-Priority.
                     שמות השדות, הכיוון של כל עמודה ושאר הכללים: ניהול ← סנכרון עובדים ↔ Priority. ערך ש-Microsoft 365 מספק לא נדרס על ידי Priority בפורטל.
                 </Typography>
                 <Table size="small" sx={{ maxWidth: 900 }}>

@@ -29,6 +29,8 @@ CATALOG: List[Dict[str, Any]] = [
         "permissions": [
             {"key": "portfolio.home", "label": "דף הבית של החברה", "description": "כרטיס החברה ונתוני התיק"},
             {"key": "portfolio.employees", "label": "עובדים", "module": "employees"},
+            {"key": "portfolio.employee_approve", "label": "אישור עובדים ושליחה ל-Priority", "module": "employees", "levels": ["none", "write"],
+             "description": "אישור עובדים מ-Microsoft 365 / AD לרשימת «עובדים», «עדכון ב-Priority» וביטול. Creator תמיד"},
             {"key": "portfolio.employee_passwords", "label": "סיסמאות לאתר של העובדים", "module": "employees",
              "description": "צפייה: הצגת «סיסמה לאתר» של עובד (כל הצגה נרשמת ביומן); עריכה: יצירת סיסמה חדשה ושליחתה ל-Priority"},
             {"key": "portfolio.kb", "label": "מאגר מידע", "module": "kb", "description": "מאמרים, תיקיות, קבצים מצורפים, ייבוא וייצוא"},
@@ -150,6 +152,8 @@ CATALOG: List[Dict[str, Any]] = [
              "description": "החזרת עובד שממתין למחיקה. קבוצת Creator תמיד יכולה"},
             {"key": "priority_sync.customers", "module": "priority_sync", "label": "חברות ↔ לקוחות Priority",
              "description": "צפייה: רשימת הלקוחות, ההתאמה לחברות ובדיקה; עריכה: שיוך, יצירת חברות (גם הרשאת «חברות») וסנכרון נתוני החברה"},
+            {"key": "priority_sync.relink", "module": "priority_sync", "label": "ביטול / החלפת שיוך ללקוח Priority", "levels": ["none", "write"],
+             "description": "ביטול שיוך של חברה ללקוח ב-Priority או העברתו לחברה אחרת (גם שינוי «מספר לקוח ב-Priority» שכבר מולא בדף הבית). Creator תמיד"},
         ],
     },
     {
@@ -292,7 +296,8 @@ _LEGACY_SOURCES = {
     "companies": "management",
     "portfolio.home": "portfolio.home",
     "portfolio.employees": "portfolio.employees",
-    "portfolio.employee_passwords": None,   # 2026-10-13: only groups that are given it (Creator always)
+    "portfolio.employee_passwords": None,
+    "portfolio.employee_approve": None,     # 2026-10-17: only groups that are given it (Creator always)   # 2026-10-13: only groups that are given it (Creator always)
     "portfolio.kb": "portfolio.kb",
     "portfolio.procedures": None,   # 2026-10-09: only groups that are given it (Creator always)
     "portfolio.notes": "portfolio",
@@ -339,6 +344,7 @@ _LEGACY_SOURCES = {
     "priority_sync.delete": None,
     "priority_sync.cancel": None,
     "priority_sync.customers": None,
+    "priority_sync.relink": None,   # 2026-10-17: only groups that are given it (Creator always)
 }
 
 

@@ -100,9 +100,11 @@ def ctx(app_client):
             c = Company(name=PREFIX + " co", slug=PREFIX + "-co", portfolio_data=page("p1"))
             db.add(c)
             tokens = {}
-            for n, perms in (("emp", {"portfolio.employees": "write"}),
+            for n, perms in (("emp", {"portfolio.employees": "write", "portfolio.employee_approve": "write"}),
+                             ("empw", {"portfolio.employees": "write"}),
                              ("del", {"portfolio.employees": "write", "priority_sync.delete": "write"}),
                              ("run", {"priority_sync.run": "write", "priority_sync.settings": "write", "portfolio.employees": "read"}),
+                             ("home", {"portfolio.home": "write"}),
                              ("creator", None)):
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms or {}), is_superuser=perms is None)
                 db.add(g)
@@ -381,6 +383,7 @@ def test_priority_values_and_proposals(ctx, monkeypatch):
     fake.calls.clear()
     _run(client, cid, fake, opts)                                               # the sync does not send it by itself
     assert not [c for c in fake.calls if c[0] == "PATCH"]
+    assert client.post(f"{base}/proposals/push", headers=h["empw"], json={"ids": [eid]}).status_code == 403   # its own permission
     r = client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": [eid]})
     assert r.status_code == 200, r.text
     patch = next(c for c in fake.calls if c[0] == "PATCH")
@@ -750,3 +753,57 @@ def test_customers_match_apply_and_two_way(ctx, monkeypatch):
         assert client.portal.call(run)[0]["action"] == "unchanged" and not fake.patches
     finally:
         client.portal.call(restore_copy)
+
+
+def test_relink_needs_its_permission(ctx):
+    """Owner 2026-10-17: cancelling / moving a company's link to a Priority customer is its own permission (Creator only by
+    default) — in the wizard and on «דף הבית»; the employees lose their contact links (never marked «עזב»)."""
+    import uuid as _uuid
+    from app.models.priority_sync import PriorityCustomer
+    from app.services import portfolio_home as ph
+    client, cid, h = ctx
+    cid2 = _uuid.uuid4()
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            db.add(Company(id=cid2, name=PREFIX + " second", slug=f"{PREFIX}-second"))
+            for cn in ("C103", "P1"):
+                if await db.get(PriorityCustomer, cn) is None:
+                    db.add(PriorityCustomer(custname=cn, custdes="Relink test", fetched_at=datetime.now(timezone.utc), data={}))
+            e = Employee(company_id=_uuid.UUID(cid), full_name="קישור", extra_data={}, priority_key={"custname": "P1", "NAME": "קישור", "FIRM": "F1"},
+                         priority_fields={"_sync": {"NAME": "קישור"}})
+            db.add(e)
+            await db.commit()
+            return str(e.id)
+    eid = client.portal.call(setup)
+
+    async def state():
+        async with AsyncSessionLocal() as db:
+            c1, c2, e = await db.get(Company, _uuid.UUID(cid)), await db.get(Company, cid2), await db.get(Employee, _uuid.UUID(eid))
+            return ph.custname_of(c1.portfolio_data), ph.custname_of(c2.portfolio_data), e.priority_key
+    try:
+        # «דף הבית»: a filled number cannot be changed with portfolio.home alone
+        home = client.get(f"/api/portfolio-home/{cid}", headers=h["creator"]).json()["data"]
+        for s in home["sections"]:
+            for f in s.get("fields") or []:
+                if f["type"] == "priority":
+                    f["value"] = "C103"
+        assert client.put(f"/api/portfolio-home/{cid}", headers=h["home"], json={"data": home}).status_code == 403
+        assert client.post("/api/priority-sync/customers/relink", headers=h["run"], json={"company_id": cid, "custname": None}).status_code == 403
+        # move C103 to the second company, then P1 (the first company's) to it as well: the first company is left without a link
+        assert client.post("/api/priority-sync/customers/relink", headers=h["creator"], json={"company_id": str(cid2), "custname": "C103"}).status_code == 200
+        r = client.post("/api/priority-sync/customers/relink", headers=h["creator"], json={"company_id": str(cid2), "custname": "P1"})
+        assert r.status_code == 200 and r.json()["moved_from"] == PREFIX + " co"
+        c1, c2, key = client.portal.call(state)
+        assert not c1 and c2 == "P1" and key is None                         # the employee's contact link is gone, nothing «עזב»
+        assert client.post("/api/priority-sync/customers/relink", headers=h["creator"], json={"company_id": str(cid2), "custname": "NOPE9"}).status_code == 404
+    finally:
+        async def back():
+            async with AsyncSessionLocal() as db:
+                c1, c2 = await db.get(Company, _uuid.UUID(cid)), await db.get(Company, cid2)
+                c1.portfolio_data = page("p1")
+                await db.delete(c2)
+                await db.execute(delete(Employee).where(Employee.id == _uuid.UUID(eid)))
+                await db.execute(delete(PriorityCustomer).where(PriorityCustomer.custname.in_(["C103", "P1"])))
+                await db.commit()
+        client.portal.call(back)

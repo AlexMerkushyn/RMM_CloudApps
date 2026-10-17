@@ -8,11 +8,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
     Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton,
-    InputAdornment, LinearProgress, MenuItem, Paper, Step, StepLabel, Stepper, Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
+    InputAdornment, LinearProgress, Menu, MenuItem, Paper, Step, StepLabel, Stepper, Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { DataGrid, type GridColDef } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
-import { Add as AddIcon, Delete as DeleteIcon, Refresh as RefreshIcon, Search as SearchIcon } from '@mui/icons-material';
+import { Add as AddIcon, Delete as DeleteIcon, ExpandMore as MoreIcon, LinkOff as UnlinkIcon, Refresh as RefreshIcon, Search as SearchIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
@@ -46,6 +46,7 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
     const { user } = useAuth();
     const canWrite = checkPermission(user, 'priority_sync.customers', 'write');
     const canCreate = canWrite && checkPermission(user, 'companies', 'write');
+    const canRelink = checkPermission(user, 'priority_sync.relink', 'write');      // cancel / move a link (Creator always)
     const canSettings = checkPermission(user, 'priority_sync.settings', 'write');
     const [step, setStep] = useState(0);
     const [data, setData] = useState<PsMatch | null>(null);
@@ -62,6 +63,7 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
     const [progress, setProgress] = useState<{ done: number; total: number; phase: string; finished: boolean } | null>(null);
     const [onlyErrors, setOnlyErrors] = useState(false);
     const [changed, setChanged] = useState(false);
+    const [syncMenu, setSyncMenu] = useState<HTMLElement | null>(null);
 
     const load = useCallback(async (force = false) => {
         setBusy(true);
@@ -115,7 +117,12 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
             label={`${MATCH[p.row.match].label}${p.row.match === 'similar' ? ` ${p.row.score}%` : ''}`} /> },
         { field: 'action', headerName: 'מה לעשות', width: 160, sortable: false, renderCell: p => {
             const c = choice[p.row.custname];
-            return <TextField select size="small" variant="standard" value={c?.action || 'skip'} disabled={!canWrite || p.row.match === 'linked'} onChange={e => set(p.row.custname, { action: e.target.value as Action })} sx={{ width: 140 }}>
+            if (p.row.match === 'linked') return <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                <Typography variant="body2" color="text.secondary">משויך</Typography>
+                {canRelink && <Tooltip title="ביטול השיוך (החברה תישאר בלי מספר לקוח ב-Priority)">
+                    <IconButton size="small" onClick={() => relinkTo(p.row, null)} data-testid="pc-unlink"><UnlinkIcon fontSize="small" /></IconButton></Tooltip>}
+            </Box>;
+            return <TextField select size="small" variant="standard" value={c?.action || 'skip'} disabled={!canWrite} onChange={e => set(p.row.custname, { action: e.target.value as Action })} sx={{ width: 140 }}>
                 <MenuItem value="link">שיוך לחברה</MenuItem>{canCreate && <MenuItem value="create">חברה חדשה</MenuItem>}<MenuItem value="skip">דילוג</MenuItem>
             </TextField>;
         } },
@@ -124,6 +131,13 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
             if (c?.action === 'create') return <Typography variant="body2" color="secondary">תיווצר: {p.row.custdes || p.row.custname}</Typography>;
             const value = companies.find(x => x.company_id === c?.company_id) || null;
             const clash = c?.action === 'link' && c.company_id && (usedBy[c.company_id] || []).length > 1;
+            if (p.row.match === 'linked' && canRelink) {        // move the customer to another company (priority_sync.relink)
+                return <Autocomplete size="small" sx={{ width: '100%' }} options={companies} value={value} disableClearable={false}
+                    getOptionLabel={o => o.name + (o.custname && o.custname !== p.row.custname ? ` (${o.custname})` : '')}
+                    isOptionEqualToValue={(a, b) => a.company_id === b.company_id}
+                    onChange={(_, v) => v ? (v.company_id !== value?.company_id && relinkTo(p.row, v)) : relinkTo(p.row, null)}
+                    renderInput={pp => <TextField {...pp} variant="standard" helperText="החלפה — מעבירה את השיוך" />} />;
+            }
             return <Autocomplete size="small" sx={{ width: '100%' }} options={companies} value={value} disabled={!canWrite || p.row.match === 'linked'}
                 getOptionLabel={o => o.name + (o.custname && o.custname !== p.row.custname ? ` (${o.custname})` : '')}
                 isOptionEqualToValue={(a, b) => a.company_id === b.company_id}
@@ -153,6 +167,22 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
                 renderInput={pp => <TextField {...pp} variant="standard" placeholder={fromPriority ? `הצעה: ${fromPriority}` : 'ללא'} />} />;
         } },
     ];
+
+    // cancel / move a link (owner 2026-10-17): done at once, apart from the wizard's batch
+    const relinkTo = async (row: PsMatchRow, target: { company_id: string; name: string; custname?: string | null } | null) => {
+        const cur = companies.find(x => x.company_id === row.company_id);
+        const msg = target
+            ? `להעביר את הלקוח ${row.custname} («${row.custdes}») מ«${cur?.name || '—'}» ל«${target.name}»?${target.custname ? ` השיוך הקודם של «${target.name}» (${target.custname}) יבוטל.` : ''} לעובדים של החברות יבוטל הקישור לאנשי הקשר — הסנכרון הבא יתאים אותם מחדש.`
+            : `לבטל את השיוך של «${cur?.name || '—'}» ללקוח ${row.custname}? מספר הלקוח יימחק מדף הבית והעובדים לא יסונכרנו עם Priority עד שיוך חדש.`;
+        if (!window.confirm(msg)) return;
+        try {
+            if (target) await api.psRelink(target.company_id, row.custname);       // moves it from the current company too
+            else if (row.company_id) await api.psRelink(row.company_id, null);
+            enqueueSnackbar(target ? 'השיוך הועבר' : 'השיוך בוטל', { variant: 'success' });
+            setChanged(true);
+            load();
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
+    };
 
     // mapping
     const mapping = opts?.customers.mapping || [];
@@ -237,7 +267,18 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
 
     return (
         <Dialog open={open} onClose={() => onClose(changed)} maxWidth="xl" fullWidth PaperProps={{ sx: { height: '92vh' } }} data-testid="pc-wizard">
-            <DialogTitle sx={{ pb: 1 }}>חברות ↔ לקוחות ב-Priority</DialogTitle>
+            <DialogTitle sx={{ pb: 1, display: 'flex', alignItems: 'center', gap: 1 }}>
+                <Box sx={{ flex: 1 }}>חברות ↔ לקוחות ב-Priority</Box>
+                {/* the data of every linked company — apart from the wizard's own steps (owner 2026-10-17) */}
+                <Tooltip title={`סנכרון נתוני כל החברות המשויכות (לפי השדות שבשלב 2)${opts?.customers.enabled ? ` — אוטומטית כל ${opts.customers.interval_hours} שעות` : ' — הסנכרון האוטומטי כבוי'}`}>
+                    <Button size="small" color="inherit" sx={{ fontWeight: 400, color: 'text.secondary' }} disabled={busy} endIcon={<MoreIcon />}
+                        onClick={e => setSyncMenu(e.currentTarget)} data-testid="pc-sync-menu">נתוני החברות המשויכות</Button>
+                </Tooltip>
+                <Menu anchorEl={syncMenu} open={!!syncMenu} onClose={() => setSyncMenu(null)}>
+                    <MenuItem onClick={() => { setSyncMenu(null); setStep(2); syncCompanies(true); }} data-testid="pc-sync-check">בדיקה לכל החברות (בלי לשנות)</MenuItem>
+                    {canWrite && <MenuItem onClick={() => { setSyncMenu(null); setStep(2); syncCompanies(false); }} data-testid="pc-sync-run">סנכרון עכשיו</MenuItem>}
+                </Menu>
+            </DialogTitle>
             <DialogContent dividers sx={{ display: 'flex', flexDirection: 'column', gap: 1.5 }}>
                 <Stepper activeStep={step} sx={{ mb: 1 }}>
                     {['התאמת חברות ללקוחות', 'שדות החברה', 'בדיקה והחלה'].map((l, i) => <Step key={l} onClick={() => setStep(i)} sx={{ cursor: 'pointer' }}><StepLabel>{l}</StepLabel></Step>)}
@@ -335,9 +376,7 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
                             <MenuItem value="priority">Priority קובע</MenuItem>
                             <MenuItem value="portal">הפורטל קובע (נכתב ל-Priority)</MenuItem>
                         </TextField>
-                        <Button variant="outlined" disabled={busy || !chosen.length} onClick={() => apply(true)} data-testid="pc-check">בדיקה (בלי לשנות)</Button>
-                        {canWrite && <Button variant="contained" disabled={busy || !chosen.length} onClick={() => apply(false)} data-testid="pc-apply">החלה</Button>}
-                        {busy && <CircularProgress size={20} />}
+                        <Typography variant="caption" color="text.secondary">«בדיקה» ו«החלה» — למטה.</Typography>
                     </Paper>
                     {progress && <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2 }} data-testid="pc-progress">
                         <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 1, flexWrap: 'wrap' }}>
@@ -370,17 +409,15 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
                             ))}</TableBody>
                         </Table>
                     </Box>}
-                    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
-                        <Typography variant="body2" sx={{ flex: 1 }}>סנכרון נתוני כל החברות המשויכות (לפי השדות שבשלב 2){opts?.customers.enabled ? ` — אוטומטית כל ${opts.customers.interval_hours} שעות` : ' — האוטומטי כבוי'}</Typography>
-                        <Button size="small" disabled={busy} onClick={() => syncCompanies(true)} data-testid="pc-sync-check">בדיקה לכל החברות</Button>
-                        {canWrite && <Button size="small" variant="outlined" disabled={busy} onClick={() => syncCompanies(false)} data-testid="pc-sync-run">סנכרון עכשיו</Button>}
-                    </Paper>
                 </>}
             </DialogContent>
             <DialogActions>
+                {busy && <CircularProgress size={20} sx={{ me: 1 }} />}
+                <Button onClick={() => onClose(changed)} sx={{ me: 'auto' }}>סגירה</Button>
                 {step > 0 && <Button onClick={() => setStep(step - 1)}>הקודם</Button>}
                 {step < 2 && <Button variant="contained" onClick={async () => { if (step === 1 && canSettings && !(await saveMapping())) return; setStep(step + 1); }}>הבא</Button>}
-                <Button onClick={() => onClose(changed)}>סגירה</Button>
+                {step === 2 && <Button variant="outlined" disabled={busy || !chosen.length} onClick={() => apply(true)} data-testid="pc-check">בדיקה (בלי לשנות)</Button>}
+                {step === 2 && canWrite && <Button variant="contained" disabled={busy || !chosen.length} onClick={() => apply(false)} data-testid="pc-apply">החלה</Button>}
             </DialogActions>
         </Dialog>
     );

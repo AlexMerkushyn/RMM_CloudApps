@@ -52,7 +52,7 @@ def ctx(app_client):
                 {"title": "מידע כללי", "fields": [{"label": "מספר לקוח ב-Priority", "value": "ad1", "type": "priority"}]}]})
             db.add(c)
             tokens = {}
-            for n, perms in (("read", {"portfolio.ad": "read"}), ("write", {"portfolio.ad": "write", "priority_sync.run": "write"}), ("none", {})):
+            for n, perms in (("read", {"portfolio.ad": "read"}), ("write", {"portfolio.ad": "write", "priority_sync.run": "write", "portfolio.employee_approve": "write", "portfolio.employees": "read"}), ("none", {})):
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()
@@ -205,11 +205,15 @@ def test_secondary_to_m365_and_approval(ctx, monkeypatch):
     async def factory(_db):
         return fake
     monkeypatch.setattr(ps, "port_for", factory)
+    import app.services.priority_sync.port as pm
+    monkeypatch.setattr(pm, "port_for", factory)          # «עדכון ב-Priority» on «עובדים» (routers/employees.py)
     assert client.get(f"/api/priority-sync/company/{cid}/approval", headers=h["none"]).status_code == 403
     plan = client.get(f"/api/priority-sync/company/{cid}/approval", headers=h["write"]).json()
     dana = next(r for r in plan["rows"] if r["name"] == "דנה לוי")
     assert dana["action"] == "create" and not fake.calls, plan
     res = client.post(f"/api/priority-sync/company/{cid}/approve", headers=h["write"], json={"employee_ids": [dana["employee_id"]]}).json()
+    assert res["counts"] == {"approved": 1} and not fake.calls                    # approved: on «עובדים», nothing sent (2026-10-17)
+    res = client.post(f"/api/companies/{cid}/employees/proposals/push", headers=h["write"], json={"ids": [dana["employee_id"]]}).json()
     assert res["counts"]["create"] == 1 and [c[0] for c in fake.calls] == ["POST"] and fake.calls[0][1]["DEPARTMENT"] == "מכירות"
     emps, _s = _emps(client, cid)
     assert emps["דנה לוי"].m365_pending is None and emps["דנה לוי"].priority_key["NAME"] == "דנה לוי"
@@ -300,7 +304,8 @@ def test_one_person_one_row_and_the_core_list(ctx):
     async def grant():
         async with AsyncSessionLocal() as db:
             g = (await db.execute(select(UserGroup).where(UserGroup.name == f"{PREFIX}_write"))).scalars().first()
-            g.permissions = normalize_permissions({**(g.permissions or {}), "portfolio.employees": "read", "priority_sync.run": "write"})
+            g.permissions = normalize_permissions({**(g.permissions or {}), "portfolio.employees": "read", "priority_sync.run": "write",
+                                                   "portfolio.employee_approve": "write"})
             await db.commit()
     client.portal.call(grant)
     names = [e["full_name"] for e in client.get(f"/api/companies/{cid}/employees/", headers=hw).json()]
@@ -352,6 +357,8 @@ def test_existing_priority_contact_is_completed_not_duplicated(ctx, monkeypatch)
     async def factory(_db):
         return fake
     monkeypatch.setattr(ps, "port_for", factory)
+    import app.services.priority_sync.port as pm
+    monkeypatch.setattr(pm, "port_for", factory)
 
     async def add():
         async with AsyncSessionLocal() as db:
@@ -366,6 +373,9 @@ def test_existing_priority_contact_is_completed_not_duplicated(ctx, monkeypatch)
     row = next(r for r in plan["rows"] if r["employee_id"] == eid)
     assert row["action"] != "create" and row["match"] == "email", row             # found by e-mail: no new contact
     client.post(f"/api/priority-sync/company/{cid}/approve", headers=h["write"], json={"employee_ids": [eid]})
+    assert not fake.calls or not [c for c in fake.calls if c[0] in ("POST", "PATCH")]   # approving sends nothing
+    r = client.post(f"/api/companies/{cid}/employees/proposals/push", headers=h["write"], json={"ids": [eid]})
+    assert r.status_code == 200, r.text
     assert not [c for c in fake.calls if c[0] == "POST"]
     patch = [c for c in fake.calls if c[0] == "PATCH"]
     assert patch and patch[0][1]["NAME"] == "Noa Existing" and "CELLPHONE" not in patch[0][2] and "NAME" not in patch[0][2]

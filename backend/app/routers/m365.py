@@ -40,8 +40,8 @@ router = APIRouter(prefix="/m365", tags=["m365"])
 view = check_permission("m365.view", "read")
 settings_read = check_permission("m365.settings", "read")
 settings_write = check_permission("m365.settings", "write")
-push_read = check_permission("m365.priority", "read")
-push_write = check_permission("m365.priority", "write")
+push_read = check_any_permission(["m365.priority", "portfolio.employee_approve"], "read")
+push_write = check_permission("portfolio.employee_approve", "write")      # approving people (owner 2026-10-17)
 # «תיק לקוח» → Microsoft 365: `portfolio.m365` opens one company's tenant only (`_scope`); write = connect / sync / disconnect it
 view_any = check_any_permission(["m365.view", "portfolio.m365"], "read")
 manage_any = check_any_permission(["m365.settings", "portfolio.m365"], "write")
@@ -624,16 +624,10 @@ async def priority_push(company_id: UUID, body: PushIn, request: Request, db: As
         res = await approval.approve_local(db, company, {str(i) for i in body.employee_ids})
         await _audit(request, user, "EMPLOYEES_APPROVE_LOCAL", {"company": company.name, "counts": res["counts"]}, str(company.id))
         return {"id": None, "custname": None, **res}
-    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
-    port, popts = await _approval_ctx(db)
-    if tenant is not None and tenant.mode == "demo" and not port.mock:
-        raise HTTPException(status_code=409, detail="נתוני הדגמה לא נשלחים ל-Priority אמיתי")
-    try:
-        run = await approval.execute(db, company, port, popts, {str(i) for i in body.employee_ids}, user.username)
-    except SyncError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    await _audit(request, user, "M365_PRIORITY_PUSH", {"company": company.name, "custname": run.custname, "counts": run.counts}, str(company.id))
-    return {"id": run.id, "custname": run.custname, "counts": run.counts, "rows": run.rows}
+    # «אישור לעובדים»: they join «עובדים» marked approved — Priority gets them only by «עדכון ב-Priority» there (2026-10-17)
+    res = await approval.mark(db, company, {str(i) for i in body.employee_ids}, user.username)
+    await _audit(request, user, "EMPLOYEES_APPROVE", {"company": company.name, "counts": res["counts"]}, str(company.id))
+    return {"id": None, "custname": None, **res}
 
 
 @router.get("/priority/{company_id}/runs")

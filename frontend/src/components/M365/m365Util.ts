@@ -53,7 +53,7 @@ export const flag = (c?: string | null) => (c && /^[A-Za-z]{2}$/.test(c) ? Strin
 export const ACTION: Record<string, { label: string; color: 'success' | 'info' | 'error' | 'default' | 'warning' }> = {
     create: { label: 'חדש ב-Priority', color: 'success' }, update: { label: 'עדכון', color: 'info' },
     deactivate: { label: 'סימון כלא פעיל', color: 'error' }, unchanged: { label: 'מעודכן', color: 'default' }, none: { label: '—', color: 'default' },
-    add_local: { label: 'הוספה ל«עובדים»', color: 'success' },
+    add_local: { label: 'הוספה ל«עובדים»', color: 'success' }, in_employees: { label: 'ב«עובדים»', color: 'default' },
 };
 export const MATCH: Record<string, string> = { key: 'קישור קודם', email: 'דוא"ל', phone: 'טלפון', name: 'שם' };
 

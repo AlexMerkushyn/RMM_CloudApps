@@ -124,7 +124,7 @@ async def waiting_counts(company_id: UUID, db: AsyncSession = Depends(get_db), _
             at = (e.m365_pending or {}).get("at")
             if e.terminated_date is None and (last is None or not at or at > last.isoformat()):
                 out[e.source] = out.get(e.source, 0) + 1
-        elif e.priority_linked and prop.active(e):
+        elif (e.priority_linked and prop.active(e)) or ident.approved(e):
             out["changes"] += 1
     return out
 
@@ -134,9 +134,12 @@ class ProposalsIn(BaseModel):
     columns: Optional[List[str]] = None     # discard: only these (none = all of the employee)
 
 
+approve_perm = check_permission("portfolio.employee_approve", "write")      # owner 2026-10-17: Creator only by default
+
+
 @router.post("/proposals/push")
 async def push_proposals(company_id: UUID, body: ProposalsIn, request: Request, db: AsyncSession = Depends(get_db),
-                         user: User = Depends(write_perm)):
+                         user: User = Depends(approve_perm)):
     """«עדכון ב-Priority»: the waiting changes of the chosen Priority-linked employees go to Priority now — one run of the
     one Priority writer for them, as approved (services/priority_sync/approval.execute)."""
     from app.core.permissions import module_enabled
@@ -150,11 +153,17 @@ async def push_proposals(company_id: UUID, body: ProposalsIn, request: Request, 
     company = await _company(db, company_id)
     want = {str(i) for i in body.ids}
     rows = (await db.execute(select(Employee).where(Employee.company_id == company_id))).scalars().all()
-    ids = {str(e.id) for e in rows if str(e.id) in want and e.priority_linked and prop.active(e)}
+    from app.services import employee_identity as ident
+    # the changes of Priority contacts + the people approved on the M365 / AD tab (created / linked in Priority now)
+    ids = {str(e.id) for e in rows if str(e.id) in want and ((e.priority_linked and prop.active(e)) or ident.approved(e))}
     if not ids:
         raise HTTPException(status_code=422, detail="אין שינויים שממתינים לעדכון בעובדים שנבחרו")
+    from app.models.m365 import M365Tenant
+    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
     try:
         port = await port_for(db)
+        if tenant is not None and tenant.mode == "demo" and not port.mock:
+            raise HTTPException(status_code=409, detail="נתוני הדגמה לא נשלחים ל-Priority אמיתי")
         _row, opts = await load(db)
         run = await approval.execute(db, company, port, opts, ids, user.username, trigger="proposals")
     except SyncError as exc:
@@ -166,16 +175,22 @@ async def push_proposals(company_id: UUID, body: ProposalsIn, request: Request, 
 
 @router.post("/proposals/discard")
 async def discard_proposals(company_id: UUID, body: ProposalsIn, request: Request, db: AsyncSession = Depends(get_db),
-                            user: User = Depends(write_perm)):
-    """«ביטול»: the change is not sent; the same value from the same source is not offered again."""
+                            user: User = Depends(approve_perm)):
+    """«ביטול»: the change is not sent; the same value from the same source is not offered again. An employee approved on
+    the M365 / AD tab and not sent yet leaves «עובדים» (back to its tab, never to Priority)."""
     from app.services import employee_proposals as prop
+    from app.services.priority_sync.approval import unmark
     want = {str(i) for i in body.ids}
     rows = (await db.execute(select(Employee).where(Employee.company_id == company_id))).scalars().all()
     n = 0
     for e in rows:
-        if str(e.id) in want and prop.active(e):
+        if str(e.id) not in want:
+            continue
+        done = unmark(e) if not body.columns else False
+        if prop.active(e):
             prop.drop(e, set(body.columns) if body.columns else None, dismiss=True)
-            n += 1
+            done = True
+        n += bool(done)
     await db.commit()
     await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_PROPOSALS_DISCARD", module="employees",
                           target_id=str(company_id), ip_address=client_ip(request), details={"employees": n, "columns": body.columns})

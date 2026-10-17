@@ -114,7 +114,8 @@ def ctx(app_client):
             c2 = Company(name=PREFIX + " שתיים", slug=PREFIX + "-2")
             db.add_all([c1, c2])
             groups = {"creator": None, "viewer": {"m365.view": "read"}, "none": {"tickets.submit": "write"},
-                      "admin": {"m365.view": "read", "m365.settings": "write", "m365.priority": "write", "portfolio.home": "read", "portfolio.m365": "read"},
+                      "admin": {"m365.view": "read", "m365.settings": "write", "m365.priority": "write", "portfolio.home": "read", "portfolio.m365": "read",
+                                "portfolio.employee_approve": "write", "portfolio.employees": "read"},
                       "tab": {"portfolio.m365": "read"}}
             tokens = {}
             for n, perms in groups.items():
@@ -370,9 +371,14 @@ def test_priority_plan_push_and_auto_deactivate(ctx, monkeypatch):
     assert upd["action"] == "update" and upd["match"] == "email" and not any(c["field"] == "NAME" for c in upd["changes"]), upd
     assert any(c["field"] == "INACTIVE" and c["new"] == "Y" for c in rows[left["mail"].lower()]["changes"])
     assert plan["counts"]["create"] == 19 and not fake.calls                    # a plan writes nothing
-    # a demo tenant never goes to a real Priority
+    # a demo tenant never goes to a real Priority: approving is allowed (nothing is sent), «עדכון ב-Priority» is refused
     r = client.post(f"/api/m365/priority/{c1}/push", headers=h["admin"], json={"employee_ids": [upd["employee_id"]]})
+    assert r.status_code == 200 and r.json()["counts"] == {"approved": 1} and not fake.calls
+    r = client.post(f"/api/companies/{c1}/employees/proposals/push", headers=h["admin"], json={"ids": [upd["employee_id"]]})
     assert r.status_code == 409 and "הדגמה" in r.json()["detail"]
+    # «ביטול» on «עובדים»: back to the tab, nothing sent
+    assert client.post(f"/api/companies/{c1}/employees/proposals/discard", headers=h["admin"], json={"ids": [upd["employee_id"]]}).json() == {"employees": 1}
+    assert not next(r for r in client.get(f"/api/m365/priority/{c1}/plan", headers=h["admin"]).json()["rows"] if r["employee_id"] == upd["employee_id"])["approved"]
 
     async def as_real():
         async with AsyncSessionLocal() as db:
@@ -394,12 +400,25 @@ def test_priority_plan_push_and_auto_deactivate(ctx, monkeypatch):
     assert not [c for c in fake.calls if c[0] == "POST"] and counts.get("awaiting", 0) >= 19, counts
     assert not [c for c in fake.calls if c[0] == "PATCH"]                       # matched ones wait too
 
-    # the approval writes the chosen ones only
+    # «אישור לעובדים» (owner 2026-10-17): they join «עובדים» marked approved — nothing goes to Priority, not even by the sync
     assert client.post(f"/api/m365/priority/{c1}/push", headers=h["viewer"], json={"employee_ids": [upd["employee_id"]]}).status_code == 403
     create_id = next(r["employee_id"] for r in plan["rows"] if r["action"] == "create")
     r = client.post(f"/api/m365/priority/{c1}/push", headers=h["admin"], json={"employee_ids": [upd["employee_id"], create_id]})
+    assert r.status_code == 200 and r.json()["counts"] == {"approved": 2}, r.text
+    assert not fake.calls
+    on_list = {x["id"] for x in client.get(f"/api/companies/{c1}/employees/", headers=h["admin"]).json()}
+    assert {upd["employee_id"], create_id} <= on_list
+    client.portal.call(general_run)
+    assert not [c for c in fake.calls if c[0] in ("POST", "PATCH")]             # approved, not sent: the sync waits too
+    plan2 = {r["employee_id"]: r for r in client.get(f"/api/m365/priority/{c1}/plan", headers=h["admin"]).json()["rows"]}
+    assert plan2[create_id]["approved"] and plan2[upd["employee_id"]]["approved"]
+    # «עדכון ב-Priority» on «עובדים» sends them
+    fake.calls.clear()
+    r = client.post(f"/api/companies/{c1}/employees/proposals/push", headers=h["admin"], json={"ids": [upd["employee_id"], create_id]})
     assert r.status_code == 200, r.text
     assert r.json()["counts"] == {"create": 1, "update": 1, "deactivate": 0, "error": 0}, r.json()
+    after = {r["employee_id"]: r for r in client.get(f"/api/m365/priority/{c1}/plan", headers=h["admin"]).json()["rows"]}
+    assert after[create_id]["action"] == "in_employees" and after[create_id]["approved"]   # still listed on the tab, marked
     kinds = [c[0] for c in fake.calls]
     assert kinds.count("POST") == 1 and kinds.count("PATCH") == 1
     patch = next(c for c in fake.calls if c[0] == "PATCH")

@@ -43,9 +43,15 @@ def pending_new(e: Employee) -> bool:
     return bool((e.m365_pending or {}).get("new"))
 
 
+def approved(e: Employee) -> bool:
+    """Approved on the M365 / AD tab (owner 2026-10-17): on «עובדים», waiting for «עדכון ב-Priority» (nothing sent yet)."""
+    return bool((e.m365_pending or {}).get("approved"))
+
+
 def is_core(e: Employee, uses_priority: bool) -> bool:
-    """Does the row belong on «עובדים»: not imported, or already a Priority contact, or (no Priority) approved."""
-    if (e.source or "") not in IMPORTED or e.priority_linked:
+    """Does the row belong on «עובדים»: not imported, or already a Priority contact, or approved (waiting for «עדכון ב-
+    Priority»), or (no Priority) approved."""
+    if (e.source or "") not in IMPORTED or e.priority_linked or approved(e):
         return True
     return not uses_priority and not pending_new(e)
 

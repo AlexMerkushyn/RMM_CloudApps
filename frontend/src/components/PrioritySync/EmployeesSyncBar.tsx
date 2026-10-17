@@ -18,7 +18,7 @@ import { STATUS } from './psLabels';
 
 const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
 
-export const EmployeesSyncBar: React.FC<{ companyId: string; labels: Record<string, string>; reloadKey: number; onChanged: () => void; pendingCount?: number }> = ({ companyId, labels, reloadKey, onChanged, pendingCount = 0 }) => {
+export const EmployeesSyncBar: React.FC<{ companyId: string; labels: Record<string, string>; reloadKey: number; onChanged: () => void; pendingCount?: number; canApprove?: boolean }> = ({ companyId, labels, reloadKey, onChanged, pendingCount = 0, canApprove = false }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [params] = useSearchParams();
     const [s, setS] = useState<PsCompanyState | null>(null);
@@ -83,7 +83,7 @@ export const EmployeesSyncBar: React.FC<{ companyId: string; labels: Record<stri
                 {last && <Tooltip title={last.error || ''}><Chip size="small" color={STATUS[last.status]?.color} label={`אחרון: ${dt(last.finished_at || last.started_at)} · ${STATUS[last.status]?.label || last.status}`} /></Tooltip>}
                 {s.next_run_at && <Typography variant="caption" color="text.secondary">הבא: {dt(s.next_run_at)}</Typography>}
                 <Box sx={{ flex: 1 }} />
-                {pendingCount > 0 && s.custname && <Button size="small" variant="contained" color="warning" onClick={() => setApprove(true)} data-testid="emp-sync-approve">
+                {pendingCount > 0 && s.custname && canApprove && <Button size="small" variant="contained" color="warning" onClick={() => setApprove(true)} data-testid="emp-sync-approve">
                     {pendingCount} ממתינים לאישור ל-Priority</Button>}
                 {s.pending.length > 0 && <Button size="small" color="warning" onClick={() => setShowDel(v => !v)} data-testid="emp-sync-pending">
                     {s.pending.length} ממתינים למחיקה</Button>}
@@ -100,8 +100,8 @@ export const EmployeesSyncBar: React.FC<{ companyId: string; labels: Record<stri
             </Collapse>
             {approve && (
                 <Dialog open onClose={() => { setApprove(false); onChanged(); }} maxWidth="lg" fullWidth>
-                    <DialogTitle>אישור לשליחה ל-Priority — מה שהגיע מ-Microsoft 365 / Active Directory</DialogTitle>
-                    <DialogContent dividers><PriorityPush companyId={companyId} canWrite={s.can_run} generic /></DialogContent>
+                    <DialogTitle>אישור לעובדים — מה שהגיע מ-Microsoft 365 / Active Directory</DialogTitle>
+                    <DialogContent dividers><PriorityPush companyId={companyId} canWrite={canApprove} generic /></DialogContent>
                     <DialogActions><Button onClick={() => { setApprove(false); onChanged(); load(); }}>סגירה</Button></DialogActions>
                 </Dialog>
             )}

@@ -1,23 +1,24 @@
 /**
- * «שליחה ל-Priority» of one company (backend services/m365/priority_push.py): the comparison of its employees with the
- * contacts of its Priority customer — create / update (old → new per field) / mark inactive — rows ticked by default,
- * a person approves and sends. Contacts only in Priority are listed; the history shows every push (approved and the
- * nightly automatic deactivation).
+ * «אישור לעובדים» of one company (owner 2026-10-17; backend services/priority_sync/approval.py): the people Microsoft 365 /
+ * Active Directory brought. Approving puts them on «עובדים» marked «approved» — NOTHING is written to Priority here; the
+ * sending is «עדכון ב-Priority» on «עובדים» (one or the chosen ones), «ביטול» there sends them back here. The comparison
+ * with the contacts of the company's Priority customer shows what that sending will do. Approved people stay listed here
+ * marked (filter «אושרו»); search by name / e-mail.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import {
-    Alert, Box, Button, Checkbox, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Link, Paper, Table,
-    TableBody, TableCell, TableHead, TableRow, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
+    Alert, Box, Button, Checkbox, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, InputAdornment, Link, Paper, Table,
+    TableBody, TableCell, TableHead, TableRow, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
-import { CloudUpload as SendIcon, ExpandMore as MoreIcon, Refresh as RefreshIcon, WarningAmber as WarnIcon } from '@mui/icons-material';
+import { HowToReg as SendIcon, ExpandMore as MoreIcon, Refresh as RefreshIcon, Search as SearchIcon, WarningAmber as WarnIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { M365Plan, M365PushRun } from '../../types/m365';
 import { apiErrorText } from '../../utils/passwords';
 import { ACTION, MATCH, dt } from './m365Util';
 
-type Show = 'todo' | 'all' | 'create' | 'update' | 'deactivate';
+type Show = 'todo' | 'approved' | 'all' | 'create' | 'update' | 'deactivate';
 const DO = ['create', 'update', 'deactivate', 'add_local'];
 
 /** generic: the approval of what Microsoft 365 or Active Directory brought (routers/priority_sync.py /company/{id}/approval…) */
@@ -35,6 +36,7 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
     const [busy, setBusy] = useState(false);
     const [runs, setRuns] = useState<M365PushRun[]>([]);
     const [onlyOpen, setOnlyOpen] = useState(false);
+    const [q, setQ] = useState('');
     const fetchAll = useCallback(() => Promise.all([
         loadPlan(companyId).then(p => {
             setPlan(p); setError('');
@@ -46,8 +48,15 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
     ]), [companyId, loadPlan, loadRuns]);
     useEffect(() => { fetchAll(); }, [fetchAll]);
     const load = () => { setLoading(true); return fetchAll().finally(() => setLoading(false)); };
-    const actionable = useMemo(() => (plan?.rows || []).filter(r => DO.includes(r.action)), [plan]);
-    const shown = useMemo(() => (plan?.rows || []).filter(r => (show === 'all' ? r.action !== 'none' : show === 'todo' ? actionable.includes(r) : r.action === show)), [plan, show, actionable]);
+    // waiting = not approved yet; approved = on «עובדים» (waiting for «עדכון ב-Priority» there, or already sent)
+    const actionable = useMemo(() => (plan?.rows || []).filter(r => DO.includes(r.action) && !r.approved), [plan]);
+    const approvedN = (plan?.rows || []).filter(r => r.approved).length;
+    const shown = useMemo(() => {
+        const t = q.trim().toLowerCase();
+        return (plan?.rows || []).filter(r => (show === 'all' ? r.action !== 'none' : show === 'todo' ? actionable.includes(r) : show === 'approved' ? !!r.approved
+            : r.action === show && !r.approved))
+            .filter(r => !t || (r.name || '').toLowerCase().includes(t) || (r.email || '').toLowerCase().includes(t));
+    }, [plan, show, actionable, q]);
     const picked = actionable.filter(r => chosen.has(r.employee_id));
     const count = (a: string) => picked.filter(r => r.action === a).length;
     const send = async () => {
@@ -55,9 +64,9 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
         try {
             const r = await doPush(companyId, picked.map(x => x.employee_id));
             const c = r.counts;
-            if (plan?.local) { enqueueSnackbar(`נוספו ל«עובדים»: ${c.add_local || 0}`, { variant: 'success' }); setConfirm(false); await load(); setBusy(false); return; }
-            enqueueSnackbar(`נשלח ל-Priority: ${c.create || 0} חדשים, ${c.update || 0} עודכנו, ${c.deactivate || 0} סומנו כלא פעילים${c.error ? ` · ${c.error} שגיאות` : ''}`,
-                { variant: c.error ? 'warning' : 'success', autoHideDuration: 9000 });
+            enqueueSnackbar(plan?.local ? `נוספו ל«עובדים»: ${c.add_local || 0}`
+                : `אושרו ${c.approved || 0} — הם ב«עובדים». ל-Priority לא נשלח דבר: השליחה ב«עדכון ב-Priority» בדף «עובדים».`,
+                { variant: 'success', autoHideDuration: 9000 });
             setConfirm(false);
             await load();
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'השליחה נכשלה'), { variant: 'error', autoHideDuration: 10000 }); }
@@ -88,13 +97,15 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
                             <Typography variant="subtitle1" fontWeight={700}>לקוח ב-Priority: <bdi>{plan.custname}</bdi> — {plan.customer?.custdes}</Typography>
                             <Typography variant="body2" color="text.secondary">
                                 העובדים ש{source === 'ad' ? 'הגיעו מ-Active Directory' : source === 'm365' ? 'הגיעו מ-Microsoft 365' : 'הגיעו מ-Microsoft 365 / Active Directory'} ממתינים כאן ולא מופיעים ב«עובדים».
-                                אחרי אישור («שליחה») הם נוצרים ב-Priority ומופיעים ב«עובדים» — הרשימה הראשית של החברה. שינויים בעובדים קיימים נשלחים אחרי אישור באותו אופן.
+                                «אישור לעובדים» מוסיף אותם ל«עובדים» — <b>בלי לשלוח ל-Priority</b>. השליחה: «עדכון ב-Priority» בדף «עובדים» (לכל אחד או למסומנים); «ביטול» שם מחזיר אותם לכאן.
+                                העמודה «מה ישתנה ב-Priority» מראה מה תעשה השליחה.
                             </Typography>
                         </>}
                     </Box>
                     <Button startIcon={loading ? <CircularProgress size={14} /> : <RefreshIcon />} onClick={load} disabled={loading}>רענון</Button>
                     {canWrite && <Button variant="contained" color="success" startIcon={<SendIcon />} disabled={!picked.length || busy} onClick={() => setConfirm(true)}
-                        data-testid="m365-push">{plan.local ? `הוספה ל«עובדים» (${picked.length})` : `שליחה ל-Priority (${picked.length})`}</Button>}
+                        data-testid="m365-push">{`אישור לעובדים (${picked.length})`}</Button>}
+                    {approvedN > 0 && <Button component={RouterLink} to={`/portfolio/${companyId}/employees`}>לדף «עובדים»</Button>}
                 </Box>
                 {plan.demo && <Alert severity="info" sx={{ mt: 1.5 }}>טננט הדגמה — אפשר לראות את ההשוואה, אבל נתוני הדגמה לא נשלחים ל-Priority אמיתי.</Alert>}
                 {plan.mock && <Alert severity="info" sx={{ mt: 1.5 }}>Priority במצב MOCK — לא נשלח דבר באמת.</Alert>}
@@ -102,14 +113,19 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
                     {(plan.local ? ['add_local'] as const : ['create', 'update', 'deactivate', 'unchanged'] as const).map(a => (
                         <Chip key={a} label={`${ACTION[a].label}: ${plan.counts[a] || 0}`} color={ACTION[a].color} variant={plan.counts[a] ? 'filled' : 'outlined'} />
                     ))}
+                    <Chip label={`אושרו: ${approvedN}`} color="success" variant="outlined" onClick={() => setShow('approved')} />
                     {plan.only_in_priority.length > 0 && <Chip label={`רק ב-Priority: ${plan.only_in_priority.length}`} variant="outlined" onClick={() => setOnlyOpen(!onlyOpen)} />}
                 </Box>
             </Paper>
 
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1, flexWrap: 'wrap' }}>
+                <TextField size="small" placeholder="חיפוש לפי שם או מייל" value={q} onChange={e => setQ(e.target.value)} sx={{ minWidth: 220 }}
+                    InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }} inputProps={{ 'data-testid': 'approve-search' }} />
                 <ToggleButtonGroup size="small" exclusive value={show} onChange={(_, v) => v && setShow(v)}>
-                    <ToggleButton value="todo">לשליחה ({actionable.length})</ToggleButton><ToggleButton value="create">חדשים</ToggleButton>
-                    <ToggleButton value="update">עדכונים</ToggleButton><ToggleButton value="deactivate">לא פעילים</ToggleButton><ToggleButton value="all">הכול</ToggleButton>
+                    <ToggleButton value="todo">ממתינים לאישור ({actionable.length})</ToggleButton>
+                    <ToggleButton value="approved" data-testid="approve-filter-approved">רק מאושרים ({approvedN})</ToggleButton>
+                    <ToggleButton value="create">חדשים</ToggleButton><ToggleButton value="update">עדכונים</ToggleButton><ToggleButton value="deactivate">לא פעילים</ToggleButton>
+                    <ToggleButton value="all">הכול</ToggleButton>
                 </ToggleButtonGroup>
                 {canWrite && <>
                     <Button size="small" onClick={() => setChosen(new Set(actionable.map(r => r.employee_id)))}>סימון הכול</Button>
@@ -125,7 +141,7 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
                     </TableRow></TableHead>
                     <TableBody>
                         {shown.map(r => {
-                            const can = DO.includes(r.action);
+                            const can = DO.includes(r.action) && !r.approved;
                             return (
                                 <TableRow key={r.employee_id} hover sx={{ opacity: r.action === 'unchanged' ? 0.6 : 1, verticalAlign: 'top' }}>
                                     {canWrite && <TableCell padding="checkbox">{can && <Checkbox size="small" checked={chosen.has(r.employee_id)} inputProps={{ 'aria-label': `שליחת ${r.name}` }}
@@ -136,7 +152,14 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
                                         {r.source === 'm365' && <Chip size="small" label="M365" variant="outlined" sx={{ height: 18, mr: 0.5 }} />}
                                         {r.source === 'ad' && <Chip size="small" label="AD" variant="outlined" sx={{ height: 18, mr: 0.5 }} />}
                                     </TableCell>
-                                    <TableCell><Chip size="small" label={ACTION[r.action].label} color={ACTION[r.action].color} variant={r.action === 'unchanged' ? 'outlined' : 'filled'} /></TableCell>
+                                    <TableCell>
+                                        {r.action === 'in_employees'
+                                            ? <Tooltip title="אושר ונשלח — ב«עובדים» וב-Priority"><Chip size="small" color="success" variant="outlined" label="ב«עובדים» · ב-Priority" /></Tooltip>
+                                            : r.approved
+                                                ? <Tooltip title={`אושר${r.pending?.approved?.by ? ` ע״י ${r.pending.approved.by}` : ''} — מופיע ב«עובדים» וממתין ל«עדכון ב-Priority» שם (ביטול שם מחזיר לכאן)`}>
+                                                    <Chip size="small" color="success" label="אושר — ב«עובדים»" data-testid="approved-chip" /></Tooltip>
+                                                : <Chip size="small" label={ACTION[r.action].label} color={ACTION[r.action].color} variant={r.action === 'unchanged' ? 'outlined' : 'filled'} />}
+                                    </TableCell>
                                     <TableCell>{r.match ? MATCH[r.match] : '—'}{r.key && <Typography variant="caption" color="text.secondary" display="block">{r.key.NAME}</Typography>}</TableCell>
                                     <TableCell>
                                         {r.changes.map(c => (
@@ -149,7 +172,7 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
                                 </TableRow>
                             );
                         })}
-                        {!shown.length && <TableRow><TableCell colSpan={5}><Typography variant="body2" color="text.secondary" sx={{ py: 2, textAlign: 'center' }}>אין שורות — Priority מעודכן 👍</Typography></TableCell></TableRow>}
+                        {!shown.length && <TableRow><TableCell colSpan={5}><Typography variant="body2" color="text.secondary" sx={{ py: 2, textAlign: 'center' }}>{q ? 'לא נמצאו עובדים' : 'אין שורות'}</Typography></TableCell></TableRow>}
                     </TableBody>
                 </Table>
             </Paper>
@@ -172,20 +195,18 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
             )}
 
             <Dialog open={confirm} onClose={() => !busy && setConfirm(false)} maxWidth="xs" fullWidth>
-                <DialogTitle>{plan.local ? 'הוספה ל«עובדים»' : `שליחה ל-Priority — ${plan.custname}`}</DialogTitle>
+                <DialogTitle>אישור לעובדים</DialogTitle>
                 <DialogContent>
                     {plan.local ? <Typography variant="body2">{count('add_local')} עובדים יתווספו ל«עובדים» של החברה.</Typography> : <>
-                        <Typography variant="body2" gutterBottom>יישלחו ל-Priority:</Typography>
-                        <Typography variant="body2">• {count('create')} אנשי קשר חדשים</Typography>
-                        <Typography variant="body2">• {count('update')} עדכונים</Typography>
-                        <Typography variant="body2">• {count('deactivate')} סימונים כלא פעיל</Typography>
-                        <Alert severity="info" sx={{ mt: 1.5 }}>נשלחים רק השדות שבהגדרות. סיסמת האתר, הדגלים והסטטוס ב-Priority לא משתנים, ואיש קשר לא נמחק אף פעם.</Alert>
+                        <Typography variant="body2" gutterBottom>{picked.length} עובדים יתווספו ל«עובדים» של החברה, מסומנים «אושר».</Typography>
+                        <Alert severity="info" sx={{ mt: 1 }}>ל-Priority <b>לא נשלח דבר עכשיו</b>. השליחה — «עדכון ב-Priority» בדף «עובדים» (לכל אחד או למסומנים). שם: {count('create')} ייווצרו,
+                            {' '}{count('update')} יעודכנו, {count('deactivate')} יסומנו כלא פעילים. «ביטול» שם מחזיר את העובד לכאן.</Alert>
                     </>}
                 </DialogContent>
                 <DialogActions>
                     <Button onClick={() => setConfirm(false)} disabled={busy}>ביטול</Button>
                     <Button variant="contained" color="success" onClick={send} disabled={busy} data-testid="m365-push-confirm"
-                        startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <SendIcon />}>{plan.local ? 'הוספה' : 'שליחה'}</Button>
+                        startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <SendIcon />}>אישור</Button>
                 </DialogActions>
             </Dialog>
         </Box>
