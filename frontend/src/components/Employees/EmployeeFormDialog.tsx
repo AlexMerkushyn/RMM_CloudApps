@@ -118,7 +118,7 @@ export const EmployeeFormDialog: React.FC<Props> = ({ open, companyId, settings,
                 </Box>
                 <Divider sx={{ my: 2 }} />
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
-                    <FormControlLabel label="העובד עזב / סיים לעבוד" control={<Switch color="error" checked={left}
+                    <FormControlLabel label="לא פעיל (סיים לעבוד)" control={<Switch color="error" checked={left}
                         onChange={e => { setLeft(e.target.checked); if (e.target.checked && !leftDate) setLeftDate(new Date()); }} />} />
                     {left && <DatePicker label="תאריך עזיבה" value={leftDate} onChange={setLeftDate} format="dd/MM/yyyy" slotProps={{ textField: { size: 'small' } }} />}
                 </Box>

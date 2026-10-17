@@ -297,7 +297,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Привязка компании к клиенту Priority** (с 2026-10-17, право `priority_sync.relink`, по умолчанию только Creator):
   - отменить или сменить уже заполненный «מספר לקוח ב-Priority» можно только с этим правом — и на «דף הבית» (`PUT /portfolio-home/{id}`, 403), и в мастере (`POST /priority-sync/customers/relink`: отмена / перенос клиента на другую компанию);
   - один клиент — одна компания (409);
-  - сотрудники компании, сменившей клиента, теряют связь с контактами (`customers.forget_employee_links` — чтобы следующая синхронизация не отметила их «עזב»).
+  - сотрудники компании, сменившей клиента, теряют связь с контактами (`customers.forget_employee_links` — чтобы следующая синхронизация не отметила их «לא פעיל»).
 - **Priority — основная база отображения** (с 2026-10-13, решение владельца «значения Priority + отметка», `services/employee_proposals.py`):
   - у связанного с Priority сотрудника поля = значения Priority. Изменения из M365 (`employees_sync`), AD (`ad_sync/push`), импорта Excel (режим update), ручной правки (`PUT /employees/{id}`) не пишутся в поле. Они уходят в `employees.proposed` = {колонка: {new, src, at, dismissed?}} (`prop.before` / `prop.divert`), только для полей, связанных с колонкой Priority, которую портал пишет (`pushes`);
   - отправка — только человеком: `POST …/employees/proposals/push` {ids} → `approval.execute` (прогон движка с `approve`, `engine.run` берёт предложения как значения портала, при успехе пишет их в поля и снимает); `…/proposals/discard` помечает `dismissed` (то же значение из того же источника больше не поднимается);
@@ -984,7 +984,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
     - аудит опций тенанта.
 
 ### 5.19 Синхронизация «עובדים» ↔ контакты в Priority: `services/priority_sync/`, `routers/priority_sync.py`, `tasks/priority_sync_tasks.py` (с 2026-10-08, `docs/PRIORITY_SYNC.md`)
-- **Что синхронизируется.** Сотрудники компании ↔ `CUSTOMERS('<custname>')/CUSTPERSONNEL_SUBFORM` клиента из «דף הבית». Все 47 колонок контакта — поля «עובדים» (`priority` у поля). Пароль портала `EPIL_SITEPASS` — не колонка, у него свой путь (ниже, «סיסמה לאתר»). Статус «עזב» ↔ `INACTIVE`.
+- **Что синхронизируется.** Сотрудники компании ↔ `CUSTOMERS('<custname>')/CUSTPERSONNEL_SUBFORM` клиента из «דף הבית». Все 47 колонок контакта — поля «עובדים» (`priority` у поля). Пароль портала `EPIL_SITEPASS` — не колонка, у него свой путь (ниже, «סיסמה לאתר»). Статус «לא פעיל» ↔ `INACTIVE`.
 - **«סיסמה לאתר» и сайт клиентов** (с 2026-10-13, владелец; `services/site_password.py`, `routers/employee_site.py`, миграция `y7a9c1e3g5i7`):
   - пароль `EPIL_SITEPASS` читается вместе с контактами (`columns.select_list`) и хранится у сотрудника зашифрованным (Fernet, `employees.site_password_enc`, `site_password_at`, `site_password_dirty`). Это не колонка: его нет в полях, строках плана, снимке `_sync`, журналах и экспорте;
   - из Priority пароль приходит, пока в портале нет неотправленного нового;

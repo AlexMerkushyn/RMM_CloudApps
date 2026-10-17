@@ -7,7 +7,7 @@ One sync run of a company: its employees ↔ the contacts of its Priority custom
 2. Matching an employee to a contact: the stored key (NAME, FIRM), then the e-mail, a phone, the exact name.
 3. Every column of a pair is compared with the value both sides had after the last run (employee.priority_fields["_sync"]):
    only the portal changed → pushed, only Priority changed → pulled, both → the `conflict` setting; the column's direction
-   (both / from_priority / to_priority / off) and the sync's direction limit it. The status: «עזב» ↔ INACTIVE='Y'.
+   (both / from_priority / to_priority / off) and the sync's direction limit it. The status: «לא פעיל» ↔ INACTIVE='Y'.
 4. An employee without a contact → a new contact (create_in_priority) — only by «עדכון ב-Priority» on «עובדים» (approve; 2026-10-17); a contact without an employee → a new employee
    (create_on_portal; inactive contacts only with import_inactive); a linked contact gone from Priority → `priority_missing`.
 Employees waiting for deletion are left out (services/priority_sync/deletions.py). A dry run (check) changes nothing.
@@ -265,7 +265,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                     row["action"] = "missing"
                     counts["missing"] += 1
                     if opts["priority_missing"] == "terminate" and e.terminated_date is None:
-                        row["warnings"].append("איש הקשר נמחק ב-Priority — העובד סומן כעזב")
+                        row["warnings"].append("איש הקשר נמחק ב-Priority — העובד סומן כלא פעיל")
                         if not dry_run:
                             e.terminated_date = now
                     elif opts["priority_missing"] == "unlink":
@@ -483,7 +483,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                     continue
                 row = {"employee_id": None, "name": (c.get("NAME") or "").strip(), "match": "", "action": "create_portal",
                        "push": {}, "pull": {col: ["", to_portal(col, c.get(col))] for col in cols if pulls(opts, col) and canon(col, c.get(col))},
-                       "warnings": ["לא פעיל ב-Priority — נוסף כעזב"] if inactive else []}
+                       "warnings": ["לא פעיל ב-Priority — נוסף כלא פעיל"] if inactive else []}
                 counts["created_portal"] += 1
                 if not dry_run:
                     e = Employee(company_id=company.id, full_name=row["name"], extra_data={}, source="priority")

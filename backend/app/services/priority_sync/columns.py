@@ -8,7 +8,7 @@ field it maps to (others become own fields with `priority` = the column).
 The customer-site password EPIL_SITEPASS («סיסמה לאתר») is NOT a column: since 2026-10-13 (owner) it is read with the
 contacts and kept on the employee encrypted (services/site_password.py), shown only with portfolio.employee_passwords and
 written to Priority only by a person (the «סנכרון עם Priority» button) or for a new / approved contact without one —
-never in plan rows, snapshots, logs or exports. INACTIVE is the employee's status («עזב» ↔ INACTIVE='Y').
+never in plan rows, snapshots, logs or exports. INACTIVE is the employee's status («לא פעיל» ↔ INACTIVE='Y').
 FIRM and PHONE are the contact's identity (read only).
 """
 

@@ -210,7 +210,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
         if (!company || !selectedIds.length) return;
         try {
             const r = await api.bulkEmployeeStatus(company.id, selectedIds, left ? new Date().toISOString() : null);
-            enqueueSnackbar(left ? `${r.updated} עובדים סומנו כעזבו` : `${r.updated} עובדים חזרו לפעילים`, { variant: 'success' });
+            enqueueSnackbar(left ? `${r.updated} עובדים סומנו כלא פעילים` : `${r.updated} עובדים חזרו לפעילים`, { variant: 'success' });
             setSelection(EMPTY_SELECTION);
             load();
         } catch {
@@ -295,7 +295,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center', flexWrap: 'wrap' }}>
                         <Chip size="small" variant="outlined" color={src.color} label={src.label} />
                         {approvedWaiting(e) ? <Tooltip title={`אושר${e.m365_pending?.approved?.by ? ` ע״י ${e.m365_pending.approved.by}` : ''} בלשונית ${src.label} — ל-Priority עוד לא נשלח. «עדכון ב-Priority» שולח, «ביטול» מחזיר ללשונית.`}>
-                                <Chip size="small" color="info" label={e.m365_pending?.new ? 'אושר — עוד לא ב-Priority' : e.m365_pending?.status ? 'אושר: סימון כעזב' : 'אושר — ממתין לשליחה'} sx={{ height: 20 }} data-testid="emp-approved" /></Tooltip>
+                                <Chip size="small" color="info" label={e.m365_pending?.new ? 'אושר — עוד לא ב-Priority' : e.m365_pending?.status ? 'אושר: סימון כלא פעיל' : 'אושר — ממתין לשליחה'} sx={{ height: 20 }} data-testid="emp-approved" /></Tooltip>
                             : e.m365_pending && <Tooltip title={e.m365_pending.new ? `הגיע מ-${src.label} — ממתין לאישור בלשונית ${src.label}` : `שינויים מ-${src.label} ממתינים לאישור`}>
                                 <Chip size="small" color="warning" label="ממתין לאישור" sx={{ height: 20 }} /></Tooltip>}
                         {waiting?.uses_priority && newForPriority(e) && <Tooltip title="אין לו עדיין איש קשר ב-Priority — «עדכון ב-Priority» ייצור אותו">
@@ -321,7 +321,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                 const due = (p.row as Employee).delete_due_at;
                 if (due) return <Tooltip title="נמחק — ממתין לתקופת ההמתנה (אפשר לבטל)"><Chip size="small" color="warning" label={`יימחק ${new Date(due).toLocaleDateString('he-IL')}`} /></Tooltip>;
                 return d
-                    ? <Chip size="small" color="error" variant="outlined" label={`עזב ${new Date(d).toLocaleDateString('he-IL')}`} />
+                    ? <Chip size="small" color="error" variant="outlined" label={`לא פעיל מ-${new Date(d).toLocaleDateString('he-IL')}`} />
                     : <Chip size="small" color="success" variant="outlined" label="פעיל" />;
             },
         },
@@ -405,12 +405,12 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     <ToggleButtonGroup size="small" exclusive value={status} onChange={(_, v) => v && setStatus(v)} aria-label="סינון לפי סטטוס">
                         <ToggleButton value="all">הכל ({counts.all})</ToggleButton>
                         <ToggleButton value="active">פעילים ({counts.active})</ToggleButton>
-                        <ToggleButton value="left">עזבו ({counts.left})</ToggleButton>
+                        <ToggleButton value="left">לא פעילים ({counts.left})</ToggleButton>
                     </ToggleButtonGroup>
                     {canEdit && selectedIds.length > 0 && (
                         <Paper variant="outlined" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1, py: 0.25, borderRadius: 2 }}>
                             <Typography variant="body2" fontWeight={600} sx={{ mx: 1 }}>נבחרו {selectedIds.length}</Typography>
-                            <Button size="small" startIcon={<LeftIcon />} onClick={() => bulkStatus(true)}>סימון כעזבו</Button>
+                            <Button size="small" startIcon={<LeftIcon />} onClick={() => bulkStatus(true)}>סימון כלא פעילים</Button>
                             <Button size="small" startIcon={<ActiveIcon />} onClick={() => bulkStatus(false)}>החזרה לפעילים</Button>
                             {syncModuleOn && canApprove && (() => {
                                 const ids = employees.filter(e => selectedIds.includes(e.id) && waits(e)).map(e => e.id);

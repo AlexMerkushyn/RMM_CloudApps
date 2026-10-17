@@ -12,7 +12,7 @@ const Changes: React.FC<{ r: PsRunRow; labels: Record<string, string> }> = ({ r,
         <div key={`p${col}`}><b>→ Priority</b> {labels[col] || col}: <bdi>{show(o)}</bdi> ← <bdi>{show(n)}</bdi></div>));
     Object.entries(r.pull || {}).forEach(([col, [o, n]]) => items.push(
         <div key={`l${col}`}><b>← פורטל</b> {labels[col] || col}: <bdi>{show(o)}</bdi> ← <bdi>{show(n)}</bdi></div>));
-    if (r.status) items.push(<div key="st"><b>סטטוס</b>: {r.status === 'left' ? 'עזב (לא פעיל ב-Priority)' : 'חזר לפעיל'}</div>);
+    if (r.status) items.push(<div key="st"><b>סטטוס</b>: {r.status === 'left' ? 'לא פעיל (גם ב-Priority)' : 'חזר לפעיל'}</div>);
     return <Box sx={{ fontSize: 12, lineHeight: 1.6 }}>{items.length ? items : '—'}</Box>;
 };
 

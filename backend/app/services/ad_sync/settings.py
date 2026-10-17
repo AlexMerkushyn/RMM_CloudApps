@@ -12,7 +12,7 @@ DEFAULTS = {
     "exclude": DEFAULT_EXCLUDE,   # sAMAccountName patterns that are never employees
     "primary": "auto",            # auto | ad | m365 — with Microsoft 365 too: who owns the values (auto = M365 when connected)
     "create_when_secondary": False,   # AD is not the owner: still add users that M365 does not have
-    "auto_deactivate": True,      # a user disabled / removed in AD → «עזב» goes to Priority without an approval
+    "auto_deactivate": True,      # a user disabled / removed in AD → «לא פעיל» goes to Priority without an approval
     "pin_domain": True,           # the token works only from the domain of its first push
     "fill_home": True,            # fill «דף הבית» (domain, DCs, servers, network, public IP…) from the pushes (home_autofill.py)
 }

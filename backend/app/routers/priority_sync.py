@@ -489,7 +489,7 @@ class RelinkIn(BaseModel):
 async def relink(body: RelinkIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(relink_perm)):
     """Cancel a company's link (clears «מספר לקוח ב-Priority») or link it to another customer — a customer linked to another
     company is moved from it. The employees of a company that changes customer lose their contact links (matched again by
-    the next sync — never marked «עזב»). Nothing is written to Priority."""
+    the next sync — never marked «לא פעיל»). Nothing is written to Priority."""
     from sqlalchemy.orm.attributes import flag_modified
     from app.services.priority_sync import customers as cust
     company = await _company(db, body.company_id)

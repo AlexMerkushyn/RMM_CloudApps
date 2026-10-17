@@ -112,15 +112,15 @@ const SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
                     <Toggle disabled={d} label="עובד בלי איש קשר → איש קשר חדש ב-Priority (רק בלחיצה על «עדכון ב-Priority» בדף «עובדים»)" checked={o.create_in_priority} onChange={v => set({ create_in_priority: v })} />
                     <Toggle disabled={d} label="איש קשר בלי עובד → עובד חדש בפורטל" checked={o.create_on_portal} onChange={v => set({ create_on_portal: v })} />
-                    <Toggle disabled={d} label="לייבא גם אנשי קשר לא פעילים (כעזבו)" checked={o.import_inactive} onChange={v => set({ import_inactive: v })} />
-                    <Toggle disabled={d} label="סטטוס: «עזב» בפורטל ↔ «לא פעיל» ב-Priority" hint="בשני הכיוונים — חזרה לפעיל מחזירה גם שם" checked={o.status_sync} onChange={v => set({ status_sync: v })} />
+                    <Toggle disabled={d} label="לייבא גם אנשי קשר לא פעילים (כלא פעילים)" checked={o.import_inactive} onChange={v => set({ import_inactive: v })} />
+                    <Toggle disabled={d} label="סטטוס: «לא פעיל» בפורטל ↔ «לא פעיל» ב-Priority" hint="בשני הכיוונים — חזרה לפעיל מחזירה גם שם" checked={o.status_sync} onChange={v => set({ status_sync: v })} />
                 </Box>
                 <TextField disabled={d} size="small" type="number" label="עותק הלקוחות מ-Priority — לרענן כשהוא ישן מ" value={o.customers.cache_hours} sx={{ maxWidth: 320 }}
                     onChange={e => set({ customers: { ...o.customers, cache_hours: Number(e.target.value) } })} InputProps={{ endAdornment: <InputAdornment position="end">שעות</InputAdornment> }}
                     helperText="הבוחר, ההתאמה והייבוא קוראים את העותק — בלי קריאות ל-Priority" />
                 <TextField disabled={d} select size="small" label="איש קשר מקושר שנמחק ב-Priority" value={o.priority_missing} sx={{ maxWidth: 420 }}
                     onChange={e => set({ priority_missing: e.target.value as PsOptions['priority_missing'] })}>
-                    <MenuItem value="terminate">לסמן את העובד כעזב</MenuItem><MenuItem value="unlink">רק לבטל את הקישור</MenuItem><MenuItem value="ignore">לא לעשות דבר</MenuItem>
+                    <MenuItem value="terminate">לסמן את העובד כלא פעיל</MenuItem><MenuItem value="unlink">רק לבטל את הקישור</MenuItem><MenuItem value="ignore">לא לעשות דבר</MenuItem>
                 </TextField>
             </Paper>
 

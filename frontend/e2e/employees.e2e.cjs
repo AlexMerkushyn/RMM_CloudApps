@@ -121,9 +121,9 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('search in all fields', (await page.locator('.MuiDataGrid-row').count()) === 1);
         await page.getByLabel('חיפוש עובדים').fill('');
         await page.locator('.MuiDataGrid-row').filter({ hasText: 'יואב' }).locator('input[type=checkbox]').check();
-        await page.getByRole('button', { name: 'סימון כעזבו' }).click();
+        await page.getByRole('button', { name: 'סימון כלא פעילים' }).click();
         await page.waitForTimeout(800);
-        await page.getByRole('button', { name: /^עזבו \(1\)/ }).click();
+        await page.getByRole('button', { name: /^לא פעילים \(1\)/ }).click();
         check('bulk "left" and the status filter', (await page.locator('.MuiDataGrid-row').count()) === 1 && await page.locator('.MuiDataGrid-row').first().innerText().then(t => t.includes('יואב')));
         await page.getByRole('button', { name: /^הכל/ }).click();
         await shot('04-table');

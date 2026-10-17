@@ -145,7 +145,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                     {canWrite && s.pinned_domain && <Button size="small" sx={{ mr: 1 }} onClick={async () => setS(await api.adUnpin(companyId))}>שחרור הדומיין המוצמד</Button>}</Alert>}
                 {c && <Typography variant="body2" sx={{ mt: 1.5 }}>
                     בדחיפה האחרונה: {c.users} משתמשים{c.removed ? ` · ${c.removed} הוסרו` : ''}{c.invalid ? ` · ${c.invalid} לא תקינים` : ''} ·
-                    עובדים: {String(c.employees?.created ?? 0)} חדשים, {String(c.employees?.updated ?? 0)} עודכנו, {String(c.employees?.terminated ?? 0)} עזבו
+                    עובדים: {String(c.employees?.created ?? 0)} חדשים, {String(c.employees?.updated ?? 0)} עודכנו, {String(c.employees?.terminated ?? 0)} לא פעילים
                     {c.employees?.secondary ? ` · ${c.employees.secondary} של Microsoft 365 (רק השלמת שדות ריקים)` : ''}
                 </Typography>}
                 {(s.employees_from_ad > 0 || s.pending_priority > 0) && <Typography variant="body2" sx={{ mt: 0.5 }}>
@@ -241,7 +241,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                             <Button variant="contained" onClick={save} disabled={busy} data-testid="ad-save">שמירה</Button>
                             <Button startIcon={<RefreshIcon />} disabled={busy} onClick={async () => {
                                 setBusy(true);
-                                try { const r = await api.adReapply(companyId); enqueueSnackbar(`עובדים: ${r.created} חדשים, ${r.updated} עודכנו, ${r.terminated} עזבו`, { variant: 'success' }); load(); }
+                                try { const r = await api.adReapply(companyId); enqueueSnackbar(`עובדים: ${r.created} חדשים, ${r.updated} עודכנו, ${r.terminated} לא פעילים`, { variant: 'success' }); load(); }
                                 catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); }
                                 setBusy(false);
                             }}>להחיל שוב על העובדים (בלי דחיפה)</Button>
@@ -255,7 +255,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                             פעיל / מושבת, שינוי אחרון וכניסה אחרונה, objectGUID (מזהה קבוע). לא נאספות סיסמאות, קבוצות או הרשאות.<br />
                             <b>סביבה (בדחיפה הראשונה ואחר כך רק כשמשהו השתנה):</b> שם הדומיין, NetBIOS, Forest ורמת תפקוד, בקרי תחום, אתרים ותתי-רשתות, רשימת השרתים, מספר תחנות לפי מערכת הפעלה,
                             שרתי DHCP ו-Exchange הרשומים ב-AD, מדיניות סיסמאות, וכתובת IP / Gateway / DNS של השרת שמריץ את הסקריפט. כתובת ה-IP החיצונית — מהחיבור עצמו. כל זה ממלא את «דף הבית».<br />
-                            <b>תמונת מצב מלאה:</b> כל דחיפה כוללת את כל המשתמשים — מי שנעלם או הושבת מסומן «עזב».<br />
+                            <b>תמונת מצב מלאה:</b> כל דחיפה כוללת את כל המשתמשים — מי שנעלם או הושבת מסומן «לא פעיל».<br />
                             <b>שדות:</b> אותם שדות של «עובדים» שמקושרים לעמודות של איש הקשר ב-Priority (כמו Microsoft 365): שם → NAME, אימייל → EMAIL, נייד → CELLPHONE, טלפון → PHONENUM,
                             תפקיד → POSITIONDES, שם פרטי / משפחה → FIRSTNAME / LASTNAME, מחלקה → DEPARTMENT, מנהל → MANAGERNAME.<br />
                             <b>Priority:</b> רק אחרי אישור («עובדים» ← «ממתינים לאישור»), דרך הסנכרון היחיד עם Priority.<br />

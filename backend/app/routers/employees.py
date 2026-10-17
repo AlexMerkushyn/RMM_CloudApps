@@ -657,7 +657,7 @@ async def export_employees(company_id: UUID, format: str = "excel", columns: Opt
     headers = [f["label"] for f in cols] + ["סטטוס", "תאריך פיטורין"]
     rows, terminated = [], set()
     for i, e in enumerate(employees, start=2):
-        rows.append([_cell(f, e) for f in cols] + [("עזב" if e.terminated_date else "פעיל"),
+        rows.append([_cell(f, e) for f in cols] + [("לא פעיל" if e.terminated_date else "פעיל"),
                                                     (e.terminated_date.strftime("%d/%m/%Y") if e.terminated_date else "")])
         if e.terminated_date:
             terminated.add(i)

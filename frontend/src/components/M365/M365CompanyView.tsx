@@ -208,7 +208,7 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
                                         <TableCell>{dt(r.started_at)}<Typography variant="caption" color="text.secondary" display="block">{r.trigger === 'schedule' ? 'אוטומטי' : 'ידני'}</Typography></TableCell>
                                         <TableCell><Chip size="small" label={r.status === 'ok' ? 'הצליח' : r.status === 'partial' ? 'חלקי' : r.status === 'running' ? 'רץ' : 'נכשל'}
                                             color={r.status === 'ok' ? 'success' : r.status === 'partial' ? 'warning' : r.status === 'running' ? 'info' : 'error'} variant="outlined" /></TableCell>
-                                        <TableCell>{r.error || `${r.counts.users ?? 0} משתמשים · עובדים: ${emp.created || 0} חדשים, ${emp.updated || 0} עודכנו, ${emp.terminated || 0} עזבו`}</TableCell>
+                                        <TableCell>{r.error || `${r.counts.users ?? 0} משתמשים · עובדים: ${emp.created || 0} חדשים, ${emp.updated || 0} עודכנו, ${emp.terminated || 0} לא פעילים`}</TableCell>
                                     </TableRow>
                                 );
                             })}</TableBody>

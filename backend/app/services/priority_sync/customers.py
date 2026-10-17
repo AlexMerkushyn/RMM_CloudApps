@@ -214,7 +214,7 @@ async def company_of(db: AsyncSession, custname: str, exclude=None) -> Optional[
 
 async def forget_employee_links(db: AsyncSession, company_id) -> int:
     """The company left its Priority customer: its employees are not contacts of it any more — their links and sync
-    snapshots go (else the next sync would mark them all «עזב» as missing). They are matched again by the next sync."""
+    snapshots go (else the next sync would mark them all «לא פעיל» as missing). They are matched again by the next sync."""
     from app.models.employee import Employee
     n = 0
     for e in (await db.execute(select(Employee).where(Employee.company_id == company_id, Employee.priority_key.isnot(None)))).scalars().all():

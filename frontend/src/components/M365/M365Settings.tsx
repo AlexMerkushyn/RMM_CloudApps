@@ -113,7 +113,7 @@ export const M365SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                     <FormControlLabel control={<Switch checked={opts.import_unlicensed} disabled={!canWrite} onChange={e => setOpts({ ...opts, import_unlicensed: e.target.checked })} />}
                         label="לייבא ל«עובדים» גם משתמשים ללא רישיון" />
                     <FormControlLabel control={<Switch checked={opts.auto_deactivate} disabled={!canWrite} onChange={e => setOpts({ ...opts, auto_deactivate: e.target.checked })} />}
-                        label="עובד שעזב Microsoft 365 — לסמן כלא פעיל ב-Priority אוטומטית" />
+                        label="עובד שהושבת או הוסר ב-Microsoft 365 — לסמן כלא פעיל ב-Priority אוטומטית" />
                     <FormControlLabel control={<Switch checked={opts.fill_home !== false} disabled={!canWrite} onChange={e => setOpts({ ...opts, fill_home: e.target.checked })} />}
                         label="למלא את «דף הבית» של החברה (דומיינים, כתובת, טלפון, רישיונות) — ערכים שהוזנו ידנית לא משתנים" />
                 </Box>
