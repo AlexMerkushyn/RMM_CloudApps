@@ -24,17 +24,17 @@ from app.db.session import AsyncSessionLocal
 from app.models.screenconnect import ScGroupLink, ScMachine
 from app.services.screenconnect import sync
 S = json.load(open('tests/fixtures/screenconnect_samples.json'))['sessions_from_GetSessionsByFilter']
-def one(n, base, group, site=''):
+def one(n, base, group, site='', tag=''):
     s = copy.deepcopy(base); s['SessionID'] = f'5c7e5700-0000-4000-8000-e2e00000000{n}'; s['Name'] = f'E2E display {n}'
-    s['GuestInfo']['MachineName'] = f'SCE2E-PC-{n}'; s['CustomPropertyValues'] = [group, site] + [''] * 6
-    s['CustomProperties']['CustomProperty1'], s['CustomProperties']['CustomProperty2'] = group, site
+    s['GuestInfo']['MachineName'] = f'SCE2E-PC-{n}'; s['CustomPropertyValues'] = [group, site] + [''] * 5 + [tag]
+    s['CustomProperties']['CustomProperty1'], s['CustomProperties']['CustomProperty2'], s['CustomProperties']['CustomProperty8'] = group, site, tag
     return s
 async def main(cmd):
     async with AsyncSessionLocal() as db:
         await db.execute(delete(ScMachine).where(ScMachine.session_id.like('5c7e5700-0000-4000-8000-e2e%')))
         await db.execute(delete(ScGroupLink).where(ScGroupLink.group_key.like('sce2e%')))
         if cmd == 'seed':
-            await sync._upsert(db, [one(1, S[0], 'SCE2E Alpha', 'SCE2E North'), one(2, S[1], 'sce2e_alpha'), one(3, S[2], 'SCE2E-Beta')], datetime.now(timezone.utc))
+            await sync._upsert(db, [one(1, S[0], 'SCE2E Alpha', 'SCE2E North'), one(2, S[1], 'sce2e_alpha'), one(3, S[2], 'SCE2E-Beta'), one(4, S[1], 'SCE2E Alpha', tag='SCE2E Lab')], datetime.now(timezone.utc))
         await db.commit()
 asyncio.run(main(sys.argv[1]))
 `;
@@ -97,26 +97,37 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
         check('linked by a person', true);
         await shot('groups');
 
-        // «תיק לקוח» → «מחשבים»
+        // «תיק לקוח» → «מחשבים»: read-only, sections by Site / Tag, «ללא אתר» first, one tool line
         await page.goto(`${BASE}/portfolio/${companyId}/computers`);
         await page.getByTestId('sc-company').waitFor({ timeout: 20000 });
+        await page.getByTestId('sc-sections').waitFor({ timeout: 10000 });
+        check('the company\'s group on the title line, no linking here', await page.getByTestId('sc-company-group').count() === 1
+            && await page.getByTestId('sc-company-link').count() === 0 && await page.getByTestId('sc-company-sites').count() === 0);
+        const sections = page.getByTestId('sc-section');
+        const titles = await sections.locator('.MuiAccordionSummary-content').allInnerTexts();
+        check('sections: «ללא אתר» first, then Site and Tag', titles.length === 3 && titles[0].includes('ללא אתר')
+            && titles.some(x => x.includes('SCE2E North') && x.includes('Site')) && titles.some(x => x.includes('SCE2E Lab') && x.includes('Tag')), titles.join(' | '));
+        check('folded until clicked', await page.getByText('SCE2E-PC-2').count() === 0);
+        await sections.first().locator('.MuiAccordionSummary-root').click();
+        await page.getByText('SCE2E-PC-2').first().waitFor({ timeout: 10000 });
+        check('a click opens the section\'s computers', await page.getByText('SCE2E-PC-1').count() === 0);
+        const heads = await sections.first().locator('.MuiDataGrid-columnHeaderTitle').allInnerTexts();
+        check('default columns in the owner\'s order', heads.slice(0, 3).join('|') === 'שם ב-ScreenConnect|שם מחשב|מצב' && !heads.includes('מספר סידורי'), heads.join('|'));
+        await page.getByTestId('sc-columns').click();
+        await page.getByRole('menuitem', { name: 'מספר סידורי' }).click();
+        await page.keyboard.press('Escape');
+        check('«עמודות» switches a column on', (await sections.first().locator('.MuiDataGrid-columnHeaderTitle').allInnerTexts()).includes('מספר סידורי'));
+        await page.getByTestId('sc-columns').click();
+        await page.getByRole('menuitem', { name: 'ברירת מחדל' }).click();
+        await page.keyboard.press('Escape');
+        const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), page.getByTestId('sc-export').click()]);
+        check('export to CSV', /\.csv$/.test(dl.suggestedFilename()), dl.suggestedFilename());
+        check('no second search of the grid', await page.locator('.MuiDataGrid-toolbarQuickFilter, [aria-label="Search"]').count() === 0);
+        await page.getByTestId('sc-search').fill('SCE2E-PC-1');
         await page.getByText('SCE2E-PC-1').first().waitFor({ timeout: 10000 });
-        check('the company tab shows its group\'s computers only', await page.getByText('SCE2E-PC-2').count() >= 1 && await page.getByText('SCE2E-PC-3').count() === 0);
-        const siteChip = page.getByTestId('sc-site-chip').filter({ hasText: 'SCE2E North' });
-        check('subgroups by Site', await siteChip.count() === 1 && await page.getByTestId('sc-site-chip').filter({ hasText: 'בלי אתר' }).count() === 1);
-        await siteChip.click();
-        await page.getByText('SCE2E-PC-2').first().waitFor({ state: 'detached', timeout: 10000 });
-        check('a Site chip shows only its computers', await page.getByText('SCE2E-PC-1').count() >= 1);
-        await page.getByTestId('sc-company-sites').getByText(/^הכול/).click();
-        await page.getByTestId('sc-company-link').click();
-        await page.getByRole('option', { name: /SCE2E-Beta/ }).click();
-        await page.getByText('SCE2E-PC-3').first().waitFor({ timeout: 10000 });
-        check('a second group linked from the company page', true);
+        check('a search opens the sections it finds', await sections.count() === 1);
+        await page.getByTestId('sc-search').fill('');
         await shot('company');
-        const chip = page.locator('.MuiChip-root', { hasText: 'SCE2E-Beta' });
-        await chip.locator('.MuiChip-deleteIcon').click();
-        await page.getByText('SCE2E-PC-3').first().waitFor({ state: 'detached', timeout: 10000 });
-        check('unlinking removes its computers from the tab', true);
 
         // the module's settings in the hub
         await page.goto(`${BASE}/admin/modules/screenconnect`);

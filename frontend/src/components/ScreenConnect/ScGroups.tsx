@@ -63,8 +63,10 @@ export const ScGroups: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                                 <TableCell>
                                     <b dir="ltr">{g.group_key ? g.label : 'ללא קבוצה'}</b>
                                     {g.spellings.length > 1 && <Typography variant="caption" color="text.secondary" display="block" dir="ltr" sx={{ textAlign: 'start' }}>{g.spellings.join(' · ')}</Typography>}
-                                    {g.sites.length > 0 && <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 0.5 }} data-testid="sc-group-sites">
-                                        {g.sites.map(([s, n]) => <Chip key={s} size="small" variant="outlined" sx={{ height: 20 }} label={<bdi dir="auto">{`${s} · ${n}`}</bdi>} />)}
+                                    {(g.sites.length > 0 || (g.tags || []).length > 0) && <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 0.5 }} data-testid="sc-group-sites">
+                                        {g.sites.map(([s, n]) => <Chip key={`s${s}`} size="small" variant="outlined" sx={{ height: 20 }} label={<bdi dir="auto">{`${s} · ${n}`}</bdi>} />)}
+                                        {(g.tags || []).map(([s, n]) => <Chip key={`t${s}`} size="small" variant="outlined" color="secondary" sx={{ height: 20 }}
+                                            label={<bdi dir="auto">{`Tag: ${s} · ${n}`}</bdi>} />)}
                                         {g.no_site > 0 && <Chip size="small" sx={{ height: 20 }} label={`בלי אתר · ${g.no_site}`} />}
                                     </Box>}
                                 </TableCell>

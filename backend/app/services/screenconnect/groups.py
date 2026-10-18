@@ -3,6 +3,8 @@ ScreenConnect groups (CustomProperty1, normalized by parse.group_key) and their 
 company only by a person's choice (sc_group_links) — like an Acronis customer or an M365 tenant; the portal only
 suggests: the same name / slug as a company, or a longer name of a group already linked («acme laptops» →
 the company of «acme»). The session name (Name) is not used: it matches the customer in 7 % of computers.
+Inside a group computers are split by Site (CustomProperty2) and / or Tag (CustomProperty8) — both are listed.
+Groups are linked only on the module page («קבוצות וחברות», screenconnect.settings) — owner 2026-10-18.
 """
 import re
 from collections import Counter, defaultdict
@@ -15,9 +17,18 @@ from app.models.company import Company
 from app.models.screenconnect import ScGroupLink, ScMachine
 
 
+def _prop(props, i: int) -> str:
+    return re.sub(r"\s+", " ", props[i] if props and len(props) > i and props[i] else "").strip()
+
+
 def site_of(props) -> str:
-    """The subgroup of a computer inside its group: CustomProperty2, «Site:» in our ScreenConnect (labels in Script.ashx)."""
-    return re.sub(r"\s+", " ", (props or ["", ""])[1] if len(props or []) > 1 else "").strip()
+    """CustomProperty2 — «Site:» in our ScreenConnect (labels in its Script.ashx)."""
+    return _prop(props, 1)
+
+
+def tag_of(props) -> str:
+    """CustomProperty8 — the owner's «Tag» (some customers, e.g. one with 77 of 87 computers, are split by it, not by Site)."""
+    return _prop(props, 7)
 
 
 def _flat(s: Optional[str]) -> str:
@@ -30,12 +41,15 @@ async def summary(db: AsyncSession) -> list[dict]:
                              .where(ScMachine.removed_at.is_(None)))).all()
     spell: dict[str, Counter] = defaultdict(Counter)
     sites: dict[str, Counter] = defaultdict(Counter)
-    total, online = Counter(), Counter()
+    tags: dict[str, Counter] = defaultdict(Counter)
+    total, online, nosub = Counter(), Counter(), Counter()
     for key, raw, status, props in rows:
         spell[key][raw or ""] += 1
         total[key] += 1
         online[key] += status == "online"
         sites[key][site_of(props)] += 1
+        tags[key][tag_of(props)] += 1
+        nosub[key] += not site_of(props) and not tag_of(props)
     links = {l.group_key: l for l in (await db.execute(select(ScGroupLink))).scalars()}
     companies = (await db.execute(select(Company.id, Company.name, Company.slug))).all()
     names = {c.id: c.name for c in companies}
@@ -48,7 +62,8 @@ async def summary(db: AsyncSession) -> list[dict]:
             "spellings": [s for s, _ in spell[key].most_common()], "machines": total[key], "online": online[key],
             "company_id": str(link.company_id) if link else None, "company": names.get(link.company_id) if link else None,
             "linked_by": link.linked_by if link else None,
-            "sites": [[s, n] for s, n in sites[key].most_common() if s], "no_site": sites[key].get("", 0),
+            "sites": [[s, n] for s, n in sites[key].most_common() if s], "tags": [[s, n] for s, n in tags[key].most_common() if s],
+            "no_site": nosub[key],
             "suggestion": sug,
         })
     return out

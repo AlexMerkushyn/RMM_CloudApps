@@ -71,6 +71,7 @@ export const ScMachineDrawer: React.FC<{ id: string | null; onClose: () => void;
                         <Row label="שם ב-ScreenConnect" value={m.name} ltr />
                         <Row label="חברה" value={m.company || (m.group ? `${m.group} (קבוצה לא משויכת)` : 'ללא קבוצה')} />
                         <Row label="אתר (Site)" value={m.props?.[1]} ltr />
+                        {m.props?.[7] && <Row label="Tag" value={m.props[7]} ltr />}
                         <Row label="משתמש מחובר" value={m.user_name} ltr />
                         <Row label="משתמשים במחשב" value={(m.data.logons || []).join(', ')} ltr />
                         <Row label="דומיין / קבוצת עבודה" value={m.domain} ltr />

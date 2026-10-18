@@ -13,8 +13,8 @@ GET  /screenconnect/machines                 every computer (removed ones with ?
 GET  /screenconnect/machines/{id}            one computer: everything + links                       screenconnect.view | portfolio.screenconnect (linked group)
 POST /screenconnect/machines/{id}/refresh    read this computer from ScreenConnect now              idem
 GET  /screenconnect/groups                   the groups (CustomProperty1), links, suggestions       screenconnect.view | screenconnect.settings
-PUT  /screenconnect/groups/link              a group → a company (or unlink)                        screenconnect.settings | portfolio.screenconnect write
-GET  /screenconnect/company/{id}             «תיק לקוח» → «מחשבים»: its groups and computers         screenconnect.view | portfolio.screenconnect
+PUT  /screenconnect/groups/link              a group → a company (or unlink) — only on the module page  screenconnect.settings write
+GET  /screenconnect/company/{id}             «תיק לקוח» → «מחשבים»: its groups and computers (read-only)  screenconnect.view | portfolio.screenconnect
 """
 import uuid
 from collections import Counter
@@ -42,7 +42,7 @@ view_any = check_any_permission(["screenconnect.view", "portfolio.screenconnect"
 groups_read = check_any_permission(["screenconnect.view", "screenconnect.settings"], "read")
 settings_read = check_permission("screenconnect.settings", "read")
 settings_write = check_permission("screenconnect.settings", "write")
-link_write = check_any_permission(["screenconnect.settings", "portfolio.screenconnect"], "write")
+link_write = check_permission("screenconnect.settings", "write")       # only on the module page (owner 2026-10-18)
 
 
 def _iso(v):
@@ -305,16 +305,13 @@ async def company_view(company_id: str, db: AsyncSession = Depends(get_db), user
     keys = await sc_groups.keys_of_company(db, company.id)
     ms = (await db.execute(select(ScMachine).where(ScMachine.group_key.in_(keys), ScMachine.removed_at.is_(None)))).scalars().all() if keys else []
     comp = (str(company.id), company.name)
-    can_link = user_can(user, "screenconnect.settings", "write") or user_can(user, "portfolio.screenconnect", "write")
-    all_groups = await sc_groups.summary(db) if can_link else []
-    labels = {g["group_key"]: g for g in all_groups}
     counts = Counter(m.group_key for m in ms)
-    spell = {m.group_key: m.group_raw for m in ms}
+    spell = {m.group_key: Counter() for m in ms}
+    for m in ms:
+        spell[m.group_key][m.group_raw or ""] += 1
     return {
-        "configured": store.configured(row), "last_full_at": _iso(row.last_full_at), "can_link": can_link,
-        "groups": [{"group_key": k, "label": (labels[k]["label"] if k in labels else spell.get(k)) or k,
-                    "machines": labels[k]["machines"] if k in labels else counts.get(k, 0)} for k in keys],
+        "configured": store.configured(row), "last_full_at": _iso(row.last_full_at),
+        "groups": [{"group_key": k, "label": (spell[k].most_common(1)[0][0] if spell.get(k) else "") or k, "machines": counts.get(k, 0)} for k in keys],
         "machines": [_row(m, comp) for m in ms],
-        "available": [{k: g[k] for k in ("group_key", "label", "spellings", "machines", "company_id", "company", "sites")} for g in all_groups if g["group_key"]],
-        "suggested": [g["group_key"] for g in all_groups if g.get("suggestion") and g["suggestion"]["company_id"] == str(company.id)],
     }
+

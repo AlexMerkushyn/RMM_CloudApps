@@ -195,7 +195,7 @@ def ctx(app_client):
             saved = None if row is None else {c.name: getattr(row, c.name) for c in ScSettings.__table__.columns}
             tokens, ids = {}, {}
             for n, perms in (("admin", {"screenconnect.settings": "write", "screenconnect.view": "read", "system.modules": "write"}),
-                             ("viewer", {"screenconnect.view": "read"}), ("portfolio", {"portfolio.screenconnect": "write"}),
+                             ("viewer", {"screenconnect.view": "read"}), ("portfolio", {"portfolio.screenconnect": "read", "screenconnect.view": "read"}),
                              ("portfolio_ro", {"portfolio.screenconnect": "read"}), ("none", {})):
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
@@ -298,7 +298,9 @@ def test_sync_full_delta_removal_and_guard(ctx):
 
 def test_screens_groups_links_and_permissions(ctx, monkeypatch):
     client, h, ids, _foreign = ctx
-    fake = FakeSC([session(101, "SCTEST Gamma", site="סניף צפון"), session(102, "sctest_gamma", online=False), session(103, "SCTEST-Beta"),
+    tagged = session(105, "SCTEST Gamma")
+    tagged["CustomPropertyValues"][7] = tagged["CustomProperties"]["CustomProperty8"] = "Lab"          # a customer split by Tag (CustomProperty8)
+    fake = FakeSC([session(101, "SCTEST Gamma", site="סניף צפון"), session(102, "sctest_gamma", online=False), tagged, session(103, "SCTEST-Beta"),
                    session(104, "sctest one")])
 
     async def seed():
@@ -342,31 +344,32 @@ def test_screens_groups_links_and_permissions(ctx, monkeypatch):
     # every computer: screenconnect.view only
     r = client.get("/api/screenconnect/machines", headers=h["viewer"])
     mine = [m for m in r.json() if m["session_id"].startswith("5c7e5700-0000-4000-8000-0000000001")]
-    assert r.status_code == 200 and len(mine) == 4 and "data" not in mine[0]
-    for who in ("portfolio", "none"):
+    assert r.status_code == 200 and len(mine) == 5 and "data" not in mine[0]
+    for who in ("portfolio_ro", "none"):
         assert client.get("/api/screenconnect/machines", headers=h[who]).status_code == 403
     assert client.get("/api/screenconnect/overview", headers=h["viewer"]).json()["totals"]["machines"] >= 4
 
     # groups: the spellings of one customer are one group; suggestions; a person links
     gs = {g["group_key"]: g for g in client.get("/api/screenconnect/groups", headers=h["viewer"]).json()}
-    assert gs["sctest gamma"]["machines"] == 2 and set(gs["sctest gamma"]["spellings"]) == {"SCTEST Gamma", "sctest_gamma"}
-    assert gs["sctest gamma"]["sites"] == [["סניף צפון", 1]] and gs["sctest gamma"]["no_site"] == 1     # subgroups: CustomProperty2 «Site»
+    assert gs["sctest gamma"]["machines"] == 3 and set(gs["sctest gamma"]["spellings"]) == {"SCTEST Gamma", "sctest_gamma"}
+    # subgroups: Site (CustomProperty2) and Tag (CustomProperty8); «no_site» = neither
+    assert gs["sctest gamma"]["sites"] == [["סניף צפון", 1]] and gs["sctest gamma"]["tags"] == [["Lab", 1]] and gs["sctest gamma"]["no_site"] == 1
     assert gs["sctest one"]["suggestion"]["company_id"] == ids["one"] and gs["sctest one"]["suggestion"]["score"] == 100
     assert gs["sctest one"]["company_id"] is None                     # suggested, never linked by itself
     assert client.put("/api/screenconnect/groups/link", json={"group_key": "sctest gamma", "company_id": ids["one"]}, headers=h["viewer"]).status_code == 403
     assert client.put("/api/screenconnect/groups/link", json={"group_key": "sctest gamma", "company_id": ids["one"]}, headers=h["portfolio_ro"]).status_code == 403
-    assert client.put("/api/screenconnect/groups/link", json={"group_key": "SCTEST_Gamma", "company_id": ids["one"]}, headers=h["portfolio"]).status_code == 200
+    # linking only on the module page (screenconnect.settings) — never from «תיק לקוח» (owner 2026-10-18)
+    assert client.put("/api/screenconnect/groups/link", json={"group_key": "SCTEST_Gamma", "company_id": ids["one"]}, headers=h["portfolio"]).status_code == 403
+    assert client.put("/api/screenconnect/groups/link", json={"group_key": "SCTEST_Gamma", "company_id": ids["one"]}, headers=h["admin"]).status_code == 200
     assert client.put("/api/screenconnect/groups/link", json={"group_key": "sctest nothing", "company_id": ids["one"]}, headers=h["admin"]).status_code == 404
     assert client.put("/api/screenconnect/groups/link", json={"group_key": "  ", "company_id": ids["one"]}, headers=h["admin"]).status_code == 422
     gs = {g["group_key"]: g for g in client.get("/api/screenconnect/groups", headers=h["admin"]).json()}
-    assert gs["sctest gamma"]["company_id"] == ids["one"] and gs["sctest gamma"]["linked_by"] == "sctest_portfolio"
+    assert gs["sctest gamma"]["company_id"] == ids["one"] and gs["sctest gamma"]["linked_by"] == "sctest_admin"
 
     # «תיק לקוח»: only the company's groups; a portfolio user opens only computers of linked groups
     r = client.get(f"/api/screenconnect/company/{ids['one']}", headers=h["portfolio_ro"]).json()
-    assert {m["session_id"] for m in r["machines"]} == {sid(101), sid(102)} and r["can_link"] is False and r["available"] == []
-    assert r["groups"][0]["machines"] == 2
-    r = client.get(f"/api/screenconnect/company/{ids['one']}", headers=h["portfolio"]).json()
-    assert r["can_link"] and "sctest one" in r["suggested"] and any(g["group_key"] == "sctest beta" for g in r["available"])
+    assert {m["session_id"] for m in r["machines"]} == {sid(101), sid(102), sid(105)} and "available" not in r and "can_link" not in r
+    assert r["groups"] == [{"group_key": "sctest gamma", "label": "SCTEST Gamma", "machines": 3}]
     assert client.get(f"/api/screenconnect/company/{ids['two']}", headers=h["portfolio"]).json()["machines"] == []
     d = client.get(f"/api/screenconnect/machines/{sid(101)}", headers=h["portfolio_ro"]).json()
     assert d["company_id"] == ids["one"] and d["links"]["join"] == f"https://sc.example.test/Host#Access/All%20Machines//{sid(101)}/Join"
