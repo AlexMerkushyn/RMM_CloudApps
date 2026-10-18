@@ -19,7 +19,7 @@ const SOURCE: Record<string, string> = { check: 'בדיקה', full: 'רשימה 
 export const ScSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [s, setS] = useState<ScSettings | null>(null);
-    const [form, setForm] = useState({ enabled: false, base_url: '', connect_ip: '', secret: '', verify_tls: true, host_group: 'All Machines', full_minutes: 60, delta_minutes: 5 });
+    const [form, setForm] = useState({ enabled: false, base_url: '', connect_ip: '', secret: '', verify_tls: true, host_group: 'All Machines', link_template: '', full_minutes: 60, delta_minutes: 5 });
     const [busy, setBusy] = useState('');
     const [check, setCheck] = useState<{ ok: boolean; text: string; details?: { step: string; ok: boolean; text: string }[] } | null>(null);
     const [status, setStatus] = useState<ScSyncStatus | null>(null);
@@ -29,14 +29,14 @@ export const ScSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
             const row = await api.scSettings();
             setS(row);
             setForm({ enabled: row.enabled, base_url: row.base_url || '', connect_ip: row.connect_ip || '', secret: '', verify_tls: row.verify_tls,
-                host_group: row.host_group || 'All Machines', full_minutes: row.full_minutes, delta_minutes: row.delta_minutes });
+                host_group: row.host_group || 'All Machines', link_template: row.link_template || '', full_minutes: row.full_minutes, delta_minutes: row.delta_minutes });
             setStatus(await api.scSyncStatus());
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את ההגדרות'), { variant: 'error' }); }
     }, [enqueueSnackbar]);
     useEffect(() => { fetchData(); }, [fetchData]);
     if (!s) return null;
     const dirty = form.enabled !== s.enabled || form.base_url !== (s.base_url || '') || form.connect_ip !== (s.connect_ip || '') || !!form.secret
-        || form.verify_tls !== s.verify_tls || form.host_group !== s.host_group || form.full_minutes !== s.full_minutes || form.delta_minutes !== s.delta_minutes;
+        || form.verify_tls !== s.verify_tls || form.host_group !== s.host_group || form.link_template !== (s.link_template || '') || form.full_minutes !== s.full_minutes || form.delta_minutes !== s.delta_minutes;
     const save = async () => {
         setBusy('save');
         try { await api.scSaveSettings(form); enqueueSnackbar('נשמר', { variant: 'success' }); await fetchData(); }
@@ -77,6 +77,10 @@ export const ScSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                         helperText={s.secret_is_set ? 'ריק = להשאיר את השמור. נשמר מוצפן ולא מוצג' : 'הסוד מהגדרות ההרחבה ב-ScreenConnect. נשמר מוצפן ולא מוצג'} />
                     <TextField size="small" label="קבוצה בדף Host (לקישורים)" value={form.host_group} onChange={set('host_group')} disabled={!canWrite}
                         inputProps={{ dir: 'ltr' }} helperText="«התחברות» פותחת את המחשב בקבוצה הזו ב-ScreenConnect" />
+                    <TextField size="small" label="קישור «פתיחה ב-ScreenConnect» (תבנית)" value={form.link_template} onChange={set('link_template')} disabled={!canWrite}
+                        sx={{ gridColumn: { md: '1 / -1' } }} placeholder={s.link_default} inputProps={{ dir: 'ltr', 'data-testid': 'sc-link-template' }}
+                        helperText={<>ריק = {s.link_default}. החלק אחרי # הוא הכתובת שמופיעה בדפדפן כשבוחרים מחשב בדף Host. שדות: {s.link_fields.map(f => `{${f}}`).join(' ')}
+                            {' '}(company = CustomProperty1, site = Site, tag = Tag). דוגמה: <bdi dir="ltr">{'/Host#Access/{host_group}/{company}/{session_id}'}</bdi></>} />
                     <TextField size="small" type="number" label="רשימה מלאה כל (דקות)" value={form.full_minutes} onChange={set('full_minutes')} disabled={!canWrite}
                         inputProps={{ min: 15, max: 1440 }} helperText="15–1440. כ-10MB לכל הרשימה — לא לקרוא בתדירות גבוהה" />
                     <TextField size="small" type="number" label="שינויים כל (דקות)" value={form.delta_minutes} onChange={set('delta_minutes')} disabled={!canWrite}

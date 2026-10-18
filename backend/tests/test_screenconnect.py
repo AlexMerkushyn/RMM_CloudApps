@@ -374,6 +374,15 @@ def test_screens_groups_links_and_permissions(ctx, monkeypatch):
     d = client.get(f"/api/screenconnect/machines/{sid(101)}", headers=h["portfolio_ro"]).json()
     assert d["company_id"] == ids["one"] and d["links"]["join"] == f"https://sc.example.test/Host#Access/All%20Machines//{sid(101)}/Join"
     assert "WakeToken" not in json.dumps(d) and d["data"]["guest"]["MachineName"] == "SCTEST-PC-101"
+    # «פתיחה ב-ScreenConnect» is a template (the Host page route depends on the server's session groups) — values URL-encoded
+    tpl = {**body, "secret": "", "link_template": "/Host#Access/{company}/{site}/{session_id}"}
+    assert client.put("/api/screenconnect/settings", json=tpl, headers=h["admin"]).json()["link_template"] == tpl["link_template"]
+    d = client.get(f"/api/screenconnect/machines/{sid(101)}", headers=h["viewer"]).json()
+    assert d["links"]["open"] == f"https://sc.example.test/Host#Access/SCTEST%20Gamma/%D7%A1%D7%A0%D7%99%D7%A3%20%D7%A6%D7%A4%D7%95%D7%9F/{sid(101)}"
+    assert d["links"]["join"].endswith(f"/{sid(101)}/Join")
+    for bad in ("https://evil.example/{session_id}", "/Host#Access/{nope}/{session_id}", "/Host#Access/All Machines"):
+        assert client.put("/api/screenconnect/settings", json={**tpl, "link_template": bad}, headers=h["admin"]).status_code == 422, bad
+    client.put("/api/screenconnect/settings", json={**tpl, "link_template": ""}, headers=h["admin"])
     assert client.get(f"/api/screenconnect/machines/{sid(103)}", headers=h["portfolio_ro"]).status_code == 403    # not linked
     assert client.get(f"/api/screenconnect/machines/{sid(103)}", headers=h["viewer"]).status_code == 200
     assert client.get(f"/api/screenconnect/machines/{sid(103)}", headers=h["none"]).status_code == 403

@@ -54,6 +54,7 @@ def _iso(v):
 def _settings_out(row: ScSettings) -> dict:
     return {"enabled": row.enabled, "base_url": row.base_url, "connect_ip": row.connect_ip, "secret_is_set": bool(row.secret_enc),
             "verify_tls": row.verify_tls, "host_group": row.host_group or store.DEFAULT_GROUP,
+            "link_template": row.link_template or "", "link_default": store.DEFAULT_LINK, "link_fields": list(store.LINK_FIELDS),
             "full_minutes": row.full_minutes, "delta_minutes": row.delta_minutes,
             "last_check_at": _iso(row.last_check_at), "last_check_ok": row.last_check_ok, "last_error": row.last_error,
             "last_full_at": _iso(row.last_full_at), "last_delta_at": _iso(row.last_delta_at), "last_sync": row.last_sync or {},
@@ -67,6 +68,7 @@ class SettingsIn(BaseModel):
     secret: Optional[str] = Field(None, max_length=500)          # empty = keep the stored one
     verify_tls: bool = True
     host_group: str = Field("", max_length=120)
+    link_template: str = Field("", max_length=500)                # empty = store.DEFAULT_LINK
     full_minutes: int = Field(60, ge=15, le=1440)
     delta_minutes: int = Field(5, ge=1, le=120)
 
@@ -104,6 +106,10 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
         row.last_check_ok, row.last_check_at, row.last_error = None, None, None
     row.enabled, row.base_url, row.connect_ip, row.verify_tls = body.enabled, url, ip, body.verify_tls
     row.host_group = body.host_group.strip() or store.DEFAULT_GROUP
+    try:
+        row.link_template = store.check_template(body.link_template) or None
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     row.full_minutes, row.delta_minutes = body.full_minutes, body.delta_minutes
     row.updated_by = user.username
     await db.commit()
@@ -234,7 +240,7 @@ async def _machine_scoped(db: AsyncSession, user: User, session_id: str) -> tupl
 async def machine(session_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(view_any)):
     m, comp = await _machine_scoped(db, user, session_id)
     row = await store.get_or_create(db)
-    return {**_row(m, comp), "data": m.data or {}, "links": store.links(row, m.session_id), "missing_count": m.missing_count}
+    return {**_row(m, comp), "data": m.data or {}, "links": store.links(row, m.session_id, m.props, m.machine_name, m.name), "missing_count": m.missing_count}
 
 
 @router.post("/machines/{session_id}/refresh")

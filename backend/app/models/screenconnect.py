@@ -25,6 +25,7 @@ class ScSettings(Base):
     secret_enc = Column(LargeBinary, nullable=True)          # RESTfulAuthenticationSecret, Fernet
     verify_tls = Column(Boolean, nullable=False, default=True, server_default="true")
     host_group = Column(String(120), nullable=True)          # the Host page group used in «open in ScreenConnect» links
+    link_template = Column(String(500), nullable=True)       # the Host page address with {placeholders} (store.LINK_FIELDS); empty = default
     full_minutes = Column(Integer, nullable=False, default=60, server_default="60")
     delta_minutes = Column(Integer, nullable=False, default=5, server_default="5")
     last_check_at = Column(DateTime(timezone=True), nullable=True)

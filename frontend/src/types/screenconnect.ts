@@ -19,11 +19,13 @@ export interface ScLastSync { kind?: 'full' | 'delta'; at?: string; ok?: boolean
     counts?: { total?: number; added?: number; updated?: number; removed?: number; restored?: number; missing?: number; guard?: boolean; duration_ms?: number } }
 export interface ScSettings {
     enabled: boolean; base_url: string | null; connect_ip: string | null; secret_is_set: boolean; verify_tls: boolean; host_group: string;
+    /** «פתיחה ב-ScreenConnect»: the Host page address with {placeholders}; '' = link_default */
+    link_template: string; link_default: string; link_fields: string[];
     full_minutes: number; delta_minutes: number; last_check_at: string | null; last_check_ok: boolean | null; last_error: string | null;
     last_full_at: string | null; last_delta_at: string | null; last_sync: ScLastSync; updated_at: string | null; updated_by: string | null;
 }
 export interface ScSettingsIn {
-    enabled: boolean; base_url: string; connect_ip: string; secret?: string; verify_tls: boolean; host_group: string; full_minutes: number; delta_minutes: number;
+    enabled: boolean; base_url: string; connect_ip: string; secret?: string; verify_tls: boolean; host_group: string; link_template: string; full_minutes: number; delta_minutes: number;
 }
 export interface ScRequest { id: number; method: string; status: number | null; duration_ms: number | null; items: number | null; size: number | null;
     error: string | null; source: string | null; user_name: string | null; created_at: string }

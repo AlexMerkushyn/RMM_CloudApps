@@ -63,6 +63,9 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
 
         // every computer, connected or not
         await page.reload();
+        const named = await page.waitForFunction(() => (document.querySelector('[data-testid="nav-row"]')?.textContent || '').includes('Screen-Connect'), null, { timeout: 15000 })
+            .then(() => true, () => false);
+        check('the top menu calls the module «Screen-Connect»', named);
         await page.getByTestId('sc-grid').waitFor({ timeout: 20000 });
         await page.getByTestId('sc-search').fill('SCE2E-PC');
         await page.getByText('SCE2E-PC-1').first().waitFor({ timeout: 10000 });
@@ -140,6 +143,7 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
         await page.getByText('חיבור וסנכרון').first().click().catch(() => undefined);
         await page.getByTestId('sc-settings').waitFor({ timeout: 20000 });
         check('settings in «מודולים ואינטגרציות» (the secret field never shows it)', await page.getByTestId('sc-secret').inputValue() === '');
+        check('the «open in ScreenConnect» link is a template in the settings', await page.getByTestId('sc-link-template').count() === 1);
 
         // phone width
         await page.setViewportSize({ width: 390, height: 800 });

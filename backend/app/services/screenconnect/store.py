@@ -9,6 +9,12 @@ from app.services.mail2priority.settings_store import decrypt
 from app.services.screenconnect.client import ScClient, ScError
 
 DEFAULT_GROUP = "All Machines"
+# «פתיחה ב-ScreenConnect»: the Host page address after the server name. The part after «#» is the Host page's own route:
+# Access/<session group>/<subgroup path>/<SessionID>. Which group / subgroups select the computer depends on how the session
+# groups of the server are built (one group for everything, a group per customer by CustomProperty1, subgroups by Site…),
+# so it is a template; every value is URL-encoded.
+DEFAULT_LINK = "/Host#Access/{host_group}//{session_id}"
+LINK_FIELDS = ("session_id", "host_group", "company", "site", "tag", "machine", "name")
 
 
 async def get_or_create(db: AsyncSession) -> ScSettings:
@@ -44,11 +50,33 @@ def build_client(row: ScSettings, source: str, user_name: Optional[str] = None, 
                     verify=row.verify_tls if verify is None else verify, on_request=_audit(source, user_name))
 
 
-def links(row: Optional[ScSettings], session_id: str) -> dict:
+def check_template(tpl: str) -> str:
+    """The template is only a path on the ScreenConnect server: /Host…, with {session_id}, known fields only."""
+    tpl = (tpl or "").strip()
+    if not tpl:
+        return ""
+    if not tpl.startswith("/Host") or "{session_id}" not in tpl or any(c in tpl for c in ' "<>\\') or "//" in tpl.split("#")[0]:
+        raise ValueError("התבנית צריכה להתחיל ב-/Host ולכלול את {session_id}")
+    try:
+        tpl.format(**{k: "x" for k in LINK_FIELDS})
+    except (KeyError, IndexError, ValueError):
+        raise ValueError("שדה לא מוכר בתבנית. מותר: " + ", ".join("{%s}" % k for k in LINK_FIELDS))
+    return tpl
+
+
+def links(row: Optional[ScSettings], session_id: str, props: Optional[list] = None, machine: Optional[str] = None,
+          name: Optional[str] = None) -> dict:
     """«Open in ScreenConnect»: the Host page of the session and joining it. The technician signs in to ScreenConnect
     with his own account — the portal never gives access."""
     if not row or not row.base_url:
         return {}
-    group = urlquote(row.host_group or DEFAULT_GROUP, safe="")
-    base = f"{row.base_url}/Host#Access/{group}//{session_id}"
-    return {"open": base, "join": f"{base}/Join"}
+    props = list(props or []) + [""] * 8
+    values = {"session_id": session_id, "host_group": row.host_group or DEFAULT_GROUP, "company": props[0], "site": props[1],
+              "tag": props[7], "machine": machine or "", "name": name or ""}
+    tpl = row.link_template or DEFAULT_LINK
+    try:
+        path = tpl.format(**{k: urlquote(str(v or ""), safe="") for k, v in values.items()})
+    except (KeyError, IndexError, ValueError):
+        path = DEFAULT_LINK.format(**{k: urlquote(str(v or ""), safe="") for k, v in values.items()})
+    base = f"{row.base_url}{path}"
+    return {"open": base, "join": f"{base.rstrip('/')}/Join"}

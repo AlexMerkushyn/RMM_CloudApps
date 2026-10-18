@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### ScreenConnect: ссылка «פתיחה ב-ScreenConnect» — шаблон в настройках; пункт меню «Screen-Connect»
+- **Ссылка.** Она открывала `/Host#Access/All Machines//<SessionID>` и не всегда выделяла нужную машину. Какой адрес на странице Host выделяет машину, зависит от того, как устроены группы и подгруппы на сервере, а без входа в ScreenConnect этого не увидеть. Теперь адрес — шаблон:
+  - находится в «ניהול» → «מודולים ואינטגרציות» → ScreenConnect → «חיבור וסנכרון»;
+  - поля `{session_id}`, `{host_group}`, `{company}` (CP1), `{site}`, `{tag}`, `{machine}`, `{name}`, значения кодируются;
+  - пустой = как раньше;
+  - принимается только путь `/Host…` с `{session_id}`;
+  - «התחברות» = тот же адрес + `/Join`.
+  - Миграция `g5i7k9m1o3q5` (`sc_settings.link_template`).
+- **Пункт в верхнем меню** называется «Screen-Connect» (был «מחשבים»).
+- Тесты: шаблон, кодирование и отказ на чужой адрес / неизвестное поле в `test_screens_groups_links_and_permissions`; в `e2e/screenconnect.e2e.cjs` — название в меню и поле шаблона (28 проверок).
+
 ## [2.20.2] - 2026-10-18
 
 **Миграция `f4h6j8l0n2p4` (`portfolio.screenconnect`: «עריכה» → «צפייה»). Помощник nginx не менялся. После деплоя ничего делать не нужно; группы привязываются на странице «מחשבים» → «קבוצות וחברות».**
