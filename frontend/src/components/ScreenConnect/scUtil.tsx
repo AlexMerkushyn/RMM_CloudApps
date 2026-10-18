@@ -15,6 +15,12 @@ export const STATUS: Record<ScStatus, { label: string; color: 'success' | 'defau
     never: { label: 'לא התחבר מעולם', color: 'warning' },
 };
 
+/** CustomProperty1..8 as they are named in our ScreenConnect (SessionProperty.CustomN.LabelText in its Script.ashx, 2026-10-18) */
+export const PROP_LABELS = ['קבוצה (Company)', 'אתר (Site)', 'מחלקה (Department)', 'סוג מכשיר (Device Type)', 'CustomProperty5', 'CustomProperty6',
+    'CustomProperty7', 'CustomProperty8'];
+/** the subgroup of a computer in its group — CustomProperty2 («Site») */
+export const siteOf = (m: { props?: string[] }) => (m.props?.[1] || '').replace(/\s+/g, ' ').trim();
+
 export const ram = (mb?: number | null) => (mb ? (mb >= 1024 ? `${Math.round(mb / 1024)} GB` : `${mb} MB`) : '—');
 
 export const shortOs = (os?: string | null) => (os || '').replace(/^Microsoft\s+/i, '').trim() || '—';
@@ -36,7 +42,7 @@ export const lastSeen = (m: ScMachine) => (m.status === 'online' ? `מחובר $
 export const matches = (m: ScMachine, q: string) => {
     const s = q.trim().toLowerCase();
     if (!s) return true;
-    return [m.machine_name, m.name, m.company, m.group, m.user_name, m.os_name, m.private_ip, m.public_ip, m.serial, m.mac, m.domain, m.model, m.manufacturer, m.cpu]
+    return [m.machine_name, m.name, m.company, m.group, m.user_name, m.os_name, m.private_ip, m.public_ip, m.serial, m.mac, m.domain, m.model, m.manufacturer, m.cpu, ...(m.props || [])]
         .some(x => (x || '').toLowerCase().includes(s));
 };
 
@@ -51,6 +57,12 @@ export const machineColumns = (opts: { company: boolean; newest?: string | null 
     if (opts.company) cols.push({ field: 'company', headerName: 'חברה', minWidth: 150, flex: 1, valueGetter: (_v, r) => r.company || r.group || '',
         renderCell: p => (p.row.company ? p.row.company : <Tooltip title="הקבוצה ב-ScreenConnect לא משויכת לחברה"><span>
             <Chip size="small" variant="outlined" label={p.row.group || 'ללא קבוצה'} /></span></Tooltip>) });
+    cols.push(
+        { field: 'site', headerName: 'אתר (Site)', minWidth: 120, flex: 0.7, valueGetter: (_v, r) => siteOf(r) },
+        { field: 'department', headerName: 'מחלקה', width: 120, valueGetter: (_v, r) => r.props?.[2] || '' },
+        { field: 'device_type', headerName: 'סוג מכשיר', width: 120, valueGetter: (_v, r) => r.props?.[3] || '' },
+        { field: 'cp8', headerName: 'CustomProperty8', width: 140, valueGetter: (_v, r) => r.props?.[7] || '' },
+    );
     cols.push(
         { field: 'user_name', headerName: 'משתמש', minWidth: 140, flex: 1, renderCell: p => <span dir="ltr">{p.row.user_name || ''}</span> },
         { field: 'os_name', headerName: 'מערכת הפעלה', minWidth: 170, flex: 1, valueGetter: (_v, r) => shortOs(r.os_name) },
@@ -75,7 +87,7 @@ export const machineColumns = (opts: { company: boolean; newest?: string | null 
 };
 
 /** columns hidden at first (the «עמודות» button shows them) */
-export const HIDDEN = { cpu_cores: false, manufacturer: false, mac: false, domain: false, last_boot_at: false, name: false };
+export const HIDDEN = { cpu_cores: false, manufacturer: false, mac: false, domain: false, last_boot_at: false, name: false, department: false, device_type: false, cp8: false };
 
 /** Hebrew labels of the GuestInfo / session fields (unknown ones are shown by their own name) */
 export const GUEST_LABELS: Record<string, string> = {

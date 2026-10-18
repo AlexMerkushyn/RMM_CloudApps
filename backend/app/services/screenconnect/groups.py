@@ -15,20 +15,27 @@ from app.models.company import Company
 from app.models.screenconnect import ScGroupLink, ScMachine
 
 
+def site_of(props) -> str:
+    """The subgroup of a computer inside its group: CustomProperty2, «Site:» in our ScreenConnect (labels in Script.ashx)."""
+    return re.sub(r"\s+", " ", (props or ["", ""])[1] if len(props or []) > 1 else "").strip()
+
+
 def _flat(s: Optional[str]) -> str:
     return re.sub(r"[^0-9a-z֐-׿]", "", (s or "").lower())
 
 
 async def summary(db: AsyncSession) -> list[dict]:
     """Every group of the computers still in ScreenConnect: spellings, counts, link, suggestion."""
-    rows = (await db.execute(select(ScMachine.group_key, ScMachine.group_raw, ScMachine.status)
+    rows = (await db.execute(select(ScMachine.group_key, ScMachine.group_raw, ScMachine.status, ScMachine.props)
                              .where(ScMachine.removed_at.is_(None)))).all()
     spell: dict[str, Counter] = defaultdict(Counter)
+    sites: dict[str, Counter] = defaultdict(Counter)
     total, online = Counter(), Counter()
-    for key, raw, status in rows:
+    for key, raw, status, props in rows:
         spell[key][raw or ""] += 1
         total[key] += 1
         online[key] += status == "online"
+        sites[key][site_of(props)] += 1
     links = {l.group_key: l for l in (await db.execute(select(ScGroupLink))).scalars()}
     companies = (await db.execute(select(Company.id, Company.name, Company.slug))).all()
     names = {c.id: c.name for c in companies}
@@ -41,6 +48,7 @@ async def summary(db: AsyncSession) -> list[dict]:
             "spellings": [s for s, _ in spell[key].most_common()], "machines": total[key], "online": online[key],
             "company_id": str(link.company_id) if link else None, "company": names.get(link.company_id) if link else None,
             "linked_by": link.linked_by if link else None,
+            "sites": [[s, n] for s, n in sites[key].most_common() if s], "no_site": sites[key].get("", 0),
             "suggestion": sug,
         })
     return out

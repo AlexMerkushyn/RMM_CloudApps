@@ -35,13 +35,13 @@ def sid(n: int) -> str:
     return f"5c7e5700-0000-4000-8000-{n:012d}"
 
 
-def session(n: int, group: str = "SCTEST Alpha", online: bool = True, name: str = None) -> dict:
+def session(n: int, group: str = "SCTEST Alpha", online: bool = True, name: str = None, site: str = "") -> dict:
     s = copy.deepcopy(ONLINE if online else OFFLINE)
     s["SessionID"] = sid(n)
     s["Name"] = name or f"PC-{n}"
     s["GuestInfo"]["MachineName"] = f"SCTEST-PC-{n}"
-    s["CustomPropertyValues"] = [group] + [""] * 7
-    s["CustomProperties"]["CustomProperty1"] = group
+    s["CustomPropertyValues"] = [group, site] + [""] * 6
+    s["CustomProperties"]["CustomProperty1"], s["CustomProperties"]["CustomProperty2"] = group, site
     return s
 
 
@@ -298,7 +298,7 @@ def test_sync_full_delta_removal_and_guard(ctx):
 
 def test_screens_groups_links_and_permissions(ctx, monkeypatch):
     client, h, ids, _foreign = ctx
-    fake = FakeSC([session(101, "SCTEST Gamma"), session(102, "sctest_gamma", online=False), session(103, "SCTEST-Beta"),
+    fake = FakeSC([session(101, "SCTEST Gamma", site="סניף צפון"), session(102, "sctest_gamma", online=False), session(103, "SCTEST-Beta"),
                    session(104, "sctest one")])
 
     async def seed():
@@ -350,6 +350,7 @@ def test_screens_groups_links_and_permissions(ctx, monkeypatch):
     # groups: the spellings of one customer are one group; suggestions; a person links
     gs = {g["group_key"]: g for g in client.get("/api/screenconnect/groups", headers=h["viewer"]).json()}
     assert gs["sctest gamma"]["machines"] == 2 and set(gs["sctest gamma"]["spellings"]) == {"SCTEST Gamma", "sctest_gamma"}
+    assert gs["sctest gamma"]["sites"] == [["סניף צפון", 1]] and gs["sctest gamma"]["no_site"] == 1     # subgroups: CustomProperty2 «Site»
     assert gs["sctest one"]["suggestion"]["company_id"] == ids["one"] and gs["sctest one"]["suggestion"]["score"] == 100
     assert gs["sctest one"]["company_id"] is None                     # suggested, never linked by itself
     assert client.put("/api/screenconnect/groups/link", json={"group_key": "sctest gamma", "company_id": ids["one"]}, headers=h["viewer"]).status_code == 403

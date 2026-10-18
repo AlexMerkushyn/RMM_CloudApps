@@ -315,6 +315,6 @@ async def company_view(company_id: str, db: AsyncSession = Depends(get_db), user
         "groups": [{"group_key": k, "label": (labels[k]["label"] if k in labels else spell.get(k)) or k,
                     "machines": labels[k]["machines"] if k in labels else counts.get(k, 0)} for k in keys],
         "machines": [_row(m, comp) for m in ms],
-        "available": [{k: g[k] for k in ("group_key", "label", "spellings", "machines", "company_id", "company")} for g in all_groups if g["group_key"]],
+        "available": [{k: g[k] for k in ("group_key", "label", "spellings", "machines", "company_id", "company", "sites")} for g in all_groups if g["group_key"]],
         "suggested": [g["group_key"] for g in all_groups if g.get("suggestion") and g["suggestion"]["company_id"] == str(company.id)],
     }

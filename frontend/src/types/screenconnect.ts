@@ -37,11 +37,13 @@ export interface ScOverview {
 export interface ScGroup {
     group_key: string; label: string; spellings: string[]; machines: number; online: number; company_id: string | null; company: string | null;
     linked_by: string | null; suggestion: { company_id: string; company: string; score: number } | null;
+    /** subgroups: CustomProperty2 («Site» in ScreenConnect) with the number of computers; no_site — computers without it */
+    sites: [string, number][]; no_site: number;
 }
 export interface ScCompany {
     configured: boolean; last_full_at: string | null; can_link: boolean;
     groups: { group_key: string; label: string; machines: number }[];
     machines: ScMachine[];
-    available: Pick<ScGroup, 'group_key' | 'label' | 'spellings' | 'machines' | 'company_id' | 'company'>[];
+    available: Pick<ScGroup, 'group_key' | 'label' | 'spellings' | 'machines' | 'company_id' | 'company' | 'sites'>[];
     suggested: string[];
 }

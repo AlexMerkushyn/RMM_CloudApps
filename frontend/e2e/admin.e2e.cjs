@@ -66,7 +66,7 @@ const NAME = `e2eadm ${Date.now().toString(36)}`;
         await page.getByTestId('company-save').click();
         await page.getByText('החברה נוספה').last().waitFor();
         await page.getByTestId('company-search').fill(NAME);
-        await page.waitForTimeout(300);
+        await page.waitForFunction(() => document.querySelectorAll('.MuiDataGrid-row').length === 2, null, { timeout: 5000 }).catch(() => undefined);
         const rows = page.locator('.MuiDataGrid-row');
         check('search filters to the two new companies', await rows.count() === 2, String(await rows.count()));
         // the parent cannot get its own child as parent

@@ -24,16 +24,17 @@ from app.db.session import AsyncSessionLocal
 from app.models.screenconnect import ScGroupLink, ScMachine
 from app.services.screenconnect import sync
 S = json.load(open('tests/fixtures/screenconnect_samples.json'))['sessions_from_GetSessionsByFilter']
-def one(n, base, group):
+def one(n, base, group, site=''):
     s = copy.deepcopy(base); s['SessionID'] = f'5c7e5700-0000-4000-8000-e2e00000000{n}'; s['Name'] = f'E2E display {n}'
-    s['GuestInfo']['MachineName'] = f'SCE2E-PC-{n}'; s['CustomPropertyValues'] = [group] + [''] * 7; s['CustomProperties']['CustomProperty1'] = group
+    s['GuestInfo']['MachineName'] = f'SCE2E-PC-{n}'; s['CustomPropertyValues'] = [group, site] + [''] * 6
+    s['CustomProperties']['CustomProperty1'], s['CustomProperties']['CustomProperty2'] = group, site
     return s
 async def main(cmd):
     async with AsyncSessionLocal() as db:
         await db.execute(delete(ScMachine).where(ScMachine.session_id.like('5c7e5700-0000-4000-8000-e2e%')))
         await db.execute(delete(ScGroupLink).where(ScGroupLink.group_key.like('sce2e%')))
         if cmd == 'seed':
-            await sync._upsert(db, [one(1, S[0], 'SCE2E Alpha'), one(2, S[1], 'sce2e_alpha'), one(3, S[2], 'SCE2E-Beta')], datetime.now(timezone.utc))
+            await sync._upsert(db, [one(1, S[0], 'SCE2E Alpha', 'SCE2E North'), one(2, S[1], 'sce2e_alpha'), one(3, S[2], 'SCE2E-Beta')], datetime.now(timezone.utc))
         await db.commit()
 asyncio.run(main(sys.argv[1]))
 `;
@@ -88,6 +89,7 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
         const row = page.getByTestId('sc-group-row').filter({ hasText: 'sce2e_alpha' });
         await row.first().waitFor({ timeout: 15000 });
         check('one group for «SCE2E Alpha» / «sce2e_alpha»', await row.count() === 1);
+        check('the group lists its Sites', await row.getByTestId('sc-group-sites').getByText(/SCE2E North · 1/).count() === 1);
         const sug = row.getByTestId('sc-accept-suggestion');
         check('a suggestion by the company name', await sug.count() === 1);
         await sug.click();
@@ -100,6 +102,12 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
         await page.getByTestId('sc-company').waitFor({ timeout: 20000 });
         await page.getByText('SCE2E-PC-1').first().waitFor({ timeout: 10000 });
         check('the company tab shows its group\'s computers only', await page.getByText('SCE2E-PC-2').count() >= 1 && await page.getByText('SCE2E-PC-3').count() === 0);
+        const siteChip = page.getByTestId('sc-site-chip').filter({ hasText: 'SCE2E North' });
+        check('subgroups by Site', await siteChip.count() === 1 && await page.getByTestId('sc-site-chip').filter({ hasText: 'בלי אתר' }).count() === 1);
+        await siteChip.click();
+        await page.getByText('SCE2E-PC-2').first().waitFor({ state: 'detached', timeout: 10000 });
+        check('a Site chip shows only its computers', await page.getByText('SCE2E-PC-1').count() >= 1);
+        await page.getByTestId('sc-company-sites').getByText(/^הכול/).click();
         await page.getByTestId('sc-company-link').click();
         await page.getByRole('option', { name: /SCE2E-Beta/ }).click();
         await page.getByText('SCE2E-PC-3').first().waitFor({ timeout: 10000 });

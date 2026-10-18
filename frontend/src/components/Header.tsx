@@ -2,6 +2,7 @@ import React from 'react';
 import MfaDialog from './Mfa/MfaDialog';
 import { AppBar, Toolbar, Button, Box, Menu, MenuItem, IconButton, Drawer, List, ListItemButton, ListItemText, useMediaQuery, useTheme } from '@mui/material';
 import MenuIcon from '@mui/icons-material/Menu';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { Link, useLocation } from 'react-router-dom';
 import { GlobalSearch } from './GlobalSearch';
 import { useAuth } from '../contexts/AuthContext';
@@ -48,6 +49,33 @@ export const Header = () => {
         whiteSpace: 'nowrap',
         '&:hover': { color: '#FFFFFF', background: 'rgba(255,255,255,0.1)' },
     });
+
+    // Desktop: the buttons that do not fit (narrow screen, the search box on «תיק לקוח») go to «עוד ▾» instead of
+    // overlapping each other (2026-10-18). Widths come from a hidden copy of the row; ResizeObserver recounts them.
+    const navRef = React.useRef<HTMLDivElement>(null);
+    const measureRef = React.useRef<HTMLDivElement>(null);
+    const [fit, setFit] = React.useState(99);
+    const [moreEl, setMoreEl] = React.useState<null | HTMLElement>(null);
+    const navKey = navItems.map(i => i.to).join('|');
+    React.useEffect(() => {
+        const box = navRef.current;
+        if (isPhone || !box || typeof ResizeObserver === 'undefined') return;
+        const ro = new ResizeObserver(() => {
+            const m = measureRef.current;
+            if (!m) return;
+            const widths = Array.from(m.children).map(c => (c as HTMLElement).offsetWidth + 8);
+            const search = box.querySelector('[data-nav-search]') as HTMLElement | null;
+            const avail = box.clientWidth - (search ? search.offsetWidth + 8 : 0);
+            if (widths.reduce((a, b) => a + b, 0) <= avail) { setFit(widths.length); return; }
+            let used = 0, n = 0;
+            for (const w of widths) { if (used + w + 90 > avail) break; used += w; n++; }
+            setFit(n);
+        });
+        ro.observe(box);
+        return () => ro.disconnect();
+    }, [isPhone, navKey, showSearch]);
+    const shownNav = navItems.slice(0, fit);
+    const moreNav = navItems.slice(fit);
 
     // Menu state
     const [anchorEl, setAnchorEl] = React.useState<null | HTMLElement>(null);
@@ -108,13 +136,24 @@ export const Header = () => {
                 {isPhone ? (
                     <Box sx={{ flexGrow: 1 }} />
                 ) : (
-                    <Box sx={{ flexGrow: 1, display: 'flex', gap: 1, alignItems: 'center', minWidth: 0 }}>
-                        {navItems.map(item => (
+                    <Box ref={navRef} sx={{ flexGrow: 1, display: 'flex', gap: 1, alignItems: 'center', minWidth: 0, position: 'relative' }} data-testid="nav-row">
+                        <Box ref={measureRef} aria-hidden sx={{ position: 'absolute', visibility: 'hidden', pointerEvents: 'none', display: 'flex', gap: 1, top: 0, height: 0, overflow: 'hidden' }}>
+                            {navItems.map(item => <Button key={item.to} tabIndex={-1} sx={navSx(item.active)}>{item.label}</Button>)}
+                        </Box>
+                        {shownNav.map(item => (
                             <Button key={item.to} component={Link} to={item.to} sx={navSx(item.active)}>
                                 {item.label}
                             </Button>
                         ))}
-                        {showSearch && <GlobalSearch />}
+                        {moreNav.length > 0 && <>
+                            <Button onClick={e => setMoreEl(e.currentTarget)} endIcon={<ExpandMoreIcon />} sx={navSx(moreNav.some(i => i.active))} data-testid="nav-more">
+                                {moreNav.find(i => i.active)?.label || 'עוד'}
+                            </Button>
+                            <Menu anchorEl={moreEl} open={!!moreEl} onClose={() => setMoreEl(null)}>
+                                {moreNav.map(item => <MenuItem key={item.to} component={Link} to={item.to} selected={item.active} onClick={() => setMoreEl(null)}>{item.label}</MenuItem>)}
+                            </Menu>
+                        </>}
+                        {showSearch && <Box data-nav-search sx={{ flexShrink: 0 }}><GlobalSearch /></Box>}
                     </Box>
                 )}
 

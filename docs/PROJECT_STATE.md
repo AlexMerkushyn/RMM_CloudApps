@@ -1084,6 +1084,9 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - Никогда не хранятся скриншот, заметки, токен WOL, ключ агента, команды в очереди.
   - Состояние online / offline / never.
 - **Группы.** Нормализованный CustomProperty1 привязывается к компании только человеком (`sc_group_links`); портал подсказывает по имени и slug.
+  - Подгруппы — Site (CustomProperty2): колонка, выбор сайта во вкладке компании, сайты у группы.
+  - Подписи CP1–8 — как в нашем ScreenConnect (Company, Site, Department, Device Type…).
+  - Названия групп со страницы Host через API не приходят — показываем имя привязанной компании.
 - **Экраны.**
   - `/screenconnect`: все машины, фильтры, окно со всеми полями, «התחברות» — ссылка на Host самого ScreenConnect.
   - `/screenconnect/groups`.
@@ -1098,6 +1101,9 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 ### Каркас
 - Провайдеры в `frontend/src/App.tsx`: CacheProvider(RTL) → ThemeProvider → Snackbar → BrowserRouter → AuthProvider → SettingsProvider.
 - `document.dir='rtl'`. Тема «cloudapps Cloud Professional», только светлая, шрифты Rubik и Heebo.
+- Шапка (`components/Header.tsx`):
+  - на телефоне — меню ☰;
+  - на компьютере кнопки, которые не помещаются (узкий экран, поиск на «תיק לקוח»), уходят в «עוד ▾» (с 2026-10-18; раньше наезжали друг на друга). Ширины меряются по скрытой копии ряда, пересчёт — `ResizeObserver`.
 - API: `frontend/src/api/client.ts`, axios с baseURL `/api`, около 100 функций. Для прямых вызовов используется `apiClient` из того же файла; голый `axios` с `/api/...` применять нельзя, он не передаёт токен.
 
 ### Маршруты

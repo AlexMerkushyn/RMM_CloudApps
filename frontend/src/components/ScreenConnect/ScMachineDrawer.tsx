@@ -12,7 +12,7 @@ import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { ScMachineFull } from '../../types/screenconnect';
 import { apiErrorText } from '../../utils/passwords';
-import { GUEST_LABELS, SESSION_LABELS, STATUS, ago, dt, fieldValue, lastSeen, ram } from './scUtil';
+import { GUEST_LABELS, PROP_LABELS, SESSION_LABELS, STATUS, ago, dt, fieldValue, lastSeen, ram } from './scUtil';
 
 const Row: React.FC<{ label: string; value?: React.ReactNode; ltr?: boolean }> = ({ label, value, ltr }) => (
     <TableRow>
@@ -70,6 +70,7 @@ export const ScMachineDrawer: React.FC<{ id: string | null; onClose: () => void;
                     <Section title="כללי">
                         <Row label="שם ב-ScreenConnect" value={m.name} ltr />
                         <Row label="חברה" value={m.company || (m.group ? `${m.group} (קבוצה לא משויכת)` : 'ללא קבוצה')} />
+                        <Row label="אתר (Site)" value={m.props?.[1]} ltr />
                         <Row label="משתמש מחובר" value={m.user_name} ltr />
                         <Row label="משתמשים במחשב" value={(m.data.logons || []).join(', ')} ltr />
                         <Row label="דומיין / קבוצת עבודה" value={m.domain} ltr />
@@ -106,7 +107,7 @@ export const ScMachineDrawer: React.FC<{ id: string | null; onClose: () => void;
                         <Row label="ניתוק אחרון" value={m.last_disconnected_at ? dt(m.last_disconnected_at) : null} />
                         <Row label="הטכנאי האחרון שהתחבר" value={s.LastInitiatedJoinEventHost ? `${s.LastInitiatedJoinEventHost} · ${fieldValue(s.LastInitiatedJoinEventTime)}` : null} />
                         <Row label="נוצר ב-ScreenConnect" value={m.created_in_sc_at ? dt(m.created_in_sc_at) : null} />
-                        {props.map(p => <Row key={p.i} label={p.i === 1 ? 'קבוצה (CustomProperty1)' : `CustomProperty${p.i}`} value={p.v} />)}
+                        {props.map(p => <Row key={p.i} label={PROP_LABELS[p.i - 1] || `CustomProperty${p.i}`} value={p.v} ltr />)}
                         <Row label="מזהה (SessionID)" value={m.session_id} ltr />
                         <Row label="בפורטל מאז / עודכן" value={`${dt(m.first_seen_at)} · ${ago(m.synced_at)}`} />
                     </Section>
