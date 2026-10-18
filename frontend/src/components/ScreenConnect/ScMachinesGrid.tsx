@@ -2,11 +2,12 @@
  * Computers from ScreenConnect — every computer, connected or not (module page: all of them; «תיק לקוח»: the company's).
  * One line above the table (owner 2026-10-18): search + quick filters on the right, «עמודות» and the CSV export on the left
  * (no second search of the grid). With `bySite` the computers are in folding sections by Site (CustomProperty2) and Tag
- * (CustomProperty8) — «ללא אתר» always first; a computer with both is in both sections. A click opens the drawer.
+ * (CustomProperty8) — «ללא אתר» always first; a computer with both is in both sections and is marked «גם ב-…» (owner
+ * 2026-10-18). A click opens the drawer.
  */
 import React, { useMemo, useState } from 'react';
 import {
-    Accordion, AccordionDetails, AccordionSummary, Box, Button, Checkbox, Chip, Divider, InputAdornment, ListItemText, Menu, MenuItem, TextField, Typography,
+    Accordion, AccordionDetails, AccordionSummary, Box, Button, Checkbox, Chip, Divider, InputAdornment, ListItemText, Menu, MenuItem, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { Download as ExportIcon, ExpandMore, Search as SearchIcon, ViewColumn as ColumnsIcon } from '@mui/icons-material';
 import { DataGrid, type GridColDef, type GridColumnVisibilityModel } from '@mui/x-data-grid';
@@ -84,8 +85,20 @@ export const ScMachinesGrid: React.FC<{
         { key: 'never', label: 'לא התחברו מעולם' }, { key: 'servers', label: 'שרתים' },
         { key: 'unlinked', label: 'בלי חברה', show: showCompany }, { key: 'old', label: 'סוכן ישן', show: !!newest },
     ];
-    const grid = (list: ScMachine[], auto: boolean) => (
-        <DataGrid rows={list} columns={columns as GridColDef<ScMachine>[]} getRowId={r => r.session_id} density="compact" disableRowSelectionOnClick
+    /** in a Site section, a computer that also has a Tag (and the other way round) is marked — it is in both sections */
+    const sectionColumns = (s?: Section): GridColDef<ScMachine>[] => (!s || s.source === 'none' ? columns : columns.map(c => (c.field !== 'name' ? c : {
+        ...c, renderCell: p => {
+            const other = s.source === 'site' ? tagOf(p.row) : siteOf(p.row);
+            return <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+                <span dir="auto" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.row.name || '—'}</span>
+                {other && <Tooltip title={`המחשב מופיע גם בקבוצה «${other}» (${s.source === 'site' ? 'Tag' : 'Site'})`}>
+                    <Chip size="small" color="warning" variant="outlined" sx={{ height: 20, flexShrink: 0 }} data-testid="sc-both"
+                        label={<bdi dir="auto">{`גם ב-${s.source === 'site' ? 'Tag' : 'Site'}: ${other}`}</bdi>} /></Tooltip>}
+            </Box>;
+        },
+    })));
+    const grid = (list: ScMachine[], auto: boolean, section?: Section) => (
+        <DataGrid rows={list} columns={sectionColumns(section)} getRowId={r => r.session_id} density="compact" disableRowSelectionOnClick
             localeText={heIL.components.MuiDataGrid.defaultProps.localeText} columnVisibilityModel={vis} onColumnVisibilityModelChange={setVisible}
             initialState={{ sorting: { sortModel: [{ field: 'name', sort: 'asc' }] }, pagination: { paginationModel: { pageSize: auto ? 50 : 100 } } }}
             pageSizeOptions={auto ? [50, 100, 250] : [50, 100, 250, 500]} autoHeight={auto} hideFooter={auto && list.length <= 50}
@@ -119,6 +132,7 @@ export const ScMachinesGrid: React.FC<{
                 {sections.map(s => {
                     const isOpen = filtering || expanded.has(s.key);
                     const online = s.rows.filter(r => r.status === 'online').length;
+                    const both = s.source === 'none' ? 0 : s.rows.filter(r => siteOf(r) && tagOf(r)).length;
                     return (
                         <Accordion key={s.key} expanded={isOpen} onChange={() => toggle(s.key)} disableGutters TransitionProps={{ unmountOnExit: true }}
                             sx={{ border: 1, borderColor: 'divider', borderRadius: 2, mb: 1, '&:before': { display: 'none' }, overflow: 'hidden' }} data-testid="sc-section">
@@ -126,8 +140,9 @@ export const ScMachinesGrid: React.FC<{
                                 <Typography fontWeight={700} dir="auto">{s.label}</Typography>
                                 {s.source !== 'none' && <Chip size="small" variant="outlined" sx={{ height: 20 }} label={s.source === 'site' ? 'Site' : 'Tag'} />}
                                 <Typography variant="body2" color="text.secondary">{s.rows.length} מחשבים · {online} מחוברים</Typography>
+                                {both > 0 && <Chip size="small" color="warning" variant="outlined" sx={{ height: 20 }} label={`${both} גם ב-${s.source === 'site' ? 'Tag' : 'Site'}`} />}
                             </AccordionSummary>
-                            <AccordionDetails sx={{ p: 0 }}>{grid(s.rows, true)}</AccordionDetails>
+                            <AccordionDetails sx={{ p: 0 }}>{grid(s.rows, true, s)}</AccordionDetails>
                         </Accordion>
                     );
                 })}

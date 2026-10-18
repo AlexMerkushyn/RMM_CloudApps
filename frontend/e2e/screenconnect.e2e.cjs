@@ -34,7 +34,7 @@ async def main(cmd):
         await db.execute(delete(ScMachine).where(ScMachine.session_id.like('5c7e5700-0000-4000-8000-e2e%')))
         await db.execute(delete(ScGroupLink).where(ScGroupLink.group_key.like('sce2e%')))
         if cmd == 'seed':
-            await sync._upsert(db, [one(1, S[0], 'SCE2E Alpha', 'SCE2E North'), one(2, S[1], 'sce2e_alpha'), one(3, S[2], 'SCE2E-Beta'), one(4, S[1], 'SCE2E Alpha', tag='SCE2E Lab')], datetime.now(timezone.utc))
+            await sync._upsert(db, [one(1, S[0], 'SCE2E Alpha', 'SCE2E North'), one(2, S[1], 'sce2e_alpha'), one(3, S[2], 'SCE2E-Beta'), one(4, S[1], 'SCE2E Alpha', tag='SCE2E Lab'), one(5, S[0], 'SCE2E Alpha', 'SCE2E North', tag='SCE2E Lab')], datetime.now(timezone.utc))
         await db.commit()
 asyncio.run(main(sys.argv[1]))
 `;
@@ -89,7 +89,7 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
         const row = page.getByTestId('sc-group-row').filter({ hasText: 'sce2e_alpha' });
         await row.first().waitFor({ timeout: 15000 });
         check('one group for «SCE2E Alpha» / «sce2e_alpha»', await row.count() === 1);
-        check('the group lists its Sites', await row.getByTestId('sc-group-sites').getByText(/SCE2E North · 1/).count() === 1);
+        check('the group lists its Sites', await row.getByTestId('sc-group-sites').getByText(/SCE2E North · 2/).count() === 1);
         const sug = row.getByTestId('sc-accept-suggestion');
         check('a suggestion by the company name', await sug.count() === 1);
         await sug.click();
@@ -120,6 +120,12 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
         await page.getByTestId('sc-columns').click();
         await page.getByRole('menuitem', { name: 'ברירת מחדל' }).click();
         await page.keyboard.press('Escape');
+        const north = sections.filter({ hasText: 'SCE2E North' });
+        await north.locator('.MuiAccordionSummary-root').click();
+        await north.getByText('SCE2E-PC-5').first().waitFor({ timeout: 10000 });
+        check('a computer with both Site and Tag is marked in each section', await north.getByTestId('sc-both').count() === 1
+            && (await north.getByTestId('sc-both').innerText()).includes('SCE2E Lab') && await north.getByText('1 גם ב-Tag').count() === 1);
+        await north.locator('.MuiAccordionSummary-root').click();
         const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 10000 }), page.getByTestId('sc-export').click()]);
         check('export to CSV', /\.csv$/.test(dl.suggestedFilename()), dl.suggestedFilename());
         check('no second search of the grid', await page.locator('.MuiDataGrid-toolbarQuickFilter, [aria-label="Search"]').count() === 0);
