@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.20.1] - 2026-10-18
+
+**Без миграций. Помощник nginx не менялся. После деплоя ничего делать не нужно.**
+
 ### ScreenConnect: подгруппы по Site и названия полей как в ScreenConnect
 - **Site (CustomProperty2) на странице:**
   - колонка «אתר (Site)» в таблицах машин;
