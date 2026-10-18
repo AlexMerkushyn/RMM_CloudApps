@@ -56,8 +56,8 @@ COLUMNS = {
     "CONSINGEEFLAG": ("נמען משלוח (CONSINGEEFLAG)", "checkbox", 1, True, None),
     "NOTIFYFLAG": ("התראות (NOTIFYFLAG)", "checkbox", 1, True, None),
     "GWREGISTERED": ("רשום ל-Gateway", "checkbox", 1, False, None),
-    "EPIL_SITESERV": ("איש קשר לאתר שירות", "checkbox", 1, True, None),
-    "EPIL_SITESERVMAIN": ("איש קשר ראשי לשירות", "checkbox", 1, True, None),
+    "EPIL_SITESERV": ("גישה לאתר הלקוחות", "checkbox", 1, True, None),            # names of the owner, 2026-10-18
+    "EPIL_SITESERVMAIN": ("משתמש ראשי באתר הלקוחות", "checkbox", 1, True, None),
     "EXTFILENAME": ("קובץ מצורף ב-Priority", "text", 66, False, None),
     "FIRM": ("מזהה הלקוח (FIRM)", "text", 48, False, None),
     "PHONE": ("מזהה איש הקשר ב-Priority", "number", None, False, None),
@@ -65,6 +65,8 @@ COLUMNS = {
 PASSWORD = "EPIL_SITEPASS"        # «סיסמה לאתר» — max 16 characters in Priority
 PASSWORD_MAX = 16
 SITE_CONTACT, SERVICE_MAIN = "EPIL_SITESERV", "EPIL_SITESERVMAIN"
+# in the table by default and switched by a click on «עובדים» — written to Priority at once (routers/employee_site.py)
+SITE_FLAGS = (SERVICE_MAIN, SITE_CONTACT)
 NEVER = ("INACTIVE",)              # not a column of the field list (the password has its own way, see above)
 STATUS = "INACTIVE"
 # What a column does by default: both ways, only from Priority to the portal, only from the portal, or not at all.

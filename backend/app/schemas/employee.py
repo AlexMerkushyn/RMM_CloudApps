@@ -38,6 +38,7 @@ class EmployeeRead(EmployeeBase):
     m365_pending: Optional[Dict[str, Any]] = None   # waits for the approval to go to Priority
     proposed: Optional[Dict[str, Any]] = None       # changes waiting for «עדכון ב-Priority» {column: {new, src, at, dismissed?}}
     has_site_password: bool = False                 # «סיסמה לאתר» is kept (the value only via GET …/password)
+    priority_changes: List[str] = []                # what waits for «סנכרון ... ל-Priority»: fields / approved / new / password / status
     site_password_dirty: bool = False               # a new password not yet sent to Priority
 
     model_config = ConfigDict(from_attributes=True)

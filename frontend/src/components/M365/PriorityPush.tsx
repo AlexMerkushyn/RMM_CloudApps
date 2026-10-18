@@ -1,7 +1,7 @@
 /**
  * «אישור לעובדים» of one company (owner 2026-10-17; backend services/priority_sync/approval.py): the people Microsoft 365 /
  * Active Directory brought. Approving puts them on «עובדים» marked «approved» — NOTHING is written to Priority here; the
- * sending is «עדכון ב-Priority» on «עובדים» (one or the chosen ones), «ביטול» there sends them back here. The comparison
+ * sending is «סנכרון ל-Priority» on «עובדים» (one or the chosen ones), «ביטול» there sends them back here. The comparison
  * with the contacts of the company's Priority customer shows what that sending will do. Approved people stay listed here
  * marked (filter «אושרו»); search by name / e-mail.
  */
@@ -48,7 +48,7 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
     ]), [companyId, loadPlan, loadRuns]);
     useEffect(() => { fetchAll(); }, [fetchAll]);
     const load = () => { setLoading(true); return fetchAll().finally(() => setLoading(false)); };
-    // waiting = not approved yet; approved = on «עובדים» (waiting for «עדכון ב-Priority» there, or already sent)
+    // waiting = not approved yet; approved = on «עובדים» (waiting for «סנכרון ל-Priority» there, or already sent)
     const actionable = useMemo(() => (plan?.rows || []).filter(r => DO.includes(r.action) && !r.approved), [plan]);
     const approvedN = (plan?.rows || []).filter(r => r.approved).length;
     const shown = useMemo(() => {
@@ -65,7 +65,7 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
             const r = await doPush(companyId, picked.map(x => x.employee_id));
             const c = r.counts;
             enqueueSnackbar(plan?.local ? `נוספו ל«עובדים»: ${c.add_local || 0}`
-                : `אושרו ${c.approved || 0} — הם ב«עובדים». ל-Priority לא נשלח דבר: השליחה ב«עדכון ב-Priority» בדף «עובדים».`,
+                : `אושרו ${c.approved || 0} — הם ב«עובדים». ל-Priority לא נשלח דבר: השליחה ב«סנכרון ל-Priority» בדף «עובדים».`,
                 { variant: 'success', autoHideDuration: 9000 });
             setConfirm(false);
             await load();
@@ -97,7 +97,7 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
                             <Typography variant="subtitle1" fontWeight={700}>לקוח ב-Priority: <bdi>{plan.custname}</bdi> — {plan.customer?.custdes}</Typography>
                             <Typography variant="body2" color="text.secondary">
                                 העובדים ש{source === 'ad' ? 'הגיעו מ-Active Directory' : source === 'm365' ? 'הגיעו מ-Microsoft 365' : 'הגיעו מ-Microsoft 365 / Active Directory'} ממתינים כאן ולא מופיעים ב«עובדים».
-                                «אישור לעובדים» מוסיף אותם ל«עובדים» — <b>בלי לשלוח ל-Priority</b>. השליחה: «עדכון ב-Priority» בדף «עובדים» (לכל אחד או למסומנים); «ביטול» שם מחזיר אותם לכאן.
+                                «אישור לעובדים» מוסיף אותם ל«עובדים» — <b>בלי לשלוח ל-Priority</b>. השליחה: «סנכרון ל-Priority» בדף «עובדים» (לכל אחד או למסומנים); «ביטול» שם מחזיר אותם לכאן.
                                 העמודה «מה ישתנה ב-Priority» מראה מה תעשה השליחה.
                             </Typography>
                         </>}
@@ -156,7 +156,7 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
                                         {r.action === 'in_employees'
                                             ? <Tooltip title="אושר ונשלח — ב«עובדים» וב-Priority"><Chip size="small" color="success" variant="outlined" label="ב«עובדים» · ב-Priority" /></Tooltip>
                                             : r.approved
-                                                ? <Tooltip title={`אושר${r.pending?.approved?.by ? ` ע״י ${r.pending.approved.by}` : ''} — מופיע ב«עובדים» וממתין ל«עדכון ב-Priority» שם (ביטול שם מחזיר לכאן)`}>
+                                                ? <Tooltip title={`אושר${r.pending?.approved?.by ? ` ע״י ${r.pending.approved.by}` : ''} — מופיע ב«עובדים» וממתין ל«סנכרון ל-Priority» שם (ביטול שם מחזיר לכאן)`}>
                                                     <Chip size="small" color="success" label="אושר — ב«עובדים»" data-testid="approved-chip" /></Tooltip>
                                                 : <Chip size="small" label={ACTION[r.action].label} color={ACTION[r.action].color} variant={r.action === 'unchanged' ? 'outlined' : 'filled'} />}
                                     </TableCell>
@@ -199,7 +199,7 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
                 <DialogContent>
                     {plan.local ? <Typography variant="body2">{count('add_local')} עובדים יתווספו ל«עובדים» של החברה.</Typography> : <>
                         <Typography variant="body2" gutterBottom>{picked.length} עובדים יתווספו ל«עובדים» של החברה, מסומנים «אושר».</Typography>
-                        <Alert severity="info" sx={{ mt: 1 }}>ל-Priority <b>לא נשלח דבר עכשיו</b>. השליחה — «עדכון ב-Priority» בדף «עובדים» (לכל אחד או למסומנים). שם: {count('create')} ייווצרו,
+                        <Alert severity="info" sx={{ mt: 1 }}>ל-Priority <b>לא נשלח דבר עכשיו</b>. השליחה — «סנכרון ל-Priority» בדף «עובדים» (לכל אחד או למסומנים). שם: {count('create')} ייווצרו,
                             {' '}{count('update')} יעודכנו, {count('deactivate')} יסומנו כלא פעילים. «ביטול» שם מחזיר את העובד לכאן.</Alert>
                     </>}
                 </DialogContent>

@@ -95,25 +95,30 @@ const SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
             <UsageCard />
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, display: 'grid', gap: 1.5 }}>
                 <Typography variant="subtitle1" fontWeight={700}>סנכרון</Typography>
-                <Toggle disabled={d} label="סנכרון פעיל" hint="כבוי — לא רץ סנכרון אוטומטי וגם לא «סנכרון עכשיו»; מחיקות שכבר ממתינות ממשיכות" checked={o.enabled} onChange={v => set({ enabled: v })} />
+                <Alert severity="info" icon={false} sx={{ py: 0.5 }} data-testid="ps-model">
+                    הסנכרון האוטומטי ו«סנכרן עכשיו מ-Priority» <b>רק קוראים מ-Priority</b>. האוטומטי משאיר בפורטל שינויים שעוד לא נשלחו; «סנכרן עכשיו מ-Priority» מחליף אותם (אחרי אזהרה).
+                    {' '}ל-Priority נשלח רק בכפתורים «סנכרון כל השינויים ל-Priority» / «סנכרון המסומנים ל-Priority» בדף «עובדים» — עובדים חדשים, שינויים בפרטים, סיסמאות וסטטוסים.
+                    {' '}«משתמש ראשי באתר הלקוחות» ו«גישה לאתר הלקוחות» מתעדכנים ב-Priority מיד בלחיצה.
+                </Alert>
+                <Toggle disabled={d} label="סנכרון פעיל" hint="כבוי — לא רץ סנכרון אוטומטי וגם לא «סנכרן עכשיו מ-Priority»; מחיקות שכבר ממתינות ממשיכות" checked={o.enabled} onChange={v => set({ enabled: v })} />
                 <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: 'repeat(4, 1fr)' } }}>
                     <TextField disabled={d} size="small" type="number" label="כל כמה שעות" value={o.interval_hours} onChange={e => set({ interval_hours: Number(e.target.value) })}
                         InputProps={{ endAdornment: <InputAdornment position="end">שעות</InputAdornment> }} inputProps={{ min: 1 }} helperText="ברירת מחדל 48" />
                     <TextField disabled={d} select size="small" label="אילו חברות" value={o.companies} onChange={e => set({ companies: e.target.value as PsOptions['companies'] })}>
                         <MenuItem value="selected">רק חברות שהופעלו (לשונית «חברות»)</MenuItem><MenuItem value="all">כל חברה עם מספר לקוח ב-Priority</MenuItem>
                     </TextField>
-                    <TextField disabled={d} select size="small" label="כיוון" value={o.direction} onChange={e => set({ direction: e.target.value as PsOptions['direction'] })}>
+                    <TextField disabled={d} select size="small" label="כיוון (מה מותר)" value={o.direction} onChange={e => set({ direction: e.target.value as PsOptions['direction'] })}>
                         <MenuItem value="both">שני הכיוונים</MenuItem><MenuItem value="to_priority">רק מהפורטל ל-Priority</MenuItem><MenuItem value="from_priority">רק מ-Priority לפורטל</MenuItem>
                     </TextField>
-                    <TextField disabled={d} select size="small" label="שדה שהשתנה בשני הצדדים" value={o.conflict} onChange={e => set({ conflict: e.target.value as PsOptions['conflict'] })}>
+                    <TextField disabled={d} select size="small" label="בשליחה ל-Priority: שדה שהשתנה בשני הצדדים" value={o.conflict} onChange={e => set({ conflict: e.target.value as PsOptions['conflict'] })}>
                         <MenuItem value="portal">הפורטל קובע</MenuItem><MenuItem value="priority">Priority קובע</MenuItem>
                     </TextField>
                 </Box>
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
-                    <Toggle disabled={d} label="עובד בלי איש קשר → איש קשר חדש ב-Priority (רק בלחיצה על «עדכון ב-Priority» בדף «עובדים»)" checked={o.create_in_priority} onChange={v => set({ create_in_priority: v })} />
+                    <Toggle disabled={d} label="עובד בלי איש קשר → איש קשר חדש ב-Priority (רק בלחיצה על «סנכרון ל-Priority» בדף «עובדים»)" checked={o.create_in_priority} onChange={v => set({ create_in_priority: v })} />
                     <Toggle disabled={d} label="איש קשר בלי עובד → עובד חדש בפורטל" checked={o.create_on_portal} onChange={v => set({ create_on_portal: v })} />
                     <Toggle disabled={d} label="לייבא גם אנשי קשר לא פעילים (כלא פעילים)" checked={o.import_inactive} onChange={v => set({ import_inactive: v })} />
-                    <Toggle disabled={d} label="סטטוס: «לא פעיל» בפורטל ↔ «לא פעיל» ב-Priority" hint="בשני הכיוונים — חזרה לפעיל מחזירה גם שם" checked={o.status_sync} onChange={v => set({ status_sync: v })} />
+                    <Toggle disabled={d} label="סטטוס: «לא פעיל» בפורטל ↔ «לא פעיל» ב-Priority" hint="מ-Priority — בסנכרון; שינוי בפורטל — בכפתור «סנכרון ... ל-Priority»" checked={o.status_sync} onChange={v => set({ status_sync: v })} />
                 </Box>
                 <TextField disabled={d} size="small" type="number" label="עותק הלקוחות מ-Priority — לרענן כשהוא ישן מ" value={o.customers.cache_hours} sx={{ maxWidth: 320 }}
                     onChange={e => set({ customers: { ...o.customers, cache_hours: Number(e.target.value) } })} InputProps={{ endAdornment: <InputAdornment position="end">שעות</InputAdornment> }}
@@ -127,7 +132,7 @@ const SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, display: 'grid', gap: 1.5 }} data-testid="ps-site">
                 <Typography variant="subtitle1" fontWeight={700}>אתר הלקוחות — איש קשר וסיסמה</Typography>
                 <Typography variant="body2" color="text.secondary">לאנשי קשר חדשים ולעובדים שאושרו (מ-Microsoft 365 / AD) בלבד — אנשי קשר קיימים לא משתנים.</Typography>
-                <Toggle disabled={d} label="לסמן «איש קשר לאתר שירות»" checked={o.site.contact_flag} onChange={v => setSite({ contact_flag: v })} />
+                <Toggle disabled={d} label="לסמן «גישה לאתר הלקוחות»" checked={o.site.contact_flag} onChange={v => setSite({ contact_flag: v })} />
                 <Toggle disabled={d} label="ליצור «סיסמה לאתר» כשאין" hint="הסיסמה נשמרת מוצפנת; רואים אותה רק בעלי ההרשאה «סיסמאות לאתר של העובדים»" checked={o.site.password_auto} onChange={v => setSite({ password_auto: v })} />
                 <Typography variant="body2" fontWeight={600}>כללי הסיסמה (גם ליצירה ידנית בדף «עובדים»)</Typography>
                 <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(5, 1fr)' } }}>

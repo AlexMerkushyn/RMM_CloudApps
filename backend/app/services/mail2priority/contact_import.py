@@ -75,6 +75,8 @@ HEADER_FIELDS = {
     "סיסמה לאתר": "EPIL_SITEPASS",
     "איש קשר לאתר שירות": "EPIL_SITESERV",
     "איש קשר ראשי לשירות": "EPIL_SITESERVMAIN",
+    "גישה לאתר הלקוחות": "EPIL_SITESERV",
+    "משתמש ראשי באתר הלקוחות": "EPIL_SITESERVMAIN",
 }
 # Export columns that Priority computes itself (description by code, etc.) — not sent.
 DERIVED_HEADERS = {"תאור תפקיד", "שם סוכן", "רשום ב Pri Connect", "תאור האתר", "תמונה", "שפה"}

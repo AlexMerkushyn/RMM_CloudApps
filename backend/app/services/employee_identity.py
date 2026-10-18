@@ -53,6 +53,30 @@ def new_for_priority(e: Employee) -> bool:
     return (e.source or "") not in IMPORTED and not e.priority_linked and e.terminated_date is None and e.delete_due_at is None
 
 
+def priority_changes(e: Employee) -> list[str]:
+    """What this employee has on the portal and Priority does not (owner 2026-10-18 — it goes to Priority only by a person's
+    «סנכרון ... ל-Priority» on «עובדים»; «סנכרן עכשיו מ-Priority» would replace it, «בדיקה» warns):
+    fields — waiting changes of a Priority contact (employees.proposed); approved — approved on the M365 / AD tab;
+    new — typed / Excel without a contact; password — «סיסמה לאתר» made on the portal and not sent; status — «לא פעיל» /
+    «פעיל» changed on the portal since the last sync."""
+    from app.services import employee_proposals as prop
+    out = []
+    if e.delete_due_at is not None:
+        return out
+    if e.priority_linked and prop.active(e):
+        out.append("fields")
+    if approved(e):
+        out.append("approved")
+    if new_for_priority(e):
+        out.append("new")
+    if e.site_password_dirty and e.site_password_enc and (e.priority_linked or "new" in out or "approved" in out):
+        out.append("password")
+    snap = (e.priority_fields or {}).get("_sync") or {}
+    if e.priority_linked and "INACTIVE" in snap and ("Y" if e.terminated_date else "") != (snap.get("INACTIVE") or ""):
+        out.append("status")
+    return out
+
+
 def is_core(e: Employee, uses_priority: bool) -> bool:
     """Does the row belong on «עובדים»: not imported, or already a Priority contact, or approved (waiting for «עדכון ב-
     Priority»), or (no Priority) approved."""

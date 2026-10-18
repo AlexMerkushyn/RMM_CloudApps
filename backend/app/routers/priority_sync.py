@@ -180,7 +180,7 @@ async def check(cid: UUID, db: AsyncSession = Depends(get_db), user: User = Depe
         port = await port_for(db)
     except SyncError as e:
         raise HTTPException(status_code=409, detail=str(e))
-    rec = await engine.run(db, company, port, opts, "check", user.username, dry_run=True)
+    rec = await engine.run(db, company, port, opts, "check", user.username, dry_run=True, mode="pull", overwrite=True)
     return _run_out(rec, rows=True)
 
 

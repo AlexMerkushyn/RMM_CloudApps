@@ -4,6 +4,7 @@
  * model / firmware / HA / load, FortiGuard licences, VPN tunnels, interfaces, security checks of its configuration,
  * configuration backups (download / compare — firewall.backups), events and what arrived (the setup check).
  */
+import { HostingIpNotice } from '../Modules/HostingIpNotice';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
     Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, LinearProgress,
@@ -108,6 +109,7 @@ const SetupDialog: React.FC<{ cid: string; company: string; target: SetupTarget 
                     </Alert>
                 </>) : (<>
                     <Alert severity="success" sx={{ mb: 1.5 }}>הטוקן נוצר. <b>הבלוק מוצג פעם אחת</b> — העתיקו אותו עכשיו.</Alert>
+                    <HostingIpNotice what="ה-FortiGate" sx={{ mb: 1.5 }} />
                     {res.sftp ? <Alert severity="info" sx={{ mb: 1.5 }}>הבלוק כולל גיבוי מלא ב-SFTP עם חשבון נפרד.</Alert>
                         : <Alert severity="warning" sx={{ mb: 1.5 }}>מקלט ה-SFTP כבוי — יתקבלו המצב ובדיקות האבטחה, <b>בלי גיבוי מלא</b>. להפעלה: ניהול ← מודולים ← פיירוולים ← «הגדרות, גיבוי והסבר», ואז ליצור כאן בלוק חדש.</Alert>}
                     {multi && <Alert severity="info" sx={{ mb: 1.5 }}>מצב VDOM: הבלוק עטוף ב-<span dir="ltr">config global … end</span> — מדביקים אותו כמו שהוא מהשורה הראשית של ה-CLI.</Alert>}
@@ -503,7 +505,7 @@ export const FwCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
             <Dialog open={!!log} onClose={() => setLog(null)} maxWidth="lg" fullWidth>
                 <DialogTitle>מה הגיע מה-FortiGate (100 האחרונים)</DialogTitle>
                 <DialogContent dividers data-testid="fw-pushes">
-                    {log && !log.length && <Alert severity="info">עוד לא הגיע דבר. בדקו שה-FortiGate יכול לפנות ל-{c.base_url} (HTTPS יוצא).</Alert>}
+                    {log && !log.length && <Alert severity="info">עוד לא הגיע דבר. בדקו שה-FortiGate יכול לפנות ל-{c.base_url} (HTTPS יוצא), ושכתובת ה-IP של הלקוח בקבוצה <b dir="ltr">Clients IP Address for portal</b> בחומת האש של האחסון.</Alert>}
                     {log?.map(p => (
                         <Box key={p.id} sx={{ mb: 1.5 }}>
                             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>

@@ -1,6 +1,9 @@
 /**
- * On a company's «עובדים»: the Priority sync of this company (state, «בדיקה», «סנכרון עכשיו») and the employees waiting
- * for deletion (cancel). ?deletions=1 (the link in the Creator e-mail) opens the waiting list.
+ * On a company's «עובדים»: the Priority sync of this company (state, «בדיקה», «סנכרן עכשיו מ-Priority») and the employees
+ * waiting for deletion (cancel). ?deletions=1 (the link in the Creator e-mail) opens the waiting list.
+ * Both buttons only READ from Priority (owner 2026-10-18): «בדיקה» shows what would change, «סנכרן עכשיו מ-Priority» writes
+ * Priority's data to the portal — what the portal has and did not send is replaced, so with such changes on the page the
+ * run first does «בדיקה» and asks (one more read). Sending to Priority is «סנכרון ... ל-Priority» on the page.
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -18,7 +21,8 @@ import { STATUS } from './psLabels';
 
 const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
 
-export const EmployeesSyncBar: React.FC<{ companyId: string; labels: Record<string, string>; reloadKey: number; onChanged: () => void; pendingCount?: number; canApprove?: boolean }> = ({ companyId, labels, reloadKey, onChanged, pendingCount = 0, canApprove = false }) => {
+export const EmployeesSyncBar: React.FC<{ companyId: string; labels: Record<string, string>; reloadKey: number; onChanged: () => void; pendingCount?: number; canApprove?: boolean;
+    unsent?: number }> = ({ companyId, labels, reloadKey, onChanged, pendingCount = 0, canApprove = false, unsent = 0 }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [params] = useSearchParams();
     const [s, setS] = useState<PsCompanyState | null>(null);
@@ -26,6 +30,7 @@ export const EmployeesSyncBar: React.FC<{ companyId: string; labels: Record<stri
     const [check, setCheck] = useState<PsRun | null | 'busy'>(null);
     const [running, setRunning] = useState(false);
     const [approve, setApprove] = useState(false);
+    const [confirm, setConfirm] = useState<PsRun | null>(null);     // «סנכרן עכשיו מ-Priority» would replace unsent data
     const load = useCallback(() => api.psCompanyState(companyId).then(setS).catch(() => setS(null)), [companyId]);
     useEffect(() => { load(); }, [load, reloadKey]);
     if (!s) return null;
@@ -48,9 +53,22 @@ export const EmployeesSyncBar: React.FC<{ companyId: string; labels: Record<stri
         setCheck('busy');
         try { setCheck(await api.psCheck(companyId)); } catch (e) { setCheck(null); enqueueSnackbar(apiErrorText(e, 'הבדיקה נכשלה'), { variant: 'error' }); }
     };
+    // «סנכרן עכשיו מ-Priority»: with unsent changes on the page — «בדיקה» first and a warning of what is replaced
+    const askRun = async () => {
+        if (unsent > 0) {
+            setCheck('busy');
+            try {
+                const r = await api.psCheck(companyId);
+                setCheck(null);
+                if (r.counts?.lost) { setConfirm(r); return; }
+            } catch (e) { setCheck(null); enqueueSnackbar(apiErrorText(e, 'הבדיקה נכשלה'), { variant: 'error' }); return; }
+        }
+        if (!window.confirm(`לסנכרן עכשיו מ-Priority (לקוח ${s.custname})? הנתונים בפורטל יתעדכנו לפי Priority. ל-Priority לא נשלח דבר.`)) return;
+        run();
+    };
     // the run is in the background: show it running and wait for its result (the state's last run changes)
     const run = async () => {
-        if (!window.confirm(`לסנכרן עכשיו עם Priority (לקוח ${s.custname})? השינויים נכתבים גם ל-Priority.`)) return;
+        setConfirm(null);
         const before = s.last_run?.id ?? 0;
         try { await api.psRun(companyId); } catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); return; }
         setRunning(true);
@@ -62,7 +80,7 @@ export const EmployeesSyncBar: React.FC<{ companyId: string; labels: Record<stri
                 setS(st);
                 const c = st.last_run.counts || {};
                 const msg = st.last_run.status === 'error' ? `הסנכרון נכשל: ${st.last_run.error}`
-                    : `הסנכרון הסתיים: ${c.pushed || 0} נשלחו ל-Priority, ${c.pulled || 0} עודכנו בפורטל, ${c.created_priority || 0} אנשי קשר חדשים, ${c.created_portal || 0} עובדים חדשים${c.errors ? `, ${c.errors} שגיאות` : ''}`;
+                    : `הסנכרון מ-Priority הסתיים: ${c.pulled || 0} עובדים עודכנו בפורטל, ${c.created_portal || 0} עובדים חדשים${c.lost ? `, אצל ${c.lost} הוחלף מידע שלא נשלח` : ''}${c.errors ? `, ${c.errors} שגיאות` : ''}`;
                 enqueueSnackbar(msg, { variant: st.last_run.status === 'ok' ? 'success' : st.last_run.status === 'error' ? 'error' : 'warning', autoHideDuration: 10000 });
                 setRunning(false);
                 onChanged();
@@ -87,10 +105,10 @@ export const EmployeesSyncBar: React.FC<{ companyId: string; labels: Record<stri
                     {pendingCount} ממתינים לאישור ל-Priority</Button>}
                 {s.pending.length > 0 && <Button size="small" color="warning" onClick={() => setShowDel(v => !v)} data-testid="emp-sync-pending">
                     {s.pending.length} ממתינים למחיקה</Button>}
-                {s.can_check && s.custname && <Button size="small" startIcon={<CheckIcon />} onClick={doCheck} data-testid="emp-sync-check">בדיקה</Button>}
-                {s.can_run && s.custname && s.sync_on && <Button size="small" variant="outlined" disabled={running} data-testid="emp-sync-run"
-                    startIcon={running ? <CircularProgress size={14} /> : <RunIcon />} onClick={run}>{running ? 'מסנכרן…' : 'סנכרון עכשיו'}</Button>}
-                {s.can_run && s.custname && !s.sync_on && <Tooltip title="הסנכרון כבוי בהגדרות (ניהול ← סנכרון עובדים ↔ Priority)"><span><Button size="small" disabled startIcon={<RunIcon />}>סנכרון עכשיו</Button></span></Tooltip>}
+                {s.can_check && s.custname && <Tooltip title="מה ישתנה בפורטל בסנכרון מ-Priority — בלי לשנות דבר"><Button size="small" startIcon={<CheckIcon />} onClick={doCheck} data-testid="emp-sync-check">בדיקה</Button></Tooltip>}
+                {s.can_run && s.custname && s.sync_on && <Tooltip title="מעדכן את העובדים בפורטל לפי Priority. ל-Priority לא נשלח דבר"><span><Button size="small" variant="outlined" disabled={running || check === 'busy'} data-testid="emp-sync-run"
+                    startIcon={running ? <CircularProgress size={14} /> : <RunIcon />} onClick={askRun}>{running ? 'מסנכרן…' : 'סנכרן עכשיו מ-Priority'}</Button></span></Tooltip>}
+                {s.can_run && s.custname && !s.sync_on && <Tooltip title="הסנכרון כבוי בהגדרות (ניהול ← סנכרון עובדים ↔ Priority)"><span><Button size="small" disabled startIcon={<RunIcon />}>סנכרן עכשיו מ-Priority</Button></span></Tooltip>}
             </Box>
             <Collapse in={showDel && s.pending.length > 0} unmountOnExit>
                 <Alert severity="warning" sx={{ mt: 1 }}>
@@ -105,9 +123,25 @@ export const EmployeesSyncBar: React.FC<{ companyId: string; labels: Record<stri
                     <DialogActions><Button onClick={() => { setApprove(false); onChanged(); load(); }}>סגירה</Button></DialogActions>
                 </Dialog>
             )}
+            {confirm && (
+                <Dialog open onClose={() => setConfirm(null)} maxWidth="lg" fullWidth>
+                    <DialogTitle>מידע שלא נשלח ל-Priority יוחלף</DialogTitle>
+                    <DialogContent dividers>
+                        <Alert severity="warning" sx={{ mb: 1.5 }}>
+                            בעובדים האלה יש בפורטל שינויים שעוד לא נשלחו ל-Priority. הסנכרון מ-Priority יחליף אותם בנתוני Priority.
+                            כדי לשמור אותם — סגרו את החלון ולחצו קודם «סנכרון ... ל-Priority».
+                        </Alert>
+                        <RunRows run={{ ...confirm, rows: (confirm.rows || []).filter(r => (r.lost || []).length) }} labels={labels} />
+                    </DialogContent>
+                    <DialogActions>
+                        <Button onClick={() => setConfirm(null)}>ביטול</Button>
+                        <Button color="warning" variant="contained" onClick={run} data-testid="emp-sync-run-confirm">להחליף בנתוני Priority ולסנכרן</Button>
+                    </DialogActions>
+                </Dialog>
+            )}
             {check && (
                 <Dialog open onClose={() => setCheck(null)} maxWidth="lg" fullWidth>
-                    <DialogTitle>בדיקה מול Priority — מה ישתנה</DialogTitle>
+                    <DialogTitle>בדיקה — מה ישתנה בפורטל בסנכרון מ-Priority</DialogTitle>
                     <DialogContent dividers>{check === 'busy' ? <Box textAlign="center" py={4}><CircularProgress /></Box> : <RunRows run={check} labels={labels} />}</DialogContent>
                     <DialogActions><Button onClick={() => setCheck(null)}>סגירה</Button></DialogActions>
                 </Dialog>

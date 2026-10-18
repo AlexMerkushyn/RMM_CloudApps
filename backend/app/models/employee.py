@@ -53,6 +53,12 @@ class Employee(Base):
         return bool((self.priority_key or {}).get("NAME"))
 
     @property
+    def priority_changes(self) -> list:
+        """What waits for «סנכרון ... ל-Priority» (services/employee_identity.priority_changes)."""
+        from app.services.employee_identity import priority_changes
+        return priority_changes(self)
+
+    @property
     def has_site_password(self) -> bool:
         return bool(self.site_password_enc)
 

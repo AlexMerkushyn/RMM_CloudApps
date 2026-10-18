@@ -124,8 +124,10 @@ async def waiting_counts(company_id: UUID, db: AsyncSession = Depends(get_db), _
             at = (e.m365_pending or {}).get("at")
             if e.terminated_date is None and (last is None or not at or at > last.isoformat()):
                 out[e.source] = out.get(e.source, 0) + 1
-        elif (e.priority_linked and prop.active(e)) or ident.approved(e) or (up and ident.new_for_priority(e)):
-            out["changes"] += 1
+        else:
+            ch = ident.priority_changes(e)
+            if ch and (up or ch != ["new"]):
+                out["changes"] += 1
     return out
 
 
@@ -156,7 +158,7 @@ async def push_proposals(company_id: UUID, body: ProposalsIn, request: Request, 
     from app.services import employee_identity as ident
     # the changes of Priority contacts + the people approved on the M365 / AD tab + typed / Excel ones without a contact
     # (created / linked in Priority now)
-    ids = {str(e.id) for e in rows if str(e.id) in want and ((e.priority_linked and prop.active(e)) or ident.approved(e) or ident.new_for_priority(e))}
+    ids = {str(e.id) for e in rows if str(e.id) in want and ident.priority_changes(e)}
     if not ids:
         raise HTTPException(status_code=422, detail="אין שינויים שממתינים לעדכון בעובדים שנבחרו")
     from app.models.m365 import M365Tenant

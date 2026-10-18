@@ -23,6 +23,8 @@ export interface PsCompany {
 export interface PsRunRow {
     employee_id: string | null; name: string; match: string; action: string; push: Record<string, [unknown, unknown]>;
     pull: Record<string, [unknown, unknown]>; status?: 'left' | 'back'; warnings: string[]; error?: string;
+    /** «סנכרן עכשיו מ-Priority»: what the portal has, did not send, and Priority's data replace (owner 2026-10-18) */
+    lost?: string[];
 }
 export interface PsRun {
     id: number; company_id: string; company?: string; custname: string | null; trigger: string; dry_run: boolean; user_name: string | null;

@@ -64,6 +64,7 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
     const [onlyErrors, setOnlyErrors] = useState(false);
     const [changed, setChanged] = useState(false);
     const [syncMenu, setSyncMenu] = useState<HTMLElement | null>(null);
+    const [applied, setApplied] = useState(false);       // «החלה» done → the button becomes «סגירה» (owner 2026-10-18)
 
     const load = useCallback(async (force = false) => {
         setBusy(true);
@@ -72,8 +73,9 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
             const m = await api.psMatch(inactive);
             setData(m);
             const c: Record<string, Choice> = {};
+            // already linked customers are not offered again (owner 2026-10-18): only what is linked / created now is applied
             for (const r of m.customers) c[r.custname] = {
-                action: r.match === 'linked' || r.match === 'name' ? 'link' : 'skip', company_id: r.company_id, rename: false,
+                action: r.match === 'name' ? 'link' : 'skip', company_id: r.company_id, rename: false,
                 parent_company_id: r.parent_company_id, parent_custname: r.parent_company_id ? null : r.parent_custname,
             };
             setChoice(c);
@@ -106,7 +108,8 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
         const t = q.trim().toLowerCase();
         return !t || r.custname.toLowerCase().includes(t) || r.custdes.toLowerCase().includes(t) || (r.company || '').toLowerCase().includes(t);
     }).sort((a, b) => RANK[a.match] - RANK[b.match]).map(r => ({ id: r.custname, ...r })), [data, choice, show, q]);
-    const chosen = Object.entries(choice).filter(([, c]) => c.action !== 'skip');
+    const linkedBefore = useMemo(() => new Set((data?.customers || []).filter(r => r.match === 'linked').map(r => r.custname)), [data]);
+    const chosen = Object.entries(choice).filter(([cn, c]) => c.action !== 'skip' && !linkedBefore.has(cn));
     const dup = Object.values(usedBy).some(v => v.length > 1);
 
     const columns: GridColDef<PsMatchRow & { id: string }>[] = [
@@ -228,7 +231,7 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
         }
         const errors = out.filter(r => r.action === 'error').length;
         enqueueSnackbar(dry ? `בדיקה הסתיימה — ${errors ? `${errors} שגיאות` : 'בלי שגיאות'}` : `הסתיים: ${out.length - errors} בוצעו, ${errors} שגיאות`, { variant: errors ? 'warning' : 'success' });
-        if (!dry) { setChanged(true); load(); }
+        if (!dry) { setChanged(true); setApplied(true); load(); }
     };
     // the data of every linked company, by batches: one refresh of our copy, then the progress and each company's result
     const syncCompanies = async (dry: boolean) => {
@@ -371,6 +374,7 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
                 {step === 2 && <>
                     <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
                         <Typography variant="body2" fontWeight={600}>{chosen.length} לקוחות לפעולה: {chosen.filter(([, c]) => c.action === 'link').length} שיוך, {chosen.filter(([, c]) => c.action === 'create').length} חברות חדשות</Typography>
+                        <Typography variant="caption" color="text.secondary">חברות שכבר שויכו קודם לא נכללות{linkedBefore.size ? ` (${linkedBefore.size})` : ''}.</Typography>
                         <TextField select size="small" label="בסנכרון הראשון" value={first} onChange={e => setFirst(e.target.value)} sx={{ minWidth: 300 }}>
                             <MenuItem value="fill_empty">למלא רק שדות ריקים (ערכים שונים נשארים)</MenuItem>
                             <MenuItem value="priority">Priority קובע</MenuItem>
@@ -413,11 +417,12 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
             </DialogContent>
             <DialogActions>
                 {busy && <CircularProgress size={20} sx={{ me: 1 }} />}
-                <Button onClick={() => onClose(changed)} sx={{ me: 'auto' }}>סגירה</Button>
+                <Button onClick={() => { setApplied(false); onClose(changed); }} sx={{ me: 'auto' }}>סגירה</Button>
                 {step > 0 && <Button onClick={() => setStep(step - 1)}>הקודם</Button>}
                 {step < 2 && <Button variant="contained" onClick={async () => { if (step === 1 && canSettings && !(await saveMapping())) return; setStep(step + 1); }}>הבא</Button>}
-                {step === 2 && <Button variant="outlined" disabled={busy || !chosen.length} onClick={() => apply(true)} data-testid="pc-check">בדיקה (בלי לשנות)</Button>}
-                {step === 2 && canWrite && <Button variant="contained" disabled={busy || !chosen.length} onClick={() => apply(false)} data-testid="pc-apply">החלה</Button>}
+                {step === 2 && !applied && <Button variant="outlined" disabled={busy || !chosen.length} onClick={() => apply(true)} data-testid="pc-check">בדיקה (בלי לשנות)</Button>}
+                {step === 2 && canWrite && !applied && <Button variant="contained" disabled={busy || !chosen.length} onClick={() => apply(false)} data-testid="pc-apply">החלה</Button>}
+                {step === 2 && applied && <Button variant="contained" disabled={busy} onClick={() => { setApplied(false); onClose(true); }} data-testid="pc-done">סגירה</Button>}
             </DialogActions>
         </Dialog>
     );

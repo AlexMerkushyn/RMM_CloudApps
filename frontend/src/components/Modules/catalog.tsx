@@ -27,6 +27,7 @@ import RecipientsDialog from '../Domains/RecipientsDialog';
 import IntegrationsDialog from '../Domains/IntegrationsDialog';
 import { PrioritySyncSection } from '../Admin/PrioritySyncSection';
 import { Lead, Steps, Tip } from './guide';
+import { HostingIpNotice } from './HostingIpNotice';
 import { AdCompanies, Info, M365Redirect, PortfolioParts, TicketForms, WaWebhook } from './ModuleParts';
 import { PriorityConnectionForm } from './PriorityConnection';
 
@@ -203,6 +204,7 @@ const firewall: ModuleDef = {
     wizard: [
         { title: 'איך זה עובד', render: () => <>
             <Lead>בכל FortiGate מוסיפים אוטומציה מובנית של FortiOS: פעם ביום ובכל שינוי היא מריצה פקודות קריאה בלבד ושולחת את הפלט לפורטל.</Lead>
+            <HostingIpNotice what="ה-FortiGate" sx={{ mb: 1.5 }} />
             <Steps items={[
                 { t: 'בחברה (מודול «פיירוולים» ← «חברות», או «תיק לקוח» ← «פיירוול») לוחצים «חיבור FortiGate».', d: 'נוצר טוקן לחברה ובלוק הגדרות — מוצג פעם אחת.' },
                 { t: 'מדביקים את הבלוק ב-CLI של ה-FortiGate (Dashboard ← CLI Console או SSH).' },
@@ -215,6 +217,7 @@ const firewall: ModuleDef = {
             <FwSettingsPanel canWrite={canWrite} />
         </> },
         { title: 'אבטחה', render: () => <>
+            <HostingIpNotice what="ה-FortiGate" sx={{ mb: 1.5 }} />
             <Steps items={[
                 { t: 'הפורטל לא פונה לפיירוול: ממשק הניהול נשאר סגור לאינטרנט.' },
                 { t: 'הטוקן נשמר בפורטל רק כ-SHA-256; טוקן חדש מבטל את הקודם; אפשר לבטל בכל רגע.' },
@@ -374,6 +377,7 @@ const ad: ModuleDef = {
         { key: 'companies', label: 'חברות מחוברות', render: () => <AdCompanies /> },
         { key: 'how', label: 'איך מחברים', render: () => (
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
+                <HostingIpNotice what="השרת של הלקוח" sx={{ mb: 1.5 }} />
                 <Steps items={[
                     { t: '«תיק לקוח» ← החברה ← לשונית «Active Directory» ← «חיבור — יצירת טוקן».' },
                     { t: '«הורדת הסקריפט» והעתקה לשרת בדומיין של הלקוח.' },

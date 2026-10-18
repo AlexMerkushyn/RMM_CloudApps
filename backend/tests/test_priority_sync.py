@@ -854,3 +854,100 @@ def test_typed_employee_waits_for_push(ctx, monkeypatch):
                 await db.execute(delete(Employee).where(Employee.id == _uuid.UUID(eid)))
                 await db.commit()
         client.portal.call(rm)
+
+
+def test_pull_only_sync_warns_and_push_by_buttons(ctx, monkeypatch):
+    """Owner 2026-10-18: the schedule, «סנכרן עכשיו מ-Priority» and «בדיקה» only READ Priority (no write call at all);
+    the schedule keeps what the portal did not send, the button replaces it — and «בדיקה» lists every such loss first;
+    everything goes to Priority only by «סנכרון ... ל-Priority» (proposals/push). «גישה לאתר הלקוחות» is written at once."""
+    import uuid as _uuid
+    from app.services import employee_identity as ident
+    from app.services import employee_proposals as prop
+    from app.services import site_password as sp
+    client, cid, h = ctx
+    fake = FakePriority()
+    fake.contacts["P1"] = [{"NAME": "משיכה בדיקה", "FIRM": "F1", "PHONE": 31, "EMAIL": "pull@x.co.il", "POSITIONDES": "מנהלת",
+                            "INACTIVE": None, "EPIL_SITEPASS": "PriPass-1"}]
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            e = Employee(company_id=_uuid.UUID(cid), full_name="משיכה בדיקה", email="pull@x.co.il", position="מנהלת", extra_data={},
+                         priority_key={"custname": "P1", "NAME": "משיכה בדיקה", "FIRM": "F1"},
+                         priority_fields={"_sync": {"NAME": "משיכה בדיקה", "EMAIL": "pull@x.co.il", "POSITIONDES": "מנהלת", "INACTIVE": ""}})
+            db.add(e)
+            await db.commit()
+            return str(e.id)
+    eid = client.portal.call(add)
+
+    async def change_on_portal():
+        async with AsyncSessionLocal() as db:
+            e = await db.get(Employee, _uuid.UUID(eid))
+            prop.propose(e, "POSITIONDES", "סמנכ״לית", "manual")          # a waiting change
+            e.terminated_date = datetime.now(timezone.utc)                 # «לא פעיל» on the portal
+            e.site_password_enc, e.site_password_dirty = sp.encrypt("Portal-9"), True
+            await db.commit()
+            return ident.priority_changes(e)
+    assert set(client.portal.call(change_on_portal)) == {"fields", "status", "password"}
+    writes = lambda: [c for c in fake.calls if c[0] in ("POST", "PATCH", "DELETE")]       # noqa: E731
+
+    async def run(mode, overwrite, dry=False):
+        async with AsyncSessionLocal() as db:
+            company = await db.get(Company, _uuid.UUID(cid))
+            rec = await engine.run(db, company, fake, normalize({"enabled": True}), "check" if dry else "manual", PREFIX,
+                                   dry_run=dry, mode=mode, overwrite=overwrite)
+            return {"status": rec.status, "counts": rec.counts, "rows": rec.rows}
+
+    async def employee():
+        async with AsyncSessionLocal() as db:
+            return await db.get(Employee, _uuid.UUID(eid))
+
+    # the schedule: nothing written, the unsent changes stay
+    r = client.portal.call(run, "pull", False)
+    assert r["status"] == "ok" and not writes() and r["counts"]["kept"] == 1 and not r["counts"]["lost"]
+    e = client.portal.call(employee)
+    assert e.terminated_date is not None and e.site_password_dirty and prop.active(e) and sp.decrypt(e.site_password_enc) == "Portal-9"
+    # «בדיקה»: lists what «סנכרן עכשיו מ-Priority» would replace, changes nothing
+    r = client.portal.call(run, "pull", True, True)
+    me = next(x for x in r["rows"] if x["employee_id"] == eid)
+    assert r["counts"]["lost"] == 1 and any("סטטוס" in x for x in me["lost"]) and any("סיסמה" in x for x in me["lost"])
+    assert any("תפקיד" in x for x in me["lost"]) and "PriPass" not in str(r["rows"]) and "Portal-9" not in str(r["rows"])
+    assert set(ident.priority_changes(client.portal.call(employee))) == {"fields", "status", "password"}
+    # «סנכרן עכשיו מ-Priority»: Priority's data replace them; still nothing written to Priority
+    client.portal.call(run, "pull", True)
+    e = client.portal.call(employee)
+    assert not writes() and e.terminated_date is None and not e.site_password_dirty and sp.decrypt(e.site_password_enc) == "PriPass-1"
+    assert not prop.active(e) and ident.priority_changes(e) == []
+
+    # «סנכרון המסומנים ל-Priority»: a status / password changed on the portal goes by the button only
+    async def again():
+        async with AsyncSessionLocal() as db:
+            x = await db.get(Employee, _uuid.UUID(eid))
+            x.terminated_date = datetime.now(timezone.utc)
+            await db.commit()
+    client.portal.call(again)
+    import app.services.priority_sync.port as pm
+
+    async def factory(_db):
+        return fake
+    monkeypatch.setattr(pm, "port_for", factory)
+
+    async def turn_on():
+        async with AsyncSessionLocal() as db:
+            row = (await db.execute(select(PrioritySyncSettings).order_by(PrioritySyncSettings.id).limit(1))).scalars().first()
+            row.options = normalize({"enabled": True})
+            await db.commit()
+    client.portal.call(turn_on)
+    lst = client.get(f"/api/companies/{cid}/employees/?scope=all", headers=h["emp"]).json()
+    assert next(x for x in lst if x["id"] == eid)["priority_changes"] == ["status"]
+    assert client.get(f"/api/companies/{cid}/employees/waiting", headers=h["emp"]).json()["changes"] >= 1
+    r = client.post(f"/api/companies/{cid}/employees/proposals/push", headers=h["emp"], json={"ids": [eid]})
+    assert r.status_code == 200, r.text
+    assert [c for c in writes() if c[0] == "PATCH"][-1][3] == {"INACTIVE": "Y"} and fake.contacts["P1"][0]["INACTIVE"] == "Y"
+    assert ident.priority_changes(client.portal.call(employee)) == []
+
+    # «גישה לאתר הלקוחות»: a click writes EPIL_SITESERV to Priority at once (like «משתמש ראשי באתר הלקוחות»)
+    r = client.post(f"/api/companies/{cid}/employees/{eid}/site-access", headers=h["emp"], json={"value": True})
+    assert r.status_code == 200, r.text
+    assert fake.calls[-1][3] == {"EPIL_SITESERV": "Y"} and client.portal.call(employee).priority_fields["_sync"]["EPIL_SITESERV"] == "Y"
+    assert client.post(f"/api/companies/{cid}/employees/{eid}/site-access", headers=h["run"], json={"value": False}).status_code == 403
+    assert COLUMNS["EPIL_SITESERV"][0] == "גישה לאתר הלקוחות" and COLUMNS["EPIL_SITESERVMAIN"][0] == "משתמש ראשי באתר הלקוחות"

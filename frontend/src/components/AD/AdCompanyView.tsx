@@ -3,6 +3,7 @@
  * the customer's domain pushes the users over outbound HTTPS (nothing to install, no inbound ports). Here: the state of the
  * pushes, the one-time token + install command + the script, the options, and the users of the last push.
  */
+import { HostingIpNotice } from '../Modules/HostingIpNotice';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import {
@@ -140,7 +141,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                         לעדכון: הורידו את הסקריפט והריצו בשרת כמנהל <bdi dir="ltr">powershell -NoProfile -ExecutionPolicy Bypass -File .\cloudapps-ad-sync.ps1 -Install</bdi> — הטוקן הקיים נשמר.
                     </Alert>
                 )}
-                {s.configured && s.stale && <Alert severity="warning" sx={{ mt: 1.5 }}>לא הגיעה דחיפה {s.last_push_at ? `כבר ${ago(s.last_push_at)}` : 'עדיין'} — בדקו בשרת את המשימה «CloudApps AD Sync» ואת הקובץ %ProgramData%\CloudApps\ADSync\ad-sync.log.</Alert>}
+                {s.configured && s.stale && <Alert severity="warning" sx={{ mt: 1.5 }}>לא הגיעה דחיפה {s.last_push_at ? `כבר ${ago(s.last_push_at)}` : 'עדיין'} — בדקו בשרת את המשימה «CloudApps AD Sync» ואת הקובץ %ProgramData%\CloudApps\ADSync\ad-sync.log, ושכתובת ה-IP של הלקוח בקבוצה <b dir="ltr">Clients IP Address for portal</b> בחומת האש של האחסון.</Alert>}
                 {s.last_error && <Alert severity="error" sx={{ mt: 1.5 }}>{dt(s.last_error_at)}: {s.last_error}
                     {canWrite && s.pinned_domain && <Button size="small" sx={{ mr: 1 }} onClick={async () => setS(await api.adUnpin(companyId))}>שחרור הדומיין המוצמד</Button>}</Alert>}
                 {c && <Typography variant="body2" sx={{ mt: 1.5 }}>
@@ -191,6 +192,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
             {fresh && (
                 <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, borderColor: 'primary.main' }} data-testid="ad-install">
                     <Typography variant="subtitle1" fontWeight={700} gutterBottom>התקנה בשרת של הלקוח — פעם אחת</Typography>
+                    <HostingIpNotice what="השרת של הלקוח" sx={{ mb: 1.5 }} />
                     <Alert severity="warning" sx={{ mb: 1.5 }}>הטוקן מוצג רק עכשיו (נשמר אצלנו רק כ-hash). שמרו אותו או השתמשו בפקודה למטה.</Alert>
                     <Box sx={{ display: 'grid', gap: 1.5 }}>
                         <Copy text={fresh.token} label="טוקן" testid="ad-copy-token" />

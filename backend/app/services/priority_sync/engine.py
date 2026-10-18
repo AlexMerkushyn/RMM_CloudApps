@@ -15,6 +15,12 @@ Microsoft 365 (2026-10-08): what M365 brought waits for an approval (employee.m3
 in Priority, a column M365 changed is not pushed, nor a status — until `approve` (services/priority_sync/approval.py) lets them
 go; and Priority never overwrites on the portal a value M365 owns for an M365 employee (no ping-pong).
 `only`: the run handles these employees alone (an approval, the nightly deactivation of leavers).
+
+`mode` (owner 2026-10-18): «pull» — FROM Priority only, nothing is written to Priority (the schedule, «סנכרן עכשיו מ-Priority»
+and «בדיקה» on «עובדים»). Everything that goes TO Priority goes only by a person's «סנכרון ... ל-Priority» on «עובדים» (the
+approve run, mode «both» with `approve`). With `overwrite` (the buttons) Priority's values replace what the portal has and
+did not send — a waiting change, a password made on the portal, a status changed on the portal — and every such loss is
+listed in the row (`lost`) so «בדיקה» warns first; without it (the schedule) unsent portal changes are kept.
 """
 import logging
 import re
@@ -35,7 +41,7 @@ from app.services.mail2priority.priority_client import PriorityError, phone_keys
 from app.services import employee_proposals as prop
 from app.services import site_password as sp
 from app.services.employee_identity import pending_new
-from app.services.priority_sync.columns import COLUMNS, PASSWORD, SITE_CONTACT, STATUS
+from app.services.priority_sync.columns import COLUMNS, PASSWORD, SITE_CONTACT, SITE_FLAGS, STATUS
 from app.services.priority_sync.port import Port, SyncError
 from app.services.priority_sync.settings import pulls, pushes
 
@@ -68,7 +74,7 @@ def ensure_fields(settings: dict, opts: dict) -> tuple[dict, list[str]]:
             by_col[col] = same
             continue
         name = want if ef._norm(want) not in labels else f"{want} (Priority)"
-        f = ef._field(ef.new_field_key(), name[:ef.MAX_LABEL], type_, False, visible=True, in_table=False, priority=col)
+        f = ef._field(ef.new_field_key(), name[:ef.MAX_LABEL], type_, False, visible=True, in_table=col in SITE_FLAGS, priority=col)
         fields.append(f)
         labels[ef._norm(name)] = f
         by_col[col] = f
@@ -204,17 +210,20 @@ def _match(employees, contacts):
 
 async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigger: str, user_name: str,
               dry_run: bool = False, contacts: Optional[list] = None, only: Optional[set] = None,
-              approve: Optional[set] = None) -> PrioritySyncRun:
+              approve: Optional[set] = None, mode: str = "both", overwrite: bool = False) -> PrioritySyncRun:
     """`contacts`: read beforehand for many companies at once (Port.read_many — fewer paid calls).
     `only`: employee ids this run handles (nothing else: no new employees from Priority, no other rows).
     `approve`: employee ids whose M365 changes are approved — they go now (and m365_pending is cleared)."""
     approve = {str(x) for x in (approve or ())}
+    pull_only = mode == "pull"
+    if pull_only:
+        approve = set()                      # a pull never approves (nothing goes to Priority)
     company_id, custname = company.id, ph.custname_of(company.portfolio_data)   # read before a rollback expires them
     rec = PrioritySyncRun(company_id=company_id, trigger=trigger, dry_run=dry_run, user_name=user_name, status="running")
     db.add(rec)
     await db.commit()
     run_id = rec.id
-    rows, counts = [], {k: 0 for k in ("pushed", "pulled", "created_priority", "created_portal", "linked", "status", "missing", "errors")}
+    rows, counts = [], {k: 0 for k in ("pushed", "pulled", "created_priority", "created_portal", "linked", "status", "missing", "errors", "lost", "kept")}
     try:
         if not custname:
             raise SyncError("לחברה לא הוגדר מספר לקוח ב-Priority — מלאו אותו בדף הבית (מידע כללי ← «מספר לקוח ב-Priority»)")
@@ -283,7 +292,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                     # only by «עדכון ב-Priority» on «עובדים» (approve), like the approved people from M365 / AD
                     row["action"] = "awaiting"
                     counts["awaiting"] = counts.get("awaiting", 0) + 1
-                elif e.terminated_date is None and str(e.id) in approve and opts["direction"] in ("both", "to_priority") and (
+                elif not pull_only and e.terminated_date is None and str(e.id) in approve and opts["direction"] in ("both", "to_priority") and (
                         opts["create_in_priority"] or (e.source or "") in ("m365", "ad")):
                     fields = {}
                     for col in cols:
@@ -339,7 +348,41 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
 
             def raw(col, f):
                 return props[col]["new"] if col in props else portal_raw(e, f)
+            lost, kept_local = [], []
+            if pull_only:
+                waiting_props = prop.active(e)
+                if overwrite and waiting_props:
+                    lost += [f"{COLUMNS[c][0] if c in COLUMNS else c}: שינוי שלא נשלח" for c in waiting_props]
+                    if not dry_run:
+                        prop.drop(e)
             for col in cols:
+                if pull_only:
+                    f = fmap[col]
+                    p, q = canon(col, portal_raw(e, f)), canon(col, c.get(col))
+                    hold = bool(pend) and (pend.get("new") or col in held)
+                    if p == q:
+                        new_snap[col] = p
+                        if col in (e.proposed or {}) and canon(col, e.proposed[col].get("new")) == q and not dry_run:
+                            prop.drop(e, {col})
+                        continue
+                    if not pulls(opts, col) or (hold and p != ""):
+                        new_snap[col] = snap.get(col, p)
+                        continue
+                    local = col in snap and p != snap[col] and q == snap[col]       # changed on the portal, not sent
+                    if local and not overwrite:
+                        kept_local.append(COLUMNS[col][0])
+                        new_snap[col] = snap[col]
+                        continue
+                    if snap.get(col) is None and p != "" and not overwrite:
+                        # never compared yet (a new link, an imported person): the portal's value is not lost — it waits as
+                        # a change for «סנכרון ... ל-Priority», the field shows Priority's value
+                        if not dry_run and pushes(opts, col) and COLUMNS[col][3]:
+                            prop.propose(e, col, portal_raw(e, f), e.source or "manual")
+                    elif local or (snap.get(col) is None and p != ""):
+                        lost.append(f"{COLUMNS[col][0]}: «{portal_raw(e, f) or ''}» → «{to_portal(col, c.get(col)) or ''}»")
+                    pull[col] = (portal_raw(e, f), to_portal(col, c.get(col)))
+                    new_snap[col] = q
+                    continue
                 f = fmap[col]
                 p, q = canon(col, raw(col, f)), canon(col, c.get(col))
                 if not approved and col in (e.proposed or {}) and canon(col, e.proposed[col].get("new")) == q and not dry_run:
@@ -376,13 +419,26 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                     new_snap[col] = p if p == q else snap.get(col, p)
             ps, qs = ("Y" if e.terminated_date else ""), ("Y" if (c.get(STATUS) or "") == "Y" else "")
             status_hold = bool(pend) and (pend.get("new") or pend.get("status"))
-            sd = decide(ps, qs, snap.get(STATUS), status_push and not status_hold, status_pull and not (e.source in ("m365", "ad") and status_hold),
-                        opts["conflict"])
+            if pull_only:
+                sd = None
+                if ps != qs and status_pull and not (e.source in ("m365", "ad") and status_hold):
+                    local = STATUS in snap and ps != snap[STATUS] and qs == snap[STATUS]
+                    if local and not overwrite:
+                        kept_local.append("סטטוס")
+                    else:
+                        sd = "pull"
+                        if local:
+                            lost.append("סטטוס: " + ("לא פעיל → פעיל" if ps else "פעיל → לא פעיל"))
+            else:
+                sd = decide(ps, qs, snap.get(STATUS), status_push and not status_hold, status_pull and not (e.source in ("m365", "ad") and status_hold),
+                            opts["conflict"])
             if sd == "push":
                 push[STATUS] = (c.get(STATUS), ps)
             elif sd == "pull":
                 row["status"] = "left" if qs else "back"
             new_snap[STATUS] = ps if sd == "push" else qs if sd == "pull" else (ps if ps == qs else snap.get(STATUS, ps))
+            if pull_only and kept_local and STATUS not in snap:
+                new_snap.pop(STATUS, None)
             # the customer site (owner 2026-10-13) — written with the PATCH, the password never shown in the row:
             # a password changed on the portal goes when the employee is approved / pushed by a person; Priority's one
             # comes to the portal while the portal has no unsent change; an approved contact without a password gets one;
@@ -391,7 +447,19 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
             site_new = approved and pending_new(e)        # «new and approved» (owner): an imported person approved now
             ppw, mine = (c.get(PASSWORD) or "").strip(), sp.decrypt(e.site_password_enc)
             pw_pull = None
-            if e.site_password_dirty and mine and approved:
+            pw_clear = False
+            if pull_only:
+                if e.site_password_dirty and mine and ppw != mine:
+                    if overwrite:
+                        lost.append("סיסמה לאתר שנוצרה בפורטל ולא נשלחה")
+                        pw_pull, pw_clear = (ppw or None), not ppw
+                        row["password"] = "from_priority"
+                    else:
+                        kept_local.append("סיסמה לאתר")
+                elif ppw and ppw != mine:
+                    pw_pull = ppw
+                    row["password"] = "from_priority"
+            elif e.site_password_dirty and mine and approved:
                 if mine != ppw:
                     extra[PASSWORD] = mine
                     row["password"] = "update"
@@ -403,6 +471,12 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                 row["password"] = "set"
             if site_new and opts["site"]["contact_flag"] and (c.get(SITE_CONTACT) or "") != "Y":
                 extra[SITE_CONTACT] = "Y"
+            if lost:
+                row["lost"] = lost
+                counts["lost"] += 1
+            if kept_local:
+                row["warnings"].append("נשאר בפורטל (עוד לא נשלח ל-Priority): " + ", ".join(kept_local))
+                counts["kept"] += 1
             row["push"] = {k: [v[0], v[1]] for k, v in push.items()}
             if SITE_CONTACT in extra:
                 row["push"][SITE_CONTACT] = [c.get(SITE_CONTACT) or "", "Y"]
@@ -418,7 +492,9 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
             counts["linked"] += how != "key"
             if not dry_run:
                 if pw_pull:
-                    e.site_password_enc, e.site_password_at = sp.encrypt(pw_pull), now
+                    e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(pw_pull), now, False
+                elif pw_clear:
+                    e.site_password_enc, e.site_password_at, e.site_password_dirty = None, None, False
                 if push or extra:
                     fields = {**{k: v[1] for k, v in push.items()}, **extra}
                     try:

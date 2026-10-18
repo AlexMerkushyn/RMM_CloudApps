@@ -90,7 +90,8 @@ async def _tick():
             batch = {}
             out.append(f"batch read: {e}")
         for c, n in zip(companies, names):
-            rec = await engine.run(db, c, port, opts, "schedule", "מערכת", contacts=batch.get(n))
+            # the schedule only reads FROM Priority and keeps what the portal did not send (owner 2026-10-18)
+            rec = await engine.run(db, c, port, opts, "schedule", "מערכת", contacts=batch.get(n), mode="pull")
             out.append(f"{c.name}: {rec.status}")
         if opts["customers"]["enabled"]:            # company data ↔ the Priority customers (customers.py)
             from app.services.priority_sync import customers
@@ -116,7 +117,8 @@ async def _run_one(company_id: str, user_name: str):
             port = await port_for(db)
         except SyncError as e:
             return str(e)
-        rec = await engine.run(db, company, port, opts, "manual", user_name)
+        # «סנכרן עכשיו מ-Priority»: Priority's data replace what the portal did not send (the page warned by «בדיקה»)
+        rec = await engine.run(db, company, port, opts, "manual", user_name, mode="pull", overwrite=True)
         return rec.status
 
 

@@ -1,6 +1,7 @@
 """
 The customer-site fields of an employee (owner 2026-10-13, docs/PRIORITY_SYNC.md «אתר הלקוחות»):
-«סיסמה לאתר» (Priority EPIL_SITEPASS) and «איש קשר ראשי לשירות» (EPIL_SITESERVMAIN).
+«סיסמה לאתר» (Priority EPIL_SITEPASS), «משתמש ראשי באתר הלקוחות» (EPIL_SITESERVMAIN) and «גישה לאתר הלקוחות»
+(EPIL_SITESERV) — the two flags are switched by a click and written to Priority at once (owner 2026-10-13 / 2026-10-18).
 
 The password is kept on the employee Fernet-encrypted (services/site_password.py); it is shown only with
 portfolio.employee_passwords:read and every reveal is audited; a new one (write) waits as «not sent» until a person
@@ -117,24 +118,37 @@ class FlagIn(BaseModel):
     value: bool
 
 
-@router.post("/{employee_id}/service-main")
-async def set_service_main(company_id: UUID, employee_id: UUID, body: FlagIn, request: Request, db: AsyncSession = Depends(get_db),
-                           user: User = Depends(emp_write)):
-    """«איש קשר ראשי לשירות»: written to Priority at once, then to the employee field linked to the column (and its
-    sync snapshot, so the next sync sees no change)."""
+async def _set_flag(db, request, user, company_id: UUID, employee_id: UUID, col: str, value: bool, action: str) -> dict:
+    """A customer-site flag: written to Priority at once, then to the employee field linked to the column (and its sync
+    snapshot, so the next sync sees no change)."""
     from sqlalchemy.orm.attributes import flag_modified
     from app.services import employee_fields as ef
     from app.services.priority_sync import engine
-    from app.services.priority_sync.columns import SERVICE_MAIN
     company, e = await _employee(db, company_id, employee_id)
-    await _push(db, company, e, {SERVICE_MAIN: "Y" if body.value else ""})
-    f = engine.field_map(ef.normalize_settings(company.employee_settings)).get(SERVICE_MAIN)
+    await _push(db, company, e, {col: "Y" if value else ""})
+    f = engine.field_map(ef.normalize_settings(company.employee_settings)).get(col)
     if f:
-        engine.set_portal(e, f, body.value)
+        engine.set_portal(e, f, value)
     pf = dict(e.priority_fields or {})
-    pf[engine.SNAP] = {**(pf.get(engine.SNAP) or {}), SERVICE_MAIN: "Y" if body.value else ""}
+    pf[engine.SNAP] = {**(pf.get(engine.SNAP) or {}), col: "Y" if value else ""}
     e.priority_fields = pf
     flag_modified(e, "priority_fields")
     await db.commit()
-    await _audit(request, user, "EMPLOYEE_SERVICE_MAIN", e, {"value": body.value})
-    return {"value": body.value, "field": f["key"] if f else None}
+    await _audit(request, user, action, e, {"value": value})
+    return {"value": value, "field": f["key"] if f else None}
+
+
+@router.post("/{employee_id}/service-main")
+async def set_service_main(company_id: UUID, employee_id: UUID, body: FlagIn, request: Request, db: AsyncSession = Depends(get_db),
+                           user: User = Depends(emp_write)):
+    """«משתמש ראשי באתר הלקוחות» (EPIL_SITESERVMAIN)."""
+    from app.services.priority_sync.columns import SERVICE_MAIN
+    return await _set_flag(db, request, user, company_id, employee_id, SERVICE_MAIN, body.value, "EMPLOYEE_SERVICE_MAIN")
+
+
+@router.post("/{employee_id}/site-access")
+async def set_site_access(company_id: UUID, employee_id: UUID, body: FlagIn, request: Request, db: AsyncSession = Depends(get_db),
+                          user: User = Depends(emp_write)):
+    """«גישה לאתר הלקוחות» (EPIL_SITESERV), owner 2026-10-18 — like «משתמש ראשי באתר הלקוחות»."""
+    from app.services.priority_sync.columns import SITE_CONTACT
+    return await _set_flag(db, request, user, company_id, employee_id, SITE_CONTACT, body.value, "EMPLOYEE_SITE_ACCESS")
