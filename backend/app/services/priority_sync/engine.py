@@ -42,7 +42,7 @@ from app.services import employee_proposals as prop
 from app.services import site_password as sp
 from app.services.employee_identity import pending_new
 from app.services.priority_sync.columns import COLUMNS, PASSWORD, SITE_CONTACT, SITE_FLAGS, STATUS
-from app.services.priority_sync.port import Port, SyncError
+from app.services.priority_sync.port import Port, SyncError, key_of
 from app.services.priority_sync.settings import pulls, pushes
 
 log = logging.getLogger(__name__)
@@ -323,7 +323,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                                 if str(e.id) in approve:
                                     e.m365_pending = None
                                 if answer.get("NAME"):          # Priority answers with the new contact: its key, no read-back
-                                    e.priority_key = {"custname": custname, "NAME": str(answer["NAME"]).strip(), "FIRM": str(answer.get("FIRM") or "").strip()}
+                                    e.priority_key = key_of(custname, answer)
                                     e.priority_fields = {**(e.priority_fields or {}), SNAP: {**{col: canon(col, answer.get(col, fields.get(col))) for col in cols}, STATUS: ""}}
                                     e.priority_synced_at = now
                                 else:
@@ -340,6 +340,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                 continue
 
             key = {"NAME": (c.get("NAME") or "").strip(), "FIRM": (c.get("FIRM") or "").strip()}
+            addr = {"NAME": str(c.get("NAME") or ""), "FIRM": str(c.get("FIRM") or "")}     # exactly as Priority has it
             push, pull, new_snap = {}, {}, {}
             kept, new_kept = dict((e.priority_fields or {}).get("_kept") or {}), {}
             # the changes waiting for «עדכון ב-Priority» (services/employee_proposals.py) count only when approved
@@ -499,16 +500,17 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                     fields = {**{k: v[1] for k, v in push.items()}, **extra}
                     try:
                         try:
-                            await run_in_threadpool(port.update, custname, key, fields)
+                            await run_in_threadpool(port.update, custname, addr, fields)
                         except PriorityError:
                             if "NAME" not in fields or len(fields) == 1:
                                 raise
                             fields.pop("NAME")             # a rename refused: the rest goes through
-                            await run_in_threadpool(port.update, custname, key, fields)
+                            await run_in_threadpool(port.update, custname, addr, fields)
                             new_snap["NAME"] = canon("NAME", c.get("NAME"))
                             row["warnings"].append("השם לא עודכן ב-Priority")
                         if "NAME" in fields:
-                            key = {"NAME": str(fields["NAME"]), "FIRM": key["FIRM"]}
+                            key = {"NAME": str(fields["NAME"]).strip(), "FIRM": key["FIRM"]}
+                            addr = {"NAME": str(fields["NAME"]), "FIRM": addr["FIRM"]}
                         if PASSWORD in extra:
                             e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(extra[PASSWORD]), now, False
                     except PriorityError as err:
@@ -526,7 +528,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                     set_portal(e, fmap[col], new)
                 if sd == "pull":
                     e.terminated_date = now if qs else None
-                e.priority_key = {"custname": custname, **key}
+                e.priority_key = {"custname": custname, **key, **({"addr": addr} if addr != key else {})}
                 e.priority_fields = {**(e.priority_fields or {}), SNAP: new_snap, "_kept": new_kept}
                 e.priority_synced_at = now
                 if str(e.id) in approve and row["action"] != "error":
@@ -545,7 +547,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                 hit = next((x for x in fresh if fields.get("EMAIL") and (x.get("EMAIL") or "").lower() == str(fields["EMAIL"]).lower()), None) \
                     or next((x for x in fresh if (x.get("NAME") or "").strip() == str(fields["NAME"]).strip()), None)
                 if hit:
-                    e.priority_key = {"custname": custname, "NAME": (hit.get("NAME") or "").strip(), "FIRM": (hit.get("FIRM") or "").strip()}
+                    e.priority_key = key_of(custname, hit)
                     e.priority_fields = {**(e.priority_fields or {}), SNAP: {**{col: canon(col, hit.get(col)) for col in cols}, STATUS: ""}}
                     e.priority_synced_at = now
 
@@ -567,7 +569,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                         if pulls(opts, col):
                             set_portal(e, fmap[col], to_portal(col, c.get(col)))
                     e.terminated_date = now if inactive else None
-                    e.priority_key = {"custname": custname, "NAME": (c.get("NAME") or "").strip(), "FIRM": (c.get("FIRM") or "").strip()}
+                    e.priority_key = key_of(custname, c)
                     e.priority_fields = {SNAP: {**{col: canon(col, c.get(col)) for col in cols}, STATUS: "Y" if inactive else ""}}
                     e.priority_synced_at = now
                     db.add(e)

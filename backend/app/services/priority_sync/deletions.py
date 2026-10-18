@@ -88,7 +88,8 @@ async def process_due(db: AsyncSession, port_factory, opts: dict) -> list[Priori
         if d.priority_key and d.priority_key.get("NAME") and d.custname:
             if port is None:
                 port = await port_factory(db)
-            key = {"NAME": d.priority_key["NAME"], "FIRM": d.priority_key.get("FIRM") or ""}
+            from app.services.priority_sync.port import address
+            key = address(d.priority_key)
             try:
                 if d.mode == "delete":
                     try:

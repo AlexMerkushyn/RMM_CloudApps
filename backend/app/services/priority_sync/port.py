@@ -27,6 +27,26 @@ log = logging.getLogger(__name__)
 BATCH = 20                  # customers per $expand call
 
 
+def address(pk: dict) -> dict:
+    """The key to address a contact in Priority (PATCH / DELETE): the exact NAME / FIRM as Priority has them (`addr`,
+    2026-10-18 — a name with spaces at the ends was not found by the trimmed key), else the stored trimmed ones."""
+    a = (pk or {}).get("addr") or {}
+    return {"NAME": a.get("NAME", (pk or {}).get("NAME") or ""), "FIRM": a.get("FIRM", (pk or {}).get("FIRM") or "")}
+
+
+def key_of(custname: str, contact: dict) -> dict:
+    """employee.priority_key for a contact read from / answered by Priority: trimmed NAME / FIRM (matching) + the exact
+    ones when they differ (addressing)."""
+    raw = {"NAME": str(contact.get("NAME") or ""), "FIRM": str(contact.get("FIRM") or "")}
+    trim = {k: v.strip() for k, v in raw.items()}
+    return {"custname": custname, **trim, **({"addr": raw} if raw != trim else {})}
+
+
+def is_not_found(err) -> bool:
+    s = str(err).lower()
+    return getattr(err, "status", None) == 404 or "specified key was not found" in s or "not found" in s
+
+
 def count(op: str, n: int = 1) -> None:
     """One more Priority call of this module (never fails the call itself)."""
     try:

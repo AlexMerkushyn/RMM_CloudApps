@@ -1005,3 +1005,61 @@ def test_vip_and_auto_changes_of_employees_on_the_page(ctx, monkeypatch):
     assert mine and "Microsoft 365" in mine[0]["title"] and "1 עובדים" in mine[0]["text"]
     assert not [i for i in (lambda x: x.get("items", x) if isinstance(x, dict) else x)(client.get("/api/notifications", headers=h["home"]).json())
                 if i["kind"] == "employees"]                                    # without portfolio.employees: nothing
+
+
+class StrictPriority(FakePriority):
+    """Like Priority: a PATCH by a key it does not have is «HTTP 400: A record with the specified key was not found»."""
+    def _find(self, custname, key):
+        for c in self.contacts[custname]:
+            if c["NAME"] == key["NAME"] and c["FIRM"] == key["FIRM"]:
+                return c
+        raise PriorityError("HTTP 400: A record with the specified key was not found", status=400)
+
+
+def test_one_click_write_finds_a_stale_contact_key(ctx, monkeypatch):
+    """Owner 2026-10-18: «קוד תפקיד» / «גישה לאתר» / «משתמש ראשי» failed for some employees with «A record with the
+    specified key was not found» — a contact renamed in Priority, or spaces at the ends of its name (the stored key was
+    trimmed). The exact key is kept (`addr`); a stale one is found again by Priority's contact number and written once more."""
+    import uuid as _uuid
+    from app.models.employee import Employee as E
+    from app.services.priority_sync.port import address, key_of
+    client, cid, h = ctx
+    fake = StrictPriority()
+    fake.contacts["P1"] = [{"NAME": "רווח בסוף ", "FIRM": "F1", "PHONE": 51, "EMAIL": "space@x.co.il", "INACTIVE": None},
+                           {"NAME": "שם חדש", "FIRM": "F1", "PHONE": 52, "EMAIL": "", "INACTIVE": None}]
+    assert key_of("P1", fake.contacts["P1"][0])["addr"] == {"NAME": "רווח בסוף ", "FIRM": "F1"}
+    assert address({"NAME": "a", "FIRM": "F"}) == {"NAME": "a", "FIRM": "F"}
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            out = []
+            for name, email, phone in (("רווח בסוף", "space@x.co.il", 51), ("שם ישן", "", 52)):   # keys as stored before
+                e = E(company_id=_uuid.UUID(cid), full_name=name, email=email or None, extra_data={},
+                      priority_key={"custname": "P1", "NAME": name, "FIRM": "F1"}, priority_fields={"_sync": {"PHONE": str(phone)}})
+                db.add(e)
+                await db.flush()
+                out.append(str(e.id))
+            await db.commit()
+            return out
+    spaced, renamed = client.portal.call(add)
+    import app.services.priority_sync.port as pm
+
+    async def factory(_db):
+        return fake
+    monkeypatch.setattr(pm, "port_for", factory)
+    for eid, name in ((spaced, "רווח בסוף "), (renamed, "שם חדש")):
+        r = client.post(f"/api/companies/{cid}/employees/{eid}/vip", headers=h["emp"], json={"value": True})
+        assert r.status_code == 200, r.text
+        assert fake.calls[-1][2] == {"NAME": name, "FIRM": "F1"} and fake.calls[-1][3] == {"POSITIONCODE": "VIP"}
+
+    async def key(eid):
+        async with AsyncSessionLocal() as db:
+            return (await db.get(E, _uuid.UUID(eid))).priority_key
+    assert client.portal.call(key, spaced)["addr"]["NAME"] == "רווח בסוף " and client.portal.call(key, renamed)["NAME"] == "שם חדש"
+    reads = len([c for c in fake.calls if c[0] == "GET"])
+    client.post(f"/api/companies/{cid}/employees/{spaced}/site-access", headers=h["emp"], json={"value": True})
+    assert len([c for c in fake.calls if c[0] == "GET"]) == reads             # the fixed key: no extra read next time
+    # nowhere to be found → a clear message, nothing written
+    fake.contacts["P1"] = []
+    r = client.post(f"/api/companies/{cid}/employees/{renamed}/service-main", headers=h["emp"], json={"value": True})
+    assert r.status_code == 409 and "לא נמצא ב-Priority" in r.json()["detail"]

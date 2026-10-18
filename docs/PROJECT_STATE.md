@@ -1007,7 +1007,8 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - в Priority уходит только по «סנכרון כל השינויים ל-Priority (N)» / «סנכרון המסומנים ל-Priority (N)» (`proposals/push` → `approval.execute`): новые сотрудники, изменения, пароли, статусы;
   - что ждёт отправки — `Employee.priority_changes` (fields / approved / new / password / status);
   - изменения из M365 / AD у сотрудников, уже стоящих на «עובדים», не требуют одобрения на вкладке: сразу ждут отправки, в колокольчике пункт «עובדים עודכנו מ-…» (`employees_sync.settle`);
-  - «קוד תפקיד» = VIP — звезда, щелчок пишет в Priority сразу (`POST …/vip`), колонка по умолчанию.
+  - «קוד תפקיד» = VIP — звезда, щелчок пишет в Priority сразу (`POST …/vip`), колонка по умолчанию;
+  - контакт адресуется точным ключом (`priority_key.addr`, `port.address`); устаревший ключ (переименование в Priority) при записи в один щелчок находится заново по PHONE / e-mail / телефону / имени.
 - **Как решаются расхождения при отправке.** По колонке: снимок прошлого запуска (`priority_fields["_sync"]`), правило конфликта, направление колонки. Если контакт удалён в Priority — по настройке.
 - **Настройки.** Все в «ניהול» → «סנכרון עובדים ↔ Priority» (`priority_sync_settings.options`, `settings.normalize`). По умолчанию выключено. Интервал 48 ч, компании — выбранные или все с номером клиента. «בדיקה» = dry run.
 - **Удаление привязанного сотрудника.** Ожидание N дней (7) с `employees.delete_due_at` и `priority_sync_deletions`, письмо группам Creator со ссылкой отмены. Затем DELETE в Priority (если Priority отказал — `INACTIVE`) и удаление с портала. Права `priority_sync.delete` и `priority_sync.cancel`.

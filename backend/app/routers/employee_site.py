@@ -53,17 +53,54 @@ async def _push(db: AsyncSession, company: Company, e: Employee, fields: dict) -
     from app.services.priority_sync.port import PriorityError, SyncError, port_for
     if not module_enabled(await get_module_settings(db), "priority_sync"):
         raise HTTPException(status_code=409, detail="מודול הסנכרון עם Priority כבוי")
+    from app.services.priority_sync.port import address, is_not_found
     key = e.priority_key or {}
     custname = key.get("custname") or ph.custname_of(company.portfolio_data)
     if not e.priority_linked or not custname:
         raise HTTPException(status_code=409, detail="העובד עדיין לא איש קשר ב-Priority — הסנכרון יצור אותו עם הסיסמה")
     try:
         port = await port_for(db)
-        await run_in_threadpool(port.update, custname, {"NAME": key["NAME"], "FIRM": key.get("FIRM") or ""}, fields)
+        try:
+            await run_in_threadpool(port.update, custname, address(key), fields)
+        except PriorityError as err:
+            if not is_not_found(err):
+                raise
+            # the stored key is stale (the contact renamed in Priority, spaces at the ends of its name, the company moved to
+            # another customer): one read of the customer's contacts, find the person again, fix the key, write once more
+            hit, where = await _find_again(port, e, [custname, ph.custname_of(company.portfolio_data)])
+            if hit is None:
+                raise HTTPException(status_code=409, detail="איש הקשר לא נמצא ב-Priority (אולי נמחק או הועבר ללקוח אחר) — "
+                                                            "הריצו «סנכרן עכשיו מ-Priority» כדי לעדכן את הקישור")
+            from sqlalchemy.orm.attributes import flag_modified
+            from app.services.priority_sync.port import key_of
+            e.priority_key = key_of(where, hit)
+            flag_modified(e, "priority_key")
+            await run_in_threadpool(port.update, where, address(e.priority_key), fields)
     except SyncError as err:
         raise HTTPException(status_code=409, detail=str(err))
     except PriorityError as err:
         raise HTTPException(status_code=502, detail=f"Priority סירבה: {str(err)[:200]}")
+
+
+async def _find_again(port, e: Employee, custnames: list) -> tuple:
+    """The employee's contact among the customer's contacts: Priority's own contact number (PHONE, kept in the sync
+    snapshot), then the e-mail, a phone, the name. One read per customer (the API is paid per call)."""
+    from app.services.mail2priority.priority_client import phone_keys
+    snap = (e.priority_fields or {}).get("_sync") or {}
+    pid = str(snap.get("PHONE") or "").strip()
+    email = (e.email or "").strip().lower()
+    phones = phone_keys(e.mobile_phone) | phone_keys(e.work_phone)
+    name = (e.full_name or "").strip()
+    for cn in dict.fromkeys(c for c in custnames if c):
+        contacts = await run_in_threadpool(port.read, cn)
+        for test in (lambda c: pid and str(c.get("PHONE") or "").strip() == pid,
+                     lambda c: email and (c.get("EMAIL") or "").strip().lower() == email,
+                     lambda c: phones and any(phone_keys(c.get(f)) & phones for f in ("CELLPHONE", "PHONENUM", "OFFICEPHONE")),
+                     lambda c: name and (c.get("NAME") or "").strip() == name):
+            hits = [c for c in contacts if test(c)]
+            if len(hits) == 1:
+                return hits[0], cn
+    return None, None
 
 
 @router.get("/{employee_id}/password")

@@ -255,7 +255,12 @@
   - Отметка `priority_fields["_auto"]` даёт пункт в колокольчике (`notifications.py`, kind `employees`, по компании, право `portfolio.employees`).
   - Тех, кого на странице ещё нет, по-прежнему одобряют на вкладке.
 - **Кнопки отправки появляются без перезагрузки:** список перечитывается после пароля / формы / статуса, а раз в минуту страница сверяет `GET …/employees/waiting` и перечитывает список, если число изменилось.
-- Тесты: `tests/test_priority_sync.py::test_pull_only_sync_warns_and_push_by_buttons`, `::test_vip_and_auto_changes_of_employees_on_the_page`.
+- **Адрес контакта** (2026-10-18, жалоба: «HTTP 400: A record with the specified key was not found» у части сотрудников при щелчке VIP / «גישה לאתר» / «משתמש ראשי»).
+  - Ключ контакта в Priority — NAME + FIRM. Портал хранил их обрезанными, поэтому имя с пробелом по краям не находилось. Контакт, переименованный в Priority после синхронизации, тоже не находился.
+  - Теперь `priority_key.addr` хранит точные NAME / FIRM (`port.key_of`), а все PATCH / DELETE идут по `port.address`.
+  - Если Priority всё равно не находит контакт, запись в один щелчок (`employee_site._push`) один раз читает контакты клиента. Человека находит по номеру контакта Priority (`PHONE` из снимка), затем по e-mail, телефону, имени. Ключ исправляется, запись повторяется.
+  - Если человек не найден — 409 «איש הקשר לא נמצא ב-Priority … הריצו «סנכרן עכשיו מ-Priority»».
+- Тесты: `tests/test_priority_sync.py::test_pull_only_sync_warns_and_push_by_buttons`, `::test_vip_and_auto_changes_of_employees_on_the_page`, `::test_one_click_write_finds_a_stale_contact_key`.
 
 ## Права (`app/core/permissions.py`, «קבוצות והרשאות»)
 
