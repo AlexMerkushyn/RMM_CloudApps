@@ -16,7 +16,7 @@ import {
     Add as AddIcon, CheckBoxOutlined as YesIcon, DeleteOutline as DeleteIcon, Download as DownloadIcon,
     EditOutlined as EditIcon, Close as ClearIcon, PersonOff as LeftIcon, PersonOutline as ActiveIcon,
     Search as SearchIcon, TableChart as TemplateIcon, Tune as FieldsIcon, UploadFile as ImportIcon,
-    ViewColumn as ViewIcon, Star as StarIcon, SupportAgent as ServiceMainIcon, CloudUpload as PushIcon, Undo as DiscardIcon, Public as SiteAccessIcon,
+    ViewColumn as ViewIcon, Star as StarIcon, SupportAgent as ServiceMainIcon, CloudUpload as PushIcon, Undo as DiscardIcon, Public as SiteAccessIcon, Star as VipIcon,
 } from '@mui/icons-material';
 import { SitePasswordCell } from '../components/Employees/SitePasswordCell';
 import { ViewTemplatesMenu } from '../components/Employees/ViewTemplatesMenu';
@@ -62,6 +62,8 @@ const ValueCell: React.FC<{ field: EmpField; value: unknown }> = ({ field, value
 
 const SERVICE_MAIN = 'EPIL_SITESERVMAIN';
 const SITE_ACCESS = 'EPIL_SITESERV';     // «גישה לאתר הלקוחות» — a click writes it to Priority at once (owner 2026-10-18)
+const VIP = 'POSITIONCODE';              // «קוד תפקיד» = VIP: faint = empty in Priority, bright = «VIP» (owner 2026-10-18)
+const isVip = (v: unknown) => String(v ?? '').trim().toUpperCase() === 'VIP';
 const CHANGE_LABEL: Record<string, string> = { password: 'סיסמה לא נשלחה', status: 'סטטוס לא נשלח' };
 const PROPOSAL_SRC: Record<string, string> = { m365: 'Microsoft 365', ad: 'Active Directory', excel: 'ייבוא Excel', manual: 'עריכה בפורטל' };
 const activeProposals = (e: Employee) => Object.fromEntries(Object.entries(e.proposed || {}).filter(([, p]) => !p.dismissed));
@@ -83,6 +85,17 @@ const ProposalCell: React.FC<{ field: EmpField; value: unknown; proposal: { new:
         </Box>
     </Tooltip>
 );
+const VipCell: React.FC<{ value: unknown; onToggle: () => void }> = ({ value, onToggle }) => {
+    const on = isVip(value);
+    const other = !on && String(value ?? '').trim();
+    if (other) return <Tooltip title="קוד תפקיד אחר ב-Priority — לא VIP"><span>{other}</span></Tooltip>;
+    return (
+        <Tooltip title={on ? 'VIP — לחצו להסרה (מתעדכן ב-Priority)' : 'סימון כ-VIP (ב-Priority ייכתב VIP בקוד התפקיד)'}>
+            <IconButton size="small" onClick={ev => { ev.stopPropagation(); onToggle(); }} aria-label="VIP" data-testid="emp-vip"
+                sx={{ opacity: on ? 1 : 0.3, color: on ? '#f9a825' : undefined }}><VipIcon fontSize="small" /></IconButton>
+        </Tooltip>
+    );
+};
 /** a customer-site flag switched by a click and written to Priority at once (routers/employee_site.py) */
 const SiteFlagCell: React.FC<{ on: boolean; onToggle: () => void; access?: boolean }> = ({ on, onToggle, access }) => {
     const name = access ? 'גישה לאתר הלקוחות' : 'משתמש ראשי באתר הלקוחות';
@@ -126,13 +139,14 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
 
     // what Microsoft 365 / AD brought and is not approved yet: it waits on its own tab, not here (owner 2026-10-13)
     const [waiting, setWaiting] = useState<{ m365: number; ad: number; uses_priority: boolean; changes: number } | null>(null);
+    const changesRef = React.useRef(-1);        // the «changes» count the list was read with (the minute check below)
     const load = useCallback(async () => {
         if (!company) return;
         try {
             const [list, s] = await Promise.all([api.getEmployees(company.id), api.getEmployeeSettings(company.id)]);
             setEmployees(list);
             setSettings(s);
-            api.employeesWaiting(company.id).then(setWaiting).catch(() => setWaiting(null));
+            api.employeesWaiting(company.id).then(w => { setWaiting(w); changesRef.current = w.changes; }).catch(() => setWaiting(null));
         } catch {
             enqueueSnackbar('שגיאה בטעינת עובדים', { variant: 'error' });
         } finally {
@@ -140,6 +154,19 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
         }
     }, [company, enqueueSnackbar]);
     useEffect(() => { setLoading(true); setSelection(EMPTY_SELECTION); load(); }, [load]);
+    // changes that arrive while the page is open (the M365 / AD sync, another user) — the «סנכרון ... ל-Priority» buttons
+    // appear without a reload (owner 2026-10-18): a light check every minute, the list is read again only when it changed
+    useEffect(() => {
+        if (!company) return;
+        const t = window.setInterval(() => {
+            if (document.hidden) return;
+            api.employeesWaiting(company.id).then(w => {
+                if (changesRef.current !== -1 && w.changes !== changesRef.current) load();
+                changesRef.current = w.changes;
+            }).catch(() => undefined);
+        }, 60000);
+        return () => window.clearInterval(t);
+    }, [company, load]);
 
     const visible = useMemo(() => settings?.fields.filter(f => f.visible) ?? [], [settings]);
     // column views (owner 2026-10-13): '' = the fields «in the table», 'priority' = every Priority column as in Priority,
@@ -255,6 +282,16 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const changesOf = (e: Employee) => (e.priority_changes || []).filter(x => x !== 'new' || !!waiting?.uses_priority);
     const waits = (e: Employee) => changesOf(e).length > 0;
     const patchEmployee = (id: string, patch: Partial<Employee>) => setEmployees(prev => prev.map(x => (x.id === id ? { ...x, ...patch } : x)));
+    // «קוד תפקיד» = VIP: written to Priority at once (backend routers/employee_site.py, POST …/vip)
+    const toggleVip = async (e: Employee, f: EmpField) => {
+        const on = !isVip(fieldValue(e, f));
+        try {
+            await api.setVip(company!.id, e.id, on);
+            const v = on ? 'VIP' : null;
+            patchEmployee(e.id, f.builtin ? { [f.key]: v } as Partial<Employee> : { extra_data: { ...(e.extra_data || {}), [f.key]: v } });
+            enqueueSnackbar(on ? `«${e.full_name}» סומן VIP ועודכן ב-Priority` : 'סימון ה-VIP הוסר ועודכן ב-Priority', { variant: 'success' });
+        } catch (err) { enqueueSnackbar(apiErrorText(err, 'העדכון ב-Priority נכשל'), { variant: 'error' }); }
+    };
     // «משתמש ראשי באתר הלקוחות» / «גישה לאתר הלקוחות»: written to Priority at once (backend routers/employee_site.py)
     const toggleSiteFlag = async (e: Employee, f: EmpField) => {
         const on = !fieldValue(e, f);
@@ -281,6 +318,8 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             },
             renderCell: (p: GridRenderCellParams) => {
                 const e = p.row as Employee;
+                if (f.priority === VIP && canEdit && syncModuleOn && e.priority_linked)
+                    return <VipCell value={fieldValue(e, f)} onToggle={() => toggleVip(e, f)} />;
                 if ((f.priority === SERVICE_MAIN || f.priority === SITE_ACCESS) && canEdit && syncModuleOn && e.priority_linked)
                     return <SiteFlagCell on={!!fieldValue(e, f)} access={f.priority === SITE_ACCESS} onToggle={() => toggleSiteFlag(e, f)} />;
                 const pr = f.priority ? activeProposals(e)[f.priority] : undefined;
@@ -291,7 +330,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
         ...(canSeePw ? [{
             field: 'site_password', headerName: 'סיסמה לאתר', width: 200, sortable: false, filterable: false,
             renderCell: (p: GridRenderCellParams) => <SitePasswordCell companyId={company!.id} employee={p.row as Employee} canWrite={canPw}
-                onChanged={patch => patchEmployee((p.row as Employee).id, patch)} />,
+                onChanged={patch => { patchEmployee((p.row as Employee).id, patch); load(); }} />,
         } as GridColDef] : []),
         {
             // where the employee came from, and whether it is in Priority / waits for the M365 approval

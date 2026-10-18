@@ -65,8 +65,10 @@ COLUMNS = {
 PASSWORD = "EPIL_SITEPASS"        # «סיסמה לאתר» — max 16 characters in Priority
 PASSWORD_MAX = 16
 SITE_CONTACT, SERVICE_MAIN = "EPIL_SITESERV", "EPIL_SITESERVMAIN"
-# in the table by default and switched by a click on «עובדים» — written to Priority at once (routers/employee_site.py)
-SITE_FLAGS = (SERVICE_MAIN, SITE_CONTACT)
+# in the table by default and switched by a click on «עובדים» — written to Priority at once (routers/employee_site.py);
+# «קוד תפקיד» is the VIP mark (owner 2026-10-18): VIP or empty
+VIP_COLUMN, VIP_VALUE = "POSITIONCODE", "VIP"
+SITE_FLAGS = (SERVICE_MAIN, SITE_CONTACT, VIP_COLUMN)
 NEVER = ("INACTIVE",)              # not a column of the field list (the password has its own way, see above)
 STATUS = "INACTIVE"
 # What a column does by default: both ways, only from Priority to the portal, only from the portal, or not at all.

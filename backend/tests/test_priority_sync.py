@@ -951,3 +951,57 @@ def test_pull_only_sync_warns_and_push_by_buttons(ctx, monkeypatch):
     assert fake.calls[-1][3] == {"EPIL_SITESERV": "Y"} and client.portal.call(employee).priority_fields["_sync"]["EPIL_SITESERV"] == "Y"
     assert client.post(f"/api/companies/{cid}/employees/{eid}/site-access", headers=h["run"], json={"value": False}).status_code == 403
     assert COLUMNS["EPIL_SITESERV"][0] == "גישה לאתר הלקוחות" and COLUMNS["EPIL_SITESERVMAIN"][0] == "משתמש ראשי באתר הלקוחות"
+
+
+def test_vip_and_auto_changes_of_employees_on_the_page(ctx, monkeypatch):
+    """Owner 2026-10-18: «קוד תפקיד» is the VIP mark (a click writes VIP / empty to Priority at once); M365 / AD changes of
+    an employee already on «עובדים» need no approval on their tab — they wait on the page for «סנכרון ... ל-Priority» and
+    the bell says so (one item per company)."""
+    import uuid as _uuid
+    from app.models.employee import Employee as E
+    from app.services import employee_identity as ident
+    from app.services.m365.employees_sync import settle
+    client, cid, h = ctx
+    fake = FakePriority()
+    fake.contacts["P1"] = [{"NAME": "VIP בדיקה", "FIRM": "F1", "PHONE": 41, "INACTIVE": None}]
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            e = E(company_id=_uuid.UUID(cid), full_name="VIP בדיקה", extra_data={}, source="m365",
+                  priority_key={"custname": "P1", "NAME": "VIP בדיקה", "FIRM": "F1"}, priority_fields={"_sync": {"INACTIVE": ""}})
+            db.add(e)
+            await db.commit()
+            return str(e.id)
+    eid = client.portal.call(add)
+    import app.services.priority_sync.port as pm
+
+    async def factory(_db):
+        return fake
+    monkeypatch.setattr(pm, "port_for", factory)
+    r = client.post(f"/api/companies/{cid}/employees/{eid}/vip", headers=h["emp"], json={"value": True})
+    assert r.status_code == 200, r.text
+    assert fake.calls[-1][3] == {"POSITIONCODE": "VIP"} and fake.contacts["P1"][0]["POSITIONCODE"] == "VIP"
+    client.post(f"/api/companies/{cid}/employees/{eid}/vip", headers=h["emp"], json={"value": False})
+    assert fake.calls[-1][3] == {"POSITIONCODE": ""}
+
+    # settle(): not on the page yet → the approval on the tab; on the page → waits there, no approval, marked for the bell
+    fresh = E(full_name="x", source="m365", extra_data={})
+    assert settle(fresh, False, "m365", ["EMAIL"], False, False) is False and fresh.m365_pending["fields"] == ["EMAIL"]
+    typed = E(full_name="y", source="m365", extra_data={})
+    assert settle(typed, True, "m365", ["EMAIL"], False, False) and ident.approved(typed) and "fields" not in typed.m365_pending
+    assert typed.priority_fields["_auto"]["src"] == "m365"
+
+    async def changed_by_m365():
+        async with AsyncSessionLocal() as db:
+            e = await db.get(E, _uuid.UUID(eid))
+            e.terminated_date = datetime.now(timezone.utc)                      # M365 says: left
+            assert settle(e, True, "m365", [], True, False) and not e.m365_pending
+            await db.commit()
+            return ident.priority_changes(e)
+    assert client.portal.call(changed_by_m365) == ["status"]
+    items = client.get("/api/notifications", headers=h["creator"]).json()
+    items = items.get("items", items) if isinstance(items, dict) else items
+    mine = [i for i in items if i["kind"] == "employees" and i["link"] == f"/portfolio/{cid}/employees"]
+    assert mine and "Microsoft 365" in mine[0]["title"] and "1 עובדים" in mine[0]["text"]
+    assert not [i for i in (lambda x: x.get("items", x) if isinstance(x, dict) else x)(client.get("/api/notifications", headers=h["home"]).json())
+                if i["kind"] == "employees"]                                    # without portfolio.employees: nothing

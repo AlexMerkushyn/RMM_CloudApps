@@ -118,19 +118,22 @@ class FlagIn(BaseModel):
     value: bool
 
 
-async def _set_flag(db, request, user, company_id: UUID, employee_id: UUID, col: str, value: bool, action: str) -> dict:
+async def _set_flag(db, request, user, company_id: UUID, employee_id: UUID, col: str, value: bool, action: str, on_value: str = "Y") -> dict:
     """A customer-site flag: written to Priority at once, then to the employee field linked to the column (and its sync
     snapshot, so the next sync sees no change)."""
     from sqlalchemy.orm.attributes import flag_modified
     from app.services import employee_fields as ef
     from app.services.priority_sync import engine
     company, e = await _employee(db, company_id, employee_id)
-    await _push(db, company, e, {col: "Y" if value else ""})
+    await _push(db, company, e, {col: on_value if value else ""})
     f = engine.field_map(ef.normalize_settings(company.employee_settings)).get(col)
     if f:
-        engine.set_portal(e, f, value)
+        engine.set_portal(e, f, value if on_value == "Y" else (on_value if value else None))
+        from app.services import employee_proposals as prop
+        if col in (e.proposed or {}):
+            prop.drop(e, {col})                 # the click decides — a waiting change of the same column goes
     pf = dict(e.priority_fields or {})
-    pf[engine.SNAP] = {**(pf.get(engine.SNAP) or {}), col: "Y" if value else ""}
+    pf[engine.SNAP] = {**(pf.get(engine.SNAP) or {}), col: on_value if value else ""}
     e.priority_fields = pf
     flag_modified(e, "priority_fields")
     await db.commit()
@@ -152,3 +155,11 @@ async def set_site_access(company_id: UUID, employee_id: UUID, body: FlagIn, req
     """«גישה לאתר הלקוחות» (EPIL_SITESERV), owner 2026-10-18 — like «משתמש ראשי באתר הלקוחות»."""
     from app.services.priority_sync.columns import SITE_CONTACT
     return await _set_flag(db, request, user, company_id, employee_id, SITE_CONTACT, body.value, "EMPLOYEE_SITE_ACCESS")
+
+
+@router.post("/{employee_id}/vip")
+async def set_vip(company_id: UUID, employee_id: UUID, body: FlagIn, request: Request, db: AsyncSession = Depends(get_db),
+                  user: User = Depends(emp_write)):
+    """«קוד תפקיד» = VIP (Priority POSITIONCODE), owner 2026-10-18: on → «VIP», off → empty, written at once."""
+    from app.services.priority_sync.columns import VIP_COLUMN, VIP_VALUE
+    return await _set_flag(db, request, user, company_id, employee_id, VIP_COLUMN, body.value, "EMPLOYEE_VIP", on_value=VIP_VALUE)

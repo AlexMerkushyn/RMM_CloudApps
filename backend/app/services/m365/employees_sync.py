@@ -138,6 +138,29 @@ def _pend(e: Employee, new: bool = False, fields=(), status: bool = False) -> No
         e.m365_pending = p
 
 
+def settle(emp: Employee, was_core: bool, src: str, fields, status: bool, auto_deactivate: bool, diverted=()) -> bool:
+    """After M365 / AD changed an existing employee. Not on «עובדים» yet: the change waits for the approval on the M365 / AD
+    tab (m365_pending). Already on «עובדים» (owner 2026-10-18): no approval — the change is there at once and waits for
+    «סנכרון ... ל-Priority» (a Priority contact's fields as proposals, the status by the sync snapshot, a person without a
+    contact as «approved»); `priority_fields["_auto"]` records it for the bell (services/notifications.py).
+    Returns whether something now waits because of this sync."""
+    if not was_core:
+        _pend(emp, fields=fields, status=status and not (auto_deactivate and emp.terminated_date is not None))
+        return False
+    from sqlalchemy.orm.attributes import flag_modified
+    from app.services import employee_identity as ident
+    now = datetime.now(timezone.utc).isoformat()
+    if not emp.priority_linked and (emp.source or "") in ident.IMPORTED and not ident.approved(emp):
+        emp.m365_pending = {**(emp.m365_pending or {}), "approved": {"by": "סנכרון אוטומטי", "at": now}}   # stays on «עובדים»
+        emp.m365_pending.pop("fields", None)
+        emp.m365_pending.pop("status", None)
+    if not (fields or status or diverted):
+        return False
+    emp.priority_fields = {**(emp.priority_fields or {}), "_auto": {"src": src, "at": now}}
+    flag_modified(emp, "priority_fields")
+    return True
+
+
 async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> dict:
     company = await db.get(Company, tenant.company_id)
     if not company:
@@ -159,6 +182,8 @@ async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> d
     by_ext.update({e.external_id: e for e in employees if e.source == "m365" and e.external_id and e.external_id not in by_ext})
     by_guid = {e.ad_guid: e for e in employees if e.ad_guid}
     first = await id_owner(db, company)
+    from app.services import employee_identity as ident
+    uses_priority = await ident.uses_priority(db, company)
 
     def email_of(e: Employee) -> str:
         extra = e.extra_data or {}
@@ -205,6 +230,7 @@ async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> d
                   emp.terminated_date)
         linked_before = {} if created else _linked(emp, settings)
         shown = {} if created else prop.before(emp, pctx)
+        was_core = not created and ident.is_core(emp, uses_priority)       # already on «עובדים»
         for k in ("full_name", "email", "mobile_phone", "work_phone", "position", "username"):
             if v[k] and (not secondary or not getattr(emp, k)):
                 setattr(emp, k, v[k])
@@ -216,8 +242,7 @@ async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> d
             if v.get(label) and (not secondary or not extra.get(key)):
                 extra[key] = v[label]
         emp.extra_data = extra
-        if not created:
-            prop.divert(emp, pctx, shown, "m365")
+        diverted = prop.divert(emp, pctx, shown, "m365") if not created else []
         emp.m365_id = u.object_id
         if secondary:
             emp.synced_at = now
@@ -240,7 +265,8 @@ async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> d
             linked_after = _linked(emp, settings)
             changed_cols = [c for c, v in linked_after.items() if linked_before.get(c, "") != v]
             status_changed = before[7] != emp.terminated_date
-            _pend(emp, fields=changed_cols, status=status_changed and not (options.get("auto_deactivate") and emp.terminated_date is not None))
+            if settle(emp, was_core, "m365", changed_cols, status_changed, bool(options.get("auto_deactivate")), diverted):
+                counts["waiting_priority"] = counts.get("waiting_priority", 0) + 1
         if not created and after == before:
             counts["unchanged"] += 1
         elif not created:

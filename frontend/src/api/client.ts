@@ -394,7 +394,7 @@ export interface EmpViewTemplate { id: string; name: string; columns: ({ b?: str
 export interface FwCliBody { syntax: string; hour?: number | null; events: boolean; vdoms?: string[] | null; label?: string | null }
 
 /** one item of the bell (backend services/notifications.py) */
-export interface AppNotification { key: string; kind: 'firewall' | 'module'; module?: string; severity: 'warn' | 'error'; title: string; text: string; link: string; at: string | null }
+export interface AppNotification { key: string; kind: 'firewall' | 'module' | 'employees'; module?: string; severity: 'warn' | 'error'; title: string; text: string; link: string; at: string | null }
 
 /** the two WhatsApp bots (backend services/whatsapp/bot_stats.py) */
 export type BotBase = 'whatsapp' | 'wa-relay';
@@ -710,6 +710,8 @@ export const api = {
         client.post<{ dirty: boolean }>(`/companies/${companyId}/employees/${id}/password/push`).then(r => r.data),
     setServiceMain: (companyId: string, id: string, value: boolean) =>
         client.post<{ value: boolean }>(`/companies/${companyId}/employees/${id}/service-main`, { value }).then(r => r.data),
+    setVip: (companyId: string, id: string, value: boolean) =>
+        client.post<{ value: boolean }>(`/companies/${companyId}/employees/${id}/vip`, { value }).then(r => r.data),
     setSiteAccess: (companyId: string, id: string, value: boolean) =>
         client.post<{ value: boolean }>(`/companies/${companyId}/employees/${id}/site-access`, { value }).then(r => r.data),
     bulkEmployeeStatus: (companyId: string, ids: string[], terminatedDate: string | null) =>

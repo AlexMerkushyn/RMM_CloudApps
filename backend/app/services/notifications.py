@@ -6,6 +6,8 @@ Computed on request from our DB (services/module_status.py, the firewall copy) �
              firewall.view (the module page) or portfolio.firewall (the company tab)
   module     a switched-on module in «warn» / «error» → its page in «מודולים ואינטגרציות»; system.modules
              (the firewall module's own «N not reporting» is left out — the devices above say it better)
+  employees  employees already on «עובדים» that the M365 / AD sync changed and that wait for «סנכרון ... ל-Priority»
+             (owner 2026-10-18; one item per company → its «עובדים»); portfolio.employees, the priority_sync module on
 
 Each item: {key, kind, severity warn|error, title, text, link, at}. `key` changes when the condition changes (another
 day, another message), so the page can tell new ones from those already seen (kept per browser).
@@ -52,6 +54,28 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                         "text": f"{names.get(d.company_id, '')} · דיווח אחרון לפני {ago}".strip(" ·"),
                         "link": f"/firewall/companies/{d.company_id}" if fw_full else f"/portfolio/{d.company_id}/firewall",
                         "at": last.isoformat()})
+    if module_enabled(ms, "priority_sync") and module_enabled(ms, "employees") and user_can(user, "portfolio.employees", "read"):
+        from app.models.company import Company
+        from app.models.employee import Employee
+        from app.services.employee_identity import priority_changes
+        per: dict = {}
+        rows = (await db.execute(select(Employee).where(Employee.priority_fields.has_key("_auto"), Employee.delete_due_at.is_(None)))).scalars().all()
+        for e in rows:
+            auto = (e.priority_fields or {}).get("_auto") or {}
+            if not priority_changes(e):
+                continue
+            p = per.setdefault(e.company_id, {"n": 0, "at": "", "src": set()})
+            p["n"] += 1
+            p["at"] = max(p["at"], auto.get("at") or "")
+            p["src"].add(auto.get("src"))
+        if per:
+            names = {c.id: c.name for c in (await db.execute(select(Company).where(Company.id.in_(list(per))))).scalars()}
+            for cid, p in per.items():
+                src = " / ".join(x for x in (("Microsoft 365" if "m365" in p["src"] else ""), ("Active Directory" if "ad" in p["src"] else "")) if x)
+                out.append({"key": f"emp:{cid}:{p['at']}", "kind": "employees", "severity": "warn",
+                            "title": f"עובדים עודכנו מ-{src or 'Microsoft 365 / AD'}",
+                            "text": f"{names.get(cid, '')} · {p['n']} עובדים ממתינים לשליחה ל-Priority".strip(" ·"),
+                            "link": f"/portfolio/{cid}/employees", "at": p["at"] or None})
     if user_can(user, "system.modules", "read"):
         from app.routers.backup import get_or_create_settings
         from app.routers.system import ModuleSettings

@@ -245,7 +245,17 @@
 - **В Priority** уходит только по «סנכרון כל השינויים ל-Priority (N)» / «סנכרון המסומנים ל-Priority (N)» на «עובדים»: `POST …/employees/proposals/push` → `approval.execute` → `engine.run(approve=ids)`. Это новые контакты, изменения, пароли, статусы. Право `portfolio.employee_approve`.
 - **«משתמש ראשי באתר הלקוחות»** (`EPIL_SITESERVMAIN`, `POST …/service-main`) и **«גישה לאתר הלקוחות»** (`EPIL_SITESERV`, `POST …/site-access`) — значок на «עובדים», один PATCH сразу. Колонки по умолчанию в таблице (`columns.SITE_FLAGS`, миграция `h6j8l0n2p4r6` переименовывает поля со старым стандартным названием и ставит `in_table`).
 - **Мастер «חברות ↔ לקוחות ב-Priority»:** уже привязанные клиенты не выбираются и не применяются снова — только то, что привязывают / создают сейчас; после «החלה» кнопка становится «סגירה».
-- Тест: `tests/test_priority_sync.py::test_pull_only_sync_warns_and_push_by_buttons`.
+- **VIP** (2026-10-18): «קוד תפקיד» (`POSITIONCODE`) — звезда на «עובדים».
+  - Бледная — в Priority пусто, яркая — `VIP`. Щелчок пишет `VIP` / пусто сразу (`POST …/vip`).
+  - Другой код Priority показывается текстом и не перезаписывается.
+  - Колонка по умолчанию у всех компаний (миграция `i7k9m1o3q5s7`, `columns.SITE_FLAGS`).
+- **M365 / AD у сотрудников, которые уже на «עובדים»** (2026-10-18, `employees_sync.settle`, тот же код в `ad_sync/push`): изменение не ждёт одобрения на вкладке M365 / AD.
+  - Оно сразу на странице: поля контакта Priority — как ожидающие изменения, статус — по снимку, человек без контакта — как «approved».
+  - Ждёт «סנכרון ... ל-Priority».
+  - Отметка `priority_fields["_auto"]` даёт пункт в колокольчике (`notifications.py`, kind `employees`, по компании, право `portfolio.employees`).
+  - Тех, кого на странице ещё нет, по-прежнему одобряют на вкладке.
+- **Кнопки отправки появляются без перезагрузки:** список перечитывается после пароля / формы / статуса, а раз в минуту страница сверяет `GET …/employees/waiting` и перечитывает список, если число изменилось.
+- Тесты: `tests/test_priority_sync.py::test_pull_only_sync_warns_and_push_by_buttons`, `::test_vip_and_auto_changes_of_employees_on_the_page`.
 
 ## Права (`app/core/permissions.py`, «קבוצות והרשאות»)
 

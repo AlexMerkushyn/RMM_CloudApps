@@ -160,6 +160,8 @@ async def apply_employees(db: AsyncSession, company: Company, opts: dict) -> dic
         if not e.external_id:
             by_name.setdefault((e.full_name or "").strip(), e)
     now = datetime.now(timezone.utc)
+    from app.services import employee_identity as ident
+    uses_priority = await ident.uses_priority(db, company)
     counts = {"created": 0, "updated": 0, "terminated": 0, "restored": 0, "unchanged": 0, "skipped": 0, "secondary": 0,
               "fields_added": int(schema_changed), "primary": primary}
     for u in users:
@@ -192,6 +194,7 @@ async def apply_employees(db: AsyncSession, company: Company, opts: dict) -> dic
                   emp.terminated_date)
         linked_before = {} if created else m365e._linked(emp, settings)
         shown = {} if created else prop.before(emp, pctx)
+        was_core = not created and ident.is_core(emp, uses_priority)       # already on «עובדים»
         extra = dict(emp.extra_data or {})
         for k in ("full_name", "email", "mobile_phone", "work_phone", "position", "username"):
             if v[k] and (not secondary or not getattr(emp, k)):
@@ -203,8 +206,7 @@ async def apply_employees(db: AsyncSession, company: Company, opts: dict) -> dic
             if v.get(label) and (not secondary or not extra.get(key)):
                 extra[key] = v[label]
         emp.extra_data = extra
-        if not created:
-            prop.divert(emp, pctx, shown, "ad")
+        diverted = prop.divert(emp, pctx, shown, "ad") if not created else []
         emp.ad_guid = guid
         if secondary:
             counts["secondary"] += 1                 # Microsoft 365 owns it: AD only filled empty fields
@@ -223,7 +225,8 @@ async def apply_employees(db: AsyncSession, company: Company, opts: dict) -> dic
         else:
             changed_cols = [c for c, val in m365e._linked(emp, settings).items() if linked_before.get(c, "") != val]
             status_changed = before[7] != emp.terminated_date
-            m365e._pend(emp, fields=changed_cols, status=status_changed and not (opts["auto_deactivate"] and emp.terminated_date is not None))
+            if m365e.settle(emp, was_core, "ad", changed_cols, status_changed, bool(opts["auto_deactivate"]), diverted):
+                counts["waiting_priority"] = counts.get("waiting_priority", 0) + 1
             counts["unchanged" if after == before else "updated"] += 1
     if schema_changed:
         company.employee_settings = settings
