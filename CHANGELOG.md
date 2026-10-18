@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.20.0] - 2026-10-18
+
+**Миграции `c1e3g5i7k9m1` (домены: `finding_overrides`, `mail_mutes`), `d2f4h6j8l0n2` (боты WhatsApp: лимиты, `wr_files.sender`), `e3g5i7k9m1o3` (ScreenConnect: `sc_*`). Помощник nginx (`scripts/tls/`) не менялся.**
+
+После деплоя:
+- выдать группам новые права: `portfolio.employee_approve`, `priority_sync.relink`, `system.diagnostics`, `screenconnect.view`, `screenconnect.settings`, `portfolio.screenconnect`;
+- подключить ScreenConnect по `docs/screenconnect/README.md` §8;
+- одобренные сотрудники M365 / AD теперь ждут на «עובדים» кнопки «עדכון ב-Priority».
+
 ### Новый модуль «מחשבים — ScreenConnect»: все компьютеры клиентов из ScreenConnect (только чтение)
 - **Все компьютеры из ScreenConnect.** Портал читает из нашего ScreenConnect (on-premise) все компьютеры, в том числе отключённые и те, где агент ни разу не подключался. Для каждого видно:
   - имя, вошедший пользователь и все пользователи машины, домен;
