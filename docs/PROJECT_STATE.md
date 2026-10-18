@@ -1072,7 +1072,9 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Источник.** ScreenConnect владельца (on-premise, `https://9119.co.il`, LAN 172.18.100.52, 26.6.6) через расширение RESTful API Manager.
   - `client.py` вызывает только четыре метода чтения (`READ_METHODS`); остальные (`CreateSession`, `SendCommandToSession`…) — `ReadOnlyViolation` до отправки.
   - Секрет `CTRLAuthHeader` — Fernet в `sc_settings.secret_enc`, наружу не отдаётся.
-  - `connect_ip` — подключение по LAN-адресу с проверкой сертификата по имени (SNI).
+  - `connect_ip` — подключение по LAN-адресу с проверкой сертификата по имени (SNI). Без прокси из окружения.
+  - Ошибка соединения называет причину; «בדיקת חיבור» при сбое показывает шаги DNS → TCP → TLS. IP в поле адреса не принимается (сертификат на имя).
+  - На production подключено 2026-10-18.
 - **Синхронизация** (Celery `screenconnect_tick` каждую минуту, Redis `sc:sync`):
   - полный список `SessionType = 'Access'` раз в `full_minutes` (60);
   - изменения `LastEventTime > …` раз в `delta_minutes` (5);

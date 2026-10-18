@@ -114,6 +114,32 @@ def test_client_read_only_target_and_errors():
     assert "LastEventTime > '2026-10-17 18:00:00'" in sync.delta_filter(datetime(2026, 10, 17, 18, 0, tzinfo=timezone.utc))
 
 
+def test_connection_errors_say_why_and_diagnose_steps():
+    """A failed connection names the reason (owner 2026-10-18: a wrong IP showed only «ConnectError»), and «בדיקת חיבור»
+    checks DNS → TCP → TLS step by step — here against a closed local port, never a real server."""
+    def fail(exc):
+        def handler(request):
+            raise exc
+        return ScClient("https://sc.example.test", "x", transport=httpx.MockTransport(handler))
+    cases = (
+        (httpx.ConnectError("[Errno 111] Connection refused"), "החיבור נדחה"),
+        (httpx.ConnectTimeout("timed out"), "אין תשובה"),
+        (httpx.ConnectError("[Errno -2] Name or service not known"), "DNS"),
+        (httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: IP address mismatch, certificate is not valid for '172.18.100.52'"), "השם"),
+        (httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate (_ssl.c:1006)"), "לא אומתה"),
+    )
+    for exc, word in cases:
+        with pytest.raises(ScError) as e:
+            asyncio.run(fail(exc).sessions(sync.FULL_FILTER))
+        assert word in str(e.value) and "sc.example.test:443" in str(e.value) and e.value.status is None, str(e.value)
+    assert scc.host_is_ip("https://172.18.100.52") and not scc.host_is_ip("https://9119.co.il")
+    steps = asyncio.run(ScClient("https://localhost:1", "x").diagnose(timeout=3))
+    assert steps[0]["step"] == "dns" and steps[0]["ok"] and steps[-1]["step"] == "tcp" and not steps[-1]["ok"]
+    assert "נדחה" in steps[-1]["text"] or "אין" in steps[-1]["text"]
+    steps = asyncio.run(ScClient("https://localhost:1", "x", connect_ip="127.0.0.1").diagnose(timeout=3))
+    assert "127.0.0.1" in steps[0]["text"] and not steps[-1]["ok"]
+
+
 # ---------- the answer → a row ----------
 
 def test_parse_samples_and_what_is_never_kept():
@@ -296,6 +322,8 @@ def test_screens_groups_links_and_permissions(ctx, monkeypatch):
     assert r.status_code == 200 and r.json()["secret_is_set"] and r.json()["base_url"] == "https://sc.example.test" and "s3cret" not in r.text
     assert client.put("/api/screenconnect/settings", json={**body, "base_url": "http://x"}, headers=h["admin"]).status_code == 422
     assert client.put("/api/screenconnect/settings", json={**body, "connect_ip": "nope"}, headers=h["admin"]).status_code == 422
+    r = client.put("/api/screenconnect/settings", json={**body, "base_url": "https://172.18.100.52"}, headers=h["admin"])
+    assert r.status_code == 422 and "כתובת IP פנימית" in r.json()["detail"]              # the certificate is for the name
     r = client.put("/api/screenconnect/settings", json={**body, "secret": ""}, headers=h["admin"])      # empty = keep
     assert r.json()["secret_is_set"]
     assert "s3cret" not in client.get("/api/screenconnect/settings", headers=h["admin"]).text

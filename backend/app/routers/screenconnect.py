@@ -33,7 +33,7 @@ from app.models.company import Company
 from app.models.screenconnect import ScGroupLink, ScMachine, ScRequest, ScSettings
 from app.models.user import User
 from app.services.screenconnect import groups as sc_groups, parse, store, sync
-from app.services.screenconnect.client import ScError, clean_base, clean_ip
+from app.services.screenconnect.client import ScError, clean_base, clean_ip, host_is_ip
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/screenconnect", tags=["screenconnect"])
@@ -77,6 +77,9 @@ def _clean_in(body: SettingsIn) -> tuple[Optional[str], Optional[str]]:
         ip = clean_ip(body.connect_ip)
     except ScError as e:
         raise HTTPException(status_code=422, detail=str(e))
+    if url and body.verify_tls and host_is_ip(url):      # the certificate is for the name — an IP here always fails TLS
+        raise HTTPException(status_code=422, detail="בשדה «כתובת השרת» צריך את השם שהתעודה שלו תקפה (למשל https://9119.co.il); "
+                                                    "את ה-IP הפנימי מזינים בשדה «כתובת IP פנימית»")
     return url, ip
 
 
@@ -120,9 +123,11 @@ class CheckIn(BaseModel):
 
 @router.post("/settings/check")
 async def check_settings(body: CheckIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
-    """Checks what is in the form (before saving); saves only the result of the check."""
+    """Checks what is in the form (before saving); saves only the result of the check. A connection that fails is
+    diagnosed step by step (DNS → TCP → TLS, no HTTP) so the page says where it stops."""
     row = await store.get_or_create(db)
-    url, ip = _clean_in(SettingsIn(base_url=body.base_url, connect_ip=body.connect_ip))
+    url, ip = _clean_in(SettingsIn(base_url=body.base_url, connect_ip=body.connect_ip, verify_tls=body.verify_tls))
+    client = None
     try:
         client = store.build_client(row, "check", user.username, base_url=url, secret=(body.secret or "").strip() or None,
                                     connect_ip=ip or "", verify=body.verify_tls)
@@ -130,6 +135,8 @@ async def check_settings(body: CheckIn, request: Request, db: AsyncSession = Dep
         ok, error = True, None
     except ScError as e:
         res, ok, error = {"ok": False, "error": str(e)}, False, str(e)
+        if client is not None and e.status is None:
+            res["details"] = await client.diagnose()
     same = url == row.base_url and ip == row.connect_ip and not (body.secret or "").strip() and body.verify_tls == row.verify_tls
     if same:
         row.last_check_at, row.last_check_ok, row.last_error = datetime.now(timezone.utc), ok, error

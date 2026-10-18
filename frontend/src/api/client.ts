@@ -1390,7 +1390,7 @@ export const api = {
     scSettings: () => client.get<ScSettings>('/screenconnect/settings').then(r => r.data),
     scSaveSettings: (body: ScSettingsIn) => client.put<ScSettings>('/screenconnect/settings', body).then(r => r.data),
     scCheck: (body: { base_url: string; connect_ip: string; secret?: string; verify_tls: boolean }) =>
-        client.post<{ ok: boolean; items?: number; duration_ms?: number; error?: string }>('/screenconnect/settings/check', body).then(r => r.data),
+        client.post<{ ok: boolean; items?: number; duration_ms?: number; error?: string; details?: { step: string; ok: boolean; text: string }[] }>('/screenconnect/settings/check', body).then(r => r.data),
     scSync: () => client.post<{ queued: boolean }>('/screenconnect/sync').then(r => r.data),
     scSyncStatus: () => client.get<ScSyncStatus>('/screenconnect/sync/status').then(r => r.data),
     scOverview: () => client.get<ScOverview>('/screenconnect/overview').then(r => r.data),

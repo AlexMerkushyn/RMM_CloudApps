@@ -47,7 +47,7 @@
 | Файл | Что |
 |---|---|
 | `models/screenconnect.py` | `sc_settings` (id=1), `sc_machines`, `sc_group_links`, `sc_requests`. Миграция `e3g5i7k9m1o3` |
-| `services/screenconnect/client.py` | `ScClient`: POST JSON-массива параметров на `/App_Extensions/2d558935-…/Service.ashx/<Метод>`, заголовок `CTRLAuthHeader`. `connect_ip` — подключение по IP с именем в SNI/Host (сертификат проверяется по имени). Ошибки на иврите: 401 — секрет, 404 — расширение, 500 «Web method does not exist» — метод |
+| `services/screenconnect/client.py` | `ScClient`: POST JSON-массива параметров на `/App_Extensions/2d558935-…/Service.ashx/<Метод>`, заголовок `CTRLAuthHeader`. `connect_ip` — подключение по IP с именем в SNI/Host (сертификат проверяется по имени). Прокси из окружения не используется (`trust_env=False`). Ошибки на иврите: 401 — секрет, 404 — расширение, 500 «Web method does not exist» — метод; при сбое соединения — причина (`reason`: нет DNS-имени, порт закрыт, нет ответа, сертификат не совпадает с адресом / не проверен). `diagnose` — пошаговая проверка DNS → TCP → TLS без HTTP и без секрета |
 | `services/screenconnect/parse.py` | Сессия → строка: времена (7 цифр дроби, с `Z` и без, «никогда» = `0001-01-01…`), убирает U+200F из названия ОС, заглушки BIOS → пусто, `group_key` (нижний регистр, `_` / `-` / пробелы = один пробел), online = `ActiveConnections` с `ProcessType` 2, never = агент не подключался (`0.0`) |
 | `services/screenconnect/sync.py` | `run_full`, `run_delta`, `refresh_one`, `check`, `due`, `record` |
 | `services/screenconnect/groups.py` | Сводка групп, подсказки, группы компании |
@@ -86,7 +86,7 @@
 | Метод | Путь | Право |
 |---|---|---|
 | GET / PUT | `/api/screenconnect/settings` | `screenconnect.settings` read / write; пустой секрет = оставить сохранённый |
-| POST | `/api/screenconnect/settings/check` | write. Проверяет данные формы; результат сохраняется, только если форма совпадает с сохранённым |
+| POST | `/api/screenconnect/settings/check` | write. Проверяет данные формы; результат сохраняется, только если форма совпадает с сохранённым. При сбое соединения — `details`: шаги DNS → TCP → TLS |
 | POST | `/api/screenconnect/sync` | write. Полный список в Celery, 409 если уже идёт |
 | GET | `/api/screenconnect/sync/status` | read. Последний результат и журнал вызовов |
 | GET | `/api/screenconnect/overview` | `screenconnect.view`. Итоги, версии агентов, ОС |
@@ -123,7 +123,7 @@
 1. **Расширение.** RESTful API Manager уже установлен, секрет задан (DISCOVERY.md). При желании перегенерировать секрет по команде из мастера, затем обновить его и в ScreenConnect, и в портале.
 2. **Настройки.** «ניהול» → «מודולים ואינטגרציות» → ScreenConnect → «חיבור וסנכרון»:
    - адрес `https://9119.co.il`;
-   - IP пустой: в `/etc/hosts` production-сервера уже есть `9119.co.il → 172.18.100.52`. Можно вписать `172.18.100.52`, тогда запись в hosts не нужна;
+   - IP пустой: в `/etc/hosts` production-сервера уже есть `9119.co.il → 172.18.100.52`. Можно вписать `172.18.100.52`, тогда запись в hosts не нужна. В поле адреса — только имя: IP там отклоняется, потому что сертификат выдан на имя (2026-10-18 при первом подключении был указан неверный IP — теперь ошибка называет причину);
    - секрет;
    - группа Host — та, в которой на странице Host видны все Access-машины (по умолчанию «All Machines»; проверить ссылку «התחברות» на одной машине).
 3. «בדיקת חיבור» → «שמירה» → «סנכרון עכשיו».

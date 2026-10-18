@@ -13,6 +13,7 @@ import type { ScSettings, ScSyncStatus } from '../../types/screenconnect';
 import { apiErrorText } from '../../utils/passwords';
 import { ago, dt, syncText } from './scUtil';
 
+const STEP: Record<string, string> = { dns: 'כתובת', tcp: 'חיבור', tls: 'SSL' };
 const SOURCE: Record<string, string> = { check: 'בדיקה', full: 'רשימה מלאה', delta: 'שינויים', 'full-manual': 'סנכרון ידני', machine: 'רענון מחשב' };
 
 export const ScSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
@@ -20,7 +21,7 @@ export const ScSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
     const [s, setS] = useState<ScSettings | null>(null);
     const [form, setForm] = useState({ enabled: false, base_url: '', connect_ip: '', secret: '', verify_tls: true, host_group: 'All Machines', full_minutes: 60, delta_minutes: 5 });
     const [busy, setBusy] = useState('');
-    const [check, setCheck] = useState<{ ok: boolean; text: string } | null>(null);
+    const [check, setCheck] = useState<{ ok: boolean; text: string; details?: { step: string; ok: boolean; text: string }[] } | null>(null);
     const [status, setStatus] = useState<ScSyncStatus | null>(null);
     const [log, setLog] = useState(false);
     const fetchData = useCallback(async () => {
@@ -46,7 +47,7 @@ export const ScSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
         setCheck(null);
         try {
             const r = await api.scCheck({ base_url: form.base_url, connect_ip: form.connect_ip, secret: form.secret || undefined, verify_tls: form.verify_tls });
-            setCheck(r.ok ? { ok: true, text: `ScreenConnect ענה (${r.duration_ms} ms) — הסוד, ההרחבה והכתובת תקינים` } : { ok: false, text: r.error || 'הבדיקה נכשלה' });
+            setCheck(r.ok ? { ok: true, text: `ScreenConnect ענה (${r.duration_ms} ms) — הסוד, ההרחבה והכתובת תקינים` } : { ok: false, text: r.error || 'הבדיקה נכשלה', details: r.details });
             await fetchData();
         } catch (e) { setCheck({ ok: false, text: apiErrorText(e, 'הבדיקה נכשלה') }); } finally { setBusy(''); }
     };
@@ -68,7 +69,7 @@ export const ScSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                 </Box>
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
                     <TextField size="small" label="כתובת השרת" value={form.base_url} onChange={set('base_url')} disabled={!canWrite} placeholder="https://9119.co.il"
-                        inputProps={{ dir: 'ltr', 'data-testid': 'sc-base-url' }} helperText="השם שהתעודה שלו תקפה — בלי נתיב" />
+                        inputProps={{ dir: 'ltr', 'data-testid': 'sc-base-url' }} helperText="השם שהתעודה שלו תקפה (לא IP), בלי נתיב ובלי פורט של הפורטל" />
                     <TextField size="small" label="כתובת IP פנימית (לא חובה)" value={form.connect_ip} onChange={set('connect_ip')} disabled={!canWrite} placeholder="172.18.100.52"
                         inputProps={{ dir: 'ltr' }} helperText="להתחבר ברשת הפנימית; התעודה עדיין נבדקת לפי השם. ריק — לפי ה-DNS / ‎/etc/hosts" />
                     <TextField size="small" type="password" label="RESTfulAuthenticationSecret" value={form.secret} onChange={set('secret')} disabled={!canWrite}
@@ -90,7 +91,10 @@ export const ScSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                         בדיקת חיבור{dirty ? ' (לפי הטופס)' : ''}</Button>
                     <Button startIcon={busy === 'sync' ? <CircularProgress size={14} /> : <SyncIcon />} onClick={syncNow} disabled={!!busy || !s.secret_is_set || !s.base_url}>סנכרון עכשיו</Button>
                 </Box>}
-                {check && <Alert severity={check.ok ? 'success' : 'error'} sx={{ mt: 2 }} onClose={() => setCheck(null)}>{check.text}</Alert>}
+                {check && <Alert severity={check.ok ? 'success' : 'error'} sx={{ mt: 2 }} onClose={() => setCheck(null)} data-testid="sc-check-result">
+                    <Typography fontWeight={600}>{check.text}</Typography>
+                    {(check.details || []).map(d => <Typography key={d.step} variant="body2" dir="auto">{d.ok ? '✓' : '✗'} {STEP[d.step] || d.step}: {d.text}</Typography>)}
+                </Alert>}
             </Paper>
             <Paper variant="outlined" sx={{ borderRadius: 3, p: 2.5 }}>
                 <Typography variant="subtitle1" fontWeight={700}>סנכרון</Typography>

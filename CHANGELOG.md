@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### ScreenConnect: понятная причина, когда нет соединения
+- При первом подключении на production (2026-10-18) был указан неверный IP, и портал показал только «אין חיבור ל-ScreenConnect (ConnectError)». Теперь ошибка называет адрес и причину:
+  - имя не найдено в DNS;
+  - порт закрыт;
+  - нет ответа (файрвол или неверный адрес);
+  - сертификат не совпадает с адресом или не проверен.
+- «בדיקת חיבור» при сбое показывает шаги: какой адрес получился из имени, открыт ли порт, прошла ли проверка SSL. Без HTTP-запроса и без секрета.
+- IP в поле «כתובת השרת» больше не принимается: сертификат выдан на имя. IP вписывается в «כתובת IP פנימית».
+- Клиент ScreenConnect не использует прокси из окружения: сервер в нашей локальной сети.
+- Тест `test_connection_errors_say_why_and_diagnose_steps`, проверка IP в адресе в `test_screens_groups_links_and_permissions`.
+
 ## [2.20.0] - 2026-10-18
 
 **Миграции `c1e3g5i7k9m1` (домены: `finding_overrides`, `mail_mutes`), `d2f4h6j8l0n2` (боты WhatsApp: лимиты, `wr_files.sender`), `e3g5i7k9m1o3` (ScreenConnect: `sc_*`). Помощник nginx (`scripts/tls/`) не менялся.**
