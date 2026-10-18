@@ -33,7 +33,7 @@ from app.models.user import User
 from app.services.m365 import priority_push as pp
 from app.services.m365 import reports as rp
 from app.services.m365.graph import PERMISSIONS, GraphClient, GraphError
-from app.services.m365.store import build_client, consent_url, get_or_create, options, redirect_uri
+from app.services.m365.store import build_client, consent_url, get_or_create, options, redirect_uri, redirect_uris
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/m365", tags=["m365"])
@@ -74,12 +74,13 @@ class SettingsIn(BaseModel):
     options: dict = {}
 
 
-def _settings_out(row, redirect: str) -> dict:
+def _settings_out(row, redirect: str, redirects: Optional[list] = None) -> dict:
     opts = options(row)
     days = (row.secret_expires - datetime.now(timezone.utc)).days if row.secret_expires else None
     return {"enabled": row.enabled, "client_id": row.client_id, "secret_set": bool(row.client_secret_enc),
             "secret_expires": _iso(row.secret_expires), "secret_days_left": days, "home_tenant_id": row.home_tenant_id,
             "options": {**opts, "priority_fields": pp.mapping_of(opts)}, "redirect_uri": redirect,
+            "redirect_uris": redirects or [redirect],
             "permissions": [{"name": n, "why": w} for n, w in PERMISSIONS],
             "priority_catalog": {"fields": [{"field": f, "label": l, "max": m} for f, (l, m) in pp.PRIORITY_FIELDS.items()],
                                  "sources": [{"key": k, "label": v} for k, v in pp.SOURCES.items()],
@@ -91,7 +92,7 @@ def _settings_out(row, redirect: str) -> dict:
 @router.get("/settings")
 async def get_settings(request: Request, db: AsyncSession = Depends(get_db), _u: User = Depends(settings_read)):
     row = await get_or_create(db)
-    return _settings_out(row, await redirect_uri(db, row, request.headers.get("origin")))
+    return _settings_out(row, await redirect_uri(db, row, request), await redirect_uris(db, row, request))
 
 
 @router.put("/settings")
@@ -137,7 +138,7 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
     await db.commit()
     await db.refresh(row)
     await _audit(request, user, "M365_SETTINGS", {"enabled": row.enabled, "client_id": row.client_id, "secret_changed": bool(body.client_secret)})
-    return _settings_out(row, await redirect_uri(db, row, request.headers.get("origin")))
+    return _settings_out(row, await redirect_uri(db, row, request), await redirect_uris(db, row, request))
 
 
 @router.get("/requests")
@@ -223,7 +224,7 @@ async def connect_start(body: StartIn, request: Request, db: AsyncSession = Depe
     row = await get_or_create(db)
     if not row.enabled or not row.client_id or not row.client_secret_enc:
         raise HTTPException(status_code=409, detail="קודם מגדירים את אפליקציית Microsoft של הפורטל (Microsoft 365 ← חיבור והגדרות)")
-    redirect = await redirect_uri(db, row, request.headers.get("origin"))
+    redirect = await redirect_uri(db, row, request)
     if not redirect.startswith("https://"):
         raise HTTPException(status_code=409, detail="כתובת החזרה מ-Microsoft חייבת להיות https — הגדירו את כתובת הפורטל בהגדרות")
     await db.execute(delete(M365ConsentState).where(M365ConsentState.created_at < datetime.now(timezone.utc) - timedelta(hours=1)))

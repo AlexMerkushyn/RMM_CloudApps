@@ -201,7 +201,7 @@ export const AdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                         <Copy text={fresh.install} label="פקודת התקנה" testid="ad-copy-install" />
                         <Typography variant="body2" color="text.secondary">
                             הסקריפט נשמר ב-%ProgramData%\CloudApps\ADSync (הרשאות SYSTEM ומנהלים בלבד), נרשם כמשימה «CloudApps AD Sync» שרצה כ-SYSTEM כל {s.options.interval_hours} שעות (חשבון המחשב קורא את הדומיין — בלי סיסמה), ושולח מיד דחיפה ראשונה.
-                            יוצא בלבד: HTTPS ל-{window.location.host}. הסרה: אותו קובץ עם ‎-Uninstall.
+                            יוצא בלבד: HTTPS ל-<bdi dir="ltr">{s.push_url ? s.push_url.replace(/^https?:\/\//, '') : 'הכתובת הישירה של הפורטל'}</bdi> (תמיד הכתובת הישירה, לא דרך Cloudflare). הסרה: אותו קובץ עם ‎-Uninstall.
                         </Typography>
                         {waiting && <Alert severity="info" icon={<CircularProgress size={18} />}>ממתין לדחיפה הראשונה מהשרת…</Alert>}
                     </Box>

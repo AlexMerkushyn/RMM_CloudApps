@@ -120,7 +120,8 @@ async def _state(db: AsyncSession, company: Company, s: Optional[AdSyncSource]) 
     m365 = (await db.execute(select(M365Tenant.id).where(M365Tenant.company_id == company.id).limit(1))).first() is not None
     now = datetime.now(timezone.utc)
     stale = bool(s and s.token_hash and (not s.last_push_at or (now - s.last_push_at).total_seconds() > opts["stale_hours"] * 3600))
-    return {"company_id": str(company.id), "company": company.name, "configured": bool(s and s.token_hash), "enabled": bool(s and s.enabled),
+    from app.services.portal_address import direct_base
+    return {"push_url": await direct_base(db), "company_id": str(company.id), "company": company.name, "configured": bool(s and s.token_hash), "enabled": bool(s and s.enabled),
             "token_hint": s.token_hint if s else None, "token_created_at": _iso(s.token_created_at) if s else None,
             "token_created_by": s.token_created_by if s else None, "pinned_domain": s.pinned_domain if s else None,
             "last_push_at": _iso(s.last_push_at) if s else None, "last_ip": s.last_ip if s else None, "last_host": s.last_host if s else None,
@@ -174,7 +175,7 @@ async def save(cid: UUID, body: OptionsIn, request: Request, db: AsyncSession = 
 @router.post("/ad-sync/company/{cid}/token")
 async def new_token(cid: UUID, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(write)):
     """A new token — shown ONCE here (only its hash is kept); the previous one stops working."""
-    from app.services.user_mail import portal_url
+    from app.services.portal_address import direct_base
     company = await _company(db, cid)
     s = await _source(db, cid, create=True)
     token = "cad_" + secrets.token_urlsafe(32)
@@ -183,7 +184,7 @@ async def new_token(cid: UUID, request: Request, db: AsyncSession = Depends(get_
     await db.commit()
     await log_audit_event(user_id=user.id, user_name=user.username, action="AD_SYNC_TOKEN", module="ad_sync", target_id=str(cid),
                           ip_address=client_ip(request), details={"company": company.name, "hint": s.token_hint})
-    url = await portal_url(db, request)
+    url = await direct_base(db, request)        # the server pushes to the DIRECT address, never the tunnel (owner 2026-10-18)
     return {"token": token, "install": f'powershell -NoProfile -ExecutionPolicy Bypass -File .\\cloudapps-ad-sync.ps1 -Install -Token {token}',
             "portal_url": url, "state": await _state(db, company, s)}
 
@@ -213,10 +214,13 @@ async def unpin(cid: UUID, db: AsyncSession = Depends(get_db), _u: User = Depend
 @router.get("/ad-sync/company/{cid}/script")
 async def script(cid: UUID, request: Request, db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
     """The script for this company (its options inside, never the token — «-Install -Token» stores it on the server)."""
-    from app.services.user_mail import portal_url
+    from app.services.portal_address import NO_DIRECT, direct_base
     company = await _company(db, cid)
     s = await _source(db, cid)
-    text = render(company.name, await portal_url(db, request), normalize(s.options if s else {}),
+    url = await direct_base(db, request)        # the server pushes to the DIRECT address, never the tunnel (owner 2026-10-18)
+    if not url:
+        raise HTTPException(status_code=409, detail=NO_DIRECT)
+    text = render(company.name, url, normalize(s.options if s else {}),
                   datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))
     return Response(("﻿" + text).encode("utf-8"), media_type="text/plain; charset=utf-8",      # BOM: PowerShell 5.1 reads UTF-8
                     headers={"Content-Disposition": 'attachment; filename="cloudapps-ad-sync.ps1"'})

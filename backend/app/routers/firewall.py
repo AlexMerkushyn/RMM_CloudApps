@@ -149,10 +149,14 @@ async def _company(db: AsyncSession, cid: UUID) -> Company:
     return c
 
 
-async def _base_url(db: AsyncSession, request: Request) -> str:
-    from app.models.system_settings import SystemSettings
-    s = (await db.execute(select(SystemSettings).limit(1))).scalars().first()
-    return ((s.portal_url if s else "") or request.headers.get("origin") or str(request.base_url)).strip().rstrip("/")
+async def _base_url(db: AsyncSession, request: Request, required: bool = True) -> str:
+    """Where the FortiGate sends: always the portal's DIRECT address, never the Cloudflare tunnel — even when the person
+    who makes the block works through the tunnel (owner 2026-10-18, services/portal_address.py)."""
+    from app.services.portal_address import NO_DIRECT, direct_base
+    base = await direct_base(db, request)
+    if not base and required:
+        raise HTTPException(status_code=409, detail=NO_DIRECT)
+    return base or ""
 
 
 async def _advisories(db: AsyncSession) -> tuple[list, list[str]]:
@@ -224,7 +228,7 @@ async def company(cid: UUID, request: Request, db: AsyncSession = Depends(get_db
     s = await db.get(FwSource, cid)
     devs = (await db.execute(select(FwDevice).where(FwDevice.company_id == cid).order_by(FwDevice.hostname))).scalars().all()
     events = (await db.execute(select(FwEvent).where(FwEvent.company_id == cid).order_by(desc(FwEvent.id)).limit(50))).scalars().all()
-    return {"company_id": str(c.id), "company": c.name, "base_url": await _base_url(db, request),
+    return {"company_id": str(c.id), "company": c.name, "base_url": await _base_url(db, request, required=False),
             "sftp_on": bool(await _sftp_target(db, request)),
             "source": {"token_set": bool(s and s.token_hash), "sftp_user": s.sftp_user if s else None,
                        "sftp_last_at": _iso(s.sftp_last_at) if s else None, "token_hint": s.token_hint if s else None, "token_created_at": _iso(s.token_created_at) if s else None,
@@ -277,7 +281,8 @@ async def _sftp_target(db: AsyncSession, request: Request) -> Optional[dict]:
     row = await db.get(FwSettings, 1)
     if not row or not row.sftp_enabled or not row.sftp_port:
         return None
-    host = (row.sftp_public_host or "").strip() or cli.target(await _base_url(db, request))[0]
+    base = await _base_url(db, request, required=False)
+    host = (row.sftp_public_host or "").strip() or (cli.target(base)[0] if base else "")
     return {"host": host, "port": row.sftp_public_port or row.sftp_port}
 
 
@@ -497,8 +502,8 @@ async def _settings_out(db: AsyncSession, request: Request) -> dict:
     if row and row.host_key_enc:
         fp = fw_sftp.fingerprint(await fw_sftp.host_key(db))
         await db.refresh(row)
-    base = await _base_url(db, request)
-    host = ((row.sftp_public_host if row else None) or "").strip() or cli.target(base)[0]
+    base = await _base_url(db, request, required=False)
+    host = ((row.sftp_public_host if row else None) or "").strip() or (cli.target(base)[0] if base else "")
     return {"sftp_enabled": bool(row and row.sftp_enabled), "sftp_port": row.sftp_port if row else None,
             "sftp_public_host": row.sftp_public_host if row else None, "sftp_public_port": row.sftp_public_port if row else None,
             "max_mb": row.max_mb if row else 20, "effective_host": host,

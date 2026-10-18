@@ -210,6 +210,9 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - установка cloudflared — одна команда с токеном туннеля (не хранится), мастер ждёт подключения; проверка снаружи (`probe`): страница за Access, пути систем отвечает сам портал;
   - перенос (`cloudflare_only`): `portal_url`, webhook Meta по кнопке (`services/meta_webhook.py`: debug_token → app id, `/{app}/subscriptions` и override WABA, меняется только адрес), список FortiGate / AD-скриптов по адресу последнего push (`fw_sources.portal_host`, `ad_sync_sources.portal_host`, миграция `u3w5y7a9c1e3`), Redirect URI Azure со ссылкой;
   - блокировка прямого адреса (`direct_lock`, `direct_allow`; `RemoteAccessMiddleware` → 403 `direct_locked`) — включается только запросом через Cloudflare с действующим Access; аварийно: `venv/bin/python -m app.remote_unlock` на сервере.
+- **Адреса** (`services/portal_address.py`, с 2026-10-18, `docs/REMOTE_ACCESS.md`):
+  - внешние системы (блок FortiOS и SFTP, скрипт AD, подсказки webhook WhatsApp) всегда получают **прямой** адрес (`direct_base`), даже если администратор работает через Cloudflare; в режиме `cloudflare_only` — адрес туннеля;
+  - возврат браузера после согласия Microsoft 365 — на адрес, через который работает администратор (`browser_base`, как у Duo); в настройках M365 показаны оба Redirect URI.
 
 ### Пароли
 - Политика (`app/core/passwords.py`, дублирована подсказкой во frontend `utils/passwords.ts`): 10–128 символов, без пробелов по краям, не содержит имя пользователя, не из списка частых, минимум 4 разных символа. Применяется при создании, смене и сбросе.

@@ -147,12 +147,18 @@ class SettingsIn(BaseModel):
     flow: dict = {}
 
 
-def _settings_out(row, request: Request) -> dict:
+async def _settings_resp(row, request: Request, db: AsyncSession) -> dict:
+    """The webhook hint is the portal's DIRECT address (Meta sends there), never the tunnel's (owner 2026-10-18)."""
+    from app.services.portal_address import direct_base
+    return _settings_out(row, request, await direct_base(db, request))
+
+
+def _settings_out(row, request: Request, direct: Optional[str] = None) -> dict:
     base = str(request.base_url).rstrip("/")
     origin = request.headers.get("origin")
     return {
         "enabled": row.enabled, "provider": row.provider, "receive_mode": row.receive_mode,
-        "webhook_path": f"/api/whatsapp/webhook/{row.webhook_token}", "webhook_url_hint": f"{origin or base}/api/whatsapp/webhook/{row.webhook_token}",
+        "webhook_path": f"/api/whatsapp/webhook/{row.webhook_token}", "webhook_url_hint": f"{direct or origin or base}/api/whatsapp/webhook/{row.webhook_token}",
         "meta_phone_number_id": row.meta_phone_number_id, "meta_waba_id": row.meta_waba_id,
         "meta_access_token_is_set": bool(row.meta_access_token_enc), "meta_app_secret_is_set": bool(row.meta_app_secret_enc),
         "meta_verify_token": row.meta_verify_token, "meta_api_version": row.meta_api_version or "v21.0",
@@ -173,7 +179,7 @@ def _settings_out(row, request: Request) -> dict:
 
 @router.get("/settings")
 async def get_settings(request: Request, db: AsyncSession = Depends(get_db), _u: User = Depends(settings_read)):
-    return _settings_out(await get_or_create(db), request)
+    return await _settings_resp(await get_or_create(db), request, db)
 
 
 @router.put("/settings")
@@ -204,7 +210,7 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
     await db.refresh(row)
     await log_audit_event(user_id=user.id, user_name=user.username, action="WA_SETTINGS_UPDATE", module="whatsapp",
                           ip_address=client_ip(request), details={"enabled": row.enabled, "provider": row.provider})
-    return _settings_out(row, request)
+    return await _settings_resp(row, request, db)
 
 
 class ClearSecretIn(BaseModel):
@@ -216,7 +222,7 @@ async def clear_secret(body: ClearSecretIn, request: Request, db: AsyncSession =
     row = await get_or_create(db)
     setattr(row, f"{body.field}_enc", None)
     await db.commit()
-    return _settings_out(row, request)
+    return await _settings_resp(row, request, db)
 
 
 @router.post("/settings/webhook-token")
@@ -224,7 +230,7 @@ async def rotate_webhook(request: Request, db: AsyncSession = Depends(get_db), _
     row = await get_or_create(db)
     row.webhook_token = secrets.token_urlsafe(24)
     await db.commit()
-    return _settings_out(row, request)
+    return await _settings_resp(row, request, db)
 
 
 @router.post("/settings/logo")
@@ -245,7 +251,7 @@ async def upload_logo(request: Request, file: UploadFile = File(...), db: AsyncS
     row.logo_data, row.logo_mime = data, f"image/{fmt.lower()}"
     row.logo_name = (file.filename or f"logo.{fmt.lower()}")[:255]
     await db.commit()
-    return _settings_out(row, request)
+    return await _settings_resp(row, request, db)
 
 
 @router.delete("/settings/logo")
@@ -253,7 +259,7 @@ async def delete_logo(request: Request, db: AsyncSession = Depends(get_db), _u: 
     row = await get_or_create(db)
     row.logo_data = row.logo_mime = row.logo_name = None
     await db.commit()
-    return _settings_out(row, request)
+    return await _settings_resp(row, request, db)
 
 
 @router.get("/settings/logo")

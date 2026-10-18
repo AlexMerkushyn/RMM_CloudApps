@@ -4,6 +4,8 @@ export interface AdOptions {
     primary: 'auto' | 'ad' | 'm365'; create_when_secondary: boolean; auto_deactivate: boolean; pin_domain: boolean; fill_home: boolean;
 }
 export interface AdState {
+    /** where the script sends: the portal's direct address (never the Cloudflare tunnel); null = unknown */
+    push_url?: string | null;
     company_id: string; company: string; configured: boolean; enabled: boolean; token_hint: string | null; token_created_at: string | null;
     token_created_by: string | null; pinned_domain: string | null; last_push_at: string | null; last_ip: string | null; last_host: string | null;
     last_domain: string | null; script_version: string | null; latest_version: string;

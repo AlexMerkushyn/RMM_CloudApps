@@ -55,6 +55,8 @@ export interface M365PriorityRule { field: string; source: string; mode: 'always
 export interface M365Settings {
     enabled: boolean; client_id: string | null; secret_set: boolean; secret_expires: string | null; secret_days_left: number | null;
     home_tenant_id: string | null; redirect_uri: string;
+    /** every Redirect URI to register: the direct address and the Cloudflare tunnel's (an admin returns to the one he works through) */
+    redirect_uris?: string[];
     options: { sync_hour: number; import_unlicensed: boolean; auto_deactivate: boolean; fill_home?: boolean; redirect_base: string; priority_fields: M365PriorityRule[]; admin_link?: 'partner' | 'direct' };
     permissions: { name: string; why: string }[];
     priority_catalog: { fields: { field: string; label: string; max: number }[]; sources: { key: string; label: string }[]; modes: { key: string; label: string }[] };

@@ -79,7 +79,10 @@ export const M365SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                         helperText="ריק = כתובת הפורטל מההגדרות הכלליות. חייבת להיות https ולהיות רשומה באפליקציה (Redirect URI)" />
                 </Box>
                 <Alert severity="info" sx={{ mt: 2 }} icon={false}>
-                    Redirect URI לרישום באפליקציה (Web): <Code>{s.redirect_uri}</Code>
+                    Redirect URI לרישום באפליקציה (Web){(s.redirect_uris || []).length > 1 ? ' — את כולן' : ''}: {(s.redirect_uris || [s.redirect_uri]).map(u => <React.Fragment key={u}><Code>{u}</Code>{' '}</React.Fragment>)}
+                    {(s.redirect_uris || []).length > 1 && <Typography variant="caption" display="block" sx={{ mt: 0.5 }}>
+                        מי שעובד דרך Cloudflare חוזר מ-Microsoft לכתובת של המנהרה, ומי שעובד ישירות — לכתובת הישירה. אם אחת מהן לא רשומה באפליקציה, Microsoft מציג שגיאה AADSTS50011.
+                    </Typography>}
                 </Alert>
             </Paper>
 
@@ -89,7 +92,7 @@ export const M365SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                     <Box component="ol" sx={{ pr: 2.5, m: 0, '& li': { mb: 1.25 } }}>
                         <li>נכנסים ל-<b>entra.microsoft.com</b> עם מנהל של הטננט של CloudApps ← <b>Applications</b> ← <b>App registrations</b> ← <b>New registration</b>.</li>
                         <li>Name: <Code>CloudApps Portal</Code>. Supported account types: <b>Accounts in any organizational directory (Any Microsoft Entra ID tenant — Multitenant)</b>.</li>
-                        <li>Redirect URI: בוחרים <b>Web</b> ומדביקים <Code>{s.redirect_uri}</Code>. אם יש גם כתובת נוספת לפורטל (למשל דרך Cloudflare) — מוסיפים גם אותה עם <Code>/m365/consent</Code> ב-Authentication.</li>
+                        <li>Redirect URI: בוחרים <b>Web</b> ומדביקים <Code>{(s.redirect_uris || [s.redirect_uri])[0]}</Code>. {(s.redirect_uris || []).length > 1 ? <>ב-Authentication מוסיפים גם את <Code>{(s.redirect_uris || [])[1]}</Code> (הכניסה דרך Cloudflare).</> : 'אם יש גם כתובת נוספת לפורטל (למשל דרך Cloudflare) — מוסיפים גם אותה עם /m365/consent ב-Authentication.'}</li>
                         <li>לוחצים <b>Register</b> ומעתיקים את <b>Application (client) ID</b> לשדה למעלה.</li>
                         <li><b>API permissions</b> ← <b>Add a permission</b> ← <b>Microsoft Graph</b> ← <b>Application permissions</b>, ומוסיפים:
                             <Table size="small" sx={{ my: 1, maxWidth: 760 }}><TableBody>

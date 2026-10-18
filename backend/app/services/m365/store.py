@@ -74,14 +74,19 @@ def build_client(row: M365Settings, tenant: M365Tenant):
     return GraphClient(tenant.tenant_id, row.client_id, secret, on_request=_audit())
 
 
-async def redirect_uri(db: AsyncSession, row: M365Settings, origin: Optional[str]) -> str:
-    """The address Microsoft returns to after the admin consent (must be registered in the app)."""
-    from app.models.system_settings import SystemSettings
-    base = (options(row).get("redirect_base") or "").strip().rstrip("/")
-    if not base:
-        s = (await db.execute(select(SystemSettings).order_by(SystemSettings.id).limit(1))).scalars().first()
-        base = ((s.portal_url if s else "") or origin or "").strip().rstrip("/")
-    return base + CONSENT_PATH
+async def redirect_uri(db: AsyncSession, row: M365Settings, request=None) -> str:
+    """The address Microsoft returns the BROWSER to after the admin consent (every one must be registered in the app):
+    the tunnel's for an admin who works through Cloudflare, the direct one otherwise — with hybrid remote access the
+    direct address is closed to him (owner 2026-10-18; services/portal_address.browser_base, like Duo)."""
+    from app.services.portal_address import browser_base
+    return (await browser_base(db, request, options(row).get("redirect_base") or "")) + CONSENT_PATH
+
+
+async def redirect_uris(db: AsyncSession, row: M365Settings, request=None) -> list[str]:
+    """Every Redirect URI to register in the portal's app: the direct address (or «redirect_base») and the tunnel's."""
+    from app.services.portal_address import both_bases
+    bases = [(options(row).get("redirect_base") or "").strip().rstrip("/")] + await both_bases(db, request)
+    return list(dict.fromkeys(b + CONSENT_PATH for b in bases if b))
 
 
 def consent_url(client_id: str, redirect: str, state: str) -> str:

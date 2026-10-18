@@ -138,12 +138,12 @@ class SettingsIn(BaseModel):
     flow: dict = {}
 
 
-def _settings_out(row: WrSettings, request: Request, ticket: Optional[WhatsAppSettings]) -> dict:
+def _settings_out(row: WrSettings, request: Request, ticket: Optional[WhatsAppSettings], direct: Optional[str] = None) -> dict:
     base = str(request.base_url).rstrip("/")
     origin = request.headers.get("origin")
     return {
         "enabled": row.enabled, "provider": row.provider,
-        "webhook_path": f"/api/wa-relay/webhook/{row.webhook_token}", "webhook_url_hint": f"{origin or base}/api/wa-relay/webhook/{row.webhook_token}",
+        "webhook_path": f"/api/wa-relay/webhook/{row.webhook_token}", "webhook_url_hint": f"{direct or origin or base}/api/wa-relay/webhook/{row.webhook_token}",
         "meta_phone_number_id": row.meta_phone_number_id, "meta_waba_id": row.meta_waba_id,
         "meta_access_token_is_set": bool(row.meta_access_token_enc), "meta_app_secret_is_set": bool(row.meta_app_secret_enc),
         "meta_verify_token": row.meta_verify_token, "meta_api_version": row.meta_api_version or "v21.0",
@@ -161,7 +161,8 @@ def _settings_out(row: WrSettings, request: Request, ticket: Optional[WhatsAppSe
 
 
 async def _out(db: AsyncSession, request: Request) -> dict:
-    return _settings_out(await get_or_create(db), request, await db.get(WhatsAppSettings, 1))
+    from app.services.portal_address import direct_base
+    return _settings_out(await get_or_create(db), request, await db.get(WhatsAppSettings, 1), await direct_base(db, request))
 
 
 @router.get("/settings")
