@@ -50,7 +50,7 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
     const [preview, setPreview] = useState<EmpImportPreview | null>(null);
     const [mapping, setMapping] = useState<Record<number, Mapping>>({});
     const [mode, setMode] = useState<'update' | 'skip' | 'add'>('update');
-    const [matchBy, setMatchBy] = useState<'auto' | 'email' | 'username' | 'full_name'>('auto');
+    const [matchBy, setMatchBy] = useState<'auto' | 'email' | 'phone' | 'username' | 'full_name'>('auto');
     const [remember, setRemember] = useState(true);
     const [result, setResult] = useState<EmpImportResult | null>(null);
     const [busy, setBusy] = useState(false);
@@ -248,8 +248,9 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                         <Box>
                             <TextField select size="small" fullWidth label="זיהוי עובד קיים לפי" value={matchBy} disabled={mode === 'add'}
                                 onChange={e => setMatchBy(e.target.value as typeof matchBy)}>
-                                <MenuItem value="auto">דוא"ל, אחר כך שם משתמש, אחר כך שם</MenuItem>
+                                <MenuItem value="auto">דוא"ל, אחר כך טלפון, אחר כך שם (כמו בכל המקורות)</MenuItem>
                                 <MenuItem value="email">דוא"ל</MenuItem>
+                                <MenuItem value="phone">טלפון</MenuItem>
                                 <MenuItem value="username">שם משתמש</MenuItem>
                                 <MenuItem value="full_name">שם העובד</MenuItem>
                             </TextField>
@@ -281,7 +282,13 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                                                 <TableCell>{r.row}</TableCell>
                                                 <TableCell>{r.name}</TableCell>
                                                 <TableCell><Chip size="small" color={tone} label={label} /></TableCell>
-                                                <TableCell sx={{ fontSize: 13, color: 'text.secondary' }}>{[r.reason, ...r.problems].filter(Boolean).join(' · ')}</TableCell>
+                                                <TableCell sx={{ fontSize: 13, color: 'text.secondary' }}>
+                                                    {r.match && <div>נמצא עובד קיים לפי {r.match.by}: <b>{r.match.name}</b></div>}
+                                                    {(r.changes || []).map(ch => <div key={ch.label}>{ch.label}: <s style={{ opacity: 0.6 }}><bdi>{ch.old || '(ריק)'}</bdi></s> ← <bdi>{ch.new || '(ריק)'}</bdi>
+                                                        {ch.priority && <i> — מקושר ל-Priority: יחכה ל«שליחה ל-Priority»</i>}</div>)}
+                                                    {r.action === 'update' && r.changes && !r.changes.length && <div>אין שינוי</div>}
+                                                    {[r.reason, ...r.problems].filter(Boolean).join(' · ')}
+                                                </TableCell>
                                             </TableRow>
                                         );
                                     })}

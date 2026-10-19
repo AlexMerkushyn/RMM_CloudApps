@@ -132,6 +132,31 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByRole('button', { name: 'ייצוא' }).click();
         const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), page.getByRole('menuitem', { name: /Excel/ }).click()]);
         check('export downloads an xlsx', /\.xlsx$/.test(dl.suggestedFilename()), dl.suggestedFilename());
+
+        // ── «איחוד» (owner 2026-10-19): two rows of the same person → the comparison → one row; delete = hidden, restore ──
+        await page.getByLabel('חיפוש עובדים').fill('');
+        const twin1 = await api('POST', `/companies/${COMPANY}/employees/`, { extra_data: { 'שם פרטי': 'כפול', 'שם משפחה': 'אחד', 'מייל': 'twin@e2e.co.il', 'תפקיד': 'א' } });
+        const twin2 = await api('POST', `/companies/${COMPANY}/employees/`, { extra_data: { 'שם פרטי': 'כפול', 'שם משפחה': 'שני', 'מייל': 'twin@e2e.co.il' } });
+        await page.reload();
+        await page.waitForSelector('.MuiDataGrid-row');
+        for (const n of ['אחד', 'שני']) await page.locator('.MuiDataGrid-row').filter({ hasText: 'twin@' }).filter({ hasText: n }).locator('input[type=checkbox]').check();
+        await page.getByTestId('emp-merge').click();
+        const dlg = page.getByTestId('merge-dialog');
+        await dlg.getByText('בחירה').first().waitFor({ timeout: 10000 });
+        check('the comparison shows the differing name as a choice and fills the empty field', await dlg.getByText('בחירה').count() >= 1 && await dlg.getByText('יושלם').count() >= 1);
+        await dlg.getByTestId('merge-confirm').click();
+        await page.waitForTimeout(1200);
+        check('merged into one row', (await page.locator('.MuiDataGrid-row').filter({ hasText: 'כפול' }).count()) === 1);
+        await page.locator('.MuiDataGrid-row').filter({ hasText: 'כפול' }).getByLabel('מחיקה').click();
+        await page.waitForTimeout(1200);
+        await page.getByTestId('emp-hidden').click();
+        await page.getByTestId('hidden-row').first().waitFor({ timeout: 10000 });
+        check('a deleted employee is in «מוסתרים»', (await page.getByTestId('hidden-row').filter({ hasText: 'כפול' }).count()) === 1);
+        await page.getByTestId('hidden-row').filter({ hasText: 'כפול' }).getByTestId('hidden-restore').click();
+        await page.waitForTimeout(1000);
+        await page.getByTestId('hidden-dialog').getByRole('button', { name: 'סגירה' }).click();
+        check('restored to «עובדים»', (await page.locator('.MuiDataGrid-row').filter({ hasText: 'כפול' }).count()) === 1);
+        void twin1; void twin2;
         check('no page errors', errors.length === 0, errors.join(' | '));
     } catch (e) {
         check('unexpected error', false, String(e));

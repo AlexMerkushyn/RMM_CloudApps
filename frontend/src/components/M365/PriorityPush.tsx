@@ -1,9 +1,12 @@
 /**
  * «אישור לעובדים» of one company (owner 2026-10-17; backend services/priority_sync/approval.py): the people Microsoft 365 /
  * Active Directory brought. Approving puts them on «עובדים» marked «approved» — NOTHING is written to Priority here; the
- * sending is «סנכרון ל-Priority» on «עובדים» (one or the chosen ones), «ביטול» there sends them back here. The comparison
+ * sending is «שליחה ל-Priority» on «עובדים» (one or the chosen ones), «ביטול» there sends them back here. The comparison
  * with the contacts of the company's Priority customer shows what that sending will do. Approved people stay listed here
  * marked (filter «אושרו»); search by name / e-mail.
+ * 2026-10-19: one API for M365 and AD (/priority-sync/company/{id}/approval…); the comparison reads our copy of the contacts
+ * (≤ 30 minutes; «רענון מ-Priority» reads Priority — paid per call); a person who looks like an existing employee / contact
+ * is never linked by itself — the row opens «השוואה ואיחוד» (MergeDialog).
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
@@ -11,21 +14,27 @@ import {
     Alert, Box, Button, Checkbox, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, InputAdornment, Link, Paper, Table,
     TableBody, TableCell, TableHead, TableRow, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
-import { HowToReg as SendIcon, ExpandMore as MoreIcon, Refresh as RefreshIcon, Search as SearchIcon, WarningAmber as WarnIcon } from '@mui/icons-material';
+import { CallMerge as MergeIcon, CloudSync as FreshIcon, HowToReg as SendIcon, ExpandMore as MoreIcon, Refresh as RefreshIcon, Search as SearchIcon, WarningAmber as WarnIcon } from '@mui/icons-material';
+import { MergeDialog, type MergeTarget } from '../Employees/MergeDialog';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
-import type { M365Plan, M365PushRun } from '../../types/m365';
+import type { M365Plan, M365PlanRow, M365PushRun } from '../../types/m365';
 import { apiErrorText } from '../../utils/passwords';
 import { ACTION, MATCH, dt } from './m365Util';
 
 type Show = 'todo' | 'approved' | 'all' | 'create' | 'update' | 'deactivate';
 const DO = ['create', 'update', 'deactivate', 'add_local'];
+/** can be approved: what goes, or waits only for a setting (not a person like an existing one — that one is compared first) */
+const approvable = (r: M365PlanRow) => !r.approved && (DO.includes(r.action) || (r.action === 'skipped' && !r.suggestion && !r.terminated));
 
-/** generic: the approval of what Microsoft 365 or Active Directory brought (routers/priority_sync.py /company/{id}/approval…) */
-export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; generic?: boolean; source?: 'm365' | 'ad' }> = ({ companyId, canWrite, generic, source }) => {
-    const loadPlan = useCallback((id: string) => (generic ? api.psApprovalPlan(id, source) : api.m365Plan(id)), [generic, source]);
-    const loadRuns = generic ? api.psApprovals : api.m365PushRuns;
-    const doPush = generic ? api.psApprove : api.m365Push;
+/** the approval of what Microsoft 365 or Active Directory brought (routers/priority_sync.py /company/{id}/approval…);
+ *  `generic` is kept for the callers (one API since 2026-10-19) */
+export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; generic?: boolean; source?: 'm365' | 'ad' }> = ({ companyId, canWrite, source }) => {
+    const [fresh, setFresh] = useState(false);
+    const loadPlan = useCallback((id: string) => api.psApprovalPlan(id, source, fresh), [source, fresh]);
+    const loadRuns = api.psApprovals;
+    const doPush = api.psApprove;
+    const [mergeTarget, setMergeTarget] = useState<MergeTarget | null>(null);
     const { enqueueSnackbar } = useSnackbar();
     const [plan, setPlan] = useState<M365Plan | null>(null);
     const [error, setError] = useState('');
@@ -45,11 +54,11 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
             setChosen(new Set(p.rows.filter(r => r.action === 'update' || r.action === 'deactivate').map(r => r.employee_id)));
         }).catch(e => { setError(apiErrorText(e, 'ההשוואה עם Priority נכשלה')); setPlan(null); }),
         loadRuns(companyId).then(setRuns).catch(() => undefined),
-    ]), [companyId, loadPlan, loadRuns]);
-    useEffect(() => { fetchAll(); }, [fetchAll]);
+    ]).finally(() => setFresh(false)), [companyId, loadPlan, loadRuns]);
+    useEffect(() => { fetchAll().finally(() => setLoading(false)); }, [fetchAll]);
     const load = () => { setLoading(true); return fetchAll().finally(() => setLoading(false)); };
-    // waiting = not approved yet; approved = on «עובדים» (waiting for «סנכרון ל-Priority» there, or already sent)
-    const actionable = useMemo(() => (plan?.rows || []).filter(r => DO.includes(r.action) && !r.approved), [plan]);
+    // waiting = not approved yet; approved = on «עובדים» (waiting for «שליחה ל-Priority» there, or already sent)
+    const actionable = useMemo(() => (plan?.rows || []).filter(approvable), [plan]);
     const approvedN = (plan?.rows || []).filter(r => r.approved).length;
     const shown = useMemo(() => {
         const t = q.trim().toLowerCase();
@@ -65,7 +74,7 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
             const r = await doPush(companyId, picked.map(x => x.employee_id));
             const c = r.counts;
             enqueueSnackbar(plan?.local ? `נוספו ל«עובדים»: ${c.add_local || 0}`
-                : `אושרו ${c.approved || 0} — הם ב«עובדים». ל-Priority לא נשלח דבר: השליחה ב«סנכרון ל-Priority» בדף «עובדים».`,
+                : `אושרו ${c.approved || 0} — הם ב«עובדים». ל-Priority לא נשלח דבר: השליחה ב«שליחה ל-Priority» בדף «עובדים».`,
                 { variant: 'success', autoHideDuration: 9000 });
             setConfirm(false);
             await load();
@@ -97,12 +106,14 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
                             <Typography variant="subtitle1" fontWeight={700}>לקוח ב-Priority: <bdi>{plan.custname}</bdi> — {plan.customer?.custdes}</Typography>
                             <Typography variant="body2" color="text.secondary">
                                 העובדים ש{source === 'ad' ? 'הגיעו מ-Active Directory' : source === 'm365' ? 'הגיעו מ-Microsoft 365' : 'הגיעו מ-Microsoft 365 / Active Directory'} ממתינים כאן ולא מופיעים ב«עובדים».
-                                «אישור לעובדים» מוסיף אותם ל«עובדים» — <b>בלי לשלוח ל-Priority</b>. השליחה: «סנכרון ל-Priority» בדף «עובדים» (לכל אחד או למסומנים); «ביטול» שם מחזיר אותם לכאן.
+                                «אישור לעובדים» מוסיף אותם ל«עובדים» — <b>בלי לשלוח ל-Priority</b>. השליחה: «שליחה ל-Priority» בדף «עובדים» (לכל אחד או למסומנים); «ביטול» שם מחזיר אותם לכאן.
                                 העמודה «מה ישתנה ב-Priority» מראה מה תעשה השליחה.
                             </Typography>
                         </>}
                     </Box>
                     <Button startIcon={loading ? <CircularProgress size={14} /> : <RefreshIcon />} onClick={load} disabled={loading}>רענון</Button>
+                    {!plan.local && <Tooltip title="ההשוואה משתמשת בעותק של אנשי הקשר מהקריאה האחרונה (עד 30 דקות). כאן — קריאה אחת מ-Priority עכשיו (בתשלום לפי קריאה)">
+                        <Button startIcon={<FreshIcon />} onClick={() => { setFresh(true); setLoading(true); }} disabled={loading} data-testid="approve-fresh">רענון מ-Priority</Button></Tooltip>}
                     {canWrite && <Button variant="contained" color="success" startIcon={<SendIcon />} disabled={!picked.length || busy} onClick={() => setConfirm(true)}
                         data-testid="m365-push">{`אישור לעובדים (${picked.length})`}</Button>}
                     {approvedN > 0 && <Button component={RouterLink} to={`/portfolio/${companyId}/employees`}>לדף «עובדים»</Button>}
@@ -141,7 +152,7 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
                     </TableRow></TableHead>
                     <TableBody>
                         {shown.map(r => {
-                            const can = DO.includes(r.action) && !r.approved;
+                            const can = approvable(r);
                             return (
                                 <TableRow key={r.employee_id} hover sx={{ opacity: r.action === 'unchanged' ? 0.6 : 1, verticalAlign: 'top' }}>
                                     {canWrite && <TableCell padding="checkbox">{can && <Checkbox size="small" checked={chosen.has(r.employee_id)} inputProps={{ 'aria-label': `שליחת ${r.name}` }}
@@ -156,7 +167,7 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
                                         {r.action === 'in_employees'
                                             ? <Tooltip title="אושר ונשלח — ב«עובדים» וב-Priority"><Chip size="small" color="success" variant="outlined" label="ב«עובדים» · ב-Priority" /></Tooltip>
                                             : r.approved
-                                                ? <Tooltip title={`אושר${r.pending?.approved?.by ? ` ע״י ${r.pending.approved.by}` : ''} — מופיע ב«עובדים» וממתין ל«סנכרון ל-Priority» שם (ביטול שם מחזיר לכאן)`}>
+                                                ? <Tooltip title={`אושר${r.pending?.approved?.by ? ` ע״י ${r.pending.approved.by}` : ''} — מופיע ב«עובדים» וממתין ל«שליחה ל-Priority» שם (ביטול שם מחזיר לכאן)`}>
                                                     <Chip size="small" color="success" label="אושר — ב«עובדים»" data-testid="approved-chip" /></Tooltip>
                                                 : <Chip size="small" label={ACTION[r.action].label} color={ACTION[r.action].color} variant={r.action === 'unchanged' ? 'outlined' : 'filled'} />}
                                     </TableCell>
@@ -168,6 +179,8 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
                                             </Typography>
                                         ))}
                                         {r.warnings.map(w => <Typography key={w} variant="caption" color="warning.dark" component="div"><WarnIcon sx={{ fontSize: 13, verticalAlign: 'middle' }} /> {w}</Typography>)}
+                                        {r.suggestion && canWrite && <Button size="small" variant="outlined" color="warning" startIcon={<MergeIcon />} sx={{ mt: 0.5 }}
+                                            onClick={() => setMergeTarget({ kind: 'suggestion', id: r.suggestion! })} data-testid="approve-compare">השוואה ואיחוד</Button>}
                                     </TableCell>
                                 </TableRow>
                             );
@@ -194,12 +207,13 @@ export const PriorityPush: React.FC<{ companyId: string; canWrite: boolean; gene
                 </Paper>
             )}
 
+            <MergeDialog companyId={companyId} target={mergeTarget} onClose={() => setMergeTarget(null)} onDone={() => { setMergeTarget(null); load(); }} />
             <Dialog open={confirm} onClose={() => !busy && setConfirm(false)} maxWidth="xs" fullWidth>
                 <DialogTitle>אישור לעובדים</DialogTitle>
                 <DialogContent>
                     {plan.local ? <Typography variant="body2">{count('add_local')} עובדים יתווספו ל«עובדים» של החברה.</Typography> : <>
                         <Typography variant="body2" gutterBottom>{picked.length} עובדים יתווספו ל«עובדים» של החברה, מסומנים «אושר».</Typography>
-                        <Alert severity="info" sx={{ mt: 1 }}>ל-Priority <b>לא נשלח דבר עכשיו</b>. השליחה — «סנכרון ל-Priority» בדף «עובדים» (לכל אחד או למסומנים). שם: {count('create')} ייווצרו,
+                        <Alert severity="info" sx={{ mt: 1 }}>ל-Priority <b>לא נשלח דבר עכשיו</b>. השליחה — «שליחה ל-Priority» בדף «עובדים» (לכל אחד או למסומנים). שם: {count('create')} ייווצרו,
                             {' '}{count('update')} יעודכנו, {count('deactivate')} יסומנו כלא פעילים. «ביטול» שם מחזיר את העובד לכאן.</Alert>
                     </>}
                 </DialogContent>
@@ -220,7 +234,7 @@ const RunRow: React.FC<{ r: M365PushRun }> = ({ r }) => {
         <>
             <TableRow hover sx={{ cursor: 'pointer' }} onClick={() => setOpen(!open)}>
                 <TableCell>{dt(r.at)}</TableCell>
-                <TableCell>{r.trigger === 'auto-deactivate' ? 'אוטומטי (לא פעילים)' : `אושר ע"י ${r.user_name}`}</TableCell>
+                <TableCell>{r.trigger.startsWith('auto-deactivate') ? `אוטומטי (לא פעילים${r.trigger.endsWith('-ad') ? ' — AD' : ''})` : r.trigger === 'proposals' ? `נשלח ע"י ${r.user_name}` : `אושר ע"י ${r.user_name}`}</TableCell>
                 <TableCell>{r.counts.create || 0} חדשים · {r.counts.update || 0} עודכנו · {r.counts.deactivate || 0} לא פעילים{r.counts.skipped ? ` · ${r.counts.skipped} לא נשלחו` : ''}</TableCell>
                 <TableCell>{errors.length ? <Chip size="small" color="error" label={`${errors.length} שגיאות`} /> : <Chip size="small" color="success" variant="outlined" label="הצליח" />}</TableCell>
                 <TableCell><MoreIcon fontSize="small" sx={{ transform: open ? 'rotate(180deg)' : 'none' }} /></TableCell>

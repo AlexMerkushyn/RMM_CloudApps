@@ -1,0 +1,119 @@
+/**
+ * «השוואה ואיחוד» (owner 2026-10-19; backend services/employee_links.py): two or more employees — or an employee and a
+ * Priority contact (a «הצעת קישור») — side by side. Every field shows each side's value; an empty one is filled from the
+ * other («יושלם»); a differing one is a choice, with its explanation. «איחוד» applies the choices; for a suggestion
+ * «לא אותו אדם» rejects it for good. Nothing goes to Priority here: a value chosen against Priority's waits for
+ * «שליחה ל-Priority» on «עובדים».
+ */
+import React, { useEffect, useState } from 'react';
+import {
+    Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Radio, Table, TableBody, TableCell,
+    TableHead, TableRow, Typography,
+} from '@mui/material';
+import { CallMerge as MergeIcon, PersonOff as NotSameIcon } from '@mui/icons-material';
+import { useSnackbar } from 'notistack';
+import { api, type EmpMergeField, type EmpMergePreview } from '../../api/client';
+import { apiErrorText } from '../../utils/passwords';
+
+export type MergeTarget = { kind: 'suggestion'; id: string } | { kind: 'ids'; ids: string[] };
+
+const STATE: Record<string, { label: string; color: 'default' | 'success' | 'warning' }> = {
+    same: { label: 'זהה', color: 'default' }, filled: { label: 'יושלם', color: 'success' }, conflict: { label: 'בחירה', color: 'warning' },
+};
+
+export const MergeDialog: React.FC<{ companyId: string; target: MergeTarget | null; onClose: () => void; onDone: () => void }> = ({ companyId, target, onClose, onDone }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [pv, setPv] = useState<EmpMergePreview | null>(null);
+    const [error, setError] = useState('');
+    const [choices, setChoices] = useState<Record<string, string>>({});
+    const [busy, setBusy] = useState(false);
+    useEffect(() => {
+        if (!target) return;
+        let alive = true;
+        const p = target.kind === 'suggestion' ? api.suggestionPreview(companyId, target.id) : api.mergePreview(companyId, target.ids);
+        p.then(r => {
+            if (!alive) return;
+            setPv(r); setError('');
+            setChoices(Object.fromEntries([...r.fields, ...(r.status ? [r.status] : [])].filter(f => f.state === 'conflict').map(f => [f.key, f.choice])));
+        }).catch(e => alive && setError(apiErrorText(e, 'ההשוואה נכשלה')));
+        return () => { alive = false; setPv(null); setError(''); };
+    }, [companyId, target]);
+    if (!target) return null;
+
+    const merge = async () => {
+        setBusy(true);
+        try {
+            const r = target.kind === 'suggestion' ? await api.suggestionMerge(companyId, target.id, choices) : await api.mergeEmployees(companyId, target.ids, choices);
+            enqueueSnackbar(`אוחד: «${r.name}»${r.proposals.length ? ` · ${r.proposals.length} ערכים שבחרתם יישלחו ל-Priority בלחיצה על «שליחה ל-Priority»` : ''}`,
+                { variant: 'success', autoHideDuration: 9000 });
+            onDone();
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'האיחוד נכשל'), { variant: 'error' }); }
+        setBusy(false);
+    };
+    const notSame = async () => {
+        if (target.kind !== 'suggestion') return;
+        setBusy(true);
+        try {
+            const r = await api.suggestionReject(companyId, target.id);
+            enqueueSnackbar(r.created ? 'סומן «לא אותו אדם» — איש הקשר מ-Priority נוסף כעובד נפרד' : 'סומן «לא אותו אדם» — ההצעה לא תחזור', { variant: 'success' });
+            onDone();
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
+        setBusy(false);
+    };
+    const row = (f: EmpMergeField) => (
+        <TableRow key={f.key} sx={{ bgcolor: f.state === 'conflict' ? 'rgba(245, 158, 11, 0.07)' : undefined, verticalAlign: 'top' }}>
+            <TableCell sx={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{f.label}<Box><Chip size="small" label={STATE[f.state].label} color={STATE[f.state].color} variant="outlined" sx={{ height: 18, mt: 0.5 }} /></Box></TableCell>
+            {pv!.sides.map(s => {
+                const v = f.values.find(x => x.side === s.id)?.value || '';
+                const chosen = (f.state === 'conflict' ? choices[f.key] : f.choice) === s.id;
+                return (
+                    <TableCell key={s.id} sx={{ minWidth: 150 }}>
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                            {f.state === 'conflict' && v && <Radio size="small" checked={chosen} onChange={() => setChoices(c => ({ ...c, [f.key]: s.id }))}
+                                inputProps={{ 'aria-label': `${f.label}: ${v}` }} data-testid={`merge-pick-${f.key}-${s.id}`} />}
+                            <Typography variant="body2" sx={{ fontWeight: chosen && v ? 700 : 400, color: v ? 'text.primary' : 'text.disabled' }}><bdi>{v || '(ריק)'}</bdi></Typography>
+                        </Box>
+                    </TableCell>
+                );
+            })}
+            <TableCell sx={{ fontSize: 12, color: 'text.secondary', maxWidth: 280 }}>{f.explain}</TableCell>
+        </TableRow>
+    );
+    return (
+        <Dialog open onClose={() => !busy && onClose()} maxWidth="lg" fullWidth data-testid="merge-dialog">
+            <DialogTitle>{target.kind === 'suggestion' ? 'הצעת קישור — השוואה' : 'איחוד עובדים — השוואה'}</DialogTitle>
+            <DialogContent dividers>
+                {error && <Alert severity="error">{error}</Alert>}
+                {!pv && !error && <Box textAlign="center" py={4}><CircularProgress /></Box>}
+                {pv && <>
+                    {pv.why && <Alert severity="info" sx={{ mb: 1.5 }}>למה זה נראה כמו אותו אדם: {pv.why}</Alert>}
+                    {pv.blocked && <Alert severity="error" sx={{ mb: 1.5 }} data-testid="merge-blocked">{pv.blocked}</Alert>}
+                    <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                        שדה ריק בצד אחד יושלם מהצד השני. בשדה שהערכים בו שונים — בחרו איזה ערך להשאיר ({pv.conflicts} בחירות).
+                    </Typography>
+                    <Box sx={{ overflow: 'auto' }}>
+                        <Table size="small">
+                            <TableHead><TableRow>
+                                <TableCell>שדה</TableCell>
+                                {pv.sides.map(s => <TableCell key={s.id}><b>{s.label}</b><Typography variant="caption" display="block" color="text.secondary">{s.name}</Typography></TableCell>)}
+                                <TableCell>הסבר</TableCell>
+                            </TableRow></TableHead>
+                            <TableBody>
+                                {pv.fields.filter(f => f.state === 'conflict').map(row)}
+                                {pv.status && row(pv.status)}
+                                {pv.fields.filter(f => f.state !== 'conflict').map(row)}
+                            </TableBody>
+                        </Table>
+                    </Box>
+                    {pv.notes.map(n => <Alert key={n} severity="info" sx={{ mt: 1 }}>{n}</Alert>)}
+                </>}
+            </DialogContent>
+            <DialogActions>
+                <Button onClick={onClose} disabled={busy}>סגירה</Button>
+                {target.kind === 'suggestion' && <Button color="inherit" startIcon={<NotSameIcon />} onClick={notSame} disabled={busy || !pv} data-testid="merge-reject">לא אותו אדם</Button>}
+                <Button variant="contained" startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <MergeIcon />} onClick={merge}
+                    disabled={busy || !pv || !!pv.blocked} data-testid="merge-confirm">איחוד</Button>
+            </DialogActions>
+        </Dialog>
+    );
+};

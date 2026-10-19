@@ -2,8 +2,7 @@
 export type PsDirection = 'both' | 'from_priority' | 'to_priority' | 'off';
 export interface PsOptions {
     customers: PsCustOptions;
-    enabled: boolean; interval_hours: number; companies: 'selected' | 'all'; direction: 'both' | 'to_priority' | 'from_priority';
-    conflict: 'portal' | 'priority'; create_in_priority: boolean; create_on_portal: boolean; import_inactive: boolean; status_sync: boolean;
+    enabled: boolean; interval_hours: number; companies: 'selected' | 'all'; create_in_priority: boolean; create_on_portal: boolean; import_inactive: boolean; status_sync: boolean;
     priority_missing: 'terminate' | 'unlink' | 'ignore';
     delete: {
         enabled: boolean; delay_days: number; mode: 'delete' | 'inactive'; fallback_inactive: boolean; scope: 'linked' | 'all';
@@ -23,8 +22,8 @@ export interface PsCompany {
 export interface PsRunRow {
     employee_id: string | null; name: string; match: string; action: string; push: Record<string, [unknown, unknown]>;
     pull: Record<string, [unknown, unknown]>; status?: 'left' | 'back'; warnings: string[]; error?: string;
-    /** «סנכרן עכשיו מ-Priority»: what the portal has, did not send, and Priority's data replace (owner 2026-10-18) */
-    lost?: string[];
+    /** contradictions marked in this run (owner 2026-10-19): column → {priority, why} — a person chooses on «עובדים» */
+    conflicts?: Record<string, { priority: unknown; why: string }>;
 }
 export interface PsRun {
     id: number; company_id: string; company?: string; custname: string | null; trigger: string; dry_run: boolean; user_name: string | null;

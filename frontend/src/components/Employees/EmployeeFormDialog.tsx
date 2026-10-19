@@ -66,7 +66,7 @@ export const EmployeeFormDialog: React.FC<Props> = ({ open, companyId, settings,
         try {
             const saved: Employee | null = employee ? await api.updateEmployee(companyId, employee.id, payload) : await api.createEmployee(companyId, payload).then(() => null);
             const waits = saved && Object.values(saved.proposed || {}).some(p => !p.dismissed && p.at && Date.now() - new Date(p.at).getTime() < 60000);
-            enqueueSnackbar(waits ? 'נשמר. השינויים בשדות של Priority מסומנים בטבלה וממתינים ל«סנכרון ל-Priority»' : employee ? 'העובד עודכן' : 'העובד נוסף',
+            enqueueSnackbar(waits ? 'נשמר. השינויים בשדות של Priority מסומנים בטבלה וממתינים ל«שליחה ל-Priority»' : employee ? 'העובד עודכן' : 'העובד נוסף',
                 { variant: waits ? 'info' : 'success' });
             onSaved();
         } catch (err) {
@@ -77,6 +77,12 @@ export const EmployeeFormDialog: React.FC<Props> = ({ open, companyId, settings,
         }
     };
 
+    // Priority keeps only N characters of a column (owner 2026-10-19): say it before the value is cut there
+    const tooLong = (f: EmpField, v: unknown) => {
+        const max = f.priority ? settings.priority_columns?.[f.priority]?.max : null;
+        const len = typeof v === 'string' ? v.trim().length : 0;
+        return max && len > max ? `ב-Priority נשמרים רק ${max} תווים (כאן ${len}) — הערך ייחתך שם` : undefined;
+    };
     const input = (f: EmpField) => {
         const v = values[f.key];
         const common = { label: f.label, required: f.required, fullWidth: true, size: 'small' as const };
@@ -101,7 +107,8 @@ export const EmployeeFormDialog: React.FC<Props> = ({ open, companyId, settings,
                 return <TextField {...common} type={f.type === 'email' ? 'email' : f.type === 'url' ? 'url' : 'text'}
                     value={(v as string) ?? ''} onChange={e => set(f.key, e.target.value)}
                     inputProps={['email', 'phone', 'url'].includes(f.type) ? { dir: 'ltr' } : undefined}
-                    helperText={f.key === 'full_name' && autoName ? 'השם נבנה אוטומטית משדות שם העובד' : undefined}
+                    helperText={f.key === 'full_name' && autoName ? 'השם נבנה אוטומטית משדות שם העובד' : tooLong(f, v)}
+                    FormHelperTextProps={tooLong(f, v) ? { sx: { color: 'warning.main' } } : undefined}
                     disabled={f.key === 'full_name' && autoName} />;
         }
     };
@@ -110,7 +117,7 @@ export const EmployeeFormDialog: React.FC<Props> = ({ open, companyId, settings,
         <Dialog open={open} onClose={onClose} fullWidth maxWidth="md" PaperProps={{ sx: { borderRadius: 3 } }}>
             <DialogTitle sx={{ fontWeight: 700 }}>{employee ? `עריכת עובד · ${employee.full_name}` : 'הוספת עובד'}</DialogTitle>
             <DialogContent dividers>
-                {employee?.priority_linked && <Alert severity="info" sx={{ mb: 2 }}>העובד מקושר ל-Priority: מוצגים הערכים של Priority. שינוי בשדה של Priority יסומן בטבלה ויישלח רק בלחיצה על «סנכרון ל-Priority».</Alert>}
+                {employee?.priority_linked && <Alert severity="info" sx={{ mb: 2 }}>העובד מקושר ל-Priority: מוצגים הערכים של Priority. שינוי בשדה של Priority יסומן בטבלה ויישלח רק בלחיצה על «שליחה ל-Priority».</Alert>}
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2, pt: 0.5 }}>
                     {fields.map(f => (
                         <Box key={f.key} sx={{ gridColumn: f.type === 'textarea' ? '1 / -1' : undefined }}>{input(f)}</Box>

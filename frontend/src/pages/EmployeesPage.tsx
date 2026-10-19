@@ -5,7 +5,7 @@
  * Rendered inside the portfolio (company passed in) or at /companies/:id/employees (loaded here).
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link as RouterLink, useParams } from 'react-router-dom';
+import { Link as RouterLink, useParams, useSearchParams } from 'react-router-dom';
 import { DataGrid, type GridColDef, type GridRenderCellParams, type GridRowSelectionModel } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
 import {
@@ -17,6 +17,7 @@ import {
     EditOutlined as EditIcon, Close as ClearIcon, PersonOff as LeftIcon, PersonOutline as ActiveIcon,
     Search as SearchIcon, TableChart as TemplateIcon, Tune as FieldsIcon, UploadFile as ImportIcon,
     ViewColumn as ViewIcon, Star as StarIcon, SupportAgent as ServiceMainIcon, CloudUpload as PushIcon, Undo as DiscardIcon, Public as SiteAccessIcon, Star as VipIcon,
+    CallMerge as MergeIcon, VisibilityOff as HiddenIcon, Link as SuggestIcon,
 } from '@mui/icons-material';
 import { SitePasswordCell } from '../components/Employees/SitePasswordCell';
 import { ViewTemplatesMenu } from '../components/Employees/ViewTemplatesMenu';
@@ -25,7 +26,9 @@ import type { EmpView } from '../components/Employees/employeeFields';
 import { AdapterDateFns } from '@mui/x-date-pickers/AdapterDateFns';
 import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { useSnackbar } from 'notistack';
-import { api, type Company, type Employee } from '../api/client';
+import { api, type Company, type EmpWaiting, type Employee } from '../api/client';
+import { MergeDialog, type MergeTarget } from '../components/Employees/MergeDialog';
+import { ConflictDialog, HiddenDialog, SuggestionsDialog } from '../components/Employees/EmployeeSyncDialogs';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { fieldValue, formatValue, type EmpField, type EmpSettings } from '../components/Employees/employeeFields';
@@ -43,6 +46,8 @@ interface EmployeesPageProps {
 }
 
 type StatusFilter = 'all' | 'active' | 'left';
+/** one state per row against Priority (owner 2026-10-19: intuitive — what is it, what will happen, why not) */
+interface PState { label: string; color: 'default' | 'success' | 'info' | 'warning' | 'error'; tip: string; open?: 'conflict' | 'suggestions'; testid: string }
 const SOURCE: Record<string, { label: string; color: 'default' | 'primary' | 'secondary' | 'info' }> = {
     '': { label: 'ידני', color: 'default' }, manual: { label: 'ידני', color: 'default' }, excel: { label: 'Excel', color: 'info' },
     m365: { label: 'Microsoft 365', color: 'primary' }, ad: { label: 'Active Directory', color: 'primary' }, priority: { label: 'Priority', color: 'secondary' },
@@ -64,23 +69,27 @@ const SERVICE_MAIN = 'EPIL_SITESERVMAIN';
 const SITE_ACCESS = 'EPIL_SITESERV';     // «גישה לאתר הלקוחות» — a click writes it to Priority at once (owner 2026-10-18)
 const VIP = 'POSITIONCODE';              // «קוד תפקיד» = VIP: faint = empty in Priority, bright = «VIP» (owner 2026-10-18)
 const isVip = (v: unknown) => String(v ?? '').trim().toUpperCase() === 'VIP';
-const CHANGE_LABEL: Record<string, string> = { password: 'סיסמה לא נשלחה', status: 'סטטוס לא נשלח' };
-const PROPOSAL_SRC: Record<string, string> = { m365: 'Microsoft 365', ad: 'Active Directory', excel: 'ייבוא Excel', manual: 'עריכה בפורטל' };
+const KIND_LABEL: Record<string, string> = { fields: 'שינויים בפרטים', new: 'איש קשר חדש', approved: 'אושר מ-M365 / AD', password: 'סיסמה לאתר', status: 'סטטוס',
+    conflict: 'סתירה', refused: 'ערך ש-Priority סירבה לו' };
+const PROPOSAL_SRC: Record<string, string> = { m365: 'Microsoft 365', ad: 'Active Directory', excel: 'ייבוא Excel', manual: 'עריכה בפורטל', merge: 'איחוד', priority: 'Priority' };
 const activeProposals = (e: Employee) => Object.fromEntries(Object.entries(e.proposed || {}).filter(([, p]) => !p.dismissed));
 /** approved on the M365 / AD tab, not sent to Priority yet (owner 2026-10-17) */
 const approvedWaiting = (e: Employee) => !!e.m365_pending?.approved;
-/** typed / Excel without a contact: created in Priority only by «סנכרון ל-Priority» (owner 2026-10-17) */
+/** typed / Excel without a contact: created in Priority only by «שליחה ל-Priority» (owner 2026-10-17) */
 const newForPriority = (e: Employee) => !e.priority_linked && !['m365', 'ad'].includes(e.source || '') && !e.terminated_date && !e.delete_due_at;
-/** a field with a change waiting for «סנכרון ל-Priority»: Priority's value + an orange dot; the new one on hover */
-const ProposalCell: React.FC<{ field: EmpField; value: unknown; proposal: { new: unknown; src: string; at: string } }> = ({ field, value, proposal }) => (
+/** a field with a change waiting for «שליחה ל-Priority»: Priority's value + an orange dot; the new one on hover */
+type Proposal = NonNullable<Employee['proposed']>[string];
+const ProposalCell: React.FC<{ field: EmpField; value: unknown; proposal: Proposal }> = ({ field, value, proposal }) => (
     <Tooltip title={<Box sx={{ p: 0.5 }}>
         <div>ב-Priority: <b>{formatValue(field, value) || '(ריק)'}</b></div>
-        <div>מוצע: <b>{formatValue(field, proposal.new) || '(ריק)'}</b></div>
+        <div>בפורטל: <b>{formatValue(field, proposal.new) || '(ריק)'}</b></div>
         <div style={{ opacity: 0.8 }}>מקור: {PROPOSAL_SRC[proposal.src] || proposal.src} · {new Date(proposal.at).toLocaleString('he-IL')}</div>
-        <div style={{ opacity: 0.8 }}>יישלח רק בלחיצה על «סנכרון ל-Priority»</div>
+        {proposal.conflict ? <div style={{ marginTop: 4 }}><b>סתירה:</b> {proposal.conflict.why}</div>
+            : proposal.refused ? <div style={{ marginTop: 4 }}><b>Priority סירבה:</b> {proposal.refused}</div>
+                : <div style={{ opacity: 0.8 }}>יישלח רק בלחיצה על «שליחה ל-Priority»</div>}
     </Box>}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, width: '100%', minWidth: 0 }} data-testid="emp-proposal">
-            <Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: 'warning.main', flex: 'none' }} />
+            <Box component="span" sx={{ width: 8, height: 8, borderRadius: '50%', bgcolor: proposal.conflict || proposal.refused ? 'error.main' : 'warning.main', flex: 'none' }} />
             <Box sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}><ValueCell field={field} value={value} /></Box>
         </Box>
     </Tooltip>
@@ -115,7 +124,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const canEdit = checkPermission(user, 'portfolio.employees', 'write');
     const canSeePw = checkPermission(user, 'portfolio.employee_passwords', 'read');      // «סיסמה לאתר» (every view is audited)
     const canPw = checkPermission(user, 'portfolio.employee_passwords', 'write');
-    const canApprove = checkPermission(user, 'portfolio.employee_approve', 'write');   // «סנכרון ל-Priority» / «ביטול» (owner 2026-10-17)
+    const canApprove = checkPermission(user, 'portfolio.employee_approve', 'write');   // «שליחה ל-Priority» / «ביטול» (owner 2026-10-17)
     const syncModuleOn = useSettings().isModuleEnabled('priority_sync');   // «ניהול» → «מודולים»: the sync bar only while it is on
 
     // /companies/:id/employees renders the page without a company: load it (the route used to load forever)
@@ -138,7 +147,13 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const [syncKey, setSyncKey] = useState(0);
 
     // what Microsoft 365 / AD brought and is not approved yet: it waits on its own tab, not here (owner 2026-10-13)
-    const [waiting, setWaiting] = useState<{ m365: number; ad: number; uses_priority: boolean; changes: number } | null>(null);
+    const [waiting, setWaiting] = useState<EmpWaiting | null>(null);
+    // «הצעות קישור», «איחוד», contradictions, «מוסתרים» (owner 2026-10-19); ?suggestions=1 — the bell's link opens the list
+    const [searchParams] = useSearchParams();
+    const [suggOpen, setSuggOpen] = useState(searchParams.get('suggestions') === '1');
+    const [mergeTarget, setMergeTarget] = useState<MergeTarget | null>(null);
+    const [conflictFor, setConflictFor] = useState<Employee | null>(null);
+    const [hiddenOpen, setHiddenOpen] = useState(false);
     const changesRef = React.useRef(-1);        // the «changes» count the list was read with (the minute check below)
     const load = useCallback(async () => {
         if (!company) return;
@@ -154,7 +169,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
         }
     }, [company, enqueueSnackbar]);
     useEffect(() => { setLoading(true); setSelection(EMPTY_SELECTION); load(); }, [load]);
-    // changes that arrive while the page is open (the M365 / AD sync, another user) — the «סנכרון ... ל-Priority» buttons
+    // changes that arrive while the page is open (the M365 / AD sync, another user) — the «שליחה ל-Priority» buttons
     // appear without a reload (owner 2026-10-18): a light check every minute, the list is read again only when it changed
     useEffect(() => {
         if (!company) return;
@@ -216,7 +231,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     // Employees with a contact in Priority wait N days (cancellable) before they are deleted here and there (Priority sync)
     const deleted = (r: EmployeeDeleteResult) => {
         const parts = [];
-        if (r.deleted) parts.push(`נמחקו ${r.deleted} עובדים`);
+        if (r.deleted) parts.push(`${r.deleted} עובדים נמחקו והוסתרו — הסנכרון לא יחזיר אותם (אפשר לשחזר ב«מוסתרים»)`);
         if (r.pending) parts.push(`${r.pending} עובדים מקושרים ל-Priority יימחקו בעוד ${r.delay_days} ימים — עד אז אפשר לבטל`);
         enqueueSnackbar(parts.join(' · ') || 'לא נמחק דבר', { variant: 'success', autoHideDuration: 9000 });
         if (r.mail_error) enqueueSnackbar(`המייל לקבוצת Creator לא נשלח: ${r.mail_error}`, { variant: 'warning' });
@@ -225,7 +240,8 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     };
     const remove = async (e: Employee) => {
         if (!company) return;
-        const msg = e.priority_linked ? `למחוק את העובד «${e.full_name}»? הוא מקושר לאיש קשר ב-Priority — יימחק גם שם אחרי תקופת ההמתנה.` : `למחוק את העובד «${e.full_name}»?`;
+        const msg = e.priority_linked ? `למחוק את העובד «${e.full_name}»? הוא מקושר לאיש קשר ב-Priority — יימחק גם שם אחרי תקופת ההמתנה, ובפורטל יוסתר.`
+            : `למחוק את העובד «${e.full_name}»? הוא יוסתר ולא יחזור בסנכרון (אפשר לשחזר ב«מוסתרים»).`;
         if (!window.confirm(msg)) return;
         try { deleted(await api.deleteEmployee(company.id, e.id)); }
         catch (err) { enqueueSnackbar(apiErrorText(err, 'שגיאה במחיקה'), { variant: 'error' }); }
@@ -260,7 +276,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
         }
     };
 
-    // «סנכרון ל-Priority» / «ביטול» of the changes waiting on Priority-linked employees (backend services/employee_proposals.py)
+    // «שליחה ל-Priority» / «ביטול» of the changes waiting on Priority-linked employees (backend services/employee_proposals.py)
     const pushProposals = async (ids: string[]) => {
         try {
             const r = await api.pushEmployeeProposals(company!.id, ids);
@@ -274,7 +290,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             enqueueSnackbar(parts.length ? `Priority: ${parts.join(' · ')}` : 'לא נשלח דבר ל-Priority',
                 { variant: bad.length || skipped.length || !done ? 'warning' : 'success', autoHideDuration: bad.length || skipped.length ? 12000 : 6000 });
             load();
-        } catch (err) { enqueueSnackbar(apiErrorText(err, 'הסנכרון ל-Priority נכשל'), { variant: 'error' }); }
+        } catch (err) { enqueueSnackbar(apiErrorText(err, 'השליחה ל-Priority נכשלה'), { variant: 'error' }); }
     };
     const discardProposals = async (ids: string[]) => {
         const one = ids.length === 1 ? employees.find(x => x.id === ids[0]) : undefined;
@@ -284,9 +300,27 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
         if (!window.confirm(msg)) return;
         try { await api.discardEmployeeProposals(company!.id, ids); load(); } catch (err) { enqueueSnackbar(apiErrorText(err, 'הביטול נכשל'), { variant: 'error' }); }
     };
-    /** something waits for «סנכרון ... ל-Priority»: field changes, an approved person, a new one, a password, a status (backend priority_changes) */
+    /** something waits for «שליחה ל-Priority»: field changes, an approved person, a new one, a password, a status (backend priority_changes) */
     const changesOf = (e: Employee) => (e.priority_changes || []).filter(x => x !== 'new' || !!waiting?.uses_priority);
     const waits = (e: Employee) => changesOf(e).length > 0;
+    const priorityState = (e: Employee): PState | null => {
+        if (!waiting?.uses_priority || !syncModuleOn) return null;
+        const blocked = e.priority_blocked || [];
+        if (e.priority_error) return { label: 'שגיאה מ-Priority', color: 'error', testid: 'emp-state-error',
+            tip: `בשליחה האחרונה (${new Date(e.priority_error.at).toLocaleString('he-IL')}) Priority סירבה:\n${e.priority_error.text}` };
+        const conflict = blocked.find(x => x.kind === 'conflict' || x.kind === 'refused');
+        if (conflict) return { label: conflict.kind === 'conflict' ? 'סתירה — לבחירה' : 'Priority סירבה לערך', color: 'error', open: 'conflict', testid: 'emp-state-conflict',
+            tip: `${conflict.blocked}\nלחצו כדי לראות ולבחור.` };
+        if (e.link_suggestions) return { label: 'הצעת קישור', color: 'warning', open: 'suggestions', testid: 'emp-state-suggestion',
+            tip: 'נמצא עובד / איש קשר ב-Priority שנראה כמו אותו אדם. לחצו כדי להשוות ולאחד — או לסמן «לא אותו אדם».' };
+        const ch = changesOf(e);
+        if (ch.length) return { label: `ממתין לשליחה (${ch.length})`, color: 'info', testid: 'emp-state-waiting',
+            tip: `ממתין ל«שליחה ל-Priority»: ${ch.map(k => KIND_LABEL[k] || k).join(', ')}${blocked.length ? `\nלא יישלח: ${blocked.map(x => x.blocked).join(' · ')}` : ''}` };
+        if (blocked.length) return { label: 'לא יישלח', color: 'default', testid: 'emp-state-blocked', tip: blocked.map(x => x.blocked).join('\n') };
+        if (e.priority_linked) return { label: 'מסונכרן ✓', color: 'success', testid: 'emp-state-synced', tip: 'מקושר לאיש קשר ב-Priority ואין שינויים שממתינים' };
+        if (newForPriority(e)) return { label: 'עוד לא ב-Priority', color: 'default', testid: 'emp-new-for-priority', tip: 'אין לו איש קשר ב-Priority' };
+        return null;
+    };
     const patchEmployee = (id: string, patch: Partial<Employee>) => setEmployees(prev => prev.map(x => (x.id === id ? { ...x, ...patch } : x)));
     // «קוד תפקיד» = VIP: written to Priority at once (backend routers/employee_site.py, POST …/vip)
     const toggleVip = async (e: Employee, f: EmpField) => {
@@ -308,7 +342,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             const name = access ? 'גישה לאתר הלקוחות' : 'משתמש ראשי באתר הלקוחות';
             enqueueSnackbar(on ? `«${e.full_name}»: ${name} — סומן ועודכן ב-Priority` : `${name}: הסימון הוסר ועודכן ב-Priority`, { variant: 'success' });
         } catch (err) {
-            enqueueSnackbar(apiErrorText(err, 'הסנכרון ל-Priority נכשל'), { variant: 'error' });
+            enqueueSnackbar(apiErrorText(err, 'השליחה ל-Priority נכשלה'), { variant: 'error' });
         }
     };
 
@@ -339,8 +373,8 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                 onChanged={patch => { patchEmployee((p.row as Employee).id, patch); load(); }} />,
         } as GridColDef] : []),
         {
-            // where the employee came from, and whether it is in Priority / waits for the M365 approval
-            field: 'origin', headerName: 'מקור', width: 250, sortable: true,
+            // where the employee came from, and whether it waits for the M365 / AD approval
+            field: 'origin', headerName: 'מקור', width: 170, sortable: true,
             valueGetter: (_v: unknown, row: Employee) => SOURCE[row.source || '']?.label || 'ידני',
             renderCell: (p: GridRenderCellParams) => {
                 const e = p.row as Employee;
@@ -348,20 +382,33 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                 return (
                     <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center', flexWrap: 'wrap' }}>
                         <Chip size="small" variant="outlined" color={src.color} label={src.label} />
-                        {approvedWaiting(e) ? <Tooltip title={`אושר${e.m365_pending?.approved?.by ? ` ע״י ${e.m365_pending.approved.by}` : ''} בלשונית ${src.label} — ל-Priority עוד לא נשלח. «סנכרון ל-Priority» שולח, «ביטול» מחזיר ללשונית.`}>
-                                <Chip size="small" color="info" label={e.m365_pending?.new ? 'אושר — עוד לא ב-Priority' : e.m365_pending?.status ? 'אושר: סימון כלא פעיל' : 'אושר — ממתין לשליחה'} sx={{ height: 20 }} data-testid="emp-approved" /></Tooltip>
+                        {approvedWaiting(e) ? <Tooltip title={`אושר${e.m365_pending?.approved?.by ? ` ע״י ${e.m365_pending.approved.by}` : ''} בלשונית ${src.label} — ל-Priority עוד לא נשלח. «שליחה ל-Priority» שולחת, «ביטול» מחזיר ללשונית.`}>
+                            <Chip size="small" color="info" label="אושר" sx={{ height: 20 }} data-testid="emp-approved" /></Tooltip>
                             : e.m365_pending && <Tooltip title={e.m365_pending.new ? `הגיע מ-${src.label} — ממתין לאישור בלשונית ${src.label}` : `שינויים מ-${src.label} ממתינים לאישור`}>
                                 <Chip size="small" color="warning" label="ממתין לאישור" sx={{ height: 20 }} /></Tooltip>}
-                        {waiting?.uses_priority && newForPriority(e) && <Tooltip title="אין לו עדיין איש קשר ב-Priority — «סנכרון ל-Priority» ייצור אותו">
-                            <Chip size="small" color="info" variant="outlined" label="עוד לא ב-Priority" sx={{ height: 20 }} data-testid="emp-new-for-priority" /></Tooltip>}
-                        {e.priority_linked && !e.m365_pending && <Tooltip title="מקושר לאיש קשר ב-Priority"><Chip size="small" color="success" variant="outlined" label="Priority ✓" sx={{ height: 20 }} /></Tooltip>}
-                        {Object.keys(activeProposals(e)).length > 0 && <Tooltip title="שינויים שממתינים ל«סנכרון ... ל-Priority» — השדות מסומנים בנקודה כתומה">
-                            <Chip size="small" color="warning" label={`${Object.keys(activeProposals(e)).length} שינויים`} sx={{ height: 20 }} /></Tooltip>}
-                        {changesOf(e).filter(x => CHANGE_LABEL[x]).map(x => <Tooltip key={x} title="השתנה בפורטל ועוד לא נשלח ל-Priority">
-                            <Chip size="small" color="warning" variant="outlined" label={CHANGE_LABEL[x]} sx={{ height: 20 }} data-testid={`emp-change-${x}`} /></Tooltip>)}
+                    </Box>
+                );
+            },
+        },
+        {
+            // one state against Priority (owner 2026-10-19): synced / waits to be sent (what) / will not go (why) / error
+            field: 'priority_state', headerName: 'מצב מול Priority', width: 250, sortable: true,
+            valueGetter: (_v: unknown, row: Employee) => priorityState(row)?.label || '',
+            renderCell: (p: GridRenderCellParams) => {
+                const e = p.row as Employee;
+                const st = priorityState(e);
+                if (!st) return null;
+                const clickable = !!st.open && (st.open === 'suggestions' || canEdit);
+                return (
+                    <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
+                        <Tooltip title={<span style={{ whiteSpace: 'pre-line' }}>{st.tip}</span>}>
+                            <Chip size="small" color={st.color} variant={st.color === 'success' || st.color === 'default' ? 'outlined' : 'filled'} label={st.label} sx={{ height: 22, maxWidth: 170 }}
+                                data-testid={st.testid} clickable={clickable}
+                                onClick={clickable ? ev => { ev.stopPropagation(); if (st.open === 'conflict') setConflictFor(e); else setSuggOpen(true); } : undefined} />
+                        </Tooltip>
                         {canApprove && syncModuleOn && waits(e) && <>
-                            <Tooltip title="סנכרון ל-Priority — שליחת השינויים המסומנים"><IconButton size="small" color="warning" onClick={ev => { ev.stopPropagation(); pushProposals([e.id]); }}
-                                aria-label="סנכרון ל-Priority" data-testid="emp-proposal-push" sx={{ p: 0.25 }}><PushIcon fontSize="small" /></IconButton></Tooltip>
+                            <Tooltip title="שליחה ל-Priority — רק של העובד הזה"><IconButton size="small" color="warning" onClick={ev => { ev.stopPropagation(); pushProposals([e.id]); }}
+                                aria-label="שליחה ל-Priority" data-testid="emp-proposal-push" sx={{ p: 0.25 }}><PushIcon fontSize="small" /></IconButton></Tooltip>
                             {(Object.keys(activeProposals(e)).length > 0 || approvedWaiting(e)) && <Tooltip title="ביטול השינויים — לא לשלוח ל-Priority"><IconButton size="small" onClick={ev => { ev.stopPropagation(); discardProposals([e.id]); }}
                                 aria-label="ביטול השינויים" data-testid="emp-proposal-discard" sx={{ p: 0.25 }}><DiscardIcon fontSize="small" /></IconButton></Tooltip>}
                         </>}
@@ -417,22 +464,29 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                 </Box>
 
                 {syncModuleOn && (() => {
-                    // owner 2026-10-18: on any change two buttons — every change, or only the marked employees — go to Priority
+                    // what waits for Priority (owner 2026-10-18 / 2026-10-19): what goes, what will not (why), what a person decides
                     const all = employees.filter(waits);
                     const marked = all.filter(e => selectedIds.includes(e.id));
-                    if (!all.length) return null;
+                    const blockedN = employees.filter(e => (e.priority_blocked || []).length).length;
+                    const sugg = waiting?.suggestions || 0;
+                    if (!all.length && !blockedN && !sugg) return null;
                     return (
-                        <Alert severity="warning" sx={{ mb: 1.5, alignItems: 'center' }} data-testid="employees-changes"
-                            action={canApprove ? <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                                <Button color="warning" variant="contained" size="small" startIcon={<PushIcon />} data-testid="emp-push-all"
-                                    onClick={() => { if (window.confirm(`לשלוח ל-Priority את כל השינויים של ${all.length} עובדים?`)) pushProposals(all.map(e => e.id)); }}>
-                                    סנכרון כל השינויים ל-Priority ({all.length})</Button>
-                                <Tooltip title={marked.length ? '' : 'סמנו בטבלה את העובדים שתרצו לשלוח'}><span>
-                                    <Button color="warning" variant="outlined" size="small" startIcon={<PushIcon />} disabled={!marked.length} data-testid="emp-push-marked"
-                                        onClick={() => pushProposals(marked.map(e => e.id))}>סנכרון המסומנים ל-Priority ({marked.length})</Button></span></Tooltip>
-                            </Box> : undefined}>
-                            ל-{all.length} עובדים יש שינויים שעוד לא נשלחו ל-Priority: עובדים חדשים, שאושרו מ-Microsoft 365 / AD, שינויים בפרטים, סיסמאות לאתר וסטטוסים.
-                            {' '}בטבלה מוצגים הערכים של Priority; שדה שהשתנה מסומן בנקודה כתומה. ל-Priority הם נשלחים רק בכפתורים כאן.
+                        <Alert severity={sugg || blockedN ? 'warning' : 'info'} sx={{ mb: 1.5, alignItems: 'center' }} data-testid="employees-changes"
+                            action={<Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                                {sugg > 0 && <Button color="warning" variant="outlined" size="small" startIcon={<SuggestIcon />} onClick={() => setSuggOpen(true)} data-testid="emp-suggestions">
+                                    הצעות קישור ({sugg})</Button>}
+                                {canApprove && all.length > 0 && <>
+                                    <Button color="warning" variant="contained" size="small" startIcon={<PushIcon />} data-testid="emp-push-all"
+                                        onClick={() => { if (window.confirm(`לשלוח ל-Priority את כל השינויים של ${all.length} עובדים?`)) pushProposals(all.map(e => e.id)); }}>
+                                        שליחת כל השינויים ל-Priority ({all.length})</Button>
+                                    <Tooltip title={marked.length ? '' : 'סמנו בטבלה את העובדים שתרצו לשלוח'}><span>
+                                        <Button color="warning" variant="outlined" size="small" startIcon={<PushIcon />} disabled={!marked.length} data-testid="emp-push-marked"
+                                            onClick={() => pushProposals(marked.map(e => e.id))}>שליחת המסומנים ({marked.length})</Button></span></Tooltip>
+                                </>}
+                            </Box>}>
+                            {all.length > 0 && <div>ל-{all.length} עובדים יש שינויים שממתינים לשליחה ל-Priority. בטבלה מוצגים הערכים של Priority; שדה שהשתנה מסומן בנקודה (כתומה — ממתין, אדומה — סתירה).</div>}
+                            {blockedN > 0 && <div>ל-{blockedN} עובדים יש משהו שלא יישלח עד שתחליטו — הסיבה בעמודה «מצב מול Priority» (לחיצה פותחת את הבחירה).</div>}
+                            {sugg > 0 && <div>{sugg} התאמות אפשריות בין עובדים / אנשי קשר ממתינות להחלטה — הפורטל לא מחבר אנשים לבד.</div>}
                         </Alert>
                     );
                 })()}
@@ -446,8 +500,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                         {waiting.uses_priority ? ' — אחרי האישור הם נוצרים ב-Priority ומופיעים כאן.' : ' — אחרי האישור הם מופיעים כאן.'}
                     </Alert>
                 )}
-                {syncModuleOn && <EmployeesSyncBar companyId={company.id} reloadKey={syncKey} onChanged={load} pendingCount={employees.filter(e => e.m365_pending && !e.m365_pending.approved && !e.delete_due_at).length} canApprove={canApprove}
-                    unsent={employees.filter(waits).length}
+                {syncModuleOn && <EmployeesSyncBar companyId={company.id} reloadKey={syncKey} onChanged={load}
                     labels={Object.fromEntries(settings.fields.filter(f => f.priority).map(f => [f.priority as string, f.label]))} />}
 
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5, flexWrap: 'wrap' }} data-testid="emp-views">
@@ -476,6 +529,8 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                         <ToggleButton value="active">פעילים ({counts.active})</ToggleButton>
                         <ToggleButton value="left">לא פעילים ({counts.left})</ToggleButton>
                     </ToggleButtonGroup>
+                    {(waiting?.hidden || 0) > 0 && <Button size="small" color="inherit" startIcon={<HiddenIcon />} onClick={() => setHiddenOpen(true)} data-testid="emp-hidden">
+                        מוסתרים ({waiting?.hidden})</Button>}
                     {canEdit && selectedIds.length > 0 && (
                         <Paper variant="outlined" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, px: 1, py: 0.25, borderRadius: 2 }}>
                             <Typography variant="body2" fontWeight={600} sx={{ mx: 1 }}>נבחרו {selectedIds.length}</Typography>
@@ -484,8 +539,10 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                             {syncModuleOn && canApprove && (() => {
                                 const ids = employees.filter(e => selectedIds.includes(e.id) && waits(e)).map(e => e.id);
                                 return ids.length > 0 && <Button size="small" color="warning" startIcon={<PushIcon />} onClick={() => pushProposals(ids)} data-testid="emp-proposals-push-selected">
-                                    סנכרון ל-Priority ({ids.length})</Button>;
+                                    שליחה ל-Priority ({ids.length})</Button>;
                             })()}
+                            {selectedIds.length >= 2 && <Tooltip title="השוואה של העובדים המסומנים ואיחוד לעובד אחד — שדות ריקים מושלמים, בשדות שונים בוחרים">
+                                <Button size="small" startIcon={<MergeIcon />} onClick={() => setMergeTarget({ kind: 'ids', ids: selectedIds })} data-testid="emp-merge">איחוד</Button></Tooltip>}
                             <Button size="small" color="error" startIcon={<DeleteIcon />} onClick={bulkDelete}>מחיקה</Button>
                             <IconButton size="small" onClick={() => setSelection(EMPTY_SELECTION)} aria-label="ביטול הבחירה"><ClearIcon fontSize="small" /></IconButton>
                         </Paper>
@@ -539,6 +596,12 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                 <EmployeeFieldsDialog open={fieldsOpen} companyId={company.id} settings={settings} employees={employees}
                     onClose={() => setFieldsOpen(false)}
                     onSaved={s => { setSettings(s); setFieldsOpen(false); load(); onCompanyUpdate?.(); }} />
+                <SuggestionsDialog companyId={company.id} open={suggOpen} canDecide={canEdit || canApprove} onClose={() => setSuggOpen(false)} onChanged={load} />
+                <MergeDialog companyId={company.id} target={mergeTarget} onClose={() => setMergeTarget(null)}
+                    onDone={() => { setMergeTarget(null); setSelection(EMPTY_SELECTION); load(); }} />
+                <ConflictDialog companyId={company.id} employee={conflictFor ? employees.find(x => x.id === conflictFor.id) || conflictFor : null} settings={settings}
+                    onClose={() => setConflictFor(null)} onChanged={load} />
+                <HiddenDialog companyId={company.id} open={hiddenOpen} canEdit={canEdit} onClose={() => setHiddenOpen(false)} onChanged={load} />
                 <EmployeeImportDialog open={importOpen} companyId={company.id} settings={settings}
                     onClose={() => setImportOpen(false)} onDone={() => { load(); onCompanyUpdate?.(); }} />
             </Box>

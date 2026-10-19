@@ -30,6 +30,8 @@ export interface EmpSettings {
     default_view?: string;
     /** the Priority contact columns in Priority's order (the built-in view «כמו ב-Priority»; not stored) */
     priority_order?: string[];
+    /** what Priority keeps per column (backend GET …/employees/settings, 2026-10-19): the form warns about longer values */
+    priority_columns?: Record<string, { max: number | null; writable: boolean }>;
 }
 export interface EmpView { id: string; name: string; columns: string[] }
 

@@ -54,6 +54,7 @@ export const ACTION: Record<string, { label: string; color: 'success' | 'info' |
     create: { label: 'חדש ב-Priority', color: 'success' }, update: { label: 'עדכון', color: 'info' },
     deactivate: { label: 'סימון כלא פעיל', color: 'error' }, unchanged: { label: 'מעודכן', color: 'default' }, none: { label: '—', color: 'default' },
     add_local: { label: 'הוספה ל«עובדים»', color: 'success' }, in_employees: { label: 'ב«עובדים»', color: 'default' },
+    skipped: { label: 'ממתין להחלטה', color: 'warning' },
 };
 export const MATCH: Record<string, string> = { key: 'קישור קודם', email: 'דוא"ל', phone: 'טלפון', name: 'שם' };
 

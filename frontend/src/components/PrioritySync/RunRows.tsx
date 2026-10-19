@@ -13,7 +13,8 @@ const Changes: React.FC<{ r: PsRunRow; labels: Record<string, string> }> = ({ r,
     Object.entries(r.pull || {}).forEach(([col, [o, n]]) => items.push(
         <div key={`l${col}`}><b>← פורטל</b> {labels[col] || col}: <bdi>{show(o)}</bdi> ← <bdi>{show(n)}</bdi></div>));
     if (r.status) items.push(<div key="st"><b>סטטוס</b>: {r.status === 'left' ? 'לא פעיל (כמו ב-Priority)' : 'חזר לפעיל (כמו ב-Priority)'}</div>);
-    (r.lost || []).forEach((x, i) => items.push(<div key={`x${i}`} style={{ color: '#b45309' }}><b>⚠ יוחלף</b> {x}</div>));
+    Object.entries(r.conflicts || {}).forEach(([col, c]) => items.push(
+        <div key={`c${col}`} style={{ color: '#b45309' }}><b>⚠ סתירה</b> {labels[col] || col}: {c.why}</div>));
     return <Box sx={{ fontSize: 12, lineHeight: 1.6 }}>{items.length ? items : '—'}</Box>;
 };
 
@@ -31,7 +32,7 @@ export const RunRows: React.FC<{ run: PsRun; labels?: Record<string, string>; on
                 <Chip size="small" label={`עובדים חדשים: ${c.created_portal || 0}`} />
                 <Chip size="small" label={`סטטוס: ${c.status || 0}`} />
                 {!!c.missing && <Chip size="small" color="warning" label={`נמחקו ב-Priority: ${c.missing}`} />}
-                {!!c.awaiting && <Chip size="small" color="warning" variant="outlined" label={`ממתינים לאישור Microsoft 365: ${c.awaiting}`} />}
+                {!!c.awaiting && <Chip size="small" color="warning" variant="outlined" label={`ממתינים לשליחה ל-Priority: ${c.awaiting}`} />}
                 {!!c.errors && <Chip size="small" color="error" label={`שגיאות: ${c.errors}`} />}
                 {!!c.lost && <Chip size="small" color="warning" label={`מידע שלא נשלח ל-Priority יוחלף: ${c.lost} עובדים`} />}
                 {!!c.kept && <Chip size="small" variant="outlined" label={`שינויים שלא נשלחו נשארו בפורטל: ${c.kept}`} />}

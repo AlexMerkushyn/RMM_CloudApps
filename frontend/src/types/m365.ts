@@ -51,22 +51,22 @@ export interface M365SecurityRow {
 export interface M365ReportColumn { key: string; label: string; kind: 'text' | 'int' | 'date' | 'bytes' | 'pct' | 'bool' }
 export interface M365ReportMeta { key: string; title: string; group: string; description: string; columns: M365ReportColumn[] }
 export interface M365Report { key: string; title: string; columns: M365ReportColumn[]; rows: Record<string, unknown>[]; count: number; generated_at: string }
-export interface M365PriorityRule { field: string; source: string; mode: 'always' | 'empty' | 'never' }
 export interface M365Settings {
     enabled: boolean; client_id: string | null; secret_set: boolean; secret_expires: string | null; secret_days_left: number | null;
     home_tenant_id: string | null; redirect_uri: string;
     /** every Redirect URI to register: the direct address and the Cloudflare tunnel's (an admin returns to the one he works through) */
     redirect_uris?: string[];
-    options: { sync_hour: number; import_unlicensed: boolean; auto_deactivate: boolean; fill_home?: boolean; redirect_base: string; priority_fields: M365PriorityRule[]; admin_link?: 'partner' | 'direct' };
+    options: { sync_hour: number; import_unlicensed: boolean; auto_deactivate: boolean; fill_home?: boolean; redirect_base: string; admin_link?: 'partner' | 'direct' };
     permissions: { name: string; why: string }[];
-    priority_catalog: { fields: { field: string; label: string; max: number }[]; sources: { key: string; label: string }[]; modes: { key: string; label: string }[] };
     updated_at: string | null; updated_by: string | null;
 }
 export interface M365SyncRun { id: number; trigger: string; started_at: string | null; finished_at: string | null; status: string; counts: Record<string, unknown>; notes: { part: string; message: string }[]; error: string | null }
 export interface M365Request { id: number; tenant_id: string | null; method: string; path: string; status: number | null; duration_ms: number | null; error: string | null; at: string }
 export interface M365PlanChange { field: string; label: string; old: string; new: string }
 export interface M365PlanRow {
-    employee_id: string; name: string; email: string; source: string; match: string; action: 'create' | 'update' | 'deactivate' | 'unchanged' | 'none' | 'add_local' | 'in_employees';
+    employee_id: string; name: string; email: string; source: string; match: string; action: 'create' | 'update' | 'deactivate' | 'unchanged' | 'none' | 'add_local' | 'in_employees' | 'skipped';
+    /** an open «הצעת קישור» of this person (owner 2026-10-19): the row opens the comparison */
+    suggestion?: string;
     /** approved («אישור לעובדים»): on «עובדים»; in_employees = already sent to Priority (owner 2026-10-17) */
     approved?: boolean;
     pending?: { new?: boolean; fields?: string[]; status?: boolean; at?: string; approved?: { by?: string; at?: string } } | null;
@@ -77,7 +77,7 @@ export interface M365Plan {
     /** a company without Priority: the approval only adds them to «עובדים» */
     local?: boolean;
     only_in_priority: { NAME: string; EMAIL: string | null; CELLPHONE: string | null; inactive: boolean }[];
-    counts: Record<string, number>; rules: M365PriorityRule[]; mock: boolean; demo: boolean;
+    counts: Record<string, number>; rules: unknown[]; mock: boolean; demo: boolean;
 }
 export interface M365PushRun { id: number; custname: string; trigger: string; user_name: string | null; at: string; counts: Record<string, number>; rows: { name: string; action: string; status: string; message: string }[] }
 

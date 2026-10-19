@@ -73,13 +73,17 @@ def outbox(e: Employee) -> list[dict]:
     out: list[dict] = []
     if e.priority_linked:
         props = prop.active(e)
-        ok = sorted(c for c, p in props.items() if not p.get("conflict"))
+        ok = sorted(c for c, p in props.items() if not p.get("conflict") and not p.get("refused"))
         conflicts = sorted(c for c, p in props.items() if p.get("conflict"))
+        refused = sorted(c for c, p in props.items() if p.get("refused") and not p.get("conflict"))
         if ok:
             out.append({"kind": "fields", "columns": ok})
         if conflicts:
             out.append({"kind": "conflict", "columns": conflicts,
                         "blocked": "הערך בפורטל שונה מהערך ב-Priority — בחרו איזה להשאיר לפני השליחה"})
+        if refused:
+            out.append({"kind": "refused", "columns": refused,
+                        "blocked": "Priority לא מקבלת את הערך — תקנו אותו או השאירו את הערך של Priority"})
         snap = (e.priority_fields or {}).get("_sync") or {}
         if "INACTIVE" in snap and ("Y" if e.terminated_date else "") != (snap.get("INACTIVE") or ""):
             out.append({"kind": "status"} if ctx["status"] else

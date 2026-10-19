@@ -230,10 +230,12 @@ COUNTS = ("pushed", "pulled", "created_priority", "created_portal", "status", "m
 
 async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigger: str, user_name: str,
               dry_run: bool = False, contacts: Optional[list] = None, only: Optional[set] = None,
-              approve: Optional[set] = None, mode: str = "pull", kinds: Optional[set] = None, cached: bool = False) -> PrioritySyncRun:
+              approve: Optional[set] = None, mode: str = "pull", kinds: Optional[set] = None, cached: bool = False,
+              suggest: bool = False) -> PrioritySyncRun:
     """mode «pull» (reads only) or «push» (`approve` = the employees sent now; `kinds` = only these outbox kinds).
     `contacts`: read beforehand (Port.read_many — fewer paid calls); `cached` = they are our copy, not a fresh read (the
-    copy is then not renewed). `only`: the run handles these employees alone."""
+    copy is then not renewed). `only`: the run handles these employees alone. `suggest`: a dry run still records the «הצעות
+    קישור» it finds (the approval tabs: a person sees the comparison button at once) — nothing else is written."""
     from app.services.priority_sync.lock import Busy, company_lock
     company_id, custname = company.id, ph.custname_of(company.portfolio_data)   # read before a rollback expires them
     rec = PrioritySyncRun(company_id=company_id, trigger=trigger, dry_run=dry_run, user_name=user_name, status="running")
@@ -242,6 +244,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
     run_id = rec.id
     r = _Run(db, company, port, opts, custname, dry_run=dry_run, only=only, kinds=kinds,
              approve={str(x) for x in (approve or ())} if mode == "push" else set())
+    r.record_suggestions = suggest or not dry_run
     try:
         if dry_run:
             await r.go(contacts)
@@ -379,7 +382,7 @@ class _Run:
     async def suggest(self, e: Employee, c: dict, how: str) -> None:
         from app.services import employee_links as links
         self.suggested_contacts.add(id(c))
-        if not self.dry:
+        if getattr(self, "record_suggestions", not self.dry):
             await links.suggest(self.db, self.company.id, e, how, contact=c, custname=self.custname, known=(self.open_pairs, self.rejected))
         self.counts["suggested"] += 1
 

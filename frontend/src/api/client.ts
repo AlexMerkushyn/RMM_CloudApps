@@ -44,11 +44,16 @@ export interface EmpImportOptions {
     header_row?: number | null;
     mapping: { index: number; target: string; label?: string; type?: string }[];
     mode: 'add' | 'update' | 'skip';
-    match_by: 'auto' | 'email' | 'username' | 'full_name';
+    match_by: 'auto' | 'email' | 'phone' | 'username' | 'full_name';
     dry_run: boolean;
     remember?: boolean;
 }
-export interface EmpImportRow { row: number; name: string; action: 'create' | 'update' | 'skip' | 'error'; reason?: string; problems: string[] }
+export interface EmpImportRow {
+    row: number; name: string; action: 'create' | 'update' | 'skip' | 'error'; reason?: string; problems: string[];
+    /** the existing employee found (owner 2026-10-19: by e-mail → phone → name) and what changes in it, field by field */
+    match?: { id: string; name: string; by: string };
+    changes?: { label: string; old: string; new: string; priority: boolean }[];
+}
 export interface EmpImportResult {
     dry_run: boolean;
     counts: { create: number; update: number; skip: number; error: number };
@@ -425,15 +430,39 @@ export interface Employee {
     source?: string | null;
     /** from Microsoft 365, waiting for the approval before Priority */
     m365_pending?: { new?: boolean; fields?: string[]; status?: boolean; at?: string; approved?: { by?: string; at?: string } } | null;
-    /** changes waiting for «סנכרון ל-Priority» on a Priority-linked employee (the fields show Priority's values) */
-    proposed?: Record<string, { new: unknown; src: string; at: string; dismissed?: boolean }> | null;
+    /** changes waiting for «שליחה ל-Priority» on a Priority-linked employee (the fields show Priority's values);
+     *  conflict = the portal and Priority differ (a person chooses, with the explanation); refused = Priority's answer */
+    proposed?: Record<string, { new: unknown; src: string; at: string; dismissed?: boolean; conflict?: { priority: unknown; why: string }; refused?: string }> | null;
     /** «סיסמה לאתר» is kept (the value only through getSitePassword, portfolio.employee_passwords) */
     has_site_password?: boolean;
     /** what waits for «סנכרון ... ל-Priority»: fields / approved / new / password / status (backend employee_identity.priority_changes) */
     priority_changes?: string[];
     /** a new password not yet sent to Priority */
     site_password_dirty?: boolean;
+    /** waits but will not go, and why (backend employee_identity.outbox, 2026-10-19) */
+    priority_blocked?: { kind: string; blocked: string; columns?: string[] }[];
+    /** the last refusal of Priority {at, text} */
+    priority_error?: { at: string; text: string } | null;
+    /** open «הצעות קישור» of this employee */
+    link_suggestions?: number;
+    /** «מוסתרים» (deleted = hidden for good) — only in the hidden list */
+    hidden_at?: string | null;
+    hidden_by?: string | null;
+    hidden_reason?: string | null;
 }
+
+/** «הצעת קישור» (backend services/employee_links.py): two rows / an employee and a Priority contact that look alike */
+export interface EmpSide { id?: string; name: string; email: string; phone: string; position: string; label: string; inactive: boolean; linked?: boolean; source?: string }
+export interface EmpSuggestion { id: string; kind: 'employee' | 'contact'; matched_by: string; how: string; why: string; employee: EmpSide; other: EmpSide; created_at: string | null }
+export interface EmpMergeField {
+    key: string; label: string; priority: string | null; state: 'same' | 'filled' | 'conflict';
+    values: { side: string; label: string; value: string }[]; choice: string; explain?: string;
+}
+export interface EmpMergePreview {
+    blocked: string | null; keep: string; sides: (EmpSide & { id: string })[]; fields: EmpMergeField[]; status: EmpMergeField | null;
+    notes: string[]; conflicts: number; why?: string; suggestion?: string;
+}
+export interface EmpWaiting { m365: number; ad: number; uses_priority: boolean; changes: number; blocked: number; hidden: number; suggestions: number }
 
 export interface KnowledgeFolder {
     id: string;
@@ -606,8 +635,25 @@ export const api = {
         client.post<{ ok: boolean; to: string; message: string }>('/smtp/global/test', data).then(r => r.data),
 
     // Employees
-    getEmployees: (companyId: string) =>
-        client.get<Employee[]>(`/companies/${companyId}/employees/`).then(r => r.data),
+    getEmployees: (companyId: string, scope?: 'hidden' | 'all') =>
+        client.get<Employee[]>(`/companies/${companyId}/employees/`, { params: scope ? { scope } : {} }).then(r => r.data),
+    // «הצעות קישור», «איחוד», contradictions, «מוסתרים» (owner 2026-10-19, routers/employees.py)
+    employeeSuggestions: (companyId: string) => client.get<EmpSuggestion[]>(`/companies/${companyId}/employees/suggestions`).then(r => r.data),
+    suggestionPreview: (companyId: string, sid: string) =>
+        client.get<EmpMergePreview>(`/companies/${companyId}/employees/suggestions/${sid}/preview`).then(r => r.data),
+    suggestionMerge: (companyId: string, sid: string, choices: Record<string, string>) =>
+        client.post<{ id: string; name: string; proposals: string[] }>(`/companies/${companyId}/employees/suggestions/${sid}/merge`, { choices }).then(r => r.data),
+    suggestionReject: (companyId: string, sid: string) =>
+        client.post<{ ok: boolean; created: string | null }>(`/companies/${companyId}/employees/suggestions/${sid}/reject`).then(r => r.data),
+    mergePreview: (companyId: string, ids: string[]) =>
+        client.post<EmpMergePreview>(`/companies/${companyId}/employees/merge/preview`, { ids }).then(r => r.data),
+    mergeEmployees: (companyId: string, ids: string[], choices: Record<string, string>) =>
+        client.post<{ id: string; name: string; proposals: string[] }>(`/companies/${companyId}/employees/merge`, { ids, choices }).then(r => r.data),
+    resolveEmployeeConflict: (companyId: string, id: string, column: string, keep: 'portal' | 'priority') =>
+        client.post<{ ok: boolean }>(`/companies/${companyId}/employees/${id}/resolve`, { column, keep }).then(r => r.data),
+    restoreEmployee: (companyId: string, id: string) => client.post<Employee>(`/companies/${companyId}/employees/${id}/restore`).then(r => r.data),
+    deleteEmployeePermanently: (companyId: string, id: string) =>
+        client.delete<{ ok: boolean }>(`/companies/${companyId}/employees/${id}/permanent`).then(r => r.data),
 
     createEmployee: (companyId: string, employee: Partial<Employee>) =>
         client.post<Employee>(`/companies/${companyId}/employees/`, employee).then(r => r.data),
@@ -634,8 +680,9 @@ export const api = {
         client.get<PsDeletion[]>('/priority-sync/deletions', { params: { ...(status ? { status } : {}), ...(companyId ? { company: companyId } : {}) } }).then(r => r.data),
     psCancelDeletion: (id: string) => client.post<PsDeletion>(`/priority-sync/deletions/${id}/cancel`).then(r => r.data),
     // the approval of what M365 / AD brought (generic) and the AD push of a company (routers/ad_sync.py)
-    psApprovalPlan: (companyId: string, source?: 'm365' | 'ad') => client.get<M365Plan>(`/priority-sync/company/${companyId}/approval`, { params: source ? { source } : {} }).then(r => r.data),
-    employeesWaiting: (companyId: string) => client.get<{ m365: number; ad: number; uses_priority: boolean; changes: number }>(`/companies/${companyId}/employees/waiting`).then(r => r.data),
+    psApprovalPlan: (companyId: string, source?: 'm365' | 'ad', fresh = false) =>
+        client.get<M365Plan>(`/priority-sync/company/${companyId}/approval`, { params: { ...(source ? { source } : {}), ...(fresh ? { fresh: true } : {}) } }).then(r => r.data),
+    employeesWaiting: (companyId: string) => client.get<EmpWaiting>(`/companies/${companyId}/employees/waiting`).then(r => r.data),
     pushEmployeeProposals: (companyId: string, ids: string[]) =>
         client.post<{ counts: Record<string, number>; rows: { name: string; action: string; status: string; message: string }[] }>(`/companies/${companyId}/employees/proposals/push`, { ids }).then(r => r.data),
     discardEmployeeProposals: (companyId: string, ids: string[], columns?: string[]) =>
@@ -1015,10 +1062,6 @@ export const api = {
     m365AlertPreview: (rule: M365AlertRule) => client.post<M365AlertPreview>('/m365/alerts/preview', rule, { params: rule.id ? { rule_id: rule.id } : {} }).then(r => r.data),
     m365AlertSettings: (body: M365AlertsPage['settings']) => client.put<M365AlertsPage['settings']>('/m365/alerts/settings', body).then(r => r.data),
     m365AlertTest: (id: number) => client.post<{ status: string; error: string | null; recipients: string[]; items: number }>(`/m365/alerts/rules/${id}/test`).then(r => r.data),
-    m365Plan: (companyId: string) => client.get<M365Plan>(`/m365/priority/${companyId}/plan`).then(r => r.data),
-    m365Push: (companyId: string, employeeIds: string[]) =>
-        client.post<{ id: number; custname: string; counts: Record<string, number>; rows: M365PushRun['rows'] }>(`/m365/priority/${companyId}/push`, { employee_ids: employeeIds }).then(r => r.data),
-    m365PushRuns: (companyId: string) => client.get<M365PushRun[]>(`/m365/priority/${companyId}/runs`).then(r => r.data),
 
     // «דף הבית» of a company (routers/portfolio_home.py)
     portfolioHome: (companyId: string) => client.get<HomePage>(`/portfolio-home/${companyId}`).then(r => r.data),

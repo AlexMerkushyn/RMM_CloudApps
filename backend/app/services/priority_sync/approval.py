@@ -47,11 +47,26 @@ def _action(row: dict) -> str:
     return "unchanged" if a in ("update", "linked", "unchanged") else "none"
 
 
+async def _with_suggestions(db: AsyncSession, company: Company, rows: list) -> None:
+    """The open «הצעת קישור» of each person: the tab opens the comparison from the row (owner 2026-10-19)."""
+    from app.models.employee import EmployeeLinkSuggestion
+    sugg: dict = {}
+    for s_ in (await db.execute(select(EmployeeLinkSuggestion).where(EmployeeLinkSuggestion.company_id == company.id,
+                                                                      EmployeeLinkSuggestion.status == "open"))).scalars().all():
+        for x in (s_.employee_id, s_.other_id):
+            if x:
+                sugg.setdefault(str(x), str(s_.id))
+    for r in rows:
+        if r["employee_id"] in sugg:
+            r["suggestion"] = sugg[r["employee_id"]]
+
+
 async def local_plan(db: AsyncSession, company: Company, source: Optional[str] = None) -> dict:
     """A company without Priority (no customer number / the sync off): what M365 / AD brought waits for an approval
     that only adds it to «עובדים» (nothing goes anywhere)."""
     from app.services import employee_identity as ident
-    q = select(Employee).where(Employee.company_id == company.id, Employee.delete_due_at.is_(None), Employee.source.in_(ident.IMPORTED))
+    q = select(Employee).where(Employee.company_id == company.id, Employee.delete_due_at.is_(None), Employee.hidden_at.is_(None),
+                               Employee.source.in_(ident.IMPORTED))
     if source:
         q = q.where(Employee.source == source)
     every = (await db.execute(q.order_by(Employee.full_name))).scalars().all()
@@ -59,6 +74,7 @@ async def local_plan(db: AsyncSession, company: Company, source: Optional[str] =
              "action": "add_local" if ident.pending_new(e) else "in_employees", "changes": [], "warnings": [],
              "terminated": e.terminated_date is not None, "pending": e.m365_pending, "approved": not ident.pending_new(e), "key": None}
             for e in every]
+    await _with_suggestions(db, company, rows)
     return {"local": True, "custname": None, "customer": None, "rows": rows, "only_in_priority": [],
             "counts": {"add_local": sum(1 for r in rows if r["action"] == "add_local"), "in_employees": sum(1 for r in rows if r["action"] == "in_employees")},
             "rules": [], "mock": False, "demo": False}
@@ -138,7 +154,7 @@ async def plan(db: AsyncSession, company: Company, port, opts: dict, demo: bool 
     custname = ph.custname_of(company.portfolio_data)
     if not custname:
         raise SyncError("לחברה לא הוגדר מספר לקוח ב-Priority — מלאו אותו בדף הבית (מידע כללי ← «מספר לקוח ב-Priority»)")
-    q = select(Employee).where(Employee.company_id == company.id, Employee.delete_due_at.is_(None))
+    q = select(Employee).where(Employee.company_id == company.id, Employee.delete_due_at.is_(None), Employee.hidden_at.is_(None))
     if source:
         q = q.where(Employee.source == source)
     every = (await db.execute(q)).scalars().all()
@@ -152,7 +168,7 @@ async def plan(db: AsyncSession, company: Company, port, opts: dict, demo: bool 
     if ids:
         contacts = await cached_contacts(db, company, fresh)
         rec = await engine.run(db, company, port, opts, "m365_check", "מערכת", dry_run=True, only=ids, approve=ids, mode="push",
-                               contacts=contacts, cached=contacts is not None)
+                               contacts=contacts, cached=contacts is not None, suggest=True)
         if rec.status == "error":
             raise SyncError(rec.error or "Priority")
         for r in rec.rows or []:
@@ -166,8 +182,9 @@ async def plan(db: AsyncSession, company: Company, port, opts: dict, demo: bool 
     for e in sorted(done, key=lambda x: x.full_name or ""):
         rows.append({"employee_id": str(e.id), "name": e.full_name, "email": e.email or "", "source": e.source, "match": "", "action": "in_employees",
                      "changes": [], "warnings": [], "terminated": e.terminated_date is not None, "pending": None, "approved": True, "key": None})
+    await _with_suggestions(db, company, rows)
     cust = await db.get(PriorityCustomer, custname)
-    counts = {a: sum(1 for r in rows if r["action"] == a) for a in ("create", "update", "deactivate", "unchanged", "none", "in_employees")}
+    counts = {a: sum(1 for r in rows if r["action"] == a) for a in ("create", "update", "deactivate", "unchanged", "none", "in_employees", "skipped")}
     counts["approved"] = sum(1 for r in rows if r.get("approved") and r["action"] != "in_employees")
     return {"custname": custname, "customer": {"custname": custname, "custdes": cust.custdes if cust else "", "status": (cust.statdes or "") if cust else ""},
             "rows": rows, "only_in_priority": [], "counts": counts, "rules": [], "mock": bool(getattr(port, "mock", False)), "demo": demo}

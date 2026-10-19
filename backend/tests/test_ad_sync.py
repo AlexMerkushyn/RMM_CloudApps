@@ -407,8 +407,9 @@ def test_existing_priority_contact_is_completed_not_duplicated(ctx, monkeypatch)
     assert row["action"] == "skipped" and "דומה" in " ".join(row["warnings"]), row
     client.post(f"/api/priority-sync/company/{cid}/approve", headers=h["write"], json={"employee_ids": [eid]})
     assert not [c for c in fake.calls if c[0] in ("POST", "PATCH")]                     # approving sends nothing
+    assert row.get("suggestion")                                                    # the tab's plan recorded it: «השוואה» on the row
     r = client.post(f"/api/companies/{cid}/employees/proposals/push", headers=h["write"], json={"ids": [eid]})
-    assert r.status_code == 200 and r.json()["counts"]["skipped"] == 1, r.text          # a suggestion now, no new contact
+    assert r.status_code == 422 and "הצעת הקישור" in r.json()["detail"], r.text     # nothing to send until a person decides
     assert not [c for c in fake.calls if c[0] in ("POST", "PATCH")]
     base = f"/api/companies/{cid}/employees"
     sug = [x for x in client.get(f"{base}/suggestions", headers=h["write"]).json() if x["employee"]["id"] == eid]

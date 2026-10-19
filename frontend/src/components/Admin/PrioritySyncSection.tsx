@@ -96,29 +96,31 @@ const SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, display: 'grid', gap: 1.5 }}>
                 <Typography variant="subtitle1" fontWeight={700}>סנכרון</Typography>
                 <Alert severity="info" icon={false} sx={{ py: 0.5 }} data-testid="ps-model">
-                    הסנכרון האוטומטי ו«סנכרן עכשיו מ-Priority» <b>רק קוראים מ-Priority</b>. האוטומטי משאיר בפורטל שינויים שעוד לא נשלחו; «סנכרן עכשיו מ-Priority» מחליף אותם (אחרי אזהרה).
-                    {' '}ל-Priority נשלח רק בכפתורים «סנכרון כל השינויים ל-Priority» / «סנכרון המסומנים ל-Priority» בדף «עובדים» — עובדים חדשים, שינויים בפרטים, סיסמאות וסטטוסים.
-                    {' '}«משתמש ראשי באתר הלקוחות» ו«גישה לאתר הלקוחות» מתעדכנים ב-Priority מיד בלחיצה.
+                    <b>איך זה עובד</b> (2026-10-19):
+                    <ul style={{ margin: '4px 0', paddingInlineStart: 18 }}>
+                        <li><b>קבלה מ-Priority</b> — הסנכרון האוטומטי ו«קבלת נתונים מ-Priority» רק קוראים. Priority היא הרשימה הראשית; שינויים בפורטל שעוד לא נשלחו נשארים, ואם Priority שינתה את אותו שדה — העובד מסומן «סתירה» ומישהו בוחר.</li>
+                        <li><b>שליחה ל-Priority</b> — רק בכפתורי «שליחה ל-Priority» בדף «עובדים»: עובדים חדשים, שינויים, סיסמאות, סטטוסים. לעובד בלי סיסמה לאתר נוצרת סיסמה בשליחה.</li>
+                        <li><b>אף אחד לא מקושר לבד</b> — עובד שנראה כמו איש קשר / עובד אחר (מייל ← טלפון ← שם, מכל מקור) מוצג כ«הצעת קישור»; מאחדים אחרי השוואה, או «לא אותו אדם».</li>
+                        <li><b>נכתב מיד בלחיצה</b> — VIP («קוד תפקיד»), «גישה לאתר הלקוחות», «משתמש ראשי באתר הלקוחות», שליחת סיסמה; ובלילה — «לא פעיל» למי שעזב ב-Microsoft 365 / AD (אם הופעל אצלם).</li>
+                    </ul>
                 </Alert>
-                <Toggle disabled={d} label="סנכרון פעיל" hint="כבוי — לא רץ סנכרון אוטומטי וגם לא «סנכרן עכשיו מ-Priority»; מחיקות שכבר ממתינות ממשיכות" checked={o.enabled} onChange={v => set({ enabled: v })} />
-                <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: 'repeat(4, 1fr)' } }}>
+                <Typography variant="subtitle2">קבלה מ-Priority</Typography>
+                <Toggle disabled={d} label="סנכרון אוטומטי פעיל" hint="כבוי — לא רץ סנכרון אוטומטי וגם לא «קבלת נתונים מ-Priority»; מחיקות שכבר ממתינות ממשיכות" checked={o.enabled} onChange={v => set({ enabled: v })} />
+                <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: 'repeat(2, 1fr)' } }}>
                     <TextField disabled={d} size="small" type="number" label="כל כמה שעות" value={o.interval_hours} onChange={e => set({ interval_hours: Number(e.target.value) })}
                         InputProps={{ endAdornment: <InputAdornment position="end">שעות</InputAdornment> }} inputProps={{ min: 1 }} helperText="ברירת מחדל 48" />
                     <TextField disabled={d} select size="small" label="אילו חברות" value={o.companies} onChange={e => set({ companies: e.target.value as PsOptions['companies'] })}>
                         <MenuItem value="selected">רק חברות שהופעלו (לשונית «חברות»)</MenuItem><MenuItem value="all">כל חברה עם מספר לקוח ב-Priority</MenuItem>
                     </TextField>
-                    <TextField disabled={d} select size="small" label="כיוון (מה מותר)" value={o.direction} onChange={e => set({ direction: e.target.value as PsOptions['direction'] })}>
-                        <MenuItem value="both">שני הכיוונים</MenuItem><MenuItem value="to_priority">רק מהפורטל ל-Priority</MenuItem><MenuItem value="from_priority">רק מ-Priority לפורטל</MenuItem>
-                    </TextField>
-                    <TextField disabled={d} select size="small" label="בשליחה ל-Priority: שדה שהשתנה בשני הצדדים" value={o.conflict} onChange={e => set({ conflict: e.target.value as PsOptions['conflict'] })}>
-                        <MenuItem value="portal">הפורטל קובע</MenuItem><MenuItem value="priority">Priority קובע</MenuItem>
-                    </TextField>
                 </Box>
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
-                    <Toggle disabled={d} label="עובד בלי איש קשר → איש קשר חדש ב-Priority (רק בלחיצה על «סנכרון ל-Priority» בדף «עובדים»)" checked={o.create_in_priority} onChange={v => set({ create_in_priority: v })} />
-                    <Toggle disabled={d} label="איש קשר בלי עובד → עובד חדש בפורטל" checked={o.create_on_portal} onChange={v => set({ create_on_portal: v })} />
+                    <Toggle disabled={d} label="איש קשר שאין לו עובד (ולא דומה לאף עובד) → עובד חדש בפורטל" checked={o.create_on_portal} onChange={v => set({ create_on_portal: v })} />
                     <Toggle disabled={d} label="לייבא גם אנשי קשר לא פעילים (כלא פעילים)" checked={o.import_inactive} onChange={v => set({ import_inactive: v })} />
-                    <Toggle disabled={d} label="סטטוס: «לא פעיל» בפורטל ↔ «לא פעיל» ב-Priority" hint="מ-Priority — בסנכרון; שינוי בפורטל — בכפתור «סנכרון ... ל-Priority»" checked={o.status_sync} onChange={v => set({ status_sync: v })} />
+                </Box>
+                <Typography variant="subtitle2">שליחה ל-Priority</Typography>
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
+                    <Toggle disabled={d} label="עובד בלי איש קשר → איש קשר חדש ב-Priority" hint="לכל מקור: הוזן, Excel, Microsoft 365, AD. כבוי — העובדים האלה מסומנים «לא יישלח» עם הסיבה" checked={o.create_in_priority} onChange={v => set({ create_in_priority: v })} />
+                    <Toggle disabled={d} label="סטטוס: «לא פעיל» בפורטל ↔ «לא פעיל» ב-Priority" hint="מ-Priority — בקבלה; שינוי בפורטל — בשליחה. כבוי — «לא פעיל» מסומן «לא יישלח»" checked={o.status_sync} onChange={v => set({ status_sync: v })} />
                 </Box>
                 <TextField disabled={d} size="small" type="number" label="עותק הלקוחות מ-Priority — לרענן כשהוא ישן מ" value={o.customers.cache_hours} sx={{ maxWidth: 320 }}
                     onChange={e => set({ customers: { ...o.customers, cache_hours: Number(e.target.value) } })} InputProps={{ endAdornment: <InputAdornment position="end">שעות</InputAdornment> }}
