@@ -1117,6 +1117,8 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 ### Каркас
 - Провайдеры в `frontend/src/App.tsx`: CacheProvider(RTL) → ThemeProvider → Snackbar → BrowserRouter → AuthProvider → SettingsProvider.
 - `document.dir='rtl'`. Тема «cloudapps Cloud Professional», только светлая, шрифты Rubik и Heebo.
+- «תיק לקוח» (`pages/PortfolioPage.tsx`, 2026-10-19): на вкладках кроме «בית» — имя клиента (и материнской компании) слева от вкладок; булавка у списка компаний держит его открытым (`localStorage` `portfolio.sidebar.pinned`).
+- Вход возвращает туда, куда шли: `RequireAuth` кладёт путь с query в `sessionStorage` `login.return`, `AuthContext.login` переходит туда (только относительный путь портала) — переживает Duo / Cloudflare. Возврат согласия M365 — на страницу, где подключение начато (`m365.consent.back`); неудачная проверка показывается на `/m365/consent`.
 - Шапка (`components/Header.tsx`):
   - на телефоне — меню ☰;
   - на компьютере кнопки, которые не помещаются (узкий экран, поиск на «תיק לקוח»), уходят в «עוד ▾» (с 2026-10-18; раньше наезжали друг на друга). Ширины меряются по скрытой копии ряда, пересчёт — `ResizeObserver`.

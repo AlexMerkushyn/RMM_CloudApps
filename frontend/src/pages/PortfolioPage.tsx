@@ -13,6 +13,10 @@ import ExpandLess from '@mui/icons-material/ExpandLess';
 import ExpandMore from '@mui/icons-material/ExpandMore';
 import AddBusinessIcon from '@mui/icons-material/AddBusiness';
 import UploadFileIcon from '@mui/icons-material/UploadFile';
+import PushPinIcon from '@mui/icons-material/PushPin';
+import PushPinOutlinedIcon from '@mui/icons-material/PushPinOutlined';
+import BusinessIcon from '@mui/icons-material/Business';
+import Tooltip from '@mui/material/Tooltip';
 import { useSnackbar } from 'notistack';
 import { CompanyImportDialog } from '../components/Admin/CompanyImportDialog';
 import { apiErrorText } from '../utils/passwords';
@@ -141,9 +145,14 @@ export const PortfolioPage = () => {
     // AD… and any future one); it is open by itself only on /portfolio without a company (owner's request 2026-10-09:
     // the Acronis / M365 / AD tabs used to open it because they were missing from a fixed list). Opening / closing it by
     // hand holds until the page changes.
+    // A pin keeps it open on every tab and company (owner 2026-10-19) — remembered in this browser.
     const [manual, setManual] = useState<{ path: string; open: boolean } | null>(null);
-    const sidebarOpen = manual?.path === location.pathname ? manual.open : !/^\/portfolio\/[^/]+\/[^/]+/.test(location.pathname);
-    const handleToggleSidebar = () => setManual({ path: location.pathname, open: !sidebarOpen });
+    const [pinned, setPinned] = useState<boolean>(() => { try { return localStorage.getItem('portfolio.sidebar.pinned') === '1'; } catch { return false; } });
+    const togglePin = () => setPinned(p => { try { localStorage.setItem('portfolio.sidebar.pinned', p ? '0' : '1'); } catch { /* private mode */ } return !p; });
+    const sidebarOpen = pinned || (manual?.path === location.pathname ? manual.open : !/^\/portfolio\/[^/]+\/[^/]+/.test(location.pathname));
+    const handleToggleSidebar = () => { if (pinned) togglePin(); setManual({ path: location.pathname, open: !sidebarOpen }); };
+    const current = companies.find(c => c.id === id);
+    const parentName = current?.parent_id ? companies.find(c => c.id === current.parent_id)?.name : undefined;
 
     return (
         <Box display="flex" height="calc(100vh - 64px)">
@@ -186,9 +195,14 @@ export const PortfolioPage = () => {
                                 }}
                             />
                         </Box>
-                        <IconButton size="small" onClick={handleToggleSidebar} sx={{ ml: 1 }}>
+                        <Tooltip title={pinned ? 'ביטול הנעיצה — הרשימה תיסגר בלשוניות של החברה' : 'נעיצה — הרשימה נשארת פתוחה בכל הלשוניות'}>
+                            <IconButton size="small" onClick={togglePin} sx={{ ml: 0.5 }} color={pinned ? 'primary' : 'default'} aria-label="נעיצת רשימת החברות" data-testid="portfolio-pin">
+                                {pinned ? <PushPinIcon fontSize="small" /> : <PushPinOutlinedIcon fontSize="small" />}
+                            </IconButton>
+                        </Tooltip>
+                        {!pinned && <IconButton size="small" onClick={handleToggleSidebar} sx={{ ml: 0.5 }} aria-label="סגירת הרשימה">
                             <ChevronRightIcon />
-                        </IconButton>
+                        </IconButton>}
                     </Box>
                     <Divider />
                     <Box p={1}>
@@ -294,8 +308,17 @@ export const PortfolioPage = () => {
             <Box flex={1} display="flex" flexDirection="column" overflow="hidden">
                 {id ? (
                     <>
-                        <Box sx={{ borderBottom: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>
-                            <Tabs value={effectiveTabIndex} onChange={handleTabChange} aria-label="portfolio tabs">
+                        <Box sx={{ borderBottom: 1, borderColor: 'divider', bgcolor: 'background.paper', display: 'flex', alignItems: 'center', minWidth: 0 }}>
+                            {/* which company this is — on every tab (owner 2026-10-19; «בית» says it by itself) */}
+                            {current && currentPath !== 'home' && <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, px: 2, flexShrink: 0, maxWidth: { xs: 160, md: 320 },
+                                borderInlineEnd: 1, borderColor: 'divider', alignSelf: 'stretch' }} data-testid="portfolio-company-name">
+                                <BusinessIcon color="primary" fontSize="small" />
+                                <Box sx={{ minWidth: 0 }}>
+                                    {parentName && <Typography variant="caption" color="text.secondary" noWrap display="block" sx={{ lineHeight: 1.1 }}>{parentName}</Typography>}
+                                    <Typography fontWeight={700} noWrap title={current.name} sx={{ lineHeight: 1.3 }}>{current.name}</Typography>
+                                </Box>
+                            </Box>}
+                            <Tabs value={effectiveTabIndex} onChange={handleTabChange} aria-label="portfolio tabs" variant="scrollable" scrollButtons="auto" sx={{ minWidth: 0, flex: 1 }}>
                                 {visibleTabs.map((tab) => (
                                     <Tab 
                                         key={tab.path} 

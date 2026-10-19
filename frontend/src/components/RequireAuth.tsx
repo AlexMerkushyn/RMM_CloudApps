@@ -47,6 +47,9 @@ export const RequireAuth = ({ children, permission, level = 'read', module, supe
     }
 
     if (!user) {
+        // where to come back after the login — also after Duo / Cloudflare (they leave the page) and with the query
+        // (e.g. Microsoft's answer on /m365/consent, owner 2026-10-19)
+        try { sessionStorage.setItem('login.return', `${location.pathname}${location.search}${location.hash}`); } catch { /* private mode */ }
         return <Navigate to="/login" state={{ from: location }} replace />;
     }
     if (module && !isModuleEnabled(module)) {

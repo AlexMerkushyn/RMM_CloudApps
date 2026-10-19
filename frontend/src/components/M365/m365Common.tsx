@@ -93,7 +93,7 @@ export const ConnectDialog: React.FC<{ open: boolean; companyId: string; company
             try {
                 if (mode === 'multi') {
                     const r = await api.m365ConnectStart(companyId);
-                    try { sessionStorage.setItem('m365.consent.company', companyId); } catch { /* private mode */ }
+                    try { sessionStorage.setItem('m365.consent.company', companyId); sessionStorage.setItem('m365.consent.back', window.location.pathname); } catch { /* private mode */ }
                     window.location.href = r.url;          // Microsoft's admin-consent page (not a portal API URL)
                     return;
                 }

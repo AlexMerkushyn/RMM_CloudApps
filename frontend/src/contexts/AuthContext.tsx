@@ -78,7 +78,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const login = async (token: string) => {
         await applyToken(token);
-        navigate('/');
+        // back to the page the person was sent to the login from (RequireAuth keeps it) — never another site
+        let to = '/';
+        try {
+            const back = sessionStorage.getItem('login.return') || '';
+            sessionStorage.removeItem('login.return');
+            if (back.startsWith('/') && !back.startsWith('//') && !back.startsWith('/login')) to = back;
+        } catch { /* private mode */ }
+        navigate(to, { replace: true });
     };
 
     const logout = async () => {

@@ -116,7 +116,10 @@ async def _state(db: AsyncSession, company: Company, s: Optional[AdSyncSource]) 
     users = dict((await db.execute(select(AdUser.enabled, func.count()).where(AdUser.company_id == company.id, AdUser.deleted_at.is_(None))
                                    .group_by(AdUser.enabled))).all())
     emps = (await db.execute(select(func.count()).select_from(Employee).where(Employee.company_id == company.id, Employee.source == "ad"))).scalar()
-    pending = (await db.execute(select(func.count()).select_from(Employee).where(Employee.company_id == company.id, Employee.m365_pending.isnot(None)))).scalar()
+    # waiting for the approval on THIS tab: what AD brought (owner 2026-10-19: the M365 people of the company were counted too)
+    pending = (await db.execute(select(func.count()).select_from(Employee).where(
+        Employee.company_id == company.id, Employee.source == "ad", Employee.m365_pending.isnot(None),
+        Employee.m365_pending["approved"].astext.is_(None), Employee.delete_due_at.is_(None)))).scalar()
     m365 = (await db.execute(select(M365Tenant.id).where(M365Tenant.company_id == company.id).limit(1))).first() is not None
     now = datetime.now(timezone.utc)
     stale = bool(s and s.token_hash and (not s.last_push_at or (now - s.last_push_at).total_seconds() > opts["stale_hours"] * 3600))

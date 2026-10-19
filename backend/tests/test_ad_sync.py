@@ -431,3 +431,21 @@ def test_import_only_fills_a_person_already_in_priority(ctx):
     # Priority is the main list (owner 2026-10-13): even an empty Priority field is filled only by «עדכון ב-Priority»
     assert position == "" and proposed["POSITIONDES"]["new"] == "רכש" and proposed["POSITIONDES"]["src"] == "ad"
     assert not {"NAME", "CELLPHONE", "EMAIL"} & set(proposed), proposed           # secondary: AD proposes only for empty fields
+
+
+def test_ad_tab_counts_only_what_ad_brought(ctx):
+    """Owner 2026-10-19: a company with Microsoft 365 connected and AD never synced showed «52 ממתינים לאישור» on the AD
+    tab — the M365 people were counted. Only AD's own, not approved, not being deleted."""
+    import uuid as _uuid
+    client, cid, h = ctx
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            c = _uuid.UUID(cid)
+            db.add(Employee(company_id=c, full_name="ממ365", source="m365", extra_data={}, m365_pending={"new": True}))
+            db.add(Employee(company_id=c, full_name="מ-AD", source="ad", extra_data={}, m365_pending={"new": True}))
+            db.add(Employee(company_id=c, full_name="מ-AD מאושר", source="ad", extra_data={}, m365_pending={"new": True, "approved": {"by": "x"}}))
+            await db.commit()
+    before = client.get(f"/api/ad-sync/company/{cid}", headers=h["read"]).json()["pending_priority"]
+    client.portal.call(add)
+    assert client.get(f"/api/ad-sync/company/{cid}", headers=h["read"]).json()["pending_priority"] == before + 1

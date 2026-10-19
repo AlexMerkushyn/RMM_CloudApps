@@ -96,7 +96,7 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
             + 'הלקוח יקבל את כל ההרשאות שיש עכשיו באפליקציה של הפורטל (קריאה בלבד). הנתונים של הלקוח בפורטל נשמרים, ובחזרה רץ סנכרון.')) return;
         try {
             const r = await api.m365ConnectStart(companyId);
-            try { sessionStorage.setItem('m365.consent.company', companyId); } catch { /* private mode */ }
+            try { sessionStorage.setItem('m365.consent.company', companyId); sessionStorage.setItem('m365.consent.back', window.location.pathname); } catch { /* private mode */ }
             window.location.href = r.url;          // Microsoft's admin-consent page (not a portal API URL)
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן להתחיל את העדכון'), { variant: 'error', autoHideDuration: 9000 }); }
     };
