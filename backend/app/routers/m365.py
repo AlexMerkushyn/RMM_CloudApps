@@ -127,10 +127,11 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
     if o.get("admin_link") in ("partner", "direct"):
         opts["admin_link"] = o["admin_link"]
     if "redirect_base" in o:
-        base = str(o["redirect_base"] or "").strip().rstrip("/")
-        if base and not base.startswith("https://"):
-            raise HTTPException(status_code=422, detail="כתובת הפורטל לחזרה מ-Microsoft חייבת להתחיל ב-https://")
-        opts["redirect_base"] = base
+        from app.services.m365.store import clean_redirect_base
+        try:
+            opts["redirect_base"] = clean_redirect_base(o["redirect_base"])
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
     if "priority_fields" in o:
         opts["priority_fields"] = pp.mapping_of({"priority_fields": o["priority_fields"]})
     row.options = opts

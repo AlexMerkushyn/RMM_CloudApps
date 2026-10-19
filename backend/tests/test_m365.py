@@ -456,3 +456,28 @@ def test_priority_plan_push_and_auto_deactivate(ctx, monkeypatch):
     assert run is not None and run.counts["deactivate"] + run.counts["update"] >= 1, run.counts
     assert any(c[0] == "PATCH" and c[3].get("INACTIVE") == "Y" for c in fake.calls)
     assert not [c for c in fake.calls if c[0] == "POST"]                       # nothing else went
+
+
+def test_redirect_base_is_only_the_address_and_never_doubled():
+    """Owner 2026-10-19 (production): «כתובת הפורטל לחזרה מ-Microsoft» held the full Redirect URI, the portal added
+    /m365/consent again → Microsoft returned to /m365/consent/m365/consent, the consent never finished, no error."""
+    import asyncio
+    import pytest as _pt
+    from app.models.m365 import M365Settings
+    from app.services.m365 import store
+    assert store.clean_redirect_base("https://portal.cloudapps.co.il:4444/m365/consent") == "https://portal.cloudapps.co.il:4444"
+    assert store.clean_redirect_base(" https://portal.cloudapps.co.il:4444/ ") == "https://portal.cloudapps.co.il:4444"
+    assert store.clean_redirect_base("") == ""
+    for bad in ("http://portal.x", "https://portal.x/other", "https://portal.x/?a=1", "portal.x"):
+        with _pt.raises(ValueError):
+            store.clean_redirect_base(bad)
+
+    class _Db:          # no remote access / portal URL needed: the configured address is used for a direct request
+        async def execute(self, _q):
+            class R:
+                def scalar(self):
+                    return None
+            return R()
+    row = M365Settings(options={"redirect_base": "https://portal.x:4444/m365/consent"})        # saved before the check
+    assert asyncio.run(store.redirect_uri(_Db(), row, None)) == "https://portal.x:4444/m365/consent"
+    assert asyncio.run(store.redirect_uris(_Db(), row, None))[0] == "https://portal.x:4444/m365/consent"

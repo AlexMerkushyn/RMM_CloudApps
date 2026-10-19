@@ -76,7 +76,7 @@ export const M365SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                     <TextField size="small" label="Directory (tenant) ID של CloudApps (לא חובה)" value={form.home_tenant_id} disabled={!canWrite} onChange={e => setForm({ ...form, home_tenant_id: e.target.value })} inputProps={{ dir: 'ltr' }} />
                     <TextField size="small" label="כתובת הפורטל לחזרה מ-Microsoft" value={opts.redirect_base} disabled={!canWrite} sx={{ gridColumn: '1 / -1' }}
                         onChange={e => setOpts({ ...opts, redirect_base: e.target.value })} placeholder="https://portal.cloudapps.co.il:4444" inputProps={{ dir: 'ltr' }}
-                        helperText="ריק = כתובת הפורטל מההגדרות הכלליות. חייבת להיות https ולהיות רשומה באפליקציה (Redirect URI)" />
+                        helperText="רק כתובת הפורטל, בלי נתיב (בלי /m365/consent). ריק = הכתובת הישירה של הפורטל. את ה-Redirect URI לרישום ב-Azure רואים למטה" />
                 </Box>
                 <Alert severity="info" sx={{ mt: 2 }} icon={false}>
                     Redirect URI לרישום באפליקציה (Web){(s.redirect_uris || []).length > 1 ? ' — את כולן' : ''}: {(s.redirect_uris || [s.redirect_uri]).map(u => <React.Fragment key={u}><Code>{u}</Code>{' '}</React.Fragment>)}

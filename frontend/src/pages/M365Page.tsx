@@ -26,6 +26,10 @@ const M365Page: React.FC = () => {
     const params = useParams();
     const [search] = useSearchParams();
     const canView = checkPermission(user, 'm365.view', 'read');
+    // Microsoft's answer to an admin consent that landed on another M365 address (e.g. a doubled /m365/consent/m365/consent,
+    // owner 2026-10-19): finish it on the consent page instead of losing it silently
+    if (search.get('state') && (search.get('admin_consent') || search.get('error')) && pathname !== '/m365/consent')
+        return <Navigate to={`/m365/consent?${search.toString()}`} replace />;
     // the module page needs m365.view; «התראות במייל» also opens with m365.settings alone
     const tabs = [
         { path: '/m365', label: 'סקירה', show: canView },

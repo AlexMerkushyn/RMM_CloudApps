@@ -74,19 +74,45 @@ def build_client(row: M365Settings, tenant: M365Tenant):
     return GraphClient(tenant.tenant_id, row.client_id, secret, on_request=_audit())
 
 
+def clean_redirect_base(value) -> str:
+    """«כתובת הפורטל לחזרה מ-Microsoft» is only the portal's address: https://host[:port]. A pasted full Redirect URI
+    (…/m365/consent) is cut to the address; another path is refused (owner 2026-10-19: the path saved in it made Microsoft
+    return to /m365/consent/m365/consent — the general M365 page opened and the connection silently never finished)."""
+    from urllib.parse import urlsplit
+    base = str(value or "").strip().rstrip("/")
+    if not base:
+        return ""
+    u = urlsplit(base)
+    if u.scheme != "https" or not u.hostname or u.query or u.fragment:
+        raise ValueError("כתובת הפורטל לחזרה מ-Microsoft חייבת להיות https://שם-הפורטל[:פורט], בלי נתיב")
+    path = u.path.rstrip("/")
+    if path == CONSENT_PATH:
+        path = ""
+    if path:
+        raise ValueError("רק כתובת הפורטל, בלי נתיב (למשל https://portal.cloudapps.co.il:4444) — הפורטל מוסיף /m365/consent בעצמו")
+    return f"https://{u.netloc}"
+
+
+def _with_consent(base: str) -> str:
+    base = (base or "").rstrip("/")
+    if base.endswith(CONSENT_PATH):                 # a full Redirect URI saved before the check above
+        base = base[: -len(CONSENT_PATH)].rstrip("/")
+    return base + CONSENT_PATH
+
+
 async def redirect_uri(db: AsyncSession, row: M365Settings, request=None) -> str:
     """The address Microsoft returns the BROWSER to after the admin consent (every one must be registered in the app):
     the tunnel's for an admin who works through Cloudflare, the direct one otherwise — with hybrid remote access the
     direct address is closed to him (owner 2026-10-18; services/portal_address.browser_base, like Duo)."""
     from app.services.portal_address import browser_base
-    return (await browser_base(db, request, options(row).get("redirect_base") or "")) + CONSENT_PATH
+    return _with_consent(await browser_base(db, request, options(row).get("redirect_base") or ""))
 
 
 async def redirect_uris(db: AsyncSession, row: M365Settings, request=None) -> list[str]:
     """Every Redirect URI to register in the portal's app: the direct address (or «redirect_base») and the tunnel's."""
     from app.services.portal_address import both_bases
     bases = [(options(row).get("redirect_base") or "").strip().rstrip("/")] + await both_bases(db, request)
-    return list(dict.fromkeys(b + CONSENT_PATH for b in bases if b))
+    return list(dict.fromkeys(_with_consent(b) for b in bases if b))
 
 
 def consent_url(client_id: str, redirect: str, state: str) -> str:
