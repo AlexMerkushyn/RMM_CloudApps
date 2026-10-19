@@ -1063,3 +1063,70 @@ def test_one_click_write_finds_a_stale_contact_key(ctx, monkeypatch):
     fake.contacts["P1"] = []
     r = client.post(f"/api/companies/{cid}/employees/{renamed}/service-main", headers=h["emp"], json={"value": True})
     assert r.status_code == 409 and "לא נמצא ב-Priority" in r.json()["detail"]
+
+
+def test_excel_employees_push_says_what_really_happened(ctx, monkeypatch):
+    """Owner 2026-10-19: Excel employees → «סנכרון כל השינויים ל-Priority» said «15 updated» while nothing reached Priority
+    and the button stayed lit. A pushed employee is created / linked, or the answer says why not; with creating new
+    contacts off, people without a contact are not counted as waiting at all."""
+    import uuid as _uuid
+    client, cid, h = ctx
+    fake = FakePriority()
+    fake.contacts["P1"] = [{"NAME": "קיים אקסל", "FIRM": "F1", "PHONE": 61, "EMAIL": "exists@x.co.il", "INACTIVE": None}]
+    base = f"/api/companies/{cid}/employees"
+
+    async def add(*names):
+        async with AsyncSessionLocal() as db:
+            out = []
+            for name, email in names:
+                e = Employee(company_id=_uuid.UUID(cid), full_name=name, email=email, extra_data={}, source="excel")
+                db.add(e)
+                await db.flush()
+                out.append(str(e.id))
+            await db.commit()
+            return out
+
+    async def options(kw=None):
+        async with AsyncSessionLocal() as db:
+            row = (await db.execute(select(PrioritySyncSettings).order_by(PrioritySyncSettings.id).limit(1))).scalars().first()
+            row.options = normalize({"enabled": True, **(kw or {})})
+            await db.commit()
+
+    async def factory(_db):
+        return fake
+    import app.services.priority_sync.port as pm
+    monkeypatch.setattr(pm, "port_for", factory)
+    ids = client.portal.call(add, ("חדש אקסל", "new-xl@x.co.il"), ("קיים אקסל", "exists@x.co.il"))
+    try:
+        client.portal.call(options)
+        changes = lambda: {x["id"]: x["priority_changes"] for x in client.get(f"{base}/?scope=all", headers=h["emp"]).json()}  # noqa: E731
+        assert all(changes()[i] == ["new"] for i in ids)
+        r = client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": ids})
+        assert r.status_code == 200, r.text
+        assert r.json()["counts"]["create"] == 1 and not r.json()["counts"]["skipped"], r.json()
+        assert len(fake.contacts["P1"]) == 2                                     # the existing one was linked, not doubled
+        assert all(changes()[i] == [] for i in ids)                              # nothing waits any more: the button goes off
+
+        # creating new contacts is off: the person without a contact is not «waiting», and a push says why
+        client.portal.call(options, {"create_in_priority": False})
+        [off] = client.portal.call(add, ("בלי יצירה", "off@x.co.il"))
+        assert changes()[off] == []
+        assert client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": [off]}).status_code == 422
+
+        async def push_anyway():
+            async with AsyncSessionLocal() as db:
+                company = await db.get(Company, _uuid.UUID(cid))
+                rec = await engine.run(db, company, fake, normalize({"enabled": True, "create_in_priority": False}), "manual", PREFIX,
+                                       approve={off}, only=[off])
+                return rec.counts, rec.rows
+        counts, rows = client.portal.call(push_anyway)
+        me = next(x for x in rows if x["employee_id"] == off)
+        assert me["action"] == "skipped" and counts["skipped"] == 1 and "כבויה" in me["warnings"][0]
+        assert len(fake.contacts["P1"]) == 2
+    finally:
+        async def rm():
+            async with AsyncSessionLocal() as db:
+                await db.execute(delete(Employee).where(Employee.company_id == _uuid.UUID(cid), Employee.source == "excel"))
+                await db.commit()
+        client.portal.call(rm)
+        client.portal.call(options)

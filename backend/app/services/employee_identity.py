@@ -67,14 +67,24 @@ def priority_changes(e: Employee) -> list[str]:
         out.append("fields")
     if approved(e):
         out.append("approved")
-    if new_for_priority(e):
-        out.append("new")
+    if new_for_priority(e) and getattr(e, "_create_new", True):
+        out.append("new")         # only while the sync settings let «סנכרון ... ל-Priority» create a contact
     if e.site_password_dirty and e.site_password_enc and (e.priority_linked or "new" in out or "approved" in out):
         out.append("password")
     snap = (e.priority_fields or {}).get("_sync") or {}
     if e.priority_linked and "INACTIVE" in snap and ("Y" if e.terminated_date else "") != (snap.get("INACTIVE") or ""):
         out.append("status")
     return out
+
+
+async def mark_create_new(db, rows) -> None:
+    """Tell priority_changes whether «new» counts: only while the sync settings let the button create a contact
+    (create_in_priority and a direction to Priority) — else the button could never send them and stayed lit (2026-10-19)."""
+    from app.services.priority_sync.settings import load
+    _row, opts = await load(db)
+    ok = bool(opts["create_in_priority"]) and opts["direction"] in ("both", "to_priority")
+    for e in rows:
+        e._create_new = ok
 
 
 def is_core(e: Employee, uses_priority: bool) -> bool:

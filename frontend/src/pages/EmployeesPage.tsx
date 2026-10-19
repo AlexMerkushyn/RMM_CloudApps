@@ -264,9 +264,15 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const pushProposals = async (ids: string[]) => {
         try {
             const r = await api.pushEmployeeProposals(company!.id, ids);
+            // what really happened, not how many were asked (owner 2026-10-19: «15 synced» while nothing reached Priority)
+            const c = r.counts as Record<string, number>;
             const bad = r.rows.filter(x => x.status === 'error');
-            enqueueSnackbar(bad.length ? `${ids.length - bad.length} עודכנו, ${bad.length} נכשלו: ${bad[0].message}` : `עודכן ב-Priority (${r.counts.update || ids.length})`,
-                { variant: bad.length ? 'warning' : 'success' });
+            const skipped = r.rows.filter(x => x.status === 'skipped');
+            const done = (c.create || 0) + (c.update || 0) + (c.deactivate || 0);
+            const parts = [c.create ? `${c.create} נוצרו` : '', c.update ? `${c.update} עודכנו` : '', c.deactivate ? `${c.deactivate} סומנו לא פעילים` : '',
+                bad.length ? `${bad.length} נכשלו: ${bad[0].message}` : '', skipped.length ? `${skipped.length} לא נשלחו: ${skipped[0].message || 'אין מה לשלוח'}` : ''].filter(Boolean);
+            enqueueSnackbar(parts.length ? `Priority: ${parts.join(' · ')}` : 'לא נשלח דבר ל-Priority',
+                { variant: bad.length || skipped.length || !done ? 'warning' : 'success', autoHideDuration: bad.length || skipped.length ? 12000 : 6000 });
             load();
         } catch (err) { enqueueSnackbar(apiErrorText(err, 'הסנכרון ל-Priority נכשל'), { variant: 'error' }); }
     };

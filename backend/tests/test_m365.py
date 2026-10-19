@@ -416,7 +416,7 @@ def test_priority_plan_push_and_auto_deactivate(ctx, monkeypatch):
     fake.calls.clear()
     r = client.post(f"/api/companies/{c1}/employees/proposals/push", headers=h["admin"], json={"ids": [upd["employee_id"], create_id]})
     assert r.status_code == 200, r.text
-    assert r.json()["counts"] == {"create": 1, "update": 1, "deactivate": 0, "error": 0}, r.json()
+    assert r.json()["counts"] == {"create": 1, "update": 1, "deactivate": 0, "error": 0, "skipped": 0, "none": 0}, r.json()
     after = {r["employee_id"]: r for r in client.get(f"/api/m365/priority/{c1}/plan", headers=h["admin"]).json()["rows"]}
     assert after[create_id]["action"] == "in_employees" and after[create_id]["approved"]   # still listed on the tab, marked
     kinds = [c[0] for c in fake.calls]

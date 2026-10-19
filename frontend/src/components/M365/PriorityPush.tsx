@@ -221,13 +221,13 @@ const RunRow: React.FC<{ r: M365PushRun }> = ({ r }) => {
             <TableRow hover sx={{ cursor: 'pointer' }} onClick={() => setOpen(!open)}>
                 <TableCell>{dt(r.at)}</TableCell>
                 <TableCell>{r.trigger === 'auto-deactivate' ? 'אוטומטי (לא פעילים)' : `אושר ע"י ${r.user_name}`}</TableCell>
-                <TableCell>{r.counts.create || 0} חדשים · {r.counts.update || 0} עודכנו · {r.counts.deactivate || 0} לא פעילים</TableCell>
+                <TableCell>{r.counts.create || 0} חדשים · {r.counts.update || 0} עודכנו · {r.counts.deactivate || 0} לא פעילים{r.counts.skipped ? ` · ${r.counts.skipped} לא נשלחו` : ''}</TableCell>
                 <TableCell>{errors.length ? <Chip size="small" color="error" label={`${errors.length} שגיאות`} /> : <Chip size="small" color="success" variant="outlined" label="הצליח" />}</TableCell>
                 <TableCell><MoreIcon fontSize="small" sx={{ transform: open ? 'rotate(180deg)' : 'none' }} /></TableCell>
             </TableRow>
             {open && r.rows.map((x, i) => (
                 <TableRow key={i}><TableCell /><TableCell>{x.name}</TableCell><TableCell>{ACTION[x.action]?.label || x.action}</TableCell>
-                    <TableCell colSpan={2}><Tooltip title={x.message}><span>{x.status === 'ok' ? 'בוצע' : x.status === 'partial' ? 'חלקי' : 'שגיאה'}{x.message ? ` — ${x.message}` : ''}</span></Tooltip></TableCell></TableRow>
+                    <TableCell colSpan={2}><Tooltip title={x.message}><span>{x.status === 'ok' ? 'בוצע' : x.status === 'partial' ? 'חלקי' : x.status === 'skipped' ? 'לא נשלח' : 'שגיאה'}{x.message ? ` — ${x.message}` : ''}</span></Tooltip></TableCell></TableRow>
             ))}
         </>
     );

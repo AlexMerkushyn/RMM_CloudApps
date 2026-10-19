@@ -309,6 +309,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                     if not fields.get("NAME"):
                         row["action"] = "skipped"
                         row["warnings"].append("אין שם — לא נוצר איש קשר")
+                        counts["skipped"] = counts.get("skipped", 0) + 1
                     else:
                         row["action"] = "create_priority"
                         row["push"] = {k: ["", v] for k, v in fields.items()}
@@ -334,6 +335,15 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
                                 counts["errors"] += 1
                         else:
                             counts["created_priority"] += 1
+                elif str(e.id) in approve:
+                    # a person asked to send it and nothing could be done — say why (owner 2026-10-19: «15 synced»
+                    # was shown while nothing reached Priority and the button stayed lit)
+                    row["action"] = "skipped"
+                    row["warnings"].append(
+                        "לא פעיל — לא נוצר איש קשר" if e.terminated_date is not None
+                        else "ההגדרות מאפשרות רק סנכרון מ-Priority (כיוון)" if opts["direction"] not in ("both", "to_priority")
+                        else "יצירת אנשי קשר חדשים ב-Priority כבויה בהגדרות הסנכרון («עובד בלי איש קשר → איש קשר חדש»)")
+                    counts["skipped"] = counts.get("skipped", 0) + 1
                 else:
                     row["action"] = "none"
                 rows.append(row)

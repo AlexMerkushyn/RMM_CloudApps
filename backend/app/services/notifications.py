@@ -60,6 +60,8 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
         from app.services.employee_identity import priority_changes
         per: dict = {}
         rows = (await db.execute(select(Employee).where(Employee.priority_fields.has_key("_auto"), Employee.delete_due_at.is_(None)))).scalars().all()
+        from app.services.employee_identity import mark_create_new
+        await mark_create_new(db, rows)
         for e in rows:
             auto = (e.priority_fields or {}).get("_auto") or {}
             if not priority_changes(e):

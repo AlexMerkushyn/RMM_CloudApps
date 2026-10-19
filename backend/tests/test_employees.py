@@ -334,3 +334,33 @@ def test_view_templates_for_all_companies(ctx):
     finally:
         assert client.delete(f"/api/employee-view-templates/{tid}", headers=h["c"]).status_code == 200
     assert not any(t["id"] == tid for t in client.get("/api/employee-view-templates", headers=h["r"]).json())
+
+
+def test_import_vip_column_is_only_the_mark(ctx):
+    """Owner 2026-10-19: the field linked to Priority «קוד תפקיד» (POSITIONCODE) is only the VIP mark — any text in the file
+    becomes «VIP», an empty cell stays empty."""
+    import uuid as _uuid
+    client, c, h = ctx
+    base = f"/api/companies/{c}/employees"
+
+    async def link():
+        async with AsyncSessionLocal() as db:
+            company = await db.get(Company, _uuid.UUID(c))
+            s = ef.normalize_settings(company.employee_settings)
+            s["fields"].append({"key": "cf_vip00001", "label": "קוד תפקיד", "type": "text", "builtin": False, "visible": True,
+                                "in_table": True, "required": False, "options": [], "priority": "POSITIONCODE"})
+            company.employee_settings = s
+            await db.commit()
+    client.portal.call(link)
+    data = _xlsx([["שם פרטי", "שם משפחה", "תעודת זהות", "קוד תפקיד"], ["ויפ", "אחד", "901", "כן"], ["ויפ", "שניים", "902", "vip"],
+                  ["ויפ", "שלוש", "903", ""]])
+    p = client.post(f"{base}/import/preview", headers=h["r"], files={"file": ("v.xlsx", data, "application/octet-stream")}).json()
+    mapping = [{"index": col["index"], "target": col["target"]} for col in p["columns"]]
+    assert {m["target"] for m in mapping} >= {"cf_vip00001"}, p["columns"]
+    r = client.post(f"{base}/import", headers=h["w"], files={"file": ("v.xlsx", data, "application/octet-stream")},
+                    data={"options": json.dumps({"mapping": mapping, "mode": "update", "dry_run": False})})
+    assert r.status_code == 200, r.text
+    emps = {next(w for w in ("אחד", "שניים", "שלוש") if w in e["full_name"]): e
+            for e in client.get(f"{base}/?scope=all", headers=h["r"]).json() if any(w in e["full_name"] for w in ("אחד", "שניים", "שלוש"))}
+    assert emps["אחד"]["extra_data"]["cf_vip00001"] == "VIP" and emps["שניים"]["extra_data"]["cf_vip00001"] == "VIP"
+    assert "cf_vip00001" not in emps["שלוש"]["extra_data"]

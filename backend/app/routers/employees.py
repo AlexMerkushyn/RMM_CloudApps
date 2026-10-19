@@ -28,6 +28,7 @@ from app.models.user import User
 from app.schemas.employee import EmployeeBulkDelete, EmployeeCreate, EmployeeRead, EmployeeUpdate
 from app.services import employee_fields as ef
 from app.services import employee_import as ei
+from app.services.priority_sync.columns import VIP_COLUMN, VIP_VALUE
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/companies/{company_id}/employees", tags=["employees"])
@@ -99,6 +100,7 @@ async def get_employees(company_id: UUID, scope: str = "core", db: AsyncSession 
     from app.services import employee_identity as ident
     company = await _company(db, company_id)
     rows = (await db.execute(select(Employee).where(Employee.company_id == company_id).order_by(Employee.full_name))).scalars().all()
+    await ident.mark_create_new(db, rows)
     if scope == "all":
         return rows
     up = await ident.uses_priority(db, company)
@@ -119,6 +121,7 @@ async def waiting_counts(company_id: UUID, db: AsyncSession = Depends(get_db), _
     rows = (await db.execute(select(Employee).where(Employee.company_id == company_id, Employee.delete_due_at.is_(None)))).scalars().all()
     last = (await db.execute(select(func.max(M365PushRun.started_at)).where(M365PushRun.company_id == company_id))).scalar()
     out = {"m365": 0, "ad": 0, "uses_priority": up, "changes": 0}
+    await ident.mark_create_new(db, rows)
     for e in rows:
         if not ident.is_core(e, up):
             at = (e.m365_pending or {}).get("at")
@@ -158,6 +161,7 @@ async def push_proposals(company_id: UUID, body: ProposalsIn, request: Request, 
     from app.services import employee_identity as ident
     # the changes of Priority contacts + the people approved on the M365 / AD tab + typed / Excel ones without a contact
     # (created / linked in Priority now)
+    await ident.mark_create_new(db, rows)
     ids = {str(e.id) for e in rows if str(e.id) in want and ident.priority_changes(e)}
     if not ids:
         raise HTTPException(status_code=422, detail="אין שינויים שממתינים לעדכון בעובדים שנבחרו")
@@ -493,6 +497,8 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
                         problems.append(f"«{ef.plain_text(raw)}» אינו תאריך פיטורין")
                 continue
             f = fields[key]
+            if f.get("priority") == VIP_COLUMN and f["type"] in ("text", "select") and ef.plain_text(raw):
+                raw = VIP_VALUE         # «קוד תפקיד» is only the VIP mark (owner 2026-10-19): any text in the file → VIP
             value, problem = ef.coerce(f, raw, add_option=add_option)
             if problem:
                 problems.append(f"{f['label']}: {problem}")

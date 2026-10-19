@@ -37,6 +37,8 @@ def _action(row: dict) -> str:
         return "create"
     if a == "error":
         return "error"
+    if a == "skipped":
+        return "skipped"
     push = row.get("push") or {}
     if push.get(STATUS) and str(push[STATUS][1]) == "Y" and len(push) == 1:
         return "deactivate"
@@ -155,12 +157,12 @@ async def execute(db: AsyncSession, company: Company, port, opts: dict, ids: set
                            approve=ids if approve else None)
     if rec.status == "error":
         raise SyncError(rec.error or "Priority")
-    results, counts = [], {"create": 0, "update": 0, "deactivate": 0, "error": 0}
+    results, counts = [], {"create": 0, "update": 0, "deactivate": 0, "error": 0, "skipped": 0, "none": 0}
     for r in rec.rows or []:
         if not r.get("employee_id"):
             continue
         a = _action(r)
-        status = "error" if a == "error" else "ok"
+        status = "error" if a == "error" else "skipped" if a in ("skipped", "none") else "ok"
         if a in counts:
             counts[a] += 1
         results.append({"employee_id": r["employee_id"], "name": r["name"], "action": a, "status": status, "message": r.get("error") or "; ".join(r.get("warnings") or [])})
