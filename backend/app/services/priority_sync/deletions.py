@@ -6,7 +6,8 @@ Deleting employees whose contact is in Priority (owner's rules 2026-10-08, all o
 - The users of the Creator group(s) (and extra recipients) get an e-mail: who will be deleted, who deleted them, when, and a
   link to cancel. Cancelling (priority_sync.cancel, Creator always) brings the employee back.
 - When the time comes (Celery `priority_sync_tick`): the contact is deleted in Priority (mode «delete»; refused, e.g. linked
-  documents → INACTIVE='Y' with fallback_inactive) or set inactive (mode «inactive»), then the employee is deleted.
+  documents → INACTIVE='Y' with fallback_inactive) or set inactive (mode «inactive»), then the employee is hidden
+  («מוסתרים», 2026-10-19 — kept so no sync brings the person back).
   With notify_done the same recipients get a short report.
 Which employees wait: `scope` linked (they have a contact) or all employees of a synced company; the rest go at once.
 """
@@ -113,7 +114,12 @@ async def process_due(db: AsyncSession, port_factory, opts: dict) -> list[Priori
         if d.employee_id:
             e = await db.get(Employee, d.employee_id)
             if e is not None:
-                await db.delete(e)
+                # hidden for good, not removed (owner 2026-10-19): no sync brings the person back; «מוסתרים» shows it
+                from app.services.employee_links import hide
+                await hide(db, e, d.requested_by or "מערכת")
+                if result in ("נמחק ב-Priority", "כבר לא קיים ב-Priority", "אין איש קשר ב-Priority"):
+                    e.priority_key = None                  # the contact is gone: a restored employee is «new» again
+                    e.priority_fields = {k: v for k, v in (e.priority_fields or {}).items() if k != "_sync"}
         d.status, d.done_at, d.result = "done", now, result
         done.append(d)
     await db.commit()

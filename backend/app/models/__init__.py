@@ -4,7 +4,7 @@ from .smtp import SmtpConfig
 from .form_schema import FormSchema
 from .ticket import Ticket
 from .user import User
-from .employee import Employee
+from .employee import Employee, EmployeeLinkSuggestion
 from .knowledge_article import KnowledgeArticle
 from .knowledge_folder import KnowledgeFolder
 from .article_version import ArticleVersion

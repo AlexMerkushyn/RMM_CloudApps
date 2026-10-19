@@ -37,7 +37,7 @@ def _action(row: dict) -> str:
         return "create"
     if a == "error":
         return "error"
-    if a == "skipped":
+    if a in ("skipped", "suggested", "missing"):
         return "skipped"
     push = row.get("push") or {}
     if push.get(STATUS) and str(push[STATUS][1]) == "Y" and len(push) == 1:
@@ -108,7 +108,29 @@ async def approve_local(db: AsyncSession, company: Company, ids: set) -> dict:
     return {"counts": {"add_local": n}, "rows": []}
 
 
-async def plan(db: AsyncSession, company: Company, port, opts: dict, demo: bool = False, source: Optional[str] = None) -> dict:
+CACHE_MINUTES = 30
+
+
+async def cached_contacts(db: AsyncSession, company: Company, fresh: bool = False) -> Optional[list]:
+    """Our copy of the company's contacts (priority_sync_companies.contacts, written by every read) while it is recent —
+    the approval tabs read it instead of Priority (paid per call); `fresh` (the «רענון מ-Priority» button) forces a read."""
+    from datetime import datetime, timedelta, timezone
+    from app.models.priority_sync import PrioritySyncCompany
+    if fresh:
+        return None
+    st = await db.get(PrioritySyncCompany, company.id)
+    if st is None or st.contacts is None or not st.contacts_at:
+        return None
+    if datetime.now(timezone.utc) - st.contacts_at > timedelta(minutes=CACHE_MINUTES):
+        return None
+    cust = ph.custname_of(company.portfolio_data)
+    if any((c.get("_custname") or cust) != cust for c in st.contacts):
+        return None
+    return [dict(c) for c in st.contacts]
+
+
+async def plan(db: AsyncSession, company: Company, port, opts: dict, demo: bool = False, source: Optional[str] = None,
+               fresh: bool = False) -> dict:
     """What approving would write to Priority. `source` = only what M365 («m365») or AD («ad») brought — each tab
     shows its own people. Imported rows that are not Priority contacts and wait for nothing (from before the approval
     gate) are offered too, so nobody falls between «עובדים» and the tab."""
@@ -128,7 +150,9 @@ async def plan(db: AsyncSession, company: Company, port, opts: dict, demo: bool 
     by_id = {str(e.id): e for e in employees}
     rows = []
     if ids:
-        rec = await engine.run(db, company, port, opts, "m365_check", "מערכת", dry_run=True, only=ids, approve=ids)
+        contacts = await cached_contacts(db, company, fresh)
+        rec = await engine.run(db, company, port, opts, "m365_check", "מערכת", dry_run=True, only=ids, approve=ids, mode="push",
+                               contacts=contacts, cached=contacts is not None)
         if rec.status == "error":
             raise SyncError(rec.error or "Priority")
         for r in rec.rows or []:
@@ -154,7 +178,7 @@ async def execute(db: AsyncSession, company: Company, port, opts: dict, ids: set
     """The chosen employees approved: their M365 changes are written to Priority now (one run for them alone).
     approve=False: the run for them writes only what does not wait for an approval (the nightly deactivation)."""
     rec = await engine.run(db, company, port, opts, "m365_approved" if approve else "m365_auto", user_name, only=ids,
-                           approve=ids if approve else None)
+                           approve=ids, mode="push", kinds=None if approve else {"status"})
     if rec.status == "error":
         raise SyncError(rec.error or "Priority")
     results, counts = [], {"create": 0, "update": 0, "deactivate": 0, "error": 0, "skipped": 0, "none": 0}
@@ -173,14 +197,17 @@ async def execute(db: AsyncSession, company: Company, port, opts: dict, ids: set
     return run
 
 
-async def auto_deactivate(db: AsyncSession, company: Company, port, opts: dict) -> Optional[M365PushRun]:
-    """M365 employees who left and are linked to a contact: INACTIVE='Y' without an approval (the tenant option)."""
+async def auto_deactivate(db: AsyncSession, company: Company, port, opts: dict, source: str = "m365") -> Optional[M365PushRun]:
+    """Employees Microsoft 365 / AD (`source`) says left, linked to a contact: INACTIVE='Y' without an approval (the
+    tenant's / the AD source's «auto_deactivate»; AD since 2026-10-19 — like M365). Only the status goes."""
     if not ph.custname_of(company.portfolio_data):
         return None
-    leavers = (await db.execute(select(Employee).where(Employee.company_id == company.id, Employee.source == "m365",
+    leavers = (await db.execute(select(Employee).where(Employee.company_id == company.id, Employee.source == source,
+                                                       Employee.hidden_at.is_(None),
                                                        Employee.terminated_date.isnot(None), Employee.priority_key.isnot(None),
                                                        Employee.delete_due_at.is_(None)))).scalars().all()
     ids = {str(e.id) for e in leavers if (((e.priority_fields or {}).get(engine.SNAP) or {}).get(STATUS) or "") != "Y"}
     if not ids:
         return None
-    return await execute(db, company, port, opts, ids, "מערכת", trigger="auto-deactivate", approve=False)
+    return await execute(db, company, port, opts, ids, "מערכת", trigger=f"auto-deactivate-{source}" if source != "m365" else "auto-deactivate",
+                         approve=False)

@@ -126,114 +126,28 @@ def is_person(u: AdUser, opts: dict) -> bool:
 
 
 async def apply_employees(db: AsyncSession, company: Company, opts: dict) -> dict:
-    from app.models.m365 import M365Tenant
-    from app.services.priority_sync.settings import load as load_priority
+    """The AD users → «עובדים» through the one function of both sources (services/employee_sources.py)."""
+    from app.models.m365 import M365Tenant, M365User
+    from app.services import employee_sources as srcs
     primary = opts["primary"]
-    if primary == "auto":
-        has_m365 = (await db.execute(select(M365Tenant.id).where(M365Tenant.company_id == company.id).limit(1))).first() is not None
-        primary = "m365" if has_m365 else "ad"
-    settings = ef.normalize_settings(company.employee_settings)
-    _row, popts = await load_priority(db)
-    settings, extra_keys, schema_changed = m365e._ensure_fields(settings, {c: v["label"] for c, v in popts["fields"].items()})
-    meaning = {m: ef.meaning_field(settings, m) for m in ("email", "mobile_phone", "work_phone")}
-    from app.services import employee_proposals as prop
-    pctx = prop.context(settings, popts)       # a Priority-linked employee: changes become proposals (Priority = main list)
-    users = (await db.execute(select(AdUser).where(AdUser.company_id == company.id))).scalars().all()
-    employees = (await db.execute(select(Employee).where(Employee.company_id == company.id))).scalars().all()
-    # one person = one row (services/employee_identity.py): the AD id, then the M365 row of the same person (M365 keeps
-    # the objectGUID of a user synced from AD), then e-mail / UPN / name of a row AD does not know yet
-    from app.models.m365 import M365User
-    by_ext = {e.ad_guid: e for e in employees if e.ad_guid}
-    by_ext.update({e.external_id.lower(): e for e in employees if e.source == "ad" and e.external_id and e.external_id.lower() not in by_ext})
-    by_m365 = {e.m365_id: e for e in employees if e.m365_id}
     tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company.id))).scalars().first()
+    if primary == "auto":
+        primary = "m365" if tenant is not None else "ad"
     guid_to_m365 = {}
     if tenant:
-        guid_to_m365 = {g: oid for oid, g in (await db.execute(select(M365User.object_id, M365User.on_prem_guid).where(
+        guid_to_m365 = {(g or "").lower(): oid for oid, g in (await db.execute(select(M365User.object_id, M365User.on_prem_guid).where(
             M365User.tenant_ref == tenant.id, M365User.on_prem_guid.isnot(None)))).all()}
-    by_email, by_user, by_name = {}, {}, {}
-    for e in employees:
-        if e.email:
-            by_email.setdefault(e.email.strip().lower(), e)
-        if e.username:
-            by_user.setdefault(e.username.strip().lower(), e)
-        if not e.external_id:
-            by_name.setdefault((e.full_name or "").strip(), e)
-    now = datetime.now(timezone.utc)
-    from app.services import employee_identity as ident
-    uses_priority = await ident.uses_priority(db, company)
-    counts = {"created": 0, "updated": 0, "terminated": 0, "restored": 0, "unchanged": 0, "skipped": 0, "secondary": 0,
-              "fields_added": int(schema_changed), "primary": primary}
+    users = (await db.execute(select(AdUser).where(AdUser.company_id == company.id))).scalars().all()
+    people, skipped = [], 0
     for u in users:
-        person = is_person(u, opts)
-        wanted = person and u.enabled and u.deleted_at is None
-        v = values_of(u)
-        guid = (u.object_guid or "").lower()
-        emp = by_ext.get(guid) or by_m365.get(guid_to_m365.get(guid, ""))
-        if emp is None and person:
-            emp = (by_email.get(v["email"]) if v["email"] else None) or (by_user.get((u.upn or "").lower()) if u.upn else None) \
-                or (by_email.get((u.upn or "").lower()) if u.upn else None) or by_name.get(v["full_name"])
-            if emp is not None and emp.ad_guid and emp.ad_guid != guid:
-                emp = None
-        if not person:                               # service accounts, excluded names: never employees
-            counts["skipped"] += 1
+        if not is_person(u, opts):                   # service accounts, excluded names: never employees
+            skipped += 1
             continue
-        # Microsoft 365 owns its people; a person already in Priority under another source (typed, Excel, from Priority) keeps
-        # its values too — AD only fills empty fields (owner 2026-10-13)
-        secondary = emp is not None and ((emp.source == "m365" and primary == "m365") or (emp.priority_linked and emp.source not in ("m365", "ad")))
-        if emp is None:
-            if not wanted or (primary == "m365" and not opts["create_when_secondary"]):
-                continue
-            emp = Employee(company_id=company.id, full_name=v["full_name"] or "—", extra_data={})
-            db.add(emp)
-            counts["created"] += 1
-            created = True
-        else:
-            created = False
-        before = (emp.full_name, emp.email, emp.mobile_phone, emp.work_phone, emp.position, emp.username, dict(emp.extra_data or {}),
-                  emp.terminated_date)
-        linked_before = {} if created else m365e._linked(emp, settings)
-        shown = {} if created else prop.before(emp, pctx)
-        was_core = not created and ident.is_core(emp, uses_priority)       # already on «עובדים»
-        extra = dict(emp.extra_data or {})
-        for k in ("full_name", "email", "mobile_phone", "work_phone", "position", "username"):
-            if v[k] and (not secondary or not getattr(emp, k)):
-                setattr(emp, k, v[k])
-        for m, key in meaning.items():
-            if key and key not in ef.BUILTIN_KEYS and v.get(m) and (not secondary or not extra.get(key)):
-                extra[key] = v[m]
-        for label, key in extra_keys.items():
-            if v.get(label) and (not secondary or not extra.get(key)):
-                extra[key] = v[label]
-        emp.extra_data = extra
-        diverted = prop.divert(emp, pctx, shown, "ad") if not created else []
-        emp.ad_guid = guid
-        if secondary:
-            counts["secondary"] += 1                 # Microsoft 365 owns it: AD only filled empty fields
-        else:
-            emp.source, emp.external_id, emp.synced_at = "ad", u.object_guid, now
-            if wanted and emp.terminated_date is not None:
-                emp.terminated_date = None
-                counts["restored"] += 1
-            elif not wanted and person and emp.terminated_date is None:
-                emp.terminated_date = u.deleted_at or now
-                counts["terminated"] += 1
-        after = (emp.full_name, emp.email, emp.mobile_phone, emp.work_phone, emp.position, emp.username, dict(emp.extra_data or {}),
-                 emp.terminated_date)
-        if created:
-            m365e._pend(emp, new=True)
-        else:
-            changed_cols = [c for c, val in m365e._linked(emp, settings).items() if linked_before.get(c, "") != val]
-            status_changed = before[7] != emp.terminated_date
-            if m365e.settle(emp, was_core, "ad", changed_cols, status_changed, bool(opts["auto_deactivate"]), diverted):
-                counts["waiting_priority"] = counts.get("waiting_priority", 0) + 1
-            counts["unchanged" if after == before else "updated"] += 1
-    if schema_changed:
-        company.employee_settings = settings
-    await db.flush()
-    from app.services.employee_identity import merge_duplicates
-    counts.update(await merge_duplicates(db, company))      # pairs from before 2026-10-13
-    return counts
+        guid = (u.object_guid or "").lower()
+        people.append(srcs.Person(guid, values_of(u), wanted=bool(u.enabled) and u.deleted_at is None, link=guid_to_m365.get(guid),
+                                  create=not (primary == "m365" and not opts["create_when_secondary"]), gone_at=u.deleted_at))
+    counts = await srcs.apply(db, company, "ad", people, primary, bool(opts["auto_deactivate"]))
+    return {**counts, "skipped": skipped, "primary": primary}
 
 
 async def handle(db: AsyncSession, src: AdSyncSource, payload: dict, ip: Optional[str]) -> dict:
@@ -270,6 +184,12 @@ async def handle(db: AsyncSession, src: AdSyncSource, payload: dict, ip: Optiona
         except Exception:                        # the page is a bonus — never fail the push for it
             log.exception("ad home autofill failed")
     await db.commit()
+    if opts["auto_deactivate"] and payload.get("full") is not False:
+        try:                                      # a disabled / removed AD user → «לא פעיל» in Priority (like M365), in Celery
+            from app.tasks.priority_sync_tasks import priority_auto_deactivate
+            priority_auto_deactivate.delay(str(company.id), "ad")
+        except Exception:
+            log.warning("ad auto-deactivate of %s not queued", company.id, exc_info=True)
     return {"ok": True, "users": stored["users"], "removed": stored["removed"], "invalid": stored["invalid"],
             "employees": {k: emp[k] for k in ("created", "updated", "terminated", "restored")},
             "want_environment": want_env}

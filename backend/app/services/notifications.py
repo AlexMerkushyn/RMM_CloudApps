@@ -59,9 +59,12 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
         from app.models.employee import Employee
         from app.services.employee_identity import priority_changes
         per: dict = {}
-        rows = (await db.execute(select(Employee).where(Employee.priority_fields.has_key("_auto"), Employee.delete_due_at.is_(None)))).scalars().all()
-        from app.services.employee_identity import mark_create_new
-        await mark_create_new(db, rows)
+        rows = (await db.execute(select(Employee).where(Employee.priority_fields.has_key("_auto"), Employee.delete_due_at.is_(None),
+                                                        Employee.hidden_at.is_(None)))).scalars().all()
+        from app.services.employee_identity import annotate
+        companies = {c.id: c for c in (await db.execute(select(Company).where(Company.id.in_({e.company_id for e in rows})))).scalars()} if rows else {}
+        for cid, c in companies.items():
+            await annotate(db, c, [e for e in rows if e.company_id == cid])
         for e in rows:
             auto = (e.priority_fields or {}).get("_auto") or {}
             if not priority_changes(e):
@@ -78,6 +81,17 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                             "title": f"עובדים עודכנו מ-{src or 'Microsoft 365 / AD'}",
                             "text": f"{names.get(cid, '')} · {p['n']} עובדים ממתינים לשליחה ל-Priority".strip(" ·"),
                             "link": f"/portfolio/{cid}/employees", "at": p["at"] or None})
+        # «הצעות קישור» (owner 2026-10-19): rows that look like the same person wait for a person's decision
+        from sqlalchemy import func
+        from app.models.employee import EmployeeLinkSuggestion
+        sug = (await db.execute(select(EmployeeLinkSuggestion.company_id, func.count(), func.max(EmployeeLinkSuggestion.created_at))
+                                .where(EmployeeLinkSuggestion.status == "open").group_by(EmployeeLinkSuggestion.company_id))).all()
+        if sug:
+            names = {c.id: c.name for c in (await db.execute(select(Company).where(Company.id.in_([r[0] for r in sug])))).scalars()}
+            for cid, n, at in sug:
+                out.append({"key": f"empsug:{cid}:{n}", "kind": "employees", "severity": "warn", "title": "הצעות קישור לעובדים",
+                            "text": f"{names.get(cid, '')} · {n} עובדים / אנשי קשר שנראים כמו אותו אדם — ממתינים להחלטה".strip(" ·"),
+                            "link": f"/portfolio/{cid}/employees?suggestions=1", "at": at.isoformat() if at else None})
     if user_can(user, "system.modules", "read"):
         from app.routers.backup import get_or_create_settings
         from app.routers.system import ModuleSettings

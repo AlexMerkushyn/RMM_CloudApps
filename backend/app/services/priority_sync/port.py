@@ -39,7 +39,17 @@ def key_of(custname: str, contact: dict) -> dict:
     ones when they differ (addressing)."""
     raw = {"NAME": str(contact.get("NAME") or ""), "FIRM": str(contact.get("FIRM") or "")}
     trim = {k: v.strip() for k, v in raw.items()}
-    return {"custname": custname, **trim, **({"addr": raw} if raw != trim else {})}
+    pid = contact_id(contact)
+    return {"custname": custname, **trim, **({"addr": raw} if raw != trim else {}), **({"id": pid} if pid else {})}
+
+
+def contact_id(contact: dict) -> str:
+    """Priority's own number of a contact (PHONE — not a phone number): it stays when the contact is renamed."""
+    v = (contact or {}).get("PHONE")
+    try:
+        return str(int(float(v))) if v not in (None, "") else ""
+    except (TypeError, ValueError):
+        return ""
 
 
 def is_not_found(err) -> bool:

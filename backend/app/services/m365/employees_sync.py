@@ -162,118 +162,17 @@ def settle(emp: Employee, was_core: bool, src: str, fields, status: bool, auto_d
 
 
 async def sync_company(db: AsyncSession, tenant: M365Tenant, options: dict) -> dict:
+    """The tenant's users → «עובדים» through the one function of both sources (services/employee_sources.py)."""
+    from app.services import employee_identity as ident
+    from app.services import employee_sources as srcs
     company = await db.get(Company, tenant.company_id)
     if not company:
         return {}
-    settings = ef.normalize_settings(company.employee_settings)
-    from app.services.priority_sync.settings import load as load_priority
-    _row, popts = await load_priority(db)
-    settings, extra_keys, schema_changed = _ensure_fields(settings, {c: v["label"] for c, v in popts["fields"].items()})
-    meaning = {m: ef.meaning_field(settings, m) for m in ("email", "mobile_phone", "work_phone")}
-    from app.services import employee_proposals as prop
-    pctx = prop.context(settings, popts)       # a Priority-linked employee: changes become proposals (Priority = main list)
-
     users = (await db.execute(select(M365User).where(M365User.tenant_ref == tenant.id))).scalars().all()
-    employees = (await db.execute(select(Employee).where(Employee.company_id == company.id))).scalars().all()
-    # one person = one row (services/employee_identity.py): the M365 id, then the AD row of the same person (the
-    # objectGUID M365 keeps for a user synced from AD), then the e-mail of a row M365 does not know yet
-    from app.services.employee_identity import owner as id_owner
-    by_ext = {e.m365_id: e for e in employees if e.m365_id}
-    by_ext.update({e.external_id: e for e in employees if e.source == "m365" and e.external_id and e.external_id not in by_ext})
-    by_guid = {e.ad_guid: e for e in employees if e.ad_guid}
-    first = await id_owner(db, company)
-    from app.services import employee_identity as ident
-    uses_priority = await ident.uses_priority(db, company)
-
-    def email_of(e: Employee) -> str:
-        extra = e.extra_data or {}
-        return (e.email or extra.get(meaning["email"] or "") or "").strip().lower()
-
-    by_email = {}
-    for e in employees:
-        if email_of(e):
-            by_email.setdefault(email_of(e), e)
-    by_name = {}
-    for e in employees:
-        if not e.external_id:
-            by_name.setdefault((e.full_name or "").strip(), e)
-
-    now = datetime.now(timezone.utc)
-    counts = {"created": 0, "updated": 0, "terminated": 0, "restored": 0, "unchanged": 0, "fields_added": int(schema_changed)}
-    for u in users:
-        # an employee only while the user is enabled, in the tenant and still a person (license removed, turned into
-        # a shared mailbox, blocked or deleted = left the company)
-        wanted = u.deleted_at is None and bool(u.enabled) and importable(u, options)
-        v = values_of(u)
-        emp = by_ext.get(u.object_id) or (by_guid.get(u.on_prem_guid) if u.on_prem_guid else None)
-        if emp is None and wanted:
-            emp = by_email.get(v["email"]) if v["email"] else None
-            if emp is not None and emp.m365_id and emp.m365_id != u.object_id:
-                emp = None
-            if emp is None and v["full_name"]:
-                emp = by_name.get(v["full_name"])
-                if emp is not None and emp.external_id:
-                    emp = None
-        # the AD row of the same person while AD owns the people: M365 only fills empty fields (like AD does for M365)
-        # …and a person who is already in Priority (the main list) under another source: M365 only fills empty fields
-        secondary = emp is not None and ((emp.source == "ad" and first == "ad") or (emp.priority_linked and emp.source not in ("m365", "ad")))
-        if emp is None:
-            if not wanted:
-                continue
-            emp = Employee(company_id=company.id, full_name=v["full_name"] or "—", extra_data={})
-            db.add(emp)
-            counts["created"] += 1
-            created = True
-        else:
-            created = False
-        before = (emp.full_name, emp.email, emp.mobile_phone, emp.work_phone, emp.position, emp.username, dict(emp.extra_data or {}),
-                  emp.terminated_date)
-        linked_before = {} if created else _linked(emp, settings)
-        shown = {} if created else prop.before(emp, pctx)
-        was_core = not created and ident.is_core(emp, uses_priority)       # already on «עובדים»
-        for k in ("full_name", "email", "mobile_phone", "work_phone", "position", "username"):
-            if v[k] and (not secondary or not getattr(emp, k)):
-                setattr(emp, k, v[k])
-        extra = dict(emp.extra_data or {})
-        for m, key in meaning.items():           # the company keeps e.g. the e-mail in its own «מייל» field
-            if key and key not in ef.BUILTIN_KEYS and v.get(m) and (not secondary or not extra.get(key)):
-                extra[key] = v[m]
-        for label, key in extra_keys.items():
-            if v.get(label) and (not secondary or not extra.get(key)):
-                extra[key] = v[label]
-        emp.extra_data = extra
-        diverted = prop.divert(emp, pctx, shown, "m365") if not created else []
-        emp.m365_id = u.object_id
-        if secondary:
-            emp.synced_at = now
-        else:
-            emp.source, emp.external_id, emp.synced_at = "m365", u.object_id, now
-        if secondary:
-            pass                                 # AD owns: its leaving / returning counts, not M365's
-        elif wanted and emp.terminated_date is not None:
-            emp.terminated_date = None
-            counts["restored"] += 1
-        elif not wanted and emp.terminated_date is None:
-            emp.terminated_date = u.deleted_at or now
-            counts["terminated"] += 1
-        after = (emp.full_name, emp.email, emp.mobile_phone, emp.work_phone, emp.position, emp.username, dict(emp.extra_data or {}),
-                 emp.terminated_date)
-        # what goes on to Priority only after an approval (the status of a leaver goes alone with auto_deactivate)
-        if created:
-            _pend(emp, new=True)
-        else:
-            linked_after = _linked(emp, settings)
-            changed_cols = [c for c, v in linked_after.items() if linked_before.get(c, "") != v]
-            status_changed = before[7] != emp.terminated_date
-            if settle(emp, was_core, "m365", changed_cols, status_changed, bool(options.get("auto_deactivate")), diverted):
-                counts["waiting_priority"] = counts.get("waiting_priority", 0) + 1
-        if not created and after == before:
-            counts["unchanged"] += 1
-        elif not created:
-            counts["updated"] += 1
-    if schema_changed:
-        company.employee_settings = settings
-    await db.flush()
-    from app.services.employee_identity import merge_duplicates
-    counts.update(await merge_duplicates(db, company))      # pairs from before 2026-10-13
-    return counts
+    # an employee only while the user is enabled, in the tenant and still a person (license removed, turned into a shared
+    # mailbox, blocked or deleted = left the company)
+    people = [srcs.Person(u.object_id, values_of(u), wanted=u.deleted_at is None and bool(u.enabled) and importable(u, options),
+                          link=(u.on_prem_guid or "").lower() or None, gone_at=u.deleted_at)
+              for u in users]
+    primary = await ident.owner(db, company)
+    return await srcs.apply(db, company, "m365", people, primary, bool(options.get("auto_deactivate")))

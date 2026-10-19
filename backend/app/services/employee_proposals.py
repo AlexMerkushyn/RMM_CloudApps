@@ -10,6 +10,11 @@ success writes them into the fields); «ביטול» marks a proposal dismissed 
 raised again, a different one is. A proposal Priority already has is dropped by the sync.
 
 Writers call `before(e, ctx)` before they set values and `divert(e, ctx, snapshot, src)` after.
+
+A proposal may carry (owner 2026-10-19 — every contradiction is a person's choice, with its explanation):
+- `conflict` = {"priority": Priority's value, "why": the explanation} — the portal and Priority differ (Priority changed while
+  the change waited, or the values differed since before the link); it is not sent until a person chooses (`resolve`);
+- `refused` = Priority's answer — Priority does not accept the value (e.g. an unknown code); not sent until it is changed.
 """
 from datetime import datetime, timezone
 from typing import Optional
@@ -69,7 +74,7 @@ def divert(e: Employee, ctx: dict, snapshot: dict, src: str) -> list:
         cur = props.get(col)
         if cur and cur.get("dismissed") and canon(col, cur.get("new")) == canon(col, new) and cur.get("src") == src:
             continue                                  # dismissed by a person: the same value is not raised again
-        props[col] = {"new": new if not isinstance(new, datetime) else new.isoformat(), "src": src, "at": now}
+        props[col] = {"new": new if not isinstance(new, datetime) else new.isoformat(), "src": src, "at": now}   # a new value: no conflict
         out.append(col)
     if props != (e.proposed or {}):
         e.proposed = props or None
@@ -77,15 +82,41 @@ def divert(e: Employee, ctx: dict, snapshot: dict, src: str) -> list:
     return out
 
 
-def propose(e: Employee, col: str, value, src: str) -> None:
-    """A value for a column straight from the sync (the first link of an imported person whose value Priority has another)."""
+def propose(e: Employee, col: str, value, src: str, conflict: Optional[dict] = None) -> None:
+    """A value for a column straight from the sync / a merge (with `conflict`: a person chooses before it goes)."""
     props = dict(e.proposed or {})
     cur = props.get(col)
     if cur and cur.get("dismissed") and cur.get("new") == value:
         return
-    props[col] = {"new": value, "src": src, "at": datetime.now(timezone.utc).isoformat()}
+    props[col] = {"new": value if not isinstance(value, datetime) else value.isoformat(), "src": src,
+                  "at": datetime.now(timezone.utc).isoformat(), **({"conflict": conflict} if conflict else {})}
     e.proposed = props
     flag_modified(e, "proposed")
+
+
+def mark(e: Employee, col: str, key: str, value) -> None:
+    """Put `conflict` / `refused` on a waiting proposal."""
+    props = dict(e.proposed or {})
+    if col in props:
+        props[col] = {**props[col], key: value}
+        e.proposed = props
+        flag_modified(e, "proposed")
+
+
+def resolve(e: Employee, col: str, keep: str) -> bool:
+    """A person's choice for a contradiction: «portal» — the portal's value goes to Priority with the next «שליחה»;
+    «priority» — Priority's value stays (the proposal is dismissed and not raised again)."""
+    props = dict(e.proposed or {})
+    p = props.get(col)
+    if not p or p.get("dismissed"):
+        return False
+    if keep == "portal":
+        props[col] = {k: v for k, v in p.items() if k not in ("conflict", "refused")}
+    else:
+        props[col] = {**p, "dismissed": True}
+    e.proposed = props
+    flag_modified(e, "proposed")
+    return True
 
 
 def drop(e: Employee, cols=None, dismiss: bool = False) -> None:

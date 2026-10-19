@@ -32,6 +32,10 @@ class PrioritySyncCompany(Base):
     last_status = Column(String(20), nullable=True)            # ok | partial | error
     last_error = Column(Text, nullable=True)
     updated_by = Column(String(255), nullable=True)
+    # our copy of the customer's contacts from the last read (never the site password) — the approval tabs and the link
+    # suggestions read it instead of Priority (paid per call)
+    contacts = Column(JSONB, nullable=True)
+    contacts_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class PrioritySyncRun(Base):

@@ -180,7 +180,7 @@ async def check(cid: UUID, db: AsyncSession = Depends(get_db), user: User = Depe
         port = await port_for(db)
     except SyncError as e:
         raise HTTPException(status_code=409, detail=str(e))
-    rec = await engine.run(db, company, port, opts, "check", user.username, dry_run=True, mode="pull", overwrite=True)
+    rec = await engine.run(db, company, port, opts, "check", user.username, dry_run=True, mode="pull")
     return _run_out(rec, rows=True)
 
 
@@ -430,8 +430,8 @@ approval_write = check_permission("portfolio.employee_approve", "write")
 
 
 @router.get("/company/{cid}/approval")
-async def approval_plan(cid: UUID, source: Optional[str] = Query(None, pattern="^(m365|ad)$"), db: AsyncSession = Depends(get_db),
-                        _u: User = Depends(approval_read)):
+async def approval_plan(cid: UUID, source: Optional[str] = Query(None, pattern="^(m365|ad)$"), fresh: bool = False,
+                        db: AsyncSession = Depends(get_db), _u: User = Depends(approval_read)):
     """Employees from M365 / AD waiting for the approval, and what it would write to Priority (nothing is written).
     `source` — one tab's people. A company without Priority: the approval only adds them to «עובדים» (`local`)."""
     from app.services import employee_identity as ident
@@ -441,7 +441,8 @@ async def approval_plan(cid: UUID, source: Optional[str] = Query(None, pattern="
         return await approval.local_plan(db, company, source)
     _row, opts = await load(db)
     try:
-        return await approval.plan(db, company, await _port(db), opts, source=source)
+        # our copy of the contacts (≤ 30 minutes) unless «רענון מ-Priority» (`fresh`) — the API is paid per call
+        return await approval.plan(db, company, await _port(db), opts, source=source, fresh=fresh)
     except SyncError as e:
         raise HTTPException(status_code=409, detail=str(e))
 

@@ -9,7 +9,7 @@ tenants         GET /m365/tenants, /m365/tenants/by-company/{id}, /m365/tenants/
                 POST /m365/tenants/{id}/sync, PUT …/options, DELETE /m365/tenants/{id}     m365.settings
 data            GET /m365/overview, /m365/users, /m365/licenses, /m365/security             m365.view
 reports         GET /m365/reports, /m365/reports/{key}, /m365/reports/{key}/export          m365.view
-priority        GET /m365/priority/{company}/plan, /runs; POST …/push                      m365.priority
+priority        the approval of what M365 brought: /priority-sync/company/{id}/approval… (routers/priority_sync.py)
 """
 import asyncio
 import secrets
@@ -30,7 +30,6 @@ from app.dependencies import check_any_permission, check_permission, client_ip, 
 from app.models.company import Company
 from app.models.m365 import M365ConsentState, M365PushRun, M365Request, M365SyncRun, M365Tenant
 from app.models.user import User
-from app.services.m365 import priority_push as pp
 from app.services.m365 import reports as rp
 from app.services.m365.graph import PERMISSIONS, GraphClient, GraphError
 from app.services.m365.store import build_client, consent_url, get_or_create, options, redirect_uri, redirect_uris
@@ -40,8 +39,6 @@ router = APIRouter(prefix="/m365", tags=["m365"])
 view = check_permission("m365.view", "read")
 settings_read = check_permission("m365.settings", "read")
 settings_write = check_permission("m365.settings", "write")
-push_read = check_any_permission(["m365.priority", "portfolio.employee_approve"], "read")
-push_write = check_permission("portfolio.employee_approve", "write")      # approving people (owner 2026-10-17)
 # «תיק לקוח» → Microsoft 365: `portfolio.m365` opens one company's tenant only (`_scope`); write = connect / sync / disconnect it
 view_any = check_any_permission(["m365.view", "portfolio.m365"], "read")
 manage_any = check_any_permission(["m365.settings", "portfolio.m365"], "write")
@@ -79,13 +76,9 @@ def _settings_out(row, redirect: str, redirects: Optional[list] = None) -> dict:
     days = (row.secret_expires - datetime.now(timezone.utc)).days if row.secret_expires else None
     return {"enabled": row.enabled, "client_id": row.client_id, "secret_set": bool(row.client_secret_enc),
             "secret_expires": _iso(row.secret_expires), "secret_days_left": days, "home_tenant_id": row.home_tenant_id,
-            "options": {**opts, "priority_fields": pp.mapping_of(opts)}, "redirect_uri": redirect,
+            "options": opts, "redirect_uri": redirect,
             "redirect_uris": redirects or [redirect],
             "permissions": [{"name": n, "why": w} for n, w in PERMISSIONS],
-            "priority_catalog": {"fields": [{"field": f, "label": l, "max": m} for f, (l, m) in pp.PRIORITY_FIELDS.items()],
-                                 "sources": [{"key": k, "label": v} for k, v in pp.SOURCES.items()],
-                                 "modes": [{"key": "always", "label": "תמיד לפי הפורטל"}, {"key": "empty", "label": "רק כשהשדה ריק ב-Priority"},
-                                           {"key": "never", "label": "לא לשלוח"}]},
             "updated_at": _iso(row.updated_at), "updated_by": row.updated_by}
 
 
@@ -132,8 +125,6 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
             opts["redirect_base"] = clean_redirect_base(o["redirect_base"])
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e))
-    if "priority_fields" in o:
-        opts["priority_fields"] = pp.mapping_of({"priority_fields": o["priority_fields"]})
     row.options = opts
     row.updated_by = user.username
     await db.commit()
@@ -575,68 +566,6 @@ async def report_export(key: str, fmt: str = Query("xlsx", pattern="^(xlsx|csv)$
     else:
         body, media = rp.to_xlsx(rep, scope), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     return Response(body, media_type=media, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}.{fmt}"})
-
-
-# ---------- Priority ----------
-
-class PushIn(BaseModel):
-    employee_ids: list[UUID]
-
-
-async def _approval_ctx(db: AsyncSession):
-    """The one Priority writer (the employees ↔ Priority sync, docs/PRIORITY_SYNC.md): its port and options."""
-    from app.services.priority_sync.port import SyncError, port_for
-    from app.services.priority_sync.settings import load as load_priority
-    try:
-        port = await port_for(db)
-    except SyncError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-    _row, popts = await load_priority(db)
-    return port, popts
-
-
-@router.get("/priority/{company_id}/plan")
-async def priority_plan(company_id: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(push_read)):
-    """What waits for the approval (the people M365 brought — this tab's own) and what it would write to Priority.
-    A company without Priority: the approval only adds them to «עובדים»."""
-    from app.services import employee_identity as ident
-    from app.services.priority_sync import approval
-    from app.services.priority_sync.port import SyncError
-    company = await _company(db, company_id)
-    if not await ident.uses_priority(db, company):
-        return await approval.local_plan(db, company, "m365")
-    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
-    port, popts = await _approval_ctx(db)
-    try:
-        return await approval.plan(db, company, port, popts, demo=bool(tenant and tenant.mode == "demo"), source="m365")
-    except SyncError as e:
-        raise HTTPException(status_code=409, detail=str(e))
-
-
-@router.post("/priority/{company_id}/push")
-async def priority_push(company_id: UUID, body: PushIn, request: Request, db: AsyncSession = Depends(get_db),
-                        user: User = Depends(push_write)):
-    company = await _company(db, company_id)
-    if not body.employee_ids:
-        raise HTTPException(status_code=422, detail="לא נבחרו שורות לשליחה")
-    from app.services import employee_identity as ident
-    from app.services.priority_sync import approval
-    from app.services.priority_sync.port import SyncError
-    if not await ident.uses_priority(db, company):
-        res = await approval.approve_local(db, company, {str(i) for i in body.employee_ids})
-        await _audit(request, user, "EMPLOYEES_APPROVE_LOCAL", {"company": company.name, "counts": res["counts"]}, str(company.id))
-        return {"id": None, "custname": None, **res}
-    # «אישור לעובדים»: they join «עובדים» marked approved — Priority gets them only by «עדכון ב-Priority» there (2026-10-17)
-    res = await approval.mark(db, company, {str(i) for i in body.employee_ids}, user.username)
-    await _audit(request, user, "EMPLOYEES_APPROVE", {"company": company.name, "counts": res["counts"]}, str(company.id))
-    return {"id": None, "custname": None, **res}
-
-
-@router.get("/priority/{company_id}/runs")
-async def priority_runs(company_id: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(push_read)):
-    rows = (await db.execute(select(M365PushRun).where(M365PushRun.company_id == company_id).order_by(desc(M365PushRun.id)).limit(30))).scalars().all()
-    return [{"id": r.id, "custname": r.custname, "trigger": r.trigger, "user_name": r.user_name, "at": _iso(r.started_at),
-             "counts": r.counts, "rows": r.rows} for r in rows]
 
 
 # ---------- insights: findings, health, history, events, devices (docs/m365/SECURITY.md) ----------

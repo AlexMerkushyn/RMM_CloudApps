@@ -8,9 +8,9 @@ DEFAULTS = {
     "enabled": False,                 # nothing runs until the owner turns it on (the portal writes to the real Priority)
     "interval_hours": 48,
     "companies": "selected",          # selected (enabled one by one) | all (every company with a Priority customer number)
-    "direction": "both",              # both | to_priority | from_priority — the whole sync; columns narrow it further
-    "conflict": "portal",             # a value changed on both sides since the last run: portal | priority wins
-    "create_in_priority": True,       # an employee without a contact → a new contact — only by «עדכון ב-Priority» (2026-10-17)
+    # (2026-10-19, owner: the whole-sync «direction» and the «conflict» rule are gone — reading from Priority and sending to it
+    # are separate buttons, and every contradiction is a person's choice; only the columns keep a direction)
+    "create_in_priority": True,       # «שליחה ל-Priority» may create a contact for a person without one (any source)
     "create_on_portal": True,         # a contact without an employee → a new employee
     "import_inactive": False,         # … also contacts that are inactive in Priority (as «לא פעיל»)
     "status_sync": True,              # «לא פעיל» on the portal ↔ INACTIVE='Y' in Priority, both ways
@@ -59,8 +59,6 @@ def normalize(raw: Optional[dict]) -> dict:
         "enabled": bool(r.get("enabled", DEFAULTS["enabled"])),
         "interval_hours": _int(r.get("interval_hours"), 48, 1, 24 * 30),
         "companies": r.get("companies") if r.get("companies") in ("selected", "all") else "selected",
-        "direction": r.get("direction") if r.get("direction") in ("both", "to_priority", "from_priority") else "both",
-        "conflict": r.get("conflict") if r.get("conflict") in ("portal", "priority") else "portal",
         "create_in_priority": bool(r.get("create_in_priority", True)),
         "create_on_portal": bool(r.get("create_on_portal", True)),
         "import_inactive": bool(r.get("import_inactive", False)),
@@ -106,11 +104,11 @@ def normalize(raw: Optional[dict]) -> dict:
 
 
 def pushes(opts: dict, col: str) -> bool:
-    return opts["direction"] in ("both", "to_priority") and opts["fields"][col]["direction"] in ("both", "to_priority")
+    return opts["fields"][col]["direction"] in ("both", "to_priority")
 
 
 def pulls(opts: dict, col: str) -> bool:
-    return opts["direction"] in ("both", "from_priority") and opts["fields"][col]["direction"] in ("both", "from_priority")
+    return opts["fields"][col]["direction"] in ("both", "from_priority")
 
 
 async def load(db):

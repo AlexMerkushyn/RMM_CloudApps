@@ -53,38 +53,91 @@ def new_for_priority(e: Employee) -> bool:
     return (e.source or "") not in IMPORTED and not e.priority_linked and e.terminated_date is None and e.delete_due_at is None
 
 
-def priority_changes(e: Employee) -> list[str]:
-    """What this employee has on the portal and Priority does not (owner 2026-10-18 — it goes to Priority only by a person's
-    «סנכרון ... ל-Priority» on «עובדים»; «סנכרן עכשיו מ-Priority» would replace it, «בדיקה» warns):
-    fields — waiting changes of a Priority contact (employees.proposed); approved — approved on the M365 / AD tab;
-    new — typed / Excel without a contact; password — «סיסמה לאתר» made on the portal and not sent; status — «לא פעיל» /
-    «פעיל» changed on the portal since the last sync."""
+# the context of `outbox` (set on the rows by `annotate`); without it: everything allowed (tests, one row)
+DEFAULT_CTX = {"uses_priority": True, "create": True, "status": True, "suggested": frozenset()}
+
+
+def outbox(e: Employee) -> list[dict]:
+    """THE one answer to «what goes to Priority for this employee» (owner 2026-10-19 — the page, the counts, the buttons
+    and the engine's push all read it, so a button never lights for something that will not go):
+    [{kind, columns?, blocked?}] — kind: fields (changes of a Priority contact), conflict (the portal and Priority
+    differ — a person chooses), new (typed / Excel without a contact), approved (approved on the M365 / AD tab), status
+    («לא פעיל» / «פעיל» changed on the portal), password (made on the portal, not sent). `blocked` = why it will not go
+    (shown on the row; never counted as waiting)."""
     from app.services import employee_proposals as prop
-    out = []
-    if e.delete_due_at is not None:
+    if e.delete_due_at is not None or e.hidden_at is not None:
+        return []
+    ctx = getattr(e, "_ctx", None) or DEFAULT_CTX
+    if not ctx["uses_priority"]:
+        return []
+    out: list[dict] = []
+    if e.priority_linked:
+        props = prop.active(e)
+        ok = sorted(c for c, p in props.items() if not p.get("conflict"))
+        conflicts = sorted(c for c, p in props.items() if p.get("conflict"))
+        if ok:
+            out.append({"kind": "fields", "columns": ok})
+        if conflicts:
+            out.append({"kind": "conflict", "columns": conflicts,
+                        "blocked": "הערך בפורטל שונה מהערך ב-Priority — בחרו איזה להשאיר לפני השליחה"})
+        snap = (e.priority_fields or {}).get("_sync") or {}
+        if "INACTIVE" in snap and ("Y" if e.terminated_date else "") != (snap.get("INACTIVE") or ""):
+            out.append({"kind": "status"} if ctx["status"] else
+                       {"kind": "status", "blocked": "סנכרון הסטטוס עם Priority כבוי בהגדרות — «לא פעיל» לא יישלח"})
+        if e.site_password_dirty and e.site_password_enc:
+            out.append({"kind": "password"})
         return out
-    if e.priority_linked and prop.active(e):
-        out.append("fields")
-    if approved(e):
-        out.append("approved")
-    if new_for_priority(e) and getattr(e, "_create_new", True):
-        out.append("new")         # only while the sync settings let «סנכרון ... ל-Priority» create a contact
-    if e.site_password_dirty and e.site_password_enc and (e.priority_linked or "new" in out or "approved" in out):
-        out.append("password")
-    snap = (e.priority_fields or {}).get("_sync") or {}
-    if e.priority_linked and "INACTIVE" in snap and ("Y" if e.terminated_date else "") != (snap.get("INACTIVE") or ""):
-        out.append("status")
+    kind = "approved" if approved(e) else "new" if new_for_priority(e) else None
+    if kind is None:
+        return out
+    return out + new_item(e, kind)
+
+
+def new_item(e: Employee, kind: str) -> list[dict]:
+    """The outbox of a person without a contact (also what approving an M365 / AD person would do — the tab's plan)."""
+    ctx = getattr(e, "_ctx", None) or DEFAULT_CTX
+    out: list[dict] = []
+    if e.terminated_date is not None:
+        out.append({"kind": kind, "blocked": "העובד לא פעיל — לא נוצר לו איש קשר ב-Priority"})
+    elif str(e.id) in ctx["suggested"]:
+        out.append({"kind": kind, "blocked": "נמצא איש קשר / עובד דומה — אשרו או דחו את «הצעת הקישור» לפני השליחה"})
+    elif not ctx["create"]:
+        out.append({"kind": kind, "blocked": "יצירת אנשי קשר חדשים ב-Priority כבויה בהגדרות הסנכרון"})
+    else:
+        out.append({"kind": kind})
+        if e.site_password_dirty and e.site_password_enc:
+            out.append({"kind": "password"})
     return out
 
 
-async def mark_create_new(db, rows) -> None:
-    """Tell priority_changes whether «new» counts: only while the sync settings let the button create a contact
-    (create_in_priority and a direction to Priority) — else the button could never send them and stayed lit (2026-10-19)."""
+def priority_changes(e: Employee) -> list[str]:
+    """What «סנכרון ... ל-Priority» sends for this employee now (the kinds of `outbox` that are not blocked)."""
+    return [x["kind"] for x in outbox(e) if not x.get("blocked")]
+
+
+async def context(db, company: Company) -> dict:
+    """The context of `outbox` for a company: the sync settings, whether it uses Priority, its open link suggestions."""
+    from app.models.employee import EmployeeLinkSuggestion
     from app.services.priority_sync.settings import load
     _row, opts = await load(db)
-    ok = bool(opts["create_in_priority"]) and opts["direction"] in ("both", "to_priority")
+    rows = (await db.execute(select(EmployeeLinkSuggestion.employee_id, EmployeeLinkSuggestion.other_id).where(
+        EmployeeLinkSuggestion.company_id == company.id, EmployeeLinkSuggestion.status == "open"))).all()
+    counts: dict = {}
+    for a, b in rows:
+        for x in (a, b):
+            if x:
+                counts[str(x)] = counts.get(str(x), 0) + 1
+    return {"uses_priority": await uses_priority(db, company), "create": bool(opts["create_in_priority"]),
+            "status": bool(opts["status_sync"]), "suggested": frozenset(counts), "suggestion_counts": counts}
+
+
+async def annotate(db, company: Company, rows) -> dict:
+    """Put the company's context on the rows (their `outbox` / `priority_changes` / `link_suggestions` read it)."""
+    ctx = await context(db, company)
     for e in rows:
-        e._create_new = ok
+        e._ctx = ctx
+        e._suggestions = ctx["suggestion_counts"].get(str(e.id), 0)
+    return ctx
 
 
 def is_core(e: Employee, uses_priority: bool) -> bool:
@@ -97,9 +150,13 @@ def is_core(e: Employee, uses_priority: bool) -> bool:
 
 async def uses_priority(db: AsyncSession, company: Company) -> bool:
     """The company's employees go to Priority: it has its Priority customer number («מספר לקוח ב-Priority» on «דף הבית»)
-    — the same condition the approval needs."""
+    and the Priority sync module is on (off = like a company without Priority: nothing waits for it, 2026-10-19)."""
+    from app.core.permissions import module_enabled
+    from app.dependencies import get_module_settings
     from app.services import portfolio_home as ph
-    return bool(ph.custname_of(company.portfolio_data))
+    if not ph.custname_of(company.portfolio_data):
+        return False
+    return module_enabled(await get_module_settings(db), "priority_sync")
 
 
 async def owner(db: AsyncSession, company: Company) -> str:
@@ -120,10 +177,14 @@ def _email(e: Employee) -> str:
 
 
 async def merge_duplicates(db: AsyncSession, company: Company) -> dict:
-    """The M365 row and the AD row of the same person → one row (kept: the Priority contact, else the owner's row)."""
+    """The M365 row and the AD row of the SAME directory object (the objectGUID M365 keeps for a user synced from AD) →
+    one row (kept: the Priority contact, else the owner's row). Rows that only share an e-mail are not merged by themselves
+    any more (owner 2026-10-19): they become a «הצעת קישור»."""
     from app.models.m365 import M365Tenant, M365User
+    from app.services import employee_links as links
     out = {"merged": 0, "conflicts": 0}
-    rows = (await db.execute(select(Employee).where(Employee.company_id == company.id, Employee.delete_due_at.is_(None)))).scalars().all()
+    rows = (await db.execute(select(Employee).where(Employee.company_id == company.id, Employee.delete_due_at.is_(None),
+                                                    Employee.hidden_at.is_(None)))).scalars().all()
     m365_rows = [e for e in rows if e.m365_id and not e.ad_guid]
     ad_rows = [e for e in rows if e.ad_guid and not e.m365_id]
     if not m365_rows or not ad_rows:
@@ -131,7 +192,7 @@ async def merge_duplicates(db: AsyncSession, company: Company) -> dict:
     tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company.id))).scalars().first()
     on_prem = {}
     if tenant:
-        on_prem = {u.object_id: u.on_prem_guid for u in (await db.execute(
+        on_prem = {u.object_id: (u.on_prem_guid or "").lower() for u in (await db.execute(
             select(M365User).where(M365User.tenant_ref == tenant.id, M365User.on_prem_guid.isnot(None)))).scalars()}
     by_guid = {e.ad_guid: e for e in ad_rows}
     by_mail = {}
@@ -139,10 +200,16 @@ async def merge_duplicates(db: AsyncSession, company: Company) -> dict:
         for k in {_email(e), (e.username or "").strip().lower()} - {""}:
             by_mail.setdefault(k, e)
     first = await owner(db, company)
+    known = await links.pairs(db, company.id)
     gone = set()
     for m in m365_rows:
-        a = by_guid.get(on_prem.get(m.m365_id) or "") or by_mail.get(_email(m)) or by_mail.get((m.username or "").strip().lower())
-        if a is None or a.id in gone:
+        a = by_guid.get(on_prem.get(m.m365_id) or "")
+        if a is None:
+            b = by_mail.get(_email(m)) or by_mail.get((m.username or "").strip().lower())
+            if b is not None and b.id not in gone:
+                await links.suggest(db, company.id, b, "email", other=m, known=known)
+            continue
+        if a.id in gone:
             continue
         if m.priority_linked and a.priority_linked:
             out["conflicts"] += 1                     # two Priority contacts: a person decides which one stays
@@ -163,6 +230,5 @@ async def merge_duplicates(db: AsyncSession, company: Company) -> dict:
         await db.delete(drop)
         gone.add(drop.id)
         out["merged"] += 1
-    if out["merged"]:
-        await db.flush()
+    await db.flush()
     return out

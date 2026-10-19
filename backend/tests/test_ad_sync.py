@@ -157,8 +157,9 @@ def test_secondary_to_m365_and_approval(ctx, monkeypatch):
 
     async def m365_employee():
         async with AsyncSessionLocal() as db:
+            # the same directory object (M365 keeps the AD objectGUID of a synced user) — the only automatic link (2026-10-19)
             db.add(Employee(company_id=uuid.UUID(cid), full_name="רון מ-365", email="ron@corp.co.il", position="", source="m365",
-                            external_id="m365-ron", extra_data={}))
+                            external_id="m365-ron", m365_id="m365-ron", ad_guid="66666666-6666-6666-6666-666666666666", extra_data={}))
             await db.commit()
     client.portal.call(m365_employee)
     client.put(base, headers=h["write"], json={"enabled": True, "options": {"primary": "m365"}})
@@ -237,6 +238,15 @@ def test_disconnect_and_uninstall_script(ctx):
     assert emps                                                                 # the employees stay
 
 
+async def _suggestions(cid):
+    from app.models.employee import EmployeeLinkSuggestion
+    async with AsyncSessionLocal() as db:
+        rows = (await db.execute(select(EmployeeLinkSuggestion).where(EmployeeLinkSuggestion.company_id == uuid.UUID(cid),
+                                                                      EmployeeLinkSuggestion.status == "open"))).scalars().all()
+        return [{"id": str(x.id), "kind": x.kind, "matched_by": x.matched_by, "employee_id": str(x.employee_id),
+                 "other_id": str(x.other_id) if x.other_id else None} for x in rows]
+
+
 def test_one_person_one_row_and_the_core_list(ctx):
     """Owner 2026-10-13: AD first, then Microsoft 365 — the same person stays ONE row (the AD objectGUID M365 keeps for a
     synced user, else the e-mail); old pairs are merged; «עובדים» shows only the company's employees, what M365 / AD
@@ -279,9 +289,12 @@ def test_one_person_one_row_and_the_core_list(ctx):
             rows = (await db.execute(select(Employee).where(Employee.company_id == c.id))).scalars().all()
             return str(c.id), [(e.full_name, e.source, e.m365_id, e.ad_guid) for e in rows]
     cid, rows = client.portal.call(scenario)
-    assert len(rows) == 3, rows                                                 # manual + Dana + Eli — no duplicates
+    # Dana: the same directory object (GUID) → one row; Eli: only the same e-mail → two rows and a «הצעת קישור» (2026-10-19)
+    assert len(rows) == 4, rows
     by_m = {r[2]: r for r in rows if r[2]}
-    assert by_m["m-dana"][3] == g1 and by_m["m-eli"][3] == g2                  # both ids on one row each
+    assert by_m["m-dana"][3] == g1 and by_m["m-eli"][3] is None
+    sug = client.portal.call(_suggestions, cid)
+    assert [(s_["kind"], s_["matched_by"]) for s_ in sug] == [("employee", "email")]
 
     async def old_pair():                                                       # a pair from before: merged
         async with AsyncSessionLocal() as db:
@@ -296,7 +309,9 @@ def test_one_person_one_row_and_the_core_list(ctx):
             left = (await db.execute(select(Employee).where(Employee.company_id == c.id, Employee.email == "old@dup.co.il"))).scalars().all()
             return res, [(e.m365_id, e.ad_guid, e.position, (e.extra_data or {}).get("x")) for e in left]
     res, left = client.portal.call(old_pair)
-    assert res["merged"] == 1 and left == [("m-old", "cccccccc-0000-0000-0000-000000000000", "מנהל", "1")]
+    # only the e-mail is shared: not merged by itself — a suggestion
+    assert res["merged"] == 0 and len(left) == 2
+    assert len(client.portal.call(_suggestions, cid)) == 2
 
     # «עובדים»: only the manual employee; the imported ones wait on their tabs
     hw = {**h["write"]}
@@ -320,6 +335,23 @@ def test_one_person_one_row_and_the_core_list(ctx):
     assert r.status_code == 200 and r.json()["counts"]["add_local"] == 1
     names = [e["full_name"] for e in client.get(f"/api/companies/{cid}/employees/", headers=hw).json()]
     assert one["name"] in names                                                 # approved → on «עובדים»
+
+    # a person merges Eli's two rows from the suggestion: one row with both ids; the name differs — a choice, explained
+    eli = next(x for x in client.portal.call(_suggestions, cid) if x["kind"] == "employee" and x["other_id"])
+    base = f"/api/companies/{cid}/employees"
+    pv = client.post(f"{base}/merge/preview", headers=hw, json={"ids": [eli["employee_id"], eli["other_id"]]}).json()
+    name = next(f for f in pv["fields"] if f["key"] == "full_name")
+    assert name["state"] == "conflict" and {v["value"] for v in name["values"]} >= {"Eli AD", "Eli Cohen"} and "בחרו" in name["explain"]
+    m365_side = next(sd["id"] for sd in pv["sides"] if sd["label"] == "Microsoft 365")
+    r = client.post(f"{base}/merge", headers=hw, json={"ids": [eli["employee_id"], eli["other_id"]], "choices": {"full_name": m365_side}})
+    assert r.status_code == 200 and r.json()["name"] == "Eli Cohen", r.text
+
+    async def eli_rows():
+        async with AsyncSessionLocal() as db:
+            return [(e.full_name, e.m365_id, e.ad_guid, e.decisions) for e in (await db.execute(select(Employee).where(
+                Employee.company_id == uuid.UUID(cid), Employee.email == "eli@dup.co.il"))).scalars().all()]
+    rows = client.portal.call(eli_rows)
+    assert len(rows) == 1 and rows[0][:3] == ("Eli Cohen", "m-eli", g2) and rows[0][3]["full_name"]["ad"] == "Eli AD", rows
 
 
 def test_existing_priority_contact_is_completed_not_duplicated(ctx, monkeypatch):
@@ -369,12 +401,24 @@ def test_existing_priority_contact_is_completed_not_duplicated(ctx, monkeypatch)
             await db.commit()
             return str(e.id)
     eid = client.portal.call(add)
-    plan = client.get(f"/api/priority-sync/company/{cid}/approval?source=ad", headers=h["write"]).json()
+    plan = client.get(f"/api/priority-sync/company/{cid}/approval?source=ad&fresh=true", headers=h["write"]).json()
     row = next(r for r in plan["rows"] if r["employee_id"] == eid)
-    assert row["action"] != "create" and row["match"] == "email", row             # found by e-mail: no new contact
+    # the same e-mail as a contact: NOT linked by itself (owner 2026-10-19) — the plan says a suggestion decides
+    assert row["action"] == "skipped" and "דומה" in " ".join(row["warnings"]), row
     client.post(f"/api/priority-sync/company/{cid}/approve", headers=h["write"], json={"employee_ids": [eid]})
-    assert not fake.calls or not [c for c in fake.calls if c[0] in ("POST", "PATCH")]   # approving sends nothing
+    assert not [c for c in fake.calls if c[0] in ("POST", "PATCH")]                     # approving sends nothing
     r = client.post(f"/api/companies/{cid}/employees/proposals/push", headers=h["write"], json={"ids": [eid]})
+    assert r.status_code == 200 and r.json()["counts"]["skipped"] == 1, r.text          # a suggestion now, no new contact
+    assert not [c for c in fake.calls if c[0] in ("POST", "PATCH")]
+    base = f"/api/companies/{cid}/employees"
+    sug = [x for x in client.get(f"{base}/suggestions", headers=h["write"]).json() if x["employee"]["id"] == eid]
+    assert len(sug) == 1 and sug[0]["kind"] == "contact" and sug[0]["other"]["name"] == "Noa Existing"
+    pv = client.get(f"{base}/suggestions/{sug[0]['id']}/preview", headers=h["write"]).json()
+    states = {f["key"]: f["state"] for f in pv["fields"]}
+    assert states["full_name"] == "conflict" and states["mobile_phone"] == "conflict" and states["position"] == "filled"
+    # merged with the defaults (Priority's values where both have one): Priority's empty field gets the portal's value
+    assert client.post(f"{base}/suggestions/{sug[0]['id']}/merge", headers=h["write"], json={"choices": {}}).status_code == 200
+    r = client.post(f"{base}/proposals/push", headers=h["write"], json={"ids": [eid]})
     assert r.status_code == 200, r.text
     assert not [c for c in fake.calls if c[0] == "POST"]
     patch = [c for c in fake.calls if c[0] == "PATCH"]
@@ -384,9 +428,10 @@ def test_existing_priority_contact_is_completed_not_duplicated(ctx, monkeypatch)
     async def read():
         async with AsyncSessionLocal() as db:
             e = await db.get(Employee, uuid.UUID(eid))
-            return e.priority_key, e.mobile_phone, e.full_name, e.m365_pending
-    key, mobile, name, pend = client.portal.call(read)
-    assert key["NAME"] == "Noa Existing" and pend is None
+            return e.priority_key, e.mobile_phone, e.full_name, e.m365_pending, e.decisions
+    key, mobile, name, pend, decisions = client.portal.call(read)
+    assert key["NAME"] == "Noa Existing" and pend is None and name == "Noa Existing" and mobile == "0529999999"
+    assert decisions["full_name"]["ad"] == "נועה מ-AD"                           # AD does not bring its name again
     # the next run (nothing changed on either side) leaves Priority's values alone — no ping-pong
     fake.calls.clear()
     from app.services.priority_sync import engine
@@ -424,13 +469,28 @@ def test_import_only_fills_a_person_already_in_priority(ctx):
             rows = (await db.execute(select(Employee).where(Employee.company_id == c.id))).scalars().all()
             return [(e.full_name, e.source, e.position, e.mobile_phone, e.ad_guid, e.proposed) for e in rows]
     rows = client.portal.call(go)
-    assert len(rows) == 1, rows                                                    # no second row
+    # the same e-mail as a person already in Priority: a new AD row and a «הצעת קישור» — never filled by itself (2026-10-19)
+    assert len(rows) == 2, rows
+
+    async def merge():
+        from app.models.employee import EmployeeLinkSuggestion
+        from app.services import employee_links as links
+        async with AsyncSessionLocal() as db:
+            c = (await db.execute(select(Company).where(Company.slug == PREFIX + "-filled"))).scalars().first()
+            s_ = (await db.execute(select(EmployeeLinkSuggestion).where(EmployeeLinkSuggestion.company_id == c.id))).scalars().one()
+            rows_ = (await db.execute(select(Employee).where(Employee.company_id == c.id))).scalars().all()
+            await links.merge(db, c, sorted(rows_, key=lambda e: e.source != "priority"), {}, "בדיקה")
+            await db.commit()
+            rows_ = (await db.execute(select(Employee).where(Employee.company_id == c.id))).scalars().all()
+            return s_.matched_by, [(e.full_name, e.source, e.position, e.mobile_phone, e.ad_guid, e.proposed) for e in rows_]
+    how, rows = client.portal.call(merge)
+    assert how == "email" and len(rows) == 1, rows
     name, source, position, mobile, guid, proposed = rows[0]
-    assert name == "משה מ-Priority" and source == "priority" and mobile == "0507777777"   # its values stay
+    assert name == "משה מ-Priority" and source == "priority" and mobile == "0507777777"   # its values stay (the defaults)
     assert guid == "12121212-1212-1212-1212-121212121212"                                  # the AD id kept
-    # Priority is the main list (owner 2026-10-13): even an empty Priority field is filled only by «עדכון ב-Priority»
-    assert position == "" and proposed["POSITIONDES"]["new"] == "רכש" and proposed["POSITIONDES"]["src"] == "ad"
-    assert not {"NAME", "CELLPHONE", "EMAIL"} & set(proposed), proposed           # secondary: AD proposes only for empty fields
+    # Priority is the main list: even an empty Priority field is filled only by «שליחה ל-Priority»
+    assert position == "" and proposed["POSITIONDES"]["new"] == "רכש" and proposed["POSITIONDES"]["src"] == "merge"
+    assert not {"NAME", "CELLPHONE", "EMAIL"} & set(proposed), proposed
 
 
 def test_ad_tab_counts_only_what_ad_brought(ctx):

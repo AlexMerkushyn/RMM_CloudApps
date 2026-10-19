@@ -21,7 +21,7 @@ from sqlalchemy.orm.attributes import flag_modified
 from starlette.concurrency import run_in_threadpool
 
 from app.db.session import get_db
-from app.dependencies import check_permission, client_ip
+from app.dependencies import check_any_permission, check_permission, client_ip
 from app.models.company import Company
 from app.models.employee import Employee
 from app.models.user import User
@@ -49,6 +49,10 @@ def _settings(company: Company) -> dict:
     return ef.normalize_settings(company.employee_settings)
 
 
+def _value(e: Employee, f: dict):
+    return getattr(e, f["key"]) if f["builtin"] else (e.extra_data or {}).get(f["key"])
+
+
 # ─── Values of one employee ────────────────────────────────────────────────────
 def _apply(settings: dict, employee: Employee, data: Dict[str, Any], extra: Optional[Dict[str, Any]], *, partial: bool) -> List[str]:
     """
@@ -66,10 +70,14 @@ def _apply(settings: dict, employee: Employee, data: Dict[str, Any], extra: Opti
             setattr(employee, key, value if value is not None else None)
     if extra is not None:
         current = dict(employee.extra_data or {}) if partial else {}
+        before = dict(employee.extra_data or {})
         for key, raw in extra.items():
             f = fields.get(key)
             if not f or f["builtin"]:
                 continue                       # unknown keys (deleted fields) are not stored
+            if (f.get("priority") == VIP_COLUMN and f["type"] in ("text", "select") and ef.plain_text(raw)
+                    and ef.plain_text(raw) != ef.plain_text(before.get(key))):
+                raw = VIP_VALUE                 # «קוד תפקיד» is only the VIP mark: a typed value becomes VIP (2026-10-19)
             value, problem = ef.coerce(f, raw)
             if problem:
                 problems.append(f"{f['label']}: {problem}")
@@ -96,41 +104,48 @@ def _apply(settings: dict, employee: Employee, data: Dict[str, Any], extra: Opti
 @router.get("/", response_model=List[EmployeeRead])
 async def get_employees(company_id: UUID, scope: str = "core", db: AsyncSession = Depends(get_db), _user: User = Depends(read_perm)):
     """scope=core (default): the company's employees — in Priority, or typed / from Excel; what M365 / AD brought waits on
-    its own tab until approved (services/employee_identity.is_core). scope=all: every row."""
+    its own tab until approved (services/employee_identity.is_core). scope=all: every row that is not hidden.
+    scope=hidden: «מוסתרים» — deleted people, kept so no sync brings them back (owner 2026-10-19)."""
     from app.services import employee_identity as ident
     company = await _company(db, company_id)
     rows = (await db.execute(select(Employee).where(Employee.company_id == company_id).order_by(Employee.full_name))).scalars().all()
-    await ident.mark_create_new(db, rows)
+    if scope == "hidden":
+        return [e for e in rows if e.hidden_at is not None]
+    rows = [e for e in rows if e.hidden_at is None]
+    ctx = await ident.annotate(db, company, rows)
     if scope == "all":
         return rows
-    up = await ident.uses_priority(db, company)
-    return [e for e in rows if ident.is_core(e, up)]
+    return [e for e in rows if ident.is_core(e, ctx["uses_priority"])]
 
 
 @router.get("/waiting")
 async def waiting_counts(company_id: UUID, db: AsyncSession = Depends(get_db), _user: User = Depends(read_perm)):
     """What «עובדים» tells about (owner 2026-10-13, only when something changed): people M365 / AD brought or changed
     since the last approval on their tab (the ones left unchosen there are not counted again — the tab keeps showing them),
-    and employees with changes waiting for «עדכון ב-Priority» (`changes`)."""
+    employees with changes «שליחה ל-Priority» sends (`changes`), the ones that wait but will not go (`blocked`, with the
+    reasons on the rows), open «הצעות קישור» (`suggestions`) and «מוסתרים» (`hidden`)."""
     from sqlalchemy import func
+    from app.models.employee import EmployeeLinkSuggestion
     from app.models.m365 import M365PushRun
     from app.services import employee_identity as ident
-    from app.services import employee_proposals as prop
     company = await _company(db, company_id)
-    up = await ident.uses_priority(db, company)
-    rows = (await db.execute(select(Employee).where(Employee.company_id == company_id, Employee.delete_due_at.is_(None)))).scalars().all()
+    every = (await db.execute(select(Employee).where(Employee.company_id == company_id, Employee.delete_due_at.is_(None)))).scalars().all()
+    rows = [e for e in every if e.hidden_at is None]
     last = (await db.execute(select(func.max(M365PushRun.started_at)).where(M365PushRun.company_id == company_id))).scalar()
-    out = {"m365": 0, "ad": 0, "uses_priority": up, "changes": 0}
-    await ident.mark_create_new(db, rows)
+    ctx = await ident.annotate(db, company, rows)
+    up = ctx["uses_priority"]
+    out = {"m365": 0, "ad": 0, "uses_priority": up, "changes": 0, "blocked": 0, "hidden": len(every) - len(rows),
+           "suggestions": (await db.execute(select(func.count()).select_from(EmployeeLinkSuggestion).where(
+               EmployeeLinkSuggestion.company_id == company_id, EmployeeLinkSuggestion.status == "open"))).scalar() or 0}
     for e in rows:
         if not ident.is_core(e, up):
             at = (e.m365_pending or {}).get("at")
             if e.terminated_date is None and (last is None or not at or at > last.isoformat()):
                 out[e.source] = out.get(e.source, 0) + 1
         else:
-            ch = ident.priority_changes(e)
-            if ch and (up or ch != ["new"]):
-                out["changes"] += 1
+            box = ident.outbox(e)
+            out["changes"] += any(not x.get("blocked") for x in box)
+            out["blocked"] += any(x.get("blocked") for x in box)
     return out
 
 
@@ -161,10 +176,11 @@ async def push_proposals(company_id: UUID, body: ProposalsIn, request: Request, 
     from app.services import employee_identity as ident
     # the changes of Priority contacts + the people approved on the M365 / AD tab + typed / Excel ones without a contact
     # (created / linked in Priority now)
-    await ident.mark_create_new(db, rows)
+    await ident.annotate(db, company, rows)
     ids = {str(e.id) for e in rows if str(e.id) in want and ident.priority_changes(e)}
     if not ids:
-        raise HTTPException(status_code=422, detail="אין שינויים שממתינים לעדכון בעובדים שנבחרו")
+        reasons = sorted({x["blocked"] for e in rows if str(e.id) in want for x in ident.outbox(e) if x.get("blocked")})
+        raise HTTPException(status_code=422, detail="אין מה לשלוח ל-Priority בעובדים שנבחרו" + (": " + " · ".join(reasons) if reasons else ""))
     from app.models.m365 import M365Tenant
     tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
     try:
@@ -204,6 +220,174 @@ async def discard_proposals(company_id: UUID, body: ProposalsIn, request: Reques
     return {"employees": n}
 
 
+class ResolveIn(BaseModel):
+    column: str
+    keep: str = Field(..., pattern="^(portal|priority)$")
+
+
+@router.post("/{employee_id}/resolve")
+async def resolve_conflict(company_id: UUID, employee_id: UUID, body: ResolveIn, request: Request, db: AsyncSession = Depends(get_db),
+                           user: User = Depends(write_perm)):
+    """A contradiction between the portal and Priority (owner 2026-10-19 — a person chooses): «portal» — the portal's
+    value goes to Priority with the next «שליחה ל-Priority»; «priority» — Priority's value stays."""
+    from app.services import employee_proposals as prop
+    e = (await db.execute(select(Employee).where(Employee.id == employee_id, Employee.company_id == company_id))).scalars().first()
+    if not e:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    if not prop.resolve(e, body.column, body.keep):
+        raise HTTPException(status_code=409, detail="אין סתירה פתוחה בשדה הזה")
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_CONFLICT_RESOLVE", module="employees",
+                          target_id=str(e.id), ip_address=client_ip(request), details={"employee": e.full_name, **body.model_dump()})
+    return {"ok": True}
+
+
+# ─── «הצעות קישור» and «איחוד» (owner 2026-10-19, services/employee_links.py) ─────────────────────────────────
+@router.get("/suggestions")
+async def suggestions(company_id: UUID, db: AsyncSession = Depends(get_db), _user: User = Depends(read_perm)):
+    from app.services import employee_links as links
+    return await links.listing(db, await _company(db, company_id))
+
+
+async def _suggestion(db: AsyncSession, company_id: UUID, sid: UUID):
+    from app.models.employee import EmployeeLinkSuggestion
+    s = await db.get(EmployeeLinkSuggestion, sid)
+    if not s or s.company_id != company_id:
+        raise HTTPException(status_code=404, detail="ההצעה לא נמצאה")
+    if s.status != "open":
+        raise HTTPException(status_code=409, detail="ההצעה כבר טופלה")
+    ids = [s.employee_id] + ([s.other_id] if s.other_id else [])
+    rows = (await db.execute(select(Employee).where(Employee.id.in_(ids), Employee.company_id == company_id))).scalars().all()
+    if len(rows) != len(ids):
+        raise HTTPException(status_code=409, detail="אחד העובדים כבר לא קיים")
+    rows.sort(key=lambda e: ids.index(e.id))
+    return s, rows
+
+
+@router.get("/suggestions/{sid}/preview")
+async def suggestion_preview(company_id: UUID, sid: UUID, db: AsyncSession = Depends(get_db), _user: User = Depends(read_perm)):
+    from app.services import employee_links as links
+    company = await _company(db, company_id)
+    s, rows = await _suggestion(db, company_id, sid)
+    return {"suggestion": str(s.id), "why": links.explain_match(s.matched_by, {"email": rows[0].email, "phone": rows[0].mobile_phone or rows[0].work_phone,
+                                                                              "name": rows[0].full_name}, {}),
+            **links.preview(_settings(company), rows, s.contact)}
+
+
+merge_perm = check_any_permission(["portfolio.employees", "portfolio.employee_approve"], "write")
+
+
+def _may_merge(user: User, rows: list, contact) -> None:
+    """Linking to a Priority contact or taking in a person M365 / AD brought (not approved yet) is an approval —
+    `portfolio.employee_approve`; merging rows of «עובדים» is an edit — `portfolio.employees`."""
+    from app.dependencies import user_can
+    from app.services import employee_identity as ident
+    approving = contact is not None or any(e.m365_pending and not ident.approved(e) for e in rows)
+    if not user_can(user, "portfolio.employee_approve" if approving else "portfolio.employees", "write"):
+        raise HTTPException(status_code=403, detail="אין הרשאה: קישור לאיש קשר ב-Priority או לעובד שממתין לאישור דורש הרשאת «אישור עובדים»"
+                            if approving else "אין הרשאה לערוך עובדים")
+
+
+class MergeIn(BaseModel):
+    ids: List[UUID] = Field(default_factory=list, max_length=20)
+    choices: Dict[str, str] = Field(default_factory=dict)
+
+
+async def _merged(db, request, user, company, keep, kind: str, names: list) -> dict:
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_MERGE", module="employees",
+                          target_id=str(keep.id), ip_address=client_ip(request), details={"company": company.name, "kind": kind, "merged": names})
+    return {"id": str(keep.id), "name": keep.full_name, "proposals": sorted((keep.proposed or {}).keys())}
+
+
+@router.post("/suggestions/{sid}/merge")
+async def suggestion_merge(company_id: UUID, sid: UUID, body: MergeIn, request: Request, db: AsyncSession = Depends(get_db),
+                           user: User = Depends(merge_perm)):
+    from app.services import employee_links as links
+    company = await _company(db, company_id)
+    s, rows = await _suggestion(db, company_id, sid)
+    _may_merge(user, rows, s.contact)
+    try:
+        keep = await links.merge(db, company, rows, body.choices, user.username, contact=s.contact,
+                                 custname=(s.contact or {}).get("_custname") or "")
+    except links.MergeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    s.status, s.decided_at, s.decided_by = "merged", datetime.now(timezone.utc), user.username
+    return await _merged(db, request, user, company, keep, s.kind, [e.full_name for e in rows] + ([s.contact.get("NAME")] if s.contact else []))
+
+
+@router.post("/suggestions/{sid}/reject")
+async def suggestion_reject(company_id: UUID, sid: UUID, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(merge_perm)):
+    """«לא אותו אדם» — never suggested again; a Priority contact nobody has becomes its own employee now."""
+    from app.services import employee_links as links
+    company = await _company(db, company_id)
+    s, rows = await _suggestion(db, company_id, sid)
+    created = await links.reject(db, company, s, user.username)
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_SUGGESTION_REJECT", module="employees",
+                          target_id=str(sid), ip_address=client_ip(request), details={"company": company.name, "employees": [e.full_name for e in rows]})
+    return {"ok": True, "created": str(created.id) if created is not None else None}
+
+
+async def _rows(db: AsyncSession, company_id: UUID, ids: List[UUID]) -> list:
+    rows = (await db.execute(select(Employee).where(Employee.id.in_(ids), Employee.company_id == company_id))).scalars().all()
+    if len(rows) != len(set(ids)):
+        raise HTTPException(status_code=404, detail="עובד לא נמצא")
+    order = [str(i) for i in ids]
+    return sorted(rows, key=lambda e: order.index(str(e.id)))
+
+
+@router.post("/merge/preview")
+async def merge_preview(company_id: UUID, body: MergeIn, db: AsyncSession = Depends(get_db), _user: User = Depends(read_perm)):
+    """«איחוד» of the employees marked on «עובדים»: the comparison (nothing changes)."""
+    from app.services import employee_links as links
+    company = await _company(db, company_id)
+    return links.preview(_settings(company), await _rows(db, company_id, body.ids))
+
+
+@router.post("/merge")
+async def merge_employees(company_id: UUID, body: MergeIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(merge_perm)):
+    from app.services import employee_links as links
+    company = await _company(db, company_id)
+    rows = await _rows(db, company_id, body.ids)
+    _may_merge(user, rows, None)
+    try:
+        keep = await links.merge(db, company, rows, body.choices, user.username)
+    except links.MergeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return await _merged(db, request, user, company, keep, "manual", [e.full_name for e in rows])
+
+
+# ─── «מוסתרים» ─────────────────────────────────────────────────────────────────
+@router.post("/{employee_id}/restore", response_model=EmployeeRead)
+async def restore_employee(company_id: UUID, employee_id: UUID, request: Request, db: AsyncSession = Depends(get_db),
+                           user: User = Depends(write_perm)):
+    from app.services import employee_links as links
+    e = (await db.execute(select(Employee).where(Employee.id == employee_id, Employee.company_id == company_id))).scalars().first()
+    if not e or e.hidden_at is None:
+        raise HTTPException(status_code=404, detail="העובד לא מוסתר")
+    links.restore(e)
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_RESTORE", module="employees",
+                          target_id=str(e.id), ip_address=client_ip(request), details={"employee": e.full_name})
+    return e
+
+
+@router.delete("/{employee_id}/permanent")
+async def delete_permanently(company_id: UUID, employee_id: UUID, request: Request, db: AsyncSession = Depends(get_db),
+                             user: User = Depends(write_perm)):
+    """Only a hidden employee; the portal forgets it — Microsoft 365 / AD / Priority may bring the person back."""
+    e = (await db.execute(select(Employee).where(Employee.id == employee_id, Employee.company_id == company_id))).scalars().first()
+    if not e or e.hidden_at is None:
+        raise HTTPException(status_code=409, detail="אפשר למחוק לצמיתות רק עובד מוסתר")
+    name = e.full_name
+    await db.delete(e)
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_DELETE_PERMANENT", module="employees",
+                          target_id=str(employee_id), ip_address=client_ip(request), details={"employee": name})
+    return {"ok": True}
+
+
 @router.post("/", response_model=EmployeeRead, status_code=status.HTTP_201_CREATED)
 async def create_employee(company_id: UUID, employee: EmployeeCreate, db: AsyncSession = Depends(get_db),
                           _user: User = Depends(write_perm)):
@@ -221,8 +405,8 @@ async def create_employee(company_id: UUID, employee: EmployeeCreate, db: AsyncS
 
 async def _delete(db: AsyncSession, request: Request, company_id: UUID, ids: List[UUID], user: User) -> dict:
     """Employees with a contact in Priority (or every employee of a synced company — a setting) wait N days before they
-    are deleted here and in Priority; the Creator group gets an e-mail and can cancel (services/priority_sync/deletions.py).
-    The rest are deleted at once, as before."""
+    are deleted in Priority and hidden here; the Creator group gets an e-mail and can cancel (services/priority_sync/deletions.py).
+    The rest are hidden at once («מוסתרים» — restore there; owner 2026-10-19)."""
     from app.dependencies import user_can
     from app.services.priority_sync import deletions as dl
     from app.services.priority_sync.settings import load
@@ -232,15 +416,16 @@ async def _delete(db: AsyncSession, request: Request, company_id: UUID, ids: Lis
     _row, opts = await load(db)
     wait, now_ = [], []
     for e in rows:
-        if e.delete_due_at is not None:
-            continue                               # already waiting
+        if e.delete_due_at is not None or e.hidden_at is not None:
+            continue                               # already waiting / hidden
         (wait if await dl.must_wait(db, company, e, opts) else now_).append(e)
     if wait and opts["delete"]["require_permission"] and not user_can(user, "priority_sync.delete", "write"):
         names = ", ".join(e.full_name for e in wait[:5])
         raise HTTPException(status_code=403, detail=f"אין הרשאה למחוק עובדים שמסונכרנים עם Priority ({names}) — "
                                                     "נדרשת הרשאת «סנכרון עובדים ↔ Priority ← מחיקת עובד שמסונכרן»")
+    from app.services import employee_links as links
     for e in now_:
-        await db.delete(e)
+        await links.hide(db, e, user.username)          # hidden for good — no sync brings the person back (owner 2026-10-19)
     await db.commit()
     pending = await dl.request(db, company, wait, user.username, opts) if wait else []
     mail_error = None
@@ -280,7 +465,11 @@ async def get_settings(company_id: UUID, db: AsyncSession = Depends(get_db), _us
     """The field schema, + `priority_order` — the Priority contact columns in Priority's order (the built-in view
     «כמו ב-Priority»; not stored)."""
     from app.services.priority_sync.columns import COLUMNS
-    return {**_settings(await _company(db, company_id)), "priority_order": list(COLUMNS)}
+    from app.services.priority_sync.settings import load, pushes
+    _row, opts = await load(db)
+    # what Priority accepts per column (the form / the import warn about a value longer than Priority keeps, 2026-10-19)
+    meta = {c: {"max": m[2], "writable": bool(m[3]) and pushes(opts, c)} for c, m in COLUMNS.items()}
+    return {**_settings(await _company(db, company_id)), "priority_order": list(COLUMNS), "priority_columns": meta}
 
 
 @router.put("/views")
@@ -391,7 +580,7 @@ class ImportOptions(BaseModel):
     header_row: Optional[int] = None
     mapping: List[MappingItem]
     mode: str = Field("update", pattern="^(add|update|skip)$")      # existing employees: add anyway / update / skip
-    match_by: str = Field("auto", pattern="^(auto|email|username|full_name)$")
+    match_by: str = Field("auto", pattern="^(auto|email|phone|username|full_name)$")   # auto: e-mail → phone → name (2026-10-19)
     dry_run: bool = False
     remember: bool = True
 
@@ -476,7 +665,40 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
             kv = key_of(values_of(e), k, e.full_name)
             if kv:
                 index[k].setdefault(kv, e)
-    match_keys = ["email", "username", "full_name"] if opts.match_by == "auto" else [opts.match_by]
+    # one rule with every source (owner 2026-10-19): the e-mail, else a phone, else the name — services/employee_match.py
+    from app.services import employee_match as em
+    pool = [(e, em.of_employee(e, settings)) for e in existing]
+    match_keys = ["email", "phone", "full_name"] if opts.match_by == "auto" else [opts.match_by]
+
+    def find_target(values: Dict[str, Any], name: str):
+        probe_e = Employee(full_name=name, extra_data={k: v for k, v in values.items() if k not in ef.BUILTIN_KEYS},
+                           **{k: values.get(k) for k in ef.BUILTIN_KEYS if k != "full_name"})
+        mine = em.of_employee(probe_e, settings)
+        for k in match_keys:
+            if k in ("email", "phone"):
+                hits = [e for e, kk in pool if mine[k] & kk[k]]
+            else:
+                kv = key_of(values, k, name)
+                hits = [index[k][kv]] if kv and kv in index[k] else []
+            if hits:
+                return hits[0], k
+        return None, ""
+
+    def changes_of(target: Employee, probe: Employee) -> List[dict]:
+        """The detailed comparison of an existing employee and the file's row (owner 2026-10-19: what changes)."""
+        out = []
+        for f in settings["fields"]:
+            if not f["visible"]:
+                continue
+            old, new = _value(target, f), _value(probe, f)
+            if ef.plain_text(old) != ef.plain_text(new):
+                out.append({"label": f["label"], "old": ef.plain_text(old), "new": ef.plain_text(new),
+                            "priority": bool(target.priority_linked and f.get("priority") in pctx_cols)})
+        if (target.terminated_date is None) != (probe.terminated_date is None):
+            out.append({"label": "סטטוס", "old": "לא פעיל" if target.terminated_date else "פעיל",
+                        "new": "לא פעיל" if probe.terminated_date else "פעיל", "priority": target.priority_linked})
+        return out
+    pctx_cols = {col for col, _f in pctx.values()}
 
     report: List[dict] = []
     counts = {"create": 0, "update": 0, "skip": 0, "error": 0}
@@ -509,13 +731,8 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
             continue
         values = dict(builtin) | dict(extra)
         name = ef.display_name(settings, values) if settings["display_name_fields"] != ["full_name"] else ef.plain_text(builtin.get("full_name"))
-        target = None
-        for k in match_keys:
-            key_value = key_of(values, k, name)
-            if key_value and key_value in index[k]:
-                target = index[k][key_value]
-                break
-        dup_key = next((f"{k}:{key_of(values, k, name)}" for k in match_keys if key_of(values, k, name)), None)
+        target, matched_by = find_target(values, name)
+        dup_key = next((f"{k}:{key_of(values, k, name)}" for k in match_keys if k != "phone" and key_of(values, k, name)), None)
         entry = {"row": n, "name": name or ef.plain_text(builtin.get("email")) or ef.plain_text(builtin.get("username")) or NO_NAME,
                  "problems": problems}
         if dup_key and dup_key in seen_in_file and opts.mode != "add":
@@ -526,7 +743,12 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
         if dup_key:
             seen_in_file[dup_key] = n
 
-        if target is not None and opts.mode == "skip":
+        if target is not None:
+            entry["match"] = {"id": str(target.id), "name": target.full_name, "by": em.HOW.get("name" if matched_by == "full_name" else matched_by, matched_by)}
+        if target is not None and target.hidden_at is not None and opts.mode != "add":
+            entry.update(action="skip", reason=f"זהה לעובד מוסתר «{target.full_name}» — שחזרו אותו ב«מוסתרים» אם צריך")
+            counts["skip"] += 1
+        elif target is not None and opts.mode == "skip":
             entry.update(action="skip", reason="העובד כבר קיים")
             counts["skip"] += 1
         elif target is not None and opts.mode == "update":
@@ -540,7 +762,7 @@ async def import_employees(company_id: UUID, request: Request, file: UploadFile 
                 entry.update(action="error", reason="; ".join(missing))
                 counts["error"] += 1
             else:
-                entry.update(action="update")
+                entry.update(action="update", changes=changes_of(target, probe))
                 counts["update"] += 1
                 if not opts.dry_run:
                     shown = prop.before(target, pctx)

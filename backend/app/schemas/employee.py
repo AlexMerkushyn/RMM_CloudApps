@@ -40,6 +40,12 @@ class EmployeeRead(EmployeeBase):
     has_site_password: bool = False                 # «סיסמה לאתר» is kept (the value only via GET …/password)
     priority_changes: List[str] = []                # what waits for «סנכרון ... ל-Priority»: fields / approved / new / password / status
     site_password_dirty: bool = False               # a new password not yet sent to Priority
+    priority_blocked: List[Dict[str, Any]] = []     # waits but will not go, and why: [{kind, blocked, columns?}] (owner 2026-10-19)
+    priority_error: Optional[Dict[str, Any]] = None # the last refusal of Priority {at, text}
+    link_suggestions: int = 0                       # open «הצעות קישור» of this employee
+    hidden_at: Optional[datetime] = None            # «הוסתר» (deleted) — only in scope=hidden
+    hidden_by: Optional[str] = None
+    hidden_reason: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 

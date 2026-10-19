@@ -146,12 +146,11 @@ def test_columns_and_settings():
     o = normalize({"fields": {"STATDES": {"direction": "both"}, "FIRSTNAME": {"label": "  שם  ", "direction": "off"}}, "interval_hours": 0})
     assert o["fields"]["STATDES"]["direction"] == "from_priority" and o["fields"]["FIRSTNAME"] == {"label": "שם", "direction": "off"}
     assert o["interval_hours"] == 1 and o["fields"]["EPIL_SITESERV"]["direction"] == "from_priority"
-    d = engine.decide
-    assert d("a", "a", None, True, True, "portal") is None
-    assert d("", "x", None, True, True, "portal") == "pull" and d("x", "", None, True, True, "priority") == "push"
-    assert d("new", "old", "old", True, True, "priority") == "push" and d("old", "new", "old", True, True, "portal") == "pull"
-    assert d("p", "q", "s", True, True, "portal") == "push" and d("p", "q", "s", True, True, "priority") == "pull"
-    assert d("p", "q", "s", False, True, "portal") == "pull" and d("p", "q", "s", False, False, "portal") is None
+    assert "direction" not in o and "conflict" not in o                       # gone 2026-10-19: a person decides
+    assert engine.to_priority("POSITIONCODE", "V") == "VIP" and engine.to_priority("POSITIONCODE", " ") == ""
+    err = PriorityError("HTTP 400: שורה 2- קוד תפקיד V: ערך 'V' לא קיים בעמודה 'קוד תפקיד' בטבלת 'תפקידים'")
+    assert engine.refused_columns(err, {"NAME": "x", "POSITIONCODE": "V", "EMAIL": "a@b"}) == ["POSITIONCODE"]
+    assert engine.refused_columns(PriorityError("HTTP 500"), {"POSITIONCODE": "V"}) == []
     assert engine.canon("CELLPHONE", "050-123 4567") == engine.canon("CELLPHONE", "+972501234567")
     assert engine.canon("MAILAPP", True) == "Y" and engine.to_priority("BIRTHDATE10", "1990-05-01") == "1990-05-01T00:00:00Z"
 
@@ -174,8 +173,15 @@ def _emps(client, cid):
     return client.portal.call(go)
 
 
-def test_two_way_sync(ctx):
-    client, cid, _h = ctx
+def test_sync_rules(ctx, monkeypatch):
+    """Owner 2026-10-19 (docs/EMPLOYEES_SYNC_AUDIT.md): a match is only a «הצעת קישור» (merged by a person, with the
+    comparison); the pull never writes to Priority and never loses an unsent change — a contradiction waits for a person's
+    choice; «שליחה ל-Priority» sends exactly the outbox (a missing password is made); a renamed contact stays linked by its
+    number; a deleted one → «לא פעיל»."""
+    import uuid as _uuid
+    from app.services import employee_identity as ident
+    from app.services import site_password as sp
+    client, cid, h = ctx
     fake = FakePriority()
     fake.contacts["P1"] = [
         {"NAME": "אבי כהן", "FIRM": "F1", "PHONE": 1, "EMAIL": "avi@x.co.il", "DEPARTMENT": "IT", "FIRSTNAME": "אבי", "STATDES": "פעיל",
@@ -183,116 +189,133 @@ def test_two_way_sync(ctx):
         {"NAME": "דנה לוי", "FIRM": "F1", "PHONE": 2, "EMAIL": "dana@x.co.il", "CELLPHONE": "0521112233", "INACTIVE": None},
         {"NAME": "ישן", "FIRM": "F1", "PHONE": 3, "INACTIVE": "Y"},
     ]
+    cid_ = _uuid.UUID(cid)
 
     async def add():
         async with AsyncSessionLocal() as db:
-            cid_ = __import__("uuid").UUID(cid)
-            db.add(Employee(company_id=cid_, full_name="אבי כהן", email="AVI@x.co.il", position="מנהל", extra_data={}))
+            db.add(Employee(company_id=cid_, full_name="אבי כהן", email="AVI@x.co.il", position="מנהל", extra_data={}, source="excel"))
             db.add(Employee(company_id=cid_, full_name="חדש בפורטל", email="new@x.co.il", mobile_phone="0549998877", extra_data={}))
             db.add(Employee(company_id=cid_, full_name="עזב מזמן", extra_data={}, terminated_date=datetime.now(timezone.utc)))
             await db.commit()
     client.portal.call(add)
-    opts = normalize({"enabled": True})
 
-    # a check changes nothing
+    async def factory(_db):
+        return fake
+    import app.services.priority_sync.port as pm
+    monkeypatch.setattr(pm, "port_for", factory)
+
+    async def turn_on(**kw):
+        async with AsyncSessionLocal() as db:
+            row = (await db.execute(select(PrioritySyncSettings).order_by(PrioritySyncSettings.id).limit(1))).scalars().first()
+            row.options = normalize({"enabled": True, **kw})
+            await db.commit()
+    client.portal.call(turn_on)
+    opts = normalize({"enabled": True})
+    writes = lambda: [c for c in fake.calls if c[0] in ("POST", "PATCH", "DELETE")]       # noqa: E731
+    base = f"/api/companies/{cid}/employees"
+
+    # «בדיקה»: the same e-mail is only a suggestion; a contact nobody looks like → a new employee; nothing written
     r = _run(client, cid, fake, opts, dry=True)
     assert r["status"] == "ok", r
     acts = {x["name"]: x["action"] for x in r["rows"]}
-    # a typed employee without a contact waits for «עדכון ב-Priority» (owner 2026-10-17) — nothing is created by the sync
-    assert acts["אבי כהן"] == "update" and acts["חדש בפורטל"] == "awaiting" and acts["דנה לוי"] == "create_portal"
-    assert "ישן" not in acts and acts["עזב מזמן"] == "none"                       # inactive contacts are not imported by default
-    assert not [c for c in fake.calls if c[0] != "GET"]
+    assert acts["אבי כהן"] == "suggested" and acts["דנה לוי"] == "create_portal" and acts["חדש בפורטל"] == "awaiting"
+    assert "ישן" not in acts and r["counts"]["suggested"] == 1 and not writes()
     emps, s = _emps(client, cid)
     assert len(emps) == 3 and not emps["אבי כהן"].priority_key
 
-    # the run: fields for every column, a pull, a new contact, a new employee
-    fake.calls.clear()
+    # the pull: Priority read only; אבי is NOT linked — a suggestion waits for a person
     r = _run(client, cid, fake, opts)
-    assert r["status"] == "ok", r
+    assert r["status"] == "ok" and not writes(), r
     emps, s = _emps(client, cid)
     by_col = {f["priority"]: f for f in s["fields"] if f.get("priority")}
-    assert len(by_col) == len(COLUMNS) and by_col["NAME"]["key"] == "full_name" and by_col["EMAIL"]["key"] == "email"
-    assert "EPIL_SITEPASS" not in by_col and by_col["DEPARTMENT"]["label"] == "מחלקה"
-    avi = emps["אבי כהן"]
-    assert avi.priority_key == {"custname": "P1", "NAME": "אבי כהן", "FIRM": "F1"}
-    assert avi.extra_data[by_col["DEPARTMENT"]["key"]] == "IT" and avi.extra_data[by_col["MAILAPP"]["key"]] is True
-    assert avi.extra_data[by_col["STATDES"]["key"]] == "פעיל"
-    assert "secret" not in str(avi.extra_data) and "secret" not in str(avi.priority_fields) and "secret" not in str(r["rows"])
-    from app.services import site_password as sp
-    assert sp.decrypt(avi.site_password_enc) == "secret" and not avi.site_password_dirty      # Priority's password, kept encrypted
-    assert not [c for c in fake.calls if c[0] == "POST"]                        # the typed one is not created by the sync
-    patch = next(c for c in fake.calls if c[0] == "PATCH")
-    assert patch[3] == {"POSITIONDES": "מנהל"}                                  # the portal had a value Priority did not
+    assert len(by_col) == len(COLUMNS) and by_col["NAME"]["key"] == "full_name" and by_col["DEPARTMENT"]["label"] == "מחלקה"
+    assert not emps["אבי כהן"].priority_key and emps["דנה לוי"].source == "priority" and emps["דנה לוי"].priority_key["id"] == "2"
+    sug = client.get(f"{base}/suggestions", headers=h["emp"]).json()
+    assert len(sug) == 1 and sug[0]["kind"] == "contact" and sug[0]["matched_by"] == "email" and "avi@x.co.il" in sug[0]["why"].lower()
+    # the new typed employee waits — blocked for אבי (a suggestion is open), sendable for חדש בפורטל
+    lst = {x["full_name"]: x for x in client.get(f"{base}/", headers=h["emp"]).json()}
+    assert lst["אבי כהן"]["priority_changes"] == [] and "הצעת הקישור" in lst["אבי כהן"]["priority_blocked"][0]["blocked"]
+    assert lst["אבי כהן"]["link_suggestions"] == 1 and lst["חדש בפורטל"]["priority_changes"] == ["new"]
+    assert client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": [lst["אבי כהן"]["id"]]}).status_code == 422
 
-    # «עדכון ב-Priority» = a run that approves it: the new contact
-    async def push_new():
-        async with AsyncSessionLocal() as db:
-            company = await db.get(Company, __import__("uuid").UUID(cid))
-            e = (await db.execute(select(Employee).where(Employee.company_id == company.id, Employee.full_name == "חדש בפורטל"))).scalars().first()
-            rec = await engine.run(db, company, fake, opts, "manual", PREFIX, only={str(e.id)}, approve={str(e.id)})
-            return {"status": rec.status, "rows": rec.rows}
-    r = client.portal.call(push_new)
-    emps, s = _emps(client, cid)
-    created = next(c for c in fake.calls if c[0] == "POST")[2]
-    pw = created["EPIL_SITEPASS"]                                               # a new contact: «איש קשר לאתר שירות» and a password
-    assert created["EPIL_SITESERV"] == "Y" and len(pw) == 8 and sp.decrypt(emps["חדש בפורטל"].site_password_enc) == pw
-    assert any(ch.isupper() for ch in pw) and any(ch.islower() for ch in pw) and any(ch.isdigit() for ch in pw)
-    assert any(ch in "!@#$%*-_+" for ch in pw) and pw not in str(r["rows"])
-    new = next(c for c in fake.contacts["P1"] if c["NAME"] == "חדש בפורטל")
-    assert new["EMAIL"] == "new@x.co.il" and new["CELLPHONE"] == "0549998877"
-    assert emps["חדש בפורטל"].priority_key["FIRM"] == "F-P1"
-    gets = [c for c in fake.calls if c[0] == "GET"]
-    assert len(gets) == 2, gets                     # one read per run (the sync, the push) — the key came with the answer: no read-back
-    assert emps["דנה לוי"].source == "priority" and emps["דנה לוי"].mobile_phone == "0521112233"
+    # the comparison: every field with both values; empty ones filled; a person merges
+    pv = client.get(f"{base}/suggestions/{sug[0]['id']}/preview", headers=h["emp"]).json()
+    fields = {f["label"]: f for f in pv["fields"]}
+    assert fields["מחלקה"]["state"] == "filled" and fields["תפקיד"]["state"] == "filled" and fields["אימייל"]["state"] == "same"
+    assert not pv["blocked"] and pv["notes"] and "secret" not in str(pv)
+    r = client.post(f"{base}/suggestions/{sug[0]['id']}/merge", headers=h["emp"], json={"choices": {}})
+    assert r.status_code == 200 and r.json()["proposals"] == ["POSITIONDES"], r.text      # the portal's «מנהל» goes to Priority
+    emps, _s = _emps(client, cid)
+    avi = emps["אבי כהן"]
+    assert avi.priority_key["NAME"] == "אבי כהן" and avi.priority_key["id"] == "1" and avi.extra_data[by_col["DEPARTMENT"]["key"]] == "IT"
+    assert not writes() and client.get(f"{base}/suggestions", headers=h["emp"]).json() == []
+
+    # «שליחה ל-Priority» for both: the proposal (PATCH), a new contact with «גישה לאתר» and a made password (POST)
+    ids = [str(avi.id), str(emps["חדש בפורטל"].id)]
+    r = client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": ids})
+    assert r.status_code == 200, r.text
+    assert r.json()["counts"]["create"] == 1 and r.json()["counts"]["update"] == 1, r.json()
+    patch = next(c for c in writes() if c[0] == "PATCH")
+    assert patch[3] == {"POSITIONDES": "מנהל"}                                  # Priority has a password: none is made
+    created = next(c for c in writes() if c[0] == "POST")[2]
+    pw = created["EPIL_SITEPASS"]
+    assert created["EPIL_SITESERV"] == "Y" and len(pw) == 8 and pw not in str(r.json())
+    emps, _s = _emps(client, cid)
+    assert sp.decrypt(emps["חדש בפורטל"].site_password_enc) == pw and emps["חדש בפורטל"].priority_key["FIRM"] == "F-P1"
+    assert sp.decrypt(emps["אבי כהן"].site_password_enc) == "secret" and emps["אבי כהן"].position == "מנהל"
+    assert all(ident.priority_changes(e) == [] for e in emps.values())
     fake.calls.clear()
 
     # nothing changed → nothing written
-    r = _run(client, cid, fake, opts)
-    assert not [c for c in fake.calls if c[0] != "GET"], fake.calls
+    _run(client, cid, fake, opts)
+    assert not writes(), fake.calls
 
-    # each side changes something; both change MANAGERNAME (the portal wins by default); the portal marks «עזב»
-    dept = by_col["DEPARTMENT"]["key"]
+    # a contradiction: the portal's change waits and Priority changes the same field → marked, a person chooses
     mgr = by_col["MANAGERNAME"]["key"]
-
-    async def change():
-        async with AsyncSessionLocal() as db:
-            e = (await db.execute(select(Employee).where(Employee.company_id == __import__("uuid").UUID(cid), Employee.full_name == "אבי כהן"))).scalars().first()
-            e.position = "מנכ\"ל"
-            e.extra_data = {**e.extra_data, mgr: "פורטל"}
-            d = (await db.execute(select(Employee).where(Employee.company_id == __import__("uuid").UUID(cid), Employee.full_name == "חדש בפורטל"))).scalars().first()
-            d.terminated_date = datetime.now(timezone.utc)
-            await db.commit()
-    client.portal.call(change)
+    r = client.put(f"{base}/{avi.id}", headers=h["emp"], json={"extra_data": {**avi.extra_data, mgr: "פורטל"}})
+    assert r.status_code == 200 and r.json()["priority_changes"] == ["fields"], r.text
     avi_c = fake.contacts["P1"][0]
-    avi_c.update({"DEPARTMENT": "Ops", "MANAGERNAME": "פריוריטי"})
+    avi_c.update({"MANAGERNAME": "פריוריטי", "DEPARTMENT": "Ops"})
+    _run(client, cid, fake, opts)
+    emps, _s = _emps(client, cid)
+    e = emps["אבי כהן"]
+    assert e.extra_data[by_col["DEPARTMENT"]["key"]] == "Ops" and e.extra_data[mgr] == "פריוריטי"     # Priority's values shown
+    assert e.proposed["MANAGERNAME"]["conflict"]["priority"] == "פריוריטי" and "בזמן שהשינוי" in e.proposed["MANAGERNAME"]["conflict"]["why"]
+    lst = {x["full_name"]: x for x in client.get(f"{base}/", headers=h["emp"]).json()}
+    assert lst["אבי כהן"]["priority_changes"] == [] and lst["אבי כהן"]["priority_blocked"][0]["kind"] == "conflict"
+    assert not writes()
+    assert client.post(f"{base}/{e.id}/resolve", headers=h["emp"], json={"column": "MANAGERNAME", "keep": "portal"}).status_code == 200
+    client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": [str(e.id)]})
+    assert avi_c["MANAGERNAME"] == "פורטל" and _emps(client, cid)[0]["אבי כהן"].extra_data[mgr] == "פורטל"
+
+    # the status: «לא פעיל» on the portal waits (the pull keeps it), the push sends it; Priority's own change comes
+    async def leave():
+        async with AsyncSessionLocal() as db:
+            x = (await db.execute(select(Employee).where(Employee.company_id == cid_, Employee.full_name == "חדש בפורטל"))).scalars().first()
+            x.terminated_date = datetime.now(timezone.utc)
+            await db.commit()
+            return str(x.id)
+    nid = client.portal.call(leave)
     next(c for c in fake.contacts["P1"] if c["NAME"] == "דנה לוי")["INACTIVE"] = "Y"
+    _run(client, cid, fake, opts)
+    emps, _s = _emps(client, cid)
+    assert emps["חדש בפורטל"].terminated_date is not None and ident.priority_changes(emps["חדש בפורטל"]) == ["status"]
+    assert emps["דנה לוי"].terminated_date is not None
+    client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": [nid]})
+    assert next(c for c in fake.contacts["P1"] if c["NAME"] == "חדש בפורטל")["INACTIVE"] == "Y"
+
+    # renamed in Priority: still the same contact (its number) — no «missing», the key follows
+    avi_c["NAME"] = "אבי כהן-לוי"
     r = _run(client, cid, fake, opts)
     emps, _s = _emps(client, cid)
-    assert emps["אבי כהן"].extra_data[dept] == "Ops"
-    assert avi_c["POSITIONDES"] == "מנכ\"ל" and avi_c["MANAGERNAME"] == "פורטל"
-    assert next(c for c in fake.contacts["P1"] if c["NAME"] == "חדש בפורטל")["INACTIVE"] == "Y"
-    assert emps["דנה לוי"].terminated_date is not None                          # inactive in Priority → «עזב»
+    assert "אבי כהן-לוי" in emps and emps["אבי כהן-לוי"].priority_key["NAME"] == "אבי כהן-לוי"
+    assert not any(x["action"] == "missing" for x in r["rows"])
 
-    # «Priority wins» and a column only from Priority
-    opts2 = normalize({"enabled": True, "conflict": "priority", "fields": {"POSITIONDES": {"direction": "from_priority"}}})
-
-    async def change2():
-        async with AsyncSessionLocal() as db:
-            e = (await db.execute(select(Employee).where(Employee.company_id == __import__("uuid").UUID(cid), Employee.full_name == "אבי כהן"))).scalars().first()
-            e.position = "פורטל"
-            e.extra_data = {**e.extra_data, mgr: "פורטל 2"}
-            await db.commit()
-    client.portal.call(change2)
-    avi_c["MANAGERNAME"] = "פריוריטי 2"
-    _run(client, cid, fake, opts2)
-    emps, _s = _emps(client, cid)
-    assert emps["אבי כהן"].position == "מנכ\"ל" and emps["אבי כהן"].extra_data[mgr] == "פריוריטי 2"
-
-    # a contact deleted in Priority → the employee is marked «עזב» and unlinked
+    # a contact deleted in Priority → «לא פעיל» and unlinked
     fake.contacts["P1"].remove(avi_c)
     r = _run(client, cid, fake, opts)
     emps, _s = _emps(client, cid)
-    assert emps["אבי כהן"].terminated_date is not None and emps["אבי כהן"].priority_key is None
+    assert emps["אבי כהן-לוי"].terminated_date is not None and emps["אבי כהן-לוי"].priority_key is None
     assert any(x["action"] == "missing" for x in r["rows"])
 
     # no customer number / unknown customer
@@ -300,6 +323,15 @@ def test_two_way_sync(ctx):
     fake2.contacts = {}
     r = _run(client, cid, fake2, opts)
     assert r["status"] == "error" and "לא נמצא" in r["error"]
+
+    async def rm():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(Employee).where(Employee.company_id == cid_))
+            await db.execute(text("DELETE FROM employee_link_suggestions WHERE company_id = :c"), {"c": cid_})
+            row = (await db.execute(select(PrioritySyncSettings).order_by(PrioritySyncSettings.id).limit(1))).scalars().first()
+            row.options = normalize({})
+            await db.commit()
+    client.portal.call(rm)
 
 
 def test_site_password_and_service_main(ctx, monkeypatch):
@@ -374,13 +406,14 @@ def test_priority_values_and_proposals(ctx, monkeypatch):
 
     async def add():
         async with AsyncSessionLocal() as db:
-            e = Employee(company_id=_uuid.UUID(cid), full_name="הצעה בדיקה", email="prop@x.co.il", position="מנהל", extra_data={})
+            e = Employee(company_id=_uuid.UUID(cid), full_name="הצעה בדיקה", email="prop@x.co.il", position="מנהל", extra_data={},
+                         priority_key={"custname": "P1", "NAME": "הצעה בדיקה", "FIRM": "F1"})       # linked (by a person)
             db.add(e)
             await db.commit()
             return str(e.id)
     eid = client.portal.call(add)
     opts = normalize({"enabled": True, "create_on_portal": False})
-    _run(client, cid, fake, opts)                                               # links the employee to the contact
+    _run(client, cid, fake, opts)                                               # the first comparison: the same values
 
     async def factory(_db):
         return fake
@@ -399,7 +432,8 @@ def test_priority_values_and_proposals(ctx, monkeypatch):
     r = client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": [eid]})
     assert r.status_code == 200, r.text
     patch = next(c for c in fake.calls if c[0] == "PATCH")
-    assert patch[3] == {"POSITIONDES": "סמנכ\"ל"}, patch                                      # only the change (no site flags)
+    # the change, and a password — the employee had none (owner 2026-10-19: «שליחה» makes one); no site flags
+    assert set(patch[3]) == {"POSITIONDES", "EPIL_SITEPASS"} and patch[3]["POSITIONDES"] == "סמנכ\"ל", patch
     emps, _s = _emps(client, cid)
     assert emps["הצעה בדיקה"].position == "סמנכ\"ל" and not emps["הצעה בדיקה"].proposed
 
@@ -501,8 +535,14 @@ def test_delete_waits_and_can_be_cancelled(ctx, monkeypatch):
     names = [c["NAME"] for c in fake.contacts["P1"]]
     assert "למחיקה" not in names and next(c for c in fake.contacts["P1"] if c["NAME"] == "מסורב")["INACTIVE"] == "Y"
     emps, _s = _emps(client, cid)
-    assert "למחיקה" not in emps and "מסורב" not in emps
+    # hidden for good, not removed (owner 2026-10-19): the next pull does not bring «מסורב» (inactive, still there) back
+    assert emps["למחיקה"].hidden_at is not None and emps["מסורב"].hidden_at is not None and emps["למחיקה"].priority_key is None
     assert "הושלמה" in sent[-1][2]
+    _run(client, cid, fake, normalize({"enabled": True, "import_inactive": True}))
+    emps2, _s = _emps(client, cid)
+    assert len([e for e in emps2.values() if e.full_name == "מסורב"]) == 1
+    assert {e["full_name"] for e in client.get(f"{url}/?scope=hidden", headers=h["emp"]).json()} >= {"למחיקה", "מסורב"}
+    assert "מסורב" not in {e["full_name"] for e in client.get(f"{url}/?scope=all", headers=h["emp"]).json()}
 
     # an employee without a contact is deleted at once (scope «linked»)
     async def add():
@@ -513,6 +553,10 @@ def test_delete_waits_and_can_be_cancelled(ctx, monkeypatch):
             return str(e.id)
     eid = client.portal.call(add)
     assert client.delete(f"{url}/{eid}", headers=h["emp"]).json() == {"deleted": 1, "pending": 0, "due_at": None, "delay_days": 7, "mail_error": None}
+    assert eid in {e["id"] for e in client.get(f"{url}/?scope=hidden", headers=h["emp"]).json()}            # «מוסתרים»
+    assert client.post(f"{url}/{eid}/restore", headers=h["emp"]).json()["hidden_at"] is None
+    client.delete(f"{url}/{eid}", headers=h["emp"])
+    assert client.delete(f"{url}/{eid}/permanent", headers=h["emp"]).json() == {"ok": True}
 
 
 def test_api_settings_companies_check(ctx, monkeypatch):
@@ -856,10 +900,10 @@ def test_typed_employee_waits_for_push(ctx, monkeypatch):
         client.portal.call(rm)
 
 
-def test_pull_only_sync_warns_and_push_by_buttons(ctx, monkeypatch):
-    """Owner 2026-10-18: the schedule, «סנכרן עכשיו מ-Priority» and «בדיקה» only READ Priority (no write call at all);
-    the schedule keeps what the portal did not send, the button replaces it — and «בדיקה» lists every such loss first;
-    everything goes to Priority only by «סנכרון ... ל-Priority» (proposals/push). «גישה לאתר הלקוחות» is written at once."""
+def test_pull_never_writes_and_never_loses_unsent(ctx, monkeypatch):
+    """Owner 2026-10-18 / 2026-10-19: the schedule, «קבלת נתונים מ-Priority» and «בדיקה» only READ Priority (no write call);
+    what the portal changed and did not send stays waiting (never replaced — a contradiction is a person's choice); it goes
+    only by «שליחה ל-Priority» (proposals/push). «גישה לאתר הלקוחות» is written at once."""
     import uuid as _uuid
     from app.services import employee_identity as ident
     from app.services import employee_proposals as prop
@@ -890,41 +934,18 @@ def test_pull_only_sync_warns_and_push_by_buttons(ctx, monkeypatch):
     assert set(client.portal.call(change_on_portal)) == {"fields", "status", "password"}
     writes = lambda: [c for c in fake.calls if c[0] in ("POST", "PATCH", "DELETE")]       # noqa: E731
 
-    async def run(mode, overwrite, dry=False):
-        async with AsyncSessionLocal() as db:
-            company = await db.get(Company, _uuid.UUID(cid))
-            rec = await engine.run(db, company, fake, normalize({"enabled": True}), "check" if dry else "manual", PREFIX,
-                                   dry_run=dry, mode=mode, overwrite=overwrite)
-            return {"status": rec.status, "counts": rec.counts, "rows": rec.rows}
-
     async def employee():
         async with AsyncSessionLocal() as db:
             return await db.get(Employee, _uuid.UUID(eid))
 
-    # the schedule: nothing written, the unsent changes stay
-    r = client.portal.call(run, "pull", False)
-    assert r["status"] == "ok" and not writes() and r["counts"]["kept"] == 1 and not r["counts"]["lost"]
+    opts = normalize({"enabled": True})
+    for dry in (True, False, False):                    # «בדיקה», the schedule, «קבלת נתונים מ-Priority» — all the same
+        r = _run(client, cid, fake, opts, dry=dry)
+        assert r["status"] == "ok" and not writes() and r["counts"]["kept"] == 1, r
     e = client.portal.call(employee)
     assert e.terminated_date is not None and e.site_password_dirty and prop.active(e) and sp.decrypt(e.site_password_enc) == "Portal-9"
-    # «בדיקה»: lists what «סנכרן עכשיו מ-Priority» would replace, changes nothing
-    r = client.portal.call(run, "pull", True, True)
-    me = next(x for x in r["rows"] if x["employee_id"] == eid)
-    assert r["counts"]["lost"] == 1 and any("סטטוס" in x for x in me["lost"]) and any("סיסמה" in x for x in me["lost"])
-    assert any("תפקיד" in x for x in me["lost"]) and "PriPass" not in str(r["rows"]) and "Portal-9" not in str(r["rows"])
-    assert set(ident.priority_changes(client.portal.call(employee))) == {"fields", "status", "password"}
-    # «סנכרן עכשיו מ-Priority»: Priority's data replace them; still nothing written to Priority
-    client.portal.call(run, "pull", True)
-    e = client.portal.call(employee)
-    assert not writes() and e.terminated_date is None and not e.site_password_dirty and sp.decrypt(e.site_password_enc) == "PriPass-1"
-    assert not prop.active(e) and ident.priority_changes(e) == []
+    assert set(ident.priority_changes(e)) == {"fields", "status", "password"} and "PriPass" not in str(r["rows"])
 
-    # «סנכרון המסומנים ל-Priority»: a status / password changed on the portal goes by the button only
-    async def again():
-        async with AsyncSessionLocal() as db:
-            x = await db.get(Employee, _uuid.UUID(eid))
-            x.terminated_date = datetime.now(timezone.utc)
-            await db.commit()
-    client.portal.call(again)
     import app.services.priority_sync.port as pm
 
     async def factory(_db):
@@ -938,12 +959,11 @@ def test_pull_only_sync_warns_and_push_by_buttons(ctx, monkeypatch):
             await db.commit()
     client.portal.call(turn_on)
     lst = client.get(f"/api/companies/{cid}/employees/?scope=all", headers=h["emp"]).json()
-    assert next(x for x in lst if x["id"] == eid)["priority_changes"] == ["status"]
-    assert client.get(f"/api/companies/{cid}/employees/waiting", headers=h["emp"]).json()["changes"] >= 1
+    assert set(next(x for x in lst if x["id"] == eid)["priority_changes"]) == {"fields", "status", "password"}
     r = client.post(f"/api/companies/{cid}/employees/proposals/push", headers=h["emp"], json={"ids": [eid]})
     assert r.status_code == 200, r.text
-    assert [c for c in writes() if c[0] == "PATCH"][-1][3] == {"INACTIVE": "Y"} and fake.contacts["P1"][0]["INACTIVE"] == "Y"
-    assert ident.priority_changes(client.portal.call(employee)) == []
+    assert [c for c in writes() if c[0] == "PATCH"][-1][3] == {"POSITIONDES": "סמנכ״לית", "INACTIVE": "Y", "EPIL_SITEPASS": "Portal-9"}
+    assert fake.contacts["P1"][0]["INACTIVE"] == "Y" and ident.priority_changes(client.portal.call(employee)) == []
 
     # «גישה לאתר הלקוחות»: a click writes EPIL_SITESERV to Priority at once (like «משתמש ראשי באתר הלקוחות»)
     r = client.post(f"/api/companies/{cid}/employees/{eid}/site-access", headers=h["emp"], json={"value": True})
@@ -951,6 +971,13 @@ def test_pull_only_sync_warns_and_push_by_buttons(ctx, monkeypatch):
     assert fake.calls[-1][3] == {"EPIL_SITESERV": "Y"} and client.portal.call(employee).priority_fields["_sync"]["EPIL_SITESERV"] == "Y"
     assert client.post(f"/api/companies/{cid}/employees/{eid}/site-access", headers=h["run"], json={"value": False}).status_code == 403
     assert COLUMNS["EPIL_SITESERV"][0] == "גישה לאתר הלקוחות" and COLUMNS["EPIL_SITESERVMAIN"][0] == "משתמש ראשי באתר הלקוחות"
+
+    async def off():
+        async with AsyncSessionLocal() as db:
+            row = (await db.execute(select(PrioritySyncSettings).order_by(PrioritySyncSettings.id).limit(1))).scalars().first()
+            row.options = normalize({})
+            await db.commit()
+    client.portal.call(off)
 
 
 def test_vip_and_auto_changes_of_employees_on_the_page(ctx, monkeypatch):
@@ -1103,9 +1130,15 @@ def test_excel_employees_push_says_what_really_happened(ctx, monkeypatch):
         assert all(changes()[i] == ["new"] for i in ids)
         r = client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": ids})
         assert r.status_code == 200, r.text
-        assert r.json()["counts"]["create"] == 1 and not r.json()["counts"]["skipped"], r.json()
-        assert len(fake.contacts["P1"]) == 2                                     # the existing one was linked, not doubled
-        assert all(changes()[i] == [] for i in ids)                              # nothing waits any more: the button goes off
+        # the new one is created; the one like an existing contact is NOT linked by itself — a suggestion, said in the answer
+        assert r.json()["counts"]["create"] == 1 and r.json()["counts"]["skipped"] == 1, r.json()
+        assert "הצעות קישור" in next(x for x in r.json()["rows"] if x["status"] == "skipped")["message"]
+        assert len(fake.contacts["P1"]) == 2                                     # not doubled
+        assert changes()[ids[0]] == [] and changes()[ids[1]] == []               # blocked (the suggestion) — the button goes off
+        sug = client.get(f"{base}/suggestions", headers=h["emp"]).json()
+        assert len(sug) == 1 and sug[0]["employee"]["id"] == ids[1]
+        assert client.post(f"{base}/suggestions/{sug[0]['id']}/merge", headers=h["emp"], json={"choices": {}}).status_code == 200
+        assert changes()[ids[1]] == []                                           # linked, nothing differs
 
         # creating new contacts is off: the person without a contact is not «waiting», and a push says why
         client.portal.call(options, {"create_in_priority": False})
@@ -1117,7 +1150,7 @@ def test_excel_employees_push_says_what_really_happened(ctx, monkeypatch):
             async with AsyncSessionLocal() as db:
                 company = await db.get(Company, _uuid.UUID(cid))
                 rec = await engine.run(db, company, fake, normalize({"enabled": True, "create_in_priority": False}), "manual", PREFIX,
-                                       approve={off}, only=[off])
+                                       approve={off}, only=[off], mode="push")
                 return rec.counts, rec.rows
         counts, rows = client.portal.call(push_anyway)
         me = next(x for x in rows if x["employee_id"] == off)

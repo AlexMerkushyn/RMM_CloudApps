@@ -364,3 +364,45 @@ def test_import_vip_column_is_only_the_mark(ctx):
             for e in client.get(f"{base}/?scope=all", headers=h["r"]).json() if any(w in e["full_name"] for w in ("אחד", "שניים", "שלוש"))}
     assert emps["אחד"]["extra_data"]["cf_vip00001"] == "VIP" and emps["שניים"]["extra_data"]["cf_vip00001"] == "VIP"
     assert "cf_vip00001" not in emps["שלוש"]["extra_data"]
+
+
+def test_import_matches_by_mail_phone_name_and_shows_the_changes(ctx):
+    """Owner 2026-10-19: one rule with every source — the e-mail, else a phone, else the name; a matched row shows what
+    changes (field by field); a hidden employee («מוסתרים») is not brought back by a file. Merging is refused for two
+    different Priority contacts, with the reason."""
+    import uuid as _uuid
+    from app.models.employee import Employee
+    from app.services import employee_links as links
+    client, c, h = ctx
+    base = f"/api/companies/{c}/employees"
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            rows = [Employee(company_id=_uuid.UUID(c), full_name="טלפון בלבד", mobile_phone="050-7654321", position="ישן", extra_data={}),
+                    Employee(company_id=_uuid.UUID(c), full_name="מוסתר מהקובץ", email="hidden@x.co.il", extra_data={}),
+                    Employee(company_id=_uuid.UUID(c), full_name="קשר א", extra_data={}, priority_key={"custname": "P", "NAME": "א", "FIRM": "1"}),
+                    Employee(company_id=_uuid.UUID(c), full_name="קשר ב", extra_data={}, priority_key={"custname": "P", "NAME": "ב", "FIRM": "1"})]
+            db.add_all(rows)
+            await db.flush()
+            await links.hide(db, rows[1], "בדיקה")
+            await db.commit()
+            return [str(e.id) for e in rows]
+    ids = client.portal.call(add)
+    s = client.get(f"{base}/settings", headers=h["r"]).json()
+    assert s["priority_columns"]["NAME"]["max"] == 37                           # the form / import warn about Priority's limits
+    req = next((f["label"] for f in s["fields"] if f.get("required") and f["visible"]), None)
+    head = ["שם משפחה", "טלפון נייד", "תפקיד", "מייל"] + ([req] if req and req not in ("שם משפחה", "טלפון נייד", "תפקיד", "מייל") else [])
+    pad = ["1"] if len(head) == 5 else []
+    data = _xlsx([head, ["אחר לגמרי", "0507654321", "חדש", ""] + pad, ["מוסתר", "", "", "hidden@x.co.il"] + pad])
+    p = client.post(f"{base}/import/preview", headers=h["r"], files={"file": ("m.xlsx", data, "application/octet-stream")}).json()
+    mapping = [{"index": col["index"], "target": col["target"]} for col in p["columns"]]
+    r = client.post(f"{base}/import", headers=h["w"], files={"file": ("m.xlsx", data, "application/octet-stream")},
+                    data={"options": json.dumps({"mapping": mapping, "mode": "update", "dry_run": True})}).json()
+    by_row = {x["row"]: x for x in r["rows"]}
+    phone = by_row[1]
+    assert phone["action"] == "update" and phone["match"]["by"] == "טלפון" and phone["match"]["name"] == "טלפון בלבד", phone
+    assert any(ch["new"] == "חדש" for ch in phone["changes"]) and any(ch["label"] == "שם משפחה" for ch in phone["changes"]), phone
+    assert by_row[2]["action"] == "skip" and "מוסתר" in by_row[2]["reason"]
+    pv = client.post(f"{base}/merge/preview", headers=h["r"], json={"ids": ids[2:]}).json()
+    assert pv["blocked"] and "Priority" in pv["blocked"]
+    assert client.post(f"{base}/merge", headers=h["w"], json={"ids": ids[2:], "choices": {}}).status_code == 409

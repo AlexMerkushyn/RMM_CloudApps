@@ -49,6 +49,20 @@ async def due_companies(db, opts) -> list:
     return [c for c in companies if c.id not in states or not states[c.id].last_run_at or now - states[c.id].last_run_at >= every]
 
 
+async def _cleanup(db) -> None:
+    """The run logs do not grow for ever (2026-10-19): runs older than 90 days go; dry runs («בדיקה», the approval tabs'
+    plans) keep their rows 2 days; the M365 / AD approval history 180 days."""
+    from sqlalchemy import delete, update
+    from app.models.m365 import M365PushRun
+    from app.models.priority_sync import PrioritySyncRun
+    now = datetime.now(timezone.utc)
+    await db.execute(delete(PrioritySyncRun).where(PrioritySyncRun.started_at < now - timedelta(days=90)))
+    await db.execute(update(PrioritySyncRun).where(PrioritySyncRun.dry_run.is_(True), PrioritySyncRun.rows.isnot(None),
+                                                   PrioritySyncRun.started_at < now - timedelta(days=2)).values(rows=None))
+    await db.execute(delete(M365PushRun).where(M365PushRun.started_at < now - timedelta(days=180)))
+    await db.commit()
+
+
 async def _module_on(db) -> bool:
     from app.core.permissions import module_enabled
     from app.dependencies import get_module_settings
@@ -73,6 +87,7 @@ async def _tick():
         if done:
             await deletions.notify_done(db, done, opts)
             out.append(f"deleted {len(done)}")
+        await _cleanup(db)
         companies = await due_companies(db, opts) if opts["enabled"] else []
         if not companies and not opts["customers"]["enabled"]:
             return "; ".join(out) or ("off" if not opts["enabled"] else "not due")
@@ -117,8 +132,8 @@ async def _run_one(company_id: str, user_name: str):
             port = await port_for(db)
         except SyncError as e:
             return str(e)
-        # «סנכרן עכשיו מ-Priority»: Priority's data replace what the portal did not send (the page warned by «בדיקה»)
-        rec = await engine.run(db, company, port, opts, "manual", user_name, mode="pull", overwrite=True)
+        # «קבלת נתונים מ-Priority»: like the schedule — what the portal did not send stays waiting; contradictions are marked
+        rec = await engine.run(db, company, port, opts, "manual", user_name, mode="pull")
         return rec.status
 
 
@@ -164,3 +179,31 @@ def is_running() -> bool:
         return bool(_redis().exists(LOCK))
     except redis.RedisError:
         return False
+
+
+async def _auto_deactivate(company_id: str, source: str):
+    import uuid
+    from app.db.session import AsyncSessionLocal
+    from app.models.company import Company
+    from app.services.priority_sync import approval
+    from app.services.priority_sync.port import SyncError, port_for
+    from app.services.priority_sync.settings import load
+    async with AsyncSessionLocal() as db:
+        if not await _module_on(db):
+            return "module disabled"
+        company = await db.get(Company, uuid.UUID(company_id))
+        if not company:
+            return "no company"
+        _row, opts = await load(db)
+        try:
+            run = await approval.auto_deactivate(db, company, await port_for(db), opts, source=source)
+        except SyncError as e:
+            return str(e)
+        return f"deactivated {run.counts}" if run else "nobody left"
+
+
+@celery_app.task(name="priority_auto_deactivate")
+def priority_auto_deactivate(company_id: str, source: str):
+    """«לא פעיל» to Priority for the employees AD (or M365) says left — the source's «auto_deactivate» (owner 2026-10-19:
+    AD like M365). Only the status goes; nothing else."""
+    return run_async(_auto_deactivate(company_id, source))

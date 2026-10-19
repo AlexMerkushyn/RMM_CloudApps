@@ -21,7 +21,6 @@ from app.models.m365 import M365Settings, M365Tenant
 from app.models.user import User
 from app.models.user_group import UserGroup
 from app.services.m365 import graph as g
-from app.services.m365 import priority_push as pp
 from app.services.m365 import skus
 from app.services.m365.employees_sync import il_phone
 from app.services.m365.sync import ts
@@ -238,7 +237,7 @@ def test_consent_round_trip(ctx, monkeypatch):
     assert client.put("/api/m365/settings", headers=h["viewer"], json=body).status_code == 403
     st = client.put("/api/m365/settings", headers=h["admin"], json=body).json()
     assert st["secret_set"] and "client_secret" not in st and st["redirect_uri"] == "https://portal.example.com:4444/m365/consent"
-    assert len(st["permissions"]) == 14 and st["options"]["priority_fields"][0]["field"] == "NAME"
+    assert len(st["permissions"]) == 14 and "priority_fields" not in st["options"]       # the old push mapping is gone
     r = client.post("/api/m365/connect/start", headers=h["admin"], json={"company_id": c2}).json()
     assert r["url"].startswith("https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=11111111")
     state = r["url"].split("state=")[1]
@@ -350,6 +349,8 @@ def test_priority_plan_push_and_auto_deactivate(ctx, monkeypatch):
     async def factory(_db):
         return fake
     monkeypatch.setattr(port_mod, "port_for", factory)
+    from app.routers import priority_sync as ps_router
+    monkeypatch.setattr(ps_router, "port_for", factory)
 
     async def emps():
         async with AsyncSessionLocal() as db:
@@ -361,24 +362,24 @@ def test_priority_plan_push_and_auto_deactivate(ctx, monkeypatch):
     if lst.status_code == 200:
         assert all(x["m365_pending"] for x in lst.json())
 
-    assert client.get(f"/api/m365/priority/{c1}/plan", headers=h["none"]).status_code == 403
-    plan = client.get(f"/api/m365/priority/{c1}/plan", headers=h["admin"]).json()
-    assert plan["custname"] == "C900" and plan["demo"] is True
+    approval = f"/api/priority-sync/company/{c1}/approval?source=m365"
+    assert client.get(approval, headers=h["none"]).status_code == 403
+    plan = client.get(approval, headers=h["admin"]).json()
+    assert plan.get("custname") == "C900", plan
     rows = {r["email"]: r for r in plan["rows"]}
     upd = rows[first["mail"].lower()]
-    # first link to a contact already in Priority (by e-mail): Priority's filled values stay — the name is not overwritten,
-    # only empty Priority fields are filled (owner 2026-10-13)
-    assert upd["action"] == "update" and upd["match"] == "email" and not any(c["field"] == "NAME" for c in upd["changes"]), upd
-    assert any(c["field"] == "INACTIVE" and c["new"] == "Y" for c in rows[left["mail"].lower()]["changes"])
+    # a contact with the same e-mail is NOT linked by itself (owner 2026-10-19): the plan says a suggestion waits
+    assert upd["action"] == "skipped" and "דומה" in " ".join(upd["warnings"]), upd
     assert plan["counts"]["create"] == 19 and not fake.calls                    # a plan writes nothing
-    # a demo tenant never goes to a real Priority: approving is allowed (nothing is sent), «עדכון ב-Priority» is refused
-    r = client.post(f"/api/m365/priority/{c1}/push", headers=h["admin"], json={"employee_ids": [upd["employee_id"]]})
+    # a demo tenant never goes to a real Priority: approving is allowed (nothing is sent), «שליחה ל-Priority» is refused
+    create_id = next(r["employee_id"] for r in plan["rows"] if r["action"] == "create")
+    r = client.post(f"/api/priority-sync/company/{c1}/approve", headers=h["admin"], json={"employee_ids": [create_id]})
     assert r.status_code == 200 and r.json()["counts"] == {"approved": 1} and not fake.calls
-    r = client.post(f"/api/companies/{c1}/employees/proposals/push", headers=h["admin"], json={"ids": [upd["employee_id"]]})
+    r = client.post(f"/api/companies/{c1}/employees/proposals/push", headers=h["admin"], json={"ids": [create_id]})
     assert r.status_code == 409 and "הדגמה" in r.json()["detail"]
     # «ביטול» on «עובדים»: back to the tab, nothing sent
-    assert client.post(f"/api/companies/{c1}/employees/proposals/discard", headers=h["admin"], json={"ids": [upd["employee_id"]]}).json() == {"employees": 1}
-    assert not next(r for r in client.get(f"/api/m365/priority/{c1}/plan", headers=h["admin"]).json()["rows"] if r["employee_id"] == upd["employee_id"])["approved"]
+    assert client.post(f"/api/companies/{c1}/employees/proposals/discard", headers=h["admin"], json={"ids": [create_id]}).json() == {"employees": 1}
+    assert not next(r for r in client.get(approval, headers=h["admin"]).json()["rows"] if r["employee_id"] == create_id)["approved"]
 
     async def as_real():
         async with AsyncSessionLocal() as db:
@@ -387,7 +388,7 @@ def test_priority_plan_push_and_auto_deactivate(ctx, monkeypatch):
             await db.commit()
     client.portal.call(as_real)
 
-    # the employees ↔ Priority sync on its own does not send what waits for the approval
+    # the pull: nothing written; the two M365 people like contacts get suggestions
     from app.services.priority_sync import engine
     from app.services.priority_sync.settings import normalize as pnorm
 
@@ -397,65 +398,67 @@ def test_priority_plan_push_and_auto_deactivate(ctx, monkeypatch):
             rec = await engine.run(db, company, fake, pnorm({"enabled": True, "create_on_portal": False}), "manual", PREFIX)
             return rec.counts, [r["action"] for r in rec.rows]
     counts, acts = client.portal.call(general_run)
-    assert not [c for c in fake.calls if c[0] == "POST"] and counts.get("awaiting", 0) >= 19, counts
-    assert not [c for c in fake.calls if c[0] == "PATCH"]                       # matched ones wait too
+    assert not fake.calls and counts["suggested"] == 2, counts
+    sug = {x["employee"]["id"]: x for x in client.get(f"/api/companies/{c1}/employees/suggestions", headers=h["admin"]).json()}
+    assert upd["employee_id"] in sug and sug[upd["employee_id"]]["matched_by"] == "email"
 
-    # «אישור לעובדים» (owner 2026-10-17): they join «עובדים» marked approved — nothing goes to Priority, not even by the sync
-    assert client.post(f"/api/m365/priority/{c1}/push", headers=h["viewer"], json={"employee_ids": [upd["employee_id"]]}).status_code == 403
-    create_id = next(r["employee_id"] for r in plan["rows"] if r["action"] == "create")
-    r = client.post(f"/api/m365/priority/{c1}/push", headers=h["admin"], json={"employee_ids": [upd["employee_id"], create_id]})
+    # «אישור לעובדים»: they join «עובדים» marked approved — nothing goes to Priority
+    assert client.post(f"/api/priority-sync/company/{c1}/approve", headers=h["viewer"], json={"employee_ids": [create_id]}).status_code == 403
+    r = client.post(f"/api/priority-sync/company/{c1}/approve", headers=h["admin"], json={"employee_ids": [upd["employee_id"], create_id]})
     assert r.status_code == 200 and r.json()["counts"] == {"approved": 2}, r.text
     assert not fake.calls
     on_list = {x["id"] for x in client.get(f"/api/companies/{c1}/employees/", headers=h["admin"]).json()}
     assert {upd["employee_id"], create_id} <= on_list
-    client.portal.call(general_run)
-    assert not [c for c in fake.calls if c[0] in ("POST", "PATCH")]             # approved, not sent: the sync waits too
-    plan2 = {r["employee_id"]: r for r in client.get(f"/api/m365/priority/{c1}/plan", headers=h["admin"]).json()["rows"]}
-    assert plan2[create_id]["approved"] and plan2[upd["employee_id"]]["approved"]
-    # «עדכון ב-Priority» on «עובדים» sends them
-    fake.calls.clear()
+    # «שליחה ל-Priority»: the new one is created; the one with a suggestion waits for the person's decision
     r = client.post(f"/api/companies/{c1}/employees/proposals/push", headers=h["admin"], json={"ids": [upd["employee_id"], create_id]})
     assert r.status_code == 200, r.text
-    assert r.json()["counts"] == {"create": 1, "update": 1, "deactivate": 0, "error": 0, "skipped": 0, "none": 0}, r.json()
-    after = {r["employee_id"]: r for r in client.get(f"/api/m365/priority/{c1}/plan", headers=h["admin"]).json()["rows"]}
+    assert r.json()["counts"]["create"] == 1 and not r.json()["counts"]["update"], r.json()
+    assert [c[0] for c in fake.calls] == ["POST"]
+    after = {r["employee_id"]: r for r in client.get(approval, headers=h["admin"]).json()["rows"]}
     assert after[create_id]["action"] == "in_employees" and after[create_id]["approved"]   # still listed on the tab, marked
-    kinds = [c[0] for c in fake.calls]
-    assert kinds.count("POST") == 1 and kinds.count("PATCH") == 1
-    patch = next(c for c in fake.calls if c[0] == "PATCH")
-    assert patch[2] == {"NAME": "שם ישן", "FIRM": "לקוח בדיקה"} and "NAME" not in patch[3] and patch[3], patch
+
+    # the comparison: the names differ — Priority's is the default; merged with it, M365's name is not brought again
+    sid = sug[upd["employee_id"]]["id"]
+    pv = client.get(f"/api/companies/{c1}/employees/suggestions/{sid}/preview", headers=h["admin"]).json()
+    name = next(f for f in pv["fields"] if f["key"] == "full_name")
+    assert name["state"] == "conflict" and name["choice"] == "contact" and "בחרו" in name["explain"]
+    assert client.post(f"/api/companies/{c1}/employees/suggestions/{sid}/merge", headers=h["admin"], json={"choices": {}}).status_code == 200
     e1 = {str(e.id): e for e in client.portal.call(emps).values()}
-    assert e1[upd["employee_id"]].m365_pending is None and e1[create_id].m365_pending is None
-    assert sum(1 for e in e1.values() if e.m365_pending) == len(e1) - 2
-    assert len(client.get(f"/api/m365/priority/{c1}/runs", headers=h["admin"]).json()) >= 1
-
-    # Priority is the main list (owner 2026-10-13): the portal shows Priority's name, M365's waits as a proposal
     e_upd = e1[upd["employee_id"]]
-    assert e_upd.full_name == "שם ישן" and e_upd.proposed["NAME"]["new"] == first["name"] and e_upd.proposed["NAME"]["src"] == "m365"
-    fake.calls.clear()
-    fake.contacts[0]["NAME"] = "שונה ב-Priority"
-    client.portal.call(general_run)
-    e2 = {str(e.id): e for e in client.portal.call(emps).values()}
-    assert e2[upd["employee_id"]].full_name == "שונה ב-Priority" and e2[upd["employee_id"]].proposed["NAME"]["new"] == first["name"]
-    assert not [c for c in fake.calls if c[0] == "PATCH"]                       # nothing goes by itself
+    assert e_upd.full_name == "שם ישן" and e_upd.priority_key["NAME"] == "שם ישן" and e_upd.decisions["full_name"]["m365"] == first["name"]
+    assert e_upd.m365_pending is None and e1[create_id].m365_pending is None
 
-    # nightly: an approved employee who left M365 is deactivated without an approval (auto_deactivate)
-    async def leave_first():
-        from app.models.m365 import M365User
+    async def m365_again(opts=None):
         from app.services.m365 import employees_sync
-        from app.services.priority_sync import approval
         async with AsyncSessionLocal() as db:
             t = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == c1))).scalars().first()
+            await employees_sync.sync_company(db, t, opts or {})
+            await db.commit()
+    client.portal.call(m365_again)
+    e2 = {str(e.id): e for e in client.portal.call(emps).values()}
+    assert e2[upd["employee_id"]].full_name == "שם ישן" and "NAME" not in (e2[upd["employee_id"]].proposed or {})
+    fake.calls.clear()
+    client.portal.call(general_run)
+    assert not [c for c in fake.calls if c[0] in ("POST", "PATCH")]            # nothing goes by itself
+
+    # nightly: a linked employee who left M365 is deactivated without an approval (auto_deactivate) — only the status
+    async def leave_first():
+        from app.models.m365 import M365User
+        from app.services.priority_sync import approval as appr
+        async with AsyncSessionLocal() as db:
             u = (await db.execute(select(M365User).where(M365User.object_id == first["object_id"]))).scalars().first()
             u.enabled = False
-            await employees_sync.sync_company(db, t, {"auto_deactivate": True})
             await db.commit()
+        await m365_again({"auto_deactivate": True})
+        async with AsyncSessionLocal() as db:
             company = await db.get(Company, c1)
-            return await approval.auto_deactivate(db, company, fake, pnorm({}))
+            return await appr.auto_deactivate(db, company, fake, pnorm({}))
     fake.calls.clear()
     run = client.portal.call(leave_first)
-    assert run is not None and run.counts["deactivate"] + run.counts["update"] >= 1, run.counts
-    assert any(c[0] == "PATCH" and c[3].get("INACTIVE") == "Y" for c in fake.calls)
+    assert run is not None and run.counts["deactivate"] >= 1, run.counts
+    assert any(c[0] == "PATCH" and c[3] == {"INACTIVE": "Y"} for c in fake.calls)
     assert not [c for c in fake.calls if c[0] == "POST"]                       # nothing else went
+    assert len(client.get(f"/api/priority-sync/company/{c1}/approvals", headers=h["admin"]).json()) >= 1
 
 
 def test_redirect_base_is_only_the_address_and_never_doubled():

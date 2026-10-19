@@ -1,7 +1,8 @@
-from sqlalchemy import LargeBinary, Boolean, Column, String, ForeignKey, DateTime
+from sqlalchemy import LargeBinary, Boolean, Column, String, ForeignKey, DateTime, func
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 import uuid
+from typing import Optional
 from .base import Base
 
 class Employee(Base):
@@ -28,7 +29,7 @@ class Employee(Base):
     m365_id = Column(String(64), nullable=True, index=True)       # Microsoft 365 user object id
     ad_guid = Column(String(64), nullable=True, index=True)       # Active Directory objectGUID (lower-case, hyphens)
     synced_at = Column(DateTime(timezone=True), nullable=True)
-    # Priority (services/m365/priority_push.py): the contact in CUSTOMERS(custname)/CUSTPERSONNEL_SUBFORM
+    # Priority (services/priority_sync/): the contact in CUSTOMERS(custname)/CUSTPERSONNEL_SUBFORM — {custname, NAME, FIRM, addr?, id?}
     priority_key = Column(JSONB, nullable=True)                # {"custname", "NAME", "FIRM"}
     priority_fields = Column(JSONB, nullable=True)             # the values last sent (what changed since)
     priority_synced_at = Column(DateTime(timezone=True), nullable=True)
@@ -45,6 +46,13 @@ class Employee(Base):
     site_password_enc = Column(LargeBinary, nullable=True)
     site_password_at = Column(DateTime(timezone=True), nullable=True)
     site_password_dirty = Column(Boolean, nullable=False, default=False, server_default="false")
+    # «הוסתר» (owner 2026-10-19): deleted on the portal = hidden for good, kept with its ids so no sync (M365, AD, Priority)
+    # brings the person back; listed in «מוסתרים» on «עובדים» (restore there). hidden_reason: deleted | merged | …
+    hidden_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    hidden_by = Column(String(255), nullable=True)
+    hidden_reason = Column(String(40), nullable=True)
+    # values a person turned down for a field (a merge): {field key: {source: value}} — that source does not bring it again
+    decisions = Column(JSONB, nullable=True)
 
     company = relationship("Company", back_populates="employees")
     
@@ -59,6 +67,21 @@ class Employee(Base):
         return priority_changes(self)
 
     @property
+    def priority_blocked(self) -> list:
+        """What waits but will not go, and why (services/employee_identity.outbox)."""
+        from app.services.employee_identity import outbox
+        return [x for x in outbox(self) if x.get("blocked")]
+
+    @property
+    def priority_error(self) -> Optional[dict]:
+        """The last refusal of Priority for this employee ({at, text}) — until the next success."""
+        return (self.priority_fields or {}).get("_error")
+
+    @property
+    def link_suggestions(self) -> int:
+        return int(getattr(self, "_suggestions", 0) or 0)
+
+    @property
     def has_site_password(self) -> bool:
         return bool(self.site_password_enc)
 
@@ -66,3 +89,23 @@ class Employee(Base):
     def is_terminated(self):
         """Check if employee is terminated"""
         return self.terminated_date is not None
+
+
+class EmployeeLinkSuggestion(Base):
+    """«הצעת קישור» (owner 2026-10-19): two rows (kind «employee»: `other_id` — the row a source brought — and `employee_id`)
+    or an employee and a Priority contact (kind «contact»: `contact` = the contact's values, never the site password) that
+    look like the same person by e-mail → phone → name. Nothing is linked by itself: a person merges them (choosing every
+    differing value) or rejects — a rejected pair is never suggested again."""
+    __tablename__ = "employee_link_suggestions"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(16), nullable=False)
+    employee_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    other_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    contact = Column(JSONB, nullable=True)
+    matched_by = Column(String(16), nullable=False)
+    status = Column(String(16), nullable=False, default="open", server_default="open", index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    decided_by = Column(String(255), nullable=True)

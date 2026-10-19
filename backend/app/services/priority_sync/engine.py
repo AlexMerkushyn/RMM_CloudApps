@@ -1,26 +1,23 @@
 """
-One sync run of a company: its employees ↔ the contacts of its Priority customer (custname from «דף הבית»).
+One run of a company: its employees ↔ the contacts of its Priority customer (custname from «דף הבית»).
+Rules of the owner, 2026-10-19 (docs/EMPLOYEES_SYNC_AUDIT.md, docs/PRIORITY_SYNC.md):
 
-1. The fields: every Priority column (columns.COLUMNS, not «off») is an employee field — a built-in one (NAME → full_name,
-   EMAIL, CELLPHONE, PHONENUM, POSITIONDES) or an own field linked by `priority` (an existing own field with the same
-   label is linked instead of adding a twin). Labels come from the settings; renaming a field later keeps the link.
-2. Matching an employee to a contact: the stored key (NAME, FIRM), then the e-mail, a phone, the exact name.
-3. Every column of a pair is compared with the value both sides had after the last run (employee.priority_fields["_sync"]):
-   only the portal changed → pushed, only Priority changed → pulled, both → the `conflict` setting; the column's direction
-   (both / from_priority / to_priority / off) and the sync's direction limit it. The status: «לא פעיל» ↔ INACTIVE='Y'.
-4. An employee without a contact → a new contact (create_in_priority) — only by «עדכון ב-Priority» on «עובדים» (approve; 2026-10-17); a contact without an employee → a new employee
-   (create_on_portal; inactive contacts only with import_inactive); a linked contact gone from Priority → `priority_missing`.
-Employees waiting for deletion are left out (services/priority_sync/deletions.py). A dry run (check) changes nothing.
-Microsoft 365 (2026-10-08): what M365 brought waits for an approval (employee.m365_pending) — a new M365 employee is not created
-in Priority, a column M365 changed is not pushed, nor a status — until `approve` (services/priority_sync/approval.py) lets them
-go; and Priority never overwrites on the portal a value M365 owns for an M365 employee (no ping-pong).
-`only`: the run handles these employees alone (an approval, the nightly deactivation of leavers).
-
-`mode` (owner 2026-10-18): «pull» — FROM Priority only, nothing is written to Priority (the schedule, «סנכרן עכשיו מ-Priority»
-and «בדיקה» on «עובדים»). Everything that goes TO Priority goes only by a person's «סנכרון ... ל-Priority» on «עובדים» (the
-approve run, mode «both» with `approve`). With `overwrite` (the buttons) Priority's values replace what the portal has and
-did not send — a waiting change, a password made on the portal, a status changed on the portal — and every such loss is
-listed in the row (`lost`) so «בדיקה» warns first; without it (the schedule) unsent portal changes are kept.
+- An employee and a contact are linked only by Priority's own identity: the stored key (NAME + FIRM) or Priority's contact
+  number (PHONE — kept when the contact is renamed). A match by e-mail → phone → name (services/employee_match.py) is only a
+  «הצעת קישור» (services/employee_links.py) — a person compares and decides; nothing is linked by itself.
+- mode «pull» (the schedule, «קבלת נתונים מ-Priority», «בדיקה» = dry run): reads only. Priority is the main list — a linked
+  employee gets Priority's values; what the portal changed and did not send stays waiting (`employees.proposed`); where the
+  portal and Priority contradict each other (Priority changed while a change waited, or they differ since before the link)
+  the proposal is marked `conflict` with the explanation and a person chooses. A contact nobody has → a suggestion when it
+  looks like an employee, else a new employee (create_on_portal). A linked contact gone from Priority → `priority_missing`,
+  unless it looks like a renamed one (a suggestion instead).
+- mode «push» (`approve` = the employees a person sends by «שליחה ל-Priority», `kinds` = only some kinds, e.g. the nightly
+  «לא פעיל»): exactly what `employee_identity.outbox` says goes — the proposals (the portal's choice replaces Priority's
+  value), the status, the password (one is made for an employee without a password, owner 2026-10-19), a new contact for
+  a person without one; a blocked item is reported with its reason. A value Priority refuses (an unknown code, e.g.
+  «קוד תפקיד V») is left out and the rest is written; the proposal is marked `refused` with Priority's answer.
+- Every run that writes holds the company's lock (lock.py) — two runs never work on the same employees together.
+Employees waiting for deletion and hidden ones are left out; their contacts are never imported back.
 """
 import logging
 import re
@@ -40,9 +37,8 @@ from app.services import portfolio_home as ph
 from app.services.mail2priority.priority_client import PriorityError, phone_keys
 from app.services import employee_proposals as prop
 from app.services import site_password as sp
-from app.services.employee_identity import pending_new
-from app.services.priority_sync.columns import COLUMNS, PASSWORD, SITE_CONTACT, SITE_FLAGS, STATUS
-from app.services.priority_sync.port import Port, SyncError, key_of
+from app.services.priority_sync.columns import COLUMNS, PASSWORD, PASSWORD_MAX, SITE_CONTACT, SITE_FLAGS, STATUS, VIP_COLUMN, VIP_VALUE
+from app.services.priority_sync.port import Port, SyncError, contact_id, key_of
 from app.services.priority_sync.settings import pulls, pushes
 
 log = logging.getLogger(__name__)
@@ -117,6 +113,8 @@ def portal_raw(e: Employee, f: dict):
 
 def to_priority(col: str, value):
     t, maxlen = COLUMNS[col][1], COLUMNS[col][2]
+    if col == VIP_COLUMN:                     # «קוד תפקיד» is only the VIP mark (owner 2026-10-19): any text → VIP
+        return VIP_VALUE if str(value or "").strip() else ""
     if t == "checkbox":
         return "Y" if canon(col, value) == "Y" else ""
     if t == "date":
@@ -155,442 +153,103 @@ def set_portal(e: Employee, f: dict, value) -> None:
         flag_modified(e, "extra_data")
 
 
-def decide(p: str, q: str, s: Optional[str], can_push: bool, can_pull: bool, conflict: str) -> Optional[str]:
-    """push | pull | None for one column of a linked pair (portal p, Priority q, both after the last run s)."""
-    if p == q or not (can_push or can_pull):
-        return None
-    if not can_pull:
-        return "push"
-    if not can_push:
-        return "pull"
-    if s is None:                      # never synced: fill an empty side, else the conflict rule
-        if p == "":
-            return "pull"
-        if q == "":
-            return "push"
-    elif p != s and q == s:
-        return "push"
-    elif q != s and p == s:
-        return "pull"
-    return "push" if conflict == "portal" else "pull"
+# ---------- writing: one place for Priority's refusals ----------
+
+# columns Priority checks against its own tables: an unknown value refuses the whole contact
+CODE_COLUMNS = ("POSITIONCODE", "DCODE", "AGENTCODE", "LANG", "OWNERLOGIN", "TITLEDES", "GENDER")
+_UNKNOWN = ("לא קיים", "אינו קיים", "does not exist", "not exist", "not found in")
+
+
+def refused_columns(err, fields: dict) -> list:
+    """The columns of `fields` Priority refused in `err` — an unknown code («ערך 'V' לא קיים בעמודה 'קוד תפקיד'»)."""
+    text = str(err)
+    if not any(w in text for w in _UNKNOWN):
+        return []
+    named = [c for c in fields if c in COLUMNS and c != "NAME" and (f"'{COLUMNS[c][0]}'" in text or COLUMNS[c][0] in text or c in text)]
+    return named or [c for c in fields if c in CODE_COLUMNS]
+
+
+async def write(call, fields: dict, row: dict, rename: bool = False):
+    """call(fields) under the refusal rules: a value Priority refuses (an unknown code) is left out and the rest written;
+    with `rename` a refused new name is left out too (the contact keeps its name). Returns (Priority's answer, {column:
+    Priority's text} left out). Raises PriorityError when nothing could be written."""
+    left: dict = {}
+    while True:
+        try:
+            answer = await run_in_threadpool(call, dict(fields)) if fields else None
+            return answer, left
+        except PriorityError as err:
+            bad = refused_columns(err, fields)
+            if not bad and rename and "NAME" in fields and len(fields) > 1:
+                bad = ["NAME"]
+            if not bad or len(bad) >= len(fields):
+                raise
+            for c in bad:
+                v = fields.pop(c)
+                left[c] = str(err)[:200]
+                row["warnings"].append(f"«{COLUMNS[c][0]}» לא נשלח: Priority לא מקבלת את הערך «{v}» — {str(err)[:120]}"
+                                       if c != "NAME" else "השם לא עודכן ב-Priority (Priority סירבה לשינוי השם)")
+
+
+def new_from_contact(db, company: Company, settings: dict, opts: dict, c: dict, custname: str) -> Employee:
+    """A contact nobody has → a new employee (create_on_portal), linked to it."""
+    now = datetime.now(timezone.utc)
+    fmap = field_map(settings)
+    cols = [col for col in fmap if opts["fields"][col]["direction"] != "off"]
+    inactive = (c.get(STATUS) or "") == "Y"
+    e = Employee(company_id=company.id, full_name=(c.get("NAME") or "").strip() or "—", extra_data={}, source="priority")
+    for col in cols:
+        if pulls(opts, col):
+            set_portal(e, fmap[col], to_portal(col, c.get(col)))
+    e.terminated_date = now if inactive else None
+    e.priority_key = key_of(custname, c)
+    e.priority_fields = {SNAP: {**{col: canon(col, c.get(col)) for col in cols}, STATUS: "Y" if inactive else ""}}
+    e.priority_synced_at = now
+    pw = (c.get(PASSWORD) or "").strip()
+    if pw:
+        e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(pw), now, False
+    db.add(e)
+    return e
+
+
+def _error(e: Employee, text: Optional[str]) -> None:
+    pf = dict(e.priority_fields or {})
+    if text:
+        pf["_error"] = {"at": datetime.now(timezone.utc).isoformat(), "text": text[:300]}
+    else:
+        pf.pop("_error", None)
+    e.priority_fields = pf
+    flag_modified(e, "priority_fields")
 
 
 # ---------- a run ----------
 
-def _match(employees, contacts):
-    by_key = {((c.get("NAME") or "").strip(), (c.get("FIRM") or "").strip()): c for c in contacts}
-    by_email, by_phone, by_name = {}, {}, {}
-    for c in contacts:
-        if c.get("EMAIL"):
-            by_email.setdefault(c["EMAIL"].strip().lower(), c)
-        for f in ("CELLPHONE", "PHONENUM", "OFFICEPHONE"):
-            for k in phone_keys(c.get(f)):
-                by_phone.setdefault(k, c)
-        by_name.setdefault((c.get("NAME") or "").strip(), c)
-    used, pairs = set(), []
-    for e in employees:
-        pk = e.priority_key or {}
-        cands = []
-        if (pk.get("NAME"), pk.get("FIRM")) in by_key:
-            cands.append((by_key[(pk["NAME"], pk["FIRM"])], "key"))
-        if e.email and e.email.strip().lower() in by_email:
-            cands.append((by_email[e.email.strip().lower()], "email"))
-        for k in phone_keys(e.mobile_phone) | phone_keys(e.work_phone):
-            if k in by_phone:
-                cands.append((by_phone[k], "phone"))
-                break
-        if (e.full_name or "").strip() in by_name:
-            cands.append((by_name[(e.full_name or "").strip()], "name"))
-        hit = next(((c, how) for c, how in cands if id(c) not in used), (None, ""))
-        if hit[0] is not None:
-            used.add(id(hit[0]))
-        pairs.append((e, hit[0], hit[1]))
-    return pairs, used
+COUNTS = ("pushed", "pulled", "created_priority", "created_portal", "status", "missing", "errors", "kept", "suggested",
+          "skipped", "conflicts", "awaiting")
 
 
 async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigger: str, user_name: str,
               dry_run: bool = False, contacts: Optional[list] = None, only: Optional[set] = None,
-              approve: Optional[set] = None, mode: str = "both", overwrite: bool = False) -> PrioritySyncRun:
-    """`contacts`: read beforehand for many companies at once (Port.read_many — fewer paid calls).
-    `only`: employee ids this run handles (nothing else: no new employees from Priority, no other rows).
-    `approve`: employee ids whose M365 changes are approved — they go now (and m365_pending is cleared)."""
-    approve = {str(x) for x in (approve or ())}
-    pull_only = mode == "pull"
-    if pull_only:
-        approve = set()                      # a pull never approves (nothing goes to Priority)
+              approve: Optional[set] = None, mode: str = "pull", kinds: Optional[set] = None, cached: bool = False) -> PrioritySyncRun:
+    """mode «pull» (reads only) or «push» (`approve` = the employees sent now; `kinds` = only these outbox kinds).
+    `contacts`: read beforehand (Port.read_many — fewer paid calls); `cached` = they are our copy, not a fresh read (the
+    copy is then not renewed). `only`: the run handles these employees alone."""
+    from app.services.priority_sync.lock import Busy, company_lock
     company_id, custname = company.id, ph.custname_of(company.portfolio_data)   # read before a rollback expires them
     rec = PrioritySyncRun(company_id=company_id, trigger=trigger, dry_run=dry_run, user_name=user_name, status="running")
     db.add(rec)
     await db.commit()
     run_id = rec.id
-    rows, counts = [], {k: 0 for k in ("pushed", "pulled", "created_priority", "created_portal", "linked", "status", "missing", "errors", "lost", "kept")}
+    r = _Run(db, company, port, opts, custname, dry_run=dry_run, only=only, kinds=kinds,
+             approve={str(x) for x in (approve or ())} if mode == "push" else set())
     try:
-        if not custname:
-            raise SyncError("לחברה לא הוגדר מספר לקוח ב-Priority — מלאו אותו בדף הבית (מידע כללי ← «מספר לקוח ב-Priority»)")
-        try:
-            from app.models.priority_sync import PriorityCustomer
-            known = await db.get(PriorityCustomer, custname)        # our copy of the customers: no call when it is there
-            if known is None and contacts is None and not await run_in_threadpool(port.customer, custname):
-                raise SyncError(f"הלקוח {custname} לא נמצא ב-Priority — בדקו את המספר בדף הבית")
-            if contacts is None:
-                contacts = await run_in_threadpool(port.read, custname)
-        except PriorityError as e:
-            raise SyncError(f"Priority: {e}")
-
-        settings, added = ensure_fields(ef.normalize_settings(company.employee_settings), opts)
-        if added and not dry_run:
-            company.employee_settings = settings
-            flag_modified(company, "employee_settings")
-        fmap = field_map(settings)
-        cols = [c for c in fmap if opts["fields"][c]["direction"] != "off"]
-        employees = (await db.execute(select(Employee).where(Employee.company_id == company.id).order_by(Employee.full_name))).scalars().all()
-        waiting = [e for e in employees if e.delete_due_at is not None]
-        active = [e for e in employees if e.delete_due_at is None]
-        if only is not None:
-            keep = {str(x) for x in only}
-            active = [e for e in active if str(e.id) in keep]
-        pairs, used = _match(active, contacts)
-        for e in waiting:                      # their contacts are not imported back while they wait
-            pk = e.priority_key or {}
-            for c in contacts:
-                if ((c.get("NAME") or "").strip(), (c.get("FIRM") or "").strip()) == (pk.get("NAME"), pk.get("FIRM")):
-                    used.add(id(c))
-        status_push = opts["status_sync"] and opts["direction"] in ("both", "to_priority")
-        status_pull = opts["status_sync"] and opts["direction"] in ("both", "from_priority")
-        now = datetime.now(timezone.utc)
-        created = []
-
-        for e, c, how in pairs:
-            row = {"employee_id": str(e.id), "name": e.full_name, "match": how, "push": {}, "pull": {}, "warnings": [],
-                   "source": e.source or "manual"}
-            snap = dict((e.priority_fields or {}).get(SNAP) or {})
-            pend = None if str(e.id) in approve else (e.m365_pending or None)
-            held = set(pend.get("fields") or []) if pend else set()
-            if pend:
-                row["pending"] = True
-            if c is None:
-                pk = e.priority_key or {}
-                if pk.get("custname") == custname and pk.get("NAME"):
-                    row["action"] = "missing"
-                    counts["missing"] += 1
-                    if opts["priority_missing"] == "terminate" and e.terminated_date is None:
-                        row["warnings"].append("איש הקשר נמחק ב-Priority — העובד סומן כלא פעיל")
-                        if not dry_run:
-                            e.terminated_date = now
-                    elif opts["priority_missing"] == "unlink":
-                        row["warnings"].append("איש הקשר נמחק ב-Priority — הקישור בוטל")
-                    if not dry_run and opts["priority_missing"] in ("terminate", "unlink"):
-                        e.priority_key = None
-                        e.priority_fields = {k: v for k, v in (e.priority_fields or {}).items() if k != SNAP}
-                elif pend and (pend.get("new") or pend.get("approved")):
-                    # from M365 / AD: Priority gets it only by «עדכון ב-Priority» on «עובדים» (approved = on the list, not sent)
-                    row["action"] = "awaiting"
-                    counts["awaiting"] = counts.get("awaiting", 0) + 1
-                elif (e.terminated_date is None and str(e.id) not in approve and opts["create_in_priority"]
-                      and opts["direction"] in ("both", "to_priority")):
-                    # typed / Excel without a contact (owner 2026-10-17): nothing goes by itself — a new contact is created
-                    # only by «עדכון ב-Priority» on «עובדים» (approve), like the approved people from M365 / AD
-                    row["action"] = "awaiting"
-                    counts["awaiting"] = counts.get("awaiting", 0) + 1
-                elif not pull_only and e.terminated_date is None and str(e.id) in approve and opts["direction"] in ("both", "to_priority") and (
-                        opts["create_in_priority"] or (e.source or "") in ("m365", "ad")):
-                    fields = {}
-                    for col in cols:
-                        if pushes(opts, col) and COLUMNS[col][3]:
-                            v = to_priority(col, portal_raw(e, fmap[col]))
-                            if v not in (None, ""):
-                                fields[col] = v
-                    # the customer site (owner 2026-10-13): a new contact gets «איש קשר לאתר שירות» and a password
-                    new_pw = None
-                    if fields.get("NAME"):
-                        if opts["site"]["contact_flag"]:
-                            fields[SITE_CONTACT] = "Y"
-                        new_pw = sp.decrypt(e.site_password_enc) or (sp.generate(opts["site"]["password"]) if opts["site"]["password_auto"] else None)
-                    if not fields.get("NAME"):
-                        row["action"] = "skipped"
-                        row["warnings"].append("אין שם — לא נוצר איש קשר")
-                        counts["skipped"] = counts.get("skipped", 0) + 1
-                    else:
-                        row["action"] = "create_priority"
-                        row["push"] = {k: ["", v] for k, v in fields.items()}
-                        if new_pw:
-                            fields[PASSWORD] = new_pw             # never in the row (the row only says it is set)
-                            row["password"] = "set"
-                        if not dry_run:
-                            try:
-                                answer = await run_in_threadpool(port.create, custname, fields) or {}
-                                if new_pw:
-                                    e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(new_pw), now, False
-                                if str(e.id) in approve:
-                                    e.m365_pending = None
-                                if answer.get("NAME"):          # Priority answers with the new contact: its key, no read-back
-                                    e.priority_key = key_of(custname, answer)
-                                    e.priority_fields = {**(e.priority_fields or {}), SNAP: {**{col: canon(col, answer.get(col, fields.get(col))) for col in cols}, STATUS: ""}}
-                                    e.priority_synced_at = now
-                                else:
-                                    created.append((e, fields))
-                                counts["created_priority"] += 1
-                            except PriorityError as err:
-                                row["action"], row["error"] = "error", str(err)[:300]
-                                counts["errors"] += 1
-                        else:
-                            counts["created_priority"] += 1
-                elif str(e.id) in approve:
-                    # a person asked to send it and nothing could be done — say why (owner 2026-10-19: «15 synced»
-                    # was shown while nothing reached Priority and the button stayed lit)
-                    row["action"] = "skipped"
-                    row["warnings"].append(
-                        "לא פעיל — לא נוצר איש קשר" if e.terminated_date is not None
-                        else "ההגדרות מאפשרות רק סנכרון מ-Priority (כיוון)" if opts["direction"] not in ("both", "to_priority")
-                        else "יצירת אנשי קשר חדשים ב-Priority כבויה בהגדרות הסנכרון («עובד בלי איש קשר → איש קשר חדש»)")
-                    counts["skipped"] = counts.get("skipped", 0) + 1
-                else:
-                    row["action"] = "none"
-                rows.append(row)
-                continue
-
-            key = {"NAME": (c.get("NAME") or "").strip(), "FIRM": (c.get("FIRM") or "").strip()}
-            addr = {"NAME": str(c.get("NAME") or ""), "FIRM": str(c.get("FIRM") or "")}     # exactly as Priority has it
-            push, pull, new_snap = {}, {}, {}
-            kept, new_kept = dict((e.priority_fields or {}).get("_kept") or {}), {}
-            # the changes waiting for «עדכון ב-Priority» (services/employee_proposals.py) count only when approved
-            approved = str(e.id) in approve
-            props = prop.active(e) if approved else {}
-
-            def raw(col, f):
-                return props[col]["new"] if col in props else portal_raw(e, f)
-            lost, kept_local = [], []
-            if pull_only:
-                waiting_props = prop.active(e)
-                if overwrite and waiting_props:
-                    lost += [f"{COLUMNS[c][0] if c in COLUMNS else c}: שינוי שלא נשלח" for c in waiting_props]
-                    if not dry_run:
-                        prop.drop(e)
-            for col in cols:
-                if pull_only:
-                    f = fmap[col]
-                    p, q = canon(col, portal_raw(e, f)), canon(col, c.get(col))
-                    hold = bool(pend) and (pend.get("new") or col in held)
-                    if p == q:
-                        new_snap[col] = p
-                        if col in (e.proposed or {}) and canon(col, e.proposed[col].get("new")) == q and not dry_run:
-                            prop.drop(e, {col})
-                        continue
-                    if not pulls(opts, col) or (hold and p != ""):
-                        new_snap[col] = snap.get(col, p)
-                        continue
-                    local = col in snap and p != snap[col] and q == snap[col]       # changed on the portal, not sent
-                    if local and not overwrite:
-                        kept_local.append(COLUMNS[col][0])
-                        new_snap[col] = snap[col]
-                        continue
-                    if snap.get(col) is None and p != "" and not overwrite:
-                        # never compared yet (a new link, an imported person): the portal's value is not lost — it waits as
-                        # a change for «סנכרון ... ל-Priority», the field shows Priority's value
-                        if not dry_run and pushes(opts, col) and COLUMNS[col][3]:
-                            prop.propose(e, col, portal_raw(e, f), e.source or "manual")
-                    elif local or (snap.get(col) is None and p != ""):
-                        lost.append(f"{COLUMNS[col][0]}: «{portal_raw(e, f) or ''}» → «{to_portal(col, c.get(col)) or ''}»")
-                    pull[col] = (portal_raw(e, f), to_portal(col, c.get(col)))
-                    new_snap[col] = q
-                    continue
-                f = fmap[col]
-                p, q = canon(col, raw(col, f)), canon(col, c.get(col))
-                if not approved and col in (e.proposed or {}) and canon(col, e.proposed[col].get("new")) == q and not dry_run:
-                    prop.drop(e, {col})                  # Priority already has the proposed value
-                hold = bool(pend) and (pend.get("new") or col in held)          # waits for the M365 approval
-                # a person still waiting for the approval keeps what M365 / AD brought (Priority fills only its empty fields)
-                d = decide(p, q, snap.get(col), pushes(opts, col) and COLUMNS[col][3] and not hold, pulls(opts, col) and not (hold and p != ""),
-                           opts["conflict"])
-                if hold and d is None and p != q:
-                    row["warnings"].append(f"{COLUMNS[col][0]}: ממתין לאישור (Microsoft 365)")
-                    new_snap[col] = snap.get(col)
-                    if new_snap[col] is None:
-                        new_snap.pop(col)
-                    continue
-                # an M365 / AD employee and a contact that is already in Priority: Priority is the company's main list — a
-                # value it HAS is what the portal shows; the imported one becomes a proposal for «עדכון ב-Priority»
-                # (owner 2026-10-13; rows from before, kept in `_kept`, are converted the same way)
-                if e.source in ("m365", "ad") and col not in props and p != "" and q != "" and p != q and (
-                        col not in snap or (kept.get(col) == q and snap.get(col) == p)):
-                    pull[col] = (portal_raw(e, f), to_portal(col, c.get(col)))
-                    new_snap[col] = q
-                    if not dry_run and pushes(opts, col) and COLUMNS[col][3]:
-                        prop.propose(e, col, portal_raw(e, f), e.source)
-                    continue
-                if d == "push" and col == "NAME" and not p:
-                    d = None
-                if d == "push":
-                    push[col] = (c.get(col), to_priority(col, raw(col, f)))
-                    new_snap[col] = p
-                elif d == "pull":
-                    pull[col] = (portal_raw(e, f), to_portal(col, c.get(col)))
-                    new_snap[col] = q
-                else:
-                    new_snap[col] = p if p == q else snap.get(col, p)
-            ps, qs = ("Y" if e.terminated_date else ""), ("Y" if (c.get(STATUS) or "") == "Y" else "")
-            status_hold = bool(pend) and (pend.get("new") or pend.get("status"))
-            if pull_only:
-                sd = None
-                if ps != qs and status_pull and not (e.source in ("m365", "ad") and status_hold):
-                    local = STATUS in snap and ps != snap[STATUS] and qs == snap[STATUS]
-                    if local and not overwrite:
-                        kept_local.append("סטטוס")
-                    else:
-                        sd = "pull"
-                        if local:
-                            lost.append("סטטוס: " + ("לא פעיל → פעיל" if ps else "פעיל → לא פעיל"))
-            else:
-                sd = decide(ps, qs, snap.get(STATUS), status_push and not status_hold, status_pull and not (e.source in ("m365", "ad") and status_hold),
-                            opts["conflict"])
-            if sd == "push":
-                push[STATUS] = (c.get(STATUS), ps)
-            elif sd == "pull":
-                row["status"] = "left" if qs else "back"
-            new_snap[STATUS] = ps if sd == "push" else qs if sd == "pull" else (ps if ps == qs else snap.get(STATUS, ps))
-            if pull_only and kept_local and STATUS not in snap:
-                new_snap.pop(STATUS, None)
-            # the customer site (owner 2026-10-13) — written with the PATCH, the password never shown in the row:
-            # a password changed on the portal goes when the employee is approved / pushed by a person; Priority's one
-            # comes to the portal while the portal has no unsent change; an approved contact without a password gets one;
-            # «איש קשר לאתר שירות» is turned on for an approved contact
-            extra = {}
-            site_new = approved and pending_new(e)        # «new and approved» (owner): an imported person approved now
-            ppw, mine = (c.get(PASSWORD) or "").strip(), sp.decrypt(e.site_password_enc)
-            pw_pull = None
-            pw_clear = False
-            if pull_only:
-                if e.site_password_dirty and mine and ppw != mine:
-                    if overwrite:
-                        lost.append("סיסמה לאתר שנוצרה בפורטל ולא נשלחה")
-                        pw_pull, pw_clear = (ppw or None), not ppw
-                        row["password"] = "from_priority"
-                    else:
-                        kept_local.append("סיסמה לאתר")
-                elif ppw and ppw != mine:
-                    pw_pull = ppw
-                    row["password"] = "from_priority"
-            elif e.site_password_dirty and mine and approved:
-                if mine != ppw:
-                    extra[PASSWORD] = mine
-                    row["password"] = "update"
-            elif not e.site_password_dirty and ppw and ppw != mine:
-                pw_pull = ppw
-                row["password"] = "from_priority"
-            elif site_new and not ppw and not mine and opts["site"]["password_auto"]:
-                extra[PASSWORD] = sp.generate(opts["site"]["password"])
-                row["password"] = "set"
-            if site_new and opts["site"]["contact_flag"] and (c.get(SITE_CONTACT) or "") != "Y":
-                extra[SITE_CONTACT] = "Y"
-            if lost:
-                row["lost"] = lost
-                counts["lost"] += 1
-            if kept_local:
-                row["warnings"].append("נשאר בפורטל (עוד לא נשלח ל-Priority): " + ", ".join(kept_local))
-                counts["kept"] += 1
-            row["push"] = {k: [v[0], v[1]] for k, v in push.items()}
-            if SITE_CONTACT in extra:
-                row["push"][SITE_CONTACT] = [c.get(SITE_CONTACT) or "", "Y"]
-            row["pull"] = {k: [v[0], v[1]] for k, v in pull.items()}
-            if props:
-                row["proposals"] = sorted(props)
-            if how in ("phone", "name"):
-                row["warnings"].append("זוהה לפי " + ("טלפון" if how == "phone" else "שם") + " — ודאו שזה אותו אדם")
-            row["action"] = "update" if (push or pull or sd or extra) else ("linked" if how != "key" else "unchanged")
-            counts["pushed"] += bool(push or extra)
-            counts["pulled"] += bool(pull) or sd == "pull"
-            counts["status"] += bool(sd)
-            counts["linked"] += how != "key"
-            if not dry_run:
-                if pw_pull:
-                    e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(pw_pull), now, False
-                elif pw_clear:
-                    e.site_password_enc, e.site_password_at, e.site_password_dirty = None, None, False
-                if push or extra:
-                    fields = {**{k: v[1] for k, v in push.items()}, **extra}
-                    try:
-                        try:
-                            await run_in_threadpool(port.update, custname, addr, fields)
-                        except PriorityError:
-                            if "NAME" not in fields or len(fields) == 1:
-                                raise
-                            fields.pop("NAME")             # a rename refused: the rest goes through
-                            await run_in_threadpool(port.update, custname, addr, fields)
-                            new_snap["NAME"] = canon("NAME", c.get("NAME"))
-                            row["warnings"].append("השם לא עודכן ב-Priority")
-                        if "NAME" in fields:
-                            key = {"NAME": str(fields["NAME"]).strip(), "FIRM": key["FIRM"]}
-                            addr = {"NAME": str(fields["NAME"]), "FIRM": addr["FIRM"]}
-                        if PASSWORD in extra:
-                            e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(extra[PASSWORD]), now, False
-                    except PriorityError as err:
-                        row["action"], row["error"] = "error", str(err)[:300]
-                        counts["errors"] += 1
-                        new_snap = snap               # nothing was written: compare again next time
-                if props and row.get("action") != "error":
-                    for col in props:                       # sent (or Priority had it already): the field shows it now
-                        if col in push or canon(col, props[col]["new"]) == canon(col, c.get(col)):
-                            set_portal(e, fmap[col], props[col]["new"])
-                        elif col not in pull:
-                            row["warnings"].append(f"{COLUMNS[col][0]}: לא נשלח — העמודה לא נכתבת מהפורטל")
-                    prop.drop(e, set(props))
-                for col, (_old, new) in pull.items():
-                    set_portal(e, fmap[col], new)
-                if sd == "pull":
-                    e.terminated_date = now if qs else None
-                e.priority_key = {"custname": custname, **key, **({"addr": addr} if addr != key else {})}
-                e.priority_fields = {**(e.priority_fields or {}), SNAP: new_snap, "_kept": new_kept}
-                e.priority_synced_at = now
-                if str(e.id) in approve and row["action"] != "error":
-                    e.m365_pending = None
-                if pull and "NAME" not in pull and settings["display_name_fields"] != ["full_name"]:   # Priority's NAME stays as it is
-                    vals = {k: getattr(e, k) for k in ef.BUILTIN_KEYS} | dict(e.extra_data or {})
-                    e.full_name = ef.display_name(settings, vals) or e.full_name
-            rows.append(row)
-
-        if created and not dry_run:           # the keys of the new contacts (FIRM is Priority's)
-            try:
-                fresh = await run_in_threadpool(port.read, custname)
-            except PriorityError:
-                fresh = []
-            for e, fields in created:
-                hit = next((x for x in fresh if fields.get("EMAIL") and (x.get("EMAIL") or "").lower() == str(fields["EMAIL"]).lower()), None) \
-                    or next((x for x in fresh if (x.get("NAME") or "").strip() == str(fields["NAME"]).strip()), None)
-                if hit:
-                    e.priority_key = key_of(custname, hit)
-                    e.priority_fields = {**(e.priority_fields or {}), SNAP: {**{col: canon(col, hit.get(col)) for col in cols}, STATUS: ""}}
-                    e.priority_synced_at = now
-
-        # contacts that no employee has → new employees
-        if only is None and opts["create_on_portal"] and opts["direction"] in ("both", "from_priority"):
-            for c in contacts:
-                if id(c) in used or not (c.get("NAME") or "").strip():
-                    continue
-                inactive = (c.get(STATUS) or "") == "Y"
-                if inactive and not opts["import_inactive"]:
-                    continue
-                row = {"employee_id": None, "name": (c.get("NAME") or "").strip(), "match": "", "action": "create_portal",
-                       "push": {}, "pull": {col: ["", to_portal(col, c.get(col))] for col in cols if pulls(opts, col) and canon(col, c.get(col))},
-                       "warnings": ["לא פעיל ב-Priority — נוסף כלא פעיל"] if inactive else []}
-                counts["created_portal"] += 1
-                if not dry_run:
-                    e = Employee(company_id=company.id, full_name=row["name"], extra_data={}, source="priority")
-                    for col in cols:
-                        if pulls(opts, col):
-                            set_portal(e, fmap[col], to_portal(col, c.get(col)))
-                    e.terminated_date = now if inactive else None
-                    e.priority_key = key_of(custname, c)
-                    e.priority_fields = {SNAP: {**{col: canon(col, c.get(col)) for col in cols}, STATUS: "Y" if inactive else ""}}
-                    e.priority_synced_at = now
-                    db.add(e)
-                rows.append(row)
-
-        if not dry_run and (counts["pushed"] or counts["created_priority"] or counts["status"]):
-            await run_in_threadpool(port.done)
-        status, error = ("partial" if counts["errors"] else "ok"), None
-        if added:
-            rows.insert(0, {"employee_id": None, "name": "שדות חדשים", "action": "fields", "push": {}, "pull": {}, "warnings": added})
-    except SyncError as e:
+        if dry_run:
+            await r.go(contacts)
+        else:
+            async with company_lock(company_id):
+                await r.go(contacts)
+        status, error = ("partial" if r.counts["errors"] else "ok"), None
+    except (SyncError, Busy) as e:
         await db.rollback()
         status, error = "error", str(e)
     except Exception as e:           # never leave the run «running»
@@ -598,13 +257,446 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
         log.exception("priority sync %s", company_id)    # company is expired after the rollback
         status, error = "error", f"{type(e).__name__}: {e}"[:500]
     rec = await db.get(PrioritySyncRun, run_id)
-    rec.custname, rec.status, rec.error, rec.counts, rec.rows = custname, status, error, counts, rows[:3000]
+    rec.custname, rec.status, rec.error, rec.counts, rec.rows = custname, status, error, r.counts, r.rows[:3000]
     rec.finished_at = datetime.now(timezone.utc)
-    if not dry_run:
-        state = await db.get(PrioritySyncCompany, company_id)
-        if state is None:                # a manual run does not turn the automatic sync on
-            state = PrioritySyncCompany(company_id=company_id, enabled=False)
-            db.add(state)
+    state = await db.get(PrioritySyncCompany, company_id)
+    if state is None and (not dry_run or (r.contacts is not None and not cached)):
+        # a manual run neither turns the automatic sync on nor off (in «all companies» a company without a row is on)
+        state = PrioritySyncCompany(company_id=company_id, enabled=opts["companies"] == "all")
+        db.add(state)
+    if state is not None and r.contacts is not None and status != "error" and not cached:
+        from app.services.employee_links import clean_contact
+        state.contacts, state.contacts_at = [clean_contact(c, custname) for c in r.contacts], datetime.now(timezone.utc)
+    if not dry_run and state is not None:
         state.last_run_at, state.last_status, state.last_error = rec.finished_at, status, error
     await db.commit()
     return rec
+
+
+class _Run:
+    def __init__(self, db, company, port, opts, custname, dry_run, only, kinds, approve):
+        self.db, self.company, self.port, self.opts, self.custname = db, company, port, opts, custname
+        self.dry, self.only, self.kinds, self.approve = dry_run, ({str(x) for x in only} if only is not None else None), kinds, approve
+        self.counts = {k: 0 for k in COUNTS}
+        self.rows: list = []
+        self.contacts: Optional[list] = None
+        self.now = datetime.now(timezone.utc)
+
+    def kind_ok(self, k: str) -> bool:
+        return self.kinds is None or k in self.kinds
+
+    # -- the contacts --
+
+    async def go(self, contacts):
+        from app.services import employee_identity as ident
+        from app.services import employee_links as links
+        db, custname = self.db, self.custname
+        if not custname:
+            raise SyncError("לחברה לא הוגדר מספר לקוח ב-Priority — מלאו אותו בדף הבית (מידע כללי ← «מספר לקוח ב-Priority»)")
+        try:
+            from app.models.priority_sync import PriorityCustomer
+            known = await db.get(PriorityCustomer, custname)        # our copy of the customers: no call when it is there
+            if known is None and contacts is None and not await run_in_threadpool(self.port.customer, custname):
+                raise SyncError(f"הלקוח {custname} לא נמצא ב-Priority — בדקו את המספר בדף הבית")
+            if contacts is None:
+                contacts = await run_in_threadpool(self.port.read, custname)
+        except PriorityError as e:
+            raise SyncError(f"Priority: {e}")
+        self.contacts = contacts
+        settings, added = ensure_fields(ef.normalize_settings(self.company.employee_settings), self.opts)
+        if added and not self.dry:
+            self.company.employee_settings = settings
+            flag_modified(self.company, "employee_settings")
+        if added:
+            self.rows.append({"employee_id": None, "name": "שדות חדשים", "action": "fields", "push": {}, "pull": {}, "warnings": added})
+        self.settings, self.fmap = settings, field_map(settings)
+        self.cols = [c for c in self.fmap if self.opts["fields"][c]["direction"] != "off"]
+
+        employees = (await db.execute(select(Employee).where(Employee.company_id == self.company.id).order_by(Employee.full_name))).scalars().all()
+        self.ctx = await ident.context(db, self.company)
+        for e in employees:
+            e._ctx = self.ctx
+        self.by_key = {((c.get("NAME") or "").strip(), (c.get("FIRM") or "").strip()): c for c in contacts}
+        self.by_id = {contact_id(c): c for c in contacts if contact_id(c)}
+        self.used: set = set()
+        claims: dict = {}
+        live = [e for e in employees if e.hidden_at is None and e.delete_due_at is None]
+        for e in employees:                     # hidden / waiting ones keep their contacts: never imported back
+            if e.priority_linked and (e.hidden_at is not None or e.delete_due_at is not None):
+                c = self.linked_contact(e)
+                if c is not None:
+                    self.used.add(id(c))
+        for e in live:
+            if e.priority_linked:
+                c = self.linked_contact(e)
+                if c is not None and id(c) not in self.used:
+                    self.used.add(id(c))
+                    claims[e.id] = c
+        self.open_pairs, self.rejected = await links.pairs(db, self.company.id)
+        self.suggested_contacts: set = set()
+        self.pre_ids = {contact_id(c) for c in contacts}
+        self.created: list = []
+        work = [e for e in live if self.only is None or str(e.id) in self.only]
+        missing = []
+        for e in work:
+            row = {"employee_id": str(e.id), "name": e.full_name, "match": "", "push": {}, "pull": {}, "warnings": [],
+                   "source": e.source or "manual"}
+            if e.priority_linked:
+                c = claims.get(e.id)
+                if c is None:
+                    missing.append((e, row))
+                    continue
+                row["match"] = "key"
+                await self.linked(e, c, row)
+            elif str(e.id) in self.approve:
+                await self.create(e, row)
+            else:
+                waits = [x for x in ident.outbox(e) if x["kind"] in ("new", "approved") and not x.get("blocked")]
+                if not waits:
+                    continue
+                row["action"] = "awaiting"
+                self.counts["awaiting"] += 1
+            self.rows.append(row)
+        for e, row in missing:
+            await self.missing(e, row)
+            self.rows.append(row)
+        if self.only is None:
+            await self.contact_loop([e for e in live if not e.priority_linked])
+        await self.read_back()
+        if not self.dry and (self.counts["pushed"] or self.counts["created_priority"]):
+            await run_in_threadpool(self.port.done)
+
+    def linked_contact(self, e: Employee) -> Optional[dict]:
+        pk = e.priority_key or {}
+        if pk.get("custname") and pk["custname"] != self.custname:
+            return None
+        c = self.by_key.get((pk.get("NAME"), pk.get("FIRM")))
+        if c is None:
+            pid = pk.get("id") or ((e.priority_fields or {}).get(SNAP) or {}).get("PHONE")
+            c = self.by_id.get(str(pid)) if pid else None
+        return c
+
+    async def suggest(self, e: Employee, c: dict, how: str) -> None:
+        from app.services import employee_links as links
+        self.suggested_contacts.add(id(c))
+        if not self.dry:
+            await links.suggest(self.db, self.company.id, e, how, contact=c, custname=self.custname, known=(self.open_pairs, self.rejected))
+        self.counts["suggested"] += 1
+
+    def candidates(self, e: Employee) -> tuple[list, str]:
+        from app.services import employee_links as links
+        from app.services import employee_match as em
+        pool = [(c, em.of_contact(c)) for c in self.contacts
+                if id(c) not in self.used and id(c) not in self.suggested_contacts and (c.get("NAME") or "").strip()
+                and (str(e.id), links.contact_ident(c)) not in self.rejected]
+        return em.find(em.of_employee(e, self.settings), pool)
+
+    # -- a linked employee: Priority's values, the contradictions, and (push) what the portal sends --
+
+    async def linked(self, e: Employee, c: dict, row: dict) -> None:
+        from app.services import employee_identity as ident
+        opts, dry = self.opts, self.dry
+        key = {"NAME": (c.get("NAME") or "").strip(), "FIRM": (c.get("FIRM") or "").strip()}
+        addr = {"NAME": str(c.get("NAME") or ""), "FIRM": str(c.get("FIRM") or "")}     # exactly as Priority has it
+        snap = dict((e.priority_fields or {}).get(SNAP) or {})
+        props = prop.active(e)
+        pull, new_snap, dropped, conflicts = {}, {}, set(), {}
+        for col in self.cols:
+            f = self.fmap[col]
+            q_raw = c.get(col)
+            p, q, s = canon(col, portal_raw(e, f)), canon(col, q_raw), snap.get(col)
+            pr = props.get(col)
+            if pr is not None and canon(col, to_priority(col, pr["new"]) if col == VIP_COLUMN else pr["new"]) == q:
+                dropped.add(col)                    # Priority already has the proposed value
+            if not pulls(opts, col):
+                new_snap[col] = s if s is not None else q
+                continue
+            if p == q:
+                new_snap[col] = q
+                continue
+            pushable = pushes(opts, col) and COLUMNS[col][3]
+            if pr is None and s is None and p != "" and pushable:
+                # never compared (a link from before 2026-10-19, a new column): both sides have a value — a person chooses
+                conflicts[col] = ("new", portal_raw(e, f), {"priority": to_portal(col, q_raw), "why":
+                                  f"בפורטל «{ef.plain_text(portal_raw(e, f))}», ב-Priority «{ef.plain_text(to_portal(col, q_raw)) or 'ריק'}» — "
+                                  "הערכים שונים. בחרו איזה להשאיר; ערך הפורטל יישלח ל-Priority בלחיצה על «שליחה ל-Priority»."})
+            elif pr is not None and col not in dropped and not pr.get("conflict") and s is not None and q != s:
+                conflicts[col] = ("mark", None, {"priority": to_portal(col, q_raw), "why":
+                                  f"ב-Priority הערך שונה ל-«{ef.plain_text(to_portal(col, q_raw)) or 'ריק'}» בזמן שהשינוי בפורטל "
+                                  f"(«{ef.plain_text(pr['new'])}») חיכה לשליחה. בחרו איזה להשאיר."})
+            pull[col] = (portal_raw(e, f), to_portal(col, q_raw))
+            new_snap[col] = q
+        # the status: the portal's unsent change waits; otherwise Priority's
+        ps, qs = ("Y" if e.terminated_date else ""), ("Y" if (c.get(STATUS) or "") == "Y" else "")
+        s_st = snap.get(STATUS)
+        sd = None
+        status_waits = False
+        if ps != qs:
+            if s_st is not None and ps != s_st and qs == s_st:
+                status_waits = True
+            else:
+                sd = "pull"
+                row["status"] = "left" if qs else "back"
+        new_snap[STATUS] = s_st if status_waits else qs
+        # the site password: the portal's unsent one waits; otherwise Priority's comes
+        ppw, mine = (c.get(PASSWORD) or "").strip(), sp.decrypt(e.site_password_enc)
+        pw_pull = ppw if (ppw and ppw != mine and not (e.site_password_dirty and mine)) else None
+        if pw_pull:
+            row["password"] = "from_priority"
+        if status_waits or (e.site_password_dirty and mine and mine != ppw) or props:
+            self.counts["kept"] += 1
+
+        # push: exactly what the outbox lets go
+        send: dict = {}
+        if str(e.id) in self.approve:
+            blocked_cols = set(conflicts) | {col for col, p in props.items() if p.get("conflict") or p.get("refused")}
+            if self.kind_ok("fields"):
+                for col, pr in props.items():
+                    if col in dropped or col in blocked_cols:
+                        continue
+                    if not (col in COLUMNS and pushes(opts, col) and COLUMNS[col][3]):
+                        row["warnings"].append(f"«{COLUMNS.get(col, (col,))[0]}» לא נשלח — העמודה מוגדרת «רק מ-Priority» בהגדרות")
+                        continue
+                    send[col] = to_priority(col, pr["new"])
+                waiting = sorted(c2 for c2 in blocked_cols if c2 in props or conflicts.get(c2, ("",))[0] == "new")
+                if waiting:
+                    row["warnings"].append("לא נשלח עד שתבחרו ערך (סתירה): " + ", ".join(COLUMNS[c2][0] for c2 in waiting if c2 in COLUMNS))
+            if status_waits and self.kind_ok("status"):
+                if opts["status_sync"]:
+                    send[STATUS] = ps
+                else:
+                    row["warnings"].append("הסטטוס לא נשלח — סנכרון הסטטוס כבוי בהגדרות")
+            if self.kind_ok("password"):
+                if e.site_password_dirty and mine and mine != ppw:
+                    send[PASSWORD] = mine[:PASSWORD_MAX]
+                    row["password"] = "update"
+                elif not mine and not ppw and opts["site"]["password_auto"] and self.kinds is None:
+                    send[PASSWORD] = sp.generate(opts["site"]["password"])          # no password yet: one is made (owner)
+                    row["password"] = "set"
+            if ident.approved(e) and opts["site"]["contact_flag"] and (c.get(SITE_CONTACT) or "") != "Y" and self.kinds is None:
+                send[SITE_CONTACT] = "Y"
+        row["push"] = {k: [c.get(k) or "", v] for k, v in send.items() if k != PASSWORD}
+        row["pull"] = {k: [v[0], v[1]] for k, v in pull.items()}
+        if conflicts:
+            row["conflicts"] = {col: x[2] for col, x in conflicts.items()}
+            self.counts["conflicts"] += 1
+        row["action"] = "update" if (send or pull or sd) else "unchanged"
+        self.counts["pulled"] += bool(pull) or sd == "pull"
+        self.counts["status"] += bool(sd) or STATUS in send
+        if dry:
+            self.counts["pushed"] += bool(send)
+            return
+        # write the portal side
+        for col, (kind_, value, info) in conflicts.items():
+            if kind_ == "new":
+                prop.propose(e, col, value, e.source or "manual", conflict=info)
+            else:
+                prop.mark(e, col, "conflict", info)
+        if dropped:
+            prop.drop(e, dropped)
+        for col, (_old, new) in pull.items():
+            set_portal(e, self.fmap[col], new)
+        if sd == "pull":
+            e.terminated_date = self.now if qs else None
+        if pw_pull:
+            e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(pw_pull), self.now, False
+        if send:
+            try:
+                _answer, left = await write(lambda f: self.port.update(self.custname, addr, f), send, row, rename=True)
+            except PriorityError as err:
+                row["action"], row["error"] = "error", str(err)[:300]
+                self.counts["errors"] += 1
+                _error(e, str(err))
+            else:
+                for col, v in send.items():
+                    if col in COLUMNS:
+                        if col in self.fmap:
+                            set_portal(e, self.fmap[col], to_portal(col, v))
+                        new_snap[col] = canon(col, v)
+                prop.drop(e, {col for col in send if col in COLUMNS})
+                for col, text in left.items():
+                    if col == "NAME":
+                        prop.drop(e, {"NAME"})
+                    else:
+                        prop.mark(e, col, "refused", text)
+                if STATUS in send:
+                    new_snap[STATUS] = send[STATUS]
+                if PASSWORD in send:
+                    e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(send[PASSWORD]), self.now, False
+                if "NAME" in send:
+                    key = {"NAME": str(send["NAME"]).strip(), "FIRM": key["FIRM"]}
+                    addr = {"NAME": str(send["NAME"]), "FIRM": addr["FIRM"]}
+                self.counts["pushed"] += 1
+                if str(e.id) in self.approve:
+                    e.m365_pending = None
+                _error(e, None)
+        e.priority_key = {"custname": self.custname, **key, **({"addr": addr} if addr != key else {}),
+                          **({"id": contact_id(c)} if contact_id(c) else {})}
+        e.priority_fields = {**(e.priority_fields or {}), SNAP: new_snap}
+        e.priority_fields.pop("_kept", None)
+        flag_modified(e, "priority_fields")
+        e.priority_synced_at = self.now
+        if pull and "NAME" not in pull and self.settings["display_name_fields"] != ["full_name"]:   # Priority's NAME stays
+            vals = {k: getattr(e, k) for k in ef.BUILTIN_KEYS} | dict(e.extra_data or {})
+            e.full_name = ef.display_name(self.settings, vals) or e.full_name
+
+    # -- a person without a contact, sent by a person --
+
+    async def create(self, e: Employee, row: dict) -> None:
+        from app.services import employee_identity as ident
+        from app.services import employee_match as em
+        opts = self.opts
+        item = next((x for x in ident.outbox(e) if x["kind"] in ("new", "approved")), None)
+        if item is None and self.dry and ident.pending_new(e):
+            item = ident.new_item(e, "approved")[0]           # the tab's plan: what approving this person would do
+        if item is None or not self.kind_ok(item["kind"]):
+            row["action"] = "none"
+            return
+        if item.get("blocked"):
+            row["action"] = "skipped"
+            row["warnings"].append(item["blocked"])
+            self.counts["skipped"] += 1
+            return
+        hits, how = self.candidates(e)
+        if hits:
+            for c in hits[:3]:
+                await self.suggest(e, c, how)
+            row["action"] = "skipped"
+            row["warnings"].append(f"נמצא ב-Priority איש קשר דומה («{(hits[0].get('NAME') or '').strip()}», לפי {em.HOW[how]}) — "
+                                   "פתחו את «הצעות קישור», השוו ואשרו או דחו; אחר כך שלחו שוב")
+            self.counts["skipped"] += 1
+            return
+        fields = {}
+        for col in self.cols:
+            if pushes(opts, col) and COLUMNS[col][3]:
+                v = to_priority(col, portal_raw(e, self.fmap[col]))
+                if v not in (None, ""):
+                    fields[col] = v
+        if not fields.get("NAME"):
+            row["action"] = "skipped"
+            row["warnings"].append("אין שם — לא נוצר איש קשר")
+            self.counts["skipped"] += 1
+            return
+        if opts["site"]["contact_flag"]:
+            fields[SITE_CONTACT] = "Y"
+        mine = sp.decrypt(e.site_password_enc)
+        pw = mine or (sp.generate(opts["site"]["password"]) if opts["site"]["password_auto"] else None)
+        row["action"] = "create_priority"
+        row["push"] = {k: ["", v] for k, v in fields.items()}
+        if pw:
+            fields[PASSWORD] = pw[:PASSWORD_MAX]                 # never in the row (the row only says it is set)
+            row["password"] = "set"
+        self.counts["created_priority"] += 1
+        if self.dry:
+            return
+        try:
+            answer, left = await write(lambda f: self.port.create(self.custname, f), fields, row)
+        except PriorityError as err:
+            self.counts["created_priority"] -= 1
+            row["action"], row["error"] = "error", str(err)[:300]
+            self.counts["errors"] += 1
+            _error(e, str(err))
+            return
+        if pw:
+            e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(pw), self.now, False
+        e.m365_pending = None
+        _error(e, None)
+        for col, text in left.items():                    # what Priority refused waits, marked, until it is changed
+            prop.propose(e, col, portal_raw(e, self.fmap[col]), e.source or "manual")
+            prop.mark(e, col, "refused", text)
+        sent = {k: v for k, v in fields.items() if k != PASSWORD}
+        answer = answer or {}
+        if answer.get("NAME"):                              # Priority answers with the new contact: its key, no read-back
+            self.link_new(e, answer, sent)
+        else:
+            self.created.append((e, sent))
+
+    def link_new(self, e: Employee, contact: dict, sent: dict) -> None:
+        e.priority_key = key_of(self.custname, contact)
+        e.priority_fields = {**(e.priority_fields or {}), SNAP: {**{col: canon(col, contact.get(col, sent.get(col))) for col in self.cols},
+                                                                 STATUS: ""}}
+        flag_modified(e, "priority_fields")
+        e.priority_synced_at = self.now
+
+    async def read_back(self) -> None:
+        """The keys of new contacts Priority did not answer with: one read; the contact that is new since the run started
+        (its number was not there) with the same name — never a namesake that existed before."""
+        if not self.created or self.dry:
+            return
+        try:
+            fresh = await run_in_threadpool(self.port.read, self.custname)
+        except PriorityError:
+            return
+        new = [x for x in fresh if contact_id(x) and contact_id(x) not in self.pre_ids] or \
+              [x for x in fresh if not contact_id(x)]
+        for e, sent in self.created:
+            name, mail = str(sent.get("NAME") or "").strip(), str(sent.get("EMAIL") or "").strip().lower()
+            hits = [x for x in new if (x.get("NAME") or "").strip() == name]
+            if mail and len(hits) > 1:
+                hits = [x for x in hits if (x.get("EMAIL") or "").strip().lower() == mail]
+            if len(hits) == 1:
+                self.link_new(e, hits[0], sent)
+                new.remove(hits[0])
+
+    # -- a linked contact Priority no longer has under its key / number --
+
+    async def missing(self, e: Employee, row: dict) -> None:
+        from app.services import employee_match as em
+        hits, how = self.candidates(e)
+        if hits:
+            for c in hits[:3]:
+                await self.suggest(e, c, how)
+            row["action"] = "suggested"
+            row["warnings"].append(f"איש הקשר המקושר לא נמצא ב-Priority — נמצא איש קשר דומה («{(hits[0].get('NAME') or '').strip()}», "
+                                   f"לפי {em.HOW[how]}), אולי שונה שמו. אשרו את «הצעת הקישור» כדי לקשר מחדש")
+            return
+        row["action"] = "missing"
+        self.counts["missing"] += 1
+        if str(e.id) in self.approve:
+            row["warnings"].append("איש הקשר לא נמצא ב-Priority — לא נשלח דבר")
+            self.counts["skipped"] += 1
+            return
+        if self.only is not None:
+            return
+        pm = self.opts["priority_missing"]
+        if pm == "terminate" and e.terminated_date is None:
+            row["warnings"].append("איש הקשר נמחק ב-Priority — העובד סומן כלא פעיל")
+            if not self.dry:
+                e.terminated_date = self.now
+        elif pm == "unlink":
+            row["warnings"].append("איש הקשר נמחק ב-Priority — הקישור בוטל")
+        if not self.dry and pm in ("terminate", "unlink"):
+            e.priority_key = None
+            e.priority_fields = {k: v for k, v in (e.priority_fields or {}).items() if k != SNAP}
+
+    # -- contacts nobody has: a suggestion when they look like an employee, else a new employee --
+
+    async def contact_loop(self, pool_rows: list) -> None:
+        from app.services import employee_links as links
+        from app.services import employee_match as em
+        pool = [(e, em.of_employee(e, self.settings)) for e in pool_rows]
+        waiting = {b for _a, b in self.open_pairs}
+        opts = self.opts
+        for c in self.contacts:
+            name = (c.get("NAME") or "").strip()
+            if id(c) in self.used or id(c) in self.suggested_contacts or not name:
+                continue
+            ident_ = links.contact_ident(c)
+            hits, how = em.find(em.of_contact(c), [(e, k) for e, k in pool if (str(e.id), ident_) not in self.rejected])
+            if hits:
+                for e in hits[:3]:
+                    await self.suggest(e, c, how)
+                self.rows.append({"employee_id": str(hits[0].id), "name": name, "match": how, "action": "suggested", "push": {}, "pull": {},
+                                  "warnings": [f"דומה לעובד «{hits[0].full_name}» (לפי {em.HOW[how]}) — ממתין להחלטה ב«הצעות קישור»"]})
+                continue
+            if ident_ in waiting or not opts["create_on_portal"]:
+                continue
+            inactive = (c.get(STATUS) or "") == "Y"
+            if inactive and not opts["import_inactive"]:
+                continue
+            self.rows.append({"employee_id": None, "name": name, "match": "", "action": "create_portal", "push": {},
+                              "pull": {col: ["", to_portal(col, c.get(col))] for col in self.cols if pulls(opts, col) and canon(col, c.get(col))},
+                              "warnings": ["לא פעיל ב-Priority — נוסף כלא פעיל"] if inactive else []})
+            self.counts["created_portal"] += 1
+            if not self.dry:
+                new_from_contact(self.db, self.company, self.settings, opts, c, self.custname)

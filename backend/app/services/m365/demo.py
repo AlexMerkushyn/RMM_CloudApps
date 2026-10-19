@@ -1,7 +1,7 @@
 """
 A demo tenant (mode "demo"): the same interface as GraphClient with generated data — to see and test the module
 before a real tenant is connected (and in the e2e). Nothing leaves the server. A demo tenant is never pushed to a real
-Priority (services/m365/priority_push.py refuses it).
+Priority (routers/employees.py:push_proposals refuses it).
 """
 import hashlib
 import random
