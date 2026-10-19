@@ -309,8 +309,8 @@ export const PortfolioPage = () => {
                 {id ? (
                     <>
                         <Box sx={{ borderBottom: 1, borderColor: 'divider', bgcolor: 'background.paper', display: 'flex', alignItems: 'center', minWidth: 0 }}>
-                            {/* which company this is — on every tab (owner 2026-10-19; «בית» says it by itself) */}
-                            {current && currentPath !== 'home' && <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, px: 2, flexShrink: 0, maxWidth: { xs: 160, md: 320 },
+                            {/* which company this is — on every tab, «בית» too (owner 2026-10-19) */}
+                            {current && <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, px: 2, flexShrink: 0, maxWidth: { xs: 160, md: 320 },
                                 borderInlineEnd: 1, borderColor: 'divider', alignSelf: 'stretch' }} data-testid="portfolio-company-name">
                                 <BusinessIcon color="primary" fontSize="small" />
                                 <Box sx={{ minWidth: 0 }}>
