@@ -16,7 +16,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -27,6 +27,7 @@ from app.services import employee_match as em
 
 SOURCE_LABEL = {"priority": "Priority", "m365": "Microsoft 365", "ad": "Active Directory", "excel": "Excel", "": "הוזן בפורטל"}
 STATUS_KEY = "__status__"
+FILE_SIDE = "file"
 PASSWORD_COLUMN = "EPIL_SITEPASS"
 
 
@@ -39,6 +40,8 @@ def _now() -> datetime:
 
 
 def side_label(e: Employee) -> str:
+    if getattr(e, "_label", None):
+        return e._label
     if e.priority_linked:
         return "Priority"
     return SOURCE_LABEL.get(e.source or "", e.source or "הוזן בפורטל")
@@ -47,6 +50,31 @@ def side_label(e: Employee) -> str:
 def contact_ident(c: dict) -> str:
     from app.services.priority_sync.port import contact_id
     return contact_id(c) or f"{(c.get('NAME') or '').strip()}|{(c.get('FIRM') or '').strip()}"
+
+
+def import_ident(values: Optional[dict]) -> str:
+    v = values or {}
+    return f"import:{em._name(v.get('full_name'))}|{(v.get('email') or '').strip().lower()}"
+
+
+def values_of(e: Employee) -> dict:
+    """An employee's values as JSON (an Excel row kept in a suggestion)."""
+    out = {k: getattr(e, k) for k in ef.BUILTIN_KEYS}
+    out["extra_data"] = dict(e.extra_data or {})
+    out["terminated_date"] = e.terminated_date.isoformat() if e.terminated_date else None
+    return out
+
+
+def probe(company_id, values: dict, label: str) -> Employee:
+    """A transient employee made of an Excel row's values (never added to the session) — one side of the comparison."""
+    import uuid as _uuid
+    v = dict(values or {})
+    term = v.pop("terminated_date", None)
+    e = Employee(id=_uuid.uuid4(), company_id=company_id, source="excel", extra_data=dict(v.pop("extra_data", None) or {}),
+                 **{k: v.get(k) for k in ef.BUILTIN_KEYS})
+    e.terminated_date = datetime.fromisoformat(term) if isinstance(term, str) and term else term
+    e._label = label
+    return e
 
 
 def clean_contact(c: dict, custname: str) -> dict:
@@ -62,22 +90,25 @@ async def pairs(db: AsyncSession, company_id) -> tuple[set, set]:
                                                                   EmployeeLinkSuggestion.status.in_(("open", "rejected"))))).scalars().all()
     open_, rejected = set(), set()
     for s in rows:
-        other = str(s.other_id) if s.other_id else contact_ident(s.contact or {})
+        other = str(s.other_id) if s.other_id else import_ident(s.values) if s.kind == "import" else contact_ident(s.contact or {})
         for pair in ((str(s.employee_id), other), (other, str(s.employee_id))):
             (open_ if s.status == "open" else rejected).add(pair)
     return open_, rejected
 
 
 async def suggest(db: AsyncSession, company_id, employee: Employee, how: str, other: Optional[Employee] = None,
-                  contact: Optional[dict] = None, custname: str = "", known: Optional[tuple] = None) -> Optional[EmployeeLinkSuggestion]:
-    """A new open suggestion unless the pair is open or was rejected. `known` = pairs() of the company (saves a query)."""
+                  contact: Optional[dict] = None, custname: str = "", known: Optional[tuple] = None,
+                  values: Optional[dict] = None) -> Optional[EmployeeLinkSuggestion]:
+    """A new open suggestion unless the pair is open or was rejected. `known` = pairs() of the company (saves a query).
+    `values` (kind «import», 2026-10-20): an Excel row that looks like `employee` — not an employee until a person decides."""
     open_, rejected = known if known is not None else await pairs(db, company_id)
-    ident = str(other.id) if other is not None else contact_ident(contact or {})
+    ident = str(other.id) if other is not None else import_ident(values) if values is not None else contact_ident(contact or {})
     pair = (str(employee.id), ident)
     if pair in open_ or pair in rejected:
         return None
-    s = EmployeeLinkSuggestion(company_id=company_id, kind="employee" if other is not None else "contact", employee_id=employee.id,
-                               other_id=other.id if other is not None else None,
+    kind = "employee" if other is not None else "import" if values is not None else "contact"
+    s = EmployeeLinkSuggestion(company_id=company_id, kind=kind, employee_id=employee.id,
+                               other_id=other.id if other is not None else None, values=values,
                                contact=clean_contact(contact, custname) if contact is not None else None, matched_by=how, status="open")
     db.add(s)
     open_.add(pair)
@@ -86,7 +117,8 @@ async def suggest(db: AsyncSession, company_id, employee: Employee, how: str, ot
 
 
 def _contact_summary(c: dict) -> dict:
-    return {"name": (c.get("NAME") or "").strip(), "email": c.get("EMAIL") or "", "phone": c.get("CELLPHONE") or c.get("PHONENUM") or "",
+    from app.services.priority_sync.engine import portal_name
+    return {"name": portal_name(c), "email": c.get("EMAIL") or "", "phone": c.get("CELLPHONE") or c.get("PHONENUM") or "",
             "position": c.get("POSITIONDES") or "", "inactive": (c.get("INACTIVE") or "") == "Y"}
 
 
@@ -118,7 +150,9 @@ async def listing(db: AsyncSession, company: Company) -> list[dict]:
         if e is None or e.hidden_at or (s.other_id and (o is None or o.hidden_at)):
             continue
         a = _employee_summary(e)
-        b = _employee_summary(o) if o is not None else {**_contact_summary(s.contact or {}), "label": "איש קשר ב-Priority", "linked": True}
+        b = _employee_summary(o) if o is not None else \
+            {**_employee_summary(probe(company.id, s.values, "שורה מקובץ Excel")), "id": None} if s.kind == "import" else \
+            {**_contact_summary(s.contact or {}), "label": "איש קשר ב-Priority", "linked": True}
         out.append({"id": str(s.id), "kind": s.kind, "matched_by": s.matched_by, "how": em.HOW.get(s.matched_by, s.matched_by),
                     "why": explain_match(s.matched_by, a, b), "employee": a, "other": b, "created_at": s.created_at.isoformat() if s.created_at else None})
     return out
@@ -159,27 +193,30 @@ class Side:
 
 
 def _sides(settings: dict, rows: list, contact: Optional[dict]) -> list:
-    from app.services.priority_sync.engine import field_map, to_portal
+    from app.services.priority_sync.engine import contact_value, field_map
     out = []
     for e in rows:
-        out.append(Side(str(e.id), side_label(e), {f["key"]: _raw(e, f) for f in settings["fields"]}, e.terminated_date is not None, employee=e))
+        sid = FILE_SIDE if getattr(e, "_label", None) else str(e.id)      # an Excel row: the same id in the check and the import
+        out.append(Side(sid, side_label(e), {f["key"]: _raw(e, f) for f in settings["fields"]}, e.terminated_date is not None, employee=e))
     if contact is not None:
         fmap = field_map(settings)
         vals = {f["key"]: None for f in settings["fields"]}
         for col, f in fmap.items():
-            vals[f["key"]] = to_portal(col, contact.get(col))
+            vals[f["key"]] = contact_value(col, contact)
         out.append(Side("contact", "Priority", vals, (contact.get("INACTIVE") or "") == "Y", contact=contact))
     return out
 
 
 def _pick_keep(rows: list, contact: Optional[dict]) -> Employee:
+    """The row that stays: the Priority contact, else the M365 / AD one, else a typed one — never a transient Excel row."""
     from app.services import employee_identity as ident
+    real = [e for e in rows if not getattr(e, "_label", None)] or rows
     for test in (lambda e: e.priority_linked, lambda e: bool(e.m365_id), lambda e: bool(e.ad_guid),
                  lambda e: (e.source or "") not in ident.IMPORTED):
-        hit = next((e for e in rows if test(e)), None)
+        hit = next((e for e in real if test(e)), None)
         if hit is not None:
             return hit
-    return rows[0]
+    return real[0]
 
 
 def check(rows: list, contact: Optional[dict]) -> Optional[str]:
@@ -251,13 +288,14 @@ def preview(settings: dict, rows: list, contact: Optional[dict] = None) -> dict:
                      "ל-Priority רק בלחיצה על «שליחה ל-Priority».")
     if any(s.employee is not None and (s.employee.source or "") in ("m365", "ad") for s in sides):
         notes.append("ערך שלא נבחר מ-Microsoft 365 / Active Directory לא יחזור בסנכרון הבא (אלא אם ישתנה שם).")
-    return {"blocked": blocked, "keep": str(keep.id), "sides": [{"id": s.id, "label": s.label,
-            **(_employee_summary(s.employee) if s.employee is not None else _contact_summary(s.contact or {}))} for s in sides],
+    return {"blocked": blocked, "keep": str(keep.id), "sides": [{
+            **(_employee_summary(s.employee) if s.employee is not None else _contact_summary(s.contact or {})), "id": s.id, "label": s.label}
+            for s in sides],
             "fields": fields, "status": status, "notes": notes, "conflicts": sum(1 for x in fields if x["state"] == "conflict") + (1 if status else 0)}
 
 
 async def merge(db: AsyncSession, company: Company, rows: list, choices: dict, user_name: str, contact: Optional[dict] = None,
-                custname: str = "") -> Employee:
+                custname: str = "", note: Optional[str] = None, source: str = "merge") -> Employee:
     """Apply a merge (`choices`: {field key | STATUS_KEY: side id}); the other rows are removed. Not committed."""
     from app.services import employee_identity as ident
     from app.services import employee_proposals as prop
@@ -270,6 +308,8 @@ async def merge(db: AsyncSession, company: Company, rows: list, choices: dict, u
         raise MergeError(reason)
     settings = ef.normalize_settings(company.employee_settings)
     plan = preview(settings, rows, contact)
+    from app.services import employee_history as hist
+    before = hist.snapshot(next(e for e in rows if str(e.id) == plan["keep"]))
     sides = {s.id: s for s in _sides(settings, rows, contact)}
     keep = next(e for e in rows if str(e.id) == plan["keep"])
     others = [e for e in rows if e is not keep]
@@ -341,8 +381,12 @@ async def merge(db: AsyncSession, company: Company, rows: list, choices: dict, u
         if s.employee_id in gone or s.other_id in gone or (contact is not None and s.employee_id == keep.id and s.contact
                                                            and contact_ident(s.contact) == contact_ident(contact)):
             s.status, s.decided_at, s.decided_by = "merged", _now(), user_name
+    names = [e.full_name for e in others] + ([contact.get("NAME")] if contact else [])
+    hist.changed(db, keep, before, source, user_name, "merge", settings,
+                 note=note or (("קושר לאיש קשר ב-Priority: " if contact is not None else "אוחד עם: ") + ", ".join(n or "" for n in names)))
     for e in others:
-        await db.delete(e)
+        if inspect(e).persistent:
+            await db.delete(e)
     return keep
 
 
@@ -350,6 +394,13 @@ async def reject(db: AsyncSession, company: Company, s: EmployeeLinkSuggestion, 
     """«לא אותו אדם»: never suggested again. A Priority contact nobody has becomes its own employee now (when the settings
     add contacts as employees). Not committed."""
     s.status, s.decided_at, s.decided_by = "rejected", _now(), user_name
+    if s.kind == "import" and s.values:                 # another person: the Excel row becomes its own employee
+        e = probe(company.id, s.values, "")
+        e._label = None
+        db.add(e)
+        from app.services import employee_history as hist
+        hist.changed(db, e, {}, "excel", user_name, "create", note="נוסף מקובץ Excel (סומן «לא אותו אדם» כמו עובד קיים)")
+        return e
     if s.kind != "contact" or not s.contact:
         return None
     from app.services.priority_sync.settings import load

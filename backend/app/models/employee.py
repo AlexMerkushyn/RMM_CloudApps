@@ -1,4 +1,4 @@
-from sqlalchemy import LargeBinary, Boolean, Column, String, ForeignKey, DateTime, func
+from sqlalchemy import BigInteger, LargeBinary, Boolean, Column, String, ForeignKey, DateTime, Text, func
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 import uuid
@@ -104,8 +104,24 @@ class EmployeeLinkSuggestion(Base):
     employee_id = Column(UUID(as_uuid=True), nullable=False, index=True)
     other_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     contact = Column(JSONB, nullable=True)
+    values = Column(JSONB, nullable=True)        # kind «import»: the Excel row's values (2026-10-20)
     matched_by = Column(String(16), nullable=False)
     status = Column(String(16), nullable=False, default="open", server_default="open", index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     decided_at = Column(DateTime(timezone=True), nullable=True)
     decided_by = Column(String(255), nullable=True)
+
+
+class EmployeeHistory(Base):
+    """What changed in an employee, when, by whom and from where (owner 2026-10-20; services/employee_history.py)."""
+    __tablename__ = "employee_history"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    employee_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    source = Column(String(16), nullable=False)
+    actor = Column(String(255), nullable=True)
+    action = Column(String(24), nullable=False)
+    changes = Column(JSONB, nullable=True)
+    note = Column(Text, nullable=True)

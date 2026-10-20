@@ -225,15 +225,27 @@ def test_import_preview_dry_run_and_modes(ctx):
     assert by_header["תחביב"]["target"] == "__new__"
     assert by_header["תאריך עזיבה"]["target"] == "terminated_date"
     mapping = [{"index": col["index"], "target": col["target"]} for col in p["columns"]]
-    opts = {"mapping": mapping, "mode": "update", "dry_run": True}
+    opts = {"mapping": mapping, "mode": "suggest", "dry_run": True}
     files = {"file": ("staff.xlsx", data, "application/octet-stream")}
     assert client.post(f"{base}/import", headers=h["r"], files=files, data={"options": json.dumps(opts)}).status_code == 403
     dry = client.post(f"{base}/import", headers=h["w"], files=files, data={"options": json.dumps(opts)}).json()
-    # דנה כהן exists (matched by the built name) → update; the other two are new
-    assert dry["counts"] == {"create": 2, "update": 1, "skip": 0, "error": 0}, dry
+    # דנה כהן exists (matched by the built name) → a suggestion with the comparison (2026-10-20); the other two are new
+    assert dry["counts"] == {"create": 2, "update": 0, "skip": 0, "error": 0, "suggest": 1, "merge": 0, "same": 0}, dry
+    dana = next(r for r in dry["rows"] if r["action"] == "suggest")
+    assert dana["compare"]["fields"] and len(dana["compare"]["sides"]) == 2 and not dana["compare"]["blocked"]
     assert len(client.get(f"{base}/", headers=h["r"]).json()) == 1                 # dry run wrote nothing
     real = client.post(f"{base}/import", headers=h["w"], files=files, data={"options": json.dumps({**opts, "dry_run": False})}).json()
     assert real["counts"]["create"] == 2 and real["new_fields"] == ["תחביב"] and real["added_options"] == {"כיתה": ["חדשים"]}
+    # the matched row waits as a «הצעת קישור» (kind import): the comparison, then a merge with a choice
+    sug = [x for x in client.get(f"{base}/suggestions", headers=h["r"]).json() if x["kind"] == "import"]
+    assert len(sug) == 1 and sug[0]["other"]["label"] == "שורה מקובץ Excel"
+    pv = client.get(f"{base}/suggestions/{sug[0]['id']}/preview", headers=h["r"]).json()
+    assert not pv["blocked"] and any(f["key"] == "תעודת זהות" for f in pv["fields"])
+    assert client.post(f"{base}/suggestions/{sug[0]['id']}/merge", headers=h["w"], json={"choices": {}}).status_code == 200
+    emps = {e["full_name"]: e for e in client.get(f"{base}/", headers=h["r"]).json()}
+    assert emps["דנה כהן"]["extra_data"]["תעודת זהות"] == "333" and len([e for e in emps if e == "דנה כהן"]) == 1
+    hist_rows = client.get(f"{base}/{emps['דנה כהן']['id']}/history", headers=h["r"]).json()
+    assert hist_rows[0]["action"] == "merge" and any(ch["new"] == "333" for ch in hist_rows[0]["changes"])
     emps = {e["full_name"]: e for e in client.get(f"{base}/", headers=h["r"]).json()}
     assert emps["אבי לוי"]["extra_data"]["תעודת זהות"] == "123456782"
     assert emps["רינה גל"]["terminated_date"].startswith("2025-02-01")
@@ -242,7 +254,16 @@ def test_import_preview_dry_run_and_modes(ctx):
     m2 = client.post(f"{base}/import/preview", headers=h["r"], files={"file": ("b.xlsx", data2, "application/octet-stream")}).json()
     r2 = client.post(f"{base}/import", headers=h["w"], files={"file": ("b.xlsx", data2, "application/octet-stream")},
                      data={"options": json.dumps({"mapping": [{"index": c["index"], "target": c["target"]} for c in m2["columns"]], "mode": "update", "dry_run": True})}).json()
-    assert r2["counts"]["update"] == 1, r2
+    assert r2["counts"]["suggest"] == 1, r2                                  # «update» is the old name of «suggest»
+    # a choice made in the check step is applied by the import: merge the row, the file's first name chosen
+    row1 = r2["rows"][0]
+    side = next(sd["id"] for sd in row1["compare"]["sides"] if sd["label"].startswith("שורה"))
+    r3 = client.post(f"{base}/import", headers=h["w"], files={"file": ("b.xlsx", data2, "application/octet-stream")},
+                     data={"options": json.dumps({"mapping": [{"index": c["index"], "target": c["target"]} for c in m2["columns"]],
+                                                  "mode": "suggest", "dry_run": False,
+                                                  "decisions": {"1": {"action": "merge", "choices": {"שם פרטי": side}}}})}).json()
+    assert r3["counts"]["merge"] == 1, r3
+    assert "אברהם לוי" in {e["full_name"] for e in client.get(f"{base}/", headers=h["r"]).json()}
     # again with skip: nothing new; the remembered mapping is offered
     again = client.post(f"{base}/import", headers=h["w"], files=files, data={"options": json.dumps({**opts, "mode": "skip", "dry_run": False})}).json()
     assert again["counts"]["create"] == 0 and again["counts"]["skip"] == 3
@@ -400,7 +421,7 @@ def test_import_matches_by_mail_phone_name_and_shows_the_changes(ctx):
                     data={"options": json.dumps({"mapping": mapping, "mode": "update", "dry_run": True})}).json()
     by_row = {x["row"]: x for x in r["rows"]}
     phone = by_row[1]
-    assert phone["action"] == "update" and phone["match"]["by"] == "טלפון" and phone["match"]["name"] == "טלפון בלבד", phone
+    assert phone["action"] == "suggest" and phone["match"]["by"] == "טלפון" and phone["match"]["name"] == "טלפון בלבד", phone
     assert any(ch["new"] == "חדש" for ch in phone["changes"]) and any(ch["label"] == "שם משפחה" for ch in phone["changes"]), phone
     assert by_row[2]["action"] == "skip" and "מוסתר" in by_row[2]["reason"]
     pv = client.post(f"{base}/merge/preview", headers=h["r"], json={"ids": ids[2:]}).json()

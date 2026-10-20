@@ -42,7 +42,7 @@ def _action(row: dict) -> str:
     push = row.get("push") or {}
     if push.get(STATUS) and str(push[STATUS][1]) == "Y" and len(push) == 1:
         return "deactivate"
-    if push:
+    if push or row.get("password") in ("set", "update"):       # a password alone is an update too (never in the row itself)
         return "update"
     return "unchanged" if a in ("update", "linked", "unchanged") else "none"
 
@@ -94,6 +94,8 @@ async def mark(db: AsyncSession, company: Company, ids: set, user_name: str) -> 
         if e.m365_pending is None and not legacy:
             continue
         e.m365_pending = {**(e.m365_pending or {}), "approved": {"by": user_name, "at": datetime.now(timezone.utc).isoformat()}}
+        from app.services import employee_history as hist
+        hist.record(db, e, "decision", "manual", user_name, note="אושר לעובדים (בלשונית האישור) — ממתין לשליחה ל-Priority")
         n += 1
     db.add(M365PushRun(company_id=company.id, custname=ph.custname_of(company.portfolio_data), trigger="approved", user_name=user_name,
                        counts={"approved": n}, rows=[]))

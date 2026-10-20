@@ -27,3 +27,14 @@ def no_priority_tasks():
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(pst.priority_auto_deactivate, "delay", lambda *a, **k: calls.append(a))
         yield calls
+
+
+@pytest.fixture(scope="session", autouse=True)
+def push_jobs_in_the_test_loop():
+    """«שליחה ל-Priority» runs in Celery (priority_sync_push); in the tests the job runs as a task of the app's own event loop
+    (no worker) — the endpoint's wait sees it finish, so the tests get the answer at once."""
+    import asyncio
+    from app.tasks import priority_sync_tasks as pst
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(pst.priority_sync_push, "delay", lambda *a: asyncio.get_running_loop().create_task(pst._push_job(*a)))
+        yield

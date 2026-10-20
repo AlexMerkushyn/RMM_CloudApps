@@ -1163,3 +1163,72 @@ def test_excel_employees_push_says_what_really_happened(ctx, monkeypatch):
                 await db.commit()
         client.portal.call(rm)
         client.portal.call(options)
+
+
+def test_name_order_bulk_passwords_history_and_push_job(ctx, monkeypatch):
+    """Owner 2026-10-20: Priority keeps a contact's NAME as «last first» — the portal shows «first last» and the order is not a
+    change; «סיסמה חדשה למסומנים»; every change is in the employee's history; «שליחה ל-Priority» runs as a Celery job and
+    the page asks for a result that took longer."""
+    import uuid as _uuid
+    from app.services import site_password as sp
+    from app.services.priority_sync.engine import canon, portal_name
+    client, cid, h = ctx
+    assert portal_name({"NAME": "Engel  Avigail", "FIRSTNAME": "Avigail", "LASTNAME": "Engel"}) == "Avigail Engel"
+    assert portal_name({"NAME": "Engel Avigail"}) == "Engel Avigail" and canon("NAME", "Engel Avigail") == canon("NAME", "Avigail Engel")
+    fake = FakePriority()
+    fake.contacts["P1"] = [{"NAME": "Engel Avigail", "FIRM": "F1", "PHONE": 71, "FIRSTNAME": "Avigail", "LASTNAME": "Engel", "INACTIVE": None},
+                           {"NAME": "Furth Nati", "FIRM": "F1", "PHONE": 72, "FIRSTNAME": "Nati", "LASTNAME": "Furth", "INACTIVE": None}]
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            e = Employee(company_id=_uuid.UUID(cid), full_name="Furth Nati", extra_data={},                 # copied reversed before
+                         priority_key={"custname": "P1", "NAME": "Furth Nati", "FIRM": "F1"})
+            db.add(e)
+            await db.commit()
+            return str(e.id)
+    nati = client.portal.call(add)
+    r = _run(client, cid, fake, normalize({"enabled": True}))
+    assert r["status"] == "ok" and not [c for c in fake.calls if c[0] in ("POST", "PATCH")]
+    emps, _s = _emps(client, cid)
+    assert "Avigail Engel" in emps and emps["Avigail Engel"].source == "priority"               # a new one: «first last»
+    assert "Nati Furth" in emps and not emps["Nati Furth"].proposed                             # the old one repaired, no change
+    base = f"/api/companies/{cid}/employees"
+
+    # «סיסמה חדשה למסומנים»: Creator (passwords permission); not without it; they wait for «שליחה ל-Priority»
+    ids = [str(emps["Avigail Engel"].id), nati]
+    assert client.post(f"{base}/passwords", headers=h["emp"], json={"ids": ids}).status_code == 403
+    r = client.post(f"{base}/passwords", headers=h["creator"], json={"ids": ids})
+    assert r.status_code == 200 and r.json()["count"] == 2, r.text
+    emps, _s = _emps(client, cid)
+    assert all(emps[n].site_password_dirty and len(sp.decrypt(emps[n].site_password_enc)) == 8 for n in ("Avigail Engel", "Nati Furth"))
+    hist = client.get(f"{base}/{nati}/history", headers=h["emp"]).json()
+    assert hist[0]["action"] == "password" and "PriPass" not in str(hist) and sp.decrypt(emps["Nati Furth"].site_password_enc) not in str(hist)
+
+    # the job: a result that takes longer than the request → 202, then the status endpoint answers
+    import app.services.priority_sync.port as pm
+
+    async def factory(_db):
+        return fake
+    monkeypatch.setattr(pm, "port_for", factory)
+    from app.routers import employees as er
+    from app.tasks import priority_sync_tasks as pst
+    monkeypatch.setattr(er, "PUSH_WAIT", 0)
+    queued = []
+    monkeypatch.setattr(pst.priority_sync_push, "delay", lambda *a: queued.append(a))
+    r = client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": ids})
+    assert r.status_code == 202 and r.json()["status"] == "running", r.text
+    job = r.json()["job"]
+    assert client.get(f"{base}/proposals/push/{job}", headers=h["emp"]).status_code == 202
+    client.portal.call(pst._push_job, *queued[0])
+    r = client.get(f"{base}/proposals/push/{job}", headers=h["emp"])
+    assert r.status_code == 200 and r.json()["counts"]["update"] == 2, r.text
+    assert sum(1 for c in fake.calls if c[0] == "PATCH" and "EPIL_SITEPASS" in c[3]) == 2
+    hist = client.get(f"{base}/{nati}/history", headers=h["emp"]).json()
+    assert hist[0]["action"] == "push" and any(ch["label"] == "סיסמה לאתר" for ch in hist[0]["changes"])
+    assert client.get(f"/api/companies/{_uuid.uuid4()}/employees/proposals/push/{job}", headers=h["creator"]).status_code in (403, 404)
+
+    async def rm():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(Employee).where(Employee.company_id == _uuid.UUID(cid)))
+            await db.commit()
+    client.portal.call(rm)

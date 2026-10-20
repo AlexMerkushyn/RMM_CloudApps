@@ -43,20 +43,26 @@ export interface EmpImportOptions {
     sheet?: string | null;
     header_row?: number | null;
     mapping: { index: number; target: string; label?: string; type?: string }[];
-    mode: 'add' | 'update' | 'skip';
+    /** an existing employee (owner 2026-10-20): a suggestion with the comparison / skip / add anyway */
+    mode: 'add' | 'suggest' | 'skip';
     match_by: 'auto' | 'email' | 'phone' | 'username' | 'full_name';
     dry_run: boolean;
     remember?: boolean;
+    /** what a person chose for a matched row in the check step: {row: {action, choices}} */
+    decisions?: Record<string, EmpImportDecision>;
 }
+export interface EmpImportDecision { action: 'merge' | 'separate' | 'skip'; choices?: Record<string, string> }
 export interface EmpImportRow {
-    row: number; name: string; action: 'create' | 'update' | 'skip' | 'error'; reason?: string; problems: string[];
+    row: number; name: string; action: 'create' | 'update' | 'skip' | 'error' | 'suggest' | 'merge' | 'same'; reason?: string; problems: string[];
+    /** the comparison with the existing employee (dry run, a row that changes something) — the check step merges from it */
+    compare?: EmpMergePreview;
     /** the existing employee found (owner 2026-10-19: by e-mail → phone → name) and what changes in it, field by field */
     match?: { id: string; name: string; by: string };
     changes?: { label: string; old: string; new: string; priority: boolean }[];
 }
 export interface EmpImportResult {
     dry_run: boolean;
-    counts: { create: number; update: number; skip: number; error: number };
+    counts: { create: number; update: number; skip: number; error: number; suggest?: number; merge?: number; same?: number };
     rows: EmpImportRow[];
     total_rows: number;
     new_fields: string[];
@@ -462,6 +468,10 @@ export interface EmpMergePreview {
     blocked: string | null; keep: string; sides: (EmpSide & { id: string })[]; fields: EmpMergeField[]; status: EmpMergeField | null;
     notes: string[]; conflicts: number; why?: string; suggestion?: string;
 }
+export interface EmpHistoryRow {
+    id: number; at: string | null; source: string; actor: string | null; action: string;
+    changes: { field: string; label: string; old: string; new: string }[]; note: string | null;
+}
 export interface EmpWaiting { m365: number; ad: number; uses_priority: boolean; changes: number; blocked: number; hidden: number; suggestions: number }
 
 export interface KnowledgeFolder {
@@ -683,8 +693,23 @@ export const api = {
     psApprovalPlan: (companyId: string, source?: 'm365' | 'ad', fresh = false) =>
         client.get<M365Plan>(`/priority-sync/company/${companyId}/approval`, { params: { ...(source ? { source } : {}), ...(fresh ? { fresh: true } : {}) } }).then(r => r.data),
     employeesWaiting: (companyId: string) => client.get<EmpWaiting>(`/companies/${companyId}/employees/waiting`).then(r => r.data),
-    pushEmployeeProposals: (companyId: string, ids: string[]) =>
-        client.post<{ counts: Record<string, number>; rows: { name: string; action: string; status: string; message: string }[] }>(`/companies/${companyId}/employees/proposals/push`, { ids }).then(r => r.data),
+    /** «שליחה ל-Priority» runs in Celery (2026-10-20): the answer comes at once, or the job is asked every 2 s (up to 5 min) */
+    pushEmployeeProposals: async (companyId: string, ids: string[]) => {
+        type PushAnswer = { status?: string; job?: string; counts: Record<string, number>; rows: { name: string; action: string; status: string; message: string }[] };
+        let data = (await client.post<PushAnswer>(`/companies/${companyId}/employees/proposals/push`, { ids })).data;
+        const started = Date.now();
+        while (data.status === 'running' && data.job && Date.now() - started < 300000) {
+            await new Promise(r => setTimeout(r, 2000));
+            data = (await client.get<PushAnswer>(`/companies/${companyId}/employees/proposals/push/${data.job}`)).data;
+        }
+        if (data.status === 'running') throw new Error('השליחה עדיין רצה ברקע — התוצאה תופיע בהיסטוריה של העובדים');
+        return data;
+    },
+    /** «סיסמה חדשה למסומנים» (2026-10-20): the passwords wait for «שליחה ל-Priority»; never returned */
+    newEmployeePasswords: (companyId: string, ids: string[]) =>
+        client.post<{ count: number; ids: string[] }>(`/companies/${companyId}/employees/passwords`, { ids }).then(r => r.data),
+    employeeHistory: (companyId: string, id: string) =>
+        client.get<EmpHistoryRow[]>(`/companies/${companyId}/employees/${id}/history`).then(r => r.data),
     discardEmployeeProposals: (companyId: string, ids: string[], columns?: string[]) =>
         client.post<{ employees: number }>(`/companies/${companyId}/employees/proposals/discard`, { ids, columns }).then(r => r.data),
     psApprove: (companyId: string, ids: string[]) =>

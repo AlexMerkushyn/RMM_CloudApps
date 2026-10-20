@@ -93,7 +93,15 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await wiz.getByRole('button', { name: 'בדיקה' }).click();
         await wiz.getByText('זו בדיקה בלבד').waitFor({ timeout: 15000 });
         const chips = await wiz.locator('.MuiChip-label').allInnerTexts();
-        check('dry run: 2 new, 1 update (נועה ברק exists)', chips.includes('ייווצרו: 2') && chips.includes('יעודכנו: 1'), chips.join(' | '));
+        check('dry run: 2 new, 1 suggestion (נועה ברק exists)', chips.includes('ייווצרו: 2') && chips.includes('הצעות קישור: 1'), chips.join(' | '));
+        // the check step (owner 2026-10-20): compare the matched row and merge it right here
+        await wiz.getByTestId('import-compare').first().click();
+        const cmp = page.getByTestId('merge-dialog');
+        await cmp.getByTestId('merge-confirm').waitFor({ timeout: 10000 });
+        await cmp.getByTestId('merge-confirm').click();
+        await page.waitForTimeout(400);
+        const chips2 = await wiz.locator('.MuiChip-label').allInnerTexts();
+        check('the row is chosen to be merged in the import', chips2.includes('יאוחד לפי הבחירה') && chips2.includes('יאוחדו: 1'), chips2.join(' | '));
         await shot('03-dry-run');
         await wiz.getByRole('button', { name: /^ייבוא \(3\)/ }).click();
         await wiz.getByText('הייבוא הושלם').waitFor({ timeout: 15000 });
@@ -157,6 +165,19 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('hidden-dialog').getByRole('button', { name: 'סגירה' }).click();
         check('restored to «עובדים»', (await page.locator('.MuiDataGrid-row').filter({ hasText: 'כפול' }).count()) === 1);
         void twin1; void twin2;
+        // icons: the source is an icon with its name on hover; the history of the merged employee
+        check('the source column is an icon', await page.locator('[data-testid="emp-src-manual"], [data-testid="emp-src-excel"]').count() > 0);
+        await page.locator('.MuiDataGrid-row').filter({ hasText: 'twin@' }).getByTestId('emp-history').click();
+        await page.getByTestId('history-row').first().waitFor({ timeout: 10000 });
+        const hist = await page.getByTestId('history-dialog').innerText();
+        check('the history shows the merge, the hiding and the restore', hist.includes('איחוד') && hist.includes('הוסתר') && hist.includes('שוחזר'), hist.slice(0, 200));
+        await page.getByTestId('history-dialog').getByRole('button', { name: 'סגירה' }).click();
+        // «סיסמה חדשה למסומנים»
+        await page.locator('.MuiDataGrid-row').filter({ hasText: 'twin@' }).locator('input[type=checkbox]').check();
+        await page.getByTestId('emp-bulk-password').click();
+        await page.getByText(/נוצרו 1 סיסמאות/).waitFor({ timeout: 10000 });
+        const pwList = await api('GET', `/companies/${COMPANY}/employees/`);
+        check('a new password for the marked one, waiting to be sent', pwList.body.some(e => JSON.stringify(e.extra_data || {}).includes('twin@') && e.has_site_password && e.site_password_dirty));
         check('no page errors', errors.length === 0, errors.join(' | '));
     } catch (e) {
         check('unexpected error', false, String(e));

@@ -117,6 +117,8 @@ async def process_due(db: AsyncSession, port_factory, opts: dict) -> list[Priori
                 # hidden for good, not removed (owner 2026-10-19): no sync brings the person back; «מוסתרים» shows it
                 from app.services.employee_links import hide
                 await hide(db, e, d.requested_by or "מערכת")
+                from app.services import employee_history as hist
+                hist.record(db, e, "hide", "system", "מערכת", note=f"תקופת ההמתנה הסתיימה: {result} — העובד הוסתר")
                 if result in ("נמחק ב-Priority", "כבר לא קיים ב-Priority", "אין איש קשר ב-Priority"):
                     e.priority_key = None                  # the contact is gone: a restored employee is «new» again
                     e.priority_fields = {k: v for k, v in (e.priority_fields or {}).items() if k != "_sync"}

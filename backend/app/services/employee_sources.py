@@ -15,6 +15,7 @@ m365/employees_sync.py and ad_sync/push.py had drifted apart).
 - On a Priority-linked employee the changes become proposals (employee_proposals.divert); `settle` decides whether a change
   waits on the tab or on «עובדים».
 """
+import uuid
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
@@ -38,6 +39,7 @@ class Person:
 async def apply(db: AsyncSession, company: Company, source: str, people: list, primary: str, auto_deactivate: bool,
                 employees: Optional[list] = None, before_fill: Optional[Callable] = None) -> dict:
     """source «m365» | «ad»; primary «m365» | «ad» (resolved). Returns the counts (not committed)."""
+    from app.services import employee_history as hist
     from app.services import employee_identity as ident
     from app.services import employee_links as links
     from app.services import employee_match as em
@@ -79,12 +81,13 @@ async def apply(db: AsyncSession, company: Company, source: str, people: list, p
         if emp is None:
             if not p.wanted or not p.create:
                 continue
-            emp = Employee(company_id=company.id, full_name=v.get("full_name") or "—", extra_data={})
+            emp = Employee(id=uuid.uuid4(), company_id=company.id, full_name=v.get("full_name") or "—", extra_data={})
             db.add(emp)
             counts["created"] += 1
             created = True
             new_rows.append(emp)
         before = tuple(getattr(emp, k) for k in BUILTIN) + (dict(emp.extra_data or {}), emp.terminated_date)
+        snap = hist.snapshot(emp) if not created else {}
         linked_before = {} if created else m365e._linked(emp, settings)
         shown = {} if created else prop.before(emp, pctx)
         was_core = not created and ident.is_core(emp, uses_priority)
@@ -122,6 +125,13 @@ async def apply(db: AsyncSession, company: Company, source: str, people: list, p
                 emp.terminated_date = p.gone_at or now
                 counts["terminated"] += 1
         after = tuple(getattr(emp, k) for k in BUILTIN) + (dict(emp.extra_data or {}), emp.terminated_date)
+        label = "Microsoft 365" if source == "m365" else "Active Directory"
+        if created:
+            hist.changed(db, emp, {}, source, "מערכת", "create", settings, note=f"הגיע מ-{label}")
+        elif diverted:
+            hist.record(db, emp, "proposal", source, "מערכת", note=f"שינויים מ-{label} ממתינים ל«שליחה ל-Priority»: " + ", ".join(diverted))
+        else:
+            hist.changed(db, emp, snap, source, "מערכת", "status" if before[-1] != emp.terminated_date else "update", settings)
         if created:
             m365e._pend(emp, new=True)
             hits, how = em.find(em.of_values(v), pool)

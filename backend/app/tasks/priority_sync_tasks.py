@@ -5,6 +5,7 @@ Employees ↔ Priority contacts (services/priority_sync/, docs/PRIORITY_SYNC.md)
 - priority_sync_run: «סנכרון עכשיו» of one company
 One run at a time (Redis lock); a run of one company never overlaps another of the same company.
 """
+from typing import Optional
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -207,3 +208,57 @@ def priority_auto_deactivate(company_id: str, source: str):
     """«לא פעיל» to Priority for the employees AD (or M365) says left — the source's «auto_deactivate» (owner 2026-10-19:
     AD like M365). Only the status goes; nothing else."""
     return run_async(_auto_deactivate(company_id, source))
+
+
+PUSH_KEY = "prio:push:{}"
+
+
+def push_state(job: str) -> Optional[dict]:
+    import json
+    try:
+        raw = _redis().get(PUSH_KEY.format(job))
+        return json.loads(raw) if raw else None
+    except redis.RedisError:
+        return None
+
+
+def _push_set(job: str, state: dict) -> None:
+    import json
+    try:
+        _redis().set(PUSH_KEY.format(job), json.dumps(state, ensure_ascii=False, default=str), ex=3600)
+    except redis.RedisError:
+        log.warning("priority push job %s: state not saved", job)
+
+
+async def _push_job(job: str, company_id: str, ids: list, user_name: str) -> dict:
+    """«שליחה ל-Priority» of a person (owner 2026-10-20: in Celery, not in the API process): the one writer for the chosen
+    employees (approval.execute → engine.run(mode="push") under the company lock); the result is kept 1 h for the page."""
+    import uuid
+    from app.db.session import AsyncSessionLocal
+    from app.models.company import Company
+    from app.services.priority_sync import approval
+    from app.services.priority_sync.port import SyncError, port_for
+    from app.services.priority_sync.settings import load
+    state = {"status": "error", "error": "שגיאה"}
+    try:
+        async with AsyncSessionLocal() as db:
+            company = await db.get(Company, uuid.UUID(company_id))
+            if company is None:
+                state = {"status": "error", "error": "החברה לא נמצאה"}
+            else:
+                _row, opts = await load(db)
+                run = await approval.execute(db, company, await port_for(db), opts, set(ids), user_name, trigger="proposals")
+                state = {"status": "done", "result": {"counts": run.counts, "rows": run.rows}}
+    except SyncError as e:
+        state = {"status": "error", "error": str(e)}
+    except Exception as e:           # never leave the page waiting for ever
+        log.exception("priority push job %s", job)
+        state = {"status": "error", "error": f"{type(e).__name__}: {e}"[:300]}
+    state["company_id"] = company_id
+    _push_set(job, state)
+    return state
+
+
+@celery_app.task(name="priority_sync_push")
+def priority_sync_push(job: str, company_id: str, ids: list, user_name: str):
+    return run_async(_push_job(job, company_id, ids, user_name))

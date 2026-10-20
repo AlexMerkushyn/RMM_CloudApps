@@ -14,7 +14,9 @@ import {
     TableContainer, TableHead, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { CloudUpload as UploadIcon, Download as TemplateIcon } from '@mui/icons-material';
-import { api, type EmpImportPreview, type EmpImportResult } from '../../api/client';
+import { CallMerge as MergeIcon } from '@mui/icons-material';
+import { api, type EmpImportDecision, type EmpImportPreview, type EmpImportResult, type EmpImportRow } from '../../api/client';
+import { MergeDialog } from './MergeDialog';
 import { FIELD_TYPES, TERMINATED, type EmpSettings, type FieldType } from './employeeFields';
 
 const REASON: Record<string, [string, 'success' | 'info' | 'warning' | 'default']> = {
@@ -25,9 +27,11 @@ const REASON: Record<string, [string, 'success' | 'info' | 'warning' | 'default'
     new: ['לא נמצא שדה מתאים', 'warning'],
     empty: ['עמודה ריקה', 'default'],
 };
-const ACTION: Record<string, [string, 'success' | 'info' | 'default' | 'error']> = {
+const ACTION: Record<string, [string, 'success' | 'info' | 'default' | 'error' | 'warning']> = {
     create: ['חדש', 'success'], update: ['עדכון', 'info'], skip: ['דילוג', 'default'], error: ['שגיאה', 'error'],
+    suggest: ['הצעת קישור', 'warning'], merge: ['איחוד', 'info'], same: ['ללא שינוי', 'default'],
 };
+const DECISION: Record<string, string> = { merge: 'יאוחד לפי הבחירה', separate: 'עובד נפרד', skip: 'דילוג' };
 
 interface Mapping { target: string; label: string; type: FieldType }
 
@@ -49,7 +53,10 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
     const [file, setFile] = useState<File | null>(null);
     const [preview, setPreview] = useState<EmpImportPreview | null>(null);
     const [mapping, setMapping] = useState<Record<number, Mapping>>({});
-    const [mode, setMode] = useState<'update' | 'skip' | 'add'>('update');
+    const [mode, setMode] = useState<'suggest' | 'skip' | 'add'>('suggest');
+    // the check step (owner 2026-10-20): a matched row is compared and merged here, or waits as a «הצעת קישור»
+    const [decisions, setDecisions] = useState<Record<string, EmpImportDecision>>({});
+    const [comparing, setComparing] = useState<EmpImportRow | null>(null);
     const [matchBy, setMatchBy] = useState<'auto' | 'email' | 'phone' | 'username' | 'full_name'>('auto');
     const [remember, setRemember] = useState(true);
     const [result, setResult] = useState<EmpImportResult | null>(null);
@@ -59,7 +66,7 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
     const inputRef = React.useRef<HTMLInputElement>(null);
 
     React.useEffect(() => {
-        if (open) { setStep(0); setFile(null); setPreview(null); setMapping({}); setResult(null); setError(''); setMode('update'); setMatchBy('auto'); }
+        if (open) { setStep(0); setFile(null); setPreview(null); setMapping({}); setResult(null); setError(''); setMode('suggest'); setMatchBy('auto'); setDecisions({}); }
     }, [open]);
 
     const fields = (preview?.settings ?? settings).fields.filter(f => f.visible);
@@ -92,7 +99,7 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
     const options = (dry: boolean) => ({
         sheet: preview?.sheet, header_row: preview?.header_row,
         mapping: Object.entries(mapping).map(([index, m]) => ({ index: Number(index), target: m.target, label: m.label, type: m.type })),
-        mode, match_by: matchBy, dry_run: dry, remember,
+        mode, match_by: matchBy, dry_run: dry, remember, decisions,
     });
     const run = async (dry: boolean) => {
         if (!file) return;
@@ -100,6 +107,7 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
         setError('');
         try {
             const r = await api.runEmployeeImport(companyId, file, options(dry));
+            if (dry) setDecisions(d => Object.fromEntries(Object.entries(d).filter(([row]) => r.rows.some(x => String(x.row) === row && x.compare))));
             setResult(r);
             setStep(dry ? 2 : 3);
             if (!dry) onDone();
@@ -112,10 +120,22 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
 
     const summary = useMemo(() => result && [
         [result.dry_run ? 'ייווצרו' : 'נוצרו', result.counts.create, 'success'],
-        [result.dry_run ? 'יעודכנו' : 'עודכנו', result.counts.update, 'info'],
+        [result.dry_run ? 'הצעות קישור' : 'נשמרו כהצעות קישור', result.dry_run
+            ? result.rows.filter(r => r.action === 'suggest' && !decisions[String(r.row)]).length : result.counts.suggest || 0, 'warning'],
+        [result.dry_run ? 'יאוחדו' : 'אוחדו', result.dry_run ? Object.values(decisions).filter(d => d.action === 'merge').length : result.counts.merge || 0, 'info'],
+        ['ללא שינוי', result.counts.same || 0, 'default'],
         [result.dry_run ? 'ידולגו' : 'דולגו', result.counts.skip, 'default'],
         ['שגיאות', result.counts.error, 'error'],
-    ] as [string, number, 'success' | 'info' | 'default' | 'error'][], [result]);
+    ] as [string, number, 'success' | 'info' | 'default' | 'error' | 'warning'][], [result, decisions]);
+    const decide = (row: number, d: EmpImportDecision | null) => setDecisions(prev => {
+        const n = { ...prev };
+        if (d) n[String(row)] = d; else delete n[String(row)];
+        return n;
+    });
+    // «לאחד את כל ההשלמות»: rows where the file only fills empty fields (no choice needed) are merged as they are
+    const toImport = (result?.counts.create ?? 0) + (result?.counts.update ?? 0) + (result?.counts.suggest ?? 0)
+        - Object.values(decisions).filter(d => d.action === 'skip').length;
+    const fillOnly = (result?.rows || []).filter(r => r.compare && !r.compare.blocked && r.compare.conflicts === 0 && !decisions[String(r.row)]);
 
     return (
         <Dialog open={open} onClose={() => !busy && onClose()} fullWidth maxWidth="lg" PaperProps={{ sx: { borderRadius: 3 } }}>
@@ -240,7 +260,7 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                         <Box>
                             <Typography variant="subtitle2">עובד שכבר קיים בפורטל</Typography>
                             <RadioGroup value={mode} onChange={e => setMode(e.target.value as typeof mode)}>
-                                <FormControlLabel value="update" control={<Radio size="small" />} label="לעדכן את הפרטים שלו (ערכים ריקים בקובץ לא מוחקים)" />
+                                <FormControlLabel value="suggest" control={<Radio size="small" />} label="להשוות ולבחור (בשלב הבדיקה כאן, או אחר כך ב«הצעות קישור») — ערכים ריקים בקובץ לא מוחקים" />
                                 <FormControlLabel value="skip" control={<Radio size="small" />} label="לדלג עליו" />
                                 <FormControlLabel value="add" control={<Radio size="small" />} label="להוסיף בכל זאת כעובד נוסף" />
                             </RadioGroup>
@@ -271,17 +291,31 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                             {result.new_fields.length > 0 && <> {result.dry_run ? 'ייווצרו' : 'נוצרו'} שדות חדשים: {result.new_fields.join(', ')}.</>}
                             {Object.keys(result.added_options).length > 0 && <> נוספו אפשרויות: {Object.entries(result.added_options).map(([f, o]) => `${f} (${o.join(', ')})`).join('; ')}.</>}
                         </Alert>
+                        {result.dry_run && result.rows.some(r => r.compare) && (
+                            <Alert severity="info" sx={{ mb: 1.5 }} action={fillOnly.length > 0 && <Button size="small" onClick={() => fillOnly.forEach(r => decide(r.row, { action: 'merge', choices: {} }))}
+                                data-testid="import-merge-fill">לאחד את כל ההשלמות ({fillOnly.length})</Button>}>
+                                שורות שדומות לעובד קיים (לפי מייל, טלפון או שם) לא משנות אותו לבד. «השוואה ובחירה» — מאחדים כאן ובוחרים ערך בכל שדה שונה;
+                                שורה בלי בחירה תחכה כ«הצעת קישור» בדף «עובדים».
+                            </Alert>
+                        )}
                         <TableContainer sx={{ border: 1, borderColor: 'divider', borderRadius: 2, maxHeight: '45vh' }}>
                             <Table size="small" stickyHeader>
                                 <TableHead><TableRow><TableCell>שורה</TableCell><TableCell>עובד</TableCell><TableCell>פעולה</TableCell><TableCell>הערות</TableCell></TableRow></TableHead>
                                 <TableBody>
                                     {result.rows.map(r => {
-                                        const [label, tone] = ACTION[r.action];
+                                        const [label, tone] = ACTION[r.action] || [r.action, 'default'];
+                                        const dec = decisions[String(r.row)];
                                         return (
-                                            <TableRow key={r.row}>
+                                            <TableRow key={r.row} data-testid="import-row">
                                                 <TableCell>{r.row}</TableCell>
                                                 <TableCell>{r.name}</TableCell>
-                                                <TableCell><Chip size="small" color={tone} label={label} /></TableCell>
+                                                <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                                                    <Chip size="small" color={dec ? 'info' : tone} label={dec ? DECISION[dec.action] : label} />
+                                                    {result.dry_run && r.compare && <Box sx={{ mt: 0.5, display: 'flex', gap: 0.5 }}>
+                                                        <Button size="small" variant="outlined" startIcon={<MergeIcon />} onClick={() => setComparing(r)} data-testid="import-compare">השוואה ובחירה</Button>
+                                                        {dec && <Button size="small" onClick={() => decide(r.row, null)}>ביטול הבחירה</Button>}
+                                                    </Box>}
+                                                </TableCell>
                                                 <TableCell sx={{ fontSize: 13, color: 'text.secondary' }}>
                                                     {r.match && <div>נמצא עובד קיים לפי {r.match.by}: <b>{r.match.name}</b></div>}
                                                     {(r.changes || []).map(ch => <div key={ch.label}>{ch.label}: <s style={{ opacity: 0.6 }}><bdi>{ch.old || '(ריק)'}</bdi></s> ← <bdi>{ch.new || '(ריק)'}</bdi>
@@ -302,6 +336,10 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                 )}
                 {error && <Alert severity="error" sx={{ mt: 2 }}>{error}</Alert>}
             </DialogContent>
+            <MergeDialog companyId={companyId} onClose={() => setComparing(null)} onDone={() => setComparing(null)}
+                target={comparing?.compare ? { kind: 'local', preview: comparing.compare, title: `שורה ${comparing.row} בקובץ מול «${comparing.match?.name || ''}»`,
+                    initial: decisions[String(comparing.row)]?.choices } : null}
+                onChoose={c => { if (comparing) decide(comparing.row, c); setComparing(null); }} />
             <DialogActions sx={{ p: 2 }}>
                 {step === 1 && <Button onClick={() => setStep(0)} disabled={busy}>קובץ אחר</Button>}
                 {step === 2 && <Button onClick={() => setStep(1)} disabled={busy}>חזרה להתאמה</Button>}
@@ -316,9 +354,9 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                     </Tooltip>
                 )}
                 {step === 2 && (
-                    <Button variant="contained" color="success" disabled={busy || !result || (result.counts.create + result.counts.update === 0)}
+                    <Button variant="contained" color="success" disabled={busy || !result || toImport === 0}
                         onClick={() => run(false)} startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <UploadIcon />}>
-                        ייבוא ({(result?.counts.create ?? 0) + (result?.counts.update ?? 0)})
+                        ייבוא ({toImport})
                     </Button>
                 )}
             </DialogActions>

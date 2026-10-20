@@ -125,6 +125,8 @@ async def new_password(company_id: UUID, employee_id: UUID, body: GenerateIn, re
     _row, opts = await load(db)
     pw = sp.generate(opts["site"]["password"])
     e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(pw), datetime.now(timezone.utc), True
+    from app.services import employee_history as hist
+    hist.record(db, e, "password", "manual", user.username, note="נוצרה סיסמה חדשה לאתר (ממתינה לשליחה ל-Priority)")
     await db.commit()
     await _audit(request, user, "EMPLOYEE_SITE_PASSWORD_NEW", e)
     if body.push and e.priority_linked:
@@ -138,9 +140,38 @@ async def _push_password(db, request, user, company, e) -> dict:
         raise HTTPException(status_code=409, detail="אין סיסמה לשליחה")
     await _push(db, company, e, {"EPIL_SITEPASS": pw})
     e.site_password_dirty = False
+    from app.services import employee_history as hist
+    hist.record(db, e, "push", "manual", user.username, note="הסיסמה לאתר נשלחה ל-Priority")
     await db.commit()
     await _audit(request, user, "EMPLOYEE_SITE_PASSWORD_PUSH", e)
     return {"password": pw, "dirty": False}
+
+
+class BulkPasswordsIn(BaseModel):
+    ids: list[UUID]
+
+
+@router.post("/passwords")
+async def new_passwords(company_id: UUID, body: BulkPasswordsIn, request: Request, db: AsyncSession = Depends(get_db),
+                        user: User = Depends(pw_write)):
+    """«סיסמה חדשה למסומנים» (owner 2026-10-20): a new site password for each chosen employee (the settings' rules). They wait as
+    «not sent» like a single new password — «שליחה ל-Priority» sends them (and a new contact gets it on creation). The
+    passwords are not returned; each one is seen only through the audited reveal."""
+    from app.services import employee_history as hist
+    from app.services.priority_sync.settings import load
+    if not body.ids:
+        raise HTTPException(status_code=422, detail="לא נבחרו עובדים")
+    _row, opts = await load(db)
+    rows = (await db.execute(select(Employee).where(Employee.id.in_(body.ids), Employee.company_id == company_id,
+                                                    Employee.hidden_at.is_(None), Employee.delete_due_at.is_(None)))).scalars().all()
+    now = datetime.now(timezone.utc)
+    for e in rows:
+        e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(sp.generate(opts["site"]["password"])), now, True
+        hist.record(db, e, "password", "manual", user.username, note="נוצרה סיסמה חדשה לאתר (ממתינה לשליחה ל-Priority)")
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_SITE_PASSWORD_BULK", module="portfolio.employees",
+                          target_id=str(company_id), ip_address=client_ip(request), details={"employees": len(rows)})
+    return {"count": len(rows), "ids": [str(e.id) for e in rows]}
 
 
 @router.post("/{employee_id}/password/push")
@@ -171,8 +202,13 @@ async def _set_flag(db, request, user, company_id: UUID, employee_id: UUID, col:
             prop.drop(e, {col})                 # the click decides — a waiting change of the same column goes
     pf = dict(e.priority_fields or {})
     pf[engine.SNAP] = {**(pf.get(engine.SNAP) or {}), col: on_value if value else ""}
+    pf.pop("_error", None)
     e.priority_fields = pf
     flag_modified(e, "priority_fields")
+    from app.services import employee_history as hist
+    hist.record(db, e, "push", "manual", user.username, [{"field": col, "label": f["label"] if f else col, "old": "",
+                                                          "new": (on_value if on_value != "Y" else "כן") if value else "(ריק)"}],
+                "נכתב ב-Priority מיד בלחיצה")
     await db.commit()
     await _audit(request, user, action, e, {"value": value})
     return {"value": value, "field": f["key"] if f else None}

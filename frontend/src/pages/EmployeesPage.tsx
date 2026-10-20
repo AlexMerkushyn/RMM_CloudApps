@@ -9,7 +9,7 @@ import { Link as RouterLink, useParams, useSearchParams } from 'react-router-dom
 import { DataGrid, type GridColDef, type GridRenderCellParams, type GridRowSelectionModel } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
 import {
-    Alert, Box, Button, Chip, CircularProgress, IconButton, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem,
+    Alert, Badge, Box, Button, Chip, CircularProgress, IconButton, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem,
     Paper, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography,
 } from '@mui/material';
 import {
@@ -18,6 +18,9 @@ import {
     Search as SearchIcon, TableChart as TemplateIcon, Tune as FieldsIcon, UploadFile as ImportIcon,
     ViewColumn as ViewIcon, Star as StarIcon, SupportAgent as ServiceMainIcon, CloudUpload as PushIcon, Undo as DiscardIcon, Public as SiteAccessIcon, Star as VipIcon,
     CallMerge as MergeIcon, VisibilityOff as HiddenIcon, Link as SuggestIcon,
+    Keyboard as SrcManualIcon, GridOn as SrcExcelIcon, Microsoft as SrcM365Icon, AccountTree as SrcAdIcon, Inventory2 as SrcPriorityIcon,
+    CheckCircle as StSyncedIcon, ErrorOutline as StErrorIcon, ReportProblem as StConflictIcon, Block as StBlockedIcon, CloudOff as StNewIcon,
+    HourglassTop as PendingIcon, TaskAlt as ApprovedIcon, History as HistoryIcon, Password as PasswordIcon, PendingActions as StWaitingIcon,
 } from '@mui/icons-material';
 import { SitePasswordCell } from '../components/Employees/SitePasswordCell';
 import { ViewTemplatesMenu } from '../components/Employees/ViewTemplatesMenu';
@@ -28,7 +31,7 @@ import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { useSnackbar } from 'notistack';
 import { api, type Company, type EmpWaiting, type Employee } from '../api/client';
 import { MergeDialog, type MergeTarget } from '../components/Employees/MergeDialog';
-import { ConflictDialog, HiddenDialog, SuggestionsDialog } from '../components/Employees/EmployeeSyncDialogs';
+import { ConflictDialog, HiddenDialog, HistoryDialog, SuggestionsDialog } from '../components/Employees/EmployeeSyncDialogs';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { fieldValue, formatValue, type EmpField, type EmpSettings } from '../components/Employees/employeeFields';
@@ -47,10 +50,13 @@ interface EmployeesPageProps {
 
 type StatusFilter = 'all' | 'active' | 'left';
 /** one state per row against Priority (owner 2026-10-19: intuitive — what is it, what will happen, why not) */
-interface PState { label: string; color: 'default' | 'success' | 'info' | 'warning' | 'error'; tip: string; open?: 'conflict' | 'suggestions'; testid: string }
-const SOURCE: Record<string, { label: string; color: 'default' | 'primary' | 'secondary' | 'info' }> = {
-    '': { label: 'ידני', color: 'default' }, manual: { label: 'ידני', color: 'default' }, excel: { label: 'Excel', color: 'info' },
-    m365: { label: 'Microsoft 365', color: 'primary' }, ad: { label: 'Active Directory', color: 'primary' }, priority: { label: 'Priority', color: 'secondary' },
+interface PState { label: string; color: 'default' | 'success' | 'info' | 'warning' | 'error'; tip: string; open?: 'conflict' | 'suggestions'; testid: string;
+    icon: React.ElementType; count?: number }
+/** where the row came from — a small icon, the name on hover (owner 2026-10-20) */
+const SOURCE: Record<string, { label: string; icon: React.ElementType; color: string }> = {
+    '': { label: 'הוזן בפורטל', icon: SrcManualIcon, color: '#607d8b' }, manual: { label: 'הוזן בפורטל', icon: SrcManualIcon, color: '#607d8b' },
+    excel: { label: 'ייבוא מ-Excel', icon: SrcExcelIcon, color: '#1d6f42' }, m365: { label: 'Microsoft 365', icon: SrcM365Icon, color: '#0078d4' },
+    ad: { label: 'Active Directory', icon: SrcAdIcon, color: '#5c6bc0' }, priority: { label: 'Priority', icon: SrcPriorityIcon, color: '#8e24aa' },
 };
 const EMPTY_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
 
@@ -154,6 +160,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const [mergeTarget, setMergeTarget] = useState<MergeTarget | null>(null);
     const [conflictFor, setConflictFor] = useState<Employee | null>(null);
     const [hiddenOpen, setHiddenOpen] = useState(false);
+    const [historyFor, setHistoryFor] = useState<Employee | null>(null);
     const changesRef = React.useRef(-1);        // the «changes» count the list was read with (the minute check below)
     const load = useCallback(async () => {
         if (!company) return;
@@ -266,6 +273,19 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             enqueueSnackbar('שגיאה בעדכון הסטטוס', { variant: 'error' });
         }
     };
+    // «סיסמה חדשה למסומנים» (owner 2026-10-20): new site passwords for the marked employees; optionally sent to Priority at once
+    const bulkPasswords = async () => {
+        if (!company || !selectedIds.length) return;
+        const linked = employees.filter(e => selectedIds.includes(e.id) && e.has_site_password).length;
+        if (!window.confirm(`ליצור סיסמה חדשה לאתר הלקוחות ל-${selectedIds.length} עובדים?${linked ? ` ל-${linked} מהם כבר יש סיסמה — היא תוחלף.` : ''}`)) return;
+        try {
+            const r = await api.newEmployeePasswords(company.id, selectedIds);
+            enqueueSnackbar(`נוצרו ${r.count} סיסמאות — הן ממתינות ל«שליחה ל-Priority»`, { variant: 'success' });
+            await load();
+            if (canApprove && syncModuleOn && waiting?.uses_priority && r.count
+                && window.confirm(`לשלוח עכשיו ל-Priority את ${r.count} הסיסמאות (וכל שינוי אחר שממתין אצל העובדים האלה)?`)) await pushProposals(r.ids);
+        } catch (err) { enqueueSnackbar(apiErrorText(err, 'יצירת הסיסמאות נכשלה'), { variant: 'error' }); }
+    };
     const exportAs = async (format: 'excel' | 'csv') => {
         setExportAnchor(null);
         if (!company) return;
@@ -306,19 +326,19 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const priorityState = (e: Employee): PState | null => {
         if (!waiting?.uses_priority || !syncModuleOn) return null;
         const blocked = e.priority_blocked || [];
-        if (e.priority_error) return { label: 'שגיאה מ-Priority', color: 'error', testid: 'emp-state-error',
+        if (e.priority_error) return { label: 'שגיאה מ-Priority', color: 'error', testid: 'emp-state-error', icon: StErrorIcon,
             tip: `בשליחה האחרונה (${new Date(e.priority_error.at).toLocaleString('he-IL')}) Priority סירבה:\n${e.priority_error.text}` };
         const conflict = blocked.find(x => x.kind === 'conflict' || x.kind === 'refused');
-        if (conflict) return { label: conflict.kind === 'conflict' ? 'סתירה — לבחירה' : 'Priority סירבה לערך', color: 'error', open: 'conflict', testid: 'emp-state-conflict',
+        if (conflict) return { label: conflict.kind === 'conflict' ? 'סתירה — לבחירה' : 'Priority סירבה לערך', color: 'error', open: 'conflict', testid: 'emp-state-conflict', icon: StConflictIcon,
             tip: `${conflict.blocked}\nלחצו כדי לראות ולבחור.` };
-        if (e.link_suggestions) return { label: 'הצעת קישור', color: 'warning', open: 'suggestions', testid: 'emp-state-suggestion',
+        if (e.link_suggestions) return { label: 'הצעת קישור', color: 'warning', open: 'suggestions', testid: 'emp-state-suggestion', icon: SuggestIcon,
             tip: 'נמצא עובד / איש קשר ב-Priority שנראה כמו אותו אדם. לחצו כדי להשוות ולאחד — או לסמן «לא אותו אדם».' };
         const ch = changesOf(e);
-        if (ch.length) return { label: `ממתין לשליחה (${ch.length})`, color: 'info', testid: 'emp-state-waiting',
+        if (ch.length) return { label: `ממתין לשליחה (${ch.length})`, color: 'info', testid: 'emp-state-waiting', icon: StWaitingIcon, count: ch.length,
             tip: `ממתין ל«שליחה ל-Priority»: ${ch.map(k => KIND_LABEL[k] || k).join(', ')}${blocked.length ? `\nלא יישלח: ${blocked.map(x => x.blocked).join(' · ')}` : ''}` };
-        if (blocked.length) return { label: 'לא יישלח', color: 'default', testid: 'emp-state-blocked', tip: blocked.map(x => x.blocked).join('\n') };
-        if (e.priority_linked) return { label: 'מסונכרן ✓', color: 'success', testid: 'emp-state-synced', tip: 'מקושר לאיש קשר ב-Priority ואין שינויים שממתינים' };
-        if (newForPriority(e)) return { label: 'עוד לא ב-Priority', color: 'default', testid: 'emp-new-for-priority', tip: 'אין לו איש קשר ב-Priority' };
+        if (blocked.length) return { label: 'לא יישלח', color: 'default', testid: 'emp-state-blocked', icon: StBlockedIcon, tip: blocked.map(x => x.blocked).join('\n') };
+        if (e.priority_linked) return { label: 'מסונכרן עם Priority', color: 'success', testid: 'emp-state-synced', icon: StSyncedIcon, tip: 'מקושר לאיש קשר ב-Priority ואין שינויים שממתינים' };
+        if (newForPriority(e)) return { label: 'עוד לא ב-Priority', color: 'default', testid: 'emp-new-for-priority', icon: StNewIcon, tip: 'אין לו איש קשר ב-Priority' };
         return null;
     };
     const patchEmployee = (id: string, patch: Partial<Employee>) => setEmployees(prev => prev.map(x => (x.id === id ? { ...x, ...patch } : x)));
@@ -374,37 +394,41 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
         } as GridColDef] : []),
         {
             // where the employee came from, and whether it waits for the M365 / AD approval
-            field: 'origin', headerName: 'מקור', width: 170, sortable: true,
-            valueGetter: (_v: unknown, row: Employee) => SOURCE[row.source || '']?.label || 'ידני',
+            field: 'origin', headerName: 'מקור', width: 74, sortable: true,
+            valueGetter: (_v: unknown, row: Employee) => SOURCE[row.source || '']?.label || 'הוזן בפורטל',
             renderCell: (p: GridRenderCellParams) => {
                 const e = p.row as Employee;
                 const src = SOURCE[e.source || ''] || SOURCE[''];
+                const Icon = src.icon;
                 return (
-                    <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center', flexWrap: 'wrap' }}>
-                        <Chip size="small" variant="outlined" color={src.color} label={src.label} />
+                    <Box sx={{ display: 'flex', gap: 0.25, alignItems: 'center', height: '100%' }}>
+                        <Tooltip title={`מקור: ${src.label}`}><Icon fontSize="small" sx={{ color: src.color }} data-testid={`emp-src-${e.source || 'manual'}`} /></Tooltip>
                         {approvedWaiting(e) ? <Tooltip title={`אושר${e.m365_pending?.approved?.by ? ` ע״י ${e.m365_pending.approved.by}` : ''} בלשונית ${src.label} — ל-Priority עוד לא נשלח. «שליחה ל-Priority» שולחת, «ביטול» מחזיר ללשונית.`}>
-                            <Chip size="small" color="info" label="אושר" sx={{ height: 20 }} data-testid="emp-approved" /></Tooltip>
+                            <ApprovedIcon fontSize="small" color="info" data-testid="emp-approved" /></Tooltip>
                             : e.m365_pending && <Tooltip title={e.m365_pending.new ? `הגיע מ-${src.label} — ממתין לאישור בלשונית ${src.label}` : `שינויים מ-${src.label} ממתינים לאישור`}>
-                                <Chip size="small" color="warning" label="ממתין לאישור" sx={{ height: 20 }} /></Tooltip>}
+                                <PendingIcon fontSize="small" color="warning" /></Tooltip>}
                     </Box>
                 );
             },
         },
         {
             // one state against Priority (owner 2026-10-19): synced / waits to be sent (what) / will not go (why) / error
-            field: 'priority_state', headerName: 'מצב מול Priority', width: 250, sortable: true,
+            field: 'priority_state', headerName: 'Priority', description: 'מצב מול Priority — מעבר עם העכבר על הסמל מסביר', width: 112, sortable: true,
             valueGetter: (_v: unknown, row: Employee) => priorityState(row)?.label || '',
             renderCell: (p: GridRenderCellParams) => {
                 const e = p.row as Employee;
                 const st = priorityState(e);
                 if (!st) return null;
                 const clickable = !!st.open && (st.open === 'suggestions' || canEdit);
+                const Icon = st.icon;
+                const color = st.color === 'default' ? 'action' : st.color;
                 return (
-                    <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
-                        <Tooltip title={<span style={{ whiteSpace: 'pre-line' }}>{st.tip}</span>}>
-                            <Chip size="small" color={st.color} variant={st.color === 'success' || st.color === 'default' ? 'outlined' : 'filled'} label={st.label} sx={{ height: 22, maxWidth: 170 }}
-                                data-testid={st.testid} clickable={clickable}
-                                onClick={clickable ? ev => { ev.stopPropagation(); if (st.open === 'conflict') setConflictFor(e); else setSuggOpen(true); } : undefined} />
+                    <Box sx={{ display: 'flex', gap: 0.25, alignItems: 'center', height: '100%' }}>
+                        <Tooltip title={<span style={{ whiteSpace: 'pre-line' }}><b>{st.label}</b>{'\n'}{st.tip}{clickable ? '\n(לחצו)' : ''}</span>}>
+                            <IconButton size="small" data-testid={st.testid} aria-label={st.label} disableRipple={!clickable} sx={{ p: 0.25, cursor: clickable ? 'pointer' : 'default' }}
+                                onClick={clickable ? ev => { ev.stopPropagation(); if (st.open === 'conflict') setConflictFor(e); else setSuggOpen(true); } : undefined}>
+                                <Badge badgeContent={st.count} color="info" invisible={!st.count || st.count < 2}><Icon fontSize="small" color={color} /></Badge>
+                            </IconButton>
                         </Tooltip>
                         {canApprove && syncModuleOn && waits(e) && <>
                             <Tooltip title="שליחה ל-Priority — רק של העובד הזה"><IconButton size="small" color="warning" onClick={ev => { ev.stopPropagation(); pushProposals([e.id]); }}
@@ -429,9 +453,10 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             },
         },
         {
-            field: 'actions', headerName: '', width: canEdit ? 92 : 20, sortable: false, filterable: false, disableColumnMenu: true,
+            field: 'actions', headerName: '', width: canEdit ? 120 : 48, sortable: false, filterable: false, disableColumnMenu: true,
             renderCell: (p: GridRenderCellParams) => (
                 <Box sx={{ display: 'flex', flexWrap: 'nowrap', alignItems: 'center', height: '100%' }}>
+                    <Tooltip title="היסטוריה — מה השתנה, מתי, ממי ומאיפה"><IconButton size="small" onClick={() => setHistoryFor(p.row as Employee)} aria-label="היסטוריה" data-testid="emp-history"><HistoryIcon fontSize="small" /></IconButton></Tooltip>
                     {canEdit && <Tooltip title="עריכה"><IconButton size="small" onClick={() => setEditing(p.row as Employee)} aria-label="עריכה"><EditIcon fontSize="small" /></IconButton></Tooltip>}
                     {canEdit && !(p.row as Employee).delete_due_at && <Tooltip title="מחיקה"><IconButton size="small" color="error" onClick={() => remove(p.row as Employee)} aria-label="מחיקה"><DeleteIcon fontSize="small" /></IconButton></Tooltip>}
                 </Box>
@@ -541,6 +566,8 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                                 return ids.length > 0 && <Button size="small" color="warning" startIcon={<PushIcon />} onClick={() => pushProposals(ids)} data-testid="emp-proposals-push-selected">
                                     שליחה ל-Priority ({ids.length})</Button>;
                             })()}
+                            {canPw && <Tooltip title="סיסמה חדשה לאתר הלקוחות לכל המסומנים (לפי כללי הסיסמה). הן ממתינות ל«שליחה ל-Priority»">
+                                <Button size="small" startIcon={<PasswordIcon />} onClick={bulkPasswords} data-testid="emp-bulk-password">סיסמה חדשה למסומנים</Button></Tooltip>}
                             {selectedIds.length >= 2 && <Tooltip title="השוואה של העובדים המסומנים ואיחוד לעובד אחד — שדות ריקים מושלמים, בשדות שונים בוחרים">
                                 <Button size="small" startIcon={<MergeIcon />} onClick={() => setMergeTarget({ kind: 'ids', ids: selectedIds })} data-testid="emp-merge">איחוד</Button></Tooltip>}
                             <Button size="small" color="error" startIcon={<DeleteIcon />} onClick={bulkDelete}>מחיקה</Button>
@@ -602,6 +629,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                 <ConflictDialog companyId={company.id} employee={conflictFor ? employees.find(x => x.id === conflictFor.id) || conflictFor : null} settings={settings}
                     onClose={() => setConflictFor(null)} onChanged={load} />
                 <HiddenDialog companyId={company.id} open={hiddenOpen} canEdit={canEdit} onClose={() => setHiddenOpen(false)} onChanged={load} />
+                <HistoryDialog companyId={company.id} employee={historyFor} onClose={() => setHistoryFor(null)} />
                 <EmployeeImportDialog open={importOpen} companyId={company.id} settings={settings}
                     onClose={() => setImportOpen(false)} onDone={() => { load(); onCompanyUpdate?.(); }} />
             </Box>

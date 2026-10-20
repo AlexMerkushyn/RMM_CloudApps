@@ -99,6 +99,8 @@ def canon(col: str, value) -> str:
         except (TypeError, ValueError):
             return ""
     s = str(value).strip()
+    if col == "NAME":                         # Priority writes «last first» itself (2026-10-20): the order of words is not a change
+        return " ".join(sorted(s.split()))
     if t == "email":
         return s.lower()
     if t == "phone":
@@ -136,6 +138,21 @@ def to_portal(col: str, value):
         return (int(c) if t == "number" else c) if c else None
     s = "" if value is None else str(value).strip()
     return s or None
+
+
+def portal_name(c: dict) -> str:
+    """A contact's name as the portal shows it. Priority builds NAME as «last first» when the contact has a first and a last
+    name (seen 2026-10-20: the portal created «Avigail Engel», Priority keeps «Engel Avigail») — the portal shows «first last»."""
+    name = re.sub(r"\s+", " ", str(c.get("NAME") or "")).strip()
+    first, last = str(c.get("FIRSTNAME") or "").strip(), str(c.get("LASTNAME") or "").strip()
+    if first and last and name and sorted(name.split()) == sorted(f"{first} {last}".split()):
+        return f"{first} {last}"
+    return name
+
+
+def contact_value(col: str, c: dict):
+    """The portal value of a contact's column (the name in the portal's order)."""
+    return (portal_name(c) or None) if col == "NAME" else to_portal(col, c.get(col))
 
 
 def set_portal(e: Employee, f: dict, value) -> None:
@@ -197,10 +214,11 @@ def new_from_contact(db, company: Company, settings: dict, opts: dict, c: dict, 
     fmap = field_map(settings)
     cols = [col for col in fmap if opts["fields"][col]["direction"] != "off"]
     inactive = (c.get(STATUS) or "") == "Y"
-    e = Employee(company_id=company.id, full_name=(c.get("NAME") or "").strip() or "—", extra_data={}, source="priority")
+    import uuid as _uuid
+    e = Employee(id=_uuid.uuid4(), company_id=company.id, full_name=portal_name(c) or "—", extra_data={}, source="priority")
     for col in cols:
         if pulls(opts, col):
-            set_portal(e, fmap[col], to_portal(col, c.get(col)))
+            set_portal(e, fmap[col], contact_value(col, c))
     e.terminated_date = now if inactive else None
     e.priority_key = key_of(custname, c)
     e.priority_fields = {SNAP: {**{col: canon(col, c.get(col)) for col in cols}, STATUS: "Y" if inactive else ""}}
@@ -209,6 +227,8 @@ def new_from_contact(db, company: Company, settings: dict, opts: dict, c: dict, 
     if pw:
         e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(pw), now, False
     db.add(e)
+    from app.services import employee_history as hist
+    hist.record(db, e, "create", "priority", None, note=f"נוסף מאיש קשר ב-Priority ({custname})")
     return e
 
 
@@ -244,6 +264,7 @@ async def run(db: AsyncSession, company: Company, port: Port, opts: dict, trigge
     run_id = rec.id
     r = _Run(db, company, port, opts, custname, dry_run=dry_run, only=only, kinds=kinds,
              approve={str(x) for x in (approve or ())} if mode == "push" else set())
+    r.user_name = user_name
     r.record_suggestions = suggest or not dry_run
     try:
         if dry_run:
@@ -287,6 +308,14 @@ class _Run:
 
     def kind_ok(self, k: str) -> bool:
         return self.kinds is None or k in self.kinds
+
+    def history(self, e: Employee, action: str, items: Optional[dict] = None, note: Optional[str] = None, source: str = "priority") -> None:
+        """The employee's history (services/employee_history.py) — never in a dry run."""
+        if self.dry:
+            return
+        from app.services import employee_history as hist
+        hist.record(self.db, e, action, source, getattr(self, "user_name", None) or "מערכת",
+                    hist.columns_changes(self.settings, items) if items else None, note)
 
     # -- the contacts --
 
@@ -416,6 +445,8 @@ class _Run:
                 continue
             if p == q:
                 new_snap[col] = q
+                if col == "NAME" and not dry and portal_raw(e, f) and portal_raw(e, f) != portal_name(c):
+                    set_portal(e, f, portal_name(c))      # «last first» copied from Priority before 2026-10-20 → «first last»
                 continue
             pushable = pushes(opts, col) and COLUMNS[col][3]
             if pr is None and s is None and p != "" and pushable:
@@ -427,7 +458,7 @@ class _Run:
                 conflicts[col] = ("mark", None, {"priority": to_portal(col, q_raw), "why":
                                   f"ב-Priority הערך שונה ל-«{ef.plain_text(to_portal(col, q_raw)) or 'ריק'}» בזמן שהשינוי בפורטל "
                                   f"(«{ef.plain_text(pr['new'])}») חיכה לשליחה. בחרו איזה להשאיר."})
-            pull[col] = (portal_raw(e, f), to_portal(col, q_raw))
+            pull[col] = (portal_raw(e, f), contact_value(col, c))
             new_snap[col] = q
         # the status: the portal's unsent change waits; otherwise Priority's
         ps, qs = ("Y" if e.terminated_date else ""), ("Y" if (c.get(STATUS) or "") == "Y" else "")
@@ -501,6 +532,11 @@ class _Run:
             set_portal(e, self.fmap[col], new)
         if sd == "pull":
             e.terminated_date = self.now if qs else None
+        if pull or sd == "pull":
+            self.history(e, "pull", {**pull, **({STATUS: ("Y" if ps else "", qs)} if sd == "pull" else {})},
+                         "התקבל מ-Priority")
+        for col, (_k, _v, info) in conflicts.items():
+            self.history(e, "conflict", note=f"{COLUMNS[col][0]}: {info['why']}")
         if pw_pull:
             e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(pw_pull), self.now, False
         if send:
@@ -510,7 +546,11 @@ class _Run:
                 row["action"], row["error"] = "error", str(err)[:300]
                 self.counts["errors"] += 1
                 _error(e, str(err))
+                self.history(e, "error", note=f"Priority סירבה: {str(err)[:300]}", source="system")
             else:
+                self.history(e, "push", {k: (c.get(k) if k != PASSWORD else "", v) for k, v in send.items() if k not in left},
+                             "נשלח ל-Priority" + (f" · לא נשלח: {', '.join(COLUMNS[k][0] for k in left if k in COLUMNS)}" if left else ""),
+                             source="manual")
                 for col, v in send.items():
                     if col in COLUMNS:
                         if col in self.fmap:
@@ -599,7 +639,10 @@ class _Run:
             row["action"], row["error"] = "error", str(err)[:300]
             self.counts["errors"] += 1
             _error(e, str(err))
+            self.history(e, "error", note=f"יצירת איש קשר ב-Priority נכשלה: {str(err)[:300]}", source="system")
             return
+        self.history(e, "create_contact", {k: ("", v) for k, v in fields.items() if k not in left},
+                     f"נוצר איש קשר ב-Priority ({self.custname})", source="manual")
         if pw:
             e.site_password_enc, e.site_password_at, e.site_password_dirty = sp.encrypt(pw), self.now, False
         e.m365_pending = None
@@ -666,7 +709,10 @@ class _Run:
             row["warnings"].append("איש הקשר נמחק ב-Priority — העובד סומן כלא פעיל")
             if not self.dry:
                 e.terminated_date = self.now
+            self.history(e, "status", note="איש הקשר נמחק ב-Priority — סומן כלא פעיל והקישור בוטל")
         elif pm == "unlink":
+            self.history(e, "link", note="איש הקשר נמחק ב-Priority — הקישור בוטל")
+        if pm == "unlink":
             row["warnings"].append("איש הקשר נמחק ב-Priority — הקישור בוטל")
         if not self.dry and pm in ("terminate", "unlink"):
             e.priority_key = None
@@ -681,7 +727,7 @@ class _Run:
         waiting = {b for _a, b in self.open_pairs}
         opts = self.opts
         for c in self.contacts:
-            name = (c.get("NAME") or "").strip()
+            name = portal_name(c)
             if id(c) in self.used or id(c) in self.suggested_contacts or not name:
                 continue
             ident_ = links.contact_ident(c)
@@ -698,7 +744,7 @@ class _Run:
             if inactive and not opts["import_inactive"]:
                 continue
             self.rows.append({"employee_id": None, "name": name, "match": "", "action": "create_portal", "push": {},
-                              "pull": {col: ["", to_portal(col, c.get(col))] for col in self.cols if pulls(opts, col) and canon(col, c.get(col))},
+                              "pull": {col: ["", contact_value(col, c)] for col in self.cols if pulls(opts, col) and canon(col, c.get(col))},
                               "warnings": ["לא פעיל ב-Priority — נוסף כלא פעיל"] if inactive else []})
             self.counts["created_portal"] += 1
             if not self.dry:

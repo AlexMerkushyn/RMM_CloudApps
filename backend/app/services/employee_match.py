@@ -20,7 +20,8 @@ def _mail(v) -> str:
 
 
 def _name(v) -> str:
-    return re.sub(r"\s+", " ", str(v or "")).strip().lower()
+    """The order of the words does not matter: Priority keeps «last first» (2026-10-20)."""
+    return " ".join(sorted(re.sub(r"\s+", " ", str(v or "")).strip().lower().split()))
 
 
 def keys(emails: Iterable = (), phones: Iterable = (), name=None) -> dict:

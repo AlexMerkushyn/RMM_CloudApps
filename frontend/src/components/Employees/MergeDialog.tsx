@@ -15,13 +15,18 @@ import { useSnackbar } from 'notistack';
 import { api, type EmpMergeField, type EmpMergePreview } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
 
-export type MergeTarget = { kind: 'suggestion'; id: string } | { kind: 'ids'; ids: string[] };
+export type MergeTarget = { kind: 'suggestion'; id: string } | { kind: 'ids'; ids: string[] }
+    /** an Excel row in the import's check step (2026-10-20): the comparison is given, the choice goes back to the wizard */
+    | { kind: 'local'; preview: EmpMergePreview; title: string; initial?: Record<string, string> };
+
+export interface LocalChoice { action: 'merge' | 'separate' | 'skip'; choices?: Record<string, string> }
 
 const STATE: Record<string, { label: string; color: 'default' | 'success' | 'warning' }> = {
     same: { label: 'זהה', color: 'default' }, filled: { label: 'יושלם', color: 'success' }, conflict: { label: 'בחירה', color: 'warning' },
 };
 
-export const MergeDialog: React.FC<{ companyId: string; target: MergeTarget | null; onClose: () => void; onDone: () => void }> = ({ companyId, target, onClose, onDone }) => {
+export const MergeDialog: React.FC<{ companyId: string; target: MergeTarget | null; onClose: () => void; onDone: () => void;
+    onChoose?: (c: LocalChoice) => void }> = ({ companyId, target, onClose, onDone, onChoose }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [pv, setPv] = useState<EmpMergePreview | null>(null);
     const [error, setError] = useState('');
@@ -30,6 +35,14 @@ export const MergeDialog: React.FC<{ companyId: string; target: MergeTarget | nu
     useEffect(() => {
         if (!target) return;
         let alive = true;
+        const local = (r: EmpMergePreview, initial?: Record<string, string>) => {
+            setPv(r); setError('');
+            setChoices({ ...Object.fromEntries([...r.fields, ...(r.status ? [r.status] : [])].filter(f => f.state === 'conflict').map(f => [f.key, f.choice])), ...(initial || {}) });
+        };
+        if (target.kind === 'local') {
+            Promise.resolve().then(() => alive && local(target.preview, target.initial));
+            return () => { alive = false; setPv(null); setError(''); };
+        }
         const p = target.kind === 'suggestion' ? api.suggestionPreview(companyId, target.id) : api.mergePreview(companyId, target.ids);
         p.then(r => {
             if (!alive) return;
@@ -41,9 +54,11 @@ export const MergeDialog: React.FC<{ companyId: string; target: MergeTarget | nu
     if (!target) return null;
 
     const merge = async () => {
+        if (target.kind === 'local') { onChoose?.({ action: 'merge', choices }); return; }
         setBusy(true);
         try {
-            const r = target.kind === 'suggestion' ? await api.suggestionMerge(companyId, target.id, choices) : await api.mergeEmployees(companyId, target.ids, choices);
+            const r = target.kind === 'suggestion' ? await api.suggestionMerge(companyId, target.id, choices)
+                : await api.mergeEmployees(companyId, (target as { ids: string[] }).ids, choices);
             enqueueSnackbar(`אוחד: «${r.name}»${r.proposals.length ? ` · ${r.proposals.length} ערכים שבחרתם יישלחו ל-Priority בלחיצה על «שליחה ל-Priority»` : ''}`,
                 { variant: 'success', autoHideDuration: 9000 });
             onDone();
@@ -81,7 +96,7 @@ export const MergeDialog: React.FC<{ companyId: string; target: MergeTarget | nu
     );
     return (
         <Dialog open onClose={() => !busy && onClose()} maxWidth="lg" fullWidth data-testid="merge-dialog">
-            <DialogTitle>{target.kind === 'suggestion' ? 'הצעת קישור — השוואה' : 'איחוד עובדים — השוואה'}</DialogTitle>
+            <DialogTitle>{target.kind === 'local' ? target.title : target.kind === 'suggestion' ? 'הצעת קישור — השוואה' : 'איחוד עובדים — השוואה'}</DialogTitle>
             <DialogContent dividers>
                 {error && <Alert severity="error">{error}</Alert>}
                 {!pv && !error && <Box textAlign="center" py={4}><CircularProgress /></Box>}
@@ -111,8 +126,12 @@ export const MergeDialog: React.FC<{ companyId: string; target: MergeTarget | nu
             <DialogActions>
                 <Button onClick={onClose} disabled={busy}>סגירה</Button>
                 {target.kind === 'suggestion' && <Button color="inherit" startIcon={<NotSameIcon />} onClick={notSame} disabled={busy || !pv} data-testid="merge-reject">לא אותו אדם</Button>}
+                {target.kind === 'local' && <>
+                    <Button color="inherit" onClick={() => onChoose?.({ action: 'skip' })} data-testid="merge-local-skip">לדלג על השורה</Button>
+                    <Button color="inherit" startIcon={<NotSameIcon />} onClick={() => onChoose?.({ action: 'separate' })} data-testid="merge-local-separate">לא אותו אדם — עובד נפרד</Button>
+                </>}
                 <Button variant="contained" startIcon={busy ? <CircularProgress size={14} color="inherit" /> : <MergeIcon />} onClick={merge}
-                    disabled={busy || !pv || !!pv.blocked} data-testid="merge-confirm">איחוד</Button>
+                    disabled={busy || !pv || !!pv.blocked} data-testid="merge-confirm">{target.kind === 'local' ? 'לאחד בייבוא' : 'איחוד'}</Button>
             </DialogActions>
         </Dialog>
     );

@@ -13,7 +13,7 @@ import {
 } from '@mui/material';
 import { CallMerge as MergeIcon, DeleteForever as ForgetIcon, PersonOff as NotSameIcon, Restore as RestoreIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
-import { api, type EmpSide, type EmpSuggestion, type Employee } from '../../api/client';
+import { api, type EmpHistoryRow, type EmpSide, type EmpSuggestion, type Employee } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
 import { fieldValue, formatValue, type EmpSettings } from './employeeFields';
 import { MergeDialog, type MergeTarget } from './MergeDialog';
@@ -162,6 +162,50 @@ export const HiddenDialog: React.FC<{ companyId: string; open: boolean; canEdit:
                                     <Button size="small" startIcon={<RestoreIcon />} onClick={() => restore(e)} data-testid="hidden-restore">שחזור</Button>
                                     <Button size="small" color="error" startIcon={<ForgetIcon />} onClick={() => forget(e)}>מחיקה לצמיתות</Button>
                                 </>}</TableCell>
+                            </TableRow>
+                        ))}</TableBody>
+                    </Table>
+                )}
+            </DialogContent>
+            <DialogActions><Button onClick={onClose}>סגירה</Button></DialogActions>
+        </Dialog>
+    );
+};
+
+const H_SOURCE: Record<string, string> = { manual: 'בפורטל', excel: 'Excel', m365: 'Microsoft 365', ad: 'Active Directory', priority: 'Priority', merge: 'איחוד', system: 'מערכת' };
+const H_ACTION: Record<string, string> = {
+    create: 'נוצר', update: 'עודכן', status: 'סטטוס', pull: 'התקבל מ-Priority', push: 'נשלח ל-Priority', create_contact: 'נוצר איש קשר ב-Priority',
+    conflict: 'סתירה', error: 'שגיאה', merge: 'איחוד', hide: 'הוסתר', restore: 'שוחזר', link: 'קישור', password: 'סיסמה', decision: 'החלטה', proposal: 'שינוי ממתין',
+};
+const H_COLOR: Record<string, 'default' | 'success' | 'info' | 'warning' | 'error'> = { error: 'error', conflict: 'warning', push: 'success', create_contact: 'success', pull: 'info', hide: 'warning' };
+
+/** «היסטוריה» of one employee (owner 2026-10-20): what changed, when, by whom, from where — newest first */
+export const HistoryDialog: React.FC<{ companyId: string; employee: Employee | null; onClose: () => void }> = ({ companyId, employee, onClose }) => {
+    const [rows, setRows] = useState<EmpHistoryRow[] | null>(null);
+    useEffect(() => {
+        if (!employee) return;
+        let alive = true;
+        api.employeeHistory(companyId, employee.id).then(r => alive && setRows(r)).catch(() => alive && setRows([]));
+        return () => { alive = false; setRows(null); };
+    }, [companyId, employee]);
+    if (!employee) return null;
+    return (
+        <Dialog open onClose={onClose} maxWidth="md" fullWidth data-testid="history-dialog">
+            <DialogTitle>היסטוריה — {employee.full_name}</DialogTitle>
+            <DialogContent dividers>
+                {!rows ? <Box textAlign="center" py={4}><CircularProgress /></Box> : !rows.length
+                    ? <Typography color="text.secondary">אין עדיין רשומות (ההיסטוריה נשמרת מ-20/10/2026)</Typography> : (
+                    <Table size="small">
+                        <TableHead><TableRow><TableCell>מתי</TableCell><TableCell>מה</TableCell><TableCell>מאיפה / מי</TableCell><TableCell>פרטים</TableCell></TableRow></TableHead>
+                        <TableBody>{rows.map(r => (
+                            <TableRow key={r.id} sx={{ verticalAlign: 'top' }} data-testid="history-row">
+                                <TableCell sx={{ whiteSpace: 'nowrap', fontSize: 12 }}>{r.at ? new Date(r.at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : ''}</TableCell>
+                                <TableCell><Chip size="small" variant="outlined" color={H_COLOR[r.action] || 'default'} label={H_ACTION[r.action] || r.action} /></TableCell>
+                                <TableCell sx={{ fontSize: 12 }}>{H_SOURCE[r.source] || r.source}{r.actor ? ` · ${r.actor}` : ''}</TableCell>
+                                <TableCell sx={{ fontSize: 12 }}>
+                                    {r.note && <div>{r.note}</div>}
+                                    {r.changes.map((c, i) => <div key={i}><b>{c.label}:</b> {c.old ? <><s style={{ opacity: 0.6 }}><bdi>{c.old}</bdi></s> ← </> : null}<bdi>{c.new || '(ריק)'}</bdi></div>)}
+                                </TableCell>
                             </TableRow>
                         ))}</TableBody>
                     </Table>
