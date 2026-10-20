@@ -211,6 +211,32 @@ def priority_auto_deactivate(company_id: str, source: str):
 
 
 PUSH_KEY = "prio:push:{}"
+PUSH_COMPANY = "prio:push:company:{}"          # the job of a company running now (2026-10-20: a second click while it runs)
+
+
+def push_running(company_id: str) -> Optional[str]:
+    """The job of this company that is still running, if any."""
+    try:
+        job = _redis().get(PUSH_COMPANY.format(company_id))
+    except redis.RedisError:
+        return None
+    if job and (push_state(job) or {}).get("status") == "running":
+        return job
+    return None
+
+
+def push_start(company_id: str, job: str) -> bool:
+    """Claim the company for this job; False when another one runs."""
+    try:
+        r = _redis()
+        if r.set(PUSH_COMPANY.format(company_id), job, nx=True, ex=900):
+            return True
+        if push_running(company_id):
+            return False
+        r.set(PUSH_COMPANY.format(company_id), job, ex=900)
+        return True
+    except redis.RedisError:
+        return True
 
 
 def push_state(job: str) -> Optional[dict]:
@@ -256,6 +282,12 @@ async def _push_job(job: str, company_id: str, ids: list, user_name: str) -> dic
         state = {"status": "error", "error": f"{type(e).__name__}: {e}"[:300]}
     state["company_id"] = company_id
     _push_set(job, state)
+    try:
+        r = _redis()
+        if r.get(PUSH_COMPANY.format(company_id)) == job:
+            r.delete(PUSH_COMPANY.format(company_id))
+    except redis.RedisError:
+        pass
     return state
 
 

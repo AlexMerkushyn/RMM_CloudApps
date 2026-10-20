@@ -1232,3 +1232,41 @@ def test_name_order_bulk_passwords_history_and_push_job(ctx, monkeypatch):
             await db.execute(delete(Employee).where(Employee.company_id == _uuid.UUID(cid)))
             await db.commit()
     client.portal.call(rm)
+
+
+def test_a_second_push_while_one_runs_is_refused(ctx, monkeypatch):
+    """2026-10-20 (owner on dev): two quick «שליחה ל-Priority» — the first sent the passwords, the second found nothing and the
+    page said «nothing sent». While a company's sending runs, another one is refused with the reason."""
+    import uuid as _uuid
+    from app.routers import employees as er
+    from app.tasks import priority_sync_tasks as pst
+    client, cid, h = ctx
+
+    async def add():
+        async with AsyncSessionLocal() as db:
+            e = Employee(company_id=_uuid.UUID(cid), full_name="פעמיים", extra_data={})
+            db.add(e)
+            await db.commit()
+            return str(e.id)
+    eid = client.portal.call(add)
+    monkeypatch.setattr(er, "PUSH_WAIT", 0)
+    queued = []
+    monkeypatch.setattr(pst.priority_sync_push, "delay", lambda *a: queued.append(a))
+    base = f"/api/companies/{cid}/employees"
+    assert client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": [eid]}).status_code == 202
+    r = client.post(f"{base}/proposals/push", headers=h["emp"], json={"ids": [eid]})
+    assert r.status_code == 409 and "עדיין רצה" in r.json()["detail"] and len(queued) == 1
+    fake = FakePriority()
+
+    async def factory(_db):
+        return fake
+    import app.services.priority_sync.port as pm
+    monkeypatch.setattr(pm, "port_for", factory)
+    client.portal.call(pst._push_job, *queued[0])                      # the first one ends → the company is free again
+    assert pst.push_running(cid) is None
+
+    async def rm():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(Employee).where(Employee.id == _uuid.UUID(eid)))
+            await db.commit()
+    client.portal.call(rm)

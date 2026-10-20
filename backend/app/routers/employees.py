@@ -194,6 +194,9 @@ async def push_proposals(company_id: UUID, body: ProposalsIn, request: Request, 
     from app.tasks import priority_sync_tasks as pst
     job = _uuid.uuid4().hex
     pst._push_set(job, {"status": "running", "company_id": str(company_id), "user": user.username})
+    if not pst.push_start(str(company_id), job):
+        # a second click while the first sending still runs (2026-10-20: it found nothing left and said «nothing sent»)
+        raise HTTPException(status_code=409, detail="שליחה קודמת ל-Priority של החברה הזו עדיין רצה — חכו לסיומה (כמה שניות)")
     pst.priority_sync_push.delay(job, str(company_id), sorted(ids), user.username)
     await log_audit_event(user_id=user.id, user_name=user.username, action="EMPLOYEE_PROPOSALS_PUSH", module="employees",
                           target_id=str(company_id), ip_address=client_ip(request), details={"employees": len(ids), "job": job})

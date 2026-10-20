@@ -124,7 +124,7 @@ const SiteFlagCell: React.FC<{ on: boolean; onToggle: () => void; access?: boole
 };
 
 export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: EmployeesPageProps) => {
-    const { enqueueSnackbar } = useSnackbar();
+    const { enqueueSnackbar, closeSnackbar } = useSnackbar();
     const { user } = useAuth();
     const params = useParams();
     const canEdit = checkPermission(user, 'portfolio.employees', 'write');
@@ -297,7 +297,11 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     };
 
     // «שליחה ל-Priority» / «ביטול» of the changes waiting on Priority-linked employees (backend services/employee_proposals.py)
+    const [pushing, setPushing] = useState(false);
     const pushProposals = async (ids: string[]) => {
+        if (pushing) return;                    // one sending at a time (2026-10-20: a second click said «nothing sent»)
+        setPushing(true);
+        const wait = enqueueSnackbar(`שולח ל-Priority (${ids.length} עובדים)…`, { variant: 'info', persist: true });
         try {
             const r = await api.pushEmployeeProposals(company!.id, ids);
             // what really happened, not how many were asked (owner 2026-10-19: «15 synced» while nothing reached Priority)
@@ -307,10 +311,12 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             const done = (c.create || 0) + (c.update || 0) + (c.deactivate || 0);
             const parts = [c.create ? `${c.create} נוצרו` : '', c.update ? `${c.update} עודכנו` : '', c.deactivate ? `${c.deactivate} סומנו לא פעילים` : '',
                 bad.length ? `${bad.length} נכשלו: ${bad[0].message}` : '', skipped.length ? `${skipped.length} לא נשלחו: ${skipped[0].message || 'אין מה לשלוח'}` : ''].filter(Boolean);
-            enqueueSnackbar(parts.length ? `Priority: ${parts.join(' · ')}` : 'לא נשלח דבר ל-Priority',
-                { variant: bad.length || skipped.length || !done ? 'warning' : 'success', autoHideDuration: bad.length || skipped.length ? 12000 : 6000 });
+            const upToDate = !parts.length && r.rows.length > 0 && r.rows.every(x => x.action === 'unchanged');
+            enqueueSnackbar(parts.length ? `Priority: ${parts.join(' · ')}` : upToDate ? 'הכול כבר מעודכן ב-Priority — לא היה מה לשלוח' : 'לא נשלח דבר ל-Priority',
+                { variant: bad.length || skipped.length ? 'warning' : upToDate || done ? 'success' : 'warning', autoHideDuration: bad.length || skipped.length ? 12000 : 6000 });
             load();
         } catch (err) { enqueueSnackbar(apiErrorText(err, 'השליחה ל-Priority נכשלה'), { variant: 'error' }); }
+        finally { closeSnackbar(wait); setPushing(false); }
     };
     const discardProposals = async (ids: string[]) => {
         const one = ids.length === 1 ? employees.find(x => x.id === ids[0]) : undefined;
@@ -431,7 +437,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                             </IconButton>
                         </Tooltip>
                         {canApprove && syncModuleOn && waits(e) && <>
-                            <Tooltip title="שליחה ל-Priority — רק של העובד הזה"><IconButton size="small" color="warning" onClick={ev => { ev.stopPropagation(); pushProposals([e.id]); }}
+                            <Tooltip title="שליחה ל-Priority — רק של העובד הזה"><IconButton size="small" color="warning" disabled={pushing} onClick={ev => { ev.stopPropagation(); pushProposals([e.id]); }}
                                 aria-label="שליחה ל-Priority" data-testid="emp-proposal-push" sx={{ p: 0.25 }}><PushIcon fontSize="small" /></IconButton></Tooltip>
                             {(Object.keys(activeProposals(e)).length > 0 || approvedWaiting(e)) && <Tooltip title="ביטול השינויים — לא לשלוח ל-Priority"><IconButton size="small" onClick={ev => { ev.stopPropagation(); discardProposals([e.id]); }}
                                 aria-label="ביטול השינויים" data-testid="emp-proposal-discard" sx={{ p: 0.25 }}><DiscardIcon fontSize="small" /></IconButton></Tooltip>}
@@ -463,7 +469,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             ),
         } as GridColDef,
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    ], [colFields, canEdit, canSeePw, canPw, canApprove, syncModuleOn, company, waiting]);
+    ], [colFields, canEdit, canSeePw, canPw, canApprove, syncModuleOn, company, waiting, pushing]);
 
     if (!company || !settings) {
         return <Box display="flex" justifyContent="center" mt={6}>{loading || !company ? <CircularProgress /> : null}</Box>;
@@ -501,11 +507,11 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                                 {sugg > 0 && <Button color="warning" variant="outlined" size="small" startIcon={<SuggestIcon />} onClick={() => setSuggOpen(true)} data-testid="emp-suggestions">
                                     הצעות קישור ({sugg})</Button>}
                                 {canApprove && all.length > 0 && <>
-                                    <Button color="warning" variant="contained" size="small" startIcon={<PushIcon />} data-testid="emp-push-all"
+                                    <Button color="warning" variant="contained" size="small" startIcon={pushing ? <CircularProgress size={14} color="inherit" /> : <PushIcon />} data-testid="emp-push-all" disabled={pushing}
                                         onClick={() => { if (window.confirm(`לשלוח ל-Priority את כל השינויים של ${all.length} עובדים?`)) pushProposals(all.map(e => e.id)); }}>
                                         שליחת כל השינויים ל-Priority ({all.length})</Button>
                                     <Tooltip title={marked.length ? '' : 'סמנו בטבלה את העובדים שתרצו לשלוח'}><span>
-                                        <Button color="warning" variant="outlined" size="small" startIcon={<PushIcon />} disabled={!marked.length} data-testid="emp-push-marked"
+                                        <Button color="warning" variant="outlined" size="small" startIcon={<PushIcon />} disabled={!marked.length || pushing} data-testid="emp-push-marked"
                                             onClick={() => pushProposals(marked.map(e => e.id))}>שליחת המסומנים ({marked.length})</Button></span></Tooltip>
                                 </>}
                             </Box>}>
@@ -563,7 +569,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                             <Button size="small" startIcon={<ActiveIcon />} onClick={() => bulkStatus(false)}>החזרה לפעילים</Button>
                             {syncModuleOn && canApprove && (() => {
                                 const ids = employees.filter(e => selectedIds.includes(e.id) && waits(e)).map(e => e.id);
-                                return ids.length > 0 && <Button size="small" color="warning" startIcon={<PushIcon />} onClick={() => pushProposals(ids)} data-testid="emp-proposals-push-selected">
+                                return ids.length > 0 && <Button size="small" color="warning" startIcon={<PushIcon />} disabled={pushing} onClick={() => pushProposals(ids)} data-testid="emp-proposals-push-selected">
                                     שליחה ל-Priority ({ids.length})</Button>;
                             })()}
                             {canPw && <Tooltip title="סיסמה חדשה לאתר הלקוחות לכל המסומנים (לפי כללי הסיסמה). הן ממתינות ל«שליחה ל-Priority»">
