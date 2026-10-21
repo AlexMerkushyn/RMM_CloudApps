@@ -14,7 +14,7 @@ day, another message), so the page can tell new ones from those already seen (ke
 """
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 # the names of «מודולים ואינטגרציות» (frontend components/Modules/catalog.tsx) — the header does not load the catalog
@@ -82,7 +82,6 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                             "text": f"{names.get(cid, '')} · {p['n']} עובדים ממתינים לשליחה ל-Priority".strip(" ·"),
                             "link": f"/portfolio/{cid}/employees", "at": p["at"] or None})
         # «הצעות קישור» (owner 2026-10-19): rows that look like the same person wait for a person's decision
-        from sqlalchemy import func
         from app.models.employee import EmployeeLinkSuggestion
         sug = (await db.execute(select(EmployeeLinkSuggestion.company_id, func.count(), func.max(EmployeeLinkSuggestion.created_at))
                                 .where(EmployeeLinkSuggestion.status == "open").group_by(EmployeeLinkSuggestion.company_id))).all()
@@ -92,6 +91,20 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                 out.append({"key": f"empsug:{cid}:{n}", "kind": "employees", "severity": "warn", "title": "הצעות קישור לעובדים",
                             "text": f"{names.get(cid, '')} · {n} עובדים / אנשי קשר שנראים כמו אותו אדם — ממתינים להחלטה".strip(" ·"),
                             "link": f"/portfolio/{cid}/employees?suggestions=1", "at": at.isoformat() if at else None})
+    if user_can(user, "portfolio.work_procedures", "read"):
+        # «נהלי עבודה» waiting for my approval (routers/work_procedures.py, 2026-10-21) — one item per company
+        from app.models.company import Company as _Co
+        from app.models.work_procedure import WorkProcedure, WorkProcedureConfirmation
+        rows = (await db.execute(select(WorkProcedure.company_id, _Co.name, func.count(), func.min(WorkProcedure.confirm_due_at))
+                                 .join(WorkProcedureConfirmation, WorkProcedureConfirmation.procedure_id == WorkProcedure.id)
+                                 .join(_Co, _Co.id == WorkProcedure.company_id)
+                                 .where(WorkProcedureConfirmation.user_id == user.id, WorkProcedureConfirmation.status == "pending")
+                                 .group_by(WorkProcedure.company_id, _Co.name))).all()
+        for cid, cname, n, due in rows:
+            late = bool(due and due < datetime.now(timezone.utc).date())
+            out.append({"key": f"wp:{cid}:{n}", "kind": "procedures", "severity": "error" if late else "warn",
+                        "title": "נהלי עבודה לקריאה ואישור", "text": f"{cname} · {n} נהלים ממתינים לאישור שלך" + (" — באיחור" if late else ""),
+                        "link": f"/portfolio/{cid}/procedures", "at": None})
     if user_can(user, "system.modules", "read"):
         from app.routers.backup import get_or_create_settings
         from app.routers.system import ModuleSettings

@@ -1,3 +1,4 @@
+import { WorkProcedures } from '../components/WorkProcedures/WorkProcedures';
 import React, { useEffect, useState, useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { PortfolioAcronis } from '../components/Acronis/AcrMonitor';
@@ -100,6 +101,7 @@ export const PortfolioPage = () => {
 
     const allTabs = [
         { label: 'בית', path: 'home', enabled: checkAnyPermission(user, ['portfolio.home', 'portfolio.notes'], 'read') },
+        { label: 'נהלי עבודה', path: 'procedures', enabled: hasPortfolioRead && checkPermission(user, 'portfolio.work_procedures', 'read') },   // owner 2026-10-21
         { label: 'עובדים', path: 'employees', enabled: isModuleEnabled('employees') && hasPortfolioRead && checkPermission(user, 'portfolio.employees', 'read') },
         { label: 'מאגר מידע', path: 'kb', enabled: isModuleEnabled('kb') && hasPortfolioRead && checkPermission(user, 'portfolio.kb', 'read') },
         { label: 'מפת רשת', path: 'topology', enabled: isModuleEnabled('network_map') && hasPortfolioRead && checkPermission(user, 'portfolio.network_map', 'read') },
@@ -336,6 +338,9 @@ export const PortfolioPage = () => {
                         <Box flex={1} overflow="auto" p={0}>
                             <ErrorBoundary>
                                 {currentPath === 'home' && visibleTabs.some(t => t.path === 'home') && <CompanyHome key={id} companyId={id} onUpdate={loadCompanies} />}
+                                {currentPath === 'procedures' && visibleTabs.some(t => t.path === 'procedures') && (
+                                    <WorkProcedures key={id} companyId={id} canEdit={checkPermission(user, 'portfolio.work_procedures', 'write')} />
+                                )}
                                 {currentPath === 'employees' && isModuleEnabled('employees') && (
                                     <PermissionGuard module="portfolio.employees">
                                         <EmployeesPage company={companies.find(c => c.id === id)} onCompanyUpdate={loadCompanies} />

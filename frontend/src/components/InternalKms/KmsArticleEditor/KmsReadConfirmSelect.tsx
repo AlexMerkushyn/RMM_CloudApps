@@ -12,10 +12,14 @@ import { apiErrorText } from '../../../utils/passwords';
 
 const ALL: KmsAssignable = { id: '__all__', name: 'כל המשתמשים', username: '' };
 
-export function KmsReadConfirmSelect({ value, onChange }: { value: string[]; onChange: (ids: string[]) => void }) {
+/** `loadUsers` — another list of who may be asked (e.g. «נהלי עבודה», 2026-10-21); the KMS one by default */
+export function KmsReadConfirmSelect({ value, onChange, loadUsers }: { value: string[]; onChange: (ids: string[]) => void; loadUsers?: () => Promise<KmsAssignable[]> }) {
     const [users, setUsers] = useState<KmsAssignable[]>([]);
     const { enqueueSnackbar } = useSnackbar();
-    useEffect(() => { api.getKmsAssignableUsers().then(setUsers).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה בטעינת המשתמשים'), { variant: 'error' })); }, [enqueueSnackbar]);
+    useEffect(() => {
+        (loadUsers || api.getKmsAssignableUsers)().then(setUsers).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה בטעינת המשתמשים'), { variant: 'error' }));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [enqueueSnackbar]);
     const selected = users.filter(u => value.includes(u.id));
     const groups = useMemo(() => {
         const m = new Map<string, { name: string; ids: string[] }>();

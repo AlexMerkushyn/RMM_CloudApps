@@ -16,6 +16,7 @@
  * Pure tree logic lives in kbTree.ts.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { filesFromDrop, type DroppedFile } from './kbImport';
 import {
     Box, Button, CircularProgress, Collapse, Divider, IconButton, InputAdornment, ListItemIcon, ListItemText, Menu, MenuItem,
     Skeleton, TextField, Tooltip, Typography,
@@ -76,7 +77,8 @@ export interface KbSidebarProps {
     onDeleteArticle: (article: KnowledgeArticle) => void;
     onImport?: (folderId: string | null) => void;
     /** files dropped from the computer on the sidebar (into the folder under the pointer, or the top level) */
-    onDropFiles?: (files: File[], folderId: string | null) => void;
+    /** files dragged in from the computer — also the files inside dropped folders, with their folder path (2026-10-21) */
+    onDropFiles?: (files: DroppedFile[], folderId: string | null) => void;
     onBatchExport?: (articleIds?: string[]) => void;
     /** order / parent / pin changes (drag and drop, move, pin); the page applies them and saves */
     onReorder: (updates: KBItemOrderUpdate[], message?: string) => Promise<void>;
@@ -621,10 +623,9 @@ export const KbSidebar: React.FC<KbSidebarProps> = (props) => {
         onDrop: (e: React.DragEvent) => {
             if (!isFileDrag(e)) return;
             e.preventDefault();
-            const files = Array.from(e.dataTransfer.files);
             const f = folderUnder(e.target);
             setFileDrag(undefined);
-            if (files.length) props.onDropFiles?.(files, f);
+            filesFromDrop(e.dataTransfer).then(files => { if (files.length) props.onDropFiles?.(files, f); });
         },
     } : {};
 

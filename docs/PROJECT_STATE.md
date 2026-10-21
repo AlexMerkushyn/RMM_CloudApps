@@ -333,6 +333,10 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 
 ### 5.4 База знаний компании (KB): `knowledge.py`, `article_attachments.py`
 
+- **Импорт папки с сохранением структуры** (2026-10-21, `KbImportDialog`, `kbImport.filesFromDrop` / `filesFromPicker`):
+  - перетащенная (в диалог или на боковую панель) или выбранная «בחירת תיקייה» папка приносит все файлы на всех уровнях;
+  - диалог спрашивает: «לשמור את מבנה התיקיות» (те же папки с теми же именами внутри целевой; существующая папка с таким именем на том же месте используется заново) или «רק הקבצים»;
+  - до 500 файлов за раз.
 - **«נהלי החברה»** (с 2026-10-09, просьба владельца). У каждой компании — до двух статей-«норм» (`MAX_PROCEDURES`), которые всегда на виду.
   - **Модель:** `knowledge_articles.is_procedure`, `updated_by`, миграция `h9j1l3n5p7r9`.
   - **Право** — `portfolio.procedures` («נהלי החברה», уровни none/write, модуль `kb`). Без него норму можно только читать.
@@ -591,7 +595,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **SMTP:** если хотя бы один MX ответил, неответивший — `mail.smtp_backup_unreachable` (improve); если не ответил ни один — `mail.smtp_unreachable` (action). Перед проверкой — раз в час проверка, открыт ли у сервера портала исходящий порт 25 (`mail._port25_open`, несколько разных крупных MX); если закрыт — `sources.smtp = blocked` и `mail.smtp_not_checked` (info), а не предупреждения доменам.
 - **Cloudflare:** 403 на записи зоны (у токена нет DNS:Read для этой зоны) — статус `no_access`, не «ошибка».
 - **Готовые исправления** (`domain_intel/fixes.py`): DMARC (новый / p=quarantine вместо p=none), SPF (по найденным провайдерам MX), SPF ?all → ~all, `v=spf1 -all` для доменов без почты, CAA по издателю сертификата, HSTS — в `finding.fix`.
-- **Клиенты** (`domains.company_id`, `company_suggestion`; `services/domain_companies.py`): портал предлагает — домен проверен в Microsoft 365 клиента (high), ≥ 5 сотрудников с почтой в зоне (high) / 2–4 (medium), владелец в WHOIS похож на название (low); подтверждает человек (`PUT /domains/{id}/company`, `dismiss` — «не этот», `POST /domains/company-suggestions/accept` по ids или уровню, `…/refresh`). Подсказки обновляются после ночного скана и при добавлении домена. Никогда не привязывает сам.
+- **Клиенты** (`domains.company_id`, `company_suggestion`; `services/domain_companies.py`): портал предлагает — домен проверен в Microsoft 365 клиента (high), ≥ 5 сотрудников с почтой в зоне (high) / 2–4 (medium), владелец в WHOIS похож на название (low); подтверждает человек; домен уже привязанный к компании, к другой не переносится — сначала «ביטול השיוך» (2026-10-21, 409) (`PUT /domains/{id}/company`, `dismiss` — «не этот», `POST /domains/company-suggestions/accept` по ids или уровню, `…/refresh`). Подсказки обновляются после ночного скана и при добавлении домена. Никогда не привязывает сам.
 - **Ежедневная сводка** (`services/domain_digest.py`, Celery `domain_digest_tick` каждые 10 мин): одно письмо в `domain_settings.digest_hour` (по умолчанию 8, время Израиля) — «דורש טיפול», «תוקף מסתיים», важные изменения с прошлой сводки; пока включена (`digest_enabled`, по умолчанию да), отдельные письма об истечении / сертификате / изменениях не отправляются. Первая сводка после включения / деплоя — в ближайший выбранный час, не сразу. «שליחת סיכום עכשיו» — `POST /domain-settings/digest/send`. Журнал: `domain_notification_logs` с `domain_id = NULL`, тип `digest`.
 - Тесты: `backend/tests/test_domains.py`, `frontend/e2e/domains.e2e.cjs`.
 
@@ -916,7 +920,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - тренды: снимки `acr_daily` и SVG-графики;
   - отчёт «потребление и квоты»;
   - рассылка отчётов по расписанию через системный SMTP;
-  - связь клиента Acronis с компанией портала и вкладка Acronis в «תיק לקוח» (`/portfolio/:id/acronis`).
+  - связь клиента Acronis с компанией портала и вкладка Acronis в «תיק לקוח» (`/portfolio/:id/acronis`). Связь один к одному: другой клиент или другая компания — только после «ביטול השיוך» (2026-10-21, 409).
 - **«דוחות»:**
   - галерея из 21 готового отчёта по темам (`reportPresets.ts`) и сохранённые отчёты с расписанием;
   - пошаговый редактор: уровень → клиенты → фильтры → колонки → вид;
@@ -1028,6 +1032,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - выбор номера клиента из списка Priority;
   - мастер «ייבוא וסנכרון מ-Priority» в «ניהול» → «חברות»: сопоставление всех клиентов с компаниями (номер / название / похожее название), привязка или создание компании, соответствие 117 колонок клиента полям компании;
   - двусторонняя синхронизация данных со снимком обеих сторон (`priority_customer_links`); при первой привязке по умолчанию заполняются только пустые поля;
+  - **один к одному без переноса в один шаг** (2026-10-21): сменить клиента у компании или перенести клиента к другой — только после отмены привязки («דף הבית»: очистить номер и сохранить; мастер — ✕; `relink` / `custname` отвечают 409); отмена — право `priority_sync.relink`;
   - право `priority_sync.customers`.
 - **Экономия платного API** (2026-10-08):
   - копия клиентов `priority_customers` обновляется одним обращением; выбор, сопоставление и импорт читают её;
@@ -1100,6 +1105,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - `connect_ip` — подключение по LAN-адресу с проверкой сертификата по имени (SNI). Без прокси из окружения.
   - Ошибка соединения называет причину; «בדיקת חיבור» при сбое показывает шаги DNS → TCP → TLS. IP в поле адреса не принимается (сертификат на имя).
   - На production подключено 2026-10-18.
+- **Группа ↔ компания — один к одному** (2026-10-21): сменить — только после «ביטול השיוך» (409). Таблица машин — 25 / 50 / 100 строк на странице (бесплатная DataGrid не даёт больше 100).
 - **Синхронизация** (Celery `screenconnect_tick` каждую минуту, Redis `sc:sync`):
   - полный список `SessionType = 'Access'` раз в `full_minutes` (60);
   - изменения `LastEventTime > …` раз в `delta_minutes` (5);
@@ -1123,6 +1129,16 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Права:** `screenconnect.view` / `screenconnect.settings` / `portfolio.screenconnect` (только чтение). Флаг модуля `screenconnect`. Миграции `e3g5i7k9m1o3`, `f4h6j8l0n2p4`, `g5i7k9m1o3q5`.
 - **Тесты:** `tests/test_screenconnect.py` (поддельный ScreenConnect на обезличенных образцах `tests/fixtures/screenconnect_samples.json`), `e2e/screenconnect.e2e.cjs`.
 - **Документация:** анализ `docs/screenconnect/PLAN.md`, разведка `DISCOVERY.md`, копии ConnectWise `vendor/`.
+
+### 5.25 «נהלי עבודה» — процедуры работы с клиентом: `routers/work_procedures.py`, `components/WorkProcedures/` (с 2026-10-21, `docs/WORK_PROCEDURES.md`)
+- **Вкладка** «תיק לקוח» между «בית» и «עובדים».
+- **Три колонки слева направо:** קריטיים (красная) / חשובים (жёлтая) / נוספים (зелёная).
+- **Процедура** открывается на тёмном фоне, как в галерее; стрелками можно листать все.
+- **Редактор статей** с «בקשת אישור: לקרוא, להבין ולאשר», сроком и тестом — правила и компоненты «מאגר מידע פנימי»: правильные ответы не уходят к проходящему, письма идут через системный SMTP, напоминания общие с KMS.
+- **Перетаскивание** внутри колонки и между колонками меняет уровень.
+- **Колокольчик** — kind `procedures`.
+- **Право** `portfolio.work_procedures` (none / read / write). Миграция `l1n3p5r7t9v1` выдала его с уровнем `portfolio.kb`.
+- **«נהלי החברה» в базе знаний** остаются отдельно (решение владельца).
 
 ## 6. Frontend
 
@@ -1292,7 +1308,7 @@ Header показывает пункты меню по правам и флаг�
 
 Две параллельные «базы знаний» (KB компании и KMS) имеют почти идентичные модели и скопированный код: санитизация, версии, вложения, поиск. Это кандидат на общий сервисный слой.
 
-**Миграции:** одна линейная цепочка, head `k9m1o3q5s7u9` (`employee_history`, `employee_link_suggestions.values`, 2026-10-20; перед ней `j8l0n2p4r6t8` — «עובדים»: `employees.hidden_*` / `decisions`, `employee_link_suggestions`, `priority_sync_companies.contacts`, 2026-10-19; перед ней `i7k9m1o3q5s7` — колонка VIP по умолчанию, 2026-10-18; перед ней `h6j8l0n2p4r6` — названия и показ колонок сайта клиентов, 2026-10-18; перед ней `g5i7k9m1o3q5` — `sc_settings.link_template`, 2026-10-18; перед ней `f4h6j8l0n2p4` — `portfolio.screenconnect` write → read, 2026-10-18; перед ней `e3g5i7k9m1o3` — `sc_settings`, `sc_machines`, `sc_group_links`, `sc_requests`, ScreenConnect, 2026-10-17; промежуточные ревизии — в `backend/alembic/versions`; ранее head был `e6g8i0k2m4o6` — `ad_sync_sources`, `ad_users` — локальный AD клиентов, 2026-10-08; перед ней `d5f7h9j1l3n5` — `employees.m365_pending` — одобрение M365 перед Priority, 2026-10-08; перед ней `c4e6g8i0k2m4` — `priority_customers` — наша копия клиентов Priority, 2026-10-08; перед ней `b2d4f6h8j0l2` — `priority_customer_links` — компании ↔ клиенты Priority, 2026-10-08; перед ней `a1c3e5g7i9k1` — синхронизация «עובדים» ↔ Priority: `priority_sync_*`, `employees.delete_due_at`, 2026-10-08; перед ней `f9b1d3e5a7c9` — права `portfolio.acronis` / `portfolio.m365` для групп, видевших вкладки, 2026-10-07; перед ней `e8a0c2d4f6b8` — колонки отчёта Acronis в `acr_usage_history`, `acr_tariffs`, `acr_billing_plans`, `acr_invoices`, 2026-10-07; перед ней `d7f9b1c3e5a7` — `acr_remote_reports`, `acr_usage_history.sku`, 2026-10-07; перед ней `c5e7a9b1d3f5` — Acronis: несколько подключений, `connection_id`, 2026-10-06; перед ней `b4d6f8a0c2e4` — Acronis billing: `acr_usage_history`, `acr_billing_imports`, `acr_skus`, `acr_invoice_lines`, `acr_usage_views`, `acr_infra`, `acr_usages.infra_id`, 2026-10-06; перед ней `a3c5e7f9b1d3` — Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
+**Миграции:** одна линейная цепочка, head `l1n3p5r7t9v1` (`work_procedures`, `work_procedure_confirmations`, право `portfolio.work_procedures`, 2026-10-21; перед ней `k9m1o3q5s7u9` — `employee_history`, `employee_link_suggestions.values`, 2026-10-20; перед ней `j8l0n2p4r6t8` — «עובדים»: `employees.hidden_*` / `decisions`, `employee_link_suggestions`, `priority_sync_companies.contacts`, 2026-10-19; перед ней `i7k9m1o3q5s7` — колонка VIP по умолчанию, 2026-10-18; перед ней `h6j8l0n2p4r6` — названия и показ колонок сайта клиентов, 2026-10-18; перед ней `g5i7k9m1o3q5` — `sc_settings.link_template`, 2026-10-18; перед ней `f4h6j8l0n2p4` — `portfolio.screenconnect` write → read, 2026-10-18; перед ней `e3g5i7k9m1o3` — `sc_settings`, `sc_machines`, `sc_group_links`, `sc_requests`, ScreenConnect, 2026-10-17; промежуточные ревизии — в `backend/alembic/versions`; ранее head был `e6g8i0k2m4o6` — `ad_sync_sources`, `ad_users` — локальный AD клиентов, 2026-10-08; перед ней `d5f7h9j1l3n5` — `employees.m365_pending` — одобрение M365 перед Priority, 2026-10-08; перед ней `c4e6g8i0k2m4` — `priority_customers` — наша копия клиентов Priority, 2026-10-08; перед ней `b2d4f6h8j0l2` — `priority_customer_links` — компании ↔ клиенты Priority, 2026-10-08; перед ней `a1c3e5g7i9k1` — синхронизация «עובדים» ↔ Priority: `priority_sync_*`, `employees.delete_due_at`, 2026-10-08; перед ней `f9b1d3e5a7c9` — права `portfolio.acronis` / `portfolio.m365` для групп, видевших вкладки, 2026-10-07; перед ней `e8a0c2d4f6b8` — колонки отчёта Acronis в `acr_usage_history`, `acr_tariffs`, `acr_billing_plans`, `acr_invoices`, 2026-10-07; перед ней `d7f9b1c3e5a7` — `acr_remote_reports`, `acr_usage_history.sku`, 2026-10-07; перед ней `c5e7a9b1d3f5` — Acronis: несколько подключений, `connection_id`, 2026-10-06; перед ней `b4d6f8a0c2e4` — Acronis billing: `acr_usage_history`, `acr_billing_imports`, `acr_skus`, `acr_invoice_lines`, `acr_usage_views`, `acr_infra`, `acr_usages.infra_id`, 2026-10-06; перед ней `a3c5e7f9b1d3` — Microsoft 365: таблицы `m365_*`, колонки связи в `employees`, поле «מספר לקוח ב-Priority» на страницах, 2026-10-05; перед ней `f2a4b6c8d0e2` — `portfolio_home_templates`, виджеты выключены, колонка `system_settings.portfolio_home_template` удалена; перед ней `e1f3a5b7c9d1` — `company_import_mapping`, `d9e1f3a5b7c9` — `portfolio_home_template`; перед ней `c8d0e2f4a6b8` — Acronis: `acr_daily`, `acr_company_links`, расписание отчётов). Аномалии:
 - `b6abde3b1188` и `3f165b6f3e4c` делают DROP `knowledge_articles`, `4a7f8d9e1234` восстанавливает таблицу;
 - `0b7ca5414a94` пустая;
 - `a2efa3ac4dc5` названа «topology», но меняет домены;

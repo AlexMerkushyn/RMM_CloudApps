@@ -1,3 +1,4 @@
+import type { DroppedFile } from '../components/KnowledgeBase/kbImport';
 import React, { useEffect, useState, useMemo, useRef, lazy, Suspense } from 'react';
 import { useLocation } from 'react-router-dom';
 import {
@@ -539,8 +540,8 @@ export const KnowledgeBasePage = ({ company }: KnowledgeBasePageProps) => {
     };
 
     // Import from files: the dialog imports every file as its own article (components/KnowledgeBase/KbImportDialog.tsx)
-    const [importDialog, setImportDialog] = useState<{ folderId: string | null; files?: File[] } | null>(null);
-    const handleImportFile = (folderId: string | null = null, files?: File[]) => {
+    const [importDialog, setImportDialog] = useState<{ folderId: string | null; files?: DroppedFile[] } | null>(null);
+    const handleImportFile = (folderId: string | null = null, files?: DroppedFile[]) => {
         if (company) setImportDialog({ folderId, files });
     };
     const handleImported = (created: KnowledgeArticle[]) => {

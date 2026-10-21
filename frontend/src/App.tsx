@@ -91,6 +91,7 @@ function App() {
                       {/* Portfolio (each tab checks its own permission inside PortfolioPage) */}
                       <Route path="/portfolio" element={<RequireAuth permission="portfolio" module="portfolio"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/home" element={<RequireAuth permission="portfolio" module="portfolio"><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/procedures" element={<RequireAuth permission="portfolio.work_procedures"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/employees" element={<RequireAuth permission="portfolio.employees" module="employees"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/kb" element={<RequireAuth permission="portfolio.kb" module="kb"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/topology" element={<RequireAuth permission="portfolio.network_map" module="network_map"><PortfolioPage /></RequireAuth>} />

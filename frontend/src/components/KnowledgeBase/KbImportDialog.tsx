@@ -3,25 +3,29 @@
  * (POST /companies/{id}/articles/import per file, one after another — PDF / OCR / LibreOffice are heavy).
  * Files come from the picker or are dropped on the dialog (or on the sidebar, which opens it).
  * Each file shows its own state; failed files can be retried; the import can be stopped after the current file.
+ * Folders (owner 2026-10-21): a dropped / chosen folder brings every file inside it; the dialog asks whether to keep the
+ * folder structure (the same folders, by name, are created under the target — an existing one with that name is reused)
+ * or to put all the files in the target folder.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-    Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton,
-    LinearProgress, MenuItem, TextField, Tooltip, Typography,
+    Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton,
+    LinearProgress, MenuItem, Radio, RadioGroup, TextField, Tooltip, Typography,
 } from '@mui/material';
 import {
     CheckCircle as DoneIcon, Close as RemoveIcon, CloudUpload as UploadIcon, ErrorOutline as ErrorIcon,
-    InsertDriveFileOutlined as FileIcon, OpenInNew as OpenIcon, Replay as RetryIcon, WarningAmber as WarnIcon,
+    InsertDriveFileOutlined as FileIcon, OpenInNew as OpenIcon, Replay as RetryIcon, WarningAmber as WarnIcon, FolderOpen as FolderPickIcon,
 } from '@mui/icons-material';
 import { api, type KnowledgeArticle, type KnowledgeFolder } from '../../api/client';
 import { buildIndex } from './kbTree';
 import { FolderTile } from './FolderTile';
-import { IMPORT_ACCEPT, IMPORT_EXTENSIONS, MAX_FILES, MAX_IMPORT_BYTES as MAX_BYTES, importErrorText } from './kbImport';
+import { IMPORT_ACCEPT, IMPORT_EXTENSIONS, MAX_FILES, MAX_IMPORT_BYTES as MAX_BYTES, filesFromDrop, filesFromPicker, importErrorText, type DroppedFile } from './kbImport';
 
 type Status = 'waiting' | 'importing' | 'done' | 'error' | 'skipped';
 interface Item {
     key: string;
     file: File;
+    path: string[];          // the folders it was in (a dropped / chosen folder)
     status: Status;
     message?: string;
     warnings?: string[];
@@ -32,12 +36,13 @@ const extOf = (name: string) => (name.includes('.') ? name.split('.').pop()!.toL
 const sizeText = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 /** Same messages as the single-file import used to show. */
-function makeItem(file: File): Item {
+function makeItem({ file, path }: DroppedFile): Item {
     const ext = extOf(file.name);
-    if (!IMPORT_EXTENSIONS.includes(ext)) return { key: `${file.name}:${file.size}:${file.lastModified}`, file, status: 'skipped', message: `סוג קובץ לא נתמך (${ext ? '.' + ext : 'ללא סיומת'})` };
-    if (file.size > MAX_BYTES) return { key: `${file.name}:${file.size}:${file.lastModified}`, file, status: 'skipped', message: 'הקובץ גדול מ-50MB' };
-    if (!file.size) return { key: `${file.name}:0:${file.lastModified}`, file, status: 'skipped', message: 'הקובץ ריק' };
-    return { key: `${file.name}:${file.size}:${file.lastModified}`, file, status: 'waiting' };
+    const key = `${path.join('/')}/${file.name}:${file.size}:${file.lastModified}`;
+    if (!IMPORT_EXTENSIONS.includes(ext)) return { key, file, path, status: 'skipped', message: `סוג קובץ לא נתמך (${ext ? '.' + ext : 'ללא סיומת'})` };
+    if (file.size > MAX_BYTES) return { key, file, path, status: 'skipped', message: 'הקובץ גדול מ-50MB' };
+    if (!file.size) return { key, file, path, status: 'skipped', message: 'הקובץ ריק' };
+    return { key, file, path, status: 'waiting' };
 }
 
 interface Props {
@@ -45,7 +50,7 @@ interface Props {
     companyId: string;
     folders: KnowledgeFolder[];
     initialFolderId: string | null;
-    initialFiles?: File[];
+    initialFiles?: DroppedFile[];
     onClose: () => void;
     /** called once after a run with the articles created in it (the page reloads the tree) */
     onImported: (articles: KnowledgeArticle[]) => void;
@@ -59,8 +64,11 @@ export const KbImportDialog: React.FC<Props> = ({ open, companyId, folders, init
     const [dragOver, setDragOver] = useState(false);
     const stopRef = useRef(false);
     const inputRef = useRef<HTMLInputElement>(null);
+    const dirRef = useRef<HTMLInputElement>(null);
+    const [keepTree, setKeepTree] = useState(true);            // folders: keep their structure, or only the files
+    const madeRef = useRef<Map<string, string>>(new Map());    // «parent/name» → folder id made / found in this dialog
 
-    const addFiles = (files: File[]) => setItems(prev => {
+    const addFiles = (files: DroppedFile[]) => setItems(prev => {
         const known = new Set(prev.map(i => i.key));
         const next = [...prev];
         for (const f of files) {
@@ -75,6 +83,8 @@ export const KbImportDialog: React.FC<Props> = ({ open, companyId, folders, init
         setItems([]);
         setFolderId(initialFolderId);
         setRunning(false);
+        setKeepTree(true);
+        madeRef.current = new Map();
         stopRef.current = false;
         if (initialFiles?.length) addFiles(initialFiles);
         // only when the dialog opens
@@ -92,6 +102,24 @@ export const KbImportDialog: React.FC<Props> = ({ open, companyId, folders, init
 
     const update = (key: string, patch: Partial<Item>) => setItems(prev => prev.map(i => (i.key === key ? { ...i, ...patch } : i)));
 
+    // the folder of a file's path under the target: an existing folder with that name is reused, else it is created
+    const folderFor = async (path: string[]): Promise<string | null> => {
+        let parent = folderId;
+        for (const name of path) {
+            const k = `${parent ?? ''}/${name}`;
+            let id = madeRef.current.get(k);
+            if (!id) {
+                const same = folders.find(f => (f.parent_id ?? null) === parent && f.name.trim() === name.trim());
+                id = same ? same.id : (await api.createFolder(companyId, { name: name.slice(0, 200), parent_id: parent ?? undefined })).id;
+                madeRef.current.set(k, id);
+            }
+            parent = id;
+        }
+        return parent;
+    };
+    const hasFolders = items.some(i => i.path.length > 0);
+    const topFolders = Array.from(new Set(items.filter(i => i.path.length).map(i => i.path[0])));
+
     const run = async (only?: Status[]) => {
         const queue = items.filter(i => (only ?? ['waiting']).includes(i.status));
         if (!queue.length) return;
@@ -102,7 +130,8 @@ export const KbImportDialog: React.FC<Props> = ({ open, companyId, folders, init
             if (stopRef.current) break;
             update(it.key, { status: 'importing', message: undefined, warnings: undefined });
             try {
-                const article = await api.importArticle(companyId, it.file, folderId);
+                const target = keepTree && it.path.length ? await folderFor(it.path) : folderId;
+                const article = await api.importArticle(companyId, it.file, target);
                 created.push(article);
                 const images = article.images_count ? `${article.images_count} תמונות` : undefined;
                 update(it.key, { status: 'done', article, message: images, warnings: article.warnings || [] });
@@ -136,7 +165,7 @@ export const KbImportDialog: React.FC<Props> = ({ open, companyId, folders, init
                 <Box
                     onDragOver={e => { if (!running) { e.preventDefault(); setDragOver(true); } }}
                     onDragLeave={() => setDragOver(false)}
-                    onDrop={e => { e.preventDefault(); setDragOver(false); if (!running) addFiles(Array.from(e.dataTransfer.files)); }}
+                    onDrop={e => { e.preventDefault(); setDragOver(false); if (!running) filesFromDrop(e.dataTransfer).then(addFiles); }}
                     onClick={() => !running && inputRef.current?.click()}
                     role="button" tabIndex={0} aria-label="בחירת קבצים לייבוא"
                     onKeyDown={e => { if ((e.key === 'Enter' || e.key === ' ') && !running) { e.preventDefault(); inputRef.current?.click(); } }}
@@ -150,10 +179,24 @@ export const KbImportDialog: React.FC<Props> = ({ open, companyId, folders, init
                 >
                     <UploadIcon sx={{ fontSize: items.length ? 28 : 44, color: dragOver ? 'primary.main' : 'text.disabled' }} />
                     <Typography fontWeight={600} sx={{ mt: 0.5 }}>גררו קבצים לכאן או לחצו לבחירה</Typography>
-                    <Typography variant="caption" color="text.secondary">אפשר לבחור כמה קבצים יחד (Ctrl / Shift)</Typography>
+                    <Typography variant="caption" color="text.secondary">אפשר לבחור כמה קבצים יחד (Ctrl / Shift), או לגרור תיקייה שלמה</Typography>
                     <input ref={inputRef} type="file" multiple hidden accept={IMPORT_ACCEPT}
-                        onChange={e => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
+                        onChange={e => { addFiles(Array.from(e.target.files || []).map(file => ({ file, path: [] }))); e.target.value = ''; }} />
+                    <input ref={dirRef} type="file" multiple hidden {...{ webkitdirectory: '', directory: '' }}
+                        onChange={e => { addFiles(filesFromPicker(Array.from(e.target.files || []))); e.target.value = ''; }} />
                 </Box>
+                <Button size="small" startIcon={<FolderPickIcon />} disabled={running} onClick={() => dirRef.current?.click()} sx={{ mt: 1 }} data-testid="kb-import-folder">
+                    בחירת תיקייה</Button>
+                {hasFolders && (
+                    <Alert severity="info" sx={{ mt: 1.5 }} data-testid="kb-import-tree">
+                        <Typography variant="body2" fontWeight={600}>הקבצים הגיעו מתיקיות ({topFolders.join(', ')}). איך לייבא?</Typography>
+                        <RadioGroup value={keepTree ? 'tree' : 'flat'} onChange={e => setKeepTree(e.target.value === 'tree')}>
+                            <FormControlLabel value="tree" disabled={running} control={<Radio size="small" />}
+                                label="לשמור את מבנה התיקיות — אותן תיקיות, באותם שמות, בתוך תיקיית היעד" />
+                            <FormControlLabel value="flat" disabled={running} control={<Radio size="small" />} label="רק הקבצים — כולם בתיקיית היעד" />
+                        </RadioGroup>
+                    </Alert>
+                )}
 
                 <TextField select fullWidth size="small" label="תיקיית יעד" value={folderId ?? ''} disabled={running} sx={{ mt: 2 }}
                     onChange={e => setFolderId(e.target.value || null)}>
@@ -187,7 +230,7 @@ export const KbImportDialog: React.FC<Props> = ({ open, companyId, folders, init
                                             <bdi>{it.file.name}</bdi>
                                         </Typography>
                                         <Typography variant="caption" color={it.status === 'error' ? 'error' : 'text.secondary'} component="div" noWrap title={it.message}>
-                                            {sizeText(it.file.size)}
+                                            {keepTree && it.path.length > 0 && <bdi>{it.path.join(' / ')} · </bdi>}{sizeText(it.file.size)}
                                             {it.status === 'waiting' && ' · ממתין'}
                                             {it.status === 'importing' && ' · מייבא…'}
                                             {it.status === 'done' && ` · יובא כ«${it.article?.title}»${it.message ? ` · ${it.message}` : ''}`}

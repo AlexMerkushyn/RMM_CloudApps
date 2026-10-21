@@ -405,7 +405,7 @@ export interface EmpViewTemplate { id: string; name: string; columns: ({ b?: str
 export interface FwCliBody { syntax: string; hour?: number | null; events: boolean; vdoms?: string[] | null; label?: string | null }
 
 /** one item of the bell (backend services/notifications.py) */
-export interface AppNotification { key: string; kind: 'firewall' | 'module' | 'employees'; module?: string; severity: 'warn' | 'error'; title: string; text: string; link: string; at: string | null }
+export interface AppNotification { key: string; kind: 'firewall' | 'module' | 'employees' | 'procedures'; module?: string; severity: 'warn' | 'error'; title: string; text: string; link: string; at: string | null }
 
 /** the two WhatsApp bots (backend services/whatsapp/bot_stats.py) */
 export type BotBase = 'whatsapp' | 'wa-relay';
@@ -468,6 +468,21 @@ export interface EmpMergePreview {
     blocked: string | null; keep: string; sides: (EmpSide & { id: string })[]; fields: EmpMergeField[]; status: EmpMergeField | null;
     notes: string[]; conflicts: number; why?: string; suggestion?: string;
 }
+/** «נהלי עבודה» (backend routers/work_procedures.py, 2026-10-21) */
+export type WpLevel = 'critical' | 'important' | 'other';
+export interface WorkProcedure {
+    id: string; company_id: string; level: WpLevel; title: string; order: number; updated_at: string | null; updated_by: string | null;
+    confirm_due_at: string | null; has_quiz: boolean; can_edit: boolean;
+    my: { status: 'pending' | 'confirmed' | 'question'; comment: string | null; attempts: number } | null;
+    confirmations?: { total: number; confirmed: number; question: number; pending: number };
+    content?: string; confirm_quiz?: { q: string; options: string[]; correct?: number }[]; assignees?: string[];
+}
+export interface WorkProcedureIn {
+    level?: WpLevel; title?: string; content?: string; assignees?: string[]; confirm_due_at?: string | null; clear_due?: boolean;
+    confirm_quiz?: { q: string; options: string[]; correct?: number }[] | null; reconfirm?: boolean;
+}
+export interface WpConfirmation { id: string; user_id: string; user_name: string; status: string; comment: string | null; assigned_at: string | null;
+    responded_at: string | null; reminded_at: string | null; quiz_attempts: number }
 export interface EmpHistoryRow {
     id: number; at: string | null; source: string; actor: string | null; action: string;
     changes: { field: string; label: string; old: string; new: string }[]; note: string | null;
@@ -708,6 +723,18 @@ export const api = {
     /** «סיסמה חדשה למסומנים» (2026-10-20): the passwords wait for «שליחה ל-Priority»; never returned */
     newEmployeePasswords: (companyId: string, ids: string[]) =>
         client.post<{ count: number; ids: string[] }>(`/companies/${companyId}/employees/passwords`, { ids }).then(r => r.data),
+    // «נהלי עבודה»
+    wpList: (cid: string) => client.get<WorkProcedure[]>(`/companies/${cid}/work-procedures`).then(r => r.data),
+    wpGet: (cid: string, id: string) => client.get<WorkProcedure>(`/companies/${cid}/work-procedures/${id}`).then(r => r.data),
+    wpCreate: (cid: string, body: WorkProcedureIn) => client.post<WorkProcedure>(`/companies/${cid}/work-procedures`, body).then(r => r.data),
+    wpUpdate: (cid: string, id: string, body: WorkProcedureIn) => client.put<WorkProcedure>(`/companies/${cid}/work-procedures/${id}`, body).then(r => r.data),
+    wpDelete: (cid: string, id: string) => client.delete(`/companies/${cid}/work-procedures/${id}`).then(r => r.data),
+    wpOrder: (cid: string, items: { id: string; level: WpLevel; order: number }[]) => client.put(`/companies/${cid}/work-procedures/order`, items).then(r => r.data),
+    wpConfirmations: (cid: string, id: string) => client.get<WpConfirmation[]>(`/companies/${cid}/work-procedures/${id}/confirmations`).then(r => r.data),
+    wpConfirm: (cid: string, id: string, body: { status: 'confirmed' | 'question'; comment?: string; answers?: number[] }) =>
+        client.post<{ ok: boolean; status: string; wrong?: number[]; attempts?: number }>(`/companies/${cid}/work-procedures/${id}/confirm`, body).then(r => r.data),
+    wpRemind: (cid: string, id: string) => client.post<{ sent: number }>(`/companies/${cid}/work-procedures/${id}/remind`).then(r => r.data),
+    wpAssignable: () => client.get<{ id: string; name: string; username: string; group_id?: string | null; group?: string | null }[]>('/work-procedures/assignable-users').then(r => r.data),
     employeeHistory: (companyId: string, id: string) =>
         client.get<EmpHistoryRow[]>(`/companies/${companyId}/employees/${id}/history`).then(r => r.data),
     discardEmployeeProposals: (companyId: string, ids: string[], columns?: string[]) =>

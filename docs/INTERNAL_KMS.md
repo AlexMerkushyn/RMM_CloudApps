@@ -17,7 +17,7 @@
 | Очистка корзины | `tasks/kms_tasks.py` (`purge_deleted_kms_articles`, ежедневно в 03:00 — `celery_app.py`) |
 | Карточка модуля | `services/module_status._kms` — общие статьи, у скольких пользователей есть личные статьи, ожидающие запросы |
 | Страница | `frontend/src/pages/InternalKmsPage.tsx` (`/internal-kms`). Вход — меню пользователя, значок пользователя в шапке (решение владельца 2026-10-09). Вкладки: «אישי», «כללי», «אישורי קריאה» (`kms.confirm_request`), «בקשות לאישור» (`kms.approve`) |
-| Компоненты | `components/InternalKms/*`:<br>`KmsLayout` — дерево и правая часть;<br>`KmsHome` — стартовая страница зоны;<br>`KmsArticleView` / `KmsArticleEditor`;<br>`KmsPromotions` — запросы;<br>`KmsArticleView/KmsPromoteDialog`;<br>`KmsTrash/KmsTrashDialog`;<br>`KmsArticleView/KmsAttachmentsList`;<br>`KmsArticleEditor/KmsReadConfirmSelect`;<br>`kindIcons` |
+| Компоненты | `components/InternalKms/*`:<br>`KmsLayout` — дерево и правая часть;<br>`KmsHome` — стартовая страница зоны;<br>`KmsArticleView` / `KmsArticleEditor`;<br>`KmsPromotions` — запросы;<br>`KmsArticleView/KmsPromoteDialog`;<br>`KmsTrash/KmsTrashDialog`;<br>`KmsArticleView/KmsAttachmentsList`;<br>`KmsArticleEditor/KmsReadConfirmSelect` (проп `loadUsers` — свой список пользователей; так его использует «נהלי עבודה», `docs/WORK_PROCEDURES.md`);<br>`kindIcons` |
 | Типы | `frontend/src/types/kms.ts` |
 | Дерево слева | общий с базой знаний компании: `components/KnowledgeBase/KbSidebar.tsx` (`docs/KB_SIDEBAR_UX.md`) |
 

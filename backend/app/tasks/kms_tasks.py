@@ -69,6 +69,18 @@ async def _confirmation_reminders():
             except Exception as e:          # one article never stops the others
                 logger.warning("kms reminder %s: %s", a.id, e)
                 await db.rollback()
+        # «נהלי עבודה» of the companies (routers/work_procedures.py, 2026-10-21): the same rule
+        from app.models.work_procedure import WorkProcedure
+        from app.routers.work_procedures import send_reminders as wp_reminders
+        procs = (await db.execute(select(WorkProcedure).where(
+            WorkProcedure.confirm_due_at.isnot(None), WorkProcedure.confirm_due_at <= today + td(days=1),
+            WorkProcedure.confirm_due_at >= today - td(days=14)))).scalars().all()
+        for p in procs:
+            try:
+                sent += await wp_reminders(db, p, None, min_gap_hours=20)
+            except Exception as e:
+                logger.warning("work procedure reminder %s: %s", p.id, e)
+                await db.rollback()
         return sent
 
 

@@ -172,7 +172,7 @@ const check = (name, ok, extra = '') => {
         await page.getByRole('button', { name: 'פעולות נוספות' }).click();
         await page.getByRole('menuitem', { name: 'ייבוא מאמרים מקבצים' }).click();
         const dlg = page.getByRole('dialog', { name: 'ייבוא מאמרים מקבצים' });
-        await dlg.locator('input[type=file]').setInputFiles([
+        await dlg.locator('input[type=file]:not([webkitdirectory])').setInputFiles([
             { name: 'e2e-import-one.txt', mimeType: 'text/plain', buffer: Buffer.from('ראשון\nשורה של טקסט') },
             { name: 'e2e-import-two.md', mimeType: 'text/markdown', buffer: Buffer.from('# שני\n\nטקסט') },
             { name: 'e2e-import-bad.exe', mimeType: 'application/octet-stream', buffer: Buffer.from('MZ') },
