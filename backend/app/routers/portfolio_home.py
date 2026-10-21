@@ -294,6 +294,8 @@ async def put_page(company_id: UUID, body: PageIn, db: AsyncSession = Depends(ge
     new = ph.normalize(body.data)
     # a filled «מספר לקוח ב-Priority» is the company's link: changing / clearing it needs priority_sync.relink (owner 2026-10-17)
     old_cn, new_cn = (ph.custname_of(company.portfolio_data) or "").upper(), (ph.custname_of(new) or "").upper()
+    if old_cn and new_cn and new_cn != old_cn:      # another customer only after cancelling the link (owner 2026-10-21)
+        raise HTTPException(status_code=409, detail=f"החברה כבר משויכת ללקוח {old_cn} ב-Priority — מחקו את המספר ושמרו, ורק אחר כך הזינו מספר אחר")
     if old_cn and new_cn != old_cn and not user_can(_u, "priority_sync.relink", "write"):
         raise HTTPException(status_code=403, detail="שינוי או מחיקה של «מספר לקוח ב-Priority» שכבר מולא דורשים את ההרשאה «ביטול / החלפת שיוך ללקוח Priority»")
     if new_cn and new_cn != old_cn:

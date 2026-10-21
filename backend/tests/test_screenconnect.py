@@ -365,6 +365,11 @@ def test_screens_groups_links_and_permissions(ctx, monkeypatch):
     assert client.put("/api/screenconnect/groups/link", json={"group_key": "  ", "company_id": ids["one"]}, headers=h["admin"]).status_code == 422
     gs = {g["group_key"]: g for g in client.get("/api/screenconnect/groups", headers=h["admin"]).json()}
     assert gs["sctest gamma"]["company_id"] == ids["one"] and gs["sctest gamma"]["linked_by"] == "sctest_admin"
+    # one group ↔ one company (owner 2026-10-21): neither moved nor a second group, before cancelling
+    r = client.put("/api/screenconnect/groups/link", json={"group_key": "sctest gamma", "company_id": ids["two"]}, headers=h["admin"])
+    assert r.status_code == 409 and "בטלו" in r.json()["detail"]
+    r = client.put("/api/screenconnect/groups/link", json={"group_key": "sctest one", "company_id": ids["one"]}, headers=h["admin"])
+    assert r.status_code == 409 and "sctest gamma" in r.json()["detail"]
 
     # «תיק לקוח»: only the company's groups; a portfolio user opens only computers of linked groups
     r = client.get(f"/api/screenconnect/company/{ids['one']}", headers=h["portfolio_ro"]).json()

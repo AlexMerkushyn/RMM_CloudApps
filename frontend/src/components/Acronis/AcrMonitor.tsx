@@ -179,8 +179,12 @@ const CompanyLink: React.FC<{ uid: string }> = ({ uid }) => {
     const canWrite = checkPermission(user, 'acronis.settings', 'write');
     const [companies, setCompanies] = useState<Company[]>([]);
     const [linked, setLinked] = useState<string | null>(null);
+    const [taken, setTaken] = useState<Set<string>>(new Set());     // companies linked to another Acronis customer
     const [busy, setBusy] = useState(false);
-    const load = () => api.acrLinks().then(ls => setLinked(ls.find(l => l.tenant_uuid === uid)?.company_id || null)).catch(() => undefined);
+    const load = () => api.acrLinks().then(ls => {
+        setLinked(ls.find(l => l.tenant_uuid === uid)?.company_id || null);
+        setTaken(new Set(ls.filter(l => l.tenant_uuid !== uid).map(l => l.company_id)));
+    }).catch(() => undefined);
     useEffect(() => {
         load();
         api.getCompanies().then(setCompanies).catch(() => undefined);
@@ -190,7 +194,8 @@ const CompanyLink: React.FC<{ uid: string }> = ({ uid }) => {
     const save = async (companyId: string | null) => {
         setBusy(true);
         try {
-            if (linked && linked !== companyId) await api.acrSetLink(linked, null);
+            // one company ↔ one Acronis customer (owner 2026-10-21): a link is changed only by cancelling it first
+            if (!companyId && linked) await api.acrSetLink(linked, null);
             if (companyId) await api.acrSetLink(companyId, uid);
             setLinked(companyId);
             enqueueSnackbar(companyId ? 'השיוך נשמר — בתיק הלקוח תופיע לשונית Acronis' : 'השיוך הוסר', { variant: 'success' });
@@ -199,10 +204,13 @@ const CompanyLink: React.FC<{ uid: string }> = ({ uid }) => {
     return (
         <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mb: 2, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }} data-testid="acr-link">
             <Typography fontWeight={700}>חברה בפורטל:</Typography>
-            {canWrite ? (
-                <Autocomplete size="small" sx={{ width: 320 }} options={companies} value={current} getOptionLabel={c => c.name} disabled={busy}
-                    onChange={(_, v) => save(v ? v.id : null)} renderInput={p => <TextField {...p} placeholder="בחירת חברה…" />} />
+            {canWrite && !current ? (
+                <Autocomplete size="small" sx={{ width: 320 }} options={companies} value={null} getOptionLabel={c => c.name + (taken.has(c.id) ? ' (משויכת ללקוח אחר)' : '')}
+                    getOptionDisabled={c => taken.has(c.id)} disabled={busy}
+                    onChange={(_, v) => v && save(v.id)} renderInput={p => <TextField {...p} placeholder="בחירת חברה…" />} />
             ) : <Typography>{current ? current.name : 'לא משויך'}</Typography>}
+            {canWrite && current && <Button size="small" color="error" disabled={busy} data-testid="acr-unlink"
+                onClick={() => window.confirm(`לבטל את השיוך ל«${current.name}»?`) && save(null)}>ביטול השיוך</Button>}
             {current && <Button size="small" href={`/portfolio/${current.id}/acronis`}>לתיק הלקוח</Button>}
             <Typography variant="caption" color="text.secondary">השיוך נשמר בפורטל בלבד; ב-Acronis לא משתנה דבר.</Typography>
         </Paper>

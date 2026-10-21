@@ -134,14 +134,10 @@ export const PriorityCustomersWizard: React.FC<{ open: boolean; onClose: (change
             if (c?.action === 'create') return <Typography variant="body2" color="secondary">תיווצר: {p.row.custdes || p.row.custname}</Typography>;
             const value = companies.find(x => x.company_id === c?.company_id) || null;
             const clash = c?.action === 'link' && c.company_id && (usedBy[c.company_id] || []).length > 1;
-            if (p.row.match === 'linked' && canRelink) {        // move the customer to another company (priority_sync.relink)
-                return <Autocomplete size="small" sx={{ width: '100%' }} options={companies} value={value} disableClearable={false}
-                    getOptionLabel={o => o.name + (o.custname && o.custname !== p.row.custname ? ` (${o.custname})` : '')}
-                    isOptionEqualToValue={(a, b) => a.company_id === b.company_id}
-                    onChange={(_, v) => v ? (v.company_id !== value?.company_id && relinkTo(p.row, v)) : relinkTo(p.row, null)}
-                    renderInput={pp => <TextField {...pp} variant="standard" helperText="החלפה — מעבירה את השיוך" />} />;
+            if (p.row.match === 'linked') {     // never moved in one step (owner 2026-10-21): cancel the link (✕) first, then link again
+                return <Tooltip title={canRelink ? 'כדי לשייך לחברה אחרת — קודם ביטול השיוך (✕)' : ''}><Typography variant="body2">{value?.name || p.row.company || ''}</Typography></Tooltip>;
             }
-            return <Autocomplete size="small" sx={{ width: '100%' }} options={companies} value={value} disabled={!canWrite || p.row.match === 'linked'}
+            return <Autocomplete size="small" sx={{ width: '100%' }} options={companies} value={value} disabled={!canWrite}
                 getOptionLabel={o => o.name + (o.custname && o.custname !== p.row.custname ? ` (${o.custname})` : '')}
                 isOptionEqualToValue={(a, b) => a.company_id === b.company_id}
                 onChange={(_, v) => set(p.row.custname, { company_id: v ? v.company_id : null, action: v ? 'link' : c?.action === 'link' ? 'skip' : c?.action || 'skip' })}

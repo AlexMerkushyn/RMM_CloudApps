@@ -620,6 +620,14 @@ def test_overview_company_link_and_portfolio_tab(ctx):
         assert got["company_id"] == str(cid) and got["company"] == PREFIX + " Co" and got["company_suggestion"] is None
         assert [x["url"] for x in client.get(f"/api/domains/by-company/{cid}", headers=h["r"]).json()] == [f"shop{SUFFIX}"]
         assert client.get(f"/api/domains/by-company/{cid}", headers=h["n"]).status_code == 403
+        # a domain belongs to one company (owner 2026-10-21): another one only after cancelling (nothing changes here)
+        async def other_company():
+            async with AsyncSessionLocal() as db:
+                return (await db.execute(text("SELECT id FROM companies WHERE id <> :c LIMIT 1"), {"c": cid})).scalar()
+        oc = client.portal.call(other_company)
+        if oc:
+            r = client.put(f"/api/domains/{d['id']}/company", headers=h["w"], json={"company_id": str(oc)})
+            assert r.status_code == 409 and "בטלו" in r.json()["detail"]
         # «not this one» hides the suggestion until a person links it
         client.put(f"/api/domains/{d['id']}/company", headers=h["w"], json={"company_id": None})
         client.put(f"/api/domains/{d['id']}/company", headers=h["w"], json={"dismiss": True})

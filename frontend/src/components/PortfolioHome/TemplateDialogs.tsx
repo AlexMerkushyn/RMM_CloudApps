@@ -15,7 +15,7 @@ import { api } from '../../api/client';
 import type { HomeData, HomeSection, HomeTemplate } from '../../types/portfolioHome';
 import { apiErrorText } from '../../utils/passwords';
 import { SPAN } from './homeUtil';
-import { AddSectionMenu, SectionEditor, WidgetSwitches } from './SectionCard';
+import { AddSectionMenu, SectionEditor, SortableItem, SortableList, WidgetSwitches } from './SectionCard';
 
 const editSpan = (w: HomeSection['width']) => {
     const x = w === 'quarter' || w === 'third' ? 'half' : w;          // editors need room
@@ -36,13 +36,14 @@ export const TemplateEditor: React.FC<{ data: HomeData; onChange: (d: HomeData) 
             <Typography variant="body2" fontWeight={700} sx={{ mb: 0.5 }}>מה מוצג בדף</Typography>
             <WidgetSwitches widgets={data.widgets} onChange={w => onChange({ ...data, widgets: w })} />
             <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(12, 1fr)', gap: 2, mt: 2 }}>
-                {sections.map((s, i) => (
-                    <Box key={s.id} sx={editSpan(s.width)}>
-                        <SectionEditor s={s} structure first={i === 0} last={i === sections.length - 1} onMove={d => move(i, d)}
-                            onChange={ns => onChange({ ...data, sections: sections.map(x => (x.id === s.id ? ns : x)) })}
-                            onDelete={() => onChange({ ...data, sections: sections.filter(x => x.id !== s.id) })} />
-                    </Box>
-                ))}
+                <SortableList grid items={sections.map(s => s.id)} onReorder={ids => onChange({ ...data, sections: ids.map(id => sections.find(x => x.id === id)!).filter(Boolean) })}>
+                    {sections.map((s, i) => (
+                        <SortableItem key={s.id} id={s.id} sx={editSpan(s.width)} render={h => (
+                            <SectionEditor s={s} structure handle={h} first={i === 0} last={i === sections.length - 1} onMove={d => move(i, d)}
+                                onChange={ns => onChange({ ...data, sections: sections.map(x => (x.id === s.id ? ns : x)) })}
+                                onDelete={() => onChange({ ...data, sections: sections.filter(x => x.id !== s.id) })} />)} />
+                    ))}
+                </SortableList>
                 <Box sx={editSpan('half')}>
                     <Button fullWidth variant="outlined" startIcon={<AddIcon />} onClick={e => setAddEl(e.currentTarget)} data-testid="template-add-section"
                         sx={{ height: '100%', minHeight: 80, borderStyle: 'dashed', borderRadius: 3 }}>הוספת סעיף</Button>

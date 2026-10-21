@@ -527,6 +527,15 @@ async def set_link(body: LinkIn, db: AsyncSession = Depends(get_db), user: User 
     t = await db.get(AcrTenant, body.tenant_uuid)
     if not t or t.kind != "customer":
         raise HTTPException(status_code=422, detail="יש לבחור לקוח של Acronis")
+    # one company ↔ one Acronis customer; another link only after cancelling this one (owner 2026-10-21)
+    if existing and existing.tenant_uuid != body.tenant_uuid:
+        cur = await db.get(AcrTenant, existing.tenant_uuid)
+        raise HTTPException(status_code=409, detail=f"החברה כבר משויכת ללקוח Acronis «{cur.name if cur else existing.tenant_uuid}» — בטלו את השיוך הזה קודם")
+    other = (await db.execute(select(AcrCompanyLink).where(AcrCompanyLink.tenant_uuid == body.tenant_uuid,
+                                                           AcrCompanyLink.company_id != body.company_id).limit(1))).scalars().first()
+    if other:
+        oc = await db.get(Company, _uuid.UUID(other.company_id))
+        raise HTTPException(status_code=409, detail=f"הלקוח «{t.name}» ב-Acronis כבר משויך לחברה «{oc.name if oc else other.company_id}» — בטלו שם את השיוך קודם")
     if existing:
         existing.tenant_uuid, existing.linked_by = body.tenant_uuid, user.username
     else:

@@ -482,12 +482,6 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     <Typography variant="h5" fontWeight={600} sx={{ flexGrow: 1, minWidth: 180 }}>
                         {settings.page_title || 'ניהול עובדים'}
                     </Typography>
-                    <TextField size="small" placeholder="חיפוש בכל השדות…" value={search} onChange={e => setSearch(e.target.value)} sx={{ width: { xs: '100%', sm: 260 } }}
-                        inputProps={{ 'aria-label': 'חיפוש עובדים' }}
-                        InputProps={{
-                            startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
-                            endAdornment: search ? <InputAdornment position="end"><IconButton size="small" onClick={() => setSearch('')} aria-label="ניקוי"><ClearIcon fontSize="small" /></IconButton></InputAdornment> : undefined,
-                        }} />
                     <Button variant="outlined" startIcon={<DownloadIcon />} onClick={e => setExportAnchor(e.currentTarget)}>ייצוא</Button>
                     {canEdit && <Button variant="outlined" startIcon={<ImportIcon />} onClick={() => setImportOpen(true)}>ייבוא מ-Excel</Button>}
                     {canEdit && <Button variant="outlined" startIcon={<FieldsIcon />} onClick={() => setFieldsOpen(true)}>שדות</Button>}
@@ -560,6 +554,13 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                         <ToggleButton value="active">פעילים ({counts.active})</ToggleButton>
                         <ToggleButton value="left">לא פעילים ({counts.left})</ToggleButton>
                     </ToggleButtonGroup>
+                    <TextField size="small" placeholder="חיפוש בכל השדות…" value={search} onChange={e => setSearch(e.target.value)} sx={{ width: { xs: '100%', sm: 260 } }}
+                        inputProps={{ 'aria-label': 'חיפוש עובדים' }}
+                        InputProps={{
+                            startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
+                            endAdornment: search ? <InputAdornment position="end"><IconButton size="small" onClick={() => setSearch('')} aria-label="ניקוי"><ClearIcon fontSize="small" /></IconButton></InputAdornment> : undefined,
+                        }} />
+
                     {(waiting?.hidden || 0) > 0 && <Button size="small" color="inherit" startIcon={<HiddenIcon />} onClick={() => setHiddenOpen(true)} data-testid="emp-hidden">
                         מוסתרים ({waiting?.hidden})</Button>}
                     {canEdit && selectedIds.length > 0 && (

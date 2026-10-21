@@ -288,6 +288,13 @@ async def link_group(body: LinkIn, request: Request, db: AsyncSession = Depends(
             raise HTTPException(status_code=404, detail="החברה לא נמצאה")
         if not (await db.execute(select(ScMachine.session_id).where(ScMachine.group_key == key).limit(1))).first():
             raise HTTPException(status_code=404, detail="אין מחשבים בקבוצה הזו")
+        # one group ↔ one company; another link only after cancelling this one (owner 2026-10-21)
+        if existing and existing.company_id != company.id:
+            cur = await db.get(Company, existing.company_id)
+            raise HTTPException(status_code=409, detail=f"הקבוצה כבר משויכת לחברה «{cur.name if cur else existing.company_id}» — בטלו את השיוך קודם")
+        taken = (await db.execute(select(ScGroupLink).where(ScGroupLink.company_id == company.id, ScGroupLink.group_key != key).limit(1))).scalars().first()
+        if taken:
+            raise HTTPException(status_code=409, detail=f"לחברה «{company.name}» כבר משויכת הקבוצה «{taken.group_key}» — בטלו אותה קודם")
         if existing:
             existing.company_id, existing.linked_by, existing.linked_at = company.id, user.username, datetime.now(timezone.utc)
         else:

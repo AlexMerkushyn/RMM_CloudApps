@@ -137,6 +137,10 @@ async def set_company(domain_id: UUID, body: CompanyIn, db: AsyncSession = Depen
     if body.dismiss:
         d.company_suggestion = {**(d.company_suggestion or {}), "dismissed": True}
     else:
+        # a domain belongs to one company; another one only after cancelling this link (owner 2026-10-21)
+        if body.company_id and d.company_id and d.company_id != body.company_id:
+            cur = await db.get(Company, d.company_id)
+            raise HTTPException(status_code=409, detail=f"הדומיין כבר משויך לחברה «{cur.name if cur else d.company_id}» — בטלו את השיוך קודם")
         d.company_id = body.company_id
         if body.company_id:
             d.company_suggestion = None

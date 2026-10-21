@@ -101,7 +101,8 @@ export const ScMachinesGrid: React.FC<{
         <DataGrid rows={list} columns={sectionColumns(section)} getRowId={r => r.session_id} density="compact" disableRowSelectionOnClick
             localeText={heIL.components.MuiDataGrid.defaultProps.localeText} columnVisibilityModel={vis} onColumnVisibilityModelChange={setVisible}
             initialState={{ sorting: { sortModel: [{ field: 'name', sort: 'asc' }] }, pagination: { paginationModel: { pageSize: auto ? 50 : 100 } } }}
-            pageSizeOptions={auto ? [50, 100, 250] : [50, 100, 250, 500]} autoHeight={auto} hideFooter={auto && list.length <= 50}
+            // the free (MIT) DataGrid allows at most 100 rows a page — 250 / 500 threw and the choice did nothing (owner 2026-10-21)
+            pageSizeOptions={[25, 50, 100]} autoHeight={auto} hideFooter={auto && list.length <= 50}
             onRowClick={p => setOpen(String(p.id))} sx={{ '& .MuiDataGrid-row': { cursor: 'pointer' }, ...(auto ? { border: 0 } : {}) }} />
     );
     return (

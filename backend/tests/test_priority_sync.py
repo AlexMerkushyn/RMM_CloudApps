@@ -718,7 +718,9 @@ def test_customers_match_apply_and_two_way(ctx, monkeypatch):
         assert rows["C103"]["parent_custname"] == "C101"                           # «לקוח מרכז» → a suggested parent
         use = client.get("/api/priority-sync/usage", headers=h["run"]).json()
         assert use["customers_fetched_at"] and len(use["days"]) == 14
-        assert client.put(f"/api/priority-sync/companies/{cid}/custname", headers=h["run"], json={"custname": "NOPE"}).status_code == 422
+        # the company is linked already (P1): another number only after cancelling the link (owner 2026-10-21)
+        r = client.put(f"/api/priority-sync/companies/{cid}/custname", headers=h["run"], json={"custname": "NOPE"})
+        assert r.status_code == 409 and "בטלו" in r.json()["detail"]
 
         # a check: nothing written; then link C100 + create C101
         plan = [{"custname": "C100", "action": "link", "company_id": rows["C100"]["company_id"]}, {"custname": "C101", "action": "create"}]
@@ -823,7 +825,7 @@ def test_relink_needs_its_permission(ctx):
     async def setup():
         async with AsyncSessionLocal() as db:
             db.add(Company(id=cid2, name=PREFIX + " second", slug=f"{PREFIX}-second"))
-            for cn in ("C103", "P1"):
+            for cn in ("C199", "P1"):
                 if await db.get(PriorityCustomer, cn) is None:
                     db.add(PriorityCustomer(custname=cn, custdes="Relink test", fetched_at=datetime.now(timezone.utc), data={}))
             e = Employee(company_id=_uuid.UUID(cid), full_name="קישור", extra_data={}, priority_key={"custname": "P1", "NAME": "קישור", "FIRM": "F1"},
@@ -843,13 +845,26 @@ def test_relink_needs_its_permission(ctx):
         for s in home["sections"]:
             for f in s.get("fields") or []:
                 if f["type"] == "priority":
-                    f["value"] = "C103"
+                    f["value"] = "C199"
+        # another number on «דף הבית»: never in one step (owner 2026-10-21) — cancel first; cancelling needs priority_sync.relink
+        r = client.put(f"/api/portfolio-home/{cid}", headers=h["creator"], json={"data": home})
+        assert r.status_code == 409 and "מחקו את המספר" in r.json()["detail"]
+        for s_ in home["sections"]:
+            for f in s_.get("fields") or []:
+                if f["type"] == "priority":
+                    f["value"] = ""
         assert client.put(f"/api/portfolio-home/{cid}", headers=h["home"], json={"data": home}).status_code == 403
         assert client.post("/api/priority-sync/customers/relink", headers=h["run"], json={"company_id": cid, "custname": None}).status_code == 403
-        # move C103 to the second company, then P1 (the first company's) to it as well: the first company is left without a link
-        assert client.post("/api/priority-sync/customers/relink", headers=h["creator"], json={"company_id": str(cid2), "custname": "C103"}).status_code == 200
+        # link C199 to the second company; another one (P1) to it is refused — and P1 is the first company's anyway
+        assert client.post("/api/priority-sync/customers/relink", headers=h["creator"], json={"company_id": str(cid2), "custname": "C199"}).status_code == 200
         r = client.post("/api/priority-sync/customers/relink", headers=h["creator"], json={"company_id": str(cid2), "custname": "P1"})
-        assert r.status_code == 200 and r.json()["moved_from"] == PREFIX + " co"
+        assert r.status_code == 409 and "C199" in r.json()["detail"]
+        assert client.post("/api/priority-sync/customers/relink", headers=h["creator"], json={"company_id": str(cid2), "custname": None}).status_code == 200
+        r = client.post("/api/priority-sync/customers/relink", headers=h["creator"], json={"company_id": str(cid2), "custname": "P1"})
+        assert r.status_code == 409 and PREFIX + " co" in r.json()["detail"]
+        # cancel on the first company, then link P1 to the second one
+        assert client.post("/api/priority-sync/customers/relink", headers=h["creator"], json={"company_id": cid, "custname": None}).status_code == 200
+        assert client.post("/api/priority-sync/customers/relink", headers=h["creator"], json={"company_id": str(cid2), "custname": "P1"}).status_code == 200
         c1, c2, key = client.portal.call(state)
         assert not c1 and c2 == "P1" and key is None                         # the employee's contact link is gone, nothing «עזב»
         assert client.post("/api/priority-sync/customers/relink", headers=h["creator"], json={"company_id": str(cid2), "custname": "NOPE9"}).status_code == 404
@@ -860,7 +875,7 @@ def test_relink_needs_its_permission(ctx):
                 c1.portfolio_data = page("p1")
                 await db.delete(c2)
                 await db.execute(delete(Employee).where(Employee.id == _uuid.UUID(eid)))
-                await db.execute(delete(PriorityCustomer).where(PriorityCustomer.custname.in_(["C103", "P1"])))
+                await db.execute(delete(PriorityCustomer).where(PriorityCustomer.custname.in_(["C199", "P1"])))
                 await db.commit()
         client.portal.call(back)
 

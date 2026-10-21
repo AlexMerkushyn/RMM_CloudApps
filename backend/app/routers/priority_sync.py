@@ -290,6 +290,12 @@ async def set_custname(cid: UUID, body: CustnameIn, request: Request, db: AsyncS
     from sqlalchemy.orm.attributes import flag_modified
     company = await _company(db, cid)
     value = (body.custname or "").strip().upper()
+    old = (ph.custname_of(company.portfolio_data) or "").upper()
+    # another customer only after cancelling the link (owner 2026-10-21); cancelling a filled link is priority_sync.relink
+    if old and value and value != old:
+        raise HTTPException(status_code=409, detail=f"החברה כבר משויכת ללקוח {old} ב-Priority — בטלו את השיוך קודם")
+    if old and not value and not user_can(user, "priority_sync.relink", "write"):
+        raise HTTPException(status_code=403, detail="ביטול שיוך ללקוח Priority דורש את ההרשאה «ביטול / החלפת שיוך ללקוח Priority»")
     if value:
         known = {r["custname"] for r in await cust.customer_list(db)}
         if value not in known:
@@ -503,14 +509,12 @@ async def relink(body: RelinkIn, request: Request, db: AsyncSession = Depends(ge
         from app.models.priority_sync import PriorityCustomer
         if await db.get(PriorityCustomer, new) is None:
             raise HTTPException(status_code=404, detail=f"הלקוח {new} לא נמצא בעותק הלקוחות מ-Priority (רענון ברשימה)")
+        # never moved / replaced in one step (owner 2026-10-21): cancel the existing link first
+        if old:
+            raise HTTPException(status_code=409, detail=f"החברה כבר משויכת ללקוח {old} — בטלו את השיוך קודם")
         other = await cust.company_of(db, new, exclude=company.id)
         if other is not None:
-            page = cust.page_of(other, await cust._template(db))
-            cust.set_custname(page, None)
-            other.portfolio_data = ph.normalize(page)
-            flag_modified(other, "portfolio_data")
-            await cust.forget_employee_links(db, other.id)
-            moved_from = other.name
+            raise HTTPException(status_code=409, detail=f"הלקוח {new} כבר משויך לחברה «{other.name}» — בטלו שם את השיוך קודם")
     page = cust.page_of(company, await cust._template(db))
     cust.set_custname(page, new)
     company.portfolio_data = ph.normalize(page)

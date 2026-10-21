@@ -19,7 +19,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { NotesBoard } from '../components/NotesBoard';
 import { KbCard, StatsRow } from '../components/PortfolioHome/HomeSummary';
-import { AddSectionMenu, SectionEditor, SectionView, WidgetSwitches } from '../components/PortfolioHome/SectionCard';
+import { AddSectionMenu, SectionEditor, SectionView, SortableItem, SortableList, WidgetSwitches } from '../components/PortfolioHome/SectionCard';
 import { ApplyTemplateDialog, SaveTemplateDialog } from '../components/PortfolioHome/TemplateDialogs';
 import { SPAN, newId, sectionHasData } from '../components/PortfolioHome/homeUtil';
 import { PROCEDURE_COLOR } from '../components/KnowledgeBase/procedures';
@@ -193,12 +193,20 @@ export const CompanyHome: React.FC<Props> = ({ companyId, onUpdate }) => {
             {/* sections */}
             {data && (sections.length > 0 || showKb || editing) && (
                 <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(12, 1fr)', gap: 2, mb: 2, alignItems: 'stretch' }}>
-                    {sections.map((s, i) => (
-                        <Box key={s.id} sx={span(editing && (s.width === 'third' || s.width === 'quarter') ? 'half' : s.width)}>   {/* editors need room for 3 inputs per field */}
-                            {editing ? <SectionEditor s={s} first={i === 0} last={i === sections.length - 1} onChange={ns => setSection(s.id, ns)} onMove={d => moveSection(i, d)}
-                                onDelete={() => change({ ...draft!, sections: draft!.sections.filter(x => x.id !== s.id) })} />
-                                : <SectionView s={s} hideEmpty={!!w?.hide_empty} auto={data.auto}
-                                    domains={page.domains ? { list: page.domains, companyId: page.company.id, page: page.domains_page } : undefined} />}
+                    {editing ? (
+                        // drag a section by its handle (owner 2026-10-21; the arrows stay); editors need room for 3 inputs per field
+                        <SortableList grid items={sections.map(s => s.id)}
+                            onReorder={ids => change({ ...draft!, sections: ids.map(id => draft!.sections.find(x => x.id === id)!).filter(Boolean) })}>
+                            {sections.map((s, i) => (
+                                <SortableItem key={s.id} id={s.id} sx={span(s.width === 'third' || s.width === 'quarter' ? 'half' : s.width)} render={h => (
+                                    <SectionEditor s={s} handle={h} first={i === 0} last={i === sections.length - 1} onChange={ns => setSection(s.id, ns)} onMove={d => moveSection(i, d)}
+                                        onDelete={() => change({ ...draft!, sections: draft!.sections.filter(x => x.id !== s.id) })} />)} />
+                            ))}
+                        </SortableList>
+                    ) : sections.map(s => (
+                        <Box key={s.id} sx={span(s.width)}>
+                            <SectionView s={s} hideEmpty={!!w?.hide_empty} auto={data.auto}
+                                domains={page.domains ? { list: page.domains, companyId: page.company.id, page: page.domains_page } : undefined} />
                         </Box>
                     ))}
                     {showKb && <Box sx={span('third')}><KbCard page={page} /></Box>}

@@ -8,8 +8,11 @@ import {
 } from '@mui/material';
 import {
     Add as AddIcon, AutoAwesome as AutoIcon, ArrowDownward as DownIcon, ArrowUpward as UpIcon, ContentCopy as CopyIcon, Delete as DeleteIcon,
-    Email as EmailIcon, Phone as PhoneIcon,
+    DragIndicator as DragIcon, Email as EmailIcon, Phone as PhoneIcon,
 } from '@mui/icons-material';
+import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
+import { SortableContext, arrayMove, rectSortingStrategy, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { useSnackbar } from 'notistack';
 import type { HomeAuto, HomeContact, HomeDomain, HomeField, HomeSection, HomeWidgets } from '../../types/portfolioHome';
 import { HomeDomains } from './HomeDomains';
@@ -104,6 +107,43 @@ export const SectionView: React.FC<{ s: HomeSection; hideEmpty: boolean; auto?: 
 
 /* ---------------- edit ---------------- */
 
+/** Drag to reorder (owner 2026-10-21; the arrows stay): `items` — ids in order; `onReorder` gets the new order of ids.
+ *  Only the handle drags, so typing in the inputs is never a drag. */
+export const SortableList: React.FC<{ items: string[]; onReorder: (ids: string[]) => void; grid?: boolean; children: React.ReactNode }> = ({ items, onReorder, grid, children }) => {
+    const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+        useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
+    const end = (e: DragEndEvent) => {
+        if (!e.over || e.active.id === e.over.id) return;
+        const from = items.indexOf(String(e.active.id)), to = items.indexOf(String(e.over.id));
+        if (from >= 0 && to >= 0) onReorder(arrayMove(items, from, to));
+    };
+    return (
+        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={end}>
+            <SortableContext items={items} strategy={grid ? rectSortingStrategy : verticalListSortingStrategy}>{children}</SortableContext>
+        </DndContext>
+    );
+};
+
+/** A sortable item: `render(handle)` puts the drag handle where it belongs */
+export const SortableItem: React.FC<{ id: string; sx?: object; render: (handle: React.ReactNode) => React.ReactNode }> = ({ id, sx, render }) => {
+    const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+    const handle = (
+        <Tooltip title="גררו כדי לשנות את הסדר">
+            <IconButton size="small" {...attributes} {...listeners} aria-label="גרירה לשינוי הסדר" data-testid="home-drag" sx={{ cursor: 'grab', touchAction: 'none' }}>
+                <DragIcon fontSize="inherit" />
+            </IconButton>
+        </Tooltip>
+    );
+    return (
+        <Box ref={setNodeRef} sx={{ transform: CSS.Transform.toString(transform), transition, opacity: isDragging ? 0.6 : 1, position: 'relative',
+            zIndex: isDragging ? 2 : undefined, ...sx }}>
+            {render(handle)}
+        </Box>
+    );
+};
+
+const reorder = <T extends { id: string }>(list: T[], ids: string[]): T[] => ids.map(id => list.find(x => x.id === id)!).filter(Boolean);
+
 const move = <T,>(list: T[], i: number, d: -1 | 1): T[] => {
     const j = i + d;
     if (j < 0 || j >= list.length) return list;
@@ -112,8 +152,9 @@ const move = <T,>(list: T[], i: number, d: -1 | 1): T[] => {
     return next;
 };
 
-const FieldEditor: React.FC<{ f: HomeField; first: boolean; last: boolean; structure?: boolean; onChange: (f: HomeField) => void; onMove: (d: -1 | 1) => void; onDelete: () => void }> =
-    ({ f, first, last, structure, onChange, onMove, onDelete }) => (
+const FieldEditor: React.FC<{ f: HomeField; first: boolean; last: boolean; structure?: boolean; onChange: (f: HomeField) => void; onMove: (d: -1 | 1) => void; onDelete: () => void;
+    handle?: React.ReactNode }> =
+    ({ f, first, last, structure, onChange, onMove, onDelete, handle }) => (
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr 1fr', sm: structure ? '1.4fr 1fr auto' : '1.1fr 0.8fr 1.6fr auto' }, gap: 1, alignItems: 'start', py: 0.75, borderBottom: 1, borderColor: 'divider' }}>
             <TextField size="small" placeholder="שם השדה" value={f.label} onChange={e => onChange({ ...f, label: e.target.value })} inputProps={{ 'aria-label': 'שם השדה' }} />
             <TextField select size="small" value={f.type} onChange={e => onChange({ ...f, type: e.target.value as HomeField['type'] })} inputProps={{ 'aria-label': 'סוג' }}>
@@ -131,6 +172,7 @@ const FieldEditor: React.FC<{ f: HomeField; first: boolean; last: boolean; struc
                     sx={{ gridColumn: { xs: '1 / -1', sm: 'auto' } }} />
             )}
             <Box sx={{ display: 'flex', gridColumn: { xs: '1 / -1', sm: 'auto' }, justifyContent: 'flex-end' }}>
+                {handle}
                 <IconButton size="small" disabled={first} onClick={() => onMove(-1)} aria-label="הזזה למעלה"><UpIcon fontSize="inherit" /></IconButton>
                 <IconButton size="small" disabled={last} onClick={() => onMove(1)} aria-label="הזזה למטה"><DownIcon fontSize="inherit" /></IconButton>
                 <IconButton size="small" color="error" onClick={onDelete} aria-label="מחיקת שדה"><DeleteIcon fontSize="inherit" /></IconButton>
@@ -138,25 +180,27 @@ const FieldEditor: React.FC<{ f: HomeField; first: boolean; last: boolean; struc
         </Box>
     );
 
-const ContactEditor: React.FC<{ c: HomeContact; onChange: (c: HomeContact) => void; onDelete: () => void }> = ({ c, onChange, onDelete }) => (
+const ContactEditor: React.FC<{ c: HomeContact; onChange: (c: HomeContact) => void; onDelete: () => void; handle?: React.ReactNode }> = ({ c, onChange, onDelete, handle }) => (
     <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1, py: 1, borderBottom: 1, borderColor: 'divider', position: 'relative' }}>
         <TextField size="small" label="שם" value={c.name} onChange={e => onChange({ ...c, name: e.target.value })} />
         <TextField size="small" label="תפקיד" value={c.role} onChange={e => onChange({ ...c, role: e.target.value })} />
         <TextField size="small" label="טלפון" value={c.phone} onChange={e => onChange({ ...c, phone: e.target.value })} inputProps={{ dir: 'ltr' }} />
         <TextField size="small" label="אימייל" value={c.email} onChange={e => onChange({ ...c, email: e.target.value })} inputProps={{ dir: 'ltr' }} />
         <TextField size="small" label="הערה" value={c.note} onChange={e => onChange({ ...c, note: e.target.value })} sx={{ gridColumn: '1 / -1' }}
-            InputProps={{ endAdornment: <IconButton size="small" color="error" onClick={onDelete} aria-label="מחיקת איש קשר"><DeleteIcon fontSize="small" /></IconButton> }} />
+            InputProps={{ endAdornment: <>{handle}<IconButton size="small" color="error" onClick={onDelete} aria-label="מחיקת איש קשר"><DeleteIcon fontSize="small" /></IconButton></> }} />
     </Box>
 );
 
 /** `structure` — the template editor: names, types, order and width only (no values / contacts / text). */
-export const SectionEditor: React.FC<{ s: HomeSection; first: boolean; last: boolean; structure?: boolean; onChange: (s: HomeSection) => void; onMove: (d: -1 | 1) => void; onDelete: () => void }> =
-    ({ s, first, last, structure, onChange, onMove, onDelete }) => {
+export const SectionEditor: React.FC<{ s: HomeSection; first: boolean; last: boolean; structure?: boolean; onChange: (s: HomeSection) => void; onMove: (d: -1 | 1) => void; onDelete: () => void;
+    handle?: React.ReactNode }> =
+    ({ s, first, last, structure, onChange, onMove, onDelete, handle }) => {
         const [confirm, setConfirm] = useState(false);
         const fields = s.fields || [], contacts = s.contacts || [];
         return (
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, height: '100%', borderStyle: 'dashed', borderColor: 'primary.light' }} data-testid="home-section-edit">
                 <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 1, flexWrap: 'wrap' }}>
+                    {handle}
                     <TextField size="small" label="כותרת הסעיף" value={s.title} onChange={e => onChange({ ...s, title: e.target.value })} sx={{ flex: 1, minWidth: 160 }} />
                     <TextField select size="small" label="רוחב" value={s.width} onChange={e => onChange({ ...s, width: e.target.value as HomeSection['width'] })} sx={{ width: 110 }}>
                         {WIDTHS.map(w => <MenuItem key={w.key} value={w.key}>{w.label}</MenuItem>)}
@@ -172,22 +216,28 @@ export const SectionEditor: React.FC<{ s: HomeSection; first: boolean; last: boo
                     ) : <Tooltip title="מחיקת הסעיף"><IconButton size="small" color="error" onClick={() => setConfirm(true)} aria-label="מחיקת הסעיף"><DeleteIcon fontSize="small" /></IconButton></Tooltip>}
                 </Box>
                 {s.kind === 'fields' && <>
-                    {fields.map((f, i) => (
-                        <FieldEditor key={f.id} f={f} first={i === 0} last={i === fields.length - 1} structure={structure}
-                            onChange={nf => onChange({ ...s, fields: fields.map(x => (x.id === f.id ? nf : x)) })}
-                            onMove={d => onChange({ ...s, fields: move(fields, i, d) })}
-                            onDelete={() => onChange({ ...s, fields: fields.filter(x => x.id !== f.id) })} />
-                    ))}
+                    <SortableList items={fields.map(f => f.id)} onReorder={ids => onChange({ ...s, fields: reorder(fields, ids) })}>
+                        {fields.map((f, i) => (
+                            <SortableItem key={f.id} id={f.id} render={h => (
+                                <FieldEditor f={f} first={i === 0} last={i === fields.length - 1} structure={structure} handle={h}
+                                    onChange={nf => onChange({ ...s, fields: fields.map(x => (x.id === f.id ? nf : x)) })}
+                                    onMove={d => onChange({ ...s, fields: move(fields, i, d) })}
+                                    onDelete={() => onChange({ ...s, fields: fields.filter(x => x.id !== f.id) })} />)} />
+                        ))}
+                    </SortableList>
                     <Chip icon={<AddIcon />} label="הוספת שדה" variant="outlined" onClick={() => onChange({ ...s, fields: [...fields, newField()] })} sx={{ mt: 1 }} />
                 </>}
                 {structure && s.kind !== 'fields' && (
                     <Typography variant="body2" color="text.secondary">{s.kind === 'contacts' ? 'אנשי הקשר ימולאו בדף של כל חברה' : 'הטקסט ימולא בדף של כל חברה'}</Typography>
                 )}
                 {!structure && s.kind === 'contacts' && <>
-                    {contacts.map(c => (
-                        <ContactEditor key={c.id} c={c} onChange={nc => onChange({ ...s, contacts: contacts.map(x => (x.id === c.id ? nc : x)) })}
-                            onDelete={() => onChange({ ...s, contacts: contacts.filter(x => x.id !== c.id) })} />
-                    ))}
+                    <SortableList items={contacts.map(c => c.id)} onReorder={ids => onChange({ ...s, contacts: reorder(contacts, ids) })}>
+                        {contacts.map(c => (
+                            <SortableItem key={c.id} id={c.id} render={h => (
+                                <ContactEditor c={c} handle={h} onChange={nc => onChange({ ...s, contacts: contacts.map(x => (x.id === c.id ? nc : x)) })}
+                                    onDelete={() => onChange({ ...s, contacts: contacts.filter(x => x.id !== c.id) })} />)} />
+                        ))}
+                    </SortableList>
                     <Chip icon={<AddIcon />} label="הוספת איש קשר" variant="outlined" onClick={() => onChange({ ...s, contacts: [...contacts, newContact()] })} sx={{ mt: 1 }} />
                 </>}
                 {!structure && s.kind === 'text' && <TextField fullWidth multiline minRows={3} placeholder="טקסט חופשי…" value={s.text || ''} onChange={e => onChange({ ...s, text: e.target.value })} />}

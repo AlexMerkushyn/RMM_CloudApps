@@ -37,7 +37,8 @@ export const ScGroups: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
         && (!q.trim() || `${g.label} ${g.spellings.join(' ')} ${g.company || ''}`.toLowerCase().includes(q.trim().toLowerCase()))), [groups, q, onlyOpen]);
     if (!groups) return null;
     const open = groups.filter(g => g.group_key && !g.company_id);
-    const suggested = open.filter(g => g.suggestion);
+    const linkedCompanies = new Set(groups.filter(g => g.company_id).map(g => g.company_id as string));
+    const suggested = open.filter(g => g.suggestion && !linkedCompanies.has(g.suggestion.company_id));
     return (
         <Box data-testid="sc-groups">
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
@@ -74,10 +75,17 @@ export const ScGroups: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                                 <TableCell>
                                     {!g.group_key ? <Typography variant="caption" color="text.secondary">מחשבים בלי CustomProperty1 — יש למלא אותו ב-ScreenConnect</Typography>
                                         : !canWrite ? (g.company || <Typography variant="caption" color="text.secondary">לא משויכת</Typography>)
+                                        : g.company_id ? <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                                            {/* one group ↔ one company (owner 2026-10-21): another one only after cancelling this link */}
+                                            <Typography variant="body2" fontWeight={600}>{g.company}</Typography>
+                                            <Button size="small" color="error" disabled={busy === g.group_key} data-testid="sc-unlink"
+                                                onClick={() => window.confirm(`לבטל את שיוך הקבוצה ל«${g.company}»?`) && link(g, null)}>ביטול השיוך</Button>
+                                        </Box>
                                         : <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-                                            <Autocomplete size="small" sx={{ flex: 1, minWidth: 200 }} options={companies} getOptionLabel={c => c.name} disabled={busy === g.group_key}
-                                                value={companies.find(c => c.id === g.company_id) || null} isOptionEqualToValue={(a, b) => a.id === b.id}
-                                                onChange={(_e, v) => link(g, v ? v.id : null)}
+                                            <Autocomplete size="small" sx={{ flex: 1, minWidth: 200 }} options={companies} disabled={busy === g.group_key}
+                                                getOptionLabel={c => c.name + (linkedCompanies.has(c.id) ? ' (כבר משויכת לקבוצה)' : '')} getOptionDisabled={c => linkedCompanies.has(c.id)}
+                                                value={null} isOptionEqualToValue={(a, b) => a.id === b.id}
+                                                onChange={(_e, v) => v && link(g, v.id)}
                                                 renderInput={p => <TextField {...p} placeholder="בחירת חברה…" />} />
                                             {!g.company_id && g.suggestion && <Tooltip title={`הצעה לפי ${g.suggestion.score === 100 ? 'שם זהה' : g.suggestion.score === 80 ? 'קבוצה דומה שכבר משויכת' : 'שם דומה'} — לחצו לאישור`}>
                                                 <Chip size="small" color="success" variant="outlined" icon={<AcceptIcon />} label={g.suggestion.company}

@@ -446,6 +446,10 @@ def test_portfolio_acronis_tab_permission(ctx):
         # write: may see every customer to choose from and link the company
         w = t["pw"]
         assert {"btest-pa-linked", "btest-pa-other"} <= {c["uuid"] for c in client.get("/api/acronis/customers", headers=w).json()}
+        # one company ↔ one Acronis customer (owner 2026-10-21): another customer only after cancelling the link
+        r2 = client.put("/api/acronis/links", headers=w, json={"company_id": cid, "tenant_uuid": "btest-pa-other"})
+        assert r2.status_code == 409 and "בטלו" in r2.json()["detail"]
+        assert client.put("/api/acronis/links", headers=w, json={"company_id": cid, "tenant_uuid": None}).status_code == 200
         assert client.put("/api/acronis/links", headers=w, json={"company_id": cid, "tenant_uuid": "btest-pa-other"}).status_code == 200
         assert client.get("/api/acronis/customers/btest-pa-other", headers=w).status_code == 200      # now the linked one
         assert client.get("/api/acronis/customers/btest-pa-linked", headers=w).status_code == 403

@@ -33,7 +33,9 @@ export const CompanyLink: React.FC<{ domain: Domain; canWrite: boolean; onChange
             <Help k="company"><CompanyIcon fontSize="small" color="action" sx={{ cursor: 'help' }} /></Help>
             {domain.company_id ? <>
                 <Typography variant="body2" component={RouterLink} to={`/portfolio/${domain.company_id}/domains`} sx={{ fontWeight: 600 }}>{domain.company}</Typography>
-                {canWrite && <Button size="small" onClick={() => setEdit(true)}>שינוי</Button>}
+                {/* a domain belongs to one company (owner 2026-10-21): another one only after cancelling the link */}
+                {canWrite && <Button size="small" color="error" data-testid="dom-company-unlink"
+                    onClick={() => window.confirm(`לבטל את שיוך הדומיין ל«${domain.company}»?`) && save(null)}>ביטול השיוך</Button>}
             </> : s?.company_id && !s.dismissed ? <>
                 <Typography variant="body2">שייך ל<b>{s.company}</b>?</Typography>
                 <Help k="suggestions" extra={s.reason}><Chip size="small" variant="outlined" color={s.confidence === 'high' ? 'success' : s.confidence === 'medium' ? 'warning' : 'default'}
