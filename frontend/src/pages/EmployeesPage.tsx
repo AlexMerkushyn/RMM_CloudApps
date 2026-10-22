@@ -18,12 +18,12 @@ import {
     Search as SearchIcon, TableChart as TemplateIcon, Tune as FieldsIcon, UploadFile as ImportIcon,
     ViewColumn as ViewIcon, Star as StarIcon, SupportAgent as ServiceMainIcon, CloudUpload as PushIcon, Undo as DiscardIcon, Public as SiteAccessIcon, Star as VipIcon,
     CallMerge as MergeIcon, VisibilityOff as HiddenIcon, Link as SuggestIcon,
-    Keyboard as SrcManualIcon, Microsoft as SrcM365Icon, AccountTree as SrcAdIcon,
+    Keyboard as SrcManualIcon, AccountTree as SrcAdIcon,
     CheckCircle as StSyncedIcon, ErrorOutline as StErrorIcon, ReportProblem as StConflictIcon, Block as StBlockedIcon, CloudOff as StNewIcon,
     HourglassTop as PendingIcon, TaskAlt as ApprovedIcon, History as HistoryIcon, Password as PasswordIcon, PendingActions as StWaitingIcon,
 } from '@mui/icons-material';
 import { SitePasswordCell } from '../components/Employees/SitePasswordCell';
-import { ExcelSourceIcon, PrioritySourceIcon } from '../components/Employees/sourceIcons';
+import { ExcelSourceIcon, M365SourceIcon, PrioritySourceIcon } from '../components/Employees/sourceIcons';
 import { ViewTemplatesMenu } from '../components/Employees/ViewTemplatesMenu';
 import { EmployeeViewDialog } from '../components/Employees/EmployeeViewDialog';
 import type { EmpView } from '../components/Employees/employeeFields';
@@ -57,7 +57,7 @@ interface PState { label: string; color: 'default' | 'success' | 'info' | 'warni
 /** where the row came from — a small icon, the name on hover (owner 2026-10-20) */
 const SOURCE: Record<string, { label: string; icon: React.ElementType; color: string }> = {
     '': { label: 'הוזן בפורטל', icon: SrcManualIcon, color: '#607d8b' }, manual: { label: 'הוזן בפורטל', icon: SrcManualIcon, color: '#607d8b' },
-    excel: { label: 'ייבוא מ-Excel', icon: ExcelSourceIcon, color: '#1d6f42' }, m365: { label: 'Microsoft 365', icon: SrcM365Icon, color: '#0078d4' },
+    excel: { label: 'ייבוא מ-Excel', icon: ExcelSourceIcon, color: '#1d6f42' }, m365: { label: 'Microsoft 365', icon: M365SourceIcon, color: '#0078d4' },
     ad: { label: 'Active Directory', icon: SrcAdIcon, color: '#5c6bc0' }, priority: { label: 'Priority', icon: PrioritySourceIcon, color: '#8e24aa' },
 };
 const EMPTY_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };

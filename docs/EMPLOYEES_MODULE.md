@@ -121,7 +121,7 @@
 
 `pages/EmployeesPage.tsx` + `components/Employees/`:
 - **Таблица** строится по схеме. Значения показываются по типу: mailto, tel, ссылка, ✓, дата. Уволившиеся подсвечены.
-- **Значки «מקור»** (2026-10-22): Excel и Priority — свои цветные значки по картинкам владельца (`components/Employees/sourceIcons.tsx`: лист Excel с белым X, три фигуры Priority).
+- **Значки «מקור»** (2026-10-22): Excel, Priority и Microsoft 365 — свои цветные значки по картинкам владельца (`components/Employees/sourceIcons.tsx`: лист Excel с белым X, три фигуры Priority, цветные ленты Microsoft 365 с плашкой «M365»; градиенты — с `useId`, чтобы у каждого значка на странице были свои id).
 - **«גישה לאתר» для отмеченных** (2026-10-22, кнопка в панели выбранных при включённом модуле синхронизации, `POST /companies/{id}/employees/site-access` `{ids, value}`):
   - запись в Priority та же, что при щелчке, по одному сотруднику;
   - у кого флаг уже такой — без вызова Priority (`same`), кто ещё не контакт Priority — пропускается (`skipped`);

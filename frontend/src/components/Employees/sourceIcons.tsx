@@ -1,8 +1,9 @@
 /**
- * The «מקור» icons of Excel and Priority (owner 2026-10-22: drawn after the owner's pictures — the Excel tile with the
- * white X over the green sheet, Priority's three shapes). Multi-coloured, so the `color` of the column is not used.
+ * The «מקור» icons of Excel, Priority and Microsoft 365 (owner 2026-10-22: drawn after the owner's pictures — the Excel tile
+ * with the white X over the green sheet, Priority's three shapes, the Microsoft 365 ribbons with the «M365» tag).
+ * Multi-coloured, so the `color` of the column is not used.
  */
-import React from 'react';
+import React, { useId } from 'react';
 import { SvgIcon, type SvgIconProps } from '@mui/material';
 
 export const ExcelSourceIcon: React.FC<SvgIconProps> = props => (
@@ -23,3 +24,23 @@ export const PrioritySourceIcon: React.FC<SvgIconProps> = props => (
         <path d="M8.3 11.8h4.9c.6 0 1.05.45 1.05 1.05v3.1c0 .58-.47 1.05-1.05 1.05h-2.1c-.83 0-1.5.67-1.5 1.5v3.4c0 .6-.47 1.05-1.05 1.05H3.95c-.58 0-1.05-.47-1.05-1.05V17.2a5.4 5.4 0 0 1 5.4-5.4z" fill="#a24cf7" />
     </SvgIcon>
 );
+
+export const M365SourceIcon: React.FC<SvgIconProps> = props => {
+    const id = useId().replace(/:/g, '');           // the gradients' ids, one set per icon on the page
+    return (
+        <SvgIcon viewBox="0 0 24 24" {...props}>
+            <defs>
+                <linearGradient id={`${id}a`} x1="0.85" y1="0" x2="0.15" y2="1">
+                    <stop offset="0" stopColor="#1a4fd6" /><stop offset="0.25" stopColor="#1f9bf0" /><stop offset="0.6" stopColor="#3fbf6f" /><stop offset="1" stopColor="#f6b622" />
+                </linearGradient>
+                <linearGradient id={`${id}b`} x1="0.8" y1="0" x2="0.2" y2="1">
+                    <stop offset="0" stopColor="#8a4cf2" /><stop offset="0.55" stopColor="#e64f97" /><stop offset="1" stopColor="#f7883d" />
+                </linearGradient>
+            </defs>
+            <path d="M7.7 2.4h9.1c.85 0 1.4.85 1.1 1.65l-1.3 3.35h-2.4c-.75 0-1.35.5-1.55 1.2l-2.6 9.3c-.6 2.05-2.45 3.5-4.6 3.5H3.7c-.85 0-1.45-.85-1.15-1.65L6.2 3.6c.25-.7.8-1.2 1.5-1.2z" fill={`url(#${id}a)`} />
+            <path d="M14.2 7.4h6.1c.85 0 1.45.85 1.15 1.65l-3.75 10.5c-.32.9-1.15 1.45-2.1 1.45H8.9c1.6-.4 2.75-1.65 3.15-3.2l2.15-10.4z" fill={`url(#${id}b)`} />
+            <rect x="8.6" y="15.2" width="14.9" height="7.6" rx="1.7" fill="#111" />
+            <text x="16.05" y="21.2" textAnchor="middle" fontSize="5.6" fontWeight="700" fontFamily="Arial, sans-serif" fill="#fff">M365</text>
+        </SvgIcon>
+    );
+};
