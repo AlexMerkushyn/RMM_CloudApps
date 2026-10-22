@@ -14,6 +14,7 @@ import { format } from 'date-fns';
 import { api } from '../api/client';
 import type { FeedbackReport, FeedbackSettings } from '../types/feedback';
 import { apiErrorText } from '../utils/passwords';
+import { RecipientsPicker } from '../components/Users/RecipientsPicker';
 import RedPandaIcon from '../components/Feedback/RedPandaIcon';
 
 const KIND: Record<string, string> = { bug: 'באג', suggestion: 'הצעה', question: 'שאלה' };
@@ -351,8 +352,11 @@ export default function FeedbackPage() {
             <Dialog open={!!settings} onClose={() => setSettings(null)} maxWidth="sm" fullWidth>
                 <DialogTitle>נמעני מייל לדיווחים</DialogTitle>
                 <DialogContent>
-                    <TextField fullWidth sx={{ mt: 1 }} label="כתובות מייל (מופרדות בפסיק)" value={recipients} onChange={e => setRecipients(e.target.value)}
-                        inputProps={{ dir: 'ltr' }} helperText="ריק = כל משתמשי Creator הפעילים" />
+                    <Box sx={{ mt: 1 }}>
+                        <RecipientsPicker value={recipients.split(/[,;]\s*/).map(x => x.trim()).filter(Boolean)} onChange={v => setRecipients(v.join(', '))}
+                            label="מי מקבל את ההתראות" testid="feedback-recipients"
+                            helperText="בחרו משתמשים מהפורטל (חיפוש לפי שם או מייל) או הקלידו כתובת ולחצו Enter. ריק = כל משתמשי Creator הפעילים" />
+                    </Box>
                     <Alert severity="info" sx={{ mt: 2 }}>
                         כרגע נשלח אל: <span dir="ltr">{settings?.effective.join(', ') || '— (אין נמענים)'}</span>
                         <br />השליחה משתמשת ב-SMTP המערכתי, ואם הוא לא מוגדר — ב-SMTP של מודול הדומיינים.

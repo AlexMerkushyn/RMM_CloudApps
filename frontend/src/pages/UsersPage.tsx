@@ -3,7 +3,7 @@ import {
     Box, Typography, Paper, Button, Table, TableBody, TableCell,
     TableContainer, TableHead, TableRow, IconButton, Chip, Dialog,
     DialogTitle, DialogContent, DialogActions, TextField,
-    Select, MenuItem, FormControl, InputLabel, Alert, Switch, FormControlLabel, Tooltip, Checkbox, InputAdornment
+    MenuItem, Alert, Switch, FormControlLabel, Tooltip, Checkbox, InputAdornment, Autocomplete, Divider
 } from '@mui/material';
 import DeleteIcon from '@mui/icons-material/Delete';
 import EditIcon from '@mui/icons-material/Edit';
@@ -18,6 +18,8 @@ import GenerateIcon from '@mui/icons-material/Autorenew';
 import ShowIcon from '@mui/icons-material/Visibility';
 import HideIcon from '@mui/icons-material/VisibilityOff';
 import { MailTemplatesDialog } from '../components/Users/MailTemplatesDialog';
+import { AvatarPicker, UserAvatar } from '../components/Users/avatars';
+import { GENDERS } from '../components/Users/avatarList';
 import { generatePassword } from '../components/Users/passwordGen';
 import { api, User, UserGroup } from '../api/client';
 import { useSnackbar } from 'notistack';
@@ -34,14 +36,18 @@ interface FormState {
     email: string;
     password: string;
     full_name: string;
-    group_id: string;
+    /** the first is the main group (users.group_id), the rest are extra — the permissions of all apply (2026-10-22) */
+    group_ids: string[];
     is_active: boolean;
     force_password_change: boolean;
+    phone: string; city: string; address: string; gender: string; avatar: string;
 }
 
 const EMPTY_FORM: FormState = {
-    username: '', email: '', password: '', full_name: '', group_id: '', is_active: true, force_password_change: true,
+    username: '', email: '', password: '', full_name: '', group_ids: [], is_active: true, force_password_change: true,
+    phone: '', city: '', address: '', gender: '', avatar: '',
 };
+const groupsOf = (u: User): UserGroup[] => [...(u.group ? [u.group] : []), ...((u.extra_groups || []) as UserGroup[])];
 
 /**
  * Users administration. Mirrors the backend rules (app/routers/users.py): users:write manages
@@ -124,14 +130,16 @@ export const UsersPage = () => {
     const assignableGroups = groups.filter(g => groupWithinMine(g));
 
     const canManage = (u: User) =>
-        canWriteUsers && (isSuperuser || (u.id !== currentUser?.id && groupWithinMine(u.group)));
+        canWriteUsers && (isSuperuser || (u.id !== currentUser?.id && !!u.group && groupsOf(u).every(g => groupWithinMine(groups.find(x => x.id === g.id) || g))));
 
     const handleOpen = (u?: User) => {
         if (u) {
             setEditingUser(u);
             setFormData({
                 username: u.username, email: u.email, password: '', full_name: u.full_name || '',
-                group_id: u.group_id || '', is_active: u.is_active, force_password_change: u.force_password_change,
+                group_ids: [u.group_id, ...(u.extra_groups || []).map(g => g.id)].filter(Boolean) as string[],
+                is_active: u.is_active, force_password_change: u.force_password_change,
+                phone: u.phone || '', city: u.city || '', address: u.address || '', gender: u.gender || '', avatar: u.avatar || '',
             });
         } else {
             setEditingUser(null);
@@ -144,18 +152,20 @@ export const UsersPage = () => {
     };
 
     const handleSubmit = async () => {
-        if (!formData.group_id) {
+        if (!formData.group_ids.length) {
             enqueueSnackbar('יש לבחור קבוצה', { variant: 'error' });
             return;
         }
+        const profile = { phone: formData.phone, city: formData.city, address: formData.address, gender: formData.gender, avatar: formData.avatar };
         try {
             if (editingUser) {
                 await api.updateUser(editingUser.id, {
                     full_name: formData.full_name,
                     email: formData.email,
-                    group_id: formData.group_id,
+                    group_ids: formData.group_ids,
                     is_active: formData.is_active,
                     force_password_change: formData.force_password_change,
+                    ...profile,
                 });
                 enqueueSnackbar('המשתמש עודכן', { variant: 'success' });
             } else {
@@ -165,8 +175,10 @@ export const UsersPage = () => {
                 }
                 const created = await api.createUser({
                     username: formData.username, email: formData.email, password: formData.password,
-                    full_name: formData.full_name, group_id: formData.group_id, send_email: sendEmail, mfa_enabled: duoActive && newMfa,
+                    full_name: formData.full_name, group_id: formData.group_ids[0], group_ids: formData.group_ids, send_email: sendEmail,
+                    mfa_enabled: duoActive && newMfa,
                 });
+                if (Object.values(profile).some(Boolean)) await api.updateUser(created.id, profile);
                 enqueueSnackbar('המשתמש נוצר. בכניסה הראשונה יתבקש להחליף את הסיסמה', { variant: 'success' });
                 reportMail(created, formData.email);
             }
@@ -273,13 +285,20 @@ export const UsersPage = () => {
                             {users.map((u) => (
                                 <TableRow key={u.id}>
                                     <TableCell>
-                                        {u.username}
-                                        {u.id === currentUser?.id && <Chip size="small" label="את/ה" sx={{ mr: 1 }} />}
+                                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                                            <UserAvatar user={u} size={30} />
+                                            {u.username}
+                                            {u.id === currentUser?.id && <Chip size="small" label="את/ה" />}
+                                        </Box>
                                     </TableCell>
                                     <TableCell>{u.full_name}</TableCell>
                                     <TableCell>{u.email}</TableCell>
                                     <TableCell>
-                                        <Chip label={u.group?.name || '—'} color={u.group?.is_superuser ? 'secondary' : 'primary'} size="small" />
+                                        <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }} data-testid="user-groups">
+                                            {groupsOf(u).length ? groupsOf(u).map((g, i) => (
+                                                <Chip key={g.id} label={g.name} size="small" color={g.is_superuser ? 'secondary' : 'primary'} variant={i === 0 ? 'filled' : 'outlined'} />
+                                            )) : '—'}
+                                        </Box>
                                     </TableCell>
                                     <TableCell>
                                         <Box display="flex" gap={0.5} flexWrap="wrap">
@@ -358,23 +377,36 @@ export const UsersPage = () => {
                             fullWidth
                             inputProps={{ dir: 'ltr' }}
                         />
-                        <FormControl fullWidth>
-                            <InputLabel>קבוצה</InputLabel>
-                            <Select
-                                value={formData.group_id || ''}
-                                label="קבוצה"
-                                onChange={(e) => setFormData({ ...formData, group_id: e.target.value as string })}
-                            >
-                                {assignableGroups.map((g) => (
-                                    <MenuItem key={g.id} value={g.id}>{g.name}</MenuItem>
-                                ))}
-                            </Select>
-                        </FormControl>
-                        {!isSuperuser && (
-                            <Typography variant="caption" color="text.secondary">
-                                מוצגות רק קבוצות שהרשאותיהן אינן גבוהות משלך.
-                            </Typography>
-                        )}
+                        <Autocomplete multiple options={assignableGroups} getOptionLabel={g => g.name} filterSelectedOptions
+                            value={formData.group_ids.map(id => groups.find(g => g.id === id)).filter(Boolean) as UserGroup[]}
+                            onChange={(_, v) => setFormData({ ...formData, group_ids: v.map(g => g.id) })}
+                            isOptionEqualToValue={(a, b) => a.id === b.id}
+                            renderTags={(v, getTagProps) => v.map((g, i) => {
+                                const { key, ...props } = getTagProps({ index: i });
+                                return <Chip key={key} {...props} size="small" color={g.is_superuser ? 'secondary' : 'primary'}
+                                    variant={i === 0 ? 'filled' : 'outlined'} label={i === 0 ? `${g.name} (ראשית)` : g.name} />;
+                            })}
+                            renderInput={p => <TextField {...p} label="קבוצות הרשאה" inputProps={{ ...p.inputProps, 'data-testid': 'user-groups-input' }}
+                                helperText={`אפשר כמה קבוצות — המשתמש מקבל את ההרשאות של כולן (הגבוהה מכל הרשאה). הראשונה היא הקבוצה הראשית.${isSuperuser ? '' : ' מוצגות רק קבוצות שהרשאותיהן אינן גבוהות משלך.'}`} />} />
+                        <Divider textAlign="right"><Typography variant="caption" color="text.secondary">פרופיל</Typography></Divider>
+                        <AvatarPicker user={{ ...(editingUser || {}), username: formData.username, full_name: formData.full_name }} value={formData.avatar}
+                            onChange={avatar => setFormData(f => ({ ...f, avatar }))}
+                            onUpload={editingUser ? async file => {
+                                try { const u = await api.uploadUserPhoto(editingUser.id, file); setEditingUser(u); setFormData(f => ({ ...f, avatar: 'photo' })); fetchUsers(); }
+                                catch (e) { enqueueSnackbar(apiErrorText(e, 'העלאת התמונה נכשלה'), { variant: 'error' }); }
+                            } : undefined}
+                            onRemovePhoto={editingUser ? async () => {
+                                const u = await api.deleteUserPhoto(editingUser.id); setEditingUser(u); setFormData(f => ({ ...f, avatar: u.avatar || '' })); fetchUsers();
+                            } : undefined} />
+                        {!editingUser && <Typography variant="caption" color="text.secondary">תמונה אפשר להעלות אחרי יצירת המשתמש (עריכה), או שהמשתמש יעלה בעצמו ב«הפרופיל שלי».</Typography>}
+                        <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' } }}>
+                            <TextField label="טלפון" value={formData.phone} onChange={e => setFormData({ ...formData, phone: e.target.value })} inputProps={{ dir: 'ltr', maxLength: 40 }} />
+                            <TextField select label="מגדר" value={formData.gender} onChange={e => setFormData({ ...formData, gender: e.target.value })}>
+                                {GENDERS.map(g => <MenuItem key={g.value} value={g.value}>{g.label}</MenuItem>)}
+                            </TextField>
+                            <TextField label="עיר" value={formData.city} onChange={e => setFormData({ ...formData, city: e.target.value })} inputProps={{ maxLength: 120 }} />
+                            <TextField label="כתובת" value={formData.address} onChange={e => setFormData({ ...formData, address: e.target.value })} inputProps={{ maxLength: 255 }} />
+                        </Box>
                         {!editingUser && (
                             <>
                                 <TextField

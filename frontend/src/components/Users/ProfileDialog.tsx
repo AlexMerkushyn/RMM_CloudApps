@@ -1,0 +1,72 @@
+/**
+ * «הפרופיל שלי» (header menu, owner 2026-10-22): the user's own name, e-mail, picture (a photo or one of the icons), phone,
+ * city, address, gender — PUT /users/me, POST/DELETE /users/me/photo. The groups are shown, never changed here.
+ */
+import React, { useState } from 'react';
+import { Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, MenuItem, TextField, Typography } from '@mui/material';
+import { useSnackbar } from 'notistack';
+import { api } from '../../api/client';
+import { useAuth } from '../../contexts/AuthContext';
+import { apiErrorText } from '../../utils/passwords';
+import { AvatarPicker } from './avatars';
+import { GENDERS } from './avatarList';
+
+export const ProfileDialog: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
+    const { user, refreshUser } = useAuth();
+    const { enqueueSnackbar } = useSnackbar();
+    const blank = { full_name: '', email: '', phone: '', city: '', address: '', gender: '', avatar: '' };
+    const [form, setForm] = useState(blank);
+    const [seen, setSeen] = useState(false);
+    const [busy, setBusy] = useState(false);
+    if (open !== seen) {                    // each opening starts from the current user
+        setSeen(open);
+        if (open && user) setForm({ full_name: user.full_name || '', email: user.email || '', phone: user.phone || '', city: user.city || '',
+            address: user.address || '', gender: user.gender || '', avatar: user.avatar || '' });
+    }
+    if (!user) return null;
+    const set = (k: keyof typeof blank) => (e: React.ChangeEvent<HTMLInputElement>) => setForm(f => ({ ...f, [k]: e.target.value }));
+    const save = async () => {
+        setBusy(true);
+        try {
+            await api.updateProfile(form);
+            await refreshUser();
+            enqueueSnackbar('הפרופיל נשמר', { variant: 'success' });
+            onClose();
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
+    };
+    const groups = [user.group, ...(user.extra_groups || [])].filter(Boolean) as { id: string; name: string }[];
+    return (
+        <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
+            <DialogTitle>הפרופיל שלי</DialogTitle>
+            <DialogContent dividers data-testid="profile-dialog">
+                <Box sx={{ display: 'grid', gap: 2 }}>
+                    <AvatarPicker user={user} value={form.avatar} onChange={avatar => setForm(f => ({ ...f, avatar }))}
+                        onUpload={async file => {
+                            try { await api.uploadMyPhoto(file); await refreshUser(); setForm(f => ({ ...f, avatar: 'photo' })); }
+                            catch (e) { enqueueSnackbar(apiErrorText(e, 'העלאת התמונה נכשלה'), { variant: 'error' }); }
+                        }}
+                        onRemovePhoto={async () => { await api.deleteMyPhoto(); await refreshUser(); setForm(f => ({ ...f, avatar: f.avatar === 'photo' ? '' : f.avatar })); }} />
+                    <Divider />
+                    <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' } }}>
+                        <TextField label="שם מלא" value={form.full_name} onChange={set('full_name')} />
+                        <TextField label="אימייל" value={form.email} onChange={set('email')} inputProps={{ dir: 'ltr' }} />
+                        <TextField label="טלפון" value={form.phone} onChange={set('phone')} inputProps={{ dir: 'ltr', maxLength: 40, 'data-testid': 'profile-phone' }} />
+                        <TextField select label="מגדר" value={form.gender} onChange={set('gender')}>
+                            {GENDERS.map(g => <MenuItem key={g.value} value={g.value}>{g.label}</MenuItem>)}
+                        </TextField>
+                        <TextField label="עיר" value={form.city} onChange={set('city')} inputProps={{ maxLength: 120, 'data-testid': 'profile-city' }} />
+                        <TextField label="כתובת" value={form.address} onChange={set('address')} inputProps={{ maxLength: 255 }} />
+                    </Box>
+                    <Box>
+                        <Typography variant="caption" color="text.secondary">שם משתמש: <b dir="ltr">{user.username}</b> · קבוצות הרשאה: </Typography>
+                        {groups.map(g => <Chip key={g.id} size="small" label={g.name} sx={{ ml: 0.5 }} />)}
+                    </Box>
+                </Box>
+            </DialogContent>
+            <DialogActions>
+                <Button onClick={onClose}>ביטול</Button>
+                <Button variant="contained" onClick={save} disabled={busy} data-testid="profile-save">שמירה</Button>
+            </DialogActions>
+        </Dialog>
+    );
+};

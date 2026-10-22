@@ -19,6 +19,8 @@ class SystemSettings(Base):
 
     # Feedback reports (routers/feedback.py): comma-separated e-mails; empty = all active Creator users
     feedback_recipients = Column(Text, nullable=True)
+    # «שכחתי סיסמה» on the login page (routers/auth.forgot_password): e-mails to notify; empty = the Creator group
+    password_help_recipients = Column(Text, nullable=True)
 
     # Duo two-factor login (Web SDK v4 / Universal Prompt); the secret is Fernet-encrypted
     duo_enabled = Column(Boolean, default=False)

@@ -97,15 +97,20 @@ def _check_remote_identity(request: Request, payload: dict, user: User) -> None:
 
 
 def is_superuser(user: User | None) -> bool:
-    return bool(user and user.group and user.group.is_superuser)
+    """Creator: the main or any extra group is the superuser group (services/user_groups.py)."""
+    from app.services.user_groups import groups_of
+    return bool(user) and any(g.is_superuser for g in groups_of(user))
 
 
 def effective_permissions(user: User) -> dict:
-    """Flat {key: level} for every catalog key, as the frontend and the checks see it."""
+    """Flat {key: level} for every catalog key, as the frontend and the checks see it — the highest level of each key
+    over all the user's groups (owner 2026-10-22: a user may be in several groups)."""
     if is_superuser(user):
         return all_levels("write")
-    stored = user.group.permissions if user.group else {}
-    return {key: stored_level(stored, key) for key in PERMISSIONS}
+    from app.core.permissions import LEVELS
+    from app.services.user_groups import groups_of
+    stored = [g.permissions or {} for g in groups_of(user)]
+    return {key: max((stored_level(s, key) for s in stored), key=LEVELS.index, default="none") for key in PERMISSIONS}
 
 
 def user_can(user: User, key: str, level: str = "read") -> bool:

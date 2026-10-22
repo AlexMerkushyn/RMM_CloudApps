@@ -50,6 +50,13 @@ class UserRead(BaseModel):
     force_password_change: bool
     is_superuser: bool = False
     mfa_enabled: bool = False
+    extra_groups: list[dict] = []          # [{id, name}] — the groups besides the main one (owner 2026-10-22)
+    phone: str | None = None
+    city: str | None = None
+    address: str | None = None
+    gender: str | None = None
+    avatar: str | None = None
+    photo: str | None = None
     # Effective {permission_key: level} computed by the backend; the frontend only reads it
     permissions: dict[str, str] = {}
 
@@ -121,6 +128,22 @@ async def start_second_factor(db: AsyncSession, user: User, request: Request, cf
         await log_audit_event(user_id=user.id, user_name=user.username, action="MFA_DUO_UNAVAILABLE", module="AUTH",
                               status=503, ip_address=client_ip(request), details={"error": out.duo_error})
     return out
+
+
+class ForgotIn(BaseModel):
+    login: str
+
+
+@router.post("/auth/forgot-password")
+@limiter.limit("3/minute")
+async def forgot_password(request: Request, body: ForgotIn, db: AsyncSession = Depends(get_db)):
+    """«שכחתי סיסמה» (services/password_help.py): tells the recipients / Creators; the answer never says whether the user
+    exists. Public — in PUBLIC of tests/test_rbac_inventory.py."""
+    from app.services import password_help
+    what = await password_help.request(db, body.login[:255], client_ip(request))
+    await log_audit_event(user_id=None, user_name=body.login.strip()[:100] or "?", action="PASSWORD_HELP_REQUEST", module="AUTH",
+                          status=200, ip_address=client_ip(request), details={"result": what})
+    return {"ok": True, "message": "אם המשתמש קיים בפורטל — מנהל המערכת קיבל הודעה ויצור איתך קשר עם סיסמה חדשה."}
 
 
 @router.post("/auth/token", response_model=LoginResponse, response_model_exclude_none=True)
@@ -226,7 +249,8 @@ async def sso_cloudflare(request: Request, db: AsyncSession = Depends(get_db)):
     if await sessions.lockout_remaining(user.username):
         await deny("locked", "החשבון נעול זמנית")
     groups = cfg.get("sso_groups") or []
-    if groups and str(user.group_id) not in groups:
+    from app.services.user_groups import groups_of
+    if groups and not any(str(g.id) in groups for g in groups_of(user)):
         await deny("group not allowed", "הכניסה האוטומטית לא מופעלת לקבוצה שלך — היכנסו עם שם משתמש וסיסמה")
     if user.mfa_enabled and not cfg.get("trust_cf_mfa", True):
         mcfg = await mfa.load_duo(db)
@@ -261,7 +285,9 @@ async def logout_everywhere(request: Request, current_user: User = Depends(get_c
 
 @router.get("/auth/me", response_model=UserRead)
 async def read_users_me(current_user: Annotated[User, Depends(get_current_user)]):
-    data = UserRead.model_validate(current_user, from_attributes=True)
+    data = UserRead.model_validate({**{k: getattr(current_user, k) for k in UserRead.model_fields if k not in (
+        "is_superuser", "permissions", "extra_groups", "group") and hasattr(current_user, k)}, "group": current_user.group})
+    data.extra_groups = [{"id": str(g.id), "name": g.name} for g in current_user.extra_groups or []]
     data.is_superuser = is_superuser(current_user)
     data.permissions = effective_permissions(current_user)
     return data

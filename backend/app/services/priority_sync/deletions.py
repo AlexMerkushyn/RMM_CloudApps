@@ -133,13 +133,10 @@ async def process_due(db: AsyncSession, port_factory, opts: dict) -> list[Priori
 # ---------- e-mails ----------
 
 async def recipients(db: AsyncSession, opts: dict) -> list[str]:
-    from app.models.user import User
-    from app.models.user_group import UserGroup
     out = []
     if opts["delete"]["notify_creators"]:
-        rows = (await db.execute(select(User.email).join(UserGroup, UserGroup.id == User.group_id)
-                                 .where(UserGroup.is_superuser.is_(True), User.is_active.is_(True)))).scalars().all()
-        out += [r for r in rows if r and "@" in r]
+        from app.services.user_groups import creator_emails
+        out += await creator_emails(db)
     out += [x.strip() for x in opts["delete"]["extra_recipients"].split(",") if "@" in x]
     return list(dict.fromkeys(out))
 

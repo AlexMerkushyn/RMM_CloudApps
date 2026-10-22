@@ -47,7 +47,8 @@ def _ensure_can_edit_group(actor: User, group: UserGroup):
         return
     if group.is_superuser or group.is_system:
         _forbid("רק Creator יכול לערוך קבוצות מערכת")
-    if actor.group_id == group.id:
+    from app.services.user_groups import groups_of
+    if any(g.id == group.id for g in groups_of(actor)):
         _forbid("לא ניתן לערוך את הקבוצה שלך")
     _ensure_within_actor(actor, group.permissions or {})
 
@@ -60,7 +61,10 @@ async def _name_taken(db: AsyncSession, name: str, exclude_id: UUID | None = Non
 
 
 async def _with_counts(db: AsyncSession, groups: list[UserGroup]) -> list[UserGroupResponse]:
+    from app.models.user import user_group_members
     counts = dict((await db.execute(select(User.group_id, func.count(User.id)).group_by(User.group_id))).all())
+    for gid, n in (await db.execute(select(user_group_members.c.group_id, func.count()).group_by(user_group_members.c.group_id))).all():
+        counts[gid] = counts.get(gid, 0) + n      # members through an extra group count too
     out = []
     for g in groups:
         item = UserGroupResponse.model_validate(g)
@@ -160,7 +164,8 @@ async def delete_group(
     if group.is_system or group.is_superuser:
         raise HTTPException(status_code=400, detail="לא ניתן למחוק קבוצת מערכת")
     _ensure_can_edit_group(current_user, group)
-    if (await db.execute(select(User.id).where(User.group_id == group_id).limit(1))).first():
+    from app.services.user_groups import in_group
+    if (await db.execute(select(User.id).where(in_group(group_id)).limit(1))).first():
         raise HTTPException(status_code=400, detail="לא ניתן למחוק קבוצה שיש בה משתמשים")
 
     before = {"name": group.name, "permissions": group.permissions}

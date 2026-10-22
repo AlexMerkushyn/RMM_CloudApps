@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Box, Button, CircularProgress, Container, Paper, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, CircularProgress, Container, Dialog, DialogActions, DialogContent, DialogTitle, Paper, TextField, Typography } from '@mui/material';
 import { Cloud as CloudIcon, Security as ShieldIcon } from '@mui/icons-material';
 import { api } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
@@ -14,6 +14,14 @@ import { apiErrorText } from '../utils/passwords';
 export const LoginPage = () => {
     const { login } = useAuth();
     const [username, setUsername] = useState('');
+    // «שכחתי סיסמה» (owner 2026-10-22): the administrators get an e-mail; the answer never says whether the user exists
+    const [forgot, setForgot] = useState<{ login: string; busy: boolean; done: string } | null>(null);
+    const sendForgot = async () => {
+        if (!forgot?.login.trim()) return;
+        setForgot({ ...forgot, busy: true });
+        try { const r = await api.forgotPassword(forgot.login.trim()); setForgot({ ...forgot, busy: false, done: r.message }); }
+        catch (e) { setForgot({ ...forgot, busy: false, done: apiErrorText(e, 'הבקשה לא נשלחה — נסו שוב בעוד דקה') }); }
+    };
     const [password, setPassword] = useState('');
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
@@ -123,6 +131,8 @@ export const LoginPage = () => {
                             <Button type="submit" variant="contained" size="large" fullWidth disabled={loading || !username || !password}>
                                 {loading ? <CircularProgress size={24} /> : 'כניסה'}
                             </Button>
+                            <Button size="small" sx={{ mt: -2, alignSelf: 'center' }} onClick={() => setForgot({ login: username, busy: false, done: '' })}
+                                data-testid="login-forgot">שכחתי סיסמה</Button>
                         </Box>
                     </form>
                 ) : mfa.duo_auth_url ? (
@@ -161,6 +171,24 @@ export const LoginPage = () => {
                     </Box>
                 )}
             </Paper>
+        <Dialog open={!!forgot} onClose={() => setForgot(null)} maxWidth="xs" fullWidth>
+                <DialogTitle>שכחתי סיסמה</DialogTitle>
+                <DialogContent data-testid="forgot-dialog">
+                    {forgot?.done ? <Alert severity="success" sx={{ mt: 1 }}>{forgot.done}</Alert> : <>
+                        <Typography variant="body2" sx={{ mb: 2 }}>
+                            הקלידו את שם המשתמש או כתובת המייל שלכם. מנהל המערכת יקבל הודעה ויצור לכם סיסמה זמנית חדשה.
+                        </Typography>
+                        <TextField autoFocus fullWidth label="שם משתמש או אימייל" value={forgot?.login || ''} inputProps={{ dir: 'ltr', 'data-testid': 'forgot-login' }}
+                            onChange={e => forgot && setForgot({ ...forgot, login: e.target.value })}
+                            onKeyDown={e => { if (e.key === 'Enter') sendForgot(); }} />
+                    </>}
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setForgot(null)}>{forgot?.done ? 'סגירה' : 'ביטול'}</Button>
+                    {!forgot?.done && <Button variant="contained" onClick={sendForgot} disabled={!forgot?.login.trim() || forgot?.busy} data-testid="forgot-send">
+                        {forgot?.busy ? <CircularProgress size={20} /> : 'שליחה'}</Button>}
+                </DialogActions>
+            </Dialog>
         </Container>
     );
 };

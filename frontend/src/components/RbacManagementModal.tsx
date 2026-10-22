@@ -2,8 +2,9 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
     Dialog, DialogTitle, DialogContent, DialogActions, Button,
     Box, Typography, FormControl, InputLabel, Select, MenuItem,
-    ToggleButtonGroup, ToggleButton, TextField, IconButton, Tooltip, Alert, Chip, Paper, Divider,
+    ToggleButtonGroup, ToggleButton, TextField, IconButton, Tooltip, Alert, Chip, Paper, Divider, Collapse, InputAdornment,
 } from '@mui/material';
+import { ExpandMore as ExpandIcon, Search as SearchIcon, Clear as ClearIcon } from '@mui/icons-material';
 import DeleteIcon from '@mui/icons-material/Delete';
 import LockIcon from '@mui/icons-material/Lock';
 import { useSnackbar } from 'notistack';
@@ -32,6 +33,10 @@ export default function RbacManagementModal({ open, onClose }: RbacManagementMod
     const [editingName, setEditingName] = useState('');
     const [isCreating, setIsCreating] = useState(false);
     const [saving, setSaving] = useState(false);
+    // categories folded until clicked; a search shows only the matching permissions, their categories open (owner 2026-10-22)
+    const [expanded, setExpanded] = useState<Set<string>>(new Set());
+    const [query, setQuery] = useState('');
+    const toggleCat = (key: string) => setExpanded(s => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
 
     const { enqueueSnackbar } = useSnackbar();
     const { user } = useAuth();
@@ -222,13 +227,40 @@ export default function RbacManagementModal({ open, onClose }: RbacManagementMod
                 )}
 
                 {(selected || isCreating) && !selected?.is_superuser ? (
-                    <Box display="flex" flexDirection="column" gap={2}>
-                        {catalog.map(category => (
-                            <Paper key={category.key} variant="outlined">
-                                <Box display="flex" alignItems="center" px={2} py={1} bgcolor="action.hover">
+                    <Box display="flex" flexDirection="column" gap={1.5}>
+                        <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+                            <TextField size="small" placeholder="חיפוש הרשאה…" value={query} onChange={e => setQuery(e.target.value)} sx={{ flex: 1, minWidth: 220 }}
+                                inputProps={{ 'data-testid': 'rbac-search' }}
+                                InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment>,
+                                    endAdornment: query ? <InputAdornment position="end"><IconButton size="small" aria-label="ניקוי" onClick={() => setQuery('')}><ClearIcon fontSize="small" /></IconButton></InputAdornment> : undefined }} />
+                            {!query && <>
+                                <Button size="small" onClick={() => setExpanded(new Set(catalog.map(c => c.key)))}>לפתוח הכל</Button>
+                                <Button size="small" onClick={() => setExpanded(new Set())}>לסגור הכל</Button>
+                            </>}
+                        </Box>
+                        {(() => {
+                            const q = query.trim().toLowerCase();
+                            const hit = (p: PermissionCategory['permissions'][number], c: PermissionCategory) => !q
+                                || [p.label, p.description || '', p.key, c.label].some(t => t.toLowerCase().includes(q));
+                            const shown = catalog.map(c => ({ c, perms: c.permissions.filter(p => hit(p, c)) })).filter(x => x.perms.length);
+                            if (!shown.length) return <Typography color="text.secondary" sx={{ py: 2 }}>אין הרשאה שמתאימה ל«{query}».</Typography>;
+                            return shown.map(({ c: category, perms }) => {
+                                const isOpen = !!q || expanded.has(category.key);
+                                const counts = { read: 0, write: 0 };
+                                category.permissions.forEach(p => { const lv = permissions[p.key]; if (lv === 'read' || lv === 'write') counts[lv]++; });
+                                return (
+                            <Paper key={category.key} variant="outlined" data-testid={`rbac-cat-${category.key}`}>
+                                <Box display="flex" alignItems="center" gap={1} px={2} py={1} bgcolor="action.hover" role="button" tabIndex={0}
+                                    aria-expanded={isOpen} onClick={() => !q && toggleCat(category.key)}
+                                    onKeyDown={e => { if (!q && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleCat(category.key); } }}
+                                    sx={{ cursor: q ? 'default' : 'pointer', userSelect: 'none' }}>
+                                    <ExpandIcon sx={{ transform: isOpen ? 'rotate(180deg)' : 'none', transition: 'transform .15s', color: 'text.secondary' }} />
                                     <Typography fontWeight="bold" sx={{ flex: 1 }}>{category.label}</Typography>
-                                    {editable && (
-                                        <Box display="flex" gap={0.5}>
+                                    <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
+                                        {category.permissions.length} הרשאות{counts.write ? ` · עריכה ${counts.write}` : ''}{counts.read ? ` · צפייה ${counts.read}` : ''}
+                                    </Typography>
+                                    {editable && isOpen && (
+                                        <Box display="flex" gap={0.5} onClick={e => e.stopPropagation()}>
                                             {(['none', 'read', 'write'] as PermissionLevel[]).map(lv => (
                                                 <Button key={lv} size="small" onClick={() => setCategory(category, lv)}>
                                                     הכל: {LEVEL_LABELS[lv]}
@@ -237,8 +269,9 @@ export default function RbacManagementModal({ open, onClose }: RbacManagementMod
                                         </Box>
                                     )}
                                 </Box>
+                                <Collapse in={isOpen} unmountOnExit>
                                 <Divider />
-                                {category.permissions.map(p => (
+                                {perms.map(p => (
                                     <Box key={p.key} display="flex" alignItems="center" gap={2} px={2} py={1}
                                         sx={{ '&:not(:last-child)': { borderBottom: 1, borderColor: 'divider' } }}>
                                         <Box flex={1} minWidth={0}>
@@ -268,8 +301,11 @@ export default function RbacManagementModal({ open, onClose }: RbacManagementMod
                                         </ToggleButtonGroup>
                                     </Box>
                                 ))}
+                                </Collapse>
                             </Paper>
-                        ))}
+                                );
+                            });
+                        })()}
                     </Box>
                 ) : !selected && !isCreating ? (
                     <Typography color="text.secondary">בחרו קבוצה או צרו קבוצה חדשה.</Typography>

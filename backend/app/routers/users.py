@@ -4,13 +4,17 @@ Users. Rules (docs/RBAC_REWORK_PLAN.md §2.3–2.5):
   never itself and never passwords of existing accounts;
 - only the superuser (Creator) resets other users' passwords and assigns the Creator group;
 - everyone changes their own password (old password required) and their own profile;
-- the last active Creator cannot be removed, and nobody deletes or deactivates themselves.
+- the last active Creator cannot be removed, and nobody deletes or deactivates themselves;
+- a user may be in several groups (owner 2026-10-22): `group_ids` — the first is the main one (users.group_id), the
+  others are extra (user_group_members); every one of them must be within the actor's permissions, and the
+  permissions of all apply (dependencies.effective_permissions);
+- profile fields (phone, city, address, gender, avatar, photo) — the user's own, or by a manager of the user.
 """
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, EmailStr, field_validator
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -31,6 +35,24 @@ from app.utils.audit_logger import log_audit_event
 router = APIRouter(prefix="/users", tags=["users"])
 
 USERNAME_PATTERN = r"^[a-z0-9][a-z0-9._-]{1,63}$"
+AVATAR_PATTERN = r"^(|photo|icon:[a-z0-9_]{2,30})$"          # «icon:<key>» = components/Users/avatars.tsx
+GENDERS = ("", "male", "female", "other")
+
+
+class ProfileFields(BaseModel):
+    """The profile part every form shares (owner 2026-10-22)."""
+    phone: str | None = Field(None, max_length=40)
+    city: str | None = Field(None, max_length=120)
+    address: str | None = Field(None, max_length=255)
+    gender: str | None = None
+    avatar: str | None = Field(None, pattern=AVATAR_PATTERN)
+
+    @field_validator("gender")
+    @classmethod
+    def _gender(cls, v):
+        if v is not None and v not in GENDERS:
+            raise ValueError("מגדר: male / female / other")
+        return v
 
 
 class UserCreate(BaseModel):
@@ -38,7 +60,8 @@ class UserCreate(BaseModel):
     email: EmailStr
     password: str
     full_name: str | None = None
-    group_id: UUID
+    group_id: UUID | None = None
+    group_ids: list[UUID] | None = None   # several groups: the first is the main one (owner 2026-10-22)
     send_email: bool = True          # e-mail the login details (services/user_mail.py, template user_welcome)
     mfa_enabled: bool = False        # two-factor (Duo) on from the start: Duo enrolls the phone at the first login
 
@@ -57,11 +80,12 @@ class UserCreate(BaseModel):
         return v.strip().lower()
 
 
-class UserUpdate(BaseModel):
+class UserUpdate(ProfileFields):
     """No password field: passwords change only via /change-password (own) or /{id}/reset-password (Creator)."""
     full_name: str | None = None
     email: EmailStr | None = None
     group_id: UUID | None = None
+    group_ids: list[UUID] | None = None
     is_active: bool | None = None
     force_password_change: bool | None = None
 
@@ -71,7 +95,7 @@ class UserUpdate(BaseModel):
         return v.strip().lower() if v else v
 
 
-class ProfileUpdate(BaseModel):
+class ProfileUpdate(ProfileFields):
     full_name: str | None = None
     email: EmailStr | None = None
 
@@ -81,6 +105,15 @@ class ProfileUpdate(BaseModel):
         return v.strip().lower() if v else v
 
 
+class GroupRef(BaseModel):
+    id: UUID
+    name: str
+    is_superuser: bool = False
+
+    class Config:
+        from_attributes = True
+
+
 class UserOut(BaseModel):
     id: UUID
     username: str
@@ -88,9 +121,16 @@ class UserOut(BaseModel):
     full_name: str | None = None
     group_id: UUID | None = None
     group: UserGroupResponse | None = None
+    extra_groups: list[GroupRef] = []
     is_active: bool
     force_password_change: bool
     mfa_enabled: bool = False
+    phone: str | None = None
+    city: str | None = None
+    address: str | None = None
+    gender: str | None = None
+    avatar: str | None = None
+    photo: str | None = None
 
     class Config:
         from_attributes = True
@@ -150,27 +190,49 @@ def _group_within_actor(actor: User, group: UserGroup) -> bool:
 
 
 def _ensure_can_manage(actor: User, target: User):
+    from app.services.user_groups import groups_of
     if is_superuser(actor):
         return
     if target.id == actor.id:
         _forbid("לא ניתן לערוך את המשתמש שלך דרך ניהול משתמשים")
-    if not target.group or not _group_within_actor(actor, target.group):
+    if not target.group or not all(_group_within_actor(actor, g) for g in groups_of(target)):
         _forbid("אין הרשאה לנהל משתמש עם הרשאות גבוהות משלך")
 
 
 async def _active_superusers(db: AsyncSession) -> int:
-    res = await db.execute(
-        select(func.count(User.id)).join(UserGroup, User.group_id == UserGroup.id)
-        .where(UserGroup.is_superuser.is_(True), User.is_active.is_(True))
-    )
+    from app.services.user_groups import in_superuser_group
+    res = await db.execute(select(func.count(User.id)).where(in_superuser_group(), User.is_active.is_(True)))
     return res.scalar() or 0
 
 
+async def _resolve_groups(db: AsyncSession, actor: User, group_id: UUID | None, group_ids: list[UUID] | None) -> list[UserGroup]:
+    """The groups asked for: `group_ids` (first = main) or the single `group_id`; each one within the actor."""
+    ids = list(dict.fromkeys(group_ids or ([group_id] if group_id else [])))
+    if not ids:
+        raise HTTPException(status_code=422, detail="חובה לבחור קבוצה")
+    if len(ids) > 20:
+        raise HTTPException(status_code=422, detail="עד 20 קבוצות למשתמש")
+    groups = [await _load_group(db, gid) for gid in ids]
+    for g in groups:
+        if not _group_within_actor(actor, g):
+            _forbid("אין הרשאה לשייך לקבוצה עם הרשאות גבוהות משלך")
+    return groups
+
+
+def _profile(user: User, data: dict) -> None:
+    for k in ("phone", "city", "address", "gender", "avatar"):
+        if k in data:
+            v = (data[k] or "").strip() if isinstance(data[k], str) else data[k]
+            setattr(user, k, v or None)       # an icon chosen: the photo stays stored (back to it with avatar=photo)
+
+
 def _snapshot(user: User) -> dict:
+    from app.services.user_groups import groups_of
     return {
         "username": user.username, "email": user.email, "full_name": user.full_name,
-        "group": user.group.name if user.group else None, "is_active": user.is_active,
+        "group": user.group.name if user.group else None, "groups": [g.name for g in groups_of(user)], "is_active": user.is_active,
         "force_password_change": user.force_password_change,
+        "phone": user.phone, "city": user.city, "address": user.address, "gender": user.gender, "avatar": user.avatar,
     }
 
 
@@ -233,10 +295,40 @@ async def update_profile(
         current_user.email = data["email"]
     if "full_name" in data:
         current_user.full_name = data["full_name"]
+    _profile(current_user, data)
     await db.commit()
     user = await _reload(db, current_user.id)
     await _audit(request, current_user, "PROFILE_UPDATE", user, {"before": before, "after": _snapshot(user)})
     return user
+
+
+async def _set_photo(db: AsyncSession, user: User, file: UploadFile) -> None:
+    from app.services.user_photo import PhotoError, to_data_uri
+    try:
+        user.photo = to_data_uri(await file.read(8 * 1024 * 1024 + 1))
+    except PhotoError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    user.avatar = "photo"
+
+
+@router.post("/me/photo", response_model=UserOut)
+async def upload_my_photo(request: Request, file: UploadFile = File(...), current_user: User = Depends(get_current_user),
+                          db: AsyncSession = Depends(get_db)):
+    """The own profile photo (an image; stored as a small JPEG)."""
+    await _set_photo(db, current_user, file)
+    await db.commit()
+    await _audit(request, current_user, "PROFILE_PHOTO", current_user)
+    return await _reload(db, current_user.id)
+
+
+@router.delete("/me/photo", response_model=UserOut)
+async def delete_my_photo(request: Request, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    current_user.photo = None
+    if current_user.avatar == "photo":
+        current_user.avatar = None
+    await db.commit()
+    await _audit(request, current_user, "PROFILE_PHOTO_DELETE", current_user)
+    return await _reload(db, current_user.id)
 
 
 # ---------------------------------------------------------------------------
@@ -263,9 +355,8 @@ async def create_user(
     current_user: User = Depends(check_permission("users", "write")),
     db: AsyncSession = Depends(get_db),
 ):
-    group = await _load_group(db, user.group_id)
-    if not _group_within_actor(current_user, group):
-        _forbid("אין הרשאה לשייך לקבוצה עם הרשאות גבוהות משלך")
+    groups = await _resolve_groups(db, current_user, user.group_id, user.group_ids)
+    group = groups[0]
 
     res = await db.execute(select(User).where(
         (func.lower(User.username) == user.username) | (func.lower(User.email) == user.email)
@@ -289,6 +380,7 @@ async def create_user(
         mfa_enabled=user.mfa_enabled,
         mfa_enabled_at=datetime.utcnow() if user.mfa_enabled else None,
     )
+    db_user.extra_groups = groups[1:]
     db.add(db_user)
     await db.commit()
     created = await _reload(db, db_user.id)
@@ -317,13 +409,17 @@ async def update_user(
     was_superuser = is_superuser(user)
     revoke = False
 
-    if data.get("group_id") and data["group_id"] != user.group_id:
-        new_group = await _load_group(db, data["group_id"])
-        if not _group_within_actor(current_user, new_group):
-            _forbid("אין הרשאה לשייך לקבוצה עם הרשאות גבוהות משלך")
-        if was_superuser and not new_group.is_superuser and user.is_active and await _active_superusers(db) <= 1:
+    if data.get("group_ids") is not None or (data.get("group_id") and data["group_id"] != user.group_id):
+        from app.services.user_groups import groups_of
+        keep = data.get("group_ids") if data.get("group_ids") is not None else [data["group_id"]] + [g.id for g in user.extra_groups]
+        groups = await _resolve_groups(db, current_user, None, keep)
+        for g in groups_of(user):                 # a group taken away must be within the actor too
+            if g.id not in {x.id for x in groups} and not _group_within_actor(current_user, g):
+                _forbid("אין הרשאה להסיר קבוצה עם הרשאות גבוהות משלך")
+        if was_superuser and not any(g.is_superuser for g in groups) and user.is_active and await _active_superusers(db) <= 1:
             _forbid("לא ניתן להסיר את ה-Creator הפעיל האחרון")
-        user.group_id = new_group.id
+        user.group_id = groups[0].id
+        user.extra_groups = groups[1:]            # permissions are read per request — no new token needed
     elif "group_id" in data and data["group_id"] is None:
         raise HTTPException(status_code=422, detail="חובה לבחור קבוצה")
 
@@ -344,6 +440,7 @@ async def update_user(
         user.email = data["email"]
     if "full_name" in data:
         user.full_name = data["full_name"]
+    _profile(user, data)
     if data.get("force_password_change") is not None:
         user.force_password_change = data["force_password_change"]
     if revoke:
@@ -353,6 +450,30 @@ async def update_user(
     updated = await _reload(db, user.id)
     await _audit(request, current_user, "USER_UPDATE", updated, {"before": before, "after": _snapshot(updated)})
     return updated
+
+
+@router.post("/{user_id}/photo", response_model=UserOut)
+async def upload_user_photo(user_id: UUID, request: Request, file: UploadFile = File(...),
+                            current_user: User = Depends(check_permission("users", "write")), db: AsyncSession = Depends(get_db)):
+    user = await _load_user(db, user_id)
+    _ensure_can_manage(current_user, user)
+    await _set_photo(db, user, file)
+    await db.commit()
+    await _audit(request, current_user, "USER_PHOTO", user)
+    return await _reload(db, user.id)
+
+
+@router.delete("/{user_id}/photo", response_model=UserOut)
+async def delete_user_photo(user_id: UUID, request: Request, current_user: User = Depends(check_permission("users", "write")),
+                            db: AsyncSession = Depends(get_db)):
+    user = await _load_user(db, user_id)
+    _ensure_can_manage(current_user, user)
+    user.photo = None
+    if user.avatar == "photo":
+        user.avatar = None
+    await db.commit()
+    await _audit(request, current_user, "USER_PHOTO_DELETE", user)
+    return await _reload(db, user.id)
 
 
 @router.post("/{user_id}/reset-password")

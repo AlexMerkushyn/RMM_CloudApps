@@ -168,11 +168,8 @@ async def recipients(db: AsyncSession, cfg: dict) -> list[str]:
     to = split_recipients(cfg["recipients"])
     if to:
         return to
-    from app.models.user import User
-    from app.models.user_group import UserGroup
-    rows = (await db.execute(select(User.email).join(UserGroup, UserGroup.id == User.group_id)
-                             .where(UserGroup.is_superuser.is_(True), User.is_active.is_(True), User.email.isnot(None)))).scalars().all()
-    return sorted({e.strip().lower() for e in rows if e and "@" in e})
+    from app.services.user_groups import creator_emails
+    return await creator_emails(db)
 
 
 async def send(db: AsyncSession, version: str, to: Optional[list[str]] = None, record: bool = True) -> dict:

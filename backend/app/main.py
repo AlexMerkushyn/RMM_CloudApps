@@ -169,8 +169,9 @@ app.include_router(acronis_data.router, prefix="/api")
 app.include_router(network_topology.router, prefix="/api/topology", tags=["topology"])
 app.include_router(infrastructure_diagram.router, prefix="/api/infra-diagrams", tags=["infrastructure-diagrams"])
 
-from app.routers import backup, rbac, audit, system, remote_access, release_mail
+from app.routers import backup, rbac, audit, system, remote_access, release_mail, password_help
 app.include_router(release_mail.router, prefix="/api")
+app.include_router(password_help.router, prefix="/api")
 app.include_router(backup.router, prefix="/api")
 app.include_router(rbac.router, prefix="/api")
 app.include_router(audit.router, prefix="/api")

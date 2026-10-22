@@ -1,9 +1,18 @@
-from sqlalchemy import Column, String, Boolean, ForeignKey, DateTime, Integer
+from sqlalchemy import Column, String, Boolean, ForeignKey, DateTime, Integer, Table, Text
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID
 import uuid
 from app.models.base import Base
 from datetime import datetime
+
+# The extra security groups of a user besides the main one (owner 2026-10-22): the permissions of all of them apply
+# (app/dependencies.effective_permissions — the highest level of each key; Creator if any group is the superuser group)
+user_group_members = Table(
+    "user_group_members", Base.metadata,
+    Column("user_id", UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("group_id", UUID(as_uuid=True), ForeignKey("user_groups.id", ondelete="CASCADE"), primary_key=True, index=True),
+)
+
 
 class User(Base):
     __tablename__ = "users"
@@ -25,3 +34,13 @@ class User(Base):
     mfa_enabled = Column(Boolean, nullable=False, default=False, server_default="false")
     mfa_enabled_at = Column(DateTime, nullable=True)
     group = relationship("UserGroup", back_populates="users")
+    # loaded with every user (selectin): the permission checks read them, and async sessions cannot lazy-load
+    extra_groups = relationship("UserGroup", secondary=user_group_members, lazy="selectin", order_by="UserGroup.name")
+    # profile (owner 2026-10-22): avatar = "" | "icon:<key>" (components/Users/avatars.tsx) | "photo" (photo = a small
+    # JPEG data URI, services/user_photo.py)
+    phone = Column(String(40), nullable=True)
+    city = Column(String(120), nullable=True)
+    address = Column(String(255), nullable=True)
+    gender = Column(String(10), nullable=True)        # male | female | other
+    avatar = Column(String(40), nullable=True)
+    photo = Column(Text, nullable=True)

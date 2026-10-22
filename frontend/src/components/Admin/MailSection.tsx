@@ -18,6 +18,7 @@ import { apiErrorText } from '../../utils/passwords';
 import { MailTemplatesDialog } from '../Users/MailTemplatesDialog';
 import { SmtpServerForm } from './SmtpServerForm';
 import { ReleaseMailSection } from './ReleaseMailSection';
+import { RecipientsPicker } from '../Users/RecipientsPicker';
 import { emptyServer, serverFrom, serverValid } from './smtpForm';
 
 const SOURCE: Record<string, { label: string; color: 'primary' | 'secondary' | 'default'; link?: string; linkLabel?: string }> = {
@@ -40,6 +41,29 @@ const Section: React.FC<{ title: string; subtitle?: React.ReactNode; actions?: R
             {children}
         </Paper>
     );
+
+/** «שכחתי סיסמה» on the login page (owner 2026-10-22, services/password_help.py): who gets the request. */
+const PasswordHelpSection: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [data, setData] = useState<{ recipients: string[]; effective: string[] } | null>(null);
+    const [value, setValue] = useState<string[]>([]);
+    useEffect(() => { api.getPasswordHelp().then(d => { setData(d); setValue(d.recipients); }).catch(() => undefined); }, []);
+    if (!data) return null;
+    const dirty = value.join(',') !== data.recipients.join(',');
+    return (
+        <Section testId="mail-password-help" title="«שכחתי סיסמה» במסך הכניסה"
+            subtitle="משתמש שלוחץ «שכחתי סיסמה» לא מקבל דבר בעצמו — הנמענים כאן מקבלים מייל עם שמו וקישור ל«משתמשים», ושם מאפסים לו סיסמה. ריק = כל משתמשי Creator הפעילים."
+            actions={canWrite ? <Button variant="contained" size="small" disabled={!dirty} data-testid="password-help-save" onClick={async () => {
+                try { const d = await api.setPasswordHelp(value); setData(d); setValue(d.recipients); enqueueSnackbar('נשמר', { variant: 'success' }); }
+                catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+            }}>שמירה</Button> : undefined}>
+            <RecipientsPicker value={value} onChange={setValue} disabled={!canWrite} label="מי מקבל את הבקשות" testid="password-help-recipients" />
+            <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
+                כרגע נשלח אל: <span dir="ltr">{data.effective.join(', ') || '— (אין נמענים)'}</span>. בקשה לכל משתמש — לכל היותר פעם ברבע שעה; התשובה במסך הכניסה זהה תמיד (לא מגלה אם המשתמש קיים).
+            </Typography>
+        </Section>
+    );
+};
 
 const TestDialog: React.FC<{ open: boolean; onClose: () => void; defaultTo: string; onSend: (to: string) => Promise<void> }> = ({ open, onClose, defaultTo, onSend }) => {
     const [to, setTo] = useState(defaultTo);
@@ -262,6 +286,8 @@ export const MailSection: React.FC = () => {
             </Section>
 
             <ReleaseMailSection />
+
+            <PasswordHelpSection canWrite={canWrite} />
 
             {user?.is_superuser && (
                 <Box sx={{ mb: 2.5 }} data-testid="mail-templates">

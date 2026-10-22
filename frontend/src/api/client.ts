@@ -125,7 +125,15 @@ export interface User {
     /** Two-factor login through Duo (only Creator can turn it off) */
     mfa_enabled?: boolean;
     permissions?: Record<string, PermissionLevel>;
+    /** the groups besides the main one — the permissions of all apply (2026-10-22) */
+    extra_groups?: { id: string; name: string; is_superuser?: boolean }[];
+    phone?: string | null; city?: string | null; address?: string | null; gender?: string | null;
+    /** '' | 'photo' | 'icon:<key>' (components/Users/avatars.tsx) */
+    avatar?: string | null;
+    /** a small JPEG data URI */
+    photo?: string | null;
 }
+export interface ProfileIn { full_name?: string; email?: string; phone?: string; city?: string; address?: string; gender?: string; avatar?: string }
 
 export interface ModuleSettings {
     open_ticket: boolean;
@@ -187,6 +195,8 @@ export interface UserCreate {
     password: string;
     full_name?: string;
     group_id: string;
+    /** several groups: the first is the main one (2026-10-22) */
+    group_ids?: string[];
     /** e-mail the login details to the user (default true) */
     send_email?: boolean;
     /** two-factor (Duo) on from the start — Duo enrolls the phone at the first login */
@@ -215,10 +225,11 @@ export interface MailTemplate {
 }
 
 /** No password here: own password via changePassword, others' via resetPassword (Creator only) */
-export interface UserUpdate {
+export interface UserUpdate extends ProfileIn {
     full_name?: string;
     email?: string;
     group_id?: string;
+    group_ids?: string[];
     is_active?: boolean;
     force_password_change?: boolean;
 }
@@ -1042,7 +1053,15 @@ export const api = {
     /** Returns a fresh token: every other session of the user ends */
     changePassword: (data: { old_password: string; new_password: string }) =>
         client.post<{ access_token: string; token_type: string }>('/users/change-password', data).then(r => r.data),
-    updateProfile: (data: { full_name?: string; email?: string }) => client.put<User>('/users/me', data).then(r => r.data),
+    updateProfile: (data: ProfileIn) => client.put<User>('/users/me', data).then(r => r.data),
+    uploadMyPhoto: (file: File) => { const f = new FormData(); f.append('file', file); return client.post<User>('/users/me/photo', f).then(r => r.data); },
+    deleteMyPhoto: () => client.delete<User>('/users/me/photo').then(r => r.data),
+    uploadUserPhoto: (id: string, file: File) => { const f = new FormData(); f.append('file', file); return client.post<User>(`/users/${id}/photo`, f).then(r => r.data); },
+    deleteUserPhoto: (id: string) => client.delete<User>(`/users/${id}/photo`).then(r => r.data),
+    /** «שכחתי סיסמה» (public): the same answer for anything */
+    forgotPassword: (login: string) => client.post<{ ok: boolean; message: string }>('/auth/forgot-password', { login }).then(r => r.data),
+    getPasswordHelp: () => client.get<{ recipients: string[]; effective: string[] }>('/system/password-help').then(r => r.data),
+    setPasswordHelp: (recipients: string[]) => client.put<{ recipients: string[]; effective: string[] }>('/system/password-help', { recipients }).then(r => r.data),
     resetPassword: (id: string, newPassword: string, sendEmail = true) =>
         client.post<{ ok: boolean } & MailResult>(`/users/${id}/reset-password`, { new_password: newPassword, send_email: sendEmail }).then(r => r.data),
     // E-mails to users (Creator only)

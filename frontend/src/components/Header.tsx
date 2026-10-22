@@ -9,8 +9,9 @@ import { useAuth } from '../contexts/AuthContext';
 import { useSettings } from '../contexts/SettingsContext';
 import { checkPermission, checkAnyPermission, MANAGEMENT_KEYS } from './PermissionGuard';
 import { ChangePasswordDialog } from './ChangePasswordDialog';
+import { ProfileDialog } from './Users/ProfileDialog';
+import { UserAvatar } from './Users/avatars';
 import { NotificationsBell } from './NotificationsBell';
-import AccountCircleIcon from '@mui/icons-material/AccountCircle';
 
 import logo from '../assets/logo.png';
 
@@ -18,6 +19,7 @@ export const Header = () => {
     const location = useLocation();
     const { user, logout, logoutEverywhere } = useAuth();
     const [passwordOpen, setPasswordOpen] = React.useState(false);
+    const [profileOpen, setProfileOpen] = React.useState(false);
     const [mfaOpen, setMfaOpen] = React.useState(false);
     const { isModuleEnabled } = useSettings();
     const hasPortfolioRead = checkPermission(user, 'portfolio', 'read');
@@ -163,7 +165,7 @@ export const Header = () => {
                         {isPhone ? (
                             <IconButton aria-label="account of current user" aria-controls="menu-appbar" aria-haspopup="true"
                                 onClick={handleMenu} sx={{ color: '#FFFFFF' }}>
-                                <AccountCircleIcon />
+                                <UserAvatar user={user} size={30} />
                             </IconButton>
                         ) : (
                             <Button
@@ -173,7 +175,7 @@ export const Header = () => {
                                 aria-haspopup="true"
                                 onClick={handleMenu}
                                 color="inherit"
-                                startIcon={<AccountCircleIcon />}
+                                startIcon={<UserAvatar user={user} size={28} sx={{ border: '2px solid rgba(255,255,255,.7)' }} />}
                                 sx={{ color: '#FFFFFF', '&:hover': { background: 'rgba(255,255,255,0.1)' } }}
                             >
                                 {user.username}
@@ -205,6 +207,7 @@ export const Header = () => {
                             {user?.is_superuser && (
                                 <MenuItem onClick={handleClose} component={Link} to="/feedback">דיווחים והצעות</MenuItem>
                             )}
+                            <MenuItem onClick={() => { handleClose(); setProfileOpen(true); }} data-testid="menu-profile">הפרופיל שלי</MenuItem>
                             <MenuItem onClick={() => { handleClose(); setPasswordOpen(true); }}>שינוי סיסמה</MenuItem>
                             <MenuItem onClick={() => { handleClose(); setMfaOpen(true); }}>
                                 אימות דו-שלבי{user?.mfa_enabled ? ' ✓' : ''}
@@ -213,6 +216,7 @@ export const Header = () => {
                             <MenuItem onClick={handleLogout}>יציאה</MenuItem>
                         </Menu>
                         <ChangePasswordDialog open={passwordOpen} onClose={() => setPasswordOpen(false)} />
+                        <ProfileDialog open={profileOpen} onClose={() => setProfileOpen(false)} />
                         <MfaDialog open={mfaOpen} onClose={() => setMfaOpen(false)} />
                     </Box>
                 ) : (

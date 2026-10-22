@@ -26,6 +26,7 @@ SECURITY = ("starttls", "ssl", "none")
 USAGE = [
     {"key": "user_mail", "label": "פרטי כניסה למשתמש חדש ואיפוס סיסמה", "source": "system"},
     {"key": "mfa_code", "label": "קוד כניסה במייל (כש-Duo לא זמין)", "source": "system"},
+    {"key": "password_help", "label": "«שכחתי סיסמה» במסך הכניסה — הודעה לנמענים (או לקבוצת Creator)", "source": "system"},
     {"key": "tickets", "label": "התראות על קריאות שירות חדשות", "source": "system_or_company"},
     {"key": "feedback", "label": "דיווחים והצעות (הפנדה)", "source": "system"},
     {"key": "tls", "label": "התראה על תעודת SSL של הפורטל שעומדת לפוג", "source": "system"},

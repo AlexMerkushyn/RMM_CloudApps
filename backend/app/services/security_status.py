@@ -36,11 +36,11 @@ async def _ssl(db: AsyncSession, s) -> dict:
 
 async def _login(db: AsyncSession, s) -> dict:
     from app.models.user import User
-    from app.models.user_group import UserGroup
     active = (await db.execute(select(func.count()).select_from(User).where(User.is_active.isnot(False)))).scalar() or 0
     with_mfa = (await db.execute(select(func.count()).select_from(User).where(User.is_active.isnot(False), User.mfa_enabled.is_(True)))).scalar() or 0
-    creators_without = (await db.execute(select(func.count()).select_from(User).join(UserGroup, UserGroup.id == User.group_id)
-                                         .where(User.is_active.isnot(False), UserGroup.is_superuser.is_(True), User.mfa_enabled.isnot(True)))).scalar() or 0
+    from app.services.user_groups import in_superuser_group
+    creators_without = (await db.execute(select(func.count()).select_from(User)
+                                         .where(User.is_active.isnot(False), in_superuser_group(), User.mfa_enabled.isnot(True)))).scalar() or 0
     metrics = [{"label": "משתמשים עם 2FA", "value": with_mfa}, {"label": "משתמשים פעילים", "value": active}]
     if not (s.duo_client_id and s.duo_client_secret_enc and s.duo_api_host):
         return _out("setup", "אימות דו-שלבי לא הוגדר — כניסה בסיסמה בלבד", metrics, configured=False, next_step="האשף מסביר איך לחבר Duo")

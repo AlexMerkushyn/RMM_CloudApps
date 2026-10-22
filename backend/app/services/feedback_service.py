@@ -19,7 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.feedback import FeedbackAttachment, FeedbackReport
 from app.models.system_settings import SystemSettings
 from app.models.user import User
-from app.models.user_group import UserGroup
 from app.services.domain_email_service import MailAttachment, SmtpNotConfigured, resolve_any_smtp, send_html
 
 log = logging.getLogger(__name__)
@@ -95,10 +94,8 @@ async def recipients(db: AsyncSession) -> list[str]:
     emails = [e.strip() for e in (stored or "").replace(";", ",").split(",") if e.strip()]
     if emails:
         return emails
-    rows = (await db.execute(
-        select(User.email).join(UserGroup, User.group_id == UserGroup.id)
-        .where(UserGroup.is_superuser.is_(True), User.is_active.is_(True), User.email.isnot(None)))).all()
-    return sorted({r[0] for r in rows if r[0]})
+    from app.services.user_groups import creator_emails
+    return await creator_emails(db)
 
 
 def _row(label: str, value) -> str:

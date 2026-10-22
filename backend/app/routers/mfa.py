@@ -244,7 +244,8 @@ async def set_user_mfa(user_id: UUID, body: MfaToggle, request: Request, db: Asy
         _fail("User not found", 404)
     if not is_superuser(actor) and target.id != actor.id:
         from app.routers.users import _group_within_actor
-        if not target.group or not _group_within_actor(actor, target.group):
+        from app.services.user_groups import groups_of
+        if not target.group or not all(_group_within_actor(actor, g) for g in groups_of(target)):
             _fail("אין הרשאה לשנות אימות דו-שלבי של משתמש עם הרשאות גבוהות משלך", 403)
     if body.enabled and not target.mfa_enabled and not (await mfa.load_duo(db)).active:
         _fail("Duo לא מוגדר במערכת — אי אפשר להפעיל אימות דו-שלבי")
