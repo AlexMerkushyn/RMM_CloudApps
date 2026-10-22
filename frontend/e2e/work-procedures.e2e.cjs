@@ -6,7 +6,7 @@
  *     E2E_BASE=http://127.0.0.1 E2E_API=http://127.0.0.1:8000 node e2e/work-procedures.e2e.cjs
  * Optional: E2E_CHROME, E2E_SHOTS. E-mails go only through the system SMTP when it is set up (the request is to the test user).
  *
- * Checks: three columns left to right (critical red / important yellow / other green); «הוספת נוהל» with the editor;
+ * Checks: three columns right to left (critical red / important yellow / other green); «הוספת נוהל» with the editor;
  * the card opens on the dark gallery layer; «read, understand and approve» with the quiz (a wrong answer, then the right
  * one); dragging a procedure to another column; the KB import of a folder keeps its folders (A → B, C).
  */
@@ -47,7 +47,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('wp-tab').waitFor({ timeout: 20000 });
         const xs = {};
         for (const l of ['critical', 'important', 'other']) xs[l] = (await page.getByTestId(`wp-col-${l}`).boundingBox()).x;
-        check('three columns, left to right: critical, important, other', xs.critical < xs.important && xs.important < xs.other, JSON.stringify(xs));
+        check('three columns, right to left: critical, important, other', xs.critical > xs.important && xs.important > xs.other, JSON.stringify(xs));
         const tabs = (await page.locator('[role="tab"]').allInnerTexts()).map(t => t.trim());
         check('the tab is between «בית» and «עובדים»', tabs.indexOf('נהלי עבודה') === tabs.indexOf('בית') + 1, tabs.join(','));
         check('the banner says a procedure waits for me', await page.getByTestId('wp-pending').isVisible());

@@ -1,6 +1,6 @@
 /**
  * «נהלי עבודה» of a company (owner 2026-10-21; backend routers/work_procedures.py, docs/WORK_PROCEDURES.md): three columns,
- * left to right — critical (red), important (yellow), other (green); a procedure shows as its title and opens on a dark
+ * right to left (RTL) — critical (red), important (yellow), other (green); a procedure shows as its title and opens on a dark
  * full-screen layer like a photo gallery (← → go through all of them, Esc closes). «הוספת נוהל» opens the article editor
  * with «בקשת אישור: לקרוא, להבין ולאשר» and the optional quiz — the components of «מאגר מידע פנימי».
  * Writers drag a procedure inside a column or to another one. ?open=<id> (the e-mail / the bell) opens one.
@@ -336,7 +336,7 @@ export const WorkProcedures: React.FC<{ companyId: string; canEdit: boolean }> =
             {pending.length > 0 && <Alert severity="warning" sx={{ mb: 2 }} data-testid="wp-pending">
                 {pending.length} נהלים ממתינים לאישור שלך: {pending.map(p => p.title).join(' · ')}</Alert>}
             <DndContext sensors={sensors} collisionDetection={closestCorners} onDragEnd={dragEnd}>
-                <Box dir="ltr" sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: 'repeat(3, 1fr)' } }}>
+                <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: 'repeat(3, 1fr)' } }}>
                     {LEVELS.map(l => <Column key={l.key} level={l.key} items={by[l.key]} canEdit={canEdit} onOpen={p => go(p.id)} onAdd={() => setEditing({ id: null, level: l.key })} />)}
                 </Box>
             </DndContext>
