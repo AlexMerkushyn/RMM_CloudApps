@@ -9,6 +9,28 @@ const BASE = process.env.E2E_BASE || 'http://127.0.0.1';
 const TOKEN = process.env.E2E_TOKEN;
 const SHOTS = process.env.E2E_SHOTS;
 if (!TOKEN) { console.error('E2E_TOKEN is required'); process.exit(2); }
+const { execFileSync } = require('child_process');
+const path = require('path');
+const BACKEND = path.resolve(__dirname, '../../backend');
+// the test FortiGate only: «silent for two days» (to see «לא מדווח» → why) and, at the end, its refused-push rows
+const PY = `
+import asyncio, sys
+from datetime import datetime, timedelta, timezone
+from sqlalchemy import delete, update
+from app.db.session import AsyncSessionLocal
+from app.models.firewall import FwDevice, FwPushReject
+async def main(cmd, serial):
+    assert serial.startswith('FGTE2E')
+    async with AsyncSessionLocal() as db:
+        if cmd == 'silent':
+            old = datetime.now(timezone.utc) - timedelta(days=2)
+            await db.execute(update(FwDevice).where(FwDevice.serial == serial).values(last_status_at=old, last_config_at=old, last_event_at=None))
+        else:
+            await db.execute(delete(FwPushReject).where(FwPushReject.serial == serial))
+        await db.commit()
+asyncio.run(main(sys.argv[1], sys.argv[2]))
+`;
+const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c', PY, cmd, SERIAL], { cwd: BACKEND, env: { ...process.env, PYTHONPATH: BACKEND }, stdio: 'pipe' });
 const results = [];
 const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra ? ` — ${extra}` : ''}`); };
 const H = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' };
@@ -92,8 +114,33 @@ const CONFIG = n => `FGT # get system status\nSerial-Number: ${SERIAL}\n\nFGT # 
         const again = await push('status', STATUS);
         check('the first FortiGate still reports with its token', again.serial === SERIAL, JSON.stringify(again));
         await page.reload();
-        await page.getByTestId('fw-links').waitFor({ timeout: 15000 });
-        check('the connections list', await page.getByTestId('fw-links').getByText('DC e2e').count() === 1);
+        await page.getByTestId('fw-pending-card').first().waitFor({ timeout: 15000 });
+        check('a connection without a report yet is a card of its own', await page.getByTestId('fw-pending-card').getByText('DC e2e').count() === 1);
+        // «טוקן» on the FortiGate's card: which connection, the hint; a new one only after the warning is confirmed
+        await page.getByTestId('fw-device-card').first().getByTestId('fw-token-btn').click();
+        const td = page.getByTestId('fw-token-dialog');
+        check('the token window: the main connection and the hint', await td.getByText('החיבור הראשי של החברה').count() === 1
+            && (await td.getByTestId('fw-token-hint').innerText()).startsWith(tok.slice(0, 8)));
+        await page.getByTestId('fw-token-new').click();
+        await page.getByTestId('fw-replace-warning').waitFor();
+        const disabled = await page.getByTestId('fw-create-token').isDisabled();
+        await page.getByTestId('fw-replace-ok').check();
+        check('a new token warns that the old one stops — and waits for «הבנתי»', disabled && await page.getByTestId('fw-create-token').isEnabled()
+            && await page.getByTestId('fw-replace-warning').getByText(/E2E-FW/).count() >= 1);
+        await page.getByTestId('fw-create-token').click();
+        await page.getByTestId('fw-cli').waitFor({ timeout: 15000 });
+        await page.keyboard.press('Escape');
+        const old = await fetch(`${BASE}/api/integrations/fortigate/push?kind=status`, { method: 'POST', body: `cloudapps-token: ${tok}\n${STATUS}` });
+        check('the old token is refused («invalid token», nothing more)', old.status === 401 && (await old.json()).detail === 'invalid token');
+        // silent for two days → «לא מדווח» → why: the old token, refused
+        helper('silent');
+        await page.reload();
+        await page.getByTestId('fw-why').click();
+        await page.getByTestId('fw-reason').first().waitFor({ timeout: 15000 });
+        const why = await page.getByTestId('fw-diagnosis').innerText();
+        check('«לא מדווח» says why: a replaced token, refused, with its start', why.includes('ה-FortiGate שולח עם טוקן ישן או לא נכון') && why.includes(tok.slice(0, 8)), why.slice(0, 200));
+        await shot('why');
+        await page.keyboard.press('Escape');
         // the settings: the SFTP receiver (off) and the guide
         await page.goto(`${BASE}/admin/modules/firewall`);
         await page.getByText('הגדרות, גיבוי והסבר').first().click().catch(() => undefined);
@@ -124,6 +171,7 @@ const CONFIG = n => `FGT # get system status\nSerial-Number: ${SERIAL}\n\nFGT # 
         check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));
         await browser.close();
         await call('DELETE', `/companies/${company.id}`);
+        try { helper('clean'); } catch (e) { check('cleanup of the refused pushes', false, String(e).slice(0, 200)); }
         const failed = results.filter(x => !x).length;
         console.log(`\n${results.length - failed}/${results.length} passed`);
         process.exit(failed ? 1 : 0);

@@ -75,7 +75,7 @@ import type {
 import type { AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 import type { DiagFull, DiagSummary } from '../types/diagnostics';
-import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwOverview, FwPush, FwSettings } from '../types/firewall';
+import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type { WrEvent, WrSession, WrSessionDetail, WrSettings, WrSettingsIn, WrStatusOut, WrTechnician, WrUser } from '../types/waRelay';
 
@@ -279,6 +279,7 @@ export interface RemoteAccessOut { settings: RemoteAccessSettings; groups: { id:
 export interface RaCfState {
     account_id?: string; zone_id?: string; host?: string; mode?: string; tunnel_id?: string; app_id?: string; idps?: string[];
     emails?: string[]; domains?: string[]; bypass_ids?: Record<string, string>; dns_replaced?: { type: string; content: string }[];
+    editor_bypass_id?: string;
 }
 export interface ReleaseMailOut {
     settings: { enabled: boolean; recipients: string }; last_version: string | null; last_at: string | null; current: string; has_notes: boolean;
@@ -1316,6 +1317,7 @@ export const api = {
     raWizApply: (data: { account_id: string; zone_id: string; host: string; idps: string[]; emails: string[]; domains: string[]; replace_dns: boolean }) =>
         client.post<{ ok: boolean; steps: RaStep[]; settings: RemoteAccessSettings; command: string | null }>('/remote-access/wizard/apply', data, { timeout: 120000 }).then(r => r.data),
     raWizConnector: () => client.get<{ command: string; tunnel: { status: string; connections: number; colos: string[] }; local: { ok: boolean; message: string; details: string[] }; connected: boolean }>('/remote-access/wizard/connector').then(r => r.data),
+    raWizEditorPath: () => client.post<{ ok: boolean; settings: RemoteAccessSettings }>('/remote-access/wizard/editor-path', {}, { timeout: 60000 }).then(r => r.data),
     raWizProbe: () => client.post<{ checks: RaCheckItem[] }>('/remote-access/wizard/probe', {}, { timeout: 90000 }).then(r => r.data),
     raWizMigrate: () => client.get<RaMigrate>('/remote-access/wizard/migrate').then(r => r.data),
     raWizPortalUrl: () => client.post<{ portal_url: string; previous: string | null }>('/remote-access/wizard/portal-url').then(r => r.data),
@@ -1512,6 +1514,7 @@ export const api = {
     fwDeleteLink: (lid: number) => client.delete(`/firewall/links/${lid}`).then(r => r.data),
     fwRevoke: (cid: string) => client.delete(`/firewall/company/${cid}/token`).then(r => r.data),
     fwDevice: (id: number) => client.get<FwDevice>(`/firewall/devices/${id}`).then(r => r.data),
+    fwDiagnosis: (id: number) => client.get<FwDiagnosis>(`/firewall/devices/${id}/diagnosis`).then(r => r.data),
     fwDeleteDevice: (id: number) => client.delete(`/firewall/devices/${id}`).then(r => r.data),
     fwConfigs: (id: number) => client.get<FwConfigRow[]>(`/firewall/devices/${id}/configs`).then(r => r.data),
     fwDownload: async (cfgId: number, name: string) => {

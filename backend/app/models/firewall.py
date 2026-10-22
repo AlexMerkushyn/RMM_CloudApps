@@ -8,6 +8,7 @@ fw_devices    one FortiGate (by serial number): model, firmware, HA, licences, V
 fw_configs    configuration backups: a row only when the configuration changed (SHA-256), gzip + Fernet encrypted
 fw_events     events the FortiGate sent (reboot, HA failover, licence, configuration change…)
 fw_pushes     every push (kind, size, result, a short preview) — what really arrived (the setup check)
+fw_push_rejects  pushes the portal refused (a wrong / replaced token, another company's FortiGate) — why «לא מדווח»
 """
 import uuid
 
@@ -147,6 +148,26 @@ class FwPush(Base):
     result = Column(Text, nullable=True)
     preview = Column(Text, nullable=True)               # status / event: the beginning of the text; config: never (secrets)
     received_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False, index=True)
+
+
+class FwPushReject(Base):
+    """A push the portal refused (owner 2026-10-22: two FortiGates were silent for a day after their token changed) — one row
+    per reason and FortiGate (its serial, else the sender's IP), counted. Never the body or the token: only its first
+    8 characters, like token_hint, to compare with the current one. At most push.MAX_REJECTS rows, kept 30 days."""
+    __tablename__ = "fw_push_rejects"
+
+    id = Column(Integer, primary_key=True)
+    key = Column(String(160), nullable=False, unique=True)
+    reason = Column(String(20), nullable=False)                 # bad_token / other_company
+    serial = Column(String(64), nullable=True, index=True)
+    hostname = Column(String(255), nullable=True)
+    ip = Column(String(64), nullable=True)
+    token_hint = Column(String(16), nullable=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True)   # the token's company
+    kind = Column(String(20), nullable=True)
+    count = Column(Integer, nullable=False, default=1)
+    first_at = Column(DateTime(timezone=True), nullable=False)
+    last_at = Column(DateTime(timezone=True), nullable=False, index=True)
 
 
 class FwAdvisory(Base):

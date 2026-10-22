@@ -370,11 +370,16 @@ def test_setup_wizard_end_to_end(ctx, monkeypatch):
         assert [d["type"] for d in fake.dns] == ["CNAME"] and fake.dns[0]["proxied"]
         main = next(a for a in fake.apps if a["domain"] == "portal.example.com")
         assert main["allowed_idps"] == ["idp-duo"] and main["auto_redirect_to_identity"] is True
-        assert sorted(a["domain"] for a in fake.apps if a is not main) == sorted(f"portal.example.com{p.rstrip('/')}" for p in cfs.MACHINE_PATHS)
-        assert {p["decision"] for p in fake.policies} == {"allow", "bypass"}
+        # the system paths and the diagram editor's static files (a sandboxed iframe never sends the Access cookie) — no login
+        assert sorted(a["domain"] for a in fake.apps if a is not main) == sorted(
+            [f"portal.example.com{p.rstrip('/')}" for p in cfs.MACHINE_PATHS] + ["portal.example.com/drawio"])
+        assert st["cf"]["editor_bypass_id"] and {p["decision"] for p in fake.policies} == {"allow", "bypass"}
         # again: nothing duplicated
         assert client.post("/api/remote-access/wizard/apply", headers=c, json={**body, "replace_dns": True}).json()["ok"]
-        assert len(fake.apps) == 5 and len(fake.tunnels) == 1 and len(fake.policies) == 2 and len(fake.dns) == 1
+        assert len(fake.apps) == 6 and len(fake.tunnels) == 1 and len(fake.policies) == 2 and len(fake.dns) == 1
+        # a setup made before the editor path: only that path, nothing else touched
+        assert client.post("/api/remote-access/wizard/editor-path", headers=c).status_code == 200
+        assert len(fake.apps) == 6 and len(fake.policies) == 2
         con = client.get("/api/remote-access/wizard/connector", headers=c).json()
         assert con["tunnel"]["connections"] == 1 and "TUNNEL-TOKEN" in con["command"]
         # the tunnel ingress: the system paths pass without Access; the rest needs it
@@ -425,10 +430,19 @@ def test_setup_wizard_probe_and_meta():
             return httpx.Response(302, headers={"location": f"https://{TEAM}/cdn-cgi/access/login"})
         if req.url.path.startswith("/api/wa-relay"):
             return httpx.Response(403, headers={"content-type": "text/html"}, text="<html>bots</html>")
+        if req.url.path.startswith("/drawio/"):
+            return httpx.Response(200, headers={"content-type": "text/html"}, text="<html>draw.io</html>")
         return httpx.Response(401, json={"detail": "invalid token"})
     res = asyncio.run(cfs.probe("portal.example.com", TEAM, "cloudflare_only", httpx.AsyncClient(transport=httpx.MockTransport(site))))
-    assert [x["ok"] for x in res] == [True, True, False, True, False]
-    assert "Bypass" in res[4]["message"] and "Bot" in res[2]["message"]
+    assert [x["ok"] for x in res] == [True, True, True, False, True, False]
+    assert "Bypass" in res[5]["message"] and "Bot" in res[3]["message"]
+
+    def editor_behind_access(req):          # the white diagram editor (production 2026-10-22): the probe names it, in both modes
+        if req.url.path == "/" or req.url.path.startswith("/drawio/"):
+            return httpx.Response(302, headers={"location": f"https://{TEAM}/cdn-cgi/access/login/portal.example.com"})
+        return httpx.Response(404)
+    res = asyncio.run(cfs.probe("portal.example.com", TEAM, "hybrid", httpx.AsyncClient(transport=httpx.MockTransport(editor_behind_access))))
+    assert [x["ok"] for x in res] == [True, False] and "עורך הדיאגרמות" in res[1]["message"]
 
     posts = []
 

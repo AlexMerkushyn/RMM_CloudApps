@@ -5,6 +5,7 @@ the portal never connects to a firewall and keeps no password of it.
 POST /integrations/fortigate/push?kind=status|config|event|test   PUBLIC: the company token (first line of the body)
 GET  /firewall/overview                         every FortiGate, with its company                    firewall.view
 GET  /firewall/companies                        every company: token set, last push, devices         firewall.view
+GET  /firewall/devices/{id}/diagnosis           why «לא מדווח» (refused pushes, replaced token…)    firewall.view | portfolio.firewall
 GET  /firewall/company/{id}                     one company: state, devices, events                  firewall.view | portfolio.firewall
 GET  /firewall/company/{id}/cli                 the FortiOS block (token placeholder)               firewall.view | portfolio.firewall
 POST /firewall/company/{id}/token               a new token + the block with it (shown once)        firewall.settings | portfolio.firewall write
@@ -20,6 +21,7 @@ GET  /firewall/configs/diff?a=&b=               what changed between two backups
 GET  /firewall/pushes?company=                  what arrived (the setup check)                       firewall.view | portfolio.firewall
 """
 import difflib
+import logging
 import re
 import random
 import secrets
@@ -40,6 +42,8 @@ from app.models.firewall import FwConfig, FwDevice, FwEvent, FwLink, FwPush, FwS
 from app.models.user import User
 from app.services.firewall import cli, push as fw
 from app.utils.audit_logger import log_audit_event
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(tags=["firewall"])
 view = check_permission("firewall.view", "read")
@@ -86,6 +90,8 @@ async def fortigate_push(request: Request, kind: str = "status", trigger: Option
     try:
         src, link = await fw.source_for(db, token)
     except fw.PushError as e:
+        if token != "wizard-check":         # the remote-access wizard's probe (cloudflare_setup.probe) is not a FortiGate
+            await _reject(db, client_ip(request), "bad_token", body, kind, token)
         return JSONResponse({"detail": str(e)}, status_code=e.status)
     from app.core.permissions import module_enabled
     from app.dependencies import get_module_settings
@@ -104,14 +110,41 @@ async def fortigate_push(request: Request, kind: str = "status", trigger: Option
         pass
     ip = client_ip(request)
     src.portal_host = (request.headers.get("host") or "")[:255] or None     # which portal address the block uses (remote-access wizard)
+    cid = src.company_id
     try:
         res = await fw.handle(db, src, kind, body, ip, trigger=trigger, event=event, link=link)
     except fw.PushError as e:
+        if e.status == 409:                 # a FortiGate of another company with this company's token
+            await db.rollback()
+            await _reject(db, ip, "other_company", body, kind, token, cid)
         return JSONResponse({"detail": str(e)}, status_code=e.status)
     if kind == "config" and res.get("changed"):
         await log_audit_event(user_id=None, user_name="FortiGate push", action="FW_CONFIG_BACKUP", module="firewall",
                               target_id=str(src.company_id), ip_address=ip, details={"serial": res.get("serial"), "trigger": trigger})
     return res
+
+
+async def _reject(db: AsyncSession, ip: str, reason: str, body: str, kind: str, token: Optional[str], company_id=None) -> None:
+    """Remember a refused push for «לא מדווח» (fw_push_rejects, owner 2026-10-22) — the FortiGate's answer stays the same.
+    At most 10 a minute per IP and only while the module is on; any problem here is only logged."""
+    from app.core.permissions import module_enabled
+    from app.dependencies import get_module_settings
+    try:
+        if not module_enabled(await get_module_settings(db), "firewall"):
+            return
+        import redis
+        from app.core.config import settings
+        r = redis.from_url(settings.REDIS_URL, socket_timeout=2)
+        k = f"fw:reject:{ip}:{datetime.now(timezone.utc).strftime('%H%M')}"
+        n = r.incr(k)
+        r.expire(k, 70)
+        if n > 10:
+            return
+        await fw.record_reject(db, reason, body, ip, kind if kind in fw.KINDS else "other", token, company_id)
+        await db.commit()
+    except Exception as e:                  # Redis down / DB — never more than a log line
+        log.warning("fw push reject not recorded: %s", type(e).__name__)
+        await db.rollback()
 
 
 # ---------- screens ----------
@@ -399,6 +432,17 @@ async def _dev(db: AsyncSession, did: int) -> FwDevice:
     if not d:
         raise HTTPException(status_code=404, detail="הפיירוול לא נמצא")
     return d
+
+
+@router.get("/firewall/devices/{did}/diagnosis")
+async def device_diagnosis(did: int, request: Request, db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
+    """Why «לא מדווח» (owner 2026-10-22): refused pushes, a replaced / revoked token, pushes that did not take, the address."""
+    from app.core.permissions import module_enabled
+    from app.dependencies import get_module_settings
+    from app.services.firewall import diagnose
+    d = await _dev(db, did)
+    return await diagnose.explain(db, d, _online(d), ONLINE_HOURS, module_enabled(await get_module_settings(db), "firewall"),
+                                  await _base_url(db, request, required=False))
 
 
 @router.get("/firewall/devices/{did}")

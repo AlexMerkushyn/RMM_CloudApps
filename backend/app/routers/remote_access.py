@@ -411,6 +411,28 @@ async def wizard_probe(db: AsyncSession = Depends(get_db), _u: User = Depends(re
     return {"checks": await cfs.probe(host, cfg["team_domain"], cfg["mode"])}
 
 
+@router.post("/wizard/editor-path")
+async def wizard_editor_path(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
+    """Only the bypass of the diagram editor's files (cloudflare_setup.EDITOR_PATH) — for a setup made before 2026-10-22,
+    without running the whole wizard again. Needs what the wizard saved (account, host) and the stored token."""
+    row = await _row(db)
+    cfg = ra.normalize(row.remote_access)
+    st = dict(cfg["cf"] or {})
+    if not (st.get("account_id") and st.get("host")):
+        raise HTTPException(status_code=409, detail="Cloudflare לא הוגדר דרך האשף — מוסיפים ידנית ב-Zero Trust ← Access ← Applications "
+                                                    f"אפליקציה Self-hosted לנתיב {cfg['tunnel_url'].removeprefix('https://') or '<הכתובת>'}{cfs.EDITOR_PATH} "
+                                                    "עם מדיניות Bypass ל-Everyone")
+    try:
+        app = await cfs.editor_path(cfs.CF(_token(cfg)), st["account_id"], st["host"])
+    except cfs.CFError as e:
+        raise _cf_fail(e)
+    cfg["cf"] = {**st, "editor_bypass_id": app["id"]}
+    await _save(db, row, ra.normalize(cfg), user)
+    await log_audit_event(user_id=user.id, user_name=user.username, action="REMOTE_ACCESS_EDITOR_PATH", module="system", ip_address=client_ip(request),
+                          details={"host": st["host"], "path": cfs.EDITOR_PATH})
+    return {"ok": True, "settings": ra.public(ra.normalize(row.remote_access))}
+
+
 @router.get("/wizard/migrate")
 async def wizard_migrate(db: AsyncSession = Depends(get_db), _u: User = Depends(require_superuser)):
     """What still uses the old address: the portal address (e-mails, FortiGate blocks, AD scripts, Duo, M365), every

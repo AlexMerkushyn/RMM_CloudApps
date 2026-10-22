@@ -24,6 +24,11 @@ POLICY_BYPASS = "CloudApps portal — systems (bypass)"
 MACHINE_PATHS = ["/api/whatsapp/webhook/", "/api/wa-relay/webhook/", "/api/integrations/fortigate/push", "/api/integrations/ad/sync"]
 MACHINE_LABEL = {"/api/whatsapp/webhook/": "WhatsApp → Priority (Meta)", "/api/wa-relay/webhook/": "בוט טכנאים (Meta)",
                  "/api/integrations/fortigate/push": "FortiGate של הלקוחות", "/api/integrations/ad/sync": "סקריפטי Active Directory"}
+# open to everyone in both modes (2026-10-22): the self-hosted draw.io — static files only, no portal data (a diagram reaches
+# the editor by postMessage). The editor runs in a sandboxed iframe with an opaque origin, so its own requests never carry
+# the Access cookie (SameSite=Lax): behind Access every file was a redirect to the login → a white diagram editor.
+EDITOR_PATH = "/drawio"
+EDITOR_LABEL = "עורך הדיאגרמות (draw.io — קבצים סטטיים)"
 # what the token needs (the wizard shows this list; `permissions` checks the reading side of each)
 PERMISSIONS = [
     ("account", "Cloudflare Tunnel", "Edit"),
@@ -258,6 +263,13 @@ async def apply(cf: CF, cfg: dict, opts: dict) -> dict:
     except CFError as e:
         step("access", "Access — מי נכנס", False, str(e))
         return out
+    try:
+        state["editor_bypass_id"] = (await editor_path(cf, acc, host))["id"]
+        state["bypass_policy_id"] = state.get("bypass_policy_id") or await _policy(cf, acc, POLICY_BYPASS, "bypass", [{"everyone": {}}])
+        step("editor", EDITOR_LABEL, True, f"{host}{EDITOR_PATH} — בלי כניסה")
+    except CFError as e:
+        step("editor", EDITOR_LABEL, False, str(e))
+        return out
     bypass_ids = {}
     if opts["mode"] == "cloudflare_only":
         try:
@@ -287,6 +299,13 @@ async def apply(cf: CF, cfg: dict, opts: dict) -> dict:
     return out
 
 
+async def editor_path(cf: CF, acc: str, host: str) -> dict:
+    """The Access application «<host>/drawio» with the bypass policy (created / updated) — see EDITOR_PATH."""
+    bp = await _policy(cf, acc, POLICY_BYPASS, "bypass", [{"everyone": {}}])
+    return await _app(cf, acc, f"{host}{EDITOR_PATH}", f"CloudApps diagram editor {EDITOR_PATH}", bp,
+                      {"name": POLICY_BYPASS, "decision": "bypass", "include": [{"everyone": {}}]}, {})
+
+
 async def tunnel_status(cf: CF, acc: str, tunnel_id: str) -> dict:
     t = await cf.call("GET", f"/accounts/{acc}/cfd_tunnel/{tunnel_id}")
     conns = t.get("connections") or []
@@ -301,6 +320,8 @@ async def remove(cf: CF, state: dict) -> list[dict]:
     """Deletes what the wizard made (the saved ids only); restores nothing else."""
     acc, out = state.get("account_id"), []
     jobs = [("bypass " + p, f"/accounts/{acc}/access/apps/{i}") for p, i in (state.get("bypass_ids") or {}).items()]
+    if state.get("editor_bypass_id"):
+        jobs.append(("bypass " + EDITOR_PATH, f"/accounts/{acc}/access/apps/{state['editor_bypass_id']}"))
     if state.get("app_id"):
         jobs.append(("Access", f"/accounts/{acc}/access/apps/{state['app_id']}"))
     for pid, label in ((state.get("policy_id"), "policy"), (state.get("bypass_policy_id"), "bypass policy")):
@@ -346,6 +367,17 @@ async def probe(host: str, team_domain: str, mode: str, client: Optional[httpx.A
                 out.append({"label": "הפורטל מוגן בכניסת Cloudflare", "ok": False, "message": f"{r.status_code} בלי הפניה לכניסה — Access לא חל על הכתובת"})
         except httpx.HTTPError as e:
             out.append({"label": "הפורטל מוגן בכניסת Cloudflare", "ok": False, "message": f"אין תשובה מ-{host}: {type(e).__name__} (DNS עוד לא התעדכן?)"})
+        try:                # the diagram editor's files must come without the login (EDITOR_PATH)
+            r = await c.get(f"https://{host}{EDITOR_PATH}/index.html")
+            if r.status_code == 200 and "text/html" in r.headers.get("content-type", ""):
+                out.append({"label": EDITOR_LABEL, "ok": True, "message": "נטען בלי כניסה — העורך יעבוד גם דרך Cloudflare"})
+            elif r.status_code in (301, 302, 303):
+                out.append({"label": EDITOR_LABEL, "ok": False,
+                            "message": "Cloudflare מפנה לכניסה — עורך הדיאגרמות ייפתח לבן. «תיקון עורך הדיאגרמות» ב«גישה מרחוק»"})
+            else:
+                out.append({"label": EDITOR_LABEL, "ok": False, "message": f"תשובה לא צפויה {r.status_code}"})
+        except httpx.HTTPError as e:
+            out.append({"label": EDITOR_LABEL, "ok": False, "message": type(e).__name__})
         if mode != "cloudflare_only":
             return out
         tests = [("/api/whatsapp/webhook/", "GET", "/api/whatsapp/webhook/wizard-check"),

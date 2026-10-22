@@ -9,16 +9,18 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import get_cipher_suite
-from app.models.firewall import FwConfig, FwDevice, FwEvent, FwLink, FwPush, FwSource
+from app.models.firewall import FwConfig, FwDevice, FwEvent, FwLink, FwPush, FwPushReject, FwSource
 from app.services.firewall import parse
 
 KINDS = ("status", "config", "event", "test")
 PREVIEW = 4000
 KEEP_CONFIGS = 400        # changed versions kept per device (old ones beyond that are removed)
+MAX_REJECTS = 2000        # fw_push_rejects rows at most (the push URL is public — a flood of wrong tokens cannot grow it)
+REJECTS_DAYS = 30
 
 
 class PushError(Exception):
@@ -72,6 +74,41 @@ async def _device(db: AsyncSession, src: FwSource, st: dict, now: datetime, ip: 
     return d
 
 
+def identify(text: str) -> dict:
+    """«get system status» of the output (serial, hostname, model…), or of an event log line: devid="FGT…" devname="…"."""
+    st = parse.status(text)
+    if not st.get("serial"):
+        m = re.search(r'\bdevid="?([A-Z0-9]{8,})"?', text)
+        if m:
+            st["serial"] = m.group(1)
+            n = re.search(r'\bdevname="?([^"\s]+)"?', text)
+            if n:
+                st["hostname"] = n.group(1)
+    return st
+
+
+async def record_reject(db: AsyncSession, reason: str, text: str, ip: str, kind: str, token: Optional[str],
+                        company_id=None) -> None:
+    """A refused push (fw_push_rejects): which FortiGate (serial from the first 64 KB, else the IP), when, how many times,
+    the first 8 characters of the token it sent. The caller commits; the FortiGate still gets only «invalid token»."""
+    st = identify(text[:65536]) if kind in ("status", "test", "event") else {}
+    serial = (st.get("serial") or "").strip()[:64] or None
+    now = datetime.now(timezone.utc)
+    key = f"{reason}:{serial or 'ip:' + (ip or '?')}"[:160]
+    hint = re.sub(r"[^A-Za-z0-9_-]", "", (token or "")[:8]) or None
+    row = (await db.execute(select(FwPushReject).where(FwPushReject.key == key))).scalars().first()
+    if row is None:
+        if (await db.execute(select(func.count()).select_from(FwPushReject))).scalar() >= MAX_REJECTS:
+            return
+        row = FwPushReject(key=key, reason=reason, serial=serial, first_at=now, count=0)
+        db.add(row)
+    row.count = (row.count or 0) + 1
+    row.last_at, row.ip, row.kind, row.token_hint = now, (ip or "")[:64] or None, kind[:20], hint
+    row.hostname = (st.get("hostname") or row.hostname or "")[:255] or None
+    if company_id is not None:
+        row.company_id = company_id
+
+
 async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str, trigger: Optional[str] = None,
                  event: Optional[str] = None, link: Optional[FwLink] = None) -> dict:
     now = datetime.now(timezone.utc)
@@ -82,14 +119,7 @@ async def handle(db: AsyncSession, src: FwSource, kind: str, text: str, ip: str,
     log = FwPush(company_id=src.company_id, kind=kind, size=len(text.encode("utf-8", "replace")), ip=ip, received_at=now)
     db.add(log)
     src.last_push_at, src.last_ip = now, ip
-    st = parse.status(text)
-    if not st.get("serial"):        # an event log line: devid="FGT…" devname="…"
-        m = re.search(r'\bdevid="?([A-Z0-9]{8,})"?', text)
-        if m:
-            st["serial"] = m.group(1)
-            n = re.search(r'\bdevname="?([^"\s]+)"?', text)
-            if n:
-                st["hostname"] = n.group(1)
+    st = identify(text)
     dev = await _device(db, src, st, now, ip)
     await db.flush()
     log.device_id = dev.id if dev else None

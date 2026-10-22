@@ -1,5 +1,5 @@
-import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
-import { Box } from '@mui/material';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
+import { Alert, Box } from '@mui/material';
 import type { DiagramLibrary } from '../../types/diagram';
 
 /**
@@ -59,6 +59,14 @@ export const DrawioEditor = forwardRef<DrawioEditorHandle, DrawioEditorProps>(({
     xml, title, library, readOnly = false, onChange, onSaveRequest, onExport, onStatus,
 }, ref) => {
     const frameRef = useRef<HTMLIFrameElement>(null);
+    // No word from draw.io in 20 s = its files did not load (2026-10-22: behind Cloudflare Access without the /drawio bypass
+    // every file was a redirect to the login) — say so instead of a white pane
+    const [stuck, setStuck] = useState(false);
+    const answered = useRef(false);
+    useEffect(() => {
+        const t = window.setTimeout(() => { if (!answered.current) setStuck(true); }, 20000);
+        return () => window.clearTimeout(t);
+    }, []);
     // Latest props for the message handler without re-registering it
     const props = useRef({ xml, title, library, readOnly, onChange, onSaveRequest, onExport, onStatus });
     useLayoutEffect(() => {
@@ -84,6 +92,7 @@ export const DrawioEditor = forwardRef<DrawioEditorHandle, DrawioEditorProps>(({
                 return;
             }
             const p = props.current;
+            if (!answered.current) { answered.current = true; setStuck(false); }
             switch (msg.event) {
                 case 'configure': {
                     const lib = p.library;
@@ -139,7 +148,11 @@ export const DrawioEditor = forwardRef<DrawioEditorHandle, DrawioEditorProps>(({
     });
 
     return (
-        <Box sx={{ flex: 1, minHeight: 0, display: 'flex', bgcolor: '#f5f5f5' }}>
+        <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', bgcolor: '#f5f5f5' }}>
+            {stuck && <Alert severity="error" data-testid="drawio-stuck" sx={{ borderRadius: 0 }}>
+                עורך הדיאגרמות לא נטען. אם נכנסתם דרך Cloudflare (גישה מרחוק) — חסר ב-Cloudflare הנתיב <bdi dir="ltr">/drawio</bdi> בלי כניסה:
+                מנהל המערכת מתקן ב«ניהול» ← «אבטחה וגישה» ← «גישה מרחוק» («תיקון עורך הדיאגרמות»). עד אז אפשר לערוך מהכתובת הישירה של הפורטל.
+            </Alert>}
             <iframe
                 ref={frameRef}
                 title={title}

@@ -55,6 +55,15 @@ export interface FwLink {
     id: number; label: string | null; enabled: boolean; token_set: boolean; token_hint: string | null; token_created_at: string | null; token_created_by: string | null;
     options: { hour?: number; syntax?: string; events?: boolean; vdoms?: string[] | null }; sftp_last_at: string | null; device_id: number | null; last_push_at: string | null; last_ip: string | null;
 }
+/** Why a FortiGate «לא מדווח» (GET /firewall/devices/{id}/diagnosis, services/firewall/diagnose.py) */
+export interface FwDiagnosis {
+    online: boolean; online_hours: number; last_status_at: string | null; last_config_at: string | null; last_event_at: string | null; last_ip: string | null;
+    portal: string | null; sent_to: string | null;
+    connection: { kind: 'main' | 'link'; id: number | null; label: string | null; token_set: boolean; token_hint: string | null; token_created_at: string | null;
+        token_created_by: string | null; last_push_at: string | null; last_ip: string | null };
+    rejects: { reason: 'bad_token' | 'other_company'; count: number; first_at: string; last_at: string; ip: string | null; token_hint: string | null; kind: string | null }[];
+    reasons: { level: 'error' | 'warning' | 'info' | 'success'; title: string; text: string }[];
+}
 export interface FwCli { cli: string; test: string; removal: string; base_url: string; token?: string; sftp?: boolean; link_id?: number }
 export interface FwConfigRow { id: number; sha256: string; size: number; header: string | null; received_at: string | null; last_seen_at: string | null; trigger: string | null }
 export interface FwPush { id: number; company_id: string | null; device_id: number | null; kind: string; size: number; ip: string | null; ok: boolean; result: string | null; preview: string | null; received_at: string | null }

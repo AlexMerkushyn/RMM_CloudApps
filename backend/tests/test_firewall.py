@@ -10,7 +10,7 @@ from app.core import security
 from app.core.permissions import normalize_permissions
 from app.db.session import AsyncSessionLocal
 from app.models.company import Company
-from app.models.firewall import FwConfig, FwDevice, FwEvent
+from app.models.firewall import FwConfig, FwDevice, FwEvent, FwPushReject
 from app.models.user import User
 from app.models.user_group import UserGroup
 from app.services.firewall import cli, parse
@@ -164,6 +164,7 @@ def ctx(app_client):
     async def cleanup():
         async with AsyncSessionLocal() as db:
             await db.execute(delete(FwDevice).where(FwDevice.serial.like("FGTTEST%")))
+            await db.execute(delete(FwPushReject).where((FwPushReject.serial.like("FGTTEST%")) | (FwPushReject.ip == "testclient")))
             await db.execute(delete(Company).where(Company.name.like(PREFIX + "%")))
             await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
             await db.execute(delete(UserGroup).where(UserGroup.name.like(PREFIX + "%")))
@@ -837,3 +838,52 @@ def test_several_fortigates_and_vdom_push(ctx):
     assert client.delete(f"/api/firewall/links/{link_id}", headers=h["tab"]).status_code == 200
     assert _push(client, r.json()["token"], "status", VDNETWORK).status_code == 401
     assert len(client.get(f"/api/firewall/company/{c2}", headers=h["viewer"]).json()["devices"]) == n_devices
+
+
+def test_not_reporting_says_why(ctx):
+    """«לא מדווח» → why (owner 2026-10-22): a push with a replaced token is refused as before («invalid token», nothing
+    else for the sender) but remembered — serial, count, the first 8 characters only — and the diagnosis names it;
+    a FortiGate of another company with this token is named too. Never the body or the whole token."""
+    import redis
+    from app.core.config import settings
+    r = redis.from_url(settings.REDIS_URL)
+    for k in r.scan_iter("fw:reject:testclient:*"):
+        r.delete(k)
+    client, h, c1, c2 = ctx
+    serial, body = "FGTTEST0000501", STATUS.replace("FGTTEST0000001", "FGTTEST0000501").replace("FGT-Office", "FGT-Diag")
+    link = client.post(f"/api/firewall/company/{c1}/links", headers=h["tab"], json={"syntax": "7.2", "label": "diag"}).json()
+    assert _push(client, link["token"], "status", body).status_code == 200
+    dev = next(d for d in client.get(f"/api/firewall/company/{c1}", headers=h["viewer"]).json()["devices"] if d["serial"] == serial)
+    url = f"/api/firewall/devices/{dev['id']}/diagnosis"
+    assert client.get(url, headers=h["none"]).status_code == 403
+    dg = client.get(url, headers=h["tab"]).json()
+    assert dg["online"] and dg["reasons"][0]["level"] == "success" and dg["connection"]["kind"] == "link"
+
+    new = client.post(f"/api/firewall/links/{link['link_id']}/token", headers=h["tab"], json={"syntax": "7.2"}).json()["token"]
+    dg = client.get(url, headers=h["viewer"]).json()
+    assert not any(x["level"] == "error" for x in dg["reasons"])                 # nothing refused yet — and the device reported
+    for _ in range(3):
+        res = _push(client, link["token"], "status", body)
+        assert res.status_code == 401 and res.json() == {"detail": "invalid token"}       # the sender learns nothing new
+
+    async def rows():
+        async with AsyncSessionLocal() as db:
+            return (await db.execute(select(FwPushReject).where(FwPushReject.serial == serial))).scalars().all()
+    got = client.portal.call(rows)
+    assert len(got) == 1 and got[0].count == 3 and got[0].reason == "bad_token" and got[0].token_hint == link["token"][:8]
+    assert got[0].hostname == "FGT-Diag" and link["token"] not in repr(vars(got[0]))
+    dg = client.get(url, headers=h["viewer"]).json()
+    bad = next(x for x in dg["reasons"] if x["title"].startswith("ה-FortiGate שולח עם טוקן ישן"))
+    assert bad["level"] == "error" and "3 דיווחים נדחו" in bad["text"] and link["token"][:8] in bad["text"] and new[:8] in bad["text"]
+    assert dg["rejects"][0]["count"] == 3
+
+    # the same FortiGate with another company's token: refused (409) and named
+    other = client.post(f"/api/firewall/company/{c2}/token", headers=h["tab"], json={"syntax": "7.2"}).json()["token"]
+    assert _push(client, other, "status", body).status_code == 409
+    dg = client.get(url, headers=h["viewer"]).json()
+    assert any(x["title"] == "ה-FortiGate שולח עם טוקן של חברה אחרת" and PREFIX + " שתיים" in x["text"] for x in dg["reasons"])
+
+    # the right token again: reporting, and the old refusals no longer count
+    assert _push(client, new, "status", body).status_code == 200
+    dg = client.get(url, headers=h["viewer"]).json()
+    assert dg["online"] and dg["reasons"][0]["level"] == "success" and not dg["rejects"]

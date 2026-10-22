@@ -59,7 +59,7 @@ const STEPS: [string, React.ReactNode][] = [
     ['מנהרה', <>Networks ← Tunnels ← Create a tunnel (Cloudflared). מעתיקים את ה-token ומריצים על השרת: <code dir="ltr">sudo bash scripts/install_cloudflared.sh &lt;token&gt;</code></>],
     ['כתובת ציבורית', <>באותה מנהרה ← Public Hostname: למשל <code dir="ltr">portal2.example.com</code> → Service <code dir="ltr">HTTP</code> <code dir="ltr">127.0.0.1:&lt;פורט הכניסה&gt;</code> (למטה).</>],
     ['אפליקציית Access', <>Access ← Applications ← Self-hosted על הכתובת הזו, Policy: Allow + Login method = Duo (ורשימת משתמשים/קבוצה). מעתיקים את <b>Application Audience (AUD) Tag</b>.</>],
-    ['נתיבים בלי Access (לא חובה)', <>Webhook-ים שמגיעים ממערכות חיצוניות: אפליקציית Access נפרדת לנתיב עם Policy <b>Bypass</b>. כרגע לא בשימוש.</>],
+    ['נתיבים בלי Access', <><b>חובה: <bdi dir="ltr">/drawio</bdi></b> — אפליקציית Access נפרדת לנתיב <bdi dir="ltr">&lt;הכתובת&gt;/drawio</bdi> עם Policy <b>Bypass</b> ל-Everyone; בלעדיה עורך הדיאגרמות נפתח לבן דרך המנהרה (הוא רץ בחלון מבודד בלי עוגיית Access; שם רק קבצים סטטיים של draw.io). Webhook-ים של מערכות חיצוניות — באותה דרך, לפי הצורך.</>],
     ['כאן', <>ממלאים Team domain, AUD וכתובות, מפעילים ושומרים. אחר כך «בדיקת הכניסה שלי» מתוך portal2.</>],
 ];
 
@@ -107,6 +107,17 @@ export const RemoteAccessSection: React.FC = () => {
                     label={<b>{form.enabled ? 'פעיל' : 'כבוי'}</b>} />}>
                 {!data.nginx_managed && <Alert severity="warning" sx={{ mb: 2 }}>nginx של הפורטל עוד לא מנוהל — יש להחיל קודם את הגדרות האתר ב«תעודת SSL».</Alert>}
                 {!data.settings.enabled && <Alert severity="info" sx={{ mb: 2 }}>הפונקציה כבויה: nginx לא פותח כניסה למנהרה, וכותרות Cloudflare נמחקות מכל בקשה.</Alert>}
+                {data.settings.enabled && !!data.settings.cf?.app_id && !data.settings.cf?.editor_bypass_id && <Alert severity="warning" sx={{ mb: 2 }} data-testid="ra-editor-path"
+                    action={data.settings.has_cf_token ? <Button color="inherit" size="small" disabled={busy} onClick={async () => {
+                        setBusy(true);
+                        try { await api.raWizEditorPath(); apply(await api.raGetSettings()); enqueueSnackbar('נוסף ב-Cloudflare — עורך הדיאגרמות ייטען גם דרך המנהרה', { variant: 'success' }); }
+                        catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error', autoHideDuration: 15000 }); } finally { setBusy(false); }
+                    }}>תיקון עורך הדיאגרמות</Button> : undefined}>
+                    <b>עורך הדיאגרמות לא ייטען דרך Cloudflare</b> (מסך לבן ב«דיאגרמה»): העורך רץ בחלון מבודד, והקבצים שלו נטענים בלי עוגיית הכניסה של Cloudflare Access.
+                    {data.settings.has_cf_token
+                        ? ' «תיקון עורך הדיאגרמות» מוסיף ב-Cloudflare רק את הנתיב /drawio עם Bypass — קבצים סטטיים של draw.io, בלי נתוני הפורטל.'
+                        : <> ידנית: Zero Trust ← Access ← Applications ← Self-hosted לנתיב <bdi dir="ltr">{data.settings.tunnel_url.replace(/^https:\/\//, '')}/drawio</bdi> עם Policy <b>Bypass</b> ל-Everyone (רק קבצים סטטיים של draw.io, בלי נתוני הפורטל).</>}
+                </Alert>}
                 <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', alignItems: 'flex-start' }}>
                     <CheckButton label="מצב cloudflared" run={api.raTestCloudflared} />
                     <CheckButton label="מפתחות Cloudflare (JWKS)" run={() => api.raTestJwks(form.team_domain)} />

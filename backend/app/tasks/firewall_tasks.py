@@ -52,6 +52,9 @@ async def _tick() -> dict:
                 st.catalog_at = datetime.now(timezone.utc)
                 await db.commit()
         out["alerts"] = await alerts.run(db)
+        from app.services.firewall import diagnose
+        out["rejects_removed"] = await diagnose.cleanup(db)
+        await db.commit()
     return out
 
 
