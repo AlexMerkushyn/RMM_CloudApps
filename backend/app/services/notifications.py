@@ -24,7 +24,7 @@ MODULE_TITLES = {
     "priority": "חיבור ל-Priority", "smtp": "דואר יוצא (SMTP)", "mail2priority": "Mail2Priority", "whatsapp": "WhatsApp", "wa_relay": "בוט טכנאים",
     "firewall": "פיירוולים (FortiGate)", "priority_sync": "סנכרון עובדים ↔ Priority", "m365": "Microsoft 365", "acronis": "Acronis",
     "ad": "Active Directory מקומי", "domain_tracking": "מעקב דומיינים", "open_ticket": "פתיחת קריאה", "internal_kms": "מאגר מידע פנימי",
-    "portfolio": "תיק לקוח",
+    "portfolio": "תיק לקוח", "cdata": "C-Data — רישיונות Microsoft",
 }
 OFFLINE_HOURS = 26          # = routers/firewall.ONLINE_HOURS: a daily report a little late is not «offline»
 
@@ -107,6 +107,19 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"wp:{cid}:{n}", "kind": "procedures", "severity": "error" if late else "warn",
                         "title": "נהלי עבודה לקריאה ואישור", "text": f"{cname} · {n} נהלים ממתינים לאישור שלך" + (" — באיחור" if late else ""),
                         "link": f"/portfolio/{cid}/procedures", "at": None})
+    if module_enabled(ms, "cdata") and user_can(user, "cdata.view", "read"):
+        from app.services.cdata import alerts as cd_alerts
+        items = await cd_alerts.compute(db)
+        groups: dict = {}
+        for a in items:
+            groups.setdefault(a["kind"], []).append(a)
+        TITLES = {"renewal": "מנויי C-Data מתחדשים בקרוב", "refund": "מנויים בחלון הביטול עם החזר", "provisioning": "אספקה שלא הושלמה ב-C-Data",
+                  "credit": "מסגרות אשראי כמעט מנוצלות", "protection": "הגנת מחיר מסתיימת"}
+        for kind, rows in groups.items():
+            out.append({"key": f"cdata:{kind}:{':'.join(sorted(r['key'] for r in rows))[:200]}", "kind": "cdata",
+                        "severity": "error" if any(r["severity"] == "error" for r in rows) else "warn",
+                        "title": f"{TITLES.get(kind, kind)} ({len(rows)})", "text": " · ".join(r["title"].split(": ", 1)[-1] for r in rows[:3]),
+                        "link": "/cdata", "at": None})
     if module_enabled(ms, "domain_tracking") and user_can(user, "domains", "read"):
         from app.services import home_domains
         item = await home_domains.notice(db)

@@ -19,7 +19,7 @@ from app.core.permissions import module_enabled
 log = logging.getLogger(__name__)
 
 # key → the switch in system_settings.module_settings (portfolio is a dict with its own «enabled»)
-MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "screenconnect", "domain_tracking",
+MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "screenconnect", "cdata", "domain_tracking",
                "open_ticket", "internal_kms", "portfolio")
 SHARED = ("priority", "smtp")          # shared connections: no switch, used by several modules (2026-10-09)
 PORTFOLIO_SUBMODULES = ("employees", "kb", "network_map", "diagram")
@@ -228,11 +228,35 @@ async def _screenconnect(db: AsyncSession) -> dict:
     if not row.full_minutes and not row.delta_minutes:
         return _out("idle", "הסנכרון רק ידני — «סנכרון עכשיו»", metrics, **upd)
     full_every = timedelta(minutes=int(row.full_minutes or 0))
-    if full_every and not row.last_full_at or _aware(row.last_full_at) < _now() - 3 * full_every:
+    if full_every and (not row.last_full_at or _aware(row.last_full_at) < _now() - 3 * full_every):
         return _out("warn", "אין רשימה מלאה עדכנית מ-ScreenConnect", metrics, **upd)
     if (last.get("counts") or {}).get("guard"):
         return _out("warn", "הרשימה האחרונה קצרה בהרבה מהקודמת — מחשבים לא סומנו כמחוקים עד לבדיקה", metrics, **upd)
     return _out("ok", "המחשבים של הלקוחות מתעדכנים מ-ScreenConnect (קריאה בלבד)", metrics, **upd)
+
+
+async def _cdata(db: AsyncSession) -> dict:
+    from app.models.cdata import CdCustomer, CdLink, CdSettings, CdSubscription
+    row = await db.get(CdSettings, 1)
+    if not row or not row.base_url or not row.username or not row.password_enc:
+        return _out("setup", "עוד לא הוגדר חיבור ל-C-Data", configured=False, next_step="להזין את כתובת ה-API, משתמש וסיסמה ולבדוק חיבור",
+                    updated=row.updated_at if row else None)
+    customers = await _count(db, select(func.count()).select_from(CdCustomer).where(CdCustomer.removed_at.is_(None)))
+    linked = await _count(db, select(func.count()).select_from(CdLink))
+    subs = await _count(db, select(func.count()).select_from(CdSubscription).where(CdSubscription.removed_at.is_(None), CdSubscription.kind == "licence",
+                                                                                  CdSubscription.state == "Active"))
+    metrics = [{"label": "לקוחות", "value": customers}, {"label": "משויכים", "value": linked}, {"label": "מנויי רישיונות", "value": subs},
+               {"label": "שינויים", "value": "מותרים" if row.writes_enabled else "חסומים"}]
+    last = row.last_sync or {}
+    upd = {"updated": row.updated_at, "updated_by": row.updated_by, "last_activity": max((p.get("at") or "" for p in last.values()), default=None)}
+    failed = [k for k, p in last.items() if p.get("ok") is False]
+    if failed:
+        return _out("error", f"הסנכרון נכשל ({', '.join(failed)}): {str(last[failed[0]].get('error') or '')[:140]}", metrics, **upd)
+    if not row.sync_enabled:
+        return _out("idle", "החיבור מוגדר — הסנכרון האוטומטי כבוי", metrics, next_step="להפעיל «סנכרון אוטומטי» בהגדרות", **upd)
+    if row.writes_enabled:
+        return _out("warn", "שינויים בחשבון C-Data החי מותרים (המתג דלוק)", metrics, **upd)
+    return _out("ok", "הרישיונות מתעדכנים מ-C-Data — שינויים חסומים", metrics, **upd)
 
 
 async def _priority_sync(db: AsyncSession) -> dict:
@@ -376,7 +400,7 @@ async def _portfolio(db: AsyncSession) -> dict:
 COMPUTE: dict[str, Callable] = {
     "priority": _priority, "smtp": _smtp,
     "mail2priority": _mail2priority, "whatsapp": _whatsapp, "wa_relay": _wa_relay, "firewall": _firewall, "priority_sync": _priority_sync, "m365": _m365, "acronis": _acronis,
-    "ad": _ad, "screenconnect": _screenconnect, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
+    "ad": _ad, "screenconnect": _screenconnect, "cdata": _cdata, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
 }
 
 

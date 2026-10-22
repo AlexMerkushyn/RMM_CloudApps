@@ -4,6 +4,7 @@ import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { PortfolioAcronis } from '../components/Acronis/AcrMonitor';
 import { FwCompanyView } from '../components/Firewall/FwCompanyView';
 import { ScCompanyView } from '../components/ScreenConnect/ScCompanyView';
+import { CdCompanyView } from '../components/Cdata/CdCompanyView';
 import { CompanyDomains } from '../components/Domains/CompanyDomains';
 import { M365CompanyView } from '../components/M365/M365CompanyView';
 import { AdCompanyView } from '../components/AD/AdCompanyView';
@@ -113,6 +114,7 @@ export const PortfolioPage = () => {
         { label: 'פיירוול', path: 'firewall', enabled: isModuleEnabled('firewall') && checkAnyPermission(user, ['portfolio.firewall', 'firewall.view'], 'read') },
         { label: 'Active Directory', path: 'ad', enabled: isModuleEnabled('ad') && checkPermission(user, 'portfolio.ad', 'read') },
         { label: 'מחשבים', path: 'computers', enabled: isModuleEnabled('screenconnect') && checkAnyPermission(user, ['portfolio.screenconnect', 'screenconnect.view'], 'read') },
+        { label: 'רישיונות', path: 'licenses', enabled: isModuleEnabled('cdata') && checkAnyPermission(user, ['portfolio.licenses', 'cdata.view'], 'read') },   // C-Data (2026-10-22)
     ];
 
     const visibleTabs = allTabs.filter(t => t.enabled);
@@ -372,6 +374,7 @@ export const PortfolioPage = () => {
                                 {currentPath === 'firewall' && isModuleEnabled('firewall') && id && <Box flex={1} overflow="auto" sx={{ p: { xs: 1, md: 2 } }}><FwCompanyView key={id} companyId={id} /></Box>}
                                 {currentPath === 'ad' && id && <Box flex={1} overflow="auto"><AdCompanyView key={id} companyId={id} /></Box>}
                                 {currentPath === 'computers' && isModuleEnabled('screenconnect') && id && <Box flex={1} overflow="auto" sx={{ p: { xs: 1, md: 2 } }}><ScCompanyView key={id} companyId={id} /></Box>}
+                                {currentPath === 'licenses' && isModuleEnabled('cdata') && id && <Box flex={1} overflow="auto" sx={{ p: { xs: 1, md: 2 } }}><CdCompanyView key={id} companyId={id} /></Box>}
                                 {currentPath === 'diagram' && isModuleEnabled('diagram') && (
                                     // DiagramWorkspace / DiagramList handle read-only themselves (draw.io viewer mode)
                                     <Box flex={1} height="100%" display="flex" flexDirection="column" overflow="auto">

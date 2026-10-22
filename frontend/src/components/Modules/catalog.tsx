@@ -13,6 +13,7 @@ import {
 import {
     AccountTree as AdIcon, Email as SmtpIcon, Hub as PriorityIcon, ConfirmationNumber as TicketIcon, FolderShared as PortfolioIcon, ForwardToInbox as MailIcon, Language as DomainIcon,
     MenuBook as KmsIcon, Microsoft as MsIcon, Shield as AcronisIcon, Sync as SyncIcon, WhatsApp as WaIcon, Engineering as TechIcon, Security as FwIcon, Computer as PcIcon,
+    CardMembership as LicenceIcon,
 } from '@mui/icons-material';
 import M2pSettingsTab from '../Mail2Priority/M2pSettingsTab';
 import { WaSettingsTab } from '../WhatsApp/WaSettingsTab';
@@ -20,6 +21,7 @@ import { WrSettingsTab } from '../WaRelay/WrSettingsTab';
 import { FwSettingsPanel } from '../Firewall/FwSettingsPanel';
 import { ScSettingsPanel } from '../ScreenConnect/ScSettings';
 import { ScGroups } from '../ScreenConnect/ScGroups';
+import { CdRequestsLog, CdSettingsPanel, CdWritesSwitch } from '../Cdata/CdSettings';
 import { M365SettingsTab } from '../M365/M365Settings';
 import { ConnectionTab, SyncPanel } from '../Acronis/AcrSettings';
 import DomainSettingsDialog from '../Domains/DomainSettingsDialog';
@@ -35,7 +37,7 @@ export type ModuleGroup = 'shared' | 'priority' | 'cloud' | 'work';
 export const GROUPS: { key: ModuleGroup; title: string; hint: string }[] = [
     { key: 'shared', title: 'חיבורים משותפים', hint: 'הגדרות שכמה מודולים משתמשים בהן — מגדירים פעם אחת, במקום אחד' },
     { key: 'priority', title: 'Priority — קריאות ואנשי קשר', hint: 'פתיחת קריאות שירות וסנכרון נתונים עם Priority' },
-    { key: 'cloud', title: 'ענן, גיבוי ותשתית', hint: 'חיבור לשירותים של הלקוחות — קריאה בלבד' },
+    { key: 'cloud', title: 'ענן, גיבוי ותשתית', hint: 'חיבור לשירותי הענן של הלקוחות ושלנו — קריאה, ושינויים רק באישור ידני' },
     { key: 'work', title: 'כלי עבודה בפורטל', hint: 'חלקים של הפורטל עצמו' },
 ];
 
@@ -270,6 +272,42 @@ const screenconnect: ModuleDef = {
     ],
 };
 
+const cdata: ModuleDef = {
+    key: 'cdata', title: 'C-Data — רישיונות Microsoft', group: 'cloud', icon: <LicenceIcon />, color: '#00897b', open: '/cdata', settings: 'cdata.settings',
+    short: 'חשבון הרכש שלנו ב-C-Data: לקוחות, מנויי Microsoft, חשבוניות, מחירים, רכישות ושינויים',
+    about: ['קורא מ-C-Data את כל הלקוחות שלנו, המנויים (כמויות, תקופות התחייבות, מחירים), החשבוניות, המחירונים והדוחות',
+        'לקוח ב-C-Data משויך לחברה בפורטל — ב«תיק לקוח» ← «רישיונות» רואים מה נקנה ומה מוקצה בפועל ב-Microsoft 365',
+        'התראות: חידושים קרובים, חלון ביטול, אספקה שנכשלה, אשראי, הגנת מחיר — בפעמון ובמייל',
+        'רכישה, שינוי כמות, חידוש / סיום, שדרוג, ביטול, מחירים ואשראי — רק בלחיצה של אדם עם הרשאה, סיבה ואישור, אחרי שמתג הבטיחות הופעל'],
+    prepare: ['משתמש API ב-C-Data (Marketplace ← Users) — עדיף משתמש נפרד, לא אישי', 'אחרי ההגדרה: להגביל את המשתמש לכתובת ה-IP של שרת הפורטל ולהחליף לו סיסמה'],
+    minutes: 10,
+    offEffects: ['הסנכרון וההתראות נעצרים', 'המודול, הלשונית «רישיונות» בתיק הלקוח והפריטים בפעמון נעלמים', 'אי אפשר לבצע פעולות ב-C-Data מהפורטל', 'הנתונים, השיוכים והיומנים נשמרים'],
+    wizard: [
+        { title: 'חשבון חי — איך הפורטל שומר עליו', render: () => <>
+            <Lead>C-Data הוא חשבון הרכש האמיתי שלנו: רכישה, הגדלה או ביטול עולים כסף ומחייבים את הלקוח לשנה (NCE). לכן:</Lead>
+            <Steps items={[
+                { t: 'בהתחלה הפורטל רק קורא. כל שינוי חסום עד ש-Creator מפעיל את «מתג הבטיחות» (בלשונית «מתג בטיחות»).' },
+                { t: 'גם אז — כל פעולה רק בלחיצה של אדם עם ההרשאה המתאימה, עם סיבה ותצוגה מקדימה של מה שיקרה ושל העלות.', d: 'פעולות שאי אפשר לבטל (ביטול מנוי, סגירת לקוח) דורשות הקלדה של השם המדויק.' },
+                { t: 'כל פעולה נרשמת ב«יומן פעולות» וביומן הביקורת, ונשלחת במייל. לכל היותר 30 שינויים בשעה למשתמש.' },
+                { t: 'סיסמאות, קודי אימות ופרטי בנק שמגיעים מ-C-Data לא נשמרים בפורטל.' },
+            ]} />
+        </> },
+        { title: 'חיבור ובדיקה', render: ({ canWrite }) => <>
+            <Lead>משתמש וסיסמה של ה-API. «בדיקת חיבור» נכנסת וקוראת את כרטיס המשווק בלבד. אחרי הבדיקה — «סנכרון עכשיו» לקריאה הראשונה.</Lead>
+            <CdSettingsPanel canWrite={canWrite} />
+        </> },
+        { title: 'שיוך לקוחות לחברות', render: () => <>
+            <Lead>אחרי הסנכרון הראשון: בדף C-Data ← «לקוחות» משייכים כל לקוח לחברה שלו בפורטל. הפורטל מציע לפי ה-tenant של Microsoft 365, דומיין ושם — ומשייך רק אדם.</Lead>
+            <Button component={Link} to="/cdata/customers" variant="outlined">לשיוך הלקוחות</Button>
+        </> },
+    ],
+    tabs: [
+        { key: 'settings', label: 'חיבור, סנכרון והתראות', render: ({ canWrite }) => <CdSettingsPanel canWrite={canWrite} /> },
+        { key: 'writes', label: 'מתג בטיחות', render: () => <CdWritesSwitch /> },
+        { key: 'log', label: 'יומן קריאות', render: () => <CdRequestsLog /> },
+    ],
+};
+
 const prioritySync: ModuleDef = {
     key: 'priority_sync', title: 'סנכרון עובדים ↔ Priority', group: 'priority', icon: <SyncIcon />, color: '#7b1fa2', settings: 'priority_sync.settings',
     short: 'עובדי החברות ↔ אנשי קשר ב-Priority, וחברות ↔ לקוחות Priority',
@@ -474,7 +512,7 @@ const smtp: ModuleDef = {
     about: ['מיילים למשתמשים, התראות, דוחות של Acronis, התראות דומיינים, קודי כניסה'], prepare: [], offEffects: [], tabs: [],
 };
 
-export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, acronis, firewall, screenconnect, ad, domains, ticket, kms, portfolio];
+export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, cdata, acronis, firewall, screenconnect, ad, domains, ticket, kms, portfolio];
 // modules without own settings get the «what it does» card
 for (const m of MODULES) if (!m.tabs.length) m.tabs.push({ key: 'about', label: 'על המודול', render: () => <Info def={m} /> });
 

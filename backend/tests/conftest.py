@@ -30,6 +30,18 @@ def no_priority_tasks():
 
 
 @pytest.fixture(scope="session", autouse=True)
+def cdata_never_live():
+    """The C-Data account is LIVE (purchases cost money): in the tests its client refuses every call without the fake
+    transport (services/cdata/client.NETWORK_ALLOWED), and no sync task is ever queued."""
+    from app.services.cdata import client as cdc
+    from app.tasks import cdata_tasks as ct
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cdc, "NETWORK_ALLOWED", False)
+        mp.setattr(ct.cdata_sync_now, "delay", lambda *a, **k: None)
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
 def no_home_domains_task():
     """Saving a «בית» page queues home_domains_sync, which adds the pages' domains to the monitoring and scans them — never
     from the tests (the dev server's worker would add the test companies' domains); tests call home_domains.run(scan=False)."""

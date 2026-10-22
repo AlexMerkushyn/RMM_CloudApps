@@ -7,7 +7,7 @@ from app.db.session import engine
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi import Request, Response
 
-from app.routers import companies, smtp_config, forms, tickets, employees, knowledge, auth, users, company_notes, article_attachments, domains, domain_settings, domain_recipients, domain_integrations, network_topology, infrastructure_diagram, internal_kms, feedback, mfa, tls, mail2priority, mail_templates, whatsapp, wa_relay, firewall, acronis, acronis_data, portfolio_home, m365, acronis_billing, priority_sync, ad_sync, priority_connection, employee_site, employee_view_templates, notifications, diagnostics, screenconnect, work_procedures
+from app.routers import companies, smtp_config, forms, tickets, employees, knowledge, auth, users, company_notes, article_attachments, domains, domain_settings, domain_recipients, domain_integrations, network_topology, infrastructure_diagram, internal_kms, feedback, mfa, tls, mail2priority, mail_templates, whatsapp, wa_relay, firewall, acronis, acronis_data, portfolio_home, m365, acronis_billing, priority_sync, ad_sync, priority_connection, employee_site, employee_view_templates, notifications, diagnostics, screenconnect, work_procedures, cdata
 from fastapi.staticfiles import StaticFiles
 import os
 
@@ -148,6 +148,7 @@ app.include_router(employee_view_templates.router, prefix="/api")
 app.include_router(notifications.router, prefix="/api")
 app.include_router(diagnostics.router, prefix="/api")
 app.include_router(screenconnect.router, prefix="/api")
+app.include_router(cdata.router, prefix="/api")
 app.include_router(knowledge.router, prefix="/api")
 app.include_router(company_notes.router, prefix="/api")
 app.include_router(article_attachments.router, prefix="/api")

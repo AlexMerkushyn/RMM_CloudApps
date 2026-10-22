@@ -129,6 +129,7 @@ class M365Subscription(Base):
     id = Column(Integer, primary_key=True)
     tenant_ref = Column(Integer, ForeignKey("m365_tenants.id", ondelete="CASCADE"), nullable=False, index=True)
     sub_id = Column(String(64), nullable=False)
+    commerce_id = Column(String(64), nullable=True, index=True)   # Graph commerceSubscriptionId = C-Data OcpSubscriptionId
     sku_id = Column(String(64), nullable=True)
     part_number = Column(String(120), nullable=True)
     name = Column(String(255), nullable=True)

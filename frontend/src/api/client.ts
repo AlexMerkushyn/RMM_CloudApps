@@ -77,6 +77,10 @@ import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings
 import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
+import type {
+    CdAlert, CdCatalogRow, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
+    CdMarketplace, CdOperationRow, CdOpResult, CdOverview, CdPreview, CdProduct, CdReportDef, CdReportResult, CdRequestRow, CdSettings, CdSettingsIn, CdSub, CdSubFull,
+} from '../types/cdata';
 import type { WrEvent, WrSession, WrSessionDetail, WrSettings, WrSettingsIn, WrStatusOut, WrTechnician, WrUser } from '../types/waRelay';
 
 // Interfaces
@@ -148,6 +152,7 @@ export interface ModuleSettings {
     priority_sync?: boolean;   // employees ↔ Priority (2026-10-08)
     ad?: boolean;              // local Active Directory push (2026-10-08)
     screenconnect?: boolean;   // the computers from ScreenConnect, read-only (2026-10-17)
+    cdata?: boolean;           // C-Data — Microsoft licences, the live purchasing account (2026-10-22)
     portfolio: {
         enabled: boolean;
         submodules: { employees: boolean; kb: boolean; network_map: boolean; diagram: boolean };
@@ -233,6 +238,16 @@ export interface UserUpdate extends ProfileIn {
     is_active?: boolean;
     force_password_change?: boolean;
 }
+
+/** saves a downloaded file (a Blob from an API call that carries the token) */
+const saveFile = (data: Blob, filename: string) => {
+    const url = window.URL.createObjectURL(data);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    window.URL.revokeObjectURL(url);
+};
 
 const client = axios.create({
     baseURL: '/api',
@@ -423,7 +438,7 @@ export interface EmpViewTemplate { id: string; name: string; columns: ({ b?: str
 export interface FwCliBody { syntax: string; hour?: number | null; events: boolean; vdoms?: string[] | null; label?: string | null }
 
 /** one item of the bell (backend services/notifications.py) */
-export interface AppNotification { key: string; kind: 'firewall' | 'module' | 'employees' | 'procedures' | 'domains'; module?: string; severity: 'warn' | 'error'; title: string; text: string; link: string; at: string | null }
+export interface AppNotification { key: string; kind: 'firewall' | 'module' | 'employees' | 'procedures' | 'domains' | 'cdata'; module?: string; severity: 'warn' | 'error'; title: string; text: string; link: string; at: string | null }
 
 /** the two WhatsApp bots (backend services/whatsapp/bot_stats.py) */
 export type BotBase = 'whatsapp' | 'wa-relay';
@@ -1532,6 +1547,63 @@ export const api = {
     scGroups: () => client.get<ScGroup[]>('/screenconnect/groups').then(r => r.data),
     scLinkGroup: (group_key: string, company_id: string | null) => client.put('/screenconnect/groups/link', { group_key, company_id }).then(r => r.data),
     scCompany: (companyId: string) => client.get<ScCompany>(`/screenconnect/company/${companyId}`).then(r => r.data),
+    // C-Data — Microsoft licences (routers/cdata.py): screens read our copy; every change only through /cdata/ops/{kind}
+    cdSettings: () => client.get<CdSettings>('/cdata/settings').then(r => r.data),
+    cdSaveSettings: (body: CdSettingsIn) => client.put<CdSettings>('/cdata/settings', body).then(r => r.data),
+    cdCheck: (body: { base_url?: string; username?: string; password?: string }) =>
+        client.post<{ ok: boolean; error: string | null; reseller: string | null; reseller_id: number | null; currency: string | null }>('/cdata/settings/check', body).then(r => r.data),
+    cdSetWrites: (enabled: boolean, confirm = '') => client.put<CdSettings>('/cdata/settings/writes', { enabled, confirm }).then(r => r.data),
+    cdSync: (part?: string) => client.post<{ queued: boolean }>('/cdata/sync', { part: part || null }).then(r => r.data),
+    cdSyncStatus: () => client.get<{ running: boolean; last_sync: CdLastSync }>('/cdata/sync/status').then(r => r.data),
+    cdRequests: (limit = 200) => client.get<CdRequestRow[]>('/cdata/requests', { params: { limit } }).then(r => r.data),
+    cdOverview: () => client.get<CdOverview>('/cdata/overview').then(r => r.data),
+    cdAlerts: () => client.get<CdAlert[]>('/cdata/alerts').then(r => r.data),
+    cdCustomers: (includeRemoved = false) => client.get<CdCustomerRow[]>('/cdata/customers', { params: includeRemoved ? { include_removed: true } : {} }).then(r => r.data),
+    cdCustomer: (id: number) => client.get<CdCustomerFull>(`/cdata/customers/${id}`).then(r => r.data),
+    cdCustomerLive: (id: number) => client.get<CdCustomerLive>(`/cdata/customers/${id}/live`).then(r => r.data),
+    cdLink: (id: number, companyId: string) => client.put(`/cdata/customers/${id}/link`, { company_id: companyId }).then(r => r.data),
+    cdUnlink: (id: number) => client.delete(`/cdata/customers/${id}/link`).then(r => r.data),
+    cdAcceptLinks: (body: { account_ids?: number[]; confidence?: string }) => client.post<{ linked: number }>('/cdata/links/accept', body).then(r => r.data),
+    cdSubscriptions: (params: { kind?: string; state?: string; customer_id?: number; include_removed?: boolean } = {}) =>
+        client.get<CdSub[]>('/cdata/subscriptions', { params }).then(r => r.data),
+    cdSubscription: (id: number, live = true) => client.get<CdSubFull>(`/cdata/subscriptions/${id}`, { params: { live_details: live } }).then(r => r.data),
+    cdActionEnum: (id: number, action: string, field: string) =>
+        client.get<{ DisplayName?: string; Value: unknown }[]>(`/cdata/subscriptions/${id}/enum`, { params: { action, field } }).then(r => r.data),
+    cdUpgradeFields: (id: number, target: string) => client.get<{ Fields?: CdField[] } | CdField[]>(`/cdata/subscriptions/${id}/upgrade-fields`, { params: { target } }).then(r => r.data),
+    cdInvoicePeriods: () => client.get<CdInvoicePeriod[]>('/cdata/invoices/periods').then(r => r.data),
+    cdInvoices: (params: { period?: string; kind?: string; customer_id?: number }) => client.get<CdInvoiceRow[]>('/cdata/invoices', { params }).then(r => r.data),
+    cdAggregation: (params: { year?: number; month?: number; refresh?: boolean }) => client.get<Record<string, unknown>[]>('/cdata/aggregation', { params }).then(r => r.data),
+    cdCatalog: (params: { q?: string; marketplace_id?: number; limit?: number }) => client.get<CdCatalogRow[]>('/cdata/catalog', { params }).then(r => r.data),
+    cdCatalogInfo: (product: string) => client.get<{ info: unknown; terms: unknown }>('/cdata/catalog/info', { params: { product } }).then(r => r.data),
+    cdMarketplaces: () => client.get<CdMarketplace[]>('/cdata/marketplaces').then(r => r.data),
+    cdMarketplaceAvailable: (id: number) => client.get<Record<string, unknown>[]>(`/cdata/marketplaces/${id}/available`).then(r => r.data),
+    cdMarketplaceServices: (id: number) => client.get<Record<string, unknown>[]>(`/cdata/marketplaces/${id}/services`).then(r => r.data),
+    cdProducts: (customerId: number, refresh = false) => client.get<CdProduct[]>('/cdata/purchase/products', { params: { customer_id: customerId, refresh } }).then(r => r.data),
+    cdPurchaseForm: (customerId: number, product: string, secondaryParentId?: number) =>
+        client.get<CdForm>('/cdata/purchase/form', { params: { customer_id: customerId, product, secondary_parent_id: secondaryParentId } }).then(r => r.data),
+    cdPurchaseEnum: (request: Record<string, unknown>) => client.post<{ DisplayName?: string; Value: unknown; Hint?: string }[]>('/cdata/purchase/enum', { request }).then(r => r.data),
+    cdValidate: (subscription: Record<string, unknown>) =>
+        client.post<{ Result?: string; ErrorDetails?: string; FieldName?: string } | { Result?: string; ErrorDetails?: string; FieldName?: string }[]>('/cdata/purchase/validate', { subscription }).then(r => r.data),
+    cdReports: () => client.get<CdReportDef[]>('/cdata/reports').then(r => r.data),
+    cdRunReport: (name: string, parameters: Record<string, unknown>) => client.post<CdReportResult>('/cdata/reports/run', { name, parameters }).then(r => r.data),
+    cdExportReport: async (name: string, parameters: Record<string, unknown>) => {
+        const r = await client.post('/cdata/reports/export.xlsx', { name, parameters }, { responseType: 'blob' });
+        saveFile(r.data as Blob, `cdata-${name.replace(/\s+/g, '_').slice(0, 40)}.xlsx`);
+    },
+    cdExportInvoices: async (period: string, kind: string) => {
+        const r = await client.get('/cdata/invoices/export.xlsx', { params: { period, kind }, responseType: 'blob' });
+        saveFile(r.data as Blob, `cdata-invoices-${period}-${kind}.xlsx`);
+    },
+    cdProductAccounts: (product: string) => client.get<Record<string, unknown>[]>('/cdata/product-accounts', { params: { product } }).then(r => r.data),
+    cdCreditOrders: (refresh = false) => client.get<Record<string, unknown>[]>('/cdata/admin/credit-orders', { params: { refresh } }).then(r => r.data),
+    cdRoles: () => client.get<Record<string, unknown>[]>('/cdata/admin/roles').then(r => r.data),
+    cdOwnUsers: () => client.get<Record<string, unknown>[]>('/cdata/admin/users').then(r => r.data),
+    cdReseller: () => client.get<Record<string, unknown>>('/cdata/reseller').then(r => r.data),
+    cdOperations: (limit = 200) => client.get<CdOperationRow[]>('/cdata/operations', { params: { limit } }).then(r => r.data),
+    cdPreview: (kind: string, payload: Record<string, unknown>) => client.post<CdPreview>(`/cdata/ops/${kind}/preview`, { payload }).then(r => r.data),
+    cdExecute: (kind: string, payload: Record<string, unknown>, reason: string, confirm: boolean | string) =>
+        client.post<CdOpResult>(`/cdata/ops/${kind}/execute`, { payload, reason, confirm }).then(r => r.data),
+    cdCompany: (companyId: string) => client.get<CdCompanyView>(`/cdata/company/${companyId}`).then(r => r.data),
     fwOverview: () => client.get<FwOverview>('/firewall/overview').then(r => r.data),
     fwCompanies: () => client.get<{ company_id: string; company: string; token_set: boolean; last_push_at: string | null; devices: number }[]>('/firewall/companies').then(r => r.data),
     fwCompany: (cid: string) => client.get<FwCompany>(`/firewall/company/${cid}`).then(r => r.data),

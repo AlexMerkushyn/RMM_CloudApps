@@ -41,3 +41,4 @@ from .priority_sync import PrioritySyncSettings, PrioritySyncCompany, PrioritySy
 from .ad_sync import AdSyncSource, AdUser
 from .screenconnect import ScSettings, ScMachine, ScGroupLink, ScRequest
 from .work_procedure import WorkProcedure, WorkProcedureConfirmation  # noqa: E402,F401
+from .cdata import CdSettings, CdCustomer, CdLink, CdSubscription, CdInvoice, CdCatalogItem, CdCache, CdOperation, CdRequest, CdAlertLog  # noqa: E402,F401
