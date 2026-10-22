@@ -149,7 +149,7 @@ async def run(db: AsyncSession, tenant: M365Tenant, graph, trigger: str, options
                 row = existing.pop(s["id"], None) or M365Subscription(tenant_ref=tenant.id, sub_id=s["id"])
                 row.sku_id, row.part_number = s.get("skuId"), s.get("skuPartNumber")
                 row.name = sk.name_of(row.part_number)
-                row.commerce_id = (s.get("commerceSubscriptionId") or "").lower() or None     # = C-Data OcpSubscriptionId
+                row.commerce_id = (s.get("commerceSubscriptionId") or "").lower() or None     # C-Data reconcile tries it first (cdata/reconcile.py)
                 row.status, row.total, row.trial = s.get("status"), _int(s.get("totalLicenses")), bool(s.get("isTrial"))
                 row.created, row.next_date = ts(s.get("createdDateTime")), ts(s.get("nextLifecycleDateTime"))
                 db.add(row)

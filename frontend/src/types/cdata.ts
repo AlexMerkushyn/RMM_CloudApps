@@ -145,7 +145,8 @@ export interface CdOpResult { id: number; status: 'done' | 'failed'; error?: str
 
 export interface CdReconcileSku {
     sku_id: string; part_number: string | null; name: string | null; cdata: number; in_tenant: number | null; assigned: number | null; free: number | null;
-    other_sources: number | null; state: 'unused' | 'over' | 'ok'; subscriptions: (CdReconcileSub & { m365_total: number | null; m365_status: string | null })[];
+    other_sources: number | null; state: 'unused' | 'over' | 'ok';
+    subscriptions: (CdReconcileSub & { m365_total: number | null; m365_status: string | null; match: 'id' | 'date' | 'quantity'; match_label: string })[];
 }
 export interface CdReconcileSub { account_id: number; name: string | null; quantity: number | null; billing_type: string | null; contract_end: string | null; unit_price: number | null; currency: string | null }
 export interface CdCompanyView {

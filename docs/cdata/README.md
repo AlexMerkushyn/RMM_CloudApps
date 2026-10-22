@@ -22,7 +22,7 @@
 
 **Связь с порталом:**
 - клиент C-Data ↔ компания портала — один к одному (`cdata_links`), связывает только человек; портал предлагает: тот же tenant Microsoft 365 («ודאי»), общий домен («סביר»), похожее имя («לבדוק»);
-- «תיק לקוח» → «רישיונות» (`portfolio.licenses`): подписки, счета, оповещения и **сверка «куплено ↔ в tenant ↔ назначено»** с Microsoft 365;
+- «תיק לקוח» → «רישיונות» (`portfolio.licenses`): подписки, счета, оповещения и **сверка «куплено ↔ в tenant ↔ назначено»** с Microsoft 365 (на dev 2026-10-22 у одного клиента нашлись 3 купленные и не назначенные лицензии Exchange Online P1);
 - колокольчик и ежедневное письмо: продления, окно отмены, неудачная поставка, кредит, конец защиты цены.
 
 ## 2. Правила, которые нельзя нарушать
@@ -60,7 +60,7 @@
 | `services/cdata/store.py` | Настройки и `normalize` (интервалы, оповещения), `build_client` с журналом вызовов |
 | `services/cdata/sync.py` | `sync_customers` (GetReseller → GetCompanies → GetSubscriptions по клиенту; tenant id — из подписки tenant'а), `sync_invoices` (closed, preview, история, кредиты, заказы на кредите), `sync_catalog` (маркетплейсы, цены, отчёты, роли, наши пользователи); `apply_subscription` (поля, даты, цена из `PriceableItems`, очищенная полная карточка в `data.raw`), `apply_customer`, `refresh_marketplaces` |
 | `services/cdata/links.py` | Подсказки и связь один к одному |
-| `services/cdata/reconcile.py` | Сверка с M365: `OcpSubscriptionId` подписки C-Data = `commerceSubscriptionId` Microsoft (`m365_subscriptions.commerce_id`, заполняет синхронизация M365) — точное совпадение, без имён; по SKU: куплено в C-Data, в tenant'е, назначено, свободно, из других источников |
+| `services/cdata/reconcile.py` | Сверка с M365. Подписка C-Data ищется среди подписок tenant'а (`m365_subscriptions`): 1) `OcpSubscriptionId` = id / `commerceSubscriptionId` Graph — **на наших tenant'ах (проверено 2026-10-22) не совпадает ни разу**, оставлено на случай, если где-то совпадёт; 2) тот же продукт (имя без «(NCE)»; «содержит» — только вместе с датой) и **тот же день покупки** (`createdDateTime` Graph = `BillingStartDate` C-Data — совпал во всех 11 парах); 3) тот же продукт и количество, если подходит ровно одна подписка. Каждая подписка tenant'а — одной подписке C-Data. По SKU: куплено в C-Data, в tenant'е, назначено, свободно, из других источников; у каждой подписки — как найдена |
 | `services/cdata/alerts.py` | `compute` (из копии), `send_new` (раз на пункт, `cdata_alert_log`), `recipients` |
 | `services/cdata/ops.py` | Все изменения (раздел 2) и обновление копии после них (`_refresh`: подписка, подписки клиента, карточка клиента, маркетплейс, кредит, заказы на кредите, роли, реселлер) |
 | `tasks/cdata_tasks.py` | `cdata_tick` (60 с), `cdata_sync_now(part)`, `cdata_alerts_daily` (05:00) |

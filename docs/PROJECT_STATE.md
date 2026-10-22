@@ -990,7 +990,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Подключение.** Одно мультитенантное приложение Entra у CloudApps, admin consent каждого клиента: `/m365/connect/start` → Microsoft → `/m365/consent` → `/m365/connect/finish` (одноразовый `state` компании и пользователя). Запасные режимы: приложение клиента (`own`) и демо (Creator).
 - **Graph-клиент только читает:** GET + токен + `$batch` только с GET. Каждый запрос пишется в `m365_requests`.
 - **Ежедневная синхронизация** (Celery `m365_tick`, час `sync_hour`): пользователи, лицензии и даты продления подписок, 2FA (отчёт регистрации или методы), MFA per-user, админы, Security defaults / CA, последний вход (P1), активность, ящики, OneDrive. Что не прочиталось, остаётся в `notes`.
-  - С 2026-10-22 у подписки хранится и `commerceSubscriptionId` (`m365_subscriptions.commerce_id`) — это `OcpSubscriptionId` подписки в C-Data; по нему модуль C-Data сверяет купленное с tenant'ом (§5.26).
+  - С 2026-10-22 у подписки хранится и `commerceSubscriptionId` (`m365_subscriptions.commerce_id`); модуль C-Data сначала ищет по нему, но на наших tenant'ах он не равен `OcpSubscriptionId` — сверка идёт по продукту и дате создания подписки (`created`) (§5.26).
 - **Пользователи → «עובדים» компании** — автоматически. Ушедшие помечаются уволенными, недостающие собственные поля добавляются.
 - **«עובדים» → контакты клиента в Priority** (`CUSTOMERS(x)/CUSTPERSONNEL_SUBFORM`):
   - номер клиента берётся из поля «מספר לקוח ב-Priority» на «דף הבית»;
@@ -1196,7 +1196,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - пропавшее помечается `removed_at`; список клиентов короче половины прежнего не помечает ничего, пока не повторится.
 - **Копия:** `cdata_customers`, `cdata_subscriptions` (поля, сроки NCE, цены, очищенная карточка `data.raw`), `cdata_invoices`, `cdata_catalog`, `cdata_cache`.
 - **Клиент C-Data ↔ компания** — один к одному (`cdata_links`), связывает человек; подсказки: tenant M365 → домен → имя (`links.py`).
-- **Сверка с Microsoft 365** (`reconcile.py`): `OcpSubscriptionId` = `commerceSubscriptionId` Graph, который синхронизация M365 теперь хранит в `m365_subscriptions.commerce_id`; по SKU — куплено / в tenant'е / назначено / свободно / из других источников.
+- **Сверка с Microsoft 365** (`reconcile.py`): подписка C-Data находится среди подписок tenant'а по id (`commerceSubscriptionId`, который синхронизация M365 теперь хранит в `m365_subscriptions.commerce_id`, — на наших tenant'ах с `OcpSubscriptionId` не совпадает), иначе по продукту и дню покупки (`createdDateTime` = `BillingStartDate`), иначе по продукту и количеству; по SKU — куплено / в tenant'е / назначено / свободно / из других источников.
 - **Оповещения** (`alerts.py`, из копии): продление NCE (`renewal_days` 30 / 7; помесячные P1M — только с `renewal_monthly`), окно отмены, неудачная поставка, кредит ≥ `credit_percent`, конец защиты цены. Колокольчик (по пункту на вид), ежедневное письмо 05:00 (`cdata_alerts_daily`, раз на пункт — `cdata_alert_log`).
 - **Экраны** (`/cdata/*`, всё с подсказками при наведении):
   - «סקירה», «לקוחות» (связь, карточка клиента: детали, кредит, подписки, счета, живые пользователи и отделы), «מנויים» (таблица + окно подписки со всеми действиями), «רכישה» (мастер: клиент → продукт → форма C-Data, remote enums, `ValidateFields` → подтверждение), «חשבוניות» (+ Excel и Invoice Aggregation), «מחירון» (наши цены, маркетплейсы), «דוחות» (43 отчёта C-Data + Excel), «ניהול המשווק», «יומן פעולות»;

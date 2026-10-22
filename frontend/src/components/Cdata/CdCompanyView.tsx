@@ -84,6 +84,7 @@ export const CdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                         <TableRow><TableCell colSpan={7} sx={{ p: 0, border: open === g.sku_id ? undefined : 0 }}><Collapse in={open === g.sku_id} unmountOnExit>
                             <Box sx={{ p: 1 }}>{g.subscriptions.map(s => <Typography key={s.account_id} variant="body2" dir="auto">
                                 {s.name} · {s.quantity} · <bdi dir="ltr">{s.billing_type}</bdi> · עד {s.contract_end ? new Date(s.contract_end).toLocaleDateString('he-IL') : '—'} · {money(s.unit_price, s.currency)}
+                                {' '}<Tooltip title="איך המנוי ב-C-Data זוהה במנויי ה-tenant: מזהה המנוי, או המוצר + יום הרכישה, או המוצר + הכמות"><Chip size="small" variant="outlined" sx={{ height: 18 }} label={s.match_label} /></Tooltip>
                             </Typography>)}</Box></Collapse></TableCell></TableRow>
                     </React.Fragment>)}</TableBody>
                 </Table>}

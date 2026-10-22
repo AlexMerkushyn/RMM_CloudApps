@@ -262,6 +262,31 @@ def test_client_lists_and_guards():
         cdc.CdClient("http://plain.test", "u", "p")
 
 
+def test_reconcile_matching_rules():
+    """Graph's ids never equal OcpSubscriptionId in our tenants (2026-10-22): the product and the purchase day decide"""
+    from types import SimpleNamespace as N
+    from app.services.cdata.reconcile import match_subscriptions, same_product
+    d = datetime(2026, 2, 12, tzinfo=timezone.utc)
+    cd = [N(account_id=1, ocp_id="aaa", display_name="(NCE) Exchange Online (Plan 1)", billing_start=d, quantity=88),
+          N(account_id=2, ocp_id="bbb", display_name="(NCE) Exchange Online Archiving for Exchange Online", billing_start=d + timedelta(days=30), quantity=1),
+          N(account_id=3, ocp_id="ccc", display_name="(NCE) Power BI Pro", billing_start=None, quantity=5),
+          N(account_id=4, ocp_id="ddd", display_name="(NCE) Microsoft 365 Business Basic (no Teams)", billing_start=None, quantity=7),
+          N(account_id=5, ocp_id="eee", display_name="(NCE) Exchange Online (Plan 2)", billing_start=None, quantity=3)]
+    ms = [N(id=10, commerce_id=None, sub_id="x1", name="Exchange Online (Plan 1)", part_number="EXCHANGESTANDARD", created=d - timedelta(days=200), total=88, status="Suspended"),
+          N(id=11, commerce_id=None, sub_id="x2", name="Exchange Online (Plan 1)", part_number="EXCHANGESTANDARD", created=d, total=88, status="Enabled"),
+          N(id=12, commerce_id=None, sub_id="x3", name="Exchange Online Archiving", part_number="EXCHANGEARCHIVE_ADDON", created=d + timedelta(days=30), total=1, status="Enabled"),
+          N(id=13, commerce_id=None, sub_id="x4", name="Power BI Pro", part_number="POWER_BI_PRO", created=None, total=5, status="Enabled"),
+          N(id=14, commerce_id=None, sub_id="x5", name="Microsoft 365 Business Basic", part_number="O365_BUSINESS_ESSENTIALS", created=None, total=7, status="Enabled"),
+          N(id=15, commerce_id="eee", sub_id="x6", name="Exchange Online (Plan 2)", part_number="EXCHANGEENTERPRISE", created=None, total=1, status="Enabled")]
+    m = {k: (v[0].id, v[1]) for k, v in match_subscriptions(cd, ms).items()}
+    assert m[1] == (11, "date")                 # the same day wins over the same quantity of an older subscription
+    assert m[2] == (12, "date")                 # a name that only contains the other is accepted with the day
+    assert m[3] == (13, "quantity")             # no day: the same product and quantity, one candidate
+    assert 4 not in m                           # «(no Teams)» is another product: no day, no match
+    assert m[5] == (15, "id")
+    assert same_product("(NCE) Microsoft 365 Business Standard", "Microsoft 365 Business Standard") == "exact"
+
+
 def test_sanitize_drops_secrets():
     raw = {"BankDetails": {"IBAN": "X"}, "Name": "ok", "Fields": [{"Name": "InitialPassword", "Value": "p"}, {"Name": "Quantity", "Value": "1"}],
            "nested": {"ValidationCode": "1", "password": "x", "keep": 1}}
