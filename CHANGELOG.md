@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.24.0] - 2026-10-22
+
 ### Задания владельца 2026-10-22
 - **«דיאגרמה» через Cloudflare — белый экран (баг production).**
   - Причина: редактор draw.io работает в изолированном iframe, его файлы `/drawio/…` загружались без cookie Cloudflare Access (`SameSite=Lax`), Access перенаправлял их на вход.
@@ -26,8 +28,9 @@ All notable changes to this project will be documented in this file.
   - ничего не приходило — что проверить.
 
   Отклонённые push теперь запоминаются в `fw_push_rejects` (миграция `m2o4q6s8u0w2`): без содержимого и токена, с ограничениями объёма; ответ FortiGate прежний. Отказы до этой версии не записывались — для них проверка опирается на время замены токена.
+- **Письмо-оповещение «לא מדווח» с причиной.** В письме под пунктом — те же причины, что в окне портала (старый или чужой токен, сколько отказов и когда, кто заменил токен и т. д.), и ссылка «פתיחה בפורטל». Если причин нет — сказано, что от FortiGate вообще ничего не приходило. Тестовое письмо из настроек делает то же.
 - **Тесты:**
-  - `test_firewall.py::test_not_reporting_says_why`;
+  - `test_firewall.py::test_not_reporting_says_why`, причины в письме — `test_firewall_alerts_evaluate_and_dedupe`;
   - `test_remote_access.py` (путь `/drawio`, кнопка, проверка снаружи);
   - e2e firewall 23/23 (токен на карточке, предупреждение, отказ старого токена, «לא מדווח» → причина), diagram 21/21, modules 21/21.
 

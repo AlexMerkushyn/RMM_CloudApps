@@ -518,8 +518,8 @@ def test_firewall_alerts_evaluate_and_dedupe(ctx, monkeypatch):
     client, h, c1, c2 = ctx
     sent = []
 
-    async def fake_send(db, to, company, dev, its):
-        sent.append((to, dev.serial, len(its)))
+    async def fake_send(db, to, company, dev, its, portal=""):
+        sent.append((to, dev.serial, len(its), its))
         return {"ok": True, "error": None}
     monkeypatch.setattr(alerts, "_send", fake_send)
     tok = client.post(f"/api/firewall/company/{c1}/token", headers=h["admin"], json={}).json()["token"]
@@ -547,6 +547,12 @@ def test_firewall_alerts_evaluate_and_dedupe(ctx, monkeypatch):
     mine = [x for x in first if x["device"] == "FGT-Office"]
     assert mine and mine[0]["ok"] and not [x for x in again if x["device"] == "FGT-Office"]
     assert any(s[1] == "FGTTEST0000003" for s in sent)
+    # «לא מדווח» in the e-mail says why — the reasons of the portal's window (owner 2026-10-22), escaped
+    off = next(i for s in sent if s[1] == "FGTTEST0000003" for i in s[3] if i["kind"] == "offline")
+    assert isinstance(off["reasons"], list) and all(r["level"] != "success" and r["title"] for r in off["reasons"])
+    page = alerts._reasons_html([{"level": "error", "title": "ה-FortiGate שולח עם טוקן ישן או לא נכון", "text": "<b>x</b>"}])
+    assert "טוקן ישן" in page and "&lt;b&gt;x" in page and "<b>x</b>" not in page
+    assert "לא קיבל ממנו שום בקשה" in alerts._reasons_html([])
 
 
 OFFER = """FGT # diagnose test application forticldd 14

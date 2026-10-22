@@ -2,7 +2,8 @@
 E-mail alerts of the firewalls (docs/FIREWALL.md «התראות»): checked by Celery every 10 minutes (tasks/firewall_tasks.py)
 from the local copy only. Settings in fw_settings.alerts (`normalize`): recipients and a switch + threshold per kind.
 fw_alert_log keeps what was sent (device / kind / item): an item goes once, or again after the kind's repeat period.
-One e-mail per device, through the system SMTP.
+One e-mail per device, through the system SMTP. An «לא מדווח» item carries why (diagnose.explain — the same reasons as the
+portal's window: a replaced / refused token, …; owner 2026-10-22) and the e-mail links to the company's firewall page.
 """
 import html
 import logging
@@ -16,6 +17,7 @@ from app.models.firewall import FwAdvisory, FwAlertLog, FwDevice, FwEvent, FwFir
 from app.services.firewall import catalog, psirt
 
 log = logging.getLogger(__name__)
+ONLINE_HOURS = 26         # as routers/firewall.ONLINE_HOURS («מדווח» on the screens)
 
 DEFAULTS = {
     "recipients": "",
@@ -76,7 +78,7 @@ def evaluate(d: FwDevice, cfg: dict, advisories: list, seen: list[str], sftp_on:
     last = _aware(d.last_status_at or d.last_config_at)
     if cfg["offline"]["enabled"] and last and last < now - timedelta(hours=cfg["offline"]["hours"]):
         out.append({"kind": "offline", "key": f"offline:{last.date()}", "title": "הפיירוול לא דיווח",
-                    "detail": f"דיווח אחרון: {last.astimezone().strftime('%d/%m/%Y %H:%M')} — בדקו שהוא דולק ומחובר לאינטרנט"})
+                    "detail": f"דיווח אחרון: {last.astimezone().strftime('%d/%m/%Y %H:%M')}"})
     if cfg["license"]["enabled"]:
         seen_dates = set()
         for l in d.licenses or []:
@@ -135,6 +137,8 @@ async def run(db: AsyncSession, now=None, send: bool = True) -> list[dict]:
     names = {c.id: c.name for c in (await db.execute(select(Company))).scalars()}
     releases = {r.model: r for r in (await db.execute(select(FwFirmware))).scalars()}
     srcs = {s.company_id: s for s in (await db.execute(select(FwSource))).scalars()}
+    from app.routers.internal_kms import _portal_url
+    portal = await _portal_url(db)
     from app.models.firewall import FwLink
     linked = {x.company_id for x in (await db.execute(select(FwLink).where(FwLink.token_hash.isnot(None), FwLink.enabled.is_(True)))).scalars()}
     out = []
@@ -150,8 +154,11 @@ async def run(db: AsyncSession, now=None, send: bool = True) -> list[dict]:
                  or (REPEAT[i["kind"]] and _aware(sent[(i["kind"], i["key"])].sent_at) <= now - timedelta(days=REPEAT[i["kind"]]))]
         if not fresh:
             continue
+        for i in fresh:
+            if i["kind"] == "offline":
+                i["reasons"] = await _why(db, d)
         company = names.get(d.company_id, "")
-        res = await _send(db, to, company, d, fresh) if send else {"ok": True}
+        res = await _send(db, to, company, d, fresh, portal) if send else {"ok": True, "items_out": fresh}
         if res["ok"]:
             for i in fresh:
                 row = sent.get((i["kind"], i["key"]))
@@ -164,16 +171,43 @@ async def run(db: AsyncSession, now=None, send: bool = True) -> list[dict]:
     return out
 
 
-async def _send(db, to, company: str, d: FwDevice, items: list) -> dict:
+async def _why(db: AsyncSession, d: FwDevice) -> list[dict]:
+    """Why it does not report — diagnose.explain on our own records (the tick runs only while the module is on)."""
+    from app.services.firewall import diagnose
+    from app.services.portal_address import direct_base
+    try:
+        res = await diagnose.explain(db, d, False, ONLINE_HOURS, True, await direct_base(db))
+        return [r for r in res["reasons"] if r["level"] != "success"]
+    except Exception as e:          # an e-mail without the reasons is better than none
+        log.warning("firewall alert reasons for %s: %s", d.serial, type(e).__name__)
+        return []
+
+
+REASON_COLOR = {"error": "#c62828", "warning": "#b26a00", "info": "#1565c0"}
+
+
+def _reasons_html(reasons: list[dict]) -> str:
+    if not reasons:
+        return ('<br><span style="color:#555">הפורטל לא קיבל ממנו שום בקשה — גם לא נדחתה: בדקו שהוא דולק, מחובר לאינטרנט '
+                'ומגיע לפורטל ב-HTTPS.</span>')
+    return "".join(f'<div style="margin-top:6px;padding:6px 8px;border-right:3px solid {REASON_COLOR.get(r["level"], "#555")};background:#fafafa">'
+                   f'<b style="color:{REASON_COLOR.get(r["level"], "#555")}">{html.escape(r["title"])}</b><br>'
+                   f'<span style="color:#333">{html.escape(r["text"])}</span></div>' for r in reasons)
+
+
+async def _send(db, to, company: str, d: FwDevice, items: list, portal: str = "") -> dict:
     from app.services.domain_email_service import SmtpNotConfigured, resolve_any_smtp, send_html
-    rows = "".join(f'<tr><td style="padding:6px 10px;border-bottom:1px solid #eee;white-space:nowrap;color:#555">{html.escape(LABEL[i["kind"]])}</td>'
+    rows = "".join(f'<tr><td style="padding:6px 10px;border-bottom:1px solid #eee;white-space:nowrap;color:#555;vertical-align:top">{html.escape(LABEL[i["kind"]])}</td>'
                    f'<td style="padding:6px 10px;border-bottom:1px solid #eee"><b>{html.escape(i["title"])}</b><br>'
-                   f'<span style="color:#555">{html.escape(i["detail"])}</span></td></tr>' for i in items)
+                   f'<span style="color:#555">{html.escape(i["detail"])}</span>'
+                   + (_reasons_html(i.get("reasons") or []) if i["kind"] == "offline" else "") + '</td></tr>' for i in items)
+    link = (f'<p style="margin-top:14px"><a href="{html.escape(portal)}/firewall/companies/{d.company_id}">פתיחה בפורטל</a> — '
+            'בכרטיס הפיירוול: «לא מדווח» מציג את הסיבה, «טוקן» — הטוקן והבלוק</p>') if portal else ""
     name = d.hostname or d.serial
     subject = f"FortiGate · {company} · {name}: {len(items)} התראות"
     body = (f'<div dir="rtl" style="font-family:Arial,sans-serif;font-size:14px"><h2 style="margin:0 0 4px">{html.escape(name)}</h2>'
             f'<div style="color:#555;margin-bottom:12px">{html.escape(company)} · {html.escape(d.model or "")} · FortiOS {html.escape(d.version or "")} · {html.escape(d.serial)}</div>'
-            f'<table style="border-collapse:collapse;width:100%;max-width:760px">{rows}</table>'
+            f'<table style="border-collapse:collapse;width:100%;max-width:760px">{rows}</table>{link}'
             '<p style="color:#888;font-size:12px;margin-top:20px">התראה אוטומטית מפורטל השירות (פיירוולים ← הגדרות ← התראות).</p></div>')
     try:
         ok, err = await send_html(await resolve_any_smtp(db), to, subject, body)

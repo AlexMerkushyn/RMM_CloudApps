@@ -40,7 +40,7 @@ from app.dependencies import check_any_permission, check_permission, client_ip
 from app.models.company import Company
 from app.models.firewall import FwConfig, FwDevice, FwEvent, FwLink, FwPush, FwSource
 from app.models.user import User
-from app.services.firewall import cli, push as fw
+from app.services.firewall import alerts, cli, push as fw
 from app.utils.audit_logger import log_audit_event
 
 log = logging.getLogger(__name__)
@@ -52,7 +52,7 @@ manage = check_any_permission(["firewall.settings", "portfolio.firewall"], "writ
 settings_w = check_permission("firewall.settings", "write")
 backups = check_permission("firewall.backups", "read")
 MAX_BODY = 20 * 1024 * 1024
-ONLINE_HOURS = 26          # a daily status → «מחובר» while the last one is younger than that
+ONLINE_HOURS = alerts.ONLINE_HOURS     # a daily status → «מחובר» while the last one is younger than that
 
 
 def _iso(v):
@@ -677,8 +677,12 @@ async def alerts_test(request: Request, db: AsyncSession = Depends(get_db), user
         raise HTTPException(status_code=409, detail="אין עדיין פיירוול מדווח")
     items = al.evaluate(d, cfg, advs, seen, bool(st and st.sftp_enabled), [], datetime.now(timezone.utc), await _releases(db)) or \
         [{"kind": "reboot", "key": "test", "title": "הודעת בדיקה", "detail": "כרגע אין התראות לפיירוול הזה"}]
+    for i in items:
+        if i["kind"] == "offline":
+            i["reasons"] = await al._why(db, d)
+    from app.routers.internal_kms import _portal_url
     c = await db.get(Company, d.company_id)
-    res = await al._send(db, to, f"[בדיקה] {c.name if c else ''}", d, items)
+    res = await al._send(db, to, f"[בדיקה] {c.name if c else ''}", d, items, await _portal_url(db))
     if not res["ok"]:
         raise HTTPException(status_code=502, detail=f"השליחה נכשלה: {res['error']}")
     return {"ok": True, "to": to, "items": len(items)}
