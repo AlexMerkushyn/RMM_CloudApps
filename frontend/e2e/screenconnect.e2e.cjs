@@ -66,6 +66,7 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
         const named = await page.waitForFunction(() => (document.querySelector('[data-testid="nav-row"]')?.textContent || '').includes('Screen-Connect'), null, { timeout: 15000 })
             .then(() => true, () => false);
         check('the top menu calls the module «Screen-Connect»', named);
+        check('«סנכרון עכשיו» on the module page (not clicked — it would read the real server)', await page.getByTestId('sc-sync-now').count() === 1);
         await page.getByTestId('sc-grid').waitFor({ timeout: 20000 });
         await page.getByTestId('sc-search').fill('SCE2E-PC');
         await page.getByText('SCE2E-PC-1').first().waitFor({ timeout: 10000 });
@@ -144,6 +145,11 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
         await page.getByTestId('sc-settings').waitFor({ timeout: 20000 });
         check('settings in «מודולים ואינטגרציות» (the secret field never shows it)', await page.getByTestId('sc-secret').inputValue() === '');
         check('the «open in ScreenConnect» link is a template in the settings', await page.getByTestId('sc-link-template').count() === 1);
+        // 0 minutes = only by hand — typed, never saved (the dev settings stay as they are)
+        await page.getByTestId('sc-full-minutes').fill('0');
+        await page.getByTestId('sc-delta-minutes').fill('0');
+        check('0 / 0 says the sync is only by «סנכרון עכשיו»', await page.getByTestId('sc-manual-only').isVisible());
+        await page.reload();
 
         // phone width
         await page.setViewportSize({ width: 390, height: 800 });

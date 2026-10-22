@@ -225,8 +225,10 @@ async def _screenconnect(db: AsyncSession) -> dict:
         return _out("error", f"הסנכרון האחרון נכשל: {str(last.get('error') or '')[:160]}", metrics, **upd)
     if not row.enabled:
         return _out("idle", "החיבור מוגדר — הסנכרון האוטומטי כבוי", metrics, next_step="להפעיל «סנכרון אוטומטי» בהגדרות", **upd)
-    full_every = timedelta(minutes=int(row.full_minutes or 60))
-    if not row.last_full_at or _aware(row.last_full_at) < _now() - 3 * full_every:
+    if not row.full_minutes and not row.delta_minutes:
+        return _out("idle", "הסנכרון רק ידני — «סנכרון עכשיו»", metrics, **upd)
+    full_every = timedelta(minutes=int(row.full_minutes or 0))
+    if full_every and not row.last_full_at or _aware(row.last_full_at) < _now() - 3 * full_every:
         return _out("warn", "אין רשימה מלאה עדכנית מ-ScreenConnect", metrics, **upd)
     if (last.get("counts") or {}).get("guard"):
         return _out("warn", "הרשימה האחרונה קצרה בהרבה מהקודמת — מחשבים לא סומנו כמחוקים עד לבדיקה", metrics, **upd)

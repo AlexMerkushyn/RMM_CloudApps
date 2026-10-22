@@ -291,6 +291,19 @@ def test_sync_full_delta_removal_and_guard(ctx):
             assert sync.due(row, now) is None
             row.last_full_at = now - timedelta(minutes=61)
             assert sync.due(row, now) == ("full", None)
+            # 0 = only by hand: full 0 → never a full list by itself, the changes go on from the last manual one
+            row.full_minutes = 0
+            assert sync.due(row, now) is None                                   # the last changes 2 minutes ago
+            row.last_delta_at = now - timedelta(minutes=6)
+            assert sync.due(row, now) == ("delta", row.last_delta_at)
+            row.last_delta_at = now - timedelta(hours=7)
+            assert sync.due(row, now) == ("delta", row.last_full_at)
+            row.last_full_at = row.last_delta_at = None
+            assert sync.due(row, now) is None                                   # no base yet — wait for «סנכרון עכשיו»
+            row.full_minutes, row.delta_minutes, row.last_full_at = 0, 0, now - timedelta(days=3)
+            assert sync.due(row, now) is None
+            row.full_minutes = 60
+            assert sync.due(row, now) == ("full", None)                         # changes off, full lists still on schedule
             await db.execute(delete(ScMachine).where(ScMachine.session_id.like("5c7e5700-%")))
             await db.commit()
     client.portal.call(flow)
@@ -324,6 +337,10 @@ def test_screens_groups_links_and_permissions(ctx, monkeypatch):
     assert r.status_code == 200 and r.json()["secret_is_set"] and r.json()["base_url"] == "https://sc.example.test" and "s3cret" not in r.text
     assert client.put("/api/screenconnect/settings", json={**body, "base_url": "http://x"}, headers=h["admin"]).status_code == 422
     assert client.put("/api/screenconnect/settings", json={**body, "connect_ip": "nope"}, headers=h["admin"]).status_code == 422
+    # 0 = only by «סנכרון עכשיו»; a full list more often than every 15 minutes stays refused
+    assert client.put("/api/screenconnect/settings", json={**body, "full_minutes": 10}, headers=h["admin"]).status_code == 422
+    r = client.put("/api/screenconnect/settings", json={**body, "full_minutes": 0, "delta_minutes": 0}, headers=h["admin"])
+    assert r.status_code == 200 and (r.json()["full_minutes"], r.json()["delta_minutes"]) == (0, 0)
     r = client.put("/api/screenconnect/settings", json={**body, "base_url": "https://172.18.100.52"}, headers=h["admin"])
     assert r.status_code == 422 and "כתובת IP פנימית" in r.json()["detail"]              # the certificate is for the name
     r = client.put("/api/screenconnect/settings", json={**body, "secret": ""}, headers=h["admin"])      # empty = keep

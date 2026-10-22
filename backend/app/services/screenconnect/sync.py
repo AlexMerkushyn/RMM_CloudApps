@@ -113,16 +113,21 @@ async def check(client: ScClient) -> dict:
 
 
 def due(row: ScSettings, now: Optional[datetime] = None) -> Optional[tuple[str, Optional[datetime]]]:
-    """What the scheduler should do now: ('full', None) / ('delta', since) / None."""
+    """What the scheduler should do now: ('full', None) / ('delta', since) / None.
+
+    0 minutes = never by itself (owner 2026-10-22): full 0 → full lists only by «סנכרון עכשיו» (the changes then go on from
+    the last manual one, none before the first); both 0 → nothing automatic at all."""
     now = now or _now()
-    full_every = timedelta(minutes=max(15, min(int(row.full_minutes or 60), 1440)))
-    delta_every = timedelta(minutes=max(1, min(int(row.delta_minutes or 5), 120)))
-    if not row.last_full_at or now - row.last_full_at >= full_every:
+    full_m = 60 if row.full_minutes is None else int(row.full_minutes)
+    delta_m = 5 if row.delta_minutes is None else int(row.delta_minutes)
+    if full_m > 0 and (not row.last_full_at or now - row.last_full_at >= timedelta(minutes=max(15, min(full_m, 1440)))):
         return "full", None
+    if delta_m <= 0 or not row.last_full_at:
+        return None
     last = max(t for t in (row.last_full_at, row.last_delta_at) if t)
-    if now - last >= DELTA_MAX_GAP:
+    if full_m > 0 and now - last >= DELTA_MAX_GAP:
         return "full", None
-    if now - last >= delta_every:
+    if now - last >= timedelta(minutes=max(1, min(delta_m, 120))):
         return "delta", last
     return None
 

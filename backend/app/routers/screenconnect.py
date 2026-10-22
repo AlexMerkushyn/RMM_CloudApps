@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -69,8 +69,15 @@ class SettingsIn(BaseModel):
     verify_tls: bool = True
     host_group: str = Field("", max_length=120)
     link_template: str = Field("", max_length=500)                # empty = store.DEFAULT_LINK
-    full_minutes: int = Field(60, ge=15, le=1440)
-    delta_minutes: int = Field(5, ge=1, le=120)
+    full_minutes: int = Field(60, ge=0, le=1440)                  # 0 = only by «סנכרון עכשיו»
+    delta_minutes: int = Field(5, ge=0, le=120)                   # 0 = no automatic changes
+
+    @field_validator("full_minutes")
+    @classmethod
+    def _full(cls, v: int) -> int:
+        if 0 < v < 15:
+            raise ValueError("רשימה מלאה: 0 (רק ידני) או 15–1440 דקות")
+        return v
 
 
 def _clean_in(body: SettingsIn) -> tuple[Optional[str], Optional[str]]:

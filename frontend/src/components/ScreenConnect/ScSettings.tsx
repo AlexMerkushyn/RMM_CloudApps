@@ -82,10 +82,14 @@ export const ScSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                         helperText={<>ריק = {s.link_default}. החלק אחרי # הוא הכתובת שמופיעה בדפדפן כשבוחרים מחשב בדף Host. שדות: {s.link_fields.map(f => `{${f}}`).join(' ')}
                             {' '}(company = CustomProperty1, site = Site, tag = Tag). דוגמה: <bdi dir="ltr">{'/Host#Access/{host_group}/{company}/{session_id}'}</bdi></>} />
                     <TextField size="small" type="number" label="רשימה מלאה כל (דקות)" value={form.full_minutes} onChange={set('full_minutes')} disabled={!canWrite}
-                        inputProps={{ min: 15, max: 1440 }} helperText="15–1440. כ-10MB לכל הרשימה — לא לקרוא בתדירות גבוהה" />
+                        inputProps={{ min: 0, max: 1440, 'data-testid': 'sc-full-minutes' }} helperText="0 = לא אוטומטית, רק «סנכרון עכשיו». אחרת 15–1440 — כ-10MB לכל הרשימה, לא לקרוא בתדירות גבוהה" />
                     <TextField size="small" type="number" label="שינויים כל (דקות)" value={form.delta_minutes} onChange={set('delta_minutes')} disabled={!canWrite}
-                        inputProps={{ min: 1, max: 120 }} helperText="1–120. רק מחשבים שהיה להם אירוע — מחובר / לא מחובר ופרטים עדכניים" />
+                        inputProps={{ min: 0, max: 120, 'data-testid': 'sc-delta-minutes' }} helperText="0 = לא אוטומטית. 1–120 — רק מחשבים שהיה להם אירוע (מחובר / לא מחובר ופרטים עדכניים), מאז הסנכרון האחרון" />
                 </Box>
+                {!form.full_minutes && !form.delta_minutes && <Alert severity="info" sx={{ mt: 2 }} data-testid="sc-manual-only">
+                    שני הערכים 0 — הפורטל לא יקרא מ-ScreenConnect לבד. הרשימה מתעדכנת רק בלחיצה על «סנכרון עכשיו» (כאן או בדף «מחשבים — ScreenConnect»).</Alert>}
+                {!form.full_minutes && !!form.delta_minutes && <Alert severity="info" sx={{ mt: 2 }}>
+                    רשימה מלאה רק ב«סנכרון עכשיו»; השינויים נקראים כל {form.delta_minutes} דקות מאז הסנכרון האחרון. מחשב שנמחק ב-ScreenConnect מסומן רק אחרי רשימות מלאות.</Alert>}
                 <FormControlLabel sx={{ mt: 1 }} disabled={!canWrite} control={<Switch checked={form.verify_tls} onChange={e => setForm({ ...form, verify_tls: e.target.checked })} />}
                     label="לבדוק את תעודת ה-SSL (מומלץ — לא לכבות)" />
                 {s.last_error && s.last_check_ok === false && <Alert severity="error" sx={{ mt: 1 }}>{s.last_error}</Alert>}
