@@ -50,5 +50,7 @@ class Domain(Base):
     finding_overrides = Column(JSONB, nullable=False, default=dict, server_default="{}")
     # e-mails not to send: {"ssl_expiry" / "domain_expiry": {date} — until the date changes (renewal), "chg:<category>:<hash>": {subject}}
     mail_mutes = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    # added by itself from a company's «בית» (services/home_domains.py, owner 2026-10-22): {at, company_id, company, field}
+    auto_added = Column(JSONB, nullable=True)
 
     logs = relationship("DomainNotificationLog", back_populates="domain", cascade="all, delete-orphan")

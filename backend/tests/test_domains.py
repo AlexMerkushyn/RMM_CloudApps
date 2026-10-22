@@ -768,3 +768,85 @@ def test_overrides_mutes_digest_and_home_domains(ctx):
         assert "domains" not in client.get(f"/api/portfolio-home/{cid}", headers=only).json()
     finally:
         client.portal.call(cleanup)
+
+
+def test_home_page_domains_join_the_monitoring(ctx, app_client):
+    """The domains of the companies' «בית» pages join «מעקב דומיינים» by themselves (owner 2026-10-22): domain fields and
+    the web site, as registrable domains; never a name without a public suffix or one of auto_exclude (defaults
+    onmicrosoft.com, .localhost, .inc, .local); linked to the company that lists it (two companies → nobody); the bell
+    says so; a deleted one joins the exclusions and does not come back; off = nothing."""
+    from app.models.company import Company
+    from app.models.domain_settings import DEFAULT_AUTO_EXCLUDE
+    from app.services import home_domains
+    client, h = ctx
+    assert home_domains.excluded("x.onmicrosoft.com", DEFAULT_AUTO_EXCLUDE) and home_domains.excluded("corp.local", DEFAULT_AUTO_EXCLUDE)
+    assert not home_domains.excluded("example.co.il", DEFAULT_AUTO_EXCLUDE) and home_domains.excluded("a.b.example", [".example"])
+    page = lambda *fields: {"version": 2, "sections": [{"id": "s", "kind": "fields", "title": "x", "fields": [
+        {"id": f"f{i}", "label": label, "type": t, "value": v} for i, (label, t, v) in enumerate(fields)]}]}
+    a = page(("דומיינים", "text", "rbactest-dm-alpha.co.il, mail.rbactest-dm-alpha.co.il; rbactest-dm.onmicrosoft.com"),
+             ("דומיין AD", "text", "corp.local"), ("אתר", "url", "https://www.rbactest-dm-site.com/he"),
+             ("Primary domain", "text", "rbactest-dm-shared.com"), ("הערות", "text", "rbactest-dm-notes.com"))
+    # corp.local has no public suffix (never); onmicrosoft.com is found here and left out by the exclusions when adding
+    assert [d for d, _ in home_domains.page_domains(a)] == ["rbactest-dm-alpha.co.il", "onmicrosoft.com", "rbactest-dm-site.com", "rbactest-dm-shared.com"]
+    b = page(("דומיין", "text", "rbactest-dm-shared.com"))
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            st = await svc.get_settings(db, create=True)
+            keep = (st.auto_add, list(st.auto_exclude or []))
+            c1 = Company(name=PREFIX + " בית א", slug=PREFIX + "-home-a", portfolio_data=a)
+            c2 = Company(name=PREFIX + " בית ב", slug=PREFIX + "-home-b", portfolio_data=b)
+            db.add_all([c1, c2])
+            await db.commit()
+            ids = [c1.id, c2.id]
+            try:
+                st.auto_add = False
+                await db.commit()
+                off = await home_domains.run(db, scan=False, only=ids)
+                st = await svc.get_settings(db)
+                st.auto_add, st.auto_exclude = True, list(DEFAULT_AUTO_EXCLUDE)
+                await db.commit()
+                first = await home_domains.run(db, scan=False, only=ids)
+                rows = {d.url: d for d in (await db.execute(select(Domain).where(Domain.url.like("rbactest-dm-%")))).scalars()}
+                bell = await home_domains.notice(db)
+                again = await home_domains.run(db, scan=False, only=ids)
+                return off, first, {u: (d.company_id, d.auto_added) for u, d in rows.items()}, bell, again, c1.id
+            finally:
+                st = await svc.get_settings(db)
+                st.auto_add, st.auto_exclude = keep[0], keep[1]
+                await db.commit()
+
+    from sqlalchemy import select
+    off, first, rows, bell, again, c1 = app_client.portal.call(go)
+    assert off == {"added": [], "off": True}
+    assert sorted(x["url"] for x in first["added"]) == ["rbactest-dm-alpha.co.il", "rbactest-dm-shared.com", "rbactest-dm-site.com"]
+    assert rows["rbactest-dm-alpha.co.il"][0] == c1 and rows["rbactest-dm-alpha.co.il"][1]["field"] == "דומיינים"
+    assert rows["rbactest-dm-shared.com"][0] is None                      # two pages list it — a person decides
+    assert bell and bell["kind"] == "domains" and bell["link"] == "/domains" and "נוספו" in bell["title"] or "נוסף" in bell["title"]
+    assert again["added"] == []
+    # the bell of a domains reader
+    items = client.get("/api/notifications", headers=h["r"]).json()
+    assert any(i["kind"] == "domains" for i in (items.get("items", items) if isinstance(items, dict) else items))
+    # deleted by a person → excluded, not added again
+    did = client.get("/api/domains", headers=h["r"]).json()
+    alpha = next(d["id"] for d in did if d["url"] == "rbactest-dm-alpha.co.il")
+    keep_ex = client.get("/api/domain-settings", headers=h["r"]).json()["auto_exclude"]
+    assert client.delete(f"/api/domains/{alpha}", headers=h["w"]).status_code == 200
+    s = client.get("/api/domain-settings", headers=h["r"]).json()
+    assert "rbactest-dm-alpha.co.il" in s["auto_exclude"] and s["auto_add"] is True
+
+    async def rerun():
+        async with AsyncSessionLocal() as db:
+            ids = [c.id for c in (await db.execute(select(Company).where(Company.slug.like(PREFIX + "-home-%")))).scalars()]
+            return await home_domains.run(db, scan=False, only=ids)
+    assert app_client.portal.call(rerun)["added"] == []
+    assert client.put("/api/domain-settings", headers=h["w"], json={"auto_exclude": ["bad value!"]}).status_code == 422
+    r = client.put("/api/domain-settings", headers=h["w"], json={"auto_exclude": keep_ex})
+    assert r.status_code == 200 and r.json()["auto_exclude"] == keep_ex
+
+    async def clean():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(Domain).where(Domain.url.like("rbactest-dm-%")))
+            await db.execute(delete(Company).where(Company.slug.like(PREFIX + "-home-%")))
+            await db.commit()
+    app_client.portal.call(clean)

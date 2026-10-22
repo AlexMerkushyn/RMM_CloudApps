@@ -24,8 +24,6 @@ class KnowledgeArticle(Base):
     content = Column(Text, nullable=True)  # HTML/Markdown content
     tags = Column(JSONB, default=list)
     is_pinned = Column(Boolean, default=False)
-    # «נהלי החברה» (2026-10-09): up to MAX_PROCEDURES per company, shown on top of the KB; changed only with portfolio.procedures
-    is_procedure = Column(Boolean, nullable=False, default=False, server_default="false")
     updated_by = Column(String(255), nullable=True)
     order = Column(Integer, default=0)
     search_vector = Column(TSVECTOR)

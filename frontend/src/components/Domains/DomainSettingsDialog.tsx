@@ -25,6 +25,7 @@ export default function DomainSettingsDialog({ open, canWrite, onClose, inline }
     const [form, setForm] = useState<DomainSettingsUpdate>({});
     const [password, setPassword] = useState<string | undefined>(undefined);
     const [daysText, setDaysText] = useState('');
+    const [excludeText, setExcludeText] = useState('');
     const [keyless, setKeyless] = useState<KeylessSource[]>([]);
     const [saving, setSaving] = useState(false);
 
@@ -39,8 +40,10 @@ export default function DomainSettingsDialog({ open, canWrite, onClose, inline }
                     smtp_source: s.smtp_source, smtp_host: s.smtp_host, smtp_port: s.smtp_port, smtp_username: s.smtp_username,
                     sender_email: s.sender_email, email_template: s.email_template, notify_types: { ...s.notify_types },
                     sources: { ...s.sources }, digest_enabled: s.digest_enabled ?? true, digest_hour: s.digest_hour ?? 8,
+                    auto_add: s.auto_add ?? true,
                 });
                 setDaysText(s.notify_days_before.join(', '));
+                setExcludeText((s.auto_exclude || []).join('\n'));
                 setKeyless(integrations.keyless);
             })
             .catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה בטעינת הגדרות'), { variant: 'error' }));
@@ -62,7 +65,8 @@ export default function DomainSettingsDialog({ open, canWrite, onClose, inline }
         }
         setSaving(true);
         try {
-            const payload: DomainSettingsUpdate = { ...form, notify_days_before: days };
+            const payload: DomainSettingsUpdate = { ...form, notify_days_before: days,
+                auto_exclude: excludeText.split(/[\s,;]+/).map(x => x.trim().toLowerCase()).filter(Boolean) };
             if (password !== undefined) payload.smtp_password = password;
             await api.updateDomainSettings(payload);
             enqueueSnackbar('ההגדרות נשמרו', { variant: 'success' });
@@ -91,6 +95,7 @@ export default function DomainSettingsDialog({ open, canWrite, onClose, inline }
                 <Tab label="שליחת דואר" />
                 <Tab label="התראות" />
                 <Tab label="מקורות מידע" />
+                <Tab label="הוספה מדפי הבית" data-testid="dom-auto-tab" />
             </Tabs>
             <DialogContent sx={{ minHeight: 420 }}>
                 {!settings ? null : tab === 0 ? (
@@ -173,6 +178,19 @@ export default function DomainSettingsDialog({ open, canWrite, onClose, inline }
                         {canWrite && (
                             <Box><Button size="small" onClick={() => set('email_template', settings.default_template.trim())}>טען את תבנית ברירת המחדל לעריכה</Button></Box>
                         )}
+                    </Stack>
+                ) : tab === 3 ? (
+                    <Stack spacing={2} sx={{ mt: 1 }} data-testid="dom-auto">
+                        <FormControlLabel control={<Switch disabled={ro} checked={form.auto_add ?? true} onChange={e => set('auto_add', e.target.checked)} data-testid="dom-auto-add" />}
+                            label={<b>להוסיף למעקב אוטומטית את הדומיינים מדפי הבית של החברות</b>} />
+                        <Typography variant="body2" color="text.secondary">
+                            כל דומיין שמופיע ב«בית» של חברה — בשדה ששמו מכיל «דומיין» (מולא ידנית או אוטומטית מ-Microsoft 365 / AD) או בשדה אתר — ועדיין לא במעקב,
+                            נוסף לבד (בדיקה כל שעה, ומיד אחרי שמירת דף הבית), משויך לחברה שבדף שלה הוא מופיע, ונבדק. הודעה על דומיינים שנוספו מופיעה בפעמון.
+                            שמות בלי סיומת אינטרנט (כמו corp.local) לא נוספים אף פעם.
+                        </Typography>
+                        <TextField label="לא להוסיף אוטומטית" multiline minRows={6} maxRows={14} disabled={ro} value={excludeText} onChange={e => setExcludeText(e.target.value)}
+                            inputProps={{ dir: 'ltr', style: { fontFamily: 'monospace', fontSize: 13 }, 'data-testid': 'dom-auto-exclude' }}
+                            helperText="אחד בכל שורה. example.com — הדומיין וכל תתי-הדומיינים שלו; ‎.local — כל שם שמסתיים כך. דומיין שנוסף אוטומטית ונמחק מהמעקב נכנס לכאן לבד, כדי שלא יחזור." />
                     </Stack>
                 ) : (
                     <Stack spacing={1} sx={{ mt: 1 }}>

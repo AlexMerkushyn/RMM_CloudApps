@@ -6,6 +6,8 @@ Computed on request from our DB (services/module_status.py, the firewall copy) �
              firewall.view (the module page) or portfolio.firewall (the company tab)
   module     a switched-on module in «warn» / «error» → its page in «מודולים ואינטגרציות»; system.modules
              (the firewall module's own «N not reporting» is left out — the devices above say it better)
+  domains    domains that joined «מעקב דומיינים» by themselves from the companies' «בית» pages in the last 7 days
+             (owner 2026-10-22, services/home_domains.notice); domains:read, the domain_tracking module on
   employees  employees already on «עובדים» that the M365 / AD sync changed and that wait for «סנכרון ... ל-Priority»
              (owner 2026-10-18; one item per company → its «עובדים»); portfolio.employees, the priority_sync module on
 
@@ -105,6 +107,11 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"wp:{cid}:{n}", "kind": "procedures", "severity": "error" if late else "warn",
                         "title": "נהלי עבודה לקריאה ואישור", "text": f"{cname} · {n} נהלים ממתינים לאישור שלך" + (" — באיחור" if late else ""),
                         "link": f"/portfolio/{cid}/procedures", "at": None})
+    if module_enabled(ms, "domain_tracking") and user_can(user, "domains", "read"):
+        from app.services import home_domains
+        item = await home_domains.notice(db)
+        if item:
+            out.append(item)
     if user_can(user, "system.modules", "read"):
         from app.routers.backup import get_or_create_settings
         from app.routers.system import ModuleSettings

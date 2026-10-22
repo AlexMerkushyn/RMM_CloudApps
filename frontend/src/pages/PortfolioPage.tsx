@@ -34,6 +34,7 @@ import TopologyMap from '../components/Topology/TopologyMap';
 import { DiagramList } from '../components/InfraDiagram/DiagramList';
 import { DiagramWorkspace } from '../components/InfraDiagram/DiagramWorkspace';
 import { DiagramListItem } from '../types/diagram';
+import { AssignmentTurnedIn as ProceduresTabIcon } from '@mui/icons-material';
 import { PermissionGuard, checkPermission, checkAnyPermission } from '../components/PermissionGuard';
 
 export const PortfolioPage = () => {
@@ -325,6 +326,11 @@ export const PortfolioPage = () => {
                                     <Tab 
                                         key={tab.path} 
                                         label={tab.label} 
+                                        {...(tab.path === 'procedures' ? {          // a little apart from the others (owner 2026-10-22)
+                                            icon: <ProceduresTabIcon sx={{ fontSize: 17 }} />, iconPosition: 'start' as const, 'data-testid': 'tab-procedures',
+                                            sx: { minHeight: 36, my: 0.75, mx: 0.5, borderRadius: 2, color: '#b23a3a', bgcolor: 'rgba(211,47,47,0.07)',
+                                                '&.Mui-selected': { color: '#c62828', bgcolor: 'rgba(211,47,47,0.12)' } },
+                                        } : {})}
                                         onClick={() => {
                                             if (tab.path === 'diagram') {
                                                 setActiveDiagram(null);

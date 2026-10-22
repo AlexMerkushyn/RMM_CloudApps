@@ -18,11 +18,12 @@ import {
     Search as SearchIcon, TableChart as TemplateIcon, Tune as FieldsIcon, UploadFile as ImportIcon,
     ViewColumn as ViewIcon, Star as StarIcon, SupportAgent as ServiceMainIcon, CloudUpload as PushIcon, Undo as DiscardIcon, Public as SiteAccessIcon, Star as VipIcon,
     CallMerge as MergeIcon, VisibilityOff as HiddenIcon, Link as SuggestIcon,
-    Keyboard as SrcManualIcon, GridOn as SrcExcelIcon, Microsoft as SrcM365Icon, AccountTree as SrcAdIcon, Inventory2 as SrcPriorityIcon,
+    Keyboard as SrcManualIcon, Microsoft as SrcM365Icon, AccountTree as SrcAdIcon,
     CheckCircle as StSyncedIcon, ErrorOutline as StErrorIcon, ReportProblem as StConflictIcon, Block as StBlockedIcon, CloudOff as StNewIcon,
     HourglassTop as PendingIcon, TaskAlt as ApprovedIcon, History as HistoryIcon, Password as PasswordIcon, PendingActions as StWaitingIcon,
 } from '@mui/icons-material';
 import { SitePasswordCell } from '../components/Employees/SitePasswordCell';
+import { ExcelSourceIcon, PrioritySourceIcon } from '../components/Employees/sourceIcons';
 import { ViewTemplatesMenu } from '../components/Employees/ViewTemplatesMenu';
 import { EmployeeViewDialog } from '../components/Employees/EmployeeViewDialog';
 import type { EmpView } from '../components/Employees/employeeFields';
@@ -41,6 +42,7 @@ import { EmployeeImportDialog } from '../components/Employees/EmployeeImportDial
 import { EmployeesSyncBar } from '../components/PrioritySync/EmployeesSyncBar';
 import { useSettings } from '../contexts/SettingsContext';
 import { apiErrorText } from '../utils/passwords';
+import { COMPACT_BAR_SX } from '../utils/compactBar';
 import type { EmployeeDeleteResult } from '../types/prioritySync';
 
 interface EmployeesPageProps {
@@ -55,8 +57,8 @@ interface PState { label: string; color: 'default' | 'success' | 'info' | 'warni
 /** where the row came from — a small icon, the name on hover (owner 2026-10-20) */
 const SOURCE: Record<string, { label: string; icon: React.ElementType; color: string }> = {
     '': { label: 'הוזן בפורטל', icon: SrcManualIcon, color: '#607d8b' }, manual: { label: 'הוזן בפורטל', icon: SrcManualIcon, color: '#607d8b' },
-    excel: { label: 'ייבוא מ-Excel', icon: SrcExcelIcon, color: '#1d6f42' }, m365: { label: 'Microsoft 365', icon: SrcM365Icon, color: '#0078d4' },
-    ad: { label: 'Active Directory', icon: SrcAdIcon, color: '#5c6bc0' }, priority: { label: 'Priority', icon: SrcPriorityIcon, color: '#8e24aa' },
+    excel: { label: 'ייבוא מ-Excel', icon: ExcelSourceIcon, color: '#1d6f42' }, m365: { label: 'Microsoft 365', icon: SrcM365Icon, color: '#0078d4' },
+    ad: { label: 'Active Directory', icon: SrcAdIcon, color: '#5c6bc0' }, priority: { label: 'Priority', icon: PrioritySourceIcon, color: '#8e24aa' },
 };
 const EMPTY_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
 
@@ -150,6 +152,8 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const [fieldsOpen, setFieldsOpen] = useState(false);
     const [importOpen, setImportOpen] = useState(false);
     const [exportAnchor, setExportAnchor] = useState<HTMLElement | null>(null);
+    const [siteAnchor, setSiteAnchor] = useState<HTMLElement | null>(null);
+    const [siteBusy, setSiteBusy] = useState(false);
     const [syncKey, setSyncKey] = useState(0);
 
     // what Microsoft 365 / AD brought and is not approved yet: it waits on its own tab, not here (owner 2026-10-13)
@@ -285,6 +289,23 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
             if (canApprove && syncModuleOn && waiting?.uses_priority && r.count
                 && window.confirm(`לשלוח עכשיו ל-Priority את ${r.count} הסיסמאות (וכל שינוי אחר שממתין אצל העובדים האלה)?`)) await pushProposals(r.ids);
         } catch (err) { enqueueSnackbar(apiErrorText(err, 'יצירת הסיסמאות נכשלה'), { variant: 'error' }); }
+    };
+    // «גישה לאתר» for the marked ones (owner 2026-10-22): one Priority write per employee whose flag changes
+    const bulkSiteAccess = async (value: boolean) => {
+        setSiteAnchor(null);
+        if (!company || !selectedIds.length) return;
+        const linked = employees.filter(e => selectedIds.includes(e.id) && e.priority_linked).length;
+        if (!linked) { enqueueSnackbar('אף אחד מהמסומנים עוד לא איש קשר ב-Priority — הגישה תיקבע כשייווצרו שם', { variant: 'info' }); return; }
+        if (!window.confirm(`${value ? 'לתת' : 'להסיר'} «גישה לאתר הלקוחות» ל-${linked} עובדים? זה נכתב ב-Priority מיד, לכל עובד בנפרד`
+            + ` (מי שכבר ${value ? 'עם גישה' : 'בלי גישה'} — בלי פנייה ל-Priority).${selectedIds.length > linked ? ` ${selectedIds.length - linked} מסומנים אינם ב-Priority ולא ישתנו.` : ''}`)) return;
+        setSiteBusy(true);
+        try {
+            const r = await api.bulkSiteAccess(company.id, selectedIds, value);
+            const parts = [r.done ? `${r.done} עודכנו` : '', r.same ? `${r.same} כבר היו כך` : '', r.skipped.length ? `${r.skipped.length} לא ב-Priority` : '',
+                r.failed.length ? `${r.failed.length} נכשלו: ${r.failed.slice(0, 3).map(f => `${f.name} — ${f.error}`).join('; ')}` : ''].filter(Boolean);
+            enqueueSnackbar(`גישה לאתר הלקוחות: ${parts.join(' · ') || 'אין שינוי'}`, { variant: r.failed.length ? 'warning' : 'success', autoHideDuration: r.failed.length ? 15000 : 5000 });
+            await load();
+        } catch (err) { enqueueSnackbar(apiErrorText(err, 'העדכון נכשל'), { variant: 'error' }); } finally { setSiteBusy(false); }
     };
     const exportAs = async (format: 'excel' | 'csv') => {
         setExportAnchor(null);
@@ -548,7 +569,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                             else api.getEmployeeSettings(company.id).then(s3 => { setSettings(s3); pickView(vid); }).catch(() => undefined);
                         }} />}
                 </Box>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.5, flexWrap: 'wrap' }}>
+                <Box sx={{ ...COMPACT_BAR_SX, display: 'flex', alignItems: 'center', gap: 1.5, mb: 1.5, flexWrap: 'wrap' }} data-testid="emp-filter-bar">
                     <ToggleButtonGroup size="small" exclusive value={status} onChange={(_, v) => v && setStatus(v)} aria-label="סינון לפי סטטוס">
                         <ToggleButton value="all">הכל ({counts.all})</ToggleButton>
                         <ToggleButton value="active">פעילים ({counts.active})</ToggleButton>
@@ -573,6 +594,12 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                                 return ids.length > 0 && <Button size="small" color="warning" startIcon={<PushIcon />} disabled={pushing} onClick={() => pushProposals(ids)} data-testid="emp-proposals-push-selected">
                                     שליחה ל-Priority ({ids.length})</Button>;
                             })()}
+                            {syncModuleOn && <Button size="small" startIcon={siteBusy ? <CircularProgress size={14} /> : <SiteAccessIcon />} disabled={siteBusy}
+                                onClick={e => setSiteAnchor(e.currentTarget)} data-testid="emp-bulk-site">גישה לאתר</Button>}
+                            <Menu anchorEl={siteAnchor} open={!!siteAnchor} onClose={() => setSiteAnchor(null)}>
+                                <MenuItem onClick={() => bulkSiteAccess(true)} data-testid="emp-bulk-site-on">לתת גישה לאתר הלקוחות</MenuItem>
+                                <MenuItem onClick={() => bulkSiteAccess(false)} data-testid="emp-bulk-site-off">להסיר גישה לאתר הלקוחות</MenuItem>
+                            </Menu>
                             {canPw && <Tooltip title="סיסמה חדשה לאתר הלקוחות לכל המסומנים (לפי כללי הסיסמה). הן ממתינות ל«שליחה ל-Priority»">
                                 <Button size="small" startIcon={<PasswordIcon />} onClick={bulkPasswords} data-testid="emp-bulk-password">סיסמה חדשה למסומנים</Button></Tooltip>}
                             {selectedIds.length >= 2 && <Tooltip title="השוואה של העובדים המסומנים ואיחוד לעובד אחד — שדות ריקים מושלמים, בשדות שונים בוחרים">

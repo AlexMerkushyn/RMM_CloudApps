@@ -259,6 +259,10 @@ export interface DomainSettings {
     digest_enabled?: boolean;
     digest_hour?: number;
     digest_last_at?: string | null;
+    /** the domains of the companies' «בית» pages join by themselves (owner 2026-10-22, services/home_domains.py) */
+    auto_add?: boolean;
+    /** never added automatically: «x.y» = it and its subdomains, «.x» = every name ending so */
+    auto_exclude?: string[];
 }
 
 export interface DomainSettingsUpdate extends Partial<Omit<DomainSettings, 'id' | 'has_password' | 'default_template' | 'system_smtp_configured' | 'updated_at'>> {

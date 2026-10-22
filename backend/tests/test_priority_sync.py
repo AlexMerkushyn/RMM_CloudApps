@@ -986,6 +986,14 @@ def test_pull_never_writes_and_never_loses_unsent(ctx, monkeypatch):
     assert fake.calls[-1][3] == {"EPIL_SITESERV": "Y"} and client.portal.call(employee).priority_fields["_sync"]["EPIL_SITESERV"] == "Y"
     assert client.post(f"/api/companies/{cid}/employees/{eid}/site-access", headers=h["run"], json={"value": False}).status_code == 403
     assert COLUMNS["EPIL_SITESERV"][0] == "גישה לאתר הלקוחות" and COLUMNS["EPIL_SITESERVMAIN"][0] == "משתמש ראשי באתר הלקוחות"
+    # for the marked ones (owner 2026-10-22): the same write per employee; already so → no Priority call
+    n = len(fake.calls)
+    r = client.post(f"/api/companies/{cid}/employees/site-access", headers=h["emp"], json={"ids": [eid], "value": True})
+    assert r.status_code == 200 and r.json()["same"] == 1 and r.json()["done"] == 0 and len(fake.calls) == n, r.text
+    r = client.post(f"/api/companies/{cid}/employees/site-access", headers=h["emp"], json={"ids": [eid], "value": False})
+    assert r.json()["done"] == 1 and fake.calls[-1][3] == {"EPIL_SITESERV": ""}
+    assert client.post(f"/api/companies/{cid}/employees/site-access", headers=h["run"], json={"ids": [eid], "value": True}).status_code == 403
+    assert client.post(f"/api/companies/{cid}/employees/site-access", headers=h["emp"], json={"ids": [], "value": True}).status_code == 422
 
     async def off():
         async with AsyncSessionLocal() as db:

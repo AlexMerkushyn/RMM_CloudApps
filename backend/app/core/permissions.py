@@ -34,8 +34,6 @@ CATALOG: List[Dict[str, Any]] = [
             {"key": "portfolio.employee_passwords", "label": "סיסמאות לאתר של העובדים", "module": "employees",
              "description": "צפייה: הצגת «סיסמה לאתר» של עובד (כל הצגה נרשמת ביומן); עריכה: יצירת סיסמה חדשה ושליחתה ל-Priority"},
             {"key": "portfolio.kb", "label": "מאגר מידע", "module": "kb", "description": "מאמרים, תיקיות, קבצים מצורפים, ייבוא וייצוא"},
-            {"key": "portfolio.procedures", "label": "נהלי החברה", "module": "kb", "levels": ["none", "write"],
-             "description": "קביעת הנהלים של החברה (עד 2 מאמרים בראש מאגר המידע) ועריכה ומחיקה שלהם. כולם רואים אותם; בלי ההרשאה — קריאה בלבד"},
             {"key": "portfolio.work_procedures", "label": "נהלי עבודה",
              "description": "הלשונית «נהלי עבודה» בתיק לקוח (נהלים קריטיים / חשובים / נוספים): קריאה ואישור קריאה; כתיבה — הוספה, עריכה, מחיקה ובקשת אישור קריאה עם בוחן"},
             {"key": "portfolio.notes", "label": "פתקים"},
@@ -314,7 +312,6 @@ _LEGACY_SOURCES = {
     "portfolio.employee_passwords": None,
     "portfolio.employee_approve": None,     # 2026-10-17: only groups that are given it (Creator always)   # 2026-10-13: only groups that are given it (Creator always)
     "portfolio.kb": "portfolio.kb",
-    "portfolio.procedures": None,   # 2026-10-09: only groups that are given it (Creator always)
     "portfolio.work_procedures": None,   # 2026-10-21: migration l1n3p5r7t9v1 gives it with the level of portfolio.kb
     "portfolio.notes": "portfolio",
     "portfolio.network_map": "portfolio.network_map",

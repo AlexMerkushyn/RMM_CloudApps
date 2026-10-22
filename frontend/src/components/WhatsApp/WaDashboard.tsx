@@ -20,6 +20,7 @@ import { ConversationFiles } from './ConversationFiles';
 import type { WaConversation, WaConversationDetail, WaEvent, WaStatusOut } from '../../types/whatsapp';
 import { apiErrorText } from '../../utils/passwords';
 import { WaTimeline } from './WaTimeline';
+import { COMPACT_BAR_SX } from '../../utils/compactBar';
 import { PROVIDER_LABEL, STATUS_COLOR, displayPhone, fmtAgo, fmtTime, kindLabel } from './waCommon';
 
 const FILTERS: [string, string][] = [['', 'הכול'], ['active', 'פעילות'], ['done', 'נפתחה קריאה'], ['attention', 'דורש טיפול'],
@@ -215,7 +216,7 @@ export const WaDashboard: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                         hint={st.errors_24h ? <Button size="small" sx={{ p: 0, minWidth: 0 }} onClick={() => api.waEvents({ errors: true, limit: 100 }).then(setErrors)}>להצגה</Button> : 'אין'} />
                 </Box>
             )}
-            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 1.5 }}>
+            <Box sx={{ ...COMPACT_BAR_SX, display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 1.5 }}>
                 <ToggleButtonGroup size="small" exclusive value={filter} onChange={(_, v) => v !== null && setFilter(v)} sx={{ flexWrap: 'wrap' }}>
                     {FILTERS.map(([k, l]) => <ToggleButton key={k} value={k}>{l}{k === 'attention' && st ? ` (${sum(st.week, ['review', 'error'])})` : ''}</ToggleButton>)}
                 </ToggleButtonGroup>

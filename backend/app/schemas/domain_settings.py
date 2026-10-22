@@ -18,6 +18,24 @@ class SettingsUpdate(BaseModel):
     sources: Optional[dict[str, bool]] = None
     digest_enabled: Optional[bool] = None
     digest_hour: Optional[int] = Field(default=None, ge=0, le=23)
+    auto_add: Optional[bool] = None
+    auto_exclude: Optional[List[str]] = None
+
+    @field_validator("auto_exclude")
+    @classmethod
+    def _exclude(cls, v):
+        if v is None:
+            return v
+        out = []
+        for x in v:
+            x = str(x or "").strip().lower().removeprefix("*").removeprefix("http://").removeprefix("https://").strip("/")
+            if x and x not in out:
+                if len(x) > 100 or not all(ch.isalnum() or ch in ".-" for ch in x):
+                    raise ValueError(f"ערך לא תקין: {x}")
+                out.append(x)
+        if len(out) > 200:
+            raise ValueError("עד 200 ערכים")
+        return out
 
     @field_validator("notify_days_before")
     @classmethod
@@ -47,3 +65,5 @@ class SettingsResponse(BaseModel):
     digest_enabled: bool = True
     digest_hour: int = 8
     digest_last_at: Optional[datetime] = None
+    auto_add: bool = True
+    auto_exclude: List[str] = []

@@ -30,6 +30,16 @@ def no_priority_tasks():
 
 
 @pytest.fixture(scope="session", autouse=True)
+def no_home_domains_task():
+    """Saving a «בית» page queues home_domains_sync, which adds the pages' domains to the monitoring and scans them — never
+    from the tests (the dev server's worker would add the test companies' domains); tests call home_domains.run(scan=False)."""
+    from app.tasks import domain_tasks as dt
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(dt.home_domains_sync, "delay", lambda *a, **k: None)
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
 def push_jobs_in_the_test_loop():
     """«שליחה ל-Priority» runs in Celery (priority_sync_push); in the tests the job runs as a task of the app's own event loop
     (no worker) — the endpoint's wait sees it finish, so the tests get the answer at once."""

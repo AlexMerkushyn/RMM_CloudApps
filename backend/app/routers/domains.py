@@ -363,6 +363,10 @@ async def set_mail_mute(domain_id: UUID, body: MuteIn, request: Request, db: Asy
 @router.delete("/{domain_id}")
 async def delete_domain(domain_id: UUID, db: AsyncSession = Depends(get_db), _user=Depends(check_permission("domains", "write"))):
     """Scans, changes and notification logs are removed by ON DELETE CASCADE."""
+    from app.services import home_domains
+    d = await db.get(Domain, domain_id)
+    if d is not None:
+        await home_domains.remember_deleted(db, d)     # added from a «בית» page → not again by itself
     # Core DELETE instead of db.delete(): ORM cascade would lazy-load `logs`, which fails under AsyncSession
     result = await db.execute(delete(Domain).where(Domain.id == domain_id))
     if result.rowcount == 0:

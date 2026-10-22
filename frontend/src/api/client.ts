@@ -412,7 +412,7 @@ export interface EmpViewTemplate { id: string; name: string; columns: ({ b?: str
 export interface FwCliBody { syntax: string; hour?: number | null; events: boolean; vdoms?: string[] | null; label?: string | null }
 
 /** one item of the bell (backend services/notifications.py) */
-export interface AppNotification { key: string; kind: 'firewall' | 'module' | 'employees' | 'procedures'; module?: string; severity: 'warn' | 'error'; title: string; text: string; link: string; at: string | null }
+export interface AppNotification { key: string; kind: 'firewall' | 'module' | 'employees' | 'procedures' | 'domains'; module?: string; severity: 'warn' | 'error'; title: string; text: string; link: string; at: string | null }
 
 /** the two WhatsApp bots (backend services/whatsapp/bot_stats.py) */
 export type BotBase = 'whatsapp' | 'wa-relay';
@@ -524,7 +524,6 @@ export interface KnowledgeArticle {
     warnings?: string[]; // import only
     attachments_count?: number;
     related_articles?: { id: string; title: string; updated_at: string }[];
-    is_procedure?: boolean;      // «נהלי החברה» (2026-10-09): changed only with portfolio.procedures
     updated_by?: string | null;
 }
 
@@ -555,7 +554,6 @@ export interface ArticleCreate {
     order?: number;
     folder_id?: string;
     related_article_ids?: string[];
-    is_procedure?: boolean;
 }
 
 export interface ArticleUpdate {
@@ -728,6 +726,10 @@ export const api = {
         return data;
     },
     /** «סיסמה חדשה למסומנים» (2026-10-20): the passwords wait for «שליחה ל-Priority»; never returned */
+    /** «גישה לאתר הלקוחות» for the marked ones (2026-10-22): written to Priority per employee; already so / not in Priority — no call */
+    bulkSiteAccess: (companyId: string, ids: string[], value: boolean) =>
+        client.post<{ done: number; same: number; skipped: string[]; failed: { name: string; error: string }[] }>(
+            `/companies/${companyId}/employees/site-access`, { ids, value }, { timeout: 300000 }).then(r => r.data),
     newEmployeePasswords: (companyId: string, ids: string[]) =>
         client.post<{ count: number; ids: string[] }>(`/companies/${companyId}/employees/passwords`, { ids }).then(r => r.data),
     // «נהלי עבודה»
@@ -908,8 +910,6 @@ export const api = {
         const response = await client.put(`/companies/${companyId}/articles/reorder`, updates);
         return response.data;
     },
-    setProcedure: (companyId: string, articleId: string, isProcedure: boolean) =>
-        client.put<KnowledgeArticle>(`/companies/${companyId}/articles/${articleId}/procedure`, { is_procedure: isProcedure }).then(r => r.data),
     getKbTree: async (companyId: string) => {
         const response = await client.get<KBTreeResponse>(`/companies/${companyId}/kb`);
         return response.data;

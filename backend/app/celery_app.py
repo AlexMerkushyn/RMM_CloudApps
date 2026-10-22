@@ -27,6 +27,7 @@ from celery.schedules import crontab
 
 celery_app.conf.beat_schedule = {
     'acronis-tick': {'task': 'acronis_tick', 'schedule': 60.0, 'options': {'expires': 60}},
+    'home-domains-sync': {'task': 'home_domains_sync', 'schedule': 3600.0, 'options': {'expires': 3600}},
     'remote-access-editor-check': {'task': 'remote_access_editor_check', 'schedule': 3600.0, 'options': {'expires': 3600}},
     'm365-tick': {'task': 'm365_tick', 'schedule': 60.0, 'options': {'expires': 60}},
     'priority-sync-tick': {'task': 'priority_sync_tick', 'schedule': 300.0, 'options': {'expires': 300}},

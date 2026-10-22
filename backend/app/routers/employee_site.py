@@ -230,6 +230,47 @@ async def set_site_access(company_id: UUID, employee_id: UUID, body: FlagIn, req
     return await _set_flag(db, request, user, company_id, employee_id, SITE_CONTACT, body.value, "EMPLOYEE_SITE_ACCESS")
 
 
+class BulkFlagIn(BaseModel):
+    ids: list[UUID]
+    value: bool
+
+
+@router.post("/site-access")
+async def set_site_access_bulk(company_id: UUID, body: BulkFlagIn, request: Request, db: AsyncSession = Depends(get_db),
+                               user: User = Depends(emp_write)):
+    """«גישה לאתר הלקוחות» for the marked employees (owner 2026-10-22) — the same write as the click, one employee after the
+    other. Priority is paid per call: an employee whose flag is already so, or who is not a Priority contact yet, costs
+    nothing (counted in `same` / `skipped`); one failure does not stop the others."""
+    from app.services.priority_sync import engine
+    from app.services.priority_sync.columns import SITE_CONTACT
+    if not body.ids:
+        raise HTTPException(status_code=422, detail="לא נבחרו עובדים")
+    if len(body.ids) > 200:
+        raise HTTPException(status_code=422, detail="עד 200 עובדים בפעם אחת")
+    rows = (await db.execute(select(Employee).where(Employee.id.in_(body.ids), Employee.company_id == company_id,
+                                                    Employee.hidden_at.is_(None), Employee.delete_due_at.is_(None)))).scalars().all()
+    want = "Y" if body.value else ""
+    # read everything first: a rollback after a failure expires the loaded rows (no lazy loads in async)
+    plan = [(e.id, e.full_name or "", bool(e.priority_linked), ((e.priority_fields or {}).get(engine.SNAP) or {}).get(SITE_CONTACT, "")) for e in rows]
+    done, same, skipped, failed = [], [], [], []
+    for eid, name, linked, current in plan:
+        if not linked:
+            skipped.append(name)
+            continue
+        if current == want:
+            same.append(name)
+            continue
+        try:
+            await _set_flag(db, request, user, company_id, eid, SITE_CONTACT, body.value, "EMPLOYEE_SITE_ACCESS")
+            done.append(name)
+        except HTTPException as err:
+            await db.rollback()
+            failed.append({"name": name, "error": str(err.detail)[:200]})
+            if err.status_code == 409 and "כבוי" in str(err.detail):        # the sync module is off — nothing else will go
+                break
+    return {"done": len(done), "same": len(same), "skipped": skipped, "failed": failed}
+
+
 @router.post("/{employee_id}/vip")
 async def set_vip(company_id: UUID, employee_id: UUID, body: FlagIn, request: Request, db: AsyncSession = Depends(get_db),
                   user: User = Depends(emp_write)):

@@ -11,7 +11,7 @@ import {
     Alert, Autocomplete, Box, Button, Chip, CircularProgress, Divider, ListItemText, Menu, MenuItem, Paper, TextField, Tooltip, Typography,
 } from '@mui/material';
 import {
-    Add as AddIcon, AutoAwesome as AutoIcon, Policy as ProcedureIcon, Close as CloseIcon, Dashboard as TemplateIcon, Edit as EditIcon, MoreVert as MoreIcon, Save as SaveIcon, SubdirectoryArrowLeft as ChildIcon,
+    Add as AddIcon, AutoAwesome as AutoIcon, Close as CloseIcon, Dashboard as TemplateIcon, Edit as EditIcon, MoreVert as MoreIcon, Save as SaveIcon, SubdirectoryArrowLeft as ChildIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
@@ -22,7 +22,6 @@ import { KbCard, StatsRow } from '../components/PortfolioHome/HomeSummary';
 import { AddSectionMenu, SectionEditor, SectionView, SortableItem, SortableList, WidgetSwitches } from '../components/PortfolioHome/SectionCard';
 import { ApplyTemplateDialog, SaveTemplateDialog } from '../components/PortfolioHome/TemplateDialogs';
 import { SPAN, newId, sectionHasData } from '../components/PortfolioHome/homeUtil';
-import { PROCEDURE_COLOR } from '../components/KnowledgeBase/procedures';
 import type { HomeData, HomePage, HomeSection } from '../types/portfolioHome';
 import { apiErrorText } from '../utils/passwords';
 
@@ -131,15 +130,6 @@ export const CompanyHome: React.FC<Props> = ({ companyId, onUpdate }) => {
                         </Box>
                         {!editing && data?.about && <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, whiteSpace: 'pre-wrap', maxWidth: 900 }}>{data.about}</Typography>}
                         {!editing && !!data?.tags.length && <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 1 }}>{data.tags.map(t => <Chip key={t} size="small" label={t} color="primary" variant="outlined" />)}</Box>}
-                        {!!page.kb?.procedures?.length && (
-                            <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap', alignItems: 'center', mt: 1 }} data-testid="home-procedures">
-                                <Typography variant="caption" fontWeight={700} sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
-                                    <ProcedureIcon sx={{ fontSize: 16, color: PROCEDURE_COLOR }} />נהלי החברה:
-                                </Typography>
-                                {page.kb.procedures.map(p => <Chip key={p.id} size="small" label={p.title} component={RouterLink} to={`/portfolio/${c.id}/kb?open=${p.id}`} clickable
-                                    sx={{ bgcolor: 'rgba(249,168,37,.15)', border: 1, borderColor: 'rgba(249,168,37,.55)', fontWeight: 600 }} />)}
-                            </Box>
-                        )}
                         {c.children.length > 0 && (
                             <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', alignItems: 'center', mt: 1 }}>
                                 <Typography variant="caption" color="text.secondary">חברות בנות:</Typography>

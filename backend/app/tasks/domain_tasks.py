@@ -6,6 +6,8 @@ Domain monitoring tasks.
   certificate notifications.
 - scan_all_domains_periodic (daily): full scan of every domain, one after another.
 - scan_domain: full scan of one domain (the "בדיקה מלאה" button).
+- home_domains_sync (hourly, and right after a «בית» page / the settings are saved): the domains of the companies' pages
+  that are not monitored yet join (services/home_domains.py, owner 2026-10-22).
 """
 import asyncio
 import logging
@@ -138,6 +140,23 @@ def scan_all_domains_periodic():
 @celery_app.task(name="scan_domain")
 def scan_domain(domain_id: str):
     run_async(_scan_one(domain_id))
+
+
+async def _home_domains() -> dict:
+    from app.db.session import AsyncSessionLocal
+    from app.services import home_domains
+    async with AsyncSessionLocal() as db:
+        if not await _module_on(db):
+            return {"skipped": "module off"}
+        return await home_domains.run(db)
+
+
+@celery_app.task(name="home_domains_sync")
+def home_domains_sync():
+    res = run_async(_home_domains())
+    if res.get("added"):
+        log.info("domains added from the home pages: %s", res["added"])
+    return res
 
 
 def queue_scan(domain_id: str):

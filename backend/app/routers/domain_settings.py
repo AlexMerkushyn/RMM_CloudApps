@@ -20,8 +20,9 @@ router = APIRouter(prefix="/domain-settings", tags=["domain-settings"])
 async def _response(db: AsyncSession, s) -> SettingsResponse:
     from app.services.system_mail import is_server, system_config
     system = is_server(await system_config(db))
+    from app.models.domain_settings import DEFAULT_AUTO_EXCLUDE
     base = SettingsResponse(default_template=get_default_template(), notify_types=svc.notify_types(s),
-                            sources=svc.sources(s), system_smtp_configured=system)
+                            sources=svc.sources(s), system_smtp_configured=system, auto_exclude=list(DEFAULT_AUTO_EXCLUDE))
     if s is None:
         return base
     return base.model_copy(update={
@@ -29,7 +30,7 @@ async def _response(db: AsyncSession, s) -> SettingsResponse:
         "smtp_username": s.smtp_username, "has_password": bool(s.smtp_password_enc), "sender_email": s.sender_email,
         "email_template": s.email_template, "notify_days_before": sorted(s.notify_days_before or [1, 2, 7], reverse=True),
         "updated_at": s.updated_at, "digest_enabled": bool(s.digest_enabled), "digest_hour": s.digest_hour if s.digest_hour is not None else 8,
-        "digest_last_at": s.digest_last_at,
+        "digest_last_at": s.digest_last_at, "auto_add": bool(s.auto_add), "auto_exclude": list(s.auto_exclude or []),
     })
 
 
@@ -65,6 +66,9 @@ async def update_settings(data: SettingsUpdate, db: AsyncSession = Depends(get_d
         setattr(s, k, v)
     await db.commit()
     await db.refresh(s)
+    if fields.get("auto_add") or "auto_exclude" in fields:
+        from app.services import home_domains
+        home_domains.queue()                 # switched on / the list changed: the pages are read again now
     return await _response(db, s)
 
 

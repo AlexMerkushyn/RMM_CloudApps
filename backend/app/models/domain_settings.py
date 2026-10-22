@@ -10,6 +10,10 @@ DEFAULT_NOTIFY_TYPES = {
 }
 
 
+# never added automatically: «x.y» = that domain and its subdomains, «.x» = every name ending so (owner 2026-10-22)
+DEFAULT_AUTO_EXCLUDE = ("onmicrosoft.com", ".localhost", ".inc", ".local")
+
+
 class DomainSettings(Base):
     __tablename__ = "domain_settings"
 
@@ -28,5 +32,9 @@ class DomainSettings(Base):
     digest_enabled = Column(Boolean, nullable=False, default=True, server_default="true")
     digest_hour = Column(Integer, nullable=False, default=8, server_default="8")
     digest_last_at = Column(DateTime, nullable=True)
+    # the domains of the companies' «בית» pages join the monitoring by themselves (services/home_domains.py, owner 2026-10-22)
+    auto_add = Column(Boolean, nullable=False, default=True, server_default="true")
+    auto_exclude = Column(JSONB, nullable=False, default=lambda: list(DEFAULT_AUTO_EXCLUDE),
+                          server_default='["onmicrosoft.com", ".localhost", ".inc", ".local"]')
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)

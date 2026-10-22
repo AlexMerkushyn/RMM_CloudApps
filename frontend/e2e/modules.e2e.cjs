@@ -110,6 +110,13 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         const panel = await page.getByTestId('ra-editor-panel').first().innerText();
         check('remote access: «עורך הדיאגרמות דרך Cloudflare» with its state', panel.includes('עורך הדיאגרמות דרך Cloudflare')
             && (panel.includes('תקין') || panel.includes('נפתח לבן') || panel.includes('לא נדרש')), panel.slice(0, 120));
+        // «מעקב דומיינים» → «הוספה מדפי הבית» (owner 2026-10-22): the switch and the exclusions with the defaults — looked at, never saved
+        await page.goto(`${BASE}/admin/modules/domain_tracking`);
+        await page.getByRole('tab', { name: 'דואר והתראות' }).first().click();
+        await page.getByTestId('dom-auto-tab').click();
+        const ex = await page.getByTestId('dom-auto-exclude').inputValue();
+        check('domains: «הוספה מדפי הבית» — the switch and the exclusions', await page.getByTestId('dom-auto-add').count() === 1
+            && ['onmicrosoft.com', '.local'].every(x => ex.split('\n').includes(x)), ex.replace(/\n/g, ' '));
         check('no page errors', errors.length === 0, errors.join(' | '));
     } catch (e) {
         check('unexpected error', false, String(e));
