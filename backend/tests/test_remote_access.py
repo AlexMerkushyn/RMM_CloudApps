@@ -315,6 +315,11 @@ def test_setup_wizard_end_to_end(ctx, monkeypatch):
     fake = FakeCF()
     real_cf = cfs.CF
     monkeypatch.setattr(cfs, "CF", lambda token, client=None: real_cf(token, httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))))
+    from app.services import editor_path
+
+    async def no_outside(host, client=None):           # never a real request from the tests
+        return {"ok": True, "message": "ok"}
+    monkeypatch.setattr(editor_path, "probe", no_outside)
     calls = []
 
     async def helper(command, request=None):
@@ -378,7 +383,8 @@ def test_setup_wizard_end_to_end(ctx, monkeypatch):
         assert client.post("/api/remote-access/wizard/apply", headers=c, json={**body, "replace_dns": True}).json()["ok"]
         assert len(fake.apps) == 6 and len(fake.tunnels) == 1 and len(fake.policies) == 2 and len(fake.dns) == 1
         # a setup made before the editor path: only that path, nothing else touched
-        assert client.post("/api/remote-access/wizard/editor-path", headers=c).status_code == 200
+        r = client.post("/api/remote-access/wizard/editor-path", headers=c)
+        assert r.status_code == 200, r.text
         assert len(fake.apps) == 6 and len(fake.policies) == 2
         con = client.get("/api/remote-access/wizard/connector", headers=c).json()
         assert con["tunnel"]["connections"] == 1 and "TUNNEL-TOKEN" in con["command"]
@@ -498,3 +504,58 @@ def test_old_helper_is_an_error_not_a_silent_success(ctx, monkeypatch):
     r = client.put("/api/remote-access/settings", headers=bearer(tokens["c"]), json={**s, **base_cfg()})
     assert r.status_code == 502 and "install_tls_helper" in r.json()["detail"]
     assert client.get("/api/remote-access/settings", headers=bearer(tokens["c"])).json()["settings"]["enabled"] is False   # rolled back
+
+
+def test_editor_path_hand_made_setup_and_auto(ctx, monkeypatch):
+    """The diagram editor through Cloudflare on a setup made by hand (production 2026-10-22: no wizard state, so the
+    wizard's button never showed): the status checks from outside; the fix takes a token once (stored, never returned),
+    finds the account by the host's zone, makes only «<host>/drawio»; from then on the hourly check fixes it alone."""
+    import httpx
+    from app.services import cloudflare_setup as cfs, editor_path
+    client, tokens, _, set_cfg = ctx
+    c = {"Authorization": f"Bearer {tokens['c']}"}
+    fake = FakeCF()
+    real_cf = cfs.CF
+    monkeypatch.setattr(cfs, "CF", lambda token, client=None: real_cf(token, httpx.AsyncClient(transport=httpx.MockTransport(fake.handler))))
+    outside = {"ok": False, "blocked": True, "message": "blocked"}
+
+    async def probe(host, client=None):
+        assert host == "portal.example.com"
+        return dict(outside)
+    monkeypatch.setattr(editor_path, "probe", probe)
+    set_cfg({"enabled": True, "tunnel_url": "https://portal.example.com", "team_domain": TEAM, "audiences": ["f" * 64]})
+    assert client.get("/api/remote-access/editor-path", headers={"Authorization": f"Bearer {tokens['s']}"}).status_code == 403
+    st = client.get("/api/remote-access/editor-path", headers=c).json()
+    assert st["applies"] and st["host"] == "portal.example.com" and not st["has_token"] and st["check"]["blocked"]
+    # no token stored: the fix asks for one; a wrong one is refused and not kept
+    r = client.post("/api/remote-access/editor-path", headers=c, json={})
+    assert r.status_code == 422 and r.json()["detail"]["need"] == "token"
+    assert client.post("/api/remote-access/editor-path", headers=c, json={"token": "bad-token"}).status_code == 422
+    assert not client.get("/api/remote-access/editor-path", headers=c).json()["has_token"]
+    r = client.post("/api/remote-access/editor-path", headers=c, json={"token": "good-token"})
+    assert r.status_code == 200 and r.json()["account_id"] == "A", r.text
+    assert [a["domain"] for a in fake.apps] == ["portal.example.com/drawio"] and {p["decision"] for p in fake.policies} == {"bypass"}
+    s = client.get("/api/remote-access/settings", headers=c).json()["settings"]
+    assert s["has_cf_token"] and "good-token" not in str(s) and s["cf"]["editor_bypass_id"] and s["editor_auto"]["by"] == PREFIX + "_c"
+    assert s["cf"].get("app_id") is None and s["mode"] == "off"              # a hand-made setup stays hand-made
+
+    # the hourly check: fine → nothing; blocked again (the app removed in Cloudflare) → fixed by itself, audited
+    async def auto():
+        async with AsyncSessionLocal() as db:
+            return await editor_path.auto(db)
+    outside.update(ok=True, blocked=False)
+    assert client.portal.call(auto) == {"ok": True, "message": "blocked"}
+    fake.apps.clear()
+    outside.update(ok=False, blocked=True)
+    res = client.portal.call(auto)
+    assert res["fixed"] and [a["domain"] for a in fake.apps] == ["portal.example.com/drawio"]
+    # anyone whose editor did not load asks for the check now (queued, at most once in 2 minutes) — never a fix by itself
+    queued = []
+    import app.tasks.remote_access_tasks as rat
+    monkeypatch.setattr(rat.remote_access_editor_check, "delay", lambda: queued.append(1))
+    import redis
+    from app.core.config import settings
+    redis.from_url(settings.REDIS_URL).delete("ra:editor:stuck")
+    assert client.post("/api/remote-access/editor-path/stuck", headers=c).json() == {"queued": True}
+    assert client.post("/api/remote-access/editor-path/stuck", headers=c).json() == {"queued": False} and queued == [1]
+    redis.from_url(settings.REDIS_URL).delete("ra:editor:stuck")

@@ -1,5 +1,6 @@
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { Alert, Box } from '@mui/material';
+import { api } from '../../api/client';
 import type { DiagramLibrary } from '../../types/diagram';
 
 /**
@@ -64,7 +65,11 @@ export const DrawioEditor = forwardRef<DrawioEditorHandle, DrawioEditorProps>(({
     const [stuck, setStuck] = useState(false);
     const answered = useRef(false);
     useEffect(() => {
-        const t = window.setTimeout(() => { if (!answered.current) setStuck(true); }, 20000);
+        const t = window.setTimeout(() => {
+            if (answered.current) return;
+            setStuck(true);
+            api.raEditorStuck().catch(() => undefined);     // the portal checks Cloudflare now and fixes it if it can
+        }, 20000);
         return () => window.clearTimeout(t);
     }, []);
     // Latest props for the message handler without re-registering it
@@ -150,8 +155,8 @@ export const DrawioEditor = forwardRef<DrawioEditorHandle, DrawioEditorProps>(({
     return (
         <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', bgcolor: '#f5f5f5' }}>
             {stuck && <Alert severity="error" data-testid="drawio-stuck" sx={{ borderRadius: 0 }}>
-                עורך הדיאגרמות לא נטען. אם נכנסתם דרך Cloudflare (גישה מרחוק) — חסר ב-Cloudflare הנתיב <bdi dir="ltr">/drawio</bdi> בלי כניסה:
-                מנהל המערכת מתקן ב«ניהול» ← «אבטחה וגישה» ← «גישה מרחוק» («תיקון עורך הדיאגרמות»). עד אז אפשר לערוך מהכתובת הישירה של הפורטל.
+                עורך הדיאגרמות לא נטען. אם נכנסתם דרך Cloudflare (גישה מרחוק), הפורטל בודק עכשיו ומתקן לבד אם אפשר — נסו לפתוח שוב בעוד דקה.
+                אם זה חוזר: מנהל המערכת ← «ניהול» ← «אבטחה וגישה» ← «גישה מרחוק» ← «עורך הדיאגרמות דרך Cloudflare» ← «תיקון». עד אז אפשר לערוך מהכתובת הישירה.
             </Alert>}
             <iframe
                 ref={frameRef}

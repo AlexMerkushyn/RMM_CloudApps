@@ -21,12 +21,13 @@ celery_app.conf.result_backend_transport_options = {
 }
 
 # Explicitly include the task modules here
-celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.tasks.kms_tasks', 'app.tasks.tls_tasks', 'app.tasks.mail2priority_tasks', 'app.tasks.whatsapp_tasks', 'app.tasks.wa_relay_tasks', 'app.tasks.firewall_tasks', 'app.tasks.acronis_tasks', 'app.tasks.m365_tasks', 'app.tasks.priority_sync_tasks', 'app.tasks.release_tasks', 'app.tasks.diagnostics_tasks', 'app.tasks.screenconnect_tasks', 'app.worker'])
+celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.tasks.kms_tasks', 'app.tasks.tls_tasks', 'app.tasks.mail2priority_tasks', 'app.tasks.whatsapp_tasks', 'app.tasks.wa_relay_tasks', 'app.tasks.firewall_tasks', 'app.tasks.acronis_tasks', 'app.tasks.m365_tasks', 'app.tasks.priority_sync_tasks', 'app.tasks.release_tasks', 'app.tasks.diagnostics_tasks', 'app.tasks.screenconnect_tasks', 'app.tasks.remote_access_tasks', 'app.worker'])
 
 from celery.schedules import crontab
 
 celery_app.conf.beat_schedule = {
     'acronis-tick': {'task': 'acronis_tick', 'schedule': 60.0, 'options': {'expires': 60}},
+    'remote-access-editor-check': {'task': 'remote_access_editor_check', 'schedule': 3600.0, 'options': {'expires': 3600}},
     'm365-tick': {'task': 'm365_tick', 'schedule': 60.0, 'options': {'expires': 60}},
     'priority-sync-tick': {'task': 'priority_sync_tick', 'schedule': 300.0, 'options': {'expires': 300}},
     'whatsapp-tick': {'task': 'whatsapp_tick', 'schedule': 5.0, 'options': {'expires': 5}},

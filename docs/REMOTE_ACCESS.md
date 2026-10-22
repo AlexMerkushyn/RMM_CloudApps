@@ -30,8 +30,16 @@
 **Редактор диаграмм (`/drawio`, 2026-10-22).** На production через туннель «דיאגרמה» открывался белым экраном.
 - **Причина.** draw.io работает в iframe `sandbox` без `allow-same-origin` (непрозрачный origin). Его собственные запросы к `/drawio/…` считаются межсайтовыми, и cookie Access (`SameSite=Lax`) к ним не прикладывается. Access отвечает переадресацией на вход, скрипты не загружаются.
 - **Исправление.** Мастер в обоих маршрутах создаёт приложение Access `<host>/drawio` с политикой Bypass (`cloudflare_setup.EDITOR_PATH`, `editor_path`, `cf.editor_bypass_id`). Там только статические файлы draw.io, данных портала нет: схема передаётся через postMessage, а API по-прежнему требует JWT.
-- **Для уже настроенных систем.** «גישה מרחוק» показывает предупреждение с кнопкой «תיקון עורך הדיאגרמות» (`POST /remote-access/wizard/editor-path`, Creator). Она добавляет только этот путь, ничего больше не трогает и записывается в аудит.
-- **При ручной настройке** (без мастера) путь добавляют в Cloudflare вручную — шаг «נתיבים בלי Access» в инструкции.
+- **Блок «עורך הדיאגרמות דרך Cloudflare»** (2026-10-22, вторая версия: в первой предупреждение показывалось только при настройке мастером, а production настроен вручную — владелец его не нашёл). `components/Admin/EditorPathPanel.tsx` стоит вверху обеих вкладок «גישה מרחוק» («אשף ההגדרה» и «הגדרות מתקדמות»).
+  - **Проверка снаружи** — `GET /remote-access/editor-path`: `https://<host>/drawio/index.html` должен ответить 200, а не переадресацией на вход.
+  - **Исправление** — `POST /remote-access/editor-path` (Creator), `services/editor_path.fix`:
+    - токен Cloudflare — сохранённый или вставленный один раз (после успеха хранится Fernet в `cf_token_enc`, никогда не возвращается; права `Access: Apps and Policies · Edit` и `Zone · Zone · Read`);
+    - аккаунт — из состояния мастера или найденный по токену (аккаунт зоны адреса, иначе единственный; при нескольких — выбор);
+    - создаётся только `<host>/drawio` с Bypass; настройка, сделанная вручную, остаётся ручной (`mode`, `app_id` не появляются);
+    - аудит `REMOTE_ACCESS_EDITOR_PATH`.
+  - **Автоматика.** Celery `remote_access_editor_check` (beat раз в час, `tasks/remote_access_tasks.py` → `editor_path.auto`): если файлы заблокированы и токен сохранён — исправляет сам; результат пишется в `remote_access.editor_auto` (at / ok / by / message) и в аудит.
+  - **Из редактора.** `DrawioEditor`, если draw.io не ответил за 20 с, вызывает `POST /remote-access/editor-path/stuck` (право `portfolio.diagram:read`, не чаще раза в 2 минуты, Redis `ra:editor:stuck`). Этот вызов только ставит в очередь ту же проверку — сам ничего не меняет.
+  - `POST /remote-access/wizard/editor-path` остался как синоним с сохранённым токеном.
 - **Проверки.** `probe` проверяет `/drawio/index.html` (200, без переадресации) в обоих маршрутах. Сам редактор через 20 с без ответа draw.io показывает объяснение (`DrawioEditor`, `drawio-stuck`) вместо белого экрана.
 
 Пути без Access (`bypass_paths`) по умолчанию — `/api/whatsapp/webhook/`. В маршруте «הכול דרך Cloudflare» мастер добавляет все пути систем (`cloudflare_setup.MACHINE_PATHS`) и такие же Bypass-приложения в Cloudflare.
@@ -70,6 +78,7 @@
 
 ### Тесты
 - `tests/test_remote_access.py::test_setup_wizard_end_to_end` — поддельный API Cloudflare (`FakeCF`): маршрут, токен (не возвращается), проверка, отказ занятого DNS, создание и повторное (без дублей), команда, bypass через туннель, `portal_url`, блокировка только через Cloudflare, офисная сеть, аварийная разблокировка, удаление с возвратом A-записи, удаление токена.
+- `test_editor_path_hand_made_setup_and_auto` — ручная настройка: проверка, просьба о токене, неверный не сохраняется, аккаунт по зоне, только `/drawio`, ежечасное автоисправление, «stuck» из редактора (очередь, раз в 2 минуты).
 - `test_setup_wizard_probe_and_meta` — проверка снаружи (Access / Bypass / Bot Fight / `/drawio` без входа и с переадресацией) и перенос webhook Meta (одна общая app — одно изменение, verify token нужного бота).
 - `e2e/remote-wizard.e2e.cjs` — маршруты, шаги каждого, шаг токена, блокировка только через Cloudflare, телефон; к Cloudflare не подключается.
 

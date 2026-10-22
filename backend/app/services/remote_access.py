@@ -52,6 +52,7 @@ DEFAULTS: dict[str, Any] = {
     "direct_allow": ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
     "cf": {},                         # what the wizard made: account / zone / host / tunnel / Access ids
     "cf_token_enc": "",               # the Cloudflare API token, Fernet — never returned
+    "editor_auto": {},                # the diagram editor's path, last check / fix (services/editor_path.py): at, ok, by, message
 }
 LOOPBACK = ["127.0.0.0/8", "::1/128"]
 TEAM_RE = re.compile(r"^[a-z0-9-]{1,63}\.cloudflareaccess\.com$")
@@ -90,6 +91,7 @@ def normalize(saved: Any) -> dict:
     out["direct_allow"] = [str(x).strip() for x in out["direct_allow"] or [] if str(x).strip()]
     out["cf"] = dict(out["cf"]) if isinstance(out["cf"], dict) else {}
     out["cf_token_enc"] = str(out["cf_token_enc"] or "")
+    out["editor_auto"] = dict(out["editor_auto"]) if isinstance(out["editor_auto"], dict) else {}
     out["sso_match"] = out["sso_match"] if out["sso_match"] in ("email", "username") else "email"
     for k in ("direct_url", "tunnel_url"):
         out[k] = str(out[k] or "").strip().rstrip("/")

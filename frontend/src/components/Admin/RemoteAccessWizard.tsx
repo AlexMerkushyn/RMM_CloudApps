@@ -22,6 +22,7 @@ import {
 } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
 import { CopyValue, Lead, Steps, Tip } from '../Modules/guide';
+import { EditorPathPanel } from './EditorPathPanel';
 
 type Mode = 'hybrid' | 'cloudflare_only';
 const MACHINE = [
@@ -424,6 +425,7 @@ export const RemoteAccessWizard: React.FC = () => {
 
     return (
         <Box data-testid="ra-wizard" sx={{ pb: 12 }}>
+            <EditorPathPanel />
             <Stepper nonLinear activeStep={step} alternativeLabel sx={{ mb: 3, overflowX: 'auto', pb: 1 }}>
                 {titles.map((t, i) => <Step key={t} completed={i < step}><StepButton onClick={() => setStep(i)}>{t}</StepButton></Step>)}
             </Stepper>

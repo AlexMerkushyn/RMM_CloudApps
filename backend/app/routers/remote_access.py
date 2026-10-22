@@ -13,7 +13,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from app.dependencies import client_ip, require_superuser
+from app.dependencies import check_permission, client_ip, require_superuser
 from app.models.audit_log import AuditLog
 from app.models.system_settings import SystemSettings
 from app.models.user import User
@@ -411,26 +411,52 @@ async def wizard_probe(db: AsyncSession = Depends(get_db), _u: User = Depends(re
     return {"checks": await cfs.probe(host, cfg["team_domain"], cfg["mode"])}
 
 
-@router.post("/wizard/editor-path")
-async def wizard_editor_path(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
-    """Only the bypass of the diagram editor's files (cloudflare_setup.EDITOR_PATH) — for a setup made before 2026-10-22,
-    without running the whole wizard again. Needs what the wizard saved (account, host) and the stored token."""
-    row = await _row(db)
-    cfg = ra.normalize(row.remote_access)
-    st = dict(cfg["cf"] or {})
-    if not (st.get("account_id") and st.get("host")):
-        raise HTTPException(status_code=409, detail="Cloudflare לא הוגדר דרך האשף — מוסיפים ידנית ב-Zero Trust ← Access ← Applications "
-                                                    f"אפליקציה Self-hosted לנתיב {cfg['tunnel_url'].removeprefix('https://') or '<הכתובת>'}{cfs.EDITOR_PATH} "
-                                                    "עם מדיניות Bypass ל-Everyone")
+class EditorFixIn(BaseModel):
+    token: Optional[str] = Field(None, max_length=200)          # a Cloudflare API token (stored, Fernet) when none is stored
+    account_id: Optional[str] = Field(None, max_length=40)
+
+
+@router.get("/editor-path")
+async def editor_path_status(db: AsyncSession = Depends(get_db), _u: User = Depends(require_superuser)):
+    """The diagram editor through Cloudflare (services/editor_path.py): the live check from outside and what the portal knows."""
+    from app.services import editor_path
+    return await editor_path.status(db)
+
+
+@router.post("/editor-path")
+async def editor_path_fix(body: EditorFixIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
+    """Creates «<host>/drawio» with Bypass — for a wizard setup and a hand-made one; with the stored token or one given now."""
+    from app.services import editor_path
     try:
-        app = await cfs.editor_path(cfs.CF(_token(cfg)), st["account_id"], st["host"])
+        res = await editor_path.fix(db, body.token, body.account_id, actor=user.username)
+    except editor_path.FixError as e:
+        raise HTTPException(status_code=422, detail={"message": str(e), "need": e.need, "accounts": e.accounts})
     except cfs.CFError as e:
         raise _cf_fail(e)
-    cfg["cf"] = {**st, "editor_bypass_id": app["id"]}
-    await _save(db, row, ra.normalize(cfg), user)
     await log_audit_event(user_id=user.id, user_name=user.username, action="REMOTE_ACCESS_EDITOR_PATH", module="system", ip_address=client_ip(request),
-                          details={"host": st["host"], "path": cfs.EDITOR_PATH})
-    return {"ok": True, "settings": ra.public(ra.normalize(row.remote_access))}
+                          details={"host": res["host"], "path": cfs.EDITOR_PATH, "ok": res["check"]["ok"], "new_token": bool(body.token)})
+    return res
+
+
+@router.post("/editor-path/stuck")
+async def editor_path_stuck(_u: User = Depends(check_permission("portfolio.diagram", "read"))):
+    """Someone's diagram editor did not load: run the check (and the automatic fix) now — at most once in 2 minutes."""
+    try:
+        import redis
+        from app.core.config import settings
+        if not redis.from_url(settings.REDIS_URL, socket_timeout=2).set("ra:editor:stuck", "1", nx=True, ex=120):
+            return {"queued": False}
+        from app.tasks.remote_access_tasks import remote_access_editor_check
+        remote_access_editor_check.delay()
+    except Exception:
+        return {"queued": False}
+    return {"queued": True}
+
+
+@router.post("/wizard/editor-path")
+async def wizard_editor_path(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
+    """The same as POST /editor-path with the stored token (kept for the wizard's alert)."""
+    return await editor_path_fix(EditorFixIn(), request, db, user)
 
 
 @router.get("/wizard/migrate")

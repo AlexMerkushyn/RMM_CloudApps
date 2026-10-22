@@ -12,6 +12,7 @@ import { ExpandLess, ExpandMore, FactCheck as TestIcon } from '@mui/icons-materi
 import { useSnackbar } from 'notistack';
 import { api, type RemoteAccessMe, type RemoteAccessOut, type RemoteAccessSettings, type RemoteLogin } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
+import { EditorPathPanel } from './EditorPathPanel';
 
 type Check = { ok: boolean; message: string; details: string[] };
 
@@ -101,23 +102,14 @@ export const RemoteAccessSection: React.FC = () => {
 
     return (
         <Box>
+            <EditorPathPanel />
             <Section testId="ra-status" title="גישה מרחוק דרך Cloudflare"
                 desc="משתמשים מחוץ למשרד נכנסים דרך Cloudflare Tunnel אחרי אימות Duo ב-Cloudflare Access — בלי VPN ובלי לפתוח פורטים. המשרד ממשיך להיכנס ישירות."
                 actions={<FormControlLabel control={<Switch checked={form.enabled} onChange={e => set('enabled', e.target.checked)} inputProps={{ 'aria-label': 'גישה מרחוק פעילה' }} />}
                     label={<b>{form.enabled ? 'פעיל' : 'כבוי'}</b>} />}>
                 {!data.nginx_managed && <Alert severity="warning" sx={{ mb: 2 }}>nginx של הפורטל עוד לא מנוהל — יש להחיל קודם את הגדרות האתר ב«תעודת SSL».</Alert>}
                 {!data.settings.enabled && <Alert severity="info" sx={{ mb: 2 }}>הפונקציה כבויה: nginx לא פותח כניסה למנהרה, וכותרות Cloudflare נמחקות מכל בקשה.</Alert>}
-                {data.settings.enabled && !!data.settings.cf?.app_id && !data.settings.cf?.editor_bypass_id && <Alert severity="warning" sx={{ mb: 2 }} data-testid="ra-editor-path"
-                    action={data.settings.has_cf_token ? <Button color="inherit" size="small" disabled={busy} onClick={async () => {
-                        setBusy(true);
-                        try { await api.raWizEditorPath(); apply(await api.raGetSettings()); enqueueSnackbar('נוסף ב-Cloudflare — עורך הדיאגרמות ייטען גם דרך המנהרה', { variant: 'success' }); }
-                        catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error', autoHideDuration: 15000 }); } finally { setBusy(false); }
-                    }}>תיקון עורך הדיאגרמות</Button> : undefined}>
-                    <b>עורך הדיאגרמות לא ייטען דרך Cloudflare</b> (מסך לבן ב«דיאגרמה»): העורך רץ בחלון מבודד, והקבצים שלו נטענים בלי עוגיית הכניסה של Cloudflare Access.
-                    {data.settings.has_cf_token
-                        ? ' «תיקון עורך הדיאגרמות» מוסיף ב-Cloudflare רק את הנתיב /drawio עם Bypass — קבצים סטטיים של draw.io, בלי נתוני הפורטל.'
-                        : <> ידנית: Zero Trust ← Access ← Applications ← Self-hosted לנתיב <bdi dir="ltr">{data.settings.tunnel_url.replace(/^https:\/\//, '')}/drawio</bdi> עם Policy <b>Bypass</b> ל-Everyone (רק קבצים סטטיים של draw.io, בלי נתוני הפורטל).</>}
-                </Alert>}
+
                 <Box sx={{ display: 'flex', gap: 2, flexWrap: 'wrap', alignItems: 'flex-start' }}>
                     <CheckButton label="מצב cloudflared" run={api.raTestCloudflared} />
                     <CheckButton label="מפתחות Cloudflare (JWKS)" run={() => api.raTestJwks(form.team_domain)} />

@@ -104,6 +104,12 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.waitForTimeout(1500);
         }
         check('the switch is back as it was', (await api('GET', '/system/modules/status')).json.modules.open_ticket.enabled === ticketWas);
+        // «גישה מרחוק»: the diagram editor through Cloudflare — on the module page itself, with its live state (owner 2026-10-22)
+        await page.goto(`${BASE}/admin/security/remote`);
+        await page.getByTestId('ra-editor-panel').first().waitFor({ timeout: 30000 });
+        const panel = await page.getByTestId('ra-editor-panel').first().innerText();
+        check('remote access: «עורך הדיאגרמות דרך Cloudflare» with its state', panel.includes('עורך הדיאגרמות דרך Cloudflare')
+            && (panel.includes('תקין') || panel.includes('נפתח לבן') || panel.includes('לא נדרש')), panel.slice(0, 120));
         check('no page errors', errors.length === 0, errors.join(' | '));
     } catch (e) {
         check('unexpected error', false, String(e));

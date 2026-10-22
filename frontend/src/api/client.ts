@@ -286,6 +286,12 @@ export interface ReleaseMailOut {
     history: { version: string; at: string; to: string[]; ok: boolean; error: string | null; test?: boolean }[];
     versions: { version: string; date: string | null; title: string | null; counts: Record<string, number> }[]; default_recipients: string[];
 }
+/** The diagram editor through Cloudflare (services/editor_path.py) */
+export interface RaEditorPath {
+    applies: boolean; host: string | null; has_token: boolean; account_id: string | null; made: boolean;
+    auto: { at?: string; ok?: boolean; by?: string; message?: string };
+    check: { ok: boolean; blocked?: boolean; message: string } | null;
+}
 export interface RaStep { key: string; label: string; ok: boolean; message: string }
 export interface RaCheckItem { label: string; ok: boolean; message: string }
 export interface RaConnect { accounts: { id: string; name: string }[]; zones: { id: string; name: string; account_id: string | null }[]; cf: RaCfState }
@@ -1317,6 +1323,10 @@ export const api = {
     raWizApply: (data: { account_id: string; zone_id: string; host: string; idps: string[]; emails: string[]; domains: string[]; replace_dns: boolean }) =>
         client.post<{ ok: boolean; steps: RaStep[]; settings: RemoteAccessSettings; command: string | null }>('/remote-access/wizard/apply', data, { timeout: 120000 }).then(r => r.data),
     raWizConnector: () => client.get<{ command: string; tunnel: { status: string; connections: number; colos: string[] }; local: { ok: boolean; message: string; details: string[] }; connected: boolean }>('/remote-access/wizard/connector').then(r => r.data),
+    raEditorPath: () => client.get<RaEditorPath>('/remote-access/editor-path', { timeout: 30000 }).then(r => r.data),
+    raEditorPathFix: (body: { token?: string; account_id?: string }) =>
+        client.post<{ ok: boolean; account_id: string; host: string; check: RaEditorPath['check'] }>('/remote-access/editor-path', body, { timeout: 60000 }).then(r => r.data),
+    raEditorStuck: () => client.post<{ queued: boolean }>('/remote-access/editor-path/stuck').then(r => r.data),
     raWizEditorPath: () => client.post<{ ok: boolean; settings: RemoteAccessSettings }>('/remote-access/wizard/editor-path', {}, { timeout: 60000 }).then(r => r.data),
     raWizProbe: () => client.post<{ checks: RaCheckItem[] }>('/remote-access/wizard/probe', {}, { timeout: 90000 }).then(r => r.data),
     raWizMigrate: () => client.get<RaMigrate>('/remote-access/wizard/migrate').then(r => r.data),
