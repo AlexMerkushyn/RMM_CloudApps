@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { useEditorState, type Editor } from '@tiptap/react';
 import {
-    Box, Divider, IconButton, Tooltip, Select, MenuItem, Popover, Button, Dialog, DialogTitle,
+    Box, ButtonBase, Divider, IconButton, Tooltip, Select, MenuItem, Popover, Button, Dialog, DialogTitle,
     DialogContent, DialogActions, TextField, Menu, ListItemIcon, ListItemText,
 } from '@mui/material';
 import UndoIcon from '@mui/icons-material/Undo';
@@ -230,14 +230,16 @@ export const EditorToolbar: React.FC<ToolbarProps> = ({ editor, uploadImage, onR
                 anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }} transformOrigin={{ vertical: 'top', horizontal: 'center' }}>
                 <Box p={1.5} display="grid" gridTemplateColumns="repeat(6, 26px)" gap={0.75}>
                     {(colorAnchor?.kind === 'text' ? TEXT_COLORS : HIGHLIGHT_COLORS).map(c => (
-                        <Box key={c} component="button" type="button" aria-label={c}
+                        // ButtonBase, not a plain <button>: index.css paints every plain button blue (all the swatches looked the same)
+                        <ButtonBase key={c} aria-label={c} data-testid="editor-color"
                             onMouseDown={e => e.preventDefault()}
                             onClick={() => {
                                 if (colorAnchor?.kind === 'text') chain().setColor(c).run();
                                 else chain().toggleHighlight({ color: c }).run();
                                 setColorAnchor(null);
                             }}
-                            sx={{ width: 26, height: 26, borderRadius: '6px', border: '1px solid rgba(0,0,0,.15)', bgcolor: c, cursor: 'pointer', p: 0 }} />
+                            sx={{ width: 26, height: 26, borderRadius: '6px', border: '1px solid rgba(0,0,0,.15)', bgcolor: c, p: 0,
+                                '&:hover': { transform: 'scale(1.12)', boxShadow: '0 1px 4px rgba(0,0,0,.25)' }, transition: 'transform .1s' }} />
                     ))}
                 </Box>
                 <Box px={1.5} pb={1.5}>

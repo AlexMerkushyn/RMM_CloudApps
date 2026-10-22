@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { DataGrid, type GridColDef } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
 import {
-    Alert, Autocomplete, Box, Button, Card, CardActionArea, CardContent, Chip, CircularProgress, InputAdornment, LinearProgress, Menu, MenuItem, Paper, Tab, Table, TableBody,
+    Alert, Autocomplete, Box, Button, ButtonBase, Card, CardActionArea, CardContent, Chip, CircularProgress, InputAdornment, LinearProgress, Menu, MenuItem, Paper, Tab, Table, TableBody,
     TableCell, TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { Assessment as ReportIcon, OpenInNew, Search as SearchIcon } from '@mui/icons-material';
@@ -259,8 +259,9 @@ const ConsoleLink: React.FC<{ name: string; consoles: { connection_id: number; n
     return (
         <>
             <Tooltip title="הלקוח מגיע מכמה שרתים של Acronis — בחרו איזה לפתוח">
-                <Typography component="button" type="button" variant="h5" fontWeight={700} onClick={e => setEl(e.currentTarget)} data-testid="acr-console-link"
-                    sx={{ ...sx, background: 'none', border: 0, p: 0, font: 'inherit' }}>{name}<OpenInNew sx={{ fontSize: 18, opacity: 0.6 }} /></Typography>
+                <ButtonBase onClick={e => setEl(e.currentTarget)} data-testid="acr-console-link" sx={sx}>      {/* not a plain <button> (index.css) */}
+                    <Typography component="span" variant="h5" fontWeight={700}>{name}</Typography><OpenInNew sx={{ fontSize: 18, opacity: 0.6 }} />
+                </ButtonBase>
             </Tooltip>
             <Menu open={!!el} anchorEl={el} onClose={() => setEl(null)}>
                 <MenuItem disabled sx={{ opacity: '1 !important', fontSize: 13 }}>באיזה שרת לפתוח?</MenuItem>

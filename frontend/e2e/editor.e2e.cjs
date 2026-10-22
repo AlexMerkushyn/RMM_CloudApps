@@ -96,6 +96,19 @@ const check = (name, ok, detail = '') => {
         check('bold typed', (await html()).includes('<strong>מודגש</strong>'));
         check('auto direction not saved into HTML', !(await html()).includes('dir="rtl"'));
 
+        // 2b. The colour palette: every swatch shows its own colour (owner 2026-10-22: index.css painted the plain <button>
+        // swatches blue — all the same, nothing to choose), and a click colours the text
+        await newBlock();
+        await page.keyboard.type('צבעוני');
+        await page.keyboard.press('Shift+Home');
+        await toolbar('צבע טקסט').click();
+        const swatches = page.getByTestId('editor-color');
+        await swatches.first().waitFor();
+        const bgs = await swatches.evaluateAll(els => els.map(e => getComputedStyle(e).backgroundColor));
+        check('colours: every swatch its own colour', bgs.length >= 6 && new Set(bgs).size === bgs.length, bgs.slice(0, 4).join(' '));
+        await swatches.nth(1).click();
+        check('colours: a click colours the text', /<span style="color: [^"]+">צבעוני<\/span>/.test(await html()), (await html()).slice(-160));
+
         // 3. Lists: Enter on an empty item leaves the list
         await newBlock();
         await toolbar('רשימת תבליטים').click();

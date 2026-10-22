@@ -875,6 +875,9 @@ def import_pdf(data: bytes, upload_dir: str) -> ImportResult:
                 sig = (round(im['x0'] / 3), round(im['top'] / 3), round((im['x1'] - im['x0']) / 3), round((im['bottom'] - im['top']) / 3))
                 image_sig_pages.setdefault(sig, set()).add(page_no)
         repeated_images = {sig for sig, pages in image_sig_pages.items() if len(pages) >= max(3, 0.5 * n_pages)}
+        # the same picture at the same place on every page of a short document (a slide's logo / footer icons): kept once,
+        # on its first page (2026-10-22)
+        template_images = {sig for sig, pages in image_sig_pages.items() if n_pages >= 2 and len(pages) == n_pages}
         _MIRROR_SINGLE_BRACKETS.set(_detect_bracket_mirroring(pdf.pages))
 
         for page_no, (page, text) in enumerate(zip(pdf.pages, sources)):
@@ -893,6 +896,20 @@ def import_pdf(data: bytes, upload_dir: str) -> ImportResult:
                 tables = page.find_tables() if text.mode != 'scanned' else []
             except Exception:
                 tables = []
+            # A «table» as big as the page is its background / frame (PowerPoint slides: a white rectangle under everything)
+            # — as a table it swallowed the whole page into one note box and hid its pictures (customer PDF 2026-10-22)
+            tables = [t for t in tables if (t.bbox[2] - t.bbox[0]) * (t.bbox[3] - t.bbox[1]) < PAGE_FRAME * width * height]
+
+            # A big picture with text laid over it (a floor plan with labels, arrows, boxes) is one figure: rendered whole,
+            # its labels are not cut into paragraphs (they mean something only on the picture)
+            figures = _figure_regions(page, text, tables, width, height) if text.mode == 'normal' else []
+            for fb in figures:
+                src = _render_region(page, fb, upload_dir, resolution=150)
+                if src:
+                    items.append((page_no, fb[1], 'img', src))
+                    images += 1
+            in_figure = lambda g: any(_inside(fb, g) for fb in figures)  # noqa: E731
+            tables = [t for t in tables if not any(_overlap(fb, t.bbox) for fb in figures)]
             for table in tables:
                 table_boxes.append(table.bbox)
                 html_table = _pdf_table_html(page, table, doc_rtl, page_no, text)
@@ -904,11 +921,15 @@ def import_pdf(data: bytes, upload_dir: str) -> ImportResult:
                 x0, top, x1, bottom = max(0, im['x0']), max(0, im['top']), min(width, im['x1']), min(height, im['bottom'])
                 if x1 - x0 < 24 or bottom - top < 24:
                     continue
+                if any(_inside(fb, {'x0': x0, 'x1': x1, 'top': top, 'bottom': bottom}) for fb in figures):
+                    continue
                 if any(_inside(b, {'x0': x0, 'x1': x1, 'top': top, 'bottom': bottom}) for b in table_boxes):
                     continue
                 sig = (round(im['x0'] / 3), round(im['top'] / 3), round((im['x1'] - im['x0']) / 3), round((im['bottom'] - im['top']) / 3))
-                if sig in repeated_images:
+                if sig in repeated_images or (sig in template_images and page_no != min(image_sig_pages[sig])):
                     continue
+                if sig in template_images and max(x1 - x0, bottom - top) < 60 and (top < 0.07 * height or bottom > 0.93 * height):
+                    continue                    # the footer's / header's little icons (phone, fax…) — like its text, not content
                 src = _render_region(page, (x0, top, x1, bottom), upload_dir)
                 if src:
                     items.append((page_no, top, 'img', src))
@@ -917,7 +938,7 @@ def import_pdf(data: bytes, upload_dir: str) -> ImportResult:
             # Text outside tables
             shapes = [sh for sh in _page_bullet_shapes(page)
                       if not any(_inside(b, {'x0': sh[0], 'x1': sh[2], 'top': sh[1], 'bottom': sh[3]}) for b in table_boxes)]
-            outside_tables = lambda g: not any(_inside(b, g) for b in table_boxes)  # noqa: E731
+            outside_tables = lambda g: not any(_inside(b, g) for b in table_boxes) and not in_figure(g)  # noqa: E731
             for line in text.lines(outside_tables, doc_rtl, page_no, shapes):
                 in_edge = line.top < 0.07 * height or line.bottom > 0.93 * height
                 if in_edge and PAGE_NUMBER_RE.match(line.text):
@@ -929,6 +950,13 @@ def import_pdf(data: bytes, upload_dir: str) -> ImportResult:
     # Running headers/footers repeated on most pages
     repeated = {t for t, pages in edge_texts.items() if n_pages >= 2 and len(pages) >= max(2, n_pages * 0.5)}
     items = [it for it in items if not (it[2] == 'line' and _edge_key(it[3].text) in repeated)]
+    # the same line at the same place on every page (a slide's header band below the logo): kept on its first page only
+    same_place: dict = {}
+    for it in items:
+        if it[2] == 'line' and len(it[3].text.strip()) >= 8:
+            same_place.setdefault((_edge_key(it[3].text), round(it[1] / 4)), set()).add(it[0])
+    banner = {k: min(v) for k, v in same_place.items() if n_pages >= 2 and len(v) == n_pages}
+    items = [it for it in items if not (it[2] == 'line' and banner.get((_edge_key(it[3].text), round(it[1] / 4)), it[0]) != it[0])]
     items.sort(key=lambda it: (it[0], it[1]))
 
     html_out = _pdf_blocks_to_html(items, body_size)
@@ -945,6 +973,40 @@ def import_pdf(data: bytes, upload_dir: str) -> ImportResult:
     if m:
         title = BeautifulSoup(m.group(1), 'html.parser').get_text(strip=True)
     return ImportResult(title=title, html=html_out, images=images, warnings=warnings)
+
+
+PAGE_FRAME = 0.85          # a found «table» covering this share of the page is the page's frame / background
+FIGURE_AREA = 0.2          # a picture this big with ≥ FIGURE_GLYPHS characters over it is a figure (a plan, a diagram)
+FIGURE_GLYPHS = 20
+
+
+def _overlap(a, b) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def _figure_regions(page, text: '_PageText', tables, width: float, height: float) -> List[tuple]:
+    """Boxes of the page's figures: a big picture with text over it, grown to take in the tables / text lines that stick
+    out of it (labels at its edge), so the rendered picture is whole."""
+    out = []
+    for im in page.images:
+        box = [max(0, im['x0']), max(0, im['top']), min(width, im['x1']), min(height, im['bottom'])]
+        if (box[2] - box[0]) * (box[3] - box[1]) < FIGURE_AREA * width * height:
+            continue
+        if sum(1 for g in text.glyphs if g.ch.strip() and _inside(box, g)) < FIGURE_GLYPHS:
+            continue
+        grown = True
+        while grown:
+            grown = False
+            parts = [t.bbox for t in tables] + [(ln[0].x0, ln[0].top, ln[-1].x1, ln[-1].bottom) for ln in _group_lines(
+                [g for g in text.glyphs if g.ch.strip()]) if ln]
+            for b in parts:
+                b = (min(b[0], b[2]), b[1], max(b[0], b[2]), b[3])
+                if _overlap(box, b) and not (box[0] <= b[0] and box[1] <= b[1] and b[2] <= box[2] and b[3] <= box[3]):
+                    nb = [min(box[0], b[0]), min(box[1], b[1]), max(box[2], b[2]), max(box[3], b[3])]
+                    if nb != box:
+                        box, grown = nb, True
+        out.append(tuple(box))
+    return out
 
 
 def _edge_key(text: str) -> str:

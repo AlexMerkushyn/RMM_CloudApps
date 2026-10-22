@@ -200,3 +200,82 @@ def test_pdf_word_manual_toc_boxes_and_template(tmp_path):
     assert '("התיקייה המשותפת").' in text                  # bracket pair split across lines
     assert r.images < 55                                    # footer band repeated on every page is skipped
     assert soup.select('ol[style*="hebrew"]')               # א. ב. numbering
+
+
+def _slide_pdf() -> bytes:
+    """Two PowerPoint-like pages: a white rectangle under the whole page, a logo, a band line and a footer (with a small
+    icon) repeated on both pages; page 2 is a floor plan — a big picture with labels written over it."""
+    from PIL import Image
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+    W, H = 540, 780
+
+    def img(w, h, color):
+        b = io.BytesIO()
+        Image.new("RGB", (w, h), color).save(b, "PNG")
+        b.seek(0)
+        return ImageReader(b)
+    logo, icon, device, plan = img(300, 70, "teal"), img(24, 24, "green"), img(130, 40, "gray"), img(500, 460, "lightyellow")
+    buf = io.BytesIO()
+    c = canvas.Canvas(buf, pagesize=(W, H))
+    for page in (1, 2):
+        c.setFillColorRGB(1, 1, 1)
+        c.rect(0, 0, W, H, fill=1, stroke=0)                 # the slide's background: pdfplumber sees a page-size «table»
+        c.drawImage(logo, 120, H - 80, 300, 70)
+        c.setFillColorRGB(0, 0, 0)
+        c.setFont("Helvetica-Oblique", 10)
+        c.drawString(40, H - 100, "Wireless networks and security cameras import and installation")
+        c.drawImage(icon, 14, 16, 24, 24)
+        c.setFont("Helvetica", 9)
+        c.drawString(60, 24, "03-1234567   www.example-integrator.com   info@example-integrator.com")
+        if page == 1:
+            c.setFont("Helvetica-Bold", 20)
+            c.drawString(120, H - 150, "Site file - Example office")
+            c.setFont("Helvetica", 12)
+            for i, t in enumerate(("Fortinet fiber router of the office", "Three managed switches SW-1, SW-2, SW-3",
+                                   "Controller login: local user admin22", "Access points get their address by DHCP")):
+                c.drawString(40, H - 220 - 40 * i, t)
+            c.drawImage(device, 380, H - 240, 130, 40)
+        else:
+            c.setFont("Helvetica-Bold", 16)
+            c.drawString(40, H - 150, "Infrastructure layout")
+            c.drawImage(plan, 20, 60, 500, 460)
+            c.setFont("Helvetica", 11)
+            for x, y, t in ((80, 460, "A (LR) port 37"), (80, 360, "B (Lite) port 39"), (300, 200, "D (Lite) port 43"),
+                            (400, 300, "E (Pro) port 45"), (250, 380, "Office entrance")):
+                c.drawString(x, y, t)
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def test_pdf_slides_background_figure_and_template(tmp_path):
+    """A PowerPoint deck saved as PDF (customer file 2026-10-22): the page-size background rectangle is not a table (it
+    turned the whole page into one note box and hid the pictures); a big picture with labels over it is one figure (the
+    labels are not scattered into paragraphs); the logo / band repeated on every page come once; the footer goes."""
+    r = _import("slides.pdf", tmp_path, _slide_pdf())
+    soup = BeautifulSoup(r.html, "html.parser")
+    text = _text(r.html)
+    assert not soup.select("div.kb-callout")                                    # no page-size «note box»
+    assert soup.find("h1") and "Site file - Example office" in soup.find("h1").get_text()
+    assert "Three managed switches SW-1, SW-2, SW-3" in text
+    assert "port 37" not in text and "Office entrance" not in text              # the plan's labels stay on the picture
+    assert "Infrastructure layout" in text
+    assert text.count("Wireless networks and security cameras") == 1            # the band — once
+    assert "www.example-integrator.com" not in text                             # the running footer
+    assert r.images == 3, r.html                                                # logo once, the device, the floor plan
+
+
+@pytest.mark.skipif(not (PRIVATE / "powerpoint_site_file.pdf").exists(), reason="private fixture not present")
+def test_pdf_powerpoint_site_file(tmp_path):
+    """The customer's 2-slide site file (PowerPoint LTSC): real paragraphs, the device photos, the Wi-Fi table, the floor
+    plan as one picture with its labels."""
+    r = _import("site.pdf", tmp_path, (PRIVATE / "powerpoint_site_file.pdf").read_bytes())
+    soup = BeautifulSoup(r.html, "html.parser")
+    text = _text(r.html)
+    assert not soup.select("div.kb-callout")
+    assert "תיק אתר יוניפי" in soup.find("h1").get_text()
+    assert "SSID" in text and "ALO guests" in text and soup.find("table")
+    assert "פורט 37 במתג" not in text                                           # on the plan picture
+    assert text.count("שיווק פתרונות אבטחת מתחם") == 1
+    assert 6 <= r.images <= 9
