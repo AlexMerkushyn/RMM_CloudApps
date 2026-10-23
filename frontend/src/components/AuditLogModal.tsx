@@ -51,7 +51,7 @@ const AuditLogModal: React.FC<AuditLogModalProps> = ({ open, onClose }) => {
         setCleaning(true);
         try {
             const result = await api.cleanupAuditLogs(cleanupDays);
-            alert(`בוצע בהצלחה. נמחקו ${result.deleted_count} רшומות.`);
+            alert(`בוצע בהצלחה. נמחקו ${result.deleted_count} רשומות.`);
             fetchLogs();
         } catch (error) {
             console.error('Failed to cleanup audit logs', error);
