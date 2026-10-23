@@ -1,0 +1,34 @@
+/* «מרכז הידע» — the article body on top of the KB article typography (src/styles/article.css .smart-article-renderer) */
+.help-article { font-size: 1.02rem; }
+.help-article h2.help-h, .help-article h3.help-h, .help-article h4.help-h { scroll-margin-top: 84px; position: relative; }
+.help-article .help-anchor { opacity: 0; margin-inline-start: 0.4em; color: var(--kb-muted); text-decoration: none; font-weight: 400; font-size: 0.85em; }
+.help-article .help-h:hover .help-anchor { opacity: 0.7; }
+.help-article code { direction: ltr; unicode-bidi: isolate; background: #eef3f7; color: #1e3a5f; padding: 0.08em 0.38em; border-radius: 4px; font-size: 0.9em; }
+.help-article pre code { background: none; color: inherit; padding: 0; }
+.help-article kbd { display: inline-block; direction: ltr; padding: 0.05em 0.45em; border: 1px solid #c4cfd9; border-bottom-width: 2px; border-radius: 4px;
+  background: #fff; font-family: inherit; font-size: 0.85em; line-height: 1.4; }
+.help-article .help-table { overflow-x: auto; margin: 0.6em 0 1.1em; }
+.help-article .help-table table { border-collapse: collapse; width: 100%; font-size: 0.95em; }
+.help-article .help-table th, .help-article .help-table td { border: 1px solid var(--kb-border); padding: 0.45em 0.7em; vertical-align: top; text-align: start; }
+.help-article .help-table th { background: #f3f7fa; font-weight: 600; }
+.help-article .help-table tr:nth-child(even) td { background: #fbfcfd; }
+.help-article .help-callout { border-radius: 10px; padding: 0.7em 1em 0.2em; margin: 0.9em 0 1.1em; border-inline-start: 4px solid; }
+.help-article .help-callout-title { font-weight: 700; font-size: 0.92em; margin-bottom: 0.2em; }
+.help-article .help-callout-tip { background: #edf8f1; border-color: #2e9d5b; }
+.help-article .help-callout-tip .help-callout-title { color: #1f7a45; }
+.help-article .help-callout-note { background: #eef6fc; border-color: #2b88d8; }
+.help-article .help-callout-note .help-callout-title { color: #1b6aa8; }
+.help-article .help-callout-important { background: #f4effc; border-color: #7b4fd1; }
+.help-article .help-callout-important .help-callout-title { color: #5d36a8; }
+.help-article .help-callout-warning { background: #fff5e8; border-color: #e08a00; }
+.help-article .help-callout-warning .help-callout-title { color: #a86200; }
+.help-article a.help-portal-link::after { content: ' ↗'; font-size: 0.8em; }
+.help-article mark.help-hl, .help-mark { background: #ffe58a; color: inherit; padding: 0 0.1em; border-radius: 2px; }
+.help-article blockquote { border-inline-start: 3px solid var(--kb-border); margin: 0.8em 0; padding: 0.2em 1em; color: var(--kb-muted); }
+
+@media print {
+  header, nav, .help-no-print { display: none !important; }
+  .help-article { font-size: 11pt; }
+  .help-article .help-anchor { display: none; }
+  .help-article a.help-portal-link::after { content: ''; }
+}

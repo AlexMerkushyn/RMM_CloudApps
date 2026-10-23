@@ -3,7 +3,7 @@ import './App.css';
 import './styles/animations.css';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Box, CircularProgress, ThemeProvider } from '@mui/material';
 import { SnackbarProvider } from 'notistack';
 import { LoginPage } from './pages/LoginPage';
@@ -39,6 +39,7 @@ const UsersPage = React.lazy(() => import('./pages/UsersPage').then(m => ({ defa
 const PortfolioPage = React.lazy(() => import('./pages/PortfolioPage').then(m => ({ default: m.PortfolioPage })));
 const TicketSubmissionPage = React.lazy(() => import('./pages/TicketSubmissionPage').then(m => ({ default: m.TicketSubmissionPage })));
 const InternalKmsPage = React.lazy(() => import('./pages/InternalKmsPage').then(m => ({ default: m.InternalKmsPage })));
+const HelpPortal = React.lazy(() => import('./pages/HelpPortal'));
 
 // Create rtl cache
 const cacheRtl = createCache({
@@ -53,6 +54,20 @@ const ForceChangeHandler = () => {
   return <ChangePasswordDialog open={!!user?.force_password_change} forced />;
 };
 
+/** «מרכז הידע» (/help) is a portal of its own — opened in a new window, without the portal's menus (pages/HelpPortal.tsx) */
+const HelpGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { pathname } = useLocation();
+  if (pathname !== '/help' && !pathname.startsWith('/help/')) return <>{children}</>;
+  return (
+    <>
+      <ForceChangeHandler />
+      <React.Suspense fallback={<Box display="flex" justifyContent="center" mt={6}><CircularProgress /></Box>}>
+        <Routes><Route path="/help/*" element={<RequireAuth><HelpPortal /></RequireAuth>} /></Routes>
+      </React.Suspense>
+    </>
+  );
+};
+
 function App() {
   React.useLayoutEffect(() => {
     document.dir = 'rtl';
@@ -65,6 +80,7 @@ function App() {
           <BrowserRouter>
             <AuthProvider>
               <SettingsProvider>
+               <HelpGate>
                 <Header />
                 <ForceChangeHandler />
                 <Box sx={{ width: '100%', p: 1 }}>
@@ -125,6 +141,7 @@ function App() {
                 </Box>
                 <Footer />
                 <FeedbackButton />
+               </HelpGate>
               </SettingsProvider>
             </AuthProvider>
           </BrowserRouter>

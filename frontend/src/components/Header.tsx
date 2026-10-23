@@ -1,6 +1,7 @@
 import React from 'react';
 import MfaDialog from './Mfa/MfaDialog';
-import { AppBar, Toolbar, Button, Box, Menu, MenuItem, IconButton, Drawer, List, ListItemButton, ListItemText, useMediaQuery, useTheme } from '@mui/material';
+import { AppBar, Toolbar, Button, Box, Menu, MenuItem, IconButton, Drawer, List, ListItemButton, ListItemText, Tooltip, useMediaQuery, useTheme } from '@mui/material';
+import HelpOutlineIcon from '@mui/icons-material/HelpOutline';
 import MenuIcon from '@mui/icons-material/Menu';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { Link, useLocation } from 'react-router-dom';
@@ -162,6 +163,11 @@ export const Header = () => {
 
                 {user ? (
                     <Box sx={{ display: 'flex', alignItems: 'center', ml: isPhone ? 0 : 2 }}>
+                        {/* «מרכז הידע» in a new window, at the article of this screen (pages/HelpPortal.tsx) */}
+                        <Tooltip title="מרכז הידע — מדריך לכל הפורטל (נפתח בחלון חדש, במאמר על המסך הזה)" arrow>
+                            <IconButton component="a" href={`/help?from=${encodeURIComponent(path)}`} target="_blank" rel="noopener" aria-label="מרכז הידע"
+                                sx={{ color: '#FFFFFF' }} data-testid="help-link"><HelpOutlineIcon /></IconButton>
+                        </Tooltip>
                         <NotificationsBell userId={user.id} />
                         {isPhone ? (
                             <IconButton aria-label="account of current user" aria-controls="menu-appbar" aria-haspopup="true"
