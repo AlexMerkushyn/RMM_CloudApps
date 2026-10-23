@@ -133,7 +133,7 @@ class FakeCData:
 
 
 TABLES = ["cdata_settings", "cdata_customers", "cdata_links", "cdata_subscriptions", "cdata_invoices", "cdata_catalog", "cdata_cache",
-          "cdata_operations", "cdata_requests", "cdata_alert_log", "cdata_changes"]
+          "cdata_operations", "cdata_requests", "cdata_alert_log", "cdata_changes", "cdata_activity"]
 
 
 async def _restore():
@@ -594,3 +594,78 @@ def test_change_history_outside_and_unused(ctx):
     unused = [a for a in client.get("/api/cdata/alerts", headers=h["view"]).json() if a["kind"] == "unused"]
     assert [a["key"] for a in unused] == ["unused:9900101:sku-bp:3"]
     assert client.get("/api/cdata/unused", headers=h["none"]).status_code == 403
+
+
+PLANS_CSV = "\ufeffProduct_Display_Name,String_Id,GUID,Service_Plan_Name,Service_Plan_Id,Service_Plans_Included_Friendly_Names\n" + "".join(
+    f"Filler product {i},FILLER_{i},g,PLAN_{i},p,Filler plan {i}\n" for i in range(60)) + (
+    "Microsoft 365 Business Premium,SPB,g,EXCHANGE_S_STANDARD,p,Exchange Online (Plan 1)\n"
+    "Microsoft 365 Business Premium,SPB,g,TEAMS1,p,Microsoft Teams\n"
+    "Microsoft 365 Business Premium,SPB,g,MDE_SMB,p,Microsoft Defender for Business\n"
+    "Microsoft 365 Business Premium,SPB,g,SWAY,p,Sway\n"
+    "Microsoft 365 Business Premium,SPB,g,OLD,p,RETIRED - Outlook Customer Manager\n"
+    "Microsoft 365 Business Standard,O365_BUSINESS_PREMIUM,g,OFFICE_BUSINESS,p,Microsoft 365 Apps for business\n"
+    "Microsoft Copilot for Microsoft 365,Microsoft_365_Copilot,g,M365_COPILOT_APPS,p,Microsoft 365 Copilot in Productivity Apps\n"
+    "Microsoft 365 Copilot (Education Faculty),Microsoft_365_Copilot_EDU,g,EDU_X,p,Education thing\n")
+
+
+def test_product_contents_and_activity_log(ctx):
+    """what a licence includes (Microsoft's list, never downloaded in the tests) and «יומן פעולות»: every request of the
+    module with who / what / on what / the result, refusals and the system's own steps, a screen once a minute"""
+    client, h, company, fake = ctx
+    from app.services.cdata import client as cdc, plans
+    assert cdc.NETWORK_ALLOWED is False
+
+    async def load(text=PLANS_CSV):
+        async with AsyncSessionLocal() as db:
+            n = await plans.refresh(db, text)
+            await db.commit()
+            return n
+    with pytest.raises(RuntimeError):
+        client.portal.call(load, "Product_Display_Name,String_Id\nA,B\n")         # a broken list never replaces the last one
+    assert client.portal.call(load) == 64
+
+    def tip(**params):
+        return client.get("/api/cdata/plans", headers=h["tab"], params=params).json()
+    bp = tip(name="(NCE) Microsoft 365 Business Premium")
+    assert bp["found"] and [k["en"] for k in bp["key"]] == ["Exchange Online (Plan 1)", "Microsoft Teams", "Microsoft Defender for Business"]
+    assert bp["other"] == ["Sway"]                                              # RETIRED plans are left out
+    assert tip(part="SPB")["product"] == "Microsoft 365 Business Premium"
+    nonprofit = tip(name="(NCE) Microsoft 365 Business Standard (Non-Profit Pricing)")
+    assert nonprofit["product"] == "Microsoft 365 Business Standard" and nonprofit["key"][0]["en"] == "Microsoft 365 Apps for business"
+    copilot = tip(name="(NCE) Microsoft 365 Copilot")                         # the alias, not the education product
+    assert copilot["string_ids"] == ["Microsoft_365_Copilot"] and any("Copilot" in k["he"] for k in copilot["key"])
+    with_copilot = tip(name="(NCE) Microsoft 365 Business Standard with Copilot")
+    assert with_copilot["string_ids"] == ["O365_BUSINESS_PREMIUM", "Microsoft_365_Copilot"]
+    tenant = tip(name="Microsoft Organization tenant")
+    assert not tenant["found"] and tenant["loaded"] and "onmicrosoft" in tenant["note"]
+    assert client.get("/api/cdata/plans?name=x", headers=h["none"]).status_code == 403
+    # the catalog sync never downloads in the tests — it says so and keeps the list
+    st = client.get("/api/cdata/settings", headers=h["admin"]).json()
+    assert "network disabled" in st["last_sync"]["catalog"]["counts"].get("ms_products_error", "")
+
+    # «יומן פעולות»
+    for _ in range(2):
+        client.get("/api/cdata/overview", headers=h["view"])                  # the same screen twice in a minute — once
+    client.get("/api/cdata/subscriptions/9900202?live_details=false", headers=h["view"])
+    assert client.get("/api/cdata/settings", headers=h["view"]).status_code == 403
+    assert client.get("/api/cdata/activity", headers=h["view"]).status_code == 403   # who did what: the settings permission
+    log = client.get("/api/cdata/activity", headers=h["admin"], params={"days": 1}).json()
+    mine = [a for a in log["items"] if a["user_name"] == PREFIX + "_view"]
+    assert sum(1 for a in mine if a["action"] == "פתיחת «סקירה»") == 1
+    sub = next(a for a in mine if a["action"] == "פתיחת מנוי")
+    assert sub["target"].startswith("(NCE) Microsoft 365 Business Premium · ") and sub["category"] == "view" and sub["ip"]
+    refused = next(a for a in mine if a["action"] == "צפייה בהגדרות")
+    assert refused["status"] == 403
+    ex = [a for a in log["items"] if a["category"] == "change" and a["status"] == 200 and a["user_name"] == PREFIX + "_orders"]
+    assert any(a["action"] == "ביצוע: שינוי כמות רישיונות" and "10 ← 12" in a["detail"] and "בוצע" in a["detail"] and "סיבה: לקוח ביקש" in a["detail"] for a in ex), ex[:3]
+    blocked = [a for a in log["items"] if a["category"] == "change" and a["status"] == 403]
+    assert blocked and "המתג" in blocked[-1]["detail"]                           # a refusal by the safety switch is written too
+    assert any(a["category"] == "settings" and a["action"] == "מתג הבטיחות" and "הופעל" in (a["detail"] or "") and a["user_name"] == PREFIX + "_c"
+               for a in log["items"])
+    system = [a for a in log["items"] if a["category"] == "system"]
+    assert any(a["action"].startswith("סנכרון: ") and a["user_name"].startswith("מערכת (הופעל ע״י") for a in system)
+    assert any(a["action"] == "מייל על פעולה" for a in system)
+    assert client.get("/api/cdata/activity", headers=h["admin"], params={"days": 1, "failed": True}).json()["items"][0]["status"] >= 400
+    assert all(a["category"] == "link" for a in client.get("/api/cdata/activity", headers=h["admin"], params={"days": 1, "category": "link"}).json()["items"])
+    assert "good-pass" not in json.dumps(log)                                  # never a body / a password
+    assert not [a for a in log["items"] if a["action"].startswith("GET ") or a["action"].startswith("POST ")]   # every route has its label

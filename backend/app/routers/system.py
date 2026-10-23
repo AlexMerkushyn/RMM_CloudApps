@@ -113,6 +113,11 @@ async def toggle_module(key: str, body: ToggleIn, request: Request, db: AsyncSes
         ms[key] = body.enabled
     settings.module_settings = ms
     await db.commit()
+    if key in ("cdata", "portfolio.licenses"):            # «יומן פעולות» of C-Data has every action of the module
+        from app.services.cdata import activity
+        await activity.record(db, category="settings", user_name=current_user.username, user_id=current_user.id, ip=client_ip(request),
+                              action=("המודול C-Data" if key == "cdata" else "הלשונית «רישיונות» בתיק לקוח") + (" הופעל" if body.enabled else " כובה"),
+                              method="PATCH", path=f"/system/modules/{key}", status=200)
     await log_audit_event(
         user_id=current_user.id, user_name=current_user.username, action="MODULE_TOGGLE", module="system.modules",
         status=200, ip_address=client_ip(request), details={"module": key, "before": before, "after": body.enabled},

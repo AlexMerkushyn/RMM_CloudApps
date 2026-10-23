@@ -13,6 +13,7 @@ cdata_catalog       the services of our marketplaces with their prices (purchase
 cdata_cache         small read-only lists (marketplaces, reports, roles, credit orders, users…) by key
 cdata_operations    every change a person asked for: what, why, the request (without secrets), the answer, the result
 cdata_requests      every call to C-Data (method, read / write, status, time, size) — never the password or the token
+cdata_activity      everything done in the module and by whom (services/cdata/activity.py) — every request, the system's own steps
 cdata_changes       what changed in the account between two reads (services/cdata/changes.py) — and whether a portal
                     operation explains it («outside» = someone changed it elsewhere: the bell and an e-mail)
 """
@@ -209,3 +210,21 @@ class CdChange(Base):
     reviewed_at = Column(DateTime(timezone=True), nullable=True)      # «outside»: a person looked at it
     reviewed_by = Column(String(255), nullable=True)
     review_note = Column(Text, nullable=True)
+
+
+class CdActivity(Base):
+    __tablename__ = "cdata_activity"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    user_id = Column(UUID(as_uuid=True), nullable=True)
+    user_name = Column(String(255), nullable=True, index=True)        # «מערכת» for the schedule / e-mails
+    ip = Column(String(64), nullable=True)
+    category = Column(String(20), nullable=False, index=True)         # view | live | preview | change | export | settings | link | review | system
+    action = Column(String(255), nullable=False)                      # Hebrew: what was done
+    target = Column(String(255), nullable=True)                       # on what: the subscription / customer / company by name
+    detail = Column(Text, nullable=True)                              # a summary, a report name, query values, the refusal
+    method = Column(String(10), nullable=True)
+    path = Column(String(255), nullable=True)                         # the route template (/cdata/subscriptions/{account_id})
+    status = Column(Integer, nullable=True)                           # HTTP status (403 = refused for lack of permission)
+    duration_ms = Column(Integer, nullable=True)

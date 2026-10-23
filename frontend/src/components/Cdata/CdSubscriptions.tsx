@@ -12,6 +12,7 @@ import type { CdSub } from '../../types/cdata';
 import { COMPACT_BAR_SX } from '../../utils/compactBar';
 import { KIND, daysTo, day, money, stateOf } from './cdUtil';
 import { EndChip, KindChip, StateChip, Tip } from './cdParts';
+import { ProductTip } from './CdProductTip';
 
 type Quick = 'all' | 'ending' | 'refund' | 'failed' | 'terminate' | 'protection';
 const QUICK: { key: Quick; label: string; help: string; test: (s: CdSub) => boolean }[] = [
@@ -53,7 +54,7 @@ export const CdSubscriptions: React.FC<{ reload: number; onOpen: (id: number) =>
     const shown = useMemo(() => base.filter(QUICK.find(x => x.key === quick)!.test), [base, quick]);
     const columns: GridColDef<CdSub>[] = useMemo(() => [
         ...(customerId ? [] : [{ field: 'customer', headerName: 'לקוח', minWidth: 170, flex: 1, renderCell: p => <span dir="auto">{p.row.customer || p.row.customer_id}</span> } as GridColDef<CdSub>]),
-        { field: 'display_name', headerName: 'מוצר', minWidth: 220, flex: 1.4, renderCell: p => <Tooltip title={`${p.row.service_name}${p.row.offer_id ? ` · ${p.row.offer_id}` : ''}`}><b dir="auto">{p.row.display_name}</b></Tooltip> },
+        { field: 'display_name', headerName: 'מוצר', minWidth: 220, flex: 1.4, renderCell: p => <ProductTip name={p.row.display_name}><b>{p.row.display_name}</b></ProductTip> },
         { field: 'kind', headerName: 'סוג', width: 120, valueGetter: (_v, r) => KIND[r.kind], renderCell: p => <KindChip kind={p.row.kind} /> },
         { field: 'state', headerName: 'מצב', width: 170, valueGetter: (_v, r) => stateOf(r.state).label, renderCell: p => <StateChip state={p.row.state} provisioning={p.row.provisioning} error={p.row.error} /> },
         { field: 'quantity', headerName: 'כמות', width: 80, type: 'number' },

@@ -12,6 +12,7 @@ DEFAULTS = {
     "invoices_hours": 24,           # the closed month, the preview, the aggregation
     "catalog_hours": 168,           # marketplaces, prices (≈2 MB) — once a week
     "history_months": 12,           # closed invoices kept / fetched back
+    "activity_days": 365,           # «יומן פעולות» — everything done in the module (services/cdata/activity.py)
     "alerts": {
         "enabled": True,
         "recipients": "",           # empty = the Creator group
@@ -35,6 +36,7 @@ def normalize(opts) -> dict:
     o["invoices_hours"] = clamp(o["invoices_hours"], 0, 720, 24)
     o["catalog_hours"] = clamp(o["catalog_hours"], 0, 2160, 168)
     o["history_months"] = clamp(o["history_months"], 1, 36, 12)
+    o["activity_days"] = clamp(o["activity_days"], 30, 3650, 365)
     a["enabled"] = bool(a["enabled"])
     a["recipients"] = str(a.get("recipients") or "")[:2000]
     a["renewal_days"] = sorted({clamp(d, 1, 180, 30) for d in (a.get("renewal_days") or [])}, reverse=True)[:5]

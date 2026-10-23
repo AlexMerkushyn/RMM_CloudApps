@@ -15,6 +15,7 @@ import type { CdCompanyView as View, CdReconcileSku } from '../../types/cdata';
 import { HELP, KIND, money, periodLabel, show, useCdPerms } from './cdUtil';
 import { EndChip, Help, StateChip, Stat } from './cdParts';
 import { CdSubscriptionDrawer } from './CdSubscriptionDrawer';
+import { ProductTip } from './CdProductTip';
 
 const STATE: Record<CdReconcileSku['state'], { label: string; color: 'warning' | 'error' | 'success'; help: string }> = {
     unused: { label: 'רישיונות פנויים', color: 'warning', help: 'יש ב-tenant רישיונות שלא מוקצים לאף משתמש — אפשר להקטין בחידוש (או בחלון הביטול) ולחסוך' },
@@ -78,7 +79,7 @@ export const CdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                     <TableBody>{rec.skus.map(g => <React.Fragment key={g.sku_id}>
                         <TableRow hover>
                             <TableCell><IconButton size="small" onClick={() => setOpen(open === g.sku_id ? null : g.sku_id)}>{open === g.sku_id ? <ExpandLess /> : <ExpandMore />}</IconButton>
-                                <span dir="auto">{g.name || g.part_number}</span></TableCell>
+                                <ProductTip name={g.name || g.part_number} part={g.part_number} /></TableCell>
                             <TableCell align="right">{g.cdata}</TableCell><TableCell align="right">{show(g.in_tenant)}</TableCell><TableCell align="right">{show(g.assigned)}</TableCell>
                             <TableCell align="right">{show(g.free)}</TableCell><TableCell align="right">{show(g.other_sources)}</TableCell>
                             <TableCell><Tooltip title={STATE[g.state].help}><Chip size="small" color={STATE[g.state].color} label={STATE[g.state].label} /></Tooltip></TableCell>
@@ -90,7 +91,7 @@ export const CdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                         </TableRow>
                         <TableRow><TableCell colSpan={8} sx={{ p: 0, border: open === g.sku_id ? undefined : 0 }}><Collapse in={open === g.sku_id} unmountOnExit>
                             <Box sx={{ p: 1 }}>{g.subscriptions.map(s => <Typography key={s.account_id} variant="body2" dir="auto">
-                                {s.name} · {s.quantity} · <bdi dir="ltr">{s.billing_type}</bdi> · עד {s.contract_end ? new Date(s.contract_end).toLocaleDateString('he-IL') : '—'} · {money(s.unit_price, s.currency)}
+                                <ProductTip name={s.name} /> · {s.quantity} · <bdi dir="ltr">{s.billing_type}</bdi> · עד {s.contract_end ? new Date(s.contract_end).toLocaleDateString('he-IL') : '—'} · {money(s.unit_price, s.currency)}
                                 {' '}<Tooltip title="איך המנוי ב-C-Data זוהה במנויי ה-tenant: מזהה המנוי, או המוצר + יום הרכישה, או המוצר + הכמות"><Chip size="small" variant="outlined" sx={{ height: 18 }} label={s.match_label} /></Tooltip>
                             </Typography>)}</Box></Collapse></TableCell></TableRow>
                     </React.Fragment>)}</TableBody>
@@ -106,7 +107,7 @@ export const CdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                     <TableHead><TableRow><TableCell>מוצר</TableCell><TableCell>סוג</TableCell><TableCell>כמות</TableCell><TableCell>מצב</TableCell><TableCell>סוף תקופה</TableCell><TableCell>חיוב</TableCell><TableCell>מחיר</TableCell></TableRow></TableHead>
                     <TableBody>{subs.map(s => <TableRow key={s.account_id} hover sx={{ cursor: perms.view ? 'pointer' : 'default', opacity: s.state !== 'Active' ? 0.55 : 1 }}
                         onClick={() => perms.view && setSub(s.account_id)}>
-                        <TableCell dir="auto">{s.display_name}</TableCell><TableCell>{KIND[s.kind]}</TableCell><TableCell>{s.quantity ?? '—'}</TableCell>
+                        <TableCell dir="auto"><ProductTip name={s.display_name} /></TableCell><TableCell>{KIND[s.kind]}</TableCell><TableCell>{s.quantity ?? '—'}</TableCell>
                         <TableCell><StateChip state={s.state} provisioning={s.provisioning} error={s.error} /></TableCell>
                         <TableCell>{s.kind === 'licence' ? <EndChip s={s} /> : '—'}</TableCell><TableCell><bdi dir="ltr">{s.billing_type || '—'}</bdi></TableCell>
                         <TableCell>{money(s.unit_price, s.currency)}</TableCell>

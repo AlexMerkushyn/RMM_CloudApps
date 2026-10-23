@@ -1,19 +1,24 @@
 /**
- * «יומן פעולות»: every operation the portal sent to C-Data (cdata_operations) — who, when, why, what was sent and what
- * came back (cleaned), done / failed with C-Data's message. Kept forever; nothing here changes anything.
+ * «יומן פעולות» (owner 2026-10-23: every action in the module and by whom):
+ *  - «כל הפעולות במודול» (CdActivity, cdata.settings) — every request of the module and the system's own steps
+ *    (services/cdata/activity.py): who, when, from where, what, on what, details, the result (refusals too);
+ *  - «שינויים שנשלחו ל-C-Data» (OpsTable) — every operation the portal sent (cdata_operations): why, what was sent and
+ *    what came back (cleaned), done / failed with C-Data's message. Kept forever.
+ * Nothing here changes anything.
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-    Box, Chip, Collapse, IconButton, InputAdornment, Paper, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography,
+    Box, Chip, Collapse, ToggleButton, ToggleButtonGroup, IconButton, InputAdornment, Paper, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography,
 } from '@mui/material';
 import { ExpandLess, ExpandMore, Search as SearchIcon } from '@mui/icons-material';
 import { api } from '../../api/client';
 import type { CdOperationRow } from '../../types/cdata';
 import { COMPACT_BAR_SX } from '../../utils/compactBar';
-import { HELP, OP_HELP, OP_STATUS, dt } from './cdUtil';
+import { HELP, OP_HELP, OP_STATUS, type CdPerms, dt } from './cdUtil';
+import { CdActivity } from './CdActivity';
 import { Help, Tip } from './cdParts';
 
-export const CdOperations: React.FC<{ reload: number; onOpenSub: (id: number) => void }> = ({ reload, onOpenSub }) => {
+const OpsTable: React.FC<{ reload: number; onOpenSub: (id: number) => void }> = ({ reload, onOpenSub }) => {
     const [rows, setRows] = useState<CdOperationRow[] | null>(null);
     const [q, setQ] = useState('');
     const [status, setStatus] = useState('');
@@ -61,4 +66,15 @@ export const CdOperations: React.FC<{ reload: number; onOpenSub: (id: number) =>
             </Paper>}
         </Box>
     );
+};
+
+export const CdOperations: React.FC<{ reload: number; perms: CdPerms; onOpenSub: (id: number) => void }> = ({ reload, perms, onOpenSub }) => {
+    const [view, setView] = useState<'all' | 'ops'>(perms.settings ? 'all' : 'ops');
+    return <Box>
+        {perms.settings && <ToggleButtonGroup size="small" exclusive value={view} onChange={(_e, v) => v && setView(v)} sx={{ mb: 1.5 }}>
+            <ToggleButton value="all" data-testid="cd-log-all"><Tip title={HELP.activity}><span>כל הפעולות במודול</span></Tip></ToggleButton>
+            <ToggleButton value="ops" data-testid="cd-log-ops"><Tip title={HELP.operationsLog}><span>שינויים שנשלחו ל-C-Data</span></Tip></ToggleButton>
+        </ToggleButtonGroup>}
+        {view === 'all' && perms.settings ? <CdActivity reload={reload} /> : <OpsTable reload={reload} onOpenSub={onOpenSub} />}
+    </Box>;
 };

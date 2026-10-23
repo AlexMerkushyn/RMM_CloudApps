@@ -28,7 +28,7 @@ export const ModulePage: React.FC<Props> = ({ moduleKey, defs = MODULES, base = 
     const [params, setParams] = useSearchParams();
     const { data, error, load } = useModulesStatus(loader);
     const { toggle, busy, dialog, set } = useModuleToggle(() => { load(); });
-    const [tab, setTab] = useState(0);
+    const [tab, setTab] = useState(() => Math.max(0, def?.tabs.findIndex(t => t.key === params.get('tab')) ?? 0));   // ?tab=<key> opens that tab
     const [wizardBtn, setWizard] = useState(false);
     const wizard = wizardBtn || params.get('wizard') === '1';     // ?wizard=1 — after switching on a module that is not set up
     const [leave, setLeave] = useState(false);

@@ -17,6 +17,7 @@ import { HELP, type CdPerms, formErrors, money, sendValues, startValues } from '
 import { Tip, TipButton } from './cdParts';
 import { CdFormFields } from './CdFormFields';
 import { CdOpDialog, type CdOpRequest } from './CdOpDialog';
+import { ProductTip } from './CdProductTip';
 
 const STEPS = ['לקוח', 'מוצר', 'פרטים ובדיקה', 'אישור'];
 
@@ -104,7 +105,7 @@ export const CdPurchase: React.FC<{ perms: CdPerms; customerId?: number | null; 
                     {products && <Typography variant="caption" color="text.secondary">{products.length} מוצרים זמינים ללקוח{products.length > shown.length ? ` · מוצגים ${shown.length} — חפשו` : ''}</Typography>}
                     <List dense sx={{ maxHeight: 'calc(100vh - 470px)', minHeight: 300, overflow: 'auto' }}>
                         {shown.map(p => <ListItemButton key={p.product_name} selected={product?.product_name === p.product_name} onClick={() => pick(p)} data-testid="cd-buy-product">
-                            <ListItemText primary={<span dir="auto">{p.display_name || p.product_name}</span>}
+                            <ListItemText primary={<ProductTip name={p.display_name || p.product_name} />}
                                 secondary={<>{p.dependencies.length > 0 && 'דורש tenant · '}{!p.tc_accepted && 'תנאי שימוש לא אושרו · '}<bdi dir="ltr">{p.product_name}</bdi></>} />
                         </ListItemButton>)}
                     </List>
@@ -113,7 +114,7 @@ export const CdPurchase: React.FC<{ perms: CdPerms; customerId?: number | null; 
                     {!product && <Typography color="text.secondary">בחרו מוצר מהרשימה.</Typography>}
                     {busy === 'form' && <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}><CircularProgress size={16} /> קורא את טופס המוצר מ-C-Data…</Box>}
                     {product && form && <>
-                        <Typography variant="h6" fontWeight={700} dir="auto">{product.display_name}</Typography>
+                        <Typography variant="h6" fontWeight={700} dir="auto"><ProductTip name={product.display_name} /></Typography>
                         <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', my: 1 }}>
                             {price && <Chip size="small" label={`מחיר ללקוח: ${money(unit, String(price.Currency || ''))} · קנייה: ${money(price.PurchasePrice, String(price.Currency || ''))}`} />}
                             {!product.tc_accepted && <Chip size="small" color="warning" label="תנאי השימוש של המוצר לא אושרו במחירון" />}

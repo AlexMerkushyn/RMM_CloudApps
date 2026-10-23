@@ -106,7 +106,7 @@ export const CdSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
             </Card>
 
             <Card title="סנכרון" help={HELP.sync} right={running && <Chip size="small" color="info" icon={<CircularProgress size={12} />} label="רץ עכשיו" />}>
-                <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: 'repeat(4, 1fr)' }, mb: 2 }}>
+                <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: 'repeat(5, 1fr)' }, mb: 2 }}>
                     <TextField size="small" type="number" label="לקוחות ומנויים כל (דקות)" value={opts.customers_minutes} onChange={setO('customers_minutes')} disabled={!canWrite}
                         inputProps={{ min: 0, max: 1440 }} helperText="0 = רק ידני. כ-90 קריאות לסבב (אחת ללקוח)" />
                     <TextField size="small" type="number" label="חשבוניות כל (שעות)" value={opts.invoices_hours} onChange={setO('invoices_hours')} disabled={!canWrite}
@@ -115,6 +115,9 @@ export const CdSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                         inputProps={{ min: 0, max: 2160 }} helperText="0 = רק ידני. כ-2MB — פעם בשבוע מספיק" />
                     <TextField size="small" type="number" label="חשבוניות לאחור (חודשים)" value={opts.history_months} onChange={setO('history_months')} disabled={!canWrite}
                         inputProps={{ min: 1, max: 36 }} helperText="חודש סגור נקרא פעם אחת — לא משתנה" />
+                    <Tip title="כמה זמן נשמר «יומן פעולות» — כל פעולה במודול ומי עשה אותה (30–3650 ימים). נמחק פעם ביום">
+                        <TextField size="small" type="number" label="יומן פעולות (ימים)" value={opts.activity_days} onChange={setO('activity_days')} disabled={!canWrite}
+                            inputProps={{ min: 30, max: 3650 }} helperText="ברירת מחדל: שנה" data-testid="cd-activity-days" /></Tip>
                 </Box>
                 <Table size="small"><TableHead><TableRow><TableCell>חלק</TableCell><TableCell>אחרון</TableCell><TableCell>תוצאה</TableCell><TableCell /></TableRow></TableHead>
                     <TableBody>{PARTS.map(p => { const e = s.last_sync?.[p.key]; return <TableRow key={p.key}>

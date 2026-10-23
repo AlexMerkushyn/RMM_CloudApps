@@ -15,7 +15,20 @@ export interface CdAlertsCfg {
     outside_changes: boolean;
     unused_licences: boolean;
 }
-export interface CdOptions { customers_minutes: number; invoices_hours: number; catalog_hours: number; history_months: number; alerts: CdAlertsCfg }
+export interface CdOptions { customers_minutes: number; invoices_hours: number; catalog_hours: number; history_months: number; activity_days: number; alerts: CdAlertsCfg }
+
+/** what a product includes (Microsoft's licensing list — services/cdata/plans.py) */
+export interface CdPlans {
+    found: boolean; loaded: boolean; asked: string; note?: string | null; product?: string; string_ids?: string[];
+    key?: { he: string; en: string }[]; other?: string[]; count?: number; fetched_at?: string;
+}
+
+/** «יומן פעולות»: everything done in the module and by whom (services/cdata/activity.py) */
+export interface CdActivityRow {
+    id: number; at: string; user_name: string | null; ip: string | null; category: string; action: string; target: string | null; detail: string | null;
+    status: number | null; duration_ms: number | null;
+}
+export interface CdActivityList { items: CdActivityRow[]; counts: Record<string, number>; users: { name: string; count: number }[]; failed: number; categories: Record<string, string> }
 
 export interface CdSettings {
     base_url: string | null;

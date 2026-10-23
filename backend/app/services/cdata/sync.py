@@ -4,7 +4,8 @@ own interval (store.normalize):
   customers   GetReseller → GetCompanies → GetSubscriptions per customer (the tenant id comes from its tenant subscription)
   invoices    the closed month, the preview of the current one, closed months back (each once — they never change),
               credit limits of the customers, credit orders waiting for approval
-  catalog     marketplaces and their prices (≈2 MB), the report list, the security roles, our users
+  catalog     marketplaces and their prices (≈2 MB), the report list, the security roles, our users, and Microsoft's public
+              list of what each licence includes (plans.py — download.microsoft.com, not C-Data)
 A customer / subscription missing from a list is marked removed (removed_at), never deleted; a list much shorter than
 the last one marks nothing (SHRINK_GUARD) until the same short list comes twice in a row. Every difference against the
 copy is written to cdata_changes (services/cdata/changes.py — not on the very first read).
@@ -321,4 +322,11 @@ async def sync_catalog(db: AsyncSession, client: CdClient, row: CdSettings) -> d
     me = (me[0] if isinstance(me, list) and me else me) or {}
     if me.get("AccountId"):
         await cache_put(db, "own_users", await client.read("GetUsers", {"companyAccountId": me["AccountId"]}) or [])
-    return {"marketplaces": len(mps), "services": n}
+    out = {"marketplaces": len(mps), "services": n}
+    # what each licence includes — Microsoft's public list, not C-Data (services/cdata/plans.py); a failure keeps the last one
+    from app.services.cdata import plans
+    try:
+        out["ms_products"] = await plans.refresh(db)
+    except Exception as e:
+        out["ms_products_error"] = str(e)[:200]
+    return out

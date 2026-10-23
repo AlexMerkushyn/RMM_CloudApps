@@ -20,6 +20,7 @@ import { CdChanges } from '../components/Cdata/CdChanges';
 import { CdSubscriptionDrawer } from '../components/Cdata/CdSubscriptionDrawer';
 import { CdCustomerDrawer } from '../components/Cdata/CdCustomerDrawer';
 import { apiErrorText } from '../utils/passwords';
+import { useAuth } from '../contexts/AuthContext';
 
 /**
  * C-Data — the Microsoft licences of our customers through our C-Data reseller account (docs/cdata/README.md). The
@@ -36,7 +37,7 @@ const TABS = [
     { key: 'reports', label: 'דוחות', help: 'הדוחות של C-Data' },
     { key: 'admin', label: 'ניהול המשווק', help: 'הזמנות באשראי, פרטי המשווק, משתמשים ותפקידים' },
     { key: 'changes', label: 'שינויים', help: HELP.changes },
-    { key: 'log', label: 'יומן פעולות', help: HELP.operationsLog },
+    { key: 'log', label: 'יומן פעולות', help: HELP.activity },
 ];
 
 const SyncNow: React.FC<{ onDone: () => void }> = ({ onDone }) => {
@@ -66,6 +67,7 @@ const SyncNow: React.FC<{ onDone: () => void }> = ({ onDone }) => {
 
 const CdataPage: React.FC = () => {
     const perms = useCdPerms();
+    const creator = !!useAuth().user?.is_superuser;            // only a Creator turns the safety switch on / off
     const { pathname } = useLocation();
     const navigate = useNavigate();
     const [reload, setReload] = useState(0);
@@ -92,7 +94,8 @@ const CdataPage: React.FC = () => {
                     <Typography variant="body2" color="text.secondary">הלקוחות, המנויים, החשבוניות והמחירים בחשבון הרכש שלנו ב-C-Data. שינוי — רק בלחיצה של אדם, עם אישור, ונרשם ביומן</Typography>
                 </Box>
                 {writes !== null && <Tooltip arrow title={writes ? HELP.writesOn : HELP.writesOff}>
-                    <Chip icon={writes ? <UnlockIcon /> : <LockIcon />} color={writes ? 'warning' : 'default'} label={writes ? 'שינויים מותרים' : 'קריאה בלבד'} data-testid="cd-page-writes" /></Tooltip>}
+                    <Chip icon={writes ? <UnlockIcon /> : <LockIcon />} color={writes ? 'warning' : 'default'} label={writes ? 'שינויים מותרים' : 'קריאה בלבד'} data-testid="cd-page-writes"
+                        onClick={creator ? () => navigate('/admin/modules/cdata?tab=writes') : undefined} /></Tooltip>}
                 {perms.settingsWrite && <SyncNow onDone={changed} />}
                 {perms.settings && <ModuleSettingsLink module="cdata" />}
             </Box>
@@ -112,7 +115,7 @@ const CdataPage: React.FC = () => {
                 {current === 'reports' && <CdReports reload={reload} />}
                 {current === 'admin' && <CdAdmin reload={reload} perms={perms} />}
                 {current === 'changes' && <CdChanges reload={reload} perms={perms} onOpenSub={setSub} onOpenCustomer={setCust} />}
-                {current === 'log' && <CdOperations reload={reload} onOpenSub={setSub} />}
+                {current === 'log' && <CdOperations reload={reload} perms={perms} onOpenSub={setSub} />}
             </>}
             <CdSubscriptionDrawer id={sub} perms={perms} onClose={() => setSub(null)} onChanged={changed} onOpenCustomer={id => { setSub(null); setCust(id); }} />
             <CdCustomerDrawer id={cust} perms={perms} onClose={() => setCust(null)} onOpenSub={id => setSub(id)} onChanged={changed}

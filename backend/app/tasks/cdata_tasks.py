@@ -2,7 +2,9 @@
 - cdata_tick (beat, every minute): the parts that are due (customers / invoices / catalog, intervals in the settings) while
   «סנכרון אוטומטי» is on; one at a time (Redis lock cdata:sync)
 - cdata_sync_now(part): «סנכרון עכשיו» — one part or all, also while the automatic sync is off
-- cdata_alerts_daily (05:00 UTC = 08:00 Israel in summer): the e-mail of what is new (services/cdata/alerts.py)
+- cdata_alerts_daily (05:00 UTC = 08:00 Israel in summer): the e-mail of what is new (services/cdata/alerts.py); cleans
+  «יומן פעולות» (cdata_activity) older than activity_days
+- every part's result is written to «יומן פעולות» as «מערכת» (services/cdata/activity.py)
 - after every read: the e-mail of changes in the account no portal operation explains (alerts.send_new(kinds={"outside"}))
 Changes never run here — only a person's operation (services/cdata/ops.py) changes anything in C-Data."""
 import logging
@@ -16,6 +18,7 @@ log = logging.getLogger(__name__)
 LOCK = "cdata:sync"
 PARTS = ("customers", "invoices", "catalog")
 INTERVAL = {"customers": ("customers_minutes", 60), "invoices": ("invoices_hours", 3600), "catalog": ("catalog_hours", 3600)}
+LABEL = {"customers": "לקוחות ומנויים", "invoices": "חשבוניות ואשראי", "catalog": "מחירון, דוחות ותפקידים"}
 
 
 def _redis():
@@ -53,7 +56,7 @@ async def _run(parts: Optional[list], trigger: str, user_name: Optional[str] = N
     from app.db.session import AsyncSessionLocal
     from app.dependencies import get_module_settings
     from app.models.cdata import CdRequest
-    from app.services.cdata import store, sync
+    from app.services.cdata import activity, store, sync
     from app.services.cdata.client import CdError
     from sqlalchemy import delete
     async with AsyncSessionLocal() as db:
@@ -95,6 +98,10 @@ async def _run(parts: Optional[list], trigger: str, user_name: Optional[str] = N
                 row.last_sync = {**(row.last_sync or {}), part: entry}
                 await db.commit()
                 out[part] = entry
+                await activity.record_system(
+                    "system", f"סנכרון: {LABEL[part]}", " · ".join(f"{k}: {v}" for k, v in (entry["counts"] or {}).items()) if entry["ok"] else entry["error"],
+                    user_name=activity.SYSTEM if trigger == "schedule" else f"{activity.SYSTEM} (הופעל ע״י {user_name or '—'})",
+                    status=200 if entry["ok"] else 502)
         finally:
             await client.close()
         if any(e["ok"] for e in out.values()):
@@ -133,10 +140,12 @@ async def _alerts() -> dict:
     from app.core.permissions import module_enabled
     from app.db.session import AsyncSessionLocal
     from app.dependencies import get_module_settings
-    from app.services.cdata import alerts
+    from app.services.cdata import activity, alerts, store
     async with AsyncSessionLocal() as db:
         if not module_enabled(await get_module_settings(db), "cdata"):
             return {"skipped": "module off"}
+        row = await store.get_or_create(db)
+        await activity.cleanup(db, store.normalize(row.options)["activity_days"])
         return await alerts.send_new(db)
 
 

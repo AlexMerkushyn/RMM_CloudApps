@@ -17,6 +17,7 @@ import { apiErrorText } from '../../utils/passwords';
 import { HELP, type CdPerms, money, show } from './cdUtil';
 import { Help, Tip, TipButton } from './cdParts';
 import { CdOpDialog, type CdOpRequest } from './CdOpDialog';
+import { ProductTip } from './CdProductTip';
 
 const InfoDialog: React.FC<{ product: CdCatalogRow | null; onClose: () => void }> = ({ product, onClose }) => {
     const [info, setInfo] = useState<{ info: unknown; terms: unknown } | null>(null);
@@ -25,7 +26,7 @@ const InfoDialog: React.FC<{ product: CdCatalogRow | null; onClose: () => void }
     const text = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v ?? '', null, 2)).replace(/<[^>]+>/g, ' ').replace(/[ \t]{2,}/g, ' ');
     return (
         <Dialog open={!!product} onClose={onClose} maxWidth="md" fullWidth>
-            <DialogTitle dir="auto">{product?.display_name}</DialogTitle>
+            <DialogTitle dir="auto"><ProductTip name={product?.display_name} /></DialogTitle>
             <DialogContent dividers>
                 {!info && !err && <CircularProgress size={18} />}
                 {err && <Alert severity="error">{err}</Alert>}
@@ -73,7 +74,7 @@ const MarketplaceServices: React.FC<{ mp: CdMarketplace; perms: CdPerms; setOp: 
                 <Table size="small" stickyHeader><TableHead><TableRow>{perms.admin && <TableCell padding="checkbox" />}<TableCell>מוצר</TableCell><TableCell>תנאי שימוש</TableCell><TableCell /></TableRow></TableHead>
                     <TableBody>{shown.map(r => <TableRow key={name(r)} hover>
                         {perms.admin && <TableCell padding="checkbox"><Checkbox size="small" checked={sel.has(name(r))} onChange={() => toggle(name(r))} inputProps={{ 'aria-label': 'בחירה' }} /></TableCell>}
-                        <TableCell dir="auto">{show(r.DisplayName)}<Typography variant="caption" color="text.secondary" display="block" dir="ltr">{name(r)}</Typography></TableCell>
+                        <TableCell dir="auto"><ProductTip name={String(r.DisplayName || '')} /><Typography variant="caption" color="text.secondary" display="block" dir="ltr">{name(r)}</Typography></TableCell>
                         <TableCell>{r.IsTCAccepted === false ? <Chip size="small" color="warning" label="לא אושרו" /> : r.IsTCAccepted ? 'אושרו' : '—'}</TableCell>
                         <TableCell>{perms.admin && r.IsTCAccepted === false && <TipButton help={HELP.marketplaceTerms} size="small"
                             onClick={() => setOp({ kind: 'marketplace_terms', payload: { marketplace_id: mp.Id, product_name: name(r) } })}>אישור תנאים…</TipButton>}</TableCell>
@@ -140,7 +141,7 @@ export const CdCatalog: React.FC<{ reload: number; perms: CdPerms }> = ({ reload
                         const k = key(r, c.PriceableItemId);
                         return <TableRow key={k} hover>
                             {i === 0 && <TableCell rowSpan={Math.max(1, r.charges.length)} sx={{ verticalAlign: 'top' }}>
-                                <Typography variant="body2" fontWeight={600} dir="auto">{r.display_name}</Typography>
+                                <Typography variant="body2" fontWeight={600} dir="auto"><ProductTip name={r.display_name} /></Typography>
                                 <Typography variant="caption" color="text.secondary" dir="ltr" display="block">{r.product_name}{r.status && r.status !== 'Active' ? ` · ${r.status}` : ''}</Typography>
                             </TableCell>}
                             <TableCell sx={{ maxWidth: 360 }}><Typography variant="caption" dir="ltr" display="block">{show(c.PriceableItem || c.ChargeType)}</Typography></TableCell>

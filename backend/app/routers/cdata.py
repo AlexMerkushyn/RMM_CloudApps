@@ -14,6 +14,9 @@ GET  /cdata/purchase/products  /purchase/form  POST /purchase/enum  /purchase/va
 GET  /cdata/reports  POST /reports/run  /reports/export.xlsx  GET /product-accounts      cdata.view
 GET  /cdata/admin/credit-orders  /admin/roles  /admin/users  /reseller                  cdata.view
 GET  /cdata/operations  /changes  /unused                                                cdata.view
+GET  /cdata/plans                                                                        portfolio.licenses | cdata.view
+GET  /cdata/activity                                                                     cdata.settings
+Every request is written to cdata_activity by the router's dependency (services/cdata/activity.track).
 POST /cdata/changes/review                                                               cdata.orders | customers | admin | settings write
 POST /cdata/ops/{kind}/preview  /ops/{kind}/execute                                      cdata.orders | customers | admin write
 GET  /cdata/company/{company_id}                                                         portfolio.licenses | cdata.view
@@ -33,15 +36,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
 from app.dependencies import check_any_permission, check_permission, client_ip, require_superuser
-from app.models.cdata import CdCatalogItem, CdChange, CdCustomer, CdInvoice, CdLink, CdOperation, CdRequest, CdSubscription
+from app.models.cdata import CdActivity, CdCatalogItem, CdChange, CdCustomer, CdInvoice, CdLink, CdOperation, CdRequest, CdSubscription
 from app.models.company import Company
 from app.models.user import User
-from app.services.cdata import alerts as cd_alerts, changes as cd_changes, links as cd_links, ops, reconcile, store, sync
+from app.services.cdata import activity as cd_activity, alerts as cd_alerts, changes as cd_changes, links as cd_links, ops, plans as cd_plans, reconcile, store, sync
 from app.services.cdata.client import CdError, clean_base
 from app.services.cdata.sanitize import clean
 from app.utils.audit_logger import log_audit_event
 
-router = APIRouter(prefix="/cdata", tags=["cdata"])
+# every request of the module is written to cdata_activity — who, what, on what, the result (services/cdata/activity.py)
+router = APIRouter(prefix="/cdata", tags=["cdata"], dependencies=[Depends(cd_activity.track)])
 view = check_permission("cdata.view", "read")
 settings_read = check_permission("cdata.settings", "read")
 settings_write = check_permission("cdata.settings", "write")
@@ -115,6 +119,7 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
     row.updated_by = user.username
     await db.commit()
     await db.refresh(row)                                       # updated_at is set by the database
+    request.state.cd_detail = f"סנכרון אוטומטי: {'פעיל' if row.sync_enabled else 'כבוי'}" + (" · נשמרה סיסמה חדשה" if body.password else "")
     await log_audit_event(user_id=user.id, user_name=user.username, action="CDATA_SETTINGS", module="cdata", status=200, ip_address=client_ip(request),
                           details={"base_url": row.base_url, "username": row.username, "password_changed": bool(body.password), "sync_enabled": row.sync_enabled})
     return _settings_out(row)
@@ -149,6 +154,7 @@ async def check_settings(body: CheckIn, request: Request, db: AsyncSession = Dep
         if ok:
             row.reseller_id, row.reseller_name = me.get("AccountId"), me.get("CompanyName")
         await db.commit()
+    request.state.cd_detail = f"תקין — {me.get('CompanyName')}" if ok else f"נכשל: {err}"
     await log_audit_event(user_id=user.id, user_name=user.username, action="CDATA_CHECK", module="cdata", status=200 if ok else 502,
                           ip_address=client_ip(request), details={"ok": ok, "error": err})
     return {"ok": ok, "error": err, "reseller": me.get("CompanyName"), "reseller_id": me.get("AccountId"), "currency": me.get("Currency")}
@@ -169,6 +175,7 @@ async def set_writes(body: WritesIn, request: Request, db: AsyncSession = Depend
     row.writes_changed_at, row.writes_changed_by = datetime.now(timezone.utc), user.username
     await db.commit()
     await db.refresh(row)
+    request.state.cd_detail = "הופעל — שינויים בחשבון החי מותרים" if body.enabled else "כובה — שינויים בחשבון החי חסומים"
     await log_audit_event(user_id=user.id, user_name=user.username, action="CDATA_WRITES_ON" if body.enabled else "CDATA_WRITES_OFF", module="cdata",
                           status=200, ip_address=client_ip(request), details={})
     return _settings_out(row)
@@ -186,6 +193,7 @@ async def sync_now(body: SyncIn, request: Request, db: AsyncSession = Depends(ge
     if is_running():
         raise HTTPException(status_code=409, detail="סנכרון כבר רץ")
     cdata_sync_now.delay(body.part, user.username)
+    request.state.cd_detail = {"customers": "לקוחות ומנויים", "invoices": "חשבוניות", "catalog": "מחירון"}.get(body.part or "", "הכול")
     await log_audit_event(user_id=user.id, user_name=user.username, action="CDATA_SYNC", module="cdata", status=202, ip_address=client_ip(request),
                           details={"part": body.part})
     return {"queued": True}
@@ -325,8 +333,10 @@ class LinkIn(BaseModel):
 
 @router.put("/customers/{account_id}/link")
 async def set_link(account_id: int, body: LinkIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
-    if not await db.get(CdCustomer, account_id) or not await db.get(Company, body.company_id):
+    co = await db.get(Company, body.company_id)
+    if not await db.get(CdCustomer, account_id) or not co:
         raise HTTPException(status_code=404, detail="הלקוח או החברה לא נמצאו")
+    request.state.cd_detail = f"לחברה «{co.name}»"
     try:
         await cd_links.link(db, account_id, body.company_id, user.username)
     except ValueError as e:
@@ -340,6 +350,8 @@ async def set_link(account_id: int, body: LinkIn, request: Request, db: AsyncSes
 async def drop_link(account_id: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
     ln = await db.get(CdLink, account_id)
     if ln:
+        co = await db.get(Company, ln.company_id)
+        request.state.cd_detail = f"מהחברה «{co.name if co else ln.company_id}»"
         await db.delete(ln)
         await db.commit()
     await log_audit_event(user_id=user.id, user_name=user.username, action="CDATA_UNLINK", module="cdata", status=200, ip_address=client_ip(request),
@@ -370,6 +382,7 @@ async def accept_suggestions(body: AcceptIn, request: Request, db: AsyncSession 
             done += 1
         except ValueError:
             continue
+    request.state.cd_detail = f"שויכו {done} לקוחות" + (f" (הצעות «{body.confidence}»)" if body.confidence else "")
     await log_audit_event(user_id=user.id, user_name=user.username, action="CDATA_LINK_ACCEPT", module="cdata", status=200, ip_address=client_ip(request),
                           details={"linked": done})
     return {"linked": done}
@@ -589,7 +602,8 @@ class EnumIn(BaseModel):
 
 
 @router.post("/purchase/enum")
-async def purchase_enum(body: EnumIn, db: AsyncSession = Depends(get_db), user: User = Depends(view)):
+async def purchase_enum(body: EnumIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(view)):
+    request.state.cd_detail = f"{body.request.get('AccountViewName') or ''} · {body.request.get('FieldName') or ''}"[:200]
     async with live(db, user) as client:
         return clean(await client.read("GetRemoteEnums", {"remoteEnumRequest": body.request}))
 
@@ -599,8 +613,9 @@ class ValidateIn(BaseModel):
 
 
 @router.post("/purchase/validate")
-async def purchase_validate(body: ValidateIn, db: AsyncSession = Depends(get_db), user: User = Depends(view)):
+async def purchase_validate(body: ValidateIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(view)):
     """C-Data's validation of a purchase / change form — nothing is created."""
+    request.state.cd_detail = str(body.subscription.get("ServiceName") or "")[:200]
     async with live(db, user) as client:
         return clean(await client.read("ValidateFields", {"subscriptionAccount": body.subscription}))
 
@@ -625,6 +640,7 @@ async def _known_report(db: AsyncSession, name: str) -> None:
 
 @router.post("/reports/run")
 async def run_report(body: ReportIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(view)):
+    request.state.cd_detail = f"«{body.name}»"
     await _known_report(db, body.name)
     async with live(db, user) as client:
         res = await client.read("ExecuteReport", {"reportName": body.name, "parameters": body.parameters})
@@ -637,6 +653,7 @@ async def run_report(body: ReportIn, request: Request, db: AsyncSession = Depend
 
 @router.post("/reports/export.xlsx")
 async def report_export(body: ReportIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(view)):
+    request.state.cd_detail = f"«{body.name}»"
     await _known_report(db, body.name)
     async with live(db, user) as client:
         res = clean(await client.read("ExecuteReport", {"reportName": body.name, "parameters": body.parameters}) or {})
@@ -729,6 +746,7 @@ async def changes_review(body: ReviewIn, request: Request, db: AsyncSession = De
     for r in rows:
         r.reviewed_at, r.reviewed_by, r.review_note = now, user.username, body.note.strip() or None
     await db.commit()
+    request.state.cd_detail = f"{len(rows)} שינויים" + (f" · «{body.note.strip()[:200]}»" if body.note.strip() else "")
     await log_audit_event(user_id=user.id, user_name=user.username, action="CDATA_CHANGE_REVIEW", module="cdata", target_id=",".join(str(r.id) for r in rows)[:200],
                           status=200, ip_address=client_ip(request), details={"changes": [cd_changes.describe(r)[:200] for r in rows[:20]], "note": body.note[:300]})
     return {"reviewed": len(rows)}
@@ -740,6 +758,36 @@ async def unused(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
     return await reconcile.unused_all(db)
 
 
+@router.get("/plans")
+async def product_plans(name: str = Query("", max_length=255), part: str = Query("", max_length=120), db: AsyncSession = Depends(get_db),
+                        _u: User = Depends(portfolio)):
+    """what a product includes (Microsoft's licensing list, services/cdata/plans.py) — the hover of every product name"""
+    return await cd_plans.lookup(db, name=name, part=part)
+
+
+@router.get("/activity")
+async def activity_log(category: Optional[str] = Query(None, max_length=20), user: Optional[str] = Query(None, max_length=255),
+                       q: str = Query("", max_length=200), failed: bool = False, days: int = Query(30, ge=1, le=3650),
+                       limit: int = Query(2000, ge=1, le=10000), db: AsyncSession = Depends(get_db), _u: User = Depends(settings_read)):
+    """everything done in the module and by whom (services/cdata/activity.py), newest first"""
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    base = select(CdActivity).where(CdActivity.at >= since)
+    if user:
+        base = base.where(CdActivity.user_name == user)
+    if failed:
+        base = base.where(CdActivity.status >= 400)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        base = base.where(CdActivity.action.ilike(like) | CdActivity.target.ilike(like) | CdActivity.detail.ilike(like) | CdActivity.ip.ilike(like))
+    rows_q = base.where(CdActivity.category == category) if category else base
+    rows = (await db.execute(rows_q.order_by(desc(CdActivity.id)).limit(limit))).scalars().all()
+    counts = dict((await db.execute(select(CdActivity.category, func.count()).where(CdActivity.at >= since).group_by(CdActivity.category))).all())
+    users = [{"name": n, "count": c} for n, c in (await db.execute(select(CdActivity.user_name, func.count()).where(CdActivity.at >= since)
+                                                                     .group_by(CdActivity.user_name).order_by(desc(func.count())))).all()]
+    failed_n = (await db.execute(select(func.count()).select_from(CdActivity).where(CdActivity.at >= since, CdActivity.status >= 400))).scalar() or 0
+    return {"items": [cd_activity.out(a) for a in rows], "counts": counts, "users": users, "failed": failed_n, "categories": cd_activity.CATEGORY}
+
+
 class OpIn(BaseModel):
     payload: dict = {}
     reason: str = Field("", max_length=1000)
@@ -747,7 +795,7 @@ class OpIn(BaseModel):
 
 
 @router.post("/ops/{kind}/preview")
-async def op_preview(kind: str, body: OpIn, db: AsyncSession = Depends(get_db), user: User = Depends(any_change)):
+async def op_preview(kind: str, body: OpIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(any_change)):
     from app.dependencies import user_can
     try:
         perm = ops.permission_of(kind)
@@ -761,13 +809,17 @@ async def op_preview(kind: str, body: OpIn, db: AsyncSession = Depends(get_db), 
             p = await ops.plan(db, client, kind, body.payload)
         except ops.OpError as e:
             raise HTTPException(status_code=e.status, detail=str(e))
+    request.state.cd_detail = p.summary + (f" · {p.cost}" if p.cost else "") + ("" if row.writes_enabled else " · השינויים חסומים (מתג הבטיחות)")
     return ops.preview_out(kind, p, row.writes_enabled)
 
 
 @router.post("/ops/{kind}/execute")
 async def op_execute(kind: str, body: OpIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(any_change)):
     try:
-        return await ops.execute(db, user, kind, body.payload, body.reason, body.confirm, client_ip(request))
+        res = await ops.execute(db, user, kind, body.payload, body.reason, body.confirm, client_ip(request))
+        request.state.cd_detail = (f"{res['summary']} · {'בוצע' if res['status'] == 'done' else 'נכשל'} (פעולה #{res['id']})"
+                                   + (f" · {res['error']}" if res.get("error") else "") + f" · סיבה: {body.reason.strip()[:200]}")
+        return res
     except ops.OpError as e:
         raise HTTPException(status_code=e.status, detail=str(e))
     except CdError as e:

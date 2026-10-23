@@ -16,6 +16,7 @@ import { END_ACTION, HELP, OP_STATUS, type CdPerms, day, daysTo, dt, money, show
 import { AllFields, ChangeRows, EndChip, Help, KV, KindChip, StateChip, Tip, TipButton } from './cdParts';
 import { CdFormDialog } from './CdFormFields';
 import { CdOpDialog, type CdOpRequest } from './CdOpDialog';
+import { ProductTip } from './CdProductTip';
 
 const Section: React.FC<{ title: string; help?: string; children: React.ReactNode; right?: React.ReactNode }> = ({ title, help, children, right }) => (
     <Paper variant="outlined" sx={{ borderRadius: 2, p: 1.5, mb: 1.5 }}>
@@ -76,7 +77,7 @@ export const CdSubscriptionDrawer: React.FC<{ id: number | null; perms: CdPerms;
             <Box sx={{ p: 2 }} data-testid="cd-sub-drawer">
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
                     <Box sx={{ flex: 1, minWidth: 0 }}>
-                        <Typography variant="h6" fontWeight={700} dir="auto">{s?.display_name || '…'}</Typography>
+                        <Typography variant="h6" fontWeight={700} dir="auto"><ProductTip name={s?.display_name}>{s?.display_name || '…'}</ProductTip></Typography>
                         {s && <Typography variant="body2" color="text.secondary">
                             <Tip title="פתיחת הלקוח"><Box component="span" sx={{ cursor: 'pointer', textDecoration: 'underline' }} onClick={() => onOpenCustomer?.(s.customer_id)}>{s.customer || s.customer_id}</Box></Tip>
                             {' · '}מנוי {s.account_id}</Typography>}
@@ -209,7 +210,7 @@ export const CdSubscriptionDrawer: React.FC<{ id: number | null; perms: CdPerms;
                         help={s.kind === 'tenant' ? 'כל מנויי הרישיונות של הלקוח שנשענים על ה-tenant הזה' : 'תוספות שנרכשו על המנוי'}>
                         <Table size="small"><TableHead><TableRow><TableCell>שם</TableCell><TableCell>מצב</TableCell><TableCell>מזהה</TableCell></TableRow></TableHead>
                             <TableBody>{[...asList(s.addons), ...asList(s.dependencies)].map((x, i) => <TableRow key={i}>
-                                <TableCell dir="auto">{show(x.ServiceDisplayName || x.DisplayName || x.ServiceName)}</TableCell><TableCell>{show(x.AccountState)}</TableCell>
+                                <TableCell dir="auto"><ProductTip name={String(x.ServiceDisplayName || x.DisplayName || x.ServiceName || '')} /></TableCell><TableCell>{show(x.AccountState)}</TableCell>
                                 <TableCell>{show(x.AccountId)}</TableCell></TableRow>)}</TableBody></Table>
                     </Section>}
 

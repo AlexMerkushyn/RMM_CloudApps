@@ -116,10 +116,13 @@ async def send_new(db: AsyncSession, kinds: Optional[set] = None) -> dict:
         ok, err = await send_html(await resolve_any_smtp(db), to, subject, body)
     except SmtpNotConfigured as ex:
         ok, err = False, str(ex)
+    from app.services.cdata import activity
+    await activity.record(db, category="system", action="מייל על שינויים שלא נעשו מהפורטל" if outside else "מייל התראות",
+                          detail=f"{len(fresh)} פריטים ל-{len(to)} נמענים" + ("" if ok else f" — לא נשלח: {err}"), status=200 if ok else 502, commit=False)
     if ok:
         for i in fresh:
             db.add(CdAlertLog(key=i["key"][:255]))
-        await db.commit()
     else:
         log.warning("cdata alerts mail: %s", err)
+    await db.commit()
     return {"items": len(items), "new": len(fresh), "sent": ok}

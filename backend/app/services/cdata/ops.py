@@ -671,9 +671,14 @@ async def _notify(db: AsyncSession, op: CdOperation) -> None:
     body = (f'<div dir="rtl" style="font-family:Arial,sans-serif;font-size:14px"><h3>{"בוצע" if ok else "נכשל"}: {e(op.summary)}</h3>'
             f'<p>ע״י {e(op.user_name)} · סיבה: {e(op.reason)}</p>' + (f'<p style="color:#c62828">{e(op.error)}</p>' if op.error else "") +
             '<p style="color:#888;font-size:12px">פעולה בחשבון C-Data מהפורטל (יומן הפעולות במודול C-Data).</p></div>')
+    from app.services.cdata import activity
+    sent, err = False, None
     try:
-        await send_html(await resolve_any_smtp(db), to, f"C-Data: {'בוצע' if ok else 'נכשל'} — {op.summary[:120]}", body)
-    except SmtpNotConfigured:
-        pass
+        sent, err = await send_html(await resolve_any_smtp(db), to, f"C-Data: {'בוצע' if ok else 'נכשל'} — {op.summary[:120]}", body)
+    except SmtpNotConfigured as ex:
+        err = str(ex)
     except Exception as ex:                 # the change happened; the e-mail is best effort
+        err = str(ex)
         log.warning("cdata operation mail: %s", ex)
+    await activity.record_system("system", "מייל על פעולה", f"פעולה #{op.id} · {len(to)} נמענים" + ("" if sent else f" — לא נשלח: {err}"),
+                                 status=200 if sent else 502)

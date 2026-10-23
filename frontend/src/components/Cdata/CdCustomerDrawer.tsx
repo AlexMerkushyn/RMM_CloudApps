@@ -14,6 +14,7 @@ import { apiErrorText } from '../../utils/passwords';
 import { COMPANY_FIELDS, DEPARTMENT_FIELDS, HELP, KIND, USER_FIELDS, type CdPerms, type SimpleField, money, periodLabel, show } from './cdUtil';
 import { AllFields, ChangeRows, EndChip, Help, KV, SimpleFormDialog, StateChip, TipButton } from './cdParts';
 import { CdOpDialog, type CdOpRequest } from './CdOpDialog';
+import { ProductTip } from './CdProductTip';
 
 const Section: React.FC<{ title: string; help?: string; right?: React.ReactNode; children: React.ReactNode }> = ({ title, help, right, children }) => (
     <Paper variant="outlined" sx={{ borderRadius: 2, p: 1.5, mb: 1.5 }}>
@@ -102,7 +103,7 @@ export const CdCustomerDrawer: React.FC<{ id: number | null; perms: CdPerms; onC
                         <Table size="small">
                             <TableHead><TableRow><TableCell>מוצר</TableCell><TableCell>סוג</TableCell><TableCell>כמות</TableCell><TableCell>מצב</TableCell><TableCell>סוף תקופה</TableCell><TableCell>מחיר</TableCell></TableRow></TableHead>
                             <TableBody>{subs.map(s => <TableRow key={s.account_id} hover sx={{ cursor: 'pointer', opacity: s.removed_at || s.state !== 'Active' ? 0.55 : 1 }} onClick={() => onOpenSub(s.account_id)}>
-                                <TableCell dir="auto">{s.display_name}</TableCell><TableCell>{KIND[s.kind]}</TableCell><TableCell>{s.quantity ?? '—'}</TableCell>
+                                <TableCell dir="auto"><ProductTip name={s.display_name} /></TableCell><TableCell>{KIND[s.kind]}</TableCell><TableCell>{s.quantity ?? '—'}</TableCell>
                                 <TableCell><StateChip state={s.state} provisioning={s.provisioning} error={s.error} /></TableCell><TableCell>{s.kind === 'licence' ? <EndChip s={s} /> : '—'}</TableCell>
                                 <TableCell>{money(s.unit_price, s.currency)}</TableCell>
                             </TableRow>)}</TableBody>

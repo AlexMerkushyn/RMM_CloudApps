@@ -18,6 +18,7 @@ import { COMPACT_BAR_SX } from '../../utils/compactBar';
 import { apiErrorText } from '../../utils/passwords';
 import { CHANGE_SOURCE, HELP, type CdPerms, dt } from './cdUtil';
 import { ChangeDiff, Help, SourceChip, Tip, TipButton } from './cdParts';
+import { ProductTip } from './CdProductTip';
 
 const DAYS = [{ v: 7, label: '7 ימים' }, { v: 30, label: '30 יום' }, { v: 90, label: '3 חודשים' }, { v: 365, label: 'שנה' }];
 
@@ -100,7 +101,7 @@ export const CdChanges: React.FC<{ reload: number; perms: CdPerms; onOpenSub: (i
                         <TableCell><SourceChip c={c} /></TableCell>
                         <TableCell dir="auto">{c.customer_name}</TableCell>
                         <TableCell dir="auto"><Box component="span" sx={{ cursor: 'pointer', '&:hover': { textDecoration: 'underline' } }} onClick={() => openRow(c)}>
-                            {c.entity === 'subscription' ? c.name : 'פרטי הלקוח'}</Box></TableCell>
+                            {c.entity === 'subscription' ? <ProductTip name={c.name} /> : 'פרטי הלקוח'}</Box></TableCell>
                         <TableCell><ChangeDiff c={c} /></TableCell>
                         <TableCell sx={{ whiteSpace: 'nowrap' }}>{c.detected_by === 'operation' ? 'פעולה' : 'סנכרון'}{c.operation_id ? ` · #${c.operation_id}` : ''}
                             {canReview && reviewable(c) && <Button size="small" sx={{ ml: 1 }} onClick={() => setAsk([c.id])}>נבדק</Button>}</TableCell>

@@ -140,6 +140,11 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
         await drawer.waitFor({ state: 'detached', timeout: 10000 }).catch(() => undefined);
         const real = page.locator('.MuiDataGrid-row').filter({ hasNotText: 'CDE2E' }).first();
         const realName = (await real.locator('[data-field="display_name"]').textContent()).trim();
+        await real.getByTestId('cd-product').hover();
+        const plans = await page.getByTestId('cd-plans').waitFor({ timeout: 10000 }).then(() => true, () => false);
+        check('hovering a product shows what the licence includes', plans && (await page.getByTestId('cd-plans').textContent()).includes('כולל'),
+            plans ? (await page.getByTestId('cd-plans').textContent()).slice(0, 80) : realName);
+        await page.mouse.move(5, 5);
         await real.click();
         await drawer.waitFor({ timeout: 10000 });
         await drawer.getByText(realName).first().waitFor({ timeout: 15000 });
@@ -179,8 +184,18 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
         check('reseller card without bank details', (await page.getByTestId('cd-admin').textContent()).includes('T.A Compucenter')
             && !(await page.getByTestId('cd-admin').textContent()).includes('IBAN'));
         await page.getByTestId('cd-tab-log').click();
+        await page.getByTestId('cd-activity').waitFor({ timeout: 15000 });
+        await page.getByTestId('cd-activity-row').first().waitFor({ timeout: 15000 });
+        const act = await page.getByTestId('cd-activity').textContent();
+        check('«יומן פעולות»: every action with who — screens, live reads, the blocked preview', act.includes('פתיחת «סקירה»') && act.includes('תצוגה מקדימה')
+            && act.includes('5 ← 6') && act.includes('השינויים חסומים'));
+        await page.getByTestId('cd-activity-search').fill('CDE2E');
+        await page.waitForTimeout(1200);
+        check('«יומן פעולות»: search by customer / subscription', await page.getByTestId('cd-activity-row').count() > 0
+            && (await page.getByTestId('cd-activity-row').first().textContent()).includes('CDE2E'));
+        await page.getByTestId('cd-log-ops').click();
         await page.getByTestId('cd-operations').waitFor({ timeout: 15000 });
-        check('operations log', true);
+        check('operations log (changes sent to C-Data)', true);
 
         // changes: the one «not from the portal», its explanation, marked checked (only in the portal's copy)
         await page.getByTestId('cd-tab-changes').click();
@@ -196,6 +211,13 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
         await ch.getByText('נבדק').first().waitFor({ timeout: 10000 }).catch(() => undefined);
         check('changes: marked checked by a person (stays in the history)', (await ch.textContent()).includes('נבדק'));
         await shot('changes');
+
+        // «קריאה בלבד»: explains itself; a Creator's click opens the safety switch (not turned on)
+        await page.goto(`${BASE}/cdata`);
+        check('«קריאה בלבד» explains what it means and how to change it', await tooltip(page.getByTestId('cd-page-writes'), 'מתג הבטיחות כבוי'));
+        await page.getByTestId('cd-page-writes').click();
+        await page.getByTestId('cd-writes').waitFor({ timeout: 15000 }).catch(() => undefined);
+        check('a Creator’s click on «קריאה בלבד» opens «מתג בטיחות»', page.url().includes('/admin/modules/cdata?tab=writes') && await page.getByTestId('cd-writes').count() === 1);
 
         // settings in «מודולים ואינטגרציות»: the password never shown, the safety switch off — opened and cancelled, never turned on
         await page.goto(`${BASE}/admin/modules/cdata`);

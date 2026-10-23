@@ -11,6 +11,7 @@ import { api } from '../../api/client';
 import type { CdAlertKind, CdOverview as Ov } from '../../types/cdata';
 import { ALERT_HELP, ALERT_KIND, HELP, money, periodLabel, syncLine } from './cdUtil';
 import { Help, Stat, Tip } from './cdParts';
+import { ProductTip } from './CdProductTip';
 
 export const CdOverview: React.FC<{ reload: number; onOpenSub: (id: number) => void; onOpenCustomer: (id: number) => void; onTab: (t: string) => void }> = (
     { reload, onOpenSub, onOpenCustomer, onTab }) => {
@@ -73,7 +74,7 @@ export const CdOverview: React.FC<{ reload: number; onOpenSub: (id: number) => v
                     <Table size="small">
                         <TableHead><TableRow><TableCell>מוצר</TableCell><TableCell align="right">רישיונות</TableCell><TableCell align="right">מנויים</TableCell></TableRow></TableHead>
                         <TableBody>
-                            {o.top_products.map(p => <TableRow key={p.name}><TableCell dir="auto">{p.name}</TableCell>
+                            {o.top_products.map(p => <TableRow key={p.name}><TableCell dir="auto"><ProductTip name={p.name} /></TableCell>
                                 <TableCell align="right">{p.quantity.toLocaleString()}</TableCell><TableCell align="right">{p.subscriptions}</TableCell></TableRow>)}
                         </TableBody>
                     </Table>
@@ -99,7 +100,7 @@ export const CdOverview: React.FC<{ reload: number; onOpenSub: (id: number) => v
                         <TableCell><Tip title={HELP.reduce}><span>מתי אפשר להקטין</span></Tip></TableCell></TableRow></TableHead>
                     <TableBody>{u.rows.map(r => <TableRow key={`${r.customer_id}-${r.sku_id}`} hover sx={{ cursor: r.reduce ? 'pointer' : 'default' }}
                         onClick={() => r.reduce && onOpenSub(r.reduce.account_id)} data-testid="cd-unused-row">
-                        <TableCell dir="auto">{r.company}</TableCell><TableCell dir="auto">{r.name}</TableCell>
+                        <TableCell dir="auto">{r.company}</TableCell><TableCell dir="auto"><ProductTip name={r.name} /></TableCell>
                         <TableCell align="right">{r.free} / {r.in_tenant ?? '—'}</TableCell><TableCell align="right">{r.licences}</TableCell>
                         <TableCell align="right">{money(r.monthly, r.currency)}</TableCell>
                         <TableCell><Typography variant="body2" color={r.reduce?.when === 'refund' ? 'success.main' : 'text.primary'}>{r.reduce?.text || '—'}</Typography></TableCell>
