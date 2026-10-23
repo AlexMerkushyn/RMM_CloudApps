@@ -78,8 +78,8 @@ import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type {
-    CdAlert, CdCatalogRow, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
-    CdMarketplace, CdOperationRow, CdOpResult, CdOverview, CdPreview, CdProduct, CdReportDef, CdReportResult, CdRequestRow, CdSettings, CdSettingsIn, CdSub, CdSubFull,
+    CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
+    CdMarketplace, CdOperationRow, CdOpResult, CdOverview, CdPreview, CdProduct, CdReportDef, CdReportResult, CdRequestRow, CdSettings, CdSettingsIn, CdSub, CdSubFull, CdUnused,
 } from '../types/cdata';
 import type { WrEvent, WrSession, WrSessionDetail, WrSettings, WrSettingsIn, WrStatusOut, WrTechnician, WrUser } from '../types/waRelay';
 
@@ -1600,6 +1600,10 @@ export const api = {
     cdOwnUsers: () => client.get<Record<string, unknown>[]>('/cdata/admin/users').then(r => r.data),
     cdReseller: () => client.get<Record<string, unknown>>('/cdata/reseller').then(r => r.data),
     cdOperations: (limit = 200) => client.get<CdOperationRow[]>('/cdata/operations', { params: { limit } }).then(r => r.data),
+    cdChanges: (params: { source?: string; entity?: string; customer_id?: number; account_id?: number; unreviewed?: boolean; days?: number; limit?: number } = {}) =>
+        client.get<CdChangesList>('/cdata/changes', { params }).then(r => r.data),
+    cdReviewChanges: (ids: number[], note = '') => client.post<{ reviewed: number }>('/cdata/changes/review', { ids, note }).then(r => r.data),
+    cdUnused: () => client.get<CdUnused>('/cdata/unused').then(r => r.data),
     cdPreview: (kind: string, payload: Record<string, unknown>) => client.post<CdPreview>(`/cdata/ops/${kind}/preview`, { payload }).then(r => r.data),
     cdExecute: (kind: string, payload: Record<string, unknown>, reason: string, confirm: boolean | string) =>
         client.post<CdOpResult>(`/cdata/ops/${kind}/execute`, { payload, reason, confirm }).then(r => r.data),

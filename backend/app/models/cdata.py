@@ -13,6 +13,8 @@ cdata_catalog       the services of our marketplaces with their prices (purchase
 cdata_cache         small read-only lists (marketplaces, reports, roles, credit orders, users…) by key
 cdata_operations    every change a person asked for: what, why, the request (without secrets), the answer, the result
 cdata_requests      every call to C-Data (method, read / write, status, time, size) — never the password or the token
+cdata_changes       what changed in the account between two reads (services/cdata/changes.py) — and whether a portal
+                    operation explains it («outside» = someone changed it elsewhere: the bell and an e-mail)
 """
 from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Integer, LargeBinary, Numeric, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -187,3 +189,23 @@ class CdAlertLog(Base):
     id = Column(Integer, primary_key=True)
     key = Column(String(255), nullable=False, unique=True)            # kind:subscription:date — sent once
     sent_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class CdChange(Base):
+    __tablename__ = "cdata_changes"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    entity = Column(String(20), nullable=False)                       # subscription | customer
+    account_id = Column(BigInteger, nullable=False, index=True)       # the subscription / the customer
+    customer_id = Column(BigInteger, nullable=True, index=True)
+    name = Column(String(255), nullable=True)                         # the product / the customer at the time
+    customer_name = Column(String(255), nullable=True)
+    event = Column(String(20), nullable=False)                        # new | changed | removed | returned
+    changes = Column(JSONB, nullable=False, default=list, server_default="[]")    # [{field, old, new, how}]
+    source = Column(String(20), nullable=False, index=True)           # portal | outside | auto
+    operation_id = Column(Integer, nullable=True)                     # the portal operation that explains it
+    detected_by = Column(String(20), nullable=False, default="sync")  # sync | operation
+    reviewed_at = Column(DateTime(timezone=True), nullable=True)      # «outside»: a person looked at it
+    reviewed_by = Column(String(255), nullable=True)
+    review_note = Column(Text, nullable=True)

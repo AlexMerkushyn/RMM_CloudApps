@@ -130,7 +130,7 @@ export const CdSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                     סנכרון של הכול עכשיו</TipButton>}
             </Card>
 
-            <Card title="התראות" help="מה נבדק בכל יום (05:00) בעותק של הפורטל — ונשלח במייל פעם אחת לכל פריט. אותם פריטים בפעמון ובדף הסקירה"
+            <Card title="התראות" help="מה נבדק בכל בוקר (05:00 UTC — 08:00 בשעון קיץ) בעותק של הפורטל ונשלח במייל פעם אחת לכל פריט; שינויים שלא נעשו מהפורטל — מיד אחרי הקריאה שמצאה אותם. אותם פריטים בפעמון ובדף הסקירה"
                 right={<FormControlLabel disabled={!canWrite} label={a.enabled ? 'מייל יומי פעיל' : 'מייל יומי כבוי'} control={<Switch checked={a.enabled} onChange={e => setA({ enabled: e.target.checked })} />} />}>
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
                     <Box sx={{ gridColumn: { md: '1 / -1' } }}>
@@ -151,6 +151,12 @@ export const CdSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                             control={<Switch checked={a.failed_provisioning} onChange={e => setA({ failed_provisioning: e.target.checked })} />} /></Tip>
                         <Tip title="מנויים בהתחייבות חודשית (P1M) מתחדשים כל חודש ואפשר לשנות אותם בכל חודש — בדרך כלל אין צורך בהתראה עליהם"><FormControlLabel disabled={!canWrite}
                             label="חידוש גם למנויים חודשיים" control={<Switch checked={a.renewal_monthly} onChange={e => setA({ renewal_monthly: e.target.checked })} />} /></Tip>
+                        <Tip title={'שינוי בחשבון (כמות, חידוש, מנוי חדש / שנעלם, פרטי לקוח, מסגרת אשראי) שאין פעולה מהפורטל שמסבירה אותו — בפעמון, בסקירה ובמייל מיד אחרי הקריאה שמצאה אותו (גם כשהמייל היומי כבוי), עד שמסמנים «נבדק»'}>
+                            <FormControlLabel disabled={!canWrite} label="שינויים שלא נעשו מהפורטל" data-testid="cd-alert-outside"
+                                control={<Switch checked={a.outside_changes} onChange={e => setA({ outside_changes: e.target.checked })} />} /></Tip>
+                        <Tip title="רישיונות שנקנו דרך C-Data ולא מוקצים לאף משתמש ב-Microsoft 365 (חברות משויכות עם חיבור Microsoft 365). מתריע שוב כשהמספר משתנה">
+                            <FormControlLabel disabled={!canWrite} label="רישיונות פנויים"
+                                control={<Switch checked={a.unused_licences} onChange={e => setA({ unused_licences: e.target.checked })} />} /></Tip>
                     </Box>
                 </Box>
                 {canWrite && <Button variant="contained" sx={{ mt: 2 }} onClick={save} disabled={!dirty || !!busy}>שמירה</Button>}

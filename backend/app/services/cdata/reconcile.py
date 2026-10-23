@@ -11,9 +11,14 @@ A C-Data licence subscription is matched to a subscription of the tenant (m365_s
 The product is compared by name without «(NCE)» (Graph's friendly name — «Exchange Online (Plan 1)» — is C-Data's
 display name); a name that only contains the other («Exchange Online Archiving for Exchange Online») needs the date.
 Each subscription of the tenant is matched once.
+
+Free licences (in the tenant, not assigned) of a SKU bought through C-Data are a saving (owner 2026-10-23): at most what
+C-Data sold can go down — inside the full-refund window at once, otherwise at the (monthly / yearly) renewal through the
+renewal settings (reduce_hint). unused_all() gives them over every linked company for the overview and the alerts.
 """
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -73,22 +78,39 @@ def match_subscriptions(cd_subs: list, m_subs: list) -> dict:
     return out
 
 
-async def for_company(db: AsyncSession, company_id) -> dict:
-    from app.models.m365 import M365Sku, M365Subscription, M365Tenant
-    link = (await db.execute(select(CdLink).where(CdLink.company_id == company_id))).scalars().first()
-    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
-    out = {"linked": bool(link), "m365": bool(tenant and tenant.mode != "demo"), "skus": [], "unmatched": [], "ok": True}
-    if not link:
-        return out
-    subs = (await db.execute(select(CdSubscription).where(CdSubscription.customer_id == link.account_id, CdSubscription.kind == "licence",
-                                                          CdSubscription.removed_at.is_(None), CdSubscription.state == "Active"))).scalars().all()
-    if not out["m365"]:
-        out["unmatched"] = [_sub(s) for s in subs]
-        return out
-    msubs = (await db.execute(select(M365Subscription).where(M365Subscription.tenant_ref == tenant.id))).scalars().all()
-    skus = {k.sku_id: k for k in (await db.execute(select(M365Sku).where(M365Sku.tenant_ref == tenant.id))).scalars()}
-    matched = match_subscriptions(subs, msubs)
+REDUCE = {"refund": "אפשר להקטין עכשיו עם החזר מלא — עד {d}", "month": "אפשר להקטין בחידוש החודשי — {d}",
+          "renewal": "אפשר להקטין בחידוש — {d} («הגדרות חידוש» במנוי)"}
+
+
+def reduce_hint(subs: list, now: datetime) -> Optional[dict]:
+    """the earliest moment the C-Data quantity can go down: inside the full-refund window, at the monthly (P1M) or the
+    yearly renewal (through the renewal settings)"""
+    best = None
+    for s in subs:
+        if s.full_refund_end and s.full_refund_end > now:
+            h = {"when": "refund", "date": s.full_refund_end}
+        elif s.contract_end:
+            monthly = s.commitment_months == 1 or (s.billing_type or "").endswith("P1M")
+            h = {"when": "month" if monthly else "renewal", "date": s.contract_end}
+        else:
+            continue
+        h["account_id"] = s.account_id
+        if best is None or h["date"] < best["date"]:
+            best = h
+    if best:
+        best["text"] = REDUCE[best["when"]].format(d=best["date"].astimezone().strftime("%d/%m/%Y"))
+        best["date"] = best["date"].isoformat()
+    return best
+
+
+def build(subs: list, m_subs: list, skus: dict, now: Optional[datetime] = None) -> dict:
+    """the reconcile of one tenant: SKU groups (bought / in the tenant / assigned / free / other sources + what can be
+    saved) and the C-Data subscriptions not found in the tenant"""
+    now = now or datetime.now(timezone.utc)
+    out = {"skus": [], "unmatched": []}
+    matched = match_subscriptions(subs, m_subs)
     groups: dict = {}
+    rows: dict = {}
     for s in subs:
         if s.account_id not in matched:
             out["unmatched"].append(_sub(s))
@@ -97,6 +119,7 @@ async def for_company(db: AsyncSession, company_id) -> dict:
         g = groups.setdefault(m.sku_id, {"sku_id": m.sku_id, "part_number": m.part_number, "name": m.name, "cdata": 0, "subscriptions": []})
         g["cdata"] += s.quantity or 0
         g["subscriptions"].append({**_sub(s), "m365_total": m.total, "m365_status": m.status, "match": how, "match_label": MATCH_LABEL[how]})
+        rows.setdefault(m.sku_id, []).append(s)
     for sku_id, g in groups.items():
         k = skus.get(sku_id)
         g["in_tenant"] = k.enabled_units if k else None
@@ -104,10 +127,82 @@ async def for_company(db: AsyncSession, company_id) -> dict:
         g["free"] = (k.enabled_units - k.consumed_units) if k else None
         g["other_sources"] = (k.enabled_units - g["cdata"]) if k else None
         g["state"] = ("unused" if g["free"] and g["free"] > 0 else "over" if g["free"] is not None and g["free"] < 0 else "ok")
+        g["saving"] = None
+        if g["state"] == "unused":
+            # what can go down in C-Data: the free licences, at most what C-Data sold (others may come from another source)
+            n = min(g["free"], g["cdata"])
+            hint = reduce_hint([s for s in rows[sku_id] if (s.quantity or 0) > 0], now)
+            price = next((s for s in rows[sku_id] if hint and s.account_id == hint["account_id"]), rows[sku_id][0])
+            g["saving"] = {"licences": n, "currency": price.currency, "unit_price": float(price.unit_price) if price.unit_price is not None else None,
+                           "monthly": float(price.unit_price * n) if price.unit_price is not None else None,
+                           "monthly_cost": float(price.unit_cost * n) if price.unit_cost is not None else None, "reduce": hint}
         out["skus"].append(g)
     out["skus"].sort(key=lambda g: (g["state"] == "ok", g["name"] or ""))
+    return out
+
+
+async def _m365(db: AsyncSession, tenant_refs: list) -> tuple[dict, dict]:
+    from app.models.m365 import M365Sku, M365Subscription
+    msubs: dict = {}
+    skus: dict = {}
+    if tenant_refs:
+        for m in (await db.execute(select(M365Subscription).where(M365Subscription.tenant_ref.in_(tenant_refs)))).scalars():
+            msubs.setdefault(m.tenant_ref, []).append(m)
+        for k in (await db.execute(select(M365Sku).where(M365Sku.tenant_ref.in_(tenant_refs)))).scalars():
+            skus.setdefault(k.tenant_ref, {})[k.sku_id] = k
+    return msubs, skus
+
+
+async def _active_licences(db: AsyncSession, customer_ids: list) -> dict:
+    out: dict = {}
+    if customer_ids:
+        q = select(CdSubscription).where(CdSubscription.customer_id.in_(customer_ids), CdSubscription.kind == "licence",
+                                         CdSubscription.removed_at.is_(None), CdSubscription.state == "Active")
+        for s in (await db.execute(q)).scalars():
+            out.setdefault(s.customer_id, []).append(s)
+    return out
+
+
+async def for_company(db: AsyncSession, company_id) -> dict:
+    from app.models.m365 import M365Tenant
+    link = (await db.execute(select(CdLink).where(CdLink.company_id == company_id))).scalars().first()
+    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
+    out = {"linked": bool(link), "m365": bool(tenant and tenant.mode != "demo"), "skus": [], "unmatched": [], "ok": True}
+    if not link:
+        return out
+    subs = (await _active_licences(db, [link.account_id])).get(link.account_id, [])
+    if not out["m365"]:
+        out["unmatched"] = [_sub(s) for s in subs]
+        return out
+    msubs, skus = await _m365(db, [tenant.id])
+    out.update(build(subs, msubs.get(tenant.id, []), skus.get(tenant.id, {})))
     out["ok"] = all(g["state"] == "ok" for g in out["skus"]) and not out["unmatched"]
     return out
+
+
+async def unused_all(db: AsyncSession) -> dict:
+    """bought and not assigned, over every company linked to a C-Data customer with a real Microsoft 365 connection —
+    the overview, the alerts (a handful of queries, whatever the number of companies)"""
+    from app.models.company import Company
+    from app.models.m365 import M365Tenant
+    links = (await db.execute(select(CdLink))).scalars().all()
+    tenants = {t.company_id: t for t in (await db.execute(select(M365Tenant).where(M365Tenant.company_id.in_([ln.company_id for ln in links] or [None]),
+                                                                                    M365Tenant.mode != "demo"))).scalars()}
+    names = {c.id: c.name for c in (await db.execute(select(Company.id, Company.name).where(Company.id.in_(list(tenants) or [None])))).all()}
+    usable = [ln for ln in links if ln.company_id in tenants]
+    subs = await _active_licences(db, [ln.account_id for ln in usable])
+    msubs, skus = await _m365(db, [t.id for t in tenants.values()])
+    rows = []
+    for ln in usable:
+        t = tenants[ln.company_id]
+        for g in build(subs.get(ln.account_id, []), msubs.get(t.id, []), skus.get(t.id, {}))["skus"]:
+            if g["state"] == "unused" and g["saving"] and g["saving"]["licences"] > 0:
+                rows.append({"company_id": str(ln.company_id), "company": names.get(ln.company_id), "customer_id": ln.account_id, "sku_id": g["sku_id"],
+                             "name": g["name"] or g["part_number"], "free": g["free"], "in_tenant": g["in_tenant"], "assigned": g["assigned"],
+                             "cdata": g["cdata"], "other_sources": g["other_sources"], **{k: g["saving"][k] for k in ("licences", "currency", "unit_price", "monthly", "monthly_cost", "reduce")}})
+    rows.sort(key=lambda r: -(r["monthly"] or 0))
+    return {"companies": len(usable), "linked": len(links), "rows": rows, "licences": sum(r["licences"] for r in rows),
+            "monthly": sum(r["monthly"] or 0 for r in rows), "currency": next((r["currency"] for r in rows if r["currency"]), "USD")}
 
 
 def _sub(s: CdSubscription) -> dict:

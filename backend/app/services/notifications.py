@@ -114,12 +114,13 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
         for a in items:
             groups.setdefault(a["kind"], []).append(a)
         TITLES = {"renewal": "מנויי C-Data מתחדשים בקרוב", "refund": "מנויים בחלון הביטול עם החזר", "provisioning": "אספקה שלא הושלמה ב-C-Data",
-                  "credit": "מסגרות אשראי כמעט מנוצלות", "protection": "הגנת מחיר מסתיימת"}
+                  "credit": "מסגרות אשראי כמעט מנוצלות", "protection": "הגנת מחיר מסתיימת",
+                  "outside": "שינויים ב-C-Data שלא נעשו מהפורטל", "unused": "רישיונות שנקנו ב-C-Data ולא מוקצים"}
         for kind, rows in groups.items():
             out.append({"key": f"cdata:{kind}:{':'.join(sorted(r['key'] for r in rows))[:200]}", "kind": "cdata",
                         "severity": "error" if any(r["severity"] == "error" for r in rows) else "warn",
                         "title": f"{TITLES.get(kind, kind)} ({len(rows)})", "text": " · ".join(r["title"].split(": ", 1)[-1] for r in rows[:3]),
-                        "link": "/cdata", "at": None})
+                        "link": "/cdata/changes" if kind == "outside" else "/cdata", "at": None})
     if module_enabled(ms, "domain_tracking") and user_can(user, "domains", "read"):
         from app.services import home_domains
         item = await home_domains.notice(db)

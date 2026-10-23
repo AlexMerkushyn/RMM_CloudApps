@@ -12,7 +12,7 @@ import { api } from '../../api/client';
 import type { CdCustomerFull, CdCustomerLive } from '../../types/cdata';
 import { apiErrorText } from '../../utils/passwords';
 import { COMPANY_FIELDS, DEPARTMENT_FIELDS, HELP, KIND, USER_FIELDS, type CdPerms, type SimpleField, money, periodLabel, show } from './cdUtil';
-import { AllFields, EndChip, Help, KV, SimpleFormDialog, StateChip, TipButton } from './cdParts';
+import { AllFields, ChangeRows, EndChip, Help, KV, SimpleFormDialog, StateChip, TipButton } from './cdParts';
 import { CdOpDialog, type CdOpRequest } from './CdOpDialog';
 
 const Section: React.FC<{ title: string; help?: string; right?: React.ReactNode; children: React.ReactNode }> = ({ title, help, right, children }) => (
@@ -115,6 +115,10 @@ export const CdCustomerDrawer: React.FC<{ id: number | null; perms: CdPerms; onC
                             <TableCell>{periodLabel(i.period)}{i.kind === 'preview' ? ' (טיוטה)' : ''}</TableCell><TableCell dir="ltr">{i.invoice_number || ''}</TableCell>
                             <TableCell>מכירה {money(i.sales, i.currency)}</TableCell><TableCell>עלות {money(i.cost, i.currency)}</TableCell><TableCell>{String(i.lines)} שורות</TableCell>
                         </TableRow>)}</TableBody></Table>
+                    </Section>
+
+                    <Section title="היסטוריית שינויים" help={HELP.changes}>
+                        <ChangeRows rows={c.changes || []} empty="לא נרשמו שינויים אצל הלקוח מאז שהפורטל התחיל לעקוב." />
                     </Section>
 
                     <Section title="משתמשים ומחלקות בחנות C-Data" help="משתמשי החנות של C-Data של הלקוח (לא משתמשי Microsoft 365) והמחלקות שלו — נקראים עכשיו מ-C-Data"

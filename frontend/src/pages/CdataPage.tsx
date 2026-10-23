@@ -16,6 +16,7 @@ import { CdCatalog } from '../components/Cdata/CdCatalog';
 import { CdReports } from '../components/Cdata/CdReports';
 import { CdAdmin } from '../components/Cdata/CdAdmin';
 import { CdOperations } from '../components/Cdata/CdOperations';
+import { CdChanges } from '../components/Cdata/CdChanges';
 import { CdSubscriptionDrawer } from '../components/Cdata/CdSubscriptionDrawer';
 import { CdCustomerDrawer } from '../components/Cdata/CdCustomerDrawer';
 import { apiErrorText } from '../utils/passwords';
@@ -34,6 +35,7 @@ const TABS = [
     { key: 'catalog', label: 'מחירון', help: 'מחירי הקנייה, MSRP והמחירים שלנו; ניהול המחירונים' },
     { key: 'reports', label: 'דוחות', help: 'הדוחות של C-Data' },
     { key: 'admin', label: 'ניהול המשווק', help: 'הזמנות באשראי, פרטי המשווק, משתמשים ותפקידים' },
+    { key: 'changes', label: 'שינויים', help: HELP.changes },
     { key: 'log', label: 'יומן פעולות', help: HELP.operationsLog },
 ];
 
@@ -71,7 +73,10 @@ const CdataPage: React.FC = () => {
     const [cust, setCust] = useState<number | null>(null);
     const [buyFor, setBuyFor] = useState<number | null>(null);
     const [writes, setWrites] = useState<boolean | null>(null);
-    useEffect(() => { if (perms.view) api.cdOverview().then(o => setWrites(o.writes_enabled)).catch(() => undefined); }, [perms.view, reload]);
+    const [outside, setOutside] = useState(0);
+    useEffect(() => {
+        if (perms.view) api.cdOverview().then(o => { setWrites(o.writes_enabled); setOutside(o.alert_counts.outside || 0); }).catch(() => undefined);
+    }, [perms.view, reload, pathname]);
     if (!perms.view && !perms.settings) return <Navigate to="/" replace />;
     const tab = pathname.replace(/^\/cdata\/?/, '').split('/')[0] || '';
     const tabs = TABS.filter(t => !t.perm || perms[t.perm]);
@@ -94,7 +99,8 @@ const CdataPage: React.FC = () => {
             {!perms.view && <Alert severity="info">אין לך הרשאת צפייה ברישיונות — רק להגדרות (למעלה).</Alert>}
             {perms.view && <>
                 <Tabs value={current} onChange={(_e, v) => go(v)} variant="scrollable" scrollButtons="auto" sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }}>
-                    {tabs.map(t => <Tab key={t.key} value={t.key} label={<Tooltip title={t.help} arrow enterDelay={400}><span>{t.label}</span></Tooltip>}
+                    {tabs.map(t => <Tab key={t.key} value={t.key} label={<Tooltip title={t.help} arrow enterDelay={400}><span>{t.label}
+                        {t.key === 'changes' && outside > 0 && <Chip size="small" color="error" label={outside} sx={{ height: 18, ml: 0.5 }} data-testid="cd-tab-changes-count" />}</span></Tooltip>}
                         component={Link} to={t.key ? `/cdata/${t.key}` : '/cdata'} data-testid={`cd-tab-${t.key || 'overview'}`} />)}
                 </Tabs>
                 {current === '' && <CdOverview reload={reload} onOpenSub={setSub} onOpenCustomer={setCust} onTab={go} />}
@@ -105,6 +111,7 @@ const CdataPage: React.FC = () => {
                 {current === 'catalog' && <CdCatalog reload={reload} perms={perms} />}
                 {current === 'reports' && <CdReports reload={reload} />}
                 {current === 'admin' && <CdAdmin reload={reload} perms={perms} />}
+                {current === 'changes' && <CdChanges reload={reload} perms={perms} onOpenSub={setSub} onOpenCustomer={setCust} />}
                 {current === 'log' && <CdOperations reload={reload} onOpenSub={setSub} />}
             </>}
             <CdSubscriptionDrawer id={sub} perms={perms} onClose={() => setSub(null)} onChanged={changed} onOpenCustomer={id => { setSub(null); setCust(id); }} />

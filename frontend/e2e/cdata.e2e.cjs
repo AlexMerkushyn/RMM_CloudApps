@@ -3,8 +3,10 @@
  *   E2E_TOKEN=<JWT of a Creator> E2E_BASE=http://127.0.0.1 node e2e/cdata.e2e.cjs     (optional E2E_CHROME, E2E_SHOTS)
  * The C-Data account is LIVE: this test never confirms an operation and never turns the safety switch on. A customer
  * «CDE2E Alpha Ltd» (account 9900101) with one licence subscription (9900202) is written straight into the portal's copy
- * by a short Python helper, plus a temporary company; all of it is removed at the end. The only calls that reach C-Data
- * are reads (a real subscription's live details, a real customer's products and purchase form, the operation preview).
+ * by a short Python helper, with one change «not from the portal» in its history (cdata_changes), plus a temporary
+ * company; all of it is removed at the end. Marking that change checked writes only to the portal's copy. The only calls
+ * that reach C-Data are reads (a real subscription's live details, a real customer's products and purchase form, the
+ * operation preview).
  */
 const { chromium } = require('playwright-core');
 const { execFileSync } = require('child_process');
@@ -23,10 +25,11 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from sqlalchemy import delete, select
 from app.db.session import AsyncSessionLocal
-from app.models.cdata import CdCustomer, CdLink, CdOperation, CdSettings, CdSubscription
+from app.models.cdata import CdChange, CdCustomer, CdLink, CdOperation, CdSettings, CdSubscription
 async def main(cmd):
     async with AsyncSessionLocal() as db:
         await db.execute(delete(CdLink).where(CdLink.account_id == 9900101))
+        await db.execute(delete(CdChange).where(CdChange.customer_id == 9900101))
         await db.execute(delete(CdSubscription).where(CdSubscription.account_id == 9900202))
         await db.execute(delete(CdCustomer).where(CdCustomer.account_id == 9900101))
         if cmd == 'seed':
@@ -38,6 +41,8 @@ async def main(cmd):
                                   kind='licence', state='Active', provisioning='Completed', quantity=5, billing_type='Monthly (with 1-year commitment) - P1Y',
                                   contract_end=now + timedelta(days=5), end_action='Renew', commitment_months=12, currency='USD',
                                   unit_cost=Decimal('18.15'), unit_price=Decimal('22'), data={'fields': {'Quantity': '5'}}, synced_at=now))
+            db.add(CdChange(entity='subscription', account_id=9900202, customer_id=9900101, name='(NCE) CDE2E Business Premium', customer_name='CDE2E Alpha Ltd',
+                            event='changed', changes=[{'field': 'quantity', 'old': 4, 'new': 5, 'how': 'outside'}], source='outside', detected_by='sync', at=now))
         await db.commit()
         if cmd == 'state':
             s = await db.get(CdSettings, 1)
@@ -81,6 +86,10 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
         check('the page says changes are blocked (read only)', (await page.getByTestId('cd-page-writes').textContent()).includes('קריאה בלבד'));
         check('a stat card explains itself on hover', await tooltip(page.getByTestId('cd-stat-customers'), 'הלקוחות שלנו ב-C-Data'));
         check('«סנכרון עכשיו» explains it only reads (not clicked)', await tooltip(page.getByTestId('cd-sync-now'), 'קריאה בלבד'));
+        await page.getByTestId('cd-tab-changes-count').waitFor({ timeout: 10000 }).catch(() => undefined);
+        check('the «שינויים» tab counts the changes not made from the portal', Number(await page.getByTestId('cd-tab-changes-count').textContent().catch(() => '0')) >= 1);
+        check('overview: «שינוי שלא מהפורטל» among what needs attention', await page.getByTestId('cd-alert-kind-outside').count() === 1);
+        check('overview: the free-licences panel (bought, not assigned)', (await page.getByTestId('cd-unused').textContent()).includes('רישיונות פנויים'));
         await shot('overview');
 
         // customers: link by the suggestion, then cancel it
@@ -110,6 +119,8 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
         await page.locator('.MuiDataGrid-row', { hasText: 'CDE2E Business Premium' }).first().click();
         const drawer = page.getByTestId('cd-sub-drawer');
         await drawer.waitFor({ timeout: 10000 });
+        await drawer.getByTestId('cd-change-row').first().waitFor({ timeout: 10000 }).catch(() => undefined);
+        check('the subscription’s change history (4 ← 5, not from the portal)', (await drawer.getByTestId('cd-change-row').first().textContent().catch(() => '')).includes('לא מהפורטל'));
         await drawer.getByTestId('cd-qty').fill('6');
         check('«שינוי כמות» explains what it costs on hover', await tooltip(drawer.getByTestId('cd-qty-save'), 'חיוב מיד'));
         await drawer.getByTestId('cd-qty-save').click();
@@ -171,10 +182,26 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
         await page.getByTestId('cd-operations').waitFor({ timeout: 15000 });
         check('operations log', true);
 
+        // changes: the one «not from the portal», its explanation, marked checked (only in the portal's copy)
+        await page.getByTestId('cd-tab-changes').click();
+        await page.getByTestId('cd-changes').waitFor({ timeout: 15000 });
+        const ch = page.getByTestId('cd-change').filter({ hasText: 'CDE2E Business Premium' });
+        await ch.waitFor({ timeout: 10000 });
+        check('changes: the quantity change and where it came from', (await ch.textContent()).includes('כמות') && (await ch.textContent()).includes('לא מהפורטל'));
+        check('changes: the source explains itself on hover', await tooltip(ch.getByText('לא מהפורטל'), 'באתר של C-Data'));
+        await ch.getByRole('checkbox').check();
+        await page.getByTestId('cd-changes-review').click();
+        await page.getByLabel('מה זה היה? (לא חובה)').fill('בדיקת e2e');
+        await page.getByTestId('cd-changes-review-ok').click();
+        await ch.getByText('נבדק').first().waitFor({ timeout: 10000 }).catch(() => undefined);
+        check('changes: marked checked by a person (stays in the history)', (await ch.textContent()).includes('נבדק'));
+        await shot('changes');
+
         // settings in «מודולים ואינטגרציות»: the password never shown, the safety switch off — opened and cancelled, never turned on
         await page.goto(`${BASE}/admin/modules/cdata`);
         await page.getByTestId('cd-settings').waitFor({ timeout: 20000 });
         check('settings: the password field is empty (stored encrypted)', await page.getByTestId('cd-password').inputValue() === '');
+        check('settings: the alert on changes not made from the portal', await page.getByTestId('cd-alert-outside').count() === 1);
         await page.getByRole('tab', { name: 'מתג בטיחות' }).click();
         await page.getByTestId('cd-writes').waitFor({ timeout: 10000 });
         check('safety switch: changes blocked', (await page.getByTestId('cd-writes-state').textContent()).includes('חסומים'));

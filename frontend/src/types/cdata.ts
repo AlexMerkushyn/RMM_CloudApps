@@ -12,6 +12,8 @@ export interface CdAlertsCfg {
     failed_provisioning: boolean;
     credit_percent: number;
     price_protection_days: number;
+    outside_changes: boolean;
+    unused_licences: boolean;
 }
 export interface CdOptions { customers_minutes: number; invoices_hours: number; catalog_hours: number; history_months: number; alerts: CdAlertsCfg }
 
@@ -41,8 +43,26 @@ export interface CdRequestRow {
     source: string | null; user_name: string | null; created_at: string;
 }
 
-export type CdAlertKind = 'renewal' | 'refund' | 'provisioning' | 'credit' | 'protection';
-export interface CdAlert { kind: CdAlertKind; key: string; severity: 'warn' | 'error'; title: string; text: string; account_id?: number; customer_id?: number }
+export type CdAlertKind = 'renewal' | 'refund' | 'provisioning' | 'credit' | 'protection' | 'outside' | 'unused';
+export interface CdAlert { kind: CdAlertKind; key: string; severity: 'warn' | 'error'; title: string; text: string; account_id?: number | null; customer_id?: number; change_id?: number }
+
+/** one difference between two reads of the account (services/cdata/changes.py) */
+export interface CdChangeItem { field: string; old: unknown; new: unknown; how: 'portal' | 'outside' | 'auto'; operation?: number }
+export interface CdChange {
+    id: number; at: string; entity: 'subscription' | 'customer'; account_id: number; customer_id: number | null; name: string | null; customer_name: string | null;
+    event: 'new' | 'changed' | 'removed' | 'returned'; changes: CdChangeItem[]; source: 'portal' | 'outside' | 'auto'; operation_id: number | null;
+    detected_by: 'sync' | 'operation'; text: string; reviewed_at: string | null; reviewed_by: string | null; review_note: string | null;
+}
+export interface CdChangesList { items: CdChange[]; counts: Partial<Record<CdChange['source'], number>>; unreviewed: number }
+
+/** when the C-Data quantity can go down (reconcile.reduce_hint) */
+export interface CdReduce { when: 'refund' | 'month' | 'renewal'; date: string; account_id: number; text: string }
+export interface CdSaving { licences: number; currency: string | null; unit_price: number | null; monthly: number | null; monthly_cost: number | null; reduce: CdReduce | null }
+export interface CdUnusedRow extends CdSaving {
+    company_id: string; company: string | null; customer_id: number; sku_id: string; name: string | null; free: number; in_tenant: number | null;
+    assigned: number | null; cdata: number; other_sources: number | null;
+}
+export interface CdUnused { companies: number; linked: number; rows: CdUnusedRow[]; licences: number; monthly: number; currency: string }
 
 export interface CdOverview {
     configured: boolean;
@@ -55,6 +75,7 @@ export interface CdOverview {
     alerts: CdAlert[];
     alert_counts: Partial<Record<CdAlertKind, number>>;
     top_products: { name: string; quantity: number; subscriptions: number }[];
+    unused: CdUnused;
 }
 
 export interface CdSuggestion { company_id: string; company: string | null; confidence: 'high' | 'medium' | 'low'; reason: string }
@@ -100,6 +121,7 @@ export interface CdSubFull extends CdSub {
     priceable_items: Record<string, unknown>[];
     extra: Record<string, unknown>;
     operations: CdOperationRow[];
+    changes: CdChange[];
     actions?: CdAction[]; actions_error?: string;
     renew?: { Fields?: CdField[]; RequiresPurchaseOrderCommitment?: boolean }; renew_error?: string;
     upgrades?: { UpgradeProducts?: { ProductName: string; DisplayName?: string; ExistingTargetAccounts?: { AccountId: number; DisplayName?: string }[] }[] }; upgrades_error?: string;
@@ -112,6 +134,7 @@ export interface CdInvoiceShort { period: string; kind: string; invoice_number: 
 export interface CdCustomerFull {
     account_id: number; name: string; card: Record<string, unknown>; credit: CdCredit | null; tenant_id: string | null; domains: string[];
     company_id: string | null; company: string | null; linked_by: string | null; subscriptions: CdSub[]; invoices: CdInvoiceShort[];
+    changes: CdChange[];
 }
 export interface CdCustomerLive {
     users?: Record<string, unknown>[]; users_error?: string;
@@ -145,7 +168,7 @@ export interface CdOpResult { id: number; status: 'done' | 'failed'; error?: str
 
 export interface CdReconcileSku {
     sku_id: string; part_number: string | null; name: string | null; cdata: number; in_tenant: number | null; assigned: number | null; free: number | null;
-    other_sources: number | null; state: 'unused' | 'over' | 'ok';
+    other_sources: number | null; state: 'unused' | 'over' | 'ok'; saving: CdSaving | null;
     subscriptions: (CdReconcileSub & { m365_total: number | null; m365_status: string | null; match: 'id' | 'date' | 'quantity'; match_label: string })[];
 }
 export interface CdReconcileSub { account_id: number; name: string | null; quantity: number | null; billing_type: string | null; contract_end: string | null; unit_price: number | null; currency: string | null }

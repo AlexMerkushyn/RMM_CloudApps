@@ -8,8 +8,11 @@ import {
     Table, TableBody, TableCell, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { InfoOutlined as InfoIcon } from '@mui/icons-material';
-import type { CdField, CdSub } from '../../types/cdata';
-import { END_ACTION, KIND, KIND_HELP, type SimpleField, daysTo, day, fieldError, fieldKey, fieldOptions, isReadOnly, isRequired, show, stateOf } from './cdUtil';
+import type { CdChange, CdField, CdSub } from '../../types/cdata';
+import {
+    CHANGE_EVENT, CHANGE_FIELD, CHANGE_SOURCE, END_ACTION, KIND, KIND_HELP, type SimpleField, changeValue, daysTo, day, dt, fieldError, fieldKey, fieldOptions,
+    isReadOnly, isRequired, show, stateOf,
+} from './cdUtil';
 
 /** a hover explanation that also works on a disabled control */
 export const Tip: React.FC<{ title: React.ReactNode; children: React.ReactElement; placement?: 'top' | 'bottom' | 'left' | 'right' }> = ({ title, children, placement }) => (
@@ -173,3 +176,39 @@ export const SimpleFormDialog: React.FC<{
         </Dialog>
     );
 };
+
+/* ---------- the change history (services/cdata/changes.py) ---------- */
+
+export const SourceChip: React.FC<{ c: Pick<CdChange, 'source' | 'reviewed_at' | 'reviewed_by' | 'review_note'> }> = ({ c }) => {
+    const src = CHANGE_SOURCE[c.source] || CHANGE_SOURCE.auto;
+    const reviewed = c.source === 'outside' && c.reviewed_at;
+    return <Tooltip arrow title={<>{src.help}{reviewed && <><br />נבדק ע״י {c.reviewed_by} · {dt(c.reviewed_at)}{c.review_note ? ` · ${c.review_note}` : ''}</>}</>}>
+        <Chip size="small" label={reviewed ? `${src.label} · נבדק` : src.label} color={reviewed ? 'default' : src.color} variant={reviewed || c.source === 'auto' ? 'outlined' : 'filled'} />
+    </Tooltip>;
+};
+
+/** «כמות 3 → 5», one per field; a new / removed row says so first */
+export const ChangeDiff: React.FC<{ c: CdChange }> = ({ c }) => (
+    <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', alignItems: 'center' }}>
+        {c.event !== 'changed' && <Chip size="small" variant="outlined" label={`${c.entity === 'subscription' ? 'מנוי' : 'לקוח'} ${CHANGE_EVENT[c.event]}`} />}
+        {c.changes.filter(i => c.event === 'changed' || i.old !== null || i.new !== null).map(i => (
+            <Typography key={i.field} variant="body2" component="span" sx={{ whiteSpace: 'nowrap' }} title={CHANGE_SOURCE[i.how]?.label}>
+                <b>{CHANGE_FIELD[i.field] || i.field}:</b>{' '}
+                {c.event === 'changed' || i.old !== null ? <><bdi>{changeValue(i.field, i.old)}</bdi> ← </> : null}<bdi>{changeValue(i.field, i.new)}</bdi>
+            </Typography>
+        ))}
+    </Box>
+);
+
+/** the short history of one subscription / customer (the drawers) */
+export const ChangeRows: React.FC<{ rows: CdChange[]; empty: string }> = ({ rows, empty }) => (
+    <>
+        {!rows.length && <Typography variant="body2" color="text.secondary">{empty}</Typography>}
+        {rows.map(c => <Box key={c.id} sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 0.75, flexWrap: 'wrap' }} data-testid="cd-change-row">
+            <SourceChip c={c} />
+            <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>{dt(c.at)}</Typography>
+            {c.entity === 'subscription' && c.name && <Typography variant="body2" dir="auto" color="text.secondary">{c.name} ·</Typography>}
+            <ChangeDiff c={c} />
+        </Box>)}
+    </>
+);

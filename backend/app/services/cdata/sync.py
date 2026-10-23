@@ -6,7 +6,8 @@ own interval (store.normalize):
               credit limits of the customers, credit orders waiting for approval
   catalog     marketplaces and their prices (≈2 MB), the report list, the security roles, our users
 A customer / subscription missing from a list is marked removed (removed_at), never deleted; a list much shorter than
-the last one marks nothing (SHRINK_GUARD) until the same short list comes twice in a row.
+the last one marks nothing (SHRINK_GUARD) until the same short list comes twice in a row. Every difference against the
+copy is written to cdata_changes (services/cdata/changes.py — not on the very first read).
 """
 import logging
 from datetime import date, datetime, timezone
@@ -17,6 +18,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.cdata import CdCache, CdCatalogItem, CdCustomer, CdInvoice, CdSettings, CdSubscription
+from app.services.cdata import changes
 from app.services.cdata.client import CdClient, CdError
 from app.services.cdata.sanitize import clean, fields_dict
 
@@ -108,7 +110,8 @@ def apply_subscription(row: CdSubscription, s: dict) -> None:
     row.synced_at, row.removed_at = _now(), None
 
 
-async def store_subscriptions(db: AsyncSession, customer_id: int, subs: list) -> dict:
+async def store_subscriptions(db: AsyncSession, customer_id: int, subs: list, tracker: Optional[changes.Tracker] = None,
+                              customer_name: Optional[str] = None) -> dict:
     existing = {r.account_id: r for r in (await db.execute(select(CdSubscription).where(CdSubscription.customer_id == customer_id))).scalars()}
     seen = set()
     for s in subs or []:
@@ -116,15 +119,22 @@ async def store_subscriptions(db: AsyncSession, customer_id: int, subs: list) ->
         if not aid:
             continue
         row = existing.get(aid) or await db.get(CdSubscription, aid)
+        before, since, was_removed = None, None, False
         if row is None:
             row = CdSubscription(account_id=aid, customer_id=customer_id)
             db.add(row)
+        else:
+            before, since, was_removed = changes.sub_snapshot(row), row.synced_at, row.removed_at is not None
         apply_subscription(row, s)
         row.customer_id = customer_id
+        if tracker:
+            tracker.subscription(row, before, since, customer_name, was_removed)
         seen.add(aid)
     gone = 0
     for aid, row in existing.items():
         if aid not in seen and row.removed_at is None:
+            if tracker:
+                tracker.subscription_removed(row, row.synced_at, customer_name)
             row.removed_at, gone = _now(), gone + 1
     return {"subscriptions": len(seen), "removed": gone}
 
@@ -150,6 +160,8 @@ async def sync_customers(db: AsyncSession, client: CdClient, row: CdSettings) ->
     companies = await client.read("GetCompanies", {"parentAccountId": rid}) or []
     existing = {c.account_id: c for c in (await db.execute(select(CdCustomer))).scalars()}
     active_before = sum(1 for c in existing.values() if c.removed_at is None)
+    # the very first read is the starting point — nothing to compare with
+    tracker = await changes.Tracker.load(db, min((c.synced_at for c in existing.values() if c.synced_at), default=None)) if existing else None
     guard = bool(active_before and len(companies) < SHRINK_GUARD * active_before)
     if guard and await cache_get(db, "customers_short") == len(companies):
         guard = False                                          # the same short list twice in a row — it is real
@@ -160,10 +172,15 @@ async def sync_customers(db: AsyncSession, client: CdClient, row: CdSettings) ->
         if not aid:
             continue
         cust = existing.get(aid)
+        before, since, was_removed = None, None, False
         if cust is None:
             cust = CdCustomer(account_id=aid)
             db.add(cust)
+        else:
+            before, since, was_removed = changes.cust_snapshot(cust), cust.synced_at, cust.removed_at is not None
         apply_customer(cust, c)
+        if tracker:
+            tracker.customer(cust, before, since, was_removed)
         seen.add(aid)
         counts["customers"] += 1
         try:
@@ -172,7 +189,7 @@ async def sync_customers(db: AsyncSession, client: CdClient, row: CdSettings) ->
             counts["errors"] += 1
             log.warning("cdata subscriptions of %s: %s", aid, e)
             continue
-        r = await store_subscriptions(db, aid, subs)
+        r = await store_subscriptions(db, aid, subs, tracker, cust.name)
         counts["subscriptions"] += r["subscriptions"]
         counts["removed"] += r["removed"]
         tenant = next((fields_dict(s.get("Fields")).get("MicrosoftTenantId") for s in subs
@@ -182,9 +199,12 @@ async def sync_customers(db: AsyncSession, client: CdClient, row: CdSettings) ->
     if not guard:
         for aid, cust in existing.items():
             if aid not in seen and cust.removed_at is None:
+                if tracker:
+                    tracker.customer_removed(cust, cust.synced_at)
                 cust.removed_at = _now()
                 counts["removed"] += 1
     counts["guard"] = bool(guard)
+    counts["changes"], counts["outside"] = (tracker.added, tracker.outside) if tracker else (0, 0)
     return counts
 
 
@@ -246,12 +266,18 @@ async def sync_invoices(db: AsyncSession, client: CdClient, row: CdSettings, his
             log.info("cdata invoices %s-%s: %s", y, m, e)
             continue
         counts["history"] += await store_invoices(db, got, "closed")
+    last = ((row.last_sync or {}).get("invoices") or {}).get("at")
+    tracker = await changes.Tracker.load(db, ts(last))
     for cust in (await db.execute(select(CdCustomer).where(CdCustomer.removed_at.is_(None)))).scalars():
         try:
+            before = changes.cust_snapshot(cust) if cust.credit else None          # never read before: nothing to compare
             cust.credit = clean(await client.read("GetCreditLimit", {"accountId": cust.account_id}) or {})
+            if before:
+                tracker.customer(cust, before, ts(last))
             counts["credit"] += 1
         except CdError:
             pass
+    counts["changes"], counts["outside"] = tracker.added, tracker.outside
     await cache_put(db, "credit_orders", await client.read("ListCreditCheckOrdersForApproval", {}) or [])
     return counts
 

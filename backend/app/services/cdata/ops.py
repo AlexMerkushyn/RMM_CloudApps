@@ -615,27 +615,37 @@ async def execute(db: AsyncSession, user, kind: str, payload: dict, reason: str,
 
 
 async def _refresh(db: AsyncSession, client: CdClient, p: Plan) -> None:
-    from app.services.cdata import sync
+    """re-reads what the operation changed; the difference goes to the change history (changes.py) as the portal's"""
+    from app.services.cdata import changes, sync
+    tracker = await changes.Tracker.load(db, detected_by="operation")
     try:
         if p.refresh == "subscription" and p.target_id:
             s = await client.read("GetSubscription", {"accountId": p.target_id})
             row = await db.get(CdSubscription, p.target_id)
             if row and isinstance(s, dict):
+                before, since = changes.sub_snapshot(row), row.synced_at
                 sync.apply_subscription(row, s)
+                tracker.subscription(row, before, since, await _cust_name(db, row.customer_id))
         elif p.refresh in ("customer_subs", "customer") and p.customer_id:
+            cust = await db.get(CdCustomer, p.customer_id)
             if p.refresh == "customer":
                 card = await client.read("GetCompany", {"accountId": p.customer_id})
                 card = (card[0] if isinstance(card, list) and card else card) or {}
-                cust = await db.get(CdCustomer, p.customer_id)
                 if cust and card.get("AccountId") == p.customer_id:
+                    before, since = changes.cust_snapshot(cust), cust.synced_at
                     sync.apply_customer(cust, card)
-            await sync.store_subscriptions(db, p.customer_id, await client.read("GetSubscriptions", {"parentAccountId": p.customer_id}) or [])
+                    tracker.customer(cust, before, since)
+            await sync.store_subscriptions(db, p.customer_id, await client.read("GetSubscriptions", {"parentAccountId": p.customer_id}) or [],
+                                           tracker, cust.name if cust else None)
         elif p.refresh == "marketplace":
             await sync.refresh_marketplaces(db, client, p.target_id)
         elif p.refresh == "credit" and p.customer_id:
             cust = await db.get(CdCustomer, p.customer_id)
             if cust:
+                before = changes.cust_snapshot(cust) if cust.credit else None
                 cust.credit = clean(await client.read("GetCreditLimit", {"accountId": p.customer_id}) or {})
+                if before:
+                    tracker.customer(cust, before)
         elif p.refresh == "credit_orders":
             await sync.cache_put(db, "credit_orders", await client.read("ListCreditCheckOrdersForApproval", {}) or [])
         elif p.refresh == "roles":

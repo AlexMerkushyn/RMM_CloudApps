@@ -1,7 +1,8 @@
 /**
  * «תיק לקוח» → «רישיונות» (portfolio.licenses): the company's Microsoft licences bought through C-Data — read-only here
- * (changes only on the C-Data page): bought vs in the tenant vs assigned (Microsoft 365, matched by Microsoft's
- * subscription id), the subscriptions with their terms, what needs attention and the invoices.
+ * (changes only on the C-Data page): bought vs in the tenant vs assigned (Microsoft 365, matched by product and purchase
+ * day — reconcile.py), what free licences cost a month and when they can go down, the subscriptions with their terms,
+ * what needs attention and the invoices.
  */
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -72,7 +73,8 @@ export const CdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                         <TableCell align="right"><Tooltip title="מוקצים למשתמשים ב-Microsoft 365"><span>מוקצים</span></Tooltip></TableCell>
                         <TableCell align="right"><Tooltip title="ב-tenant ולא מוקצים"><span>פנויים</span></Tooltip></TableCell>
                         <TableCell align="right"><Tooltip title="רישיונות ב-tenant שלא נקנו דרך C-Data (ספק אחר, ניסיון, חינם)"><span>ממקור אחר</span></Tooltip></TableCell>
-                        <TableCell>מצב</TableCell></TableRow></TableHead>
+                        <TableCell>מצב</TableCell>
+                        <TableCell><Tooltip title={HELP.reduce}><span>חיסכון אפשרי</span></Tooltip></TableCell></TableRow></TableHead>
                     <TableBody>{rec.skus.map(g => <React.Fragment key={g.sku_id}>
                         <TableRow hover>
                             <TableCell><IconButton size="small" onClick={() => setOpen(open === g.sku_id ? null : g.sku_id)}>{open === g.sku_id ? <ExpandLess /> : <ExpandMore />}</IconButton>
@@ -80,8 +82,13 @@ export const CdCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                             <TableCell align="right">{g.cdata}</TableCell><TableCell align="right">{show(g.in_tenant)}</TableCell><TableCell align="right">{show(g.assigned)}</TableCell>
                             <TableCell align="right">{show(g.free)}</TableCell><TableCell align="right">{show(g.other_sources)}</TableCell>
                             <TableCell><Tooltip title={STATE[g.state].help}><Chip size="small" color={STATE[g.state].color} label={STATE[g.state].label} /></Tooltip></TableCell>
+                            <TableCell data-testid="cd-company-saving">{g.saving ? <Tooltip title={g.saving.reduce?.text || ''}>
+                                <Box component="span" sx={{ cursor: perms.view && g.saving.reduce ? 'pointer' : 'default' }} onClick={() => perms.view && g.saving?.reduce && setSub(g.saving.reduce.account_id)}>
+                                    {g.saving.licences} × {money(g.saving.unit_price, g.saving.currency)} = <b>{money(g.saving.monthly, g.saving.currency)}</b> בחודש
+                                    <Typography variant="caption" display="block" color={g.saving.reduce?.when === 'refund' ? 'success.main' : 'text.secondary'}>{g.saving.reduce?.text}</Typography>
+                                </Box></Tooltip> : '—'}</TableCell>
                         </TableRow>
-                        <TableRow><TableCell colSpan={7} sx={{ p: 0, border: open === g.sku_id ? undefined : 0 }}><Collapse in={open === g.sku_id} unmountOnExit>
+                        <TableRow><TableCell colSpan={8} sx={{ p: 0, border: open === g.sku_id ? undefined : 0 }}><Collapse in={open === g.sku_id} unmountOnExit>
                             <Box sx={{ p: 1 }}>{g.subscriptions.map(s => <Typography key={s.account_id} variant="body2" dir="auto">
                                 {s.name} · {s.quantity} · <bdi dir="ltr">{s.billing_type}</bdi> · עד {s.contract_end ? new Date(s.contract_end).toLocaleDateString('he-IL') : '—'} · {money(s.unit_price, s.currency)}
                                 {' '}<Tooltip title="איך המנוי ב-C-Data זוהה במנויי ה-tenant: מזהה המנוי, או המוצר + יום הרכישה, או המוצר + הכמות"><Chip size="small" variant="outlined" sx={{ height: 18 }} label={s.match_label} /></Tooltip>

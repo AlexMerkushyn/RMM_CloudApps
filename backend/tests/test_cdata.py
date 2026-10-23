@@ -44,6 +44,7 @@ class FakeCData:
         self.token = "tok-1"
         self.expire_next = False
         self.fail_write = None
+        self.credit = {"HasCreditLimit": True, "Limit": 1000, "RemainingCreditLimit": 50, "Currency": "USD"}
         self.customers = [
             {"AccountId": 9900101, "CompanyName": f"{PREFIX} Alpha Ltd", "VATID": "512345678", "Domain": ["cdtest-alpha.co.il"], "AccountState": "Active",
              "Email": "a@cdtest-alpha.co.il", "City": "Haifa", "Currency": "USD", "NumericId": 7001,
@@ -114,7 +115,7 @@ class FakeCData:
                                                 "UDRCValue": 10}]}],
             "GetPreviewInvoices": [{"BillingInterval": "10/2026", "CompanyAccountId": 9900101, "Charges": [{"Costs": 181.5, "SalesPrice": 220.0, "Currency": "USD"}]}],
             "GetLatestInvoicesForPeriod": [],
-            "GetCreditLimit": {"HasCreditLimit": True, "Limit": 1000, "RemainingCreditLimit": 50, "Currency": "USD"},
+            "GetCreditLimit": self.credit,
             "ListCreditCheckOrdersForApproval": [],
             "GetMarketplaces": [{"Id": 991, "Name": "Default marketplace"}],
             "GetMarketplaceServiceCharges": [{"ServiceId": "1459885_NCEMicros365BusinePremiu_17469", "DisplayName": "(NCE) Microsoft 365 Business Premium",
@@ -132,7 +133,7 @@ class FakeCData:
 
 
 TABLES = ["cdata_settings", "cdata_customers", "cdata_links", "cdata_subscriptions", "cdata_invoices", "cdata_catalog", "cdata_cache",
-          "cdata_operations", "cdata_requests", "cdata_alert_log"]
+          "cdata_operations", "cdata_requests", "cdata_alert_log", "cdata_changes"]
 
 
 async def _restore():
@@ -508,3 +509,88 @@ def test_shrink_guard_bell_rate_and_mail(ctx, monkeypatch):
     log = client.get("/api/cdata/requests", headers=h["admin"]).json()
     rows = log["items"] if isinstance(log, dict) else log
     assert rows and "good-pass" not in json.dumps(log) and {"GetSessionToken", "GetCompanies"} <= {r["method"] for r in rows}
+
+
+def test_change_history_outside_and_unused(ctx):
+    """every difference between two reads is kept; what no portal operation explains is «outside» (the bell, an e-mail
+    right after the read) until a person marks it checked; free licences of linked companies are a saving"""
+    client, h, company, fake = ctx
+    from app.models.cdata import CdOperation
+    from app.tasks import cdata_tasks as ct
+
+    def changes(**params):
+        return client.get("/api/cdata/changes", headers=h["view"], params=params).json()
+    assert changes(account_id=9900201)["items"] == []                         # the first read is the starting point
+    # the portal's own operations (test_operations_are_guarded) were recorded by the refresh after them
+    portal = changes(source="portal", account_id=9900202)["items"]
+    q = next(c for c in portal if c["changes"][0]["field"] == "quantity")
+    assert q["changes"][0]["old"] == 10 and q["changes"][0]["new"] == 12 and q["operation_id"] and q["detected_by"] == "operation"
+    assert any(c["changes"][0]["field"] == "end_action" for c in portal)
+
+    # someone changes the account elsewhere: a quantity, a customer's name, a new and a vanished subscription, and a renewal
+    fake.subs[9900204]["Fields"][0]["Value"] = "5"
+    fake.customers[1]["CompanyName"] = f"{PREFIX} Beta Renamed"
+    fake.subs[9900205] = {"AccountId": 9900205, "CompanyAccountId": 9900102, "ParentAccountId": 9900102, "AccountState": "Active",
+                          "ServiceName": "1459885_NCEPowerBIPro_1", "ServiceDisplayName": "(NCE) Power BI Pro", "ProvisioningStatus": "Completed",
+                          "Fields": [{"Name": "Quantity", "Value": "4"}], "PriceableItems": [{"IsUDRCField": True, "SalesPrice": 14.0, "Currency": "USD"}]}
+    gone = fake.subs.pop(9900203)
+    fake.subs[9900202]["ContractEndDate"] = iso(370)                          # renewed — the renewal settings brought 8
+    fake.subs[9900202]["Fields"][0]["Value"] = "8"
+    fake.subs[9900202]["PriceableItems"][0]["PurchasePrice"] = 18.1501         # C-Data's price wobbles in the 4th decimal — no change
+    fake.mails.clear()
+
+    async def run(part="customers"):
+        return await ct._run([part], "manual", PREFIX)
+    res = client.portal.call(run)["customers"]
+    assert res["ok"] and res["counts"]["outside"] == 4, res
+    out = {(c["account_id"], c["event"]): c for c in changes(source="outside")["items"]}
+    assert out[(9900204, "changed")]["changes"][0] == {"field": "quantity", "old": 3, "new": 5, "how": "outside"}
+    assert out[(9900102, "changed")]["changes"][0]["new"] == f"{PREFIX} Beta Renamed"
+    assert (9900205, "new") in out and (9900203, "removed") in out
+    renewal = changes(account_id=9900202, source="auto")["items"][0]
+    assert {c["field"] for c in renewal["changes"]} == {"quantity", "contract_end"} and {c["how"] for c in renewal["changes"]} == {"auto"}
+    assert any("שינויים שלא נעשו מהפורטל" in subj for _, subj in fake.mails)      # e-mailed right after the read
+    assert "כמות: 3 → 5" in out[(9900204, "changed")]["text"]
+    # the bell and the alerts: until a person marks them checked
+    al = [a for a in client.get("/api/cdata/alerts", headers=h["view"]).json() if a["kind"] == "outside"]
+    assert {a["change_id"] for a in al} >= {out[(9900204, "changed")]["id"], out[(9900205, "new")]["id"]}
+    bell = client.get("/api/notifications", headers=h["view"]).json()
+    assert any(i["title"].startswith("שינויים ב-C-Data שלא נעשו מהפורטל") for i in (bell["items"] if isinstance(bell, dict) else bell))
+    ids = [c["id"] for c in changes(unreviewed=True)["items"]]
+    assert client.post("/api/cdata/changes/review", headers=h["view"], json={"ids": ids}).status_code == 403
+    r = client.post("/api/cdata/changes/review", headers=h["orders"], json={"ids": ids, "note": "עשינו באתר של C-Data"})
+    assert r.json()["reviewed"] == len(ids) and changes()["unreviewed"] == 0
+    assert not [a for a in client.get("/api/cdata/alerts", headers=h["view"]).json() if a["kind"] == "outside"]
+    assert changes(account_id=9900204)["items"][0]["reviewed_by"] == PREFIX + "_orders"
+    # a change the portal made just before the read is the portal's, not «outside»
+
+    async def op():
+        async with AsyncSessionLocal() as db:
+            db.add(CdOperation(kind="quantity", method="UpdateSubscription", target_id=9900204, customer_id=9900101, summary="t", status="done",
+                               finished_at=datetime.now(timezone.utc)))
+            await db.commit()
+    client.portal.call(op)
+    fake.subs[9900204]["Fields"][0]["Value"] = "6"
+    assert client.portal.call(run)["customers"]["counts"]["outside"] == 0
+    assert changes(account_id=9900204)["items"][0]["source"] == "portal"
+    # a credit limit changed elsewhere (read with the invoices)
+    fake.credit["Limit"] = 5000
+    # Alpha's limit was set by the portal's credit-limit operation (test_operations_are_guarded) since the last read — the portal's
+    assert client.portal.call(run, "invoices")["invoices"]["counts"]["outside"] == 1
+    c = changes(entity="customer", source="outside", customer_id=9900102)["items"][0]
+    assert c["changes"][0] == {"field": "credit_limit", "old": 1000, "new": 5000, "how": "outside"}
+    assert changes(entity="customer", source="portal", customer_id=9900101)["items"][0]["changes"][0]["field"] == "credit_limit"
+    fake.credit["Limit"] = 1000
+    fake.subs[9900203] = gone
+
+    # free licences of a linked company: 10 in the tenant, 7 assigned → 3 can go down at the renewal
+    u = client.get("/api/cdata/unused", headers=h["view"]).json()
+    row = u["rows"][0]
+    assert u["licences"] == 3 and row["company_id"] == company and row["licences"] == 3 and row["monthly"] == 66.0
+    assert row["reduce"]["when"] == "renewal" and row["reduce"]["account_id"] == 9900202
+    assert client.get("/api/cdata/overview", headers=h["view"]).json()["unused"]["licences"] == 3
+    tab = client.get(f"/api/cdata/company/{company}", headers=h["tab"]).json()
+    assert tab["reconcile"]["skus"][0]["saving"]["licences"] == 3
+    unused = [a for a in client.get("/api/cdata/alerts", headers=h["view"]).json() if a["kind"] == "unused"]
+    assert [a["key"] for a in unused] == ["unused:9900101:sku-bp:3"]
+    assert client.get("/api/cdata/unused", headers=h["none"]).status_code == 403

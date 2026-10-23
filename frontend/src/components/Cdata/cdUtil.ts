@@ -40,6 +40,7 @@ export const stateOf = (s?: string | null) => STATE[s || ''] || { label: s || '�
 export const END_ACTION: Record<string, string> = { Renew: 'יתחדש אוטומטית', Terminate: 'יסתיים בסוף התקופה' };
 export const ALERT_KIND: Record<CdAlertKind, string> = {
     renewal: 'מתחדשים בקרוב', refund: 'בחלון הביטול', provisioning: 'אספקה שלא הושלמה', credit: 'אשראי כמעט מנוצל', protection: 'הגנת מחיר מסתיימת',
+    outside: 'שינוי שלא מהפורטל', unused: 'רישיונות פנויים',
 };
 export const ALERT_HELP: Record<CdAlertKind, string> = {
     renewal: 'תקופת ההתחייבות (NCE) של המנוי מסתיימת בקרוב: זה הזמן להחליט על כמות לחידוש או לא לחדש. אחרי החידוש — שוב שנה (או שלוש) של התחייבות',
@@ -47,6 +48,31 @@ export const ALERT_HELP: Record<CdAlertKind, string> = {
     provisioning: 'C-Data לא הצליחה להפעיל את המנוי אצל Microsoft. אפשר «ניסיון אספקה חוזר» או לפנות לתמיכה של C-Data',
     credit: 'הלקוח ניצל את רוב מסגרת האשראי שלו ב-C-Data — הזמנות חדשות עלולות להיעצר לבדיקת אשראי',
     protection: 'המחיר של המנוי מוגן עד התאריך הזה; אחריו Microsoft רשאית לשנות אותו',
+    outside: 'משהו השתנה בחשבון C-Data (כמות, חידוש, מנוי חדש / שנעלם, פרטי לקוח, מסגרת אשראי) ואין פעולה מהפורטל שמסבירה את זה — מישהו עבד באתר של C-Data או במשתמש API אחר. בדקו וסמנו «נבדק» בלשונית «שינויים»',
+    unused: 'רישיונות שנקנו דרך C-Data ולא מוקצים לאף משתמש ב-Microsoft 365 של הלקוח (רק לחברות משויכות עם חיבור Microsoft 365) — כסף שהלקוח משלם על כלום',
+};
+
+/** where a change in the account came from (services/cdata/changes.py) */
+export const CHANGE_SOURCE: Record<string, { label: string; color: 'success' | 'error' | 'default'; help: string }> = {
+    outside: { label: 'לא מהפורטל', color: 'error', help: 'החלטה של מישהו (כמות, חידוש, מנוי חדש / שהוסר, פרטי לקוח, אשראי) שאין לה פעולה בפורטל — נעשתה באתר של C-Data או במשתמש API אחר' },
+    portal: { label: 'מהפורטל', color: 'success', help: 'פעולה שבוצעה מהפורטל (יומן הפעולות) מסבירה את השינוי' },
+    auto: { label: 'אוטומטי', color: 'default', help: 'שינוי שקורה מעצמו: חידוש תקופה (והגדרות החידוש שחלו בו), מחירי C-Data / Microsoft, אספקה, סיום של מנוי שהוגדר לא להתחדש' },
+};
+export const CHANGE_EVENT: Record<string, string> = { new: 'חדש', changed: 'שונה', removed: 'הוסר', returned: 'חזר' };
+export const CHANGE_FIELD: Record<string, string> = {
+    quantity: 'כמות', state: 'מצב', end_action: 'בסוף התקופה', billing_type: 'סוג חיוב', display_name: 'מוצר', scheduled_termination: 'ביטול מתוזמן',
+    renew_configured: 'הגדרות חידוש', provisioning: 'אספקה', contract_end: 'סוף התקופה', unit_price: 'המחיר שלנו', unit_cost: 'מחיר הקנייה',
+    name: 'שם', vat_id: 'ח.פ', domains: 'דומיינים', email: 'אימייל', city: 'עיר', credit_limit: 'מסגרת אשראי',
+};
+/** a value of a tracked field as text (dates «2026-10-23», end action, state, renewal settings) */
+export const changeValue = (field: string, v: unknown): string => {
+    if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) return '—';
+    if (field === 'end_action') return END_ACTION[String(v)] || String(v);
+    if (field === 'state') return stateOf(String(v)).label;
+    if (field === 'renew_configured') return v ? 'נקבעו' : 'ברירת מחדל';
+    if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v)) return new Date(v).toLocaleDateString('he-IL');
+    if (Array.isArray(v)) return v.join(', ');
+    return String(v);
 };
 export const CONFIDENCE: Record<string, { label: string; color: 'success' | 'info' | 'default' }> = {
     high: { label: 'ודאי', color: 'success' }, medium: { label: 'סביר', color: 'info' }, low: { label: 'לבדוק', color: 'default' },
@@ -108,6 +134,10 @@ export const HELP = {
     reconcile: 'השוואה בין מה שקנינו ב-C-Data לבין מה שיש ב-tenant של Microsoft 365 ומה שמוקצה למשתמשים. כל מנוי ב-C-Data מזוהה במנויי ה-tenant לפי המוצר ויום הרכישה (או הכמות, כשרק מנוי אחד מתאים)',
     operationsLog: 'כל פעולה שנשלחה ל-C-Data מהפורטל: מי, מתי, למה, מה נשלח ומה חזר',
     requestsLog: 'כל קריאה של הפורטל ל-C-Data (שם השיטה, זמן, גודל, תוצאה) — בלי תוכן. 30 ימים אחרונים',
+    changes: 'מה השתנה בחשבון C-Data בין קריאה לקריאה (כמויות, חידושים, מנויים חדשים / שהוסרו, מחירים, פרטי לקוחות, אשראי) ומאיפה: מהפורטל, אוטומטי, או לא מהפורטל — שינוי שמישהו עשה באתר של C-Data',
+    review: 'מסמן שבדקתם את השינוי: הוא יורד מהפעמון ומהסקירה ונשאר בהיסטוריה עם השם שלכם וההערה. לא משנה דבר ב-C-Data',
+    unused: 'רישיונות שנקנו דרך C-Data ולא מוקצים לאף משתמש ב-Microsoft 365, אצל חברות ששויכו ללקוח C-Data ושיש להן חיבור Microsoft 365. «בחודש» — המחיר ללקוח × מה שאפשר להוריד',
+    reduce: 'מתי אפשר להקטין את הכמות ב-C-Data: בחלון הביטול (7 ימים מהרכישה / ההגדלה) — מיד ועם החזר; אחרי זה — רק בחידוש, דרך «הגדרות חידוש» במנוי',
 };
 
 export const OP_HELP: Record<string, string> = {

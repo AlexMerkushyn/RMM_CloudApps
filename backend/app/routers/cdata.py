@@ -13,14 +13,15 @@ GET  /cdata/catalog  /catalog/info  /marketplaces  /marketplaces/{id}/available|
 GET  /cdata/purchase/products  /purchase/form  POST /purchase/enum  /purchase/validate  cdata.view
 GET  /cdata/reports  POST /reports/run  /reports/export.xlsx  GET /product-accounts      cdata.view
 GET  /cdata/admin/credit-orders  /admin/roles  /admin/users  /reseller                  cdata.view
-GET  /cdata/operations                                                                   cdata.view
+GET  /cdata/operations  /changes  /unused                                                cdata.view
+POST /cdata/changes/review                                                               cdata.orders | customers | admin | settings write
 POST /cdata/ops/{kind}/preview  /ops/{kind}/execute                                      cdata.orders | customers | admin write
 GET  /cdata/company/{company_id}                                                         portfolio.licenses | cdata.view
 """
 import io
 import re
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from uuid import UUID
 
@@ -32,10 +33,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
 from app.dependencies import check_any_permission, check_permission, client_ip, require_superuser
-from app.models.cdata import CdCatalogItem, CdCustomer, CdInvoice, CdLink, CdOperation, CdRequest, CdSubscription
+from app.models.cdata import CdCatalogItem, CdChange, CdCustomer, CdInvoice, CdLink, CdOperation, CdRequest, CdSubscription
 from app.models.company import Company
 from app.models.user import User
-from app.services.cdata import alerts as cd_alerts, links as cd_links, ops, reconcile, store, sync
+from app.services.cdata import alerts as cd_alerts, changes as cd_changes, links as cd_links, ops, reconcile, store, sync
 from app.services.cdata.client import CdError, clean_base
 from app.services.cdata.sanitize import clean
 from app.utils.audit_logger import log_audit_event
@@ -45,6 +46,7 @@ view = check_permission("cdata.view", "read")
 settings_read = check_permission("cdata.settings", "read")
 settings_write = check_permission("cdata.settings", "write")
 any_change = check_any_permission(["cdata.orders", "cdata.customers", "cdata.admin"], "write")
+reviewer = check_any_permission(["cdata.orders", "cdata.customers", "cdata.admin", "cdata.settings"], "write")
 portfolio = check_any_permission(["portfolio.licenses", "cdata.view"], "read")
 
 
@@ -240,6 +242,7 @@ async def overview(db: AsyncSession = Depends(get_db), _u: User = Depends(view))
     linked = (await db.execute(select(func.count()).select_from(CdLink))).scalar() or 0
     customers = (await db.execute(select(func.count()).select_from(CdCustomer).where(CdCustomer.removed_at.is_(None)))).scalar() or 0
     al = await cd_alerts.compute(db)
+    unused = await reconcile.unused_all(db)
     top = {}
     for s in lic:
         t = top.setdefault(s.display_name or s.service_name, {"name": s.display_name or s.service_name, "quantity": 0, "subscriptions": 0})
@@ -250,7 +253,8 @@ async def overview(db: AsyncSession = Depends(get_db), _u: User = Depends(view))
                        "tenants": sum(1 for s in subs if s.kind == "tenant"), "currency": cur, "monthly_sales": _f(monthly_sales),
                        "monthly_cost": _f(monthly_cost), "monthly_margin": _f(monthly_sales - monthly_cost)},
             "invoices": inv, "alerts": al[:50], "alert_counts": {k: sum(1 for a in al if a["kind"] == k) for k in {a["kind"] for a in al}},
-            "top_products": sorted(top.values(), key=lambda t: -t["quantity"])[:12]}
+            "top_products": sorted(top.values(), key=lambda t: -t["quantity"])[:12],
+            "unused": {**unused, "rows": unused["rows"][:50]}}
 
 
 @router.get("/alerts")
@@ -292,7 +296,9 @@ async def customer(account_id: int, db: AsyncSession = Depends(get_db), _u: User
     invs = (await db.execute(select(CdInvoice).where(CdInvoice.customer_id == account_id).order_by(desc(CdInvoice.period)).limit(36))).scalars().all()
     ln = await db.get(CdLink, account_id)
     company = await db.get(Company, ln.company_id) if ln else None
+    hist = (await db.execute(select(CdChange).where(CdChange.customer_id == account_id).order_by(desc(CdChange.id)).limit(50))).scalars().all()
     return {"account_id": c.account_id, "name": c.name, "card": c.data, "credit": c.credit, "tenant_id": c.tenant_id, "domains": c.domains,
+            "changes": [cd_changes.out(h) for h in hist],
             "company_id": str(ln.company_id) if ln else None, "company": company.name if company else None, "linked_by": ln.linked_by if ln else None,
             "subscriptions": [_sub_out(s) for s in subs],
             "invoices": [{"period": i.period, "kind": i.kind, "invoice_number": i.invoice_number, "cost": _f(i.cost), "sales": _f(i.sales),
@@ -396,6 +402,9 @@ async def subscription(account_id: int, live_details: bool = True, db: AsyncSess
            "extra": {k: v for k, v in (s.data or {}).items() if k not in ("fields", "priceable_items")}}
     ops_rows = (await db.execute(select(CdOperation).where(CdOperation.target_id == account_id).order_by(desc(CdOperation.id)).limit(30))).scalars().all()
     out["operations"] = [_op_out(o) for o in ops_rows]
+    hist = (await db.execute(select(CdChange).where(CdChange.entity == "subscription", CdChange.account_id == account_id)
+                             .order_by(desc(CdChange.id)).limit(50))).scalars().all()
+    out["changes"] = [cd_changes.out(h) for h in hist]
     if not live_details:
         return out
     async with live(db, user) as client:
@@ -682,6 +691,53 @@ def _op_out(o: CdOperation) -> dict:
 @router.get("/operations")
 async def operations(limit: int = Query(200, ge=1, le=1000), db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
     return [_op_out(o) for o in (await db.execute(select(CdOperation).order_by(desc(CdOperation.id)).limit(limit))).scalars()]
+
+
+@router.get("/changes")
+async def changes_list(source: Optional[str] = Query(None, pattern="^(portal|outside|auto)$"), entity: Optional[str] = Query(None, pattern="^(subscription|customer)$"),
+                       customer_id: Optional[int] = None, account_id: Optional[int] = None, unreviewed: bool = False, days: int = Query(365, ge=1, le=3650),
+                       limit: int = Query(500, ge=1, le=2000), db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    """what changed in the account between reads (services/cdata/changes.py), newest first"""
+    q = select(CdChange).where(CdChange.at >= datetime.now(timezone.utc) - timedelta(days=days))
+    if source:
+        q = q.where(CdChange.source == source)
+    if entity:
+        q = q.where(CdChange.entity == entity)
+    if customer_id:
+        q = q.where(CdChange.customer_id == customer_id)
+    if account_id:
+        q = q.where(CdChange.account_id == account_id)
+    if unreviewed:
+        q = q.where(CdChange.source == "outside", CdChange.reviewed_at.is_(None))
+    rows = (await db.execute(q.order_by(desc(CdChange.id)).limit(limit))).scalars().all()
+    counts = dict((await db.execute(select(CdChange.source, func.count()).where(CdChange.at >= datetime.now(timezone.utc) - timedelta(days=days))
+                                    .group_by(CdChange.source))).all())
+    open_n = (await db.execute(select(func.count()).select_from(CdChange).where(CdChange.source == "outside", CdChange.reviewed_at.is_(None)))).scalar() or 0
+    return {"items": [cd_changes.out(r) for r in rows], "counts": counts, "unreviewed": open_n}
+
+
+class ReviewIn(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=500)
+    note: str = Field("", max_length=1000)
+
+
+@router.post("/changes/review")
+async def changes_review(body: ReviewIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(reviewer)):
+    """a person looked at changes made outside the portal: they leave the bell / the overview (kept in the history)"""
+    rows = (await db.execute(select(CdChange).where(CdChange.id.in_(body.ids), CdChange.source == "outside", CdChange.reviewed_at.is_(None)))).scalars().all()
+    now = datetime.now(timezone.utc)
+    for r in rows:
+        r.reviewed_at, r.reviewed_by, r.review_note = now, user.username, body.note.strip() or None
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="CDATA_CHANGE_REVIEW", module="cdata", target_id=",".join(str(r.id) for r in rows)[:200],
+                          status=200, ip_address=client_ip(request), details={"changes": [cd_changes.describe(r)[:200] for r in rows[:20]], "note": body.note[:300]})
+    return {"reviewed": len(rows)}
+
+
+@router.get("/unused")
+async def unused(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    """licences bought through C-Data and not assigned, over every linked company with Microsoft 365"""
+    return await reconcile.unused_all(db)
 
 
 class OpIn(BaseModel):

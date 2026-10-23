@@ -21,6 +21,8 @@ DEFAULTS = {
         "failed_provisioning": True,
         "credit_percent": 90,       # a customer used this share of its credit limit
         "price_protection_days": 30,
+        "outside_changes": True,    # a change in the account no portal operation explains — the bell and an e-mail right after the read
+        "unused_licences": True,    # licences bought through C-Data and not assigned in the tenant (linked companies with Microsoft 365)
     },
 }
 
@@ -38,6 +40,7 @@ def normalize(opts) -> dict:
     a["renewal_days"] = sorted({clamp(d, 1, 180, 30) for d in (a.get("renewal_days") or [])}, reverse=True)[:5]
     a["refund_window"], a["failed_provisioning"] = bool(a["refund_window"]), bool(a["failed_provisioning"])
     a["renewal_monthly"] = bool(a["renewal_monthly"])
+    a["outside_changes"], a["unused_licences"] = bool(a["outside_changes"]), bool(a["unused_licences"])
     a["credit_percent"] = clamp(a["credit_percent"], 0, 100, 90)
     a["price_protection_days"] = clamp(a["price_protection_days"], 0, 365, 30)
     o["alerts"] = a

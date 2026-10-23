@@ -2,7 +2,8 @@
 - cdata_tick (beat, every minute): the parts that are due (customers / invoices / catalog, intervals in the settings) while
   «סנכרון אוטומטי» is on; one at a time (Redis lock cdata:sync)
 - cdata_sync_now(part): «סנכרון עכשיו» — one part or all, also while the automatic sync is off
-- cdata_alerts_daily (08:00 Israel): the e-mail of what is new (services/cdata/alerts.py)
+- cdata_alerts_daily (05:00 UTC = 08:00 Israel in summer): the e-mail of what is new (services/cdata/alerts.py)
+- after every read: the e-mail of changes in the account no portal operation explains (alerts.send_new(kinds={"outside"}))
 Changes never run here — only a person's operation (services/cdata/ops.py) changes anything in C-Data."""
 import logging
 from datetime import datetime, timedelta, timezone
@@ -96,6 +97,13 @@ async def _run(parts: Optional[list], trigger: str, user_name: Optional[str] = N
                 out[part] = entry
         finally:
             await client.close()
+        if any(e["ok"] for e in out.values()):
+            # a change in the account that no portal operation explains — e-mailed now, not at the daily mail
+            try:
+                from app.services.cdata import alerts
+                await alerts.send_new(db, kinds={"outside"})
+            except Exception:
+                log.exception("cdata outside-change mail")
         await db.execute(delete(CdRequest).where(CdRequest.created_at < datetime.now(timezone.utc) - timedelta(days=30)))
         await db.commit()
         return out

@@ -13,7 +13,7 @@ import { api } from '../../api/client';
 import type { CdAction, CdDeal, CdField, CdSubFull } from '../../types/cdata';
 import { apiErrorText } from '../../utils/passwords';
 import { END_ACTION, HELP, OP_STATUS, type CdPerms, day, daysTo, dt, money, show } from './cdUtil';
-import { AllFields, EndChip, Help, KV, KindChip, StateChip, Tip, TipButton } from './cdParts';
+import { AllFields, ChangeRows, EndChip, Help, KV, KindChip, StateChip, Tip, TipButton } from './cdParts';
 import { CdFormDialog } from './CdFormFields';
 import { CdOpDialog, type CdOpRequest } from './CdOpDialog';
 
@@ -228,6 +228,10 @@ export const CdSubscriptionDrawer: React.FC<{ id: number | null; perms: CdPerms;
                             <Typography variant="body2" dir="auto">{o.summary}</Typography>
                             <Typography variant="caption" color="text.secondary">{dt(o.created_at)} · {o.user_name} · {o.reason}{o.error ? ` · ${o.error}` : ''}</Typography>
                         </Box>)}
+                    </Section>
+
+                    <Section title="היסטוריית שינויים" help={HELP.changes}>
+                        <ChangeRows rows={s.changes || []} empty="לא נרשמו שינויים במנוי מאז שהפורטל התחיל לעקוב." />
                     </Section>
 
                     {lic || s.kind !== 'tenant' ? null : <Alert severity="warning" sx={{ mb: 1.5 }}>זה ה-tenant של Microsoft של הלקוח — כל מנויי הרישיונות תלויים בו.</Alert>}

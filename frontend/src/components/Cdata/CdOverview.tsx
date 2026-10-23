@@ -1,15 +1,16 @@
 /**
  * «סקירה»: the totals of our copy, what needs attention (alerts.compute — the same items as the bell and the e-mail),
- * the invoices of the last closed month and the preview, the products sold most.
+ * the invoices of the last closed month and the preview, the products sold most, and the licences bought and not assigned
+ * at linked companies with Microsoft 365 (reconcile.unused_all — what the customer pays for nothing, and when it can go down).
  */
 import React, { useEffect, useState } from 'react';
 import {
-    Alert, Box, Chip, Paper, Table, TableBody, TableCell, TableHead, TableRow, Typography,
+    Alert, Box, Button, Chip, Paper, Table, TableBody, TableCell, TableHead, TableRow, Typography,
 } from '@mui/material';
 import { api } from '../../api/client';
 import type { CdAlertKind, CdOverview as Ov } from '../../types/cdata';
 import { ALERT_HELP, ALERT_KIND, HELP, money, periodLabel, syncLine } from './cdUtil';
-import { Help, Stat } from './cdParts';
+import { Help, Stat, Tip } from './cdParts';
 
 export const CdOverview: React.FC<{ reload: number; onOpenSub: (id: number) => void; onOpenCustomer: (id: number) => void; onTab: (t: string) => void }> = (
     { reload, onOpenSub, onOpenCustomer, onTab }) => {
@@ -21,6 +22,7 @@ export const CdOverview: React.FC<{ reload: number; onOpenSub: (id: number) => v
     const cur = t.currency;
     const failed = (['customers', 'invoices', 'catalog'] as const).filter(k => o.last_sync?.[k]?.ok === false);
     const alerts = o.alerts.filter(a => !kind || a.kind === kind);
+    const u = o.unused;
     return (
         <Box data-testid="cd-overview">
             {!o.configured && <Alert severity="info" sx={{ mb: 2 }}>החיבור ל-C-Data עוד לא הוגדר — «הגדרות» למעלה (ניהול ← מודולים ← C-Data).</Alert>}
@@ -77,6 +79,33 @@ export const CdOverview: React.FC<{ reload: number; onOpenSub: (id: number) => v
                     </Table>
                 </Paper>
             </Box>
+            <Paper variant="outlined" sx={{ borderRadius: 3, p: 2, mt: 2 }} data-testid="cd-unused">
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1, flexWrap: 'wrap' }}>
+                    <Typography variant="h6" fontWeight={700}>רישיונות פנויים — נקנו ולא מוקצים</Typography><Help text={HELP.unused} />
+                    <Box sx={{ flex: 1 }} />
+                    {u.rows.length > 0 && <Chip color="warning" label={`${u.licences} רישיונות · ${money(u.monthly, u.currency, 0)} בחודש`} />}
+                </Box>
+                {!u.linked && <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+                    <Typography color="text.secondary">כדי לראות כאן רישיונות שהלקוח משלם עליהם ולא משתמש בהם — שייכו את לקוחות C-Data לחברות בפורטל; לחברות צריך חיבור Microsoft 365.</Typography>
+                    <Button size="small" variant="outlined" onClick={() => onTab('customers')}>ללשונית «לקוחות»</Button>
+                </Box>}
+                {u.linked > 0 && !u.companies && <Typography color="text.secondary">לחברות המשויכות ({u.linked}) אין חיבור Microsoft 365 — אין עם מה להשוות («תיק לקוח» ← «Microsoft 365»).</Typography>}
+                {u.companies > 0 && !u.rows.length && <Typography color="text.secondary">בכל {u.companies} החברות עם Microsoft 365 כל הרישיונות שנקנו ב-C-Data מוקצים.</Typography>}
+                {u.rows.length > 0 && <Table size="small">
+                    <TableHead><TableRow><TableCell>חברה</TableCell><TableCell>רישיון</TableCell>
+                        <TableCell align="right"><Tip title="ב-tenant ולא מוקצים / כל הרישיונות מהסוג ב-tenant"><span>פנויים</span></Tip></TableCell>
+                        <TableCell align="right"><Tip title="כמה אפשר להוריד ב-C-Data: הפנויים, ולא יותר ממה שנקנה ב-C-Data (חלק יכול להיות ממקור אחר)"><span>להורדה</span></Tip></TableCell>
+                        <TableCell align="right"><Tip title="המחיר ללקוח × להורדה"><span>בחודש</span></Tip></TableCell>
+                        <TableCell><Tip title={HELP.reduce}><span>מתי אפשר להקטין</span></Tip></TableCell></TableRow></TableHead>
+                    <TableBody>{u.rows.map(r => <TableRow key={`${r.customer_id}-${r.sku_id}`} hover sx={{ cursor: r.reduce ? 'pointer' : 'default' }}
+                        onClick={() => r.reduce && onOpenSub(r.reduce.account_id)} data-testid="cd-unused-row">
+                        <TableCell dir="auto">{r.company}</TableCell><TableCell dir="auto">{r.name}</TableCell>
+                        <TableCell align="right">{r.free} / {r.in_tenant ?? '—'}</TableCell><TableCell align="right">{r.licences}</TableCell>
+                        <TableCell align="right">{money(r.monthly, r.currency)}</TableCell>
+                        <TableCell><Typography variant="body2" color={r.reduce?.when === 'refund' ? 'success.main' : 'text.primary'}>{r.reduce?.text || '—'}</Typography></TableCell>
+                    </TableRow>)}</TableBody>
+                </Table>}
+            </Paper>
         </Box>
     );
 };
