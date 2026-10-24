@@ -65,7 +65,7 @@ export default function DuoSettingsDialog({ open, onClose, inline }: { open: boo
                     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, mt: 1 }}>
                         <Alert severity="info">
                             ב-Duo Admin Panel: Applications → Protect an Application → <b>Web SDK</b>. מעתיקים את Client ID, Client Secret ו-API hostname.
-                            האימות מופעל לכל משתמש בנפרד (ברירת מחדל: כבוי); משתמש יכול להפעיל לעצמו, ורק Creator יכול לבטל.
+                            האימות מופעל לכל משתמש בנפרד (ברירת מחדל: כבוי); משתמש יכול להפעיל לעצמו; לבטל — רק מי שיש לו הרשאת «אימות דו-שלבי של משתמשים» (ו-Creator).
                         </Alert>
                         <TextField label="Client ID" value={form.client_id || ''} onChange={e => set('client_id', e.target.value)} inputProps={{ dir: 'ltr' }} />
                         <TextField label="Client Secret" type="password" value={secret ?? ''} onChange={e => setSecret(e.target.value)} inputProps={{ dir: 'ltr' }}
