@@ -172,7 +172,7 @@ export const BackupRestoreDialog = ({ open, onClose, inline }: { open: boolean, 
                     <Typography variant="h6" gutterBottom>הגדרות גיבוי</Typography>
                     <Box display="flex" gap={2} alignItems="flex-start">
                         <TextField
-                            label="נתיв שמירת גיבוי (מקומי/כונן רשת בתוך ה-Container)"
+                            label="נתיב שמירת גיבוי (מקומי/כונן רשת בתוך ה-Container)"
                             value={backupPath}
                             onChange={e => setBackupPath(e.target.value)}
                             fullWidth

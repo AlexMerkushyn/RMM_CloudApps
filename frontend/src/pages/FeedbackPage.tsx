@@ -359,7 +359,7 @@ export default function FeedbackPage() {
                     </Box>
                     <Alert severity="info" sx={{ mt: 2 }}>
                         כרגע נשלח אל: <span dir="ltr">{settings?.effective.join(', ') || '— (אין נמענים)'}</span>
-                        <br />השליחה משתמשת ב-SMTP המערכתי, ואם הוא לא מוגדר — ב-SMTP של מודול הדומיינים.
+                        <br />השליחה משתמשת בשרת הדואר היוצא של המערכת («ניהול» ← «דואר יוצא»).
                     </Alert>
                 </DialogContent>
                 <DialogActions>

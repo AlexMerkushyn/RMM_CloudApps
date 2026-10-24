@@ -54,7 +54,7 @@ export default function MfaDialog({ open, onClose }: { open: boolean; onClose: (
                         <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                             כדי לוודא שהחשבון שלך ב-Duo פעיל, תועבר עכשיו פעם אחת ל-Duo לאישור. שם המשתמש ב-Duo: <bdi dir="ltr"><b>{status.duo_username}</b></bdi>.
                         </Typography>
-                        <Alert severity="warning">שים לב: אחרי ההפעלה רק מנהל המערכת (Creator) יכול לבטל את האימות הדו-שלבי.</Alert>
+                        <Alert severity="warning">שים לב: אחרי ההפעלה רק מי שיש לו הרשאת «אימות דו-שלבי של משתמשים» (ו-Creator) יכול לבטל את האימות הדו-שלבי.</Alert>
                     </>
                 )}
             </DialogContent>
