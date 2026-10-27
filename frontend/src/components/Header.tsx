@@ -38,7 +38,6 @@ export const Header = () => {
         { to: '/domains', label: 'מעקב דומיינים', active: path.startsWith('/domains'), show: !!user && isModuleEnabled('domain_tracking') && checkPermission(user, 'domains', 'read') },
         { to: '/firewall', label: 'פיירוולים', active: path.startsWith('/firewall'), show: !!user && isModuleEnabled('firewall') && checkPermission(user, 'firewall.view', 'read') },
         { to: '/screenconnect', label: 'Screen-Connect', active: path.startsWith('/screenconnect'), show: !!user && isModuleEnabled('screenconnect') && checkPermission(user, 'screenconnect.view', 'read') },
-        { to: '/documents', label: 'מסמכים', active: path.startsWith('/documents'), show: !!user && isModuleEnabled('documents') && checkPermission(user, 'documents', 'read') },
         { to: '/cdata', label: 'C-Data', active: path.startsWith('/cdata'), show: !!user && isModuleEnabled('cdata') && checkPermission(user, 'cdata.view', 'read') },
         { to: '/acronis', label: 'Acronis', active: path.startsWith('/acronis'), show: !!user && isModuleEnabled('acronis') && checkPermission(user, 'acronis', 'read') },
         { to: '/m365', label: 'Microsoft 365', active: path.startsWith('/m365'), show: !!user && isModuleEnabled('m365') && checkPermission(user, 'm365', 'read') },
@@ -211,6 +210,9 @@ export const Header = () => {
                         >
                             {isModuleEnabled('internal_kms') && (     // the owner's choice (2026-10-09): in the user menu, not the main one
                                 <MenuItem onClick={handleClose} component={Link} to="/internal-kms" data-testid="menu-kms">מאגר מידע פנימי</MenuItem>
+                            )}
+                            {!!user && isModuleEnabled('documents') && checkPermission(user, 'documents', 'read') && (     // the owner's choice (2026-10-27): in the user menu, only with the permission
+                                <MenuItem onClick={handleClose} component={Link} to="/documents" selected={path.startsWith('/documents')} data-testid="menu-documents">ספריית מסמכים</MenuItem>
                             )}
                             {user?.is_superuser && (
                                 <MenuItem onClick={handleClose} component={Link} to="/feedback">דיווחים והצעות</MenuItem>
