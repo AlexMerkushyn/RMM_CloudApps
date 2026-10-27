@@ -27,6 +27,7 @@ const defaultSettings: ModuleSettings = {
     ad: true,
     screenconnect: true,
     cdata: true,
+    documents: true,
     portfolio: {
         enabled: true,
         submodules: {
@@ -80,6 +81,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (path === 'ad') return settings.ad !== false;
         if (path === 'screenconnect') return settings.screenconnect !== false;
         if (path === 'cdata') return settings.cdata !== false;
+        if (path === 'documents') return settings.documents !== false;
         if (path === 'portfolio') return settings.portfolio.enabled;
         if (path === 'employees') return settings.portfolio.enabled && settings.portfolio.submodules.employees;
         if (path === 'kb') return settings.portfolio.enabled && settings.portfolio.submodules.kb;

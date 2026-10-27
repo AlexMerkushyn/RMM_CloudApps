@@ -38,6 +38,7 @@ const EmployeesPage = React.lazy(() => import('./pages/EmployeesPage').then(m =>
 const UsersPage = React.lazy(() => import('./pages/UsersPage').then(m => ({ default: m.UsersPage })));
 const PortfolioPage = React.lazy(() => import('./pages/PortfolioPage').then(m => ({ default: m.PortfolioPage })));
 const TicketSubmissionPage = React.lazy(() => import('./pages/TicketSubmissionPage').then(m => ({ default: m.TicketSubmissionPage })));
+const DocumentsPage = React.lazy(() => import('./pages/DocumentsPage').then(m => ({ default: m.DocumentsPage })));
 const InternalKmsPage = React.lazy(() => import('./pages/InternalKmsPage').then(m => ({ default: m.InternalKmsPage })));
 const HelpPortal = React.lazy(() => import('./pages/HelpPortal'));
 
@@ -133,6 +134,7 @@ function App() {
                       <Route path="/m365/*" element={<RequireAuth permission="m365" module="m365"><M365Page /></RequireAuth>} />
                       <Route path="/domains/:id" element={<RequireAuth permission="domains" module="domain_tracking"><DomainDetailPage /></RequireAuth>} />
                       {/* KMS personal zone is open to every user; the general zone checks kms.general inside */}
+                      <Route path="/documents" element={<RequireAuth permission="documents" module="documents"><DocumentsPage /></RequireAuth>} />
                       <Route path="/internal-kms" element={<RequireAuth module="internal_kms"><InternalKmsPage /></RequireAuth>} />
                       <Route path="/feedback" element={<RequireAuth superuser><FeedbackPage /></RequireAuth>} />
                     </Routes>

@@ -75,6 +75,7 @@ import type {
 import type { AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 import type { DiagFull, DiagSummary } from '../types/diagnostics';
+import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type {
@@ -153,6 +154,7 @@ export interface ModuleSettings {
     ad?: boolean;              // local Active Directory push (2026-10-08)
     screenconnect?: boolean;   // the computers from ScreenConnect, read-only (2026-10-17)
     cdata?: boolean;           // C-Data — Microsoft licences, the live purchasing account (2026-10-22)
+    documents?: boolean;       // «ספריית מסמכים» (2026-10-27)
     portfolio: {
         enabled: boolean;
         submodules: { employees: boolean; kb: boolean; network_map: boolean; diagram: boolean };
@@ -1625,6 +1627,34 @@ export const api = {
     fwDiagnosis: (id: number) => client.get<FwDiagnosis>(`/firewall/devices/${id}/diagnosis`).then(r => r.data),
     fwRename: (id: number, alias: string | null) => client.put<FwDevice>(`/firewall/devices/${id}/alias`, { alias }).then(r => r.data),
     fwCommands: (events = true, vdoms?: string[]) => client.get<{ daily: string; change: string; removal: string }>('/firewall/commands', { params: { events, vdoms: vdoms?.length ? vdoms.join(',') : undefined } }).then(r => r.data),
+    // «ספריית מסמכים» (2026-10-27)
+    docTree: () => client.get<{ folders: DocFolderRow[]; articles: DocShort[] }>('/documents/tree').then(r => r.data),
+    docSearch: (q: string) => client.get<(DocShort & { content: string })[]>('/documents/search', { params: { q } }).then(r => r.data),
+    docGet: (id: string) => client.get<DocFull>(`/documents/${id}`).then(r => r.data),
+    docCreate: (data: { title: string; content?: string; folder_id?: string | null }) => client.post<DocFull>('/documents', data).then(r => r.data),
+    docUpload: (file: File, folderId?: string | null) => {
+        const fd = new FormData(); fd.append('file', file);
+        return client.post<DocShort & { warnings: string[] }>('/documents/upload', fd, { params: { folder_id: folderId || undefined }, headers: { 'Content-Type': 'multipart/form-data' } }).then(r => r.data);
+    },
+    docUpdate: (id: string, data: { title?: string; content?: string; move?: boolean; folder_id?: string | null }) => client.put<DocFull>(`/documents/${id}`, data).then(r => r.data),
+    docReplace: (id: string, file: File) => {
+        const fd = new FormData(); fd.append('file', file);
+        return client.post<DocFull>(`/documents/${id}/replace`, fd, { headers: { 'Content-Type': 'multipart/form-data' } }).then(r => r.data);
+    },
+    docDelete: (id: string) => client.delete(`/documents/${id}`).then(r => r.data),
+    docDownload: async (id: string, as: 'sent' | 'original' | 'pdf', fallbackName: string) => {
+        const r = await client.get(`/documents/${id}/download`, { params: { as }, responseType: 'blob' });
+        const cd = String(r.headers['content-disposition'] || '');
+        const m = cd.match(/filename\*=UTF-8''([^;]+)/);
+        const url = URL.createObjectURL(r.data as Blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = m ? decodeURIComponent(m[1]) : fallbackName; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+    },
+    docFolderCreate: (data: { name: string; parent_id?: string | null }) => client.post<DocFolderRow>('/documents/folders', data).then(r => r.data),
+    docFolderUpdate: (id: string, data: { name?: string; color?: string | null; parent_id?: string | null }) => client.put<DocFolderRow>(`/documents/folders/${id}`, data).then(r => r.data),
+    docFolderDelete: (id: string) => client.delete(`/documents/folders/${id}`).then(r => r.data),
+    docReorder: (data: KBItemOrderUpdate[]) => client.put('/documents/reorder', data).then(r => r.data),
     fwDeleteDevice: (id: number) => client.delete(`/firewall/devices/${id}`).then(r => r.data),
     fwConfigs: (id: number) => client.get<FwConfigRow[]>(`/firewall/devices/${id}/configs`).then(r => r.data),
     fwDownload: async (cfgId: number, name: string) => {

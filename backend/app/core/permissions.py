@@ -120,6 +120,13 @@ CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "key": "documents", "label": "ספריית מסמכים",
+        "permissions": [
+            {"key": "documents", "label": "ספריית מסמכים", "module": "documents",
+             "description": "צפייה: עיון בתיקיות ובמסמכים, הורדה וצירוף למיילים; עריכה: העלאה, עריכת הטקסט, שינוי שם, העברה ומחיקה"},
+        ],
+    },
+    {
         "key": "screenconnect", "label": "ScreenConnect — מחשבי הלקוחות (קריאה בלבד)",
         "permissions": [
             {"key": "screenconnect.view", "label": "צפייה במחשבים", "module": "screenconnect", "levels": ["none", "read"],
@@ -365,6 +372,7 @@ _LEGACY_SOURCES = {
     "portfolio.firewall": None,
     "portfolio.screenconnect": None,
     "portfolio.licenses": None,
+    "documents": None,
     "cdata.view": None,
     "cdata.orders": None,
     "cdata.customers": None,

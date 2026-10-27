@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 
 # key → the switch in system_settings.module_settings (portfolio is a dict with its own «enabled»)
 MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "screenconnect", "cdata", "domain_tracking",
-               "open_ticket", "internal_kms", "portfolio")
+               "documents", "open_ticket", "internal_kms", "portfolio")
 SHARED = ("priority", "smtp")          # shared connections: no switch, used by several modules (2026-10-09)
 PORTFOLIO_SUBMODULES = ("employees", "kb", "network_map", "diagram")
 
@@ -392,6 +392,16 @@ async def _kms(db: AsyncSession) -> dict:
     return _out("ok", "ידע כללי של הארגון וידע אישי של כל משתמש", metrics)
 
 
+async def _documents(db: AsyncSession) -> dict:
+    """«ספריית מסמכים» (routers/documents.py): documents, folders and the space the originals take."""
+    from app.models.documents import DocFile, DocFolder
+    docs = await _count(db, select(func.count()).select_from(DocFile))
+    folders = await _count(db, select(func.count()).select_from(DocFolder))
+    size = await _count(db, select(func.coalesce(func.sum(DocFile.orig_size), 0)))
+    return _out("ok", "מסמכים להעלאה, עריכה וצירוף למיילים", [{"label": "מסמכים", "value": docs}, {"label": "תיקיות", "value": folders},
+                                                           {"label": "נפח קבצים (MB)", "value": round(size / 1048576, 1)}])
+
+
 async def _portfolio(db: AsyncSession) -> dict:
     from app.models.company import Company
     return _out("ok", "תיק לקוח לכל חברה", [{"label": "חברות", "value": await _count(db, select(func.count()).select_from(Company))}])
@@ -400,7 +410,7 @@ async def _portfolio(db: AsyncSession) -> dict:
 COMPUTE: dict[str, Callable] = {
     "priority": _priority, "smtp": _smtp,
     "mail2priority": _mail2priority, "whatsapp": _whatsapp, "wa_relay": _wa_relay, "firewall": _firewall, "priority_sync": _priority_sync, "m365": _m365, "acronis": _acronis,
-    "ad": _ad, "screenconnect": _screenconnect, "cdata": _cdata, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
+    "ad": _ad, "screenconnect": _screenconnect, "cdata": _cdata, "documents": _documents, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
 }
 
 
