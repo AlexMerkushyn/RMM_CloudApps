@@ -20,7 +20,7 @@ import {
     CallMerge as MergeIcon, VisibilityOff as HiddenIcon, Link as SuggestIcon,
     Keyboard as SrcManualIcon, AccountTree as SrcAdIcon,
     CheckCircle as StSyncedIcon, ErrorOutline as StErrorIcon, ReportProblem as StConflictIcon, Block as StBlockedIcon, CloudOff as StNewIcon,
-    HourglassTop as PendingIcon, TaskAlt as ApprovedIcon, History as HistoryIcon, Password as PasswordIcon, PendingActions as StWaitingIcon,
+    HourglassTop as PendingIcon, TaskAlt as ApprovedIcon, History as HistoryIcon, Password as PasswordIcon, MailOutline as MailIcon, PendingActions as StWaitingIcon,
 } from '@mui/icons-material';
 import { SitePasswordCell } from '../components/Employees/SitePasswordCell';
 import { ExcelSourceIcon, M365SourceIcon, PrioritySourceIcon } from '../components/Employees/sourceIcons';
@@ -32,6 +32,7 @@ import { LocalizationProvider } from '@mui/x-date-pickers/LocalizationProvider';
 import { useSnackbar } from 'notistack';
 import { api, type Company, type EmpWaiting, type Employee } from '../api/client';
 import { MergeDialog, type MergeTarget } from '../components/Employees/MergeDialog';
+import { EmployeeMailDialog } from '../components/Employees/EmployeeMailDialog';
 import { ConflictDialog, HiddenDialog, HistoryDialog, SuggestionsDialog } from '../components/Employees/EmployeeSyncDialogs';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
@@ -132,6 +133,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const canEdit = checkPermission(user, 'portfolio.employees', 'write');
     const canSeePw = checkPermission(user, 'portfolio.employee_passwords', 'read');      // «סיסמה לאתר» (every view is audited)
     const canPw = checkPermission(user, 'portfolio.employee_passwords', 'write');
+    const canMail = checkPermission(user, 'portfolio.employee_mail', 'write');             // «שליחת מייל» to the marked (owner 2026-10-27)
     const canApprove = checkPermission(user, 'portfolio.employee_approve', 'write');   // «שליחה ל-Priority» / «ביטול» (owner 2026-10-17)
     const syncModuleOn = useSettings().isModuleEnabled('priority_sync');   // «ניהול» → «מודולים»: the sync bar only while it is on
 
@@ -164,6 +166,7 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
     const [mergeTarget, setMergeTarget] = useState<MergeTarget | null>(null);
     const [conflictFor, setConflictFor] = useState<Employee | null>(null);
     const [hiddenOpen, setHiddenOpen] = useState(false);
+    const [mailOpen, setMailOpen] = useState(false);
     const [historyFor, setHistoryFor] = useState<Employee | null>(null);
     const changesRef = React.useRef(-1);        // the «changes» count the list was read with (the minute check below)
     const load = useCallback(async () => {
@@ -602,6 +605,8 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                             </Menu>
                             {canPw && <Tooltip title="סיסמה חדשה לאתר הלקוחות לכל המסומנים (לפי כללי הסיסמה). הן ממתינות ל«שליחה ל-Priority»">
                                 <Button size="small" startIcon={<PasswordIcon />} onClick={bulkPasswords} data-testid="emp-bulk-password">סיסמה חדשה למסומנים</Button></Tooltip>}
+                            {canMail && <Tooltip title="שליחת מייל לעובדים המסומנים — נושא וטקסט עם שדות מהנתונים של כל עובד, תבניות וקבצים מצורפים">
+                                <Button size="small" startIcon={<MailIcon />} onClick={() => setMailOpen(true)} data-testid="emp-bulk-mail">שליחת מייל</Button></Tooltip>}
                             {selectedIds.length >= 2 && <Tooltip title="השוואה של העובדים המסומנים ואיחוד לעובד אחד — שדות ריקים מושלמים, בשדות שונים בוחרים">
                                 <Button size="small" startIcon={<MergeIcon />} onClick={() => setMergeTarget({ kind: 'ids', ids: selectedIds })} data-testid="emp-merge">איחוד</Button></Tooltip>}
                             <Button size="small" color="error" startIcon={<DeleteIcon />} onClick={bulkDelete}>מחיקה</Button>
@@ -662,6 +667,8 @@ export const EmployeesPage = ({ company: companyProp, onCompanyUpdate }: Employe
                     onDone={() => { setMergeTarget(null); setSelection(EMPTY_SELECTION); load(); }} />
                 <ConflictDialog companyId={company.id} employee={conflictFor ? employees.find(x => x.id === conflictFor.id) || conflictFor : null} settings={settings}
                     onClose={() => setConflictFor(null)} onChanged={load} />
+                {mailOpen && <EmployeeMailDialog open companyId={company.id} onClose={() => setMailOpen(false)}
+                    recipients={employees.filter(e => selectedIds.includes(e.id)).map(e => ({ id: e.id, full_name: e.full_name, email: e.email }))} />}
                 <HiddenDialog companyId={company.id} open={hiddenOpen} canEdit={canEdit} onClose={() => setHiddenOpen(false)} onChanged={load} />
                 <HistoryDialog companyId={company.id} employee={historyFor} onClose={() => setHistoryFor(null)} />
                 <EmployeeImportDialog open={importOpen} companyId={company.id} settings={settings}

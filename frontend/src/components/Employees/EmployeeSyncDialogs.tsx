@@ -175,7 +175,7 @@ export const HiddenDialog: React.FC<{ companyId: string; open: boolean; canEdit:
 const H_SOURCE: Record<string, string> = { manual: 'בפורטל', excel: 'Excel', m365: 'Microsoft 365', ad: 'Active Directory', priority: 'Priority', merge: 'איחוד', system: 'מערכת' };
 const H_ACTION: Record<string, string> = {
     create: 'נוצר', update: 'עודכן', status: 'סטטוס', pull: 'התקבל מ-Priority', push: 'נשלח ל-Priority', create_contact: 'נוצר איש קשר ב-Priority',
-    conflict: 'סתירה', error: 'שגיאה', merge: 'איחוד', hide: 'הוסתר', restore: 'שוחזר', link: 'קישור', password: 'סיסמה', decision: 'החלטה', proposal: 'שינוי ממתין',
+    conflict: 'סתירה', error: 'שגיאה', merge: 'איחוד', hide: 'הוסתר', restore: 'שוחזר', link: 'קישור', password: 'סיסמה', decision: 'החלטה', proposal: 'שינוי ממתין', mail: 'מייל',
 };
 const H_COLOR: Record<string, 'default' | 'success' | 'info' | 'warning' | 'error'> = { error: 'error', conflict: 'warning', push: 'success', create_contact: 'success', pull: 'info', hide: 'warning' };
 

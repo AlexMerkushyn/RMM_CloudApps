@@ -14,6 +14,8 @@ export interface RichTextEditorHandle {
     insertLinkText: (href: string, text: string) => void;
     /** Currently selected plain text ('' when nothing is selected) */
     getSelectedText: () => string;
+    /** Insert plain text at the cursor (e.g. a {field} of a mail template) */
+    insertText: (text: string) => void;
     focus: () => void;
 }
 
@@ -74,6 +76,7 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
             const { from, to } = editor.state.selection;
             return editor.state.doc.textBetween(from, to, ' ');
         },
+        insertText: (text) => { editor?.chain().focus().insertContent(text).run(); },
         focus: () => editor?.commands.focus(),
     }), [editor]);
 

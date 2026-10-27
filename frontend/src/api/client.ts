@@ -76,6 +76,7 @@ import type { AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillin
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
+import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendResult } from '../types/employeeMail';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type {
@@ -1627,6 +1628,18 @@ export const api = {
     fwDiagnosis: (id: number) => client.get<FwDiagnosis>(`/firewall/devices/${id}/diagnosis`).then(r => r.data),
     fwRename: (id: number, alias: string | null) => client.put<FwDevice>(`/firewall/devices/${id}/alias`, { alias }).then(r => r.data),
     fwCommands: (events = true, vdoms?: string[]) => client.get<{ daily: string; change: string; removal: string }>('/firewall/commands', { params: { events, vdoms: vdoms?.length ? vdoms.join(',') : undefined } }).then(r => r.data),
+    // mail to employees (2026-10-27)
+    mailFields: (companyId?: string) => client.get<MailField[]>('/employee-mail/fields', { params: { company_id: companyId } }).then(r => r.data),
+    mailTemplates: () => client.get<EmployeeMailTemplate[]>('/employee-mail/templates').then(r => r.data),
+    mailTemplateSave: (id: string | null, data: { name: string; subject: string; body: string; attachments: { type: string; id: string }[] }) =>
+        (id ? client.put<EmployeeMailTemplate>(`/employee-mail/templates/${id}`, data) : client.post<EmployeeMailTemplate>('/employee-mail/templates', data)).then(r => r.data),
+    mailTemplateDelete: (id: string) => client.delete(`/employee-mail/templates/${id}`).then(r => r.data),
+    mailUpload: (file: File) => {
+        const fd = new FormData(); fd.append('file', file);
+        return client.post<{ type: 'file'; id: string; name: string; size: number }>('/employee-mail/files', fd, { headers: { 'Content-Type': 'multipart/form-data' } }).then(r => r.data);
+    },
+    mailPreview: (companyId: string, body: MailBody) => client.post<MailPreview>(`/employee-mail/companies/${companyId}/preview`, body).then(r => r.data),
+    mailSend: (companyId: string, body: MailBody) => client.post<MailSendResult>(`/employee-mail/companies/${companyId}/send`, body).then(r => r.data),
     // «ספריית מסמכים» (2026-10-27)
     docTree: () => client.get<{ folders: DocFolderRow[]; articles: DocShort[] }>('/documents/tree').then(r => r.data),
     docSearch: (q: string) => client.get<(DocShort & { content: string })[]>('/documents/search', { params: { q } }).then(r => r.data),

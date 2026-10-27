@@ -33,6 +33,11 @@ CATALOG: List[Dict[str, Any]] = [
              "description": "אישור עובדים מ-Microsoft 365 / AD לרשימת «עובדים», «עדכון ב-Priority» וביטול. Creator תמיד"},
             {"key": "portfolio.employee_passwords", "label": "סיסמאות לאתר של העובדים", "module": "employees",
              "description": "צפייה: הצגת «סיסמה לאתר» של עובד (כל הצגה נרשמת ביומן); עריכה: יצירת סיסמה חדשה ושליחתה ל-Priority"},
+            {"key": "portfolio.employee_mail", "label": "שליחת מיילים לעובדים", "module": "employees", "levels": ["none", "write"],
+             "description": "שליחת מייל לעובדים שנבחרו בדף «עובדים» — נושא וטקסט עם שדות מהנתונים של כל עובד, קבצים מהספרייה או מהמחשב. "
+                            "שדה «סיסמה לאתר» במייל דורש גם «סיסמאות לאתר של העובדים». המיילים יוצאים משרת הדואר של המערכת"},
+            {"key": "portfolio.employee_mail_templates", "label": "תבניות מיילים לעובדים", "module": "employees",
+             "description": "צפייה: רשימת התבניות (לשימוש בשליחה); עריכה: יצירה, שינוי ומחיקה של תבניות — נושא, טקסט, שדות וקבצים מצורפים"},
             {"key": "portfolio.kb", "label": "מאגר מידע", "module": "kb", "description": "מאמרים, תיקיות, קבצים מצורפים, ייבוא וייצוא"},
             {"key": "portfolio.work_procedures", "label": "נהלי עבודה",
              "description": "הלשונית «נהלי עבודה» בתיק לקוח (נהלים קריטיים / חשובים / נוספים): קריאה ואישור קריאה; כתיבה — הוספה, עריכה, מחיקה ובקשת אישור קריאה עם בוחן"},
@@ -337,6 +342,8 @@ _LEGACY_SOURCES = {
     "portfolio.employees": "portfolio.employees",
     "portfolio.employee_passwords": None,
     "portfolio.employee_approve": None,     # 2026-10-17: only groups that are given it (Creator always)   # 2026-10-13: only groups that are given it (Creator always)
+    "portfolio.employee_mail": None,
+    "portfolio.employee_mail_templates": None,
     "portfolio.kb": "portfolio.kb",
     "portfolio.work_procedures": None,   # 2026-10-21: migration l1n3p5r7t9v1 gives it with the level of portfolio.kb
     "portfolio.notes": "portfolio",

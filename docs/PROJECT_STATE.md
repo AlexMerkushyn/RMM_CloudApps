@@ -1227,6 +1227,14 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Поиск** (`src/help/search.ts`, в браузере): нормализация иврита (огласовки, кавычки, конечные буквы), совпадение по началу слова и после однобуквенной приставки (ו ה ב ל מ ש כ) с обеих сторон, синонимы, все слова запроса обязательны, вес: заголовок > теги > заголовок раздела > описание > текст; результат открывает нужный раздел и подсвечивает слова; «אולי התכוונתם» по словарю статей. Тест — `src/help/search.test.ts`.
 - **Состояние (2026-10-24):** интерфейс готов; **написаны все 15 разделов — 108 статей** (`help-check.mjs` без `--partial`: 0 ошибок, все ссылки и якоря сходятся). E2E: `frontend/e2e/help.e2e.cjs` (13 проверок). Дальше — только поддержание в актуальном состоянии: каждое изменение экрана или поведения портала обновляет его статью (правило в `CLAUDE.md`).
 
+### 5.28 «ספריית מסמכים» — библиотека документов (с 2026-10-27, `docs/DOCUMENTS.md`)
+- Модуль `documents`: `routers/documents.py`, `services/documents.py`, `models/documents.py` (`doc_folders`, `doc_files`, миграция `u0w2y4a6c8e0`), `pages/DocumentsPage.tsx`, `components/Documents/*`. Дерево на `KbSidebar`, редактор — `RichTextEditor`; оригинал файла хранится в БД, текст — HTML статьи. В письма уходит оригинал (текст не правили) или PDF из текста; решение владельца — «всё в редакторе».
+- Право `documents` (צפייה / עריכה), переключатель `ModuleSettings.documents`, карточка в хабе модулей.
+
+### 5.29 Письма сотрудникам и шаблоны (с 2026-10-27, `docs/EMPLOYEE_MAIL.md`)
+- `routers/employee_mail.py`, `services/employee_mail.py`, `models/employee_mail.py` (`employee_mail_templates`, `employee_mail_files`, миграция `v1x3z5b7d9f1`), `components/Employees/EmployeeMailDialog.tsx`. Поля `{name}`, `{mail}`, `{password}`… подставляются из данных каждого сотрудника; вложения из «ספריית מסמכים» и с компьютера; предпросмотр (пароль замаскирован) и отправка через системный SMTP; история сотрудника (действие `mail`) и аудит `EMPLOYEE_MAIL_SEND` без пароля.
+- Права `portfolio.employee_mail`, `portfolio.employee_mail_templates`; `{password}` требует `portfolio.employee_passwords`:read. Есть шаблон «מייל קבלת פנים — פרטי כניסה לאתר השירות».
+
 ## 6. Frontend
 
 ### Каркас
