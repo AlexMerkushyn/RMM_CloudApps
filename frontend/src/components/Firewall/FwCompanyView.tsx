@@ -13,7 +13,7 @@ import {
 } from '@mui/material';
 import {
     CompareArrows as DiffIcon, ContentCopy as CopyIcon, DeleteOutline as DeleteIcon, Download as DownloadIcon, Key as KeyIcon,
-    Refresh as RefreshIcon, Security as FwIcon, Add as AddIcon, HelpOutline as WhyIcon,
+    Refresh as RefreshIcon, Security as FwIcon, Add as AddIcon, HelpOutline as WhyIcon, Edit as EditIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
@@ -164,7 +164,7 @@ const DiagnosisDialog: React.FC<{ device: FwDevice | null; onClose: () => void; 
     const c = d?.connection;
     return (
         <Dialog open={!!device} onClose={onClose} maxWidth="md" fullWidth>
-            <DialogTitle>{d?.online ? 'מצב הדיווח' : 'למה לא מדווח'} — {device?.hostname || device?.serial}</DialogTitle>
+            <DialogTitle>{d?.online ? 'מצב הדיווח' : 'למה לא מדווח'} — {device?.name}</DialogTitle>
             <DialogContent dividers data-testid="fw-diagnosis">
                 {error ? <Alert severity="error">{error}</Alert> : !d ? <Box textAlign="center" py={3}><CircularProgress /></Box> : (<>
                     <Box sx={{ display: 'grid', gap: 1, mb: 2 }}>
@@ -194,6 +194,58 @@ const DiagnosisDialog: React.FC<{ device: FwDevice | null; onClose: () => void; 
     );
 };
 
+/** The commands for the «טוקן» window (owner 2026-10-27): the immediate test of each report and the removal — one box each,
+ *  nothing secret (the token itself is never shown again). */
+const TokenCommands: React.FC<{ events: boolean; vdoms?: string[] }> = ({ events, vdoms }) => {
+    const [cmds, setCmds] = useState<{ daily: string; change: string; removal: string } | null>(null);
+    const [failed, setFailed] = useState(false);
+    useEffect(() => { api.fwCommands(events, vdoms).then(setCmds).catch(() => setFailed(true)); }, [events, vdoms]);
+    if (failed) return null;
+    if (!cmds) return <CircularProgress size={18} sx={{ mt: 2 }} />;
+    return (
+        <Box sx={{ mt: 2 }} data-testid="fw-token-commands">
+            <Typography variant="subtitle2" gutterBottom>פקודות להעתקה ב-CLI של ה-FortiGate</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>בדיקה מיידית — כל פקודה שולחת עכשיו דיווח לפורטל (אחרי הדבקת הבלוק של הטוקן):</Typography>
+            <Typography variant="caption" color="text.secondary">דיווח יומי — מצב, בדיקות אבטחה וגיבוי</Typography>
+            <CodeBox text={cmds.daily} height={vdoms?.length ? 80 : 44} testid="fw-cmd-daily" />
+            <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>דיווח על שינוי תצורה</Typography>
+            <CodeBox text={cmds.change} height={vdoms?.length ? 80 : 44} testid="fw-cmd-change" />
+            <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>הסרת כל ההגדרות של הפורטל מה-FortiGate (למחיקת החיבור או לפני בלוק חדש)</Typography>
+            <CodeBox text={cmds.removal} height={150} testid="fw-cmd-removal" />
+        </Box>
+    );
+};
+
+/** The team's own name for a FortiGate (owner 2026-10-27); empty = back to the name the device reports. */
+const RenameDialog: React.FC<{ device: FwDevice; onClose: () => void; onSaved: (d: FwDevice) => void }> = ({ device, onClose, onSaved }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [value, setValue] = useState(device.alias || '');
+    const [busy, setBusy] = useState(false);
+    const save = async () => {
+        setBusy(true);
+        try { onSaved(await api.fwRename(device.id, value.trim() || null)); onClose(); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה בשמירת השם'), { variant: 'error' }); }
+        finally { setBusy(false); }
+    };
+    return (
+        <Dialog open onClose={onClose} maxWidth="xs" fullWidth>
+            <DialogTitle>שם הפיירוול</DialogTitle>
+            <DialogContent dividers data-testid="fw-rename-dialog">
+                <TextField autoFocus fullWidth size="small" label="שם בפורטל" value={value} onChange={e => setValue(e.target.value)} inputProps={{ maxLength: 120, 'data-testid': 'fw-rename-input' }}
+                    onKeyDown={e => { if (e.key === 'Enter') save(); }} placeholder={device.hostname || device.serial}
+                    helperText={`השם שמופיע בפורטל, בהתראות ובמיילים. ריק = השם שה-FortiGate מדווח${device.hostname ? ` (${device.hostname})` : ''}.`} />
+                <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
+                    השם משתנה רק בפורטל — ב-FortiGate עצמו לא משתנה דבר, והשם שהוא מדווח ממשיך להתעדכן ברקע.
+                </Typography>
+            </DialogContent>
+            <DialogActions>
+                <Button onClick={onClose}>ביטול</Button>
+                <Button variant="contained" onClick={save} disabled={busy} data-testid="fw-rename-save">שמירה</Button>
+            </DialogActions>
+        </Dialog>
+    );
+};
+
 /** The token of one FortiGate's connection: the company's first connection (maybe shared) or its own (fw_links). */
 type TokenTarget = { device: FwDevice | null; link: FwLink | null };
 
@@ -209,11 +261,11 @@ const TokenDialog: React.FC<{ c: FwCompany; target: TokenTarget | null; canManag
     const t = link
         ? { set: link.token_set, hint: link.token_hint, at: link.token_created_at, by: link.token_created_by, push: link.last_push_at, ip: link.last_ip, sftp: link.sftp_last_at, opt: link.options }
         : { set: src.token_set, hint: src.token_hint, at: src.token_created_at, by: src.token_created_by, push: src.last_push_at, ip: src.last_ip, sftp: src.sftp_last_at, opt: src.options as FwLink['options'] };
-    const name = device ? device.hostname || device.serial : link?.label || 'FortiGate';
+    const name = device ? device.name : link?.label || 'FortiGate';
     const revoke = async () => {
         const msg = link
             ? `למחוק את החיבור «${link.label || 'FortiGate נוסף'}»? הטוקן וחשבון הגיבוי שלו מפסיקים מיד; הנתונים והגיבויים של הפיירוול נשמרים. ב-FortiGate עצמו כדאי להדביק את בלוק ההסרה.`
-            : `לבטל את הטוקן של החיבור הראשי? ${shared.length ? shared.map(d => d.hostname || d.serial).join(', ') + ' יפסיק' + (shared.length > 1 ? 'ו' : '') : 'FortiGate שמשתמש בו יפסיק'} לדווח (הנתונים והגיבויים נשמרים).`;
+            : `לבטל את הטוקן של החיבור הראשי? ${shared.length ? shared.map(d => d.name).join(', ') + ' יפסיק' + (shared.length > 1 ? 'ו' : '') : 'FortiGate שמשתמש בו יפסיק'} לדווח (הנתונים והגיבויים נשמרים).`;
         if (!window.confirm(msg)) return;
         try { await (link ? api.fwDeleteLink(link.id) : api.fwRevoke(c.company_id)); onChanged(); onClose(); }
         catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); }
@@ -224,7 +276,7 @@ const TokenDialog: React.FC<{ c: FwCompany; target: TokenTarget | null; canManag
             <DialogContent dividers data-testid="fw-token-dialog">
                 <Table size="small"><TableBody>
                     <Line k="חיבור" v={link ? `«${link.label || 'FortiGate נוסף'}» — טוקן וחשבון גיבוי משלו` : 'החיבור הראשי של החברה'} />
-                    {!link && shared.length > 1 && <Line k="משותף ל" v={shared.map(d => d.hostname || d.serial).join(', ')} />}
+                    {!link && shared.length > 1 && <Line k="משותף ל" v={shared.map(d => d.name).join(', ')} />}
                     <Line k="טוקן" v={t.set ? <bdi dir="ltr" data-testid="fw-token-hint">{t.hint}…</bdi> : <Chip size="small" color="error" label="אין טוקן — הדיווחים נדחים" />} />
                     <Line k="נוצר" v={t.at ? `${dt(t.at)}${t.by ? ` ע״י ${t.by}` : ''}` : null} />
                     <Line k="דיווח אחרון בטוקן" v={t.push ? `${ago(t.push)}${t.ip ? ` · מ-${t.ip}` : ''}` : 'עוד לא'} />
@@ -232,6 +284,7 @@ const TokenDialog: React.FC<{ c: FwCompany; target: TokenTarget | null; canManag
                     <Line k="הגדרות הבלוק" v={[t.opt?.hour !== undefined ? `דיווח יומי ב-${t.opt.hour}:xx` : null, t.opt?.syntax ? `FortiOS ${t.opt.syntax}` : null,
                         t.opt?.vdoms ? `VDOM: ${t.opt.vdoms.join(', ')}` : null].filter(Boolean).join(' · ') || null} />
                 </TableBody></Table>
+                <TokenCommands key={`${t.opt?.events}|${(t.opt?.vdoms || []).join(',')}`} events={t.opt?.events !== false} vdoms={t.opt?.vdoms || undefined} />
                 <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>
                     הפורטל שומר רק טביעה של הטוקן, ולכן אי אפשר להציג אותו שוב. אם הבלוק אבד — יוצרים טוקן חדש ומדביקים את הבלוק החדש.
                 </Typography>
@@ -259,7 +312,7 @@ const Backups: React.FC<{ device: FwDevice }> = ({ device }) => {
     useEffect(() => { api.fwConfigs(device.id).then(setRows).catch(() => setRows([])); }, [device.id]);
     if (!rows) return <CircularProgress size={20} />;
     if (!rows.length) return <Alert severity="info">עוד לא התקבל גיבוי — הוא נשלח בדיווח היומי ובכל שינוי תצורה.</Alert>;
-    const name = (r: FwConfigRow) => `${(device.hostname || device.serial).replace(/\s+/g, '_')}_${(r.received_at || '').slice(0, 16).replace(/[:T]/g, '-')}.conf`;
+    const name = (r: FwConfigRow) => `${(device.name).replace(/\s+/g, '_')}_${(r.received_at || '').slice(0, 16).replace(/[:T]/g, '-')}.conf`;
     return (
         <Box data-testid="fw-backups">
             {!can && <Alert severity="info" sx={{ mb: 1 }}>הורדה והשוואה דורשות הרשאת «הורדת גיבויי תצורה» (הגיבוי מכיל סודות).</Alert>}
@@ -435,12 +488,13 @@ const Updates: React.FC<{ d: FwDevice }> = ({ d }) => {
     );
 };
 
-export const FwDeviceView: React.FC<{ id: number; onDeleted?: () => void }> = ({ id, onDeleted }) => {
+export const FwDeviceView: React.FC<{ id: number; onDeleted?: () => void; onRenamed?: () => void }> = ({ id, onDeleted, onRenamed }) => {
     const { user } = useAuth();
     const { enqueueSnackbar } = useSnackbar();
     const [d, setD] = useState<FwDevice | null>(null);
     const [tab, setTab] = useState(0);
     const [why, setWhy] = useState(false);
+    const [renaming, setRenaming] = useState(false);
     useEffect(() => { api.fwDevice(id).then(setD).catch(() => undefined); }, [id]);
     if (!d) return <Box textAlign="center" py={4}><CircularProgress /></Box>;
     const lic = d.licenses || [];
@@ -448,9 +502,14 @@ export const FwDeviceView: React.FC<{ id: number; onDeleted?: () => void }> = ({
     const vdomCol = d.vdoms?.mode === 'multi' || (d.vpn || []).some(v => v.vdom) || (d.interfaces || []).some(i => i.vdom);
     return (
         <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }} data-testid="fw-device">
+            {renaming && <RenameDialog device={d} onClose={() => setRenaming(false)} onSaved={nd => { setD(x => (x ? { ...x, alias: nd.alias, name: nd.name } : x)); onRenamed?.(); }} />}
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: 1 }}>
                 <FwIcon color="primary" />
-                <Typography variant="h6" fontWeight={700}>{d.hostname || d.serial}</Typography>
+                <Typography variant="h6" fontWeight={700} data-testid="fw-device-name">{d.name}</Typography>
+                {checkPermission(user, 'firewall.settings', 'write') && <Tooltip title="שינוי שם הפיירוול (רק בפורטל)">
+                    <IconButton size="small" aria-label="שינוי שם" onClick={() => setRenaming(true)} data-testid="fw-rename"><EditIcon fontSize="small" /></IconButton>
+                </Tooltip>}
+                {d.alias && d.hostname && <Typography variant="caption" color="text.secondary">מדווח כ-<bdi dir="ltr">{d.hostname}</bdi></Typography>}
                 <Chip size="small" label={d.online ? 'מדווח' : 'לא דיווח יותר מיממה — למה?'} color={d.online ? 'success' : 'warning'}
                     icon={d.online ? undefined : <WhyIcon />} onClick={d.online ? undefined : () => setWhy(true)} />
                 <Typography variant="body2" color="text.secondary" sx={{ flex: 1 }}>{d.model} · <span dir="ltr">{d.serial}</span></Typography>
@@ -551,7 +610,7 @@ export const FwCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
     const mainDevices = c.devices.filter(d => !linkOf(d));
     const pendingLinks = c.links.filter(l => !l.device_id || !c.devices.some(d => d.id === l.device_id));
     const anyConn = src.token_set || c.links.length > 0;
-    const names = (ds: FwDevice[]) => ds.map(d => d.hostname || d.serial);
+    const names = (ds: FwDevice[]) => ds.map(d => d.name);
     // what a new token replaces (SetupDialog warns and asks to confirm)
     const replacing: Replacing = !setup || setup.kind === 'new' ? null
         : setup.kind === 'main' ? (src.token_set ? { hint: src.token_hint, devices: names(mainDevices) } : null)
@@ -587,7 +646,7 @@ export const FwCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                                 sx={{ p: 1.5, borderRadius: 3, cursor: 'pointer', minWidth: 240, borderColor: sel === d.id ? 'primary.main' : undefined, borderWidth: sel === d.id ? 2 : 1 }}>
                                 <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
                                     <Box sx={{ flex: 1 }}>
-                                        <Typography fontWeight={700}>{d.hostname || d.serial}</Typography>
+                                        <Typography fontWeight={700}>{d.name}</Typography>
                                         <Typography variant="body2" color="text.secondary">{d.model} · <b dir="ltr">v{d.version}</b></Typography>
                                     </Box>
                                     {tokenBtn({ device: d, link: l })}
@@ -625,7 +684,7 @@ export const FwCompanyView: React.FC<{ companyId: string }> = ({ companyId }) =>
                     ))}
                 </Box>
             )}
-            {sel && <FwDeviceView key={sel} id={sel} onDeleted={() => { setSel(null); load(); }} />}
+            {sel && <FwDeviceView key={sel} id={sel} onDeleted={() => { setSel(null); load(); }} onRenamed={load} />}
             {!c.devices.length && anyConn && <Alert severity="info">הטוקן נוצר — ממתינים לדיווח הראשון. הריצו ב-FortiGate את פקודת הבדיקה מחלון ההגדרות, ובדקו ב«מה הגיע».</Alert>}
             {c.events.length > 0 && (
                 <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>

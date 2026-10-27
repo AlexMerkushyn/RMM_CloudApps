@@ -4,7 +4,7 @@ export interface FwVpn { name: string; remote: string; selectors: number; up: nu
 export interface FwInterface { name: string; mode?: string; ip?: string | null; status?: string; speed?: string; vdom?: string }
 export interface FwCheck { key: string; severity: 'high' | 'medium' | 'low' | 'info'; title: string; detail: string; vdom?: string }
 export interface FwDevice {
-    id: number; company_id: string; company: string | null; serial: string; hostname: string | null; model: string | null; version: string | null;
+    id: number; company_id: string; company: string | null; serial: string; hostname: string | null; alias: string | null; name: string; model: string | null; version: string | null;
     build: string | null; release: string | null; online: boolean; ha: { mode?: string; health?: string; members?: { role: string; name: string; serial: string }[] };
     perf: { cpu?: number; mem_pct?: number; mem_total_mb?: number; sessions?: number; uptime?: string; uptime_days?: number; net_in_kbps?: number; net_out_kbps?: number };
     vpn_total: number; vpn_down: number; checks_high: number; checks: number; license_next: string | null; first_seen: string | null;

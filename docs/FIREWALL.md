@@ -207,6 +207,8 @@
 - `/firewall/companies`
 - `/firewall/company/{id}`, а также `…/cli` и `POST` / `DELETE …/token`
 - `/firewall/devices/{id}`, `DELETE …`, `…/configs`, `…/diagnosis` (почему «לא מדווח», 2026-10-22)
+- `PUT /firewall/devices/{id}/alias` — своё имя FortiGate (2026-10-27, `fw_devices.alias`, миграция `t9v1x3z5b7d9`; право `firewall.settings` / `portfolio.firewall` запись; в аудит `FW_DEVICE_RENAME`). Везде имя = `FwDevice.name` (alias → hostname → serial): экраны, письма, колокольчик, имя файла копии; сообщённый устройством hostname продолжает обновляться (по нему SFTP находит устройство).
+- `GET /firewall/commands?events=&vdoms=` — команды окна «טוקן» (2026-10-27): `daily` / `change` (`diagnose automation test cloudapps-…`) и `removal`, по одной в окне, для multi-VDOM в `config global`; ничего секретного, токен не затрагивается.
 - `/firewall/configs/{id}/download`
 - `/firewall/configs/diff?a=&b=`
 - `/firewall/pushes?company=`

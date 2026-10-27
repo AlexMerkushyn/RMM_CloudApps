@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Фаерволы: своё имя FortiGate и команды в окне «טוקן» (просьба владельца 2026-10-27, пункты 1–2)
+- **Своё имя FortiGate.** Карандаш «שינוי שם» на карточке устройства (`PUT /firewall/devices/{id}/alias`, право `firewall.settings` / `portfolio.firewall` запись, аудит `FW_DEVICE_RENAME`). Имя показывается везде (список, карточки, письма-оповещения, колокольчик, имя файла копии, поиск); сообщённый устройством hostname сохраняется («מדווח כ-…») и продолжает обновляться; пустое имя = вернуться к нему. `fw_devices.alias`, миграция `t9v1x3z5b7d9`, `FwDevice.name`.
+- **Команды в окне «טוקן»** (`GET /firewall/commands`): `diagnose automation test cloudapps-daily`, `…-change` и блок удаления — по одной в окне с кнопкой копирования, доступны всегда (токен не нужен); для VDOM в `config global`.
+- Тест `test_device_alias_and_token_window_commands`; статьи `firewall/devices` и `firewall/connect` обновлены.
+
 ## [2.26.0] - 2026-10-24
 
 Выпуск: «מרכז הידע» (108 статей), модуль C-Data (лицензии Microsoft), несколько групп у пользователя, профиль, «שכחתי סיסמה». Миграции: `p5r7t9v1x3z5`, `q6s8u0w2y4a6`, `r7t9v1x3z5b7`, `s8u0w2y4a6c8` (выполняются при деплое: `alembic upgrade head`). Новый модуль C-Data на production выключен, пока владелец не включит его в «ניהול» → «מודולים ואינטגרציות»; предохранитель записи по умолчанию выключен.

@@ -893,3 +893,36 @@ def test_not_reporting_says_why(ctx):
     assert _push(client, new, "status", body).status_code == 200
     dg = client.get(url, headers=h["viewer"]).json()
     assert dg["online"] and dg["reasons"][0]["level"] == "success" and not dg["rejects"]
+
+
+def test_device_alias_and_token_window_commands(ctx):
+    """The team's own name for a FortiGate (owner 2026-10-27): shown instead of the reported hostname everywhere (`name`),
+    kept when the device reports again, empty = back to the reported one, audited, write permission only; the commands of
+    the «טוקן» window (test of each report + removal) are plain text, one per box, wrapped in `config global` for VDOMs."""
+    client, h, c1, _c2 = ctx
+    serial, body = "FGTTEST0000601", STATUS.replace("FGTTEST0000001", "FGTTEST0000601").replace("FGT-Office", "FGT-Alias")
+    link = client.post(f"/api/firewall/company/{c1}/links", headers=h["tab"], json={"syntax": "7.2", "label": "alias"}).json()
+    assert _push(client, link["token"], "status", body).status_code == 200
+    dev = next(d for d in client.get(f"/api/firewall/company/{c1}", headers=h["viewer"]).json()["devices"] if d["serial"] == serial)
+    assert dev["name"] == "FGT-Alias" and dev["alias"] is None
+    url = f"/api/firewall/devices/{dev['id']}/alias"
+    assert client.put(url, headers=h["viewer"], json={"alias": "Main office"}).status_code == 403
+    assert client.put(url, headers=h["none"], json={"alias": "x"}).status_code == 403
+    out = client.put(url, headers=h["tab"], json={"alias": "  Main office  "}).json()
+    assert out["alias"] == "Main office" and out["name"] == "Main office" and out["hostname"] == "FGT-Alias"
+    assert client.put(url, headers=h["tab"], json={"alias": "x" * 121}).status_code == 422
+    # it reports again: the reported hostname moves on, the team's name stays
+    assert _push(client, link["token"], "status", body.replace("FGT-Alias", "FGT-Renamed")).status_code == 200
+    got = client.get(f"/api/firewall/devices/{dev['id']}", headers=h["viewer"]).json()
+    assert got["name"] == "Main office" and got["hostname"] == "FGT-Renamed"
+    names = [d["name"] for d in client.get(f"/api/firewall/company/{c1}", headers=h["viewer"]).json()["devices"]]
+    assert "Main office" in names
+    # empty = the reported name again
+    assert client.put(url, headers=h["tab"], json={"alias": "   "}).json()["name"] == "FGT-Renamed"
+
+    cmds = client.get("/api/firewall/commands", headers=h["viewer"]).json()
+    assert cmds["daily"] == "diagnose automation test cloudapps-daily\n" and cmds["change"] == "diagnose automation test cloudapps-change\n"
+    assert 'delete "cloudapps-daily"' in cmds["removal"] and "system automation-stitch" in cmds["removal"]
+    vd = client.get("/api/firewall/commands?vdoms=root,dmz", headers=h["viewer"]).json()
+    assert vd["daily"].startswith("config global\n") and vd["daily"].endswith("end\n") and "cloudapps-daily" in vd["daily"]
+    assert client.get("/api/firewall/commands", headers=h["none"]).status_code == 403

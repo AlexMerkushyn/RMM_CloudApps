@@ -86,6 +86,7 @@ class FwDevice(Base):
     company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
     serial = Column(String(64), nullable=False, unique=True)
     hostname = Column(String(255), nullable=True)
+    alias = Column(String(120), nullable=True)           # the team's own name (owner 2026-10-27); shown instead of the reported hostname
     model = Column(String(120), nullable=True)
     version = Column(String(40), nullable=True)          # 7.2.8
     build = Column(String(20), nullable=True)
@@ -107,6 +108,11 @@ class FwDevice(Base):
     # multi-VDOM (2026-10-14): {"mode": "multi", "names": [...], "interfaces": {interface: vdom}, "at"} — from the status
     # («diagnose sys vd list») and the backup («set vdom» of every interface); {} = one VDOM
     vdoms = Column(JSONB, nullable=False, default=dict, server_default="{}")
+
+    @property
+    def name(self) -> str:
+        """What the portal calls this FortiGate: the team's alias, else the reported hostname, else the serial."""
+        return self.alias or self.hostname or self.serial
 
 
 class FwConfig(Base):

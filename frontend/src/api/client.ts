@@ -1623,6 +1623,8 @@ export const api = {
     fwRevoke: (cid: string) => client.delete(`/firewall/company/${cid}/token`).then(r => r.data),
     fwDevice: (id: number) => client.get<FwDevice>(`/firewall/devices/${id}`).then(r => r.data),
     fwDiagnosis: (id: number) => client.get<FwDiagnosis>(`/firewall/devices/${id}/diagnosis`).then(r => r.data),
+    fwRename: (id: number, alias: string | null) => client.put<FwDevice>(`/firewall/devices/${id}/alias`, { alias }).then(r => r.data),
+    fwCommands: (events = true, vdoms?: string[]) => client.get<{ daily: string; change: string; removal: string }>('/firewall/commands', { params: { events, vdoms: vdoms?.length ? vdoms.join(',') : undefined } }).then(r => r.data),
     fwDeleteDevice: (id: number) => client.delete(`/firewall/devices/${id}`).then(r => r.data),
     fwConfigs: (id: number) => client.get<FwConfigRow[]>(`/firewall/devices/${id}/configs`).then(r => r.data),
     fwDownload: async (cfgId: number, name: string) => {

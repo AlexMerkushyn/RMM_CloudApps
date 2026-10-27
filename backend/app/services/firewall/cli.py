@@ -149,6 +149,12 @@ def test_commands(vdoms: list[str] | None = None) -> str:
     return f"config global\n{cmds}end\n" if vdoms is not None else cmds
 
 
+def test_command(kind: str, vdoms: list[str] | None = None) -> str:
+    """One «diagnose automation test» command (kind = daily | change), wrapped in `config global` for a multi-VDOM FortiGate."""
+    cmd = f"diagnose automation test {PREFIX}-{kind}\n"
+    return f"config global\n{cmd}end\n" if vdoms is not None else cmd
+
+
 def removal(events: bool = True, vdoms: list[str] | None = None) -> str:
     out = _removal(events)
     return f"config global\n{out}end\n" if vdoms is not None else out
