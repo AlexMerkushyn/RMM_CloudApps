@@ -20,6 +20,12 @@
 
 **Токен для одного тенанта:** базовый токен обменивается на ограниченный — `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer`, `assertion=<базовый>`, `scope=urn:acronis.com:tenant-id:<uuid>`. Кэш до `expires_on` − 15 минут (API.md §2).
 
+## Несколько аккаунтов у компании (с 2026-10-30, просьба владельца)
+
+«Аккаунт» здесь — клиент Acronis (тенант `kind=customer`), привязанный к компании в `acr_company_links`. Миграция `x2z4b6d8f0h2`: первичный ключ `(company_id, tenant_uuid)`, `tenant_uuid` уникален — **у компании может быть несколько клиентов Acronis, клиент — только у одной компании** (409 с названием компании, пока привязку не отменили). Старые дубли (один клиент у двух компаний, до правила 2026-10-21) миграция сводит к самой новой привязке и пишет об этом в лог миграции.
+- `PUT /acronis/links {company_id, tenant_uuid}` **добавляет** привязку; `tenant_uuid: null` снимает все привязки компании; `DELETE /acronis/links/{company}/{customer}` снимает одну; `GET /acronis/links/company/{id}` отдаёт `tenants[]` (и `tenant_uuid` первого).
+- «תיק לקוח» → Acronis (`PortfolioAcronis`): карточка на клиента (`?account=<uuid>`), «הוספת חשבון Acronis», «ביטול השיוך»; выбранный — прежний `CustomerView` со своими вкладками. Плитка в «בית» суммирует все привязанные клиенты (`portfolio_home._acronis`, «N חשבונות»). Доступ `portfolio.acronis` без `acronis.view` — к любому из привязанных клиентов компании (`_scope`).
+
 ## Этап 1 (сделан 2026-10-03): подключение
 
 **Страница `/acronis`, вкладка «חיבור והגדרות»** (`acronis.settings`):

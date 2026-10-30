@@ -946,6 +946,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Тесты:** `tests/test_whatsapp.py`, `e2e/whatsapp.e2e.cjs`.
 
 ### 5.17 Acronis Cyber Protect Cloud (только чтение): `routers/acronis.py`, `services/acronis/` (с 2026-10-03, `docs/acronis/`)
+- **Несколько клиентов Acronis у компании** (с 2026-10-30, миграция `x2z4b6d8f0h2`, `docs/acronis/README.md` § «Несколько аккаунтов»): `acr_company_links` с PK `(company_id, tenant_uuid)` и уникальным `tenant_uuid` — клиент принадлежит одной компании, у компании их может быть несколько; в «תיק לקוח» карточка и вкладки на клиента, плитка «בית» суммирует.
 - Страница одного клиента `/acronis/customers/:uid` — без заголовка модуля и вкладок: кнопка «כל הלקוחות» (`data-testid=acr-back`, проп `back` у `AcrCustomersTab`) в строке с выбором клиента (с 2026-10-08).
 - **Ничего не меняем в Acronis.** Клиент пропускает только GET и запрос токена; любой другой метод — `ReadOnlyViolation`. Каждый вызов пишется в `acronis_requests`.
 - **Этап 1:** подключение (дата-центр, API client), проверка, дерево тенантов, проводник API (только Creator), журнал запросов.

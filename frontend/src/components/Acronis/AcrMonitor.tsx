@@ -1,13 +1,13 @@
 /** «סקירה» (the whole account at a glance) and «לקוחות» (all customers → one customer with its tabs). */
-import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DataGrid, type GridColDef } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
 import {
-    Alert, Autocomplete, Box, Button, ButtonBase, Card, CardActionArea, CardContent, Chip, CircularProgress, InputAdornment, LinearProgress, Menu, MenuItem, Paper, Tab, Table, TableBody,
+    Alert, Autocomplete, Box, Button, ButtonBase, Card, CardActionArea, CardContent, Chip, CircularProgress, IconButton, InputAdornment, LinearProgress, Menu, MenuItem, Paper, Tab, Table, TableBody,
     TableCell, TableHead, TableRow, Tabs, TextField, Tooltip, Typography,
 } from '@mui/material';
-import { Assessment as ReportIcon, OpenInNew, Search as SearchIcon } from '@mui/icons-material';
+import { Add as AddIcon, Assessment as ReportIcon, LinkOff as LinkOffIcon, OpenInNew, Search as SearchIcon } from '@mui/icons-material';
 import { api } from '../../api/client';
 import type { AcrCustomer, AcrCustomerRow, AcrOverview } from '../../types/acronis';
 import { apiErrorText } from '../../utils/passwords';
@@ -179,11 +179,9 @@ const CompanyLink: React.FC<{ uid: string }> = ({ uid }) => {
     const canWrite = checkPermission(user, 'acronis.settings', 'write');
     const [companies, setCompanies] = useState<Company[]>([]);
     const [linked, setLinked] = useState<string | null>(null);
-    const [taken, setTaken] = useState<Set<string>>(new Set());     // companies linked to another Acronis customer
     const [busy, setBusy] = useState(false);
     const load = () => api.acrLinks().then(ls => {
         setLinked(ls.find(l => l.tenant_uuid === uid)?.company_id || null);
-        setTaken(new Set(ls.filter(l => l.tenant_uuid !== uid).map(l => l.company_id)));
     }).catch(() => undefined);
     useEffect(() => {
         load();
@@ -194,8 +192,8 @@ const CompanyLink: React.FC<{ uid: string }> = ({ uid }) => {
     const save = async (companyId: string | null) => {
         setBusy(true);
         try {
-            // one company ↔ one Acronis customer (owner 2026-10-21): a link is changed only by cancelling it first
-            if (!companyId && linked) await api.acrSetLink(linked, null);
+            // a company may have several Acronis customers (owner 2026-10-30); a customer belongs to one company — another only after cancelling (2026-10-21)
+            if (!companyId && linked) await api.acrUnlink(linked, uid);
             if (companyId) await api.acrSetLink(companyId, uid);
             setLinked(companyId);
             enqueueSnackbar(companyId ? 'השיוך נשמר — בתיק הלקוח תופיע לשונית Acronis' : 'השיוך הוסר', { variant: 'success' });
@@ -205,8 +203,7 @@ const CompanyLink: React.FC<{ uid: string }> = ({ uid }) => {
         <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mb: 2, display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }} data-testid="acr-link">
             <Typography fontWeight={700}>חברה בפורטל:</Typography>
             {canWrite && !current ? (
-                <Autocomplete size="small" sx={{ width: 320 }} options={companies} value={null} getOptionLabel={c => c.name + (taken.has(c.id) ? ' (משויכת ללקוח אחר)' : '')}
-                    getOptionDisabled={c => taken.has(c.id)} disabled={busy}
+                <Autocomplete size="small" sx={{ width: 320 }} options={companies} value={null} getOptionLabel={c => c.name} disabled={busy}
                     onChange={(_, v) => v && save(v.id)} renderInput={p => <TextField {...p} placeholder="בחירת חברה…" />} />
             ) : <Typography>{current ? current.name : 'לא משויך'}</Typography>}
             {canWrite && current && <Button size="small" color="error" disabled={busy} data-testid="acr-unlink"
@@ -343,29 +340,86 @@ export const CustomerView: React.FC<{ uid: string; row?: AcrCustomerRow; embedde
 };
 
 /** «תיק לקוח» → Acronis: the linked Acronis customer of a portal company (link it here when it isn't yet). */
+/** «תיק לקוח» → Acronis: a card for every Acronis customer linked to the company (like the firewalls' / Microsoft 365 cards); the chosen one with its own tabs. */
 export const PortfolioAcronis: React.FC<{ companyId: string }> = ({ companyId }) => {
     const { user } = useAuth();
     const { enqueueSnackbar } = useSnackbar();
-    const [link, setLink] = useState<{ linked: boolean; tenant_uuid?: string } | null>(null);
+    const [params, setParams] = useSearchParams();
+    const [link, setLink] = useState<{ linked: boolean; tenants: { tenant_uuid: string; tenant: string | null }[] } | null>(null);
     const [rows, setRows] = useState<AcrCustomerRow[]>([]);
+    const [adding, setAdding] = useState(false);
     const canWrite = checkPermission(user, 'acronis.settings', 'write') || checkPermission(user, 'portfolio.acronis', 'write');
+    const load = useCallback(() => api.acrLinkOfCompany(companyId).then(r => setLink({ linked: r.linked, tenants: r.tenants || [] })).catch(() => setLink({ linked: false, tenants: [] })), [companyId]);
     useEffect(() => {
-        api.acrLinkOfCompany(companyId).then(setLink).catch(() => setLink({ linked: false }));
+        load();
         api.acrCustomers().then(setRows).catch(() => undefined);
-    }, [companyId]);
+    }, [companyId, load]);
     if (!link) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
-    if (!link.linked || !link.tenant_uuid) return (
+    // an Acronis customer belongs to one company only (owner 2026-10-21): the server answers 409 for one linked elsewhere
+    const add = async (uid: string | null) => {
+        if (!uid) return;
+        try { await api.acrSetLink(companyId, uid); await load(); setAdding(false); setParams(p => { const n = new URLSearchParams(p); n.set('account', uid); return n; }, { replace: true }); enqueueSnackbar('השיוך נשמר', { variant: 'success' }); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error', autoHideDuration: 9000 }); }
+    };
+    const remove = async (uid: string, name: string) => {
+        if (!window.confirm(`לבטל את השיוך של «${name}» לחברה? ב-Acronis לא משתנה דבר.`)) return;
+        try { await api.acrUnlink(companyId, uid); await load(); enqueueSnackbar('השיוך הוסר', { variant: 'success' }); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+    };
+    const linkedIds = new Set(link.tenants.map(t => t.tenant_uuid));
+    const picker = (
+        <CustomerSwitcher customers={rows.filter(r => !linkedIds.has(r.uuid))} value={null} label="שיוך ללקוח Acronis" width={420} onChange={add} />
+    );
+    if (!link.linked || !link.tenants.length) return (
         <Box sx={{ p: 2 }}>
-            <Alert severity="info" sx={{ mb: 2 }}>החברה עדיין לא משויכת ללקוח ב-Acronis.</Alert>
-            {canWrite && (
-                <CustomerSwitcher customers={rows} value={null} label="שיוך ללקוח Acronis" width={420}
-                    onChange={async uid => {
-                        if (!uid) return;
-                        try { await api.acrSetLink(companyId, uid); setLink({ linked: true, tenant_uuid: uid }); enqueueSnackbar('השיוך נשמר', { variant: 'success' }); }
-                        catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
-                    }} />
-            )}
+            <Alert severity="info" sx={{ mb: 2 }}>החברה עדיין לא משויכת ללקוח ב-Acronis. אפשר לשייך כמה חשבונות — לכל אחד כרטיס ולשוניות משלו.</Alert>
+            {canWrite && picker}
         </Box>
     );
-    return <Box sx={{ p: { xs: 1, md: 2 } }}><CustomerView uid={link.tenant_uuid} row={rows.find(r => r.uuid === link.tenant_uuid)} embedded /></Box>;
+    const wanted = params.get('account');
+    const sel = link.tenants.find(t => t.tenant_uuid === wanted) || link.tenants[0];
+    return (
+        <Box sx={{ p: { xs: 1, md: 2 } }} data-testid="acr-portfolio">
+            <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'stretch', mb: 2 }} data-testid="acr-accounts">
+                {link.tenants.map(t => {
+                    const row = rows.find(r => r.uuid === t.tenant_uuid);
+                    const name = row?.name || t.tenant || t.tenant_uuid;
+                    const on = t.tenant_uuid === sel.tenant_uuid;
+                    const bad = (row?.error || 0) + (row?.critical || 0);
+                    return (
+                        <Paper key={t.tenant_uuid} variant="outlined" data-testid="acr-account-card" data-selected={on}
+                            onClick={() => setParams(p => { const n = new URLSearchParams(p); n.set('account', t.tenant_uuid); return n; }, { replace: true })}
+                            sx={{ p: 1.5, borderRadius: 3, cursor: 'pointer', minWidth: 240, borderColor: on ? 'primary.main' : undefined, borderWidth: on ? 2 : 1 }}>
+                            <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+                                <Box sx={{ flex: 1, minWidth: 0 }}>
+                                    <Typography fontWeight={700} noWrap data-testid="acr-account-name">{name}</Typography>
+                                    <Typography variant="caption" color="text.secondary">
+                                        {row?.devices != null ? `${row.devices} מכשירים` : ''}{row?.last_success ? ` · גיבוי אחרון ${ago(row.last_success)}` : ''}
+                                    </Typography>
+                                </Box>
+                                {canWrite && <Tooltip title="ביטול השיוך של החשבון לחברה (רק בפורטל)">
+                                    <IconButton size="small" aria-label="ביטול השיוך" data-testid="acr-account-unlink" onClick={e => { e.stopPropagation(); remove(t.tenant_uuid, name); }}><LinkOffIcon fontSize="small" /></IconButton>
+                                </Tooltip>}
+                            </Box>
+                            <Box sx={{ display: 'flex', gap: 0.75, mt: 0.5, flexWrap: 'wrap' }}>
+                                {row?.no_access && <Chip size="small" color="warning" variant="outlined" label="הלקוח חסם גישה" />}
+                                {bad > 0 ? <Chip size="small" color="error" label={`${bad} בעיות`} /> : row?.devices ? <Chip size="small" color="success" variant="outlined" label="תקין" /> : null}
+                                {(row?.alerts_7d || 0) > 0 && <Chip size="small" variant="outlined" label={`${row?.alerts_7d} התראות (7 ימים)`} />}
+                            </Box>
+                        </Paper>
+                    );
+                })}
+                {canWrite && (adding ? (
+                    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 3, display: 'flex', alignItems: 'center', gap: 1 }} data-testid="acr-add-picker">
+                        {picker}<Button size="small" onClick={() => setAdding(false)}>ביטול</Button>
+                    </Paper>
+                ) : (
+                    <Tooltip title="חשבון Acronis נוסף של החברה — עם כרטיס ולשוניות משלו. חשבון אפשר לשייך לחברה אחת בלבד">
+                        <Button variant="outlined" startIcon={<AddIcon />} onClick={() => setAdding(true)} data-testid="acr-add-account" sx={{ minWidth: 200 }}>הוספת חשבון Acronis</Button>
+                    </Tooltip>
+                ))}
+            </Box>
+            <CustomerView key={sel.tenant_uuid} uid={sel.tenant_uuid} row={rows.find(r => r.uuid === sel.tenant_uuid)} embedded />
+        </Box>
+    );
 };

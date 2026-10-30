@@ -1476,8 +1476,9 @@ export const api = {
         client.get<{ status: { day: string; devices: number; ok: number; warning: number; error: number; critical: number; no_plan: number; stale: number; offline: number; storage: number; backups: number }[];
                      alerts: { day: string; critical: number; warning: number; information: number }[] }>('/acronis/trends', { params: { days, ...(customer ? { customer } : {}) } }).then(r => r.data),
     acrLinks: () => client.get<{ company_id: string; company: string; tenant_uuid: string; tenant: string | null; linked_by: string | null }[]>('/acronis/links').then(r => r.data),
+    acrUnlink: (company_id: string, tenant_uuid: string) => client.delete(`/acronis/links/${company_id}/${tenant_uuid}`).then(r => r.data),
     acrSetLink: (company_id: string, tenant_uuid: string | null) => client.put('/acronis/links', { company_id, tenant_uuid }).then(r => r.data),
-    acrLinkOfCompany: (company_id: string) => client.get<{ linked: boolean; tenant_uuid?: string; tenant?: string | null }>(`/acronis/links/company/${company_id}`).then(r => r.data),
+    acrLinkOfCompany: (company_id: string) => client.get<{ linked: boolean; tenant_uuid?: string; tenant?: string | null; tenants?: { tenant_uuid: string; tenant: string | null }[] }>(`/acronis/links/company/${company_id}`).then(r => r.data),
 
     // WhatsApp → Priority (routers/whatsapp.py)
     waGetSettings: () => client.get<WaSettings>('/whatsapp/settings').then(r => r.data),
