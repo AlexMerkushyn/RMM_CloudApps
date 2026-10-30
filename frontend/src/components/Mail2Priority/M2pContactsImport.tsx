@@ -206,10 +206,10 @@ const M2pContactsImport: React.FC = () => {
         <>
             {r.message && <div>{r.message}</div>}
             {r.other_companies.length > 0 && (
-                <Box sx={{ color: 'warning.dark' }}>⚠️ הכתובת קיימת גם אצל: {r.other_companies.join('; ')}</Box>
+                <Box sx={{ color: 'warning.dark' }}>הכתובת קיימת גם אצל: {r.other_companies.join('; ')}</Box>
             )}
             {r.warnings.map((w, i) => <div key={i}>{w}</div>)}
-            {r.has_password && mode === 'preview' && <div>🔑 כולל סיסמה לאתר</div>}
+            {r.has_password && mode === 'preview' && <div>כולל סיסמה לאתר</div>}
         </>
     );
 

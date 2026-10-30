@@ -177,7 +177,7 @@ export const CompanyImportDialog: React.FC<{ open: boolean; onClose: () => void;
                                                     <TextField select size="small" fullWidth value={m?.target ?? '__ignore__'} error={dup}
                                                         inputProps={{ 'aria-label': `יעד עבור ${c.header || `עמודה ${c.index + 1}`}` }}
                                                         onChange={e => setCol(c.index, { target: e.target.value })} helperText={dup ? 'היעד נבחר ליותר מעמודה אחת' : undefined}
-                                                        SelectProps={{ renderValue: v => (v === '__new__' ? '➕ שדה חדש בדף הבית' : v === '__ignore__' ? 'לא לייבא' : labelOf[v as string] || String(v)), MenuProps: { PaperProps: { sx: { maxHeight: 440 } } } }}>
+                                                        SelectProps={{ renderValue: v => (v === '__new__' ? 'שדה חדש בדף הבית' : v === '__ignore__' ? 'לא לייבא' : labelOf[v as string] || String(v)), MenuProps: { PaperProps: { sx: { maxHeight: 440 } } } }}>
                                                         <ListSubheader>החברה</ListSubheader>
                                                         {cat.props.map(p => <MenuItem key={p.key} value={p.key}>{p.label}</MenuItem>)}
                                                         {sectionsOf.flatMap(sec => [
@@ -187,7 +187,7 @@ export const CompanyImportDialog: React.FC<{ open: boolean; onClose: () => void;
                                                         <ListSubheader>אנשי קשר</ListSubheader>
                                                         {cat.contacts.map(p => <MenuItem key={p.key} value={p.key}>{p.label}</MenuItem>)}
                                                         <ListSubheader>אחר</ListSubheader>
-                                                        <MenuItem value="__new__">➕ שדה חדש בדף הבית</MenuItem>
+                                                        <MenuItem value="__new__">שדה חדש בדף הבית</MenuItem>
                                                         <MenuItem value="__ignore__">לא לייבא</MenuItem>
                                                     </TextField>
                                                     {m?.target === '__new__' && (

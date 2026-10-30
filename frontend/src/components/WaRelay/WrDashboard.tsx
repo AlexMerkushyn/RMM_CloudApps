@@ -139,7 +139,7 @@ export const WrDashboard: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const columns: GridColDef<WrSession>[] = useMemo(() => [
         { field: 'last_activity_at', headerName: 'פעילות אחרונה', width: 150, type: 'dateTime', valueGetter: (_v, r) => (r.last_activity_at ? new Date(r.last_activity_at) : null) },
         { field: 'status', headerName: 'סטטוס', width: 140, renderCell: p => <Chip size="small" label={p.row.status_label} color={WR_STATUS_COLOR[p.row.status]} /> },
-        { field: 'client_phone', headerName: 'לקוח', width: 130, renderCell: p => <bdi dir="ltr">{displayPhone(p.row.client_phone)}{p.row.simulated ? ' 🧪' : ''}</bdi> },
+        { field: 'client_phone', headerName: 'לקוח', width: 130, renderCell: p => <bdi dir="ltr">{displayPhone(p.row.client_phone)}{p.row.simulated ? ' (סימולציה)' : ''}</bdi> },
         { field: 'client_name', headerName: 'שם', flex: 1, minWidth: 130 },
         { field: 'tech_name', headerName: 'טכנאי', flex: 1, minWidth: 120 },
         { field: 'photos', headerName: 'תמונות', width: 80, type: 'number' },

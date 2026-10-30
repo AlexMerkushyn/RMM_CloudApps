@@ -466,7 +466,7 @@ const M2pDashboard: React.FC<Props> = ({ canWrite, onModeChange }) => {
             {/* ─── Last run log ─── */}
             <Dialog open={logOpen} onClose={closeLog} fullWidth maxWidth="md">
                 <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                    <Box sx={{ flexGrow: 1 }}>📋 לוג הרצה אחרון</Box>
+                    <Box sx={{ flexGrow: 1 }}>לוג הרצה אחרון</Box>
                     <Typography variant="body2" color="text.secondary">{status?.last_run_at ? formatDateTime(status.last_run_at) : ''}</Typography>
                     <IconButton onClick={closeLog} aria-label="סגור"><CloseIcon /></IconButton>
                 </DialogTitle>
@@ -484,7 +484,7 @@ const M2pDashboard: React.FC<Props> = ({ canWrite, onModeChange }) => {
 
             {/* ─── Company choice for Many Companies ─── */}
             <Dialog open={!!choose} onClose={() => setChoose(null)} fullWidth maxWidth="sm">
-                <DialogTitle>🏢 בחירת לקוח לפתיחת קריאה</DialogTitle>
+                <DialogTitle>בחירת לקוח לפתיחת קריאה</DialogTitle>
                 <DialogContent>
                     <Typography variant="body2"><Box component="span" color="text.secondary">שולח: </Box><span dir="ltr">{choose?.sender}</span></Typography>
                     <Typography variant="body2" sx={{ mb: 1 }}><Box component="span" color="text.secondary">נושא: </Box>{choose?.subject}</Typography>

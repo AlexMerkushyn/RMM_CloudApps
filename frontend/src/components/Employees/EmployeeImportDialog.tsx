@@ -218,7 +218,7 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                                                         {fields.map(f => <MenuItem key={f.key} value={f.key}>{f.label}</MenuItem>)}
                                                         <MenuItem value={TERMINATED}>תאריך עזיבה (סטטוס עובד)</MenuItem>
                                                         <ListSubheader>אחר</ListSubheader>
-                                                        <MenuItem value="__new__">➕ שדה חדש</MenuItem>
+                                                        <MenuItem value="__new__">שדה חדש</MenuItem>
                                                         <MenuItem value="__ignore__">לא לייבא</MenuItem>
                                                     </TextField>
                                                     {m?.target === '__new__' && (

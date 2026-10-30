@@ -185,7 +185,7 @@ export const WaDashboard: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const columns: GridColDef<WaConversation>[] = useMemo(() => [
         { field: 'last_activity_at', headerName: 'פעילות אחרונה', width: 150, type: 'dateTime', valueGetter: (_v, r) => (r.last_activity_at ? new Date(r.last_activity_at) : null) },
         { field: 'status', headerName: 'סטטוס', width: 140, renderCell: p => <Chip size="small" label={p.row.status_label} color={STATUS_COLOR[p.row.status]} /> },
-        { field: 'phone', headerName: 'טלפון', width: 130, renderCell: p => <bdi dir="ltr">{displayPhone(p.row.phone)}{p.row.simulated ? ' 🧪' : ''}</bdi> },
+        { field: 'phone', headerName: 'טלפון', width: 130, renderCell: p => <bdi dir="ltr">{displayPhone(p.row.phone)}{p.row.simulated ? ' (סימולציה)' : ''}</bdi> },
         { field: 'contact_name', headerName: 'איש קשר', flex: 1, minWidth: 140, valueGetter: (_v, r) => r.contact_name || r.profile_name || '' },
         { field: 'company', headerName: 'לקוח', flex: 1, minWidth: 140 },
         { field: 'ticket_no', headerName: 'קריאה', width: 120, renderCell: p => (p.row.ticket_no ? <b><bdi>{p.row.ticket_no}</bdi></b> : '') },

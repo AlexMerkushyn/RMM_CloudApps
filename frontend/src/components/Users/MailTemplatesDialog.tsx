@@ -140,7 +140,7 @@ export const MailTemplatesDialog: React.FC<{ open: boolean; onClose: () => void;
                             <Paper variant="outlined" sx={{ borderRadius: 2, overflow: 'hidden' }}>
                                 <Box sx={{ px: 2, py: 1.25, bgcolor: 'rgba(15,23,42,.04)', borderBottom: 1, borderColor: 'divider' }}>
                                     <Typography variant="body2"><b>נושא:</b> {fill(subject || t.default_subject)}</Typography>
-                                    {t.attachment_name && <Typography variant="caption" color="text.secondary">📎 <bdi>{t.attachment_name}</bdi></Typography>}
+                                    {t.attachment_name && <Typography variant="caption" color="text.secondary"><AttachIcon sx={{ fontSize: 14, verticalAlign: 'text-bottom', marginInlineEnd: 0.5 }} /><bdi>{t.attachment_name}</bdi></Typography>}
                                 </Box>
                                 <Box sx={{ p: 2, whiteSpace: 'pre-wrap', fontSize: 14, lineHeight: 1.7, maxHeight: '58vh', overflow: 'auto' }} dir="rtl">
                                     {fill(body || t.default_body)}
