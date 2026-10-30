@@ -520,6 +520,15 @@ def test_several_accounts_of_one_company(ctx, monkeypatch):
     assert r.status_code == 200 and r.json()["label"] == "חברת הבת"
     lst = [x for x in client.get("/api/m365/tenants", headers=h["admin"]).json() if x["company_id"] == c2][0]
     assert len(lst["tenants"]) == 2 and lst["tenants"][1]["label"] == "חברת הבת"
+    # the tile on the company's «בית» sums the accounts (counts, the nearest renewal)
+    async def sums():
+        async with AsyncSessionLocal() as db:
+            (await db.get(M365Tenant, ida)).summary = {"enabled": 7, "mfa_missing": 1, "next_renewal": "2099-03-01"}
+            (await db.get(M365Tenant, idb)).summary = {"enabled": 5, "mfa_missing": 2, "next_renewal": "2099-01-15"}
+            await db.commit()
+    client.portal.call(sums)
+    tile = client.get(f"/api/portfolio-home/{c2}", headers=h["admin"]).json()["m365"]
+    assert tile["accounts"] == 2 and tile["enabled"] == 12 and tile["mfa_missing"] == 3 and tile["next_renewal"] == "2099-01-15" and tile["name"] == "2 חשבונות"
     # disconnecting one leaves the other
     assert client.delete(f"/api/m365/tenants/{ida}", headers=h["admin"]).json()["ok"]
     left = client.get(f"/api/m365/tenants/by-company/{c2}", headers=h["admin"]).json()

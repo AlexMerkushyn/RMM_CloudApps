@@ -153,6 +153,23 @@ async def _m365(db: AsyncSession, tenant_refs: list) -> tuple[dict, dict]:
     return msubs, skus
 
 
+def _combine(ids: list, msubs: dict, skus: dict) -> tuple[list, dict]:
+    """A company may have several Microsoft 365 accounts (owner 2026-10-30): their subscriptions go into one list, and a SKU's
+    units are summed over the accounts that have it — the C-Data licences of the customer are compared with all of them."""
+    from types import SimpleNamespace
+    subs = [m for i in ids for m in msubs.get(i, [])]
+    merged: dict = {}
+    for i in ids:
+        for sku_id, k in skus.get(i, {}).items():
+            c = merged.get(sku_id)
+            if c is None:
+                merged[sku_id] = SimpleNamespace(enabled_units=k.enabled_units or 0, consumed_units=k.consumed_units or 0, sku_id=sku_id)
+            else:
+                c.enabled_units += k.enabled_units or 0
+                c.consumed_units += k.consumed_units or 0
+    return subs, merged
+
+
 async def _active_licences(db: AsyncSession, customer_ids: list) -> dict:
     out: dict = {}
     if customer_ids:
@@ -166,17 +183,19 @@ async def _active_licences(db: AsyncSession, customer_ids: list) -> dict:
 async def for_company(db: AsyncSession, company_id) -> dict:
     from app.models.m365 import M365Tenant
     link = (await db.execute(select(CdLink).where(CdLink.company_id == company_id))).scalars().first()
-    # a company may have several accounts: the first real one is compared with C-Data (docs/m365/README.md § Несколько аккаунтов)
-    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id).order_by(M365Tenant.mode == "demo", M365Tenant.id))).scalars().first()
-    out = {"linked": bool(link), "m365": bool(tenant and tenant.mode != "demo"), "skus": [], "unmatched": [], "ok": True}
+    # a company may have several accounts: all the real ones are compared with C-Data (docs/m365/README.md § Несколько аккаунтов)
+    tenant_ids = [i for (i,) in (await db.execute(select(M365Tenant.id).where(M365Tenant.company_id == company_id, M365Tenant.mode != "demo")
+                                                   .order_by(M365Tenant.id))).all()]
+    out = {"linked": bool(link), "m365": bool(tenant_ids), "skus": [], "unmatched": [], "ok": True}
     if not link:
         return out
     subs = (await _active_licences(db, [link.account_id])).get(link.account_id, [])
     if not out["m365"]:
         out["unmatched"] = [_sub(s) for s in subs]
         return out
-    msubs, skus = await _m365(db, [tenant.id])
-    out.update(build(subs, msubs.get(tenant.id, []), skus.get(tenant.id, {})))
+    msubs, skus = await _m365(db, tenant_ids)
+    all_subs, all_skus = _combine(tenant_ids, msubs, skus)
+    out.update(build(subs, all_subs, all_skus))
     out["ok"] = all(g["state"] == "ok" for g in out["skus"]) and not out["unmatched"]
     return out
 
@@ -190,15 +209,15 @@ async def unused_all(db: AsyncSession) -> dict:
     tenants: dict = {}
     for t in (await db.execute(select(M365Tenant).where(M365Tenant.company_id.in_([ln.company_id for ln in links] or [None]),
                                                           M365Tenant.mode != "demo").order_by(M365Tenant.id))).scalars():
-        tenants.setdefault(t.company_id, t)             # the first real account of a company
+        tenants.setdefault(t.company_id, []).append(t.id)       # every real account of a company
     names = {c.id: c.name for c in (await db.execute(select(Company.id, Company.name).where(Company.id.in_(list(tenants) or [None])))).all()}
     usable = [ln for ln in links if ln.company_id in tenants]
     subs = await _active_licences(db, [ln.account_id for ln in usable])
-    msubs, skus = await _m365(db, [t.id for t in tenants.values()])
+    msubs, skus = await _m365(db, [i for ids in tenants.values() for i in ids])
     rows = []
     for ln in usable:
-        t = tenants[ln.company_id]
-        for g in build(subs.get(ln.account_id, []), msubs.get(t.id, []), skus.get(t.id, {}))["skus"]:
+        all_subs, all_skus = _combine(tenants[ln.company_id], msubs, skus)
+        for g in build(subs.get(ln.account_id, []), all_subs, all_skus)["skus"]:
             if g["state"] == "unused" and g["saving"] and g["saving"]["licences"] > 0:
                 rows.append({"company_id": str(ln.company_id), "company": names.get(ln.company_id), "customer_id": ln.account_id, "sku_id": g["sku_id"],
                              "name": g["name"] or g["part_number"], "free": g["free"], "in_tenant": g["in_tenant"], "assigned": g["assigned"],

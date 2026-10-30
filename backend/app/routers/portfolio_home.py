@@ -263,11 +263,20 @@ async def get_page(company_id: UUID, db: AsyncSession = Depends(get_db), user: U
     if allowed("portfolio.m365", "m365"):
         from app.models.m365 import M365Tenant
         ts = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id).order_by(M365Tenant.id))).scalars().all()
+        # a company may have several accounts (owner 2026-10-30): the counts are summed, the nearest renewal, the worst status
+        SUM = ("people", "enabled", "mfa_missing", "admins_no_mfa", "licenses_total", "licenses_used", "licenses_free", "expiring_30")
+        rank = {"ok": 0, "pending": 1, "error": 2, "revoked": 3}
         t = ts[0] if ts else None
-        out["m365"] = {"connected": False} if not t else {
-            "connected": True, "accounts": len(ts), "status": t.status, "name": t.display_name, "domain": t.default_domain,
-            "last_sync_at": t.last_sync_at.isoformat() if t.last_sync_at else None, **{k: (t.summary or {}).get(k) for k in (
-                "people", "enabled", "mfa_missing", "admins_no_mfa", "licenses_total", "licenses_used", "licenses_free", "expiring_30", "next_renewal")}}
+        if t:
+            sums = {k: (sum((x.summary or {}).get(k) or 0 for x in ts) if any((x.summary or {}).get(k) is not None for x in ts) else None) for k in SUM}
+            renewals = [str((x.summary or {}).get("next_renewal"))[:10] for x in ts if (x.summary or {}).get("next_renewal")]
+            syncs = [x.last_sync_at for x in ts if x.last_sync_at]
+            out["m365"] = {
+                "connected": True, "accounts": len(ts), "status": max((x.status for x in ts), key=lambda v: rank.get(v, 2)),
+                "name": t.display_name if len(ts) == 1 else f"{len(ts)} חשבונות", "domain": t.default_domain if len(ts) == 1 else None,
+                "last_sync_at": min(syncs).isoformat() if syncs and len(syncs) == len(ts) else None, **sums, "next_renewal": min(renewals) if renewals else None}
+        else:
+            out["m365"] = {"connected": False}
     return out
 
 

@@ -263,6 +263,16 @@ def test_client_lists_and_guards():
         cdc.CdClient("http://plain.test", "u", "p")
 
 
+def test_reconcile_combines_the_accounts_of_a_company():
+    """Several Microsoft 365 accounts of one company (owner 2026-10-30): a SKU's units are summed over them."""
+    from types import SimpleNamespace as N
+    from app.services.cdata import reconcile as rc
+    sku = lambda e, c: N(enabled_units=e, consumed_units=c)      # noqa: E731
+    subs, merged = rc._combine([1, 2, 3], {1: ["a"], 2: ["b", "c"]}, {1: {"x": sku(10, 7)}, 2: {"x": sku(5, 1), "y": sku(3, 3)}})
+    assert subs == ["a", "b", "c"]
+    assert (merged["x"].enabled_units, merged["x"].consumed_units) == (15, 8) and (merged["y"].enabled_units, merged["y"].consumed_units) == (3, 3)
+
+
 def test_reconcile_matching_rules():
     """Graph's ids never equal OcpSubscriptionId in our tenants (2026-10-22): the product and the purchase day decide"""
     from types import SimpleNamespace as N
