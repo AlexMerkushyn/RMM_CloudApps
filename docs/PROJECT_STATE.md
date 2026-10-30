@@ -1035,6 +1035,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
     - аудит опций тенанта.
 
 ### 5.19 Синхронизация «עובדים» ↔ контакты в Priority: `services/priority_sync/`, `routers/priority_sync.py`, `tasks/priority_sync_tasks.py` (с 2026-10-08, `docs/PRIORITY_SYNC.md`)
+- **Одобрение до подключения Priority** (баг владельца 2026-10-31, миграция `y3a5c7e9g1i3`): `approval.approve_local` (компания без Priority) ставит отметку `approved`, а не очищает `m365_pending` — иначе после подключения Priority строка пропадала из «עובדים» и не предлагалась на вкладке M365 / AD. Старые такие строки: миграция помечает их `approved`, а `employee_identity.stuck_imported` + `engine.create(dry)` снова предлагают их на вкладке. Тест `test_approved_before_priority_stay_on_employees`.
 - **Аудит и переработка 2026-10-19** (`docs/EMPLOYEES_SYNC_AUDIT.md`, §9 — что сделано):
   - совпадения из любых источников (e-mail → телефон → имя, `services/employee_match.py`) — только «הצעות קישור»; «איחוד» с выбором каждого спорного значения (`services/employee_links.py`, `MergeDialog`);
   - что уходит в Priority, решает только `employee_identity.outbox` (с причинами `blocked`);

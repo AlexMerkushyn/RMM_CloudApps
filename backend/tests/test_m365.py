@@ -534,3 +534,47 @@ def test_several_accounts_of_one_company(ctx, monkeypatch):
     left = client.get(f"/api/m365/tenants/by-company/{c2}", headers=h["admin"]).json()
     assert [t["id"] for t in left["tenants"]] == [idb]
     assert client.delete(f"/api/m365/tenants/{idb}", headers=h["admin"]).json()["ok"]
+
+
+def test_approved_before_priority_stay_on_employees(ctx, monkeypatch):
+    """Owner's bug 2026-10-31: M365 people approved while the company had no Priority fell out of «עובדים» when Priority was
+    connected, and the M365 tab could not offer them again. They now keep an «approved» mark; the old ones (no mark) are offered."""
+    client, h, c1, c2 = ctx
+    assert client.post("/api/m365/connect/demo", headers=h["creator"], json={"company_id": c2}).status_code == 200
+    lst = lambda scope="core": client.get(f"/api/companies/{c2}/employees/?scope={scope}", headers=h["creator"]).json()   # noqa: E731
+    ids = [x["id"] for x in lst("all")]
+    assert len(ids) > 5 and lst() == []                                             # nothing is on «עובדים» before the approval
+    r = client.post(f"/api/priority-sync/company/{c2}/approve", headers=h["creator"], json={"employee_ids": ids})
+    assert r.status_code == 200 and len(lst()) == len(ids)
+
+    async def connect_priority():
+        async with AsyncSessionLocal() as db:
+            c = await db.get(Company, __import__("uuid").UUID(c2))
+            c.portfolio_data = {"version": 2, "sections": [{"title": "מידע כללי", "fields": [{"label": "מספר לקוח ב-Priority", "value": "c900", "type": "priority"}]}]}
+            await db.commit()
+    client.portal.call(connect_priority)
+    fake = FakePort([{"NAME": "איש קשר ותיק", "FIRM": "לקוח בדיקה", "EMAIL": "old@other.co", "INACTIVE": ""}])
+    from app.routers import priority_sync as ps_router
+    from app.services.priority_sync import port as port_mod
+
+    async def factory(_db):
+        return fake
+    monkeypatch.setattr(port_mod, "port_for", factory)
+    monkeypatch.setattr(ps_router, "port_for", factory)
+    assert len(lst()) == len(ids)                                                   # still on «עובדים», now waiting for «עדכון ב-Priority»
+    plan = client.get(f"/api/priority-sync/company/{c2}/approval?source=m365", headers=h["creator"]).json()
+    assert plan["counts"]["approved"] == len(ids) and all(r["approved"] for r in plan["rows"])
+
+    # the rows of the old bug (no mark at all, not on «עובדים» with Priority): the tab offers them, approving brings them back
+    async def strip():
+        async with AsyncSessionLocal() as db:
+            for e in (await db.execute(select(Employee).where(Employee.company_id == __import__("uuid").UUID(c2)))).scalars():
+                e.m365_pending = None
+            await db.commit()
+    client.portal.call(strip)
+    assert lst() == []
+    plan = client.get(f"/api/priority-sync/company/{c2}/approval?source=m365", headers=h["creator"]).json()
+    assert plan["counts"]["create"] == len(ids) and not any(r["approved"] for r in plan["rows"]), plan["counts"]
+    r = client.post(f"/api/priority-sync/company/{c2}/approve", headers=h["creator"], json={"employee_ids": ids})
+    assert r.status_code == 200 and r.json()["counts"]["approved"] == len(ids)
+    assert len(lst()) == len(ids) and not fake.calls                                # back on «עובדים»; nothing sent to Priority

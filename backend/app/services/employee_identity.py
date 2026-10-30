@@ -43,6 +43,14 @@ def pending_new(e: Employee) -> bool:
     return bool((e.m365_pending or {}).get("new"))
 
 
+def stuck_imported(e: Employee) -> bool:
+    """Imported (M365 / AD), active, no Priority contact and no mark at all: it was added to «עובדים» while the company had no
+    Priority (or before the approval gate) — with Priority it belongs nowhere, so the tab offers it again (`approval.mark`
+    accepts it as «legacy»). New approvals set the «approved» mark and never leave such a row (2026-10-31)."""
+    return ((e.source or "") in IMPORTED and e.m365_pending is None and not e.priority_linked
+            and e.terminated_date is None and e.delete_due_at is None and e.hidden_at is None)
+
+
 def approved(e: Employee) -> bool:
     """Approved on the M365 / AD tab (owner 2026-10-17): on «עובדים», waiting for «עדכון ב-Priority» (nothing sent yet)."""
     return bool((e.m365_pending or {}).get("approved"))
