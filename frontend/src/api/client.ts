@@ -1131,6 +1131,7 @@ export const api = {
     m365Sync: (tid: number) => client.post<{ queued: boolean; status?: string }>(`/m365/tenants/${tid}/sync`).then(r => r.data),
     m365TenantOptions: (tid: number, body: { auto_sync: boolean; import_unlicensed?: boolean | null; allowed_countries?: string[] | null }) =>
         client.put<M365Tenant>(`/m365/tenants/${tid}/options`, body).then(r => r.data),
+    m365TenantLabel: (tid: number, label: string | null) => client.put<M365Tenant>(`/m365/tenants/${tid}/label`, { label }).then(r => r.data),
     m365Disconnect: (tid: number) => client.delete(`/m365/tenants/${tid}`).then(r => r.data),
     m365Overview: () => client.get<M365Overview>('/m365/overview').then(r => r.data),
     m365Users: (tenant?: number) => client.get<M365UserRow[]>('/m365/users', { params: tenant ? { tenant } : {} }).then(r => r.data),

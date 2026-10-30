@@ -262,9 +262,10 @@ async def get_page(company_id: UUID, db: AsyncSession = Depends(get_db), user: U
         out["acronis"] = await _acronis(db, company_id)
     if allowed("portfolio.m365", "m365"):
         from app.models.m365 import M365Tenant
-        t = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
+        ts = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id).order_by(M365Tenant.id))).scalars().all()
+        t = ts[0] if ts else None
         out["m365"] = {"connected": False} if not t else {
-            "connected": True, "status": t.status, "name": t.display_name, "domain": t.default_domain,
+            "connected": True, "accounts": len(ts), "status": t.status, "name": t.display_name, "domain": t.default_domain,
             "last_sync_at": t.last_sync_at.isoformat() if t.last_sync_at else None, **{k: (t.summary or {}).get(k) for k in (
                 "people", "enabled", "mfa_missing", "admins_no_mfa", "licenses_total", "licenses_used", "licenses_free", "expiring_30", "next_renewal")}}
     return out

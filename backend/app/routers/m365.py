@@ -172,6 +172,16 @@ async def _company(db: AsyncSession, cid) -> Company:
     return c
 
 
+def _named(company: str, t: M365Tenant) -> str:
+    """A company with several accounts: the company's name and the account's own name («משרד ראשי»)."""
+    return f"{company} ({t.label})" if t.label else company
+
+
+async def _company_tenant(db: AsyncSession, company_id, tenant_id: str) -> Optional[M365Tenant]:
+    """The company's account with this tenant id (a company may have several accounts, each its own tenant)."""
+    return (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id, M365Tenant.tenant_id == tenant_id))).scalars().first()
+
+
 async def _free_tenant(db: AsyncSession, tenant_id: str, company_id) -> None:
     other = (await db.execute(select(M365Tenant).where(M365Tenant.tenant_id == tenant_id, M365Tenant.company_id != company_id))).scalars().first()
     if other:
@@ -244,11 +254,7 @@ async def connect_finish(body: FinishIn, request: Request, db: AsyncSession = De
         raise HTTPException(status_code=400, detail="Microsoft לא החזיר אישור מנהל ומזהה טננט")
     company = await _company(db, company_id)
     await _free_tenant(db, body.tenant, company.id)
-    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company.id))).scalars().first()
-    if tenant and tenant.tenant_id != body.tenant:
-        await db.delete(tenant)          # another tenant was linked: its copy goes away
-        await db.flush()
-        tenant = None
+    tenant = await _company_tenant(db, company.id, body.tenant)      # one more account of the company, or the same one again
     # the same tenant again = «עדכון הרשאות» (the app got new permissions): its data stays, only the consent is renewed
     refreshed = tenant is not None
     before = set(tenant.granted_roles or []) if tenant else set()
@@ -285,11 +291,7 @@ async def connect_own(body: OwnIn, request: Request, db: AsyncSession = Depends(
         await g.token()
     except GraphError as e:
         raise HTTPException(status_code=400, detail=f"ההתחברות נכשלה: {e}")
-    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company.id))).scalars().first()
-    if tenant and tenant.tenant_id != tid:
-        await db.delete(tenant)
-        await db.flush()
-        tenant = None
+    tenant = await _company_tenant(db, company.id, tid)
     if not tenant:
         tenant = M365Tenant(company_id=company.id, tenant_id=tid)
         db.add(tenant)
@@ -307,9 +309,10 @@ async def connect_own(body: OwnIn, request: Request, db: AsyncSession = Depends(
 async def connect_demo(body: StartIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(require_superuser)):
     """A demo tenant with generated data (Creator) — to see the module before a real customer is connected."""
     company = await _company(db, body.company_id)
-    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company.id))).scalars().first()
-    if tenant and tenant.mode != "demo":
+    own = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company.id).order_by(M365Tenant.id))).scalars().all()
+    if any(t.mode != "demo" for t in own):
         raise HTTPException(status_code=409, detail="החברה כבר מחוברת לטננט אמיתי")
+    tenant = own[0] if own else None
     if not tenant:
         tenant = M365Tenant(company_id=company.id, tenant_id=f"demo-{str(company.id)[:8]}.example", mode="demo",
                             connected_by=user.username)
@@ -342,7 +345,7 @@ async def _tenant_out(db: AsyncSession, t: M365Tenant, company_name: Optional[st
     from app.services.m365.store import admin_url
     link = None if t.mode == "demo" else admin_url(t.tenant_id, options(await get_or_create(db)).get("admin_link"))
     return {"id": t.id, "admin_url": link, "company_id": str(t.company_id), "company": company_name, "tenant_id": t.tenant_id, "mode": t.mode,
-            "display_name": t.display_name, "default_domain": t.default_domain, "domains": t.domains or [], "status": t.status,
+            "label": t.label, "display_name": t.display_name, "default_domain": t.default_domain, "domains": t.domains or [], "status": t.status,
             "last_error": t.last_error, "auto_sync": t.auto_sync, "options": t.options or {}, "summary": t.summary or {},
             "security": t.security or {}, "capabilities": t.capabilities or {}, "granted_roles": t.granted_roles or [],
             "missing_permissions": missing, "connected_at": _iso(t.connected_at), "connected_by": t.connected_by,
@@ -360,23 +363,27 @@ async def _tenant(db: AsyncSession, tid: int) -> M365Tenant:
 async def tenants(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
     """Every active company with its Microsoft 365 connection (or none)."""
     companies = (await db.execute(select(Company).where(Company.is_active.isnot(False)).order_by(Company.name))).scalars().all()
-    linked = {t.company_id: t for t in (await db.execute(select(M365Tenant))).scalars().all()}
+    linked: dict = {}
+    for t in (await db.execute(select(M365Tenant).order_by(M365Tenant.id))).scalars().all():
+        linked.setdefault(t.company_id, []).append(t)
     from app.services import portfolio_home as ph
     out = []
     for c in companies:
-        t = linked.get(c.id)
+        ts = [await _tenant_out(db, t, c.name) for t in linked.get(c.id, [])]
+        # `tenant` = the first account (what the list's columns show), `tenants` = all of them
         out.append({"company_id": str(c.id), "company": c.name, "custname": ph.custname_of(c.portfolio_data) or None,
-                    "tenant": await _tenant_out(db, t, c.name) if t else None})
+                    "tenant": ts[0] if ts else None, "tenants": ts})
     return out
 
 
 @router.get("/tenants/by-company/{company_id}")
 async def tenant_by_company(company_id: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
     company = await _company(db, company_id)
-    t = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
+    ts = [await _tenant_out(db, t, company.name) for t in (await db.execute(
+        select(M365Tenant).where(M365Tenant.company_id == company_id).order_by(M365Tenant.id))).scalars().all()]
     from app.services import portfolio_home as ph
     return {"company_id": str(company.id), "company": company.name, "custname": ph.custname_of(company.portfolio_data) or None,
-            "tenant": await _tenant_out(db, t, company.name) if t else None}
+            "tenant": ts[0] if ts else None, "tenants": ts}
 
 
 @router.get("/tenants/{tid}/runs")
@@ -425,6 +432,20 @@ async def tenant_options(tid: int, body: TenantOptionsIn, request: Request, db: 
     t.options = opts
     await db.commit()
     await _audit(request, user, "M365_TENANT_OPTIONS", {"tenant": t.tenant_id, "auto_sync": t.auto_sync, "options": opts}, str(t.company_id))
+    return await _tenant_out(db, t)
+
+
+class LabelIn(BaseModel):
+    label: Optional[str] = Field(default=None, max_length=120)
+
+
+@router.put("/tenants/{tid}/label")
+async def tenant_label(tid: int, body: LabelIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(manage_any)):
+    """The portal's own name of an account («משרד ראשי», «חברת הבת») — only in the portal, Microsoft 365 is not touched."""
+    t = await _tenant(db, tid)
+    t.label = (body.label or "").strip() or None
+    await db.commit()
+    await _audit(request, user, "M365_TENANT_RENAME", {"tenant": t.tenant_id, "label": t.label}, str(t.company_id))
     return await _tenant_out(db, t)
 
 
@@ -601,9 +622,9 @@ async def insights(tenant: Optional[int] = None, db: AsyncSession = Depends(get_
     if tenant:
         t = await _tenant(db, tenant)
         c = await db.get(Company, t.company_id)
-        return await _insight(db, t, c.name if c else "—", True)
+        return await _insight(db, t, _named(c.name if c else "—", t), True)
     names = {c.id: c.name for c in (await db.execute(select(Company))).scalars()}
-    return [await _insight(db, t, names.get(t.company_id, "—"), False) for t in (await db.execute(select(M365Tenant))).scalars().all()]
+    return [await _insight(db, t, _named(names.get(t.company_id, "—"), t), False) for t in (await db.execute(select(M365Tenant))).scalars().all()]
 
 
 def _event_out(e, company: str) -> dict:
@@ -628,7 +649,7 @@ async def events(tenant: Optional[int] = None, days: int = Query(30, ge=1, le=18
     if severity:
         stmt = stmt.where(M365Event.severity.in_(severity.split(",")))
     rows = (await db.execute(stmt.order_by(desc(M365Event.occurred_at).nulls_last(), desc(M365Event.id)).limit(limit))).scalars().all()
-    names = {t.id: n for t, n in (await db.execute(select(M365Tenant, Company.name).join(Company, Company.id == M365Tenant.company_id))).all()}
+    names = {t.id: _named(n, t) for t, n in (await db.execute(select(M365Tenant, Company.name).join(Company, Company.id == M365Tenant.company_id))).all()}
     return [_event_out(e, names.get(e.tenant_ref, "—")) for e in rows]
 
 
@@ -639,7 +660,7 @@ async def devices(tenant: Optional[int] = None, db: AsyncSession = Depends(get_d
     stmt = select(M365Device)
     if tenant:
         stmt = stmt.where(M365Device.tenant_ref == tenant)
-    names = {t.id: n for t, n in (await db.execute(select(M365Tenant, Company.name).join(Company, Company.id == M365Tenant.company_id))).all()}
+    names = {t.id: _named(n, t) for t, n in (await db.execute(select(M365Tenant, Company.name).join(Company, Company.id == M365Tenant.company_id))).all()}
     return [{"id": d.id, "tenant_ref": d.tenant_ref, "company": names.get(d.tenant_ref, "—"), "name": d.name, "os": d.os, "os_version": d.os_version,
              "compliance": d.compliance, "owner": d.owner_upn, "owner_type": d.owner_type, "model": d.model, "manufacturer": d.manufacturer,
              "serial": d.serial, "encrypted": d.encrypted, "jailbroken": d.jailbroken, "last_sync": _iso(d.last_sync), "enrolled": _iso(d.enrolled)}
@@ -673,7 +694,7 @@ async def alerts_page(db: AsyncSession = Depends(get_db), _u: User = Depends(set
     opts = options(row)
     rules = (await db.execute(select(M365AlertRule).order_by(M365AlertRule.id))).scalars().all()
     sends = (await db.execute(select(M365AlertSend).order_by(desc(M365AlertSend.id)).limit(200))).scalars().all()
-    tlist = (await db.execute(select(M365Tenant.id, Company.name, M365Tenant.mode).join(Company, Company.id == M365Tenant.company_id).order_by(Company.name))).all()
+    tlist = [(t.id, _named(n, t), t.mode) for t, n in (await db.execute(select(M365Tenant, Company.name).join(Company, Company.id == M365Tenant.company_id).order_by(Company.name, M365Tenant.id))).all()]
     from app.services.system_mail import system_config, is_server
     return {"catalog": al.catalog(), "rules": [_rule_out(r) for r in rules],
             "settings": {k: opts.get(k) for k in ("alert_recipients", "allowed_countries", "signin_days", "failed_per_user", "spray_users", "travel_hours")},

@@ -66,8 +66,10 @@ def _date(v: Any) -> str:
 
 async def facts_m365(db: AsyncSession, company_id) -> list[tuple]:
     from app.models.m365 import M365Sku, M365Tenant, M365User
-    t = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
-    if t is None or t.mode == "demo" or not (t.domains or t.display_name):
+    # a company may have several accounts: the page is filled from the first real one that has something to say
+    ts = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id, M365Tenant.mode != "demo").order_by(M365Tenant.id))).scalars().all()
+    t = next((x for x in ts if x.domains or x.display_name), None)
+    if t is None:
         return []
     org = t.organization or {}
     summary = t.summary or {}
@@ -322,8 +324,8 @@ async def sources(db: AsyncSession, company_id) -> list[str]:
     from app.models.ad_sync import AdSyncSource
     from app.models.m365 import M365Tenant
     out = []
-    t = (await db.execute(select(M365Tenant.mode, M365Tenant.domains, M365Tenant.display_name).where(M365Tenant.company_id == company_id))).first()
-    if t and t.mode != "demo" and (t.domains or t.display_name):
+    rows = (await db.execute(select(M365Tenant.domains, M365Tenant.display_name).where(M365Tenant.company_id == company_id, M365Tenant.mode != "demo"))).all()
+    if any(r.domains or r.display_name for r in rows):
         out.append("m365")
     if (await db.execute(select(AdSyncSource.company_id).where(AdSyncSource.company_id == company_id, AdSyncSource.last_push_at.isnot(None)))).first():
         out.append("ad")

@@ -180,7 +180,8 @@ export const M365CompaniesTab: React.FC = () => {
                                 <TableCell><Typography variant="body2" fontWeight={600}>{r.company}</Typography></TableCell>
                                 <TableCell>{r.custname || <Tooltip title="ממלאים בדף הבית של החברה ← מידע כללי"><Typography variant="caption" color="text.secondary">לא הוגדר</Typography></Tooltip>}</TableCell>
                                 <TableCell>{r.tenant ? <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}><TenantChip status={r.tenant.status} error={r.tenant.last_error} />
-                                    <Typography variant="caption" color="text.secondary" dir="ltr">{r.tenant.default_domain}</Typography></Box> : <Chip size="small" label="לא מחובר" variant="outlined" />}</TableCell>
+                                    <Typography variant="caption" color="text.secondary" dir="ltr">{r.tenant.default_domain}</Typography>
+                                    {r.tenants.length > 1 && <Tooltip title={r.tenants.map(t => t.label || t.display_name || t.default_domain).join(' · ')}><Chip size="small" variant="outlined" label={`${r.tenants.length} חשבונות`} data-testid="m365-accounts-chip" /></Tooltip>}</Box> : <Chip size="small" label="לא מחובר" variant="outlined" />}</TableCell>
                                 <TableCell>{r.tenant?.summary.enabled ?? '—'}</TableCell>
                                 <TableCell>{r.tenant?.summary.mfa_known ? (r.tenant.summary.mfa_missing ? <Chip size="small" color="error" label={r.tenant.summary.mfa_missing} /> : 0) : '—'}</TableCell>
                                 <TableCell>{r.tenant?.last_sync_at ? ago(r.tenant.last_sync_at) : '—'}</TableCell>

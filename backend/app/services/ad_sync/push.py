@@ -130,13 +130,13 @@ async def apply_employees(db: AsyncSession, company: Company, opts: dict) -> dic
     from app.models.m365 import M365Tenant, M365User
     from app.services import employee_sources as srcs
     primary = opts["primary"]
-    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company.id))).scalars().first()
+    tenant_ids = [i for (i,) in (await db.execute(select(M365Tenant.id).where(M365Tenant.company_id == company.id))).all()]     # all the company's accounts
     if primary == "auto":
-        primary = "m365" if tenant is not None else "ad"
+        primary = "m365" if tenant_ids else "ad"
     guid_to_m365 = {}
-    if tenant:
+    if tenant_ids:
         guid_to_m365 = {(g or "").lower(): oid for oid, g in (await db.execute(select(M365User.object_id, M365User.on_prem_guid).where(
-            M365User.tenant_ref == tenant.id, M365User.on_prem_guid.isnot(None)))).all()}
+            M365User.tenant_ref.in_(tenant_ids), M365User.on_prem_guid.isnot(None)))).all()}
     users = (await db.execute(select(AdUser).where(AdUser.company_id == company.id))).scalars().all()
     people, skipped = [], 0
     for u in users:

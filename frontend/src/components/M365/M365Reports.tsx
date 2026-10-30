@@ -37,7 +37,7 @@ export const M365Reports: React.FC<{ tenant?: number }> = ({ tenant: fixed }) =>
     const [sort, setSort] = useState<{ key: string; dir: 'asc' | 'desc' } | null>(null);
     useEffect(() => {
         api.m365Reports().then(setCat).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }));
-        if (!fixed) api.m365Tenants().then(r => setCompanies(r.filter(c => c.tenant))).catch(() => undefined);
+        if (!fixed) api.m365Tenants().then(r => setCompanies(r.filter(c => c.tenants.length))).catch(() => undefined);
     }, [fixed, enqueueSnackbar]);
     const run = (k: string, t: number | '') => {
         setKey(k); setBusy(true); setRep(null); setSort(null); setQ('');
@@ -94,7 +94,7 @@ export const M365Reports: React.FC<{ tenant?: number }> = ({ tenant: fixed }) =>
                 {!fixed && (
                     <TextField select size="small" label="חברה" value={tenant} onChange={e => { const t = e.target.value === '' ? '' : Number(e.target.value); setTenant(t); if (key) run(key, t); }} sx={{ minWidth: 220 }}>
                         <MenuItem value="">כל הלקוחות</MenuItem>
-                        {companies.map(c => <MenuItem key={c.tenant!.id} value={c.tenant!.id}>{c.company}</MenuItem>)}
+                        {companies.flatMap(c => c.tenants.map(t => <MenuItem key={t.id} value={t.id}>{t.label ? `${c.company} (${t.label})` : c.company}</MenuItem>))}
                     </TextField>
                 )}
                 <Button variant="outlined" startIcon={<XlsIcon />} onClick={() => exp('xlsx')} disabled={!rep}>Excel</Button>

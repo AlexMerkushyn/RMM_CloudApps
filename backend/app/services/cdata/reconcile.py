@@ -166,7 +166,8 @@ async def _active_licences(db: AsyncSession, customer_ids: list) -> dict:
 async def for_company(db: AsyncSession, company_id) -> dict:
     from app.models.m365 import M365Tenant
     link = (await db.execute(select(CdLink).where(CdLink.company_id == company_id))).scalars().first()
-    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
+    # a company may have several accounts: the first real one is compared with C-Data (docs/m365/README.md § Несколько аккаунтов)
+    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id).order_by(M365Tenant.mode == "demo", M365Tenant.id))).scalars().first()
     out = {"linked": bool(link), "m365": bool(tenant and tenant.mode != "demo"), "skus": [], "unmatched": [], "ok": True}
     if not link:
         return out
@@ -186,8 +187,10 @@ async def unused_all(db: AsyncSession) -> dict:
     from app.models.company import Company
     from app.models.m365 import M365Tenant
     links = (await db.execute(select(CdLink))).scalars().all()
-    tenants = {t.company_id: t for t in (await db.execute(select(M365Tenant).where(M365Tenant.company_id.in_([ln.company_id for ln in links] or [None]),
-                                                                                    M365Tenant.mode != "demo"))).scalars()}
+    tenants: dict = {}
+    for t in (await db.execute(select(M365Tenant).where(M365Tenant.company_id.in_([ln.company_id for ln in links] or [None]),
+                                                          M365Tenant.mode != "demo").order_by(M365Tenant.id))).scalars():
+        tenants.setdefault(t.company_id, t)             # the first real account of a company
     names = {c.id: c.name for c in (await db.execute(select(Company.id, Company.name).where(Company.id.in_(list(tenants) or [None])))).all()}
     usable = [ln for ln in links if ln.company_id in tenants]
     subs = await _active_licences(db, [ln.account_id for ln in usable])

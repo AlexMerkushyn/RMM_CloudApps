@@ -3,7 +3,7 @@ Microsoft 365 of the customers (docs/m365/README.md). READ-ONLY in Microsoft 365
 
 m365_settings        one row (id=1): the portal's multi-tenant Entra app (client id, secret encrypted, secret expiry),
                      sync options and the field rules of the Priority push
-m365_tenants         a customer's tenant linked to a portal company (admin consent of the multi-tenant app, or the
+m365_tenants         a customer's tenant linked to a portal company (a company may have several, each with its own tab) (admin consent of the multi-tenant app, or the
                      customer's own app registration); its last sync summary
 m365_users / m365_skus / m365_subscriptions   the local copy of each tenant (refreshed by Celery)
 m365_sync_runs       history of syncs
@@ -33,9 +33,11 @@ class M365Settings(Base):
 
 class M365Tenant(Base):
     __tablename__ = "m365_tenants"
+    __table_args__ = (UniqueConstraint("company_id", "tenant_id", name="uq_m365_company_tenant"),)   # several accounts per company (2026-10-30)
 
     id = Column(Integer, primary_key=True)
-    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, unique=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    label = Column(String(120), nullable=True)              # the portal's own name of the account (a card of the company page)
     tenant_id = Column(String(64), nullable=False, index=True)
     mode = Column(String(10), nullable=False, default="multi")   # multi (admin consent) | own (customer's app) | demo
     own_client_id = Column(String(64), nullable=True)

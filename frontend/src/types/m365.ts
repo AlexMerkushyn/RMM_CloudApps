@@ -13,13 +13,14 @@ export interface M365Security {
     ca_policies?: { name: string; state: string; mfa: boolean; all_users: boolean }[];
 }
 export interface M365Tenant {
-    id: number; admin_url: string | null; company_id: string; company: string; tenant_id: string; mode: 'multi' | 'own' | 'demo'; display_name: string | null;
+    id: number; admin_url: string | null; company_id: string; company: string; tenant_id: string; mode: 'multi' | 'own' | 'demo'; label: string | null; display_name: string | null;
     default_domain: string | null; domains: string[]; status: 'pending' | 'ok' | 'error' | 'revoked'; last_error: string | null;
     auto_sync: boolean; options: { import_unlicensed?: boolean; allowed_countries?: string[] }; summary: M365Summary; security: M365Security;
     capabilities: Record<string, boolean>; granted_roles: string[]; missing_permissions: string[];
     connected_at: string | null; connected_by: string | null; last_sync_at: string | null; last_sync_status: string | null;
 }
-export interface M365CompanyRow { company_id: string; company: string; custname: string | null; tenant: M365Tenant | null }
+/** `tenant` = the company's first account (what the lists' columns show), `tenants` = all of them (a company may have several) */
+export interface M365CompanyRow { company_id: string; company: string; custname: string | null; tenant: M365Tenant | null; tenants: M365Tenant[] }
 export interface M365License { sku_id: string; name: string; free: boolean; next_date: string | null }
 export interface M365Mfa { registered?: boolean | null; capable?: boolean; methods?: string[]; default?: string | null; per_user?: string | null; enforced?: boolean; status?: string; source?: string }
 export interface M365UserRow {

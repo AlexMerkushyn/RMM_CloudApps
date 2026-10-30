@@ -484,3 +484,44 @@ def test_redirect_base_is_only_the_address_and_never_doubled():
     row = M365Settings(options={"redirect_base": "https://portal.x:4444/m365/consent"})        # saved before the check
     assert asyncio.run(store.redirect_uri(_Db(), row, None)) == "https://portal.x:4444/m365/consent"
     assert asyncio.run(store.redirect_uris(_Db(), row, None))[0] == "https://portal.x:4444/m365/consent"
+
+
+def test_several_accounts_of_one_company(ctx, monkeypatch):
+    """A company may have several Microsoft 365 accounts (owner 2026-10-30): each its own row, name and data; the same
+    tenant twice is one row; a tenant of another company is refused; the list shows all of them."""
+    client, h, c1, c2 = ctx
+    from app.routers import m365 as router
+    body = {"enabled": True, "client_id": "11111111-2222-3333-4444-555555555555", "client_secret": "s3cret",
+            "options": {"redirect_base": "https://portal.example.com:4444"}}
+    assert client.put("/api/m365/settings", headers=h["admin"], json=body).status_code == 200
+
+    async def fake_probe(db, tenant, attempts=1):
+        tenant.status, tenant.display_name, tenant.granted_roles = "ok", "Tenant " + tenant.tenant_id[:2], ["User.Read.All"]
+    monkeypatch.setattr(router, "_probe", fake_probe)
+    monkeypatch.setattr(router, "_queue_sync", lambda tid: False)
+
+    def connect(company, tenant):
+        st = client.post("/api/m365/connect/start", headers=h["admin"], json={"company_id": company}).json()["url"].split("state=")[1]
+        return client.post("/api/m365/connect/finish", headers=h["admin"], json={"state": st, "tenant": tenant, "admin_consent": "True"})
+
+    ta, tb = "aaaaaaaa-0000-0000-0000-000000000001", "bbbbbbbb-0000-0000-0000-000000000002"
+    a, b = connect(c2, ta), connect(c2, tb)
+    assert a.status_code == 200 and b.status_code == 200, (a.text, b.text)
+    assert a.json()["tenant"]["id"] != b.json()["tenant"]["id"] and b.json()["refreshed"] is False      # a second account, not a replacement
+    again = connect(c2, ta)                                                                             # the same tenant = «עדכון הרשאות»
+    assert again.json()["refreshed"] is True and again.json()["tenant"]["id"] == a.json()["tenant"]["id"]
+    assert connect(c1, ta).status_code == 409                                                            # a tenant belongs to one company
+    row = client.get(f"/api/m365/tenants/by-company/{c2}", headers=h["admin"]).json()
+    assert [t["tenant_id"] for t in row["tenants"]] == [ta, tb] and row["tenant"]["tenant_id"] == ta
+    ida, idb = a.json()["tenant"]["id"], b.json()["tenant"]["id"]
+    # the account's own name: only in the portal, shown after the company's name in the lists
+    assert client.put(f"/api/m365/tenants/{idb}/label", headers=h["viewer"], json={"label": "x"}).status_code == 403
+    r = client.put(f"/api/m365/tenants/{idb}/label", headers=h["admin"], json={"label": "  חברת הבת "})
+    assert r.status_code == 200 and r.json()["label"] == "חברת הבת"
+    lst = [x for x in client.get("/api/m365/tenants", headers=h["admin"]).json() if x["company_id"] == c2][0]
+    assert len(lst["tenants"]) == 2 and lst["tenants"][1]["label"] == "חברת הבת"
+    # disconnecting one leaves the other
+    assert client.delete(f"/api/m365/tenants/{ida}", headers=h["admin"]).json()["ok"]
+    left = client.get(f"/api/m365/tenants/by-company/{c2}", headers=h["admin"]).json()
+    assert [t["id"] for t in left["tenants"]] == [idb]
+    assert client.delete(f"/api/m365/tenants/{idb}", headers=h["admin"]).json()["ok"]

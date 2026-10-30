@@ -6,15 +6,15 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-    Alert, Box, Button, Chip, CircularProgress, FormControlLabel, Paper, Switch, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs,
+    Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, Paper, Switch, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs,
     TextField, Tooltip, Typography,
 } from '@mui/material';
-import { CloudSync as SyncIcon, LinkOff as DisconnectIcon, Microsoft as MsIcon, OpenInNew as OpenInNewIcon, VerifiedUser as PermIcon } from '@mui/icons-material';
+import { Add as AddIcon, CloudSync as SyncIcon, Edit as EditIcon, LinkOff as DisconnectIcon, Microsoft as MsIcon, OpenInNew as OpenInNewIcon, VerifiedUser as PermIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { checkPermission } from '../PermissionGuard';
-import type { M365CompanyRow, M365SyncRun } from '../../types/m365';
+import type { M365CompanyRow, M365SyncRun, M365Tenant } from '../../types/m365';
 import { apiErrorText } from '../../utils/passwords';
 import { ConnectDialog, TenantChip } from './m365Common';
 import { M365Licenses } from './M365Licenses';
@@ -30,43 +30,64 @@ import { MODE, PART, ago, dt } from './m365Util';
 const TABS = ['overview', 'users', 'licenses', 'security', 'devices', 'priority', 'reports', 'sync'] as const;
 type TabKey = typeof TABS[number];
 
-export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }> = ({ companyId, embedded }) => {
+/** the account's name in the portal: its own name («משרד ראשי»), else what Microsoft calls the tenant, else the company's name */
+const accountName = (t: M365Tenant, company: string) => t.label || t.display_name || company;
+
+const RenameAccount: React.FC<{ tenant: M365Tenant; company: string; onClose: () => void; onSaved: () => void }> = ({ tenant, company, onClose, onSaved }) => {
     const { enqueueSnackbar } = useSnackbar();
+    const [label, setLabel] = useState(tenant.label || '');
+    const [busy, setBusy] = useState(false);
+    const save = async () => {
+        setBusy(true);
+        try { await api.m365TenantLabel(tenant.id, label.trim() || null); onSaved(); onClose(); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+        setBusy(false);
+    };
+    return (
+        <Dialog open onClose={onClose} maxWidth="xs" fullWidth data-testid="m365-rename-dialog">
+            <DialogTitle>שם החשבון בפורטל</DialogTitle>
+            <DialogContent>
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                    השם נשמר רק בפורטל (למשל «משרד ראשי» או «חברת הבת»). ב-Microsoft 365 לא משתנה דבר. ריק = השם ש-Microsoft נותנת לטננט
+                    {tenant.display_name ? ` («${tenant.display_name}»)` : ''}.
+                </Typography>
+                <TextField autoFocus fullWidth size="small" label="שם" value={label} onChange={e => setLabel(e.target.value)} inputProps={{ maxLength: 120, 'data-testid': 'm365-rename-input' }}
+                    onKeyDown={e => { if (e.key === 'Enter') save(); }} helperText={company} />
+            </DialogContent>
+            <DialogActions><Button onClick={onClose}>ביטול</Button><Button variant="contained" onClick={save} disabled={busy} data-testid="m365-rename-save">שמירה</Button></DialogActions>
+        </Dialog>
+    );
+};
+
+/** Microsoft 365 of a company: a card per account (like the firewalls' cards) and, under them, the chosen account with its own tabs. */
+export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }> = ({ companyId, embedded }) => {
     const { user } = useAuth();
-    const canSettings = checkPermission(user, 'm365.settings', 'write');
-    // connect / sync / disconnect this company's tenant: the module's settings or «תיק לקוח» → Microsoft 365 (write)
-    const canManage = canSettings || checkPermission(user, 'portfolio.m365', 'write');
-    const canPush = checkPermission(user, 'portfolio.employee_approve', 'write');     // «אישור לעובדים» (owner 2026-10-17)
+    const canManage = checkPermission(user, 'm365.settings', 'write') || checkPermission(user, 'portfolio.m365', 'write');
     const [params, setParams] = useSearchParams();
     const [row, setRow] = useState<M365CompanyRow | null>(null);
     const [error, setError] = useState('');
     const [connect, setConnect] = useState(false);
-    const [busy, setBusy] = useState(false);
-    const [runs, setRuns] = useState<M365SyncRun[]>([]);
-    const tab = (TABS.includes(params.get('tab') as TabKey) ? params.get('tab') : 'overview') as TabKey;
-    const load = useCallback(() => api.m365ByCompany(companyId).then(r => {
-        setRow(r);
-        if (r.tenant) api.m365Runs(r.tenant.id).then(setRuns).catch(() => undefined);
-    }).catch(e => setError(apiErrorText(e, 'שגיאה'))), [companyId]);
+    const [renaming, setRenaming] = useState<M365Tenant | null>(null);
+    const load = useCallback(() => api.m365ByCompany(companyId).then(setRow).catch(e => setError(apiErrorText(e, 'שגיאה'))), [companyId]);
     useEffect(() => { load(); }, [load]);
-    // a queued sync: refresh until it lands
+    // a queued first sync: refresh until it lands
+    const waiting = !!row?.tenants.some(t => !t.last_sync_at);
     useEffect(() => {
-        if (!row?.tenant || row.tenant.last_sync_at) return;
+        if (!waiting) return;
         const t = setInterval(load, 8000);
         return () => clearInterval(t);
-    }, [row, load]);
+    }, [waiting, load]);
 
     if (error) return <Alert severity="error">{error}</Alert>;
     if (!row) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
-    const t = row.tenant;
-    if (!t) {
+    if (!row.tenants.length) {
         return (
             <Paper variant="outlined" sx={{ p: 3, borderRadius: 3, textAlign: 'center' }} data-testid="m365-not-connected">
                 <MsIcon sx={{ fontSize: 48, color: 'text.disabled' }} />
                 <Typography variant="h6" fontWeight={700} sx={{ mt: 1 }}>{row.company} עוד לא מחוברת ל-Microsoft 365</Typography>
                 <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 640, mx: 'auto', my: 1 }}>
                     אחרי החיבור הפורטל קורא (בלבד) את המשתמשים, הרישיונות ומועדי החידוש, מצב ה-2FA, מנהלים, פעילות ונפחים — מעדכן את «עובדים» של החברה,
-                    ומאפשר לשלוח אנשי קשר ל-Priority באישור.
+                    ומאפשר לשלוח אנשי קשר ל-Priority באישור. לחברה אפשר לחבר כמה חשבונות Microsoft 365 — לכל אחד כרטיס ולשוניות משלו.
                 </Typography>
                 {canManage ? <Button variant="contained" startIcon={<MsIcon />} onClick={() => setConnect(true)} data-testid="m365-connect">חיבור Microsoft 365</Button>
                     : <Typography variant="caption" color="text.secondary">החיבור נעשה על ידי בעל הרשאת עריכה «תיק לקוח ← Microsoft 365 של החברה».</Typography>}
@@ -74,6 +95,62 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
             </Paper>
         );
     }
+    const wanted = Number(params.get('account'));
+    const t = row.tenants.find(x => x.id === wanted) || row.tenants[0];
+    const pick = (id: number) => setParams(p => { const n = new URLSearchParams(p); n.set('account', String(id)); return n; }, { replace: true });
+    return (
+        <Box data-testid="m365-company">
+            <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'stretch', mb: 2 }} data-testid="m365-accounts">
+                {row.tenants.map(a => {
+                    const sel = a.id === t.id;
+                    return (
+                        <Paper key={a.id} variant="outlined" onClick={() => pick(a.id)} data-testid="m365-account-card" data-selected={sel}
+                            sx={{ p: 1.5, borderRadius: 3, cursor: 'pointer', minWidth: 240, borderColor: sel ? 'primary.main' : undefined, borderWidth: sel ? 2 : 1 }}>
+                            <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+                                <MsIcon color={sel ? 'primary' : 'disabled'} />
+                                <Box sx={{ flex: 1, minWidth: 0 }}>
+                                    <Typography fontWeight={700} noWrap data-testid="m365-account-name">{accountName(a, row.company)}</Typography>
+                                    <Typography variant="caption" color="text.secondary" dir="ltr" display="block" noWrap>{a.default_domain || a.tenant_id}</Typography>
+                                </Box>
+                                {canManage && <Tooltip title="שינוי שם החשבון (רק בפורטל)">
+                                    <IconButton size="small" aria-label="שינוי שם החשבון" data-testid="m365-account-rename" onClick={e => { e.stopPropagation(); setRenaming(a); }}><EditIcon fontSize="small" /></IconButton>
+                                </Tooltip>}
+                            </Box>
+                            <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', mt: 0.5, flexWrap: 'wrap' }}>
+                                <TenantChip status={a.status} error={a.last_error} />
+                                <Chip size="small" variant="outlined" label={MODE[a.mode]} />
+                                <Typography variant="caption" color="text.secondary">{a.summary?.enabled != null ? `${a.summary.enabled} משתמשים` : ''}</Typography>
+                            </Box>
+                        </Paper>
+                    );
+                })}
+                {canManage && (
+                    <Tooltip title="חשבון Microsoft 365 נוסף של החברה — עם כרטיס ולשוניות משלו, בלי לנתק את הקיימים">
+                        <Button variant="outlined" startIcon={<AddIcon />} onClick={() => setConnect(true)} data-testid="m365-add-account" sx={{ minWidth: 200 }}>הוספת חשבון Microsoft 365</Button>
+                    </Tooltip>
+                )}
+            </Box>
+            <M365TenantView key={t.id} row={row} t={t} companyId={companyId} embedded={embedded} reload={load} />
+            {renaming && <RenameAccount tenant={renaming} company={row.company} onClose={() => setRenaming(null)} onSaved={load} />}
+            <ConnectDialog open={connect} companyId={companyId} companyName={row.company} onClose={() => setConnect(false)} onDone={load} />
+        </Box>
+    );
+};
+
+/** One account: its header, KPIs and tabs (users, licenses, security, devices, Priority, reports, sync & details). */
+const M365TenantView: React.FC<{ row: M365CompanyRow; t: M365Tenant; companyId: string; embedded?: boolean; reload: () => Promise<unknown> }> = ({ row, t, companyId, embedded, reload: load }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const { user } = useAuth();
+    const canSettings = checkPermission(user, 'm365.settings', 'write');
+    // connect / sync / disconnect this company's tenant: the module's settings or «תיק לקוח» → Microsoft 365 (write)
+    const canManage = canSettings || checkPermission(user, 'portfolio.m365', 'write');
+    const canPush = checkPermission(user, 'portfolio.employee_approve', 'write');     // «אישור לעובדים» (owner 2026-10-17)
+    const [params, setParams] = useSearchParams();
+    const [connect, setConnect] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const [runs, setRuns] = useState<M365SyncRun[]>([]);
+    const tab = (TABS.includes(params.get('tab') as TabKey) ? params.get('tab') : 'overview') as TabKey;
+    useEffect(() => { api.m365Runs(t.id).then(setRuns).catch(() => undefined); }, [t.id, t.last_sync_at]);
     const s = t.summary || {};
     const lastRun = runs[0];
     const sync = async () => {
@@ -86,7 +163,7 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
         setBusy(false);
     };
     const disconnect = async () => {
-        if (!window.confirm(`לנתק את ${row.company} מ-Microsoft 365? הנתונים שנקראו יימחקו מהפורטל (העובדים נשארים). ב-Microsoft לא משתנה דבר — להסרה מלאה הלקוח מוחק את האפליקציה ב-Enterprise applications.`)) return;
+        if (!window.confirm(`לנתק את ${accountName(t, row.company)} מ-Microsoft 365? הנתונים שנקראו יימחקו מהפורטל (העובדים נשארים). ב-Microsoft לא משתנה דבר — להסרה מלאה הלקוח מוחק את האפליקציה ב-Enterprise applications.`)) return;
         try { await api.m365Disconnect(t.id); enqueueSnackbar('נותק', { variant: 'success' }); load(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); }
     };
     // «עדכון הרשאות»: the admin-consent round trip again for the same tenant — it grants whatever the portal app has now
@@ -104,7 +181,7 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
     const setTab = (v: TabKey) => setParams(p => { const n = new URLSearchParams(p); n.set('tab', v); return n; }, { replace: true });
 
     return (
-        <Box data-testid="m365-company">
+        <Box data-testid="m365-account">
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mb: 2 }}>
                 <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, flexWrap: 'wrap' }}>
                     {t.last_sync_at && s.health ? <HealthRing health={s.health} size={64} /> : <MsIcon color="primary" sx={{ fontSize: 36 }} />}
@@ -114,10 +191,10 @@ export const M365CompanyView: React.FC<{ companyId: string; embedded?: boolean }
                                 <Tooltip title="פתיחת מרכז הניהול של Microsoft 365 של הלקוח (בחלון חדש)">
                                     <Typography component="a" href={t.admin_url} target="_blank" rel="noreferrer" variant={embedded ? 'h6' : 'h5'} fontWeight={700} data-testid="m365-admin-link-name"
                                         sx={{ color: 'inherit', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 0.5, '&:hover': { color: 'primary.main', textDecoration: 'underline' } }}>
-                                        {t.display_name || row.company}<OpenInNewIcon sx={{ fontSize: 18, opacity: 0.6 }} />
+                                        {accountName(t, row.company)}<OpenInNewIcon sx={{ fontSize: 18, opacity: 0.6 }} />
                                     </Typography>
                                 </Tooltip>
-                            ) : <Typography variant={embedded ? 'h6' : 'h5'} fontWeight={700}>{t.display_name || row.company}</Typography>}
+                            ) : <Typography variant={embedded ? 'h6' : 'h5'} fontWeight={700}>{accountName(t, row.company)}</Typography>}
                             <TenantChip status={t.status} error={t.last_error} />
                             <Chip size="small" variant="outlined" label={MODE[t.mode]} />
                         </Box>

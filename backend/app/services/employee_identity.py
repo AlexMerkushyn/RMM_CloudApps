@@ -193,11 +193,11 @@ async def merge_duplicates(db: AsyncSession, company: Company) -> dict:
     ad_rows = [e for e in rows if e.ad_guid and not e.m365_id]
     if not m365_rows or not ad_rows:
         return out
-    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company.id))).scalars().first()
+    tenant_ids = [i for (i,) in (await db.execute(select(M365Tenant.id).where(M365Tenant.company_id == company.id))).all()]     # all the company's accounts
     on_prem = {}
-    if tenant:
+    if tenant_ids:
         on_prem = {u.object_id: (u.on_prem_guid or "").lower() for u in (await db.execute(
-            select(M365User).where(M365User.tenant_ref == tenant.id, M365User.on_prem_guid.isnot(None)))).scalars()}
+            select(M365User).where(M365User.tenant_ref.in_(tenant_ids), M365User.on_prem_guid.isnot(None)))).scalars()}
     by_guid = {e.ad_guid: e for e in ad_rows}
     by_mail = {}
     for e in ad_rows:
