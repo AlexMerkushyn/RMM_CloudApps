@@ -8,6 +8,27 @@
         "@upstash/context7-mcp@4.4.4"
       ],
       "env": {}
+    },
+    "playwright": {
+      "type": "stdio",
+      "command": "env",
+      "args": [
+        "-u",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "-u",
+        "DISPLAY",
+        "npx",
+        "-y",
+        "@playwright/mcp@0.0.83",
+        "--headless",
+        "--isolated",
+        "--executable-path",
+        "/usr/bin/google-chrome",
+        "--no-sandbox",
+        "--allowed-origins",
+        "http://127.0.0.1:3010;http://127.0.0.1:8010;http://127.0.0.1"
+      ],
+      "env": {}
     }
   }
 }

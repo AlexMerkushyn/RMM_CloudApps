@@ -25,7 +25,10 @@ Go through every `[Unreleased]` entry: a new feature → a new article, a change
 - `CHANGELOG.md`: turn `[Unreleased]` into `## [<version>] — <date>` with the migrations and after-deploy steps (a new empty `[Unreleased]` above it). If `scripts/tls/` changed: say «on the server run install_tls_helper.sh».
 
 ## 4. Release notes in Hebrew (required)
-Write `backend/app/release_notes/<version>.json` in polished Hebrew — title, summary, highlights, features / improvements / fixes / security, non-technical notes for admins. Copy the structure of the previous file in that folder. `tests/test_release_mail.py` fails without it. Keep the dev server's auto-send of the release mail off.
+Write `backend/app/release_notes/<version>.json` in polished Hebrew (the `release-notes-writer` subagent drafts it from the CHANGELOG; read and correct its result) — title, summary, highlights, features / improvements / fixes / security, non-technical notes for admins. Copy the structure of the previous file in that folder. `tests/test_release_mail.py` fails without it. Keep the dev server's auto-send of the release mail off.
+
+## 4b. Review before verifying
+Run the `docs-sync-checker` subagent on `git diff main..beta`, `rbac-reviewer` when routers / permissions changed, `migration-reviewer` for new migrations and `external-writes-auditor` for integration changes; fix what they find.
 
 ## 5. Verify
 - `cd backend && source venv/bin/activate && set -a && . ./.env && set +a && python -m pytest tests -q` (about 2.5 minutes — run it in the background; the known failure `tests/test_admin.py::test_company_slug_parent_and_delete` is excluded while dev has `open_ticket` off). Do not run e2e at the same time.
