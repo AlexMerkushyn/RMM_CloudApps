@@ -12,7 +12,7 @@ import {
 } from '@mui/material';
 import {
     AccountTree as AdIcon, Email as SmtpIcon, Hub as PriorityIcon, ConfirmationNumber as TicketIcon, FolderShared as PortfolioIcon, ForwardToInbox as MailIcon, Language as DomainIcon,
-    MenuBook as KmsIcon, Microsoft as MsIcon, Shield as AcronisIcon, Sync as SyncIcon, WhatsApp as WaIcon, Engineering as TechIcon, Security as FwIcon, Computer as PcIcon,
+    MenuBook as KmsIcon, Folder as DocsIcon, Microsoft as MsIcon, Shield as AcronisIcon, Sync as SyncIcon, WhatsApp as WaIcon, Engineering as TechIcon, Security as FwIcon, Computer as PcIcon,
     CardMembership as LicenceIcon,
 } from '@mui/icons-material';
 import M2pSettingsTab from '../Mail2Priority/M2pSettingsTab';
@@ -475,6 +475,17 @@ const kms: ModuleDef = {
     tabs: [],
 };
 
+const documents: ModuleDef = {
+    key: 'documents', title: 'ספריית מסמכים', group: 'work', icon: <DocsIcon />, color: '#00796b', open: '/documents', settings: 'system.modules',
+    short: 'מסמכים להעלאה, עריכה וצירוף למיילים',
+    about: ['מעלים קבצים (Word, PDF, Excel, טקסט, תמונות) לתיקיות — כמו במאגר המידע',
+        'הטקסט של כל מסמך ניתן לעריכה בפורטל; הקובץ המקורי נשמר',
+        'מסמך מצורף למיילים שנשלחים מהפורטל (למשל מייל לעובדים): הקובץ המקורי, או PDF מהטקסט הערוך',
+        'הרשאה «ספריית מסמכים»: צפייה והורדה / עריכה'],
+    prepare: [], offEffects: ['«מסמכים» נעלם מהתפריט ולא ניתן לצרף מסמכים למיילים', 'המסמכים והקבצים נשמרים'],
+    tabs: [],
+};
+
 const portfolio: ModuleDef = {
     key: 'portfolio', title: 'תיק לקוח', group: 'work', icon: <PortfolioIcon />, color: '#3949ab', open: '/portfolio', settings: 'system.modules',
     short: 'כל המידע על כל חברה במקום אחד',
@@ -512,7 +523,7 @@ const smtp: ModuleDef = {
     about: ['מיילים למשתמשים, התראות, דוחות של Acronis, התראות דומיינים, קודי כניסה'], prepare: [], offEffects: [], tabs: [],
 };
 
-export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, cdata, acronis, firewall, screenconnect, ad, domains, ticket, kms, portfolio];
+export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, cdata, acronis, firewall, screenconnect, ad, domains, ticket, kms, documents, portfolio];
 // modules without own settings get the «what it does» card
 for (const m of MODULES) if (!m.tabs.length) m.tabs.push({ key: 'about', label: 'על המודול', render: () => <Info def={m} /> });
 

@@ -64,51 +64,76 @@ def _date(v: Any) -> str:
 
 # ---------------------------------------------------------------- Microsoft 365
 
-async def facts_m365(db: AsyncSession, company_id) -> list[tuple]:
-    from app.models.m365 import M365Sku, M365Tenant, M365User
-    t = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
-    if t is None or t.mode == "demo" or not (t.domains or t.display_name):
-        return []
+async def _tenant_facts(db: AsyncSession, t) -> dict:
+    """What one account says about the company (the pieces facts_m365 puts together)."""
+    from app.models.m365 import M365Sku, M365User
     org = t.organization or {}
     summary = t.summary or {}
     domains = [d for d in (t.domains or []) if d]
-    custom = [d for d in domains if not d.lower().endswith(".onmicrosoft.com")]
-    initial = [d for d in domains if d.lower().endswith(".onmicrosoft.com") and ".mail." not in d.lower()]
     skus = (await db.execute(select(M365Sku).where(M365Sku.tenant_ref == t.id))).scalars().all()
-    paid = sorted((s for s in skus if not s.free and (s.enabled_units or s.consumed_units)), key=lambda s: -(s.enabled_units or 0))
+    paid = sorted((x for x in skus if not x.free and (x.enabled_units or x.consumed_units)), key=lambda x: -(x.enabled_units or 0))
     users = (await db.execute(select(M365User).where(M365User.tenant_ref == t.id, M365User.deleted_at.is_(None)))).scalars().all()
-    admins = sorted({u.display_name or u.upn for u in users if u.admin_roles and u.enabled and (u.display_name or u.upn)
-                     and u.kind != "service" and not SERVICE_ADMIN.search(u.display_name or u.upn or "")})
     renewal = str(summary.get("next_renewal") or "")[:10]
-    renewal = renewal if renewal >= datetime.now(timezone.utc).date().isoformat() else ""
-    address = _join([org.get("street"), " ".join(x for x in (org.get("city"), org.get("postal_code")) if x), org.get("state"),
-                     org.get("country") if (org.get("country") or "").upper() != "IL" else ""])
-    phones = org.get("phones") or []
     sec = t.security or {}
-    security = ("Security defaults פעיל" if sec.get("security_defaults") else
-                f"גישה מותנית: {len(sec.get('ca_policies') or [])} מדיניות" + (" (MFA לכולם)" if sec.get("ca_mfa_all") else "")
-                if sec.get("ca_policies") else "ללא Security defaults / גישה מותנית" if sec.get("security_defaults") is False else "")
-    mail = "Microsoft 365 (Exchange Online)" if any(MAIL_SKU.search(s.part_number or "") and s.consumed_units for s in paid) \
-        or any((u.mailbox or {}).get("quota") for u in users) else ""
     on_prem = org.get("on_prem_sync")
+    return {
+        "name": t.label or t.display_name or "", "domains": domains,
+        "custom": [d for d in domains if not d.lower().endswith(".onmicrosoft.com")],
+        "initial": [d for d in domains if d.lower().endswith(".onmicrosoft.com") and ".mail." not in d.lower()],
+        "licences": [f"{x.name or x.part_number}: {x.consumed_units}/{x.enabled_units}" for x in paid],
+        "users": summary.get("enabled") or 0,
+        "admins": sorted({u.display_name or u.upn for u in users if u.admin_roles and u.enabled and (u.display_name or u.upn)
+                          and u.kind != "service" and not SERVICE_ADMIN.search(u.display_name or u.upn or "")}),
+        "renewal": renewal if renewal >= datetime.now(timezone.utc).date().isoformat() else "",
+        "address": _join([org.get("street"), " ".join(x for x in (org.get("city"), org.get("postal_code")) if x), org.get("state"),
+                          org.get("country") if (org.get("country") or "").upper() != "IL" else ""]),
+        "phone": (org.get("phones") or [""])[0],
+        "security": ("Security defaults פעיל" if sec.get("security_defaults") else
+                     f"גישה מותנית: {len(sec.get('ca_policies') or [])} מדיניות" + (" (MFA לכולם)" if sec.get("ca_mfa_all") else "")
+                     if sec.get("ca_policies") else "ללא Security defaults / גישה מותנית" if sec.get("security_defaults") is False else ""),
+        "mail": "Microsoft 365 (Exchange Online)" if any(MAIL_SKU.search(x.part_number or "") and x.consumed_units for x in paid)
+        or any((u.mailbox or {}).get("quota") for u in users) else "",
+        "on_prem": "" if on_prem is None else
+        ("כן" + (f" (אחרון {_date(org.get('on_prem_last_sync'))})" if org.get("on_prem_last_sync") else "")) if on_prem else "לא",
+        "tech_mail": (org.get("technical_mails") or [""])[0], "display": t.display_name or "", "default_domain": t.default_domain or "",
+        "tenant_id": t.tenant_id or "",
+    }
+
+
+async def facts_m365(db: AsyncSession, company_id) -> list[tuple]:
+    """The page's values from ALL the company's real Microsoft 365 accounts (owner 2026-10-30): one account — as before; several —
+    the address / phone / mail of the first that has them, the domains, admins and users of all, the per-account lines (name, licences,
+    security, AD sync) prefixed with the account's name, the nearest renewal."""
+    from app.models.m365 import M365Tenant
+    ts = [t for t in (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id, M365Tenant.mode != "demo")
+                                       .order_by(M365Tenant.id))).scalars().all() if t.domains or t.display_name]
+    if not ts:
+        return []
+    fs = [await _tenant_facts(db, t) for t in ts]
+    many = len(fs) > 1
+    uniq = lambda key: list(dict.fromkeys(d for f in fs for d in f[key]))      # noqa: E731
+    first = lambda key: next((f[key] for f in fs if f[key]), "")               # noqa: E731
+    licences = _lines(l for f in fs for l in ([f"{f['name'] or f['tenant_id']} — {x}" for x in f["licences"]] if many else f["licences"]))
+    users = sum(f["users"] for f in fs)
+    renewals = [f["renewal"] for f in fs if f["renewal"]]
+    domains, custom, initial = uniq("domains"), uniq("custom"), uniq("initial")
     return [
-        ("מידע כללי", "כתובת", "text", address),
-        ("מידע כללי", "טלפון", "phone", phones[0] if phones else ""),
+        ("מידע כללי", "כתובת", "text", first("address")),
+        ("מידע כללי", "טלפון", "phone", first("phone")),
         ("מיקום שירותים", "דומיין", "text", _join(custom or initial)),
-        ("מיקום שירותים", "דואר", "text", mail),
+        ("מיקום שירותים", "דואר", "text", first("mail")),
         ("שירותים בשימוש", "Microsoft 365", "yesno", "כן"),
-        (M365, "שם הארגון", "text", t.display_name or ""),
-        (M365, "דומיין ראשי", "text", t.default_domain or ""),
+        (M365, "שם הארגון", "text", _join([f["display"] for f in fs if f["display"]]) if many else fs[0]["display"]),
+        (M365, "דומיין ראשי", "text", _join([f["default_domain"] for f in fs if f["default_domain"]]) if many else fs[0]["default_domain"]),
         (M365, "דומיינים", "text", _join(domains)),
-        (M365, "Tenant ID", "text", t.tenant_id or ""),
-        (M365, "רישיונות", "multiline", _lines(f"{s.name or s.part_number}: {s.consumed_units}/{s.enabled_units}" for s in paid)),
-        (M365, "משתמשים פעילים", "number", str(summary.get("enabled") or "")),
-        (M365, "מנהלי מערכת", "multiline", _lines(admins, 15)),
-        (M365, "אבטחה", "text", security),
-        (M365, "סנכרון מ-AD מקומי", "text", "" if on_prem is None else
-         ("כן" + (f" (אחרון {_date(org.get('on_prem_last_sync'))})" if org.get("on_prem_last_sync") else "")) if on_prem else "לא"),
-        (M365, "מייל להתראות טכניות", "email", (org.get("technical_mails") or [""])[0]),
-        (M365, "חידוש קרוב", "date", renewal),
+        (M365, "Tenant ID", "text", _join([f["tenant_id"] for f in fs]) if many else fs[0]["tenant_id"]),
+        (M365, "רישיונות", "multiline", licences),
+        (M365, "משתמשים פעילים", "number", str(users or "")),
+        (M365, "מנהלי מערכת", "multiline", _lines(uniq("admins"), 15)),
+        (M365, "אבטחה", "text", _join([f"{f['name'] or f['tenant_id']}: {f['security']}" for f in fs if f["security"]]) if many else fs[0]["security"]),
+        (M365, "סנכרון מ-AD מקומי", "text", _join([f"{f['name'] or f['tenant_id']}: {f['on_prem']}" for f in fs if f["on_prem"]]) if many else fs[0]["on_prem"]),
+        (M365, "מייל להתראות טכניות", "email", first("tech_mail")),
+        (M365, "חידוש קרוב", "date", min(renewals) if renewals else ""),
     ]
 
 
@@ -322,8 +347,8 @@ async def sources(db: AsyncSession, company_id) -> list[str]:
     from app.models.ad_sync import AdSyncSource
     from app.models.m365 import M365Tenant
     out = []
-    t = (await db.execute(select(M365Tenant.mode, M365Tenant.domains, M365Tenant.display_name).where(M365Tenant.company_id == company_id))).first()
-    if t and t.mode != "demo" and (t.domains or t.display_name):
+    rows = (await db.execute(select(M365Tenant.domains, M365Tenant.display_name).where(M365Tenant.company_id == company_id, M365Tenant.mode != "demo"))).all()
+    if any(r.domains or r.display_name for r in rows):
         out.append("m365")
     if (await db.execute(select(AdSyncSource.company_id).where(AdSyncSource.company_id == company_id, AdSyncSource.last_push_at.isnot(None)))).first():
         out.append("ad")

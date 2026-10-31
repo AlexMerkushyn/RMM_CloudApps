@@ -211,6 +211,9 @@ export const Header = () => {
                             {isModuleEnabled('internal_kms') && (     // the owner's choice (2026-10-09): in the user menu, not the main one
                                 <MenuItem onClick={handleClose} component={Link} to="/internal-kms" data-testid="menu-kms">מאגר מידע פנימי</MenuItem>
                             )}
+                            {!!user && isModuleEnabled('documents') && checkPermission(user, 'documents', 'read') && (     // the owner's choice (2026-10-27): in the user menu, only with the permission
+                                <MenuItem onClick={handleClose} component={Link} to="/documents" selected={path.startsWith('/documents')} data-testid="menu-documents">ספריית מסמכים</MenuItem>
+                            )}
                             {user?.is_superuser && (
                                 <MenuItem onClick={handleClose} component={Link} to="/feedback">דיווחים והצעות</MenuItem>
                             )}

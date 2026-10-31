@@ -43,6 +43,14 @@ def pending_new(e: Employee) -> bool:
     return bool((e.m365_pending or {}).get("new"))
 
 
+def stuck_imported(e: Employee) -> bool:
+    """Imported (M365 / AD), active, no Priority contact and no mark at all: it was added to «עובדים» while the company had no
+    Priority (or before the approval gate) — with Priority it belongs nowhere, so the tab offers it again (`approval.mark`
+    accepts it as «legacy»). New approvals set the «approved» mark and never leave such a row (2026-10-31)."""
+    return ((e.source or "") in IMPORTED and e.m365_pending is None and not e.priority_linked
+            and e.terminated_date is None and e.delete_due_at is None and e.hidden_at is None)
+
+
 def approved(e: Employee) -> bool:
     """Approved on the M365 / AD tab (owner 2026-10-17): on «עובדים», waiting for «עדכון ב-Priority» (nothing sent yet)."""
     return bool((e.m365_pending or {}).get("approved"))
@@ -193,11 +201,11 @@ async def merge_duplicates(db: AsyncSession, company: Company) -> dict:
     ad_rows = [e for e in rows if e.ad_guid and not e.m365_id]
     if not m365_rows or not ad_rows:
         return out
-    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company.id))).scalars().first()
+    tenant_ids = [i for (i,) in (await db.execute(select(M365Tenant.id).where(M365Tenant.company_id == company.id))).all()]     # all the company's accounts
     on_prem = {}
-    if tenant:
+    if tenant_ids:
         on_prem = {u.object_id: (u.on_prem_guid or "").lower() for u in (await db.execute(
-            select(M365User).where(M365User.tenant_ref == tenant.id, M365User.on_prem_guid.isnot(None)))).scalars()}
+            select(M365User).where(M365User.tenant_ref.in_(tenant_ids), M365User.on_prem_guid.isnot(None)))).scalars()}
     by_guid = {e.ad_guid: e for e in ad_rows}
     by_mail = {}
     for e in ad_rows:

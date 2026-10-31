@@ -180,7 +180,7 @@ async def push_proposals(company_id: UUID, body: ProposalsIn, request: Request, 
         reasons = sorted({x["blocked"] for e in rows if str(e.id) in want for x in ident.outbox(e) if x.get("blocked")})
         raise HTTPException(status_code=422, detail="אין מה לשלוח ל-Priority בעובדים שנבחרו" + (": " + " · ".join(reasons) if reasons else ""))
     from app.models.m365 import M365Tenant
-    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
+    tenant = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id).order_by(M365Tenant.mode == "demo", M365Tenant.id))).scalars().first()
     try:
         port = await port_for(db)
     except SyncError as exc:

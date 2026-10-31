@@ -446,15 +446,46 @@ def test_portfolio_acronis_tab_permission(ctx):
         # write: may see every customer to choose from and link the company
         w = t["pw"]
         assert {"btest-pa-linked", "btest-pa-other"} <= {c["uuid"] for c in client.get("/api/acronis/customers", headers=w).json()}
-        # one company ↔ one Acronis customer (owner 2026-10-21): another customer only after cancelling the link
-        r2 = client.put("/api/acronis/links", headers=w, json={"company_id": cid, "tenant_uuid": "btest-pa-other"})
-        assert r2.status_code == 409 and "בטלו" in r2.json()["detail"]
-        assert client.put("/api/acronis/links", headers=w, json={"company_id": cid, "tenant_uuid": None}).status_code == 200
+        # a company may have several Acronis customers (owner 2026-10-30), each shown with its own tab; a customer belongs to one company only
         assert client.put("/api/acronis/links", headers=w, json={"company_id": cid, "tenant_uuid": "btest-pa-other"}).status_code == 200
-        assert client.get("/api/acronis/customers/btest-pa-other", headers=w).status_code == 200      # now the linked one
+        assert client.put("/api/acronis/links", headers=w, json={"company_id": cid, "tenant_uuid": "btest-pa-other"}).status_code == 200     # again: no duplicate
+        info = client.get(f"/api/acronis/links/company/{cid}", headers=w).json()
+        assert [x["tenant_uuid"] for x in info["tenants"]] == ["btest-pa-linked", "btest-pa-other"] and info["tenant_uuid"] == "btest-pa-linked"
+        assert client.get("/api/acronis/customers/btest-pa-other", headers=w).status_code == 200      # both are the company's now
+        assert client.get("/api/acronis/customers/btest-pa-linked", headers=w).status_code == 200
+
+        async def second_company():
+            async with AsyncSessionLocal() as db:
+                c2 = Company(name=f"{PREFIX}_co2", slug=f"{PREFIX}-co2")
+                db.add(c2)
+                await db.commit()
+                return str(c2.id)
+        cid2 = client.portal.call(second_company)
+        try:
+            r3 = client.put("/api/acronis/links", headers=w, json={"company_id": cid2, "tenant_uuid": "btest-pa-other"})
+            assert r3.status_code == 409 and "בטלו" in r3.json()["detail"]                                # an account is linked to one company only
+            assert client.delete(f"/api/acronis/links/{cid}/btest-pa-other", headers=r).status_code == 403
+            assert client.delete(f"/api/acronis/links/{cid}/btest-pa-other", headers=w).status_code == 200
+            assert client.get("/api/acronis/customers/btest-pa-other", headers=w).status_code == 403      # cancelled, the other one stays
+            assert client.get("/api/acronis/customers/btest-pa-linked", headers=w).status_code == 200
+            assert client.put("/api/acronis/links", headers=w, json={"company_id": cid2, "tenant_uuid": "btest-pa-other"}).status_code == 200   # free again
+            assert client.put("/api/acronis/links", headers=w, json={"company_id": cid2, "tenant_uuid": None}).status_code == 200
+        finally:
+            client.portal.call(lambda: _del_company(cid2))
+        assert client.put("/api/acronis/links", headers=w, json={"company_id": cid, "tenant_uuid": None}).status_code == 200      # null = cancel all
         assert client.get("/api/acronis/customers/btest-pa-linked", headers=w).status_code == 403
     finally:
         client.portal.call(cleanup, cid)
+
+
+async def _del_company(cid):
+    import uuid as _uuid
+    from app.models.acronis import AcrCompanyLink
+    from app.models.company import Company
+    async with AsyncSessionLocal() as db:
+        await db.execute(delete(AcrCompanyLink).where(AcrCompanyLink.company_id == cid))
+        await db.execute(delete(Company).where(Company.id == _uuid.UUID(cid)))
+        await db.commit()
 
 
 def test_customer_consoles_link_to_its_data_centers(ctx):

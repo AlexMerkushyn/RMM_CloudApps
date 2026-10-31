@@ -6,7 +6,7 @@ import {
     Alert, Box, Chip, Dialog, DialogContent, DialogTitle, IconButton, InputAdornment, MenuItem, TextField, ToggleButton, ToggleButtonGroup,
     Typography,
 } from '@mui/material';
-import { Close as CloseIcon, Search as SearchIcon } from '@mui/icons-material';
+import { Close as CloseIcon, Lock as LockIcon, Search as SearchIcon } from '@mui/icons-material';
 import { api } from '../../api/client';
 import type { AcrAlert, AcrArchive, AcrDeviceShort } from '../../types/acronis';
 import { apiErrorText } from '../../utils/passwords';
@@ -94,7 +94,7 @@ export const ArchivesTable: React.FC<{ customer?: string; height?: string | numb
         { field: 'first_backup', headerName: 'ראשון', width: 110, renderCell: p => dt(p.row.first_backup).split(' ')[0] },
         { field: 'last_backup', headerName: 'אחרון', width: 140, type: 'dateTime', valueGetter: (_v, r) => (r.last_backup ? new Date(r.last_backup) : null), renderCell: p => dt(p.row.last_backup) },
         { field: 'type', headerName: 'סוג', width: 90 },
-        { field: 'encrypted', headerName: 'מוצפן', width: 75, renderCell: p => (p.row.encrypted ? '🔒' : '') },
+        { field: 'encrypted', headerName: 'מוצפן', width: 75, renderCell: p => (p.row.encrypted ? <LockIcon aria-label="מוצפן" sx={{ fontSize: 16, verticalAlign: 'middle' }} /> : '') },
     ];
     const total = (rows || []).reduce((s, a) => s + (a.size || 0), 0);
     return (

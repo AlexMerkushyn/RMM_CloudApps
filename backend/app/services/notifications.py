@@ -52,7 +52,7 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
             hours = int((now - last).total_seconds() // 3600)
             ago = f"{hours // 24} ימים" if hours >= 48 else "יותר מיממה"
             out.append({"key": f"fw:{d.id}:{last.date().isoformat()}", "kind": "firewall", "severity": "error" if hours >= 72 else "warn",
-                        "title": f"פיירוול לא מדווח: {d.hostname or d.serial}",
+                        "title": f"פיירוול לא מדווח: {d.name}",
                         "text": f"{names.get(d.company_id, '')} · דיווח אחרון לפני {ago}".strip(" ·"),
                         "link": f"/firewall/companies/{d.company_id}" if fw_full else f"/portfolio/{d.company_id}/firewall",
                         "at": last.isoformat()})

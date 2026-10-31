@@ -113,12 +113,16 @@ def unmark(e: Employee) -> bool:
 
 
 async def approve_local(db: AsyncSession, company: Company, ids: set) -> dict:
-    """…and its approval: the rows join «עובדים» (their «new» mark is cleared)."""
+    """…and its approval: the rows join «עובדים». They get the «approved» mark like with Priority (not an empty mark — owner's bug
+    2026-10-31: people approved before the company was connected to Priority fell out of «עובדים» and could not be offered again);
+    when the company gets Priority they simply wait there for «עדכון ב-Priority»."""
+    from datetime import datetime, timezone
     rows = (await db.execute(select(Employee).where(Employee.company_id == company.id))).scalars().all()
     n = 0
     for e in rows:
         if str(e.id) in ids and (e.m365_pending or {}).get("new"):
-            e.m365_pending = None
+            p = {k: v for k, v in e.m365_pending.items() if k != "new"}
+            e.m365_pending = {**p, "approved": {"by": "אישור (בלי Priority)", "at": datetime.now(timezone.utc).isoformat()}}
             n += 1
     # the history row also tells «עובדים» which arrivals were already reviewed (routers/employees.waiting_counts)
     db.add(M365PushRun(company_id=company.id, custname=None, trigger="local", user_name=None, counts={"add_local": n}, rows=[]))

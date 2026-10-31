@@ -49,7 +49,8 @@ const call = async (method, path, body) => {
         await page.getByTestId('m365-findings').getByText('מנהלים בלי אימות דו-שלבי').click();
         const open = page.getByTestId('m365-findings').locator('.MuiAccordion-root.Mui-expanded');
         const advice = await open.getByText('מה לעשות:').waitFor({ timeout: 5000 }).then(() => true, () => false);
-        check('a finding explains what to do and links to Microsoft', advice && await open.getByText('פתיחה במרכז הניהול של Microsoft').isVisible());
+        const linked = await open.getByText('פתיחה במרכז הניהול של Microsoft').waitFor({ timeout: 5000 }).then(() => true, () => false);     // the accordion is still opening
+        check('a finding explains what to do and links to Microsoft', advice && linked);
         await shot('tenant-overview');
         await page.getByRole('tab', { name: /^משתמשים/ }).click();
         await page.getByTestId('m365-users').locator('.MuiDataGrid-row').first().waitFor({ timeout: 15000 });

@@ -100,6 +100,7 @@ export default function ScreenshotEditor({ image, onClose, onSave }: Props) {
                 <Box dir="ltr" sx={{ textAlign: 'center' }}>
                     <canvas
                         ref={canvasRef}
+                        aria-label="צילום מסך לסימון"
                         style={{ maxWidth: '100%', maxHeight: '70vh', cursor: 'crosshair', touchAction: 'none', border: '1px solid #ddd' }}
                         onPointerDown={e => { (e.target as HTMLElement).setPointerCapture(e.pointerId); setDraft({ tool, color, points: [pos(e)] }); }}
                         onPointerMove={e => draft && setDraft({ ...draft, points: tool === 'pen' ? [...draft.points, pos(e)] : [draft.points[0], pos(e)] })}

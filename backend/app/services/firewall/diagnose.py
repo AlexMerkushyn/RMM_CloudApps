@@ -53,7 +53,7 @@ async def explain(db: AsyncSession, d: FwDevice, online: bool, online_hours: int
                                                          FwPush.received_at > since).order_by(FwPush.id.desc()).limit(5))).scalars().all()
     replaced = bool(conn and conn.token_created_at and last_ok and conn.token_created_at > last_ok)
     who = f"{_when(conn.token_created_at)}{' ע״י ' + conn.token_created_by if conn and conn.token_created_by else ''}" if conn else ""
-    name = d.hostname or d.serial
+    name = d.name
     reasons: list[dict] = []
 
     def add(level, title, text):

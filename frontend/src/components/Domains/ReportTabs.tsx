@@ -4,7 +4,7 @@ import {
     TableContainer, TableHead, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import { ContentCopy as CopyIcon, Download as DownloadIcon, ExpandLess, ExpandMore, ExpandMore as ExpandMoreIcon, NotificationsOff as MutedIcon, Tune as ActIcon } from '@mui/icons-material';
+import { ContentCopy as CopyIcon, Download as DownloadIcon, ExpandLess, ExpandMore, ExpandMore as ExpandMoreIcon, NotificationsOff as MutedIcon, Tune as ActIcon, LightbulbOutlined as TipIcon } from '@mui/icons-material';
 import { FindingActions } from './findingActions';
 import { useSnackbar } from 'notistack';
 import { Help } from './domainHelp';
@@ -94,7 +94,7 @@ export const FindingsList: React.FC<{ findings: Finding[]; hideOk?: boolean }> =
                         <Box sx={{ flexGrow: 1, minWidth: 0 }}>
                             <Typography variant="body2" fontWeight={600}>{f.title}</Typography>
                             {f.detail && <Typography variant="caption" component="div" dir="auto" sx={{ wordBreak: 'break-word', color: 'text.secondary' }}>{f.detail}</Typography>}
-                            {f.advice && <Typography variant="caption" component="div" sx={{ mt: 0.25 }}>💡 {f.advice}</Typography>}
+                            {f.advice && <Typography variant="caption" component="div" sx={{ mt: 0.25 }}><TipIcon sx={{ fontSize: 14, verticalAlign: 'text-bottom', marginInlineEnd: 0.5 }} />{f.advice}</Typography>}
                             {f.fix && <FixBox fix={f.fix} />}
                         </Box>
                         <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 0.5 }}>

@@ -116,17 +116,31 @@ const CONFIG = n => `FGT # get system status\nSerial-Number: ${SERIAL}\n\nFGT # 
         await page.reload();
         await page.getByTestId('fw-pending-card').first().waitFor({ timeout: 15000 });
         check('a connection without a report yet is a card of its own', await page.getByTestId('fw-pending-card').getByText('DC e2e').count() === 1);
+        // the team's own name for a FortiGate (owner 2026-10-27): shown instead of the reported hostname, kept, and removable
+        await page.getByTestId('fw-device-card').first().click();
+        await page.getByTestId('fw-rename').click();
+        await page.getByTestId('fw-rename-input').fill('Main FW e2e');
+        await page.getByTestId('fw-rename-save').click();
+        await page.getByTestId('fw-device-name').getByText('Main FW e2e').waitFor({ timeout: 10000 });
+        check('rename: the device shows the team\'s name, the reported one stays beside it', await page.getByTestId('fw-device-card').first().getByText('Main FW e2e').count() === 1
+            && await page.getByText(/מדווח כ-/).count() >= 1);
         // «טוקן» on the FortiGate's card: which connection, the hint; a new one only after the warning is confirmed
         await page.getByTestId('fw-device-card').first().getByTestId('fw-token-btn').click();
         const td = page.getByTestId('fw-token-dialog');
         check('the token window: the main connection and the hint', await td.getByText('החיבור הראשי של החברה').count() === 1
             && (await td.getByTestId('fw-token-hint').innerText()).startsWith(tok.slice(0, 8)));
+        // the commands of the window (owner 2026-10-27): the test of each report and the removal, always available
+        await td.getByTestId('fw-token-commands').waitFor({ timeout: 10000 });
+        check('the token window: copyable test commands (daily, change) and the removal block',
+            (await td.getByTestId('fw-cmd-daily').innerText()).trim() === 'diagnose automation test cloudapps-daily'
+            && (await td.getByTestId('fw-cmd-change').innerText()).trim() === 'diagnose automation test cloudapps-change'
+            && (await td.getByTestId('fw-cmd-removal').innerText()).includes('delete "cloudapps-daily"'));
         await page.getByTestId('fw-token-new').click();
         await page.getByTestId('fw-replace-warning').waitFor();
         const disabled = await page.getByTestId('fw-create-token').isDisabled();
         await page.getByTestId('fw-replace-ok').check();
         check('a new token warns that the old one stops — and waits for «הבנתי»', disabled && await page.getByTestId('fw-create-token').isEnabled()
-            && await page.getByTestId('fw-replace-warning').getByText(/E2E-FW/).count() >= 1);
+            && await page.getByTestId('fw-replace-warning').getByText(/Main FW e2e/).count() >= 1);   // the warning names the FortiGate by the team's name
         await page.getByTestId('fw-create-token').click();
         await page.getByTestId('fw-cli').waitFor({ timeout: 15000 });
         await page.keyboard.press('Escape');

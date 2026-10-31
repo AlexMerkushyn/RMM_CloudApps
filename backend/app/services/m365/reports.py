@@ -74,7 +74,7 @@ async def load(db: AsyncSession, tenant_ref: Optional[int] = None) -> dict:
     users = (await db.execute(select(M365User).where(M365User.tenant_ref.in_(ids)))).scalars().all() if ids else []
     skus = (await db.execute(select(M365Sku).where(M365Sku.tenant_ref.in_(ids)))).scalars().all() if ids else []
     subs = (await db.execute(select(M365Subscription).where(M365Subscription.tenant_ref.in_(ids)))).scalars().all() if ids else []
-    return {"tenants": {t.id: t for t in tenants}, "company": {t.id: names.get(t.company_id, "—") for t in tenants},
+    return {"tenants": {t.id: t for t in tenants}, "company": {t.id: names.get(t.company_id, "—") + (f" ({t.label})" if t.label else "") for t in tenants},
             "users": users, "skus": skus, "subs": subs}
 
 

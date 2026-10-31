@@ -166,7 +166,7 @@ async def run(db: AsyncSession, now=None, send: bool = True) -> list[dict]:
                     row.sent_at = now
                 else:
                     db.add(FwAlertLog(device_id=d.id, kind=i["kind"], item_key=i["key"][:255], sent_at=now))
-        out.append({"device": d.hostname or d.serial, "company": company, "items": len(fresh), **res})
+        out.append({"device": d.name, "company": company, "items": len(fresh), **res})
     await db.commit()
     return out
 
@@ -203,7 +203,7 @@ async def _send(db, to, company: str, d: FwDevice, items: list, portal: str = ""
                    + (_reasons_html(i.get("reasons") or []) if i["kind"] == "offline" else "") + '</td></tr>' for i in items)
     link = (f'<p style="margin-top:14px"><a href="{html.escape(portal)}/firewall/companies/{d.company_id}">פתיחה בפורטל</a> — '
             'בכרטיס הפיירוול: «לא מדווח» מציג את הסיבה, «טוקן» — הטוקן והבלוק</p>') if portal else ""
-    name = d.hostname or d.serial
+    name = d.name
     subject = f"FortiGate · {company} · {name}: {len(items)} התראות"
     body = (f'<div dir="rtl" style="font-family:Arial,sans-serif;font-size:14px"><h2 style="margin:0 0 4px">{html.escape(name)}</h2>'
             f'<div style="color:#555;margin-bottom:12px">{html.escape(company)} · {html.escape(d.model or "")} · FortiOS {html.escape(d.version or "")} · {html.escape(d.serial)}</div>'

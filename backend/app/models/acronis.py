@@ -232,11 +232,13 @@ class AcrDaily(Base):
 
 
 class AcrCompanyLink(Base):
-    """A portal company ↔ an Acronis customer (shown in «תיק לקוח»)."""
+    """A portal company ↔ Acronis customers (shown in «תיק לקוח», a card and tabs for each). A company may have several customers
+    (owner 2026-10-30); a customer belongs to one company only."""
     __tablename__ = "acr_company_links"
+    __table_args__ = (UniqueConstraint("tenant_uuid", name="uq_acr_link_customer"),)
 
     company_id = Column(String(64), primary_key=True)
-    tenant_uuid = Column(String(64), nullable=False, index=True)
+    tenant_uuid = Column(String(64), primary_key=True, index=True)
     linked_by = Column(String(255), nullable=True)
     linked_at = Column(DateTime(timezone=True), server_default=func.now())
 

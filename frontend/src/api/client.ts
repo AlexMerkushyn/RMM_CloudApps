@@ -75,6 +75,8 @@ import type {
 import type { AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 import type { DiagFull, DiagSummary } from '../types/diagnostics';
+import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
+import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendResult } from '../types/employeeMail';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type {
@@ -153,6 +155,7 @@ export interface ModuleSettings {
     ad?: boolean;              // local Active Directory push (2026-10-08)
     screenconnect?: boolean;   // the computers from ScreenConnect, read-only (2026-10-17)
     cdata?: boolean;           // C-Data — Microsoft licences, the live purchasing account (2026-10-22)
+    documents?: boolean;       // «ספריית מסמכים» (2026-10-27)
     portfolio: {
         enabled: boolean;
         submodules: { employees: boolean; kb: boolean; network_map: boolean; diagram: boolean };
@@ -1128,6 +1131,7 @@ export const api = {
     m365Sync: (tid: number) => client.post<{ queued: boolean; status?: string }>(`/m365/tenants/${tid}/sync`).then(r => r.data),
     m365TenantOptions: (tid: number, body: { auto_sync: boolean; import_unlicensed?: boolean | null; allowed_countries?: string[] | null }) =>
         client.put<M365Tenant>(`/m365/tenants/${tid}/options`, body).then(r => r.data),
+    m365TenantLabel: (tid: number, label: string | null) => client.put<M365Tenant>(`/m365/tenants/${tid}/label`, { label }).then(r => r.data),
     m365Disconnect: (tid: number) => client.delete(`/m365/tenants/${tid}`).then(r => r.data),
     m365Overview: () => client.get<M365Overview>('/m365/overview').then(r => r.data),
     m365Users: (tenant?: number) => client.get<M365UserRow[]>('/m365/users', { params: tenant ? { tenant } : {} }).then(r => r.data),
@@ -1472,8 +1476,9 @@ export const api = {
         client.get<{ status: { day: string; devices: number; ok: number; warning: number; error: number; critical: number; no_plan: number; stale: number; offline: number; storage: number; backups: number }[];
                      alerts: { day: string; critical: number; warning: number; information: number }[] }>('/acronis/trends', { params: { days, ...(customer ? { customer } : {}) } }).then(r => r.data),
     acrLinks: () => client.get<{ company_id: string; company: string; tenant_uuid: string; tenant: string | null; linked_by: string | null }[]>('/acronis/links').then(r => r.data),
+    acrUnlink: (company_id: string, tenant_uuid: string) => client.delete(`/acronis/links/${company_id}/${tenant_uuid}`).then(r => r.data),
     acrSetLink: (company_id: string, tenant_uuid: string | null) => client.put('/acronis/links', { company_id, tenant_uuid }).then(r => r.data),
-    acrLinkOfCompany: (company_id: string) => client.get<{ linked: boolean; tenant_uuid?: string; tenant?: string | null }>(`/acronis/links/company/${company_id}`).then(r => r.data),
+    acrLinkOfCompany: (company_id: string) => client.get<{ linked: boolean; tenant_uuid?: string; tenant?: string | null; tenants?: { tenant_uuid: string; tenant: string | null }[] }>(`/acronis/links/company/${company_id}`).then(r => r.data),
 
     // WhatsApp → Priority (routers/whatsapp.py)
     waGetSettings: () => client.get<WaSettings>('/whatsapp/settings').then(r => r.data),
@@ -1623,6 +1628,48 @@ export const api = {
     fwRevoke: (cid: string) => client.delete(`/firewall/company/${cid}/token`).then(r => r.data),
     fwDevice: (id: number) => client.get<FwDevice>(`/firewall/devices/${id}`).then(r => r.data),
     fwDiagnosis: (id: number) => client.get<FwDiagnosis>(`/firewall/devices/${id}/diagnosis`).then(r => r.data),
+    fwRename: (id: number, alias: string | null) => client.put<FwDevice>(`/firewall/devices/${id}/alias`, { alias }).then(r => r.data),
+    fwCommands: (events = true, vdoms?: string[]) => client.get<{ daily: string; change: string; removal: string }>('/firewall/commands', { params: { events, vdoms: vdoms?.length ? vdoms.join(',') : undefined } }).then(r => r.data),
+    // mail to employees (2026-10-27)
+    mailFields: (companyId?: string) => client.get<MailField[]>('/employee-mail/fields', { params: { company_id: companyId } }).then(r => r.data),
+    mailTemplates: () => client.get<EmployeeMailTemplate[]>('/employee-mail/templates').then(r => r.data),
+    mailTemplateSave: (id: string | null, data: { name: string; subject: string; body: string; attachments: { type: string; id: string }[] }) =>
+        (id ? client.put<EmployeeMailTemplate>(`/employee-mail/templates/${id}`, data) : client.post<EmployeeMailTemplate>('/employee-mail/templates', data)).then(r => r.data),
+    mailTemplateDelete: (id: string) => client.delete(`/employee-mail/templates/${id}`).then(r => r.data),
+    mailUpload: (file: File) => {
+        const fd = new FormData(); fd.append('file', file);
+        return client.post<{ type: 'file'; id: string; name: string; size: number }>('/employee-mail/files', fd, { headers: { 'Content-Type': 'multipart/form-data' } }).then(r => r.data);
+    },
+    mailPreview: (companyId: string, body: MailBody) => client.post<MailPreview>(`/employee-mail/companies/${companyId}/preview`, body).then(r => r.data),
+    mailSend: (companyId: string, body: MailBody) => client.post<MailSendResult>(`/employee-mail/companies/${companyId}/send`, body).then(r => r.data),
+    // «ספריית מסמכים» (2026-10-27)
+    docTree: () => client.get<{ folders: DocFolderRow[]; articles: DocShort[] }>('/documents/tree').then(r => r.data),
+    docSearch: (q: string) => client.get<(DocShort & { content: string })[]>('/documents/search', { params: { q } }).then(r => r.data),
+    docGet: (id: string) => client.get<DocFull>(`/documents/${id}`).then(r => r.data),
+    docCreate: (data: { title: string; content?: string; folder_id?: string | null }) => client.post<DocFull>('/documents', data).then(r => r.data),
+    docUpload: (file: File, folderId?: string | null) => {
+        const fd = new FormData(); fd.append('file', file);
+        return client.post<DocShort & { warnings: string[] }>('/documents/upload', fd, { params: { folder_id: folderId || undefined }, headers: { 'Content-Type': 'multipart/form-data' } }).then(r => r.data);
+    },
+    docUpdate: (id: string, data: { title?: string; content?: string; move?: boolean; folder_id?: string | null }) => client.put<DocFull>(`/documents/${id}`, data).then(r => r.data),
+    docReplace: (id: string, file: File) => {
+        const fd = new FormData(); fd.append('file', file);
+        return client.post<DocFull>(`/documents/${id}/replace`, fd, { headers: { 'Content-Type': 'multipart/form-data' } }).then(r => r.data);
+    },
+    docDelete: (id: string) => client.delete(`/documents/${id}`).then(r => r.data),
+    docDownload: async (id: string, as: 'sent' | 'original' | 'pdf', fallbackName: string) => {
+        const r = await client.get(`/documents/${id}/download`, { params: { as }, responseType: 'blob' });
+        const cd = String(r.headers['content-disposition'] || '');
+        const m = cd.match(/filename\*=UTF-8''([^;]+)/);
+        const url = URL.createObjectURL(r.data as Blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = m ? decodeURIComponent(m[1]) : fallbackName; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+    },
+    docFolderCreate: (data: { name: string; parent_id?: string | null }) => client.post<DocFolderRow>('/documents/folders', data).then(r => r.data),
+    docFolderUpdate: (id: string, data: { name?: string; color?: string | null; parent_id?: string | null }) => client.put<DocFolderRow>(`/documents/folders/${id}`, data).then(r => r.data),
+    docFolderDelete: (id: string) => client.delete(`/documents/folders/${id}`).then(r => r.data),
+    docReorder: (data: KBItemOrderUpdate[]) => client.put('/documents/reorder', data).then(r => r.data),
     fwDeleteDevice: (id: number) => client.delete(`/firewall/devices/${id}`).then(r => r.data),
     fwConfigs: (id: number) => client.get<FwConfigRow[]>(`/firewall/devices/${id}/configs`).then(r => r.data),
     fwDownload: async (cfgId: number, name: string) => {

@@ -14,6 +14,8 @@ POST /firewall/company/{id}/links               one more FortiGate: its own toke
 POST /firewall/links/{id}/token                 a new token for that FortiGate only                  idem
 DELETE /firewall/links/{id}                     that FortiGate's connection removed                  idem
 GET  /firewall/devices/{id}                     one FortiGate: everything it sent                    firewall.view | portfolio.firewall
+PUT  /firewall/devices/{id}/alias               the team's own name for it (empty = the reported one) firewall.settings | portfolio.firewall write
+GET  /firewall/commands                         the test / removal commands of the token window       firewall.view | portfolio.firewall
 DELETE /firewall/devices/{id}                   forget it (its backups too)                          firewall.settings
 GET  /firewall/devices/{id}/configs             the backups (no content)                             firewall.view | portfolio.firewall
 GET  /firewall/configs/{id}/download            one backup (audited)                                 firewall.backups
@@ -160,7 +162,7 @@ def _lic_soon(d: FwDevice) -> Optional[str]:
 
 
 def _device_out(d: FwDevice, company: Optional[str] = None, full: bool = False) -> dict:
-    out = {"id": d.id, "company_id": str(d.company_id), "company": company, "serial": d.serial, "hostname": d.hostname, "model": d.model,
+    out = {"id": d.id, "company_id": str(d.company_id), "company": company, "serial": d.serial, "hostname": d.hostname, "alias": d.alias, "name": d.name, "model": d.model,
            "version": d.version, "build": d.build, "release": d.release, "online": _online(d), "ha": d.ha or {}, "perf": d.perf or {},
            "vpn_total": len(d.vpn or []), "vpn_down": len([v for v in d.vpn or [] if v.get("status") != "up"]),
            "checks_high": len([c for c in d.checks or [] if c.get("severity") == "high"]), "checks": len(d.checks or []),
@@ -223,7 +225,7 @@ def _fw_short(f: dict) -> dict:
 async def overview(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
     from app.services.firewall import catalog, psirt
     names = {c.id: c.name for c in (await db.execute(select(Company))).scalars()}
-    devs = (await db.execute(select(FwDevice).order_by(FwDevice.hostname))).scalars().all()
+    devs = (await db.execute(select(FwDevice).order_by(func.coalesce(FwDevice.alias, FwDevice.hostname, FwDevice.serial)))).scalars().all()
     advs, seen = await _advisories(db)
     rel = await _releases(db)
     rows = []
@@ -259,7 +261,7 @@ async def companies(db: AsyncSession = Depends(get_db), _u: User = Depends(view)
 async def company(cid: UUID, request: Request, db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
     c = await _company(db, cid)
     s = await db.get(FwSource, cid)
-    devs = (await db.execute(select(FwDevice).where(FwDevice.company_id == cid).order_by(FwDevice.hostname))).scalars().all()
+    devs = (await db.execute(select(FwDevice).where(FwDevice.company_id == cid).order_by(func.coalesce(FwDevice.alias, FwDevice.hostname, FwDevice.serial)))).scalars().all()
     events = (await db.execute(select(FwEvent).where(FwEvent.company_id == cid).order_by(desc(FwEvent.id)).limit(50))).scalars().all()
     return {"company_id": str(c.id), "company": c.name, "base_url": await _base_url(db, request, required=False),
             "sftp_on": bool(await _sftp_target(db, request)),
@@ -460,10 +462,33 @@ async def device(did: int, db: AsyncSession = Depends(get_db), _u: User = Depend
 async def device_delete(did: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_w)):
     d = await _dev(db, did)
     await log_audit_event(user_id=user.id, user_name=user.username, action="FW_DEVICE_DELETE", module="firewall", target_id=str(d.company_id),
-                          ip_address=client_ip(request), details={"serial": d.serial, "hostname": d.hostname})
+                          ip_address=client_ip(request), details={"serial": d.serial, "hostname": d.hostname, "alias": d.alias})
     await db.delete(d)
     await db.commit()
     return {"ok": True}
+
+
+class AliasIn(BaseModel):
+    alias: Optional[str] = Field(None, max_length=120)
+
+
+@router.put("/firewall/devices/{did}/alias")
+async def device_alias(did: int, body: AliasIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(manage)):
+    """The team's own name for a FortiGate (owner 2026-10-27). Empty = back to the name it reports; the reported one keeps updating."""
+    d = await _dev(db, did)
+    old = d.name
+    d.alias = (body.alias or "").strip()[:120] or None
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="FW_DEVICE_RENAME", module="firewall", target_id=str(d.company_id),
+                          ip_address=client_ip(request), details={"serial": d.serial, "from": old, "to": d.name})
+    return _device_out(d)
+
+
+@router.get("/firewall/commands")
+async def commands(events: bool = True, vdoms: Optional[str] = None, _u: User = Depends(view_any)):
+    """The test and removal commands for the «טוקן» window (they do not depend on the token): one command per box."""
+    vd = cli.clean_vdoms(vdoms) if vdoms else None
+    return {"daily": cli.test_command("daily", vd), "change": cli.test_command("change", vd), "removal": cli.removal(events, vd)}
 
 
 @router.get("/firewall/devices/{did}/configs")
@@ -487,7 +512,7 @@ async def config_download(cfg_id: int, request: Request, db: AsyncSession = Depe
     d = await db.get(FwDevice, c.device_id)
     await log_audit_event(user_id=user.id, user_name=user.username, action="FW_CONFIG_DOWNLOAD", module="firewall", target_id=str(d.company_id),
                           ip_address=client_ip(request), details={"serial": d.serial, "config": c.id})
-    name = f"{(d.hostname or d.serial)}_{c.received_at.strftime('%Y%m%d-%H%M')}.conf".replace(" ", "_")
+    name = f"{d.name}_{c.received_at.strftime('%Y%m%d-%H%M')}.conf".replace(" ", "_")
     return Response(content=fw.decrypt(c.data_enc).encode(), media_type="text/plain; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
 
@@ -603,7 +628,7 @@ async def advisories(db: AsyncSession = Depends(get_db), _u: User = Depends(view
         hit = [d for d in devs if d.version and any(v["id"] == a.id for v in psirt.vulns_for(d.version, [a]))]
         out.append({"id": a.id, "title": a.title, "url": a.url, "published": _iso(a.published), "cvss": a.cvss, "severity": a.severity,
                     "exploited": a.exploited, "cves": a.cves, "affected": a.affected, "fixed": a.fixed,
-                    "devices": [{"id": d.id, "name": d.hostname or d.serial, "company": names.get(d.company_id), "company_id": str(d.company_id),
+                    "devices": [{"id": d.id, "name": d.name, "company": names.get(d.company_id), "company_id": str(d.company_id),
                                  "version": d.version} for d in hit]})
     from app.models.firewall import FwSettings
     st = await db.get(FwSettings, 1)

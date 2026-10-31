@@ -171,6 +171,36 @@ def test_ad_push_fills_home(ctx):
     assert _fields(r["data"])[("רשת ואינטרנט", "כתובת IP חיצונית")]["value"] == "81.218.1.1"
 
 
+def test_m365_facts_of_several_accounts(ctx):
+    """A company with two Microsoft 365 accounts (owner 2026-10-30): the page takes data from ALL of them."""
+    from app.models.m365 import M365Sku, M365Tenant
+    client, cid, h = ctx
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            c = await db.get(Company, __import__("uuid").UUID(cid))
+            ts = []
+            for n, (name, dom, users, renewal) in enumerate([("חברת האם", "corp.co.il", 7, "2099-03-01"), ("חברת הבת", "sub.co.il", 5, "2099-01-15")]):
+                t = M365Tenant(company_id=c.id, tenant_id=f"00000000-0000-0000-0000-00000000000{n}", mode="multi", display_name=name, label=name,
+                               default_domain=dom, domains=[dom, dom.split(".")[0] + ".onmicrosoft.com"], status="ok", summary={"enabled": users, "next_renewal": renewal},
+                               security={"security_defaults": True}, organization=ha.clean_org({"street": "הברזל 1", "city": "תל אביב"} if n == 0 else {"businessPhones": ["03-7654321"]}))
+                db.add(t)
+                await db.flush()
+                db.add(M365Sku(tenant_ref=t.id, sku_id=f"s{n}", part_number="O365_BUSINESS_PREMIUM", name="Business Standard", enabled_units=10, consumed_units=users))
+                ts.append(t)
+            facts = {(a, b): v for a, b, _t, v in await ha.facts_m365(db, c.id)}
+            for t in ts:
+                await db.delete(t)
+            await db.commit()
+            return facts
+    f = client.portal.call(go)
+    assert f[("מיקום שירותים", "דומיין")] == "corp.co.il, sub.co.il"                       # the domains of both
+    assert f[(ha.M365, "משתמשים פעילים")] == "12" and f[(ha.M365, "חידוש קרוב")] == "2099-01-15"       # users summed, the nearest renewal
+    assert f[("מידע כללי", "כתובת")] == "הברזל 1, תל אביב" and f[("מידע כללי", "טלפון")] == "03-7654321"   # the first account that has it
+    assert "חברת האם — Business Standard: 7/10" in f[(ha.M365, "רישיונות")] and "חברת הבת — Business Standard: 5/10" in f[(ha.M365, "רישיונות")]
+    assert f[(ha.M365, "שם הארגון")] == "חברת האם, חברת הבת"
+
+
 def test_m365_facts(ctx):
     from app.models.m365 import M365Sku, M365Tenant
     client, cid, h = ctx

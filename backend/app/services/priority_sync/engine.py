@@ -590,7 +590,7 @@ class _Run:
         from app.services import employee_match as em
         opts = self.opts
         item = next((x for x in ident.outbox(e) if x["kind"] in ("new", "approved")), None)
-        if item is None and self.dry and ident.pending_new(e):
+        if item is None and self.dry and (ident.pending_new(e) or ident.stuck_imported(e)):
             item = ident.new_item(e, "approved")[0]           # the tab's plan: what approving this person would do
         if item is None or not self.kind_ok(item["kind"]):
             row["action"] = "none"

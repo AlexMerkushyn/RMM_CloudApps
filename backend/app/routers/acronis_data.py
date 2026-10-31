@@ -9,7 +9,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import delete, desc, func, or_, select
 from sqlalchemy.orm import defer
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -518,36 +518,41 @@ async def set_link(body: LinkIn, db: AsyncSession = Depends(get_db), user: User 
         company = None
     if not company:
         raise HTTPException(status_code=404, detail="החברה לא נמצאה")
-    existing = await db.get(AcrCompanyLink, body.company_id)
-    if not body.tenant_uuid:
-        if existing:
-            await db.delete(existing)
-            await db.commit()
+    if not body.tenant_uuid:                                    # null = cancel every link of the company (one: DELETE /links/{company}/{customer})
+        await db.execute(delete(AcrCompanyLink).where(AcrCompanyLink.company_id == body.company_id))
+        await db.commit()
         return {"ok": True}
     t = await db.get(AcrTenant, body.tenant_uuid)
     if not t or t.kind != "customer":
         raise HTTPException(status_code=422, detail="יש לבחור לקוח של Acronis")
-    # one company ↔ one Acronis customer; another link only after cancelling this one (owner 2026-10-21)
-    if existing and existing.tenant_uuid != body.tenant_uuid:
-        cur = await db.get(AcrTenant, existing.tenant_uuid)
-        raise HTTPException(status_code=409, detail=f"החברה כבר משויכת ללקוח Acronis «{cur.name if cur else existing.tenant_uuid}» — בטלו את השיוך הזה קודם")
+    # a company may have several Acronis customers (owner 2026-10-30); a customer belongs to one company — another only after cancelling (2026-10-21)
     other = (await db.execute(select(AcrCompanyLink).where(AcrCompanyLink.tenant_uuid == body.tenant_uuid,
                                                            AcrCompanyLink.company_id != body.company_id).limit(1))).scalars().first()
     if other:
         oc = await db.get(Company, _uuid.UUID(other.company_id))
         raise HTTPException(status_code=409, detail=f"הלקוח «{t.name}» ב-Acronis כבר משויך לחברה «{oc.name if oc else other.company_id}» — בטלו שם את השיוך קודם")
-    if existing:
-        existing.tenant_uuid, existing.linked_by = body.tenant_uuid, user.username
-    else:
+    if not await db.get(AcrCompanyLink, (body.company_id, body.tenant_uuid)):
         db.add(AcrCompanyLink(company_id=body.company_id, tenant_uuid=body.tenant_uuid, linked_by=user.username))
     await db.commit()
     return {"ok": True}
 
 
+@router.delete("/links/{company_id}/{tenant_uuid}")
+async def unlink(company_id: str, tenant_uuid: str, db: AsyncSession = Depends(get_db), _u: User = Depends(link_write)):
+    """Cancels one customer's link to the company (the company's other customers stay)."""
+    link = await db.get(AcrCompanyLink, (company_id, tenant_uuid))
+    if link:
+        await db.delete(link)
+        await db.commit()
+    return {"ok": True}
+
+
 @router.get("/links/company/{company_id}")
 async def link_of_company(company_id: str, db: AsyncSession = Depends(get_db), _u: User = Depends(view_any)):
-    link = await db.get(AcrCompanyLink, company_id)
-    if not link:
-        return {"linked": False}
-    t = await db.get(AcrTenant, link.tenant_uuid)
-    return {"linked": True, "tenant_uuid": link.tenant_uuid, "tenant": t.name if t else None}
+    rows = (await db.execute(select(AcrCompanyLink, AcrTenant.name).outerjoin(AcrTenant, AcrTenant.uuid == AcrCompanyLink.tenant_uuid)
+                             .where(AcrCompanyLink.company_id == company_id).order_by(AcrCompanyLink.linked_at, AcrCompanyLink.tenant_uuid))).all()
+    if not rows:
+        return {"linked": False, "tenants": []}
+    tenants = [{"tenant_uuid": l.tenant_uuid, "tenant": name} for l, name in rows]
+    # `tenant_uuid` / `tenant` = the first customer (older clients); `tenants` = all of them
+    return {"linked": True, "tenant_uuid": tenants[0]["tenant_uuid"], "tenant": tenants[0]["tenant"], "tenants": tenants}

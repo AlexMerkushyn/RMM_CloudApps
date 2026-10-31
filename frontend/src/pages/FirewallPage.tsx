@@ -27,10 +27,10 @@ const Devices: React.FC = () => {
     const [d, setD] = useState<FwOverview | null>(null);
     const [q, setQ] = useState('');
     useEffect(() => { api.fwOverview().then(setD).catch(() => undefined); }, []);
-    const rows = useMemo(() => (d?.devices || []).filter(x => !q.trim() || `${x.company} ${x.hostname} ${x.model} ${x.serial} ${x.version}`.toLowerCase().includes(q.trim().toLowerCase())), [d, q]);
+    const rows = useMemo(() => (d?.devices || []).filter(x => !q.trim() || `${x.company} ${x.name} ${x.hostname} ${x.model} ${x.serial} ${x.version}`.toLowerCase().includes(q.trim().toLowerCase())), [d, q]);
     const columns: GridColDef<FwDevice>[] = [
         { field: 'company', headerName: 'לקוח', flex: 1, minWidth: 150 },
-        { field: 'hostname', headerName: 'שם', flex: 1, minWidth: 140 },
+        { field: 'name', headerName: 'שם', flex: 1, minWidth: 140 },
         { field: 'model', headerName: 'דגם', width: 150 },
         { field: 'version', headerName: 'קושחה', width: 110, renderCell: p => <b dir="ltr">v{p.row.version}</b> },
         { field: 'firmware', headerName: 'פגיעויות', width: 150, sortable: true, valueGetter: (_v, r) => (r.firmware?.exploited || 0) * 1000 + (r.firmware?.count || 0),

@@ -161,17 +161,22 @@ async def get_default_template(db: AsyncSession = Depends(get_db), _u: User = De
 
 
 async def _acronis(db: AsyncSession, company_id: UUID) -> dict:
+    """The Acronis tile: all the customers linked to the company (owner 2026-10-30) — counts summed, the latest success."""
     from app.models.acronis import AcrAlert, AcrArchive, AcrCompanyLink, AcrDevice, AcrTenant
     from app.services.acronis.reports import device_kind
-    link = await db.get(AcrCompanyLink, str(company_id))
-    if not link:
+    links = (await db.execute(select(AcrCompanyLink).where(AcrCompanyLink.company_id == str(company_id))
+                              .order_by(AcrCompanyLink.linked_at, AcrCompanyLink.tenant_uuid))).scalars().all()
+    if not links:
         return {"linked": False}
-    t = await db.get(AcrTenant, link.tenant_uuid)
-    out = {"linked": True, "tenant_uuid": link.tenant_uuid, "name": t.name if t else None,
-           "no_access": bool(t and (t.raw or {}).get("ancestral_access") is False),
+    uuids = [l.tenant_uuid for l in links]
+    tenants = {t.uuid: t for t in (await db.execute(select(AcrTenant).where(AcrTenant.uuid.in_(uuids)))).scalars()}
+    first = tenants.get(uuids[0])
+    out = {"linked": True, "tenant_uuid": uuids[0], "accounts": len(uuids),
+           "name": (first.name if first else None) if len(uuids) == 1 else f"{len(uuids)} חשבונות",
+           "no_access": any((t.raw or {}).get("ancestral_access") is False for t in tenants.values()) and len(uuids) == 1,
            "devices": 0, "ok": 0, "warning": 0, "problems": 0, "no_plan": 0, "last_success": None}
     rows = (await db.execute(select(AcrDevice.type, AcrDevice.status, AcrDevice.last_success, AcrDevice.plan_names)
-                             .where(AcrDevice.customer_uuid == link.tenant_uuid))).all()
+                             .where(AcrDevice.customer_uuid.in_(uuids)))).all()
     last = None
     for typ, status, success, plans in rows:
         if device_kind(typ) not in ("machine", "vm"):
@@ -188,10 +193,10 @@ async def _acronis(db: AsyncSession, company_id: UUID) -> dict:
         if success and (last is None or success > last):
             last = success
     out["last_success"] = last.isoformat() if last else None
-    out["storage"] = (await db.execute(select(func.sum(AcrArchive.size)).where(AcrArchive.customer_uuid == link.tenant_uuid))).scalar() or 0
+    out["storage"] = (await db.execute(select(func.sum(AcrArchive.size)).where(AcrArchive.customer_uuid.in_(uuids)))).scalar() or 0
     since = datetime.now(timezone.utc) - timedelta(days=7)
     out["alerts_7d"] = (await db.execute(select(func.count()).select_from(AcrAlert)
-                                         .where(AcrAlert.customer_uuid == link.tenant_uuid, AcrAlert.updated_at >= since))).scalar() or 0
+                                         .where(AcrAlert.customer_uuid.in_(uuids), AcrAlert.updated_at >= since))).scalar() or 0
     return out
 
 
@@ -262,11 +267,21 @@ async def get_page(company_id: UUID, db: AsyncSession = Depends(get_db), user: U
         out["acronis"] = await _acronis(db, company_id)
     if allowed("portfolio.m365", "m365"):
         from app.models.m365 import M365Tenant
-        t = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id))).scalars().first()
-        out["m365"] = {"connected": False} if not t else {
-            "connected": True, "status": t.status, "name": t.display_name, "domain": t.default_domain,
-            "last_sync_at": t.last_sync_at.isoformat() if t.last_sync_at else None, **{k: (t.summary or {}).get(k) for k in (
-                "people", "enabled", "mfa_missing", "admins_no_mfa", "licenses_total", "licenses_used", "licenses_free", "expiring_30", "next_renewal")}}
+        ts = (await db.execute(select(M365Tenant).where(M365Tenant.company_id == company_id).order_by(M365Tenant.id))).scalars().all()
+        # a company may have several accounts (owner 2026-10-30): the counts are summed, the nearest renewal, the worst status
+        SUM = ("people", "enabled", "mfa_missing", "admins_no_mfa", "licenses_total", "licenses_used", "licenses_free", "expiring_30")
+        rank = {"ok": 0, "pending": 1, "error": 2, "revoked": 3}
+        t = ts[0] if ts else None
+        if t:
+            sums = {k: (sum((x.summary or {}).get(k) or 0 for x in ts) if any((x.summary or {}).get(k) is not None for x in ts) else None) for k in SUM}
+            renewals = [str((x.summary or {}).get("next_renewal"))[:10] for x in ts if (x.summary or {}).get("next_renewal")]
+            syncs = [x.last_sync_at for x in ts if x.last_sync_at]
+            out["m365"] = {
+                "connected": True, "accounts": len(ts), "status": max((x.status for x in ts), key=lambda v: rank.get(v, 2)),
+                "name": t.display_name if len(ts) == 1 else f"{len(ts)} חשבונות", "domain": t.default_domain if len(ts) == 1 else None,
+                "last_sync_at": min(syncs).isoformat() if syncs and len(syncs) == len(ts) else None, **sums, "next_renewal": min(renewals) if renewals else None}
+        else:
+            out["m365"] = {"connected": False}
     return out
 
 

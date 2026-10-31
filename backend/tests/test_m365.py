@@ -484,3 +484,97 @@ def test_redirect_base_is_only_the_address_and_never_doubled():
     row = M365Settings(options={"redirect_base": "https://portal.x:4444/m365/consent"})        # saved before the check
     assert asyncio.run(store.redirect_uri(_Db(), row, None)) == "https://portal.x:4444/m365/consent"
     assert asyncio.run(store.redirect_uris(_Db(), row, None))[0] == "https://portal.x:4444/m365/consent"
+
+
+def test_several_accounts_of_one_company(ctx, monkeypatch):
+    """A company may have several Microsoft 365 accounts (owner 2026-10-30): each its own row, name and data; the same
+    tenant twice is one row; a tenant of another company is refused; the list shows all of them."""
+    client, h, c1, c2 = ctx
+    from app.routers import m365 as router
+    body = {"enabled": True, "client_id": "11111111-2222-3333-4444-555555555555", "client_secret": "s3cret",
+            "options": {"redirect_base": "https://portal.example.com:4444"}}
+    assert client.put("/api/m365/settings", headers=h["admin"], json=body).status_code == 200
+
+    async def fake_probe(db, tenant, attempts=1):
+        tenant.status, tenant.display_name, tenant.granted_roles = "ok", "Tenant " + tenant.tenant_id[:2], ["User.Read.All"]
+    monkeypatch.setattr(router, "_probe", fake_probe)
+    monkeypatch.setattr(router, "_queue_sync", lambda tid: False)
+
+    def connect(company, tenant):
+        st = client.post("/api/m365/connect/start", headers=h["admin"], json={"company_id": company}).json()["url"].split("state=")[1]
+        return client.post("/api/m365/connect/finish", headers=h["admin"], json={"state": st, "tenant": tenant, "admin_consent": "True"})
+
+    ta, tb = "aaaaaaaa-0000-0000-0000-000000000001", "bbbbbbbb-0000-0000-0000-000000000002"
+    a, b = connect(c2, ta), connect(c2, tb)
+    assert a.status_code == 200 and b.status_code == 200, (a.text, b.text)
+    assert a.json()["tenant"]["id"] != b.json()["tenant"]["id"] and b.json()["refreshed"] is False      # a second account, not a replacement
+    again = connect(c2, ta)                                                                             # the same tenant = «עדכון הרשאות»
+    assert again.json()["refreshed"] is True and again.json()["tenant"]["id"] == a.json()["tenant"]["id"]
+    assert connect(c1, ta).status_code == 409                                                            # a tenant belongs to one company
+    row = client.get(f"/api/m365/tenants/by-company/{c2}", headers=h["admin"]).json()
+    assert [t["tenant_id"] for t in row["tenants"]] == [ta, tb] and row["tenant"]["tenant_id"] == ta
+    ida, idb = a.json()["tenant"]["id"], b.json()["tenant"]["id"]
+    # the account's own name: only in the portal, shown after the company's name in the lists
+    assert client.put(f"/api/m365/tenants/{idb}/label", headers=h["viewer"], json={"label": "x"}).status_code == 403
+    r = client.put(f"/api/m365/tenants/{idb}/label", headers=h["admin"], json={"label": "  חברת הבת "})
+    assert r.status_code == 200 and r.json()["label"] == "חברת הבת"
+    lst = [x for x in client.get("/api/m365/tenants", headers=h["admin"]).json() if x["company_id"] == c2][0]
+    assert len(lst["tenants"]) == 2 and lst["tenants"][1]["label"] == "חברת הבת"
+    # the tile on the company's «בית» sums the accounts (counts, the nearest renewal)
+    async def sums():
+        async with AsyncSessionLocal() as db:
+            (await db.get(M365Tenant, ida)).summary = {"enabled": 7, "mfa_missing": 1, "next_renewal": "2099-03-01"}
+            (await db.get(M365Tenant, idb)).summary = {"enabled": 5, "mfa_missing": 2, "next_renewal": "2099-01-15"}
+            await db.commit()
+    client.portal.call(sums)
+    tile = client.get(f"/api/portfolio-home/{c2}", headers=h["admin"]).json()["m365"]
+    assert tile["accounts"] == 2 and tile["enabled"] == 12 and tile["mfa_missing"] == 3 and tile["next_renewal"] == "2099-01-15" and tile["name"] == "2 חשבונות"
+    # disconnecting one leaves the other
+    assert client.delete(f"/api/m365/tenants/{ida}", headers=h["admin"]).json()["ok"]
+    left = client.get(f"/api/m365/tenants/by-company/{c2}", headers=h["admin"]).json()
+    assert [t["id"] for t in left["tenants"]] == [idb]
+    assert client.delete(f"/api/m365/tenants/{idb}", headers=h["admin"]).json()["ok"]
+
+
+def test_approved_before_priority_stay_on_employees(ctx, monkeypatch):
+    """Owner's bug 2026-10-31: M365 people approved while the company had no Priority fell out of «עובדים» when Priority was
+    connected, and the M365 tab could not offer them again. They now keep an «approved» mark; the old ones (no mark) are offered."""
+    client, h, c1, c2 = ctx
+    assert client.post("/api/m365/connect/demo", headers=h["creator"], json={"company_id": c2}).status_code == 200
+    lst = lambda scope="core": client.get(f"/api/companies/{c2}/employees/?scope={scope}", headers=h["creator"]).json()   # noqa: E731
+    ids = [x["id"] for x in lst("all")]
+    assert len(ids) > 5 and lst() == []                                             # nothing is on «עובדים» before the approval
+    r = client.post(f"/api/priority-sync/company/{c2}/approve", headers=h["creator"], json={"employee_ids": ids})
+    assert r.status_code == 200 and len(lst()) == len(ids)
+
+    async def connect_priority():
+        async with AsyncSessionLocal() as db:
+            c = await db.get(Company, __import__("uuid").UUID(c2))
+            c.portfolio_data = {"version": 2, "sections": [{"title": "מידע כללי", "fields": [{"label": "מספר לקוח ב-Priority", "value": "c900", "type": "priority"}]}]}
+            await db.commit()
+    client.portal.call(connect_priority)
+    fake = FakePort([{"NAME": "איש קשר ותיק", "FIRM": "לקוח בדיקה", "EMAIL": "old@other.co", "INACTIVE": ""}])
+    from app.routers import priority_sync as ps_router
+    from app.services.priority_sync import port as port_mod
+
+    async def factory(_db):
+        return fake
+    monkeypatch.setattr(port_mod, "port_for", factory)
+    monkeypatch.setattr(ps_router, "port_for", factory)
+    assert len(lst()) == len(ids)                                                   # still on «עובדים», now waiting for «עדכון ב-Priority»
+    plan = client.get(f"/api/priority-sync/company/{c2}/approval?source=m365", headers=h["creator"]).json()
+    assert plan["counts"]["approved"] == len(ids) and all(r["approved"] for r in plan["rows"])
+
+    # the rows of the old bug (no mark at all, not on «עובדים» with Priority): the tab offers them, approving brings them back
+    async def strip():
+        async with AsyncSessionLocal() as db:
+            for e in (await db.execute(select(Employee).where(Employee.company_id == __import__("uuid").UUID(c2)))).scalars():
+                e.m365_pending = None
+            await db.commit()
+    client.portal.call(strip)
+    assert lst() == []
+    plan = client.get(f"/api/priority-sync/company/{c2}/approval?source=m365", headers=h["creator"]).json()
+    assert plan["counts"]["create"] == len(ids) and not any(r["approved"] for r in plan["rows"]), plan["counts"]
+    r = client.post(f"/api/priority-sync/company/{c2}/approve", headers=h["creator"], json={"employee_ids": ids})
+    assert r.status_code == 200 and r.json()["counts"]["approved"] == len(ids)
+    assert len(lst()) == len(ids) and not fake.calls                                # back on «עובדים»; nothing sent to Priority
