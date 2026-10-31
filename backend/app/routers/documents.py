@@ -117,6 +117,17 @@ async def create(body: DocIn, request: Request, db: AsyncSession = Depends(get_d
     return {**_short(d), "content": d.content}
 
 
+def _import_file(name: str, data: bytes):
+    """kb_import, except a PDF whose text layer is damaged: its recovered text is unreliable (a designed guide came out as
+    fragments, owner 2026-10-31), so the document shows the pages as pictures; the original file is kept and is what gets sent."""
+    res = kb_import.import_document(name, data, UPLOAD_DIR, None)
+    if name.lower().endswith(".pdf") and any("פגומה" in w for w in res.warnings):
+        from app.utils.kb_pdf import pdf_pages_html
+        res.html = pdf_pages_html(data, UPLOAD_DIR)
+        res.warnings = ["שכבת הטקסט ב-PDF פגומה, לכן המסמך מוצג כתמונות של העמודים. הקובץ המקורי נשמר ונשלח כמו שהוא."]
+    return res
+
+
 @router.post("/upload")
 async def upload(request: Request, file: UploadFile = File(...), folder_id: Optional[UUID] = None, db: AsyncSession = Depends(get_db),
                  user: User = Depends(write)):
@@ -136,7 +147,7 @@ async def upload(request: Request, file: UploadFile = File(...), folder_id: Opti
             url = kb_import._save_image_bytes(data, "jpg" if ext == "jpeg" else ext, UPLOAD_DIR, "doc")
             html, kind = f'<p><img src="{url}" alt="{title}"></p>', "doc"
         elif ext in kb_import.EXTENSIONS:
-            res = await run_in_threadpool(kb_import.import_document, name, data, UPLOAD_DIR, None)
+            res = await run_in_threadpool(_import_file, name, data)
             html, kind, title, warnings = await run_in_threadpool(prepare_article_html, res.html), "doc", res.title, res.warnings
     except kb_import.ImportFailed as e:
         raise HTTPException(status_code=422, detail=str(e))
@@ -284,7 +295,7 @@ async def replace(doc_id: UUID, request: Request, file: UploadFile = File(...), 
     ext = os.path.splitext(name)[1].lower().lstrip(".")
     if ext in kb_import.EXTENSIONS:
         try:
-            res = await run_in_threadpool(kb_import.import_document, name, data, UPLOAD_DIR, None)
+            res = await run_in_threadpool(_import_file, name, data)
         except kb_import.ImportFailed as e:
             raise HTTPException(status_code=422, detail=str(e))
         d.content, d.kind = await run_in_threadpool(prepare_article_html, res.html), "doc"

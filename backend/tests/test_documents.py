@@ -135,3 +135,18 @@ def test_documents_library(ctx):
         assert client.delete(f"/api/documents/{d['id']}", headers=h["writer"]).status_code == 200
         assert client.get(f"/api/documents/{d['id']}", headers=h["reader"]).status_code == 404
     assert client.delete(f"/api/documents/folders/{top['id']}", headers=h["writer"]).status_code == 200
+
+
+def test_pdf_with_damaged_text_layer_is_shown_as_pages(monkeypatch, tmp_path):
+    """Owner's guide 2026-10-31: a designed PDF with a broken text layer came out as fragments; it is shown as page pictures."""
+    from app.routers import documents as r
+    from app.utils import kb_import, kb_pdf
+    from app.utils.knowledge_utils import export_to_pdf
+    pdf = export_to_pdf("t", "<p>hello</p>").getvalue()
+    monkeypatch.setattr(r, "UPLOAD_DIR", str(tmp_path))
+    monkeypatch.setattr(kb_import, "import_document", lambda *a: kb_import.ImportResult(
+        title="t", html="<p>junk</p>", warnings=["שכבת הטקסט ב-PDF פגומה ב-1 עמודים; הטקסט בעברית זוהה באמצעות OCR"]))
+    res = r._import_file("guide.pdf", pdf)
+    assert res.html.count("<img") == 1 and "junk" not in res.html and "פגומה" in res.warnings[0]
+    monkeypatch.setattr(kb_import, "import_document", lambda *a: kb_import.ImportResult(title="t", html="<p>ok</p>"))
+    assert r._import_file("guide.pdf", pdf).html == "<p>ok</p>"  # an intact PDF keeps its text
