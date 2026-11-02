@@ -691,7 +691,7 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
             job.report_id = (await client.create_usage_report(body)).get("id")
             if not job.report_id:
                 raise AcronisError("Acronis לא החזיר מזהה דוח")
-        job.status = "waiting"
+        job.status, job.error = "waiting", None
         await db.commit()
         stored = None
         for _ in range(attempts):
