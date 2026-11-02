@@ -164,7 +164,7 @@ def acronis_auto_fetch(force_hour: bool = False):
             for c in await connections(db):
                 o = c.options or {}
                 if c.enabled and c.tenant_id and o.get("auto_fetch"):
-                    per = billing.auto_period(now.date(), bool(o.get("auto_shift_saturday")))
+                    per = billing.auto_period(now.date(), bool(o.get("auto_shift_saturday")), o.get("auto_mode") or "prev_month")
                     if per:
                         items.append((c.id, per[0], per[1]))
             return await billing.queue_report_jobs(db, items, "system (auto)")

@@ -712,20 +712,26 @@ async def queue_report_jobs(db: AsyncSession, items: list, user: str, refresh: b
     return ids
 
 
-def auto_period(today: date, shift_saturday: bool = False) -> Optional[tuple]:
+def auto_period(today: date, shift_saturday: bool = False, mode: str = "prev_month") -> Optional[tuple]:
     """What the automatic 05:00 run of a connection asks for on `today` (owner 2026-11-02), or None.
-    The 1st (and, as a retry, the 2nd and 3rd — an imported period is skipped): the previous month. With `shift_saturday`
-    (the EU connection): when the 1st is a Saturday, Friday — the last day of the month — asks for the month so far (to Thursday),
-    and the 1st asks again for the whole month: a different period, so each is created once."""
+    `prev_month` (default): the 1st (and, as a retry, the 2nd and 3rd — an imported period is skipped) asks for the previous month.
+    With `shift_saturday`: when the 1st is a Saturday, Friday — the last day of the month — asks for the month so far (to Thursday),
+    and the 1st asks again for the whole month: a different period, so each is created once.
+    `month_end` (the EU connection, owner 2026-11-02): the LAST day of the month asks for the month so far (to yesterday, the last
+    closed day); when the last day is a Saturday, also on Friday (to Thursday) — then Saturday asks again (to Friday)."""
     from datetime import timedelta
+    tomorrow = today + timedelta(days=1)
+    if mode == "month_end":
+        after = tomorrow + timedelta(days=1)
+        if tomorrow.day == 1 or (after.day == 1 and tomorrow.weekday() == 5):     # the last day, or the Friday before a Saturday last day
+            return today.replace(day=1), today - timedelta(days=1)
+        return None
     if today.day <= 3:
         end = today.replace(day=1) - timedelta(days=1)
         return end.replace(day=1), end
-    tomorrow = today + timedelta(days=1)
     if shift_saturday and tomorrow.day == 1 and tomorrow.weekday() == 5:
         return today.replace(day=1), today - timedelta(days=1)
     return None
-
 
 
 async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, attempts: int = 45, give_up: bool = True) -> bool:

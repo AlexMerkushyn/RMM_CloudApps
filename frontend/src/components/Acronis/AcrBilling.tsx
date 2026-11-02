@@ -334,8 +334,8 @@ const AutoFetch: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const [rows, setRows] = useState<AcrAutoFetch[]>([]);
     const load = useCallback(() => api.acrBillAutoList().then(setRows).catch(() => undefined), []);
     useEffect(() => { load(); }, [load]);
-    const save = async (r: AcrAutoFetch, enabled: boolean, shift: boolean) => {
-        try { await api.acrBillAutoSet(r.connection_id, enabled, shift); load(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+    const save = async (r: AcrAutoFetch, enabled: boolean, shift: boolean, mode: AcrAutoFetch['mode']) => {
+        try { await api.acrBillAutoSet(r.connection_id, enabled, shift, mode); load(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
     };
     if (!rows.length) return null;
     return (
@@ -343,14 +343,22 @@ const AutoFetch: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
             <Typography variant="subtitle2" fontWeight={700}>סנכרון אוטומטי</Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                 ב-1 לחודש בשעה 05:00 (שעון ישראל) הפורטל מבקש מ-Acronis את הדוח של החודש הקודם. אם הדוח לא נטען, ינסה שוב ב-2 וב-3 לחודש.
-                «הקדמה לפני שבת»: כש-1 בחודש חל בשבת — גם ביום שישי ב-05:00 (החודש עד יום חמישי), ושוב ב-1 לחודש לחודש המלא. ברירת המחדל כבויה, כדי שרק שרת אחד (בדרך כלל production) ייצור דוחות ב-Acronis.
+                «הקדמה לפני שבת»: כש-1 בחודש חל בשבת — גם ביום שישי ב-05:00 (החודש עד יום חמישי), ושוב ב-1 לחודש לחודש המלא.
+                «סוף החודש»: ב-05:00 ביום האחרון של החודש הפורטל מבקש את החודש עד אתמול (היום האחרון שנסגר); אם היום האחרון חל בשבת — גם ביום שישי (עד יום חמישי) וגם בשבת (עד יום שישי). ברירת המחדל כבויה, כדי שרק שרת אחד (בדרך כלל production) ייצור דוחות ב-Acronis.
             </Typography>
             {rows.map(r => (
                 <Box key={r.connection_id} sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
                     <FormControlLabel disabled={!canWrite || !r.usable} label={r.connection}
-                        control={<Switch size="small" checked={r.enabled} onChange={e => save(r, e.target.checked, r.shift_saturday)} inputProps={{ 'aria-label': `סנכרון אוטומטי ${r.connection}` }} />} />
-                    <FormControlLabel disabled={!canWrite || !r.usable || !r.enabled} label={<Typography variant="body2">הקדמה לפני שבת</Typography>}
-                        control={<Checkbox size="small" checked={r.shift_saturday} onChange={e => save(r, r.enabled, e.target.checked)} />} />
+                        control={<Switch size="small" checked={r.enabled} onChange={e => save(r, e.target.checked, r.shift_saturday, r.mode)} inputProps={{ 'aria-label': `סנכרון אוטומטי ${r.connection}` }} />} />
+                    <TextField select size="small" label="מועד" sx={{ minWidth: 190 }} value={r.mode} disabled={!canWrite || !r.usable || !r.enabled}
+                        onChange={e => save(r, r.enabled, r.shift_saturday, e.target.value as AcrAutoFetch['mode'])} inputProps={{ 'aria-label': `מועד סנכרון ${r.connection}` }}>
+                        <MenuItem value="prev_month">1 לחודש (החודש הקודם)</MenuItem>
+                        <MenuItem value="month_end">סוף החודש</MenuItem>
+                    </TextField>
+                    {r.mode === 'prev_month' && (
+                        <FormControlLabel disabled={!canWrite || !r.usable || !r.enabled} label={<Typography variant="body2">הקדמה לפני שבת</Typography>}
+                            control={<Checkbox size="small" checked={r.shift_saturday} onChange={e => save(r, r.enabled, e.target.checked, r.mode)} />} />
+                    )}
                 </Box>
             ))}
         </Box>
