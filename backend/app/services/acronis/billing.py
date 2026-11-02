@@ -759,7 +759,12 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
         await db.commit()
         stored = None
         for _ in range(attempts):
-            items = ((await client.get(f"/api/2/reports/{job.report_id}/stored")) or {}).get("items") or []
+            try:
+                items = ((await client.get(f"/api/2/reports/{job.report_id}/stored")) or {}).get("items") or []
+            except AcronisError:
+                if give_up:
+                    raise
+                items = []        # a network blip while the slow EU report is made is not the end of the job: the next check asks again
             csv_items = [x for x in items if x.get("report_format") == "csv"]
             if any(x.get("status") == "failed" for x in csv_items):
                 raise AcronisError("Acronis לא הצליח להפיק את הדוח")
