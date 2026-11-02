@@ -514,3 +514,56 @@ def test_customer_consoles_link_to_its_data_centers(ctx):
     one, two = client.portal.call(go)
     assert [c["url"] for c in one] == ["https://il01-cloud.acronis.com/mc/app;group=btest-console"]
     assert [c["name"] for c in two] == [f"{PREFIX} IL", f"{PREFIX} UK"] and two[1]["url"].startswith("https://uk01-cloud.acronis.com/mc/")
+
+
+def test_slow_report_waits_and_acronis_file_beats_api_snapshot(ctx, monkeypatch):
+    """Owner 2026-11-02: the EU data centre makes a report in up to an hour (not an error); a report from Acronis wins over our API snapshot."""
+    from datetime import date, datetime, timezone
+    from app.models.acronis import AcrRemoteReport
+    from app.services.acronis import store
+
+    assert billing.last_closed_day(datetime(2026, 11, 2, 4, 0, tzinfo=timezone.utc)) == date(2026, 10, 31)   # day not closed yet at 04:00 UTC
+    assert billing.last_closed_day(datetime(2026, 11, 2, 8, 0, tzinfo=timezone.utc)) == date(2026, 11, 1)
+
+    class Slow:
+        async def create_usage_report(self, body):
+            return {"id": "rep-slow"}
+
+        async def get(self, path, params=None, tenant_id=None):
+            return {"items": [{"id": "s1", "status": "pending", "report_format": "csv"}]}
+    monkeypatch.setattr(store, "build_client", lambda *a, **k: Slow())
+
+    async def run():
+        async with AsyncSessionLocal() as db:
+            conn = AcronisSettings(name="btest slow", enabled=True, tenant_id="btest-slow", options={})
+            db.add(conn)
+            await db.flush()
+            job = AcrRemoteReport(connection_id=conn.id, period_start=date(2026, 10, 1), period_end=date(2026, 10, 31), requested_by="btest")
+            db.add(job)
+            await db.commit()
+            pending = await billing.fetch_report(db, job.id, poll_seconds=0, attempts=1, give_up=False)
+            job = await db.get(AcrRemoteReport, job.id)
+            waiting = (pending, job.status, job.error)
+            gave_up = (await billing.fetch_report(db, job.id, poll_seconds=0, attempts=1), (await db.get(AcrRemoteReport, job.id)).status)
+            await db.delete(await db.get(AcrRemoteReport, job.id))
+            await db.delete(await db.get(AcronisSettings, conn.id))
+            await db.commit()
+            return waiting, gave_up
+    assert client_call(ctx, run) == ((True, "waiting", None), (False, "error"))
+
+    async def precedence():
+        async with AsyncSessionLocal() as db:
+            base = dict(day=date(2026, 10, 31), tenant_path="/BTESTPREC", tenant_name="BTESTPREC", tenant_kind="partner", edition="", metric="Local Storage used total", unit="bytes")
+            db.add(AcrUsageHistory(source="csv", source_key="csv:btest", value=7041.09 * GB, **base))
+            await db.flush()
+            db.add(AcrUsageHistory(source="api", source_key="api:btest", value=7034.56 * GB, **base))      # newer id
+            await db.commit()
+            rep = await billing.report(db, {"from": "2026-10-31", "to": "2026-10-31", "level": "all", "metrics": ["Local Storage used total"], "tenants": ["/BTESTPREC"]})
+            await db.execute(delete(AcrUsageHistory).where(AcrUsageHistory.tenant_path == "/BTESTPREC"))
+            await db.commit()
+            return rep["rows"][0]["values"]["Local Storage used total"]
+    assert round(client_call(ctx, precedence), 2) == 7041.09
+
+
+def client_call(ctx, fn):
+    return ctx[0].portal.call(fn)

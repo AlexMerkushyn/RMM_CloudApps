@@ -211,31 +211,29 @@ async def fetch(body: FetchIn, request: Request, db: AsyncSession = Depends(get_
     """Usage of past months from Acronis: a one-time «Summary for period» report per month and connection is CREATED in
     Acronis (owner's permission 2026-10-07; saved there only, no e-mail), downloaded and imported — in the background."""
     import re
-    from datetime import date as _date
     from app.models.acronis import AcrRemoteReport
     from app.services.acronis.store import connections
     conns = [c for c in await connections(db) if c.enabled and c.tenant_id and (not body.connections or c.id in body.connections)]
     if not conns:
         raise HTTPException(status_code=409, detail="אין חיבור פעיל ובדוק ל-Acronis")
-    today = _date.today()
+    from datetime import datetime, timedelta, timezone
+    closed = billing.last_closed_day()      # a report never asks Acronis for a day it has not closed yet (it is made once per period)
     jobs = []
     for m in sorted(set(body.months)):
         if not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", m):
             raise HTTPException(status_code=422, detail=f"חודש לא תקין: {m}")
         start, end = billing.month_bounds(m)
-        if start > today:
-            raise HTTPException(status_code=422, detail=f"{m} עוד לא התחיל")
-        if end >= today:                       # the current month: up to yesterday
-            from datetime import timedelta
-            end = today - timedelta(days=1)
-            if end < start:
-                continue
+        if start > closed:
+            raise HTTPException(status_code=422, detail=f"{m}: אין עדיין יום סגור ב-Acronis (הנתונים נסגרים כמה שעות אחרי חצות UTC)")
+        if end > closed:                       # the current month: up to the last closed day
+            end = closed
         for c in conns:
             job = (await db.execute(select(AcrRemoteReport).where(AcrRemoteReport.connection_id == c.id, AcrRemoteReport.kind == "usage_summary",
                                                                  AcrRemoteReport.period_start == start, AcrRemoteReport.period_end == end))).scalars().first()
             if job and job.status == "imported" and not body.refresh:
                 continue
-            if job and job.status in ("queued", "creating", "waiting"):
+            if job and job.status in ("queued", "creating", "waiting") and not (
+                    job.updated_at and (datetime.now(timezone.utc) - job.updated_at) > timedelta(hours=5)):      # not a job lost by a restart
                 continue
             if not job:
                 job = AcrRemoteReport(connection_id=c.id, kind="usage_summary", period_start=start, period_end=end)

@@ -14,7 +14,7 @@ import csv
 import io
 import re
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Optional
 
 from sqlalchemy import delete, func, select
@@ -446,7 +446,9 @@ async def report(db: AsyncSession, cfg: dict) -> dict:
     if c["tenants"]:
         q = q.where(AcrUsageHistory.tenant_path.in_(c["tenants"]))
     rows = (await db.execute(q.order_by(AcrUsageHistory.id))).scalars().all()
-    # the same tenant / metric / day from two sources (e.g. an uploaded CSV and a report fetched from Acronis): one value — the latest
+    # the same tenant / metric / day from two sources: one value. A file or report from Acronis (csv) beats our API snapshot — the
+    # snapshot is a live counter, Acronis's report is the closed day (owner 2026-11-02: 7034.56 vs 7041.09); among the same kind the latest loaded
+    rows.sort(key=lambda r: (r.source == "csv", r.id))
     rows = list({(r.tenant_path, r.metric, r.edition, r.day): r for r in rows}.values())
 
     # per tenant / metric: the value of each day (locations added up per day when combined), and the other report columns
@@ -652,9 +654,21 @@ def month_bounds(month: str) -> tuple[date, date]:
     return start, end - timedelta(days=1)
 
 
-async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, attempts: int = 45) -> None:
+CLOSE_LAG_HOURS = 6        # Acronis closes a day's usage some hours after midnight UTC: a report asked earlier may hold unfinished figures
+
+
+def last_closed_day(now: Optional[datetime] = None) -> date:
+    """The latest day whose usage Acronis has surely closed (UTC day, minus the lag) — a report never asks for a later one."""
+    from datetime import timedelta
+    now = now or datetime.now(timezone.utc)
+    return (now - timedelta(hours=CLOSE_LAG_HOURS)).date() - timedelta(days=1)
+
+
+async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, attempts: int = 45, give_up: bool = True) -> bool:
     """One AcrRemoteReport job: create the one-time «Summary for period» report in Acronis (once — an existing report
-    id is reused), wait for its stored CSV, download it (GET) and import it like an uploaded file."""
+    id is reused), wait for its stored CSV, download it (GET) and import it like an uploaded file.
+    Returns True when the report is still being made in Acronis and `give_up` is False (the task asks again later —
+    the EU data centre takes up to an hour, 2026-11-02); with `give_up` the job ends as an error instead."""
     import asyncio
     from app.models.acronis import AcronisSettings, AcrRemoteReport
     from app.services.acronis.client import AcronisError
@@ -662,7 +676,7 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
     job = await db.get(AcrRemoteReport, job_id)
     conn = await db.get(AcronisSettings, job.connection_id) if job else None
     if not job or not conn:
-        return
+        return False
     try:
         if not conn.tenant_id:
             raise AcronisError("החיבור לא נבדק — אין חשבון ראשי")
@@ -690,6 +704,8 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
                 break
             await asyncio.sleep(poll_seconds)
         if not stored:
+            if not give_up:
+                return True               # status stays «waiting»; the task comes back
             raise AcronisError("הדוח עוד לא מוכן ב-Acronis — נסו שוב מאוחר יותר")
         data = await client.get_bytes(f"/api/2/reports/{job.report_id}/stored/{stored['id']}")
         imp = await import_usage_csv(db, f"Acronis · {conn.name} · {job.period_start:%Y-%m}.csv", data, job.requested_by or "system",
@@ -701,3 +717,4 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
         job = await db.get(AcrRemoteReport, job_id)
         job.status, job.error = "error", str(e)[:500]
     await db.commit()
+    return False
