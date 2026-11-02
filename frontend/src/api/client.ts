@@ -1400,7 +1400,7 @@ export const api = {
     acrBillFetch: (months: string[], connections: number[], refresh: boolean) =>
         client.post<{ queued: number }>('/acronis/billing/fetch', { months, connections, refresh }).then(r => r.data),
     acrBillAutoList: () => client.get<AcrAutoFetch[]>('/acronis/billing/auto').then(r => r.data),
-    acrBillAutoSet: (id: number, enabled: boolean, shift_saturday: boolean) => client.put(`/acronis/billing/auto/${id}`, { enabled, shift_saturday }).then(r => r.data),
+    acrBillAutoSet: (id: number, enabled: boolean, shift_saturday: boolean, mode: 'prev_month' | 'month_end') => client.put(`/acronis/billing/auto/${id}`, { enabled, shift_saturday, mode }).then(r => r.data),
     acrBillFetches: () => client.get<AcrRemoteReportRow[]>('/acronis/billing/fetches').then(r => r.data),
     acrBillSkus: () => client.get<AcrSkuRow[]>('/acronis/billing/skus').then(r => r.data),
     acrBillSkuNote: (sku: string, note: string) => client.put(`/acronis/billing/skus/${encodeURIComponent(sku)}`, { note }).then(r => r.data),

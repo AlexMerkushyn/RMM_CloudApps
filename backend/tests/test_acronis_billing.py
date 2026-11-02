@@ -600,6 +600,13 @@ def test_auto_fetch_schedule_and_report_only_from_synced_reports(ctx):
     assert ap(date(2026, 10, 15)) is None and ap(date(2026, 10, 30), True) is None            # Nov 1 2026 is a Sunday: no shift
     assert ap(date(2026, 7, 31), True) == (date(2026, 7, 1), date(2026, 7, 30)) and ap(date(2026, 7, 31)) is None   # 1 Aug 2026 is a Saturday: EU asks on Friday
     assert ap(date(2026, 8, 1), True) == (date(2026, 7, 1), date(2026, 7, 31))                                # ...and again on the 1st for the whole month
+    # EU «סוף החודש» (owner 2026-11-02): the last day asks for the month so far; a Saturday last day → Friday too
+    me = lambda d: ap(d, False, "month_end")
+    assert me(date(2026, 10, 31)) == (date(2026, 10, 1), date(2026, 10, 30))                  # Saturday: the last day itself...
+    assert me(date(2026, 10, 30)) == (date(2026, 10, 1), date(2026, 10, 29))                  # ...and the Friday before it
+    assert me(date(2026, 11, 30)) == (date(2026, 11, 1), date(2026, 11, 29)) and me(date(2026, 11, 29)) is None   # Monday: only the last day
+    assert me(date(2026, 11, 1)) is None and me(date(2026, 10, 15)) is None and me(date(2026, 10, 29)) is None   # never on the 1st
+    assert me(date(2028, 2, 29)) == (date(2028, 2, 1), date(2028, 2, 28))                       # leap year
 def client_call(ctx, fn):
     return ctx[0].portal.call(fn)
 

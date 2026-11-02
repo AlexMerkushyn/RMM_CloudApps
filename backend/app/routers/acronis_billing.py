@@ -17,7 +17,7 @@ GET  /acronis/billing/invoices, GET/PUT/DELETE …/{id}, GET /invoices/export   
 """
 import copy
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
@@ -238,6 +238,7 @@ async def fetch(body: FetchIn, request: Request, db: AsyncSession = Depends(get_
 class AutoIn(BaseModel):
     enabled: bool
     shift_saturday: bool = False
+    mode: Literal["prev_month", "month_end"] = "prev_month"
 
 
 @router.get("/auto")
@@ -245,7 +246,8 @@ async def auto_list(db: AsyncSession = Depends(get_db), _u: User = Depends(read)
     """The automatic monthly «טעינה מ-Acronis» per connection (05:00 Israel, `acronis_auto_fetch`)."""
     from app.services.acronis.store import connections
     return [{"connection_id": c.id, "connection": c.name, "enabled": bool((c.options or {}).get("auto_fetch")),
-             "shift_saturday": bool((c.options or {}).get("auto_shift_saturday")), "usable": bool(c.enabled and c.tenant_id)}
+             "shift_saturday": bool((c.options or {}).get("auto_shift_saturday")),
+             "mode": (c.options or {}).get("auto_mode") or "prev_month", "usable": bool(c.enabled and c.tenant_id)}
             for c in await connections(db)]
 
 
@@ -255,10 +257,10 @@ async def auto_set(conn_id: int, body: AutoIn, request: Request, db: AsyncSessio
     c = await db.get(AcronisSettings, conn_id)
     if not c:
         raise HTTPException(status_code=404, detail="החיבור לא נמצא")
-    c.options = {**(c.options or {}), "auto_fetch": body.enabled, "auto_shift_saturday": body.shift_saturday}
+    c.options = {**(c.options or {}), "auto_fetch": body.enabled, "auto_shift_saturday": body.shift_saturday, "auto_mode": body.mode}
     await db.commit()
     await log_audit_event(user_id=user.id, user_name=user.username, action="ACRONIS_AUTO_FETCH_SET", module="acronis",
-                          ip_address=client_ip(request), details={"connection": c.name, "enabled": body.enabled, "shift_saturday": body.shift_saturday})
+                          ip_address=client_ip(request), details={"connection": c.name, "enabled": body.enabled, "shift_saturday": body.shift_saturday, "mode": body.mode})
     return {"ok": True}
 
 
