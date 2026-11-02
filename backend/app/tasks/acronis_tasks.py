@@ -109,21 +109,66 @@ def is_running() -> bool:
         return False
 
 
+FETCH_MAX_WAIT_H = 4          # Acronis makes a report in seconds (il01) or up to an hour (the EU data centre): ask again, then give up
+FETCH_RECHECK_S = 300
+
+
 @celery_app.task(name="acronis_fetch_reports")
-def acronis_fetch_reports(job_ids: list):
-    """Usage reports of past periods: create in Acronis (once), wait, download, import (services/acronis/billing.py)."""
+def acronis_fetch_reports(job_ids: list, since: str | None = None):
+    """Usage reports of past periods: create in Acronis (once), wait, download, import (services/acronis/billing.py).
+    A report that is not ready is not an error: the task comes back in 5 minutes (a worker is never held for an hour) until
+    `FETCH_MAX_WAIT_H` hours after the first run."""
+    from datetime import datetime, timedelta, timezone
+    t0 = datetime.fromisoformat(since) if since else datetime.now(timezone.utc)
+    last = datetime.now(timezone.utc) >= t0 + timedelta(hours=FETCH_MAX_WAIT_H)
+
     async def go():
         from app.db.session import AsyncSessionLocal
         from app.services.acronis.billing import fetch_report
+        pending = []
         async with AsyncSessionLocal() as db:
             for jid in job_ids:
-                await fetch_report(db, jid)
+                if await fetch_report(db, jid, attempts=6, give_up=last):
+                    pending.append(jid)
+        return pending
     r = _redis()
     if not r.set("acronis:fetch-reports", "1", nx=True, ex=3600):
-        acronis_fetch_reports.apply_async(args=[job_ids], countdown=60)      # one at a time: retry in a minute
+        acronis_fetch_reports.apply_async(args=[job_ids, t0.isoformat()], countdown=60)      # one at a time: retry in a minute
         return "busy, requeued"
     try:
-        run_async(go())
-        return f"done {job_ids}"
+        pending = run_async(go())
     finally:
         r.delete("acronis:fetch-reports")
+    if pending:
+        acronis_fetch_reports.apply_async(args=[pending, t0.isoformat()], countdown=FETCH_RECHECK_S)
+    return f"done {[j for j in job_ids if j not in pending]}, waiting {pending}"
+
+
+@celery_app.task(name="acronis_auto_fetch")
+def acronis_auto_fetch(force_hour: bool = False):
+    """Every hour; at 05:00 Israel, for each connection with the automatic switch on, asks Acronis for the usage report of
+    the previous month (`billing.auto_period`, owner 2026-11-02) and runs `acronis_fetch_reports`. Off by default per connection
+    (dev and production use the same Acronis account — only one of them should create the reports)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    now = datetime.now(ZoneInfo("Asia/Jerusalem"))
+    if now.hour != 5 and not force_hour:
+        return "not 05:00"
+
+    async def go():
+        from app.db.session import AsyncSessionLocal
+        from app.services.acronis import billing
+        from app.services.acronis.store import connections
+        async with AsyncSessionLocal() as db:
+            items = []
+            for c in await connections(db):
+                o = c.options or {}
+                if c.enabled and c.tenant_id and o.get("auto_fetch"):
+                    per = billing.auto_period(now.date(), bool(o.get("auto_shift_saturday")))
+                    if per:
+                        items.append((c.id, per[0], per[1]))
+            return await billing.queue_report_jobs(db, items, "system (auto)")
+    jobs = run_async(go())
+    if jobs:
+        acronis_fetch_reports.delay(jobs)
+    return f"queued {jobs}"

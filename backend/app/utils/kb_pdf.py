@@ -975,6 +975,24 @@ def import_pdf(data: bytes, upload_dir: str) -> ImportResult:
     return ImportResult(title=title, html=html_out, images=images, warnings=warnings)
 
 
+def pdf_pages_html(data: bytes, upload_dir: str, resolution: int = 144) -> str:
+    """Every page as a picture — for a designed PDF whose text layer is damaged (the library keeps the original anyway)."""
+    try:
+        import pdfplumber
+        pdf = pdfplumber.open(io.BytesIO(data))
+    except Exception:
+        raise ImportFailed("לא ניתן לקרוא את קובץ ה-PDF (ייתכן שהוא פגום או מוגן בסיסמה)")
+    out = []
+    with pdf:
+        for page in pdf.pages[:60]:
+            url = _render_region(page, (0, 0, float(page.width), float(page.height)), upload_dir, resolution)
+            if url:
+                out.append(f'<p><img src="{url}" alt=""></p>')
+    if not out:
+        raise ImportFailed("לא ניתן להציג את עמודי ה-PDF")
+    return ''.join(out)
+
+
 PAGE_FRAME = 0.85          # a found «table» covering this share of the page is the page's frame / background
 FIGURE_AREA = 0.2          # a picture this big with ≥ FIGURE_GLYPHS characters over it is a figure (a plan, a diagram)
 FIGURE_GLYPHS = 20

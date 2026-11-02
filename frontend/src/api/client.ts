@@ -72,7 +72,7 @@ export interface EmpImportResult {
 import type {
     M2pCheck, M2pCustomer, M2pEmail, M2pHealth, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
 } from '../types/mail2priority';
-import type { AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
+import type { AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrAutoFetch, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
@@ -1399,6 +1399,8 @@ export const api = {
     acrBillImportDelete: (id: number) => client.delete(`/acronis/billing/imports/${id}`).then(r => r.data),
     acrBillFetch: (months: string[], connections: number[], refresh: boolean) =>
         client.post<{ queued: number }>('/acronis/billing/fetch', { months, connections, refresh }).then(r => r.data),
+    acrBillAutoList: () => client.get<AcrAutoFetch[]>('/acronis/billing/auto').then(r => r.data),
+    acrBillAutoSet: (id: number, enabled: boolean, shift_saturday: boolean) => client.put(`/acronis/billing/auto/${id}`, { enabled, shift_saturday }).then(r => r.data),
     acrBillFetches: () => client.get<AcrRemoteReportRow[]>('/acronis/billing/fetches').then(r => r.data),
     acrBillSkus: () => client.get<AcrSkuRow[]>('/acronis/billing/skus').then(r => r.data),
     acrBillSkuNote: (sku: string, note: string) => client.put(`/acronis/billing/skus/${encodeURIComponent(sku)}`, { note }).then(r => r.data),

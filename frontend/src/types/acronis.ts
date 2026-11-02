@@ -82,7 +82,9 @@ export interface AcrUsageDetail { tenant: string; path: string; kind: string | n
 export interface AcrUsageReport {
     config: AcrUsageConfig; columns: { metric: string; unit: string; location: string | null }[]; rows: AcrUsageRow[]; detail: AcrUsageDetail[];
     totals: Record<string, number>; grand_total_gb: number; available: AcrUsageAvailable;
+    no_data: boolean; missing: { month: string; connection_id: number; connection: string }[];
 }
+export interface AcrAutoFetch { connection_id: number; connection: string; enabled: boolean; shift_saturday: boolean; usable: boolean }
 export interface AcrBillingImport { id: number; kind: 'usage' | 'invoice'; filename: string; account: string | null; period_day: string | null; rows: number; uploaded_by: string | null; uploaded_at: string | null }
 export interface AcrSkuRow { sku: string; description: string; unit_type: string | null; price: number | null; dc: string | null; last_invoice: string | null; lines: number; note: string | null }
 export interface AcrInvoiceView {

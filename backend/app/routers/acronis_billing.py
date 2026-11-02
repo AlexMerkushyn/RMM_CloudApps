@@ -62,7 +62,7 @@ def _cfg(c: dict) -> dict:
 @router.get("/available")
 async def available(start: date = Query(..., alias="from"), end: date = Query(..., alias="to"), level: str = "partner",
                     db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
-    return await billing.available(db, start, end, level, ["api", "csv"])
+    return await billing.available(db, start, end, level)
 
 
 @router.post("/report")
@@ -211,45 +211,55 @@ async def fetch(body: FetchIn, request: Request, db: AsyncSession = Depends(get_
     """Usage of past months from Acronis: a one-time «Summary for period» report per month and connection is CREATED in
     Acronis (owner's permission 2026-10-07; saved there only, no e-mail), downloaded and imported — in the background."""
     import re
-    from datetime import date as _date
     from app.models.acronis import AcrRemoteReport
     from app.services.acronis.store import connections
     conns = [c for c in await connections(db) if c.enabled and c.tenant_id and (not body.connections or c.id in body.connections)]
     if not conns:
         raise HTTPException(status_code=409, detail="אין חיבור פעיל ובדוק ל-Acronis")
-    today = _date.today()
-    jobs = []
+    closed = billing.last_closed_day()      # a report never asks Acronis for a day it has not closed (it is made once per period)
+    items = []
     for m in sorted(set(body.months)):
         if not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", m):
             raise HTTPException(status_code=422, detail=f"חודש לא תקין: {m}")
         start, end = billing.month_bounds(m)
-        if start > today:
-            raise HTTPException(status_code=422, detail=f"{m} עוד לא התחיל")
-        if end >= today:                       # the current month: up to yesterday
-            from datetime import timedelta
-            end = today - timedelta(days=1)
-            if end < start:
-                continue
-        for c in conns:
-            job = (await db.execute(select(AcrRemoteReport).where(AcrRemoteReport.connection_id == c.id, AcrRemoteReport.kind == "usage_summary",
-                                                                 AcrRemoteReport.period_start == start, AcrRemoteReport.period_end == end))).scalars().first()
-            if job and job.status == "imported" and not body.refresh:
-                continue
-            if job and job.status in ("queued", "creating", "waiting"):
-                continue
-            if not job:
-                job = AcrRemoteReport(connection_id=c.id, kind="usage_summary", period_start=start, period_end=end)
-                db.add(job)
-            job.status, job.error, job.requested_by = "queued", None, user.username
-            await db.flush()
-            jobs.append(job.id)
-    await db.commit()
+        if start > closed:
+            raise HTTPException(status_code=422, detail=f"{m}: אין עדיין יום סגור ב-Acronis")
+        end = min(end, closed)                 # the current month: up to the last closed day
+        items += [(c.id, start, end) for c in conns]
+    jobs = await billing.queue_report_jobs(db, items, user.username, body.refresh)
     if jobs:
         from app.tasks.acronis_tasks import acronis_fetch_reports
         acronis_fetch_reports.delay(jobs)
         await log_audit_event(user_id=user.id, user_name=user.username, action="ACRONIS_USAGE_REPORT_REQUEST", module="acronis",
                               ip_address=client_ip(request), details={"months": body.months, "jobs": len(jobs)})
     return {"queued": len(jobs)}
+
+
+class AutoIn(BaseModel):
+    enabled: bool
+    shift_saturday: bool = False
+
+
+@router.get("/auto")
+async def auto_list(db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
+    """The automatic monthly «טעינה מ-Acronis» per connection (05:00 Israel, `acronis_auto_fetch`)."""
+    from app.services.acronis.store import connections
+    return [{"connection_id": c.id, "connection": c.name, "enabled": bool((c.options or {}).get("auto_fetch")),
+             "shift_saturday": bool((c.options or {}).get("auto_shift_saturday")), "usable": bool(c.enabled and c.tenant_id)}
+            for c in await connections(db)]
+
+
+@router.put("/auto/{conn_id}")
+async def auto_set(conn_id: int, body: AutoIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(write)):
+    from app.models.acronis import AcronisSettings
+    c = await db.get(AcronisSettings, conn_id)
+    if not c:
+        raise HTTPException(status_code=404, detail="החיבור לא נמצא")
+    c.options = {**(c.options or {}), "auto_fetch": body.enabled, "auto_shift_saturday": body.shift_saturday}
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="ACRONIS_AUTO_FETCH_SET", module="acronis",
+                          ip_address=client_ip(request), details={"connection": c.name, "enabled": body.enabled, "shift_saturday": body.shift_saturday})
+    return {"ok": True}
 
 
 @router.get("/fetches")

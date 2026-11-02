@@ -29,6 +29,7 @@ celery_app.conf.beat_schedule = {
     'acronis-tick': {'task': 'acronis_tick', 'schedule': 60.0, 'options': {'expires': 60}},
     # C-Data (Microsoft licences): the parts that are due — reading only (tasks/cdata_tasks.py)
     'cdata-tick': {'task': 'cdata_tick', 'schedule': 60.0, 'options': {'expires': 60}},
+    'acronis-auto-fetch': {'task': 'acronis_auto_fetch', 'schedule': crontab(minute=0)},     # hourly; acts only at 05:00 Israel
     'cdata-alerts-daily': {'task': 'cdata_alerts_daily', 'schedule': crontab(hour=5, minute=0)},     # 08:00 Israel
     'home-domains-sync': {'task': 'home_domains_sync', 'schedule': 3600.0, 'options': {'expires': 3600}},
     'remote-access-editor-check': {'task': 'remote_access_editor_check', 'schedule': 3600.0, 'options': {'expires': 3600}},

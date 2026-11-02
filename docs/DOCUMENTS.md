@@ -8,7 +8,7 @@
 
 - `doc_folders` (дерево, цвет, порядок, закрепление), `doc_files` (`models/documents.py`, миграция `u0w2y4a6c8e0`).
 - Документ: `title`, `content` (HTML статьи — `prepare_article_html`), `kind` (`doc` — есть текст; `file` — только оригинал), оригинал `orig_name / orig_mime / orig_size / orig_data` (`deferred`, до 25 МБ), `orig_stale` (текст правили после загрузки).
-- Загрузка (`POST /documents/upload`): расширения из `kb_import.EXTENSIONS` (docx / doc / odt / rtf / pdf / txt / md / html / xlsx / xls / ods / csv) → текст через `kb_import.import_document` (те же правила, что импорт статей, в т.ч. PDF-слайды и OCR); картинки png / jpg / gif / webp → документ с `<img>`; всё остальное (zip, pptx…) — `kind=file`, только оригинал.
+- Загрузка (`POST /documents/upload`): расширения из `kb_import.EXTENSIONS` (docx / doc / odt / rtf / pdf / txt / md / html / xlsx / xls / ods / csv) → текст через `kb_import.import_document` (те же правила, что импорт статей, в т.ч. PDF-слайды и OCR); PDF с повреждённым текстовым слоем (импорт пишет «פגומה») показывается **картинками страниц** (`routers/documents._import_file` → `kb_pdf.pdf_pages_html`, оригинал уходит в письмо как есть); картинки png / jpg / gif / webp → документ с `<img>`; всё остальное (zip, pptx…) — `kind=file`, только оригинал.
 
 ## Что уходит из библиотеки (`services/documents.attachment`)
 

@@ -14,7 +14,7 @@ import csv
 import io
 import re
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Optional
 
 from sqlalchemy import delete, func, select
@@ -406,28 +406,37 @@ async def rebuild_skus(db: AsyncSession) -> None:
 # ---------- the usage report ----------
 
 DEFAULT_CONFIG = {"level": "partner", "calc": "last", "layout": "pivot", "combine_locations": False, "hide_zero": True,
-                  "metrics": [], "tenants": [], "sources": ["api", "csv"], "total_column": True}
+                  "metrics": [], "tenants": [], "total_column": True}
 
 
 def value_out(v: float, unit: Optional[str]) -> float:
     return round(v / GB, 2) if unit == "bytes" else round(v, 2)
 
 
-async def available(db: AsyncSession, start: date, end: date, level: str, sources: list) -> dict:
-    """What the period has: metrics (with how many tenants), tenants, days with data per source."""
+async def synced_cond(db: AsyncSession):
+    """The usage report is built ONLY from reports fetched from Acronis («טעינה מ-Acronis», by hand or automatic) — owner 2026-11-02:
+    no API snapshots, no hand-uploaded files. The history rows of those imports are `csv:<import id>`."""
+    from app.models.acronis import AcrRemoteReport
+    ids = (await db.execute(select(AcrRemoteReport.import_id).where(AcrRemoteReport.status == "imported", AcrRemoteReport.import_id.isnot(None)))).scalars().all()
+    return AcrUsageHistory.source_key.in_([f"csv:{i}" for i in ids] or ["csv:none"])
+
+
+async def available(db: AsyncSession, start: date, end: date, level: str, sources: Optional[list] = None) -> dict:
+    """What the period has: metrics (with how many tenants), tenants, days with data (only reports fetched from Acronis)."""
+    cond = await synced_cond(db)
     q = select(AcrUsageHistory.metric, AcrUsageHistory.unit, func.count(func.distinct(AcrUsageHistory.tenant_path))) \
-        .where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, AcrUsageHistory.source.in_(sources))
+        .where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, cond)
     if level != "all":
         q = q.where(AcrUsageHistory.tenant_kind == level)
     metrics = [{"metric": m, "unit": u, "tenants": n, "default": bool(DEFAULT_METRIC_RE.match(m))}
                for m, u, n in (await db.execute(q.group_by(AcrUsageHistory.metric, AcrUsageHistory.unit))).all()]
     metrics.sort(key=lambda m: (not m["default"], m["unit"] != "bytes", not m["metric"].startswith("Local"), m["metric"]))
     tq = select(AcrUsageHistory.tenant_path, AcrUsageHistory.tenant_name, AcrUsageHistory.tenant_kind, AcrUsageHistory.partner) \
-        .where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, AcrUsageHistory.source.in_(sources)).distinct()
+        .where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, cond).distinct()
     tenants = [{"path": p, "name": n, "kind": k, "partner": pa} for p, n, k, pa in (await db.execute(tq)).all()]
     days = [{"source": s, "days": c, "first": f.isoformat(), "last": l.isoformat()} for s, c, f, l in (await db.execute(
         select(AcrUsageHistory.source, func.count(func.distinct(AcrUsageHistory.day)), func.min(AcrUsageHistory.day), func.max(AcrUsageHistory.day))
-        .where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, AcrUsageHistory.source.in_(sources)).group_by(AcrUsageHistory.source))).all()]
+        .where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, cond).group_by(AcrUsageHistory.source))).all()]
     return {"metrics": metrics, "tenants": sorted(tenants, key=lambda t: (t["kind"] != "partner", t["path"])), "coverage": days}
 
 
@@ -436,17 +445,19 @@ async def report(db: AsyncSession, cfg: dict) -> dict:
     start, end = date.fromisoformat(c["from"]), date.fromisoformat(c["to"])
     if end < start:
         start, end = end, start
-    sources = [s for s in c["sources"] if s in ("api", "csv")] or ["api", "csv"]
-    avail = await available(db, start, end, c["level"], sources)
+    cond = await synced_cond(db)
+    avail = await available(db, start, end, c["level"])
     metrics = c["metrics"] or [m["metric"] for m in avail["metrics"] if m["default"]]
-    q = select(AcrUsageHistory).where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, AcrUsageHistory.source.in_(sources),
+    q = select(AcrUsageHistory).where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, cond,
                                       AcrUsageHistory.metric.in_(metrics))
     if c["level"] != "all":
         q = q.where(AcrUsageHistory.tenant_kind == c["level"])
     if c["tenants"]:
         q = q.where(AcrUsageHistory.tenant_path.in_(c["tenants"]))
     rows = (await db.execute(q.order_by(AcrUsageHistory.id))).scalars().all()
-    # the same tenant / metric / day from two sources (e.g. an uploaded CSV and a report fetched from Acronis): one value — the latest
+    # the same tenant / metric / day from two sources: one value. A file or report from Acronis (csv) beats our API snapshot — the
+    # snapshot is a live counter, Acronis's report is the closed day (owner 2026-11-02: 7034.56 vs 7041.09); among the same kind the latest loaded
+    rows.sort(key=lambda r: (r.source == "csv", r.id))
     rows = list({(r.tenant_path, r.metric, r.edition, r.day): r for r in rows}.values())
 
     # per tenant / metric: the value of each day (locations added up per day when combined), and the other report columns
@@ -530,7 +541,8 @@ async def report(db: AsyncSession, cfg: dict) -> dict:
     return {"config": {**c, "from": start.isoformat(), "to": end.isoformat(), "metrics": metrics},
             "columns": [{"metric": col, "unit": "GB" if units.get(col) == "bytes" else (units.get(col) or ""), "location": location_of(col)} for col in columns],
             "rows": out_rows, "detail": detail, "totals": totals,
-            "grand_total_gb": round(sum(r["total_gb"] or 0 for r in out_rows), 2), "available": avail}
+            "grand_total_gb": round(sum(r["total_gb"] or 0 for r in out_rows), 2), "available": avail,
+            "no_data": not out_rows, "missing": await missing_months(db, start, end)}
 
 
 # the other columns of Acronis's «Current usage» report that can be added (in this order); «Total usage» is the value
@@ -652,9 +664,75 @@ def month_bounds(month: str) -> tuple[date, date]:
     return start, end - timedelta(days=1)
 
 
-async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, attempts: int = 45) -> None:
+def last_closed_day(now: Optional[datetime] = None) -> date:
+    """The latest day a report may ask Acronis for: yesterday by the owner's (Israel) date. The owner's schedule (05:00) assumes
+    Acronis has closed yesterday by then (2026-11-02); a report is made once per period, so never today."""
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+    return (now or datetime.now(timezone.utc)).astimezone(ZoneInfo("Asia/Jerusalem")).date() - timedelta(days=1)
+
+
+async def missing_months(db: AsyncSession, start: date, end: date) -> list:
+    """Months of the period with no report fetched from Acronis, per enabled connection — the usage report offers «סנכרון עכשיו» for them
+    (owner 2026-11-02). A month that has not got a closed day yet is not asked for."""
+    from app.models.acronis import AcrRemoteReport
+    from app.services.acronis.store import connections
+    closed = last_closed_day()
+    have = {(j.connection_id, j.period_start) for j in (await db.execute(select(AcrRemoteReport).where(AcrRemoteReport.status == "imported"))).scalars().all()}
+    out, m = [], start.replace(day=1)
+    while m <= min(end, closed):
+        for c in await connections(db):
+            if c.enabled and c.tenant_id and (c.id, m) not in have:
+                out.append({"month": f"{m:%Y-%m}", "connection_id": c.id, "connection": c.name})
+        m = date(m.year + (m.month == 12), m.month % 12 + 1, 1)
+    return out
+
+
+async def queue_report_jobs(db: AsyncSession, items: list, user: str, refresh: bool = False) -> list:
+    """AcrRemoteReport rows to run: items are (connection id, period start, period end). A period is created in Acronis once
+    (unique per connection / kind / period); an imported one is skipped unless `refresh`, one in progress too."""
+    from datetime import timedelta
+    from app.models.acronis import AcrRemoteReport
+    ids = []
+    for conn_id, start, end in items:
+        job = (await db.execute(select(AcrRemoteReport).where(AcrRemoteReport.connection_id == conn_id, AcrRemoteReport.kind == "usage_summary",
+                                                             AcrRemoteReport.period_start == start, AcrRemoteReport.period_end == end))).scalars().first()
+        if job and job.status == "imported" and not refresh:
+            continue
+        if job and job.status in ("queued", "creating", "waiting") and not (
+                job.updated_at and (datetime.now(timezone.utc) - job.updated_at) > timedelta(hours=5)):      # not a job lost by a restart
+            continue
+        if not job:
+            job = AcrRemoteReport(connection_id=conn_id, kind="usage_summary", period_start=start, period_end=end)
+            db.add(job)
+        job.status, job.error, job.requested_by = "queued", None, user
+        await db.flush()
+        ids.append(job.id)
+    await db.commit()
+    return ids
+
+
+def auto_period(today: date, shift_saturday: bool = False) -> Optional[tuple]:
+    """What the automatic 05:00 run of a connection asks for on `today` (owner 2026-11-02), or None.
+    The 1st (and, as a retry, the 2nd and 3rd — an imported period is skipped): the previous month. With `shift_saturday`
+    (the EU connection): when the 1st is a Saturday, Friday — the last day of the month — asks for the month so far (to Thursday),
+    and the 1st asks again for the whole month: a different period, so each is created once."""
+    from datetime import timedelta
+    if today.day <= 3:
+        end = today.replace(day=1) - timedelta(days=1)
+        return end.replace(day=1), end
+    tomorrow = today + timedelta(days=1)
+    if shift_saturday and tomorrow.day == 1 and tomorrow.weekday() == 5:
+        return today.replace(day=1), today - timedelta(days=1)
+    return None
+
+
+
+async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, attempts: int = 45, give_up: bool = True) -> bool:
     """One AcrRemoteReport job: create the one-time «Summary for period» report in Acronis (once — an existing report
-    id is reused), wait for its stored CSV, download it (GET) and import it like an uploaded file."""
+    id is reused), wait for its stored CSV, download it (GET) and import it like an uploaded file.
+    Returns True when the report is still being made in Acronis and `give_up` is False (the task asks again later —
+    the EU data centre takes up to an hour, 2026-11-02); with `give_up` the job ends as an error instead."""
     import asyncio
     from app.models.acronis import AcronisSettings, AcrRemoteReport
     from app.services.acronis.client import AcronisError
@@ -662,7 +740,7 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
     job = await db.get(AcrRemoteReport, job_id)
     conn = await db.get(AcronisSettings, job.connection_id) if job else None
     if not job or not conn:
-        return
+        return False
     try:
         if not conn.tenant_id:
             raise AcronisError("החיבור לא נבדק — אין חשבון ראשי")
@@ -677,11 +755,16 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
             job.report_id = (await client.create_usage_report(body)).get("id")
             if not job.report_id:
                 raise AcronisError("Acronis לא החזיר מזהה דוח")
-        job.status = "waiting"
+        job.status, job.error = "waiting", None
         await db.commit()
         stored = None
         for _ in range(attempts):
-            items = ((await client.get(f"/api/2/reports/{job.report_id}/stored")) or {}).get("items") or []
+            try:
+                items = ((await client.get(f"/api/2/reports/{job.report_id}/stored")) or {}).get("items") or []
+            except AcronisError:
+                if give_up:
+                    raise
+                items = []        # a network blip while the slow EU report is made is not the end of the job: the next check asks again
             csv_items = [x for x in items if x.get("report_format") == "csv"]
             if any(x.get("status") == "failed" for x in csv_items):
                 raise AcronisError("Acronis לא הצליח להפיק את הדוח")
@@ -690,6 +773,8 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
                 break
             await asyncio.sleep(poll_seconds)
         if not stored:
+            if not give_up:
+                return True               # status stays «waiting»; the task comes back
             raise AcronisError("הדוח עוד לא מוכן ב-Acronis — נסו שוב מאוחר יותר")
         data = await client.get_bytes(f"/api/2/reports/{job.report_id}/stored/{stored['id']}")
         imp = await import_usage_csv(db, f"Acronis · {conn.name} · {job.period_start:%Y-%m}.csv", data, job.requested_by or "system",
@@ -701,3 +786,4 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
         job = await db.get(AcrRemoteReport, job_id)
         job.status, job.error = "error", str(e)[:500]
     await db.commit()
+    return False
