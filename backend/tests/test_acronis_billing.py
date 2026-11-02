@@ -75,6 +75,8 @@ def ctx(app_client):
             await db.execute(delete(AcrUsage).where(AcrUsage.tenant_uuid.like("btest-%")))
             await db.execute(delete(AcrUsageHistory).where(AcrUsageHistory.tenant_uuid.like("btest-%")))
             await db.execute(delete(AcrSyncRun).where(AcrSyncRun.connection_id == 90901))
+            from app.models.acronis import AcrRemoteReport
+            await db.execute(delete(AcrRemoteReport).where(AcrRemoteReport.connection_id.in_(select(AcronisSettings.id).where(AcronisSettings.name.like("btest%")))))
             await db.execute(delete(AcronisSettings).where(AcronisSettings.name.like("btest%")))
             await db.execute(delete(AcrBillingImport).where(AcrBillingImport.filename.like("btest-%")))
             await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
@@ -109,7 +111,29 @@ def ctx(app_client):
 
 
 def _up(client, h, name, data):
-    return client.post("/api/acronis/billing/import", headers=h, files={"file": (name, data)})
+    """Upload a file; the usage report reads only reports fetched from Acronis (2026-11-02), so a successful upload is registered as one."""
+    r = client.post("/api/acronis/billing/import", headers=h, files={"file": (name, data)})
+    if r.status_code == 200 and r.json().get("kind") == "usage":
+        import datetime as dt
+        from app.models.acronis import AcrRemoteReport
+
+        async def mark():
+            async with AsyncSessionLocal() as db:
+                conn = (await db.execute(select(AcronisSettings).where(AcronisSettings.name == "btest synced"))).scalars().first()
+                if not conn:
+                    conn = AcronisSettings(name="btest synced", enabled=False, tenant_id="btest-synced", options={})
+                    db.add(conn)
+                    await db.flush()
+                day = dt.date.fromisoformat(r.json()["period_day"])
+                job = (await db.execute(select(AcrRemoteReport).where(AcrRemoteReport.connection_id == conn.id, AcrRemoteReport.kind == "usage_current",
+                                                                     AcrRemoteReport.period_start == day))).scalars().first()
+                if job:                                  # the same day again: the new file replaced the old one
+                    job.import_id = r.json()["id"]
+                else:
+                    db.add(AcrRemoteReport(connection_id=conn.id, kind="usage_current", period_start=day, period_end=day, status="imported", import_id=r.json()["id"]))
+                await db.commit()
+        client.portal.call(mark)
+    return r
 
 
 def test_import_and_report(ctx):
@@ -522,8 +546,8 @@ def test_slow_report_waits_and_acronis_file_beats_api_snapshot(ctx, monkeypatch)
     from app.models.acronis import AcrRemoteReport
     from app.services.acronis import store
 
-    assert billing.last_closed_day(datetime(2026, 11, 2, 4, 0, tzinfo=timezone.utc)) == date(2026, 10, 31)   # day not closed yet at 04:00 UTC
-    assert billing.last_closed_day(datetime(2026, 11, 2, 8, 0, tzinfo=timezone.utc)) == date(2026, 11, 1)
+    assert billing.last_closed_day(datetime(2026, 11, 2, 2, 0, tzinfo=timezone.utc)) == date(2026, 11, 1)   # 04:00 in Israel: yesterday by the Israeli date
+    assert billing.last_closed_day(datetime(2026, 11, 1, 22, 30, tzinfo=timezone.utc)) == date(2026, 11, 1)  # already Nov 2 in Israel
 
     class Slow:
         async def create_usage_report(self, body):
@@ -558,12 +582,55 @@ def test_slow_report_waits_and_acronis_file_beats_api_snapshot(ctx, monkeypatch)
             await db.flush()
             db.add(AcrUsageHistory(source="api", source_key="api:btest", value=7034.56 * GB, **base))      # newer id
             await db.commit()
-            rep = await billing.report(db, {"from": "2026-10-31", "to": "2026-10-31", "level": "all", "metrics": ["Local Storage used total"], "tenants": ["/BTESTPREC"]})
+            from app.services.acronis import invoicing
+            q = await invoicing.quantities(db, "/BTESTPREC", date(2026, 10, 31), date(2026, 10, 31), "last")
             await db.execute(delete(AcrUsageHistory).where(AcrUsageHistory.tenant_path == "/BTESTPREC"))
             await db.commit()
-            return rep["rows"][0]["values"]["Local Storage used total"]
-    assert round(client_call(ctx, precedence), 2) == 7041.09
+            return round(q["Local Storage used total"]["qty"], 2)
+    assert client_call(ctx, precedence) == 7041.09
 
 
+def test_auto_fetch_schedule_and_report_only_from_synced_reports(ctx):
+    """Owner 2026-11-02: the 1st at 05:00 → the previous month; EU: a Saturday 1st → Friday (month so far) and the 1st (whole month);
+    the usage report is built only from reports fetched from Acronis and says what is missing."""
+    from datetime import date
+    ap = billing.auto_period
+    assert ap(date(2026, 10, 1)) == (date(2026, 9, 1), date(2026, 9, 30))
+    assert ap(date(2026, 1, 1)) == (date(2025, 12, 1), date(2025, 12, 31)) and ap(date(2026, 10, 2)) == (date(2026, 9, 1), date(2026, 9, 30))  # retry days
+    assert ap(date(2026, 10, 15)) is None and ap(date(2026, 10, 30), True) is None            # Nov 1 2026 is a Sunday: no shift
+    assert ap(date(2026, 7, 31), True) == (date(2026, 7, 1), date(2026, 7, 30)) and ap(date(2026, 7, 31)) is None   # 1 Aug 2026 is a Saturday: EU asks on Friday
+    assert ap(date(2026, 8, 1), True) == (date(2026, 7, 1), date(2026, 7, 31))                                # ...and again on the 1st for the whole month
 def client_call(ctx, fn):
     return ctx[0].portal.call(fn)
+
+    # the usage report: only the imports of reports fetched from Acronis; what is missing is listed for «סנכרון עכשיו»
+    from app.models.acronis import AcronisSettings, AcrRemoteReport
+
+    async def only_synced():
+        async with AsyncSessionLocal() as db:
+            conn = AcronisSettings(name="btest auto", enabled=True, tenant_id="btest-auto", options={})
+            db.add(conn)
+            await db.flush()
+            base = dict(day=date(2026, 9, 30), tenant_path="/BTESTAUTO", tenant_name="BTESTAUTO", tenant_kind="partner", edition="", metric="Local Storage used total", unit="bytes")
+            imp = AcrBillingImport(kind="usage", filename="btest-auto.csv", account="btest auto", period_day=date(2026, 9, 30), rows=1)
+            db.add(imp)
+            await db.flush()
+            db.add(AcrUsageHistory(source="csv", source_key=f"csv:{imp.id}", value=5 * GB, **base))
+            db.add(AcrUsageHistory(source="csv", source_key="csv:hand-uploaded", **{**base, "day": date(2026, 9, 29)}, value=99 * GB))   # a file by hand
+            db.add(AcrUsageHistory(source="api", source_key="api:btest", **base, value=77 * GB))
+            await db.commit()
+            cfg = {"from": "2026-09-01", "to": "2026-09-30", "level": "all", "metrics": ["Local Storage used total"], "tenants": ["/BTESTAUTO"]}
+            before = await billing.report(db, cfg)
+            job = AcrRemoteReport(connection_id=conn.id, period_start=date(2026, 9, 1), period_end=date(2026, 9, 30), status="imported", import_id=imp.id)
+            db.add(job)
+            await db.commit()
+            after = await billing.report(db, cfg)
+            await db.delete(job)
+            await db.execute(delete(AcrUsageHistory).where(AcrUsageHistory.tenant_path == "/BTESTAUTO"))
+            await db.delete(imp)
+            await db.delete(await db.get(AcronisSettings, conn.id))
+            await db.commit()
+            return before["no_data"], [m for m in before["missing"] if m["connection"] == "btest auto"], after["rows"][0]["values"], [m for m in after["missing"] if m["connection"] == "btest auto"]
+    nd, miss, vals, miss2 = client_call(ctx, only_synced)
+    assert nd and miss == [{"month": "2026-09", "connection_id": miss[0]["connection_id"], "connection": "btest auto"}]
+    assert vals == {"Local Storage used total": 5.0} and miss2 == []          # neither the hand-uploaded file nor the API snapshot

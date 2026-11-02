@@ -94,16 +94,17 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.goto(`${BASE}/acronis/billing`);
         await page.getByTestId('acr-bill-config').waitFor({ timeout: 20000 });
         await page.getByTestId('acr-bill-report').waitFor({ timeout: 20000 });
-        check('billing: this month by partner (API)', await page.getByTestId('acr-bill-report').getByText('Local Storage used total').count() >= 1);
-        const imports = await page.evaluate(async t => (await (await fetch('/api/acronis/billing/imports', { headers: { Authorization: `Bearer ${t}` } })).json()), TOKEN);
-        const june = imports.imports.find(i => i.kind === 'usage' && i.period_day && i.period_day.startsWith('2026-06'));
-        if (june) {
+        // the report is built only from reports fetched from Acronis: data, or the notice of what is missing with «סנכרון עכשיו» (2026-11-02)
+        check('billing: this month — data of fetched reports or the missing-data notice', (await page.getByTestId('acr-bill-report').getByText('Cloud Storage').count()) >= 1 || (await page.getByTestId('acr-bill-missing').count()) === 1);
+        const jobs = await page.evaluate(async t => (await (await fetch('/api/acronis/billing/fetches', { headers: { Authorization: `Bearer ${t}` } })).json()), TOKEN);
+        const done = jobs.find(j => j.status === 'imported');
+        if (done) {
             await page.getByTestId('acr-bill-period').getByRole('combobox').click();
             await page.getByRole('option', { name: 'חודש לבחירה' }).click();
-            await page.locator('input[type="month"]').fill('2026-06');
+            await page.locator('input[type="month"]').fill(done.period_start.slice(0, 7));
             await page.getByTestId('acr-bill-run').click();
-            await page.getByTestId('acr-bill-report').getByText('45,810.52').first().waitFor({ timeout: 20000 });
-            check('billing: June from the imported CSV (DEBUG 45,810.52 GB)', true);
+            await page.getByTestId('acr-bill-report').getByText('Cloud Storage').first().waitFor({ timeout: 20000 });
+            check('billing: a month fetched from Acronis shows its data', true);
             // the columns of Acronis's own report (Location … Total usage)
             await page.getByTestId('acr-bill-extra').getByRole('button', { name: 'כמו הדוח של Acronis' }).click();
             await page.getByTestId('acr-bill-run').click();
@@ -113,6 +114,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByRole('tab', { name: 'קבצים מ-Acronis' }).click();
         await page.getByTestId('acr-bill-fetch').waitFor();
         check('billing: fetch past months from Acronis (panel)', await page.getByTestId('acr-bill-fetch-go').count() === 1);
+        await page.getByTestId('acr-bill-auto').waitFor({ timeout: 10000 }).catch(() => undefined);
+        check('billing: automatic monthly sync switches', await page.getByTestId('acr-bill-auto').count() === 1);
         await page.getByRole('tab', { name: 'SKU ועלויות' }).click();
         await page.getByTestId('acr-skus').waitFor();
         check('billing: SKU catalog', await page.getByTestId('acr-skus').locator('tbody tr').count() >= 1);

@@ -106,6 +106,7 @@ async def quantities(db: AsyncSession, path: str, start: date, end: date, calc: 
     locations together; days follow `calc`, like the usage report (the latest source wins for the same day)."""
     rows = (await db.execute(select(AcrUsageHistory).where(AcrUsageHistory.tenant_path == path, AcrUsageHistory.day >= start,
                                                            AcrUsageHistory.day <= end).order_by(AcrUsageHistory.id))).scalars().all()
+    rows.sort(key=lambda r: (r.source == "csv", r.id))          # a report / file from Acronis beats the API snapshot (as in the usage report)
     rows = list({(r.metric, r.edition, r.day): r for r in rows}.values())
     series: dict = defaultdict(lambda: defaultdict(float))
     units: dict = {}

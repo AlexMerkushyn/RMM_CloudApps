@@ -17,7 +17,7 @@ import {
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api, type AcrConnection } from '../../api/client';
-import type { AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport } from '../../types/acronis';
+import type { AcrAutoFetch, AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport } from '../../types/acronis';
 import { apiErrorText } from '../../utils/passwords';
 import { dt } from './acrUtil';
 import { Invoices, Tariffs } from './AcrInvoicing';
@@ -85,9 +85,9 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     useEffect(() => {
         api.acrBillAvailable(cfg.from, cfg.to, cfg.level).then(a => {
             setAvail(a);
-            if (first.current) {            // the report of this month right away (default metrics)
+            if (first.current) {            // the report of this month right away (default metrics) — also when empty: it says what is missing
                 first.current = false;
-                if (a.metrics.length) api.acrBillReport({ ...cfg, metrics: [] }).then(setRep).catch(() => undefined);
+                api.acrBillReport({ ...cfg, metrics: [] }).then(setRep).catch(() => undefined);
             }
         }).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }));
     }, [cfg.from, cfg.to, cfg.level, enqueueSnackbar]);  // eslint-disable-line react-hooks/exhaustive-deps
@@ -98,6 +98,16 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
         setBusy(true);
         try { setRep(await api.acrBillReport(c)); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפקת הדוח נכשלה'), { variant: 'error' }); }
         setBusy(false);
+    };
+    const [syncing, setSyncing] = useState(false);
+    const syncNow = async () => {
+        if (!rep) return;
+        setSyncing(true);
+        try {
+            const r = await api.acrBillFetch([...new Set(rep.missing.map(m => m.month))], [...new Set(rep.missing.map(m => m.connection_id))], false);
+            enqueueSnackbar(r.queued ? `${r.queued} דוחות התבקשו מ-Acronis — ההתקדמות בלשונית «קבצים מ-Acronis»` : 'הדוחות כבר בדרך או נטענו', { variant: r.queued ? 'success' : 'info' });
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'הבקשה נכשלה'), { variant: 'error' }); }
+        setSyncing(false);
     };
     const choosePreset = (k: string) => {
         setPreset(k);
@@ -237,6 +247,14 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                     <Button variant="outlined" startIcon={<XlsIcon />} onClick={() => exp('xlsx')} disabled={!rep}>Excel</Button>
                     <Button variant="outlined" startIcon={<CsvIcon />} onClick={() => exp('csv')} disabled={!rep}>CSV</Button>
                 </Box>
+                {rep && (rep.no_data || rep.missing.length > 0) && (
+                    <Alert severity={rep.no_data ? 'warning' : 'info'} sx={{ mb: 1.5 }} data-testid="acr-bill-missing"
+                        action={canWrite ? <Button color="inherit" size="small" disabled={syncing} onClick={syncNow} data-testid="acr-bill-sync-now">סנכרון עכשיו</Button> : undefined}>
+                        {rep.no_data ? 'אין נתונים לתקופה הזו. הדוח נבנה רק מדוחות שנטענו מ-Acronis.' : 'לחלק מהחודשים בתקופה עוד לא נטען דוח מ-Acronis.'}
+                        {' '}חסר: {rep.missing.map(m => `${m.month} (${m.connection})`).join(', ') || '—'}.
+                        {canWrite ? ' אפשר לסנכרן עכשיו; הדוח ב-Acronis מוכן בדקות ובחיבור EU עד שעה, ואז לוחצים «הפקה».' : ' לסנכרון פנו למי שיש לו הרשאת עריכה.'}
+                    </Alert>
+                )}
                 {!rep ? <Box textAlign="center" py={8}>{busy ? <CircularProgress /> : <Typography color="text.secondary">בוחרים תקופה ומדדים ולוחצים «הפקה»</Typography>}</Box> : (
                     <>
                         <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
@@ -311,6 +329,34 @@ const FETCH_STATUS: Record<string, { label: string; color: 'default' | 'info' | 
 const ym = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 
 /** Usage of past months straight from Acronis (one-time «Summary for period» reports, owner's permission 2026-10-07). */
+const AutoFetch: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [rows, setRows] = useState<AcrAutoFetch[]>([]);
+    const load = useCallback(() => api.acrBillAutoList().then(setRows).catch(() => undefined), []);
+    useEffect(() => { load(); }, [load]);
+    const save = async (r: AcrAutoFetch, enabled: boolean, shift: boolean) => {
+        try { await api.acrBillAutoSet(r.connection_id, enabled, shift); load(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+    };
+    if (!rows.length) return null;
+    return (
+        <Box sx={{ mt: 2, p: 1.5, borderRadius: 2, bgcolor: 'action.hover' }} data-testid="acr-bill-auto">
+            <Typography variant="subtitle2" fontWeight={700}>סנכרון אוטומטי</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+                ב-1 לחודש בשעה 05:00 (שעון ישראל) הפורטל מבקש מ-Acronis את הדוח של החודש הקודם. אם הדוח לא נטען, ינסה שוב ב-2 וב-3 לחודש.
+                «הקדמה לפני שבת»: כש-1 בחודש חל בשבת — גם ביום שישי ב-05:00 (החודש עד יום חמישי), ושוב ב-1 לחודש לחודש המלא. ברירת המחדל כבויה, כדי שרק שרת אחד (בדרך כלל production) ייצור דוחות ב-Acronis.
+            </Typography>
+            {rows.map(r => (
+                <Box key={r.connection_id} sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <FormControlLabel disabled={!canWrite || !r.usable} label={r.connection}
+                        control={<Switch size="small" checked={r.enabled} onChange={e => save(r, e.target.checked, r.shift_saturday)} inputProps={{ 'aria-label': `סנכרון אוטומטי ${r.connection}` }} />} />
+                    <FormControlLabel disabled={!canWrite || !r.usable || !r.enabled} label={<Typography variant="body2">הקדמה לפני שבת</Typography>}
+                        control={<Checkbox size="small" checked={r.shift_saturday} onChange={e => save(r, r.enabled, e.target.checked)} />} />
+                </Box>
+            ))}
+        </Box>
+    );
+};
+
 const FetchFromAcronis: React.FC<{ canWrite: boolean; onDone: () => void }> = ({ canWrite, onDone }) => {
     const { enqueueSnackbar } = useSnackbar();
     const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
@@ -369,6 +415,7 @@ const FetchFromAcronis: React.FC<{ canWrite: boolean; onDone: () => void }> = ({
                     </Button>
                 </Box>
             )}
+            <AutoFetch canWrite={canWrite} />
             {jobs.length > 0 && (
                 <Table size="small" sx={{ mt: 1.5 }}>
                     <TableHead><TableRow><TableCell>תקופה</TableCell><TableCell>חיבור</TableCell><TableCell>מצב</TableCell><TableCell>שורות</TableCell><TableCell>עודכן</TableCell></TableRow></TableHead>
