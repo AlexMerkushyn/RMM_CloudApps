@@ -1238,6 +1238,9 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - `routers/employee_mail.py`, `services/employee_mail.py`, `models/employee_mail.py` (`employee_mail_templates`, `employee_mail_files`, миграция `v1x3z5b7d9f1`), `components/Employees/EmployeeMailDialog.tsx`. Поля `{name}`, `{mail}`, `{password}`… подставляются из данных каждого сотрудника; вложения из «ספריית מסמכים» и с компьютера; предпросмотр (пароль замаскирован) и отправка через системный SMTP; история сотрудника (действие `mail`) и аудит `EMPLOYEE_MAIL_SEND` без пароля.
 - Права `portfolio.employee_mail`, `portfolio.employee_mail_templates`; `{password}` требует `portfolio.employee_passwords`:read. Есть шаблон «מייל קבלת פנים — פרטי כניסה לאתר השירות».
 
+### 5.30 Телефония: АТС Asterisk / FreePBX (с 2026-11-03, только документация, `docs/asterisc/`)
+- Не реализовано. АТС 176.88.15.10 (Asterisk 22 / FreePBX 17, внутренние 200–209, два транка Bezeq) — внешняя система; в `docs/asterisc/` лежат отчёт агента АТС (`PBX_REPORT_2026-11-02.md`) и анализ интеграции (`INTEGRATION_ANALYSIS.md`): AMI только чтение, карточка звонка и переход в תיק לקוח по номеру сотрудника, журнал, пропущенные, заявка из звонка, мониторинг АТС; этапы 0–3 и вопросы владельцу.
+
 ## 6. Frontend
 
 ### Каркас
