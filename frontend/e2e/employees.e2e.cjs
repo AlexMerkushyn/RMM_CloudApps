@@ -95,6 +95,9 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         const chips = await wiz.locator('.MuiChip-label').allInnerTexts();
         check('dry run: 2 new, 1 suggestion (נועה ברק exists)', chips.includes('ייווצרו: 2') && chips.includes('הצעות קישור: 1'), chips.join(' | '));
         // the check step (owner 2026-10-20): compare the matched row and merge it right here
+        await wiz.getByTestId('import-bulk-file').click();      // one choice for all matched rows (owner 2026-11-04)
+        const chipsBulk = await wiz.locator('.MuiChip-label').allInnerTexts();
+        check('«להשאיר את הערכים מהקובץ» merges every matched row', chipsBulk.includes('יאוחדו: 1'), chipsBulk.join(' | '));
         await wiz.getByTestId('import-compare').first().click();
         const cmp = page.getByTestId('merge-dialog');
         await cmp.getByTestId('merge-confirm').waitFor({ timeout: 10000 });
