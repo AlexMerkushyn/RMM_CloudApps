@@ -135,6 +135,25 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
     // «לאחד את כל ההשלמות»: rows where the file only fills empty fields (no choice needed) are merged as they are
     const toImport = (result?.counts.create ?? 0) + (result?.counts.update ?? 0) + (result?.counts.suggest ?? 0)
         - Object.values(decisions).filter(d => d.action === 'skip').length;
+    // «לכל השורות»: one choice for every matched row (owner 2026-11-04) — the file's value or the existing employee's, in every field that differs.
+    // A row the person skipped or marked «לא אותו אדם» keeps that decision; a blocked row cannot be merged.
+    const bulkRows = (result?.rows || []).filter(r => r.compare && !r.compare.blocked && !['skip', 'separate'].includes(decisions[String(r.row)]?.action || ''));
+    const decideAll = (from: 'file' | 'existing') => setDecisions(prev => {
+        const n = { ...prev };
+        bulkRows.forEach(r => {
+            const pv = r.compare!;
+            const side = from === 'file' ? 'file' : pv.sides.find(x => x.id !== 'file')?.id;
+            if (!side) return;
+            const choices: Record<string, string> = {};
+            [...pv.fields, ...(pv.status ? [pv.status] : [])].filter(f => f.state === 'conflict').forEach(f => {
+                // a field empty on the chosen side keeps the other side's value (nothing is erased)
+                const mine = f.values.find(v => v.side === side)?.value;
+                choices[f.key] = mine ? side : f.choice;
+            });
+            n[String(r.row)] = { action: 'merge', choices };
+        });
+        return n;
+    });
     const fillOnly = (result?.rows || []).filter(r => r.compare && !r.compare.blocked && r.compare.conflicts === 0 && !decisions[String(r.row)]);
 
     return (
@@ -297,6 +316,16 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                                 שורות שדומות לעובד קיים (לפי מייל, טלפון או שם) לא משנות אותו לבד. «השוואה ובחירה» — מאחדים כאן ובוחרים ערך בכל שדה שונה;
                                 שורה בלי בחירה תחכה כ«הצעת קישור» בדף «עובדים».
                             </Alert>
+                        )}
+                        {result.dry_run && bulkRows.length > 0 && (
+                            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 1.5 }} data-testid="import-bulk">
+                                <Typography variant="body2" fontWeight={600}>לכל השורות שדומות לעובד קיים ({bulkRows.length}):</Typography>
+                                <Button size="small" variant="outlined" onClick={() => decideAll('file')} data-testid="import-bulk-file">להשאיר את הערכים מהקובץ (Excel)</Button>
+                                <Button size="small" variant="outlined" onClick={() => decideAll('existing')} data-testid="import-bulk-existing">להשאיר את הערכים הקיימים</Button>
+                                <Typography variant="caption" color="text.secondary">
+                                    שדה ריק בצד שנבחר לא מוחק את הצד השני. אפשר אחר כך לשנות שורה בודדת ב«השוואה ובחירה».
+                                </Typography>
+                            </Box>
                         )}
                         <TableContainer sx={{ border: 1, borderColor: 'divider', borderRadius: 2, maxHeight: '45vh' }}>
                             <Table size="small" stickyHeader>
