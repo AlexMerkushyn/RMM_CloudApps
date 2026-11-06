@@ -294,6 +294,7 @@ def test_provider_parsers_and_signature():
     raw = json.dumps(meta).encode()
     sig = "sha256=" + hmac.new(b"secret", raw, hashlib.sha256).hexdigest()
     assert MetaProvider.signature_ok("secret", raw, sig) and not MetaProvider.signature_ok("secret", raw, "sha256=00")
+    assert not MetaProvider.signature_ok("", raw, sig) and not MetaProvider.signature_ok("", raw, None)      # no App secret → refused
     green = {"typeWebhook": "incomingMessageReceived", "idMessage": "G1", "senderData": {"chatId": "972501112233@c.us", "senderName": "Dana"},
              "messageData": {"typeMessage": "documentMessage", "fileMessageData": {"downloadUrl": "https://x/f", "fileName": "a.pdf", "mimeType": "application/pdf"}}}
     msgs, _ = GreenProvider.parse(green)

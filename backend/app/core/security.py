@@ -12,6 +12,9 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/token")
 
 ALGORITHM = "HS256"
 
+DUMMY_HASH = pwd_context.hash("not-a-real-password")      # verified for names that do not exist (login timing)
+
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     return pwd_context.verify(plain_password, hashed_password)
 

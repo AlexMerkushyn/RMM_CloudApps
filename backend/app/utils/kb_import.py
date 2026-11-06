@@ -61,6 +61,23 @@ LEGACY_FORMATS = {'word': 'docx', 'pdf': 'pdf', 'txt': 'txt', 'excel': 'xlsx'}
 GENERIC_TITLES = {'document', 'untitled', 'new document', 'מסמך', 'מסמך חדש', 'ללא שם', 'doc', 'file'}
 
 
+MAX_UNZIPPED_BYTES = 250 * 1024 * 1024
+MAX_ZIP_ENTRIES = 5000
+
+
+def _check_zip_bomb(data: bytes) -> None:
+    """docx / xlsx are zip files: refuse one that expands to an absurd size before any library inflates it (audit 2026-11-06)."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            infos = z.infolist()
+            total = sum(i.file_size for i in infos)
+    except zipfile.BadZipFile:
+        return          # the importer reports a damaged file in its own words
+    if len(infos) > MAX_ZIP_ENTRIES or total > MAX_UNZIPPED_BYTES or (len(data) and total / len(data) > 200):
+        raise ImportFailed("הקובץ נראה חשוד (דחיסה חריגה) — לא יובא")
+
+
 def import_document(filename: str, data: bytes, upload_dir: str, fmt_hint: Optional[str] = None) -> ImportResult:
     if len(data) > MAX_IMPORT_BYTES:
         raise ImportFailed("הקובץ גדול מדי לייבוא (מקסימום 50MB)")
@@ -74,6 +91,8 @@ def import_document(filename: str, data: bytes, upload_dir: str, fmt_hint: Optio
     if kind is None:
         raise ImportFailed(f"פורמט קובץ לא נתמך: .{ext or '?'}")
 
+    if kind in ('docx', 'xlsx'):
+        _check_zip_bomb(data)
     if kind == 'docx':
         result = import_docx(data, upload_dir)
     elif kind == 'office_doc':

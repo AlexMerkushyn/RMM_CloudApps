@@ -12,6 +12,7 @@ from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import encrypt_password
+from app.core.secret_guard import same_target, secret_for_test
 from app.db.session import get_db
 from app.dependencies import check_permission, client_ip, require_superuser
 from app.models.acronis import AcronisRequest, AcronisSettings, AcrAlert, AcrArchive, AcrDevice, AcrSyncRun, AcrTenant, AcrUsage, AcrVault
@@ -137,9 +138,13 @@ async def test_connection(cid: int, body: TestIn, db: AsyncSession = Depends(get
     """Token → the API client (/api/2/clients/{id}) → its tenant → how many direct children. GET only."""
     row = await _conn(db, cid)
     s = body.settings
+    typed_url = s.datacenter_url.strip() if s and s.datacenter_url else None
+    typed_id = s.client_id.strip() if s and s.client_id else None
+    from app.services.mail2priority.settings_store import decrypt
+    secret = secret_for_test(s.client_secret if s else None, decrypt(row.client_secret_enc) if row.client_secret_enc else "",
+                             same_target([typed_url or row.datacenter_url, typed_id or row.client_id], [row.datacenter_url, row.client_id]))
     try:
-        client = build_client(row, "check", user.username, base_url=(s.datacenter_url.strip() if s and s.datacenter_url else None),
-                              client_id=(s.client_id.strip() if s and s.client_id else None), secret=(s.client_secret if s and s.client_secret else None))
+        client = build_client(row, "check", user.username, base_url=typed_url, client_id=typed_id, secret=secret or None)
         await client.token()
         details = ["קבלת אסימון (OAuth2 client credentials) — תקין"]
         info = await client.get(f"/api/2/clients/{client.client_id}")

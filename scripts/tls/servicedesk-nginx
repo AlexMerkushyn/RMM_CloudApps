@@ -148,7 +148,12 @@ def ingress_headers(ingress: str) -> str:
             "        proxy_set_header X-Forwarded-Proto $scheme;\n")
 
 
-def app_locations(cfg: dict, ingress: str = "direct") -> str:
+def app_locations(cfg: dict, ingress: str = "direct", hsts: str = "") -> str:
+    # add_header in a location replaces the ones of the server block, so HSTS is repeated where a location sets headers
+    spa_headers = (hsts + '        add_header X-Frame-Options "SAMEORIGIN" always;\n'
+                   '        add_header Content-Security-Policy "frame-ancestors \'self\'" always;\n'
+                   '        add_header X-Content-Type-Options "nosniff" always;\n'
+                   '        add_header Referrer-Policy "strict-origin-when-cross-origin" always;\n').replace("    add_header Strict", "        add_header Strict", 1)
     return f"""
     # KB attachments are allowed up to 600 MB (article_attachments.py); imports up to 50 MB
     client_max_body_size {cfg.get('client_max_body_size', '600m')};
@@ -165,7 +170,7 @@ def app_locations(cfg: dict, ingress: str = "direct") -> str:
         root {cfg['frontend_dist']};
         index index.html;
         try_files $uri $uri/ /index.html;
-    }}
+{spa_headers}    }}
 
     # Vite build output has content hashes in the file names: cache for a year
     location ^~ /assets/ {{
@@ -204,7 +209,10 @@ def app_locations(cfg: dict, ingress: str = "direct") -> str:
         alias {cfg['uploads_dir']};
         expires 7d;
         add_header Cache-Control "public";
-    }}
+        # uploads are images / videos only: never run as a page, never sniffed (audit 2026-11-06, L1)
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Content-Security-Policy "default-src 'none'; img-src 'self'; media-src 'self'; sandbox" always;
+{hsts.replace("    add_header", "        add_header", 1)}    }}
 """
 
 
@@ -269,7 +277,7 @@ server {{
     ssl_session_timeout 1d;
     # plain http:// sent to an HTTPS port (e.g. "portal:11443" typed without https://): send it to https:// on that port
     error_page 497 =308 https://$host:$server_port$request_uri;
-{hsts}{acme}{app_locations(cfg)}}}
+{hsts}{acme}{app_locations(cfg, hsts=hsts)}}}
 """ + tunnel_server
 
 

@@ -1,6 +1,7 @@
 import os
 from openpyxl import Workbook, load_workbook
 from typing import Dict, List, Any
+from app.utils.spreadsheet import safe_row
 
 class ExcelService:
     EXPORT_DIR = "data/exports"
@@ -50,14 +51,14 @@ class ExcelService:
         if not os.path.exists(filepath):
             wb = Workbook()
             ws = wb.active
-            ws.append(headers)
-            ws.append(row_data)
+            ws.append(safe_row(headers))
+            ws.append(safe_row(row_data))
             wb.save(filepath)
         else:
             try:
                 wb = load_workbook(filepath)
                 ws = wb.active
-                ws.append(row_data)
+                ws.append(safe_row(row_data))
                 wb.save(filepath)
             except Exception as e:
                 print(f"Error appending to Excel: {e}")

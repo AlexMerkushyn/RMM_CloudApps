@@ -83,6 +83,8 @@ def _verify_reason(exc: Exception) -> str:
 
 
 async def _handshake(host: str, port: int, ctx: ssl.SSLContext, server_name: str, timeout: float):
+    from .netguard import ensure_public
+    await ensure_public(host)
     reader, writer = await asyncio.wait_for(
         asyncio.open_connection(host, port, ssl=ctx, server_hostname=server_name), timeout)
     try:

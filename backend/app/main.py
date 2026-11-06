@@ -194,6 +194,16 @@ async def root():
 
 
 @app.on_event("startup")
+async def _refuse_weak_secrets():
+    """The API does not start with the default / invalid SECRET_KEY or ENCRYPTION_KEY (backend/.env)."""
+    import sys
+    from app.core.config import settings, weak_secrets
+    bad = weak_secrets()
+    if bad and "pytest" not in sys.modules and not settings.DEBUG:
+        raise RuntimeError(f"{', '.join(bad)} in backend/.env is missing, default or invalid — set a strong value (see .env.example)")
+
+
+@app.on_event("startup")
 async def _firewall_sftp_receiver():
     """The SFTP receiver of FortiGate backups (services/firewall/sftp.py) — listens only while it is on with an approved port."""
     import asyncio

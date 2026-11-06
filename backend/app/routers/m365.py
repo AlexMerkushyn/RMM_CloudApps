@@ -265,6 +265,11 @@ async def connect_finish(body: FinishIn, request: Request, db: AsyncSession = De
     tenant.mode = "multi"
     await db.flush()
     await _probe(db, tenant, attempts=3)
+    if not refreshed and tenant.status != "ok":
+        # the `tenant` GUID comes from the browser: an account Microsoft does not confirm is not registered (it would block the real owner)
+        await db.delete(tenant)
+        await db.commit()
+        raise HTTPException(status_code=400, detail="Microsoft לא אישרה את החשבון (tenant) — לא נרשם. נסו שוב את תהליך ההסכמה")
     wanted = {n for n, _ in PERMISSIONS}
     if refreshed and tenant.status == "ok" and wanted - set(tenant.granted_roles or []):
         await asyncio.sleep(5)          # a fresh consent can take a little longer to reach the token

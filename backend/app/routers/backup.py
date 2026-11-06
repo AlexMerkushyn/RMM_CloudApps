@@ -1,3 +1,4 @@
+import logging
 import os
 import asyncio
 from datetime import datetime
@@ -12,6 +13,7 @@ from app.models.user import User
 from app.models.system_settings import SystemSettings
 from app.schemas.system_settings import SystemSettingsResponse, SystemSettingsUpdate
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/backup", tags=["Backup"])
 
 async def get_or_create_settings(db: AsyncSession) -> SystemSettings:
@@ -74,34 +76,27 @@ async def create_backup(
             try:
                 os.makedirs(backup_path, exist_ok=True)
             except Exception as e:
-                import traceback
-                print(f"Error creating directory {backup_path}: {traceback.format_exc()}")
+                logger.exception("cannot create backup directory %s", backup_path)
                 raise HTTPException(
                     status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                    detail=f"Cannot create backup directory {backup_path}: {str(e)}"
+                    detail="Cannot create the backup directory (see the server log)"
                 )
 
         try:
             task = backup_db_task.delay(backup_path)
             return {"task_id": task.id, "message": "Backup started"}
         except Exception as e:
-            import traceback
-            print(f"Error queuing task: {traceback.format_exc()}")
+            logger.exception("cannot queue the backup task")
             # If Celery is not running or Redis is unreachable
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to queue backup task. Is Redis running? Error: {str(e)}"
+                detail="Failed to queue the backup task. Is Redis running? (see the server log)"
             )
     except Exception as e:
-        import traceback
-        error_msg = traceback.format_exc()
-        print(f"General error in create_backup: {error_msg}")
         if isinstance(e, HTTPException):
             raise e
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Unexpected error: {str(e)}\n\nTraceback:\n{error_msg}"
-        )
+        logger.exception("unexpected error in create_backup")
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Unexpected error (see the server log)")
 
 from app.celery_app import celery_app
 from celery.result import AsyncResult
@@ -117,7 +112,8 @@ async def get_task_status(
         result = task_result.result
         # If result is an exception or error dict, format it nicely
         if isinstance(result, Exception):
-            result = str(result)
+            logger.warning("backup task %s failed: %s", task_id, result)
+            result = "הגיבוי נכשל — פרטים ביומן השרת"
             
     return {
         "task_id": task_id,

@@ -17,3 +17,16 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env")
 
 settings = Settings()
+
+
+def weak_secrets() -> list[str]:
+    """Names of the keys that are still the built-in defaults / too weak (checked when the API starts; audit 2026-11-06, L7)."""
+    bad = []
+    if settings.SECRET_KEY in ("default_secret", "") or len(settings.SECRET_KEY) < 32:
+        bad.append("SECRET_KEY")          # signs every login token: with the default anyone can forge a token
+    try:
+        from cryptography.fernet import Fernet
+        Fernet(settings.ENCRYPTION_KEY.encode())
+    except Exception:
+        bad.append("ENCRYPTION_KEY")      # must be a Fernet key; it protects the stored passwords
+    return bad

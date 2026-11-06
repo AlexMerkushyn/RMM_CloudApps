@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.acronis import AcrAlert, AcrArchive, AcrDevice, AcrTenant, AcrUsage, AcrVault
+from app.utils.spreadsheet import safe_row
 
 GB = 1024 ** 3
 STATUS_HE = {"idle": "תקין", "ok": "תקין", "warning": "אזהרה", "error": "שגיאה", "critical": "קריטי", "running": "רץ כעת",
@@ -424,9 +425,9 @@ def _fmt(value: Any, kind: str) -> Any:
 def to_csv(report: dict) -> bytes:
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow([c["label"] + (" (GB)" if c["kind"] == "bytes" else "") for c in report["columns"]])
+    w.writerow(safe_row([c["label"] + (" (GB)" if c["kind"] == "bytes" else "") for c in report["columns"]]))
     for r in report["rows"]:
-        w.writerow([_fmt(r.get(c["key"]), c["kind"]) for c in report["columns"]])
+        w.writerow(safe_row([_fmt(r.get(c["key"]), c["kind"]) for c in report["columns"]]))
     return ("﻿" + buf.getvalue()).encode("utf-8")
 
 
@@ -438,16 +439,16 @@ def to_xlsx(report: dict, title: str) -> bytes:
     ws = wb.active
     ws.title = "דוח"
     ws.sheet_view.rightToLeft = True
-    ws.append([title])
+    ws.append(safe_row([title]))
     ws["A1"].font = Font(bold=True, size=14)
-    ws.append([f"הופק: {datetime.now().strftime('%d/%m/%Y %H:%M')} · {report['count']} שורות · נתונים מ-Acronis (קריאה בלבד)"])
+    ws.append(safe_row([f"הופק: {datetime.now().strftime('%d/%m/%Y %H:%M')} · {report['count']} שורות · נתונים מ-Acronis (קריאה בלבד)"]))
     for item in report.get("summary") or []:
         v = item["value"]
-        ws.append([item["label"], f"{round(v / GB, 1)} GB" if item.get("kind") == "bytes" else v])
+        ws.append(safe_row([item["label"], f"{round(v / GB, 1)} GB" if item.get("kind") == "bytes" else v]))
         ws.cell(ws.max_row, 1).font = Font(bold=True)
     ws.append([])
     head = [c["label"] + (" (GB)" if c["kind"] == "bytes" else "") for c in report["columns"]]
-    ws.append(head)
+    ws.append(safe_row(head))
     hdr_row = ws.max_row
     for cell in ws[hdr_row]:
         cell.font = Font(bold=True, color="FFFFFF")
@@ -458,17 +459,17 @@ def to_xlsx(report: dict, title: str) -> bytes:
     for r in report["rows"]:
         if report.get("group_by") == "customer" and report["level"] != "customer" and r.get("customer") != last_group:
             last_group = r.get("customer")
-            ws.append([last_group])
+            ws.append(safe_row([last_group]))
             ws.cell(ws.max_row, 1).font = Font(bold=True)
             ws.cell(ws.max_row, 1).fill = PatternFill("solid", fgColor="DDEBF7")
-        ws.append([_fmt(r.get(c["key"]), c["kind"]) for c in report["columns"]])
+        ws.append(safe_row([_fmt(r.get(c["key"]), c["kind"]) for c in report["columns"]]))
         fill = status_fill.get(r.get("_status"))
         if fill:
             for cell in ws[ws.max_row]:
                 cell.fill = PatternFill("solid", fgColor=fill)
     if report["totals"]:
-        ws.append([("סה\"כ" if i == 0 else _fmt(report["totals"].get(c["key"]), c["kind"]) if c["key"] in report["totals"] else "")
-                   for i, c in enumerate(report["columns"])])
+        ws.append(safe_row([("סה\"כ" if i == 0 else _fmt(report["totals"].get(c["key"]), c["kind"]) if c["key"] in report["totals"] else "")
+                            for i, c in enumerate(report["columns"])]))
         for cell in ws[ws.max_row]:
             cell.font = Font(bold=True)
     for i, c in enumerate(report["columns"], 1):

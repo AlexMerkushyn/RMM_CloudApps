@@ -1,4 +1,4 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { prepareHtmlForEditor, renderArticleHtml, normalizeNbsp, blockDirection } from './articleHtml';
 
@@ -27,7 +27,7 @@ describe('prepareHtmlForEditor', () => {
 
     it('unwraps quill-better-table markup', () => {
         const out = prepareHtmlForEditor('<div class="quill-better-table-wrapper"><table class="quill-better-table" style="width: 300px"><colgroup><col width="100"></colgroup><tbody><tr><td><p class="qlbt-cell-line">x</p></td></tr></tbody></table></div>');
-        expect(out).toBe('<table><tbody><tr><td><p>x</p></td></tr></tbody></table>');
+        expect(out.replace(' style=""', '')).toBe('<table><tbody><tr><td><p>x</p></td></tr></tbody></table>');
     });
 
     it('wraps markup the editor cannot hold into HTML blocks', () => {

@@ -16,6 +16,21 @@ import ipaddress
 import socket
 from urllib.parse import urlparse
 
+
+def _uploads_root() -> str:
+    return os.path.realpath(os.path.join(os.getcwd(), "data", "uploads"))
+
+
+def _upload_path(src: str):
+    """The file under data/uploads that an article image points to (`/static/<name>`), else None — never a path outside the
+    folder (`/static/../..`), never http(s)."""
+    if src.startswith(("http:", "https:", "//", "file:")):
+        return None
+    name = src.split('/static/')[-1] if '/static/' in src else src
+    root = _uploads_root()
+    path = os.path.realpath(os.path.join(root, name.lstrip('/')))
+    return path if path.startswith(root + os.sep) and os.path.isfile(path) else None
+
 def is_safe_url(url: str) -> bool:
     try:
         parsed = urlparse(url)
@@ -183,13 +198,12 @@ def export_to_pdf(title: str, html_content: str) -> io.BytesIO:
     # Fix image sources for xhtml2pdf before converting to string
     for img in soup.find_all('img'):
         src = img.get('src')
-        if src and not src.startswith('data:') and not src.startswith('http'):
-            path = src
-            if '/static/' in src:
-                path = src.split('/static/')[-1]
-            local_path = os.path.join(os.getcwd(), "data", "uploads", path.lstrip('/'))
-            if os.path.exists(local_path):
+        if src and not src.startswith('data:'):
+            local_path = _upload_path(src)
+            if local_path:
                 img['src'] = local_path.replace("\\", "/")
+            else:
+                img.decompose()       # external or unsafe address: the server does not fetch it for the PDF (audit 2026-11-06, L5)
 
     sanitized_html = str(soup)
 
@@ -230,11 +244,14 @@ def export_to_pdf(title: str, html_content: str) -> io.BytesIO:
     result = io.BytesIO()
     
     def link_callback(uri, rel):
-        if os.path.exists(uri): return uri
-        if '/static/' in uri:
-            path = uri.split('/static/')[-1]
-            return os.path.join(os.getcwd(), "data", "uploads", path.lstrip('/'))
-        return uri
+        # only the portal's own uploads and fonts are read; nothing from the network, nothing outside those folders
+        if uri.startswith('data:'):
+            return uri
+        for root in (_uploads_root(), os.path.realpath(fonts_dir)):
+            real = os.path.realpath(uri)
+            if real == root or real.startswith(root + os.sep):
+                return real
+        return _upload_path(uri) or ""
 
     try:
         pisa_status = pisa.CreatePDF(

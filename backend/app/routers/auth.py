@@ -167,7 +167,9 @@ async def login_for_access_token(
     result = await db.execute(select(User).options(selectinload(User.group)).where(func.lower(User.username) == username))
     user = result.scalars().first()
 
-    if not user or not security.verify_password(form_data.password, user.hashed_password):
+    # an unknown name costs the same hash check as a wrong password (no timing difference between the two)
+    password_ok = security.verify_password(form_data.password, user.hashed_password if user else security.DUMMY_HASH)
+    if not user or not password_ok:
         locked = await sessions.register_failed_login(username)
         await log_audit_event(
             user_id=user.id if user else None, user_name=username,
@@ -246,6 +248,11 @@ async def sso_cloudflare(request: Request, db: AsyncSession = Depends(get_db)):
         await deny("unknown user", f"המשתמש {email} לא קיים בפורטל — פנו למנהל המערכת")
     if not user.is_active:
         await deny("inactive", "המשתמש מושבת בפורטל")
+    if cfg.get("sso_match") == "username":
+        # only the part before «@» matched: the domain must be the user's own, or `admin@gmail.com` would log in as `admin`
+        mine = (user.email or "").strip().lower()
+        if "@" not in mine or mine.rsplit("@", 1)[1] != email.rsplit("@", 1)[-1]:
+            await deny("domain differs", "כתובת המייל של Cloudflare לא תואמת לדומיין של המשתמש בפורטל — הגדירו לו כתובת מייל בפורטל")
     if await sessions.lockout_remaining(user.username):
         await deny("locked", "החשבון נעול זמנית")
     groups = cfg.get("sso_groups") or []
