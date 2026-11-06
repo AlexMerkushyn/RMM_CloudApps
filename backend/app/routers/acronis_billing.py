@@ -238,7 +238,7 @@ async def fetch(body: FetchIn, request: Request, db: AsyncSession = Depends(get_
 class AutoIn(BaseModel):
     enabled: bool
     shift_saturday: bool = False
-    mode: Literal["prev_month", "month_end"] = "prev_month"
+    mode: Literal["prev_month", "month_end"] = "prev_month"          # = billing.AUTO_MODES
 
 
 @router.get("/auto")

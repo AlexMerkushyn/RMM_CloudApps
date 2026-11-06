@@ -734,6 +734,21 @@ def auto_period(today: date, shift_saturday: bool = False, mode: str = "prev_mon
     return None
 
 
+AUTO_MODES = ("prev_month", "month_end")
+
+
+def auto_request(options: Optional[dict], today: date) -> Optional[tuple]:
+    """What a connection's `options` (auto_mode / auto_shift_saturday) ask for on `today` — `auto_period` with the stored mode.
+    An unknown stored mode is logged and treated as the default (the 1st), never silently."""
+    import logging
+    o = options or {}
+    mode = o.get("auto_mode") or "prev_month"
+    if mode not in AUTO_MODES:
+        logging.getLogger(__name__).warning("Acronis auto-fetch: unknown auto_mode %r, using prev_month", mode)
+        mode = "prev_month"
+    return auto_period(today, bool(o.get("auto_shift_saturday")), mode)
+
+
 async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, attempts: int = 45, give_up: bool = True) -> bool:
     """One AcrRemoteReport job: create the one-time «Summary for period» report in Acronis (once — an existing report
     id is reused), wait for its stored CSV, download it (GET) and import it like an uploaded file.
