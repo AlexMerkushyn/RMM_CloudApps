@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.29.1] - 2026-11-07
+
+Выпуск: аудит безопасности (всё, кроме SPF/DKIM для Mail2Priority — отказ владельца), сессия браузера в httpOnly-cookie, лимиты автоответа Mail2Priority, интервал ручного обновления клиентов Priority. **Миграция:** `q4s6u8w0y2a4`. **Менялся `scripts/tls/`: на сервере выполнить `sudo bash scripts/install_tls_helper.sh` (помощник v4) и пересохранить настройки SSL.** Пользователям придётся один раз войти заново. Также на сервере: `chmod 600 backend/.env backend/.env.bak`, ввести «App secret» Meta для WhatsApp и «בוט טכנאים».
+
 ### Security
 Аудит безопасности всего проекта (agent-skills:security-auditor, 2026-11-06; отчёт и список того, что не покрыто, — `docs/SECURITY_AUDIT_2026-11-06.md`). Исправлено в `beta` (в `main` ещё нет). Критичных и высоких находок не было.
 - **M1: «בדיקת חיבור» больше не подставляет сохранённый пароль для чужого адреса.** Priority (`/priority-connection/test`, `/mail2priority/settings/test/priority`), IMAP/SMTP автоответа Mail2Priority, ScreenConnect (`/settings/check`), Acronis (`/connections/{id}/test`), SMTP портала (`/smtp/global/test`, `/smtp/{company}/test`): пустое поле пароля/секрета = сохранённое значение **только если** адрес, порт и пользователь равны сохранённым; иначе 400 «יש להזין את הסיסמה/הסוד מחדש». Общий хелпер `app/core/secret_guard.py` (`same_target`, `secret_for_test`). Раньше пользователь с правом `write` на настройки мог указать свой сервер и получить расшифрованный секрет. Тест `test_admin.py::test_system_smtp_crud_and_test` менялся: он закреплял старое поведение.
