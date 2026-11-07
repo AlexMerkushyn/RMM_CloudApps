@@ -413,6 +413,10 @@ async def customers_refresh(db: AsyncSession = Depends(get_db), _u: User = Depen
     """Our copy of the customers from Priority now (one call)."""
     from app.services.mail2priority.priority_client import PriorityError
     _row, opts = await load(db)
+    wait = await cust.refresh_wait(db, opts)
+    if wait:
+        raise HTTPException(status_code=429, detail=f"העותק עודכן לאחרונה — אפשר לרענן שוב בעוד {-(-wait // 60)} דקות "
+                                                    f"(המגבלה נקבעת בהגדרות סנכרון Priority)", headers={"Retry-After": str(wait)})
     try:
         n = await cust.refresh(db, await _port(db), opts)
     except PriorityError as e:

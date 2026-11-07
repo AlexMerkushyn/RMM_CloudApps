@@ -792,6 +792,8 @@ def test_customers_match_apply_and_two_way(ctx, monkeypatch):
                 set_value(c, p, field_target(GENERAL, "טלפון"), "08-9990000", "PHONE")
                 c.portfolio_data = p
                 flag_modified(c, "portfolio_data")
+                from app.models.priority_sync import PriorityCustomer
+                await db.execute(PriorityCustomer.__table__.update().values(fetched_at=datetime.now(timezone.utc) - timedelta(hours=1)))   # the 10-minute refresh limit has passed
                 await db.commit()
         client.portal.call(edit)
         fake.cust["C100"]["EMAIL"] = "new@b.co.il"
@@ -808,6 +810,13 @@ def test_customers_match_apply_and_two_way(ctx, monkeypatch):
         beta = client.portal.call(names)['prisynctest ביתא בע"מ'][1]
         assert get_value(co, ph_normalize(beta), field_target(GENERAL, "אימייל מרכזי")) == "new@b.co.il"
         fake.patches.clear()
+
+        async def age_copy():                       # the 10-minute refresh limit has passed
+            from app.models.priority_sync import PriorityCustomer
+            async with AsyncSessionLocal() as db:
+                await db.execute(PriorityCustomer.__table__.update().values(fetched_at=datetime.now(timezone.utc) - timedelta(hours=1)))
+                await db.commit()
+        client.portal.call(age_copy)
         assert client.portal.call(run)[0]["action"] == "unchanged" and not fake.patches
     finally:
         client.portal.call(restore_copy)
@@ -1293,3 +1302,26 @@ def test_a_second_push_while_one_runs_is_refused(ctx, monkeypatch):
             await db.execute(delete(Employee).where(Employee.id == _uuid.UUID(eid)))
             await db.commit()
     client.portal.call(rm)
+
+
+def test_manual_refresh_is_throttled_and_can_be_switched_off(monkeypatch):
+    """Security audit 2-L7: a person cannot burn the paid Priority API; the interval is a setting, 0 = off, and an empty copy always loads."""
+    from app.services.priority_sync import customers as cu
+    opts = normalize({"customers": {"refresh_min_minutes": 10}})
+    assert opts["customers"]["refresh_min_minutes"] == 10 and normalize({})["customers"]["refresh_min_minutes"] == 10
+    assert normalize({"customers": {"refresh_min_minutes": 0}})["customers"]["refresh_min_minutes"] == 0
+    now = datetime.now(timezone.utc)
+
+    def age(minutes):
+        async def f(db):
+            return None if minutes is None else now - timedelta(minutes=minutes)
+        return f
+    monkeypatch.setattr(cu, "copy_age", age(4))
+    assert 5 * 60 - 5 <= asyncio.run(cu.refresh_wait(None, opts)) <= 6 * 60
+    monkeypatch.setattr(cu, "copy_age", age(11))
+    assert asyncio.run(cu.refresh_wait(None, opts)) == 0
+    monkeypatch.setattr(cu, "copy_age", age(None))                 # no copy yet — must load
+    assert asyncio.run(cu.refresh_wait(None, opts)) == 0
+    monkeypatch.setattr(cu, "copy_age", age(1))
+    off = normalize({"customers": {"refresh_min_minutes": 0}})
+    assert asyncio.run(cu.refresh_wait(None, off)) == 0            # the limit is off

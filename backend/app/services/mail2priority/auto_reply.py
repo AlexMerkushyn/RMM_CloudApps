@@ -4,13 +4,17 @@ app/services/mail2priority/auto_reply.py — automatic reply to the customer aft
 Rules (docs/mail2priority/PLAN.md, step 9):
   - Sent only when a NEW ticket is opened (not for replies to an existing ticket,
     not for rejections [No client]/[Many Companies]/[Error]/[Shidurit]).
-  - Recipient is the email's Reply-To/From; for forms (Wix/שידורית) — the email from the form.
+  - Recipient is ONLY the e-mail of the Priority contact the sender was matched to (never Reply-To / From / the form's
+    e-mail as typed): the sender is not authenticated, so a forged From must not make the system write to a stranger.
+  - At most `daily_limit` auto-replies per recipient per 24 h (Redis counter, 0 = no limit; settings «מגבלת מענים ליום»);
+    when Redis is down the auto-reply is skipped (it is a courtesy, the ticket is not affected).
   - The default subject contains [SCxxxxxxxx]: the customer's reply to the auto-reply lands in the ticket.
   - Loop protection: no replies to automated emails (Auto-Submitted, Precedence,
     X-Autoreply…), to no-reply/mailer-daemon, or to the mailbox's own address.
   - One auto-reply per email (autoreply_at mark in the log); a send failure does not affect the ticket.
 """
 import base64
+import hashlib
 import html
 import logging
 import re
@@ -58,6 +62,29 @@ class AutoReplyConfig:
     attachment_name: str | None = None
     attachment_data: bytes | None = None
     is_mock: bool = False
+    daily_limit: int = 3            # per recipient per 24 h; 0 = no limit
+
+
+DEFAULT_DAILY_LIMIT = 3
+LIMIT_WINDOW_S = 24 * 3600
+
+
+def take_reply_slot(recipient: str, limit: int) -> bool:
+    """Counts one auto-reply to `recipient`; False when `limit` per 24 h is already used (or Redis is unavailable)."""
+    if not limit or limit <= 0:
+        return True
+    import redis
+    from app.core.config import settings
+    key = "m2p:autoreply:" + hashlib.sha1(recipient.strip().lower().encode()).hexdigest()
+    try:
+        r = redis.from_url(settings.REDIS_URL, socket_timeout=5)
+        n = r.incr(key)
+        if n == 1:
+            r.expire(key, LIMIT_WINDOW_S)
+        return n <= limit
+    except Exception as exc:
+        logger.error("Mail2Priority auto-reply limiter unavailable (%s) — no auto-reply", type(exc).__name__)
+        return False
 
 
 def render(template: str, values: dict) -> str:

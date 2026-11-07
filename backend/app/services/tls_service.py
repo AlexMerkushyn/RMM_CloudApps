@@ -375,7 +375,7 @@ async def _via_spool(command: str, request: dict | None) -> dict:
 
 # the oldest servicedesk-nginx this code works with (scripts/tls/servicedesk-nginx HELPER_VERSION); the helper is
 # installed by hand (sudo bash scripts/install_tls_helper.sh) — a deploy does not update it
-MIN_HELPER_VERSION = 3
+MIN_HELPER_VERSION = 4
 HELPER_FIX = "sudo bash scripts/install_tls_helper.sh (בתיקיית הפורטל בשרת), ואז «החל על האתר»"
 
 

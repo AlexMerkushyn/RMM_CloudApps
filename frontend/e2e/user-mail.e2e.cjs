@@ -20,7 +20,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     page.on('dialog', d => d.accept());
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     const shot = async n => SHOTS && page.screenshot({ path: `${SHOTS}/umail-${n}.png` });
     try {
         await page.goto(`${BASE}/users`);

@@ -8,7 +8,15 @@ import uuid
 from fastapi.security import OAuth2PasswordBearer
 
 pwd_context = CryptContext(schemes=["argon2"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/token")
+# auto_error off: the session may also arrive as the httpOnly cookie (dependencies.get_token_payload)
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/token", auto_error=False)
+
+# Browser sessions (security audit 2026-11-06, 2-M3): the SPA gets its session as an httpOnly cookie, so a script injected into
+# the page cannot read the token. Bearer tokens stay for API clients and tests. A cookie-authenticated request that changes
+# something must carry the header below (a custom header cannot be sent by another site without a CORS preflight = CSRF guard).
+SESSION_COOKIE = "portal_session"
+CLIENT_HEADER = "x-portal-client"
+CLIENT_HEADER_VALUE = "web"
 
 ALGORITHM = "HS256"
 

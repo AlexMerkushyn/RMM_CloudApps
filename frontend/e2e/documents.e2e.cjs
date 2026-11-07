@@ -27,7 +27,7 @@ const api = async (method, url, body) => {
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     page.on('dialog', d => d.accept());
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     const shot = async n => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/documents-${n}.png` }); };
     const tmp = path.join(os.tmpdir(), `E2E-DOC-${Date.now()}.txt`);
     fs.writeFileSync(tmp, 'שורה ראשונה של הבדיקה\nשורה שנייה');

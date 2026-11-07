@@ -125,6 +125,11 @@ const SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                 <TextField disabled={d} size="small" type="number" label="עותק הלקוחות מ-Priority — לרענן כשהוא ישן מ" value={o.customers.cache_hours} sx={{ maxWidth: 320 }}
                     onChange={e => set({ customers: { ...o.customers, cache_hours: Number(e.target.value) } })} InputProps={{ endAdornment: <InputAdornment position="end">שעות</InputAdornment> }}
                     helperText="הבוחר, ההתאמה והייבוא קוראים את העותק — בלי קריאות ל-Priority" />
+                <TextField disabled={d} size="small" type="number" label="הגבלת רענון ידני של העותק — לא יותר מפעם ב" value={o.customers.refresh_min_minutes ?? 10} sx={{ maxWidth: 320 }}
+                    inputProps={{ min: 0, max: 1440 }}
+                    onChange={e => set({ customers: { ...o.customers, refresh_min_minutes: e.target.value === '' ? 10 : Number(e.target.value) } })}
+                    InputProps={{ endAdornment: <InputAdornment position="end">דקות</InputAdornment> }}
+                    helperText="כל רענון ידני / סנכרון מהמסך הוא קריאה בתשלום ל-Priority. בתוך הזמן הזה נעשה שימוש בעותק הקיים. 0 = ללא הגבלה. הסנכרון המתוזמן לא מוגבל." />
                 <TextField disabled={d} select size="small" label="איש קשר מקושר שנמחק ב-Priority" value={o.priority_missing} sx={{ maxWidth: 420 }}
                     onChange={e => set({ priority_missing: e.target.value as PsOptions['priority_missing'] })}>
                     <MenuItem value="terminate">לסמן את העובד כלא פעיל</MenuItem><MenuItem value="unlink">רק לבטל את הקישור</MenuItem><MenuItem value="ignore">לא לעשות דבר</MenuItem>

@@ -23,7 +23,7 @@ const sql = id => execSync(`cd "${path.join(__dirname, '..', '..', 'backend')}" 
     const browser = await chromium.launch({ executablePath: process.env.E2E_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
     const page = await (await browser.newContext({ viewport: { width: 1400, height: 900 } })).newPage();
     const errs = []; page.on('pageerror', e => errs.push(String(e)));
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     await page.goto(`${BASE}/m365/companies/${c.id}`);
     await page.getByTestId('m365-accounts').waitFor({ timeout: 20000 });
     check('two cards', await page.getByTestId('m365-account-card').count() === 2);

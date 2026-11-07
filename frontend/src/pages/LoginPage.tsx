@@ -35,8 +35,8 @@ export const LoginPage = () => {
     const tried = useRef(false);
 
     const handleResponse = async (data: LoginResponse) => {
-        if (data.access_token) {
-            await login(data.access_token);
+        if (data.token_type === 'cookie') {      // the server set the session cookie
+            await login();
             return;
         }
         if (data.mfa_required && data.duo_auth_url) {

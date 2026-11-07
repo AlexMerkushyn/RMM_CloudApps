@@ -13,6 +13,7 @@ import datetime as dt
 import html
 import io
 import os
+import threading
 import re
 import shutil
 import subprocess
@@ -78,7 +79,23 @@ def _check_zip_bomb(data: bytes) -> None:
         raise ImportFailed("הקובץ נראה חשוד (דחיסה חריגה) — לא יובא")
 
 
+# Heavy imports (PDF layout + OCR, LibreOffice) run a few at a time: one person uploading a pile of big files must not
+# starve the API (security audit 2026-11-06, 2-M2). The others wait up to IMPORT_WAIT_S, then get a clear refusal.
+MAX_CONCURRENT_IMPORTS = 2
+IMPORT_WAIT_S = 60
+_import_slots = threading.BoundedSemaphore(MAX_CONCURRENT_IMPORTS)
+
+
 def import_document(filename: str, data: bytes, upload_dir: str, fmt_hint: Optional[str] = None) -> ImportResult:
+    if not _import_slots.acquire(timeout=IMPORT_WAIT_S):
+        raise ImportFailed("מערכת הייבוא עסוקה בקבצים אחרים — נסו שוב בעוד דקה")
+    try:
+        return _import_document(filename, data, upload_dir, fmt_hint)
+    finally:
+        _import_slots.release()
+
+
+def _import_document(filename: str, data: bytes, upload_dir: str, fmt_hint: Optional[str] = None) -> ImportResult:
     if len(data) > MAX_IMPORT_BYTES:
         raise ImportFailed("הקובץ גדול מדי לייבוא (מקסימום 50MB)")
     if not data:

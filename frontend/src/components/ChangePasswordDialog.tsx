@@ -26,7 +26,7 @@ export const ChangePasswordDialog: React.FC<Props> = ({ open, forced = false, on
     const [error, setError] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
     const { enqueueSnackbar } = useSnackbar();
-    const { applyToken, logout } = useAuth();
+    const { renewSession, logout } = useAuth();
 
     useEffect(() => {
         if (open) {
@@ -46,8 +46,8 @@ export const ChangePasswordDialog: React.FC<Props> = ({ open, forced = false, on
         setLoading(true);
         setError(null);
         try {
-            const res = await api.changePassword({ old_password: oldPassword, new_password: newPassword });
-            await applyToken(res.access_token);
+            await api.changePassword({ old_password: oldPassword, new_password: newPassword });
+            await renewSession();
             enqueueSnackbar('הסיסמה שונתה בהצלחה. חיבורים במכשירים אחרים נותקו', { variant: 'success' });
             onClose?.();
         } catch (err) {

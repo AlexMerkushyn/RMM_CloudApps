@@ -27,7 +27,30 @@ LOCK = "fw:sftp:owner"
 CHECK_SECONDS = 20
 BIND = os.environ.get("FW_SFTP_BIND", "")      # "" = every interface (the tests bind 127.0.0.1)
 FAIL_LIMIT, BAN_SECONDS = 10, 900
-_fails: dict = {}          # ip → (count, until)
+_fails: dict = {}          # ip → (count, until, last attempt)
+# Limits (security audit 2026-11-06, 2-L4): files are buffered in memory, so connections and open uploads are capped
+MAX_CONNECTIONS, MAX_CONN_PER_IP = 20, 4
+MAX_OPEN_UPLOADS, MAX_UPLOADS_PER_CONN = 8, 2
+MAX_FAIL_ENTRIES = 5000
+_conns: dict = {}          # ip → open connections
+_open_uploads = 0
+
+
+def _prune_fails(now: float | None = None) -> None:
+    """Forget addresses whose ban ended and that were quiet for BAN_SECONDS (the dict used to grow forever)."""
+    now = now or time.time()
+    for ip in [k for k, (_n, until, last) in _fails.items() if until <= now and now - last > BAN_SECONDS]:
+        _fails.pop(ip, None)
+    if len(_fails) > MAX_FAIL_ENTRIES:                      # a flood from many addresses: drop the oldest, keep the active bans
+        for ip, _v in sorted(_fails.items(), key=lambda kv: (kv[1][1] > now, kv[1][2]))[:len(_fails) - MAX_FAIL_ENTRIES]:
+            _fails.pop(ip, None)
+
+
+def _record_fail(ip: str) -> None:
+    now = time.time()
+    n = _fails.get(ip, (0, 0, 0))[0] + 1
+    _fails[ip] = (n, now + BAN_SECONDS if n >= FAIL_LIMIT else 0, now)
+    _prune_fails(now)
 
 
 def pass_hash(password: str) -> str:
@@ -92,9 +115,24 @@ def _build(max_bytes: int):
         def connection_made(self, conn):
             self.conn = conn
             self.ip = (conn.get_extra_info("peername") or ("?",))[0]
+            self.counted = False
+            if sum(_conns.values()) >= MAX_CONNECTIONS or _conns.get(self.ip, 0) >= MAX_CONN_PER_IP:
+                log.warning("firewall SFTP: connection from %s refused (limit)", self.ip)
+                conn.abort()
+                return
+            _conns[self.ip] = _conns.get(self.ip, 0) + 1
+            self.counted = True
+
+        def connection_lost(self, exc):
+            if getattr(self, "counted", False):
+                self.counted = False
+                if _conns.get(self.ip, 0) <= 1:
+                    _conns.pop(self.ip, None)
+                else:
+                    _conns[self.ip] -= 1
 
         def begin_auth(self, username):
-            n, until = _fails.get(self.ip, (0, 0))
+            n, until, _last = _fails.get(self.ip, (0, 0, 0))
             if until > time.time():
                 raise asyncssh.DisconnectError(asyncssh.DISC_NO_MORE_AUTH_METHODS_AVAILABLE, "too many failures")
             return True
@@ -116,8 +154,7 @@ def _build(max_bytes: int):
                         src, acc = await db.get(FwSource, link.company_id), link
             ok = bool(src and acc and src.enabled and acc.sftp_pass_hash and secrets.compare_digest(acc.sftp_pass_hash, pass_hash(password)))
             if not ok:
-                n, _ = _fails.get(self.ip, (0, 0))
-                _fails[self.ip] = (n + 1, time.time() + BAN_SECONDS if n + 1 >= FAIL_LIMIT else 0)
+                _record_fail(self.ip)
                 mark(last_auth_fail=f"{self.ip} {username} {datetime.now(timezone.utc).isoformat()}")
                 return False
             _fails.pop(self.ip, None)
@@ -132,6 +169,7 @@ def _build(max_bytes: int):
             self.company_id = chan.get_connection().get_extra_info("company_id")
             self.link_id = chan.get_connection().get_extra_info("link_id")
             self.ip = (chan.get_connection().get_extra_info("peername") or ("?",))[0]
+            self.files: set = set()          # uploads of this session not closed yet
 
         def _deny(self, *a, **k):
             raise SFTPError(FX_PERMISSION_DENIED, "upload only")
@@ -153,7 +191,13 @@ def _build(max_bytes: int):
         def open(self, path, pflags, attrs):
             if pflags & FXF_READ or not pflags & FXF_WRITE or not self.company_id:
                 self._deny()
-            return _Upload(self.company_id, os.path.basename(path.decode("utf-8", "replace"))[:120], max_bytes, self.link_id)
+            global _open_uploads
+            if len(self.files) >= MAX_UPLOADS_PER_CONN or _open_uploads >= MAX_OPEN_UPLOADS:
+                raise SFTPError(FX_FAILURE, "too many open files")
+            up = _Upload(self.company_id, os.path.basename(path.decode("utf-8", "replace"))[:120], max_bytes, self.link_id)
+            self.files.add(up)
+            _open_uploads += 1
+            return up
 
         def fstat(self, file_obj):
             return SFTPAttrs(size=len(file_obj.buf), permissions=0o100600)
@@ -171,9 +215,23 @@ def _build(max_bytes: int):
             file_obj.buf[offset:end] = data
             return len(data)
 
+        def exit(self):
+            """The session ended with files still open (a dropped connection): free their slots and buffers."""
+            global _open_uploads
+            _open_uploads = max(0, _open_uploads - len(self.files))
+            for f in self.files:
+                f.buf = bytearray()
+            self.files.clear()
+
         async def close(self, file_obj):
-            if isinstance(file_obj, _Upload) and file_obj.buf:
-                await receive(file_obj.company_id, bytes(file_obj.buf), file_obj.name, self.ip, file_obj.link_id)
+            global _open_uploads
+            if isinstance(file_obj, _Upload):
+                if file_obj in self.files:
+                    self.files.discard(file_obj)
+                    _open_uploads = max(0, _open_uploads - 1)
+                if file_obj.buf:
+                    data, file_obj.buf = bytes(file_obj.buf), bytearray()
+                    await receive(file_obj.company_id, data, file_obj.name, self.ip, file_obj.link_id)
 
     return Server, DropSFTP
 

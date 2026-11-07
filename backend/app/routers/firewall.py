@@ -44,6 +44,7 @@ from app.models.firewall import FwConfig, FwDevice, FwEvent, FwLink, FwPush, FwS
 from app.models.user import User
 from app.services.firewall import alerts, cli, push as fw
 from app.utils.audit_logger import log_audit_event
+from app.utils.push_body import BodyTooLarge, ip_over_limit, read_body
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +55,7 @@ manage = check_any_permission(["firewall.settings", "portfolio.firewall"], "writ
 settings_w = check_permission("firewall.settings", "write")
 backups = check_permission("firewall.backups", "read")
 MAX_BODY = 20 * 1024 * 1024
+IP_PER_MINUTE = 120          # pushes per source address per minute, before anything is read (audit 2026-11-06)
 ONLINE_HOURS = alerts.ONLINE_HOURS     # a daily status → «מחובר» while the last one is younger than that
 
 
@@ -79,22 +81,38 @@ async def fortigate_push_kind_sub(kind: str, sub: str, request: Request, db: Asy
 async def fortigate_push(request: Request, kind: str = "status", trigger: Optional[str] = None, event: Optional[str] = None,
                          db: AsyncSession = Depends(get_db)):
     """A FortiGate webhook. The token: the first body line «cloudapps-token: …» (or Authorization: Bearer). Never says which check failed."""
-    if int(request.headers.get("content-length") or 0) > MAX_BODY:
+    ip0 = client_ip(request)
+    if ip_over_limit(ip0, "fw", IP_PER_MINUTE):
+        return JSONResponse({"detail": "too many requests"}, status_code=429)
+    auth = request.headers.get("authorization") or ""
+    found: dict = {}
+
+    async def verify(head: bytes) -> None:
+        """The token before the rest of the body is read (header Bearer, or the first line of the body)."""
+        text = head.decode("utf-8-sig", "replace").replace("\r\n", "\n")
+        token, body = fw.parse.split_token(text)
+        if not token and auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+        found["token"], found["head_body"] = token, body
+        found["src"], found["link"] = await fw.source_for(db, token)
+
+    try:
+        if auth.lower().startswith("bearer "):
+            await verify(b"")
+            raw = await read_body(request, MAX_BODY)
+        else:
+            raw = await read_body(request, MAX_BODY, verify, head_ends_at_newline=True)
+    except BodyTooLarge:
         return JSONResponse({"detail": "too large"}, status_code=413)
-    raw = await request.body()
-    if len(raw) > MAX_BODY:
-        return JSONResponse({"detail": "too large"}, status_code=413)
+    except fw.PushError as e:
+        if found.get("token") != "wizard-check":         # the remote-access wizard's probe (cloudflare_setup.probe) is not a FortiGate
+            await _reject(db, ip0, "bad_token", found.get("head_body") or "", kind, found.get("token"))
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
     text = raw.decode("utf-8-sig", "replace").replace("\r\n", "\n")
     token, body = fw.parse.split_token(text)
-    auth = request.headers.get("authorization") or ""
-    if not token and auth.lower().startswith("bearer "):
-        token = auth[7:].strip()
-    try:
-        src, link = await fw.source_for(db, token)
-    except fw.PushError as e:
-        if token != "wizard-check":         # the remote-access wizard's probe (cloudflare_setup.probe) is not a FortiGate
-            await _reject(db, client_ip(request), "bad_token", body, kind, token)
-        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    if not token:
+        token = found["token"]
+    src, link = found["src"], found["link"]
     from app.core.permissions import module_enabled
     from app.dependencies import get_module_settings
     if not module_enabled(await get_module_settings(db), "firewall"):

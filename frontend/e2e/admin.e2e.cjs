@@ -19,7 +19,7 @@ const NAME = `e2eadm ${Date.now().toString(36)}`;
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     page.on('dialog', d => d.accept());
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     const row = name => page.locator('.MuiDataGrid-row').filter({ has: page.locator('[data-field="name"]').getByText(name, { exact: true }) });
     const shot = async n => SHOTS && page.screenshot({ path: `${SHOTS}/admin-${n}.png`, fullPage: true });
     const api = async (method, path, body) => page.evaluate(async ([m, p, b, t]) => {

@@ -45,12 +45,21 @@ async def check_kms_enabled(db: AsyncSession = Depends(get_db)):
     return True
 
 
-async def get_token_payload(token: str = Depends(security.oauth2_scheme)) -> dict:
+async def get_token_payload(request: Request, bearer: str | None = Depends(security.oauth2_scheme)) -> dict:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
         headers={"WWW-Authenticate": "Bearer"},
     )
+    token = bearer
+    if not token:
+        token = request.cookies.get(security.SESSION_COOKIE)
+        if not token:
+            raise credentials_exception
+        # a session that rides on a cookie is sent by the browser on its own: a change needs the SPA's header (CSRF guard)
+        if request.method not in ("GET", "HEAD", "OPTIONS") and \
+                request.headers.get(security.CLIENT_HEADER) != security.CLIENT_HEADER_VALUE:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CSRF check failed")
     try:
         payload = security.jwt.decode(token, settings.SECRET_KEY, algorithms=[security.ALGORITHM])
         uuid_lib.UUID(str(payload.get("sub")))

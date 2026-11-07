@@ -1,17 +1,18 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
-import { api, apiClient, User, setAuthToken } from '../api/client';
+import { api, apiClient, User } from '../api/client';
 import { useNavigate } from 'react-router-dom';
 
 interface AuthContextType {
     user: User | null;
     isLoading: boolean;
-    login: (token: string) => Promise<void>;
+    /** The server has set the session cookie: load the user and go to the page the person came for */
+    login: () => Promise<void>;
     /** Ends this session on the server too (the token is revoked) */
     logout: () => Promise<void>;
     /** Ends the sessions on every device */
     logoutEverywhere: () => Promise<void>;
-    /** Replace the session token (after a password change) and reload the user */
-    applyToken: (token: string) => Promise<void>;
+    /** The session cookie was renewed by the server (after a password change): reload the user */
+    renewSession: () => Promise<void>;
     refreshUser: () => Promise<void>;
 }
 
@@ -24,9 +25,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const navigateRef = useRef(navigate);
     navigateRef.current = navigate;
 
+    // an interceptor must know whether a person is signed in without waiting for a re-render
+    const hadSession = useRef(false);
     const clearSession = () => {
-        localStorage.removeItem('token');
-        setAuthToken(null);
+        hadSession.current = false;
         setUser(null);
     };
 
@@ -42,7 +44,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 window.location.reload();
                 return Promise.reject(error);
             }
-            if (error?.response?.status === 401 && localStorage.getItem('token') && !url.includes('/auth/token') && !url.includes('/auth/mfa/')) {
+            if (error?.response?.status === 401 && hadSession.current && !url.includes('/auth/token') && !url.includes('/auth/mfa/')) {
                 clearSession();
                 navigateRef.current('/login', { replace: true });
             }
@@ -51,33 +53,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return () => apiClient.interceptors.response.eject(id);
     }, []);
 
-    // Check for existing token on mount
+    // Is there a session? The cookie is httpOnly — only the server can tell
     useEffect(() => {
+        try { localStorage.removeItem('token'); } catch { /* a token kept by an older version: gone, the cookie replaced it */ }
         const initAuth = async () => {
-            const token = localStorage.getItem('token');
-            if (token) {
-                setAuthToken(token);
-                try {
-                    const userData = await api.getMe();
-                    setUser(userData);
-                } catch (e) {
-                    console.error('Failed to restore session', e);
-                    clearSession();
-                }
+            try {
+                const userData = await api.getMe();
+                hadSession.current = true;
+                setUser(userData);
+            } catch {
+                clearSession();          // 401 = signed out: the login page
             }
             setIsLoading(false);
         };
         initAuth();
     }, []);
 
-    const applyToken = async (token: string) => {
-        localStorage.setItem('token', token);
-        setAuthToken(token);
-        setUser(await api.getMe());
+    const renewSession = async () => {
+        const me = await api.getMe();
+        hadSession.current = true;
+        setUser(me);
     };
 
-    const login = async (token: string) => {
-        await applyToken(token);
+    const login = async () => {
+        await renewSession();
         // back to the page the person was sent to the login from (RequireAuth keeps it) — never another site
         let to = '/';
         try {
@@ -127,7 +126,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     return (
-        <AuthContext.Provider value={{ user, isLoading, login, logout, logoutEverywhere, applyToken, refreshUser }}>
+        <AuthContext.Provider value={{ user, isLoading, login, logout, logoutEverywhere, renewSession, refreshUser }}>
             {children}
         </AuthContext.Provider>
     );

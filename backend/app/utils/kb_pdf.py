@@ -13,6 +13,7 @@ Producer differences handled here (see tests/test_kb_import.py fixtures):
 import contextvars
 import html
 import io
+import time
 import re
 import statistics
 import unicodedata
@@ -799,6 +800,11 @@ def _strip_marker(line: _Line, regex) -> str:
     return _glyphs_html(line.glyphs[len(m.group(0)):]) if m else line.html
 
 
+MAX_PDF_PAGES = 300        # a longer file is refused (a book is split first) — security audit 2026-11-06, 2-M2
+MAX_OCR_PAGES = 40         # pages that may go to OCR in one import (Tesseract takes seconds to minutes per page)
+OCR_BUDGET_S = 600         # …and the total time they may take; later pages are kept as pictures
+
+
 def import_pdf(data: bytes, upload_dir: str) -> ImportResult:
     try:
         import pdfplumber
@@ -814,6 +820,19 @@ def import_pdf(data: bytes, upload_dir: str) -> ImportResult:
 
     with pdf:
         n_pages = max(1, len(pdf.pages))
+        if n_pages > MAX_PDF_PAGES:
+            raise ImportFailed(f"קובץ ה-PDF ארוך מדי לייבוא ({n_pages} עמודים, מקסימום {MAX_PDF_PAGES}) — יש לפצל אותו")
+        ocr_state = {"pages": 0, "deadline": time.monotonic() + OCR_BUDGET_S}
+
+        def ocr_words(page):
+            """OCR of a page within the import's page / time budget; None = not available (the page stays a picture)."""
+            if ocr_state["pages"] >= MAX_OCR_PAGES or time.monotonic() > ocr_state["deadline"]:
+                if not ocr_state.get("warned"):
+                    ocr_state["warned"] = True
+                    warnings.append(f"זיהוי הטקסט (OCR) הוגבל ל-{MAX_OCR_PAGES} עמודים / {OCR_BUDGET_S // 60} דקות — שאר העמודים נשארו כתמונות")
+                return None
+            ocr_state["pages"] += 1
+            return kb_ocr.ocr_page_words(page)
         broken_pages = scanned_pages = unreadable_pages = image_only_pages = 0
 
         # Pass 1: choose a text source per page (text layer / repaired layer / OCR)
@@ -822,7 +841,7 @@ def import_pdf(data: bytes, upload_dir: str) -> ImportResult:
             chars = page.chars
             visible = [c for c in chars if (c.get('text') or '').strip()]
             if _text_layer_broken(chars):
-                words = kb_ocr.ocr_page_words(page)
+                words = ocr_words(page)
                 if words is None:
                     sources.append(None)  # no OCR available: page is kept as an image
                     unreadable_pages += 1
@@ -832,7 +851,7 @@ def import_pdf(data: bytes, upload_dir: str) -> ImportResult:
             elif len(visible) < 15 and page.images:
                 big = [im for im in page.images
                        if (im['x1'] - im['x0']) * (im['bottom'] - im['top']) > 0.4 * float(page.width) * float(page.height)]
-                words = kb_ocr.ocr_page_words(page) if big else None
+                words = ocr_words(page) if big else None
                 if big and words is not None and sum(len(w.text) for w in words) >= 20:
                     sources.append(_PageText(page, 'scanned', page_no, words))
                     scanned_pages += 1

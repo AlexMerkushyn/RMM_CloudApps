@@ -46,7 +46,7 @@ const helper = cmd => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c',
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     page.on('dialog', d => d.accept());
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     const shot = async n => SHOTS && page.screenshot({ path: `${SHOTS}/sc-${n}.png`, fullPage: true });
     const api = (method, p, body) => page.evaluate(async ([m, u, b, t]) => {
         const r = await fetch(`/api${u}`, { method: m, headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' }, body: b ? JSON.stringify(b) : undefined });

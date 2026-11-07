@@ -159,7 +159,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - `token_version` увеличивается при смене и сбросе пароля, деактивации, «выйти на всех устройствах» (`/auth/logout-all`, `/users/{id}/logout-all`) — все старые токены сразу перестают работать.
   - `POST /api/auth/logout` отзывает текущий токен (`revoked_jti:*` в Redis до истечения срока). Если Redis недоступен, отзыв и блокировка не работают (пишется ошибка в лог), `token_version` и лимит по IP действуют.
 - `GET /api/auth/me`: пользователь, группа, `is_superuser` и `permissions` — эффективные права `{ключ: уровень}`, посчитанные backend.
-- Frontend (`contexts/AuthContext.tsx`): токен в `localStorage['token']`; интерсептор 401 чистит сессию и уводит на `/login`; `logout` вызывает API; после смены пароля новый токен ставится через `applyToken`.
+- Сессия браузера (с 2026-11-07, аудит 2-M3): cookie `portal_session` (`HttpOnly`, `SameSite=Lax`, `Secure` за HTTPS), токен в тело ответа не попадает (`token_type: "cookie"`). SPA шлёт `X-Portal-Client: web` (его просит сервер, чтобы выдать cookie), запрос с cookie, который меняет данные, без этого заголовка — 403 `CSRF check failed`. `Authorization: Bearer` (API-клиенты, тесты, e2e-скрипты получают токен из `/auth/token` без заголовка) работает как раньше и приоритетнее cookie. Токен выдают только `routers/auth.deliver_token` (через `issue_session` и смену пароля). Frontend (`contexts/AuthContext.tsx`): сессия узнаётся запросом `/auth/me` (cookie не читается из JS); интерсептор 401 чистит состояние и уводит на `/login`; `logout` отзывает токен и стирает cookie; после смены пароля — `renewSession`. Старый `localStorage['token']` удаляется при загрузке.
 - Токены старого формата (sub=username) после выката недействительны: всем нужно войти заново.
 
 ### Двухфакторный вход (Duo), с 2026-09-27
@@ -1249,6 +1249,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
   - Ссылки в письмах — только из настроенного адреса портала, не из `Origin`/`Host`.
   - Загрузки — `utils/disk_guard.ensure_free_space`; квота KMS на пользователя.
   - Вебхуки с подписью — без секрета отказ.
+- Остаток аудита (2026-11-07): сессия — httpOnly-cookie + CSRF-заголовок (§4); CSP: API `default-src 'none'`, SPA — `script-src 'self'` в шаблоне nginx (`SPA_CSP` в `scripts/tls/servicedesk-nginx`, helper v4 — после деплоя `install_tls_helper.sh`); публичные push-эндпоинты читают тело только после проверки токена (`utils/push_body.py`) и ограничены по IP; SFTP-приёмник — лимиты соединений/загрузок, чистка `_fails`; импорт — `MAX_PDF_PAGES` 300, OCR ≤ 40 страниц / 10 минут, ≤ 2 импорта одновременно (`kb_import._import_slots`); Mail2Priority — автоответ только контакту из Priority и `autoreply_daily_limit` (по умолчанию 3/сутки на получателя, Redis `m2p:autoreply:*`, 0 = без лимита), полные письма по 10 (`BODY_CHUNK`); Priority — ручной refresh копии клиентов не чаще `customers.refresh_min_minutes` (10, 0 = выкл.).
 
 ## 6. Frontend
 
@@ -1449,7 +1450,7 @@ Header показывает пункты меню по правам и флаг�
 3. ~~На production проверить `SECRET_KEY` и `ENCRYPTION_KEY`~~ — сделано при обновлении до v2.1.0 (2026-09-27, по словам владельца).
 4. IDOR: операции над device и link в топологии, KB reorder и связи между компаниями (права проверяются, но не принадлежность объекта компании).
 5. Удалить установленный RMM-агент с клиентской машины (см. §7).
-6. Опционально: хранить токен в httpOnly-cookie вместо `localStorage` (нужна CSRF-защита). 2FA через Duo сделана 2026-09-27 (§4), включается для каждого пользователя отдельно.
+6. ~~Хранить токен в httpOnly-cookie~~ — сделано 2026-11-07 (§4, §5.31). 2FA через Duo сделана 2026-09-27 (§4), включается для каждого пользователя отдельно.
 
 ### P1: функциональные баги
 1. ~~Поиск KMS не работает~~ (исправлено 2026-09-30): нужен триггер для `kms_articles.search_vector` и backfill.

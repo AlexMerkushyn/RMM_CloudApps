@@ -42,7 +42,7 @@ const TEMP = `zz-e2e-${Date.now()}.example`;
     const page = await browser.newPage({ viewport: { width: 1500, height: 950 }, locale: 'he-IL' });
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     const shot = async name => SHOTS && page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true });
     try {
         await page.goto(`${BASE}/domains`);

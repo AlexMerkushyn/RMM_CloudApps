@@ -256,16 +256,12 @@ const client = axios.create({
     baseURL: '/api',
 });
 
-// Shared instance carrying the Authorization header; use it for every backend call
+// Shared instance for every backend call. The session is an httpOnly cookie set by the server (the token never reaches
+// this code — security audit 2026-11-06, 2-M3); the header below tells the API this is the portal's own page: it gets the
+// cookie at login and a change made with the cookie must carry it (CSRF guard, backend/app/dependencies.get_token_payload).
+client.defaults.headers.common['X-Portal-Client'] = 'web';
+client.defaults.withCredentials = true;
 export const apiClient = client;
-
-export const setAuthToken = (token: string | null) => {
-    if (token) {
-        client.defaults.headers.common['Authorization'] = `Bearer ${token}`;
-    } else {
-        delete client.defaults.headers.common['Authorization'];
-    }
-};
 
 export interface Company {
     id: string;
@@ -1070,7 +1066,7 @@ export const api = {
     deleteUser: (id: string) => client.delete(`/users/${id}`).then(r => r.data),
     /** Returns a fresh token: every other session of the user ends */
     changePassword: (data: { old_password: string; new_password: string }) =>
-        client.post<{ access_token: string; token_type: string }>('/users/change-password', data).then(r => r.data),
+        client.post<{ message: string }>('/users/change-password', data).then(r => r.data),
     updateProfile: (data: ProfileIn) => client.put<User>('/users/me', data).then(r => r.data),
     uploadMyPhoto: (file: File) => { const f = new FormData(); f.append('file', file); return client.post<User>('/users/me/photo', f).then(r => r.data); },
     deleteMyPhoto: () => client.delete<User>('/users/me/photo').then(r => r.data),

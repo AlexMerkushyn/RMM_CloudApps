@@ -118,7 +118,7 @@ def ctx(app_client):
     async def setup():
         async with AsyncSessionLocal() as db:
             admin = UserGroup(name=PREFIX + "_a", permissions=normalize_permissions({"companies": "write", "system.smtp": "write"}))
-            reader = UserGroup(name=PREFIX + "_r", permissions=normalize_permissions({"tickets.submit": "write"}))
+            reader = UserGroup(name=PREFIX + "_r", permissions=normalize_permissions({"portfolio.home": "read"}))   # not tickets.submit: its module switch (open_ticket) is off on some servers
             db.add_all([admin, reader])
             await db.flush()
             tokens = {}

@@ -123,6 +123,7 @@ def _to_out(s: Mail2PrioritySettings | None) -> SettingsOut:
         autoreply_from_name=s.autoreply_from_name or "",
         autoreply_subject=s.autoreply_subject or AUTOREPLY_DEFAULT_SUBJECT,
         autoreply_body=s.autoreply_body or AUTOREPLY_DEFAULT_BODY,
+        autoreply_daily_limit=3 if s.autoreply_daily_limit is None else s.autoreply_daily_limit,
         autoreply_attachment_name=s.autoreply_attachment_name,
         autoreply_attachment_size=len(s.autoreply_attachment_data or b""),
         smtp_server=s.smtp_server or "",
@@ -171,6 +172,7 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
 
     s.autoreply_enabled = body.autoreply_enabled
     s.autoreply_from_name = body.autoreply_from_name.strip()
+    s.autoreply_daily_limit = body.autoreply_daily_limit
     if body.autoreply_subject.strip():
         s.autoreply_subject = body.autoreply_subject.strip()
     if body.autoreply_body.strip():

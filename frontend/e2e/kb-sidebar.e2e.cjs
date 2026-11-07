@@ -57,7 +57,7 @@ const check = (name, ok, extra = '') => {
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     page.on('dialog', d => d.accept());
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     const shot = async name => SHOTS && page.screenshot({ path: `${SHOTS}/kb-${name}.png` });
     const row = name => page.locator('[role="treeitem"]').filter({ hasText: name }).first();
     const tree$ = page.getByRole('tree', { name: 'תיקיות ומאמרים' });

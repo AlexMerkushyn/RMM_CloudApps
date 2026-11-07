@@ -33,8 +33,8 @@ export default function DuoCallbackPage() {
                     await refreshUser();
                     enqueueSnackbar('האימות הדו-שלבי הופעל. מעכשיו הכניסה תדרוש אישור ב-Duo.', { variant: 'success' });
                     navigate(back, { replace: true });
-                } else if (r.access_token) {
-                    await login(r.access_token);
+                } else if (r.token_type === 'cookie') {
+                    await login();
                 } else {
                     setError('תשובה לא צפויה מהשרת');
                 }

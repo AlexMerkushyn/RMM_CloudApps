@@ -926,3 +926,59 @@ def test_device_alias_and_token_window_commands(ctx):
     vd = client.get("/api/firewall/commands?vdoms=root,dmz", headers=h["viewer"]).json()
     assert vd["daily"].startswith("config global\n") and vd["daily"].endswith("end\n") and "cloudapps-daily" in vd["daily"]
     assert client.get("/api/firewall/commands", headers=h["none"]).status_code == 403
+
+
+def test_sftp_fail_table_is_pruned_and_capped(monkeypatch):
+    """Security audit 2-L4: the failed-login table never grew back down; now quiet addresses are forgotten and the size is capped."""
+    from app.services.firewall import sftp
+    sftp._fails.clear()
+    now = 1_000_000.0
+    sftp._fails.update({"old": (3, 0, now - sftp.BAN_SECONDS - 5), "recent": (2, 0, now - 10),
+                        "banned": (10, now + 100, now - sftp.BAN_SECONDS - 5), "ban_over": (10, now - 1, now - sftp.BAN_SECONDS - 5)})
+    sftp._prune_fails(now)
+    assert set(sftp._fails) == {"recent", "banned"}
+    monkeypatch.setattr(sftp, "MAX_FAIL_ENTRIES", 3)
+    sftp._fails.update({f"ip{i}": (1, 0, now - i) for i in range(10)})
+    sftp._prune_fails(now)
+    assert len(sftp._fails) == 3 and "banned" in sftp._fails       # an active ban survives the cap
+    sftp._fails.clear()
+
+
+def test_sftp_connection_limit_per_address(monkeypatch):
+    """Security audit 2-L4: too many connections from one address are dropped, and the slot is freed when one closes."""
+    import asyncio
+
+    import asyncssh
+    from app.services.firewall import sftp
+    monkeypatch.setattr(sftp, "MAX_CONN_PER_IP", 1)
+    sftp._conns.clear()
+
+    async def go():
+        key = asyncssh.generate_private_key("ssh-ed25519")
+        server_cls, sftp_cls = sftp._build(1000)
+        srv = await asyncssh.create_server(server_cls, "127.0.0.1", 0, server_host_keys=[key], sftp_factory=sftp_cls, allow_scp=False)
+        port = srv.sockets[0].getsockname()[1]
+        try:
+            async def attempt():
+                try:
+                    c = await asyncssh.connect("127.0.0.1", port, username="nobody", password="x", known_hosts=None, login_timeout=5)
+                    c.close()
+                    return "connected"
+                except asyncssh.PermissionDenied:
+                    return "auth"                       # reached the login: not limited
+                except (asyncssh.Error, OSError):
+                    return "dropped"
+            # hold one connection open without logging in, then a second one from the same address is dropped
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            await asyncio.sleep(0.3)
+            assert sum(sftp._conns.values()) == 1
+            second = await attempt()
+            w.close()
+            await asyncio.sleep(0.3)
+            assert sum(sftp._conns.values()) == 0        # the slot is free again
+            return second
+        finally:
+            srv.close()
+            await srv.wait_closed()
+    assert asyncio.run(go()) == "dropped"
+    sftp._conns.clear()

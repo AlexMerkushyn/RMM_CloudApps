@@ -67,7 +67,7 @@ const drawioFrame = async (page) => {
     const browser = await chromium.launch({ executablePath: process.env.E2E_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
     try {
         const page = await browser.newPage({ viewport: { width: 1500, height: 900 } });
-        await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+        await require('./helpers/session.cjs').signIn(page, TOKEN);
         await page.goto(`${BASE}/portfolio/${COMPANY}/diagram`, { waitUntil: 'networkidle' });
         await page.getByText(NAME, { exact: true }).first().click();
         const frame = await drawioFrame(page);
@@ -79,8 +79,8 @@ const drawioFrame = async (page) => {
         check('document loaded (Hebrew label)', await frame.evaluate(() => document.querySelector('.geDiagramContainer').innerText.includes('שרת בדיקה')));
         check('Hebrew UI', await frame.evaluate(() => document.documentElement.innerText.includes('קובץ')));
         check('CloudApps MSP library present', await frame.getByText('CloudApps MSP', { exact: true }).count() > 0);
-        check('editor cannot read the app token', await frame.evaluate(() => {
-            try { return window.localStorage.getItem('token') === null; } catch { return true; }
+        check('editor cannot read the app session', await frame.evaluate(() => {
+            try { return !document.cookie.includes('portal_session') && window.localStorage.getItem('token') === null; } catch { return true; }
         }));
 
         // missing preview is generated on open without a new version

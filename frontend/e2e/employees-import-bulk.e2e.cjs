@@ -26,7 +26,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
 (async () => {
     const browser = await chromium.launch({ executablePath: process.env.E2E_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
     const page = await browser.newPage({ viewport: { width: 1500, height: 950 }, locale: 'he-IL' });
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     try {
         const made = await api('POST', `/companies/${COMPANY}/employees/`, {
             extra_data: { 'שם פרטי': 'נועה', 'שם משפחה': 'ברק', 'מייל': 'noa@example.com', 'תפקיד': 'מורה' }, terminated_date: '2026-01-01T00:00:00Z' });

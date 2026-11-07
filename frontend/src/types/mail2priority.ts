@@ -19,6 +19,7 @@ export interface M2pSettings {
     autoreply_from_name: string;
     autoreply_subject: string;
     autoreply_body: string;
+    autoreply_daily_limit: number;
     autoreply_attachment_name: string | null;
     autoreply_attachment_size: number;
     smtp_server: string;

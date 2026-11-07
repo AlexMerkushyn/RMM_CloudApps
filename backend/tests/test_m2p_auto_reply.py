@@ -14,6 +14,11 @@ from app.services.mail2priority.auto_reply import (
 from app.services.mail2priority.mail_worker import MessageProcessor, build_auto_reply_config
 from tests.test_m2p_worker import ALEX, FakeClient, FakeMailbox, db, make_msg  # noqa: F401 — db fixture
 
+@pytest.fixture(autouse=True)
+def _no_redis_limiter(monkeypatch):
+    monkeypatch.setattr(mail_worker, "take_reply_slot", lambda to, limit: True)
+
+
 SMTP = SmtpConfig("127.0.0.1", 25, "none", "", "", "support@cloudapps.co.il", "תמיכה")
 
 
@@ -241,3 +246,47 @@ def test_own_auto_reply_in_inbox_is_skipped(db):  # noqa: F811
     rec = db.query(ProcessedEmail).one()
     assert outcome == mail_worker.SKIPPED and rec.action == "skipped" and rec.status == "done"
     assert mailbox.appended == []            # email untouched: no prefix, no move
+
+
+def test_auto_reply_goes_to_matched_contact_not_reply_to(db, monkeypatch):  # noqa: F811
+    sent = []
+    monkeypatch.setattr(mail_worker, "smtp_send", lambda smtp, msg: sent.append(msg))
+    monkeypatch.setattr(mail_worker, "take_reply_slot", lambda to, limit: True)
+    msg = make_msg("Printer broken")
+    msg.reply_to = ("victim@stranger.example",)
+    MessageProcessor(FakeMailbox(), FakeClient([ALEX]), db, "INBOX", [], auto_reply=config(),
+                     own_email="support@cloudapps.co.il").process(msg)
+    assert [m["To"] for m in sent] == ["alex.tester@example.com"]
+
+
+def test_auto_reply_daily_limit_skips_with_reason(db, monkeypatch):  # noqa: F811
+    sent = []
+    monkeypatch.setattr(mail_worker, "smtp_send", lambda smtp, msg: sent.append(msg))
+    monkeypatch.setattr(mail_worker, "take_reply_slot", lambda to, limit: False)
+    MessageProcessor(FakeMailbox(), FakeClient([ALEX]), db, "INBOX", [], auto_reply=config(daily_limit=3),
+                     own_email="support@cloudapps.co.il").process(make_msg("Printer broken"))
+    rec = db.query(ProcessedEmail).one()
+    assert not sent and rec.action == "ticket_created"          # the ticket is not affected
+    assert rec.autoreply_status == "skipped" and "מגבלת" in rec.autoreply_note
+
+
+def test_take_reply_slot_counts_per_recipient(monkeypatch):
+    from app.services.mail2priority import auto_reply as ar
+
+    class R:
+        def __init__(self): self.n, self.ex = {}, {}
+        def incr(self, k): self.n[k] = self.n.get(k, 0) + 1; return self.n[k]
+        def expire(self, k, s): self.ex[k] = s
+    r = R()
+    monkeypatch.setattr("redis.from_url", lambda *a, **k: r)
+    assert [ar.take_reply_slot("A@x.com", 2) for _ in range(3)] == [True, True, False]
+    assert ar.take_reply_slot("a@x.com", 2) is False            # case-insensitive, same counter
+    assert ar.take_reply_slot("b@x.com", 2) is True
+    assert all(v == ar.LIMIT_WINDOW_S for v in r.ex.values())
+    assert all(ar.take_reply_slot("a@x.com", 0) for _ in range(5))   # 0 = no limit
+
+
+def test_take_reply_slot_redis_down_is_closed(monkeypatch):
+    from app.services.mail2priority import auto_reply as ar
+    monkeypatch.setattr("redis.from_url", lambda *a, **k: (_ for _ in ()).throw(OSError("down")))
+    assert ar.take_reply_slot("a@x.com", 3) is False

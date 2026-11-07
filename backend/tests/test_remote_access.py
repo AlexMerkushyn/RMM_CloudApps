@@ -200,7 +200,7 @@ def test_admin_api(ctx, monkeypatch):
 
     async def helper(command, request=None):
         calls.append(request)
-        return {"ok": True, "state": request, "version": 3}
+        return {"ok": True, "state": request, "version": 4}
     monkeypatch.setattr(tls_service, "helper", helper)
     assert client.get("/api/remote-access/settings", headers=bearer(tokens["s"])).status_code == 403
     s = client.get("/api/remote-access/settings", headers=bearer(tokens["c"])).json()
@@ -324,7 +324,7 @@ def test_setup_wizard_end_to_end(ctx, monkeypatch):
 
     async def helper(command, request=None):
         calls.append(request)
-        return {"ok": True, "state": request, "version": 3}
+        return {"ok": True, "state": request, "version": 4}
     monkeypatch.setattr(tls_service, "helper", helper)
 
     async def db_state(portal=None, names=None, get=False):

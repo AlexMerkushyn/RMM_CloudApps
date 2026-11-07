@@ -123,6 +123,10 @@ def test_helper_render(monkeypatch):
     assert "acme-challenge" in http_block and "try_files $uri $uri/ /index.html" not in http_block
     assert "expires 1y" in http and 'Cache-Control "public, immutable"' in http and "proxy_connect_timeout 30s" in http
     assert "access_log" not in http
+    # the SPA's security headers (audit 2026-11-06): scripts only from our own files, no framing, no sniffing
+    spa = http.split("location / {")[1].split("}")[0]
+    assert "script-src 'self';" in spa and "unsafe-eval" not in spa and "script-src 'self' 'unsafe-inline'" not in spa
+    assert "frame-ancestors 'self'" in spa and "object-src 'none'" in spa and 'X-Content-Type-Options "nosniff"' in spa
     logged = h.render({**CFG, "access_log": "/var/log/nginx/sd_access.log", "error_log": "/var/log/nginx/sd_error.log"},
                       {"https": True, "redirect": True, "hsts": False, "server_names": ["a.b"], "cert_id": "x"})
     assert logged.count("access_log /var/log/nginx/sd_access.log;") == 2 and "error_log /var/log/nginx/sd_error.log;" in logged
@@ -235,7 +239,7 @@ def fake_helper(monkeypatch):
 
     async def helper(command, request=None):
         calls.append((command, request))
-        return {"ok": True, "installed": True, "managed": True, "state": request or {}, "version": 3}
+        return {"ok": True, "installed": True, "managed": True, "state": request or {}, "version": 4}
 
     async def live(name, port=443):
         return {"ok": False, "error": "test"}
@@ -403,6 +407,6 @@ def test_helper_v3_refuses_unknown_fields_and_app_refuses_old_helper(monkeypatch
     want = {"tunnel": {"enabled": True, "port": 8088}}
     assert "ישן" in tls.helper_outdated({"ok": True, "version": 2, "state": want}, want)
     assert "ישן" in tls.helper_outdated({"ok": True, "state": want}, want)                    # no version = before v3
-    assert "בלי כניסת המנהרה" in tls.helper_outdated({"ok": True, "version": 3, "state": {"tunnel": {"enabled": False}}}, want)
-    assert tls.helper_outdated({"ok": True, "version": 3, "state": want}, want) is None
+    assert "בלי כניסת המנהרה" in tls.helper_outdated({"ok": True, "version": 4, "state": {"tunnel": {"enabled": False}}}, want)
+    assert tls.helper_outdated({"ok": True, "version": 4, "state": want}, want) is None
     assert tls.helper_outdated({"ok": False, "error": "x"}, want) is None
