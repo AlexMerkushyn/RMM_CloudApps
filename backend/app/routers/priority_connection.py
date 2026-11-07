@@ -19,6 +19,7 @@ from app.models.user import User
 from app.schemas.mail2priority import CheckOut
 from app.services.mail2priority import checks
 from app.core.security import encrypt_password
+from app.core.secret_guard import same_target, secret_for_test
 from app.services.mail2priority.settings_store import get_or_create_settings, get_settings, snapshot_of
 from app.utils.audit_logger import log_audit_event
 
@@ -104,5 +105,7 @@ class TestIn(BaseModel):
 async def test_connection(body: TestIn, db: AsyncSession = Depends(get_db), _u: User = Depends(write)):
     """Read-only requests to PHONEBOOK / CUSTOMERS / DOCUMENTS_Q with the typed values (also in MOCK mode)."""
     row = await get_settings(db)
-    stored: Optional[str] = snapshot_of(row).get("priority_api_pass", "") if row else ""
-    return await run_in_threadpool(checks.check_priority, _url(body.base_url), body.api_user.strip(), body.api_pass or stored or "")
+    snap = snapshot_of(row) if row else {}
+    url, user = _url(body.base_url), body.api_user.strip()
+    pw = secret_for_test(body.api_pass, snap.get("priority_api_pass"), same_target([url, user], [snap.get("priority_base_url"), snap.get("priority_api_user")]))
+    return await run_in_threadpool(checks.check_priority, url, user, pw)

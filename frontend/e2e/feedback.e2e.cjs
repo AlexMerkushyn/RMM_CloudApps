@@ -25,7 +25,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
     const page = await browser.newPage({ viewport: { width: 1400, height: 900 }, locale: 'he-IL' });
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     const shot = async n => SHOTS && page.screenshot({ path: `${SHOTS}/${n}.png` });
     let number = null;
     try {

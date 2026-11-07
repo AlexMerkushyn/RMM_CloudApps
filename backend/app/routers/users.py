@@ -13,7 +13,7 @@ Users. Rules (docs/RBAC_REWORK_PLAN.md §2.3–2.5):
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -260,6 +260,7 @@ async def _reload(db: AsyncSession, user_id: UUID) -> User:
 async def change_password(
     body: PasswordChangeRequest,
     request: Request,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -275,8 +276,8 @@ async def change_password(
     current_user.token_version = (current_user.token_version or 0) + 1
     await db.commit()
     await _audit(request, current_user, "PASSWORD_CHANGE", current_user)
-    return {"message": "Password changed successfully", "access_token": security.create_user_token(current_user),
-            "token_type": "bearer"}
+    from app.routers.auth import deliver_token
+    return {"message": "Password changed successfully", **deliver_token(response, request, security.create_user_token(current_user))}
 
 
 @router.put("/me", response_model=UserOut)

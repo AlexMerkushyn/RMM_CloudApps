@@ -31,6 +31,7 @@ from app.services import employee_import as ei
 from app.services import employee_history as hist
 from app.services.priority_sync.columns import VIP_COLUMN, VIP_VALUE
 from app.utils.audit_logger import log_audit_event
+from app.utils.spreadsheet import safe_row, safe_rows
 
 router = APIRouter(prefix="/companies/{company_id}/employees", tags=["employees"])
 
@@ -933,13 +934,13 @@ def _xlsx(headers: List[str], rows: List[List[Any]], terminated_rows: Optional[s
     ws = wb.active
     ws.title = "Employees"
     ws.sheet_view.rightToLeft = True
-    ws.append(headers)
+    ws.append(safe_row(headers))
     for c in ws[1]:
         c.font = Font(bold=True)
         c.fill = PatternFill(start_color="DCE8FB", end_color="DCE8FB", fill_type="solid")
         c.alignment = Alignment(horizontal="center")
     for i, r in enumerate(rows, start=2):
-        ws.append(r)
+        ws.append(safe_row(r))
         if terminated_rows and i in terminated_rows:
             for c in ws[i]:
                 c.fill = PatternFill(start_color="FDE6E6", end_color="FDE6E6", fill_type="solid")
@@ -993,8 +994,8 @@ async def export_employees(company_id: UUID, format: str = "excel", columns: Opt
     if format.lower() == "csv":
         out = io.StringIO()
         writer = csv.writer(out)
-        writer.writerow(headers)
-        writer.writerows(rows)
+        writer.writerow(safe_row(headers))
+        writer.writerows(safe_rows(rows))
         return Response(content="﻿" + out.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": f"attachment; filename=employees_{company.slug}.csv"})
     return Response(content=_xlsx(headers, rows, terminated),

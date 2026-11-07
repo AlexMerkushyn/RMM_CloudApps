@@ -40,7 +40,7 @@ const call = async (method, path, body) => {
         const msg = await page.getByTestId('forgot-dialog').locator('.MuiAlert-message').innerText({ timeout: 10000 });
         check('login: «שכחתי סיסמה» answers the same way for anyone', msg.includes('מנהל המערכת קיבל הודעה'), msg);
 
-        await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+        await require('./helpers/session.cjs').signIn(page, TOKEN);
         // the users list: a user in two groups
         await page.goto(`${BASE}/users`);
         const row = page.locator('tr', { hasText: `e2e-users-${ts}` });

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.company import Company
 from app.models.m365 import M365Sku, M365Subscription, M365Tenant, M365User
 from app.services.m365.sync import last_seen
+from app.utils.spreadsheet import safe_row
 
 KIND_HE = {"person": "משתמש", "unlicensed": "ללא רישיון", "shared": "תיבה משותפת", "room": "חדר / ציוד", "guest": "אורח"}
 MFA_HE = {"protected": "מופעל ונאכף", "registered": "רשום — לא נאכף", "missing": "לא רשום", "unknown": "לא ידוע"}
@@ -200,9 +201,9 @@ def _fmt(v, kind):
 def to_csv(rep: dict) -> bytes:
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow([c["label"] + (" (GB)" if c["kind"] == "bytes" else "") for c in rep["columns"]])
+    w.writerow(safe_row([c["label"] + (" (GB)" if c["kind"] == "bytes" else "") for c in rep["columns"]]))
     for r in rep["rows"]:
-        w.writerow([_fmt(r.get(c["key"]), c["kind"]) for c in rep["columns"]])
+        w.writerow(safe_row([_fmt(r.get(c["key"]), c["kind"]) for c in rep["columns"]]))
     return ("﻿" + buf.getvalue()).encode("utf-8")
 
 
@@ -214,11 +215,11 @@ def to_xlsx(rep: dict, subtitle: str) -> bytes:
     ws = wb.active
     ws.title = "דוח"
     ws.sheet_view.rightToLeft = True
-    ws.append([rep["title"]])
+    ws.append(safe_row([rep["title"]]))
     ws["A1"].font = Font(bold=True, size=14)
-    ws.append([f"הופק: {datetime.now().strftime('%d/%m/%Y %H:%M')} · {rep['count']} שורות · {subtitle} · נתונים מ-Microsoft 365 (קריאה בלבד)"])
+    ws.append(safe_row([f"הופק: {datetime.now().strftime('%d/%m/%Y %H:%M')} · {rep['count']} שורות · {subtitle} · נתונים מ-Microsoft 365 (קריאה בלבד)"]))
     ws.append([])
-    ws.append([c["label"] + (" (GB)" if c["kind"] == "bytes" else "") for c in rep["columns"]])
+    ws.append(safe_row([c["label"] + (" (GB)" if c["kind"] == "bytes" else "") for c in rep["columns"]]))
     hdr = ws.max_row
     for cell in ws[hdr]:
         cell.font = Font(bold=True, color="FFFFFF")
@@ -227,7 +228,7 @@ def to_xlsx(rep: dict, subtitle: str) -> bytes:
     warn = PatternFill("solid", fgColor="FFE699")
     bad = PatternFill("solid", fgColor="F8CBAD")
     for r in rep["rows"]:
-        ws.append([_fmt(r.get(c["key"]), c["kind"]) for c in rep["columns"]])
+        ws.append(safe_row([_fmt(r.get(c["key"]), c["kind"]) for c in rep["columns"]]))
         fill = None
         if rep["key"] == "renewals" and r.get("days") is not None:
             fill = bad if r["days"] <= 14 or r.get("_status") not in ("Enabled",) else warn if r["days"] <= 45 else None

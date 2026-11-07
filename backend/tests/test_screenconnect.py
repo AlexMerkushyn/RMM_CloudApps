@@ -351,6 +351,9 @@ def test_screens_groups_links_and_permissions(ctx, monkeypatch):
     r = client.post("/api/screenconnect/settings/check", json={"base_url": "https://sc.example.test", "secret": "wrong", "verify_tls": True}, headers=h["admin"])
     assert r.json()["ok"] is False and "RESTfulAuthenticationSecret" in r.json()["error"]
     assert client.get("/api/screenconnect/settings", headers=h["admin"]).json()["last_check_ok"] is True     # a form check is not saved
+    # another address with an empty secret never gets the stored one (audit 2026-11-06, M1)
+    r = client.post("/api/screenconnect/settings/check", json={"base_url": "https://evil.example.test", "verify_tls": True}, headers=h["admin"])
+    assert r.status_code == 400 and "הסיסמה" in r.json()["detail"]
     queued = []
     import app.tasks.screenconnect_tasks as tasks
     monkeypatch.setattr(tasks.screenconnect_sync_now, "delay", lambda *a: queued.append(a))

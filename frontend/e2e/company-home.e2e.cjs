@@ -22,7 +22,7 @@ const H = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json'
     const page = await browser.newPage({ viewport: { width: 1500, height: 1000 }, locale: 'he-IL' });
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     const shot = async n => SHOTS && page.screenshot({ path: `${SHOTS}/home-${n}.png`, fullPage: true });
     try {
         await page.goto(`${BASE}/portfolio/${created.id}/home`);

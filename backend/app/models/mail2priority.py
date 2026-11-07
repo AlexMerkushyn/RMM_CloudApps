@@ -59,6 +59,7 @@ class Mail2PrioritySettings(Base):
     autoreply_body = Column(Text, default=AUTOREPLY_DEFAULT_BODY, nullable=False)
     autoreply_attachment_name = Column(String, nullable=True)
     autoreply_attachment_data = Column(LargeBinary, nullable=True)
+    autoreply_daily_limit = Column(Integer, default=3, server_default="3", nullable=False)   # per recipient per 24 h; 0 = no limit
 
     # SMTP for the auto-reply; empty server/user/password = same as IMAP (the same Exchange mailbox)
     smtp_server = Column(String, default="", nullable=False)

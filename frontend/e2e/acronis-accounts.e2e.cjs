@@ -16,7 +16,7 @@ let ok=true; const check=(n,v,x='')=>{if(!v)ok=false;console.log(`${v?'PASS':'FA
     check('link 1', (await call('PUT','/acronis/links',{company_id:c.id,tenant_uuid:custs[0].uuid})).status===200);
     const b=await chromium.launch({executablePath:process.env.E2E_CHROME||'/usr/bin/google-chrome',args:['--no-sandbox']}); const p=await (await b.newContext({viewport:{width:1400,height:900}})).newPage();
     const errs=[]; p.on('pageerror',e=>errs.push(String(e)));
-    await p.addInitScript(t=>localStorage.setItem('token',t),TOKEN);
+    await require('./helpers/session.cjs').signIn(p, TOKEN);
     await p.goto(`${BASE}/portfolio/${c.id}/acronis`);
     await p.getByTestId('acr-accounts').waitFor({timeout:20000});
     check('one card', await p.getByTestId('acr-account-card').count()===1);

@@ -26,7 +26,7 @@ const NAME = `e2e-mail-${Date.now()}`;
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     page.on('dialog', d => d.accept());
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     const shot = async n => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/employee-mail-${n}.png` }); };
     let company, doc, tmp;
     let sendCalls = 0;

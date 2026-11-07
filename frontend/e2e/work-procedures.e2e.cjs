@@ -35,7 +35,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     page.on('dialog', d => d.accept());
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     const shot = async name => SHOTS && page.screenshot({ path: `${SHOTS}/wp-${name}.png` });
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-e2e-'));
     try {

@@ -54,6 +54,7 @@ class SettingsIn(BaseModel):
     autoreply_from_name: str = Field(default="", max_length=100)
     autoreply_subject: str = Field(default="", max_length=300)
     autoreply_body: str = Field(default="", max_length=20000)
+    autoreply_daily_limit: int = Field(default=3, ge=0, le=1000, description="Auto-replies per recipient per 24 h; 0 = no limit")
     smtp_server: str = Field(default="", description="Empty = same as IMAP")
     smtp_port: int = Field(default=587, ge=1, le=65535)
     smtp_security: str = Field(default="starttls", pattern="^(starttls|ssl|none)$")
@@ -116,6 +117,7 @@ class SettingsOut(BaseModel):
     autoreply_from_name: str
     autoreply_subject: str
     autoreply_body: str
+    autoreply_daily_limit: int
     autoreply_attachment_name: str | None
     autoreply_attachment_size: int
     smtp_server: str

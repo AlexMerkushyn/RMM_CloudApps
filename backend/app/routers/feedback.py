@@ -24,6 +24,14 @@ from app.services import feedback_service as svc
 
 router = APIRouter(prefix="/feedback", tags=["feedback"])
 ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.-]+(:\d{1,5})?$")
+
+async def _report_link(db: AsyncSession, number: int) -> Optional[str]:
+    """The link in the e-mail to the owner: only the configured portal address — never the request's Origin/Host, which the
+    sender controls (security audit 2026-11-06, M4: a forged Origin made a phishing link in a mail from the portal)."""
+    from app.services import user_mail
+    base = await user_mail.portal_url(db, None)
+    return f"{base}/feedback?open={number}" if base and ORIGIN_RE.match(base) else None
+
 EMAIL_RE = re.compile(r"^[^@\s,;]+@[^@\s,;]+\.[^@\s,;]+$")
 MAX_DIAGNOSTICS = 200_000
 
@@ -164,9 +172,7 @@ async def create_report(
         raise
     await db.refresh(report)
 
-    origin = request.headers.get("origin") or ""
-    link = f"{origin}/feedback?open={report.number}" if ORIGIN_RE.match(origin) else None
-    background.add_task(svc.send_report_email, report.id, link)
+    background.add_task(svc.send_report_email, report.id, await _report_link(db, report.number))
     return await _out(db, report)
 
 
@@ -238,8 +244,7 @@ async def resend_email(number: int, request: Request, background: BackgroundTask
     report.email_status, report.email_error = None, None   # shown as "sending" until the background task finishes
     await db.commit()
     await db.refresh(report)
-    origin = request.headers.get("origin") or ""
-    background.add_task(svc.send_report_email, report.id, f"{origin}/feedback?open={number}" if ORIGIN_RE.match(origin) else None)
+    background.add_task(svc.send_report_email, report.id, await _report_link(db, number))
     return await _out(db, report)
 
 

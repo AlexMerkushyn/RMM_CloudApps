@@ -13,6 +13,7 @@ import datetime as dt
 import html
 import io
 import os
+import threading
 import re
 import shutil
 import subprocess
@@ -61,7 +62,40 @@ LEGACY_FORMATS = {'word': 'docx', 'pdf': 'pdf', 'txt': 'txt', 'excel': 'xlsx'}
 GENERIC_TITLES = {'document', 'untitled', 'new document', 'מסמך', 'מסמך חדש', 'ללא שם', 'doc', 'file'}
 
 
+MAX_UNZIPPED_BYTES = 250 * 1024 * 1024
+MAX_ZIP_ENTRIES = 5000
+
+
+def _check_zip_bomb(data: bytes) -> None:
+    """docx / xlsx are zip files: refuse one that expands to an absurd size before any library inflates it (audit 2026-11-06)."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            infos = z.infolist()
+            total = sum(i.file_size for i in infos)
+    except zipfile.BadZipFile:
+        return          # the importer reports a damaged file in its own words
+    if len(infos) > MAX_ZIP_ENTRIES or total > MAX_UNZIPPED_BYTES or (len(data) and total / len(data) > 200):
+        raise ImportFailed("הקובץ נראה חשוד (דחיסה חריגה) — לא יובא")
+
+
+# Heavy imports (PDF layout + OCR, LibreOffice) run a few at a time: one person uploading a pile of big files must not
+# starve the API (security audit 2026-11-06, 2-M2). The others wait up to IMPORT_WAIT_S, then get a clear refusal.
+MAX_CONCURRENT_IMPORTS = 2
+IMPORT_WAIT_S = 60
+_import_slots = threading.BoundedSemaphore(MAX_CONCURRENT_IMPORTS)
+
+
 def import_document(filename: str, data: bytes, upload_dir: str, fmt_hint: Optional[str] = None) -> ImportResult:
+    if not _import_slots.acquire(timeout=IMPORT_WAIT_S):
+        raise ImportFailed("מערכת הייבוא עסוקה בקבצים אחרים — נסו שוב בעוד דקה")
+    try:
+        return _import_document(filename, data, upload_dir, fmt_hint)
+    finally:
+        _import_slots.release()
+
+
+def _import_document(filename: str, data: bytes, upload_dir: str, fmt_hint: Optional[str] = None) -> ImportResult:
     if len(data) > MAX_IMPORT_BYTES:
         raise ImportFailed("הקובץ גדול מדי לייבוא (מקסימום 50MB)")
     if not data:
@@ -74,6 +108,8 @@ def import_document(filename: str, data: bytes, upload_dir: str, fmt_hint: Optio
     if kind is None:
         raise ImportFailed(f"פורמט קובץ לא נתמך: .{ext or '?'}")
 
+    if kind in ('docx', 'xlsx'):
+        _check_zip_bomb(data)
     if kind == 'docx':
         result = import_docx(data, upload_dir)
     elif kind == 'office_doc':

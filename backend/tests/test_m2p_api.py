@@ -321,14 +321,19 @@ def test_settings_checks_use_stored_passwords(ctx, fake_redis, monkeypatch):
     monkeypatch.setattr(checks, "check_imap", lambda *a: seen.update(i=a) or {"ok": False, "message": "x", "details": []})
     monkeypatch.setattr(checks, "check_smtp", lambda cfg: seen.update(s=cfg) or {"ok": True, "message": "ok", "details": ["a"]})
     r = client.post("/api/mail2priority/settings/test/priority", headers=h["admin"],
-                    json={"priority_base_url": "https://p.example/x", "priority_api_user": "api", "priority_api_pass": ""})
-    assert r.json()["ok"] and seen["p"] == ("https://p.example/x/", "Prio-Secret-1")
+                    json={"priority_base_url": "https://prio.example/odata/Priority/tabula.ini/demo", "priority_api_user": "api", "priority_api_pass": ""})
+    assert r.status_code == 200, r.text
+    assert r.json()["ok"] and seen["p"] == ("https://prio.example/odata/Priority/tabula.ini/demo/", "Prio-Secret-1")
+    # another address with an empty password never gets the stored one (audit 2026-11-06, M1)
+    r = client.post("/api/mail2priority/settings/test/priority", headers=h["admin"],
+                    json={"priority_base_url": "https://evil.example/x", "priority_api_user": "api", "priority_api_pass": ""})
+    assert r.status_code == 400
     r = client.post("/api/mail2priority/settings/test/imap", headers=h["admin"],
                     json={"imap_server": "m.example", "imap_email": "a@example.com", "imap_password": "typed"})
     assert r.json() == {"ok": False, "message": "x", "details": []} and seen["i"][3] == "typed"
     client.post("/api/mail2priority/settings/test/smtp", headers=h["admin"],
-                json={"imap_server": "m.example", "imap_email": "a@example.com"})
-    assert (seen["s"].server, seen["s"].user, seen["s"].password) == ("m.example", "a@example.com", "Imap-Secret-1")
+                json={"imap_server": "mail.example", "imap_port": 993, "imap_email": "support@example.com"})
+    assert (seen["s"].server, seen["s"].user, seen["s"].password) == ("mail.example", "support@example.com", "Imap-Secret-1")
 
 
 def test_pause_and_resume_scanning(ctx, fake_redis, monkeypatch):

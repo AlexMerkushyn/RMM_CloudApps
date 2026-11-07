@@ -51,7 +51,7 @@ from app.services.mail2priority.priority_client import (
     PriorityError,
     TicketPayload,
 )
-from app.services.mail2priority.auto_reply import AutoReplyConfig, SmtpConfig, build_message, skip_reason, smtp_error_text
+from app.services.mail2priority.auto_reply import AutoReplyConfig, SmtpConfig, build_message, skip_reason, smtp_error_text, take_reply_slot, DEFAULT_DAILY_LIMIT
 from app.services.mail2priority.auto_reply import send as smtp_send
 from app.services.mail2priority.body_extractor import TZ, extract_body_text, format_ticket_entry, received_at
 
@@ -76,6 +76,7 @@ MIN_INLINE_IMAGE_BYTES = 15 * 1024
 PRIORITY_DONE_STATUSES = ("priority_done", "ticket_created")
 
 HEADER_CHUNK = 200
+BODY_CHUNK = 10        # full messages (with attachments) held in memory at once — security audit 2026-11-06, 2-L5
 
 # Outcomes of processing a single email
 OK, RETRY, FAILED, SKIPPED = "ok", "retry", "failed", "skipped"
@@ -426,12 +427,11 @@ class MessageProcessor:
         """Auto-reply to the client about the opened ticket. A failure does not affect the ticket or the email move."""
         if self.auto_reply is None or rec.autoreply_at:
             return
-        if form:
-            to = form.email or ""
-        else:
-            to = (msg.reply_to[0] if msg.reply_to else msg.from_) or ""
+        to = (contact.email or "").strip()          # only the matched contact's own address — never Reply-To / the form's e-mail
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         reason = skip_reason(msg.obj, to, self.own_email, bool(form))
+        if not reason and not take_reply_slot(to, self.auto_reply.daily_limit):
+            reason = f"הגעת למגבלת מענים אוטומטיים ליום לכתובת זו ({self.auto_reply.daily_limit})"
         if reason:
             self._save(rec, autoreply_status="skipped", autoreply_to=to or None, autoreply_at=now,
                        autoreply_note=reason)
@@ -543,6 +543,7 @@ def build_auto_reply_config(snapshot: dict) -> AutoReplyConfig | None:
         attachment_name=snapshot.get("autoreply_attachment_name"),
         attachment_data=snapshot.get("autoreply_attachment_data"),
         is_mock=bool(snapshot.get("is_mock_mode")),
+        daily_limit=int(snapshot.get("autoreply_daily_limit") if snapshot.get("autoreply_daily_limit") is not None else DEFAULT_DAILY_LIMIT),
     )
 
 
@@ -682,13 +683,14 @@ def run_worker_sync(settings_snapshot: dict, db: Session, heartbeat=None) -> dic
 
             since = _resolve_scan_since(db, settings_snapshot.get("scan_since"))
             candidates = select_candidates(mailbox, db, imap_folder, uidvalidity, since, log)
-            messages = []
-            for i in range(0, len(candidates), HEADER_CHUNK):
-                messages += list(mailbox.fetch(
-                    AND(uid=candidates[i:i + HEADER_CHUNK]), mark_seen=False, bulk=True,
-                ))
-            if not messages:
+            total = len(candidates)
+            if not total:
                 log.append("📭 אין מיילים לעיבוד")
+
+            def iter_messages():
+                """Full messages a few at a time: a big batch with attachments is never held in memory whole."""
+                for j in range(0, total, BODY_CHUNK):
+                    yield from mailbox.fetch(AND(uid=candidates[j:j + BODY_CHUNK]), mark_seen=False, bulk=True)
 
             allowed_ext = None
             if settings_snapshot.get("attachments_restrict_enabled"):
@@ -703,9 +705,9 @@ def run_worker_sync(settings_snapshot: dict, db: Session, heartbeat=None) -> dic
                 mailbox, client, db, imap_folder, log, uidvalidity, allowed_ext, max_mb * 1024 * 1024,
                 auto_reply=auto_reply, own_email=imap_email,
             )
-            for i, msg in enumerate(messages, 1):
+            for i, msg in enumerate(iter_messages(), 1):
                 if heartbeat and heartbeat() is False:
-                    log.append(f"\n⏹️ הסריקה נעצרה על ידי משתמש — {len(messages) - i + 1} מיילים יעובדו לאחר חידוש הסריקה")
+                    log.append(f"\n⏹️ הסריקה נעצרה על ידי משתמש — {total - i + 1} מיילים יעובדו לאחר חידוש הסריקה")
                     break
                 log.append(f"\n📌 מייל #{i}:")
                 try:
@@ -720,7 +722,7 @@ def run_worker_sync(settings_snapshot: dict, db: Session, heartbeat=None) -> dic
                 elif outcome == FAILED:
                     errors += 1
 
-            if messages:
+            if total:
                 try:
                     mailbox.expunge()
                 except Exception as exc:

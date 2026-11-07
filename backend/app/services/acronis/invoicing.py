@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.acronis import AcrBillingImport, AcrBillingPlan, AcrInvoiceLine, AcrTariff, AcrUsageHistory
 from app.services.acronis.billing import GB, combined
+from app.utils.spreadsheet import safe_row
 
 CURRENCIES = {"ILS": "₪", "USD": "$", "EUR": "€"}
 VAT_MODES = ("add", "included", "none")
@@ -247,7 +248,7 @@ def to_xlsx(invoices: list[dict]) -> bytes:
     head_fill, white = PatternFill("solid", fgColor="1F4E79"), Font(bold=True, color="FFFFFF")
 
     def header(ws, row):
-        ws.append(row)
+        ws.append(safe_row(row))
         for cell in ws[ws.max_row]:
             cell.font, cell.fill = white, head_fill
 
@@ -258,8 +259,8 @@ def to_xlsx(invoices: list[dict]) -> bytes:
         header(first, ["לקוח", "תקופה", "מטבע", "לפני מע\"מ", "מע\"מ", "סה\"כ", "עלות Acronis", "רווח", "מצב"])
         for i in invoices:
             cost = i["data"].get("cost") or {}
-            first.append([i["data"].get("bill_to") or i["tenant_name"], f"{i['period_from']} – {i['period_to']}", i["currency"], i["net"], i["vat"], i["total"],
-                          cost.get("in_currency"), cost.get("margin"), STATUS_LABEL.get(i["status"], i["status"])])
+            first.append(safe_row([i["data"].get("bill_to") or i["tenant_name"], f"{i['period_from']} – {i['period_to']}", i["currency"], i["net"], i["vat"], i["total"],
+                          cost.get("in_currency"), cost.get("margin"), STATUS_LABEL.get(i["status"], i["status"])]))
         for col in "ABCDEFGHI":
             first.column_dimensions[col].width = 18
     for n, i in enumerate(invoices):
@@ -267,17 +268,17 @@ def to_xlsx(invoices: list[dict]) -> bytes:
         ws.title = (i["tenant_name"] or "invoice")[:28].replace("/", "-").replace(":", " ") + ("" if len(invoices) == 1 else f" {n + 1}")
         ws.sheet_view.rightToLeft = True
         d, sym = i["data"], CURRENCIES.get(i["currency"], i["currency"])
-        ws.append([f"חשבון שימוש Acronis — {d.get('bill_to') or i['tenant_name']}"])
+        ws.append(safe_row([f"חשבון שימוש Acronis — {d.get('bill_to') or i['tenant_name']}"]))
         ws["A1"].font = Font(bold=True, size=14)
-        ws.append([f"תקופה: {i['period_from']} – {i['period_to']} · מטבע: {i['currency']} · מצב: {STATUS_LABEL.get(i['status'], i['status'])}"])
+        ws.append(safe_row([f"תקופה: {i['period_from']} – {i['period_to']} · מטבע: {i['currency']} · מצב: {STATUS_LABEL.get(i['status'], i['status'])}"]))
         ws.append([])
         header(ws, ["פריט", "מדד", "כמות", "יחידה", "חינם", "לחיוב", f"מחיר ליחידה ({sym})", f"סכום ({sym})", "הערה"])
         for l in d["lines"]:
             if l.get("enabled", True):
-                ws.append([l["label"], l.get("metric"), l.get("qty"), l.get("unit"), l.get("free_units"), l.get("billable"), l.get("unit_price"), l["amount"], l.get("note")])
+                ws.append(safe_row([l["label"], l.get("metric"), l.get("qty"), l.get("unit"), l.get("free_units"), l.get("billable"), l.get("unit_price"), l["amount"], l.get("note")]))
         for f in d["fixed"]:
             if f.get("enabled", True):
-                ws.append([f["label"], "", "", "", "", "", "", f["amount"]])
+                ws.append(safe_row([f["label"], "", "", "", "", "", "", f["amount"]]))
         ws.append([])
         s = d["settings"]
         summary = [("סכום ביניים", d["subtotal"])]
@@ -287,12 +288,12 @@ def to_xlsx(invoices: list[dict]) -> bytes:
             summary.append(("השלמה למינימום", d["minimum_topup"]))
         summary += [("לפני מע\"מ", d["net"]), (f"מע\"מ {s['vat_percent']:g}%" if s["vat_mode"] != "none" else "מע\"מ", d["vat"]), ("סה\"כ לתשלום", d["total"])]
         for label, v in summary:
-            ws.append(["", "", "", "", "", "", label, v])
+            ws.append(safe_row(["", "", "", "", "", "", label, v]))
             ws.cell(ws.max_row, 7).font = Font(bold=True)
         notes = "\n".join(x for x in (s.get("notes"), i.get("notes")) if x)
         if notes:
             ws.append([])
-            ws.append([notes])
+            ws.append(safe_row([notes]))
         for col, w in zip("ABCDEFGHI", (30, 34, 12, 8, 10, 12, 18, 14, 16)):
             ws.column_dimensions[col].width = w
     buf = io.BytesIO()
@@ -305,15 +306,15 @@ def to_csv(invoices: list[dict]) -> bytes:
     import io
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["Customer", "From", "To", "Currency", "Item", "Metric", "Quantity", "Unit", "Free", "Billable", "Unit price", "Amount", "Net", "VAT", "Total", "Status"])
+    w.writerow(safe_row(["Customer", "From", "To", "Currency", "Item", "Metric", "Quantity", "Unit", "Free", "Billable", "Unit price", "Amount", "Net", "VAT", "Total", "Status"]))
     for i in invoices:
         d = i["data"]
         name = d.get("bill_to") or i["tenant_name"]
         for l in d["lines"]:
             if l.get("enabled", True):
-                w.writerow([name, i["period_from"], i["period_to"], i["currency"], l["label"], l.get("metric"), l.get("qty"), l.get("unit"), l.get("free_units"),
-                            l.get("billable"), l.get("unit_price"), l["amount"], i["net"], i["vat"], i["total"], i["status"]])
+                w.writerow(safe_row([name, i["period_from"], i["period_to"], i["currency"], l["label"], l.get("metric"), l.get("qty"), l.get("unit"), l.get("free_units"),
+                                     l.get("billable"), l.get("unit_price"), l["amount"], i["net"], i["vat"], i["total"], i["status"]]))
         for f in d["fixed"]:
             if f.get("enabled", True):
-                w.writerow([name, i["period_from"], i["period_to"], i["currency"], f["label"], "", "", "", "", "", "", f["amount"], i["net"], i["vat"], i["total"], i["status"]])
+                w.writerow(safe_row([name, i["period_from"], i["period_to"], i["currency"], f["label"], "", "", "", "", "", "", f["amount"], i["net"], i["vat"], i["total"], i["status"]]))
     return ("﻿" + buf.getvalue()).encode("utf-8")

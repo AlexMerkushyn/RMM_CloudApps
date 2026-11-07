@@ -30,7 +30,7 @@ const NAME = 'ZZ-E2E self-signed';
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     page.on('dialog', d => d.accept());
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     const shot = async n => SHOTS && page.screenshot({ path: `${SHOTS}/${n}.png`, fullPage: true });
     const before = (await api('GET', '/tls/status')).body?.settings;
     try {

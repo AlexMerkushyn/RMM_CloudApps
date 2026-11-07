@@ -21,6 +21,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.acronis import (AcrBillingImport, AcrInfra, AcrInvoiceLine, AcrSku, AcrTenant, AcrUsage, AcrUsageHistory)
+from app.utils.spreadsheet import safe_row
 
 GB = 1024 ** 3
 EDITION = {"pck_per_workload": "Per workload", "pck_per_gigabyte": "Per gigabyte", "bundled": "Solution-based",
@@ -583,9 +584,9 @@ def to_xlsx(rep: dict, title: str) -> bytes:
     ws.title = "שימוש"
     ws.sheet_view.rightToLeft = True
     calc = {"last": "יום אחרון בתקופה", "max": "מקסימום בתקופה", "avg": "ממוצע בתקופה"}[c["calc"]]
-    ws.append([title])
+    ws.append(safe_row([title]))
     ws["A1"].font = Font(bold=True, size=14)
-    ws.append([f"תקופה: {c['from']} – {c['to']} · חישוב: {calc} · נפחים ב-GB · הופק {datetime.now().strftime('%d/%m/%Y %H:%M')}"])
+    ws.append(safe_row([f"תקופה: {c['from']} – {c['to']} · חישוב: {calc} · נפחים ב-GB · הופק {datetime.now().strftime('%d/%m/%Y %H:%M')}"]))
     ws.append([])
     if c["layout"] == "pivot":
         px = [k for k in c.get("extra_columns") or [] if k in PIVOT_EXTRAS]
@@ -595,7 +596,7 @@ def to_xlsx(rep: dict, title: str) -> bytes:
             head += [f"{col['metric']} · {EXTRA_COLUMNS[k]}" for k in px]
         if c.get("total_column"):
             head.append('סה"כ GB')
-        ws.append(head)
+        ws.append(safe_row(head))
         hdr = ws.max_row
         for r in rep["rows"]:
             line = [r["tenant"], r["kind"], r["partner"]]
@@ -604,20 +605,20 @@ def to_xlsx(rep: dict, title: str) -> bytes:
                 line += [_cell(r["extra"].get(col["metric"]) or {}, k) for k in px]
             if c.get("total_column"):
                 line.append(r["total_gb"])
-            ws.append(line)
+            ws.append(safe_row(line))
         tot = ['סה"כ', "", ""]
         for col in rep["columns"]:
             tot += [rep["totals"][col["metric"]]] + [""] * len(px)
         tot += [rep["grand_total_gb"]] if c.get("total_column") else []
-        ws.append(tot)
+        ws.append(safe_row(tot))
         for cell in ws[ws.max_row]:
             cell.font = Font(bold=True)
     else:
         head, keys = _detail_columns(c)
-        ws.append(head)
+        ws.append(safe_row(head))
         hdr = ws.max_row
         for d in rep["detail"]:
-            ws.append(_detail_line(d, keys))
+            ws.append(safe_row(_detail_line(d, keys)))
     for cell in ws[hdr]:
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="1F4E79")
@@ -639,17 +640,17 @@ def to_csv(rep: dict) -> bytes:
         head = ["Name", "Type", "Partner"]
         for col in rep["columns"]:
             head += [f"{col['metric']} ({col['unit']})"] + [f"{col['metric']} · {EXTRA_COLUMNS[k]}" for k in px]
-        w.writerow(head + (["Total GB"] if c.get("total_column") else []))
+        w.writerow(safe_row(head + (["Total GB"] if c.get("total_column") else [])))
         for r in rep["rows"]:
             line = [r["tenant"], r["kind"], r["partner"]]
             for col in rep["columns"]:
                 line += [r["values"][col["metric"]]] + [_cell(r["extra"].get(col["metric"]) or {}, k) for k in px]
-            w.writerow(line + ([r["total_gb"]] if c.get("total_column") else []))
+            w.writerow(safe_row(line + ([r["total_gb"]] if c.get("total_column") else [])))
     else:
         head, keys = _detail_columns(c)
-        w.writerow(head)
+        w.writerow(safe_row(head))
         for d in rep["detail"]:
-            w.writerow(_detail_line(d, keys))
+            w.writerow(safe_row(_detail_line(d, keys)))
     return ("﻿" + buf.getvalue()).encode("utf-8")
 
 
@@ -732,6 +733,21 @@ def auto_period(today: date, shift_saturday: bool = False, mode: str = "prev_mon
     if shift_saturday and tomorrow.day == 1 and tomorrow.weekday() == 5:
         return today.replace(day=1), today - timedelta(days=1)
     return None
+
+
+AUTO_MODES = ("prev_month", "month_end")
+
+
+def auto_request(options: Optional[dict], today: date) -> Optional[tuple]:
+    """What a connection's `options` (auto_mode / auto_shift_saturday) ask for on `today` — `auto_period` with the stored mode.
+    An unknown stored mode is logged and treated as the default (the 1st), never silently."""
+    import logging
+    o = options or {}
+    mode = o.get("auto_mode") or "prev_month"
+    if mode not in AUTO_MODES:
+        logging.getLogger(__name__).warning("Acronis auto-fetch: unknown auto_mode %r, using prev_month", mode)
+        mode = "prev_month"
+    return auto_period(today, bool(o.get("auto_shift_saturday")), mode)
 
 
 async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, attempts: int = 45, give_up: bool = True) -> bool:

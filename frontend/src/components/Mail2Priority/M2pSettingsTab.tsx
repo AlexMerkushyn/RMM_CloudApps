@@ -35,7 +35,7 @@ const toForm = (s: M2pSettings): Form => ({
     attachments_restrict_enabled: s.attachments_restrict_enabled, attachments_allowed_ext: s.attachments_allowed_ext,
     attachments_max_mb: s.attachments_max_mb || 5,
     autoreply_enabled: s.autoreply_enabled, autoreply_from_name: s.autoreply_from_name,
-    autoreply_subject: s.autoreply_subject, autoreply_body: s.autoreply_body,
+    autoreply_subject: s.autoreply_subject, autoreply_body: s.autoreply_body, autoreply_daily_limit: s.autoreply_daily_limit ?? 3,
     smtp_server: s.smtp_server, smtp_port: s.smtp_port || 587, smtp_security: s.smtp_security || 'starttls',
     smtp_user: s.smtp_user, smtp_password: '',
 });
@@ -139,6 +139,7 @@ const M2pSettingsTab: React.FC<Props> = ({ canWrite, onModeChange }) => {
                 attachments_max_mb: Number(form.attachments_max_mb) || 5,
                 autoreply_from_name: form.autoreply_from_name.trim(),
                 autoreply_subject: form.autoreply_subject.trim(),
+                autoreply_daily_limit: String(form.autoreply_daily_limit) === '' ? 3 : Number(form.autoreply_daily_limit),
                 smtp_server: form.smtp_server.trim(),
                 smtp_port: Number(form.smtp_port) || 587,
                 smtp_user: form.smtp_user.trim(),
@@ -297,6 +298,9 @@ const M2pSettingsTab: React.FC<Props> = ({ canWrite, onModeChange }) => {
                             <TextField {...text('autoreply_subject')} label="נושא" inputProps={{ maxLength: 300, dir: 'auto' }}
                                 helperText={<>מומלץ להשאיר <code dir="ltr">[{'{ticket}'}]</code> — תשובת הלקוח תתווסף אוטומטית לקריאה</>} />
                         </Row>
+                        <TextField {...text('autoreply_daily_limit')} label="מגבלת מענים אוטומטיים ליום לכל נמען" type="number"
+                            inputProps={{ ...ltr, min: 0, max: 1000 }} sx={{ maxWidth: 320 }}
+                            helperText="ברירת מחדל 3. 0 = ללא הגבלה. המענה נשלח רק לכתובת של איש הקשר שנמצא ב-Priority (לא ל-Reply-To)." />
                         <Box>
                             <TextField {...text('autoreply_body')} label="תוכן המייל" multiline minRows={9} inputRef={bodyRef} inputProps={{ dir: 'auto' }} />
                             <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', mt: 1 }}>

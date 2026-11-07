@@ -285,7 +285,7 @@ class MetaProvider(Provider):
     @staticmethod
     def signature_ok(app_secret: str, raw: bytes, header: Optional[str]) -> bool:
         if not app_secret:
-            return True
+            return False      # fail closed: Meta always signs; without the App secret the URL token alone would be the only check (audit 2026-11-06, M5)
         if not header or not header.startswith("sha256="):
             return False
         expected = hmac.new(app_secret.encode(), raw, hashlib.sha256).hexdigest()

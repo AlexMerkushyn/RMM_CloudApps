@@ -65,6 +65,7 @@ def snapshot_of(s: Mail2PrioritySettings) -> dict:
         "autoreply_from_name": s.autoreply_from_name,
         "autoreply_subject": s.autoreply_subject,
         "autoreply_body": s.autoreply_body,
+        "autoreply_daily_limit": 3 if s.autoreply_daily_limit is None else s.autoreply_daily_limit,
         "autoreply_attachment_name": s.autoreply_attachment_name,
         "autoreply_attachment_data": s.autoreply_attachment_data,
         "smtp_server": s.smtp_server,

@@ -108,6 +108,8 @@ def parse_tags(record: str) -> dict:
 def _smtp_probe(host: str, timeout: float = 12.0) -> dict:
     out = {"host": host, "banner": None, "starttls": False, "tls": None, "error": None, "extensions": []}
     try:
+        from .netguard import ensure_public_sync
+        ensure_public_sync(host)
         s = smtplib.SMTP(timeout=timeout)
         s._host = host  # connect() does not set it; starttls() needs it for SNI
         code, banner = s.connect(host, 25)

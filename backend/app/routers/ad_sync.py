@@ -14,6 +14,7 @@ GET  /ad-sync/company/{id}/uninstall-script   a script that removes the task and
 POST /ad-sync/company/{id}/disconnect         stop it from the portal: token revoked (+ our copy of the users) write
 """
 import json
+import re
 import secrets
 from datetime import datetime, timezone
 from typing import Optional
@@ -35,11 +36,13 @@ from app.services.ad_sync import push as ad
 from app.services.ad_sync.script import SCRIPT_VERSION, render, render_uninstall
 from app.services.ad_sync.settings import normalize
 from app.utils.audit_logger import log_audit_event
+from app.utils.push_body import BodyTooLarge, ip_over_limit, read_body
 
 router = APIRouter(tags=["ad-sync"])
 read = check_permission("portfolio.ad", "read")
 write = check_permission("portfolio.ad", "write")
 MAX_BODY = 25 * 1024 * 1024
+IP_PER_MINUTE = 30           # pushes per source address per minute, before anything is read (audit 2026-11-06)
 
 
 def _iso(v):
@@ -51,23 +54,38 @@ def _iso(v):
 @router.post("/integrations/ad/sync")
 async def push(request: Request, db: AsyncSession = Depends(get_db)):
     """The script's push: Authorization: Bearer <token> (or «sync_token» in the body). Never says which part failed."""
-    if int(request.headers.get("content-length") or 0) > MAX_BODY:
+    ip0 = client_ip(request)
+    if ip_over_limit(ip0, "ad", IP_PER_MINUTE):
+        return JSONResponse({"detail": "too many requests"}, status_code=429)
+    auth = request.headers.get("authorization") or ""
+    found: dict = {}
+
+    async def verify(head: bytes) -> None:
+        """The token before the rest of the body is read: the Bearer header, or «sync_token» inside the first bytes of the body."""
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+        else:
+            m = re.search(r'"sync_token"\s*:\s*"([^"\\]{0,200})"', head.decode("utf-8-sig", "replace"))
+            token = m.group(1) if m else ""
+        found["src"] = await ad.source_for(db, token)
+
+    try:
+        if auth.lower().startswith("bearer "):
+            await verify(b"")
+            raw = await read_body(request, MAX_BODY)
+        else:
+            raw = await read_body(request, MAX_BODY, verify)
+    except BodyTooLarge:
         return JSONResponse({"detail": "too large"}, status_code=413)
-    raw = await request.body()
-    if len(raw) > MAX_BODY:
-        return JSONResponse({"detail": "too large"}, status_code=413)
+    except ad.PushError as e:
+        return JSONResponse({"detail": str(e)}, status_code=e.status)
     try:
         payload = json.loads(raw.decode("utf-8-sig"))
         if not isinstance(payload, dict):
             raise ValueError
     except (ValueError, UnicodeDecodeError):
         return JSONResponse({"detail": "invalid JSON"}, status_code=400)
-    auth = request.headers.get("authorization") or ""
-    token = auth[7:].strip() if auth.lower().startswith("bearer ") else str(payload.get("sync_token") or "")
-    try:
-        src = await ad.source_for(db, token)
-    except ad.PushError as e:
-        return JSONResponse({"detail": str(e)}, status_code=e.status)
+    src = found["src"]
     from app.core.permissions import module_enabled
     from app.dependencies import get_module_settings
     if not module_enabled(await get_module_settings(db), "ad"):      # «ניהול» → «מודולים»: AD off — refused like a bad token

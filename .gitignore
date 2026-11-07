@@ -83,3 +83,15 @@ backend/celerybeat-schedule*
 backend/data/feedback/*
 backend/data/tls/*
 /_import/
+
+# runtime / scratch files (audit 2026-11-06, I7)
+backend/error_log.txt
+backend/output.log
+backend/startup_*.txt
+backend/test_exports*/
+/post.docx
+/post_content.html
+/post_text.txt
+/rrr.md.txt
+.env.bak
+*.env.bak

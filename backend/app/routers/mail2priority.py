@@ -34,6 +34,7 @@ from app.schemas.mail2priority import (
     AutoReplyTestIn, CheckOut, ChooseCustomerIn, ImapTestIn, ImportIn, PriorityTestIn, ProcessedEmailOut, SettingsIn,
     SettingsOut, SmtpTestIn, WorkerStatusOut,
 )
+from app.core.secret_guard import same_target, secret_for_test
 from app.services.mail2priority import checks
 from app.services.mail2priority import state
 from app.services.mail2priority.auto_reply import DEFAULT_BODY as AUTOREPLY_DEFAULT_BODY
@@ -122,6 +123,7 @@ def _to_out(s: Mail2PrioritySettings | None) -> SettingsOut:
         autoreply_from_name=s.autoreply_from_name or "",
         autoreply_subject=s.autoreply_subject or AUTOREPLY_DEFAULT_SUBJECT,
         autoreply_body=s.autoreply_body or AUTOREPLY_DEFAULT_BODY,
+        autoreply_daily_limit=3 if s.autoreply_daily_limit is None else s.autoreply_daily_limit,
         autoreply_attachment_name=s.autoreply_attachment_name,
         autoreply_attachment_size=len(s.autoreply_attachment_data or b""),
         smtp_server=s.smtp_server or "",
@@ -170,6 +172,7 @@ async def save_settings(body: SettingsIn, request: Request, db: AsyncSession = D
 
     s.autoreply_enabled = body.autoreply_enabled
     s.autoreply_from_name = body.autoreply_from_name.strip()
+    s.autoreply_daily_limit = body.autoreply_daily_limit
     if body.autoreply_subject.strip():
         s.autoreply_subject = body.autoreply_subject.strip()
     if body.autoreply_body.strip():
@@ -271,28 +274,38 @@ async def test_priority(body: PriorityTestIn, db: AsyncSession = Depends(get_db)
     url = body.priority_base_url.strip()
     if url and not url.endswith("/"):
         url += "/"
-    return await run_in_threadpool(checks.check_priority, url, body.priority_api_user.strip(),
-                                   body.priority_api_pass or stored.get("priority_api_pass", ""))
+    user = body.priority_api_user.strip()
+    pw = secret_for_test(body.priority_api_pass, stored.get("priority_api_pass"),
+                         same_target([url, user], [stored.get("priority_base_url"), stored.get("priority_api_user")]))
+    return await run_in_threadpool(checks.check_priority, url, user, pw)
 
 
 @router.post("/settings/test/imap", response_model=CheckOut)
 async def test_imap(body: ImapTestIn, db: AsyncSession = Depends(get_db), _user=Depends(settings_write)):
     """Login, the scanned folder, how many emails the scan date covers; nothing is changed in the mailbox."""
     stored = await _stored(db)
+    pw = secret_for_test(body.imap_password, stored.get("imap_password"),
+                         same_target([body.imap_server, body.imap_port, body.imap_email],
+                                     [stored.get("imap_server"), stored.get("imap_port"), stored.get("imap_email")]))
     return await run_in_threadpool(
         checks.check_imap, body.imap_server.strip(), body.imap_port, body.imap_email.strip(),
-        body.imap_password or stored.get("imap_password", ""), body.imap_folder.strip() or "INBOX", body.scan_since)
+        pw, body.imap_folder.strip() or "INBOX", body.scan_since)
 
 
 @router.post("/settings/test/smtp", response_model=CheckOut)
 async def test_smtp(body: SmtpTestIn, db: AsyncSession = Depends(get_db), _user=Depends(settings_write)):
     """Connect + STARTTLS + login of the auto-reply server (empty = IMAP values); no email is sent."""
     stored = await _stored(db)
+    imap_pw = secret_for_test(body.imap_password, stored.get("imap_password"),
+                              same_target([body.imap_server, body.imap_port, body.imap_email],
+                                          [stored.get("imap_server"), stored.get("imap_port"), stored.get("imap_email")]))
+    smtp_same = same_target([body.smtp_server, body.smtp_port, body.smtp_user],
+                            [stored.get("smtp_server"), stored.get("smtp_port"), stored.get("smtp_user")])
     snapshot = {
         "imap_server": body.imap_server.strip(), "imap_email": body.imap_email.strip(),
-        "imap_password": body.imap_password or stored.get("imap_password", ""),
+        "imap_password": imap_pw,
         "smtp_server": body.smtp_server.strip(), "smtp_port": body.smtp_port, "smtp_security": body.smtp_security,
-        "smtp_user": body.smtp_user.strip(), "smtp_password": body.smtp_password or stored.get("smtp_password", ""),
+        "smtp_user": body.smtp_user.strip(), "smtp_password": secret_for_test(body.smtp_password, stored.get("smtp_password"), smtp_same),
         "autoreply_from_name": body.autoreply_from_name,
     }
     return await run_in_threadpool(checks.check_smtp, smtp_config_from(snapshot))

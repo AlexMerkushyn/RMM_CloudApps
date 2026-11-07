@@ -104,13 +104,16 @@ async def upload_file(
     file.file.seek(0)
     if size > MAX_UPLOAD_SIZE:
         raise HTTPException(status_code=413, detail="File too large (max 50 MB)")
+    from app.utils.disk_guard import ensure_free_space
+    ensure_free_space(UPLOAD_DIR, size)
     try:
         filename = f"{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex}{ext}"
         with open(os.path.join(UPLOAD_DIR, filename), "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
         return {"url": f"/static/{filename}"}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Could not upload file: {str(e)}")
+        logging.getLogger(__name__).exception("kb upload failed")
+        raise HTTPException(status_code=500, detail="Could not upload file")
 
 @router.get("/search", response_model=List[ArticleSearchResult])
 async def search_articles(
@@ -747,7 +750,7 @@ async def import_article_endpoint(
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         logging.getLogger(__name__).exception("KB import failed for %s", file.filename)
-        raise HTTPException(status_code=500, detail=f"Import failed: {e}")
+        raise HTTPException(status_code=500, detail="Import failed (see the server log)")
 
     now = datetime.now(timezone.utc)
     db_article = KnowledgeArticle(

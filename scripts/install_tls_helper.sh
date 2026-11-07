@@ -41,6 +41,9 @@ install -d -m 0755 -o "$APP_USER" -g "$APP_USER" "$TLS_DATA" "$TLS_DATA/webroot"
 install -d -m 0700 -o "$APP_USER" -g "$APP_USER" "$TLS_DATA/store" "$TLS_DATA/letsencrypt"
 # nginx (www-data) must reach the ACME webroot: make sure the parents are traversable
 for d in "$REPO" "$REPO/backend" "$REPO/backend/data"; do chmod o+x "$d"; done
+# …but nothing else under data/ is for other local users: exports, feedback, attachments, backups (audit 2026-11-06, M8)
+for d in exports feedback backups uploads/attachments uploads/kms_attachments; do if [ -d "$REPO/backend/data/$d" ]; then chmod -R o-rwx "$REPO/backend/data/$d"; fi; done
+for f in "$REPO/backend/.env" "$REPO/backend/.env.bak"; do if [ -f "$f" ]; then chmod 0600 "$f"; fi; done
 
 if [ ! -f /etc/servicedesk/nginx.json ] || [ "$RECONF" -eq 1 ]; then
   # keep the site's own log files and API address from the current (hand-made) nginx site
@@ -140,7 +143,8 @@ fi
 echo "helper: $(/usr/local/sbin/servicedesk-nginx status)"
 if [ "$DIFF" -eq 1 ] && [ -f "$SITE_FILE" ]; then
   NAMES="$(grep -m1 -oP '^\s*server_name\s+\K[^;]+' "$SITE_FILE" | tr ' ' '\n' | grep -v '^$' | sed 's/.*/"&"/' | paste -sd, -)"
-  echo "{\"https\": false, \"server_names\": [${NAMES:-\"localhost\"}]}" | /usr/local/sbin/servicedesk-nginx render > /tmp/servicedesk-nginx.render
-  diff -u "$SITE_FILE" /tmp/servicedesk-nginx.render || true
+  RENDER_TMP="$(mktemp)"; trap 'rm -f "$RENDER_TMP"' EXIT      # not a predictable /tmp name (audit 2026-11-06, I6)
+  echo "{\"https\": false, \"server_names\": [${NAMES:-\"localhost\"}]}" | /usr/local/sbin/servicedesk-nginx render > "$RENDER_TMP"
+  diff -u "$SITE_FILE" "$RENDER_TMP" || true
 fi
 echo "done: user $APP_USER may run 'sudo -n /usr/local/sbin/servicedesk-nginx'"

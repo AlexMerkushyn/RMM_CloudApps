@@ -590,6 +590,10 @@ def test_slow_report_waits_and_acronis_file_beats_api_snapshot(ctx, monkeypatch)
     assert client_call(ctx, precedence) == 7041.09
 
 
+def client_call(ctx, fn):
+    return ctx[0].portal.call(fn)
+
+
 def test_auto_fetch_schedule_and_report_only_from_synced_reports(ctx):
     """Owner 2026-11-02: the 1st at 05:00 → the previous month; EU: a Saturday 1st → Friday (month so far) and the 1st (whole month);
     the usage report is built only from reports fetched from Acronis and says what is missing."""
@@ -607,9 +611,6 @@ def test_auto_fetch_schedule_and_report_only_from_synced_reports(ctx):
     assert me(date(2026, 11, 30)) == (date(2026, 11, 1), date(2026, 11, 29)) and me(date(2026, 11, 29)) is None   # Monday: only the last day
     assert me(date(2026, 11, 1)) is None and me(date(2026, 10, 15)) is None and me(date(2026, 10, 29)) is None   # never on the 1st
     assert me(date(2028, 2, 29)) == (date(2028, 2, 1), date(2028, 2, 28))                       # leap year
-def client_call(ctx, fn):
-    return ctx[0].portal.call(fn)
-
     # the usage report: only the imports of reports fetched from Acronis; what is missing is listed for «סנכרון עכשיו»
     from app.models.acronis import AcronisSettings, AcrRemoteReport
 
@@ -641,3 +642,35 @@ def client_call(ctx, fn):
     nd, miss, vals, miss2 = client_call(ctx, only_synced)
     assert nd and miss == [{"month": "2026-09", "connection_id": miss[0]["connection_id"], "connection": "btest auto"}]
     assert vals == {"Local Storage used total": 5.0} and miss2 == []          # neither the hand-uploaded file nor the API snapshot
+
+
+def test_auto_mode_is_saved_per_connection_and_read_by_the_schedule(ctx):
+    """The «מועד» of a connection (owner 2026-11-02): saved by PUT /billing/auto/{id}, listed by GET, an unknown value is refused, and
+    the schedule reads it through `billing.auto_request` (an unknown stored value falls back to the 1st, logged)."""
+    from datetime import date
+    client, h = ctx
+
+    async def mk():
+        async with AsyncSessionLocal() as db:
+            c = AcronisSettings(name="btest automode", enabled=True, tenant_id="btest-automode", options={})
+            db.add(c)
+            await db.commit()
+            return c.id
+    cid = client.portal.call(mk)
+    url = f"/api/acronis/billing/auto/{cid}"
+    mine = lambda: next(x for x in client.get("/api/acronis/billing/auto", headers=h["r"]).json() if x["connection_id"] == cid)
+    assert mine()["mode"] == "prev_month" and not mine()["enabled"]                              # the default: as before
+    assert client.put(url, headers=h["r"], json={"enabled": True, "mode": "month_end"}).status_code == 403   # read only
+    assert client.put(url, headers=h["w"], json={"enabled": True, "mode": "weekly"}).status_code == 422
+    assert client.put(url, headers=h["w"], json={"enabled": True, "mode": "month_end"}).status_code == 200
+    assert mine()["mode"] == "month_end" and mine()["enabled"]
+
+    async def options():
+        async with AsyncSessionLocal() as db:
+            return dict((await db.get(AcronisSettings, cid)).options)
+    o = client.portal.call(options)
+    assert billing.auto_request(o, date(2026, 11, 30)) == (date(2026, 11, 1), date(2026, 11, 29))    # month end: the last day
+    assert billing.auto_request(o, date(2026, 11, 1)) is None                                           # ...and not the 1st
+    assert billing.auto_request({"auto_fetch": True}, date(2026, 11, 1)) == (date(2026, 10, 1), date(2026, 10, 31))   # default mode
+    assert billing.auto_request({"auto_mode": "bogus"}, date(2026, 11, 1)) == (date(2026, 10, 1), date(2026, 10, 31))
+    assert billing.auto_request(None, date(2026, 11, 15)) is None

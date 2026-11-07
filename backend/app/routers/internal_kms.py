@@ -724,11 +724,12 @@ async def confirmations_csv(article_id: UUID, db: AsyncSession = Depends(get_db)
     label = {"confirmed": "אישר/ה", "question": "שאלה", "pending": "ממתין"}
     buf = io.StringIO()
     w = csv.writer(buf)
+    from app.utils.spreadsheet import safe_row
     w.writerow(["משתמש", "מצב", "תאריך תשובה", "הערה", "נשלח", "תזכורת אחרונה", "ניסיונות בבוחן"])
     fmt = lambda d: d.astimezone().strftime("%d/%m/%Y %H:%M") if d else ""
     for r in await _confirmation_rows(db, article_id):
-        w.writerow([r["user_name"], label.get(r["status"], r["status"]), fmt(r["responded_at"]), r["comment"] or "", fmt(r["assigned_at"]), fmt(r["reminded_at"]),
-                    r.get("quiz_attempts") or ""])
+        w.writerow(safe_row([r["user_name"], label.get(r["status"], r["status"]), fmt(r["responded_at"]), r["comment"] or "", fmt(r["assigned_at"]), fmt(r["reminded_at"]),
+                             r.get("quiz_attempts") or ""]))
     from urllib.parse import quote
     return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f"attachment; filename=confirmations.csv; filename*=UTF-8''{quote(article.title[:60] + ' - אישורים.csv')}"})
@@ -949,6 +950,11 @@ async def upload_attachment(article_id: UUID, file: UploadFile = File(...), db: 
     file.file.seek(0)
     if size > MAX_FILE_SIZE:
         raise HTTPException(status_code=413, detail="הקובץ גדול מדי (עד 600MB)")
+    from app.utils.disk_guard import KMS_USER_QUOTA, ensure_free_space
+    ensure_free_space(UPLOAD_DIR, size)
+    used = (await db.execute(select(func.coalesce(func.sum(KmsAttachment.file_size), 0)).where(KmsAttachment.uploaded_by == user.id))).scalar() or 0
+    if used + size > KMS_USER_QUOTA:
+        raise HTTPException(status_code=413, detail="חרגתם ממכסת הקבצים האישית (2GB) — מחקו קבצים ישנים")
     original = Path(file.filename or "file").name[:255] or "file"
     stored = f"{uuid.uuid4()}{Path(original).suffix[:16]}"
 

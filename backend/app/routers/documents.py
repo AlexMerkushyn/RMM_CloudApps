@@ -145,7 +145,8 @@ async def upload(request: Request, file: UploadFile = File(...), folder_id: Opti
     try:
         if ext in docs.IMAGE_EXT:
             url = kb_import._save_image_bytes(data, "jpg" if ext == "jpeg" else ext, UPLOAD_DIR, "doc")
-            html, kind = f'<p><img src="{url}" alt="{title}"></p>', "doc"
+            import html as _html
+            html, kind = f'<p><img src="{_html.escape(url, quote=True)}" alt="{_html.escape(title, quote=True)}"></p>', "doc"
         elif ext in kb_import.EXTENSIONS:
             res = await run_in_threadpool(_import_file, name, data)
             html, kind, title, warnings = await run_in_threadpool(prepare_article_html, res.html), "doc", res.title, res.warnings

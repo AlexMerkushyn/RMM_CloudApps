@@ -59,7 +59,7 @@ const check = (name, ok, detail = '') => {
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
 
     try {
         await page.goto(`${BASE}/portfolio/${COMPANY}/kb?open=${article.id}`, { waitUntil: 'networkidle' });

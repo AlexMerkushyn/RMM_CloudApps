@@ -10,7 +10,7 @@ turn it off), GET/PUT /auth/duo/settings, POST /auth/duo/test.
 from datetime import datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 import re
 
 from pydantic import BaseModel, Field, field_validator
@@ -104,7 +104,7 @@ async def _pending_user(db: AsyncSession, token: str) -> tuple[dict, User]:
 
 @router.post("/auth/mfa/duo/callback")
 @limiter.limit("20/minute")
-async def duo_callback(request: Request, body: DuoCallback, db: AsyncSession = Depends(get_db)):
+async def duo_callback(request: Request, response: Response, body: DuoCallback, db: AsyncSession = Depends(get_db)):
     """The page /login/duo-callback posts the state and duo_code it got from Duo."""
     try:
         token = await mfa.token_for_state(body.state)
@@ -131,7 +131,7 @@ async def duo_callback(request: Request, body: DuoCallback, db: AsyncSession = D
         await log_audit_event(user_id=user.id, user_name=user.username, action="MFA_ENABLE", module="AUTH",
                               status=200, ip_address=client_ip(request), details={"by": "self"})
         return {"enrolled": True}
-    return await issue_session(db, user, request, "duo")
+    return await issue_session(db, user, request, "duo", response=response)
 
 
 @router.post("/auth/mfa/duo/retry", response_model=LoginResponse, response_model_exclude_none=True)
@@ -185,7 +185,7 @@ async def email_send(request: Request, body: MfaTokenIn, db: AsyncSession = Depe
 
 @router.post("/auth/mfa/email/verify")
 @limiter.limit("10/minute")
-async def email_verify(request: Request, body: EmailCodeIn, db: AsyncSession = Depends(get_db)):
+async def email_verify(request: Request, response: Response, body: EmailCodeIn, db: AsyncSession = Depends(get_db)):
     data, user = await _pending_user(db, body.mfa_token)
     if not is_superuser(user):
         _fail("קוד במייל זמין רק למשתמשי Creator", 403)
@@ -201,7 +201,7 @@ async def email_verify(request: Request, body: EmailCodeIn, db: AsyncSession = D
         left = mfa.EMAIL_MAX_ATTEMPTS - data.get("email_attempts", 0)
         _fail(f"קוד שגוי (נותרו {left} ניסיונות)", 401)
     await mfa.finish_pending(body.mfa_token)
-    return await issue_session(db, user, request, "email")
+    return await issue_session(db, user, request, "email", response=response)
 
 
 # --- signed-in user ------------------------------------------------------------------------------

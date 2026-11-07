@@ -15,6 +15,7 @@ import {
 } from '@mui/material';
 import { CloudUpload as UploadIcon, Download as TemplateIcon } from '@mui/icons-material';
 import { CallMerge as MergeIcon } from '@mui/icons-material';
+import { applyBulk, bulkRows, type BulkFrom } from './bulkChoices';
 import { api, type EmpImportDecision, type EmpImportPreview, type EmpImportResult, type EmpImportRow } from '../../api/client';
 import { MergeDialog } from './MergeDialog';
 import { FIELD_TYPES, TERMINATED, type EmpSettings, type FieldType } from './employeeFields';
@@ -107,7 +108,10 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
         setError('');
         try {
             const r = await api.runEmployeeImport(companyId, file, options(dry));
-            if (dry) setDecisions(d => Object.fromEntries(Object.entries(d).filter(([row]) => r.rows.some(x => String(x.row) === row && x.compare))));
+            if (dry) {
+                setDecisions(d => Object.fromEntries(Object.entries(d).filter(([row]) => r.rows.some(x => String(x.row) === row && x.compare))));
+                setBulk(new Set());
+            }
             setResult(r);
             setStep(dry ? 2 : 3);
             if (!dry) onDone();
@@ -127,33 +131,25 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
         [result.dry_run ? 'ידולגו' : 'דולגו', result.counts.skip, 'default'],
         ['שגיאות', result.counts.error, 'error'],
     ] as [string, number, 'success' | 'info' | 'default' | 'error' | 'warning'][], [result, decisions]);
-    const decide = (row: number, d: EmpImportDecision | null) => setDecisions(prev => {
-        const n = { ...prev };
-        if (d) n[String(row)] = d; else delete n[String(row)];
-        return n;
-    });
+    const decide = (row: number, d: EmpImportDecision | null) => {
+        setBulk(b => { const n = new Set(b); n.delete(String(row)); return n; });
+        setDecisions(prev => {
+            const n = { ...prev };
+            if (d) n[String(row)] = d; else delete n[String(row)];
+            return n;
+        });
+    };
     // «לאחד את כל ההשלמות»: rows where the file only fills empty fields (no choice needed) are merged as they are
     const toImport = (result?.counts.create ?? 0) + (result?.counts.update ?? 0) + (result?.counts.suggest ?? 0)
         - Object.values(decisions).filter(d => d.action === 'skip').length;
-    // «לכל השורות»: one choice for every matched row (owner 2026-11-04) — the file's value or the existing employee's, in every field that differs.
-    // A row the person skipped or marked «לא אותו אדם» keeps that decision; a blocked row cannot be merged.
-    const bulkRows = (result?.rows || []).filter(r => r.compare && !r.compare.blocked && !['skip', 'separate'].includes(decisions[String(r.row)]?.action || ''));
-    const decideAll = (from: 'file' | 'existing') => setDecisions(prev => {
-        const n = { ...prev };
-        bulkRows.forEach(r => {
-            const pv = r.compare!;
-            const side = from === 'file' ? 'file' : pv.sides.find(x => x.id !== 'file')?.id;
-            if (!side) return;
-            const choices: Record<string, string> = {};
-            [...pv.fields, ...(pv.status ? [pv.status] : [])].filter(f => f.state === 'conflict').forEach(f => {
-                // a field empty on the chosen side keeps the other side's value (nothing is erased)
-                const mine = f.values.find(v => v.side === side)?.value;
-                choices[f.key] = mine ? side : f.choice;
-            });
-            n[String(r.row)] = { action: 'merge', choices };
-        });
-        return n;
-    });
+    // «לכל השורות» (bulkChoices.ts): one choice for the matched rows a person has not decided by hand; `bulk` remembers the rows it decided
+    const [bulk, setBulk] = useState<Set<string>>(new Set());
+    const bulkable = bulkRows(result?.rows || [], decisions, bulk);
+    const decideAll = (from: BulkFrom) => {
+        const r = applyBulk(result?.rows || [], decisions, bulk, from);
+        setDecisions(r.decisions);
+        setBulk(r.bulk);
+    };
     const fillOnly = (result?.rows || []).filter(r => r.compare && !r.compare.blocked && r.compare.conflicts === 0 && !decisions[String(r.row)]);
 
     return (
@@ -317,13 +313,13 @@ export const EmployeeImportDialog: React.FC<Props> = ({ open, companyId, setting
                                 שורה בלי בחירה תחכה כ«הצעת קישור» בדף «עובדים».
                             </Alert>
                         )}
-                        {result.dry_run && bulkRows.length > 0 && (
+                        {result.dry_run && bulkable.length > 0 && (
                             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 1.5 }} data-testid="import-bulk">
-                                <Typography variant="body2" fontWeight={600}>לכל השורות שדומות לעובד קיים ({bulkRows.length}):</Typography>
+                                <Typography variant="body2" fontWeight={600}>לכל השורות שדומות לעובד קיים ({bulkable.length}):</Typography>
                                 <Button size="small" variant="outlined" onClick={() => decideAll('file')} data-testid="import-bulk-file">להשאיר את הערכים מהקובץ (Excel)</Button>
                                 <Button size="small" variant="outlined" onClick={() => decideAll('existing')} data-testid="import-bulk-existing">להשאיר את הערכים הקיימים</Button>
                                 <Typography variant="caption" color="text.secondary">
-                                    שדה ריק בצד שנבחר לא מוחק את הצד השני. אפשר אחר כך לשנות שורה בודדת ב«השוואה ובחירה».
+                                    שדה ריק בצד שנבחר לא מוחק את הצד השני. הסטטוס (פעיל / לא פעיל) לא משתנה בבחירה הזו, ושורות שבחרתם בהן ידנית לא משתנות. אפשר לשנות שורה בודדת ב«השוואה ובחירה».
                                 </Typography>
                             </Box>
                         )}

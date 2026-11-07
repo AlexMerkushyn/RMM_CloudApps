@@ -76,6 +76,10 @@ def _test_params(stored: Optional[SmtpConfig], s: Optional[SmtpServerIn]):
         return system_mail.params_from(stored)
     tmp = SmtpConfig()
     tmp.password_enc = stored.password_enc if stored else None
+    if not s.password and tmp.password_enc and not s.clear_password:
+        from app.core.secret_guard import CHANGED_MSG, same_target
+        if not same_target([s.host, s.port, s.username or ""], [stored.host, stored.port, stored.username or ""]):
+            raise HTTPException(status_code=400, detail=CHANGED_MSG)
     _apply_server(tmp, s)
     password = s.password or None
     if password is None and tmp.password_enc:

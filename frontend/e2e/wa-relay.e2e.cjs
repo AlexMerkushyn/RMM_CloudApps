@@ -21,7 +21,7 @@ const PNG = Buffer.from('89504e470d0a1a0a' + '00'.repeat(64), 'hex');
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     page.on('dialog', d => d.accept());
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     const shot = async n => SHOTS && page.screenshot({ path: `${SHOTS}/wr-${n}.png`, fullPage: true });
     const api = (method, path, body) => page.evaluate(async ([m, p, b, t]) => {
         const r = await fetch(`/api${p}`, { method: m, headers: { Authorization: `Bearer ${t}`, 'Content-Type': 'application/json' }, body: b ? JSON.stringify(b) : undefined });

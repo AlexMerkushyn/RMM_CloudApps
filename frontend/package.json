@@ -1,7 +1,7 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "2.29.0",
+  "version": "2.29.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -72,6 +72,7 @@
     "eslint-plugin-react-refresh": "^0.4.24",
     "globals": "^16.5.0",
     "happy-dom": "^15.11.7",
+    "jsdom": "^26.1.0",
     "playwright-core": "1.47",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.46.4",

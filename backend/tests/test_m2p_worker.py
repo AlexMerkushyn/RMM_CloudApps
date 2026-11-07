@@ -304,3 +304,37 @@ def test_pass_stops_when_heartbeat_says_so(db, monkeypatch):
     assert done == ["1"] and result["processed"] == 1
     assert "⏹️" in result["log"] and "2 מיילים" in result["log"]
     assert Box.expunged                      # the processed email's original is still expunged
+
+
+def test_pass_fetches_full_messages_a_few_at_a_time(db, monkeypatch):
+    """Security audit 2-L5: a big batch is fetched BODY_CHUNK at a time and processed in order, never held whole."""
+    from app.services.mail2priority import mail_worker as mw
+
+    class Folder:
+        def exists(self, name): return True
+        def status(self, name, items): return {"UIDVALIDITY": 7}
+        def set(self, name): pass
+
+    class Box:
+        folder = Folder()
+        calls = []
+        def login(self, *a): return self
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def expunge(self): pass
+        def fetch(self, criteria, **kw):
+            uids = list(criteria.uid) if hasattr(criteria, "uid") else None
+            Box.calls.append(len(uids) if uids is not None else None)
+            return iter([make_msg(f"m{u}", uid=u, msgid=f"<c{u}@t>") for u in (uids or [])])
+
+    uids = [str(i) for i in range(1, 26)]
+    monkeypatch.setattr(mw, "open_mailbox", lambda *a, **kw: Box())
+    monkeypatch.setattr(mw, "select_candidates", lambda *a: uids)
+    monkeypatch.setattr(mw, "AND", lambda **kw: type("C", (), kw)())
+    done = []
+    monkeypatch.setattr(mw.MessageProcessor, "process", lambda self, msg: done.append(msg.uid) or OK)
+    snap = {"imap_server": "m", "imap_port": 993, "imap_email": "a@x", "imap_password": "p", "imap_folder": "INBOX",
+            "priority_base_url": "", "priority_api_user": "", "priority_api_pass": "", "is_mock_mode": True, "scan_since": None}
+    result = mw.run_worker_sync(snap, db)
+    assert done == uids and result["processed"] == 25
+    assert Box.calls == [10, 10, 5]

@@ -41,6 +41,7 @@ DEFAULTS = {
         "conflict": "portal",
         "include_inactive": False,    # the import wizard lists inactive customers too
         "cache_hours": 24,            # our copy of the customers is refreshed when older (one call)
+        "refresh_min_minutes": 10,    # a person (button / wizard / sync) cannot make a new paid Priority call sooner than this; 0 = no limit
         "mapping": None,              # [{column, target, direction}] — None = DEFAULT_MAPPING of customers.py
     },
 }
@@ -86,6 +87,7 @@ def normalize(raw: Optional[dict]) -> dict:
         "conflict": c.get("conflict") if c.get("conflict") in ("portal", "priority") else "portal",
         "include_inactive": bool(c.get("include_inactive", False)),
         "cache_hours": _int(c.get("cache_hours"), 24, 1, 24 * 30),
+        "refresh_min_minutes": _int(c.get("refresh_min_minutes"), 10, 0, 24 * 60),
         "mapping": normalize_mapping(c.get("mapping")),
     }
     from app.services.site_password import normalize_policy

@@ -47,7 +47,7 @@ origins = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
-    allow_credentials=True,
+    allow_credentials=False,     # the session cookie is same-origin only (SPA behind nginx / the vite proxy); Bearer needs no credentials mode
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -60,16 +60,19 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["X-Frame-Options"] = "DENY"
         # HSTS is sent by nginx only when enabled in ניהול → SSL (routers/tls.py): a fixed header here pinned
         # browsers to HTTPS for a year even when HTTPS was off or not reachable from outside
-        # Content Security Policy (CSP)
-        csp = (
-            "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-            "style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: blob: *; "
-            "font-src 'self' data:; "
-            "connect-src 'self' *; "
-            "frame-src 'none';"
-        )
+        # Content Security Policy (CSP): the API answers JSON and files, never a page that needs scripts — everything is
+        # blocked except the interactive docs (Swagger UI needs inline scripts); the SPA's own policy is set by nginx
+        # (scripts/tls/servicedesk-nginx). Audit 2026-11-06 (2-M3): the old policy allowed unsafe-inline / unsafe-eval everywhere.
+        if request.url.path.startswith(("/api/docs", "/api/redoc", "/api/openapi")):
+            csp = (
+                "default-src 'self'; "
+                "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+                "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+                "img-src 'self' data: https://fastapi.tiangolo.com; "
+                "connect-src 'self'; frame-src 'none'; frame-ancestors 'none'"
+            )
+        else:
+            csp = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         # Endpoints may set a stricter policy (e.g. diagram previews)
         if "content-security-policy" not in response.headers:
             response.headers["Content-Security-Policy"] = csp
@@ -191,6 +194,16 @@ app.include_router(internal_kms.router, prefix="/api/kms", tags=["Internal-KMS"]
 async def root():
     return {"message": "Service Desk API is running"}
 
+
+
+@app.on_event("startup")
+async def _refuse_weak_secrets():
+    """The API does not start with the default / invalid SECRET_KEY or ENCRYPTION_KEY (backend/.env)."""
+    import sys
+    from app.core.config import settings, weak_secrets
+    bad = weak_secrets()
+    if bad and "pytest" not in sys.modules and not settings.DEBUG:
+        raise RuntimeError(f"{', '.join(bad)} in backend/.env is missing, default or invalid — set a strong value (see .env.example)")
 
 
 @app.on_event("startup")

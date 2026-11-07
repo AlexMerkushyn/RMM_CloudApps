@@ -141,8 +141,12 @@ async def check_settings(body: CheckIn, request: Request, db: AsyncSession = Dep
     row = await store.get_or_create(db)
     url, ip = _clean_in(SettingsIn(base_url=body.base_url, connect_ip=body.connect_ip, verify_tls=body.verify_tls))
     client = None
+    from app.core.secret_guard import same_target, secret_for_test
+    from app.services.mail2priority.settings_store import decrypt
+    secret = secret_for_test(body.secret, decrypt(row.secret_enc) if row.secret_enc else "",
+                             same_target([url, ip], [row.base_url, row.connect_ip or ""]))
     try:
-        client = store.build_client(row, "check", user.username, base_url=url, secret=(body.secret or "").strip() or None,
+        client = store.build_client(row, "check", user.username, base_url=url, secret=secret or None,
                                     connect_ip=ip or "", verify=body.verify_tls)
         res = await sync.check(client)
         ok, error = True, None

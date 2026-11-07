@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from sqlalchemy import func, select
@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core import security, sessions
+from app.core.config import settings
 from app.core.limiter import limiter
 from app.db.session import get_db
 from app.dependencies import client_ip, effective_permissions, get_current_user, get_token_payload, is_superuser
@@ -68,7 +69,33 @@ _INVALID = HTTPException(
 )
 
 
-async def issue_session(db: AsyncSession, user: User, request: Request, method: str | None = None) -> dict:
+def is_web_client(request: Request) -> bool:
+    """The SPA announces itself with a header: it gets the session as an httpOnly cookie and never sees the token."""
+    return request.headers.get(security.CLIENT_HEADER) == security.CLIENT_HEADER_VALUE
+
+
+def set_session_cookie(response: Response, request: Request, token: str, max_age: int) -> None:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").split(",")[0].strip().lower()
+    response.set_cookie(security.SESSION_COOKIE, token, max_age=max_age, path="/", httponly=True,
+                        secure=(proto == "https"), samesite="lax")
+
+
+def clear_session_cookie(response: Response) -> None:
+    response.delete_cookie(security.SESSION_COOKIE, path="/")
+
+
+def deliver_token(response: Response | None, request: Request, token: str, expires=None) -> dict:
+    """The session token for the answer: a web client gets the cookie (and `token_type: cookie`), anyone else the token itself."""
+    from datetime import timedelta
+    if response is not None and is_web_client(request):
+        age = int((expires or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)).total_seconds())
+        set_session_cookie(response, request, token, age)
+        return {"token_type": "cookie"}
+    return {"access_token": token, "token_type": "bearer"}
+
+
+async def issue_session(db: AsyncSession, user: User, request: Request, method: str | None = None,
+                        response: Response | None = None) -> dict:
     """
     Final step of every login: session token, last_login, audit (method: None | duo | email | cloudflare).
     A login through the Cloudflare Tunnel gets the claim ing=tunnel (docs/REMOTE_ACCESS.md, sso_tunnel_only);
@@ -85,7 +112,7 @@ async def issue_session(db: AsyncSession, user: User, request: Request, method: 
                           ip_address=client_ip(request), details=details or None)
     extra = {"ing": "tunnel"} if ingress == "tunnel" else None
     expires = timedelta(hours=cfg["sso_session_hours"]) if method == "cloudflare" and cfg.get("sso_session_hours") else None
-    return {"access_token": security.create_user_token(user, extra, expires), "token_type": "bearer"}
+    return deliver_token(response, request, security.create_user_token(user, extra, expires), expires)
 
 
 def redirect_base(cfg, request: Request) -> str | None:
@@ -150,6 +177,7 @@ async def forgot_password(request: Request, body: ForgotIn, db: AsyncSession = D
 @limiter.limit("5/minute")
 async def login_for_access_token(
     request: Request,
+    response: Response,
     form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
     db: AsyncSession = Depends(get_db),
 ):
@@ -167,7 +195,9 @@ async def login_for_access_token(
     result = await db.execute(select(User).options(selectinload(User.group)).where(func.lower(User.username) == username))
     user = result.scalars().first()
 
-    if not user or not security.verify_password(form_data.password, user.hashed_password):
+    # an unknown name costs the same hash check as a wrong password (no timing difference between the two)
+    password_ok = security.verify_password(form_data.password, user.hashed_password if user else security.DUMMY_HASH)
+    if not user or not password_ok:
         locked = await sessions.register_failed_login(username)
         await log_audit_event(
             user_id=user.id if user else None, user_name=username,
@@ -193,7 +223,7 @@ async def login_for_access_token(
         # Duo switched off by Creator: two-factor cannot be asked, the password is enough (audited)
         await log_audit_event(user_id=user.id, user_name=user.username, action="LOGIN_MFA_SKIPPED", module="AUTH",
                               status=200, ip_address=ip, details={"reason": "duo_disabled"})
-    return await issue_session(db, user, request)
+    return await issue_session(db, user, request, response=response)
 
 
 # ---------- seamless login through Cloudflare Access (docs/REMOTE_ACCESS.md) ----------
@@ -213,7 +243,7 @@ async def sso_status(request: Request):
 
 @router.post("/auth/sso/cloudflare", response_model=LoginResponse, response_model_exclude_none=True)
 @limiter.limit("20/minute")
-async def sso_cloudflare(request: Request, db: AsyncSession = Depends(get_db)):
+async def sso_cloudflare(request: Request, response: Response, db: AsyncSession = Depends(get_db)):
     """
     Seamless login: the signed Cloudflare Access JWT (checked by RemoteAccessMiddleware) → the portal user with the same
     e-mail / username → a normal session through issue_session. Only through the tunnel and only when enabled.
@@ -246,6 +276,11 @@ async def sso_cloudflare(request: Request, db: AsyncSession = Depends(get_db)):
         await deny("unknown user", f"המשתמש {email} לא קיים בפורטל — פנו למנהל המערכת")
     if not user.is_active:
         await deny("inactive", "המשתמש מושבת בפורטל")
+    if cfg.get("sso_match") == "username":
+        # only the part before «@» matched: the domain must be the user's own, or `admin@gmail.com` would log in as `admin`
+        mine = (user.email or "").strip().lower()
+        if "@" not in mine or mine.rsplit("@", 1)[1] != email.rsplit("@", 1)[-1]:
+            await deny("domain differs", "כתובת המייל של Cloudflare לא תואמת לדומיין של המשתמש בפורטל — הגדירו לו כתובת מייל בפורטל")
     if await sessions.lockout_remaining(user.username):
         await deny("locked", "החשבון נעול זמנית")
     groups = cfg.get("sso_groups") or []
@@ -259,23 +294,25 @@ async def sso_cloudflare(request: Request, db: AsyncSession = Depends(get_db)):
                 return await start_second_factor(db, user, request, mcfg, "login")
             except mfa.MfaUnavailable as e:
                 raise HTTPException(status_code=503, detail=str(e))
-    return await issue_session(db, user, request, method="cloudflare")
+    return await issue_session(db, user, request, method="cloudflare", response=response)
 
 
 @router.post("/auth/logout")
-async def logout(request: Request, payload: dict = Depends(get_token_payload),
+async def logout(request: Request, response: Response, payload: dict = Depends(get_token_payload),
                  current_user: User = Depends(get_current_user)):
-    """End this session (the token is revoked until it expires)."""
+    """End this session (the token is revoked until it expires; a browser's cookie is cleared)."""
     await sessions.revoke_token(payload["jti"], payload["exp"])
+    clear_session_cookie(response)
     await log_audit_event(user_id=current_user.id, user_name=current_user.username, action="LOGOUT",
                           module="AUTH", status=200, ip_address=client_ip(request))
     return {"ok": True}
 
 
 @router.post("/auth/logout-all")
-async def logout_everywhere(request: Request, current_user: User = Depends(get_current_user),
+async def logout_everywhere(request: Request, response: Response, current_user: User = Depends(get_current_user),
                             db: AsyncSession = Depends(get_db)):
     """End all sessions of the current user on every device."""
+    clear_session_cookie(response)
     current_user.token_version = (current_user.token_version or 0) + 1
     await db.commit()
     await log_audit_event(user_id=current_user.id, user_name=current_user.username, action="LOGOUT_ALL",

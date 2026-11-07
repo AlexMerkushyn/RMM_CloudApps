@@ -28,7 +28,7 @@ const call = async (method, path, body) => {
     const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, locale: 'he-IL' });
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
-    await page.addInitScript(t => localStorage.setItem('token', t), TOKEN);
+    await require('./helpers/session.cjs').signIn(page, TOKEN);
     const shot = async n => SHOTS && page.screenshot({ path: `${SHOTS}/m365-${n}.png`, fullPage: true });
     try {
         check('demo tenant connected and synced', demo.status === 200 && demo.json.tenant.status === 'ok' && demo.json.tenant.summary.enabled === 21, String(demo.status));

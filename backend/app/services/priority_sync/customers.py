@@ -275,9 +275,22 @@ async def copy_age(db: AsyncSession) -> Optional[datetime]:
     return (await db.execute(select(func.min(PriorityCustomer.fetched_at)))).scalar()
 
 
-async def ensure_fresh(db: AsyncSession, port, opts: dict, force: bool = False) -> Optional[datetime]:
-    """Refresh our copy when asked, when it is empty, or older than customers.cache_hours (default 24)."""
+async def refresh_wait(db: AsyncSession, opts: dict) -> int:
+    """Seconds before a person may make another paid refresh call (0 = allowed now, also when the limit is off or the copy is empty).
+    Security audit 2026-11-06 (2-L7): a read-level user could burn the paid API; the scheduled sync is never held back."""
+    mins = int(opts["customers"].get("refresh_min_minutes") or 0)
     at = await copy_age(db)
+    if not mins or at is None:
+        return 0
+    return max(0, int(mins * 60 - (datetime.now(timezone.utc) - at).total_seconds()))
+
+
+async def ensure_fresh(db: AsyncSession, port, opts: dict, force: bool = False) -> Optional[datetime]:
+    """Refresh our copy when asked, when it is empty, or older than customers.cache_hours (default 24).
+    `force` is a person's request: held back while the copy is younger than customers.refresh_min_minutes."""
+    at = await copy_age(db)
+    if force and await refresh_wait(db, opts):
+        force = False
     if force or at is None or (datetime.now(timezone.utc) - at).total_seconds() > opts["customers"]["cache_hours"] * 3600:
         await refresh(db, port, opts)
         at = await copy_age(db)
@@ -470,7 +483,7 @@ async def sync_all(db: AsyncSession, port, opts: dict, trigger: str, user_name: 
     if not companies:
         return []
     try:
-        if refresh_copy:
+        if refresh_copy and (only_due or not await refresh_wait(db, opts)):     # a person's run reuses a copy younger than refresh_min_minutes
             await refresh(db, port, opts)        # ONE call for every customer (also keeps our copy fresh)
     except PriorityError as e:
         return [{"company_id": None, "name": "Priority", "action": "error", "error": str(e)[:300], "push": {}, "pull": {}, "warnings": []}]

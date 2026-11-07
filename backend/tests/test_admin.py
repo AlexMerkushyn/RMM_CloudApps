@@ -118,7 +118,7 @@ def ctx(app_client):
     async def setup():
         async with AsyncSessionLocal() as db:
             admin = UserGroup(name=PREFIX + "_a", permissions=normalize_permissions({"companies": "write", "system.smtp": "write"}))
-            reader = UserGroup(name=PREFIX + "_r", permissions=normalize_permissions({"tickets.submit": "write"}))
+            reader = UserGroup(name=PREFIX + "_r", permissions=normalize_permissions({"portfolio.home": "read"}))   # not tickets.submit: its module switch (open_ticket) is off on some servers
             db.add_all([admin, reader])
             await db.flush()
             tokens = {}
@@ -179,8 +179,15 @@ def test_system_smtp_crud_and_test(ctx, outbox):
     # test: to the current user by default, to a given address, with typed values
     r = client.post("/api/smtp/global/test", headers=h["a"], json={})
     assert r.json()["to"] == f"{PREFIX}_a@example.com" and outbox[-1]["params"].password == "Secret-1"
+    # another host with an empty password never gets the stored password (audit 2026-11-06, M1)
+    n = len(outbox)
     r = client.post("/api/smtp/global/test", headers=h["a"], json={"to": "x@example.com", "server": {**body, "host": "other.example.com", "password": ""}})
-    assert outbox[-1]["to"] == ["x@example.com"] and outbox[-1]["params"].host == "other.example.com" and outbox[-1]["params"].password == "Secret-1"
+    assert r.status_code == 400 and len(outbox) == n
+    r = client.post("/api/smtp/global/test", headers=h["a"], json={"to": "x@example.com", "server": {**body, "host": "other.example.com", "password": "Typed-2"}})
+    assert outbox[-1]["to"] == ["x@example.com"] and outbox[-1]["params"].host == "other.example.com" and outbox[-1]["params"].password == "Typed-2"
+    # the stored server with an empty password keeps working
+    r = client.post("/api/smtp/global/test", headers=h["a"], json={"to": "x@example.com", "server": {**body, "password": ""}})
+    assert outbox[-1]["params"].host == "smtp.example.com" and outbox[-1]["params"].password == "Secret-1"
     # relay without login
     r = client.put("/api/smtp/global", headers=h["a"], json={**body, "username": "", "security": "none", "port": 25})
     assert not r.json()["is_password_set"]

@@ -33,9 +33,11 @@ def backup_db_task(backup_dir: str):
     import traceback
     from app.core.config import settings
     
+    old_umask = os.umask(0o077)       # a dump holds password hashes and the whole client base: owner only (audit 2026-11-06, M8)
     try:
         if not os.path.exists(backup_dir):
-            os.makedirs(backup_dir, exist_ok=True)
+            os.makedirs(backup_dir, mode=0o700, exist_ok=True)
+        _owner_only(backup_dir)
 
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         filename = f"backup_{timestamp}.dump"
@@ -111,7 +113,22 @@ def backup_db_task(backup_dir: str):
                 }
 
     except Exception as e:
-        return {"status": "error", "message": f"General task error: {str(e)}", "traceback": traceback.format_exc()}
+        import logging
+        logging.getLogger(__name__).error("backup failed: %s", traceback.format_exc())
+        return {"status": "error", "message": f"General task error: {str(e)}"}
+    finally:
+        os.umask(old_umask)
+
+
+def _owner_only(backup_dir: str) -> None:
+    """Dumps made before this rule (0644) and the folder itself become readable by the service user only."""
+    try:
+        os.chmod(backup_dir, 0o700)
+        for name in os.listdir(backup_dir):
+            if name.endswith(".dump"):
+                os.chmod(os.path.join(backup_dir, name), 0o600)
+    except OSError:
+        pass
 
 
 @shared_task(name="restore_db_task")
