@@ -77,6 +77,23 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('tp-phone-3c28a6200099').waitFor({ state: 'detached', timeout: 10000 }).catch(() => undefined);
         check('phones: deleting removes the row', !(await page.getByTestId('tp-phone-3c28a6200099').isVisible()));
 
+        // stage 3: a Linphone QR (demo helper) — a picture from one no-store response, nothing of the link on the page
+        let qrHeaders = null;
+        page.on('response', r => { if (r.url().endsWith('/telephony/provision/qr')) qrHeaders = { status: r.status(), cc: r.headers()['cache-control'] || '', type: r.headers()['content-type'] || '' }; });
+        await page.getByTestId('tp-tab-app').click();
+        await page.getByTestId('tp-qr-make').waitFor({ timeout: 10000 });
+        await page.getByRole('combobox', { name: 'מספר פנימי' }).click();
+        await page.getByRole('option', { name: '203 — Alex' }).click();
+        await page.getByTestId('tp-qr-make').click();
+        const img = page.getByTestId('tp-qr-box').locator('img');
+        await img.waitFor({ timeout: 10000 }).catch(() => undefined);
+        check('qr: a picture is shown', await img.isVisible() && await img.evaluate(e => e.naturalWidth > 100));
+        check('qr: one PNG response, no-store', !!qrHeaders && qrHeaders.status === 200 && qrHeaders.type === 'image/png' && qrHeaders.cc.includes('no-store'), JSON.stringify(qrHeaders));
+        const html = await page.content();
+        check('qr: no link / token anywhere on the page', !/[?&]t=[0-9a-f]{16}/.test(html) && !html.includes('example.invalid'));
+        await page.getByTestId('tp-qr-hide').click();
+        check('qr: «הסתרה עכשיו» lets the picture go', !(await page.getByTestId('tp-qr-box').isVisible()));
+
         await page.getByTestId('tp-tab-template').click();
         await page.getByTestId('tp-tpl-xml').fill('<config><setting id="SettingDateFormat" value="1" override="true"/><setting id="NewKey" value="7"/><setting id="Account1Password" value="SECRET-PW"/></config>');
         await page.getByTestId('tp-tpl-preview').click();

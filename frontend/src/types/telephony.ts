@@ -86,3 +86,16 @@ export interface TpTemplatePreview {
     changed: { id: string; old: string; new: string }[];
     unchanged: number;
 }
+
+/* stage 3: Linphone QR */
+export interface TpDevice { ip: string | null; user_agent: string | null; expires_in: number | null }
+export interface TpProvision {
+    can_own: boolean;
+    can_any: boolean;
+    own: { extension: string; name: string | null; known: boolean; devices: TpDevice[] } | null;
+    extensions: { ext: string; name: string; devices: number }[];
+    pbx_error: string | null;
+    per_hour: number;
+    expires_s: number;
+    max_devices: number;
+}

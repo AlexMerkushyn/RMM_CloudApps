@@ -25,7 +25,7 @@ from app.models.user_group import UserGroup
 from app.services.pbx import keys
 from app.services.pbx.client import PbxClient
 from app.services.pbx.contract import PbxError, norm_mac
-from app.services.pbx import phones as phones_lib, template as tpl
+from app.services.pbx import phones as phones_lib, qr as pbx_qr, template as tpl
 from app.services.pbx.demo import DemoTransport, FakeHelper, FakeTransport
 from app.services.pbx.transport import SshTransport
 
@@ -174,7 +174,8 @@ def ctx(app_client):
                              ("pbxadmin", {"telephony.settings": "write", "telephony.view": "read", "telephony.phones": "write", "telephony.template": "write",
                                            "telephony.assign": "write", "system.modules": "write"}),
                              ("assigner", {"telephony.assign": "write", "telephony.view": "read"}), ("phonero", {"telephony.phones": "read"}),
-                             ("tplro", {"telephony.template": "read"})):
+                             ("tplro", {"telephony.template": "read"}),
+                             ("provown", {"telephony.provision_own": "write"}), ("provany", {"telephony.provision_any": "write"})):
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()
@@ -569,3 +570,77 @@ def test_api_on_real_answers(ctx, monkeypatch):
         assert pr["changed"] == [] and pr["added"] == [] and pr["removed"] == [] and pr["dropped"] == []
     finally:
         client.portal.call(wipe)
+
+
+# ---------- stage 3: Linphone QR ----------
+
+def test_qr_png_and_failing_closed(monkeypatch):
+    img = pbx_qr.png("https://pbx.example.invalid:8443/l/?t=" + "a" * 64)
+    assert img[:8] == b"\x89PNG\r\n\x1a\n" and len(img) > 500
+    for bad in ("http://x/l/?t=1", "ftp://x", "", None, "https://x y", "https://" + "a" * 400):
+        with pytest.raises(ValueError) as e:
+            pbx_qr.png(bad)
+        assert "x y" not in str(e.value) and "aaaa" not in str(e.value)               # the link is never in an error message
+    import redis
+
+    def down(*a, **k):
+        raise ConnectionError("redis is down")
+    monkeypatch.setattr(redis, "from_url", down)
+    assert asyncio.run(pbx_qr.take_slot("some-user")) is False                        # no counter → no QR (a secret is handed out)
+
+
+def test_qr_permissions_privacy_limits_and_bell(pbx, monkeypatch, caplog):
+    import logging
+    client, h, helper = pbx
+    A = {"headers": h["pbxadmin"]}
+    users = {r["username"]: r["id"] for r in client.get("/api/telephony/users", **A).json()}
+    assert client.put(f"/api/telephony/users/{users[PREFIX + '_provown']}/extension", json={"extension": "203"}, **A).status_code == 200
+    seen = []
+    real = pbx_qr.png
+    monkeypatch.setattr(pbx_qr, "png", lambda url: (seen.append(url), real(url))[1])
+    caplog.set_level(logging.DEBUG)
+    try:
+        # who may make what
+        assert client.get("/api/telephony/provision", headers=h["none"]).status_code == 403
+        o = client.get("/api/telephony/provision", headers=h["provown"]).json()
+        assert o["can_own"] and not o["can_any"] and o["own"]["extension"] == "203" and o["own"]["name"] == "Alex" and o["own"]["devices"] and o["extensions"] == []
+        o = client.get("/api/telephony/provision", headers=h["provany"]).json()
+        assert o["can_any"] and len(o["extensions"]) == 9 and o["own"] is None
+        assert client.post("/api/telephony/provision/qr", json={"ext": "203"}, headers=h["none"]).status_code == 403
+        assert client.post("/api/telephony/provision/qr", json={"ext": "203"}, headers=h["viewer"]).status_code == 403          # view alone is not enough
+        assert client.post("/api/telephony/provision/qr", json={"ext": "204"}, headers=h["provown"]).status_code == 403         # not his number
+        assert client.post("/api/telephony/provision/qr", json={"ext": "20 4"}, headers=h["provany"]).status_code == 422
+        assert client.post("/api/telephony/provision/qr", json={"ext": "999"}, headers=h["provany"]).status_code == 422         # the PBX: unknown number
+        assert helper.links_issued == 0 and seen == []
+        r = client.post("/api/telephony/provision/qr", json={"ext": "203"}, headers=h["provown"])
+        assert r.status_code == 200 and r.headers["content-type"] == "image/png" and r.content[:4] == b"\x89PNG"
+        assert "no-store" in r.headers["cache-control"] and "t=" not in json.dumps(dict(r.headers))
+        assert client.post("/api/telephony/provision/qr", json={"ext": "204"}, headers=h["provany"]).status_code == 200
+        assert len(seen) == 2 and all(u.startswith("https://") and "t=" in u for u in seen)
+        # the link exists only inside the request: not in the logs, not in the audit
+        assert not any("t=" + "0" * 16 in rec.getMessage() for rec in caplog.records)
+
+        async def audit():
+            async with AsyncSessionLocal() as db:
+                return [str(x) for x in (await db.execute(text("SELECT action || ' ' || coalesce(details::text, '') FROM audit_logs WHERE action LIKE '%provision%' OR action = 'PBX_LINPHONE_QR'"))).scalars().all()]
+        rows = client.portal.call(audit)
+        assert any("PBX_LINPHONE_QR" in r and '"ext": "203"' in r for r in rows)
+        assert not any("example.invalid" in r or "t=" in r or "0000000000" in r for r in rows)
+        # a user's own limit: 5 per hour (this user made 1 above)
+        codes = [client.post("/api/telephony/provision/qr", json={"ext": "203"}, headers=h["provown"]).status_code for _ in range(5)]
+        assert codes == [200, 200, 200, 200, 429]
+        # the PBX helper's own limit comes through as 429 with a Hebrew message, and nothing is claimed as made
+        helper.fail["linphone.link"] = "rate_limited"
+        r = client.post("/api/telephony/provision/qr", json={"ext": "205"}, headers=h["provany"])
+        assert r.status_code == 429 and "הגביל" in r.json()["detail"]
+        del helper.fail["linphone.link"]
+        # the bell of who runs the telephony: how many QR codes were made in 24 h
+        items = [i for i in client.get("/api/notifications", **A).json()["items"] if i["kind"] == "telephony"]
+        assert len(items) == 1 and "הונפקו" in items[0]["title"] and "t=" not in json.dumps(items[0])
+        assert not [i for i in client.get("/api/notifications", headers=h["provown"]).json()["items"] if i["kind"] == "telephony"]
+    finally:
+        async def clean():
+            async with AsyncSessionLocal() as db:
+                await db.execute(text("DELETE FROM audit_logs WHERE action = 'PBX_LINPHONE_QR'"))
+                await db.commit()
+        client.portal.call(clean)

@@ -12,6 +12,7 @@ import type { TpExtension, TpSearchRow, TpStatus, TpUser } from '../types/teleph
 import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 import { TpPhones } from '../components/Telephony/TpPhones';
 import { TpTemplatePanel } from '../components/Telephony/TpTemplate';
+import { TpApp } from '../components/Telephony/TpApp';
 import { apiErrorText } from '../utils/passwords';
 
 /**
@@ -165,15 +166,17 @@ const TelephonyPage: React.FC = () => {
     const canPhones = checkPermission(user, 'telephony.phones', 'read');
     const canAssign = checkPermission(user, 'telephony.assign', 'write');
     const canTemplate = checkPermission(user, 'telephony.template', 'read');
+    const canApp = checkPermission(user, 'telephony.provision_own', 'write') || checkPermission(user, 'telephony.provision_any', 'write');
     const tabs = [
         { key: 'status', label: 'מצב המרכזייה', show: canView },
         { key: 'phones', label: 'טלפונים', show: canPhones || canAssign },
         { key: 'template', label: 'תבנית M7', show: canTemplate },
+        { key: 'app', label: 'אפליקציה', show: canApp },
         { key: 'ext', label: 'שיוך מספרים', show: canSettings },
         { key: 'search', label: 'חיפוש לפי טלפון', show: canSearch },
     ].filter(t => t.show);
     const [tab, setTab] = useState(tabs[0]?.key);
-    if (!canView && !canSettings && !canPhones && !canAssign && !canTemplate) return <Navigate to="/" replace />;
+    if (!canView && !canSettings && !canPhones && !canAssign && !canTemplate && !canApp) return <Navigate to="/" replace />;
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1, flexWrap: 'wrap' }}>
@@ -189,6 +192,7 @@ const TelephonyPage: React.FC = () => {
             </Tabs>
             {tab === 'status' && <StatusTab />}
             {tab === 'phones' && <TpPhones canRead={canPhones} canWrite={checkPermission(user, 'telephony.phones', 'write')} canAssign={canAssign} />}
+            {tab === 'app' && <TpApp />}
             {tab === 'template' && <TpTemplatePanel canWrite={checkPermission(user, 'telephony.template', 'write')} />}
             {tab === 'ext' && <ExtensionsTab canWrite={canWrite} />}
             {tab === 'search' && <SearchTab />}

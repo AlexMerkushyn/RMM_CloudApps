@@ -4,7 +4,7 @@ summary: מה יש בדף «טלפוניה» — מצב המרכזייה של ה
 order: 10
 tags: טלפוניה, מרכזייה, Asterisk, FreePBX, מספר פנימי, חיפוש לפי טלפון, telephony.view, telephony.settings, Linphone
 routes: /telephony
-permissions: telephony.view, telephony.settings, telephony.phones, telephony.assign, telephony.template, portfolio.employees
+permissions: telephony.view, telephony.settings, telephony.phones, telephony.assign, telephony.template, telephony.provision_own, telephony.provision_any, portfolio.employees
 modules: telephony
 ---
 
@@ -24,6 +24,8 @@ modules: telephony
 | «רשימת הטלפונים (MAC ← מספר פנימי)» (`telephony.phones`) | צפייה: הלשונית «טלפונים» והשוואה למרכזייה; עריכה: הוספה, שינוי ומחיקה, ייבוא וסנכרון |
 | «הקצאת מספר לטלפון חדש» (`telephony.assign`, עריכה) | הקצאת מספר ל«טלפון חדש» בלבד, בלי הרשאה לערוך את שאר הרשימה |
 | «תבנית ההגדרות של טלפוני M7» (`telephony.template`) | צפייה: התבנית והגרסאות; עריכה: טעינת XML, השוואה, שמירה ושחזור |
+| «QR ל-Linphone — למספר שלי» (`telephony.provision_own`, עריכה) | יצירת קוד QR ל-Linphone למספר הפנימי ששויך למשתמש |
+| «QR ל-Linphone — לכל מספר פנימי» (`telephony.provision_any`, עריכה) | יצירת קוד QR לכל מספר במרכזייה |
 
 ## «מצב המרכזייה»
 
@@ -45,6 +47,18 @@ modules: telephony
 ## «תבנית M7»
 
 ההגדרות המשותפות לכל טלפוני ALE M7 (כל טלפון קורא אותן פעם ביממה). בטלפון לדוגמה: Maintenance ← Config File ← All Settings ← Export, ואז «טעינת קובץ XML» (או הדבקה) ו«השוואה לתבנית הנוכחית» — מוצגים מה ייוסף, יוסר או ישתנה, ואילו מפתחות אישיים או סודיים יידחו (שמות בלבד, בלי ערכים). רק אחרי ההשוואה אפשר ללחוץ «שמירה». כל שמירה נרשמת כגרסה, ו«שחזור» מחזיר גרסה קודמת.
+
+## «אפליקציה» — Linphone בנייד
+
+מקבלים קוד QR שמגדיר את אפליקציית Linphone במכשיר הנייד: בעוזר ההגדרה של Linphone בוחרים «Fetch remote configuration» (או «הגדרה מ-QR») וסורקים. המספר הפנימי שלי מוצג עם המכשירים הרשומים עליו.
+
+> [!WARNING]
+> **הקישור שמאחורי הקוד שווה לסיסמת ה-SIP של המספר.** אל תצלמו ואל תשלחו את הקוד. הפורטל לא שומר אותו ולא רושם אותו בשום יומן — רק מי יצר קוד ולאיזה מספר. הקוד נעלם מהמסך אחרי 5 דקות (או ב«הסתרה עכשיו»); הקישור עצמו תקף 24 שעות עד הסריקה הראשונה.
+
+- לכל מספר עד 3 מכשירים — מכשיר רביעי דוחק את הוותיק ביותר.
+- מגבלה: עד 5 קודים בשעה לכל משתמש (ולמרכזייה מגבלה כללית של 10 קישורים בשעה).
+- כל הנפקה מופיעה בפעמון של מנהלי הטלפוניה («הונפקו N קודי QR ל-Linphone ב-24 השעות האחרונות»).
+- שיחה שמתחברת אבל «שקט בשני הכיוונים» — לרוב הצליל יוצא לבלוטות׳. בשיחה בוחרים «טלפון» / «רמקול».
 
 ## «שיוך מספרים»
 

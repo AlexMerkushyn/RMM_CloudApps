@@ -121,6 +121,17 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                         "severity": "error" if any(r["severity"] == "error" for r in rows) else "warn",
                         "title": f"{TITLES.get(kind, kind)} ({len(rows)})", "text": " · ".join(r["title"].split(": ", 1)[-1] for r in rows[:3]),
                         "link": "/cdata/changes" if kind == "outside" else "/cdata", "at": None})
+    if module_enabled(ms, "telephony") and user_can(user, "telephony.settings", "read"):
+        # every Linphone QR (a link = a SIP password) that was made in the last 24 h (routers/telephony.py, owner 2026-11-08) — who, for which number
+        from app.models.audit_log import AuditLog
+        since = datetime.now(timezone.utc) - timedelta(hours=24)
+        rows = (await db.execute(select(AuditLog.user_name, AuditLog.details, AuditLog.timestamp).where(
+            AuditLog.action == "PBX_LINPHONE_QR", AuditLog.status == 200, AuditLog.timestamp >= since).order_by(AuditLog.timestamp.desc()))).all()
+        if rows:
+            who, det, at = rows[0]
+            out.append({"key": f"tpqr:{len(rows)}:{at.isoformat()}", "kind": "telephony", "severity": "warn",
+                        "title": f"הונפקו {len(rows)} קודי QR ל-Linphone ב-24 השעות האחרונות",
+                        "text": f"האחרון: מספר {(det or {}).get('ext', '?')} · {who}", "link": "/telephony", "at": at.isoformat()})
     if module_enabled(ms, "domain_tracking") and user_can(user, "domains", "read"):
         from app.services import home_domains
         item = await home_domains.notice(db)

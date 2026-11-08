@@ -21,6 +21,8 @@ POST   /telephony/phones/import | /sync      first import from the PBX;  sync to
 POST   /telephony/phones/assign              a new phone (reported by the PBX) gets its number                                         telephony.assign write
 GET    /telephony/template                   the template on the PBX + the versions kept here                                         telephony.template read
 POST   /telephony/template/preview           what saving this XML would do (kept / dropped / difference)                              telephony.template write
+GET    /telephony/provision                  what this user may do with Linphone QR: own number + devices, every number for «provision_any»  telephony.provision_own | _any
+POST   /telephony/provision/qr               a PNG QR of a Linphone link (never stored / logged; 5 per hour per user)                    telephony.provision_own | _any write
 PUT    /telephony/template                   save (the PBX throws away personal and secret keys);  versions/{id}[/restore]            telephony.template write
 """
 import time
@@ -28,7 +30,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -42,7 +44,7 @@ from app.models.employee import Employee
 from app.models.pbx import PbxPhone, PbxSettings, PbxTemplateVersion
 from app.models.user import User
 from app.services.mail2priority.priority_client import phone_keys
-from app.services.pbx import keys, phones as phones_lib, store, template as tpl
+from app.services.pbx import keys, phones as phones_lib, qr as pbx_qr, store, template as tpl
 from app.services.pbx.contract import EXT_RE, PbxError, norm_mac
 from app.utils.audit_logger import log_audit_event
 
@@ -588,3 +590,71 @@ async def restore_version(version_id: int, request: Request, db: AsyncSession = 
         raise HTTPException(status_code=404, detail="הגרסה לא נמצאה")
     _row, client = await _live(db, write=True)
     return await _put_template(db, client, request, user, v.xml, "restore", "PBX_TEMPLATE_RESTORE", {"restored": version_id})
+
+
+# ---------- Linphone QR (stage 3) ----------
+prov_read = check_any_permission(["telephony.provision_own", "telephony.provision_any"], "read")
+prov_write = check_any_permission(["telephony.provision_own", "telephony.provision_any"], "write")
+
+
+@router.get("/provision")
+async def provision_options(db: AsyncSession = Depends(get_db), user: User = Depends(prov_read)):
+    """The number of the user (when assigned), the devices registered on it, and — for «any number» — the list of the PBX's numbers."""
+    can_any = user_can(user, "telephony.provision_any", "write")
+    can_own = user_can(user, "telephony.provision_own", "write")
+    out = {"can_own": can_own, "can_any": can_any, "own": None, "extensions": [], "pbx_error": None, "per_hour": pbx_qr.QR_PER_HOUR,
+           "expires_s": 86400, "max_devices": 3}
+    row = await store.get_or_create(db)
+    if not store.configured(row):
+        out["pbx_error"] = "החיבור לשרת הטלפוניה לא הוגדר"
+        return out
+    client = store.build_client(row)
+    try:
+        status = await client.status()
+        exts = await client.ext_list()
+    except PbxError as e:
+        out["pbx_error"] = e.message
+        return out
+    names = {e["ext"]: e["name"] for e in exts}
+    devices = {r.get("ext"): [{"ip": c.get("ip"), "user_agent": c.get("user_agent"), "expires_in": c.get("expires_in")} for c in r.get("contacts") or []]
+               for r in status.get("registrations") or []}
+    if user.pbx_extension:
+        out["own"] = {"extension": user.pbx_extension, "name": names.get(user.pbx_extension), "known": user.pbx_extension in names,
+                      "devices": devices.get(user.pbx_extension, [])}
+    if can_any:
+        out["extensions"] = [{"ext": e["ext"], "name": e["name"], "devices": len(devices.get(e["ext"], []))} for e in exts]
+    return out
+
+
+class QrIn(BaseModel):
+    ext: str = Field(..., max_length=10)
+
+
+@router.post("/provision/qr")
+async def make_qr(body: QrIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(prov_write)):
+    """A PNG of the Linphone provisioning link of one extension. The link equals the SIP password for 24 h: it exists only in this request —
+    not logged, not stored, not in the audit (who / which number / when only). The user may make it for his own number; «any number» needs
+    telephony.provision_any."""
+    if not EXT_RE.match(body.ext):
+        raise HTTPException(status_code=422, detail="מספר פנימי: 2–6 ספרות")
+    if not user_can(user, "telephony.provision_any", "write") and body.ext != user.pbx_extension:
+        raise HTTPException(status_code=403, detail="אפשר ליצור QR רק למספר הפנימי ששויך אליך")
+    _row, client = await _live(db, write=True)
+    if not await pbx_qr.take_slot(user.id):
+        raise HTTPException(status_code=429, detail=f"אפשר ליצור עד {pbx_qr.QR_PER_HOUR} קודי QR בשעה")
+    ip = client_ip(request)
+    try:
+        data = await client.call("linphone.link", {"ext": body.ext})
+    except PbxError as e:
+        await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_LINPHONE_QR", module="telephony", status=502 if e.code != "rate_limited" else 429,
+                              ip_address=ip, details={"ext": body.ext, "error": e.code})
+        raise _http(e) if e.code != "rate_limited" else HTTPException(status_code=429, detail="שרת הטלפוניה הגביל את מספר הקישורים — נסו שוב מאוחר יותר")
+    try:
+        image = pbx_qr.png(str((data or {}).get("url") or "") if isinstance(data, dict) else "")
+    except Exception:
+        raise HTTPException(status_code=502, detail="תשובה לא תקינה משרת הטלפוניה")
+    finally:
+        data = None
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_LINPHONE_QR", module="telephony", status=200, ip_address=ip,
+                          details={"ext": body.ext, "own": body.ext == user.pbx_extension})
+    return Response(content=image, media_type="image/png", headers={"Cache-Control": "no-store, private", "Pragma": "no-cache", "Expires": "0"})
