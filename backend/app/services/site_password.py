@@ -14,7 +14,10 @@ from app.services.priority_sync.columns import PASSWORD_MAX
 
 UPPER, LOWER, DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789"
 AMBIGUOUS = set("O0Il1|")
-DEFAULT = {"length": 8, "upper": 1, "lower": 1, "digits": 1, "symbols": 1, "symbol_set": "!@#$%*-_+", "no_ambiguous": True}
+# «+», «#», «&» are never in a site password (owner 2026-11-08): the customers' site does not accept them at sign-in — they are
+# dropped from any configured set too (also from an old saved one), so the rules in the settings cannot bring them back
+FORBIDDEN = set("+#&")
+DEFAULT = {"length": 8, "upper": 1, "lower": 1, "digits": 1, "symbols": 1, "symbol_set": "!@$%*-_", "no_ambiguous": True}
 
 
 def _n(v, d, lo, hi) -> int:
@@ -30,7 +33,7 @@ def normalize_policy(raw) -> dict:
     for k in ("upper", "lower", "digits", "symbols"):
         out[k] = _n(r.get(k), DEFAULT[k], 0, PASSWORD_MAX)
     sym = "".join(dict.fromkeys(c for c in str(r.get("symbol_set") if r.get("symbol_set") is not None else DEFAULT["symbol_set"])
-                                if 32 < ord(c) < 127 and not c.isalnum()))[:30]
+                                if 32 < ord(c) < 127 and not c.isalnum() and c not in FORBIDDEN))[:30]
     out["symbol_set"] = sym or DEFAULT["symbol_set"]
     out["no_ambiguous"] = bool(r.get("no_ambiguous", True))
     need = out["upper"] + out["lower"] + out["digits"] + out["symbols"]
@@ -50,7 +53,7 @@ def generate(policy: Optional[dict] = None) -> str:
     for i in range(len(chars) - 1, 0, -1):
         j = secrets.randbelow(i + 1)
         chars[i], chars[j] = chars[j], chars[i]
-    return "".join(chars)
+    return "".join(c for c in chars if c not in FORBIDDEN)
 
 
 def encrypt(pw: str) -> bytes:

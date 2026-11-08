@@ -283,7 +283,7 @@
 | `POST /service-main` `{value}` | `portfolio.employees` запись | PATCH `EPIL_SITESERVMAIN`, значение поля и снимка `_sync` |
 
   Отправка требует включённого модуля `priority_sync` и сотрудника, уже связанного с контактом (иначе пароль уйдёт при создании контакта).
-- **Настройки** (`options.site`): `contact_flag`, `password_auto`, `password` {length 8, upper 1, lower 1, digits 1, symbols 1, symbol_set `!@#$%*-_+`, no_ambiguous}. UI — блок «אתר הלקוחות — איש קשר וסיסמה».
+- **Настройки** (`options.site`): `contact_flag`, `password_auto`, `password` {length 8, upper 1, lower 1, digits 1, symbols 1, symbol_set `!@$%*-_` (с 2026-11-08 `+ # &` никогда не используются — сайт клиентов их не принимает при входе; убираются и из сохранённого набора), no_ambiguous}. UI — блок «אתר הלקוחות — איש קשר וסיסמה».
 - **Тесты:** `test_priority_sync.py::test_two_way_sync` (пароль из Priority, новый контакт с флагом и паролем, пароля нет в строках), `test_site_password_and_service_main`, `test_site_password_policy`; e2e `employees.e2e.cjs` (колонка, создание, кнопка синхронизации, скрытие).
 
 ## Из Priority — по синхронизации, в Priority — только по кнопкам (с 2026-10-18, владелец)

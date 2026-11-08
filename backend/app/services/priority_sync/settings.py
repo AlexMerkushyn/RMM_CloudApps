@@ -32,7 +32,7 @@ DEFAULTS = {
     "site": {
         "contact_flag": True,
         "password_auto": True,
-        "password": {"length": 8, "upper": 1, "lower": 1, "digits": 1, "symbols": 1, "symbol_set": "!@#$%*-_+", "no_ambiguous": True},
+        "password": {"length": 8, "upper": 1, "lower": 1, "digits": 1, "symbols": 1, "symbol_set": "!@$%*-_", "no_ambiguous": True},
     },
     # company data ↔ the Priority customer (services/priority_sync/customers.py)
     "customers": {
