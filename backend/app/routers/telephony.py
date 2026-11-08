@@ -389,7 +389,7 @@ async def _add_phone(db, client, request, user, body: PhoneIn, action: str) -> d
         raise HTTPException(status_code=422, detail="כתובת MAC לא תקינה (12 ספרות הקסדצימליות)")
     if not EXT_RE.match(body.ext):
         raise HTTPException(status_code=422, detail="מספר פנימי: 2–6 ספרות")
-    if body.ext not in await _ext_names(client):
+    if not await client.has_ext(body.ext):
         raise HTTPException(status_code=422, detail=f"המספר {body.ext} לא קיים במרכזייה")
     if not phones_lib.is_ale(mac) and not body.confirm_non_ale:
         raise HTTPException(status_code=409, detail="כתובת ה-MAC אינה של ALE (3C:28:A6) — לא טלפון M7. יש לאשר במפורש")
@@ -433,7 +433,7 @@ async def edit_phone(mac: str, body: PhoneEdit, request: Request, db: AsyncSessi
     _r, client = await _live(db, write=True)
     if not EXT_RE.match(body.ext):
         raise HTTPException(status_code=422, detail="מספר פנימי: 2–6 ספרות")
-    if body.ext != row.ext and body.ext not in await _ext_names(client):
+    if body.ext != row.ext and not await client.has_ext(body.ext):
         raise HTTPException(status_code=422, detail=f"המספר {body.ext} לא קיים במרכזייה")
     before = row.ext
     row.ext, row.model, row.note, row.updated_by = body.ext, (body.model or "").strip() or None, (body.note or "").strip() or None, user.username
