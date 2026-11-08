@@ -11,7 +11,7 @@ import { apiErrorText } from '../../utils/passwords';
 import { AvatarPicker } from './avatars';
 import { GENDERS } from './avatarList';
 import { useSettings } from '../../contexts/SettingsContext';
-import { checkPermission } from '../PermissionGuard';
+import { checkAnyPermission, checkPermission } from '../PermissionGuard';
 import { TpQrButton } from '../Telephony/TpQr';
 
 export const ProfileDialog: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
@@ -21,9 +21,11 @@ export const ProfileDialog: React.FC<{ open: boolean; onClose: () => void }> = (
     const blank = { full_name: '', email: '', phone: '', city: '', address: '', gender: '', avatar: '' };
     const [form, setForm] = useState(blank);
     const [seen, setSeen] = useState(false);
+    const [popup, setPopup] = useState('auto');
     const [busy, setBusy] = useState(false);
     if (open !== seen) {                    // each opening starts from the current user
         setSeen(open);
+        if (open && user) setPopup(user.pbx_popup_mode || 'auto');
         if (open && user) setForm({ full_name: user.full_name || '', email: user.email || '', phone: user.phone || '', city: user.city || '',
             address: user.address || '', gender: user.gender || '', avatar: user.avatar || '' });
     }
@@ -65,6 +67,15 @@ export const ProfileDialog: React.FC<{ open: boolean; onClose: () => void }> = (
                         <Typography variant="body2">מספר פנימי במרכזייה: <b dir="ltr">{user.pbx_extension}</b></Typography>
                         {checkPermission(user, 'telephony.provision_own', 'write') && <TpQrButton ext={user.pbx_extension} testId="profile-qr" />}
                     </Box>}
+                    {user.pbx_extension && isModuleEnabled('telephony') && checkAnyPermission(user, ['telephony.calls_own', 'telephony.calls_all'], 'read') && (
+                        <TextField select size="small" label="כשעונים לשיחה במרכזייה" value={popup} data-testid="profile-popup"
+                            onChange={async e => { setPopup(e.target.value); try { await api.tpSetPopup(e.target.value); await refreshUser(); } catch (err) { enqueueSnackbar(apiErrorText(err, 'השמירה נכשלה'), { variant: 'error' }); } }}
+                            helperText="הפורטל פותח את «בית» של חברת המתקשר בלשונית חדשה. אם הדפדפן חוסם — תופיע כפתור, ואז צריך לאשר חלונות קופצים לאתר.">
+                            <MenuItem value="auto">לפתוח לשונית חדשה אוטומטית</MenuItem>
+                            <MenuItem value="button">להציג כרטיס עם כפתור «פתח»</MenuItem>
+                            <MenuItem value="off">לא להציג כלום</MenuItem>
+                        </TextField>
+                    )}
                     <Box>
                         <Typography variant="caption" color="text.secondary">שם משתמש: <b dir="ltr">{user.username}</b> · קבוצות הרשאה: </Typography>
                         {groups.map(g => <Chip key={g.id} size="small" label={g.name} sx={{ ml: 0.5 }} />)}

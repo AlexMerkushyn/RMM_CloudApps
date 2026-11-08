@@ -135,3 +135,35 @@ export interface TpMonitorItem {
     alert: number | null;
 }
 export interface TpMonitor { settings: TpMonitorSettings; items: TpMonitorItem[]; in_working_hours: boolean; check_fails: number; last_check_at: string | null; last_check_ok: boolean | null; demo: boolean }
+
+/* stage 6: calls */
+export interface TpCandidate { employee_id: string; full_name: string; position: string | null; company_id: string; company_name: string | null; field: string }
+export interface TpCall {
+    id: string;
+    direction: 'in' | 'out' | 'internal';
+    state: 'ringing' | 'answered' | 'ended';
+    started_at: string | null;
+    answered_at: string | null;
+    ended_at: string | null;
+    duration_s: number | null;
+    external_number: string | null;
+    number_key: string | null;
+    ext: string | null;
+    rang_exts: string[];
+    company_id: string | null;
+    company_name: string | null;
+    company_link: boolean;
+    employee_id: string | null;
+    employee_name: string | null;
+    match: 'one' | 'many' | 'none' | 'anonymous';
+    candidates: TpCandidate[];
+    disposition: string | null;
+    trunk: string | null;
+    path: string | null;
+    callback_at: string | null;
+    callback_by: string | null;
+    source: string;
+}
+export interface TpCallsData { total: number; demo: boolean; items: TpCall[] }
+export interface TpCallsQuery { scope: 'mine' | 'all'; direction?: string; missed?: boolean; company_id?: string; q?: string; limit?: number; offset?: number }
+export interface TpLive { mode: 'auto' | 'button' | 'off'; extension: string | null; now: string; items: TpCall[] }

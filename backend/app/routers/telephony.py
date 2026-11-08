@@ -23,6 +23,12 @@ GET    /telephony/template                   the template on the PBX + the versi
 POST   /telephony/template/preview           what saving this XML would do (kept / dropped / difference)                              telephony.template write
 GET    /telephony/monitor                    the monitor: settings + the state of every number with a desk phone                      telephony.view
 PUT    /telephony/monitor                    the monitor's settings (on / off, minutes, working hours and days, numbers to ignore)     telephony.settings write
+GET    /telephony/calls                      the journal (mine / all, missed, company, number, dates)                                  telephony.calls_own | calls_all
+GET    /telephony/live                       my calls that are on now or were answered a moment ago (the page polls it; one tab acts)  telephony.calls_own | calls_all
+PUT    /telephony/me/popup                   what the browser does when my call is answered: auto | button | off                      telephony.calls_own | calls_all
+POST   /telephony/calls/{id}/callback        «חזרנו ללקוח» on a missed call                                                            telephony.calls_own | calls_all
+GET    /telephony/numbers | POST | DELETE    numbers a person tied to a company (win over the employees' numbers)                      telephony.calls_all read | write
+POST   /telephony/calls/simulate (+ /{id}/simulate)  a call from nowhere — demo mode only                                                 telephony.settings write
 GET    /telephony/cert                       the PBX certificate: expiry, last renewal, the automatic one                              telephony.view
 POST   /telephony/cert/renew                 «חידוש עכשיו» (a Celery task: CSR → Let's Encrypt → install → check from outside)        telephony.settings write
 PUT    /telephony/cert/settings              the automatic renewal on / off (only after a person's renewal succeeded), the account e-mail  telephony.settings write
@@ -33,12 +39,12 @@ PUT    /telephony/template                   save (the PBX throws away personal 
 import re
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -47,10 +53,10 @@ from app.db.session import get_db
 from app.dependencies import check_any_permission, check_permission, client_ip, user_can
 from app.models.company import Company
 from app.models.employee import Employee
-from app.models.pbx import PbxExtState, PbxPhone, PbxSettings, PbxTemplateVersion
+from app.models.pbx import PbxCall, PbxExtState, PbxNumber, PbxPhone, PbxSettings, PbxTemplateVersion
 from app.models.user import User
 from app.services.mail2priority.priority_client import phone_keys
-from app.services.pbx import cert as pbx_cert, keys, monitor as pbx_monitor, phones as phones_lib, qr as pbx_qr, store, template as tpl
+from app.services.pbx import calls as pbx_calls, cert as pbx_cert, keys, monitor as pbx_monitor, phones as phones_lib, qr as pbx_qr, store, template as tpl
 from app.services.pbx.contract import EXT_RE, PbxError, norm_mac
 from app.utils.audit_logger import log_audit_event
 
@@ -794,3 +800,217 @@ async def save_monitor(body: MonitorIn, request: Request, db: AsyncSession = Dep
     await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_MONITOR_SETTINGS", module="telephony", status=200, ip_address=client_ip(request),
                           details={"before": before, "after": row.monitor})
     return await _monitor_out(db, row)
+
+
+# ---------- calls: the journal, numbers, the demo simulator (stage 6) ----------
+calls_any = check_any_permission(["telephony.calls_own", "telephony.calls_all"], "read")
+calls_all_read = check_permission("telephony.calls_all", "read")
+calls_all_write = check_permission("telephony.calls_all", "write")
+
+
+def _can_all(user: User) -> bool:
+    return user_can(user, "telephony.calls_all", "read")
+
+
+def _mine(user: User):
+    ext = user.pbx_extension
+    return and_(PbxCall.id.isnot(None), or_(PbxCall.ext == ext, PbxCall.rang_exts.contains([ext]))) if ext else PbxCall.id.is_(None)
+
+
+def _call_out(c: PbxCall, names: dict, emps: dict, link: bool) -> dict:
+    emp = emps.get(c.employee_id)
+    return {"id": str(c.id), "direction": c.direction, "state": c.state, "started_at": _iso(c.started_at), "answered_at": _iso(c.answered_at), "ended_at": _iso(c.ended_at),
+            "duration_s": c.duration_s, "external_number": c.external_number, "number_key": c.number_key, "ext": c.ext, "rang_exts": c.rang_exts or [],
+            "company_id": str(c.company_id) if c.company_id else None, "company_name": names.get(c.company_id), "company_link": bool(link and c.company_id),
+            "employee_id": str(c.employee_id) if c.employee_id else None, "employee_name": emp, "match": c.match, "candidates": c.candidates or [],
+            "disposition": c.disposition, "trunk": c.trunk, "path": c.path, "callback_at": _iso(c.callback_at), "callback_by": c.callback_by, "source": c.source}
+
+
+async def _names(db: AsyncSession, calls) -> tuple[dict, dict]:
+    cids = {c.company_id for c in calls if c.company_id}
+    eids = {c.employee_id for c in calls if c.employee_id}
+    names = {c.id: c.name for c in (await db.execute(select(Company).where(Company.id.in_(cids)))).scalars()} if cids else {}
+    emps = {e.id: e.full_name for e in (await db.execute(select(Employee).where(Employee.id.in_(eids)))).scalars()} if eids else {}
+    return names, emps
+
+
+@router.get("/calls")
+async def list_calls(scope: str = Query("mine", pattern="^(mine|all)$"), direction: Optional[str] = Query(None, pattern="^(in|out|internal)$"), missed: bool = False,
+                     company_id: Optional[uuid.UUID] = None, q: str = Query("", max_length=60), date_from: Optional[datetime] = None, date_to: Optional[datetime] = None,
+                     limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0), db: AsyncSession = Depends(get_db), user: User = Depends(calls_any)):
+    """The journal. Who has only «my calls» sees only the calls his number answered, dialled or rang on; internal calls only when asked for."""
+    cond = []
+    if scope == "all" and not _can_all(user):
+        raise HTTPException(status_code=403, detail="Read permission required")
+    if scope == "mine" or not _can_all(user):
+        cond.append(_mine(user))
+    cond.append(PbxCall.direction == direction if direction else PbxCall.direction != "internal")
+    if missed:
+        cond += [PbxCall.direction == "in", PbxCall.answered_at.is_(None), PbxCall.state == "ended"]
+    if company_id:
+        cond.append(PbxCall.company_id == company_id)
+    if date_from:
+        cond.append(PbxCall.started_at >= date_from)
+    if date_to:
+        cond.append(PbxCall.started_at < date_to)
+    qd = pbx_calls.digits(q)
+    if q.strip():
+        like = or_(PbxCall.external_number.ilike(f"%{q.strip()}%"), PbxCall.number_key.like(f"%{qd[-9:]}%") if len(qd) >= 4 else PbxCall.id.is_(None),
+                   PbxCall.company_id.in_(select(Company.id).where(Company.name.ilike(f"%{q.strip()}%"))))
+        cond.append(like)
+    total = (await db.execute(select(func.count()).select_from(PbxCall).where(*cond))).scalar() or 0
+    rows = (await db.execute(select(PbxCall).where(*cond).order_by(PbxCall.started_at.desc()).limit(limit).offset(offset))).scalars().all()
+    names, emps = await _names(db, rows)
+    link = user_can(user, "portfolio.home", "read")
+    return {"total": total, "demo": (await store.get_or_create(db)).simulate, "items": [_call_out(c, names, emps, link) for c in rows]}
+
+
+class CallbackIn(BaseModel):
+    done: bool = True
+
+
+@router.post("/calls/{call_id}/callback")
+async def call_callback(call_id: uuid.UUID, body: CallbackIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(calls_any)):
+    """«חזרנו ללקוח»: marks a missed call as called back (or takes the mark away)."""
+    c = await db.get(PbxCall, call_id)
+    if c is None or (not _can_all(user) and not (user.pbx_extension and (c.ext == user.pbx_extension or user.pbx_extension in (c.rang_exts or [])))):
+        raise HTTPException(status_code=404, detail="השיחה לא נמצאה")
+    if c.direction != "in" or c.answered_at is not None:
+        raise HTTPException(status_code=409, detail="אפשר לסמן רק שיחה נכנסת שלא נענתה")
+    c.callback_at, c.callback_by = (datetime.now(timezone.utc), user.username) if body.done else (None, None)
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_CALL_CALLBACK", module="telephony", status=200, ip_address=client_ip(request),
+                          target_id=str(c.id), details={"done": body.done})
+    return {"callback_at": _iso(c.callback_at), "callback_by": c.callback_by}
+
+
+class NumberIn(BaseModel):
+    number: str = Field(..., max_length=40)
+    company_id: uuid.UUID
+    employee_id: Optional[uuid.UUID] = None
+    note: Optional[str] = Field(None, max_length=255)
+
+
+@router.get("/numbers")
+async def list_numbers(db: AsyncSession = Depends(get_db), _u: User = Depends(calls_all_read)):
+    rows = (await db.execute(select(PbxNumber, Company.name).join(Company, Company.id == PbxNumber.company_id).order_by(PbxNumber.created_at.desc()).limit(500))).all()
+    return [{"number_key": n.number_key, "company_id": str(n.company_id), "company_name": name, "employee_id": str(n.employee_id) if n.employee_id else None,
+             "note": n.note, "created_by": n.created_by, "created_at": _iso(n.created_at)} for n, name in rows]
+
+
+@router.post("/numbers")
+async def bind_number(body: NumberIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(calls_all_write)):
+    """A person ties a number to a company (and maybe an employee). It never goes into «עובדים». The calls of this number that had no match get one."""
+    key = pbx_calls.number_key(body.number)
+    if key is None:
+        raise HTTPException(status_code=422, detail="מספר טלפון לא תקין (לפחות 9 ספרות)")
+    if await db.get(Company, body.company_id) is None:
+        raise HTTPException(status_code=404, detail="החברה לא נמצאה")
+    if body.employee_id:
+        emp = await db.get(Employee, body.employee_id)
+        if emp is None or emp.company_id != body.company_id:
+            raise HTTPException(status_code=422, detail="העובד לא שייך לחברה שנבחרה")
+    row = await db.get(PbxNumber, key)
+    if row is None:
+        row = PbxNumber(number_key=key)
+        db.add(row)
+    row.company_id, row.employee_id, row.note, row.created_by = body.company_id, body.employee_id, (body.note or "").strip() or None, user.username
+    await db.flush()
+    n = await pbx_calls.rematch(db, key)
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_NUMBER_BIND", module="telephony", status=200, ip_address=client_ip(request),
+                          details={"number_key": key, "company_id": str(body.company_id), "calls_updated": n})
+    return {"number_key": key, "calls_updated": n}
+
+
+@router.delete("/numbers/{number_key}")
+async def unbind_number(number_key: str, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(calls_all_write)):
+    row = await db.get(PbxNumber, number_key) if re.fullmatch(r"[0-9]{9}", number_key) else None
+    if row is None:
+        raise HTTPException(status_code=404, detail="הקישור לא נמצא")
+    await db.delete(row)
+    await db.flush()
+    n = await pbx_calls.rematch(db, number_key)
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_NUMBER_UNBIND", module="telephony", status=200, ip_address=client_ip(request),
+                          details={"number_key": number_key, "calls_updated": n})
+    return {"calls_updated": n}
+
+
+class SimIn(BaseModel):
+    direction: str = Field("in", pattern="^(in|out)$")
+    external_number: str = Field("", max_length=40)
+    ext: Optional[str] = Field(None, max_length=10)
+    state: str = Field("answered", pattern="^(ringing|answered|ended)$")
+
+
+@router.post("/calls/simulate")
+async def simulate_call(body: SimIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    """Demo mode only (like the WhatsApp simulator): a call from nowhere, through the same `ingest` the AMI listener uses — to see the card, the journal
+    and the tab that opens, without a PBX."""
+    row = await store.get_or_create(db)
+    if not row.simulate:
+        raise HTTPException(status_code=409, detail="הדמיית שיחה זמינה רק במצב הדגמה")
+    if body.ext is not None and body.ext != "" and not EXT_RE.match(body.ext):
+        raise HTTPException(status_code=422, detail="מספר פנימי: 2–6 ספרות")
+    ext = body.ext or user.pbx_extension
+    now = datetime.now(timezone.utc)
+    c = await pbx_calls.ingest(db, {"linkedid": f"sim-{uuid.uuid4().hex[:16]}", "direction": body.direction, "external_number": body.external_number, "ext": ext,
+                                    "rang_exts": [ext] if ext else [], "state": body.state, "started_at": now, "source": "sim", "trunk": "Demo", "path": "direct",
+                                    "answered_at": now if body.state in ("answered", "ended") else None})
+    if c is None:
+        raise HTTPException(status_code=422, detail="מספר חירום — לא נרשם")
+    await db.commit()
+    return {"id": str(c.id), "match": c.match, "company_id": str(c.company_id) if c.company_id else None}
+
+
+class SimState(BaseModel):
+    state: str = Field(..., pattern="^(ringing|answered|ended)$")
+
+
+@router.post("/calls/{call_id}/simulate")
+async def simulate_state(call_id: uuid.UUID, body: SimState, db: AsyncSession = Depends(get_db), _u: User = Depends(settings_write)):
+    row = await store.get_or_create(db)
+    c = await db.get(PbxCall, call_id)
+    if not row.simulate or c is None or c.source != "sim":
+        raise HTTPException(status_code=409, detail="אפשר לשנות רק שיחת הדגמה")
+    now = datetime.now(timezone.utc)
+    await pbx_calls.ingest(db, {"linkedid": c.linkedid, "state": body.state, "answered_at": now if body.state == "answered" and c.answered_at is None else None,
+                                "ended_at": now if body.state == "ended" else None})
+    await db.commit()
+    return {"state": c.state}
+
+
+# ---------- the live card: what the browser asks every few seconds (stage 6) ----------
+POPUP_MODES = ("auto", "button", "off")
+LIVE_WINDOW_S = 120
+
+
+@router.get("/live")
+async def live(db: AsyncSession = Depends(get_db), user: User = Depends(calls_any)):
+    """My calls that are ringing or answered right now, or ended in the last two minutes: the browser opens the company's page when one of them is
+    ANSWERED by my number (it remembers which it has already handled; the tab that acts is one — Web Locks in the SPA)."""
+    mode = user.pbx_popup_mode if user.pbx_popup_mode in POPUP_MODES else "auto"
+    now = datetime.now(timezone.utc)
+    out = {"mode": mode, "extension": user.pbx_extension, "now": now.isoformat(), "items": []}
+    if not user.pbx_extension or mode == "off":
+        return out
+    since = now - timedelta(seconds=LIVE_WINDOW_S)
+    rows = (await db.execute(select(PbxCall).where(PbxCall.direction != "internal", _mine(user), or_(PbxCall.state != "ended", PbxCall.ended_at >= since, PbxCall.started_at >= since))
+                             .order_by(PbxCall.started_at.desc()).limit(10))).scalars().all()
+    names, emps = await _names(db, rows)
+    link = user_can(user, "portfolio.home", "read")
+    out["items"] = [_call_out(c, names, emps, link) for c in rows]
+    return out
+
+
+class PopupIn(BaseModel):
+    mode: str = Field(..., pattern="^(auto|button|off)$")
+
+
+@router.put("/me/popup")
+async def set_popup(body: PopupIn, db: AsyncSession = Depends(get_db), user: User = Depends(calls_any)):
+    me = await db.get(User, user.id)
+    me.pbx_popup_mode = body.mode
+    await db.commit()
+    return {"mode": body.mode}

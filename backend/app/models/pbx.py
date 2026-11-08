@@ -6,8 +6,10 @@ pbx_settings   one row (id=1): where the helper is (host, port, user), the pinne
                (the private key is Fernet-encrypted and never returned), the last check and the last status answer
 users.pbx_extension   (users model) the internal number of a portal user — filled by an administrator
 """
-from sqlalchemy import Boolean, Column, DateTime, Integer, LargeBinary, String, Text, func
-from sqlalchemy.dialects.postgresql import JSONB
+import uuid
+
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, LargeBinary, String, Text, func
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.models.base import Base
 
@@ -79,3 +81,46 @@ class PbxExtState(Base):
     last_registered_at = Column(DateTime(timezone=True), nullable=True)
     unregistered_since = Column(DateTime(timezone=True), nullable=True)          # when the monitor first saw it without a device (not earlier)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class PbxCall(Base):
+    """One call of the PBX (stage 6, docs/asterisc/INTEGRATION_ANALYSIS.md §5): built from the AMI events of one Linkedid (or by the demo simulator).
+    Kept 12 months (`calls.purge`). Emergency numbers (100 / 101 / 102 / 112) are never written."""
+    __tablename__ = "pbx_calls"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    linkedid = Column(String(64), unique=True, nullable=False)
+    direction = Column(String(10), nullable=False, default="in")                 # in | out | internal
+    state = Column(String(10), nullable=False, default="ringing", server_default="ringing", index=True)   # ringing | answered | ended
+    started_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+    answered_at = Column(DateTime(timezone=True), nullable=True)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
+    duration_s = Column(Integer, nullable=True)                                  # talk time (answer → end)
+    external_number = Column(String(40), nullable=True)                          # as the PBX saw it («anonymous» for a hidden one)
+    number_key = Column(String(12), nullable=True, index=True)                   # the last 9 digits (calls.number_key)
+    ext = Column(String(10), nullable=True, index=True)                          # who answered (in) / who dialled (out)
+    rang_exts = Column(JSONB, nullable=False, default=list, server_default="[]")
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True, index=True)
+    employee_id = Column(UUID(as_uuid=True), nullable=True)
+    match = Column(String(10), nullable=False, default="none", server_default="none")   # one | many | none | anonymous
+    candidates = Column(JSONB, nullable=False, default=list, server_default="[]")        # the people of a «many» match (never more than 10)
+    disposition = Column(String(10), nullable=True)                              # answered | missed | busy | failed | shidurit
+    trunk = Column(String(40), nullable=True)
+    path = Column(String(16), nullable=True)                                     # secretary | group601 | smart_return | direct
+    callback_at = Column(DateTime(timezone=True), nullable=True)                 # a missed call somebody called back
+    callback_by = Column(String(255), nullable=True)
+    source = Column(String(8), nullable=False, default="ami", server_default="ami")     # ami | sim
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class PbxNumber(Base):
+    """A phone number a person tied to a company (and maybe an employee) — wins over the employees' numbers. Never written to «עובדים»
+    (that would put it in the Priority queue)."""
+    __tablename__ = "pbx_numbers"
+
+    number_key = Column(String(12), primary_key=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    employee_id = Column(UUID(as_uuid=True), nullable=True)
+    note = Column(String(255), nullable=True)
+    created_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())

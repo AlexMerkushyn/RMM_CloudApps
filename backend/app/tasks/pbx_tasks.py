@@ -135,3 +135,20 @@ async def _monitor() -> dict:
 @celery_app.task(name="pbx_monitor_tick")
 def pbx_monitor_tick():
     return run_async(_monitor())
+
+
+async def _purge() -> int:
+    from app.db.session import AsyncSessionLocal
+    from app.services.pbx import calls
+    async with AsyncSessionLocal() as db:
+        n = await calls.purge(db)
+        await db.commit()
+        return n
+
+
+@celery_app.task(name="pbx_calls_purge")
+def pbx_calls_purge():
+    """The journal of calls keeps 12 months (personal data)."""
+    n = run_async(_purge())
+    log.info("PBX calls purge: %s removed", n)
+    return n

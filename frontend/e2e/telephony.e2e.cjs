@@ -118,6 +118,38 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('monitor: saved', (await api('GET', '/api/telephony/monitor')).json.settings.minutes === 20);
         await api('PUT', '/api/telephony/monitor', { enabled: true, minutes: 30, start: '08:00', end: '18:00', days: [6, 0, 1, 2, 3], ignore: [] });
 
+        // stage 6: the journal, the card of a call, binding a number and the tab that opens (demo simulator; Playwright allows pop-ups)
+        const me = (await api('GET', '/api/telephony/users')).json.find(u => u.username === USER);
+        await api('PUT', `/api/telephony/users/${me.id}/extension`, { extension: '203' });
+        await page.reload({ waitUntil: 'networkidle' });
+        await page.getByTestId('tp-tab-calls').click();
+        await page.getByTestId('tp-sim').waitFor({ timeout: 10000 }).catch(() => undefined);
+        check('calls: the simulator is there in demo mode', await page.getByTestId('tp-sim').isVisible());
+        await page.getByTestId('tp-sim-number').fill('058-777-6655');
+        await page.getByTestId('tp-sim-go').click();
+        check('calls: the call is in the journal', await page.getByTestId('tp-call-row').first().waitFor({ timeout: 10000 }).then(() => true, () => false));
+        check('calls: the card of an unknown caller appears (nothing is opened)', await page.getByText(/שיחה: 058-777-6655/).first().waitFor({ timeout: 12000 }).then(() => true, () => false));
+        await page.getByRole('button', { name: 'סגירה' }).first().click().catch(() => undefined);
+        await page.getByTestId('tp-bind').first().click();
+        await page.getByRole('combobox', { name: 'חברה' }).click();
+        const first = page.getByRole('option').first();
+        const companyName = (await first.innerText()).trim();
+        await first.click();
+        await page.getByTestId('tp-bind-save').click();
+        check('calls: binding a number to a company shows it on the call', await page.getByText(companyName).first().waitFor({ timeout: 10000 }).then(() => true, () => false), companyName);
+        const popup = ctx.waitForEvent('page', { timeout: 15000 }).catch(() => null);
+        await page.getByTestId('tp-sim-number').fill('058-777-6655');
+        await page.getByTestId('tp-sim-go').click();
+        const opened = await popup;
+        if (opened) await opened.waitForURL(/\/portfolio\//, { timeout: 10000 }).catch(() => undefined);      // a new tab is about:blank for a moment
+        check('calls: an answered call opens the company «בית» in a new tab', !!opened && /\/portfolio\/[0-9a-f-]+\/home/.test(opened.url()), opened ? opened.url() : 'no tab');
+        if (opened) await opened.close();
+        await page.getByTestId('tp-calls-missed').check();
+        await page.waitForTimeout(800);
+        check('calls: «שלא נענו» filters the journal', (await page.getByTestId('tp-call-row').count()) === 0);
+        await page.getByTestId('tp-calls-missed').uncheck();
+        await api('PUT', `/api/telephony/users/${me.id}/extension`, { extension: null });
+
         // the user card / profile: the number and «QR לנייד» (stage 4 request)
         const mine2 = (await api('GET', '/api/telephony/users')).json.find(u => u.username === USER);
         await api('PUT', `/api/telephony/users/${mine2.id}/extension`, { extension: '203' });
