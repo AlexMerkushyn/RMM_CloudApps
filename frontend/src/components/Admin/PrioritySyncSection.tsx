@@ -150,7 +150,7 @@ const SettingsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                 </Box>
                 <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
                     <TextField disabled={d} size="small" label="אילו סימנים" value={o.site.password.symbol_set} onChange={e => setPol({ symbol_set: e.target.value })}
-                        inputProps={{ dir: 'ltr' }} sx={{ width: 200 }} />
+                        inputProps={{ dir: 'ltr' }} sx={{ width: 200 }} helperText="הסימנים + # & אינם נכללים אף פעם" />
                     <Toggle disabled={d} label="בלי תווים דומים (O/0, I/l/1)" checked={o.site.password.no_ambiguous} onChange={v => setPol({ no_ambiguous: v })} />
                 </Box>
             </Paper>

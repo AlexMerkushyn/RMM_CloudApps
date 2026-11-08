@@ -455,12 +455,20 @@ def test_priority_values_and_proposals(ctx, monkeypatch):
 
 def test_site_password_policy():
     from app.services import site_password as sp
-    pol = sp.normalize_policy({"length": 12, "upper": 2, "lower": 2, "digits": 3, "symbols": 2, "symbol_set": "!#"})
+    pol = sp.normalize_policy({"length": 12, "upper": 2, "lower": 2, "digits": 3, "symbols": 2, "symbol_set": "!@"})
     for _ in range(50):
         pw = sp.generate(pol)
         assert len(pw) == 12 and sum(c.isupper() for c in pw) >= 2 and sum(c.isdigit() for c in pw) >= 3
-        assert sum(c in "!#" for c in pw) >= 2 and not set(pw) & set("O0Il1")
+        assert sum(c in "!@" for c in pw) >= 2 and not set(pw) & set("O0Il1")
     assert len(sp.generate(sp.normalize_policy({"length": 40}))) == 16                     # Priority keeps 16 characters
+    # «+», «#», «&» never appear (the customers' site rejects them at sign-in) — not by default, not from a configured or an old saved set
+    assert not set(sp.DEFAULT["symbol_set"]) & set("+#&")
+    old = sp.normalize_policy({"length": 16, "symbols": 6, "symbol_set": "!#+&@"})
+    assert old["symbol_set"] == "!@"
+    assert sp.normalize_policy({"symbol_set": "#+&"})["symbol_set"] == sp.DEFAULT["symbol_set"]          # nothing left → the default set
+    assert sp.normalize_policy({"symbol_set": "!@#$%*-_+"})["symbol_set"] == "!@$%*-_"                     # the old default, saved before the fix
+    for _ in range(2000):
+        assert not set(sp.generate({"length": 16, "symbols": 8, "symbol_set": "#+&!"})) & set("+#&")
     assert sp.decrypt(sp.encrypt("abc")) == "abc" and sp.decrypt(None) is None
 
 
