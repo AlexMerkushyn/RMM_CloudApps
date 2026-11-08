@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Documentation
+- **Телефония:** `docs/asterisc/PBX_REPORT_2026-11-07.md` (новый отчёт агента АТС) и `docs/asterisc/INTEGRATION_PLAN.md` (план интеграции: провижининг через helper + звонки через AMI; **ждёт одобрения владельца**, код не менялся).
+
 ## [2.29.1] - 2026-11-07
 
 Выпуск: аудит безопасности (всё, кроме SPF/DKIM для Mail2Priority — отказ владельца), сессия браузера в httpOnly-cookie, лимиты автоответа Mail2Priority, интервал ручного обновления клиентов Priority. **Миграция:** `q4s6u8w0y2a4`. **Менялся `scripts/tls/`: на сервере выполнить `sudo bash scripts/install_tls_helper.sh` (помощник v4) и пересохранить настройки SSL.** Пользователям придётся один раз войти заново. Также на сервере: `chmod 600 backend/.env backend/.env.bak`, ввести «App secret» Meta для WhatsApp и «בוט טכנאים».
