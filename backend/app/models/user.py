@@ -39,6 +39,8 @@ class User(Base):
     # profile (owner 2026-10-22): avatar = "" | "icon:<key>" (components/Users/avatars.tsx) | "photo" (photo = a small
     # JPEG data URI, services/user_photo.py)
     phone = Column(String(40), nullable=True)
+    # the internal number on the company PBX (docs/asterisc/); one number = one user, set by an administrator (telephony.settings)
+    pbx_extension = Column(String(10), nullable=True, unique=True)
     city = Column(String(120), nullable=True)
     address = Column(String(255), nullable=True)
     gender = Column(String(10), nullable=True)        # male | female | other

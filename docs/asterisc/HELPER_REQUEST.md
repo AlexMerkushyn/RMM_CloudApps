@@ -8,7 +8,7 @@
 2. Запись в `~portalprov/.ssh/authorized_keys`:
    `from="172.18.100.53",restrict,command="sudo -n /usr/local/sbin/pbx-portal-helper" ssh-ed25519 <публичный ключ портала> servicedesk`
    Публичный ключ портал покажет на экране «ניהול → טלפוניה → חיבור» после выхода этапа 1 (владелец передаст). Приватный ключ нигде, кроме портала, не существует.
-3. Прислать владельцу **отпечаток ключа хоста АТС** (SHA256 от `ssh-keyscan`) — портал закрепляет его, не TOFU.
+3. Прислать владельцу **публичный ключ хоста АТС** — одну строку `ssh-ed25519 AAAA…` (содержимое `/etc/ssh/ssh_host_ed25519_key.pub`) и её отпечаток `SHA256:…` (`ssh-keygen -lf`). Портал закрепляет именно этот ключ (не доверие при первом подключении) и показывает отпечаток для сверки.
 4. Helper по контракту §5.2 отчёта 11-07, команды: `status`, `ext.list`, `phones.get`, `phones.put`, `template.get`, `template.put`, `prov.generate`, `linphone.link`, `cert.status`, `cert.csr`, `cert.install`. Команды `ext.create` и `ext.rotate_secret` **пока не нужны**.
 5. Поправить комментарий в `phones.csv`: `3c:28:a6:20:dc:41` — это 202 (Tomer), не «אריה».
 

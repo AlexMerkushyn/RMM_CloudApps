@@ -13,7 +13,7 @@ import {
 import {
     AccountTree as AdIcon, Email as SmtpIcon, Hub as PriorityIcon, ConfirmationNumber as TicketIcon, FolderShared as PortfolioIcon, ForwardToInbox as MailIcon, Language as DomainIcon,
     MenuBook as KmsIcon, Folder as DocsIcon, Microsoft as MsIcon, Shield as AcronisIcon, Sync as SyncIcon, WhatsApp as WaIcon, Engineering as TechIcon, Security as FwIcon, Computer as PcIcon,
-    CardMembership as LicenceIcon,
+    CardMembership as LicenceIcon, Phone as PhoneIcon,
 } from '@mui/icons-material';
 import M2pSettingsTab from '../Mail2Priority/M2pSettingsTab';
 import { WaSettingsTab } from '../WhatsApp/WaSettingsTab';
@@ -21,6 +21,7 @@ import { WrSettingsTab } from '../WaRelay/WrSettingsTab';
 import { FwSettingsPanel } from '../Firewall/FwSettingsPanel';
 import { ScSettingsPanel } from '../ScreenConnect/ScSettings';
 import { ScGroups } from '../ScreenConnect/ScGroups';
+import { TpSettingsPanel } from '../Telephony/TpSettings';
 import { CdRequestsLog, CdSettingsPanel, CdWritesSwitch } from '../Cdata/CdSettings';
 import { M365SettingsTab } from '../M365/M365Settings';
 import { ConnectionTab, SyncPanel } from '../Acronis/AcrSettings';
@@ -269,6 +270,27 @@ const screenconnect: ModuleDef = {
     tabs: [
         { key: 'settings', label: 'חיבור וסנכרון', render: ({ canWrite }) => <ScSettingsPanel canWrite={canWrite} /> },
         { key: 'groups', label: 'קבוצות וחברות', render: ({ canWrite }) => <ScGroups canWrite={canWrite} /> },
+    ],
+};
+
+const telephony: ModuleDef = {
+    key: 'telephony', title: 'טלפוניה — מרכזיית החברה', group: 'cloud', icon: <PhoneIcon />, color: '#6a1b9a', open: '/telephony', settings: 'telephony.settings',
+    short: 'מצב המרכזייה (Asterisk / FreePBX), שיוך מספרים פנימיים למשתמשים וחיפוש עובד לפי טלפון',
+    about: ['הפורטל מתחבר למרכזייה דרך helper צר בשרת המרכזייה (SSH עם מפתח של הפורטל ומפתח שרת מקובע)',
+        'שלב ראשון: קריאה בלבד — מצב המרכזייה, מכשירים רשומים, תעודת SSL, ושיוך מספר פנימי לכל משתמש בפורטל',
+        'בהמשך: רשימת טלפונים «MAC ← מספר», תבנית ההגדרות של הטלפונים, QR ל-Linphone וחידוש התעודה',
+        'הפורטל לא נוגע בניתובים, בקווים ובתוכנית החיוג של המרכזייה'],
+    prepare: ['מנהל המרכזייה יוצר משתמש וה-helper בשרת המרכזייה (docs/asterisc/HELPER_REQUEST.md)', 'הפורטל צריך להגיע לשרת המרכזייה בפורט 22'],
+    minutes: 15,
+    offEffects: ['הקריאות למרכזייה נעצרות', 'המודול נעלם מהתפריט', 'המפתח, ההגדרות ושיוך המספרים נשמרים'],
+    wizard: [
+        { title: 'מפתח וחיבור', render: ({ canWrite }) => <>
+            <Lead>יוצרים מפתח לפורטל, מעבירים את השורה למנהל המרכזייה, ומזינים את הכתובת ואת מפתח השרת שהוא שולח.</Lead>
+            <TpSettingsPanel canWrite={canWrite} />
+        </> },
+    ],
+    tabs: [
+        { key: 'settings', label: 'חיבור', render: ({ canWrite }) => <TpSettingsPanel canWrite={canWrite} /> },
     ],
 };
 
@@ -523,7 +545,7 @@ const smtp: ModuleDef = {
     about: ['מיילים למשתמשים, התראות, דוחות של Acronis, התראות דומיינים, קודי כניסה'], prepare: [], offEffects: [], tabs: [],
 };
 
-export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, cdata, acronis, firewall, screenconnect, ad, domains, ticket, kms, documents, portfolio];
+export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, cdata, acronis, firewall, screenconnect, telephony, ad, domains, ticket, kms, documents, portfolio];
 // modules without own settings get the «what it does» card
 for (const m of MODULES) if (!m.tabs.length) m.tabs.push({ key: 'about', label: 'על המודול', render: () => <Info def={m} /> });
 

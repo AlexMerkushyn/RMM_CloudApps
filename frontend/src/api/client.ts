@@ -78,6 +78,7 @@ import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
 import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendResult } from '../types/employeeMail';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
+import type { TpExtension, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
@@ -154,6 +155,7 @@ export interface ModuleSettings {
     priority_sync?: boolean;   // employees ↔ Priority (2026-10-08)
     ad?: boolean;              // local Active Directory push (2026-10-08)
     screenconnect?: boolean;   // the computers from ScreenConnect, read-only (2026-10-17)
+    telephony?: boolean;       // the company PBX provisioning (2026-11-08), off by default
     cdata?: boolean;           // C-Data — Microsoft licences, the live purchasing account (2026-10-22)
     documents?: boolean;       // «ספריית מסמכים» (2026-10-27)
     portfolio: {
@@ -1536,6 +1538,16 @@ export const api = {
         client.get<{ events: WaEvent[]; pending: number }>('/whatsapp/simulator/thread', { params: { phone, after } }).then(r => r.data),
 
     // firewalls — FortiGate push (docs/FIREWALL.md)
+    // Telephony — the company PBX, provisioning only (routers/telephony.py)
+    tpSettings: () => client.get<TpSettings>('/telephony/settings').then(r => r.data),
+    tpSaveSettings: (body: TpSettingsIn) => client.put<TpSettings>('/telephony/settings', body).then(r => r.data),
+    tpKeypair: () => client.post<TpSettings>('/telephony/settings/keypair').then(r => r.data),
+    tpCheck: () => client.post<{ ok: boolean; error?: string; code?: string; status?: TpStatus }>('/telephony/settings/check').then(r => r.data),
+    tpStatus: () => client.get<TpStatus>('/telephony/status').then(r => r.data),
+    tpExtensions: () => client.get<TpExtension[]>('/telephony/extensions').then(r => r.data),
+    tpUsers: () => client.get<TpUser[]>('/telephony/users').then(r => r.data),
+    tpSetExtension: (userId: string, extension: string | null) => client.put(`/telephony/users/${userId}/extension`, { extension }).then(r => r.data),
+    tpSearch: (q: string) => client.get<TpSearchRow[]>('/telephony/search', { params: { q } }).then(r => r.data),
     // ScreenConnect — the computers of the customers, read-only (routers/screenconnect.py)
     scSettings: () => client.get<ScSettings>('/screenconnect/settings').then(r => r.data),
     scSaveSettings: (body: ScSettingsIn) => client.put<ScSettings>('/screenconnect/settings', body).then(r => r.data),

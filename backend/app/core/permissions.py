@@ -141,6 +141,16 @@ CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "key": "telephony", "label": "טלפוניה — מרכזיית החברה (Asterisk / FreePBX)",
+        "permissions": [
+            {"key": "telephony.view", "label": "צפייה במצב הטלפוניה וחיפוש לפי טלפון", "module": "telephony", "levels": ["none", "read"],
+             "description": "מצב המרכזייה (רישום מכשירים, תעודה, קבצי הגדרות) וחיפוש עובד/חברה לפי מספר טלפון — קריאה בלבד"},
+            {"key": "telephony.settings", "label": "חיבור למרכזייה ושיוך מספרים פנימיים", "module": "telephony",
+             "description": "צפייה: הגדרות החיבור; עריכה: כתובת השרת, מפתח הפורטל (המפתח הפרטי לעולם לא מוצג) ושיוך מספר פנימי למשתמשי הפורטל. "
+                            "הפורטל מנהל במרכזייה רק את ההקצאה של הטלפונים — לא ניתובים, קווים או תוכנית חיוג"},
+        ],
+    },
+    {
         "key": "cdata", "label": "C-Data — רישיונות Microsoft (חשבון חי!)",
         "permissions": [
             {"key": "cdata.view", "label": "צפייה ברישיונות", "module": "cdata", "levels": ["none", "read"],
@@ -290,6 +300,10 @@ def exceeding_keys(candidate: Dict[str, Any], ceiling: Dict[str, Any]) -> List[s
     ]
 
 
+# modules that are OFF until an administrator switches them on (a missing switch means off): they reach a system that is not ours
+OFF_BY_DEFAULT = ("telephony",)
+
+
 def module_enabled(module_settings: Optional[Dict[str, Any]], module: Optional[str]) -> bool:
     """Whether a module switch from system_settings.module_settings is on (missing means on)."""
     if not module:
@@ -301,6 +315,8 @@ def module_enabled(module_settings: Optional[Dict[str, Any]], module: Optional[s
         if portfolio.get("enabled", True) is False:
             return False
         return (portfolio.get("submodules") or {}).get(module, True) is not False
+    if module in OFF_BY_DEFAULT:
+        return ms.get(module, False) is True
     return ms.get(module, True) is not False
 
 
@@ -387,6 +403,8 @@ _LEGACY_SOURCES = {
     "cdata.settings": None,
     "screenconnect.view": None,
     "screenconnect.settings": None,
+    "telephony.view": None,
+    "telephony.settings": None,
     "portfolio.domains": None,
     "wa_relay.settings": None,
     "acronis.view": None,

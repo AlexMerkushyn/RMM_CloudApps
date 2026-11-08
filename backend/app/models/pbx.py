@@ -1,0 +1,33 @@
+"""
+Telephony — the company PBX (Asterisk / FreePBX), docs/asterisc/. The portal manages ONLY provisioning through the narrow
+helper `pbx-portal-helper` on the PBX over SSH (services/pbx/); routes, trunks and the dialplan are never touched.
+
+pbx_settings   one row (id=1): where the helper is (host, port, user), the pinned host key, the portal's own SSH key pair
+               (the private key is Fernet-encrypted and never returned), the last check and the last status answer
+users.pbx_extension   (users model) the internal number of a portal user — filled by an administrator
+"""
+from sqlalchemy import Boolean, Column, DateTime, Integer, LargeBinary, String, Text, func
+from sqlalchemy.dialects.postgresql import JSONB
+
+from app.models.base import Base
+
+
+class PbxSettings(Base):
+    __tablename__ = "pbx_settings"
+
+    id = Column(Integer, primary_key=True)
+    enabled = Column(Boolean, nullable=False, default=False, server_default="false")
+    simulate = Column(Boolean, nullable=False, default=False, server_default="false")      # demo data, no connection (dev / training)
+    host = Column(String(255), nullable=True)
+    ssh_port = Column(Integer, nullable=False, default=22, server_default="22")
+    ssh_user = Column(String(64), nullable=False, default="portalprov", server_default="portalprov")
+    host_key = Column(Text, nullable=True)                   # the PBX's SSH host PUBLIC key line («ssh-ed25519 AAAA…») — pinned, never trust-on-first-use
+    private_key_enc = Column(LargeBinary, nullable=True)     # the portal's key (OpenSSH PEM), Fernet
+    public_key = Column(Text, nullable=True)                 # what goes into authorized_keys on the PBX
+    key_created_at = Column(DateTime(timezone=True), nullable=True)
+    last_check_at = Column(DateTime(timezone=True), nullable=True)
+    last_check_ok = Column(Boolean, nullable=True)
+    last_error = Column(Text, nullable=True)
+    last_status = Column(JSONB, nullable=False, default=dict, server_default="{}")          # the last `status` answer (no secrets by contract)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    updated_by = Column(String(255), nullable=True)

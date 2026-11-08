@@ -26,6 +26,7 @@ const defaultSettings: ModuleSettings = {
     priority_sync: true,
     ad: true,
     screenconnect: true,
+    telephony: false,
     cdata: true,
     documents: true,
     portfolio: {
@@ -80,6 +81,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (path === 'priority_sync') return settings.priority_sync !== false;
         if (path === 'ad') return settings.ad !== false;
         if (path === 'screenconnect') return settings.screenconnect !== false;
+        if (path === 'telephony') return settings.telephony === true;
         if (path === 'cdata') return settings.cdata !== false;
         if (path === 'documents') return settings.documents !== false;
         if (path === 'portfolio') return settings.portfolio.enabled;

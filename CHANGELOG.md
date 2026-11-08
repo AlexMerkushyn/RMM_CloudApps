@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Телефония, этап 1 (только чтение; решение владельца 2026-11-08, `docs/asterisc/INTEGRATION_PLAN.md`).** Новый модуль «טלפוניה» (**выключен по умолчанию**; `core/permissions.OFF_BY_DEFAULT`): страница `/telephony` — «מצב המרכזייה» (регистрация устройств, срок SSL-сертификата, файлы настроек, незнакомые телефоны), «שיוך מספרים» (внутренний номер ↔ пользователь портала, `users.pbx_extension`), «חיפוש לפי טלפון» (сотрудник и компания по номеру в любом формате); настройки — «ניהול» → «מודולים ואינטגרציות» → «טלפוניה»: ключ SSH портала (приватный Fernet, не показывается), закреплённый публичный ключ хоста АТС, «בדיקת חיבור», «מצב הדגמה». Связь с АТС — SSH к узкому helper `pbx-portal-helper` (`services/pbx/`, контракт — `docs/asterisc/HELPER_REQUEST.md`); портал **не** меняет ничего на АТС на этом этапе. Права `telephony.view`, `telephony.settings`. **Миграция:** `r5t7v9x1z3b5`. Тесты: `test_telephony.py` (в т.ч. настоящий SSH к фейковому helper'у), e2e `telephony.e2e.cjs`; справка `help/articles/telephony/`. До установки helper'а агентом АТС работает только «מצב הדגמה».
+
+### Changed
+- **Правило о телефонии (`CLAUDE.md`, `docs/asterisc/README.md`):** портал управляет только провижинингом АТС через helper; маршруты, транки, диалплан и FreePBX не трогает; любое расширение — отдельным решением владельца.
+
 ### Documentation
 - **Телефония:** `docs/asterisc/PBX_REPORT_2026-11-07.md` (новый отчёт агента АТС) и `docs/asterisc/INTEGRATION_PLAN.md` (план интеграции: провижининг через helper + звонки через AMI; **ждёт одобрения владельца**, код не менялся).
 
