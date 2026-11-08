@@ -39,14 +39,15 @@ class ModuleSettings(BaseModel):
     ad: bool = True                # local Active Directory push (2026-10-08)
     screenconnect: bool = True     # the computers from ScreenConnect, read-only (2026-10-17)
     cdata: bool = True             # C-Data — Microsoft licences (2026-10-22); changes only behind its own safety switch
+    telephony: bool = False        # the company PBX provisioning (2026-11-08) — off until the owner connects it
     documents: bool = True         # «ספריית מסמכים» — uploaded documents, attachable to mails (2026-10-27)
     portfolio: PortfolioModules = PortfolioModules()
 
 
 # «ניהול» → «מודולים ואינטגרציות» (docs/MODULES_HUB.md): who may open the page — the switches, or any module's settings
 HUB_KEYS = ["system.modules", "system.priority", "system.smtp", "mail2priority.settings", "whatsapp.settings", "wa_relay.settings", "firewall.settings", "priority_sync.settings", "m365.settings",
-            "acronis.settings", "screenconnect.settings", "cdata.settings", "portfolio.ad", "domains", "tickets.forms", "kms.general", "companies"]
-TOGGLE_KEYS = ("open_ticket", "domain_tracking", "internal_kms", "mail2priority", "whatsapp", "wa_relay", "firewall", "acronis", "m365", "priority_sync", "ad", "screenconnect", "cdata", "documents",
+            "acronis.settings", "screenconnect.settings", "telephony.settings", "cdata.settings", "portfolio.ad", "domains", "tickets.forms", "kms.general", "companies"]
+TOGGLE_KEYS = ("open_ticket", "domain_tracking", "internal_kms", "mail2priority", "whatsapp", "wa_relay", "firewall", "acronis", "m365", "priority_sync", "ad", "screenconnect", "telephony", "cdata", "documents",
                "portfolio", "portfolio.employees", "portfolio.kb", "portfolio.network_map", "portfolio.diagram")
 
 

@@ -78,6 +78,7 @@ import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
 import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendResult } from '../types/employeeMail';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
+import type { TpCert, TpMonitor, TpMonitorSettings, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
@@ -134,6 +135,8 @@ export interface User {
     /** the groups besides the main one — the permissions of all apply (2026-10-22) */
     extra_groups?: { id: string; name: string; is_superuser?: boolean }[];
     phone?: string | null; city?: string | null; address?: string | null; gender?: string | null;
+    /** the internal number on the company PBX (docs/asterisc/), set by an administrator */
+    pbx_extension?: string | null;
     /** '' | 'photo' | 'icon:<key>' (components/Users/avatars.tsx) */
     avatar?: string | null;
     /** a small JPEG data URI */
@@ -154,6 +157,7 @@ export interface ModuleSettings {
     priority_sync?: boolean;   // employees ↔ Priority (2026-10-08)
     ad?: boolean;              // local Active Directory push (2026-10-08)
     screenconnect?: boolean;   // the computers from ScreenConnect, read-only (2026-10-17)
+    telephony?: boolean;       // the company PBX provisioning (2026-11-08), off by default
     cdata?: boolean;           // C-Data — Microsoft licences, the live purchasing account (2026-10-22)
     documents?: boolean;       // «ספריית מסמכים» (2026-10-27)
     portfolio: {
@@ -1536,6 +1540,38 @@ export const api = {
         client.get<{ events: WaEvent[]; pending: number }>('/whatsapp/simulator/thread', { params: { phone, after } }).then(r => r.data),
 
     // firewalls — FortiGate push (docs/FIREWALL.md)
+    // Telephony — the company PBX, provisioning only (routers/telephony.py)
+    tpSettings: () => client.get<TpSettings>('/telephony/settings').then(r => r.data),
+    tpSaveSettings: (body: TpSettingsIn) => client.put<TpSettings>('/telephony/settings', body).then(r => r.data),
+    tpKeypair: () => client.post<TpSettings>('/telephony/settings/keypair').then(r => r.data),
+    tpCheck: () => client.post<{ ok: boolean; error?: string; code?: string; status?: TpStatus }>('/telephony/settings/check').then(r => r.data),
+    tpStatus: () => client.get<TpStatus>('/telephony/status').then(r => r.data),
+    tpExtensions: () => client.get<TpExtension[]>('/telephony/extensions').then(r => r.data),
+    tpUsers: () => client.get<TpUser[]>('/telephony/users').then(r => r.data),
+    tpSetExtension: (userId: string, extension: string | null) => client.put(`/telephony/users/${userId}/extension`, { extension }).then(r => r.data),
+    tpPhones: () => client.get<TpPhonesData>('/telephony/phones').then(r => r.data),
+    tpUnknown: () => client.get<TpUnknownData>('/telephony/unknown').then(r => r.data),
+    tpAddPhone: (body: TpPhoneIn) => client.post<{ phone: TpPhone } & TpPutResult>('/telephony/phones', body).then(r => r.data),
+    tpAssignPhone: (body: TpPhoneIn) => client.post<{ phone: TpPhone } & TpPutResult>('/telephony/phones/assign', body).then(r => r.data),
+    tpEditPhone: (mac: string, body: { ext: string; model?: string; note?: string }) => client.put<{ phone: TpPhone } & TpPutResult>(`/telephony/phones/${mac}`, body).then(r => r.data),
+    tpDeletePhone: (mac: string) => client.delete<TpPutResult>(`/telephony/phones/${mac}`).then(r => r.data),
+    tpImportPhones: () => client.post<{ added: number }>('/telephony/phones/import').then(r => r.data),
+    tpSyncPhones: (direction: 'to_pbx' | 'from_pbx', opts: { confirm?: boolean; confirm_removals?: boolean } = {}) =>
+        client.post<TpPutResult>('/telephony/phones/sync', { direction, ...opts }).then(r => r.data),
+    tpTemplate: () => client.get<TpTemplate>('/telephony/template').then(r => r.data),
+    tpTemplatePreview: (xml: string) => client.post<TpTemplatePreview>('/telephony/template/preview', { xml }).then(r => r.data),
+    tpTemplateSave: (xml: string) => client.put<{ settings: number; dropped: string[]; version: TpTemplateVersion }>('/telephony/template', { xml }).then(r => r.data),
+    tpTemplateVersion: (id: number) => client.get<TpTemplateVersion & { xml: string }>(`/telephony/template/versions/${id}`).then(r => r.data),
+    tpTemplateRestore: (id: number) => client.post<{ settings: number; dropped: string[]; version: TpTemplateVersion }>(`/telephony/template/versions/${id}/restore`).then(r => r.data),
+    tpMonitor: () => client.get<TpMonitor>('/telephony/monitor').then(r => r.data),
+    tpMonitorSave: (body: TpMonitorSettings) => client.put<TpMonitor>('/telephony/monitor', body).then(r => r.data),
+    tpCert: () => client.get<TpCert>('/telephony/cert').then(r => r.data),
+    tpCertRenew: () => client.post<{ queued: boolean }>('/telephony/cert/renew').then(r => r.data),
+    tpCertSettings: (body: { auto: boolean; email: string }) => client.put<TpCert>('/telephony/cert/settings', body).then(r => r.data),
+    tpProvision: () => client.get<TpProvision>('/telephony/provision').then(r => r.data),
+    // a PNG of a Linphone link (= a SIP password): one response, no-store; the page shows it and lets it go
+    tpQr: (ext: string) => client.post<Blob>('/telephony/provision/qr', { ext }, { responseType: 'blob' }).then(r => r.data),
+    tpSearch: (q: string) => client.get<TpSearchRow[]>('/telephony/search', { params: { q } }).then(r => r.data),
     // ScreenConnect — the computers of the customers, read-only (routers/screenconnect.py)
     scSettings: () => client.get<ScSettings>('/screenconnect/settings').then(r => r.data),
     scSaveSettings: (body: ScSettingsIn) => client.put<ScSettings>('/screenconnect/settings', body).then(r => r.data),

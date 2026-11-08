@@ -1,0 +1,137 @@
+"""Telephony (PBX) — the daily look at the web certificate and its renewal (services/pbx/cert.py, docs/asterisc/INTEGRATION_PLAN.md §4.1).
+- pbx_cert_daily (beat, 04:40 UTC): refreshes the PBX status (for the bell) and renews the certificate when 30 days are left — only when
+  the automatic renewal was switched on (it can be switched on only after a person's renewal succeeded).
+- pbx_cert_renew: «חידוש עכשיו» from the page (the person's name is the argument)."""
+import logging
+from datetime import datetime, timedelta, timezone
+
+from app.celery_app import celery_app
+from app.tasks.async_runner import run_async
+
+log = logging.getLogger(__name__)
+
+
+async def _token() -> str:
+    from app.core.security import decrypt_password
+    from app.services import remote_access
+    cfg = await remote_access.load(force=True)
+    enc = cfg.get("cf_token_enc")
+    return decrypt_password(enc.encode()) if enc else ""
+
+
+async def _email(db, row) -> str:
+    from sqlalchemy import select
+    from app.models.tls import TlsCertificate
+    if row.cert_email:
+        return row.cert_email
+    found = (await db.execute(select(TlsCertificate.acme_email).where(TlsCertificate.acme_email.isnot(None)).order_by(TlsCertificate.id.desc()).limit(1))).scalar()
+    return found or ""
+
+
+async def run_renewal(by: str, manual: bool) -> dict:
+    from app.db.session import AsyncSessionLocal
+    from app.services.pbx import cert, store
+    from app.utils.audit_logger import log_audit_event
+    async with AsyncSessionLocal() as db:
+        row = await store.get_or_create(db)
+        if not store.configured(row):
+            return {"ok": False, "error": "החיבור לשרת הטלפוניה לא הוגדר"}
+        try:
+            token = "" if row.simulate else await _token()
+        except Exception:
+            token = ""
+        email = await _email(db, row)
+        if not row.simulate and not token:
+            res = {"at": datetime.now(timezone.utc).isoformat(), "ok": False, "step": "token", "by": by, "manual": manual, "not_after": None, "before": None,
+                   "error": "לא הוגדר טוקן Cloudflare בפורטל (ניהול ← גישה מרחוק)"}
+        elif not row.simulate and not email:
+            res = {"at": datetime.now(timezone.utc).isoformat(), "ok": False, "step": "email", "by": by, "manual": manual, "not_after": None, "before": None,
+                   "error": "לא הוגדרה כתובת מייל לחשבון Let's Encrypt"}
+        else:
+            res = await cert.renew(db, row, store.build_client(row), token=token, email=email or "demo@example.invalid", by=by, manual=manual,
+                                   issue=cert.demo_issue if row.simulate else cert.issue_by_csr, verify=None if row.simulate else cert.verify_served)
+        row.cert_last = res
+        await db.commit()
+    await log_audit_event(user_name=by, action="PBX_CERT_RENEW", module="telephony", status=200 if res.get("ok") else 500,
+                          details={"ok": res.get("ok"), "step": res.get("step"), "manual": manual, "not_after": res.get("not_after")})
+    return res
+
+
+async def _daily() -> dict:
+    from app.core.permissions import module_enabled
+    from app.db.session import AsyncSessionLocal
+    from app.dependencies import get_module_settings
+    from app.services.pbx import cert, store
+    from app.services.pbx.contract import PbxError
+    async with AsyncSessionLocal() as db:
+        if not module_enabled(await get_module_settings(db), "telephony"):
+            return {"skipped": "module off"}
+        row = await store.get_or_create(db)
+        if not (store.configured(row) and row.enabled) or row.simulate:
+            return {"skipped": "not connected"}
+        try:
+            status = await store.build_client(row).status()
+        except PbxError as e:
+            row.last_check_ok, row.last_error, row.last_check_at = False, e.message, datetime.now(timezone.utc)
+            await db.commit()
+            return {"ok": False, "error": e.code}
+        row.last_check_ok, row.last_error, row.last_status, row.last_check_at = True, None, status, datetime.now(timezone.utc)
+        await db.commit()
+        left = cert.days_left(((status.get("cert") or {}) or {}).get("not_after"))
+        last = row.cert_last or {}
+        recent_fail = False
+        if last.get("ok") is False and last.get("at"):
+            try:
+                recent_fail = datetime.fromisoformat(last["at"]) > datetime.now(timezone.utc) - timedelta(hours=cert.RETRY_AFTER_FAILURE_H)
+            except ValueError:
+                pass
+        due = row.cert_auto and row.cert_manual_ok_at is not None and left is not None and left < cert.RENEW_BEFORE_DAYS and not recent_fail
+    if not due:
+        return {"checked": True, "days_left": left, "renewed": False}
+    res = await run_renewal("system", manual=False)
+    return {"checked": True, "days_left": left, "renewed": bool(res.get("ok")), "error": res.get("error")}
+
+
+@celery_app.task(name="pbx_cert_daily")
+def pbx_cert_daily():
+    res = run_async(_daily())
+    log.info("PBX certificate daily: %s", res)
+    return res
+
+
+@celery_app.task(name="pbx_cert_renew")
+def pbx_cert_renew(by: str):
+    res = run_async(run_renewal(by, manual=True))
+    log.info("PBX certificate renewal by %s: ok=%s step=%s", by, res.get("ok"), res.get("step"))
+    return {"ok": res.get("ok"), "step": res.get("step")}
+
+
+async def _monitor() -> dict:
+    """Every 5 minutes: one status call; who is registered goes to `pbx_ext_state` (the bell reads it). Only for a real connection that is switched on."""
+    from app.core.permissions import module_enabled
+    from app.db.session import AsyncSessionLocal
+    from app.dependencies import get_module_settings
+    from app.services.pbx import monitor, store
+    from app.services.pbx.contract import PbxError
+    async with AsyncSessionLocal() as db:
+        if not module_enabled(await get_module_settings(db), "telephony"):
+            return {"skipped": "module off"}
+        row = await store.get_or_create(db)
+        if not (store.configured(row) and row.enabled) or row.simulate or not monitor.normalize(row.monitor)["enabled"]:
+            return {"skipped": "not connected or monitor off"}
+        now = datetime.now(timezone.utc)
+        try:
+            status = await store.build_client(row).status()
+        except PbxError as e:
+            row.check_fails, row.last_check_ok, row.last_error, row.last_check_at = (row.check_fails or 0) + 1, False, e.message, now
+            await db.commit()
+            return {"ok": False, "error": e.code, "fails": row.check_fails}
+        row.check_fails, row.last_check_ok, row.last_error, row.last_status, row.last_check_at = 0, True, None, status, now
+        await monitor.record(db, status, now)
+        await db.commit()
+        return {"ok": True}
+
+
+@celery_app.task(name="pbx_monitor_tick")
+def pbx_monitor_tick():
+    return run_async(_monitor())

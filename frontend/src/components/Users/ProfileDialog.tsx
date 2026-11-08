@@ -10,10 +10,14 @@ import { useAuth } from '../../contexts/AuthContext';
 import { apiErrorText } from '../../utils/passwords';
 import { AvatarPicker } from './avatars';
 import { GENDERS } from './avatarList';
+import { useSettings } from '../../contexts/SettingsContext';
+import { checkPermission } from '../PermissionGuard';
+import { TpQrButton } from '../Telephony/TpQr';
 
 export const ProfileDialog: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
     const { user, refreshUser } = useAuth();
     const { enqueueSnackbar } = useSnackbar();
+    const { isModuleEnabled } = useSettings();
     const blank = { full_name: '', email: '', phone: '', city: '', address: '', gender: '', avatar: '' };
     const [form, setForm] = useState(blank);
     const [seen, setSeen] = useState(false);
@@ -57,6 +61,10 @@ export const ProfileDialog: React.FC<{ open: boolean; onClose: () => void }> = (
                         <TextField label="עיר" value={form.city} onChange={set('city')} inputProps={{ maxLength: 120, 'data-testid': 'profile-city' }} />
                         <TextField label="כתובת" value={form.address} onChange={set('address')} inputProps={{ maxLength: 255 }} />
                     </Box>
+                    {user.pbx_extension && isModuleEnabled('telephony') && <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }} data-testid="profile-pbx">
+                        <Typography variant="body2">מספר פנימי במרכזייה: <b dir="ltr">{user.pbx_extension}</b></Typography>
+                        {checkPermission(user, 'telephony.provision_own', 'write') && <TpQrButton ext={user.pbx_extension} testId="profile-qr" />}
+                    </Box>}
                     <Box>
                         <Typography variant="caption" color="text.secondary">שם משתמש: <b dir="ltr">{user.username}</b> · קבוצות הרשאה: </Typography>
                         {groups.map(g => <Chip key={g.id} size="small" label={g.name} sx={{ ml: 0.5 }} />)}

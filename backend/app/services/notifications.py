@@ -121,6 +121,54 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                         "severity": "error" if any(r["severity"] == "error" for r in rows) else "warn",
                         "title": f"{TITLES.get(kind, kind)} ({len(rows)})", "text": " · ".join(r["title"].split(": ", 1)[-1] for r in rows[:3]),
                         "link": "/cdata/changes" if kind == "outside" else "/cdata", "at": None})
+    if module_enabled(ms, "telephony") and user_can(user, "telephony.view", "read"):
+        # desk phones that are not on the PBX (services/pbx/monitor.py, stage 5) and a PBX that does not answer
+        from app.models.pbx import PbxExtState, PbxPhone, PbxSettings as _Ps
+        from app.services.pbx import monitor as pbx_monitor
+        prow = await db.get(_Ps, 1)
+        cfg = pbx_monitor.normalize(prow.monitor if prow else None)
+        if prow and prow.enabled and not prow.simulate and cfg["enabled"]:
+            if (prow.check_fails or 0) >= pbx_monitor.FAILS_TO_ALERT:
+                out.append({"key": f"tpdown:{prow.check_fails // pbx_monitor.FAILS_TO_ALERT}", "kind": "telephony", "severity": "error", "title": "אין חיבור לשרת הטלפוניה",
+                            "text": f"{prow.last_error or ''} · {prow.check_fails} בדיקות רצופות נכשלו", "link": "/telephony", "at": prow.last_check_at.isoformat() if prow.last_check_at else None})
+            else:
+                now_ = datetime.now(timezone.utc)
+                states = {s_.ext: s_ for s_ in (await db.execute(select(PbxExtState))).scalars().all()}
+                desk = {p_.ext for p_ in (await db.execute(select(PbxPhone))).scalars().all()}
+                for a in pbx_monitor.alerts(states, desk, cfg, now_):
+                    h, m = divmod(a["offline_min"], 60)
+                    out.append({"key": f"tpoff:{a['ext']}:{a['since'].date().isoformat()}", "kind": "telephony", "severity": "warn",
+                                "title": f"טלפון {a['ext']} לא מחובר למרכזייה",
+                                "text": f"לא רשום כבר {f'{h} שעות ' if h else ''}{m} דקות בשעות העבודה", "link": "/telephony", "at": a["since"].isoformat()})
+    if module_enabled(ms, "telephony") and user_can(user, "telephony.settings", "read"):
+        # every Linphone QR (a link = a SIP password) that was made in the last 24 h (routers/telephony.py, owner 2026-11-08) — who, for which number
+        from app.models.audit_log import AuditLog
+        since = datetime.now(timezone.utc) - timedelta(hours=24)
+        rows = (await db.execute(select(AuditLog.user_name, AuditLog.details, AuditLog.timestamp).where(
+            AuditLog.action == "PBX_LINPHONE_QR", AuditLog.status == 200, AuditLog.timestamp >= since).order_by(AuditLog.timestamp.desc()))).all()
+        from app.models.pbx import PbxSettings
+        from app.services.pbx import cert as pbx_cert
+        prow = await db.get(PbxSettings, 1)
+        if prow and prow.enabled and not prow.simulate:
+            left = pbx_cert.days_left(((prow.last_status or {}).get("cert") or {}).get("not_after"))
+            last = prow.cert_last or {}
+            if left is not None and left < pbx_cert.WARN_DAYS:
+                out.append({"key": f"tpcert:{left}", "kind": "telephony", "severity": "error" if left < 7 else "warn",
+                            "title": f"תעודת ה-SSL של המרכזייה תפוג בעוד {max(left, 0)} ימים",
+                            "text": "ללא תעודה תקפה קישורי Linphone לא ייפתחו" + ("" if prow.cert_auto else " · החידוש האוטומטי כבוי"), "link": "/telephony", "at": None})
+            if last.get("ok") is False and last.get("at"):
+                try:
+                    recent = datetime.fromisoformat(last["at"]) > datetime.now(timezone.utc) - timedelta(days=3)
+                except ValueError:
+                    recent = False
+                if recent:
+                    out.append({"key": f"tpcertfail:{last['at']}", "kind": "telephony", "severity": "error", "title": "חידוש תעודת המרכזייה נכשל",
+                                "text": str(last.get("error") or "")[:200], "link": "/telephony", "at": last["at"]})
+        if rows:
+            who, det, at = rows[0]
+            out.append({"key": f"tpqr:{len(rows)}:{at.isoformat()}", "kind": "telephony", "severity": "warn",
+                        "title": f"הונפקו {len(rows)} קודי QR ל-Linphone ב-24 השעות האחרונות",
+                        "text": f"האחרון: מספר {(det or {}).get('ext', '?')} · {who}", "link": "/telephony", "at": at.isoformat()})
     if module_enabled(ms, "domain_tracking") and user_can(user, "domains", "read"):
         from app.services import home_domains
         item = await home_domains.notice(db)

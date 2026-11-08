@@ -19,7 +19,7 @@ from app.core.permissions import module_enabled
 log = logging.getLogger(__name__)
 
 # key → the switch in system_settings.module_settings (portfolio is a dict with its own «enabled»)
-MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "screenconnect", "cdata", "domain_tracking",
+MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "screenconnect", "telephony", "cdata", "domain_tracking",
                "documents", "open_ticket", "internal_kms", "portfolio")
 SHARED = ("priority", "smtp")          # shared connections: no switch, used by several modules (2026-10-09)
 PORTFOLIO_SUBMODULES = ("employees", "kb", "network_map", "diagram")
@@ -204,6 +204,32 @@ async def _firewall(db: AsyncSession) -> dict:
     if len(online) < len(devs):
         return _out("warn", f"{len(devs) - len(online)} פיירוולים לא דיווחו יותר מיממה", metrics)
     return _out("ok", "הפיירוולים מדווחים", metrics)
+
+
+async def _telephony(db: AsyncSession) -> dict:
+    from app.models.pbx import PbxSettings
+    row = await db.get(PbxSettings, 1)
+    if not row or not (row.simulate or (row.host and row.host_key and row.private_key_enc)):
+        return _out("setup", "עוד לא הוגדר חיבור לשרת הטלפוניה", configured=False,
+                    next_step="ליצור מפתח פורטל, להעביר אותו למנהל המרכזייה ולהזין כתובת ומפתח שרת", updated=row.updated_at if row else None)
+    st = row.last_status or {}
+    metrics = [{"label": "קבצי הגדרות", "value": st.get("files", 0)}, {"label": "טלפונים לא מוכרים", "value": len(st.get("unknown_macs") or [])}]
+    upd = {"updated": row.updated_at, "updated_by": row.updated_by, "last_activity": row.last_check_at}
+    if row.simulate:
+        return _out("warn", "מצב הדגמה — נתונים מדומים, אין חיבור למרכזייה", metrics, **upd)
+    if row.last_check_ok is False:
+        return _out("error", f"הבדיקה האחרונה נכשלה: {str(row.last_error or '')[:160]}", metrics, **upd)
+    if not row.enabled:
+        return _out("idle", "החיבור מוגדר — המודול כבוי", metrics, **upd)
+    from app.services.pbx import cert as pbx_cert, monitor as pbx_monitor
+    if row.enabled and (row.check_fails or 0) >= pbx_monitor.FAILS_TO_ALERT:
+        return _out("error", f"אין חיבור לשרת הטלפוניה ({row.check_fails} בדיקות נכשלו)", metrics, **upd)
+    left = pbx_cert.days_left((st.get("cert") or {}).get("not_after"))
+    if (row.cert_last or {}).get("ok") is False and left is not None and left < pbx_cert.RENEW_BEFORE_DAYS:
+        return _out("error", f"חידוש התעודה נכשל: {str((row.cert_last or {}).get('error') or '')[:140]}", metrics, **upd)
+    if left is not None and left < pbx_cert.WARN_DAYS:
+        return _out("warn", f"תעודת ה-SSL של המרכזייה תפוג בעוד {max(left, 0)} ימים", metrics, **upd)
+    return _out("ok", "המרכזייה מחוברת (ניהול הקצאת טלפונים בלבד)", metrics, **upd)
 
 
 async def _screenconnect(db: AsyncSession) -> dict:
@@ -410,7 +436,7 @@ async def _portfolio(db: AsyncSession) -> dict:
 COMPUTE: dict[str, Callable] = {
     "priority": _priority, "smtp": _smtp,
     "mail2priority": _mail2priority, "whatsapp": _whatsapp, "wa_relay": _wa_relay, "firewall": _firewall, "priority_sync": _priority_sync, "m365": _m365, "acronis": _acronis,
-    "ad": _ad, "screenconnect": _screenconnect, "cdata": _cdata, "documents": _documents, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
+    "ad": _ad, "screenconnect": _screenconnect, "telephony": _telephony, "cdata": _cdata, "documents": _documents, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
 }
 
 

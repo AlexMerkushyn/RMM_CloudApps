@@ -141,6 +141,28 @@ CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "key": "telephony", "label": "טלפוניה — מרכזיית החברה (Asterisk / FreePBX)",
+        "permissions": [
+            {"key": "telephony.view", "label": "צפייה במצב הטלפוניה וחיפוש לפי טלפון", "module": "telephony", "levels": ["none", "read"],
+             "description": "מצב המרכזייה (רישום מכשירים, תעודה, קבצי הגדרות) וחיפוש עובד/חברה לפי מספר טלפון — קריאה בלבד"},
+            {"key": "telephony.settings", "label": "חיבור למרכזייה ושיוך מספרים פנימיים", "module": "telephony",
+             "description": "צפייה: הגדרות החיבור; עריכה: כתובת השרת, מפתח הפורטל (המפתח הפרטי לעולם לא מוצג) ושיוך מספר פנימי למשתמשי הפורטל. "
+                            "הפורטל מנהל במרכזייה רק את ההקצאה של הטלפונים — לא ניתובים, קווים או תוכנית חיוג"},
+            {"key": "telephony.phones", "label": "רשימת הטלפונים (MAC ← מספר פנימי)", "module": "telephony",
+             "description": "צפייה: רשימת הטלפונים והשוואה למרכזייה; עריכה: הוספה, שינוי ומחיקה של טלפון, ייבוא וסנכרון הרשימה למרכזייה "
+                            "(כל שמירה מייצרת מחדש את קבצי ההגדרות של הטלפונים)"},
+            {"key": "telephony.assign", "label": "הקצאת מספר לטלפון חדש", "module": "telephony", "levels": ["none", "write"],
+             "description": "הקצאת מספר פנימי לטלפון שהגיע לראשונה לשרת ההגדרות (רשימת «טלפונים חדשים») — בלי הרשאה לערוך את שאר הרשימה"},
+            {"key": "telephony.provision_own", "label": "QR ל-Linphone — למספר שלי", "module": "telephony", "levels": ["none", "write"],
+             "description": "יצירת קוד QR להגדרת Linphone בנייד למספר הפנימי ששויך למשתמש. הקישור שווה לסיסמת ה-SIP של המספר: לא נשמר ולא נרשם, תקף 24 שעות עד הסריקה"},
+            {"key": "telephony.provision_any", "label": "QR ל-Linphone — לכל מספר פנימי", "module": "telephony", "levels": ["none", "write"],
+             "description": "יצירת קוד QR ל-Linphone לכל מספר פנימי במרכזייה (לא רק לשלי). כל הנפקה נרשמת ביומן ומופיעה בפעמון של מנהלי הטלפוניה"},
+            {"key": "telephony.template", "label": "תבנית ההגדרות של טלפוני M7", "module": "telephony",
+             "description": "צפייה: התבנית והיסטוריית הגרסאות; עריכה: טעינת XML מטלפון לדוגמה, השוואה לפני שמירה, שמירה ושחזור גרסה — "
+                            "ההגדרות המשותפות של כל הטלפונים (מפתחות אישיים וסודיים נזרקים במרכזייה)"},
+        ],
+    },
+    {
         "key": "cdata", "label": "C-Data — רישיונות Microsoft (חשבון חי!)",
         "permissions": [
             {"key": "cdata.view", "label": "צפייה ברישיונות", "module": "cdata", "levels": ["none", "read"],
@@ -290,6 +312,10 @@ def exceeding_keys(candidate: Dict[str, Any], ceiling: Dict[str, Any]) -> List[s
     ]
 
 
+# modules that are OFF until an administrator switches them on (a missing switch means off): they reach a system that is not ours
+OFF_BY_DEFAULT = ("telephony",)
+
+
 def module_enabled(module_settings: Optional[Dict[str, Any]], module: Optional[str]) -> bool:
     """Whether a module switch from system_settings.module_settings is on (missing means on)."""
     if not module:
@@ -301,6 +327,8 @@ def module_enabled(module_settings: Optional[Dict[str, Any]], module: Optional[s
         if portfolio.get("enabled", True) is False:
             return False
         return (portfolio.get("submodules") or {}).get(module, True) is not False
+    if module in OFF_BY_DEFAULT:
+        return ms.get(module, False) is True
     return ms.get(module, True) is not False
 
 
@@ -387,6 +415,13 @@ _LEGACY_SOURCES = {
     "cdata.settings": None,
     "screenconnect.view": None,
     "screenconnect.settings": None,
+    "telephony.view": None,
+    "telephony.settings": None,
+    "telephony.phones": None,
+    "telephony.assign": None,
+    "telephony.template": None,
+    "telephony.provision_own": None,
+    "telephony.provision_any": None,
     "portfolio.domains": None,
     "wa_relay.settings": None,
     "acronis.view": None,

@@ -1,0 +1,137 @@
+/** Telephony — the company PBX provisioning (routers/telephony.py, docs/asterisc/). */
+export interface TpSettings {
+    enabled: boolean;
+    simulate: boolean;
+    host: string | null;
+    ssh_port: number;
+    ssh_user: string;
+    host_key: string;
+    host_key_fingerprint: string;
+    has_key: boolean;
+    public_key: string;
+    public_key_fingerprint: string;
+    key_created_at: string | null;
+    last_check_at: string | null;
+    last_check_ok: boolean | null;
+    last_error: string | null;
+    updated_at: string | null;
+    updated_by: string | null;
+}
+export interface TpSettingsIn {
+    enabled: boolean;
+    simulate: boolean;
+    host: string;
+    ssh_port: number;
+    ssh_user: string;
+    host_key: string;
+}
+export interface TpRegistration { ext: string; contacts: { ip: string; user_agent?: string; expires_in?: number }[] }
+export interface TpStatus {
+    demo: boolean;
+    helper_version: number;
+    cert?: { cn: string; not_after: string; issuer?: string } | null;   // null when the PBX cannot read its certificate
+    files?: number;
+    unknown_macs?: { mac: string; last_seen: string | null; requests: number }[];
+    registrations?: TpRegistration[];
+    phones?: { mac: string; ext: string; last_fetch: string | null }[];
+    last_pbx_backup?: string | null;
+}
+export interface TpExtension { ext: string; name: string; user: { id: string; username: string; full_name: string | null } | null }
+export interface TpUser { id: string; username: string; full_name: string | null; pbx_extension: string | null }
+export interface TpSearchRow {
+    employee_id: string;
+    full_name: string;
+    position: string | null;
+    company_id: string;
+    company_name: string | null;
+    work_phone: string | null;
+    mobile_phone: string | null;
+    matched: string[];
+    active: boolean;
+    hidden: boolean;
+}
+
+/* stage 2: the phone list and the M7 template */
+export interface TpPhone {
+    mac: string;
+    mac_text: string;
+    ext: string;
+    model: string | null;
+    note: string | null;
+    ale: boolean;
+    updated_at: string | null;
+    updated_by: string | null;
+    last_fetch?: string | null;
+    registered?: number;
+    last_registered_at?: string | null;
+    unregistered_since?: string | null;
+}
+export interface TpUnknown { mac: string; mac_text: string; ale: boolean; last_seen: string | null; requests: number | null }
+export interface TpDrift { only_portal: string[]; only_pbx: string[]; different: { mac: string; portal: string; pbx: string }[] }
+export interface TpPhonesData {
+    phones: TpPhone[];
+    pbx_error: string | null;
+    drift: TpDrift | null;
+    unknown: TpUnknown[];
+    extensions: { ext: string; name: string }[];
+}
+export interface TpUnknownData { pbx_error: string | null; unknown: TpUnknown[]; extensions: { ext: string; name: string }[] }
+export interface TpPhoneIn { mac: string; ext: string; model?: string; note?: string; confirm_non_ale?: boolean }
+export interface TpPutResult { files: number | null; skipped: { mac: string; reason: string }[]; removed: string[] }
+export interface TpTemplateVersion { id: number; settings: number; dropped: string[]; source: string; created_by: string | null; created_at: string | null }
+export interface TpTemplate { xml: string; settings: number; versions: TpTemplateVersion[] }
+export interface TpTemplatePreview {
+    settings: number;
+    dropped: string[];
+    added: string[];
+    removed: string[];
+    changed: { id: string; old: string; new: string }[];
+    unchanged: number;
+}
+
+/* stage 3: Linphone QR */
+export interface TpDevice { ip: string | null; user_agent: string | null; expires_in: number | null }
+export interface TpProvision {
+    can_own: boolean;
+    can_any: boolean;
+    own: { extension: string; name: string | null; known: boolean; devices: TpDevice[] } | null;
+    extensions: { ext: string; name: string; devices: number }[];
+    pbx_error: string | null;
+    per_hour: number;
+    expires_s: number;
+    max_devices: number;
+}
+
+/* stage 4: the PBX certificate */
+export interface TpCertRun { at?: string; ok?: boolean; step?: string | null; error?: string | null; by?: string; manual?: boolean; not_after?: string | null }
+export interface TpCert {
+    cn: string | null;
+    not_after: string | null;
+    issuer?: string | null;
+    days_left: number | null;
+    error: string | null;
+    auto: boolean;
+    auto_unlocked: boolean;
+    email: string;
+    last: TpCertRun;
+    running: boolean;
+    token_ready: boolean;
+    renew_before_days: number;
+    demo: boolean;
+}
+
+/* stage 5: the monitor of desk phones */
+export interface TpMonitorSettings { enabled: boolean; minutes: number; start: string; end: string; days: number[]; ignore: string[] }
+export interface TpMonitorItem {
+    ext: string;
+    name: string | null;
+    desk_phones: number;
+    watched: boolean;
+    registered: boolean;
+    devices: number;
+    seen: boolean;
+    last_registered_at: string | null;
+    unregistered_since: string | null;
+    alert: number | null;
+}
+export interface TpMonitor { settings: TpMonitorSettings; items: TpMonitorItem[]; in_working_hours: boolean; check_fails: number; last_check_at: string | null; last_check_ok: boolean | null; demo: boolean }
