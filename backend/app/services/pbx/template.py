@@ -8,47 +8,69 @@ from typing import Optional
 from defusedxml import ElementTree as SafeET
 
 MAX_BYTES = 256 * 1024
-# personal and secret keys (PBX_REPORT_2026-11-07 §2.5): they come from the extension's own data, never from the shared template
+# keys that are personal / secret or written by ale-prov-gen itself: never part of the shared template (the rule of pbx-portal-helper, `DROP_IDS` /
+# `DROP_RE` in docs/asterisc/pbx-portal-helper.py — the PBX decides, this mirrors it for the preview)
 PERSONAL = {"Account1RegName", "Account1DisplayName", "Account1UserName", "Account1Label", "Account1Server1Address", "Account1Server1Port",
-            "Account1Password", "SipAdminPwd"}
-SECRET_RE = re.compile(r"(password|pwd)", re.I)
+            "Account1Password", "SipAdminPwd", "Account1Enable", "Account1Server1Transport"}
+SECRET_RE = re.compile(r"(?i)password|pwd|^DeviceProvision|^Account1Auth")
+ID_RE = re.compile(r"[A-Za-z0-9_.]{1,80}")
+_DECL_RE = re.compile(r"^\s*<\?xml[^>]*\?>")
 
 
 def is_personal(setting_id: str) -> bool:
     return setting_id in PERSONAL or bool(SECRET_RE.search(setting_id))
 
 
-def parse(xml: str) -> dict[str, dict]:
-    """id → {"value", "override"} of every <setting id=…>; ValueError when it is not XML, too big or has no settings."""
+def parse_all(xml: str) -> list[tuple[str, str]]:
+    """Every <setting id=… value=…> in file order as (id, value). Accepts both shapes the PBX knows: an export of a phone (<settings>…</settings>)
+    and its own answer (`template.get`: bare <setting/> lines and comments, no root element). ValueError: empty, too_large, not_xml (also any
+    DOCTYPE / ENTITY), bad_setting (a setting without a valid id and a value), no_settings."""
     if not isinstance(xml, str) or not xml.strip():
         raise ValueError("empty")
     if len(xml.encode("utf-8")) > MAX_BYTES:
         raise ValueError("too_large")
+    if re.search(r"<!(DOCTYPE|ENTITY)", xml, re.I):
+        raise ValueError("not_xml")
+    body = _DECL_RE.sub("", xml)
     try:
-        root = SafeET.fromstring(xml.encode("utf-8"))
+        root = SafeET.fromstring(("<portal-wrap>" + body + "</portal-wrap>").encode("utf-8"))
     except Exception:
         raise ValueError("not_xml")
-    out: dict[str, dict] = {}
-    for el in root.iter():
-        if el.tag == "setting" and el.get("id"):
-            out[el.get("id")] = {"value": el.get("value", ""), "override": el.get("override")}
+    out: list[tuple[str, str]] = []
+    for el in root.iter("setting"):
+        sid, val = el.get("id"), el.get("value")
+        if sid is None or val is None or not ID_RE.fullmatch(sid):
+            raise ValueError("bad_setting")
+        out.append((sid, val))
     if not out:
         raise ValueError("no_settings")
     return out
 
 
+def parse(xml: str) -> dict[str, dict]:
+    """id → {"value"} of the settings (a repeated id keeps its first value); same errors as parse_all."""
+    out: dict[str, dict] = {}
+    for sid, val in parse_all(xml):
+        out.setdefault(sid, {"value": val})
+    return out
+
+
 def preview(current_xml: Optional[str], new_xml: str) -> dict:
-    """What `template.put` of `new_xml` would do (the PBX's own answer is authoritative): the settings it keeps, the personal / secret
-    keys it throws away (names only — never values), and the difference from the template now."""
-    new = parse(new_xml)
-    kept = {k: v for k, v in new.items() if not is_personal(k)}
-    dropped = sorted(k for k in new if is_personal(k))
+    """What `template.put` of `new_xml` would do (the PBX's own answer is authoritative): the settings it keeps, the keys it throws away
+    (personal / secret / written by the generator, and repeated ids — names only, never values), and the difference from the template now."""
+    kept: dict[str, str] = {}
+    dropped: list[str] = []
+    for sid, val in parse_all(new_xml):
+        if is_personal(sid) or sid in kept:
+            dropped.append(sid)
+        else:
+            kept[sid] = val
     try:
-        cur = {k: v for k, v in parse(current_xml).items() if not is_personal(k)} if current_xml and current_xml.strip() else {}
+        cur = {k: v["value"] for k, v in parse(current_xml).items() if not is_personal(k)} if current_xml and current_xml.strip() else {}
     except ValueError:
         cur = {}
-    changed = [{"id": k, "old": cur[k]["value"], "new": kept[k]["value"]} for k in sorted(kept) if k in cur and cur[k]["value"] != kept[k]["value"]]
-    return {"settings": len(kept), "dropped": dropped, "added": sorted(set(kept) - set(cur)), "removed": sorted(set(cur) - set(kept)),
+    changed = [{"id": k, "old": cur[k], "new": kept[k]} for k in sorted(kept) if k in cur and cur[k] != kept[k]]
+    return {"settings": len(kept), "dropped": sorted(set(dropped)), "added": sorted(set(kept) - set(cur)), "removed": sorted(set(cur) - set(kept)),
             "changed": changed, "unchanged": len(set(kept) & set(cur)) - len(changed)}
 
 

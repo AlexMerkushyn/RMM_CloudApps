@@ -29,7 +29,7 @@ export interface TpRegistration { ext: string; contacts: { ip: string; user_agen
 export interface TpStatus {
     demo: boolean;
     helper_version: number;
-    cert?: { cn: string; not_after: string; issuer?: string };
+    cert?: { cn: string; not_after: string; issuer?: string } | null;   // null when the PBX cannot read its certificate
     files?: number;
     unknown_macs?: { mac: string; last_seen: string | null; requests: number }[];
     registrations?: TpRegistration[];

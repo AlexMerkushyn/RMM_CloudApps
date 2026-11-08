@@ -6,6 +6,7 @@ the settings row and the module switch are put back as they were.
 """
 import asyncio
 import json
+import re
 import tempfile
 from pathlib import Path
 
@@ -311,9 +312,13 @@ def test_template_rules_and_preview():
     cur = '<config><setting id="SettingDateFormat" value="1" override="true"/><setting id="Old" value="o"/></config>'
     p = tpl.preview(cur, xml)
     assert p["settings"] == 1 and p["dropped"] == ["Account1Password", "Account1UserName", "SipAdminPwd", "WebUserPassword"]
+    # what the generator writes itself, and a repeated id, go too (the rule of pbx-portal-helper)
+    q = tpl.preview(None, '<setting id="DeviceProvisionUrl" value="u"/><setting id="Account1Enable" value="1"/><setting id="Account1AuthName" value="a"/>'
+                          '<setting id="A" value="1"/><setting id="A" value="2"/><!-- c -->')
+    assert q["settings"] == 1 and q["dropped"] == ["A", "Account1AuthName", "Account1Enable", "DeviceProvisionUrl"]
     assert p["changed"] == [{"id": "SettingDateFormat", "old": "1", "new": "2"}] and p["removed"] == ["Old"] and p["added"] == []
     assert "SECRET-PW" not in json.dumps(p)                                        # the values of dropped keys are never shown
-    for bad, why in (("", "empty"), ("<config", "not_xml"), ("<config/>", "no_settings"), ("x" * (tpl.MAX_BYTES + 1), "too_large"),
+    for bad, why in (('<setting id="bad id!" value="1"/>', "bad_setting"), ('<setting id="X"/>', "bad_setting"), ("", "empty"), ("<config", "not_xml"), ("<config/>", "no_settings"), ("x" * (tpl.MAX_BYTES + 1), "too_large"),
                      ('<!DOCTYPE x [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;">]><config>&b;</config>', "not_xml")):
         with pytest.raises(ValueError) as e:
             tpl.parse(bad)
@@ -335,7 +340,7 @@ def test_fake_helper_obeys_the_contract():
             await c.call("phones.put", {"phones": [{"mac": "3c28a6200000", "ext": "201"}]})                # drops 5 > 3
         assert e.value.code == "too_many_removed"
         r = await c.call("phones.put", {"phones": [{"mac": "3c28a6200000", "ext": "201"}, {"mac": "3c28a6200001", "ext": "999"}], "confirm_removals": True})
-        assert r["files"] == 1 and r["skipped"] == [{"mac": "3c28a6200001", "reason": "unknown_ext"}] and len(r["removed"]) == 5
+        assert r["files"] == 1 and r["skipped"] == [{"mac": "3c28a6200001", "reason": "unknown extension"}] and len(r["removed"]) == 5
         with pytest.raises(PbxError) as e:
             await c.call("phones.put", {"phones": [{"mac": "zz", "ext": "201"}]})
         assert e.value.code == "bad_mac"
@@ -488,3 +493,79 @@ def test_template_save_versions_and_restore(pbx):
         async with AsyncSessionLocal() as db:
             return " ".join(str(r) for r in (await db.execute(text("SELECT details::text FROM audit_logs WHERE action LIKE 'PBX_TEMPLATE%'"))).scalars().all())
     assert "SECRET-PW" not in client.portal.call(audit_text)
+
+
+# ---------- the real answers of the PBX helper (docs/asterisc/helper-fixtures, copied to tests/fixtures/pbx_helper) ----------
+
+FIX = Path(__file__).parent / "fixtures" / "pbx_helper"
+
+
+def _fx(name: str) -> dict:
+    return json.loads((FIX / f"{name}.json").read_text(encoding="utf-8"))
+
+
+class FixtureTransport:
+    """Replays what the real helper answered (the same for any arguments): enough to see that the portal reads real answers."""
+    def __init__(self):
+        self.calls = []
+
+    async def call(self, op, args, timeout):
+        self.calls.append((op, args))
+        return _fx({"phones.put": "phones.put.add4"}.get(op, op))
+
+
+def test_real_answers_are_read_by_the_client():
+    async def flow():
+        c = PbxClient(FixtureTransport())
+        st = await c.status()
+        assert st["helper_version"] == 1 and st["cert"]["cn"] == "pbx.cloudapps.co.il" and len(st["phones"]) == 3 and st["phones"][1]["last_fetch"] is None
+        assert [e["ext"] for e in await c.ext_list()] == [str(n) for n in range(200, 209)]
+        assert len(await c.call("phones.get")) == 3
+        assert (await c.call("phones.put", {"phones": [{"mac": "3c28a620dc74", "ext": "201"}]}))["files"] == 7
+        assert (await c.call("cert.status"))["not_after"] == "2027-02-05"
+        assert (await c.call("template.put", {"xml": "<setting id='A' value='1'/>"}))["settings"] == 57
+    asyncio.run(flow())
+    # every error the helper answered is one the portal knows (an unknown one would be shown as «internal»)
+    from app.services.pbx.contract import ERRORS
+    for f in FIX.glob("err.*.json"):
+        assert json.loads(f.read_text(encoding="utf-8"))["error"] in ERRORS, f.name
+
+
+def test_real_template_is_read_and_a_round_trip_changes_nothing():
+    xml = _fx("template.get")["data"]["xml"]                        # no root element, a comment in front: not what the first parser expected
+    assert tpl.count(xml) == 57
+    p = tpl.preview(xml, xml)
+    assert p["settings"] == 57 and p["dropped"] == [] and p["added"] == [] and p["removed"] == [] and p["changed"] == [] and p["unchanged"] == 57
+    # a phone export wraps the same lines in <settings>: the same 57 settings
+    assert tpl.count("<?xml version=\"1.0\"?><settings>" + xml + "</settings>") == 57
+    assert _fx("template.put")["data"]["dropped"] == ["Account1Server1Address", "Account1Server1Port", "Account1RegName", "Account1DisplayName",
+                                                      "Account1UserName", "SipAdminPwd", "Account1Label"]
+    assert all(tpl.is_personal(i) for i in _fx("template.put")["data"]["dropped"])                  # our preview drops what the PBX drops
+
+
+def test_api_on_real_answers(ctx, monkeypatch):
+    client, h, _u = ctx
+    from app.services.pbx import store as pbx_store
+    client.patch("/api/system/modules/telephony", json={"enabled": True}, headers=h["pbxadmin"])
+    assert client.put("/api/telephony/settings", json={"enabled": True, "simulate": True}, headers=h["pbxadmin"]).status_code == 200
+    monkeypatch.setattr(pbx_store, "build_client", lambda row: PbxClient(FixtureTransport()))
+
+    async def wipe():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(PbxPhone))
+            await db.execute(delete(PbxTemplateVersion).where(PbxTemplateVersion.created_by.like(PREFIX + "%") | (PbxTemplateVersion.source == "pbx")))
+            await db.commit()
+    client.portal.call(wipe)
+    try:
+        st = client.get("/api/telephony/status", headers=h["viewer"]).json()
+        assert st["cert"]["not_after"] == "2027-02-05" and len(st["registrations"]) == 9
+        assert client.post("/api/telephony/phones/import", headers=h["pbxadmin"]).json() == {"added": 3}
+        d = client.get("/api/telephony/phones", headers=h["pbxadmin"]).json()
+        assert d["drift"] == {"only_portal": [], "only_pbx": [], "different": []} and d["unknown"] == [] and len(d["extensions"]) == 9
+        assert [p["last_fetch"] is not None for p in d["phones"]] == [True, False, False]
+        t = client.get("/api/telephony/template", headers=h["pbxadmin"]).json()
+        assert t["settings"] == 57 and t["versions"][0]["source"] == "pbx"
+        pr = client.post("/api/telephony/template/preview", json={"xml": t["xml"]}, headers=h["pbxadmin"]).json()
+        assert pr["changed"] == [] and pr["added"] == [] and pr["removed"] == [] and pr["dropped"] == []
+    finally:
+        client.portal.call(wipe)

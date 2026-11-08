@@ -7,8 +7,9 @@ from app.services.pbx import template as tpl
 from app.services.pbx.contract import CONTRACT, PbxError, norm_mac
 
 NAMES = {"200": "Secretary", "201": "Arie", "202": "Tomer", "203": "Alex", "204": "Avi", "205": "Eyal", "206": "Ron", "207": "Dima", "208": "Dudi"}
-DEMO_TEMPLATE = ('<?xml version="1.0" encoding="UTF-8"?>\n<config>\n <setting id="SettingRingerText1" value="ring2" override="true"/>\n'
-                 ' <setting id="SettingRingerFile1" value="12" override="true"/>\n <setting id="SettingDateFormat" value="2" override="true"/>\n</config>\n')
+# the shape of the real `template.get`: a comment and bare <setting/> lines, no root element (docs/asterisc/helper-fixtures/template.get.json)
+DEMO_TEMPLATE = ('<!-- demo template -->\n<setting id="SettingRingerText1" value="ring2" override="true"/>\n'
+                 '<setting id="SettingRingerFile1" value="12" override="true"/>\n<setting id="SettingDateFormat" value="2" override="true"/>\n')
 MAX_PHONES, MAX_REMOVED = 300, 3
 
 
@@ -56,13 +57,20 @@ class FakeHelper:
         if op == "template.put":
             xml = args.get("xml", "")
             try:
-                parsed = tpl.parse(xml)
+                rows = tpl.parse_all(xml)
             except ValueError as e:
                 raise PbxError("too_large" if str(e) == "too_large" else "bad_request")
-            kept = {k: v for k, v in parsed.items() if not tpl.is_personal(k)}
-            self.template = '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + "".join(
-                f' <setting id="{k}" value="{re.sub(r"[<>&\"]", "", v["value"])}" override="true"/>\n' for k, v in sorted(kept.items())) + "</config>\n"
-            return {"settings": len(kept), "dropped": sorted(set(parsed) - set(kept))}
+            kept, dropped = {}, []
+            for sid, val in rows:
+                if tpl.is_personal(sid) or sid in kept:
+                    dropped.append(sid)
+                else:
+                    kept[sid] = val
+            if not kept:
+                raise PbxError("bad_request")
+            self.template = "<!-- demo template -->\n" + "".join(
+                f'<setting id="{k}" value="{re.sub(r"[<>&\"]", "", v)}" override="true"/>\n' for k, v in kept.items())
+            return {"settings": len(kept), "dropped": dropped}
         if op == "prov.generate":
             return {"output": f"ale-prov-gen: config.xml + {len(self.phones)} phone file(s)"}
         if op == "linphone.link":
@@ -90,9 +98,11 @@ class FakeHelper:
             if not mac:
                 raise PbxError("bad_mac")
             if str(r.get("ext")) not in self.exts:
-                skipped.append({"mac": mac, "reason": "unknown_ext"})
+                skipped.append({"mac": mac, "reason": "unknown extension"})
                 continue
             new[mac] = str(r["ext"])
+        if not new:
+            raise PbxError("empty_list")                     # nothing left after the skips: a request cannot wipe every phone
         removed = sorted(set(self.phones) - set(new))
         if len(removed) > MAX_REMOVED and args.get("confirm_removals") is not True:
             raise PbxError("too_many_removed")

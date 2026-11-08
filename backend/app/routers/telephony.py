@@ -504,7 +504,7 @@ class XmlIn(BaseModel):
 
 
 def _bad_xml(e: ValueError) -> HTTPException:
-    text = {"empty": "הקובץ ריק", "too_large": "הקובץ גדול מדי (עד 256 KB)", "not_xml": "הקובץ אינו XML תקין", "no_settings": "לא נמצאו הגדרות (<setting id=…>) בקובץ"}
+    text = {"empty": "הקובץ ריק", "too_large": "הקובץ גדול מדי (עד 256 KB)", "not_xml": "הקובץ אינו XML תקין", "bad_setting": "הגדרה בקובץ בלי שם או ערך תקינים", "no_settings": "לא נמצאו הגדרות (<setting id=…>) בקובץ"}
     return HTTPException(status_code=422, detail=text.get(str(e), "הקובץ לא תקין"))
 
 

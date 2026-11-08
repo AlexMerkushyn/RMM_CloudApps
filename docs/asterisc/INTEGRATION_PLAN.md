@@ -233,3 +233,11 @@ Click-to-call (`originate`), маршрутизацию по порталу (Sma
 4. Ограничения размера `phones.put` (до 300 строк) и `template.put` (до 256 КБ).
 5. Любая будущая запись во FreePBX — только штатным API FreePBX (не прямым SQL), с бэкапом.
 Полный текст запроса агенту АТС — `HELPER_REQUEST.md`.
+
+## 12. Состояние на 2026-11-08 вечером (helper готов)
+
+- **Helper на АТС готов и проверен** (`PBX_REPORT_2026-11-08.md`, исходник `pbx-portal-helper.py`, 29 ответов — `helper-fixtures/`). Учётка `portalprov` создана, **ключа портала в `authorized_keys` ещё нет** (там шаблон). Ключ хоста АТС: `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPzprJ7SAmOCoUFFdhxy30IyVyq2DqrpvUp63cSsvkjw`, отпечаток `SHA256:5aeHvkizSh/tTKwhF7zHMr/gnvJTaDJckIXX4IZ/sf8` (публичные данные, закрепляются в «ניהול → טלפוניה → חיבור»).
+- **Что показали настоящие ответы (учтено в портале):** `template.get` отдаёт файл **без корневого элемента** (комментарий и строки `<setting/>`), а портал ждал полный XML — разбор исправлен (`services/pbx/template.py`: оба вида, как у helper'а), добавлены правила отбрасывания helper'а (`Account1Enable`, `Account1Server1Transport`, `DeviceProvision*`, `Account1Auth*`, повторные id), причина пропуска в `phones.put` — «unknown extension», `cert` в `status` может быть `null`. Проверка — `test_telephony.py` на настоящих ответах.
+- **Для этапа «звонки»:** AMI-пользователь `portal_ro` (`read=call,cdr`, `write` пуст) подготовлен, **не включён**; он только слушает события и не может запросить состояние (нужен `reporting` — отдельное решение). Туннель к AMI — **отдельная учётка** (например `portalami`, `permitopen=127.0.0.1:5038`); у `portalprov` проброс портов запрещён намеренно. Записи реальных AMI-событий ждут настоящих звонков (агент АТС включит запись по сигналу владельца).
+- **Продление сертификата** агент АТС проверил целиком вручную (CSR на АТС → Let's Encrypt `certbot --csr` с токеном Cloudflare портала → `cert.install`); автоматизация — этап 4 портала.
+- Следующий шаг по порядку: релиз этапов 1–2 (по «залей в main»), ключ портала → агент АТС вставляет его в `authorized_keys`, read-only проверка с production, затем этап 3 (QR Linphone).

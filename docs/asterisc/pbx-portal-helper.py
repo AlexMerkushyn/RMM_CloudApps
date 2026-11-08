@@ -1,0 +1,616 @@
+#!/usr/bin/python3 -I
+# pbx-portal-helper — narrow provisioning API of the serviceSupport portal on the PBX (contract pbx-portal/1, 08.11.2026).
+# Runs as root via sudo for user portalprov (ssh forced command). One JSON request on stdin -> one JSON answer on stdout.
+# Touches only provisioning: /etc/ale-prov (phones.csv, common.xml, tls/), /var/www/ale-prov (via ale-prov-gen),
+# Linphone one-time links (via linphone-link). No routes, trunks, dialplan, FreePBX writes, SQL from input, or shell.
+# Never prints or logs secrets: SIP passwords, Linphone links/tokens, private keys, XML/PEM bodies.
+import datetime, fcntl, glob, gzip, json, os, re, shutil, signal, subprocess, sys, tempfile, time
+import xml.etree.ElementTree as ET
+
+VERSION = 1
+CONTRACT = "pbx-portal/1"
+MAX_IN = 300 * 1024
+MAX_XML = 256 * 1024
+MAX_PEM = 64 * 1024
+MAX_PHONES = 300
+MAX_REMOVALS = 3
+LINK_LIMIT = 10                      # Linphone links per hour, all extensions together
+PROV = "/etc/ale-prov"
+PHONES = PROV + "/phones.csv"
+COMMON = PROV + "/common.xml"
+WWW = "/var/www/ale-prov"
+GEN = "/usr/local/sbin/ale-prov-gen"
+LINK = "/usr/local/sbin/linphone-link"
+TLS = PROV + "/tls"
+FULLCHAIN = TLS + "/fullchain.pem"
+KEY = TLS + "/privkey.pem"
+NEWKEY = TLS + "/privkey.pem.new"
+CN = "pbx.cloudapps.co.il"
+ACCESS = "/var/log/apache2/ale-prov-access.log"
+LOG = "/var/log/pbx-portal-helper.log"
+LOCK = "/run/lock/pbx-portal-helper.lock"
+STATE = "/var/lib/pbx-portal-helper"
+RATE = STATE + "/linphone-rate.json"
+CA = "/etc/ssl/certs/ca-certificates.crt"
+BACKUP_GLOB = "/var/spool/asterisk/backup/**/*.tar.gz"
+ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root"}
+# keys that are personal/secret or written by ale-prov-gen itself: never part of the common template
+DROP_IDS = {"Account1RegName", "Account1DisplayName", "Account1UserName", "Account1Label", "Account1Server1Address",
+            "Account1Server1Port", "Account1Password", "SipAdminPwd", "Account1Enable", "Account1Server1Transport"}
+DROP_RE = re.compile(r"(?i)password|pwd|^DeviceProvision|^Account1Auth")
+
+
+class Err(Exception):
+    def __init__(self, code, msg):
+        super().__init__(code)
+        self.code, self.msg = code, msg
+
+
+def now_iso(ts=None):
+    d = datetime.datetime.fromtimestamp(ts) if ts is not None else datetime.datetime.now()
+    return d.astimezone().isoformat(timespec="seconds")
+
+
+def run(cmd, timeout=15, input=None):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=ENV, input=input)
+    except subprocess.TimeoutExpired:
+        raise Err("internal", "timeout")
+
+
+def log(op, result, detail=""):
+    fd = os.open(LOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write(f"{now_iso()} op={op} result={result}{(' ' + detail) if detail else ''}\n")
+
+
+def lock():
+    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise Err("locked", "another change is in progress, retry later")
+    return fd
+
+
+def backup(op, files=(), www=False):
+    base = f"/root/backup-portal-{op}-{time.strftime('%Y%m%d-%H%M%S')}"
+    d, n = base, 1
+    while os.path.exists(d):
+        n += 1
+        d = f"{base}-{n}"
+    os.makedirs(d, mode=0o700)
+    for p in files:
+        if os.path.exists(p):
+            shutil.copy2(p, d)
+    if www:
+        os.makedirs(d + "/www", mode=0o700)
+        for p in glob.glob(WWW + "/config*.xml"):
+            shutil.copy2(p, d + "/www")
+    return d
+
+
+def atomic_write(path, data, mode, group=None):
+    d = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".portal.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+        os.chmod(tmp, mode)
+        if group is not None:
+            shutil.chown(tmp, "root", group)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def norm_mac(s):
+    if not isinstance(s, str):
+        return None
+    m = re.sub(r"[\s:.\-]", "", s).lower()
+    return m if re.fullmatch(r"[0-9a-f]{12}", m) else None
+
+
+def colon_mac(m):
+    return ":".join(m[i:i + 2] for i in range(0, 12, 2))
+
+
+# ---------- FreePBX (read only) ----------
+def extensions():
+    """[(ext, name)] for extensions that have a SIP secret — the same rows ale-prov-gen / linphone-link use."""
+    r = run(["mysql", "asterisk", "-N", "-B", "-e",
+             "SELECT d.id, d.description FROM devices d JOIN sip s ON s.id = d.id AND s.keyword = 'secret' "
+             "AND s.data <> '' ORDER BY CAST(d.id AS UNSIGNED), d.id"])
+    if r.returncode != 0:
+        raise Err("internal", "cannot read the extension list")
+    out = []
+    for line in r.stdout.splitlines():
+        parts = line.split("\t")
+        if parts and re.fullmatch(r"[0-9]{2,8}", parts[0]):
+            out.append((parts[0], parts[1] if len(parts) > 1 else ""))
+    return out
+
+
+# ---------- phones.csv ----------
+def read_phones():
+    rows, notes = [], {}
+    if not os.path.exists(PHONES):
+        return rows, notes
+    with open(PHONES, encoding="utf-8") as f:
+        for line in f:
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            parts = [p.strip() for p in s.split(",")]
+            mac = norm_mac(parts[0])
+            if not mac:
+                continue
+            rows.append({"mac": mac, "ext": parts[1] if len(parts) > 1 else ""})
+            if len(parts) > 2 and ",".join(parts[2:]).strip():
+                notes[mac] = ",".join(parts[2:]).strip()
+    return rows, notes
+
+
+def write_phones(rows, notes):
+    lines = ["# MAC-адрес телефона,внутренний номер[,комментарий]   (MAC с двоеточиями или без, регистр не важен)",
+             "# пример: 3c:28:a6:xx:xx:xx,201",
+             f"# файл ведёт портал через pbx-portal-helper (phones.put), {now_iso()}"]
+    for r in rows:
+        note = notes.get(r["mac"])
+        lines.append(f"{colon_mac(r['mac'])},{r['ext']}" + (f",{note}" if note else ""))
+    atomic_write(PHONES, "\n".join(lines) + "\n", 0o600)
+
+
+def generate(timeout=50):
+    """Runs ale-prov-gen. Returns (files, last_line, skipped[{mac, reason}]) or raises gen_failed."""
+    r = run([GEN], timeout=timeout)
+    out = r.stdout.strip().splitlines()
+    last = out[-1] if out else ""
+    m = re.search(r"config\.xml \+ (\d+) phone file", last)
+    if r.returncode != 0 or not m:
+        raise Err("gen_failed", "the provisioning generator failed")
+    skipped = []
+    for line in r.stderr.splitlines():
+        sm = re.match(r"skip:? ?([0-9a-f]{12})?:? ?(.*)$", line.strip())
+        if sm and sm.group(1):
+            skipped.append({"mac": sm.group(1), "reason": sm.group(2).strip() or "skipped by generator"})
+    return int(m.group(1)), last, skipped
+
+
+def generate_or_restore(bdir, restore):
+    try:
+        return generate()
+    except Err:
+        for name, dst in restore:
+            src = os.path.join(bdir, name)
+            if os.path.exists(src):
+                shutil.copy2(src, dst)
+        try:
+            generate()
+        except Err:
+            pass
+        raise
+
+
+# ---------- access log ----------
+LOG_RE = re.compile(r'^\S+ \S+ \S+ \[([^\]]+)\] "(?:GET|HEAD) /config\.([0-9A-Fa-f]{12})\.xml[^"]*" (\d{3}) ')
+
+
+def access_events(max_age_days=15):
+    files = [ACCESS] + sorted(glob.glob(ACCESS + "-*"))
+    cutoff = time.time() - max_age_days * 86400
+    for p in files:
+        try:
+            if os.path.getmtime(p) < cutoff:
+                continue
+            op = gzip.open if p.endswith(".gz") else open
+            with op(p, "rt", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    m = LOG_RE.match(line)
+                    if not m:
+                        continue
+                    try:
+                        ts = datetime.datetime.strptime(m.group(1), "%d/%b/%Y:%H:%M:%S %z").timestamp()
+                    except ValueError:
+                        continue
+                    yield ts, m.group(2).lower(), int(m.group(3))
+        except OSError:
+            continue
+
+
+# ---------- certificates ----------
+def cert_info(path):
+    r = run(["openssl", "x509", "-in", path, "-noout", "-subject", "-issuer", "-enddate", "-nameopt", "RFC2253"])
+    if r.returncode != 0:
+        raise Err("internal", "cannot read the certificate")
+    info = {}
+    for line in r.stdout.splitlines():
+        k, _, v = line.partition("=")
+        info[k.strip()] = v.strip()
+    cn = re.search(r"(?:^|,)CN=([^,]+)", info.get("subject", ""))
+    na = datetime.datetime.strptime(info["notAfter"], "%b %d %H:%M:%S %Y GMT")
+    return {"cn": cn.group(1) if cn else "", "not_after": na.strftime("%Y-%m-%d"), "issuer": info.get("issuer", "")}
+
+
+PEM_RE = re.compile(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+?-----END CERTIFICATE-----")
+
+
+def served_not_after():
+    r = run(["openssl", "s_client", "-connect", "127.0.0.1:8443", "-servername", CN], timeout=10, input="")
+    m = PEM_RE.search(r.stdout or "")
+    if not m:
+        return None
+    r2 = run(["openssl", "x509", "-noout", "-enddate"], input=m.group(0) + "\n")
+    v = r2.stdout.strip().partition("=")[2]
+    return datetime.datetime.strptime(v, "%b %d %H:%M:%S %Y GMT").strftime("%Y-%m-%d") if v else None
+
+
+# ---------- operations ----------
+def op_status(a):
+    phones, _ = read_phones()
+    known = {p["mac"] for p in phones}
+    unknown, last_fetch = {}, {}
+    day_ago = time.time() - 86400
+    for ts, mac, code in access_events():
+        if code in (200, 304):
+            if ts > last_fetch.get(mac, 0):
+                last_fetch[mac] = ts
+        elif code == 404 and ts >= day_ago and mac not in known:
+            u = unknown.setdefault(mac, {"mac": mac, "last_seen": 0, "requests": 0})
+            u["requests"] += 1
+            u["last_seen"] = max(u["last_seen"], ts)
+    unknown_list = [dict(u, last_seen=now_iso(u["last_seen"])) for u in sorted(unknown.values(), key=lambda x: -x["last_seen"])]
+
+    exts = [e for e, _ in extensions()]
+    contacts = {e: [] for e in exts}
+    r = run(["asterisk", "-rx", "pjsip show contacts"])
+    for line in r.stdout.splitlines():
+        m = re.match(r"\s*Contact:\s+([0-9]+)/(sip:\S+)\s+\S+\s+\S+", line)
+        if not m or m.group(1) not in contacts:
+            continue
+        cid = f"{m.group(1)}/{m.group(2)}"
+        d = {}
+        for dl in run(["asterisk", "-rx", f"pjsip show contact {cid}"]).stdout.splitlines():
+            dm = re.match(r"^ (\w+)\s+: ?(.*)$", dl)
+            if dm:
+                d[dm.group(1)] = dm.group(2).strip()
+        host = m.group(2).split("@", 1)[-1].split(";", 1)[0]
+        if host.startswith("["):
+            ip = host[1:host.find("]")]
+        else:
+            ip = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+        try:
+            exp = max(0, int(d.get("expiration_time", "0")) - int(time.time()))
+        except ValueError:
+            exp = 0
+        contacts[m.group(1)].append({"ip": ip, "user_agent": d.get("user_agent", ""), "expires_in": exp})
+
+    backups = sorted(glob.glob(BACKUP_GLOB, recursive=True), key=os.path.getmtime)
+    try:
+        cert = cert_info(FULLCHAIN)
+        cert = {"cn": cert["cn"], "not_after": cert["not_after"]}
+    except Err:
+        cert = None
+    return {
+        "helper_version": VERSION, "contract": CONTRACT, "cert": cert,
+        "files": len([p for p in glob.glob(WWW + "/config.*.xml") if re.search(r"/config\.[0-9a-f]{12}\.xml$", p)]),
+        "unknown_macs": unknown_list,
+        "registrations": [{"ext": e, "contacts": contacts[e]} for e in exts],
+        "phones": [{"mac": p["mac"], "ext": p["ext"],
+                    "last_fetch": now_iso(last_fetch[p["mac"]]) if p["mac"] in last_fetch else None} for p in phones],
+        "last_pbx_backup": now_iso(os.path.getmtime(backups[-1])) if backups else None,
+    }
+
+
+def op_ext_list(a):
+    return [{"ext": e, "name": n} for e, n in extensions()]
+
+
+def op_phones_get(a):
+    return read_phones()[0]
+
+
+def op_phones_put(a):
+    items = a["phones"]
+    confirm = a.get("confirm_removals", False)
+    if not isinstance(items, list) or not isinstance(confirm, bool):
+        raise Err("bad_request", "phones must be a list, confirm_removals a boolean")
+    if not items:
+        raise Err("empty_list", "the phone list is empty")
+    if len(items) > MAX_PHONES:
+        raise Err("too_large", f"at most {MAX_PHONES} phones")
+    valid = {e for e, _ in extensions()}
+    rows, skipped, seen = [], [], set()
+    for i, it in enumerate(items):
+        if not isinstance(it, dict) or set(it) != {"mac", "ext"}:
+            raise Err("bad_request", f"item {i}: expected exactly mac and ext")
+        mac = norm_mac(it["mac"])
+        if not mac:
+            raise Err("bad_mac", f"item {i}: invalid MAC address")
+        ext = str(it["ext"]) if isinstance(it["ext"], (str, int)) and not isinstance(it["ext"], bool) else None
+        if ext is None or not re.fullmatch(r"[0-9]{2,8}", ext):
+            raise Err("bad_request", f"item {i}: ext must be digits")
+        if mac in seen:
+            raise Err("bad_request", f"item {i}: duplicate MAC")
+        seen.add(mac)
+        if ext not in valid:
+            skipped.append({"mac": mac, "reason": "unknown extension"})
+            continue
+        rows.append({"mac": mac, "ext": ext})
+    if not rows:
+        raise Err("empty_list", "no valid phones left after skipping unknown extensions")
+    fd = lock()
+    try:
+        old, notes = read_phones()
+        removed = [p["mac"] for p in old if p["mac"] not in seen]
+        if len(removed) > MAX_REMOVALS and not confirm:
+            raise Err("too_many_removed", f"{len(removed)} phones would be removed; send confirm_removals=true")
+        bdir = backup("phones.put", [PHONES], www=True)
+        write_phones(rows, notes)
+        files, _, gen_skipped = generate_or_restore(bdir, [("phones.csv", PHONES)])
+    finally:
+        os.close(fd)
+    log("phones.put", "ok", f"phones={len(rows)} skipped={len(skipped) + len(gen_skipped)} removed={','.join(removed) or '-'} backup={os.path.basename(bdir)}")
+    return {"files": files, "skipped": skipped + gen_skipped, "removed": removed}
+
+
+def op_template_get(a):
+    with open(COMMON, encoding="utf-8") as f:
+        return {"xml": f.read()}
+
+
+def xml_attr(v):
+    return v.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def op_template_put(a):
+    xml = a["xml"]
+    if not isinstance(xml, str) or not xml.strip():
+        raise Err("bad_request", "xml must be a non-empty string")
+    if len(xml.encode("utf-8")) > MAX_XML:
+        raise Err("too_large", "template is larger than 256 KB")
+    if re.search(r"<!(DOCTYPE|ENTITY)", xml, re.I):
+        raise Err("bad_request", "DOCTYPE/ENTITY are not allowed")
+    body = re.sub(r"^\s*<\?xml[^>]*\?>", "", xml)
+    try:
+        root = ET.fromstring("<portal-wrap>" + body + "</portal-wrap>")
+    except ET.ParseError:
+        raise Err("bad_request", "not well-formed XML")
+    kept, dropped, ids = [], [], set()
+    for el in root.iter("setting"):
+        sid, val = el.get("id"), el.get("value")
+        if sid is None or val is None or not re.fullmatch(r"[A-Za-z0-9_.]{1,80}", sid):
+            raise Err("bad_request", "every setting needs a valid id and a value")
+        if sid in DROP_IDS or DROP_RE.search(sid) or sid in ids:
+            dropped.append(sid)
+            continue
+        ids.add(sid)
+        kept.append(f'<setting id="{sid}" value="{xml_attr(val)}" override="true"/>')
+    if not kept:
+        raise Err("bad_request", "no settings left")
+    if len(kept) > 2000:
+        raise Err("too_large", "too many settings")
+    text = (f"<!-- Общие настройки всех ALE M7: загружено из портала (pbx-portal-helper template.put) {now_iso()}. "
+            "Личные Account1*/пароли сюда НЕ попадают: их добавляет ale-prov-gen. -->\n" + "\n".join(kept) + "\n")
+    fd = lock()
+    try:
+        bdir = backup("template.put", [COMMON], www=True)
+        atomic_write(COMMON, text, 0o640, group="asterisk")
+        files, _, _ = generate_or_restore(bdir, [("common.xml", COMMON)])
+    finally:
+        os.close(fd)
+    log("template.put", "ok", f"settings={len(kept)} dropped={len(dropped)} files={files} backup={os.path.basename(bdir)}")
+    return {"settings": len(kept), "dropped": dropped}
+
+
+def op_prov_generate(a):
+    fd = lock()
+    try:
+        bdir = backup("prov.generate", www=True)
+        files, last, _ = generate()
+    finally:
+        os.close(fd)
+    log("prov.generate", "ok", f"files={files} backup={os.path.basename(bdir)}")
+    return {"output": last}
+
+
+def op_linphone_link(a):
+    ext = a["ext"]
+    ext = str(ext) if isinstance(ext, (str, int)) and not isinstance(ext, bool) else ""
+    if not re.fullmatch(r"[0-9]{2,8}", ext):
+        raise Err("bad_request", "ext must be digits")
+    if ext not in {e for e, _ in extensions()}:
+        raise Err("unknown_ext", "no such extension")
+    fd = lock()
+    try:
+        now = time.time()
+        try:
+            with open(RATE) as f:
+                stamps = [t for t in json.load(f) if isinstance(t, (int, float)) and now - t < 3600]
+        except (OSError, ValueError):
+            stamps = []
+        if len(stamps) >= LINK_LIMIT:
+            raise Err("rate_limited", f"at most {LINK_LIMIT} links per hour")
+        r = run([LINK, ext])
+        url = r.stdout.strip()
+        if r.returncode != 0 or not re.fullmatch(r"https://pbx\.cloudapps\.co\.il:8443/l/\?t=[0-9a-f]{64}", url):
+            raise Err("internal", "link generation failed")
+        stamps.append(now)
+        atomic_write(RATE, json.dumps(stamps), 0o600)
+    finally:
+        os.close(fd)
+    log("linphone.link", "ok", f"ext={ext}")          # never the link itself
+    return {"url": url, "expires_unused_s": 86400}
+
+
+def op_cert_status(a):
+    return cert_info(FULLCHAIN)
+
+
+def op_cert_csr(a):
+    fd = lock()
+    try:
+        bdir = backup("cert.csr", [NEWKEY]) if os.path.exists(NEWKEY) else None
+        tmp = NEWKEY + ".tmp"
+        old = os.umask(0o077)
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            r = run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-out", tmp])
+            if r.returncode != 0:
+                raise Err("internal", "key generation failed")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, NEWKEY)
+        finally:
+            os.umask(old)
+        r = run(["openssl", "req", "-new", "-key", NEWKEY, "-subj", f"/CN={CN}", "-addext", f"subjectAltName=DNS:{CN}"])
+        if r.returncode != 0 or "BEGIN CERTIFICATE REQUEST" not in r.stdout:
+            raise Err("internal", "CSR generation failed")
+    finally:
+        os.close(fd)
+    log("cert.csr", "ok", f"backup={os.path.basename(bdir)}" if bdir else "")
+    return {"csr_pem": r.stdout}
+
+
+def op_cert_install(a):
+    pem = a["fullchain_pem"]
+    if not isinstance(pem, str) or not pem.strip():
+        raise Err("bad_request", "fullchain_pem must be a non-empty string")
+    if len(pem.encode()) > MAX_PEM:
+        raise Err("too_large", "certificate chain is larger than 64 KB")
+    if "PRIVATE KEY" in pem:
+        raise Err("bad_request", "private keys are not accepted")
+    certs = PEM_RE.findall(pem)
+    if not certs:
+        raise Err("bad_request", "no certificate in fullchain_pem")
+    fd = lock()
+    try:
+        if not os.path.exists(NEWKEY):
+            raise Err("cert_mismatch", "no pending key: call cert.csr first")
+        work = tempfile.mkdtemp(prefix="pbx-portal-cert.")
+        try:
+            leaf, chain = os.path.join(work, "leaf.pem"), os.path.join(work, "chain.pem")
+            with open(leaf, "w") as f:
+                f.write(certs[0] + "\n")
+            with open(chain, "w") as f:
+                f.write("\n".join(certs[1:]) + "\n")
+            p1 = run(["openssl", "x509", "-in", leaf, "-noout", "-pubkey"])
+            p2 = run(["openssl", "pkey", "-in", NEWKEY, "-pubout"])
+            if p1.returncode != 0:
+                raise Err("bad_request", "certificate cannot be parsed")
+            if p1.stdout.strip() != p2.stdout.strip() or p2.returncode != 0:
+                raise Err("cert_mismatch", "certificate does not match the pending key")
+            san = run(["openssl", "x509", "-in", leaf, "-noout", "-ext", "subjectAltName"]).stdout
+            names = re.findall(r"DNS:([^,\s]+)", san)
+            subj = run(["openssl", "x509", "-in", leaf, "-noout", "-subject", "-nameopt", "RFC2253"]).stdout
+            if CN not in names and not (not names and re.search(rf"CN={re.escape(CN)}(,|$)", subj.strip())):
+                raise Err("cert_name", f"certificate is not for {CN}")
+            if run(["openssl", "x509", "-in", leaf, "-noout", "-checkend", "0"]).returncode != 0:
+                raise Err("cert_expired", "certificate has expired")
+            vcmd = ["openssl", "verify", "-CAfile", CA] + (["-untrusted", chain] if len(certs) > 1 else []) + [leaf]
+            if run(vcmd).returncode != 0:
+                raise Err("cert_mismatch", "certificate chain does not verify")
+            new_after = cert_info(leaf)["not_after"]
+            bdir = backup("cert.install", [FULLCHAIN, KEY])
+            atomic_write(FULLCHAIN, "\n".join(certs) + "\n", 0o644)
+            os.replace(NEWKEY, KEY)
+            os.chmod(KEY, 0o600)
+            ok = run(["apachectl", "configtest"]).returncode == 0 and \
+                run(["systemctl", "reload", "apache2"], timeout=15).returncode == 0
+            served = None
+            if ok:
+                for _ in range(8):
+                    time.sleep(1)
+                    served = served_not_after()
+                    if served == new_after:
+                        break
+            if not ok or served != new_after:
+                os.replace(KEY, NEWKEY)                     # keep the new key for a retry
+                shutil.copy2(os.path.join(bdir, "privkey.pem"), KEY)
+                shutil.copy2(os.path.join(bdir, "fullchain.pem"), FULLCHAIN)
+                run(["systemctl", "reload", "apache2"], timeout=15)
+                log("cert.install", "reload_failed", f"rolled back backup={os.path.basename(bdir)}")
+                raise Err("reload_failed", "Apache did not accept the new certificate; the old one is restored")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    finally:
+        os.close(fd)
+    log("cert.install", "ok", f"not_after={new_after} backup={os.path.basename(bdir)}")
+    return {"not_after": new_after}
+
+
+# op -> (handler, required args, optional args, timeout s)
+OPS = {
+    "status": (op_status, set(), set(), 20),
+    "ext.list": (op_ext_list, set(), set(), 20),
+    "phones.get": (op_phones_get, set(), set(), 20),
+    "phones.put": (op_phones_put, {"phones"}, {"confirm_removals"}, 60),
+    "template.get": (op_template_get, set(), set(), 20),
+    "template.put": (op_template_put, {"xml"}, set(), 60),
+    "prov.generate": (op_prov_generate, set(), set(), 60),
+    "linphone.link": (op_linphone_link, {"ext"}, set(), 20),
+    "cert.status": (op_cert_status, set(), set(), 20),
+    "cert.csr": (op_cert_csr, set(), set(), 20),
+    "cert.install": (op_cert_install, {"fullchain_pem"}, set(), 20),
+}
+
+
+def answer(obj, code):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+    sys.exit(code)
+
+
+def on_alarm(signum, frame):
+    raise Err("internal", "timeout")
+
+
+def main():
+    op = "?"
+    try:
+        raw = sys.stdin.buffer.read(MAX_IN + 1)
+        if len(raw) > MAX_IN:
+            raise Err("too_large", "request is larger than 300 KB")
+        try:
+            req = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise Err("bad_request", "request is not valid JSON")
+        if not isinstance(req, dict) or "op" not in req or not set(req) <= {"op", "args"}:
+            raise Err("bad_request", "expected {\"op\": ..., \"args\": {...}}")
+        op = req["op"] if isinstance(req["op"], str) and req["op"] in OPS else "?"
+        if op == "?":
+            raise Err("bad_request", "unknown op")
+        args = req.get("args", {})
+        if not isinstance(args, dict):
+            raise Err("bad_request", "args must be an object")
+        handler, need, opt, limit = OPS[op]
+        if not need <= set(args) or not set(args) <= need | opt:
+            raise Err("bad_request", "unexpected or missing args")
+        signal.signal(signal.SIGALRM, on_alarm)
+        signal.alarm(limit)
+        data = handler(args)
+        signal.alarm(0)
+        if op in ("status", "ext.list", "phones.get", "template.get", "cert.status"):
+            log(op, "ok")
+        answer({"ok": True, "data": data}, 0)
+    except Err as e:
+        signal.alarm(0)
+        try:
+            log(op, e.code)
+        except OSError:
+            pass
+        answer({"ok": False, "error": e.code, "message": e.msg}, 1)
+    except Exception as e:  # never leak details (paths, values) to the caller
+        signal.alarm(0)
+        try:
+            log(op, "internal", type(e).__name__)
+        except OSError:
+            pass
+        answer({"ok": False, "error": "internal", "message": "internal error"}, 1)
+
+
+if __name__ == "__main__":
+    main()
