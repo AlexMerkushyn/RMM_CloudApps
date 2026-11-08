@@ -57,6 +57,9 @@ def test_template_and_installer_are_safe_shell():
     assert 'NOPASSWD: %s ""' in text and "visudo -cf" in text and "0440" in text            # no arguments allowed, validated before use
     assert "@APP_DIR@" in TPL.read_text() and "$@" not in TPL.read_text() and "$1" not in TPL.read_text()    # the wrapper never uses its arguments
     assert stat.S_IMODE(INSTALLER.stat().st_mode) & 0o111                                      # executable
+    # its own sudoers file: servicedesk-deploy is the deploy user's «systemctl restart» rule on the server (found when installing, 2026-11-08)
+    assert "SUDOERS=/etc/sudoers.d/servicedesk-migrate" in text and "SUDOERS=/etc/sudoers.d/servicedesk-deploy" not in text
+    assert "was not made by this script" in text and text.index("was not made by this script") < text.index('if [ "$UNINSTALL" -eq 1 ]')   # checked before install AND uninstall
 
 
 def test_installer_refuses_bad_input(tmp_path):

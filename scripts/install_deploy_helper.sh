@@ -8,7 +8,7 @@
 # What it does:
 #   - /usr/local/sbin/servicedesk-migrate (root:root 0755) from scripts/deploy/servicedesk-migrate.tpl with the app dir filled in:
 #     loads backend/.env and runs `alembic upgrade head`, nothing else, no arguments
-#   - /etc/sudoers.d/servicedesk-deploy: the DEPLOY user may run exactly that file as the APP user, without a password, with no arguments
+#   - /etc/sudoers.d/servicedesk-migrate (its OWN file — never servicedesk-deploy, which holds the deploy user's restart rule): the DEPLOY user may run exactly that file as the APP user, without a password, with no arguments
 #     (checked with visudo before it is put in place)
 # backend/.env stays 0600 for the app user. update.sh then calls:   sudo -n -u <app user> /usr/local/sbin/servicedesk-migrate
 # Trust note: the deploy user already deploys the code the services run (git pull), so this adds no power beyond the deploy itself.
@@ -27,7 +27,14 @@ while [ $# -gt 0 ]; do
   esac
 done
 TARGET=/usr/local/sbin/servicedesk-migrate
-SUDOERS=/etc/sudoers.d/servicedesk-deploy
+SUDOERS=/etc/sudoers.d/servicedesk-migrate        # not servicedesk-deploy: that file is the deploy user's «systemctl restart» rule on the server
+MARK='# scripts/install_deploy_helper.sh'
+
+# never touch a sudoers file this script did not write
+if [ -e "$SUDOERS" ] && ! grep -qF "$MARK" "$SUDOERS"; then
+  echo "$SUDOERS exists and was not made by this script — not touching it" >&2
+  exit 1
+fi
 
 if [ "$UNINSTALL" -eq 1 ]; then
   rm -f "$TARGET" "$SUDOERS"
@@ -50,7 +57,7 @@ sed "s#@APP_DIR@#${APP_DIR}#" "$REPO/scripts/deploy/servicedesk-migrate.tpl" > "
 bash -n "$tmp"
 install -m 0755 -o root -g root "$tmp" "$TARGET"
 
-printf '# deploy: %s may run the migration step as %s (scripts/install_deploy_helper.sh)\n%s ALL=(%s) NOPASSWD: %s ""\n' "$DEPLOY_USER" "$APP_USER" "$DEPLOY_USER" "$APP_USER" "$TARGET" > "${tmp}.sudoers"
+printf '%s: %s may run the migration step as %s\n%s ALL=(%s) NOPASSWD: %s ""\n' "$MARK" "$DEPLOY_USER" "$APP_USER" "$DEPLOY_USER" "$APP_USER" "$TARGET" > "${tmp}.sudoers"
 visudo -cf "${tmp}.sudoers" >/dev/null || { echo "the sudoers line did not pass visudo" >&2; exit 1; }
 install -m 0440 -o root -g root "${tmp}.sudoers" "$SUDOERS"
 
