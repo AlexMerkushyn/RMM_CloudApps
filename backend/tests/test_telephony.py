@@ -8,6 +8,7 @@ import asyncio
 import json
 import re
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import asyncssh
@@ -25,7 +26,7 @@ from app.models.user_group import UserGroup
 from app.services.pbx import keys
 from app.services.pbx.client import PbxClient
 from app.services.pbx.contract import PbxError, norm_mac
-from app.services.pbx import phones as phones_lib, qr as pbx_qr, template as tpl
+from app.services.pbx import cert as pbx_cert, phones as phones_lib, qr as pbx_qr, template as tpl
 from app.services.pbx.demo import DemoTransport, FakeHelper, FakeTransport
 from app.services.pbx.transport import SshTransport
 
@@ -273,6 +274,7 @@ def test_user_extension_unique_and_validated(ctx):
     url = lambda n: f"/api/telephony/users/{u[n]}/extension"
     assert client.put(url("viewer"), json={"extension": "9001"}, headers=h["viewer"]).status_code == 403
     assert client.put(url("viewer"), json={"extension": "9001"}, headers=h["admin"]).status_code == 200
+    assert client.get("/api/auth/me", headers=h["viewer"]).json()["pbx_extension"] == "9001"                  # the profile shows the number and its QR button
     assert client.put(url("noemp"), json={"extension": "9001"}, headers=h["admin"]).status_code == 409        # one number = one user
     for bad in ("1", "abcd", "1234567", "20 1", "٢٠١"):
         assert client.put(url("noemp"), json={"extension": bad}, headers=h["admin"]).status_code == 422, bad
@@ -644,3 +646,191 @@ def test_qr_permissions_privacy_limits_and_bell(pbx, monkeypatch, caplog):
                 await db.execute(text("DELETE FROM audit_logs WHERE action = 'PBX_LINPHONE_QR'"))
                 await db.commit()
         client.portal.call(clean)
+
+
+# ---------- stage 4: the PBX certificate ----------
+
+def _row(**kw):
+    from types import SimpleNamespace
+    return SimpleNamespace(host="127.0.0.1", last_status={}, cert_last={}, cert_manual_ok_at=None, **kw)
+
+
+class _FakeDb:
+    async def commit(self):
+        pass
+
+
+def _renew(helper, *, issue=None, verify=None, manual=True, row=None):
+    row = row or _row()
+
+    async def default_issue(csr, token, email):
+        assert "BEGIN CERTIFICATE REQUEST" in csr and token == "cf-secret" and email == "a@example.com"
+        return "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n"
+
+    async def default_verify(host, domain=pbx_cert.DOMAIN, port=8443):
+        return (datetime.now(timezone.utc).date() + timedelta(days=90)).isoformat()
+    res = asyncio.run(pbx_cert.renew(_FakeDb(), row, PbxClient(FakeTransport(helper)), token="cf-secret", email="a@example.com", by="tester", manual=manual,
+                                     issue=issue or default_issue, verify=verify or default_verify))
+    return res, row
+
+
+def test_cert_renewal_steps_and_failures(monkeypatch):
+    h = FakeHelper()
+    h.cert_days = 10
+    res, row = _renew(h)
+    assert res["ok"] and res["step"] is None and res["manual"] and row.cert_manual_ok_at is not None and row.cert_last == res
+    assert h.cert_days == 90 and row.last_status["cert"]["cn"] == pbx_cert.DOMAIN and not pbx_cert.is_running()
+    assert [c[0] for c in h.calls] == ["cert.status", "cert.csr", "cert.install"]                          # in this order, nothing else
+    # an automatic run does not unlock the automatic renewal by itself
+    res, row = _renew(FakeHelper(), manual=False)
+    assert res["ok"] and row.cert_manual_ok_at is None
+    # every step reports where it stopped and the lock is released
+    h = FakeHelper(); h.fail["cert.csr"] = "locked"
+    res, _ = _renew(h)
+    assert not res["ok"] and res["step"] == "csr" and "cf-secret" not in json.dumps(res)
+
+    async def bad_issue(csr, token, email):
+        raise pbx_cert.CertError("issue", "Let's Encrypt לא הנפיק תעודה")
+    res, _ = _renew(FakeHelper(), issue=bad_issue)
+    assert res["step"] == "issue" and "cf-secret" not in json.dumps(res)
+    h = FakeHelper(); h.fail["cert.install"] = "cert_mismatch"
+    res, _ = _renew(h)
+    assert res["step"] == "install"
+    async def wrong_verify(host, domain=pbx_cert.DOMAIN, port=8443):
+        return "2020-01-01"
+    res, _ = _renew(FakeHelper(), verify=wrong_verify)
+    assert res["step"] == "verify" and not res["ok"]
+    async def boom(csr, token, email):
+        raise RuntimeError("secret path /root/cf.ini token cf-secret")
+    res, _ = _renew(FakeHelper(), issue=boom)
+    assert res["step"] == "internal" and "cf-secret" not in json.dumps(res) and "/root" not in json.dumps(res)
+    # a second renewal at the same time does nothing (the lock)
+    monkeypatch.setattr(pbx_cert, "take_lock", lambda: False)
+    h = FakeHelper()
+    res, _ = _renew(h)
+    assert res["step"] == "lock" and h.calls == []
+    # a CSR for another name is never sent to Let's Encrypt
+    monkeypatch.undo()
+    from app.services.pbx import demo as pbx_demo
+
+    def other():
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        k = ec.generate_private_key(ec.SECP256R1())
+        c = (x509.CertificateSigningRequestBuilder().subject_name(x509.Name([]))
+             .add_extension(x509.SubjectAlternativeName([x509.DNSName("evil.example.com")]), False).sign(k, hashes.SHA256()))
+        return c.public_bytes(serialization.Encoding.PEM).decode()
+    monkeypatch.setattr(pbx_demo, "_demo_csr", other)
+    called = []
+
+    async def spy(csr, token, email):
+        called.append(1)
+        return ""
+    res, _ = _renew(FakeHelper(), issue=spy)
+    assert res["step"] == "csr" and called == []
+
+
+def test_certbot_run_keeps_the_token_in_a_private_file_and_removes_it(monkeypatch):
+    from app.services import tls_service as tls
+    seen = {}
+
+    async def fake_run(cmd, timeout=600, stdin=None):
+        creds = Path(cmd[cmd.index("--dns-cloudflare-credentials") + 1])
+        seen["cmd"] = cmd
+        seen["mode"] = oct(creds.stat().st_mode & 0o777)
+        seen["dir_mode"] = oct(creds.parent.stat().st_mode & 0o777)
+        seen["content"] = creds.read_text()
+        seen["dir"] = creds.parent
+        Path(cmd[cmd.index("--fullchain-path") + 1]).write_text("-----BEGIN CERTIFICATE-----\nOK\n-----END CERTIFICATE-----\n")
+        return 0, "ok"
+    monkeypatch.setattr(tls, "_run", fake_run)
+    out = asyncio.run(pbx_cert.issue_by_csr("CSR-PEM", "cf-secret", "a@example.com"))
+    assert "OK" in out and seen["mode"] == "0o600" and seen["dir_mode"] == "0o700" and "cf-secret" in seen["content"]
+    assert "cf-secret" not in " ".join(seen["cmd"]) and "--csr" in seen["cmd"] and "--staging" not in seen["cmd"] and "dns-cloudflare" in seen["cmd"]
+    assert not seen["dir"].exists()                                                                 # the token and the work folder are gone
+
+    async def failing(cmd, timeout=600, stdin=None):
+        return 1, "...\nSome challenges have failed.\nDetail: DNS problem for cf-secret"
+    monkeypatch.setattr(tls, "_run", failing)
+    with pytest.raises(pbx_cert.CertError) as e:
+        asyncio.run(pbx_cert.issue_by_csr("CSR-PEM", "cf-secret", "a@example.com"))
+    assert e.value.step == "issue" and "cf-secret" not in e.value.message and "Detail" in e.value.message
+    assert not list(tls.DATA.glob(".pbxcert-*"))
+    with pytest.raises(pbx_cert.CertError) as e:
+        asyncio.run(pbx_cert.verify_served("127.0.0.1", pbx_cert.DOMAIN, 1))                         # nothing serves TLS there
+    assert e.value.step == "verify"
+    assert pbx_cert.DOMAIN in pbx_cert.csr_names(pbx_demo_csr())
+
+
+def pbx_demo_csr():
+    from app.services.pbx.demo import _demo_csr
+    return _demo_csr()
+
+
+def test_cert_api_manual_renewal_unlocks_the_automatic_one_and_daily_run(pbx, monkeypatch):
+    client, h, helper = pbx
+    A = {"headers": h["pbxadmin"]}
+    from app.tasks import pbx_tasks
+    queued = []
+    monkeypatch.setattr(pbx_tasks.pbx_cert_renew, "delay", lambda by: queued.append(by))
+    c = client.get("/api/telephony/cert", headers=h["viewer"]).json()
+    assert c["cn"] == pbx_cert.DOMAIN and c["days_left"] in (89, 90) and c["auto"] is False and c["auto_unlocked"] is False and c["demo"] is True
+    assert client.post("/api/telephony/cert/renew", headers=h["viewer"]).status_code == 403
+    assert client.put("/api/telephony/cert/settings", json={"auto": True}, **A).status_code == 409           # not before a person's renewal succeeded
+    assert client.put("/api/telephony/cert/settings", json={"auto": False, "email": "not-an-email"}, **A).status_code == 422
+    assert client.post("/api/telephony/cert/renew", **A).json() == {"queued": True} and queued == [PREFIX + "_pbxadmin"]
+    helper.cert_days = 12
+    res = client.portal.call(lambda: pbx_tasks.run_renewal(PREFIX + "_pbxadmin", True))               # what the Celery task does
+    assert res["ok"] and helper.cert_days == 90
+    c = client.get("/api/telephony/cert", **A).json()
+    assert c["last"]["ok"] and c["last"]["manual"] and c["auto_unlocked"] is True
+    r = client.put("/api/telephony/cert/settings", json={"auto": True, "email": "Admin@Example.com"}, **A)
+    assert r.status_code == 200 and r.json()["auto"] is True and r.json()["email"] == "admin@example.com"
+
+    # the daily run: real (not demo) connection through the fake helper; renews at < 30 days, only when switched on
+    from app.services.pbx import store as pbx_store
+    monkeypatch.setattr(pbx_store, "build_client", lambda row: PbxClient(FakeTransport(helper)))
+
+    async def token():
+        return "cf-secret"
+
+    async def issue(csr, tok, email):
+        return await pbx_cert.demo_issue(csr, tok, email)
+
+    async def verify(host, domain=pbx_cert.DOMAIN, port=8443):
+        return (datetime.now(timezone.utc).date() + timedelta(days=90)).isoformat()
+    monkeypatch.setattr(pbx_tasks, "_token", token)
+    monkeypatch.setattr(pbx_cert, "issue_by_csr", issue)
+    monkeypatch.setattr(pbx_cert, "verify_served", verify)
+
+    async def real_mode(on: bool, **kw):
+        async with AsyncSessionLocal() as db:
+            row = await db.get(PbxSettings, 1)
+            row.simulate, row.enabled = (not on), True
+            row.host, row.host_key, row.private_key_enc = ("127.0.0.1", "ssh-ed25519 AAAA", b"x") if on else (None, None, None)
+            for k, v in kw.items():
+                setattr(row, k, v)
+            await db.commit()
+    client.portal.call(lambda: real_mode(True))
+    try:
+        helper.cert_days = 60
+        d = client.portal.call(pbx_tasks._daily)
+        assert d["checked"] and d["renewed"] is False and helper.cert_days == 60                         # 60 days left: nothing to do
+        helper.cert_days = 20
+        d = client.portal.call(pbx_tasks._daily)
+        assert d["renewed"] is True and helper.cert_days == 90 and client.get("/api/telephony/cert", **A).json()["last"]["by"] == "system"
+        # switched off: no renewal even when it is due
+        client.portal.call(lambda: real_mode(True, cert_auto=False))
+        helper.cert_days = 5
+        assert client.portal.call(pbx_tasks._daily)["renewed"] is False and helper.cert_days == 5
+        # the bell tells (it is the status the daily run just read)
+        items = [i for i in client.get("/api/notifications", **A).json()["items"] if i["kind"] == "telephony" and "תעודת" in i["title"]]
+        assert items and items[0]["severity"] == "error" and "5" in items[0]["title"]
+        # after a failure the run waits (no new attempt for 20 hours) and the bell shows it
+        client.portal.call(lambda: real_mode(True, cert_auto=True, cert_last={"at": datetime.now(timezone.utc).isoformat(), "ok": False, "step": "issue", "error": "boom", "by": "system", "manual": False}))
+        assert client.portal.call(pbx_tasks._daily)["renewed"] is False and helper.cert_days == 5
+        assert [i for i in client.get("/api/notifications", **A).json()["items"] if i["title"] == "חידוש תעודת המרכזייה נכשל"]
+        assert not [i for i in client.get("/api/notifications", headers=h["provown"]).json()["items"] if i["kind"] == "telephony"]
+    finally:
+        client.portal.call(lambda: real_mode(False, cert_auto=False, cert_last={}, cert_manual_ok_at=None))

@@ -221,6 +221,12 @@ async def _telephony(db: AsyncSession) -> dict:
         return _out("error", f"הבדיקה האחרונה נכשלה: {str(row.last_error or '')[:160]}", metrics, **upd)
     if not row.enabled:
         return _out("idle", "החיבור מוגדר — המודול כבוי", metrics, **upd)
+    from app.services.pbx import cert as pbx_cert
+    left = pbx_cert.days_left((st.get("cert") or {}).get("not_after"))
+    if (row.cert_last or {}).get("ok") is False and left is not None and left < pbx_cert.RENEW_BEFORE_DAYS:
+        return _out("error", f"חידוש התעודה נכשל: {str((row.cert_last or {}).get('error') or '')[:140]}", metrics, **upd)
+    if left is not None and left < pbx_cert.WARN_DAYS:
+        return _out("warn", f"תעודת ה-SSL של המרכזייה תפוג בעוד {max(left, 0)} ימים", metrics, **upd)
     return _out("ok", "המרכזייה מחוברת (ניהול הקצאת טלפונים בלבד)", metrics, **upd)
 
 

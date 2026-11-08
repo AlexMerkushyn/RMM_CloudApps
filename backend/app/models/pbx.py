@@ -29,6 +29,11 @@ class PbxSettings(Base):
     last_check_ok = Column(Boolean, nullable=True)
     last_error = Column(Text, nullable=True)
     last_status = Column(JSONB, nullable=False, default=dict, server_default="{}")          # the last `status` answer (no secrets by contract)
+    # the PBX web certificate (stage 4): renewal by CSR — the key stays on the PBX
+    cert_auto = Column(Boolean, nullable=False, default=False, server_default="false")            # the daily renewal; only after a manual success
+    cert_email = Column(String(255), nullable=True)                                                # the Let's Encrypt account e-mail (empty: the portal certificate's)
+    cert_last = Column(JSONB, nullable=False, default=dict, server_default="{}")                   # the last run: at, ok, step, error, by, manual, not_after
+    cert_manual_ok_at = Column(DateTime(timezone=True), nullable=True)                             # a person's renewal that succeeded (unlocks cert_auto)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by = Column(String(255), nullable=True)
 

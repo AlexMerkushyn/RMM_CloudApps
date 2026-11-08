@@ -21,10 +21,14 @@ POST   /telephony/phones/import | /sync      first import from the PBX;  sync to
 POST   /telephony/phones/assign              a new phone (reported by the PBX) gets its number                                         telephony.assign write
 GET    /telephony/template                   the template on the PBX + the versions kept here                                         telephony.template read
 POST   /telephony/template/preview           what saving this XML would do (kept / dropped / difference)                              telephony.template write
+GET    /telephony/cert                       the PBX certificate: expiry, last renewal, the automatic one                              telephony.view
+POST   /telephony/cert/renew                 «חידוש עכשיו» (a Celery task: CSR → Let's Encrypt → install → check from outside)        telephony.settings write
+PUT    /telephony/cert/settings              the automatic renewal on / off (only after a person's renewal succeeded), the account e-mail  telephony.settings write
 GET    /telephony/provision                  what this user may do with Linphone QR: own number + devices, every number for «provision_any»  telephony.provision_own | _any
 POST   /telephony/provision/qr               a PNG QR of a Linphone link (never stored / logged; 5 per hour per user)                    telephony.provision_own | _any write
 PUT    /telephony/template                   save (the PBX throws away personal and secret keys);  versions/{id}[/restore]            telephony.template write
 """
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -44,7 +48,7 @@ from app.models.employee import Employee
 from app.models.pbx import PbxPhone, PbxSettings, PbxTemplateVersion
 from app.models.user import User
 from app.services.mail2priority.priority_client import phone_keys
-from app.services.pbx import keys, phones as phones_lib, qr as pbx_qr, store, template as tpl
+from app.services.pbx import cert as pbx_cert, keys, phones as phones_lib, qr as pbx_qr, store, template as tpl
 from app.services.pbx.contract import EXT_RE, PbxError, norm_mac
 from app.utils.audit_logger import log_audit_event
 
@@ -658,3 +662,69 @@ async def make_qr(body: QrIn, request: Request, db: AsyncSession = Depends(get_d
     await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_LINPHONE_QR", module="telephony", status=200, ip_address=ip,
                           details={"ext": body.ext, "own": body.ext == user.pbx_extension})
     return Response(content=image, media_type="image/png", headers={"Cache-Control": "no-store, private", "Pragma": "no-cache", "Expires": "0"})
+
+
+# ---------- the PBX certificate (stage 4) ----------
+
+async def _token_ready() -> bool:
+    from app.services import remote_access
+    return bool((await remote_access.load()).get("cf_token_enc"))
+
+
+async def _cert_out(db: AsyncSession, row: PbxSettings) -> dict:
+    info = None
+    err = None
+    if store.configured(row):
+        try:
+            info = await store.build_client(row).call("cert.status")
+        except PbxError as e:
+            err = e.message
+    info = info if isinstance(info, dict) else (row.last_status or {}).get("cert") or {}
+    left = pbx_cert.days_left(info.get("not_after"))
+    return {"cn": info.get("cn"), "not_after": info.get("not_after"), "issuer": info.get("issuer"), "days_left": left, "error": err,
+            "auto": row.cert_auto, "auto_unlocked": row.cert_manual_ok_at is not None, "email": row.cert_email or "", "last": row.cert_last or {},
+            "running": pbx_cert.is_running(), "token_ready": await _token_ready(), "renew_before_days": pbx_cert.RENEW_BEFORE_DAYS,
+            "demo": row.simulate}
+
+
+@router.get("/cert")
+async def get_cert(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    row = await store.get_or_create(db)
+    if not store.configured(row):
+        raise HTTPException(status_code=409, detail="החיבור לשרת הטלפוניה לא הוגדר")
+    return await _cert_out(db, row)
+
+
+@router.post("/cert/renew")
+async def renew_cert(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    """A person's renewal now. It takes a minute or two (DNS-01), so it runs in Celery; the page asks GET /cert until `running` ends."""
+    row, _client = await _live(db, write=True)
+    if not row.simulate and not await _token_ready():
+        raise HTTPException(status_code=409, detail="לא הוגדר טוקן Cloudflare בפורטל (ניהול ← גישה מרחוק) — בלעדיו אי אפשר להנפיק תעודה")
+    if pbx_cert.is_running():
+        raise HTTPException(status_code=409, detail="חידוש התעודה כבר רץ")
+    from app.tasks.pbx_tasks import pbx_cert_renew
+    pbx_cert_renew.delay(user.username)
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_CERT_RENEW_START", module="telephony", status=200, ip_address=client_ip(request))
+    return {"queued": True}
+
+
+class CertSettingsIn(BaseModel):
+    auto: bool = False
+    email: str = Field("", max_length=255)
+
+
+@router.put("/cert/settings")
+async def cert_settings(body: CertSettingsIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    row = await store.get_or_create(db)
+    email = body.email.strip().lower()
+    if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise HTTPException(status_code=422, detail="כתובת המייל לא תקינה")
+    if body.auto and row.cert_manual_ok_at is None:
+        raise HTTPException(status_code=409, detail="החידוש האוטומטי נפתח רק אחרי שחידוש ידני אחד הצליח («חידוש עכשיו»)")
+    before = (row.cert_auto, row.cert_email)
+    row.cert_auto, row.cert_email, row.updated_by = body.auto, email or None, user.username
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_CERT_SETTINGS", module="telephony", status=200, ip_address=client_ip(request),
+                          details={"auto_before": before[0], "auto": body.auto, "email_set": bool(email)})
+    return await _cert_out(db, row)

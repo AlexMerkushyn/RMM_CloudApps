@@ -99,3 +99,21 @@ export interface TpProvision {
     expires_s: number;
     max_devices: number;
 }
+
+/* stage 4: the PBX certificate */
+export interface TpCertRun { at?: string; ok?: boolean; step?: string | null; error?: string | null; by?: string; manual?: boolean; not_after?: string | null }
+export interface TpCert {
+    cn: string | null;
+    not_after: string | null;
+    issuer?: string | null;
+    days_left: number | null;
+    error: string | null;
+    auto: boolean;
+    auto_unlocked: boolean;
+    email: string;
+    last: TpCertRun;
+    running: boolean;
+    token_ready: boolean;
+    renew_before_days: number;
+    demo: boolean;
+}

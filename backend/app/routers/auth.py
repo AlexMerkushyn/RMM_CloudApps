@@ -58,6 +58,7 @@ class UserRead(BaseModel):
     gender: str | None = None
     avatar: str | None = None
     photo: str | None = None
+    pbx_extension: str | None = None      # the internal number on the company PBX (docs/asterisc/)
     # Effective {permission_key: level} computed by the backend; the frontend only reads it
     permissions: dict[str, str] = {}
 

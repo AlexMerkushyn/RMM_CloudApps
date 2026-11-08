@@ -131,6 +131,7 @@ class UserOut(BaseModel):
     gender: str | None = None
     avatar: str | None = None
     photo: str | None = None
+    pbx_extension: str | None = None      # the internal number on the company PBX (docs/asterisc/), set under «טלפוניה»
 
     class Config:
         from_attributes = True

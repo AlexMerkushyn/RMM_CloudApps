@@ -27,6 +27,8 @@ import RbacManagementModal from '../components/RbacManagementModal';
 import AuditLogModal from '../components/AuditLogModal';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
+import { TpQrButton } from '../components/Telephony/TpQr';
+import { useSettings } from '../contexts/SettingsContext';
 import { apiErrorText, PASSWORD_HINT, PASSWORD_MIN_LENGTH } from '../utils/passwords';
 
 const RANK: Record<string, number> = { none: 0, read: 1, write: 2 };
@@ -84,6 +86,7 @@ export const UsersPage = () => {
     const { enqueueSnackbar } = useSnackbar();
     const { user: currentUser } = useAuth();
     const isSuperuser = !!currentUser?.is_superuser;
+    const { isModuleEnabled } = useSettings();
     const canMfa = checkPermission(currentUser, 'users.mfa', 'write');      // turning 2FA on / off for others (Creator always)
     useEffect(() => { api.getMfaStatus().then(s => setDuoActive(!!s.duo_active)).catch(() => undefined); }, []);
     const canReadUsers = checkPermission(currentUser, 'users', 'read');
@@ -407,6 +410,13 @@ export const UsersPage = () => {
                             <TextField label="עיר" value={formData.city} onChange={e => setFormData({ ...formData, city: e.target.value })} inputProps={{ maxLength: 120 }} />
                             <TextField label="כתובת" value={formData.address} onChange={e => setFormData({ ...formData, address: e.target.value })} inputProps={{ maxLength: 255 }} />
                         </Box>
+                        {editingUser?.pbx_extension && isModuleEnabled('telephony') && (
+                            <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }} data-testid="user-pbx">
+                                <Typography variant="body2">מספר פנימי במרכזייה: <b dir="ltr">{editingUser.pbx_extension}</b></Typography>
+                                {(checkPermission(currentUser, 'telephony.provision_any', 'write') || (editingSelf && checkPermission(currentUser, 'telephony.provision_own', 'write'))) &&
+                                    <TpQrButton ext={editingUser.pbx_extension} testId="user-qr" />}
+                            </Box>
+                        )}
                         {!editingUser && (
                             <>
                                 <TextField

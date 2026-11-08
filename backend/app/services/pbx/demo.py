@@ -13,6 +13,18 @@ DEMO_TEMPLATE = ('<!-- demo template -->\n<setting id="SettingRingerText1" value
 MAX_PHONES, MAX_REMOVED = 300, 3
 
 
+def _demo_csr() -> str:
+    """A real CSR for the PBX name (EC P-256) — what `cert.csr` returns; the key is thrown away (the demo never installs anything)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(ec.SECP256R1())
+    csr = (x509.CertificateSigningRequestBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "pbx.cloudapps.co.il")]))
+           .add_extension(x509.SubjectAlternativeName([x509.DNSName("pbx.cloudapps.co.il")]), critical=False).sign(key, hashes.SHA256()))
+    return csr.public_bytes(serialization.Encoding.PEM).decode()
+
+
 class FakeHelper:
     def __init__(self, phones: dict | None = None, unknown: list | None = None, template: str = DEMO_TEMPLATE):
         self.phones = dict(phones if phones is not None else {"3c28a620dc74": "201", "3c28a620dc41": "202"})
@@ -20,13 +32,15 @@ class FakeHelper:
         self.template = template
         self.exts = dict(NAMES)
         self.links_issued = 0
+        self.cert_days = 90                        # days left on the certificate (cert.install renews it to 90)
+        self.pending_key = False
         self.calls: list[tuple[str, dict]] = []
         self.fail: dict[str, str] = {}            # op → error code to answer with (tests)
 
     def _status(self) -> dict:
         now = datetime.now(timezone.utc)
         return {"helper_version": 1, "contract": CONTRACT, "demo": True,
-                "cert": {"cn": "pbx.example.invalid", "not_after": (now + timedelta(days=90)).date().isoformat()},
+                "cert": {"cn": "pbx.cloudapps.co.il", "not_after": (now + timedelta(days=self.cert_days)).date().isoformat()},
                 "files": len(self.phones),
                 "unknown_macs": [{"mac": u["mac"], "last_seen": now.isoformat(), "requests": u["requests"]} for u in self.unknown],
                 "registrations": [{"ext": e, "contacts": ([{"ip": "10.0.0.50", "user_agent": "ALE-M7", "expires_in": 3300}] if e in ("200", "202", "203") else [])}
@@ -82,6 +96,17 @@ class FakeHelper:
             return {"url": "https://pbx.example.invalid:8443/l/?t=" + "0" * 64, "expires_unused_s": 86400}
         if op == "cert.status":
             return self._status()["cert"] | {"issuer": "Demo CA"}
+        if op == "cert.csr":
+            self.pending_key = True
+            return {"csr_pem": _demo_csr()}
+        if op == "cert.install":
+            pem = args.get("fullchain_pem")
+            if not isinstance(pem, str) or "BEGIN CERTIFICATE" not in pem or "PRIVATE KEY" in pem:
+                raise PbxError("bad_request")
+            if not self.pending_key:
+                raise PbxError("cert_mismatch")
+            self.pending_key, self.cert_days = False, 90
+            return {"not_after": (datetime.now(timezone.utc) + timedelta(days=90)).date().isoformat()}
         raise PbxError("bad_request", "פעולה זו לא זמינה במצב הדגמה")
 
     def _put(self, args: dict) -> dict:

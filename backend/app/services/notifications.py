@@ -127,6 +127,24 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
         since = datetime.now(timezone.utc) - timedelta(hours=24)
         rows = (await db.execute(select(AuditLog.user_name, AuditLog.details, AuditLog.timestamp).where(
             AuditLog.action == "PBX_LINPHONE_QR", AuditLog.status == 200, AuditLog.timestamp >= since).order_by(AuditLog.timestamp.desc()))).all()
+        from app.models.pbx import PbxSettings
+        from app.services.pbx import cert as pbx_cert
+        prow = await db.get(PbxSettings, 1)
+        if prow and prow.enabled and not prow.simulate:
+            left = pbx_cert.days_left(((prow.last_status or {}).get("cert") or {}).get("not_after"))
+            last = prow.cert_last or {}
+            if left is not None and left < pbx_cert.WARN_DAYS:
+                out.append({"key": f"tpcert:{left}", "kind": "telephony", "severity": "error" if left < 7 else "warn",
+                            "title": f"תעודת ה-SSL של המרכזייה תפוג בעוד {max(left, 0)} ימים",
+                            "text": "ללא תעודה תקפה קישורי Linphone לא ייפתחו" + ("" if prow.cert_auto else " · החידוש האוטומטי כבוי"), "link": "/telephony", "at": None})
+            if last.get("ok") is False and last.get("at"):
+                try:
+                    recent = datetime.fromisoformat(last["at"]) > datetime.now(timezone.utc) - timedelta(days=3)
+                except ValueError:
+                    recent = False
+                if recent:
+                    out.append({"key": f"tpcertfail:{last['at']}", "kind": "telephony", "severity": "error", "title": "חידוש תעודת המרכזייה נכשל",
+                                "text": str(last.get("error") or "")[:200], "link": "/telephony", "at": last["at"]})
         if rows:
             who, det, at = rows[0]
             out.append({"key": f"tpqr:{len(rows)}:{at.isoformat()}", "kind": "telephony", "severity": "warn",

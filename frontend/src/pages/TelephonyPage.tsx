@@ -13,6 +13,7 @@ import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 import { TpPhones } from '../components/Telephony/TpPhones';
 import { TpTemplatePanel } from '../components/Telephony/TpTemplate';
 import { TpApp } from '../components/Telephony/TpApp';
+import { TpCertCard } from '../components/Telephony/TpCert';
 import { apiErrorText } from '../utils/passwords';
 
 /**
@@ -28,7 +29,7 @@ const Stat: React.FC<{ label: string; value: React.ReactNode; tone?: string }> =
     </CardContent></Card>
 );
 
-const StatusTab: React.FC = () => {
+const StatusTab: React.FC<{ canCertWrite: boolean }> = ({ canCertWrite }) => {
     const [st, setSt] = useState<TpStatus | null>(null);
     const [exts, setExts] = useState<TpExtension[]>([]);
     const [error, setError] = useState('');
@@ -45,6 +46,7 @@ const StatusTab: React.FC = () => {
         <Box>
             {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
             {st?.demo && <Alert severity="warning" sx={{ mb: 2 }}>מצב הדגמה — הנתונים מדומים.</Alert>}
+            {st && <TpCertCard canWrite={canCertWrite} />}
             {st && <Box sx={{ display: 'grid', gap: 1.5, mb: 2, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(4, 1fr)' } }}>
                 <Stat label="קבצי הגדרות לטלפונים" value={st.files ?? '—'} />
                 <Stat label="טלפונים לא מוכרים (24 שעות)" value={st.unknown_macs?.length ?? 0} tone={st.unknown_macs?.length ? 'warning.dark' : undefined} />
@@ -190,7 +192,7 @@ const TelephonyPage: React.FC = () => {
             <Tabs value={tab} onChange={(_e, v) => setTab(v)} sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }}>
                 {tabs.map(t => <Tab key={t.key} value={t.key} label={t.label} data-testid={`tp-tab-${t.key}`} />)}
             </Tabs>
-            {tab === 'status' && <StatusTab />}
+            {tab === 'status' && <StatusTab canCertWrite={canWrite} />}
             {tab === 'phones' && <TpPhones canRead={canPhones} canWrite={checkPermission(user, 'telephony.phones', 'write')} canAssign={canAssign} />}
             {tab === 'app' && <TpApp />}
             {tab === 'template' && <TpTemplatePanel canWrite={checkPermission(user, 'telephony.template', 'write')} />}

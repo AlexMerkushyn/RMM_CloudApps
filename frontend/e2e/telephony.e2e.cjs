@@ -103,6 +103,30 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('tp-tpl-save').click();
         check('template: saved, the version list shows the current one', await page.getByText('נוכחית', { exact: true }).waitFor({ timeout: 10000 }).then(() => true, () => false));
 
+        // stage 4: the certificate card in the status tab (the renewal itself needs a Celery worker with the new code: not pressed here)
+        await page.getByTestId('tp-tab-status').click();
+        await page.getByTestId('tp-cert').waitFor({ timeout: 10000 }).catch(() => undefined);
+        check('cert: the card shows days left and the last-run area', await page.getByTestId('tp-cert').isVisible() && await page.getByTestId('tp-cert-days').isVisible());
+        check('cert: the automatic renewal is locked before a manual success', await page.getByTestId('tp-cert-auto').isDisabled());
+        check('cert: «חידוש עכשיו» is there for who may', await page.getByTestId('tp-cert-renew').isVisible());
+
+        // the user card / profile: the number and «QR לנייד» (stage 4 request)
+        const mine2 = (await api('GET', '/api/telephony/users')).json.find(u => u.username === USER);
+        await api('PUT', `/api/telephony/users/${mine2.id}/extension`, { extension: '203' });
+        await page.reload({ waitUntil: 'networkidle' });
+        await page.getByRole('button', { name: 'account of current user' }).first().click();
+        await page.getByTestId('menu-profile').click();
+        await page.getByTestId('profile-pbx').waitFor({ timeout: 10000 }).catch(() => undefined);
+        check('profile: my internal number is shown', (await page.getByTestId('profile-pbx').innerText().catch(() => '')).includes('203'));
+        await page.getByTestId('profile-qr').click();
+        await page.getByTestId('tp-qr-make').click();
+        const pimg = page.getByTestId('tp-qr-box').locator('img');
+        await pimg.waitFor({ timeout: 10000 }).catch(() => undefined);
+        check('profile: «QR לנייד» shows the picture', await pimg.isVisible() && await pimg.evaluate(e => e.naturalWidth > 100));
+        await page.keyboard.press('Escape');
+        await page.keyboard.press('Escape');
+        await api('PUT', `/api/telephony/users/${mine2.id}/extension`, { extension: null });
+
         await page.goto(`${BASE}/admin/modules/telephony`, { waitUntil: 'networkidle' });
         const mk = page.getByTestId('tp-keypair');
         await mk.waitFor({ timeout: 15000 });
