@@ -18,13 +18,14 @@ from app.core.permissions import normalize_permissions
 from app.db.session import AsyncSessionLocal
 from app.models.company import Company
 from app.models.employee import Employee
-from app.models.pbx import PbxSettings
+from app.models.pbx import PbxPhone, PbxSettings, PbxTemplateVersion
 from app.models.user import User
 from app.models.user_group import UserGroup
 from app.services.pbx import keys
 from app.services.pbx.client import PbxClient
 from app.services.pbx.contract import PbxError, norm_mac
-from app.services.pbx.demo import DemoTransport
+from app.services.pbx import phones as phones_lib, template as tpl
+from app.services.pbx.demo import DemoTransport, FakeHelper, FakeTransport
 from app.services.pbx.transport import SshTransport
 
 PREFIX = "tptest"
@@ -153,6 +154,8 @@ def test_only_the_operations_of_the_contract():
 def ctx(app_client):
     async def cleanup():
         async with AsyncSessionLocal() as db:
+            await db.execute(delete(PbxPhone).where(PbxPhone.updated_by.like(PREFIX + "%")))
+            await db.execute(delete(PbxTemplateVersion).where(PbxTemplateVersion.created_by.like(PREFIX + "%") | (PbxTemplateVersion.source == "pbx")))
             await db.execute(delete(Employee).where(Employee.full_name.like(PREFIX + "%")))
             await db.execute(delete(Company).where(Company.slug.like(PREFIX + "%")))
             await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
@@ -166,7 +169,11 @@ def ctx(app_client):
             saved = None if row is None else {c.name: getattr(row, c.name) for c in PbxSettings.__table__.columns}
             tokens, users = {}, {}
             for n, perms in (("admin", {"telephony.settings": "write", "telephony.view": "read", "portfolio.employees": "read", "system.modules": "write"}),
-                             ("viewer", {"telephony.view": "read", "portfolio.employees": "read"}), ("noemp", {"telephony.view": "read"}), ("none", {})):
+                             ("viewer", {"telephony.view": "read", "portfolio.employees": "read"}), ("noemp", {"telephony.view": "read"}), ("none", {}),
+                             ("pbxadmin", {"telephony.settings": "write", "telephony.view": "read", "telephony.phones": "write", "telephony.template": "write",
+                                           "telephony.assign": "write", "system.modules": "write"}),
+                             ("assigner", {"telephony.assign": "write", "telephony.view": "read"}), ("phonero", {"telephony.phones": "read"}),
+                             ("tplro", {"telephony.template": "read"})):
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()
@@ -294,3 +301,190 @@ def test_search_by_phone_any_format(ctx):
     assert client.get("/api/telephony/search", params={"q": "abc"}, headers=h["viewer"]).status_code == 422
     assert client.get("/api/telephony/search", params={"q": "0501234567"}, headers=h["noemp"]).status_code == 403
     assert client.get("/api/telephony/search", params={"q": "0501234567"}, headers=h["none"]).status_code == 403
+
+
+# ---------- stage 2: phones and the template ----------
+
+def test_template_rules_and_preview():
+    xml = ('<config><setting id="SettingDateFormat" value="2" override="true"/><setting id="Account1Password" value="SECRET-PW"/>'
+           '<setting id="SipAdminPwd" value="x"/><setting id="WebUserPassword" value="y"/><setting id="Account1UserName" value="201"/></config>')
+    cur = '<config><setting id="SettingDateFormat" value="1" override="true"/><setting id="Old" value="o"/></config>'
+    p = tpl.preview(cur, xml)
+    assert p["settings"] == 1 and p["dropped"] == ["Account1Password", "Account1UserName", "SipAdminPwd", "WebUserPassword"]
+    assert p["changed"] == [{"id": "SettingDateFormat", "old": "1", "new": "2"}] and p["removed"] == ["Old"] and p["added"] == []
+    assert "SECRET-PW" not in json.dumps(p)                                        # the values of dropped keys are never shown
+    for bad, why in (("", "empty"), ("<config", "not_xml"), ("<config/>", "no_settings"), ("x" * (tpl.MAX_BYTES + 1), "too_large"),
+                     ('<!DOCTYPE x [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;">]><config>&b;</config>', "not_xml")):
+        with pytest.raises(ValueError) as e:
+            tpl.parse(bad)
+        assert str(e.value) == why, bad
+    assert phones_lib.is_ale("3C:28:A6:20:DC:74") and not phones_lib.is_ale("00:11:22:33:44:55")
+    d = phones_lib.drift([{"mac": "aa", "ext": "1"}, {"mac": "3c28a620dc74", "ext": "201"}, {"mac": "3c28a620dc41", "ext": "202"}],
+                         [{"mac": "3c28a620dc74", "ext": "201"}, {"mac": "3c28a620dc41", "ext": "203"}, {"mac": "3c28a6200001", "ext": "204"}])
+    assert d["only_pbx"] == ["3c28a6200001"] and d["different"] == [{"mac": "3c28a620dc41", "portal": "202", "pbx": "203"}]
+
+
+def test_fake_helper_obeys_the_contract():
+    async def flow():
+        h = FakeHelper(phones={f"3c28a620000{i}": "201" for i in range(6)})
+        c = PbxClient(FakeTransport(h))
+        with pytest.raises(PbxError) as e:
+            await c.call("phones.put", {"phones": []})
+        assert e.value.code == "empty_list"
+        with pytest.raises(PbxError) as e:
+            await c.call("phones.put", {"phones": [{"mac": "3c28a6200000", "ext": "201"}]})                # drops 5 > 3
+        assert e.value.code == "too_many_removed"
+        r = await c.call("phones.put", {"phones": [{"mac": "3c28a6200000", "ext": "201"}, {"mac": "3c28a6200001", "ext": "999"}], "confirm_removals": True})
+        assert r["files"] == 1 and r["skipped"] == [{"mac": "3c28a6200001", "reason": "unknown_ext"}] and len(r["removed"]) == 5
+        with pytest.raises(PbxError) as e:
+            await c.call("phones.put", {"phones": [{"mac": "zz", "ext": "201"}]})
+        assert e.value.code == "bad_mac"
+    asyncio.run(flow())
+
+
+@pytest.fixture()
+def pbx(ctx):
+    """The demo transport with a fresh helper per test; the settings in demo mode."""
+    client, h, u = ctx
+    client.patch("/api/system/modules/telephony", json={"enabled": True}, headers=h["pbxadmin"])
+    DemoTransport.helper = FakeHelper(phones={"3c28a620dc74": "201", "3c28a620dc41": "202"}, unknown=[{"mac": "3c28a6200099", "requests": 3}])
+    assert client.put("/api/telephony/settings", json={"enabled": True, "simulate": True}, headers=h["pbxadmin"]).status_code == 200
+
+    async def wipe():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(PbxPhone))
+            await db.commit()
+    client.portal.call(wipe)
+    yield client, h, DemoTransport.helper
+    client.portal.call(wipe)
+    DemoTransport.helper = FakeHelper()
+
+
+def test_phones_flow_import_add_edit_delete_and_rollback(pbx):
+    client, h, helper = pbx
+    A = {"headers": h["pbxadmin"]}
+    assert client.get("/api/telephony/phones", headers=h["phonero"]).json()["phones"] == []
+    d = client.get("/api/telephony/phones", headers=h["pbxadmin"]).json()
+    assert d["pbx_error"] is None and d["drift"]["only_pbx"] == ["3c28a620dc41", "3c28a620dc74"] and [u["mac"] for u in d["unknown"]] == ["3c28a6200099"]
+    assert client.post("/api/telephony/phones/import", **A).json() == {"added": 2}
+    assert client.post("/api/telephony/phones/import", **A).json() == {"added": 0}                                       # nothing twice
+    d = client.get("/api/telephony/phones", headers=h["pbxadmin"]).json()
+    assert d["drift"] == {"only_portal": [], "only_pbx": [], "different": []} and [p["ext"] for p in d["phones"]] == ["201", "202"]
+    assert d["phones"][0]["registered"] == 0 and d["phones"][1]["registered"] == 1
+    # adding: validation first
+    new = {"mac": "3C-28-A6-20-00-05", "ext": "203", "model": "M7", "note": "Alex's desk"}
+    assert client.post("/api/telephony/phones", json={**new, "mac": "nope"}, **A).status_code == 422
+    assert client.post("/api/telephony/phones", json={**new, "ext": "999"}, **A).status_code == 422                       # not on the PBX
+    assert client.post("/api/telephony/phones", json={**new, "mac": "00:11:22:33:44:55"}, **A).status_code == 409         # not ALE: confirm
+    assert client.post("/api/telephony/phones", json={**new, "mac": "3c28a620dc74"}, **A).status_code == 409              # duplicate
+    r = client.post("/api/telephony/phones", json=new, **A)
+    assert r.status_code == 200 and r.json()["phone"]["mac"] == "3c28a6200005" and r.json()["files"] == 3
+    assert helper.phones["3c28a6200005"] == "203"                                                                        # the PBX has it
+    assert client.post("/api/telephony/phones", json={**new, "mac": "00:11:22:33:44:55", "confirm_non_ale": True}, **A).status_code == 200
+    # a PBX that refuses: the portal keeps nothing
+    helper.fail["phones.put"] = "locked"
+    r = client.post("/api/telephony/phones", json={**new, "mac": "3c28a6200006"}, **A)
+    assert r.status_code == 409
+    assert "3c28a6200006" not in {p["mac"] for p in client.get("/api/telephony/phones", headers=h["pbxadmin"]).json()["phones"]}
+    del helper.fail["phones.put"]
+    # edit / delete
+    assert client.put("/api/telephony/phones/3c28a6200005", json={"ext": "204", "note": "moved"}, **A).status_code == 200 and helper.phones["3c28a6200005"] == "204"
+    assert client.put("/api/telephony/phones/3c28a6200005", json={"ext": "777"}, **A).status_code == 422
+    assert client.put("/api/telephony/phones/ffffffffffff", json={"ext": "201"}, **A).status_code == 404
+    r = client.delete("/api/telephony/phones/3c28a6200005", **A)
+    assert r.status_code == 200 and r.json()["removed"] == ["3c28a6200005"] and "3c28a6200005" not in helper.phones
+    # the last phone cannot be removed (the PBX refuses an empty list) and then it is still there
+    for m in ("001122334455", "3c28a620dc41"):
+        client.delete(f"/api/telephony/phones/{m}", **A)
+    assert client.delete("/api/telephony/phones/3c28a620dc74", **A).status_code == 422
+    assert "3c28a620dc74" in {p["mac"] for p in client.get("/api/telephony/phones", headers=h["pbxadmin"]).json()["phones"]}
+
+
+def test_phones_drift_sync_and_unknown_assignment(pbx):
+    client, h, helper = pbx
+    A = {"headers": h["pbxadmin"]}
+    client.post("/api/telephony/phones/import", **A)
+    helper.phones["3c28a6200077"] = "205"                                  # someone edited phones.csv by hand
+    helper.phones["3c28a620dc41"] = "206"
+    d = client.get("/api/telephony/phones", headers=h["pbxadmin"]).json()["drift"]
+    assert d["only_pbx"] == ["3c28a6200077"] and d["different"] == [{"mac": "3c28a620dc41", "portal": "202", "pbx": "206"}]
+    assert client.post("/api/telephony/phones/sync", json={"direction": "from_pbx"}, **A).status_code == 422             # needs confirm
+    r = client.post("/api/telephony/phones/sync", json={"direction": "to_pbx"}, **A)
+    assert r.status_code == 200 and helper.phones == {"3c28a620dc74": "201", "3c28a620dc41": "202"}                     # the portal is the truth
+    helper.phones["3c28a6200077"] = "205"
+    assert client.post("/api/telephony/phones/sync", json={"direction": "from_pbx", "confirm": True}, **A).status_code == 200
+    assert {p["mac"] for p in client.get("/api/telephony/phones", headers=h["pbxadmin"]).json()["phones"]} == {"3c28a620dc74", "3c28a620dc41", "3c28a6200077"}
+    # «טלפון חדש»: only a MAC the PBX reported, only with the assign right
+    body = {"mac": "3c28a6200099", "ext": "207", "note": "new at reception"}
+    assert client.post("/api/telephony/phones/assign", json={**body, "mac": "3c28a6200123"}, headers=h["assigner"]).status_code == 422
+    assert client.post("/api/telephony/phones", json=body, headers=h["assigner"]).status_code == 403                    # the list needs phones write
+    assert client.post("/api/telephony/phones/assign", json=body, headers=h["phonero"]).status_code == 403
+    r = client.post("/api/telephony/phones/assign", json=body, headers=h["assigner"])
+    assert r.status_code == 200 and helper.phones["3c28a6200099"] == "207"
+    assert client.get("/api/telephony/phones", headers=h["pbxadmin"]).json()["unknown"] == []
+    # bulk removal needs the explicit flag
+    helper.phones.update({f"3c28a62000a{i}": "201" for i in range(5)})
+    client.post("/api/telephony/phones/sync", json={"direction": "from_pbx", "confirm": True}, **A)
+    for m in [f"3c28a62000a{i}" for i in range(5)]:
+        helper.phones.pop(m, None)
+    r = client.post("/api/telephony/phones/sync", json={"direction": "to_pbx"}, **A)
+    assert r.status_code == 200                                              # restores the 5 (adds are fine)
+    async def drop_many():
+        async with AsyncSessionLocal() as db:
+            for p in (await db.execute(select(PbxPhone).where(PbxPhone.mac.like("3c28a62000a%")))).scalars().all():
+                await db.delete(p)
+            await db.commit()
+    client.portal.call(drop_many)
+    assert client.post("/api/telephony/phones/sync", json={"direction": "to_pbx"}, **A).status_code == 422             # drops 5 > 3 without the flag
+    assert client.post("/api/telephony/phones/sync", json={"direction": "to_pbx", "confirm_removals": True}, **A).status_code == 200
+
+
+def test_phone_permissions_and_audit_without_secrets(pbx):
+    client, h, _helper = pbx
+    assert client.get("/api/telephony/phones", headers=h["none"]).status_code == 403
+    assert client.get("/api/telephony/phones", headers=h["viewer"]).status_code == 403                  # telephony.view alone is not the list
+    assert client.get("/api/telephony/phones", headers=h["phonero"]).status_code == 200
+    assert client.get("/api/telephony/phones", headers=h["assigner"]).status_code == 403
+    un = client.get("/api/telephony/unknown", headers=h["assigner"])
+    assert un.status_code == 200 and [u["mac"] for u in un.json()["unknown"]] == ["3c28a6200099"] and un.json()["extensions"]
+    assert client.get("/api/telephony/unknown", headers=h["none"]).status_code == 403
+    for method, url, body in (("post", "/api/telephony/phones", {"mac": "3c28a6200001", "ext": "201"}), ("put", "/api/telephony/phones/3c28a6200001", {"ext": "201"}),
+                              ("delete", "/api/telephony/phones/3c28a6200001", None), ("post", "/api/telephony/phones/import", None),
+                              ("post", "/api/telephony/phones/sync", {"direction": "to_pbx"}), ("put", "/api/telephony/template", {"xml": "<a/>"}),
+                              ("post", "/api/telephony/template/preview", {"xml": "<a/>"})):
+        r = getattr(client, method)(url, headers=h["phonero"], **({"json": body} if body is not None else {}))
+        assert r.status_code == 403, (method, url)
+
+
+def test_template_save_versions_and_restore(pbx):
+    client, h, helper = pbx
+    A = {"headers": h["pbxadmin"]}
+    t = client.get("/api/telephony/template", **A).json()
+    assert t["settings"] == 3 and len(t["versions"]) == 1 and t["versions"][0]["source"] == "pbx"                    # the first sight is version 1
+    assert client.get("/api/telephony/template", headers=h["tplro"]).status_code == 200
+    assert client.get("/api/telephony/template", headers=h["phonero"]).status_code == 403
+    xml = ('<?xml version="1.0"?><config><setting id="SettingDateFormat" value="1" override="true"/><setting id="SettingRingerText1" value="ring2"/>'
+           '<setting id="NewKey" value="7"/><setting id="Account1Password" value="SECRET-PW"/><setting id="SipAdminPwd" value="x"/></config>')
+    p = client.post("/api/telephony/template/preview", json={"xml": xml}, **A)
+    assert p.status_code == 200 and p.json()["dropped"] == ["Account1Password", "SipAdminPwd"] and p.json()["added"] == ["NewKey"]
+    assert p.json()["changed"] == [{"id": "SettingDateFormat", "old": "2", "new": "1"}] and "SECRET-PW" not in p.text
+    assert client.post("/api/telephony/template/preview", json={"xml": "<broken"}, **A).status_code == 422
+    assert client.put("/api/telephony/template", json={"xml": xml}, headers=h["tplro"]).status_code == 403
+    r = client.put("/api/telephony/template", json={"xml": xml}, **A)
+    assert r.status_code == 200 and r.json()["dropped"] == ["Account1Password", "SipAdminPwd"] and r.json()["settings"] == 3
+    assert "SECRET-PW" not in helper.template and "NewKey" in helper.template and "SECRET-PW" not in r.text
+    versions = client.get("/api/telephony/template", **A).json()["versions"]
+    assert [v["source"] for v in versions] == ["portal", "pbx"]
+    first = versions[-1]["id"]
+    got = client.get(f"/api/telephony/template/versions/{first}", **A).json()
+    assert "SettingDateFormat" in got["xml"] and "NewKey" not in got["xml"]
+    rr = client.post(f"/api/telephony/template/versions/{first}/restore", **A)
+    assert rr.status_code == 200 and "NewKey" not in helper.template and rr.json()["version"]["source"] == "restore"
+    assert client.post("/api/telephony/template/versions/999999/restore", **A).status_code == 404
+    helper.fail["template.put"] = "gen_failed"
+    assert client.put("/api/telephony/template", json={"xml": xml}, **A).status_code == 422                          # the PBX says no: no new version
+    assert len(client.get("/api/telephony/template", **A).json()["versions"]) == 3
+    async def audit_text():
+        async with AsyncSessionLocal() as db:
+            return " ".join(str(r) for r in (await db.execute(text("SELECT details::text FROM audit_logs WHERE action LIKE 'PBX_TEMPLATE%'"))).scalars().all())
+    assert "SECRET-PW" not in client.portal.call(audit_text)

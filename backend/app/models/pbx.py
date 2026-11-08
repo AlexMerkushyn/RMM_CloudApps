@@ -31,3 +31,30 @@ class PbxSettings(Base):
     last_status = Column(JSONB, nullable=False, default=dict, server_default="{}")          # the last `status` answer (no secrets by contract)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by = Column(String(255), nullable=True)
+
+
+class PbxPhone(Base):
+    """A desk phone: MAC → internal number. The portal is the source of truth; /etc/ale-prov/phones.csv on the PBX is derived
+    (every change is `phones.put` with the FULL list)."""
+    __tablename__ = "pbx_phones"
+
+    mac = Column(String(12), primary_key=True)               # 12 lower-case hex
+    ext = Column(String(10), nullable=False)
+    model = Column(String(80), nullable=True)
+    note = Column(String(255), nullable=True)                # where it stands / who has it
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    updated_by = Column(String(255), nullable=True)
+
+
+class PbxTemplateVersion(Base):
+    """A version of the shared M7 settings template (the sanitized common.xml the PBX reports after `template.put`): history and rollback."""
+    __tablename__ = "pbx_template_versions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    xml = Column(Text, nullable=False)
+    settings = Column(Integer, nullable=False, default=0)
+    dropped = Column(JSONB, nullable=False, default=list, server_default="[]")     # the personal / secret keys the helper threw away
+    source = Column(String(16), nullable=False, default="portal")                   # portal | restore | pbx (what the PBX had when first seen)
+    created_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())

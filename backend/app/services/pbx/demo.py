@@ -1,37 +1,118 @@
-"""The demo transport («מצב הדגמה»): made-up answers in the shape of the contract — for dev (the PBX is not reachable from there),
-training and the tests. Never used unless `pbx_settings.simulate` is on, and the page says so."""
+"""A stand-in for the PBX helper that obeys the same rules (docs/asterisc/HELPER_REQUEST.md): the demo transport («מצב הדגמה» — dev,
+training) and the fake of the tests. State is in memory; nothing leaves the process. Never used unless `pbx_settings.simulate` is on."""
+import re
 from datetime import datetime, timedelta, timezone
 
-from app.services.pbx.contract import CONTRACT, PbxError
+from app.services.pbx import template as tpl
+from app.services.pbx.contract import CONTRACT, PbxError, norm_mac
 
 NAMES = {"200": "Secretary", "201": "Arie", "202": "Tomer", "203": "Alex", "204": "Avi", "205": "Eyal", "206": "Ron", "207": "Dima", "208": "Dudi"}
+DEMO_TEMPLATE = ('<?xml version="1.0" encoding="UTF-8"?>\n<config>\n <setting id="SettingRingerText1" value="ring2" override="true"/>\n'
+                 ' <setting id="SettingRingerFile1" value="12" override="true"/>\n <setting id="SettingDateFormat" value="2" override="true"/>\n</config>\n')
+MAX_PHONES, MAX_REMOVED = 300, 3
 
 
-def status_data() -> dict:
-    now = datetime.now(timezone.utc)
-    not_after = (now + timedelta(days=90)).date().isoformat()
-    return {
-        "helper_version": 1, "contract": CONTRACT, "demo": True,
-        "cert": {"cn": "pbx.example.invalid", "not_after": not_after},
-        "files": 3,
-        "unknown_macs": [{"mac": "3c28a6200099", "last_seen": now.isoformat(), "requests": 4}],
-        "registrations": [{"ext": e, "contacts": ([{"ip": "10.0.0.50", "user_agent": "ALE-M7", "expires_in": 3300}] if e in ("200", "202", "203") else [])}
-                          for e in NAMES],
-        "phones": [{"mac": "3c28a620dc74", "ext": "201", "last_fetch": now.isoformat()}, {"mac": "3c28a620dc41", "ext": "202", "last_fetch": None}],
-        "last_pbx_backup": None,
-    }
+class FakeHelper:
+    def __init__(self, phones: dict | None = None, unknown: list | None = None, template: str = DEMO_TEMPLATE):
+        self.phones = dict(phones if phones is not None else {"3c28a620dc74": "201", "3c28a620dc41": "202"})
+        self.unknown = list(unknown if unknown is not None else [{"mac": "3c28a6200099", "requests": 4}])
+        self.template = template
+        self.exts = dict(NAMES)
+        self.links_issued = 0
+        self.calls: list[tuple[str, dict]] = []
+        self.fail: dict[str, str] = {}            # op → error code to answer with (tests)
+
+    def _status(self) -> dict:
+        now = datetime.now(timezone.utc)
+        return {"helper_version": 1, "contract": CONTRACT, "demo": True,
+                "cert": {"cn": "pbx.example.invalid", "not_after": (now + timedelta(days=90)).date().isoformat()},
+                "files": len(self.phones),
+                "unknown_macs": [{"mac": u["mac"], "last_seen": now.isoformat(), "requests": u["requests"]} for u in self.unknown],
+                "registrations": [{"ext": e, "contacts": ([{"ip": "10.0.0.50", "user_agent": "ALE-M7", "expires_in": 3300}] if e in ("200", "202", "203") else [])}
+                                  for e in self.exts],
+                "phones": [{"mac": m, "ext": e, "last_fetch": (now.isoformat() if e == "201" else None)} for m, e in sorted(self.phones.items())],
+                "last_pbx_backup": None}
+
+    def handle(self, op: str, args: dict) -> dict:
+        self.calls.append((op, args))
+        if op in self.fail:
+            return {"ok": False, "error": self.fail[op], "message": "x"}
+        try:
+            return {"ok": True, "data": self._run(op, args or {})}
+        except PbxError as e:
+            return {"ok": False, "error": e.code, "message": e.message}
+
+    def _run(self, op: str, args: dict):
+        if op == "status":
+            return self._status()
+        if op == "ext.list":
+            return [{"ext": e, "name": n} for e, n in self.exts.items()]
+        if op == "phones.get":
+            return [{"mac": m, "ext": e} for m, e in sorted(self.phones.items())]
+        if op == "phones.put":
+            return self._put(args)
+        if op == "template.get":
+            return {"xml": self.template}
+        if op == "template.put":
+            xml = args.get("xml", "")
+            try:
+                parsed = tpl.parse(xml)
+            except ValueError as e:
+                raise PbxError("too_large" if str(e) == "too_large" else "bad_request")
+            kept = {k: v for k, v in parsed.items() if not tpl.is_personal(k)}
+            self.template = '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n' + "".join(
+                f' <setting id="{k}" value="{re.sub(r"[<>&\"]", "", v["value"])}" override="true"/>\n' for k, v in sorted(kept.items())) + "</config>\n"
+            return {"settings": len(kept), "dropped": sorted(set(parsed) - set(kept))}
+        if op == "prov.generate":
+            return {"output": f"ale-prov-gen: config.xml + {len(self.phones)} phone file(s)"}
+        if op == "linphone.link":
+            if args.get("ext") not in self.exts:
+                raise PbxError("unknown_ext")
+            self.links_issued += 1
+            if self.links_issued > 10:
+                raise PbxError("rate_limited")
+            return {"url": "https://pbx.example.invalid:8443/l/?t=" + "0" * 64, "expires_unused_s": 86400}
+        if op == "cert.status":
+            return self._status()["cert"] | {"issuer": "Demo CA"}
+        raise PbxError("bad_request", "פעולה זו לא זמינה במצב הדגמה")
+
+    def _put(self, args: dict) -> dict:
+        rows = args.get("phones")
+        if not isinstance(rows, list):
+            raise PbxError("bad_request")
+        if not rows:
+            raise PbxError("empty_list")
+        if len(rows) > MAX_PHONES:
+            raise PbxError("too_large")
+        new, skipped = {}, []
+        for r in rows:
+            mac = norm_mac(str(r.get("mac", "")))
+            if not mac:
+                raise PbxError("bad_mac")
+            if str(r.get("ext")) not in self.exts:
+                skipped.append({"mac": mac, "reason": "unknown_ext"})
+                continue
+            new[mac] = str(r["ext"])
+        removed = sorted(set(self.phones) - set(new))
+        if len(removed) > MAX_REMOVED and args.get("confirm_removals") is not True:
+            raise PbxError("too_many_removed")
+        self.phones = new
+        self.unknown = [u for u in self.unknown if u["mac"] not in new]
+        return {"files": len(new), "skipped": skipped, "removed": removed}
 
 
 class DemoTransport:
+    """One shared FakeHelper for the whole process: demo-mode changes survive between requests (and vanish on restart)."""
+    helper = FakeHelper()
+
     async def call(self, op: str, args: dict | None, timeout: float) -> dict:
-        if op == "status":
-            return {"ok": True, "data": status_data()}
-        if op == "ext.list":
-            return {"ok": True, "data": [{"ext": e, "name": n} for e, n in NAMES.items()]}
-        if op == "phones.get":
-            return {"ok": True, "data": [{"mac": "3c28a620dc74", "ext": "201"}, {"mac": "3c28a620dc41", "ext": "202"}]}
-        if op == "cert.status":
-            return {"ok": True, "data": status_data()["cert"] | {"issuer": "Demo CA"}}
-        if op == "template.get":
-            return {"ok": True, "data": {"xml": ""}}
-        raise PbxError("bad_request", "פעולה זו לא זמינה במצב הדגמה")
+        return self.helper.handle(op, args or {})
+
+
+class FakeTransport:
+    """The tests' transport over a FakeHelper of their own."""
+    def __init__(self, helper: FakeHelper | None = None):
+        self.helper = helper or FakeHelper()
+
+    async def call(self, op: str, args: dict | None, timeout: float) -> dict:
+        return self.helper.handle(op, args or {})

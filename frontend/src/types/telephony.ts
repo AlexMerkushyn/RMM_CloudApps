@@ -50,3 +50,39 @@ export interface TpSearchRow {
     active: boolean;
     hidden: boolean;
 }
+
+/* stage 2: the phone list and the M7 template */
+export interface TpPhone {
+    mac: string;
+    mac_text: string;
+    ext: string;
+    model: string | null;
+    note: string | null;
+    ale: boolean;
+    updated_at: string | null;
+    updated_by: string | null;
+    last_fetch?: string | null;
+    registered?: number;
+}
+export interface TpUnknown { mac: string; mac_text: string; ale: boolean; last_seen: string | null; requests: number | null }
+export interface TpDrift { only_portal: string[]; only_pbx: string[]; different: { mac: string; portal: string; pbx: string }[] }
+export interface TpPhonesData {
+    phones: TpPhone[];
+    pbx_error: string | null;
+    drift: TpDrift | null;
+    unknown: TpUnknown[];
+    extensions: { ext: string; name: string }[];
+}
+export interface TpUnknownData { pbx_error: string | null; unknown: TpUnknown[]; extensions: { ext: string; name: string }[] }
+export interface TpPhoneIn { mac: string; ext: string; model?: string; note?: string; confirm_non_ale?: boolean }
+export interface TpPutResult { files: number | null; skipped: { mac: string; reason: string }[]; removed: string[] }
+export interface TpTemplateVersion { id: number; settings: number; dropped: string[]; source: string; created_by: string | null; created_at: string | null }
+export interface TpTemplate { xml: string; settings: number; versions: TpTemplateVersion[] }
+export interface TpTemplatePreview {
+    settings: number;
+    dropped: string[];
+    added: string[];
+    removed: string[];
+    changed: { id: string; old: string; new: string }[];
+    unchanged: number;
+}

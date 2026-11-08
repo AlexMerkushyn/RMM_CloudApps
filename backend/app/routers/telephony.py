@@ -12,6 +12,16 @@ GET  /telephony/extensions                   the internal numbers of the PBX wit
 GET  /telephony/users                        the portal users with their internal number                                               telephony.settings read
 PUT  /telephony/users/{id}/extension         set / clear the internal number of a portal user                                          telephony.settings write
 GET  /telephony/search?q=                    employee / company by a phone number (portfolio.employees read as well)                   telephony.view
+
+Stage 2 (every change goes to the PBX first; the portal keeps it only when the PBX accepted it):
+GET    /telephony/phones                     the list + PBX view (last fetch, registered), the difference, «טלפונים חדשים»          telephony.phones read
+POST   /telephony/phones                     add MAC → number (non-ALE MAC needs confirm_non_ale)                                     telephony.phones write
+PUT    /telephony/phones/{mac}               change number / model / note;  DELETE …?confirm_removals=                               telephony.phones write
+POST   /telephony/phones/import | /sync      first import from the PBX;  sync to_pbx (portal = truth) / from_pbx (confirm)           telephony.phones write
+POST   /telephony/phones/assign              a new phone (reported by the PBX) gets its number                                         telephony.assign write
+GET    /telephony/template                   the template on the PBX + the versions kept here                                         telephony.template read
+POST   /telephony/template/preview           what saving this XML would do (kept / dropped / difference)                              telephony.template write
+PUT    /telephony/template                   save (the PBX throws away personal and secret keys);  versions/{id}[/restore]            telephony.template write
 """
 import time
 import uuid
@@ -26,14 +36,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import encrypt_password
 from app.db.session import get_db
-from app.dependencies import check_permission, client_ip, user_can
+from app.dependencies import check_any_permission, check_permission, client_ip, user_can
 from app.models.company import Company
 from app.models.employee import Employee
-from app.models.pbx import PbxSettings
+from app.models.pbx import PbxPhone, PbxSettings, PbxTemplateVersion
 from app.models.user import User
 from app.services.mail2priority.priority_client import phone_keys
-from app.services.pbx import keys, store
-from app.services.pbx.contract import EXT_RE, PbxError
+from app.services.pbx import keys, phones as phones_lib, store, template as tpl
+from app.services.pbx.contract import EXT_RE, PbxError, norm_mac
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/telephony", tags=["telephony"])
@@ -238,3 +248,343 @@ async def search_phone(q: str = Query(..., min_length=1, max_length=60), db: Asy
                     "active": emp.terminated_date is None, "hidden": emp.hidden_at is not None})
     out.sort(key=lambda r: (not r["active"], r["company_name"] or "", r["full_name"] or ""))
     return out[:50]
+
+
+# =====================================================================================================
+# Stage 2: the phone list (MAC → internal number) and the shared M7 template. Every change is applied on the PBX first (helper) and kept
+# in the portal only when the PBX accepted it.
+# =====================================================================================================
+phones_read = check_permission("telephony.phones", "read")
+phones_write = check_permission("telephony.phones", "write")
+assign_perm = check_permission("telephony.assign", "write")
+template_read = check_permission("telephony.template", "read")
+template_write = check_permission("telephony.template", "write")
+
+
+async def _live(db: AsyncSession, *, write: bool = False):
+    row = await store.get_or_create(db)
+    if not store.configured(row):
+        raise HTTPException(status_code=409, detail="החיבור לשרת הטלפוניה לא הוגדר")
+    if write and not (row.enabled or row.simulate):
+        raise HTTPException(status_code=409, detail="המודול כבוי — יש להפעיל את החיבור בהגדרות")
+    return row, store.build_client(row)
+
+
+def _phone_out(p: PbxPhone) -> dict:
+    return {"mac": p.mac, "mac_text": phones_lib.pretty(p.mac), "ext": p.ext, "model": p.model, "note": p.note, "ale": phones_lib.is_ale(p.mac),
+            "updated_at": _iso(p.updated_at), "updated_by": p.updated_by}
+
+
+async def _push(db: AsyncSession, client, *, confirm_removals: bool = False) -> dict:
+    """The WHOLE list to the PBX (idempotent). Raises HTTPException when the PBX refuses; the caller rolls the database back."""
+    rows = (await db.execute(select(PbxPhone).order_by(PbxPhone.mac))).scalars().all()
+    try:
+        data = await client.call("phones.put", {"phones": [{"mac": r.mac, "ext": r.ext} for r in rows], "confirm_removals": confirm_removals})
+    except PbxError as e:
+        raise _http(e)
+    return data if isinstance(data, dict) else {}
+
+
+async def _apply(db: AsyncSession, client, request: Request, user: User, action: str, details: dict, *, confirm_removals: bool = False,
+                 must_keep: Optional[str] = None) -> dict:
+    """flush done by the caller; push; on any refusal roll back. `must_keep`: a MAC the PBX must accept (not list it in `skipped`)."""
+    try:
+        out = await _push(db, client, confirm_removals=confirm_removals)
+        if must_keep and any(s.get("mac") == must_keep for s in out.get("skipped") or []):
+            await db.rollback()
+            try:
+                await _push(db, client, confirm_removals=True)         # the PBX dropped that phone's file: put the old list back
+            except HTTPException:
+                pass
+            raise HTTPException(status_code=422, detail="המרכזייה דחתה את המספר הפנימי (לא קיים במרכזייה)")
+    except HTTPException:
+        await db.rollback()
+        raise
+    await db.commit()
+    _status_cache["data"] = None
+    await log_audit_event(user_id=user.id, user_name=user.username, action=action, module="telephony", status=200, ip_address=client_ip(request),
+                          details={**details, "files": out.get("files"), "removed": out.get("removed"), "skipped": len(out.get("skipped") or [])})
+    return {"files": out.get("files"), "skipped": out.get("skipped") or [], "removed": out.get("removed") or []}
+
+
+async def _ext_names(client) -> dict[str, str]:
+    try:
+        return {e["ext"]: e["name"] for e in await client.ext_list()}
+    except PbxError:
+        return {}
+
+
+@router.get("/phones")
+async def list_phones(db: AsyncSession = Depends(get_db), _u: User = Depends(phones_read)):
+    """The portal's list with the PBX's view next to it: when each phone last fetched its settings, who is registered, the difference
+    between the two lists, and the phones that asked for settings and are not in the list («טלפונים חדשים»)."""
+    mine = (await db.execute(select(PbxPhone).order_by(PbxPhone.ext, PbxPhone.mac))).scalars().all()
+    out = {"phones": [_phone_out(p) for p in mine], "pbx_error": None, "drift": None, "unknown": [], "extensions": []}
+    row = await store.get_or_create(db)
+    if not store.configured(row):
+        out["pbx_error"] = "החיבור לשרת הטלפוניה לא הוגדר"
+        return out
+    client = store.build_client(row)
+    try:
+        status = await client.status()
+        pbx_rows = await client.call("phones.get")
+        exts = await client.ext_list()
+    except PbxError as e:
+        out["pbx_error"] = e.message
+        return out
+    fetched = {phones_lib.norm_mac(p.get("mac", "")): p.get("last_fetch") for p in status.get("phones") or []}
+    registered = {r.get("ext"): len(r.get("contacts") or []) for r in status.get("registrations") or []}
+    for p in out["phones"]:
+        p["last_fetch"] = fetched.get(p["mac"])
+        p["registered"] = registered.get(p["ext"], 0)
+    out["drift"] = phones_lib.drift([{"mac": p.mac, "ext": p.ext} for p in mine], pbx_rows if isinstance(pbx_rows, list) else [])
+    known = {p.mac for p in mine}
+    out["unknown"] = [{"mac": u["mac"], "mac_text": phones_lib.pretty(u["mac"]), "ale": phones_lib.is_ale(u["mac"]), "last_seen": u.get("last_seen"),
+                       "requests": u.get("requests")} for u in status.get("unknown_macs") or [] if phones_lib.norm_mac(u.get("mac", "")) not in known]
+    out["extensions"] = exts
+    return out
+
+
+@router.get("/unknown")
+async def unknown_phones(db: AsyncSession = Depends(get_db), _u: User = Depends(check_any_permission(["telephony.assign", "telephony.phones"], "read"))):
+    """«טלפונים חדשים» alone (for who may assign a number but not read the whole list): MACs that asked for settings and are not in the list."""
+    row = await store.get_or_create(db)
+    if not store.configured(row):
+        return {"unknown": [], "extensions": [], "pbx_error": "החיבור לשרת הטלפוניה לא הוגדר"}
+    client = store.build_client(row)
+    try:
+        status = await client.status()
+        exts = await client.ext_list()
+    except PbxError as e:
+        return {"unknown": [], "extensions": [], "pbx_error": e.message}
+    known = {p.mac for p in (await db.execute(select(PbxPhone))).scalars().all()}
+    return {"pbx_error": None, "extensions": exts,
+            "unknown": [{"mac": u["mac"], "mac_text": phones_lib.pretty(u["mac"]), "ale": phones_lib.is_ale(u["mac"]), "last_seen": u.get("last_seen"),
+                         "requests": u.get("requests")} for u in status.get("unknown_macs") or [] if phones_lib.norm_mac(u.get("mac", "")) not in known]}
+
+
+class PhoneIn(BaseModel):
+    mac: str = Field(..., max_length=40)
+    ext: str = Field(..., max_length=10)
+    model: Optional[str] = Field(None, max_length=80)
+    note: Optional[str] = Field(None, max_length=255)
+    confirm_non_ale: bool = False
+
+
+async def _add_phone(db, client, request, user, body: PhoneIn, action: str) -> dict:
+    mac = norm_mac(body.mac)
+    if not mac:
+        raise HTTPException(status_code=422, detail="כתובת MAC לא תקינה (12 ספרות הקסדצימליות)")
+    if not EXT_RE.match(body.ext):
+        raise HTTPException(status_code=422, detail="מספר פנימי: 2–6 ספרות")
+    if body.ext not in await _ext_names(client):
+        raise HTTPException(status_code=422, detail=f"המספר {body.ext} לא קיים במרכזייה")
+    if not phones_lib.is_ale(mac) and not body.confirm_non_ale:
+        raise HTTPException(status_code=409, detail="כתובת ה-MAC אינה של ALE (3C:28:A6) — לא טלפון M7. יש לאשר במפורש")
+    if await db.get(PbxPhone, mac):
+        raise HTTPException(status_code=409, detail="הטלפון כבר ברשימה")
+    db.add(PbxPhone(mac=mac, ext=body.ext, model=(body.model or "").strip() or None, note=(body.note or "").strip() or None, updated_by=user.username))
+    await db.flush()
+    res = await _apply(db, client, request, user, action, {"mac": mac, "ext": body.ext, "non_ale": not phones_lib.is_ale(mac)}, must_keep=mac)
+    return {"phone": _phone_out(await db.get(PbxPhone, mac)), **res}
+
+
+@router.post("/phones")
+async def add_phone(body: PhoneIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(phones_write)):
+    _row, client = await _live(db, write=True)
+    return await _add_phone(db, client, request, user, body, "PBX_PHONE_ADD")
+
+
+@router.post("/phones/assign")
+async def assign_phone(body: PhoneIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(assign_perm)):
+    """«טלפון חדש»: a phone that asked the settings server for a file and was not known gets its number. Only a MAC the PBX reported."""
+    _row, client = await _live(db, write=True)
+    mac = norm_mac(body.mac)
+    status = await client.status()
+    if mac not in {phones_lib.norm_mac(u.get("mac", "")) for u in status.get("unknown_macs") or []}:
+        raise HTTPException(status_code=422, detail="הטלפון הזה לא מופיע ברשימת «טלפונים חדשים» של המרכזייה")
+    return await _add_phone(db, client, request, user, body, "PBX_PHONE_ASSIGN")
+
+
+class PhoneEdit(BaseModel):
+    ext: str = Field(..., max_length=10)
+    model: Optional[str] = Field(None, max_length=80)
+    note: Optional[str] = Field(None, max_length=255)
+
+
+@router.put("/phones/{mac}")
+async def edit_phone(mac: str, body: PhoneEdit, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(phones_write)):
+    mac = norm_mac(mac)
+    row = await db.get(PbxPhone, mac) if mac else None
+    if row is None:
+        raise HTTPException(status_code=404, detail="הטלפון לא נמצא ברשימה")
+    _r, client = await _live(db, write=True)
+    if not EXT_RE.match(body.ext):
+        raise HTTPException(status_code=422, detail="מספר פנימי: 2–6 ספרות")
+    if body.ext != row.ext and body.ext not in await _ext_names(client):
+        raise HTTPException(status_code=422, detail=f"המספר {body.ext} לא קיים במרכזייה")
+    before = row.ext
+    row.ext, row.model, row.note, row.updated_by = body.ext, (body.model or "").strip() or None, (body.note or "").strip() or None, user.username
+    await db.flush()
+    res = await _apply(db, client, request, user, "PBX_PHONE_EDIT", {"mac": mac, "before": before, "after": body.ext}, must_keep=mac)
+    return {"phone": _phone_out(await db.get(PbxPhone, mac)), **res}
+
+
+@router.delete("/phones/{mac}")
+async def delete_phone(mac: str, request: Request, confirm_removals: bool = False, db: AsyncSession = Depends(get_db), user: User = Depends(phones_write)):
+    """The phone's file disappears from the settings server; the phone keeps its last settings until it is rebooted or reset."""
+    mac = norm_mac(mac)
+    row = await db.get(PbxPhone, mac) if mac else None
+    if row is None:
+        raise HTTPException(status_code=404, detail="הטלפון לא נמצא ברשימה")
+    _r, client = await _live(db, write=True)
+    ext = row.ext
+    await db.delete(row)
+    await db.flush()
+    res = await _apply(db, client, request, user, "PBX_PHONE_DELETE", {"mac": mac, "ext": ext}, confirm_removals=confirm_removals)
+    return res
+
+
+@router.post("/phones/import")
+async def import_phones(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(phones_write)):
+    """The first run: the PBX's list (phones.get) is added to the portal's. What the portal already has is kept; nothing is sent to the PBX."""
+    _r, client = await _live(db, write=True)
+    try:
+        rows = await client.call("phones.get")
+    except PbxError as e:
+        raise _http(e)
+    have = {p.mac for p in (await db.execute(select(PbxPhone))).scalars().all()}
+    added = 0
+    for r in rows if isinstance(rows, list) else []:
+        mac = norm_mac(str(r.get("mac", "")))
+        if mac and mac not in have and EXT_RE.match(str(r.get("ext", ""))):
+            db.add(PbxPhone(mac=mac, ext=str(r["ext"]), updated_by=user.username))
+            have.add(mac)
+            added += 1
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_PHONES_IMPORT", module="telephony", status=200, ip_address=client_ip(request),
+                          details={"added": added})
+    return {"added": added}
+
+
+class SyncIn(BaseModel):
+    direction: str = Field(..., pattern="^(to_pbx|from_pbx)$")
+    confirm_removals: bool = False         # to_pbx: allow the PBX to drop more than 3 phones at once
+    confirm: bool = False                  # from_pbx: replace the portal's list with the PBX's
+
+
+@router.post("/phones/sync")
+async def sync_phones(body: SyncIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(phones_write)):
+    """After a difference between the lists: «to_pbx» sends the portal's list (the portal is the source of truth); «from_pbx» takes the PBX's list."""
+    _r, client = await _live(db, write=True)
+    if body.direction == "to_pbx":
+        res = await _apply(db, client, request, user, "PBX_PHONES_SYNC", {"direction": "to_pbx"}, confirm_removals=body.confirm_removals)
+        return res
+    if not body.confirm:
+        raise HTTPException(status_code=422, detail="החלפת הרשימה בפורטל ברשימת המרכזייה דורשת אישור")
+    try:
+        rows = await client.call("phones.get")
+    except PbxError as e:
+        raise _http(e)
+    await db.execute(PbxPhone.__table__.delete())
+    for r in rows if isinstance(rows, list) else []:
+        mac = norm_mac(str(r.get("mac", "")))
+        if mac and EXT_RE.match(str(r.get("ext", ""))):
+            db.add(PbxPhone(mac=mac, ext=str(r["ext"]), updated_by=user.username))
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_PHONES_SYNC", module="telephony", status=200, ip_address=client_ip(request),
+                          details={"direction": "from_pbx", "count": len(rows) if isinstance(rows, list) else 0})
+    return {"files": len(rows) if isinstance(rows, list) else 0, "skipped": [], "removed": []}
+
+
+# ---------- the shared M7 template ----------
+
+class XmlIn(BaseModel):
+    xml: str = Field(..., max_length=tpl.MAX_BYTES)
+
+
+def _bad_xml(e: ValueError) -> HTTPException:
+    text = {"empty": "הקובץ ריק", "too_large": "הקובץ גדול מדי (עד 256 KB)", "not_xml": "הקובץ אינו XML תקין", "no_settings": "לא נמצאו הגדרות (<setting id=…>) בקובץ"}
+    return HTTPException(status_code=422, detail=text.get(str(e), "הקובץ לא תקין"))
+
+
+def _version_out(v: PbxTemplateVersion) -> dict:
+    return {"id": v.id, "settings": v.settings, "dropped": v.dropped or [], "source": v.source, "created_by": v.created_by, "created_at": _iso(v.created_at)}
+
+
+async def _record(db: AsyncSession, xml: str, dropped: list, source: str, user: Optional[User]) -> PbxTemplateVersion:
+    v = PbxTemplateVersion(xml=xml, settings=tpl.count(xml), dropped=dropped, source=source, created_by=user.username if user else None)
+    db.add(v)
+    await db.commit()
+    await db.refresh(v)
+    return v
+
+
+@router.get("/template")
+async def get_template(db: AsyncSession = Depends(get_db), _u: User = Depends(template_read)):
+    """The template the PBX uses now (template.get) and the history kept here. The first time it is seen it becomes version 1."""
+    row, client = await _live(db)
+    try:
+        data = await client.call("template.get")
+    except PbxError as e:
+        raise _http(e)
+    xml = str((data or {}).get("xml") or "") if isinstance(data, dict) else ""
+    versions = (await db.execute(select(PbxTemplateVersion).order_by(PbxTemplateVersion.id.desc()).limit(30))).scalars().all()
+    if not versions and tpl.count(xml):
+        versions = [await _record(db, xml, [], "pbx", None)]
+    return {"xml": xml, "settings": tpl.count(xml), "versions": [_version_out(v) for v in versions]}
+
+
+@router.post("/template/preview")
+async def preview_template(body: XmlIn, db: AsyncSession = Depends(get_db), _u: User = Depends(template_write)):
+    """What saving this XML would do (settings kept, personal / secret keys thrown away — names only — and the difference from now)."""
+    _row, client = await _live(db)
+    try:
+        current = (await client.call("template.get")) or {}
+    except PbxError as e:
+        raise _http(e)
+    try:
+        return tpl.preview(str(current.get("xml") or "") if isinstance(current, dict) else "", body.xml)
+    except ValueError as e:
+        raise _bad_xml(e)
+
+
+async def _put_template(db, client, request, user, xml: str, source: str, action: str, extra: dict) -> dict:
+    try:
+        tpl.parse(xml)
+    except ValueError as e:
+        raise _bad_xml(e)
+    try:
+        out = await client.call("template.put", {"xml": xml})
+        after = await client.call("template.get")
+    except PbxError as e:
+        raise _http(e)
+    out = out if isinstance(out, dict) else {}
+    kept_xml = str((after or {}).get("xml") or "") if isinstance(after, dict) else ""
+    v = await _record(db, kept_xml or xml, list(out.get("dropped") or []), source, user)
+    await log_audit_event(user_id=user.id, user_name=user.username, action=action, module="telephony", status=200, ip_address=client_ip(request),
+                          details={**extra, "settings": out.get("settings"), "dropped": len(out.get("dropped") or []), "version": v.id})
+    return {"settings": out.get("settings"), "dropped": out.get("dropped") or [], "version": _version_out(v)}
+
+
+@router.put("/template")
+async def save_template(body: XmlIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(template_write)):
+    _row, client = await _live(db, write=True)
+    return await _put_template(db, client, request, user, body.xml, "portal", "PBX_TEMPLATE_SAVE", {})
+
+
+@router.get("/template/versions/{version_id}")
+async def get_version(version_id: int, db: AsyncSession = Depends(get_db), _u: User = Depends(template_read)):
+    v = await db.get(PbxTemplateVersion, version_id)
+    if v is None:
+        raise HTTPException(status_code=404, detail="הגרסה לא נמצאה")
+    return {**_version_out(v), "xml": v.xml}
+
+
+@router.post("/template/versions/{version_id}/restore")
+async def restore_version(version_id: int, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(template_write)):
+    v = await db.get(PbxTemplateVersion, version_id)
+    if v is None:
+        raise HTTPException(status_code=404, detail="הגרסה לא נמצאה")
+    _row, client = await _live(db, write=True)
+    return await _put_template(db, client, request, user, v.xml, "restore", "PBX_TEMPLATE_RESTORE", {"restored": version_id})

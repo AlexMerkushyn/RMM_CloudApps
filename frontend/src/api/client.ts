@@ -78,7 +78,7 @@ import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
 import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendResult } from '../types/employeeMail';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
-import type { TpExtension, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
+import type { TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
@@ -1547,6 +1547,20 @@ export const api = {
     tpExtensions: () => client.get<TpExtension[]>('/telephony/extensions').then(r => r.data),
     tpUsers: () => client.get<TpUser[]>('/telephony/users').then(r => r.data),
     tpSetExtension: (userId: string, extension: string | null) => client.put(`/telephony/users/${userId}/extension`, { extension }).then(r => r.data),
+    tpPhones: () => client.get<TpPhonesData>('/telephony/phones').then(r => r.data),
+    tpUnknown: () => client.get<TpUnknownData>('/telephony/unknown').then(r => r.data),
+    tpAddPhone: (body: TpPhoneIn) => client.post<{ phone: TpPhone } & TpPutResult>('/telephony/phones', body).then(r => r.data),
+    tpAssignPhone: (body: TpPhoneIn) => client.post<{ phone: TpPhone } & TpPutResult>('/telephony/phones/assign', body).then(r => r.data),
+    tpEditPhone: (mac: string, body: { ext: string; model?: string; note?: string }) => client.put<{ phone: TpPhone } & TpPutResult>(`/telephony/phones/${mac}`, body).then(r => r.data),
+    tpDeletePhone: (mac: string) => client.delete<TpPutResult>(`/telephony/phones/${mac}`).then(r => r.data),
+    tpImportPhones: () => client.post<{ added: number }>('/telephony/phones/import').then(r => r.data),
+    tpSyncPhones: (direction: 'to_pbx' | 'from_pbx', opts: { confirm?: boolean; confirm_removals?: boolean } = {}) =>
+        client.post<TpPutResult>('/telephony/phones/sync', { direction, ...opts }).then(r => r.data),
+    tpTemplate: () => client.get<TpTemplate>('/telephony/template').then(r => r.data),
+    tpTemplatePreview: (xml: string) => client.post<TpTemplatePreview>('/telephony/template/preview', { xml }).then(r => r.data),
+    tpTemplateSave: (xml: string) => client.put<{ settings: number; dropped: string[]; version: TpTemplateVersion }>('/telephony/template', { xml }).then(r => r.data),
+    tpTemplateVersion: (id: number) => client.get<TpTemplateVersion & { xml: string }>(`/telephony/template/versions/${id}`).then(r => r.data),
+    tpTemplateRestore: (id: number) => client.post<{ settings: number; dropped: string[]; version: TpTemplateVersion }>(`/telephony/template/versions/${id}/restore`).then(r => r.data),
     tpSearch: (q: string) => client.get<TpSearchRow[]>('/telephony/search', { params: { q } }).then(r => r.data),
     // ScreenConnect — the computers of the customers, read-only (routers/screenconnect.py)
     scSettings: () => client.get<ScSettings>('/screenconnect/settings').then(r => r.data),

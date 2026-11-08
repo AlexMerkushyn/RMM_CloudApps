@@ -38,7 +38,7 @@ export const Header = () => {
         { to: '/domains', label: 'מעקב דומיינים', active: path.startsWith('/domains'), show: !!user && isModuleEnabled('domain_tracking') && checkPermission(user, 'domains', 'read') },
         { to: '/firewall', label: 'פיירוולים', active: path.startsWith('/firewall'), show: !!user && isModuleEnabled('firewall') && checkPermission(user, 'firewall.view', 'read') },
         { to: '/screenconnect', label: 'Screen-Connect', active: path.startsWith('/screenconnect'), show: !!user && isModuleEnabled('screenconnect') && checkPermission(user, 'screenconnect.view', 'read') },
-        { to: '/telephony', label: 'טלפוניה', active: path.startsWith('/telephony'), show: !!user && isModuleEnabled('telephony') && checkPermission(user, 'telephony.view', 'read') },
+        { to: '/telephony', label: 'טלפוניה', active: path.startsWith('/telephony'), show: !!user && isModuleEnabled('telephony') && checkAnyPermission(user, ['telephony.view', 'telephony.settings', 'telephony.phones', 'telephony.assign', 'telephony.template'], 'read') },
         { to: '/cdata', label: 'C-Data', active: path.startsWith('/cdata'), show: !!user && isModuleEnabled('cdata') && checkPermission(user, 'cdata.view', 'read') },
         { to: '/acronis', label: 'Acronis', active: path.startsWith('/acronis'), show: !!user && isModuleEnabled('acronis') && checkPermission(user, 'acronis', 'read') },
         { to: '/m365', label: 'Microsoft 365', active: path.startsWith('/m365'), show: !!user && isModuleEnabled('m365') && checkPermission(user, 'm365', 'read') },

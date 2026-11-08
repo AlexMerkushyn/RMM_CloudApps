@@ -148,6 +148,14 @@ CATALOG: List[Dict[str, Any]] = [
             {"key": "telephony.settings", "label": "חיבור למרכזייה ושיוך מספרים פנימיים", "module": "telephony",
              "description": "צפייה: הגדרות החיבור; עריכה: כתובת השרת, מפתח הפורטל (המפתח הפרטי לעולם לא מוצג) ושיוך מספר פנימי למשתמשי הפורטל. "
                             "הפורטל מנהל במרכזייה רק את ההקצאה של הטלפונים — לא ניתובים, קווים או תוכנית חיוג"},
+            {"key": "telephony.phones", "label": "רשימת הטלפונים (MAC ← מספר פנימי)", "module": "telephony",
+             "description": "צפייה: רשימת הטלפונים והשוואה למרכזייה; עריכה: הוספה, שינוי ומחיקה של טלפון, ייבוא וסנכרון הרשימה למרכזייה "
+                            "(כל שמירה מייצרת מחדש את קבצי ההגדרות של הטלפונים)"},
+            {"key": "telephony.assign", "label": "הקצאת מספר לטלפון חדש", "module": "telephony", "levels": ["none", "write"],
+             "description": "הקצאת מספר פנימי לטלפון שהגיע לראשונה לשרת ההגדרות (רשימת «טלפונים חדשים») — בלי הרשאה לערוך את שאר הרשימה"},
+            {"key": "telephony.template", "label": "תבנית ההגדרות של טלפוני M7", "module": "telephony",
+             "description": "צפייה: התבנית והיסטוריית הגרסאות; עריכה: טעינת XML מטלפון לדוגמה, השוואה לפני שמירה, שמירה ושחזור גרסה — "
+                            "ההגדרות המשותפות של כל הטלפונים (מפתחות אישיים וסודיים נזרקים במרכזייה)"},
         ],
     },
     {
@@ -405,6 +413,9 @@ _LEGACY_SOURCES = {
     "screenconnect.settings": None,
     "telephony.view": None,
     "telephony.settings": None,
+    "telephony.phones": None,
+    "telephony.assign": None,
+    "telephony.template": None,
     "portfolio.domains": None,
     "wa_relay.settings": None,
     "acronis.view": None,

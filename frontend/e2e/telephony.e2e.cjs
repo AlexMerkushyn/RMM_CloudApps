@@ -1,6 +1,6 @@
 /*
  * End-to-end test of «טלפוניה» (pages/TelephonyPage.tsx, components/Telephony/TpSettings.tsx, docs/asterisc/INTEGRATION_PLAN.md).
- *   E2E_TOKEN=<JWT of a limited user with telephony.view + telephony.settings write + portfolio.employees read + system.modules write>
+ *   E2E_TOKEN=<JWT of a limited user with telephony.view + telephony.settings / phones / template / assign write + portfolio.employees read + system.modules write>
  *   E2E_BASE=http://127.0.0.1:3010 node e2e/telephony.e2e.cjs      (optional E2E_CHROME, E2E_SHOTS)
  * Never talks to a PBX: the module runs in demo mode («מצב הדגמה»). The test switches the module on and puts its switch back at the end.
  */
@@ -57,6 +57,34 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('tp-search-input').fill('050-000-0001');
         await page.getByTestId('tp-search-go').click();
         check('no match → «לא נמצא עובד»', await page.getByText('לא נמצא עובד עם המספר הזה').waitFor({ timeout: 5000 }).then(() => true, () => false));
+
+        // stage 2: the phone list (demo helper), a new phone, the template
+        await page.getByTestId('tp-tab-phones').click();
+        await page.getByTestId('tp-drift').waitFor({ timeout: 10000 }).catch(() => undefined);
+        check('phones: the lists differ before the first import', await page.getByTestId('tp-drift').isVisible());
+        await page.getByTestId('tp-import').click();
+        check('phones: the import brings the PBX list', await page.getByTestId('tp-phone-3c28a620dc74').waitFor({ timeout: 10000 }).then(() => true, () => false));
+        check('phones: the lists are in sync after the import', !(await page.getByTestId('tp-drift').isVisible()));
+        check('phones: a new phone is offered', await page.getByTestId('tp-unknown').isVisible());
+        await page.getByTestId('tp-assign-3c28a6200099').click();
+        await page.getByRole('combobox', { name: 'מספר פנימי' }).click();
+        await page.getByRole('option', { name: '207 — Dima' }).click();
+        await page.getByTestId('tp-form-save').click();
+        check('phones: assigning a number adds the phone', await page.getByTestId('tp-phone-3c28a6200099').waitFor({ timeout: 10000 }).then(() => true, () => false));
+        check('phones: the new phone is no longer offered', !(await page.getByTestId('tp-unknown').isVisible()));
+        page.once('dialog', d => d.accept());
+        await page.getByTestId('tp-phone-3c28a6200099').getByRole('button', { name: 'מחיקה' }).click();
+        await page.getByTestId('tp-phone-3c28a6200099').waitFor({ state: 'detached', timeout: 10000 }).catch(() => undefined);
+        check('phones: deleting removes the row', !(await page.getByTestId('tp-phone-3c28a6200099').isVisible()));
+
+        await page.getByTestId('tp-tab-template').click();
+        await page.getByTestId('tp-tpl-xml').fill('<config><setting id="SettingDateFormat" value="1" override="true"/><setting id="NewKey" value="7"/><setting id="Account1Password" value="SECRET-PW"/></config>');
+        await page.getByTestId('tp-tpl-preview').click();
+        const diff = await page.getByTestId('tp-tpl-diff').waitFor({ timeout: 10000 }).then(() => page.getByTestId('tp-tpl-diff').innerText(), () => '');
+        check('template: the preview names the dropped key, never its value', diff.includes('Account1Password') && !diff.includes('SECRET-PW'), diff.slice(0, 80));
+        page.once('dialog', d => d.accept());
+        await page.getByTestId('tp-tpl-save').click();
+        check('template: saved, the version list shows the current one', await page.getByText('נוכחית', { exact: true }).waitFor({ timeout: 10000 }).then(() => true, () => false));
 
         await page.goto(`${BASE}/admin/modules/telephony`, { waitUntil: 'networkidle' });
         const mk = page.getByTestId('tp-keypair');
