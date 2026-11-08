@@ -51,7 +51,7 @@ serviceSupport/
 │   └── data/{uploads,backups,exports}
 ├── frontend/           React 19 + TS 5.9 + Vite 6 + MUI 7, RTL через stylis-plugin-rtl
 │   └── src/{pages,components,api/client.ts,contexts,store,theme,utils,types}
-├── .github/workflows/deploy.yml   self-hosted runner: `cd /opt/servicedesk && bash update.sh` (update.sh в репо нет)
+├── .github/workflows/deploy.yml   self-hosted runner: `cd /opt/servicedesk && bash update.sh` (update.sh в репо нет; `update.sh` работает от `compu`, а `backend/.env` 0600 только для `servicedesk` — миграции идут через `/usr/local/sbin/servicedesk-migrate`, `scripts/install_deploy_helper.sh`, см. CHANGELOG [Unreleased])
 └── deployment_guide.md, README.md, CHANGELOG.md (устарел, последняя запись 1.2.0)
 ```
 
