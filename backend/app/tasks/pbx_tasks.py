@@ -104,3 +104,34 @@ def pbx_cert_renew(by: str):
     res = run_async(run_renewal(by, manual=True))
     log.info("PBX certificate renewal by %s: ok=%s step=%s", by, res.get("ok"), res.get("step"))
     return {"ok": res.get("ok"), "step": res.get("step")}
+
+
+async def _monitor() -> dict:
+    """Every 5 minutes: one status call; who is registered goes to `pbx_ext_state` (the bell reads it). Only for a real connection that is switched on."""
+    from app.core.permissions import module_enabled
+    from app.db.session import AsyncSessionLocal
+    from app.dependencies import get_module_settings
+    from app.services.pbx import monitor, store
+    from app.services.pbx.contract import PbxError
+    async with AsyncSessionLocal() as db:
+        if not module_enabled(await get_module_settings(db), "telephony"):
+            return {"skipped": "module off"}
+        row = await store.get_or_create(db)
+        if not (store.configured(row) and row.enabled) or row.simulate or not monitor.normalize(row.monitor)["enabled"]:
+            return {"skipped": "not connected or monitor off"}
+        now = datetime.now(timezone.utc)
+        try:
+            status = await store.build_client(row).status()
+        except PbxError as e:
+            row.check_fails, row.last_check_ok, row.last_error, row.last_check_at = (row.check_fails or 0) + 1, False, e.message, now
+            await db.commit()
+            return {"ok": False, "error": e.code, "fails": row.check_fails}
+        row.check_fails, row.last_check_ok, row.last_error, row.last_status, row.last_check_at = 0, True, None, status, now
+        await monitor.record(db, status, now)
+        await db.commit()
+        return {"ok": True}
+
+
+@celery_app.task(name="pbx_monitor_tick")
+def pbx_monitor_tick():
+    return run_async(_monitor())

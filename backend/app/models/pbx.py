@@ -34,6 +34,9 @@ class PbxSettings(Base):
     cert_email = Column(String(255), nullable=True)                                                # the Let's Encrypt account e-mail (empty: the portal certificate's)
     cert_last = Column(JSONB, nullable=False, default=dict, server_default="{}")                   # the last run: at, ok, step, error, by, manual, not_after
     cert_manual_ok_at = Column(DateTime(timezone=True), nullable=True)                             # a person's renewal that succeeded (unlocks cert_auto)
+    # stage 5: the monitor «a desk phone is not on the PBX» (services/pbx/monitor.py)
+    monitor = Column(JSONB, nullable=False, default=dict, server_default="{}")                     # enabled, minutes, start, end, days, ignore (monitor.normalize)
+    check_fails = Column(Integer, nullable=False, default=0, server_default="0")                   # consecutive failed status calls of the monitor
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by = Column(String(255), nullable=True)
 
@@ -63,3 +66,16 @@ class PbxTemplateVersion(Base):
     source = Column(String(16), nullable=False, default="portal")                   # portal | restore | pbx (what the PBX had when first seen)
     created_by = Column(String(255), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class PbxExtState(Base):
+    """What the monitor saw of an extension: registered now or not, since when, and the last time it was registered. The PBX only says who is
+    registered now, so the portal keeps the history itself (one row per extension)."""
+    __tablename__ = "pbx_ext_state"
+
+    ext = Column(String(10), primary_key=True)
+    registered = Column(Boolean, nullable=False, default=False, server_default="false")
+    devices = Column(Integer, nullable=False, default=0, server_default="0")
+    last_registered_at = Column(DateTime(timezone=True), nullable=True)
+    unregistered_since = Column(DateTime(timezone=True), nullable=True)          # when the monitor first saw it without a device (not earlier)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

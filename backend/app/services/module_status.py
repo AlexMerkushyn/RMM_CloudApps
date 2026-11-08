@@ -221,7 +221,9 @@ async def _telephony(db: AsyncSession) -> dict:
         return _out("error", f"הבדיקה האחרונה נכשלה: {str(row.last_error or '')[:160]}", metrics, **upd)
     if not row.enabled:
         return _out("idle", "החיבור מוגדר — המודול כבוי", metrics, **upd)
-    from app.services.pbx import cert as pbx_cert
+    from app.services.pbx import cert as pbx_cert, monitor as pbx_monitor
+    if row.enabled and (row.check_fails or 0) >= pbx_monitor.FAILS_TO_ALERT:
+        return _out("error", f"אין חיבור לשרת הטלפוניה ({row.check_fails} בדיקות נכשלו)", metrics, **upd)
     left = pbx_cert.days_left((st.get("cert") or {}).get("not_after"))
     if (row.cert_last or {}).get("ok") is False and left is not None and left < pbx_cert.RENEW_BEFORE_DAYS:
         return _out("error", f"חידוש התעודה נכשל: {str((row.cert_last or {}).get('error') or '')[:140]}", metrics, **upd)

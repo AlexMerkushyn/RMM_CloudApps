@@ -21,6 +21,8 @@ POST   /telephony/phones/import | /sync      first import from the PBX;  sync to
 POST   /telephony/phones/assign              a new phone (reported by the PBX) gets its number                                         telephony.assign write
 GET    /telephony/template                   the template on the PBX + the versions kept here                                         telephony.template read
 POST   /telephony/template/preview           what saving this XML would do (kept / dropped / difference)                              telephony.template write
+GET    /telephony/monitor                    the monitor: settings + the state of every number with a desk phone                      telephony.view
+PUT    /telephony/monitor                    the monitor's settings (on / off, minutes, working hours and days, numbers to ignore)     telephony.settings write
 GET    /telephony/cert                       the PBX certificate: expiry, last renewal, the automatic one                              telephony.view
 POST   /telephony/cert/renew                 «חידוש עכשיו» (a Celery task: CSR → Let's Encrypt → install → check from outside)        telephony.settings write
 PUT    /telephony/cert/settings              the automatic renewal on / off (only after a person's renewal succeeded), the account e-mail  telephony.settings write
@@ -45,10 +47,10 @@ from app.db.session import get_db
 from app.dependencies import check_any_permission, check_permission, client_ip, user_can
 from app.models.company import Company
 from app.models.employee import Employee
-from app.models.pbx import PbxPhone, PbxSettings, PbxTemplateVersion
+from app.models.pbx import PbxExtState, PbxPhone, PbxSettings, PbxTemplateVersion
 from app.models.user import User
 from app.services.mail2priority.priority_client import phone_keys
-from app.services.pbx import cert as pbx_cert, keys, phones as phones_lib, qr as pbx_qr, store, template as tpl
+from app.services.pbx import cert as pbx_cert, keys, monitor as pbx_monitor, phones as phones_lib, qr as pbx_qr, store, template as tpl
 from app.services.pbx.contract import EXT_RE, PbxError, norm_mac
 from app.utils.audit_logger import log_audit_event
 
@@ -340,9 +342,13 @@ async def list_phones(db: AsyncSession = Depends(get_db), _u: User = Depends(pho
         return out
     fetched = {phones_lib.norm_mac(p.get("mac", "")): p.get("last_fetch") for p in status.get("phones") or []}
     registered = {r.get("ext"): len(r.get("contacts") or []) for r in status.get("registrations") or []}
+    seen = {x.ext: x for x in (await db.execute(select(PbxExtState))).scalars().all()}
     for p in out["phones"]:
         p["last_fetch"] = fetched.get(p["mac"])
         p["registered"] = registered.get(p["ext"], 0)
+        st = seen.get(p["ext"])                                    # what the monitor saw: the PBX itself only says who is registered now
+        p["last_registered_at"] = _iso(st.last_registered_at) if st else None
+        p["unregistered_since"] = _iso(st.unregistered_since) if st and not st.registered else None
     out["drift"] = phones_lib.drift([{"mac": p.mac, "ext": p.ext} for p in mine], pbx_rows if isinstance(pbx_rows, list) else [])
     known = {p.mac for p in mine}
     out["unknown"] = [{"mac": u["mac"], "mac_text": phones_lib.pretty(u["mac"]), "ale": phones_lib.is_ale(u["mac"]), "last_seen": u.get("last_seen"),
@@ -728,3 +734,63 @@ async def cert_settings(body: CertSettingsIn, request: Request, db: AsyncSession
     await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_CERT_SETTINGS", module="telephony", status=200, ip_address=client_ip(request),
                           details={"auto_before": before[0], "auto": body.auto, "email_set": bool(email)})
     return await _cert_out(db, row)
+
+
+# ---------- the monitor of desk phones (stage 5) ----------
+
+async def _monitor_out(db: AsyncSession, row: PbxSettings) -> dict:
+    cfg = pbx_monitor.normalize(row.monitor)
+    now = datetime.now(timezone.utc)
+    states = {s.ext: s for s in (await db.execute(select(PbxExtState))).scalars().all()}
+    phones = (await db.execute(select(PbxPhone))).scalars().all()
+    desk: dict[str, int] = {}
+    for p in phones:
+        desk[p.ext] = desk.get(p.ext, 0) + 1
+    names: dict[str, str] = {}
+    if store.configured(row) and not row.simulate:
+        try:
+            names = {e["ext"]: e["name"] for e in await store.build_client(row).ext_list()}
+        except PbxError:
+            pass
+    alerting = {a["ext"]: a for a in pbx_monitor.alerts(states, set(desk), cfg, now)}
+    items = []
+    for ext in sorted(set(desk) | set(states)):
+        st = states.get(ext)
+        items.append({"ext": ext, "name": names.get(ext), "desk_phones": desk.get(ext, 0), "watched": ext in desk and ext not in cfg["ignore"],
+                      "registered": bool(st and st.registered), "devices": st.devices if st else 0, "seen": st is not None,
+                      "last_registered_at": _iso(st.last_registered_at) if st else None, "unregistered_since": _iso(st.unregistered_since) if st else None,
+                      "alert": alerting.get(ext, {}).get("offline_min")})
+    return {"settings": cfg, "items": items, "in_working_hours": pbx_monitor.window_start(now, cfg) is not None, "check_fails": row.check_fails or 0,
+            "last_check_at": _iso(row.last_check_at), "last_check_ok": row.last_check_ok, "demo": row.simulate}
+
+
+@router.get("/monitor")
+async def get_monitor(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+    return await _monitor_out(db, await store.get_or_create(db))
+
+
+class MonitorIn(BaseModel):
+    enabled: bool = True
+    minutes: int = Field(30, ge=5, le=720)
+    start: str = Field("08:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    end: str = Field("18:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+    days: list[int] = Field(default_factory=lambda: [6, 0, 1, 2, 3], max_length=7)
+    ignore: list[str] = Field(default_factory=list, max_length=50)
+
+
+@router.put("/monitor")
+async def save_monitor(body: MonitorIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    if body.start >= body.end:
+        raise HTTPException(status_code=422, detail="שעת ההתחלה צריכה להיות לפני שעת הסיום")
+    if not body.days or any(d < 0 or d > 6 for d in body.days):
+        raise HTTPException(status_code=422, detail="יש לבחור יום עבודה אחד לפחות")
+    if any(not EXT_RE.match(x) for x in body.ignore):
+        raise HTTPException(status_code=422, detail="מספר פנימי להתעלמות: 2–6 ספרות")
+    row = await store.get_or_create(db)
+    before = pbx_monitor.normalize(row.monitor)
+    row.monitor = pbx_monitor.normalize(body.model_dump())
+    row.updated_by = user.username
+    await db.commit()
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_MONITOR_SETTINGS", module="telephony", status=200, ip_address=client_ip(request),
+                          details={"before": before, "after": row.monitor})
+    return await _monitor_out(db, row)

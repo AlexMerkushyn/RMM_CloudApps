@@ -52,6 +52,7 @@ celery_app.conf.beat_schedule = {
         'schedule': crontab(minute=0, hour='*/5'),
     },
     # the PBX web certificate: a daily look and (only when switched on) the renewal by CSR (tasks/pbx_tasks.py)
+    'pbx-monitor-tick': {'task': 'pbx_monitor_tick', 'schedule': 300.0, 'options': {'expires': 240}},
     'pbx-cert-daily': {'task': 'pbx_cert_daily', 'schedule': crontab(hour=4, minute=40)},
     'renew-portal-tls-daily': {
         'task': 'tls_renew_daily',

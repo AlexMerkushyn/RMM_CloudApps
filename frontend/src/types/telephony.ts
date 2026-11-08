@@ -63,6 +63,8 @@ export interface TpPhone {
     updated_by: string | null;
     last_fetch?: string | null;
     registered?: number;
+    last_registered_at?: string | null;
+    unregistered_since?: string | null;
 }
 export interface TpUnknown { mac: string; mac_text: string; ale: boolean; last_seen: string | null; requests: number | null }
 export interface TpDrift { only_portal: string[]; only_pbx: string[]; different: { mac: string; portal: string; pbx: string }[] }
@@ -117,3 +119,19 @@ export interface TpCert {
     renew_before_days: number;
     demo: boolean;
 }
+
+/* stage 5: the monitor of desk phones */
+export interface TpMonitorSettings { enabled: boolean; minutes: number; start: string; end: string; days: number[]; ignore: string[] }
+export interface TpMonitorItem {
+    ext: string;
+    name: string | null;
+    desk_phones: number;
+    watched: boolean;
+    registered: boolean;
+    devices: number;
+    seen: boolean;
+    last_registered_at: string | null;
+    unregistered_since: string | null;
+    alert: number | null;
+}
+export interface TpMonitor { settings: TpMonitorSettings; items: TpMonitorItem[]; in_working_hours: boolean; check_fails: number; last_check_at: string | null; last_check_ok: boolean | null; demo: boolean }

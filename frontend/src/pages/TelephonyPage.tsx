@@ -8,12 +8,13 @@ import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { api } from '../api/client';
-import type { TpExtension, TpSearchRow, TpStatus, TpUser } from '../types/telephony';
+import type { TpExtension, TpMonitor, TpSearchRow, TpStatus, TpUser } from '../types/telephony';
 import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 import { TpPhones } from '../components/Telephony/TpPhones';
 import { TpTemplatePanel } from '../components/Telephony/TpTemplate';
 import { TpApp } from '../components/Telephony/TpApp';
 import { TpCertCard } from '../components/Telephony/TpCert';
+import { TpMonitorCard } from '../components/Telephony/TpMonitor';
 import { apiErrorText } from '../utils/passwords';
 
 /**
@@ -32,21 +33,24 @@ const Stat: React.FC<{ label: string; value: React.ReactNode; tone?: string }> =
 const StatusTab: React.FC<{ canCertWrite: boolean }> = ({ canCertWrite }) => {
     const [st, setSt] = useState<TpStatus | null>(null);
     const [exts, setExts] = useState<TpExtension[]>([]);
+    const [mon, setMon] = useState<TpMonitor | null>(null);
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
     const load = useCallback(async () => {
         setBusy(true);
-        try { const [a, b] = await Promise.all([api.tpStatus(), api.tpExtensions()]); setSt(a); setExts(b); setError(''); }
+        try { const [a, b, c] = await Promise.all([api.tpStatus(), api.tpExtensions(), api.tpMonitor()]); setSt(a); setExts(b); setMon(c); setError(''); }
         catch (e) { setError(apiErrorText(e, 'לא ניתן לקרוא את מצב המרכזייה')); } finally { setBusy(false); }
     }, []);
     useEffect(() => { load(); }, [load]);
     const regs = new Map((st?.registrations || []).map(r => [r.ext, r.contacts]));
+    const monBy = new Map((mon?.items || []).map(i => [i.ext, i]));
     const left = daysLeft(st?.cert?.not_after);
     return (
         <Box>
             {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
             {st?.demo && <Alert severity="warning" sx={{ mb: 2 }}>מצב הדגמה — הנתונים מדומים.</Alert>}
             {st && <TpCertCard canWrite={canCertWrite} />}
+            {mon && <TpMonitorCard m={mon} canWrite={canCertWrite} onSaved={setMon} />}
             {st && <Box sx={{ display: 'grid', gap: 1.5, mb: 2, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(4, 1fr)' } }}>
                 <Stat label="קבצי הגדרות לטלפונים" value={st.files ?? '—'} />
                 <Stat label="טלפונים לא מוכרים (24 שעות)" value={st.unknown_macs?.length ?? 0} tone={st.unknown_macs?.length ? 'warning.dark' : undefined} />
@@ -59,7 +63,7 @@ const StatusTab: React.FC<{ canCertWrite: boolean }> = ({ canCertWrite }) => {
             </Box>
             <Paper variant="outlined" sx={{ overflowX: 'auto' }}>
                 <Table size="small">
-                    <TableHead><TableRow><TableCell>מספר</TableCell><TableCell>שם במרכזייה</TableCell><TableCell>משתמש בפורטל</TableCell><TableCell>מכשירים רשומים</TableCell></TableRow></TableHead>
+                    <TableHead><TableRow><TableCell>מספר</TableCell><TableCell>שם במרכזייה</TableCell><TableCell>משתמש בפורטל</TableCell><TableCell>מכשירים רשומים</TableCell><TableCell>נראה רשום לאחרונה</TableCell></TableRow></TableHead>
                     <TableBody>
                         {exts.map(e => {
                             const c = regs.get(e.ext) || [];
@@ -68,6 +72,7 @@ const StatusTab: React.FC<{ canCertWrite: boolean }> = ({ canCertWrite }) => {
                                     <TableCell>{e.ext}</TableCell><TableCell>{e.name}</TableCell>
                                     <TableCell>{e.user ? (e.user.full_name || e.user.username) : <Typography variant="body2" color="text.secondary">—</Typography>}</TableCell>
                                     <TableCell>{c.length ? <Chip size="small" color="success" label={`${c.length} מחובר`} /> : <Chip size="small" variant="outlined" label="לא רשום" />}</TableCell>
+                                    <TableCell>{c.length ? 'עכשיו' : when(monBy.get(e.ext)?.last_registered_at)}</TableCell>
                                 </TableRow>
                             );
                         })}

@@ -20,13 +20,13 @@ from app.core.permissions import normalize_permissions
 from app.db.session import AsyncSessionLocal
 from app.models.company import Company
 from app.models.employee import Employee
-from app.models.pbx import PbxPhone, PbxSettings, PbxTemplateVersion
+from app.models.pbx import PbxExtState, PbxPhone, PbxSettings, PbxTemplateVersion
 from app.models.user import User
 from app.models.user_group import UserGroup
 from app.services.pbx import keys
 from app.services.pbx.client import PbxClient
 from app.services.pbx.contract import PbxError, norm_mac
-from app.services.pbx import cert as pbx_cert, phones as phones_lib, qr as pbx_qr, template as tpl
+from app.services.pbx import cert as pbx_cert, monitor as pbx_monitor, phones as phones_lib, qr as pbx_qr, template as tpl
 from app.services.pbx.demo import DemoTransport, FakeHelper, FakeTransport
 from app.services.pbx.transport import SshTransport
 
@@ -157,6 +157,7 @@ def ctx(app_client):
     async def cleanup():
         async with AsyncSessionLocal() as db:
             await db.execute(delete(PbxPhone).where(PbxPhone.updated_by.like(PREFIX + "%")))
+            await db.execute(delete(PbxExtState))
             await db.execute(delete(PbxTemplateVersion).where(PbxTemplateVersion.created_by.like(PREFIX + "%") | (PbxTemplateVersion.source == "pbx")))
             await db.execute(delete(Employee).where(Employee.full_name.like(PREFIX + "%")))
             await db.execute(delete(Company).where(Company.slug.like(PREFIX + "%")))
@@ -834,3 +835,152 @@ def test_cert_api_manual_renewal_unlocks_the_automatic_one_and_daily_run(pbx, mo
         assert not [i for i in client.get("/api/notifications", headers=h["provown"]).json()["items"] if i["kind"] == "telephony"]
     finally:
         client.portal.call(lambda: real_mode(False, cert_auto=False, cert_last={}, cert_manual_ok_at=None))
+
+
+# ---------- stage 5: the monitor of desk phones ----------
+
+IL = pbx_monitor.TZ
+
+
+def _at(day: int, hh: int, mm: int = 0):
+    """Nov 2026 (Israel standard time): the 8th is a Sunday."""
+    return datetime(2026, 11, day, hh, mm, tzinfo=IL).astimezone(timezone.utc)
+
+
+def test_monitor_settings_and_working_window():
+    d = pbx_monitor.normalize(None)
+    assert d["enabled"] and d["minutes"] == 30 and d["start"] == "08:00" and d["end"] == "18:00" and d["days"] == [6, 0, 1, 2, 3] and d["ignore"] == []
+    n = pbx_monitor.normalize({"minutes": 1, "start": "9:00", "end": "07:00", "days": [9, "x"], "ignore": ["205", "x", "205"], "enabled": 0})
+    assert n["minutes"] == 5 and n["start"] == "08:00" and n["end"] == "18:00" and n["days"] == [6, 0, 1, 2, 3] and n["ignore"] == ["205"] and n["enabled"] is False
+    assert pbx_monitor.normalize({"minutes": 9999})["minutes"] == 720
+    cfg = pbx_monitor.normalize(None)
+    assert pbx_monitor.window_start(_at(8, 10), cfg) == _at(8, 8)                  # Sunday 10:00: inside, started at 08:00
+    assert pbx_monitor.window_start(_at(8, 7, 59), cfg) is None and pbx_monitor.window_start(_at(8, 18), cfg) is None
+    assert pbx_monitor.window_start(_at(13, 10), cfg) is None and pbx_monitor.window_start(_at(14, 10), cfg) is None      # Friday, Saturday
+    assert pbx_monitor.window_start(_at(12, 17, 59), cfg) == _at(12, 8)             # Thursday evening
+
+
+def test_monitor_alerts_count_from_the_start_of_the_working_day():
+    from types import SimpleNamespace as NS
+    cfg = pbx_monitor.normalize(None)
+    off = lambda since: NS(registered=False, unregistered_since=since)
+    on = NS(registered=True, unregistered_since=None)
+    desk = {"201", "202", "203"}
+    states = {"201": off(_at(7, 20)), "202": on, "203": off(_at(8, 9))}                # 201 off since last evening, 203 since 09:00
+    assert pbx_monitor.alerts(states, desk, cfg, _at(8, 8, 10)) == []                      # 10 min of the working day: not yet
+    a = pbx_monitor.alerts(states, desk, cfg, _at(8, 8, 31))
+    assert [x["ext"] for x in a] == ["201"] and a[0]["offline_min"] == 31
+    a = pbx_monitor.alerts(states, desk, cfg, _at(8, 9, 20))
+    assert [x["ext"] for x in a] == ["201"]                                                 # 203 only 20 min
+    a = pbx_monitor.alerts(states, desk, cfg, _at(8, 9, 31))
+    assert [x["ext"] for x in a] == ["201", "203"] and a[1]["offline_min"] == 31
+    assert pbx_monitor.alerts(states, desk, cfg, _at(8, 19)) == [] and pbx_monitor.alerts(states, desk, cfg, _at(13, 10)) == []      # outside the hours
+    assert pbx_monitor.alerts(states, {"202", "204"}, cfg, _at(8, 12)) == []              # registered / never seen
+    assert pbx_monitor.alerts(states, desk, {**cfg, "ignore": ["201", "203"]}, _at(8, 12)) == []
+    assert pbx_monitor.alerts(states, desk, {**cfg, "enabled": False}, _at(8, 12)) == []
+    assert pbx_monitor.alerts(states, {"209"}, cfg, _at(8, 12)) == []                       # a number without a desk phone is not watched
+
+
+def test_monitor_record_keeps_its_own_history(ctx):
+    client, _h, _u = ctx
+
+    def status(*regs):
+        return {"registrations": [{"ext": e, "contacts": [{"ip": "1.2.3.4"}] * n} for e, n in regs]}
+
+    async def flow():
+        t0 = datetime(2026, 11, 8, 9, 0, tzinfo=timezone.utc)
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(PbxExtState))
+            await pbx_monitor.record(db, status(("201", 0), ("202", 2)), t0)
+            await db.commit()
+            rows = {r.ext: r for r in (await db.execute(select(PbxExtState))).scalars().all()}
+            assert rows["201"].registered is False and rows["201"].unregistered_since == t0 and rows["201"].last_registered_at is None     # the clock starts now
+            assert rows["202"].registered and rows["202"].devices == 2 and rows["202"].last_registered_at == t0 and rows["202"].unregistered_since is None
+            t1 = t0 + timedelta(minutes=5)
+            await pbx_monitor.record(db, status(("201", 0), ("202", 0)), t1)
+            await db.commit()
+            for r in (await db.execute(select(PbxExtState))).scalars().all():
+                await db.refresh(r)
+            rows = {r.ext: r for r in (await db.execute(select(PbxExtState))).scalars().all()}
+            assert rows["201"].unregistered_since == t0                                         # still off: the same start
+            assert rows["202"].registered is False and rows["202"].unregistered_since == t1 and rows["202"].last_registered_at == t0
+            t2 = t1 + timedelta(minutes=5)
+            await pbx_monitor.record(db, status(("201", 1), ("202", 0)), t2)
+            await db.commit()
+            for r in (await db.execute(select(PbxExtState))).scalars().all():
+                await db.refresh(r)
+            rows = {r.ext: r for r in (await db.execute(select(PbxExtState))).scalars().all()}
+            assert rows["201"].registered and rows["201"].last_registered_at == t2 and rows["201"].unregistered_since is None
+            await db.execute(delete(PbxExtState))
+            await db.commit()
+    client.portal.call(flow)
+
+
+def test_monitor_api_tick_and_bell(pbx, monkeypatch):
+    client, h, helper = pbx
+    A = {"headers": h["pbxadmin"]}
+    from app.tasks import pbx_tasks
+    from app.services.pbx import store as pbx_store
+    m = client.get("/api/telephony/monitor", headers=h["viewer"]).json()
+    assert m["settings"]["minutes"] == 30 and m["items"] == [] and m["check_fails"] == 0
+    assert client.put("/api/telephony/monitor", json={"minutes": 20}, headers=h["viewer"]).status_code == 403
+    assert client.put("/api/telephony/monitor", json={"minutes": 2}, **A).status_code == 422
+    assert client.put("/api/telephony/monitor", json={"start": "9:00"}, **A).status_code == 422
+    assert client.put("/api/telephony/monitor", json={"start": "18:00", "end": "08:00"}, **A).status_code == 422
+    assert client.put("/api/telephony/monitor", json={"days": []}, **A).status_code == 422
+    assert client.put("/api/telephony/monitor", json={"ignore": ["x"]}, **A).status_code == 422
+    r = client.put("/api/telephony/monitor", json={"minutes": 5, "start": "00:00", "end": "23:59", "days": [0, 1, 2, 3, 4, 5, 6], "ignore": ["205"]}, **A)
+    assert r.status_code == 200 and r.json()["settings"]["minutes"] == 5 and r.json()["settings"]["ignore"] == ["205"]
+    # desk phones: 201 and 202 (the demo helper has 202 registered, 201 not); the tick runs against the fake as a real connection
+    client.post("/api/telephony/phones/import", **A)
+    monkeypatch.setattr(pbx_store, "build_client", lambda row: PbxClient(FakeTransport(helper)))
+
+    async def real_mode(on: bool, **kw):
+        async with AsyncSessionLocal() as db:
+            row = await db.get(PbxSettings, 1)
+            row.simulate, row.enabled = (not on), True
+            row.host, row.host_key, row.private_key_enc = ("127.0.0.1", "ssh-ed25519 AAAA", b"x") if on else (None, None, None)
+            for k, v in kw.items():
+                setattr(row, k, v)
+            await db.commit()
+    client.portal.call(lambda: real_mode(True))
+    try:
+        assert client.portal.call(pbx_tasks._monitor) == {"ok": True}
+        m = client.get("/api/telephony/monitor", **A).json()
+        by = {i["ext"]: i for i in m["items"]}
+        assert by["202"]["registered"] and by["202"]["watched"] and by["201"]["registered"] is False and by["201"]["unregistered_since"]
+        # the clock of a number first seen without a device starts now: no alarm yet; move it back to see the bell
+        async def age():
+            async with AsyncSessionLocal() as db:
+                st = await db.get(PbxExtState, "201")
+                st.unregistered_since = datetime.now(timezone.utc) - timedelta(hours=2)
+                await db.commit()
+        client.portal.call(age)
+        monkeypatch.setattr(pbx_monitor, "window_start", lambda now, cfg: now - timedelta(hours=5))          # «inside the working hours»
+        items = [i for i in client.get("/api/notifications", **A).json()["items"] if i["title"].startswith("טלפון ")]
+        assert [i["title"] for i in items] == ["טלפון 201 לא מחובר למרכזייה"] and "שעות" in items[0]["text"]
+        by = {i["ext"]: i for i in client.get("/api/telephony/monitor", **A).json()["items"]}
+        assert by["201"]["alert"] >= 5 and by["202"]["alert"] is None and by["205"]["watched"] is False        # 205 is ignored / has no desk phone
+        assert [i for i in client.get("/api/notifications", headers=h["viewer"]).json()["items"] if i["title"].startswith("טלפון ")]       # whoever sees the page sees it
+        assert not [i for i in client.get("/api/notifications", headers=h["provown"]).json()["items"] if i["kind"] == "telephony"]
+        # ignored numbers and a switched-off monitor are silent
+        client.put("/api/telephony/monitor", json={"minutes": 5, "start": "00:00", "end": "23:59", "days": [0, 1, 2, 3, 4, 5, 6], "ignore": ["201"]}, **A)
+        assert not [i for i in client.get("/api/notifications", **A).json()["items"] if i["title"].startswith("טלפון ")]
+        client.put("/api/telephony/monitor", json={"enabled": False, "ignore": []}, **A)
+        assert client.portal.call(pbx_tasks._monitor)["skipped"]
+        client.put("/api/telephony/monitor", json={"enabled": True, "minutes": 5, "start": "00:00", "end": "23:59", "days": [0, 1, 2, 3, 4, 5, 6], "ignore": []}, **A)
+        # a PBX that does not answer: after 3 failed checks the bell says so, one answer clears it
+        helper.fail["status"] = "locked"
+        for n in (1, 2):
+            assert client.portal.call(pbx_tasks._monitor)["fails"] == n
+            assert not [i for i in client.get("/api/notifications", **A).json()["items"] if i["title"] == "אין חיבור לשרת הטלפוניה"]
+        assert client.portal.call(pbx_tasks._monitor)["fails"] == 3
+        assert [i for i in client.get("/api/notifications", **A).json()["items"] if i["title"] == "אין חיבור לשרת הטלפוניה"]
+        del helper.fail["status"]
+        assert client.portal.call(pbx_tasks._monitor) == {"ok": True}
+        assert client.get("/api/telephony/monitor", **A).json()["check_fails"] == 0
+        # the phone list shows what the monitor saw
+        d = client.get("/api/telephony/phones", **A).json()["phones"]
+        assert {p["ext"]: p["last_registered_at"] is not None for p in d}["202"] is True
+    finally:
+        client.portal.call(lambda: real_mode(False, monitor={}, check_fails=0))

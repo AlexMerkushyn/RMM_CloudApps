@@ -110,6 +110,14 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('cert: the automatic renewal is locked before a manual success', await page.getByTestId('tp-cert-auto').isDisabled());
         check('cert: «חידוש עכשיו» is there for who may', await page.getByTestId('tp-cert-renew').isVisible());
 
+        // stage 5: the monitor card — change the minutes and put them back
+        check('monitor: the card is there with its settings', await page.getByTestId('tp-monitor').isVisible() && await page.getByTestId('tp-monitor-minutes').isVisible());
+        await page.getByTestId('tp-monitor-minutes').fill('20');
+        await page.getByTestId('tp-monitor-save').click();
+        await page.waitForTimeout(1200);
+        check('monitor: saved', (await api('GET', '/api/telephony/monitor')).json.settings.minutes === 20);
+        await api('PUT', '/api/telephony/monitor', { enabled: true, minutes: 30, start: '08:00', end: '18:00', days: [6, 0, 1, 2, 3], ignore: [] });
+
         // the user card / profile: the number and «QR לנייד» (stage 4 request)
         const mine2 = (await api('GET', '/api/telephony/users')).json.find(u => u.username === USER);
         await api('PUT', `/api/telephony/users/${mine2.id}/extension`, { extension: '203' });

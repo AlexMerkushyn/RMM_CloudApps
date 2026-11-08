@@ -125,7 +125,7 @@ export const TpPhones: React.FC<{ canRead: boolean; canWrite: boolean; canAssign
                 </Box>
                 <Paper variant="outlined" sx={{ overflowX: 'auto' }}>
                     <Table size="small">
-                        <TableHead><TableRow><TableCell>MAC</TableCell><TableCell>מספר פנימי</TableCell><TableCell>דגם</TableCell><TableCell>מיקום / הערה</TableCell><TableCell>איסוף הגדרות אחרון</TableCell><TableCell>רשום</TableCell><TableCell /></TableRow></TableHead>
+                        <TableHead><TableRow><TableCell>MAC</TableCell><TableCell>מספר פנימי</TableCell><TableCell>דגם</TableCell><TableCell>מיקום / הערה</TableCell><TableCell>איסוף הגדרות אחרון</TableCell><TableCell>רשום</TableCell><TableCell>נרשם לאחרונה</TableCell><TableCell /></TableRow></TableHead>
                         <TableBody>
                             {phones.map(p => (
                                 <TableRow key={p.mac} data-testid={`tp-phone-${p.mac}`}>
@@ -134,13 +134,14 @@ export const TpPhones: React.FC<{ canRead: boolean; canWrite: boolean; canAssign
                                     <TableCell>{p.model}</TableCell><TableCell>{p.note}</TableCell>
                                     <TableCell>{when(p.last_fetch)}</TableCell>
                                     <TableCell>{p.registered ? <Chip size="small" color="success" label="רשום" /> : <Chip size="small" variant="outlined" label="לא רשום" />}</TableCell>
+                                    <TableCell>{p.registered ? 'עכשיו' : p.last_registered_at ? when(p.last_registered_at) : p.unregistered_since ? `לא רשום מאז ${when(p.unregistered_since)}` : '—'}</TableCell>
                                     <TableCell align="right">{canWrite && <>
                                         <Tooltip title="עריכה"><IconButton size="small" onClick={() => setForm({ mac: p.mac_text, ext: p.ext, model: p.model || '', note: p.note || '', edit: true, assign: false })}><EditIcon fontSize="small" /></IconButton></Tooltip>
                                         <Tooltip title="מחיקה"><IconButton size="small" onClick={() => remove(p)}><DeleteIcon fontSize="small" /></IconButton></Tooltip>
                                     </>}</TableCell>
                                 </TableRow>
                             ))}
-                            {!phones.length && <TableRow><TableCell colSpan={7}><Typography variant="body2" color="text.secondary">אין טלפונים ברשימה.</Typography></TableCell></TableRow>}
+                            {!phones.length && <TableRow><TableCell colSpan={8}><Typography variant="body2" color="text.secondary">אין טלפונים ברשימה.</Typography></TableCell></TableRow>}
                         </TableBody>
                     </Table>
                 </Paper>

@@ -121,6 +121,25 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                         "severity": "error" if any(r["severity"] == "error" for r in rows) else "warn",
                         "title": f"{TITLES.get(kind, kind)} ({len(rows)})", "text": " · ".join(r["title"].split(": ", 1)[-1] for r in rows[:3]),
                         "link": "/cdata/changes" if kind == "outside" else "/cdata", "at": None})
+    if module_enabled(ms, "telephony") and user_can(user, "telephony.view", "read"):
+        # desk phones that are not on the PBX (services/pbx/monitor.py, stage 5) and a PBX that does not answer
+        from app.models.pbx import PbxExtState, PbxPhone, PbxSettings as _Ps
+        from app.services.pbx import monitor as pbx_monitor
+        prow = await db.get(_Ps, 1)
+        cfg = pbx_monitor.normalize(prow.monitor if prow else None)
+        if prow and prow.enabled and not prow.simulate and cfg["enabled"]:
+            if (prow.check_fails or 0) >= pbx_monitor.FAILS_TO_ALERT:
+                out.append({"key": f"tpdown:{prow.check_fails // pbx_monitor.FAILS_TO_ALERT}", "kind": "telephony", "severity": "error", "title": "אין חיבור לשרת הטלפוניה",
+                            "text": f"{prow.last_error or ''} · {prow.check_fails} בדיקות רצופות נכשלו", "link": "/telephony", "at": prow.last_check_at.isoformat() if prow.last_check_at else None})
+            else:
+                now_ = datetime.now(timezone.utc)
+                states = {s_.ext: s_ for s_ in (await db.execute(select(PbxExtState))).scalars().all()}
+                desk = {p_.ext for p_ in (await db.execute(select(PbxPhone))).scalars().all()}
+                for a in pbx_monitor.alerts(states, desk, cfg, now_):
+                    h, m = divmod(a["offline_min"], 60)
+                    out.append({"key": f"tpoff:{a['ext']}:{a['since'].date().isoformat()}", "kind": "telephony", "severity": "warn",
+                                "title": f"טלפון {a['ext']} לא מחובר למרכזייה",
+                                "text": f"לא רשום כבר {f'{h} שעות ' if h else ''}{m} דקות בשעות העבודה", "link": "/telephony", "at": a["since"].isoformat()})
     if module_enabled(ms, "telephony") and user_can(user, "telephony.settings", "read"):
         # every Linphone QR (a link = a SIP password) that was made in the last 24 h (routers/telephony.py, owner 2026-11-08) — who, for which number
         from app.models.audit_log import AuditLog

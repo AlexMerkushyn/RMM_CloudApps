@@ -78,7 +78,7 @@ import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
 import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendResult } from '../types/employeeMail';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
-import type { TpCert, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
+import type { TpCert, TpMonitor, TpMonitorSettings, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
@@ -1563,6 +1563,8 @@ export const api = {
     tpTemplateSave: (xml: string) => client.put<{ settings: number; dropped: string[]; version: TpTemplateVersion }>('/telephony/template', { xml }).then(r => r.data),
     tpTemplateVersion: (id: number) => client.get<TpTemplateVersion & { xml: string }>(`/telephony/template/versions/${id}`).then(r => r.data),
     tpTemplateRestore: (id: number) => client.post<{ settings: number; dropped: string[]; version: TpTemplateVersion }>(`/telephony/template/versions/${id}/restore`).then(r => r.data),
+    tpMonitor: () => client.get<TpMonitor>('/telephony/monitor').then(r => r.data),
+    tpMonitorSave: (body: TpMonitorSettings) => client.put<TpMonitor>('/telephony/monitor', body).then(r => r.data),
     tpCert: () => client.get<TpCert>('/telephony/cert').then(r => r.data),
     tpCertRenew: () => client.post<{ queued: boolean }>('/telephony/cert/renew').then(r => r.data),
     tpCertSettings: (body: { auto: boolean; email: string }) => client.put<TpCert>('/telephony/cert/settings', body).then(r => r.data),
