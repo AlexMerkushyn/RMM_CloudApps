@@ -28,16 +28,16 @@
 
 ## Промпт агенту — фаза 1 (проверка развёртывания, только чтение)
 ```
-Ты — агент на production-сервере портала (172.18.100.53, репозиторий /opt/servicedesk). Только ПРОВЕРКА, ничего не менять, не перезапускать, не устанавливать, секреты не выводить (не печатать содержимое .env, токены, ключи).
+Ты — агент на production-сервере портала (172.18.100.53, репозиторий /opt/servicedesk/app). Только ПРОВЕРКА, ничего не менять, не перезапускать, не устанавливать, секреты не выводить (не печатать содержимое .env, токены, ключи).
 Контекст: выпущен релиз портала 2.30.0 (новый модуль «טלפוניה» — провижининг АТС через helper по SSH). Проверь и пришли отчёт:
-1. Версия: `cat /opt/servicedesk/backend/app/version.py` → VERSION = "2.30.0"; `git -C /opt/servicedesk log --oneline -3`.
-2. Миграции: `cd /opt/servicedesk/backend && venv/bin/alembic current` → голова `u8w0y2a4c6e8` (должны быть применены r5t7v9x1z3b5, s6u8w0y2a4c6, t7v9x1z3b5d7, u8w0y2a4c6e8).
+1. Версия: `cat /opt/servicedesk/app/backend/app/version.py` → VERSION = "2.30.0"; `git -C /opt/servicedesk/app log --oneline -3`.
+2. Миграции: `cd /opt/servicedesk/app/backend && venv/bin/alembic current` → голова `u8w0y2a4c6e8` (должны быть применены r5t7v9x1z3b5, s6u8w0y2a4c6, t7v9x1z3b5d7, u8w0y2a4c6e8).
 3. Зависимость: `venv/bin/pip show qrcode | head -3` → 8.2. Если нет — НЕ ставь, сообщи.
 4. Сервисы: `systemctl is-active servicedesk-api servicedesk-worker servicedesk-beat` и время запуска каждого (`systemctl show -p ActiveEnterTimestamp …`): запущены ПОСЛЕ деплоя 2.30.0. Если worker/beat не перезапускались после деплоя — сообщи (новые Celery-задачи `pbx_monitor_tick`, `pbx_cert_daily`, `pbx_cert_renew` без перезапуска не заработают).
-5. Задачи: `cd /opt/servicedesk/backend && venv/bin/python -c "from app.celery_app import celery_app as c; print(sorted(k for k in c.conf.beat_schedule if 'pbx' in k))"` → ['pbx-cert-daily', 'pbx-monitor-tick'].
+5. Задачи: `cd /opt/servicedesk/app/backend && venv/bin/python -c "from app.celery_app import celery_app as c; print(sorted(k for k in c.conf.beat_schedule if 'pbx' in k))"` → ['pbx-cert-daily', 'pbx-monitor-tick'].
 6. API: `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8000/api/telephony/settings` → 401 (маршрут есть, без входа отказ).
 7. Сеть до АТС: `timeout 5 bash -c '</dev/tcp/176.88.15.10/22' && echo open`; `ssh-keyscan -t ed25519 176.88.15.10 2>/dev/null` → ключ хоста ДОЛЖЕН совпасть с `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPzprJ7SAmOCoUFFdhxy30IyVyq2DqrpvUp63cSsvkjw`; если отличается — немедленно сообщи.
-8. Свободное место и права: `df -h /opt/servicedesk | tail -1`.
+8. Свободное место и права: `df -h /opt/servicedesk/app | tail -1`.
 Отчёт: по пунктам ✓/✗ с выводом (без секретов) и итог «готово к подключению» или что мешает.
 ```
 
@@ -58,3 +58,6 @@
 7. Отчёт владельцу: что вставлено, подтверждение входа с 172.18.100.53, список вызовов за время проверки, любые отклонения. Как быстро отключить портал: закомментировать строку в authorized_keys.
 Для следующего этапа (звонки), когда владелец скажет: отдельная учётка `portalami` с `permitopen="127.0.0.1:5038"` и включение AMI `portal_ro` — по твоему отчёту 2026-11-08, не раньше.
 ```
+
+## Итоги фазы 1 (2026-11-08, 20:31)
+Автоматический деплой 2.29.2 и 2.30.0 **не прошёл**: `update.sh` (пользователь `compu`) падает на чтении `backend/.env` («Permission denied») — с 07.11 у файла права 600 для `servicedesk` (`install_tls_helper.sh`, аудит безопасности). Код скачивался, но миграции, перезапуск и сборка не выполнялись. Агент production завершил деплой 2.30.0 вручную (бэкап БД `backend/data/backups/pre-2.30.0_20261108_203101.dump`, миграции до `u8w0y2a4c6e8`, перезапуск api / worker / beat в 20:31, сборка фронтенда 20:32, лог `/var/log/servicedesk/deploy.log`). Репозиторий на production — `/opt/servicedesk/app`. **Открыто:** починить автодеплой — решение владельца (рекомендация: скрипт-обёртка `alembic upgrade head` от `servicedesk` + одна строка sudoers только для неё; `.env` остаётся 600).
