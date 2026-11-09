@@ -7,6 +7,7 @@ import { Alert, Box, Button, Chip, Paper, Table, TableBody, TableCell, TableHead
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { TpTemplate, TpTemplatePreview } from '../../types/telephony';
+import { TpBlfEditor } from './TpBlfEditor';
 import { apiErrorText } from '../../utils/passwords';
 
 const SOURCE: Record<string, string> = { portal: 'נשמר מהפורטל', restore: 'שחזור גרסה', pbx: 'כפי שהיה במרכזייה' };
@@ -44,6 +45,11 @@ export const TpTemplatePanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
             setPreview(await api.tpTemplatePreview(r.xml));
         } catch (e) { setPreview(null); enqueueSnackbar(apiErrorText(e, 'התיקון נכשל'), { variant: 'error' }); } finally { setBusy(false); }
     };
+    const fromBlf = async (xmlNew: string) => {
+        setXml(xmlNew); setFixed(null);
+        setBusy(true);
+        try { setPreview(await api.tpTemplatePreview(xmlNew)); } catch (e) { setPreview(null); enqueueSnackbar(apiErrorText(e, 'ההשוואה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
+    };
     const save = async () => {
         if (!preview || !window.confirm(`לשמור את התבנית? ${preview.settings} הגדרות ישלחו לכל הטלפונים (בקריאה הבאה שלהם, עד יממה).`)) return;
         setBusy(true);
@@ -63,6 +69,7 @@ export const TpTemplatePanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
         <Box sx={{ display: 'grid', gap: 2 }}>
             {error && <Alert severity="warning">{error}</Alert>}
             {t && <Alert severity="info">התבנית הנוכחית במרכזייה: {t.settings} הגדרות. היא נשלחת לכל טלפוני M7 (כל טלפון קורא אותה פעם ביממה). הגדרות אישיות — מספר, שם, סיסמה — לא נכללות: הן נלקחות ממרכזיית ה-FreePBX.</Alert>}
+            {canWrite && <TpBlfEditor key={t?.versions[0]?.id ?? 0} onGenerated={fromBlf} />}
             {canWrite && <Paper variant="outlined" sx={{ p: 2, display: 'grid', gap: 1.5 }}>
                 <Typography fontWeight={600}>טעינת תבנית חדשה</Typography>
                 <Typography variant="body2" color="text.secondary">בטלפון לדוגמה: Maintenance ← Config File ← All Settings ← Export, ואז טעינת קובץ ה-XML כאן (או הדבקה).</Typography>

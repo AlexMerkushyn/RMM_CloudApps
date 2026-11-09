@@ -16,6 +16,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
     const browser = await chromium.launch({ executablePath: process.env.E2E_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
     const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, locale: 'he-IL' });
     const page = await ctx.newPage();
+    let streamOpened = false;
+    page.on('request', r => { if (r.url().includes('/api/telephony/live/stream')) streamOpened = true; });
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     await signIn(page, TOKEN);
@@ -102,6 +104,21 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         page.once('dialog', d => d.accept());
         await page.getByTestId('tp-tpl-save').click();
         check('template: saved, the version list shows the current one', await page.getByText('נוכחית', { exact: true }).waitFor({ timeout: 10000 }).then(() => true, () => false));
+        await page.getByText(/^נשמר — /).first().waitFor({ timeout: 10000 });          // the save has finished (it clears the editor at its end)
+        await page.getByRole('button', { name: 'סגירה' }).first().click({ timeout: 1000 }).catch(() => undefined);
+        // stage 7: the BLF buttons from a list (a template with ProgramKey slots first)
+        const keys = [1, 2, 3, 4].map(n => `<setting id="ProgramKey${n}Type" value="${n < 3 ? 59 : 0}"/><setting id="ProgramKey${n}Label" value="${n === 1 ? 'Old' : ''}"/><setting id="ProgramKey${n}Value" value="${n === 1 ? 201 : ''}"/>`).join('');
+        await page.getByTestId('tp-tpl-xml').fill(`<config><setting id="SettingDateFormat" value="1" override="true"/>${keys}</config>`);
+        await page.getByTestId('tp-tpl-preview').click();
+        await page.getByTestId('tp-tpl-diff').waitFor({ timeout: 10000 });
+        page.once('dialog', d => d.accept());
+        await page.getByTestId('tp-tpl-save').click();
+        check('blf: the editor offers the keys the template has', await page.getByTestId('tp-blf-label-201').waitFor({ timeout: 10000 }).then(() => true, () => false));
+        await page.getByTestId('tp-blf-label-201').fill('Arie');
+        await page.getByTestId('tp-blf-generate').click();
+        await page.getByTestId('tp-tpl-diff').waitFor({ timeout: 10000 });
+        const blfDiff = await page.getByTestId('tp-tpl-diff').innerText();
+        check('blf: generate puts the buttons in the editor and shows the difference (nothing saved yet)', blfDiff.includes('ProgramKey1Label') && (await page.getByTestId('tp-tpl-xml').inputValue()).includes('Arie'), blfDiff.slice(0, 80));
 
         // stage 4: the certificate card in the status tab (the renewal itself needs a Celery worker with the new code: not pressed here)
         await page.getByTestId('tp-tab-status').click();
@@ -129,6 +146,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('tp-sim-go').click();
         check('calls: the call is in the journal', await page.getByTestId('tp-call-row').first().waitFor({ timeout: 10000 }).then(() => true, () => false));
         check('calls: the card of an unknown caller appears (nothing is opened)', await page.getByText(/שיחה: 058-777-6655/).first().waitFor({ timeout: 12000 }).then(() => true, () => false));
+        check('calls: the browser listens to the SSE stream (not only the 3 s polling)', streamOpened);
         await page.getByRole('button', { name: 'סגירה' }).first().click().catch(() => undefined);
         await page.getByTestId('tp-bind').first().click();
         await page.getByRole('combobox', { name: 'חברה' }).click();

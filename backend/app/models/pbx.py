@@ -47,6 +47,7 @@ class PbxSettings(Base):
     ami_private_key_enc = Column(LargeBinary, nullable=True)    # the tunnel key (OpenSSH PEM), Fernet
     ami_public_key = Column(Text, nullable=True)
     ami_key_created_at = Column(DateTime(timezone=True), nullable=True)
+    blf_rows = Column(JSONB, nullable=False, default=list, server_default="[]")           # the BLF buttons the page lays over the template: [{ext, label}]
     admin_pwd_enc = Column(LargeBinary, nullable=True)          # the one admin password of the M7 phones (Fernet), sent to the PBX by admin.password.set
     admin_pwd_set_at = Column(DateTime(timezone=True), nullable=True)
     admin_pwd_set_by = Column(String(100), nullable=True)

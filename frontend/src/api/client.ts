@@ -78,7 +78,7 @@ import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
 import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendResult } from '../types/employeeMail';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
-import type { TpCall, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
+import type { TpCall, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
@@ -1574,6 +1574,9 @@ export const api = {
     tpAdminPwd: () => client.get<TpAdminPwd>('/telephony/admin-password').then(r => r.data),
     tpAdminPwdSet: (password: string) => client.post<TpAdminPwd>('/telephony/admin-password', { password, confirm: true }).then(r => r.data),
     tpAdminPwdReveal: () => client.post<{ password: string }>('/telephony/admin-password/reveal').then(r => r.data.password),
+    tpBlf: () => client.get<TpBlf>('/telephony/blf').then(r => r.data),
+    tpBlfSave: (rows: TpBlfRow[]) => client.put<{ rows: TpBlfRow[] }>('/telephony/blf', { rows }).then(r => r.data),
+    tpBlfGenerate: () => client.post<{ xml: string; changed: { id: string; old: string; new: string }[]; slots: number }>('/telephony/blf/generate').then(r => r.data),
     tpStats: (days: number) => client.get<TpStats>('/telephony/stats', { params: { days } }).then(r => r.data),
     tpCompanyReport: (month: string) => client.get<TpCompanyReport>('/telephony/stats/companies', { params: { month } }).then(r => r.data),
     tpCallback: (id: string, done: boolean) => client.post<{ callback_at: string | null; callback_by: string | null }>(`/telephony/calls/${id}/callback`, { done }).then(r => r.data),

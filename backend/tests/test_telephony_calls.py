@@ -4,6 +4,7 @@ routers/telephony.py). The AMI itself is not here (no PBX): every call enters th
 Rows of this test: users / groups / companies / employees «tpc…», calls with linkedid «tpc-…» — removed at the end.
 """
 import asyncio
+from pathlib import Path
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -55,7 +56,7 @@ def ctx(app_client):
             tokens, users = {}, {}
             for n, perms, ext in (("own", {"telephony.calls_own": "read", "portfolio.home": "read"}, "203"), ("own2", {"telephony.calls_own": "read"}, "204"),
                                   ("all", {"telephony.calls_all": "write", "portfolio.home": "read"}, None), ("allro", {"telephony.calls_all": "read"}, None),
-                                  ("none", {}, None), ("admin", {"telephony.settings": "write", "system.modules": "write", "telephony.calls_own": "read"}, "205")):
+                                  ("none", {}, None), ("tpl", {"telephony.template": "write"}, None), ("tplro", {"telephony.template": "read"}, None), ("admin", {"telephony.settings": "write", "system.modules": "write", "telephony.calls_own": "read"}, "205")):
                 g = UserGroup(name=f"{P}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()
@@ -492,3 +493,119 @@ def test_rotate_secret_and_admin_password(ctx, monkeypatch):
     rows = run(client, audit)
     assert any(r.startswith("PBX_ADMIN_PWD_REVEAL") for r in rows) and any(r.startswith("PBX_EXT_ROTATE") and '"ext": "203"' in r for r in rows)
     assert not any(pwd in r or "Typed1234567890" in r for r in rows)
+
+
+def test_live_stream_frames_and_permissions(ctx):
+    from app.services.pbx import events as ev
+    client, h, u, cids = ctx
+    assert client.get("/api/telephony/live/stream", headers=h["none"]).status_code == 403
+    assert client.get("/api/telephony/live/stream", headers=h["all"]).status_code == 409        # no extension of his own: nothing to wait for
+
+    class FakePubSub:
+        def __init__(self, msgs):
+            self.msgs, self.closed = list(msgs), False
+
+        async def get_message(self, ignore_subscribe_messages=True, timeout=0):
+            return self.msgs.pop(0) if self.msgs else None
+
+        async def unsubscribe(self, *a):
+            pass
+
+        async def aclose(self):
+            self.closed = True
+
+    class FakeRedis:
+        async def aclose(self):
+            pass
+
+    async def collect(msgs, disconnect_after):
+        ps, n, out = FakePubSub(msgs), [0], []
+
+        async def gone():
+            n[0] += 1
+            return n[0] > disconnect_after
+        async for f in ev.frames(FakeRedis(), ps, gone):
+            out.append(f)
+        return out, ps
+    # hello first; a burst of two messages is ONE tick; an idle wait is a heartbeat; the pub/sub is closed at the end
+    out, ps = asyncio.run(collect([{"data": b"1"}, {"data": b"1"}, None, None], 2))
+    assert out[0].startswith("retry: 3000\nevent: hello") and ps.closed
+    assert out.count("event: tick\ndata: 1\n\n") == 1 and any(f.startswith(": hb") for f in out)
+
+    async def real():
+        r, ps = await ev.open_stream()
+        try:
+            await ev.publish()
+            for _ in range(4):                                       # the first reads may be the subscribe confirmation
+                m = await ps.get_message(ignore_subscribe_messages=True, timeout=1)
+                if m:
+                    return m["data"]
+        finally:
+            await ps.unsubscribe(ev.CHANNEL)
+            await ps.aclose()
+            await r.aclose()
+    assert asyncio.run(real()) in (b"1", "1")
+
+
+def _fixture_template():
+    return json.load(open(Path(__file__).parent / "fixtures" / "pbx_helper" / "template.get.json"))["data"]["xml"]
+
+
+def test_apply_blf_pure():
+    from app.services.pbx import template as tpl
+    xml = _fixture_template()
+    rows, slots = tpl.program_keys(xml)
+    assert slots == 11 and [r["ext"] for r in rows] == ["200", "201", "202", "205", "204", "208", "203", "206", "207"] and rows[0]["label"] == "תוריכזמ"     # key 5 (type 60) is not BLF
+    new, changed, n = tpl.apply_blf(xml, [{"ext": "201", "label": "Arie"}, {"ext": "202", "label": "טומר"}])
+    d = dict(tpl.parse_all(new))
+    assert n == 11 and (d["ProgramKey1Type"], d["ProgramKey1Value"], d["ProgramKey1Label"]) == ("59", "201", "Arie") and d["ProgramKey2Label"] == "טומר"
+    assert all(d[f"ProgramKey{i}Type"] == "0" and d[f"ProgramKey{i}Value"] == "" and d[f"ProgramKey{i}Label"] == "" for i in range(3, 12))     # the rest is cleared
+    assert d["ProgramKey2Account"] == "1" and d["SettingRingerText1"] == "ring2" and "Aom1ProgramKey1Type" in d                              # the rest of the template is kept
+    assert not any(k in d for k in ("SipAdminPwd", "Account1UserName")) and all(c["id"].startswith("ProgramKey") for c in changed)
+    with pytest.raises(ValueError, match="too_many_keys"):
+        tpl.apply_blf(xml, [{"ext": str(200 + i), "label": ""} for i in range(12)])
+    with pytest.raises(ValueError, match="no_slots"):
+        tpl.apply_blf('<setting id="X" value="1"/>', [{"ext": "201", "label": ""}])
+    assert dict(tpl.parse_all(tpl.apply_blf(xml, [{"ext": "201", "label": 'a"b'}])[0]))["ProgramKey1Label"] == 'a"b'                           # attribute-safe round trip
+
+
+def test_blf_endpoints(ctx, monkeypatch):
+    from app.services.pbx import store as pbx_store
+    from app.services.pbx.client import PbxClient
+    from app.services.pbx.demo import FakeHelper, FakeTransport
+    client, h, u, cids = ctx
+    helper = FakeHelper(template=_fixture_template())
+    monkeypatch.setattr(pbx_store, "build_client", lambda row: PbxClient(FakeTransport(helper)))
+    A = {"headers": h["admin"]}
+    assert client.put("/api/telephony/settings", json={"enabled": True, "simulate": True}, **A).status_code == 200
+    run(client, _reset_blf)
+    T, R = {"headers": h["tpl"]}, {"headers": h["tplro"]}
+    for who in ("none", "own", "all"):
+        assert client.get("/api/telephony/blf", headers=h[who]).status_code == 403
+    assert client.put("/api/telephony/blf", json={"rows": []}, **R).status_code == 403              # read alone does not save
+    assert client.post("/api/telephony/blf/generate", **R).status_code == 403
+    # nothing saved yet: the keys the template has now are offered as the start
+    g = client.get("/api/telephony/blf", **R).json()
+    assert g["source"] == "template" and g["slots"] == 11 and g["rows"][1] == {"ext": "201", "label": "הירא"} and g["label_max"] == 24
+    assert client.post("/api/telephony/blf/generate", **T).status_code == 422                        # an empty list: nothing to lay over
+    for bad in ([{"ext": "20 1", "label": ""}], [{"ext": "201", "label": "a"}, {"ext": "201", "label": "b"}], [{"ext": "201", "label": "x<y"}], [{"ext": "201", "label": "x" * 25}]):
+        assert client.put("/api/telephony/blf", json={"rows": bad}, **T).status_code == 422
+    rows = [{"ext": "201", "label": " Arie "}, {"ext": "202", "label": "תומר"}]
+    assert client.put("/api/telephony/blf", json={"rows": rows}, **T).json()["rows"][0]["label"] == "Arie"
+    g = client.get("/api/telephony/blf", **R).json()
+    assert g["source"] == "saved" and [r["ext"] for r in g["rows"]] == ["201", "202"]
+    r = client.post("/api/telephony/blf/generate", **T)
+    assert r.status_code == 200 and r.json()["slots"] == 11 and 'id="ProgramKey2Label" value="תומר"' in r.json()["xml"] and helper.template == _fixture_template()    # nothing written to the PBX
+    p = client.post("/api/telephony/template/preview", json={"xml": r.json()["xml"]}, **T)
+    assert p.status_code == 200 and p.json()["changed"]                                                # the usual preview shows the difference
+    helper.template = '<setting id="X" value="1" override="true"/>'
+    assert client.post("/api/telephony/blf/generate", **T).status_code == 422                        # a template without ProgramKey slots
+    run(client, _reset_blf)
+
+
+async def _reset_blf():
+    async with AsyncSessionLocal() as db:
+        row = await db.get(PbxSettings, 1)
+        if row is not None:
+            row.blf_rows = []
+            await db.commit()

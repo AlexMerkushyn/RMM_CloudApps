@@ -185,3 +185,6 @@ export interface TpAmi {
 export interface TpAmiIn { enabled: boolean; ssh_user: string; ami_user: string; secret: string }
 
 export interface TpAdminPwd { configured: boolean; set_at: string | null; set_by: string | null; pbx: { set: boolean; updated_at: string | null } | null; demo: boolean; phones?: number | null }
+
+export interface TpBlfRow { ext: string; label: string }
+export interface TpBlf { rows: TpBlfRow[]; source: 'saved' | 'template' | 'none'; slots: number; label_max: number; demo: boolean }

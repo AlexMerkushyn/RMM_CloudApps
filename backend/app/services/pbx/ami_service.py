@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from app.db.session import AsyncSessionLocal
 from app.models.pbx import PbxSettings
 from app.services.mail2priority.settings_store import decrypt
-from app.services.pbx import ami, calls
+from app.services.pbx import ami, calls, events
 from app.services.pbx.ami_calls import Assembler
 
 logger = logging.getLogger("servicedesk-pbx")
@@ -48,6 +48,7 @@ class Session:
                 else:
                     await calls.ingest(db, {**r, "source": "ami"})
                 await db.commit()
+            await events.publish()
 
     def status(self, state: str, error: str = "") -> dict:
         return {"state": state, "error": error, "since": self.since.isoformat(), "events": self.events, "last_event_at": self.last_event.isoformat() if self.last_event else None,
