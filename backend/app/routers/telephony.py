@@ -21,12 +21,17 @@ POST   /telephony/phones/import | /sync      first import from the PBX;  sync to
 POST   /telephony/phones/assign              a new phone (reported by the PBX) gets its number                                         telephony.assign write
 GET    /telephony/template                   the template on the PBX + the versions kept here                                         telephony.template read
 POST   /telephony/template/unmirror          the current template with Hebrew values in the normal order (nothing saved)             telephony.template write
+GET/PUT /telephony/blf, POST /telephony/blf/generate  the BLF buttons from a list of numbers: saved here, laid over the template (nothing saved on the PBX until «שמירה»)  telephony.template
 POST   /telephony/template/preview           what saving this XML would do (kept / dropped / difference)                              telephony.template write
 GET    /telephony/monitor                    the monitor: settings + the state of every number with a desk phone                      telephony.view
 PUT    /telephony/monitor                    the monitor's settings (on / off, minutes, working hours and days, numbers to ignore)     telephony.settings write
 GET    /telephony/calls                      the journal (mine / all, missed, company, number, dates)                                  telephony.calls_own | calls_all
+GET    /telephony/live/stream                server-sent events: a tick when a call changed → the page asks /live (instead of polling every 3 s)  telephony.calls_own | calls_all
 GET    /telephony/live                       my calls that are on now or were answered a moment ago (the page polls it; one tab acts)  telephony.calls_own | calls_all
 PUT    /telephony/me/popup                   what the browser does when my call is answered: auto | button | off                      telephony.calls_own | calls_all
+POST   /telephony/ext/{ext}/rotate        «החלפת סיסמת מספר»: a new SIP secret by the helper (never returned); desk phones fetch it, Linphone needs a new QR   telephony.settings write
+GET/POST /telephony/admin-password, POST …/reveal  the one admin password of the M7 phones: set (generated or typed), status, audited look   telephony.settings
+GET    /telephony/stats/companies?month=YYYY-MM  minutes of talk per company for one calendar month (all companies; the page makes the CSV)  telephony.calls_all
 GET    /telephony/stats                      minutes per company, calls per technician / hour / weekday, missed share (days 7–365)        telephony.calls_all
 POST   /telephony/calls/{id}/callback        «חזרנו ללקוח» on a missed call                                                            telephony.calls_own | calls_all
 GET    /telephony/numbers | POST | DELETE    numbers a person tied to a company (win over the employees' numbers)                      telephony.calls_all read | write
@@ -45,6 +50,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from fastapi.responses import StreamingResponse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
@@ -59,7 +65,7 @@ from app.models.employee import Employee
 from app.models.pbx import PbxCall, PbxExtState, PbxNumber, PbxPhone, PbxSettings, PbxTemplateVersion
 from app.models.user import User
 from app.services.mail2priority.priority_client import phone_keys
-from app.services.pbx import calls as pbx_calls, cert as pbx_cert, keys, monitor as pbx_monitor, phones as phones_lib, qr as pbx_qr, stats as pbx_stats, store, template as tpl
+from app.services.pbx import calls as pbx_calls, cert as pbx_cert, events as pbx_events, keys, monitor as pbx_monitor, phones as phones_lib, qr as pbx_qr, stats as pbx_stats, store, template as tpl
 from app.services.pbx.contract import EXT_RE, PbxError, norm_mac
 from app.utils.audit_logger import log_audit_event
 
@@ -895,6 +901,18 @@ async def call_stats(days: int = Query(30, ge=7, le=365), db: AsyncSession = Dep
     return out
 
 
+@router.get("/stats/companies")
+async def company_minutes(month: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$"), db: AsyncSession = Depends(get_db), _u: User = Depends(calls_all_read)):
+    """Idea F: talk time per company in one Israel calendar month — every company that had a call (not only the top 20); calls of an unknown number are counted apart."""
+    a, b = pbx_stats.month_range(month)
+    rows = (await db.execute(select(PbxCall).where(PbxCall.started_at >= a, PbxCall.started_at < b, PbxCall.direction != "internal").limit(pbx_stats.MAX_ROWS))).scalars().all()
+    names, _emps = await _names(db, rows)
+    out = pbx_stats.summarize(rows, names, top=None)
+    unmatched = [c for c in rows if not c.company_id]
+    return {"month": month, "companies": out["by_company"], "totals": out["totals"], "unmatched": {"calls": len(unmatched), "talk_s": sum(c.duration_s or 0 for c in unmatched)},
+            "truncated": len(rows) >= pbx_stats.MAX_ROWS, "demo": (await store.get_or_create(db)).simulate}
+
+
 class CallbackIn(BaseModel):
     done: bool = True
 
@@ -991,6 +1009,7 @@ async def simulate_call(body: SimIn, request: Request, db: AsyncSession = Depend
     if c is None:
         raise HTTPException(status_code=422, detail="מספר חירום — לא נרשם")
     await db.commit()
+    await pbx_events.publish()
     return {"id": str(c.id), "match": c.match, "company_id": str(c.company_id) if c.company_id else None}
 
 
@@ -1008,6 +1027,7 @@ async def simulate_state(call_id: uuid.UUID, body: SimState, db: AsyncSession = 
     await pbx_calls.ingest(db, {"linkedid": c.linkedid, "state": body.state, "answered_at": now if body.state == "answered" and c.answered_at is None else None,
                                 "ended_at": now if body.state == "ended" else None})
     await db.commit()
+    await pbx_events.publish()
     return {"state": c.state}
 
 
@@ -1034,6 +1054,21 @@ async def live(db: AsyncSession = Depends(get_db), user: User = Depends(calls_an
     return out
 
 
+@router.get("/live/stream")
+async def live_stream(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(calls_any)):
+    """Server-sent events for the call card: a `tick` whenever a call changed (the browser then asks /live — nothing about calls travels here). Same
+    permission as /live. The database connection is given back at once; the stream lives at most 10 minutes, the browser reconnects."""
+    if not user.pbx_extension or user.pbx_popup_mode == "off":
+        raise HTTPException(status_code=409, detail="אין מספר פנימי או שהחלון כבוי")
+    await db.close()
+    try:
+        r, ps = await pbx_events.open_stream()
+    except Exception:
+        raise HTTPException(status_code=503, detail="ערוץ האירועים לא זמין")
+    return StreamingResponse(pbx_events.frames(r, ps, request.is_disconnected), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no", "Connection": "keep-alive"})
+
+
 class PopupIn(BaseModel):
     mode: str = Field(..., pattern="^(auto|button|off)$")
 
@@ -1050,3 +1085,7 @@ async def set_popup(body: PopupIn, db: AsyncSession = Depends(get_db), user: Use
 from app.routers.telephony_ami import router as _ami_router  # noqa: E402
 
 router.include_router(_ami_router)
+from app.routers.telephony_admin import router as _admin_router  # noqa: E402
+router.include_router(_admin_router)
+from app.routers.telephony_blf import router as _blf_router  # noqa: E402
+router.include_router(_blf_router)

@@ -6,7 +6,7 @@ from typing import Optional
 from app.services.pbx.contract import CONTRACT, ERRORS, MIN_HELPER_VERSION, OPS, PbxError
 from app.services.pbx.transport import Transport
 
-TIMEOUTS = {"phones.put": 60, "template.put": 60, "prov.generate": 60}     # the rest: 20 s (the contract)
+TIMEOUTS = {"phones.put": 60, "template.put": 60, "prov.generate": 60, "ext.rotate_secret": 90, "admin.password.set": 90}     # the rest: 20 s (the contract)
 _lock = asyncio.Lock()
 # the list of extensions changes rarely, and every page asked for it again (the PBX agent saw 31 calls in half an hour, 4–10 s apart): kept
 # for 2 minutes per PBX; a number that is not in it is looked up fresh once (a new extension must not be refused for two minutes)

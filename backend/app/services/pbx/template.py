@@ -96,6 +96,42 @@ def unmirror(xml: str) -> tuple[str, list[dict]]:
     return "\n".join(lines) + "\n", changed
 
 
+# ---- the BLF buttons (stage 7): the list of numbers kept in the portal is laid over the keys of the template ----
+BLF_TYPE = "59"                                           # ProgramKeyNType of a busy-lamp-field key, as in the reference phone's export
+_KEY_RE = re.compile(r"^ProgramKey(\d{1,3})(Type|Label|Value)$")            # Aom* (expansion modules) do not match: not touched
+LABEL_MAX = 24
+
+
+def program_keys(xml: str) -> tuple[list[dict], int]:
+    """([{ext, label}] of the BLF keys now in the template, in key order; the number of ProgramKey slots the template has)."""
+    vals = {sid: v for sid, v in parse_all(xml)}
+    slots = sorted(int(m.group(1)) for sid in vals if (m := _KEY_RE.match(sid)) and m.group(2) == "Type")
+    rows = [{"ext": vals.get(f"ProgramKey{n}Value", ""), "label": vals.get(f"ProgramKey{n}Label", "")} for n in slots
+            if vals.get(f"ProgramKey{n}Type") == BLF_TYPE and vals.get(f"ProgramKey{n}Value")]
+    return rows, (slots[-1] if slots else 0)
+
+
+def apply_blf(xml: str, rows: list[dict]) -> tuple[str, list[dict], int]:
+    """The template with keys 1…N set to the BLF rows (Type, Label, Value) and the remaining slots cleared (type 0), everything else (the account of a key,
+    expansion modules, the ringer…) kept as it is. Returns (the whole template as plain lines, [{id, old, new}] changed, number of slots). ValueError
+    'no_slots' / 'too_many_keys'. Nothing is saved: the page shows the difference first."""
+    seen: dict[str, str] = {}
+    for sid, val in parse_all(xml):
+        if not is_personal(sid):
+            seen.setdefault(sid, val)
+    slots = max((int(m.group(1)) for sid in seen if (m := _KEY_RE.match(sid)) and m.group(2) == "Type"), default=0)
+    if not slots:
+        raise ValueError("no_slots")
+    if len(rows) > slots:
+        raise ValueError("too_many_keys")
+    new = dict(seen)
+    for n in range(1, slots + 1):
+        r = rows[n - 1] if n <= len(rows) else None
+        new[f"ProgramKey{n}Type"], new[f"ProgramKey{n}Label"], new[f"ProgramKey{n}Value"] = (BLF_TYPE, r["label"], r["ext"]) if r else ("0", "", "")
+    changed = [{"id": k, "old": seen.get(k, ""), "new": v} for k, v in new.items() if _KEY_RE.match(k) and seen.get(k) != v]
+    return "\n".join(f'<setting id={quoteattr(k)} value={quoteattr(v)} override="true"/>' for k, v in new.items()) + "\n", changed, slots
+
+
 def count(xml: str) -> int:
     try:
         return len(parse(xml))

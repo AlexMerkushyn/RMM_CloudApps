@@ -173,11 +173,18 @@ export interface TpStats {
     hours: { hour: number; in: number; missed: number; out: number }[];
     weekdays: { weekday: number; in: number; missed: number; out: number }[];
     by_ext: { ext: string; answered: number; out: number; talk_s: number }[];
-    by_company: { company_id: string; name: string | null; calls: number; talk_s: number; missed: number }[];
+    by_company: TpCompanyMinutes[];
 }
+export interface TpCompanyMinutes { company_id: string; name: string | null; calls: number; in: number; out: number; talk_s: number; missed: number }
+export interface TpCompanyReport { month: string; companies: TpCompanyMinutes[]; totals: TpStatsTotals; unmatched: { calls: number; talk_s: number }; truncated: boolean; demo: boolean }
 export interface TpAmiStatus { state: 'disabled' | 'connecting' | 'connected' | 'error' | 'stopped'; error?: string; message?: string; events?: number; last_event_at?: string | null; open_calls?: number; since?: string; at?: string }
 export interface TpAmi {
     enabled: boolean; ssh_user: string; ami_user: string; has_secret: boolean; has_key: boolean; public_key: string; authorized_line: string; fingerprint: string;
     key_created_at: string | null; pbx_ready: boolean; demo: boolean; status: TpAmiStatus | null;
 }
 export interface TpAmiIn { enabled: boolean; ssh_user: string; ami_user: string; secret: string }
+
+export interface TpAdminPwd { configured: boolean; set_at: string | null; set_by: string | null; pbx: { set: boolean; updated_at: string | null } | null; demo: boolean; phones?: number | null }
+
+export interface TpBlfRow { ext: string; label: string }
+export interface TpBlf { rows: TpBlfRow[]; source: 'saved' | 'template' | 'none'; slots: number; label_max: number; demo: boolean }

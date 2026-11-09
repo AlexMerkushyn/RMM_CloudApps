@@ -4,6 +4,7 @@ routers/telephony.py). The AMI itself is not here (no PBX): every call enters th
 Rows of this test: users / groups / companies / employees «tpc…», calls with linkedid «tpc-…» — removed at the end.
 """
 import asyncio
+from pathlib import Path
 import json
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -55,7 +56,7 @@ def ctx(app_client):
             tokens, users = {}, {}
             for n, perms, ext in (("own", {"telephony.calls_own": "read", "portfolio.home": "read"}, "203"), ("own2", {"telephony.calls_own": "read"}, "204"),
                                   ("all", {"telephony.calls_all": "write", "portfolio.home": "read"}, None), ("allro", {"telephony.calls_all": "read"}, None),
-                                  ("none", {}, None), ("admin", {"telephony.settings": "write", "system.modules": "write", "telephony.calls_own": "read"}, "205")):
+                                  ("none", {}, None), ("tpl", {"telephony.template": "write"}, None), ("tplro", {"telephony.template": "read"}, None), ("admin", {"telephony.settings": "write", "system.modules": "write", "telephony.calls_own": "read"}, "205")):
                 g = UserGroup(name=f"{P}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()
@@ -336,7 +337,7 @@ def test_summarize_counts_hours_and_missed_rules():
     assert t["missed_pct"] == 33.3 and t["avg_answer_s"] == 15 and t["talk_s"] == 210       # the internal 500 s is not counted
     assert r["hours"][10]["in"] == 6 and r["hours"][10]["missed"] == 2 and r["hours"][10]["out"] == 1      # 08:30 UTC in March = 10:30 in Israel (winter time, +2)
     assert r["weekdays"][6]["in"] == 6                                                       # 2026-03-01 is a Sunday
-    assert r["by_company"] == [{"company_id": str(cid), "name": "TPC", "calls": 3, "talk_s": 180, "missed": 1}]
+    assert r["by_company"] == [{"company_id": str(cid), "name": "TPC", "calls": 3, "in": 3, "out": 0, "talk_s": 180, "missed": 1}]
     assert {e["ext"]: (e["answered"], e["out"], e["talk_s"]) for e in r["by_ext"]} == {"201": (1, 1, 150), "202": (1, 0, 60)}
     empty = stats.summarize([])
     assert empty["totals"]["missed_pct"] == 0.0 and empty["totals"]["avg_answer_s"] is None and empty["by_company"] == []
@@ -417,3 +418,194 @@ def test_ami_settings_secret_never_returned_key_and_conditions(ctx):
     assert not [i for i in client.get("/api/notifications", headers=h["own"]).json()["items"] if "ההאזנה לשיחות" in i["title"]]
     assert client.post("/api/telephony/ami/keypair", **A).json()["enabled"] is False
     assert not [i for i in client.get("/api/notifications", **A).json()["items"] if "ההאזנה לשיחות" in i["title"]]                   # off again: no warning
+
+
+def test_month_range_and_company_report():
+    from app.services.pbx import stats as st
+    a, b = st.month_range("2026-12")
+    assert a.isoformat() == "2026-11-30T22:00:00+00:00" and b.isoformat() == "2026-12-31T22:00:00+00:00"       # Israel winter time, UTC+2
+    a, b = st.month_range("2026-07")
+    assert a.isoformat() == "2026-06-30T21:00:00+00:00"                                                          # summer time, UTC+3
+    with pytest.raises(ValueError):
+        st.month_range("nope")
+
+
+def test_company_report_endpoint(ctx):
+    client, h, u, cids = ctx
+    assert client.get("/api/telephony/stats/companies", params={"month": "2026-13"}, headers=h["all"]).status_code == 422
+    assert client.get("/api/telephony/stats/companies", params={"month": "2026-10"}, headers=h["own"]).status_code == 403
+    r = client.get("/api/telephony/stats/companies", params={"month": datetime.now(timezone.utc).strftime("%Y-%m")}, headers=h["all"])
+    assert r.status_code == 200
+    j = r.json()
+    assert {"month", "companies", "totals", "unmatched", "truncated"} <= set(j)
+    assert all({"in", "out", "talk_s", "calls", "missed"} <= set(c) for c in j["companies"])
+
+
+def test_rotate_secret_and_admin_password(ctx, monkeypatch):
+    from app.services.pbx import store as pbx_store
+    from app.services.pbx.client import PbxClient
+    from app.services.pbx.demo import FakeHelper, FakeTransport
+    client, h, u, cids = ctx
+    helper = FakeHelper()
+    monkeypatch.setattr(pbx_store, "build_client", lambda row: PbxClient(FakeTransport(helper)))
+    A = {"headers": h["admin"]}
+    assert client.put("/api/telephony/settings", json={"enabled": True, "simulate": True}, **A).status_code == 200
+    # who may: telephony.settings write only
+    for who in ("none", "own", "all", "allro"):
+        assert client.post("/api/telephony/ext/203/rotate", json={"confirm": True}, headers=h[who]).status_code == 403
+        assert client.post("/api/telephony/admin-password", json={"confirm": True}, headers=h[who]).status_code == 403
+        assert client.post("/api/telephony/admin-password/reveal", headers=h[who]).status_code == 403
+    # rotate: an explicit confirm, a valid and an existing number; the answer never carries a secret
+    assert client.post("/api/telephony/ext/203/rotate", json={}, **A).status_code == 422
+    assert client.post("/api/telephony/ext/2 3/rotate", json={"confirm": True}, **A).status_code == 422
+    assert client.post("/api/telephony/ext/999/rotate", json={"confirm": True}, **A).status_code == 422
+    r = client.post("/api/telephony/ext/203/rotate", json={"confirm": True}, **A)
+    assert r.status_code == 200 and r.json()["rotated"] is True and helper.rotated == ["203"] and "secret" not in r.text.lower()
+    helper.fail["ext.rotate_secret"] = "locked"
+    assert client.post("/api/telephony/ext/203/rotate", json={"confirm": True}, **A).status_code == 409
+    del helper.fail["ext.rotate_secret"]
+    # the admin password: nothing set yet
+    st = client.get("/api/telephony/admin-password", **A).json()
+    assert st["configured"] is False and st["pbx"] == {"set": False, "updated_at": None}
+    assert client.post("/api/telephony/admin-password/reveal", **A).status_code == 404
+    assert client.post("/api/telephony/admin-password", json={}, **A).status_code == 422                                  # confirm
+    for bad in ("short", "has space 12345678", "symbol!1234567890", "x" * 33):
+        assert client.post("/api/telephony/admin-password", json={"password": bad, "confirm": True}, **A).status_code == 422
+    # a failure of the PBX saves nothing
+    helper.fail["admin.password.set"] = "gen_failed"
+    assert client.post("/api/telephony/admin-password", json={"confirm": True}, **A).status_code == 422
+    assert client.get("/api/telephony/admin-password", **A).json()["configured"] is False
+    del helper.fail["admin.password.set"]
+    # generated: the helper got it, the answer and the audit do not carry it, reveal does (audited)
+    r = client.post("/api/telephony/admin-password", json={"confirm": True}, **A)
+    assert r.status_code == 200 and r.json()["configured"] is True and r.json()["pbx"]["set"] is True
+    pwd = helper.admin_pwd
+    assert pwd and len(pwd) == 16 and pwd not in r.text and pwd not in client.get("/api/telephony/admin-password", **A).text
+    rv = client.post("/api/telephony/admin-password/reveal", **A)
+    assert rv.status_code == 200 and rv.json()["password"] == pwd and "no-store" in rv.headers["cache-control"]
+    # typed one replaces it
+    assert client.post("/api/telephony/admin-password", json={"password": "Typed1234567890", "confirm": True}, **A).status_code == 200
+    assert client.post("/api/telephony/admin-password/reveal", **A).json()["password"] == "Typed1234567890" == helper.admin_pwd
+
+    async def audit():
+        async with AsyncSessionLocal() as db:
+            return [str(x) for x in (await db.execute(text("SELECT action || ' ' || coalesce(details::text, '') FROM audit_logs WHERE action LIKE 'PBX_ADMIN_PWD%' OR action = 'PBX_EXT_ROTATE'"))).scalars().all()]
+    rows = run(client, audit)
+    assert any(r.startswith("PBX_ADMIN_PWD_REVEAL") for r in rows) and any(r.startswith("PBX_EXT_ROTATE") and '"ext": "203"' in r for r in rows)
+    assert not any(pwd in r or "Typed1234567890" in r for r in rows)
+
+
+def test_live_stream_frames_and_permissions(ctx):
+    from app.services.pbx import events as ev
+    client, h, u, cids = ctx
+    assert client.get("/api/telephony/live/stream", headers=h["none"]).status_code == 403
+    assert client.get("/api/telephony/live/stream", headers=h["all"]).status_code == 409        # no extension of his own: nothing to wait for
+
+    class FakePubSub:
+        def __init__(self, msgs):
+            self.msgs, self.closed = list(msgs), False
+
+        async def get_message(self, ignore_subscribe_messages=True, timeout=0):
+            return self.msgs.pop(0) if self.msgs else None
+
+        async def unsubscribe(self, *a):
+            pass
+
+        async def aclose(self):
+            self.closed = True
+
+    class FakeRedis:
+        async def aclose(self):
+            pass
+
+    async def collect(msgs, disconnect_after):
+        ps, n, out = FakePubSub(msgs), [0], []
+
+        async def gone():
+            n[0] += 1
+            return n[0] > disconnect_after
+        async for f in ev.frames(FakeRedis(), ps, gone):
+            out.append(f)
+        return out, ps
+    # hello first; a burst of two messages is ONE tick; an idle wait is a heartbeat; the pub/sub is closed at the end
+    out, ps = asyncio.run(collect([{"data": b"1"}, {"data": b"1"}, None, None], 2))
+    assert out[0].startswith("retry: 3000\nevent: hello") and ps.closed
+    assert out.count("event: tick\ndata: 1\n\n") == 1 and any(f.startswith(": hb") for f in out)
+
+    async def real():
+        r, ps = await ev.open_stream()
+        try:
+            await ev.publish()
+            for _ in range(4):                                       # the first reads may be the subscribe confirmation
+                m = await ps.get_message(ignore_subscribe_messages=True, timeout=1)
+                if m:
+                    return m["data"]
+        finally:
+            await ps.unsubscribe(ev.CHANNEL)
+            await ps.aclose()
+            await r.aclose()
+    assert asyncio.run(real()) in (b"1", "1")
+
+
+def _fixture_template():
+    return json.load(open(Path(__file__).parent / "fixtures" / "pbx_helper" / "template.get.json"))["data"]["xml"]
+
+
+def test_apply_blf_pure():
+    from app.services.pbx import template as tpl
+    xml = _fixture_template()
+    rows, slots = tpl.program_keys(xml)
+    assert slots == 11 and [r["ext"] for r in rows] == ["200", "201", "202", "205", "204", "208", "203", "206", "207"] and rows[0]["label"] == "תוריכזמ"     # key 5 (type 60) is not BLF
+    new, changed, n = tpl.apply_blf(xml, [{"ext": "201", "label": "Arie"}, {"ext": "202", "label": "טומר"}])
+    d = dict(tpl.parse_all(new))
+    assert n == 11 and (d["ProgramKey1Type"], d["ProgramKey1Value"], d["ProgramKey1Label"]) == ("59", "201", "Arie") and d["ProgramKey2Label"] == "טומר"
+    assert all(d[f"ProgramKey{i}Type"] == "0" and d[f"ProgramKey{i}Value"] == "" and d[f"ProgramKey{i}Label"] == "" for i in range(3, 12))     # the rest is cleared
+    assert d["ProgramKey2Account"] == "1" and d["SettingRingerText1"] == "ring2" and "Aom1ProgramKey1Type" in d                              # the rest of the template is kept
+    assert not any(k in d for k in ("SipAdminPwd", "Account1UserName")) and all(c["id"].startswith("ProgramKey") for c in changed)
+    with pytest.raises(ValueError, match="too_many_keys"):
+        tpl.apply_blf(xml, [{"ext": str(200 + i), "label": ""} for i in range(12)])
+    with pytest.raises(ValueError, match="no_slots"):
+        tpl.apply_blf('<setting id="X" value="1"/>', [{"ext": "201", "label": ""}])
+    assert dict(tpl.parse_all(tpl.apply_blf(xml, [{"ext": "201", "label": 'a"b'}])[0]))["ProgramKey1Label"] == 'a"b'                           # attribute-safe round trip
+
+
+def test_blf_endpoints(ctx, monkeypatch):
+    from app.services.pbx import store as pbx_store
+    from app.services.pbx.client import PbxClient
+    from app.services.pbx.demo import FakeHelper, FakeTransport
+    client, h, u, cids = ctx
+    helper = FakeHelper(template=_fixture_template())
+    monkeypatch.setattr(pbx_store, "build_client", lambda row: PbxClient(FakeTransport(helper)))
+    A = {"headers": h["admin"]}
+    assert client.put("/api/telephony/settings", json={"enabled": True, "simulate": True}, **A).status_code == 200
+    run(client, _reset_blf)
+    T, R = {"headers": h["tpl"]}, {"headers": h["tplro"]}
+    for who in ("none", "own", "all"):
+        assert client.get("/api/telephony/blf", headers=h[who]).status_code == 403
+    assert client.put("/api/telephony/blf", json={"rows": []}, **R).status_code == 403              # read alone does not save
+    assert client.post("/api/telephony/blf/generate", **R).status_code == 403
+    # nothing saved yet: the keys the template has now are offered as the start
+    g = client.get("/api/telephony/blf", **R).json()
+    assert g["source"] == "template" and g["slots"] == 11 and g["rows"][1] == {"ext": "201", "label": "הירא"} and g["label_max"] == 24
+    assert client.post("/api/telephony/blf/generate", **T).status_code == 422                        # an empty list: nothing to lay over
+    for bad in ([{"ext": "20 1", "label": ""}], [{"ext": "201", "label": "a"}, {"ext": "201", "label": "b"}], [{"ext": "201", "label": "x<y"}], [{"ext": "201", "label": "x" * 25}]):
+        assert client.put("/api/telephony/blf", json={"rows": bad}, **T).status_code == 422
+    rows = [{"ext": "201", "label": " Arie "}, {"ext": "202", "label": "תומר"}]
+    assert client.put("/api/telephony/blf", json={"rows": rows}, **T).json()["rows"][0]["label"] == "Arie"
+    g = client.get("/api/telephony/blf", **R).json()
+    assert g["source"] == "saved" and [r["ext"] for r in g["rows"]] == ["201", "202"]
+    r = client.post("/api/telephony/blf/generate", **T)
+    assert r.status_code == 200 and r.json()["slots"] == 11 and 'id="ProgramKey2Label" value="תומר"' in r.json()["xml"] and helper.template == _fixture_template()    # nothing written to the PBX
+    p = client.post("/api/telephony/template/preview", json={"xml": r.json()["xml"]}, **T)
+    assert p.status_code == 200 and p.json()["changed"]                                                # the usual preview shows the difference
+    helper.template = '<setting id="X" value="1" override="true"/>'
+    assert client.post("/api/telephony/blf/generate", **T).status_code == 422                        # a template without ProgramKey slots
+    run(client, _reset_blf)
+
+
+async def _reset_blf():
+    async with AsyncSessionLocal() as db:
+        row = await db.get(PbxSettings, 1)
+        if row is not None:
+            row.blf_rows = []
+            await db.commit()

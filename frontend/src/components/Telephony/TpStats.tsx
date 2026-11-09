@@ -3,10 +3,10 @@
  * and weekday, the share of missed calls, the average time to answer. For who sees all calls; computed by the server over the last N days.
  */
 import React, { useEffect, useState } from 'react';
-import { Alert, Box, MenuItem, Paper, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, MenuItem, Paper, Table, TableBody, TableCell, TableHead, TableRow, TextField, Typography } from '@mui/material';
 import { Link } from 'react-router-dom';
 import { api } from '../../api/client';
-import type { TpStats } from '../../types/telephony';
+import type { TpCompanyReport, TpStats } from '../../types/telephony';
 
 const DAYS = ['ראשון', 'שני', 'שלישי', 'רביעי', 'חמישי', 'שישי', 'שבת'];
 const wd = (pyWeekday: number) => DAYS[(pyWeekday + 1) % 7];            // python: Mon 0 … Sun 6 → Sunday first
@@ -36,6 +36,51 @@ const Bars: React.FC<{ rows: { label: string; in: number; missed: number; out: n
                 </Box>
             ))}
         </Box>
+    );
+};
+
+const thisMonth = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' }).slice(0, 7);
+const csvCell = (v: string | number | null) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+
+/** Idea F: talk time per company for one calendar month — every company, and a CSV (with a BOM so Excel reads the Hebrew) for the tariff talk / the invoice. */
+const MonthReport: React.FC<{ canCompany: boolean }> = ({ canCompany }) => {
+    const [month, setMonth] = useState(thisMonth());
+    const [r, setR] = useState<TpCompanyReport | null>(null);
+    const [error, setError] = useState('');
+    useEffect(() => {
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return;
+        setError(''); api.tpCompanyReport(month).then(setR).catch(() => { setR(null); setError('לא ניתן לטעון את הדוח החודשי'); });
+    }, [month]);
+    const download = () => {
+        if (!r) return;
+        const lines = [['חברה', 'שיחות', 'נכנסות', 'יוצאות', 'לא נענו', 'דקות שיחה'], ...r.companies.map(c => [c.name || '', c.calls, c.in, c.out, c.missed, Math.round(c.talk_s / 60)]),
+            ['(מספרים לא מזוהים)', r.unmatched.calls, '', '', '', Math.round(r.unmatched.talk_s / 60)]];
+        const url = URL.createObjectURL(new Blob(['\ufeff' + lines.map(l => l.map(csvCell).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+        const a = document.createElement('a'); a.href = url; a.download = `calls-${r.month}.csv`; a.click(); URL.revokeObjectURL(url);
+    };
+    return (
+        <Paper variant="outlined" sx={{ p: 2, display: 'grid', gap: 1 }} data-testid="tp-month-report">
+            <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
+                <Typography fontWeight={600}>דוח חודשי — זמן שיחה לפי חברה</Typography>
+                <TextField type="month" size="small" value={month} onChange={e => setMonth(e.target.value)} slotProps={{ htmlInput: { 'data-testid': 'tp-month-input', max: thisMonth() } }} />
+                <Button size="small" variant="outlined" onClick={download} disabled={!r || !r.companies.length} data-testid="tp-month-csv">הורדת CSV</Button>
+            </Box>
+            {error && <Alert severity="error">{error}</Alert>}
+            {r?.truncated && <Alert severity="warning">החודש גדול מדי — נספרו רק השיחות הראשונות.</Alert>}
+            {r && <Table size="small">
+                <TableHead><TableRow><TableCell>חברה</TableCell><TableCell>שיחות</TableCell><TableCell>נכנסות</TableCell><TableCell>יוצאות</TableCell><TableCell>לא נענו</TableCell><TableCell>זמן שיחה</TableCell></TableRow></TableHead>
+                <TableBody>
+                    {r.companies.map(c => (
+                        <TableRow key={c.company_id}>
+                            <TableCell>{canCompany ? <Link to={`/portfolio/${c.company_id}/home`}>{c.name || '—'}</Link> : (c.name || '—')}</TableCell>
+                            <TableCell>{c.calls}</TableCell><TableCell>{c.in}</TableCell><TableCell>{c.out}</TableCell><TableCell>{c.missed}</TableCell><TableCell>{mins(c.talk_s)}</TableCell>
+                        </TableRow>
+                    ))}
+                    {!r.companies.length && <TableRow><TableCell colSpan={6}>אין שיחות שזוהו לחברה בחודש הזה</TableCell></TableRow>}
+                    {r.unmatched.calls > 0 && <TableRow><TableCell>מספרים לא מזוהים</TableCell><TableCell>{r.unmatched.calls}</TableCell><TableCell colSpan={3} /><TableCell>{mins(r.unmatched.talk_s)}</TableCell></TableRow>}
+                </TableBody>
+            </Table>}
+        </Paper>
     );
 };
 
@@ -84,6 +129,7 @@ export const TpStatsPanel: React.FC<{ canCompany: boolean }> = ({ canCompany }) 
                     </TableBody>
                 </Table>
             </Paper>
+            <MonthReport canCompany={canCompany} />
             <Paper variant="outlined" sx={{ p: 2 }}>
                 <Typography fontWeight={600} sx={{ mb: 1 }}>זמן שיחה לפי חברה (20 הראשונות)</Typography>
                 <Table size="small" data-testid="tp-stats-companies">
