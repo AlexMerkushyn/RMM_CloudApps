@@ -18,6 +18,7 @@ class SshTransport:
     def __init__(self, host: str, port: int, user: str, private_key_pem: str, host_key: str):
         self.host, self.port, self.user = host, port, user
         self._key, self._host_key = private_key_pem, host_key
+        self.cache_key = f"ssh:{host}:{port}:{user}"
 
     async def call(self, op: str, args: dict | None, timeout: float) -> dict:
         import asyncssh

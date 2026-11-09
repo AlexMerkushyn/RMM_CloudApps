@@ -78,7 +78,7 @@ import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
 import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendResult } from '../types/employeeMail';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
-import type { TpCert, TpMonitor, TpMonitorSettings, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
+import type { TpCall, TpCallsData, TpCallsQuery, TpStats, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
@@ -137,6 +137,8 @@ export interface User {
     phone?: string | null; city?: string | null; address?: string | null; gender?: string | null;
     /** the internal number on the company PBX (docs/asterisc/), set by an administrator */
     pbx_extension?: string | null;
+    /** auto | button | off — what the browser does when a call to this user is answered (stage 6) */
+    pbx_popup_mode?: string | null;
     /** '' | 'photo' | 'icon:<key>' (components/Users/avatars.tsx) */
     avatar?: string | null;
     /** a small JPEG data URI */
@@ -1563,6 +1565,14 @@ export const api = {
     tpTemplateSave: (xml: string) => client.put<{ settings: number; dropped: string[]; version: TpTemplateVersion }>('/telephony/template', { xml }).then(r => r.data),
     tpTemplateVersion: (id: number) => client.get<TpTemplateVersion & { xml: string }>(`/telephony/template/versions/${id}`).then(r => r.data),
     tpTemplateRestore: (id: number) => client.post<{ settings: number; dropped: string[]; version: TpTemplateVersion }>(`/telephony/template/versions/${id}/restore`).then(r => r.data),
+    tpCalls: (params: TpCallsQuery) => client.get<TpCallsData>('/telephony/calls', { params }).then(r => r.data),
+    tpStats: (days: number) => client.get<TpStats>('/telephony/stats', { params: { days } }).then(r => r.data),
+    tpCallback: (id: string, done: boolean) => client.post<{ callback_at: string | null; callback_by: string | null }>(`/telephony/calls/${id}/callback`, { done }).then(r => r.data),
+    tpBindNumber: (number: string, company_id: string, employee_id?: string | null) => client.post<{ number_key: string; calls_updated: number }>('/telephony/numbers', { number, company_id, employee_id: employee_id || null }).then(r => r.data),
+    tpSimulate: (body: { direction?: string; external_number: string; ext?: string; state?: string }) => client.post<{ id: string; match: string; company_id: string | null }>('/telephony/calls/simulate', body).then(r => r.data),
+    tpSimulateState: (id: string, state: string) => client.post<{ state: string }>(`/telephony/calls/${id}/simulate`, { state }).then(r => r.data),
+    tpLive: () => client.get<TpLive>('/telephony/live').then(r => r.data),
+    tpSetPopup: (mode: string) => client.put<{ mode: string }>('/telephony/me/popup', { mode }).then(r => r.data),
     tpMonitor: () => client.get<TpMonitor>('/telephony/monitor').then(r => r.data),
     tpMonitorSave: (body: TpMonitorSettings) => client.put<TpMonitor>('/telephony/monitor', body).then(r => r.data),
     tpCert: () => client.get<TpCert>('/telephony/cert').then(r => r.data),

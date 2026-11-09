@@ -59,6 +59,7 @@ class UserRead(BaseModel):
     avatar: str | None = None
     photo: str | None = None
     pbx_extension: str | None = None      # the internal number on the company PBX (docs/asterisc/)
+    pbx_popup_mode: str | None = None     # auto | button | off — what the browser does when a call to this user is answered
     # Effective {permission_key: level} computed by the backend; the frontend only reads it
     permissions: dict[str, str] = {}
 

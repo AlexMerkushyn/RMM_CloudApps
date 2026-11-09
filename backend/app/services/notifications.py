@@ -140,6 +140,18 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                     out.append({"key": f"tpoff:{a['ext']}:{a['since'].date().isoformat()}", "kind": "telephony", "severity": "warn",
                                 "title": f"טלפון {a['ext']} לא מחובר למרכזייה",
                                 "text": f"לא רשום כבר {f'{h} שעות ' if h else ''}{m} דקות בשעות העבודה", "link": "/telephony", "at": a["since"].isoformat()})
+    if module_enabled(ms, "telephony") and (user_can(user, "telephony.calls_all", "read") or (user.pbx_extension and user_can(user, "telephony.calls_own", "read"))):
+        # missed customer calls of the last 24 h nobody called back (stage 7, idea D): «mine» = the number rang on this person's extension; who sees all calls sees all
+        from sqlalchemy import or_
+        from app.models.pbx import PbxCall
+        from app.services.pbx import calls as pbx_calls
+        cond = [*pbx_calls.missed_cond(), PbxCall.callback_at.is_(None), PbxCall.started_at >= datetime.now(timezone.utc) - timedelta(hours=24)]
+        if not user_can(user, "telephony.calls_all", "read"):
+            cond.append(or_(PbxCall.ext == user.pbx_extension, PbxCall.rang_exts.contains([user.pbx_extension])))
+        n, last_at, last_id = (await db.execute(select(func.count(), func.max(PbxCall.started_at), func.max(PbxCall.linkedid)).where(*cond))).one()
+        if n:
+            out.append({"key": f"tpmissed:{n}:{last_id}", "kind": "telephony", "severity": "warn", "title": f"{n} שיחות שלא נענו ב-24 השעות האחרונות",
+                        "text": "אפשר לסמן «חזרנו ללקוח» ביומן השיחות", "link": "/telephony", "at": last_at.isoformat() if last_at else None})
     if module_enabled(ms, "telephony") and user_can(user, "telephony.settings", "read"):
         # every Linphone QR (a link = a SIP password) that was made in the last 24 h (routers/telephony.py, owner 2026-11-08) — who, for which number
         from app.models.audit_log import AuditLog

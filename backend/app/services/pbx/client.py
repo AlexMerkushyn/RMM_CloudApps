@@ -1,5 +1,6 @@
 """The portal's client of the PBX helper: one call at a time (a lock), only the operations of the contract, every answer checked."""
 import asyncio
+import time
 from typing import Optional
 
 from app.services.pbx.contract import CONTRACT, ERRORS, MIN_HELPER_VERSION, OPS, PbxError
@@ -7,6 +8,14 @@ from app.services.pbx.transport import Transport
 
 TIMEOUTS = {"phones.put": 60, "template.put": 60, "prov.generate": 60}     # the rest: 20 s (the contract)
 _lock = asyncio.Lock()
+# the list of extensions changes rarely, and every page asked for it again (the PBX agent saw 31 calls in half an hour, 4–10 s apart): kept
+# for 2 minutes per PBX; a number that is not in it is looked up fresh once (a new extension must not be refused for two minutes)
+EXT_TTL = 120
+_ext_cache: dict[str, tuple[float, list[dict]]] = {}
+
+
+def clear_ext_cache() -> None:
+    _ext_cache.clear()
 
 
 class PbxClient:
@@ -37,7 +46,20 @@ class PbxClient:
             raise PbxError("helper_outdated")
         return data
 
-    async def ext_list(self) -> list[dict]:
+    async def ext_list(self, fresh: bool = False) -> list[dict]:
+        key = getattr(self._t, "cache_key", None)
+        hit = _ext_cache.get(key) if key else None
+        if hit and not fresh and time.monotonic() - hit[0] < EXT_TTL:
+            return [dict(e) for e in hit[1]]
         data = await self.call("ext.list")
         items = data if isinstance(data, list) else []
-        return [{"ext": str(i["ext"]), "name": str(i.get("name") or "")} for i in items if isinstance(i, dict) and i.get("ext")]
+        out = [{"ext": str(i["ext"]), "name": str(i.get("name") or "")} for i in items if isinstance(i, dict) and i.get("ext")]
+        if key:
+            _ext_cache[key] = (time.monotonic(), out)
+        return [dict(e) for e in out]
+
+    async def has_ext(self, ext: str) -> bool:
+        """Whether the PBX has this number: the cached list first, a fresh one when the number is missing from it."""
+        if any(e["ext"] == ext for e in await self.ext_list()):
+            return True
+        return any(e["ext"] == ext for e in await self.ext_list(fresh=True))

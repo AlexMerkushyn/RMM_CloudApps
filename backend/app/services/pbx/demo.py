@@ -140,6 +140,10 @@ class DemoTransport:
     """One shared FakeHelper for the whole process: demo-mode changes survive between requests (and vanish on restart)."""
     helper = FakeHelper()
 
+    @property
+    def cache_key(self) -> str:
+        return f"demo:{id(self.helper)}"
+
     async def call(self, op: str, args: dict | None, timeout: float) -> dict:
         return self.helper.handle(op, args or {})
 
@@ -148,6 +152,7 @@ class FakeTransport:
     """The tests' transport over a FakeHelper of their own."""
     def __init__(self, helper: FakeHelper | None = None):
         self.helper = helper or FakeHelper()
+        self.cache_key = f"fake:{id(self.helper)}"
 
     async def call(self, op: str, args: dict | None, timeout: float) -> dict:
         return self.helper.handle(op, args or {})

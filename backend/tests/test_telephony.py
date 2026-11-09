@@ -984,3 +984,28 @@ def test_monitor_api_tick_and_bell(pbx, monkeypatch):
         assert {p["ext"]: p["last_registered_at"] is not None for p in d}["202"] is True
     finally:
         client.portal.call(lambda: real_mode(False, monitor={}, check_fails=0))
+
+
+def test_extension_list_is_cached_and_a_missing_number_is_looked_up_fresh():
+    from app.services.pbx import client as pbx_client
+    pbx_client.clear_ext_cache()
+
+    async def flow():
+        h = FakeHelper()
+        c = PbxClient(FakeTransport(h))
+        for _ in range(5):
+            await c.ext_list()
+        assert [op for op, _a in h.calls].count("ext.list") == 1                         # five page loads, one call to the PBX
+        h.exts["209"] = "New"                                                           # created on the PBX a moment ago
+        assert "209" not in [e["ext"] for e in await c.ext_list()]                      # the cache is still the old list
+        assert await c.has_ext("209") is True and [op for op, _a in h.calls].count("ext.list") == 2   # missing → one fresh look
+        assert await c.has_ext("999") is False and [op for op, _a in h.calls].count("ext.list") == 3
+        assert "209" in [e["ext"] for e in await c.ext_list()]                          # and the fresh list is what is kept
+        assert [op for op, _a in h.calls].count("ext.list") == 3
+        other = PbxClient(FakeTransport(FakeHelper()))                                  # another PBX never reads this cache
+        assert "209" not in [e["ext"] for e in await other.ext_list()]
+        pbx_client.clear_ext_cache()
+        await c.ext_list()
+        assert [op for op, _a in h.calls].count("ext.list") == 4
+    asyncio.run(flow())
+    pbx_client.clear_ext_cache()

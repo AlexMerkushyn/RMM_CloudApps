@@ -8,6 +8,7 @@ import { Box, CircularProgress, ThemeProvider } from '@mui/material';
 import { SnackbarProvider } from 'notistack';
 import { LoginPage } from './pages/LoginPage';
 import FeedbackButton from './components/Feedback/FeedbackButton';
+import { CallWatcher } from './components/Telephony/CallWatcher';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { SettingsProvider } from './contexts/SettingsContext';
 import { RequireAuth, HomeRedirect } from './components/RequireAuth';
@@ -129,7 +130,7 @@ function App() {
                       <Route path="/wa-relay/*" element={<RequireAuth permission="wa_relay" module="wa_relay"><WaRelayPage /></RequireAuth>} />
                       <Route path="/firewall/*" element={<RequireAuth permission="firewall" module="firewall"><FirewallPage /></RequireAuth>} />
                       <Route path="/acronis/*" element={<RequireAuth permission="acronis" module="acronis"><AcronisPage /></RequireAuth>} />
-                      <Route path="/telephony" element={<RequireAuth permission={['telephony.view', 'telephony.settings', 'telephony.phones', 'telephony.assign', 'telephony.template', 'telephony.provision_own', 'telephony.provision_any']} module="telephony"><TelephonyPage /></RequireAuth>} />
+                      <Route path="/telephony" element={<RequireAuth permission={['telephony.view', 'telephony.settings', 'telephony.phones', 'telephony.assign', 'telephony.template', 'telephony.provision_own', 'telephony.provision_any', 'telephony.calls_own', 'telephony.calls_all']} module="telephony"><TelephonyPage /></RequireAuth>} />
                       <Route path="/screenconnect/*" element={<RequireAuth permission={['screenconnect.view', 'screenconnect.settings']} module="screenconnect"><ScreenConnectPage /></RequireAuth>} />
                       <Route path="/cdata/*" element={<RequireAuth permission={['cdata.view', 'cdata.settings']} module="cdata"><CdataPage /></RequireAuth>} />
                       <Route path="/m365/consent" element={<RequireAuth permission={['m365.settings', 'portfolio.m365']} level="write" module="m365"><M365ConsentPage /></RequireAuth>} />
@@ -145,6 +146,7 @@ function App() {
                 </Box>
                 <Footer />
                 <FeedbackButton />
+                <CallWatcher />
                </HelpGate>
               </SettingsProvider>
             </AuthProvider>

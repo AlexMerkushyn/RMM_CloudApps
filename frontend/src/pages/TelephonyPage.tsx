@@ -6,13 +6,15 @@ import {
 import { Phone as PhoneIcon, Refresh as RefreshIcon, Search as SearchIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
-import { checkPermission } from '../components/PermissionGuard';
+import { checkAnyPermission, checkPermission } from '../components/PermissionGuard';
 import { api } from '../api/client';
 import type { TpExtension, TpMonitor, TpSearchRow, TpStatus, TpUser } from '../types/telephony';
 import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 import { TpPhones } from '../components/Telephony/TpPhones';
 import { TpTemplatePanel } from '../components/Telephony/TpTemplate';
 import { TpApp } from '../components/Telephony/TpApp';
+import { TpCalls } from '../components/Telephony/TpCalls';
+import { TpStatsPanel } from '../components/Telephony/TpStats';
 import { TpCertCard } from '../components/Telephony/TpCert';
 import { TpMonitorCard } from '../components/Telephony/TpMonitor';
 import { apiErrorText } from '../utils/passwords';
@@ -173,9 +175,12 @@ const TelephonyPage: React.FC = () => {
     const canPhones = checkPermission(user, 'telephony.phones', 'read');
     const canAssign = checkPermission(user, 'telephony.assign', 'write');
     const canTemplate = checkPermission(user, 'telephony.template', 'read');
+    const canCalls = checkAnyPermission(user, ['telephony.calls_own', 'telephony.calls_all'], 'read');
     const canApp = checkPermission(user, 'telephony.provision_own', 'write') || checkPermission(user, 'telephony.provision_any', 'write');
     const tabs = [
         { key: 'status', label: 'מצב המרכזייה', show: canView },
+        { key: 'calls', label: 'שיחות', show: canCalls },
+        { key: 'stats', label: 'סטטיסטיקה', show: checkPermission(user, 'telephony.calls_all', 'read') },
         { key: 'phones', label: 'טלפונים', show: canPhones || canAssign },
         { key: 'template', label: 'תבנית M7', show: canTemplate },
         { key: 'app', label: 'אפליקציה', show: canApp },
@@ -183,7 +188,7 @@ const TelephonyPage: React.FC = () => {
         { key: 'search', label: 'חיפוש לפי טלפון', show: canSearch },
     ].filter(t => t.show);
     const [tab, setTab] = useState(tabs[0]?.key);
-    if (!canView && !canSettings && !canPhones && !canAssign && !canTemplate && !canApp) return <Navigate to="/" replace />;
+    if (!canView && !canSettings && !canPhones && !canAssign && !canTemplate && !canApp && !canCalls) return <Navigate to="/" replace />;
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1, flexWrap: 'wrap' }}>
@@ -199,6 +204,8 @@ const TelephonyPage: React.FC = () => {
             </Tabs>
             {tab === 'status' && <StatusTab canCertWrite={canWrite} />}
             {tab === 'phones' && <TpPhones canRead={canPhones} canWrite={checkPermission(user, 'telephony.phones', 'write')} canAssign={canAssign} />}
+            {tab === 'calls' && <TpCalls canAll={checkPermission(user, 'telephony.calls_all', 'read')} canWrite={checkPermission(user, 'telephony.calls_all', 'write')} canSimulate={canWrite} />}
+            {tab === 'stats' && <TpStatsPanel canCompany={checkPermission(user, 'portfolio.home', 'read')} />}
             {tab === 'app' && <TpApp />}
             {tab === 'template' && <TpTemplatePanel canWrite={checkPermission(user, 'telephony.template', 'write')} />}
             {tab === 'ext' && <ExtensionsTab canWrite={canWrite} />}
