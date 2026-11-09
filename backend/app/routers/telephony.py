@@ -27,6 +27,7 @@ PUT    /telephony/monitor                    the monitor's settings (on / off, m
 GET    /telephony/calls                      the journal (mine / all, missed, company, number, dates)                                  telephony.calls_own | calls_all
 GET    /telephony/live                       my calls that are on now or were answered a moment ago (the page polls it; one tab acts)  telephony.calls_own | calls_all
 PUT    /telephony/me/popup                   what the browser does when my call is answered: auto | button | off                      telephony.calls_own | calls_all
+GET    /telephony/stats/companies?month=YYYY-MM  minutes of talk per company for one calendar month (all companies; the page makes the CSV)  telephony.calls_all
 GET    /telephony/stats                      minutes per company, calls per technician / hour / weekday, missed share (days 7–365)        telephony.calls_all
 POST   /telephony/calls/{id}/callback        «חזרנו ללקוח» on a missed call                                                            telephony.calls_own | calls_all
 GET    /telephony/numbers | POST | DELETE    numbers a person tied to a company (win over the employees' numbers)                      telephony.calls_all read | write
@@ -893,6 +894,18 @@ async def call_stats(days: int = Query(30, ge=7, le=365), db: AsyncSession = Dep
     out = pbx_stats.summarize(rows, names)
     out.update({"days": days, "since": _iso(since), "truncated": len(rows) >= pbx_stats.MAX_ROWS, "demo": (await store.get_or_create(db)).simulate})
     return out
+
+
+@router.get("/stats/companies")
+async def company_minutes(month: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$"), db: AsyncSession = Depends(get_db), _u: User = Depends(calls_all_read)):
+    """Idea F: talk time per company in one Israel calendar month — every company that had a call (not only the top 20); calls of an unknown number are counted apart."""
+    a, b = pbx_stats.month_range(month)
+    rows = (await db.execute(select(PbxCall).where(PbxCall.started_at >= a, PbxCall.started_at < b, PbxCall.direction != "internal").limit(pbx_stats.MAX_ROWS))).scalars().all()
+    names, _emps = await _names(db, rows)
+    out = pbx_stats.summarize(rows, names, top=None)
+    unmatched = [c for c in rows if not c.company_id]
+    return {"month": month, "companies": out["by_company"], "totals": out["totals"], "unmatched": {"calls": len(unmatched), "talk_s": sum(c.duration_s or 0 for c in unmatched)},
+            "truncated": len(rows) >= pbx_stats.MAX_ROWS, "demo": (await store.get_or_create(db)).simulate}
 
 
 class CallbackIn(BaseModel):

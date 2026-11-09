@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Телефония, этап 7 (идея F): месячный отчёт «минуты на клиента» (2026-11-09).** `GET /telephony/stats/companies?month=YYYY-MM` (право `telephony.calls_all`): календарный месяц по Израилю (`stats.month_range`, зимнее/летнее время), все компании со звонками (не топ-20), входящие/исходящие/не отвеченные/минуты, отдельно звонки с неопознанных номеров; `summarize(..., top=None)`. Вкладка «סטטיסטיקה» получила блок с выбором месяца и «הורדת CSV» (BOM для Excel, файл формируется на клиенте). Поля `in`/`out` добавлены в `by_company`. Тесты: `month_range`, эндпоинт (422/403/200). Help-статья `telephony/overview.md`.
+
 ## [2.32.0] - 2026-11-09
 
 Телефония: слушатель AMI — настоящие звонки в журнал. **Одна миграция** `w0y2a4c6e8g0`; новых зависимостей нет; `scripts/tls/` не менялся. **На сервере один раз:** `sudo bash scripts/install_pbx_service.sh` (юнит `servicedesk-pbx`), добавить его в рестарт `update.sh` и в правило `servicedesk-deploy`, ключ туннеля и пароль AMI — см. `docs/asterisc/ROLLOUT_2.32.0.md`.

@@ -336,7 +336,7 @@ def test_summarize_counts_hours_and_missed_rules():
     assert t["missed_pct"] == 33.3 and t["avg_answer_s"] == 15 and t["talk_s"] == 210       # the internal 500 s is not counted
     assert r["hours"][10]["in"] == 6 and r["hours"][10]["missed"] == 2 and r["hours"][10]["out"] == 1      # 08:30 UTC in March = 10:30 in Israel (winter time, +2)
     assert r["weekdays"][6]["in"] == 6                                                       # 2026-03-01 is a Sunday
-    assert r["by_company"] == [{"company_id": str(cid), "name": "TPC", "calls": 3, "talk_s": 180, "missed": 1}]
+    assert r["by_company"] == [{"company_id": str(cid), "name": "TPC", "calls": 3, "in": 3, "out": 0, "talk_s": 180, "missed": 1}]
     assert {e["ext"]: (e["answered"], e["out"], e["talk_s"]) for e in r["by_ext"]} == {"201": (1, 1, 150), "202": (1, 0, 60)}
     empty = stats.summarize([])
     assert empty["totals"]["missed_pct"] == 0.0 and empty["totals"]["avg_answer_s"] is None and empty["by_company"] == []
@@ -417,3 +417,24 @@ def test_ami_settings_secret_never_returned_key_and_conditions(ctx):
     assert not [i for i in client.get("/api/notifications", headers=h["own"]).json()["items"] if "ההאזנה לשיחות" in i["title"]]
     assert client.post("/api/telephony/ami/keypair", **A).json()["enabled"] is False
     assert not [i for i in client.get("/api/notifications", **A).json()["items"] if "ההאזנה לשיחות" in i["title"]]                   # off again: no warning
+
+
+def test_month_range_and_company_report():
+    from app.services.pbx import stats as st
+    a, b = st.month_range("2026-12")
+    assert a.isoformat() == "2026-11-30T22:00:00+00:00" and b.isoformat() == "2026-12-31T22:00:00+00:00"       # Israel winter time, UTC+2
+    a, b = st.month_range("2026-07")
+    assert a.isoformat() == "2026-06-30T21:00:00+00:00"                                                          # summer time, UTC+3
+    with pytest.raises(ValueError):
+        st.month_range("nope")
+
+
+def test_company_report_endpoint(ctx):
+    client, h, u, cids = ctx
+    assert client.get("/api/telephony/stats/companies", params={"month": "2026-13"}, headers=h["all"]).status_code == 422
+    assert client.get("/api/telephony/stats/companies", params={"month": "2026-10"}, headers=h["own"]).status_code == 403
+    r = client.get("/api/telephony/stats/companies", params={"month": datetime.now(timezone.utc).strftime("%Y-%m")}, headers=h["all"])
+    assert r.status_code == 200
+    j = r.json()
+    assert {"month", "companies", "totals", "unmatched", "truncated"} <= set(j)
+    assert all({"in", "out", "talk_s", "calls", "missed"} <= set(c) for c in j["companies"])
