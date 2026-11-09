@@ -27,7 +27,7 @@ export const TpSecretsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =>
     useEffect(() => { load(); }, [load]);
     useEffect(() => { if (!shown) return; const t = setTimeout(() => setShown(''), 30000); return () => clearTimeout(t); }, [shown]);
     const rotate = async () => {
-        if (!ext || !window.confirm(`להחליף את סיסמת SIP של מספר ${ext}? הסיסמה הישנה מפסיקה לעבוד מיד. טלפון שולחני מקבל את החדשה בקריאה הבאה (עד יממה); נייד (Linphone) צריך QR חדש.`)) return;
+        if (!ext || !window.confirm(`להחליף את סיסמת SIP של מספר ${ext}? הסיסמה הישנה מפסיקה לעבוד מיד. טלפון שולחני לא יירשם עד שיקבל את הקובץ החדש (עד יממה) — יש לאתחל אותו או ללחוץ «Auto Provision Now» בטלפון; נייד (Linphone) צריך QR חדש.`)) return;
         setBusy(true);
         try { await api.tpRotateSecret(ext); enqueueSnackbar(`הסיסמה של ${ext} הוחלפה`, { variant: 'success' }); setExt(''); }
         catch (e) { enqueueSnackbar(apiErrorText(e, 'ההחלפה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }

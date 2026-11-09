@@ -535,6 +535,44 @@ def test_real_answers_are_read_by_the_client():
         assert json.loads(f.read_text(encoding="utf-8"))["error"] in ERRORS, f.name
 
 
+def test_real_answers_of_the_password_operations():
+    """Helper v2 (PBX report 2026-11-09 §7): the answers of ext.rotate_secret / admin.password.* — the portal reads them, an error is a known one, the fake
+    helper of the tests has the same shape, and no answer carries a secret."""
+    from app.services.pbx.contract import ERRORS
+    from app.services.pbx.demo import FakeHelper
+
+    class One:
+        def __init__(self, name):
+            self.name = name
+
+        async def call(self, op, args, timeout):
+            return _fx(self.name)
+
+    def run(name, op, args=None):
+        return asyncio.run(PbxClient(One(name)).call(op, args))
+
+    assert run("ext.rotate_secret", "ext.rotate_secret", {"ext": "205"}) == {"ext": "205", "rotated": True, "devices": 0}
+    assert run("admin.password.set", "admin.password.set", {"password": "A" * 16}) == {"set": True, "phones": 7}
+    assert run("admin.password.status.set", "admin.password.status")["set"] is True
+    assert run("admin.password.status.not_set", "admin.password.status") == {"set": False, "updated_at": None}
+    for name, op, code in (("err.unknown_ext.rotate", "ext.rotate_secret", "unknown_ext"), ("err.unknown_ext.rotate_nondigit", "ext.rotate_secret", "unknown_ext"),
+                           ("err.locked.rotate", "ext.rotate_secret", "locked"), ("err.gen_failed.rotate", "ext.rotate_secret", "gen_failed"),
+                           ("err.gen_failed.admin", "admin.password.set", "gen_failed"), ("err.bad_request.admin_short", "admin.password.set", "bad_request"),
+                           ("err.bad_request.admin_symbols", "admin.password.set", "bad_request"), ("err.bad_request.rotate_extra", "ext.rotate_secret", "bad_request"),
+                           ("err.bad_request.rotate_type", "ext.rotate_secret", "bad_request")):
+        with pytest.raises(PbxError) as e:
+            run(name, op)
+        assert e.value.code == code and code in ERRORS, name
+    # the fake helper answers with the same keys as the real one
+    f = FakeHelper()
+    assert set(f.handle("ext.rotate_secret", {"ext": "205"})["data"]) == set(_fx("ext.rotate_secret")["data"])
+    assert set(f.handle("admin.password.set", {"password": "A" * 16})["data"]) == set(_fx("admin.password.set")["data"])
+    assert set(f.handle("admin.password.status", {})["data"]) == set(_fx("admin.password.status.set")["data"])
+    # no real answer carries a secret
+    for n in ("ext.rotate_secret", "admin.password.set", "admin.password.status.set"):
+        assert not set(_fx(n)["data"]) & {"secret", "password", "pwd", "admin_pwd"}
+
+
 def test_real_template_is_read_and_a_round_trip_changes_nothing():
     xml = _fx("template.get")["data"]["xml"]                        # no root element, a comment in front: not what the first parser expected
     assert tpl.count(xml) == 57
