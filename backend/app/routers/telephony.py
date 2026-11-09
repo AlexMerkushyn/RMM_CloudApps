@@ -26,6 +26,7 @@ PUT    /telephony/monitor                    the monitor's settings (on / off, m
 GET    /telephony/calls                      the journal (mine / all, missed, company, number, dates)                                  telephony.calls_own | calls_all
 GET    /telephony/live                       my calls that are on now or were answered a moment ago (the page polls it; one tab acts)  telephony.calls_own | calls_all
 PUT    /telephony/me/popup                   what the browser does when my call is answered: auto | button | off                      telephony.calls_own | calls_all
+GET    /telephony/stats                      minutes per company, calls per technician / hour / weekday, missed share (days 7–365)        telephony.calls_all
 POST   /telephony/calls/{id}/callback        «חזרנו ללקוח» on a missed call                                                            telephony.calls_own | calls_all
 GET    /telephony/numbers | POST | DELETE    numbers a person tied to a company (win over the employees' numbers)                      telephony.calls_all read | write
 POST   /telephony/calls/simulate (+ /{id}/simulate)  a call from nowhere — demo mode only                                                 telephony.settings write
@@ -56,7 +57,7 @@ from app.models.employee import Employee
 from app.models.pbx import PbxCall, PbxExtState, PbxNumber, PbxPhone, PbxSettings, PbxTemplateVersion
 from app.models.user import User
 from app.services.mail2priority.priority_client import phone_keys
-from app.services.pbx import calls as pbx_calls, cert as pbx_cert, keys, monitor as pbx_monitor, phones as phones_lib, qr as pbx_qr, store, template as tpl
+from app.services.pbx import calls as pbx_calls, cert as pbx_cert, keys, monitor as pbx_monitor, phones as phones_lib, qr as pbx_qr, stats as pbx_stats, store, template as tpl
 from app.services.pbx.contract import EXT_RE, PbxError, norm_mac
 from app.utils.audit_logger import log_audit_event
 
@@ -846,7 +847,7 @@ async def list_calls(scope: str = Query("mine", pattern="^(mine|all)$"), directi
         cond.append(_mine(user))
     cond.append(PbxCall.direction == direction if direction else PbxCall.direction != "internal")
     if missed:
-        cond += [PbxCall.direction == "in", PbxCall.answered_at.is_(None), PbxCall.state == "ended"]
+        cond += pbx_calls.missed_cond()
     if company_id:
         cond.append(PbxCall.company_id == company_id)
     if date_from:
@@ -863,6 +864,17 @@ async def list_calls(scope: str = Query("mine", pattern="^(mine|all)$"), directi
     names, emps = await _names(db, rows)
     link = user_can(user, "portfolio.home", "read")
     return {"total": total, "demo": (await store.get_or_create(db)).simulate, "items": [_call_out(c, names, emps, link) for c in rows]}
+
+
+@router.get("/stats")
+async def call_stats(days: int = Query(30, ge=7, le=365), db: AsyncSession = Depends(get_db), _u: User = Depends(calls_all_read)):
+    """Numbers for the owner (ideas F and G): computed over the call rows of the last `days` days, internal calls left out."""
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    rows = (await db.execute(select(PbxCall).where(PbxCall.started_at >= since, PbxCall.direction != "internal").limit(pbx_stats.MAX_ROWS))).scalars().all()
+    names, _emps = await _names(db, rows)
+    out = pbx_stats.summarize(rows, names)
+    out.update({"days": days, "since": _iso(since), "truncated": len(rows) >= pbx_stats.MAX_ROWS, "demo": (await store.get_or_create(db)).simulate})
+    return out
 
 
 class CallbackIn(BaseModel):

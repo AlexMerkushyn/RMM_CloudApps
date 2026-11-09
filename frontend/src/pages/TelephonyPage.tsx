@@ -14,6 +14,7 @@ import { TpPhones } from '../components/Telephony/TpPhones';
 import { TpTemplatePanel } from '../components/Telephony/TpTemplate';
 import { TpApp } from '../components/Telephony/TpApp';
 import { TpCalls } from '../components/Telephony/TpCalls';
+import { TpStatsPanel } from '../components/Telephony/TpStats';
 import { TpCertCard } from '../components/Telephony/TpCert';
 import { TpMonitorCard } from '../components/Telephony/TpMonitor';
 import { apiErrorText } from '../utils/passwords';
@@ -179,6 +180,7 @@ const TelephonyPage: React.FC = () => {
     const tabs = [
         { key: 'status', label: 'מצב המרכזייה', show: canView },
         { key: 'calls', label: 'שיחות', show: canCalls },
+        { key: 'stats', label: 'סטטיסטיקה', show: checkPermission(user, 'telephony.calls_all', 'read') },
         { key: 'phones', label: 'טלפונים', show: canPhones || canAssign },
         { key: 'template', label: 'תבנית M7', show: canTemplate },
         { key: 'app', label: 'אפליקציה', show: canApp },
@@ -203,6 +205,7 @@ const TelephonyPage: React.FC = () => {
             {tab === 'status' && <StatusTab canCertWrite={canWrite} />}
             {tab === 'phones' && <TpPhones canRead={canPhones} canWrite={checkPermission(user, 'telephony.phones', 'write')} canAssign={canAssign} />}
             {tab === 'calls' && <TpCalls canAll={checkPermission(user, 'telephony.calls_all', 'read')} canWrite={checkPermission(user, 'telephony.calls_all', 'write')} canSimulate={canWrite} />}
+            {tab === 'stats' && <TpStatsPanel canCompany={checkPermission(user, 'portfolio.home', 'read')} />}
             {tab === 'app' && <TpApp />}
             {tab === 'template' && <TpTemplatePanel canWrite={checkPermission(user, 'telephony.template', 'write')} />}
             {tab === 'ext' && <ExtensionsTab canWrite={canWrite} />}

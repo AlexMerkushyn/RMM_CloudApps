@@ -314,3 +314,62 @@ def test_live_card_and_popup_mode(ctx):
     r = client.get("/api/telephony/live", headers=h["own"]).json()
     assert r["mode"] == "off" and r["items"] == []                                           # off: nothing is sent at all
     client.put("/api/telephony/me/popup", json={"mode": "auto"}, headers=h["own"])
+
+
+def test_summarize_counts_hours_and_missed_rules():
+    """Pure numbers (services/pbx/stats.py): Israel-time hours, internal calls left out, Shidurit is not a miss, minutes per company."""
+    from types import SimpleNamespace as N
+
+    from app.services.pbx import stats
+    cid = uuid.uuid4()
+
+    def call(direction="in", start="2026-03-01T08:30:00+00:00", ans=None, dur=None, ext=None, disp=None, cb=None, company=None, state="ended"):
+        s = datetime.fromisoformat(start)
+        return N(direction=direction, started_at=s, answered_at=s + timedelta(seconds=ans) if ans is not None else None, duration_s=dur, ext=ext, disposition=disp,
+                 callback_at=cb, company_id=company, state=state)
+    rows = [call(ans=10, dur=120, ext="201", company=cid), call(ans=20, dur=60, ext="202", company=cid), call(), call(disp="shidurit"), call(cb=datetime.now(timezone.utc), company=cid),
+            call(state="ringing"), call("out", dur=30, ext="201"), call("internal", ans=1, dur=500, ext="201")]
+    r = stats.summarize(rows, {cid: "TPC"})
+    t = r["totals"]
+    assert (t["calls"], t["in"], t["out"], t["answered"], t["missed"], t["shidurit"], t["callbacks"]) == (7, 6, 1, 2, 2, 1, 1)
+    assert t["missed_pct"] == 33.3 and t["avg_answer_s"] == 15 and t["talk_s"] == 210       # the internal 500 s is not counted
+    assert r["hours"][10]["in"] == 6 and r["hours"][10]["missed"] == 2 and r["hours"][10]["out"] == 1      # 08:30 UTC in March = 10:30 in Israel (winter time, +2)
+    assert r["weekdays"][6]["in"] == 6                                                       # 2026-03-01 is a Sunday
+    assert r["by_company"] == [{"company_id": str(cid), "name": "TPC", "calls": 3, "talk_s": 180, "missed": 1}]
+    assert {e["ext"]: (e["answered"], e["out"], e["talk_s"]) for e in r["by_ext"]} == {"201": (1, 1, 150), "202": (1, 0, 60)}
+    empty = stats.summarize([])
+    assert empty["totals"]["missed_pct"] == 0.0 and empty["totals"]["avg_answer_s"] is None and empty["by_company"] == []
+
+
+def test_stats_endpoint_and_missed_bell(ctx):
+    client, h, u, cids = ctx
+
+    async def seed():
+        t0 = datetime.now(timezone.utc) - timedelta(hours=2)
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(PbxCall).where(PbxCall.linkedid.like(P + "-%")))
+            rows = [("m1", "in", "0501112222", None, ["203"], None), ("m2", "in", "0503334444", None, ["204"], None), ("m3", "in", "0501112222", None, ["203"], "shidurit"),
+                    ("m4", "in", "0501112222", "203", ["203"], "answered")]
+            for i, (lid, d, num, ext, rang, disp) in enumerate(rows):
+                await calls.ingest(db, {"linkedid": f"{P}-{lid}", "direction": d, "external_number": num, "ext": ext, "rang_exts": rang, "state": "ended", "disposition": disp,
+                                        "started_at": t0 + timedelta(minutes=i), "answered_at": t0 + timedelta(minutes=i, seconds=8) if ext else None,
+                                        "ended_at": t0 + timedelta(minutes=i, seconds=68)})
+            await db.commit()
+    run(client, seed)
+
+    def bell(who):
+        return [i for i in client.get("/api/notifications", headers=h[who]).json()["items"] if i["kind"] == "telephony" and "שלא נענו" in i["title"]]
+    # «mine» sees the misses that rang on its number (m1 only; the Shidurit one is not a miss), the all-calls reader sees both (m1, m2)
+    assert bell("own") and bell("own")[0]["title"].startswith("1 ")
+    assert bell("allro") and bell("allro")[0]["title"].startswith("2 ")
+    assert not bell("none") and not bell("admin")                       # no permission / no calls permission of the right kind with that number: nothing for admin (own, ext 205, nothing rang there)
+    m1 = next(i for i in client.get("/api/telephony/calls", params={"scope": "all", "missed": "true"}, headers=h["all"]).json()["items"] if i["external_number"] == "0501112222")
+    assert client.post(f"/api/telephony/calls/{m1['id']}/callback", json={"done": True}, headers=h["all"]).status_code == 200
+    assert not bell("own")                                              # called back = leaves the bell …
+    assert len(client.get("/api/telephony/calls", params={"scope": "all", "missed": "true"}, headers=h["all"]).json()["items"]) == 2   # … but stays in the journal filter (Shidurit is out)
+    st = client.get("/api/telephony/stats", params={"days": 30}, headers=h["allro"])
+    assert st.status_code == 200
+    t = st.json()["totals"]
+    assert t["in"] >= 4 and t["missed"] >= 2 and any(c["name"] == "TPC Alpha" for c in st.json()["by_company"])
+    assert client.get("/api/telephony/stats", headers=h["own"]).status_code == 403                    # statistics are for who sees all calls
+    assert client.get("/api/telephony/stats", params={"days": 3}, headers=h["allro"]).status_code == 422

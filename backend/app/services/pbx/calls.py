@@ -21,6 +21,12 @@ MAX_CANDIDATES = 10
 STATES = ("ringing", "answered", "ended")
 
 
+def missed_cond() -> list:
+    """The one definition of «a missed call» (journal filter, bell): an incoming call that ended unanswered and did not go to Shidurit — the night
+    announcement is the PBX's decision, not a call nobody picked up. The bell adds «not called back yet»."""
+    return [PbxCall.direction == "in", PbxCall.answered_at.is_(None), PbxCall.state == "ended", func.coalesce(PbxCall.disposition, "") != "shidurit"]
+
+
 def digits(raw: Optional[str]) -> str:
     return re.sub(r"\D", "", raw or "")
 

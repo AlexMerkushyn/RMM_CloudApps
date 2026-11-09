@@ -148,6 +148,11 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.waitForTimeout(800);
         check('calls: «שלא נענו» filters the journal', (await page.getByTestId('tp-call-row').count()) === 0);
         await page.getByTestId('tp-calls-missed').uncheck();
+        // statistics (stage 7): the tiles and the company table count the simulated answered call
+        await page.getByTestId('tp-tab-stats').click();
+        await page.getByTestId('tp-stat-in').waitFor({ timeout: 10000 }).catch(() => undefined);
+        check('stats: tiles show incoming calls', /[1-9]/.test(await page.getByTestId('tp-stat-in').innerText().catch(() => '')));
+        await page.getByTestId('tp-tab-calls').click();
         await api('PUT', `/api/telephony/users/${me.id}/extension`, { extension: null });
 
         // the user card / profile: the number and «QR לנייד» (stage 4 request)
