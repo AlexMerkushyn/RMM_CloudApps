@@ -178,6 +178,17 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await mk.click();
         const key = await page.getByTestId('tp-public-key').locator('textarea').first().inputValue({ timeout: 10000 }).catch(() => '');
         check('creating a key shows the public line only', key.startsWith('ssh-ed25519 ') && !key.includes('PRIVATE'), key.slice(0, 30));
+        // the AMI card (stage 6): a key of its own, the line for the PBX with the restrictions, the password never shown again, the listener cannot be switched on half-set
+        await page.getByTestId('tp-ami-keypair').click();
+        const line = await page.getByTestId('tp-ami-line').inputValue({ timeout: 10000 }).catch(() => '');
+        check('ami: the line for authorized_keys carries the restrictions', line.includes('permitopen="127.0.0.1:5038"') && line.includes('command="/bin/false"') && !line.includes('PRIVATE'), line.slice(0, 60));
+        await page.getByTestId('tp-ami-secret').fill('e2e-secret-value');
+        await page.getByTestId('tp-ami-save').click();
+        await page.getByTestId('tp-ami-secret').waitFor({ state: 'attached' });
+        await page.waitForFunction(() => { const el = document.querySelector('[data-testid="tp-ami-secret"]'); return el && el.value === ''; }, null, { timeout: 8000 }).catch(() => undefined);
+        const body = await page.locator('body').innerText();
+        check('ami: the password is not on the page after saving', !body.includes('e2e-secret-value') && (await page.getByTestId('tp-ami-secret').inputValue()) === '');
+        check('ami: the state is shown', await page.getByTestId('tp-ami-state').isVisible());
         await page.getByTestId('tp-check').click();
         check('«בדיקת חיבור» in demo mode succeeds', await page.getByText(/שרת הטלפוניה ענה/).waitFor({ timeout: 10000 }).then(() => true, () => false));
         check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 200));

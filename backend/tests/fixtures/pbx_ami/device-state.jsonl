@@ -1,0 +1,145 @@
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:43:12.626"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "NOT_INUSE", "_rx": "2026-11-09T13:43:12.626"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "INUSE", "_rx": "2026-11-09T13:44:05.225"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:44:06.316"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "RINGING", "_rx": "2026-11-09T13:44:06.321"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "RINGING", "_rx": "2026-11-09T13:44:06.426"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:44:06.426"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:44:21.321"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "NOT_INUSE", "_rx": "2026-11-09T13:44:21.321"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:44:21.512"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "NOT_INUSE", "_rx": "2026-11-09T13:44:21.512"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "RINGINUSE", "_rx": "2026-11-09T13:44:21.609"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "INUSE", "_rx": "2026-11-09T13:44:37.458"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "NOT_INUSE", "_rx": "2026-11-09T13:44:52.402"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "INUSE", "_rx": "2026-11-09T13:45:00.262"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "RINGING", "_rx": "2026-11-09T13:45:01.285"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:45:01.288"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:45:01.405"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "RINGING", "_rx": "2026-11-09T13:45:01.405"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "INUSE", "_rx": "2026-11-09T13:45:03.322"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "1", "StatusText": "InUse", "_rx": "2026-11-09T13:45:03.323"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "NOT_INUSE", "_rx": "2026-11-09T13:45:03.510"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:45:03.510"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:45:09.895"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "NOT_INUSE", "_rx": "2026-11-09T13:45:09.896"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "NOT_INUSE", "_rx": "2026-11-09T13:45:10.095"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "INUSE", "_rx": "2026-11-09T13:49:01.202"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:49:02.295"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "RINGING", "_rx": "2026-11-09T13:49:02.296"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "RINGING", "_rx": "2026-11-09T13:49:02.811"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:49:02.811"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "INUSE", "_rx": "2026-11-09T13:49:03.638"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "1", "StatusText": "InUse", "_rx": "2026-11-09T13:49:03.639"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:49:03.849"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "NOT_INUSE", "_rx": "2026-11-09T13:49:03.849"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:49:17.706"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "NOT_INUSE", "_rx": "2026-11-09T13:49:17.707"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "NOT_INUSE", "_rx": "2026-11-09T13:49:17.896"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq_JLM", "State": "INUSE", "_rx": "2026-11-09T13:49:24.358"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:49:25.295"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "RINGING", "_rx": "2026-11-09T13:49:25.296"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:49:33.877"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "NOT_INUSE", "_rx": "2026-11-09T13:49:33.877"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq_JLM", "State": "NOT_INUSE", "_rx": "2026-11-09T13:49:34.216"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "INUSE", "_rx": "2026-11-09T13:49:48.808"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "RINGING", "_rx": "2026-11-09T13:49:49.699"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:49:49.699"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:49:51.609"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "NOT_INUSE", "_rx": "2026-11-09T13:49:51.609"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "NOT_INUSE", "_rx": "2026-11-09T13:49:51.935"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "INUSE", "_rx": "2026-11-09T13:50:05.885"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "1", "StatusText": "InUse", "_rx": "2026-11-09T13:50:05.885"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "RINGING", "_rx": "2026-11-09T13:50:06.230"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "INUSE", "_rx": "2026-11-09T13:50:08.968"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "16", "StatusText": "Hold", "_rx": "2026-11-09T13:50:11.562"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "ONHOLD", "_rx": "2026-11-09T13:50:11.563"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "NOT_INUSE", "_rx": "2026-11-09T13:50:13.851"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "NOT_INUSE", "_rx": "2026-11-09T13:50:14.072"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:50:14.073"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq_JLM", "State": "INUSE", "_rx": "2026-11-09T13:50:23.348"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:50:32.235"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "RINGING", "_rx": "2026-11-09T13:50:32.237"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "INUSE", "_rx": "2026-11-09T13:50:35.009"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "1", "StatusText": "InUse", "_rx": "2026-11-09T13:50:35.009"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "16", "StatusText": "Hold", "_rx": "2026-11-09T13:50:35.195"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "ONHOLD", "_rx": "2026-11-09T13:50:35.196"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:50:40.345"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "NOT_INUSE", "_rx": "2026-11-09T13:50:40.346"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq_JLM", "State": "NOT_INUSE", "_rx": "2026-11-09T13:50:40.526"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq_JLM", "State": "INUSE", "_rx": "2026-11-09T13:53:10.147"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "RINGING", "_rx": "2026-11-09T13:53:11.183"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:53:11.183"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "RINGING", "_rx": "2026-11-09T13:53:11.905"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:53:11.905"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "1", "StatusText": "InUse", "_rx": "2026-11-09T13:53:12.797"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "INUSE", "_rx": "2026-11-09T13:53:12.798"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:53:12.000"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "NOT_INUSE", "_rx": "2026-11-09T13:53:12.002"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq_JLM", "State": "ONHOLD", "_rx": "2026-11-09T13:53:15.641"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq_JLM", "State": "INUSE", "_rx": "2026-11-09T13:53:20.105"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "Local/203@from-internal-xfer", "State": "INUSE", "_rx": "2026-11-09T13:53:20.287"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "NOT_INUSE", "_rx": "2026-11-09T13:53:20.316"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:53:20.317"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "RINGING", "_rx": "2026-11-09T13:53:20.709"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:53:20.709"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "1", "StatusText": "InUse", "_rx": "2026-11-09T13:53:23.710"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "INUSE", "_rx": "2026-11-09T13:53:23.710"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "Local/203@from-internal-xfer", "State": "INUSE", "_rx": "2026-11-09T13:53:23.724"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "Local/203@from-internal-xfer", "State": "INUSE", "_rx": "2026-11-09T13:53:23.724"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:53:32.638"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "NOT_INUSE", "_rx": "2026-11-09T13:53:32.639"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "Local/203@from-internal-xfer", "State": "NOT_INUSE", "_rx": "2026-11-09T13:53:32.725"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "Local/203@from-internal-xfer", "State": "NOT_INUSE", "_rx": "2026-11-09T13:53:32.732"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq_JLM", "State": "NOT_INUSE", "_rx": "2026-11-09T13:53:32.908"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "*271", "Context": "timeconditions-toggles", "Hint": "Custom:TC1", "Status": "1", "StatusText": "InUse", "_rx": "2026-11-09T13:53:59.839"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "Custom:TC1", "State": "INUSE", "_rx": "2026-11-09T13:53:59.840"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "1", "StatusText": "InUse", "_rx": "2026-11-09T13:53:59.843"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "INUSE", "_rx": "2026-11-09T13:53:59.844"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:54:04.680"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "NOT_INUSE", "_rx": "2026-11-09T13:54:04.681"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "*271", "Context": "timeconditions-toggles", "Hint": "Custom:TC1", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:54:15.172"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "1", "StatusText": "InUse", "_rx": "2026-11-09T13:54:15.177"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "Custom:TC1", "State": "NOT_INUSE", "_rx": "2026-11-09T13:54:15.178"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "INUSE", "_rx": "2026-11-09T13:54:15.180"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:54:19.494"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "NOT_INUSE", "_rx": "2026-11-09T13:54:19.495"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "1", "StatusText": "InUse", "_rx": "2026-11-09T13:55:03.669"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "RINGING", "_rx": "2026-11-09T13:55:03.670"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "INUSE", "_rx": "2026-11-09T13:55:03.670"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "INUSE", "_rx": "2026-11-09T13:55:06.338"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "ONHOLD", "_rx": "2026-11-09T13:55:27.093"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "1", "StatusText": "InUse", "_rx": "2026-11-09T13:55:27.311"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "INUSE", "_rx": "2026-11-09T13:55:27.313"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "INUSE", "_rx": "2026-11-09T13:55:36.497"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "NOT_INUSE", "_rx": "2026-11-09T13:55:48.115"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:55:48.339"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "NOT_INUSE", "_rx": "2026-11-09T13:55:48.339"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:55:48.572"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "NOT_INUSE", "_rx": "2026-11-09T13:55:48.572"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "INUSE", "_rx": "2026-11-09T13:56:26.255"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "1", "StatusText": "InUse", "_rx": "2026-11-09T13:56:26.264"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "INUSE", "_rx": "2026-11-09T13:56:26.265"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq", "State": "NOT_INUSE", "_rx": "2026-11-09T13:56:33.322"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:56:33.531"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "NOT_INUSE", "_rx": "2026-11-09T13:56:33.531"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq_JLM", "State": "INUSE", "_rx": "2026-11-09T13:58:10.448"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:58:20.316"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "RINGING", "_rx": "2026-11-09T13:58:20.317"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:58:20.368"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "RINGING", "_rx": "2026-11-09T13:58:20.370"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "INUSE", "_rx": "2026-11-09T13:58:22.027"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "1", "StatusText": "InUse", "_rx": "2026-11-09T13:58:22.027"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "NOT_INUSE", "_rx": "2026-11-09T13:58:22.216"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:58:22.217"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq_JLM", "State": "ONHOLD", "_rx": "2026-11-09T13:58:30.936"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "8", "StatusText": "Ringing", "_rx": "2026-11-09T13:58:40.509"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "RINGING", "_rx": "2026-11-09T13:58:40.512"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "1", "StatusText": "InUse", "_rx": "2026-11-09T13:58:42.313"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "INUSE", "_rx": "2026-11-09T13:58:42.313"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq_JLM", "State": "INUSE", "_rx": "2026-11-09T13:58:47.002"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "204", "Context": "ext-local", "Hint": "PJSIP/204&Custom:DND204,CustomPresence:204", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:58:48.358"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/204", "State": "NOT_INUSE", "_rx": "2026-11-09T13:58:48.359"}
+{"Event": "ExtensionStatus", "Privilege": "call,all", "Exten": "203", "Context": "ext-local", "Hint": "PJSIP/203&Custom:DND203,CustomPresence:203", "Status": "0", "StatusText": "Idle", "_rx": "2026-11-09T13:58:58.710"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/203", "State": "NOT_INUSE", "_rx": "2026-11-09T13:58:58.711"}
+{"Event": "DeviceStateChange", "Privilege": "call,all", "Device": "PJSIP/Bezeq_JLM", "State": "NOT_INUSE", "_rx": "2026-11-09T13:58:58.834"}

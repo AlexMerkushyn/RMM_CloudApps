@@ -39,6 +39,14 @@ class PbxSettings(Base):
     # stage 5: the monitor «a desk phone is not on the PBX» (services/pbx/monitor.py)
     monitor = Column(JSONB, nullable=False, default=dict, server_default="{}")                     # enabled, minutes, start, end, days, ignore (monitor.normalize)
     check_fails = Column(Integer, nullable=False, default=0, server_default="0")                   # consecutive failed status calls of the monitor
+    # stage 6: the AMI listener (services/pbx/ami.py) — a separate tunnel account and key, the read-only AMI user
+    ami_enabled = Column(Boolean, nullable=False, default=False, server_default="false")
+    ami_ssh_user = Column(String(64), nullable=False, default="portalami", server_default="portalami")
+    ami_user = Column(String(64), nullable=False, default="portal_ro", server_default="portal_ro")
+    ami_secret_enc = Column(LargeBinary, nullable=True)         # the AMI user's secret, Fernet; never returned
+    ami_private_key_enc = Column(LargeBinary, nullable=True)    # the tunnel key (OpenSSH PEM), Fernet
+    ami_public_key = Column(Text, nullable=True)
+    ami_key_created_at = Column(DateTime(timezone=True), nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by = Column(String(255), nullable=True)
 
