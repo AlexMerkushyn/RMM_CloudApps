@@ -33,6 +33,17 @@ export const TpTemplatePanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
         setBusy(true);
         try { setPreview(await api.tpTemplatePreview(xml)); } catch (e) { setPreview(null); enqueueSnackbar(apiErrorText(e, 'ההשוואה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
     };
+    const [fixed, setFixed] = useState<{ id: string; old: string; new: string }[] | null>(null);
+    const unmirror = async () => {
+        setBusy(true);
+        try {
+            const r = await api.tpTemplateUnmirror();
+            setFixed(r.changed);
+            if (!r.changed.length) { enqueueSnackbar('אין ערכים בעברית לתיקון', { variant: 'info' }); return; }
+            setXml(r.xml);
+            setPreview(await api.tpTemplatePreview(r.xml));
+        } catch (e) { setPreview(null); enqueueSnackbar(apiErrorText(e, 'התיקון נכשל'), { variant: 'error' }); } finally { setBusy(false); }
+    };
     const save = async () => {
         if (!preview || !window.confirm(`לשמור את התבנית? ${preview.settings} הגדרות ישלחו לכל הטלפונים (בקריאה הבאה שלהם, עד יממה).`)) return;
         setBusy(true);
@@ -61,6 +72,10 @@ export const TpTemplatePanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                 </Box>
                 <TextField multiline minRows={4} maxRows={12} value={xml} onChange={e => { setXml(e.target.value); setPreview(null); }} placeholder="<config> … </config>"
                     slotProps={{ htmlInput: { dir: 'ltr', style: { fontFamily: 'monospace', fontSize: 12 }, 'data-testid': 'tp-tpl-xml' } }} />
+                <Alert severity="info" sx={{ alignItems: 'center' }} action={<Button size="small" onClick={unmirror} disabled={busy} data-testid="tp-tpl-unmirror">תיקון עברית הפוכה</Button>}>
+                    בעבר הכתובות נכתבו הפוך (כי הטלפון היה באנגלית). בטלפון בעברית כותבים רגיל: הכפתור לוקח את התבנית הנוכחית וכותב כל ערך בעברית בסדר הנכון. שום דבר לא נשמר עד לחיצה על «שמירה».
+                </Alert>
+                {fixed && fixed.length > 0 && <Typography variant="body2" data-testid="tp-tpl-fixed">הערכים שיתוקנו ({fixed.length}): {fixed.slice(0, 6).map(c => `${c.old} ← ${c.new}`).join(' · ')}{fixed.length > 6 ? ' …' : ''}</Typography>}
                 <Box sx={{ display: 'flex', gap: 1 }}>
                     <Button variant="outlined" onClick={doPreview} disabled={busy || !xml.trim()} data-testid="tp-tpl-preview">השוואה לתבנית הנוכחית</Button>
                     <Button variant="contained" onClick={save} disabled={busy || !preview} data-testid="tp-tpl-save">שמירה</Button>

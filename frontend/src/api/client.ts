@@ -1561,6 +1561,7 @@ export const api = {
     tpSyncPhones: (direction: 'to_pbx' | 'from_pbx', opts: { confirm?: boolean; confirm_removals?: boolean } = {}) =>
         client.post<TpPutResult>('/telephony/phones/sync', { direction, ...opts }).then(r => r.data),
     tpTemplate: () => client.get<TpTemplate>('/telephony/template').then(r => r.data),
+    tpTemplateUnmirror: () => client.post<{ xml: string; changed: { id: string; old: string; new: string }[] }>('/telephony/template/unmirror').then(r => r.data),
     tpTemplatePreview: (xml: string) => client.post<TpTemplatePreview>('/telephony/template/preview', { xml }).then(r => r.data),
     tpTemplateSave: (xml: string) => client.put<{ settings: number; dropped: string[]; version: TpTemplateVersion }>('/telephony/template', { xml }).then(r => r.data),
     tpTemplateVersion: (id: number) => client.get<TpTemplateVersion & { xml: string }>(`/telephony/template/versions/${id}`).then(r => r.data),

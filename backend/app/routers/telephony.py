@@ -20,6 +20,8 @@ PUT    /telephony/phones/{mac}               change number / model / note;  DELE
 POST   /telephony/phones/import | /sync      first import from the PBX;  sync to_pbx (portal = truth) / from_pbx (confirm)           telephony.phones write
 POST   /telephony/phones/assign              a new phone (reported by the PBX) gets its number                                         telephony.assign write
 GET    /telephony/template                   the template on the PBX + the versions kept here                                         telephony.template read
+POST   /telephony/template/unmirror  the current template with Hebrew values in the normal order (nothing saved)   telephony.template write
+POST   /telephony/template/unmirror          the current template with Hebrew values in the normal order (nothing saved)             telephony.template write
 POST   /telephony/template/preview           what saving this XML would do (kept / dropped / difference)                              telephony.template write
 GET    /telephony/monitor                    the monitor: settings + the state of every number with a desk phone                      telephony.view
 PUT    /telephony/monitor                    the monitor's settings (on / off, minutes, working hours and days, numbers to ignore)     telephony.settings write
@@ -566,6 +568,22 @@ async def preview_template(body: XmlIn, db: AsyncSession = Depends(get_db), _u: 
         return tpl.preview(str(current.get("xml") or "") if isinstance(current, dict) else "", body.xml)
     except ValueError as e:
         raise _bad_xml(e)
+
+
+@router.post("/template/unmirror")
+async def unmirror_template(db: AsyncSession = Depends(get_db), _u: User = Depends(template_write)):
+    """The template the PBX has now with every Hebrew value written in the normal order (it was stored back to front). Nothing is saved: the page puts
+    the XML in the editor, shows the difference and saves only on the person's click."""
+    _row, client = await _live(db)
+    try:
+        current = (await client.call("template.get")) or {}
+    except PbxError as e:
+        raise _http(e)
+    try:
+        xml, changed = tpl.unmirror(str(current.get("xml") or "") if isinstance(current, dict) else "")
+    except ValueError as e:
+        raise _bad_xml(e)
+    return {"xml": xml, "changed": changed}
 
 
 async def _put_template(db, client, request, user, xml: str, source: str, action: str, extra: dict) -> dict:
