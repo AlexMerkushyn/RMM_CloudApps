@@ -34,6 +34,9 @@ class FakeHelper:
         self.links_issued = 0
         self.cert_days = 90                        # days left on the certificate (cert.install renews it to 90)
         self.pending_key = False
+        self.rotated: list[str] = []
+        self.admin_pwd: str | None = None
+        self.admin_set_at: str | None = None
         self.calls: list[tuple[str, dict]] = []
         self.fail: dict[str, str] = {}            # op → error code to answer with (tests)
 
@@ -94,6 +97,18 @@ class FakeHelper:
             if self.links_issued > 10:
                 raise PbxError("rate_limited")
             return {"url": "https://pbx.example.invalid:8443/l/?t=" + "0" * 64, "expires_unused_s": 86400}
+        if op == "ext.rotate_secret":
+            if args.get("ext") not in self.exts:
+                raise PbxError("unknown_ext")
+            self.rotated.append(args["ext"])
+            return {"ext": args["ext"], "rotated": True, "devices": sum(1 for e in self.phones.values() if e == args["ext"])}      # never the new secret
+        if op == "admin.password.set":
+            if not re.fullmatch(r"[A-Za-z0-9]{12,32}", str(args.get("password") or "")):
+                raise PbxError("bad_request")
+            self.admin_pwd, self.admin_set_at = args["password"], datetime.now(timezone.utc).isoformat()
+            return {"set": True, "phones": len(self.phones)}
+        if op == "admin.password.status":
+            return {"set": self.admin_pwd is not None, "updated_at": self.admin_set_at}
         if op == "cert.status":
             return self._status()["cert"] | {"issuer": "Demo CA"}
         if op == "cert.csr":

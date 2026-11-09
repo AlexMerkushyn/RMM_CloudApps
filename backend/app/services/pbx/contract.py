@@ -6,8 +6,8 @@ CONTRACT = "pbx-portal/1"
 MIN_HELPER_VERSION = 1
 
 # read-only operations (stage 1); the writing ones are added with the stage that uses them
-OPS_READ = ("status", "ext.list", "phones.get", "template.get", "cert.status")
-OPS_WRITE = ("phones.put", "template.put", "prov.generate", "linphone.link", "cert.csr", "cert.install")
+OPS_READ = ("status", "ext.list", "phones.get", "template.get", "cert.status", "admin.password.status")
+OPS_WRITE = ("phones.put", "template.put", "prov.generate", "linphone.link", "cert.csr", "cert.install", "ext.rotate_secret", "admin.password.set")
 OPS = OPS_READ + OPS_WRITE
 
 # the error codes of the helper (the portal shows its own Hebrew text; the message of the helper is shown only for these)

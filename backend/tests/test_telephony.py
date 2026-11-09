@@ -141,7 +141,7 @@ def test_ssh_transport_pins_host_key_and_runs_the_helper():
 def test_only_the_operations_of_the_contract():
     async def flow():
         c = PbxClient(DemoTransport())
-        for op in ("shell", "asterisk -rx 'core show channels'", "ext.create", "ext.rotate_secret", "sql"):
+        for op in ("shell", "asterisk -rx 'core show channels'", "ext.create", "ext.delete", "sql"):
             with pytest.raises(PbxError) as e:
                 await c.call(op)
             assert e.value.code == "bad_request"

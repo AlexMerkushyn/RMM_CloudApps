@@ -78,7 +78,7 @@ import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
 import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendResult } from '../types/employeeMail';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
-import type { TpCall, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
+import type { TpCall, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
@@ -1570,6 +1570,10 @@ export const api = {
     tpAmi: () => client.get<TpAmi>('/telephony/ami').then(r => r.data),
     tpAmiSave: (d: TpAmiIn) => client.put<TpAmi>('/telephony/ami', d).then(r => r.data),
     tpAmiKeypair: () => client.post<TpAmi>('/telephony/ami/keypair').then(r => r.data),
+    tpRotateSecret: (ext: string) => client.post<{ ext: string; rotated: boolean; devices: number | null }>(`/telephony/ext/${encodeURIComponent(ext)}/rotate`, { confirm: true }).then(r => r.data),
+    tpAdminPwd: () => client.get<TpAdminPwd>('/telephony/admin-password').then(r => r.data),
+    tpAdminPwdSet: (password: string) => client.post<TpAdminPwd>('/telephony/admin-password', { password, confirm: true }).then(r => r.data),
+    tpAdminPwdReveal: () => client.post<{ password: string }>('/telephony/admin-password/reveal').then(r => r.data.password),
     tpStats: (days: number) => client.get<TpStats>('/telephony/stats', { params: { days } }).then(r => r.data),
     tpCompanyReport: (month: string) => client.get<TpCompanyReport>('/telephony/stats/companies', { params: { month } }).then(r => r.data),
     tpCallback: (id: string, done: boolean) => client.post<{ callback_at: string | null; callback_by: string | null }>(`/telephony/calls/${id}/callback`, { done }).then(r => r.data),

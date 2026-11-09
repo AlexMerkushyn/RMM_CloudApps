@@ -27,6 +27,8 @@ PUT    /telephony/monitor                    the monitor's settings (on / off, m
 GET    /telephony/calls                      the journal (mine / all, missed, company, number, dates)                                  telephony.calls_own | calls_all
 GET    /telephony/live                       my calls that are on now or were answered a moment ago (the page polls it; one tab acts)  telephony.calls_own | calls_all
 PUT    /telephony/me/popup                   what the browser does when my call is answered: auto | button | off                      telephony.calls_own | calls_all
+POST   /telephony/ext/{ext}/rotate        «החלפת סיסמת מספר»: a new SIP secret by the helper (never returned); desk phones fetch it, Linphone needs a new QR   telephony.settings write
+GET/POST /telephony/admin-password, POST …/reveal  the one admin password of the M7 phones: set (generated or typed), status, audited look   telephony.settings
 GET    /telephony/stats/companies?month=YYYY-MM  minutes of talk per company for one calendar month (all companies; the page makes the CSV)  telephony.calls_all
 GET    /telephony/stats                      minutes per company, calls per technician / hour / weekday, missed share (days 7–365)        telephony.calls_all
 POST   /telephony/calls/{id}/callback        «חזרנו ללקוח» on a missed call                                                            telephony.calls_own | calls_all
@@ -1063,3 +1065,5 @@ async def set_popup(body: PopupIn, db: AsyncSession = Depends(get_db), user: Use
 from app.routers.telephony_ami import router as _ami_router  # noqa: E402
 
 router.include_router(_ami_router)
+from app.routers.telephony_admin import router as _admin_router  # noqa: E402
+router.include_router(_admin_router)

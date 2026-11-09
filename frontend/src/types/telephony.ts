@@ -183,3 +183,5 @@ export interface TpAmi {
     key_created_at: string | null; pbx_ready: boolean; demo: boolean; status: TpAmiStatus | null;
 }
 export interface TpAmiIn { enabled: boolean; ssh_user: string; ami_user: string; secret: string }
+
+export interface TpAdminPwd { configured: boolean; set_at: string | null; set_by: string | null; pbx: { set: boolean; updated_at: string | null } | null; demo: boolean; phones?: number | null }

@@ -438,3 +438,57 @@ def test_company_report_endpoint(ctx):
     j = r.json()
     assert {"month", "companies", "totals", "unmatched", "truncated"} <= set(j)
     assert all({"in", "out", "talk_s", "calls", "missed"} <= set(c) for c in j["companies"])
+
+
+def test_rotate_secret_and_admin_password(ctx, monkeypatch):
+    from app.services.pbx import store as pbx_store
+    from app.services.pbx.client import PbxClient
+    from app.services.pbx.demo import FakeHelper, FakeTransport
+    client, h, u, cids = ctx
+    helper = FakeHelper()
+    monkeypatch.setattr(pbx_store, "build_client", lambda row: PbxClient(FakeTransport(helper)))
+    A = {"headers": h["admin"]}
+    assert client.put("/api/telephony/settings", json={"enabled": True, "simulate": True}, **A).status_code == 200
+    # who may: telephony.settings write only
+    for who in ("none", "own", "all", "allro"):
+        assert client.post("/api/telephony/ext/203/rotate", json={"confirm": True}, headers=h[who]).status_code == 403
+        assert client.post("/api/telephony/admin-password", json={"confirm": True}, headers=h[who]).status_code == 403
+        assert client.post("/api/telephony/admin-password/reveal", headers=h[who]).status_code == 403
+    # rotate: an explicit confirm, a valid and an existing number; the answer never carries a secret
+    assert client.post("/api/telephony/ext/203/rotate", json={}, **A).status_code == 422
+    assert client.post("/api/telephony/ext/2 3/rotate", json={"confirm": True}, **A).status_code == 422
+    assert client.post("/api/telephony/ext/999/rotate", json={"confirm": True}, **A).status_code == 422
+    r = client.post("/api/telephony/ext/203/rotate", json={"confirm": True}, **A)
+    assert r.status_code == 200 and r.json()["rotated"] is True and helper.rotated == ["203"] and "secret" not in r.text.lower()
+    helper.fail["ext.rotate_secret"] = "locked"
+    assert client.post("/api/telephony/ext/203/rotate", json={"confirm": True}, **A).status_code == 409
+    del helper.fail["ext.rotate_secret"]
+    # the admin password: nothing set yet
+    st = client.get("/api/telephony/admin-password", **A).json()
+    assert st["configured"] is False and st["pbx"] == {"set": False, "updated_at": None}
+    assert client.post("/api/telephony/admin-password/reveal", **A).status_code == 404
+    assert client.post("/api/telephony/admin-password", json={}, **A).status_code == 422                                  # confirm
+    for bad in ("short", "has space 12345678", "symbol!1234567890", "x" * 33):
+        assert client.post("/api/telephony/admin-password", json={"password": bad, "confirm": True}, **A).status_code == 422
+    # a failure of the PBX saves nothing
+    helper.fail["admin.password.set"] = "gen_failed"
+    assert client.post("/api/telephony/admin-password", json={"confirm": True}, **A).status_code == 422
+    assert client.get("/api/telephony/admin-password", **A).json()["configured"] is False
+    del helper.fail["admin.password.set"]
+    # generated: the helper got it, the answer and the audit do not carry it, reveal does (audited)
+    r = client.post("/api/telephony/admin-password", json={"confirm": True}, **A)
+    assert r.status_code == 200 and r.json()["configured"] is True and r.json()["pbx"]["set"] is True
+    pwd = helper.admin_pwd
+    assert pwd and len(pwd) == 16 and pwd not in r.text and pwd not in client.get("/api/telephony/admin-password", **A).text
+    rv = client.post("/api/telephony/admin-password/reveal", **A)
+    assert rv.status_code == 200 and rv.json()["password"] == pwd and "no-store" in rv.headers["cache-control"]
+    # typed one replaces it
+    assert client.post("/api/telephony/admin-password", json={"password": "Typed1234567890", "confirm": True}, **A).status_code == 200
+    assert client.post("/api/telephony/admin-password/reveal", **A).json()["password"] == "Typed1234567890" == helper.admin_pwd
+
+    async def audit():
+        async with AsyncSessionLocal() as db:
+            return [str(x) for x in (await db.execute(text("SELECT action || ' ' || coalesce(details::text, '') FROM audit_logs WHERE action LIKE 'PBX_ADMIN_PWD%' OR action = 'PBX_EXT_ROTATE'"))).scalars().all()]
+    rows = run(client, audit)
+    assert any(r.startswith("PBX_ADMIN_PWD_REVEAL") for r in rows) and any(r.startswith("PBX_EXT_ROTATE") and '"ext": "203"' in r for r in rows)
+    assert not any(pwd in r or "Typed1234567890" in r for r in rows)

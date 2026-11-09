@@ -47,6 +47,9 @@ class PbxSettings(Base):
     ami_private_key_enc = Column(LargeBinary, nullable=True)    # the tunnel key (OpenSSH PEM), Fernet
     ami_public_key = Column(Text, nullable=True)
     ami_key_created_at = Column(DateTime(timezone=True), nullable=True)
+    admin_pwd_enc = Column(LargeBinary, nullable=True)          # the one admin password of the M7 phones (Fernet), sent to the PBX by admin.password.set
+    admin_pwd_set_at = Column(DateTime(timezone=True), nullable=True)
+    admin_pwd_set_by = Column(String(100), nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by = Column(String(255), nullable=True)
 
