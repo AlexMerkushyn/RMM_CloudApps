@@ -175,3 +175,9 @@ export interface TpStats {
     by_ext: { ext: string; answered: number; out: number; talk_s: number }[];
     by_company: { company_id: string; name: string | null; calls: number; talk_s: number; missed: number }[];
 }
+export interface TpAmiStatus { state: 'disabled' | 'connecting' | 'connected' | 'error' | 'stopped'; error?: string; message?: string; events?: number; last_event_at?: string | null; open_calls?: number; since?: string; at?: string }
+export interface TpAmi {
+    enabled: boolean; ssh_user: string; ami_user: string; has_secret: boolean; has_key: boolean; public_key: string; authorized_line: string; fingerprint: string;
+    key_created_at: string | null; pbx_ready: boolean; demo: boolean; status: TpAmiStatus | null;
+}
+export interface TpAmiIn { enabled: boolean; ssh_user: string; ami_user: string; secret: string }

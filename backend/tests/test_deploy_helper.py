@@ -67,3 +67,16 @@ def test_installer_refuses_bad_input(tmp_path):
         return                                          # as root it would really install: only the refusal is tested, as a normal user
     r = subprocess.run(["bash", str(INSTALLER)], capture_output=True, text=True)
     assert r.returncode == 1 and "run with sudo" in r.stderr
+
+
+def test_pbx_service_installer_needs_root_and_never_touches_sudoers():
+    script = ROOT / "scripts" / "install_pbx_service.sh"
+    text = script.read_text()
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
+    assert "/etc/sudoers" not in text.replace("/etc/sudoers.d/servicedesk-deploy of", "") or "never edits sudoers" in text      # only mentioned, never written
+    assert "> /etc/sudoers" not in text and "tee /etc/sudoers" not in text and "visudo" not in text
+    assert "ExecStart=$APP_DIR/backend/venv/bin/python -m app.services.pbx.ami_service" in text and "Restart=always" in text and "NoNewPrivileges=yes" in text
+    assert "servicedesk-portal-ami-listener" in text                                      # the marker that stops it overwriting a foreign unit
+    if os.geteuid() != 0:
+        r = subprocess.run(["bash", str(script)], capture_output=True, text=True)
+        assert r.returncode == 1 and "Run as root" in r.stderr

@@ -10,6 +10,7 @@ import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { TpSettings } from '../../types/telephony';
 import { apiErrorText } from '../../utils/passwords';
+import { TpAmiPanel } from './TpAmi';
 
 const when = (v: string | null) => (v ? new Date(v).toLocaleString('he-IL') : '—');
 
@@ -93,6 +94,7 @@ export const TpSettingsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                 </Box>
                 {check && <Alert severity={check.ok ? 'success' : 'error'}>{check.text}</Alert>}
             </Paper>
+            <TpAmiPanel canWrite={canWrite} />
         </Box>
     );
 };

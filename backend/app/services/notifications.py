@@ -176,6 +176,14 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                 if recent:
                     out.append({"key": f"tpcertfail:{last['at']}", "kind": "telephony", "severity": "error", "title": "חידוש תעודת המרכזייה נכשל",
                                 "text": str(last.get("error") or "")[:200], "link": "/telephony", "at": last["at"]})
+        # the call listener is switched on but does not work (stage 6): no report from the service, or an error — real calls are not reaching the journal
+        arow = await db.get(PbxSettings, 1)
+        if arow is not None and arow.ami_enabled and not arow.simulate:
+            from app.services.pbx import ami as pbx_ami
+            ast = await pbx_ami.get_status()
+            if ast is None or ast.get("state") == "error":
+                out.append({"key": f"tpami:{(ast or {}).get('error', 'down')}", "kind": "telephony", "severity": "error", "title": "ההאזנה לשיחות במרכזייה לא פועלת",
+                            "text": "השירות servicedesk-pbx לא רץ" if ast is None else f"שגיאה: {ast.get('error')}", "link": "/admin/modules/telephony", "at": ast.get("at") if ast else None})
         if rows:
             who, det, at = rows[0]
             out.append({"key": f"tpqr:{len(rows)}:{at.isoformat()}", "kind": "telephony", "severity": "warn",

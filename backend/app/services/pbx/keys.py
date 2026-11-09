@@ -8,14 +8,15 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 COMMENT = "servicedesk-portal"
+COMMENT_AMI = "servicedesk-portal-ami"
 
 
-def generate() -> tuple[str, str]:
+def generate(comment: str = COMMENT) -> tuple[str, str]:
     """(private OpenSSH PEM, public authorized_keys line)."""
     key = Ed25519PrivateKey.generate()
     private = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption()).decode()
     public = key.public_key().public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode()
-    return private, f"{public} {COMMENT}"
+    return private, f"{public} {comment}"
 
 
 def fingerprint(public_line: str) -> str:

@@ -121,6 +121,11 @@ async def ingest(db: AsyncSession, data: dict) -> Optional[PbxCall]:
     return row
 
 
+async def drop(db: AsyncSession, linkedid: str) -> int:
+    """Removes the call of a Linkedid (a consultation leg of an attended transfer: the main call already says it). The caller commits."""
+    return (await db.execute(delete(PbxCall).where(PbxCall.linkedid == str(linkedid)[:64]))).rowcount or 0
+
+
 async def rematch(db: AsyncSession, key: str) -> int:
     """After a person bound (or unbound) a number: every call of this number is matched again — a binding wins over the employees' numbers, and
     taking it away must give the calls back what the employees' numbers say."""

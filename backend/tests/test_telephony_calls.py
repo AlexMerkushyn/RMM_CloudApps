@@ -4,6 +4,7 @@ routers/telephony.py). The AMI itself is not here (no PBX): every call enters th
 Rows of this test: users / groups / companies / employees «tpc…», calls with linkedid «tpc-…» — removed at the end.
 """
 import asyncio
+import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -373,3 +374,46 @@ def test_stats_endpoint_and_missed_bell(ctx):
     assert t["in"] >= 4 and t["missed"] >= 2 and any(c["name"] == "TPC Alpha" for c in st.json()["by_company"])
     assert client.get("/api/telephony/stats", headers=h["own"]).status_code == 403                    # statistics are for who sees all calls
     assert client.get("/api/telephony/stats", params={"days": 3}, headers=h["allro"]).status_code == 422
+
+
+def test_ami_settings_secret_never_returned_key_and_conditions(ctx):
+    client, h, u, cids = ctx
+    A = {"headers": h["admin"]}
+    assert client.get("/api/telephony/ami", headers=h["none"]).status_code == 403
+    assert client.get("/api/telephony/ami", headers=h["own"]).status_code == 403
+    r = client.get("/api/telephony/ami", **A).json()
+    assert r["enabled"] is False and r["ssh_user"] == "portalami" and r["ami_user"] == "portal_ro" and r["has_secret"] is False and r["has_key"] is False
+    # on needs a key, a secret and the PBX address + host key
+    on = {"enabled": True, "ssh_user": "portalami", "ami_user": "portal_ro", "secret": "s3cr3t-value"}
+    assert client.put("/api/telephony/ami", json=on, **A).status_code == 422
+    k = client.post("/api/telephony/ami/keypair", **A).json()
+    assert k["has_key"] and k["public_key"].startswith("ssh-ed25519 ") and "PRIVATE" not in json.dumps(k)
+    assert k["authorized_line"].startswith('from="172.18.100.53",restrict,port-forwarding,permitopen="127.0.0.1:5038",command="/bin/false" ssh-ed25519 ') and k["fingerprint"].startswith("SHA256:")
+    assert client.put("/api/telephony/ami", json=on, **A).status_code == 422            # still no PBX address / host key
+    saved = client.put("/api/telephony/ami", json={**on, "enabled": False}, **A)
+    assert saved.status_code == 200 and saved.json()["has_secret"] is True and "s3cr3t-value" not in saved.text
+    assert "s3cr3t-value" not in client.get("/api/telephony/ami", **A).text
+    # the AMI user may not change without its secret; an empty secret keeps the saved one
+    assert client.put("/api/telephony/ami", json={"enabled": False, "ssh_user": "portalami", "ami_user": "other", "secret": ""}, **A).status_code == 422
+    assert client.put("/api/telephony/ami", json={"enabled": False, "ssh_user": "portalami", "ami_user": "portal_ro", "secret": ""}, **A).json()["has_secret"] is True
+    assert client.put("/api/telephony/ami", json={**on, "secret": "a\nb", "enabled": False}, **A).status_code == 422
+    assert client.put("/api/telephony/ami", json={**on, "ssh_user": "Bad User!"}, **A).status_code == 422
+    # the audit row never holds the secret
+    async def audit():
+        async with AsyncSessionLocal() as db:
+            rows = (await db.execute(text("SELECT details::text FROM audit_logs WHERE action LIKE 'PBX_AMI%' AND user_name = :u"), {"u": f"{P}_admin"})).scalars().all()
+        return rows
+    rows = run(client, audit)
+    assert rows and not any("s3cr3t-value" in x for x in rows)
+    # a new key switches the listener off (the PBX must get the new line first)
+    async def enable():
+        async with AsyncSessionLocal() as db:
+            row = await db.get(PbxSettings, 1)
+            row.ami_enabled, row.simulate = True, False
+            await db.commit()
+    run(client, enable)
+    bell = [i for i in client.get("/api/notifications", **A).json()["items"] if i["kind"] == "telephony" and "ההאזנה לשיחות" in i["title"]]
+    assert bell and "servicedesk-pbx" in bell[0]["text"]                  # switched on, but the service reports nothing: the admin is told
+    assert not [i for i in client.get("/api/notifications", headers=h["own"]).json()["items"] if "ההאזנה לשיחות" in i["title"]]
+    assert client.post("/api/telephony/ami/keypair", **A).json()["enabled"] is False
+    assert not [i for i in client.get("/api/notifications", **A).json()["items"] if "ההאזנה לשיחות" in i["title"]]                   # off again: no warning

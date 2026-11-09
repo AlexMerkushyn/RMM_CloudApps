@@ -20,7 +20,6 @@ PUT    /telephony/phones/{mac}               change number / model / note;  DELE
 POST   /telephony/phones/import | /sync      first import from the PBX;  sync to_pbx (portal = truth) / from_pbx (confirm)           telephony.phones write
 POST   /telephony/phones/assign              a new phone (reported by the PBX) gets its number                                         telephony.assign write
 GET    /telephony/template                   the template on the PBX + the versions kept here                                         telephony.template read
-POST   /telephony/template/unmirror  the current template with Hebrew values in the normal order (nothing saved)   telephony.template write
 POST   /telephony/template/unmirror          the current template with Hebrew values in the normal order (nothing saved)             telephony.template write
 POST   /telephony/template/preview           what saving this XML would do (kept / dropped / difference)                              telephony.template write
 GET    /telephony/monitor                    the monitor: settings + the state of every number with a desk phone                      telephony.view
@@ -31,6 +30,7 @@ PUT    /telephony/me/popup                   what the browser does when my call 
 GET    /telephony/stats                      minutes per company, calls per technician / hour / weekday, missed share (days 7–365)        telephony.calls_all
 POST   /telephony/calls/{id}/callback        «חזרנו ללקוח» on a missed call                                                            telephony.calls_own | calls_all
 GET    /telephony/numbers | POST | DELETE    numbers a person tied to a company (win over the employees' numbers)                      telephony.calls_all read | write
+GET/PUT /telephony/ami, POST /telephony/ami/keypair  the AMI listener: switch, AMI user + secret (never returned), its own tunnel key + status       telephony.settings
 POST   /telephony/calls/simulate (+ /{id}/simulate)  a call from nowhere — demo mode only                                                 telephony.settings write
 GET    /telephony/cert                       the PBX certificate: expiry, last renewal, the automatic one                              telephony.view
 POST   /telephony/cert/renew                 «חידוש עכשיו» (a Celery task: CSR → Let's Encrypt → install → check from outside)        telephony.settings write
@@ -1044,3 +1044,9 @@ async def set_popup(body: PopupIn, db: AsyncSession = Depends(get_db), user: Use
     me.pbx_popup_mode = body.mode
     await db.commit()
     return {"mode": body.mode}
+
+
+# the AMI listener's settings (stage 6) — a file of its own, the same prefix and module gate
+from app.routers.telephony_ami import router as _ami_router  # noqa: E402
+
+router.include_router(_ami_router)
