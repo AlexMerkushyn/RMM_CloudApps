@@ -3,6 +3,7 @@ The portal never writes it by hand: an administrator imports the XML exported fr
 Settings → Export); the helper (`template.put`) throws away the personal and secret keys and adds override="true". The portal only shows
 what would happen (this module mirrors the helper's rule for the preview) and keeps the versions."""
 import re
+from xml.sax.saxutils import quoteattr
 from typing import Optional
 
 from defusedxml import ElementTree as SafeET
@@ -72,6 +73,27 @@ def preview(current_xml: Optional[str], new_xml: str) -> dict:
     changed = [{"id": k, "old": cur[k], "new": kept[k]} for k in sorted(kept) if k in cur and cur[k] != kept[k]]
     return {"settings": len(kept), "dropped": sorted(set(dropped)), "added": sorted(set(kept) - set(cur)), "removed": sorted(set(cur) - set(kept)),
             "changed": changed, "unchanged": len(set(kept) & set(cur)) - len(changed)}
+
+
+_HEBREW = re.compile("[\u0590-\u05ff]")
+
+
+def unmirror(xml: str) -> tuple[str, list[dict]]:
+    """The labels of the phones were once written back to front (an English phone showed Hebrew reversed; the export keeps that order). A Hebrew
+    phone shows them right, so they must be written in the normal order. Reversing the characters of a value is its own inverse, so this works
+    both ways. Only values with a Hebrew letter are touched (numbers, URLs, codes stay); personal and secret keys are left out (the PBX drops them
+    anyway). Returns the whole template as plain <setting/> lines — saved only after the person has seen the difference (`preview`) — and the
+    list of changed settings {id, old, new}."""
+    lines, changed, seen = [], [], set()
+    for sid, val in parse_all(xml):
+        if is_personal(sid) or sid in seen:
+            continue
+        seen.add(sid)
+        new = val[::-1] if _HEBREW.search(val) else val
+        if new != val:
+            changed.append({"id": sid, "old": val, "new": new})
+        lines.append(f'<setting id={quoteattr(sid)} value={quoteattr(new)} override="true"/>')
+    return "\n".join(lines) + "\n", changed
 
 
 def count(xml: str) -> int:

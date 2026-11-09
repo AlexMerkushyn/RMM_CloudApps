@@ -1009,3 +1009,31 @@ def test_extension_list_is_cached_and_a_missing_number_is_looked_up_fresh():
         assert [op for op, _a in h.calls].count("ext.list") == 4
     asyncio.run(flow())
     pbx_client.clear_ext_cache()
+
+
+def test_unmirror_turns_hebrew_values_round_and_is_its_own_inverse():
+    mirrored = "םולש 201"                                   # «שלום 102» written back to front
+    xml = ('<config><setting id="DssKey1Label" value="%s"/><setting id="SettingDateFormat" value="2"/><setting id="Url" value="http://a/b?x=1&amp;y=2"/>'
+           '<setting id="Account1Password" value="לסיסמה"/><setting id="DssKey1Label" value="dup"/></config>' % mirrored)
+    out, changed = tpl.unmirror(xml)
+    assert changed == [{"id": "DssKey1Label", "old": mirrored, "new": "102 שלום"}]
+    p = tpl.parse(out)
+    assert p["DssKey1Label"]["value"] == "102 שלום" and p["SettingDateFormat"]["value"] == "2" and p["Url"]["value"] == "http://a/b?x=1&y=2"   # numbers / URLs stay
+    assert "Account1Password" not in p and "SECRET" not in out                                  # personal keys are left out, not converted
+    back, again = tpl.unmirror(out)
+    assert tpl.parse(back)["DssKey1Label"]["value"] == mirrored and len(again) == 1            # reversing twice gives the start
+    with pytest.raises(ValueError):
+        tpl.unmirror("<broken")
+
+
+def test_unmirror_endpoint_changes_nothing_until_saved(pbx):
+    client, h, helper = pbx
+    A = {"headers": h["pbxadmin"]}
+    xml = '<config><setting id="DssKey1Label" value="םולש"/><setting id="SettingDateFormat" value="2" override="true"/></config>'
+    assert client.put("/api/telephony/template", json={"xml": xml}, **A).status_code == 200
+    r = client.post("/api/telephony/template/unmirror", **A)
+    assert r.status_code == 200 and r.json()["changed"] == [{"id": "DssKey1Label", "old": "םולש", "new": "שלום"}]
+    assert client.get("/api/telephony/template", **A).json()["xml"].count("םולש") == 1             # nothing was saved by the call
+    pv = client.post("/api/telephony/template/preview", json={"xml": r.json()["xml"]}, **A).json()
+    assert pv["changed"] == [{"id": "DssKey1Label", "old": "םולש", "new": "שלום"}]
+    assert client.post("/api/telephony/template/unmirror", headers=h["phonero"]).status_code == 403
