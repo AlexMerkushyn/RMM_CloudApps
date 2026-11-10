@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.33.1] - 2026-11-10
+
 ### Changed
 - **Телефония: настоящие ответы helper v2 (2026-11-09).** PBX-агент добавил в helper (`helper_version` 2) операции `ext.rotate_secret`, `admin.password.set`, `admin.password.status`. 13 новых фикстур скопированы в `docs/asterisc/helper-fixtures/` и `backend/tests/fixtures/pbx_helper/` (теперь 42); новый тест `test_real_answers_of_the_password_operations` читает их клиентом, сверяет коды ошибок (`unknown_ext`, `locked`, `gen_failed`, `bad_request`) и ключи `FakeHelper`. Предупреждение при смене пароля номера и справка теперь прямо говорят: M7 не зарегистрируется, пока не заберёт новый файл (до суток) — нужен перезапуск или «Auto Provision Now». Не проверено: лимит 10 смен в час, проверка на телефоне 201.
 
