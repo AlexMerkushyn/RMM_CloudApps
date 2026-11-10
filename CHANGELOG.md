@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.33.1] - 2026-11-10
+
+### Changed
+- **Телефония: настоящие ответы helper v2 (2026-11-09).** PBX-агент добавил в helper (`helper_version` 2) операции `ext.rotate_secret`, `admin.password.set`, `admin.password.status`. 13 новых фикстур скопированы в `docs/asterisc/helper-fixtures/` и `backend/tests/fixtures/pbx_helper/` (теперь 42); новый тест `test_real_answers_of_the_password_operations` читает их клиентом, сверяет коды ошибок (`unknown_ext`, `locked`, `gen_failed`, `bad_request`) и ключи `FakeHelper`. Предупреждение при смене пароля номера и справка теперь прямо говорят: M7 не зарегистрируется, пока не заберёт новый файл (до суток) — нужен перезапуск или «Auto Provision Now». Не проверено: лимит 10 смен в час, проверка на телефоне 201.
+
 ## [2.33.0] - 2026-11-09
 
 Телефония: SSE вместо опроса, кнопки BLF из списка номеров, смена пароля номера и единый пароль админа M7 (сторона портала), месячный отчёт «минуты на клиента». **Две миграции** `x1z3b5d7f9h1`, `y2a4c6e8g0i2`; новых зависимостей нет; `scripts/tls/` не менялся. Смена паролей заработает после того, как агент АТС добавит операции в helper (`docs/asterisc/PROMPT_PBX_AGENT_ROTATE_ADMIN.md`); до этого портал отвечает «версия helper устарела». См. `docs/asterisc/ROLLOUT_2.33.0.md`.
