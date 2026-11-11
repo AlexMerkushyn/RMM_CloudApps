@@ -57,6 +57,10 @@ class SecurityIn(BaseModel):
     channels: bool = True
     new_device: bool = True
     many_devices: bool = True
+    bans: bool = True
+    config_drift: bool = True
+    new_port: bool = True
+    new_admin: bool = True
     new_days: int = Field(30, ge=7, le=365)
     burst_calls: int = Field(8, ge=3, le=100)
     burst_minutes: int = Field(10, ge=1, le=120)

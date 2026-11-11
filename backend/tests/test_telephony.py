@@ -522,7 +522,7 @@ def test_real_answers_are_read_by_the_client():
     async def flow():
         c = PbxClient(FixtureTransport())
         st = await c.status()
-        assert st["helper_version"] == 3 and st["cert"]["cn"] == "pbx.cloudapps.co.il" and len(st["phones"]) == 7 and st["phones"][1]["last_fetch"]
+        assert st["helper_version"] == 4 and st["cert"]["cn"] == "pbx.cloudapps.co.il" and len(st["phones"]) == 7 and st["phones"][1]["last_fetch"]
         c201 = next(r for r in st["registrations"] if r["ext"] == "201")["contacts"][0]
         assert c201["user_agent"].startswith("ALE M7") and c201["expires_in"] > 0                 # v3 reads the full contacts (v1/v2: empty user agent, 0)
         assert [e["ext"] for e in await c.ext_list()] == [str(n) for n in range(200, 209)]
@@ -600,6 +600,30 @@ def test_real_answers_of_the_protected_rotation():
     got = FakeHelper(version=3).handle("ext.rotate_secret", {"ext": "201", "protect": True})["data"]
     assert set(got) == set(_fx("ext.rotate_secret.protect")["data"])
     assert FakeHelper(version=3).handle("ext.rotate_secret", {"ext": "201", "protect": False})["ok"] is False     # as the real helper: protect must be true
+
+
+def test_real_answers_of_security_status():
+    """Helper v4 (PBX report 2026-11-11 security-feed): `security.status` — read by the client from the REAL answers; the fake has the same keys."""
+    from app.services.pbx.demo import FakeHelper
+
+    class One:
+        def __init__(self, name):
+            self.name = name
+
+        async def call(self, op, args, timeout):
+            return _fx(self.name)
+
+    ok = asyncio.run(PbxClient(One("security.status")).security_status())
+    assert set(ok) == {"fail2ban", "ports", "config_hash", "admins", "ssh", "versions", "backup"} and ok["admins"] == ["compu"] and ok["ssh"]["password_auth"] == "restricted"
+    assert len(ok["config_hash"]) == 8 and all(len(v) == 64 for v in ok["config_hash"].values()) and ok["fail2ban"]["bans"] == []
+    banned = asyncio.run(PbxClient(One("security.status.banned")).security_status())
+    assert banned["fail2ban"]["bans"][0]["jail"] == "ale-prov-auth" and banned["fail2ban"]["bans"][0]["ip"] == "192.0.2.77"
+    with pytest.raises(PbxError) as e:
+        asyncio.run(PbxClient(One("err.security.status.rate_limited")).security_status())
+    assert e.value.code == "rate_limited"
+    assert set(FakeHelper(version=4).handle("security.status", {})["data"]) == set(ok)
+    assert FakeHelper(version=3).handle("security.status", {})["ok"] is False                      # an older helper has no such operation
+    assert asyncio.run(PbxClient(One("status")).status())["helper_version"] == 4
 
 
 def test_real_template_is_read_and_a_round_trip_changes_nothing():

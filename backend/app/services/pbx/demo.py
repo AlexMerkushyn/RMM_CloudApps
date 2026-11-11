@@ -40,6 +40,7 @@ class FakeHelper:
         self.admin_set_at: str | None = None
         self.calls: list[tuple[str, dict]] = []
         self.fail: dict[str, str] = {}            # op → error code to answer with (tests)
+        self.security: dict | None = None         # the answer of security.status (tests set it; helper v4+)
 
     def _status(self) -> dict:
         now = datetime.now(timezone.utc)
@@ -64,6 +65,12 @@ class FakeHelper:
     def _run(self, op: str, args: dict):
         if op == "status":
             return self._status()
+        if op == "security.status":
+            if self.version < 4 or args:
+                raise PbxError("bad_request")
+            return self.security if self.security is not None else {"fail2ban": {"running": True, "dbpurgeage_s": 2592000, "jails": [], "bans": [], "ignoreip": ["127.0.0.1"]}, "ports": [],
+                                                                      "config_hash": {}, "admins": ["compu"], "ssh": {"password_auth": "restricted", "permit_root": "prohibit-password", "allow_users": []},
+                                                                      "versions": {"helper": self.version}, "backup": {"last_at": None}}
         if op == "ext.list":
             return [{"ext": e, "name": n} for e, n in self.exts.items()]
         if op == "phones.get":

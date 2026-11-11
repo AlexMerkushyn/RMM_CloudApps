@@ -242,3 +242,51 @@ def test_mail_goes_once_and_only_for_serious_events(clean):
     none, one, two, medium_mailed = clean.portal.call(go)
     assert none["sent"] == 0 and one["sent"] == 1 and two["sent"] == 0 and medium_mailed is None
     assert len(sent) == 1 and sent[0][0] == ["boss@example.com"] and "שיחה" not in sent[0][1] and "מרכזייה" in sent[0][1]
+
+
+def _status_fx(name):
+    import json
+    from pathlib import Path
+    return json.loads((Path(__file__).parent / "fixtures" / "pbx_helper" / f"{name}.json").read_text(encoding="utf-8"))["data"]
+
+
+def test_scan_status_baseline_bans_drift_ports_admins(clean):
+    import copy
+    cfg = sec.normalize({})
+    base = _status_fx("security.status")
+
+    async def go():
+        out = {}
+        async with AsyncSessionLocal() as db:
+            n, st = await sec.scan_status(db, base, cfg, {}, NOW)                                         # the first fill: silent
+            out["first"] = n
+            n, st2 = await sec.scan_status(db, base, cfg, st, NOW)                                        # nothing changed
+            out["same"] = n
+            banned = _status_fx("security.status.banned")
+            out["ban"] = (await sec.scan_status(db, banned, cfg, st, NOW))[0]
+            out["ban_again"] = (await sec.scan_status(db, banned, cfg, st, NOW))[0]                       # once per ban
+            moved = copy.deepcopy(base)
+            moved["ports"].append({"proto": "tcp", "bind": "0.0.0.0", "port": 4444, "process": "nc"})
+            moved["ports"].append({"proto": "tcp", "bind": "127.0.0.1", "port": 5555, "process": "x"})    # a local port is not a signal
+            moved["config_hash"]["outbound_routes"] = "f" * 64
+            moved["config_hash"]["ampusers"] = "e" * 64
+            moved["admins"] = ["compu", "mallory"]
+            moved["ssh"]["password_auth"] = "yes"
+            out["moved"] = (await sec.scan_status(db, moved, cfg, st, NOW))[0]
+            down = copy.deepcopy(base)
+            down["fail2ban"]["running"] = False
+            out["down_first"] = (await sec.scan_status(db, down, cfg, {}, NOW))[0]                         # a stopped fail2ban is shown even on the first fill
+            out["off"] = (await sec.scan_status(db, moved, {**cfg, "enabled": False}, st, NOW))[0]
+            await db.commit()
+            ev = (await db.execute(select(PbxSecurityEvent).where(PbxSecurityEvent.created_at >= datetime(2031, 1, 1, tzinfo=timezone.utc)))).scalars().all()
+            out["events"] = sorted((e.kind, e.severity) for e in ev)
+            out["summary"] = sec.summarize_status(base)
+        return out
+    out = clean.portal.call(go)
+    assert (out["first"], out["same"], out["ban"], out["ban_again"], out["off"], out["down_first"]) == (0, 0, 1, 0, 0, 1)
+    assert out["moved"] == 5                                                                               # a port, two hashes, an admin, SSH passwords (a local port is no signal)
+    kinds = out["events"]
+    assert ("ban", "medium") in kinds and ("new_port", "high") in kinds and ("new_admin", "critical") in kinds and ("new_admin", "high") in kinds
+    assert ("config_drift", "critical") in kinds and ("config_drift", "high") in kinds and ("protection", "critical") in kinds
+    assert out["summary"]["admins"] == ["compu"] and "tcp/22" in out["summary"]["ports"] and out["summary"]["password_auth"] == "restricted"
+    assert not any(p.startswith("tcp/5555") for p in out["summary"]["ports"])

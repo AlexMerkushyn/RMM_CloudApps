@@ -13,6 +13,12 @@ Rules (every one can be switched off, thresholds are settings):
   channels        ≥ `channels` outgoing calls open at once                  medium (the trunks are limited to 8 each)
   new_device      a desk-phone number registered from a new IP / a number registered with a new device family   high / medium
   many_devices    more devices on a number than `max_devices`               medium
+From `security.status` of the helper (v4, read-only, every 5 minutes; the first fill is silent):
+  bans            fail2ban banned an address                                medium (SIP / M7 files) / high (SSH, admin web)
+  config_drift    a hash of the configuration changed (extensions, trunks, routes, PIN sets, SIP settings, admins, sshd, fail2ban)   critical (admins) / high / medium
+  new_port        a new non-local listening port                            high
+  new_admin       a new FreePBX admin, or SSH passwords turned on          critical / high
+  (fail2ban not running                                                     critical, always)
 A scan looks only at what happened in the last `WINDOW_MIN` minutes, so switching it on never floods the bell with history. Numbers are stored as a
 prefix and a length only (the journal has the rest for who may open it)."""
 import hashlib
@@ -38,13 +44,13 @@ DEFAULT = {
     "enabled": True, "emails": [],
     "start": "07:00", "end": "20:00", "days": [6, 0, 1, 2, 3, 4],                 # Sun–Fri (python weekday: Mon 0 … Sun 6)
     "international": True, "premium": True, "new_caller": True, "off_hours": True, "burst": True, "long_call": True, "channels": True,
-    "new_device": True, "many_devices": True,
+    "new_device": True, "many_devices": True, "bans": True, "config_drift": True, "new_port": True, "new_admin": True,
     "new_days": 30, "burst_calls": 8, "burst_minutes": 10, "long_minutes": 60, "channels_open": 6, "max_devices": 2,
 }
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _MAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$")
 _INTS = {"new_days": (7, 365), "burst_calls": (3, 100), "burst_minutes": (1, 120), "long_minutes": (5, 600), "channels_open": (2, 30), "max_devices": (1, 10)}
-_FLAGS = ("international", "premium", "new_caller", "off_hours", "burst", "long_call", "channels", "new_device", "many_devices")
+_FLAGS = ("international", "premium", "new_caller", "off_hours", "burst", "long_call", "channels", "new_device", "many_devices", "bans", "config_drift", "new_port", "new_admin")
 ISRAEL_SERVICE = ("1800", "1801", "1700", "1599", "1222")                         # the free / service numbers of Israeli companies (owner 2026-11-11)
 
 
@@ -247,3 +253,59 @@ async def purge(db: AsyncSession) -> int:
     from sqlalchemy import delete
     cutoff = datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)
     return (await db.execute(delete(PbxSecurityEvent).where(PbxSecurityEvent.created_at < cutoff))).rowcount or 0
+
+
+BAN_MEDIUM = ("asterisk-iptables", "ale-prov-auth")
+DRIFT = {"ampusers": ("critical", "רשימת מנהלי FreePBX או ההרשאות שלהם"), "outbound_routes": ("high", "ניתובי השיחות היוצאות"), "trunks": ("high", "הקווים (טראנקים)"),
+         "pinsets": ("high", "קודי ה-PIN (מספרם או הגדרתם)"), "sshd": ("high", "הגדרות SSH"), "fail2ban": ("high", "הגדרות fail2ban"),
+         "pjsip_settings": ("medium", "הגדרות SIP כלליות"), "extensions": ("medium", "המספרים הפנימיים והגדרותיהם")}
+
+
+def _local(bind: str) -> bool:
+    return bind.startswith("127.") or bind in ("::1", "[::1]")
+
+
+def summarize_status(data: dict) -> dict:
+    """What is kept as the baseline of a `security.status` answer: listening ports, hashes, admins, the SSH posture."""
+    ports = sorted({f"{p.get('proto')}/{p.get('port')}" for p in (data.get("ports") or []) if isinstance(p, dict) and not _local(str(p.get("bind") or ""))})
+    ssh = data.get("ssh") if isinstance(data.get("ssh"), dict) else {}
+    return {"ports": ports, "hash": {str(k): str(v) for k, v in (data.get("config_hash") or {}).items()}, "admins": sorted(str(a) for a in (data.get("admins") or [])),
+            "password_auth": str(ssh.get("password_auth") or "")}
+
+
+async def scan_status(db: AsyncSession, data: dict, cfg: dict, state: dict, now: Optional[datetime] = None) -> tuple[int, dict]:
+    """Compares one `security.status` answer with the last baseline. Returns (new events, the new baseline). The first fill (empty `state`) is silent
+    except for bans and a stopped fail2ban, which are facts of now. The caller commits and stores the baseline."""
+    now = now or datetime.now(timezone.utc)
+    if not cfg["enabled"]:
+        return 0, state
+    cur, new = summarize_status(data), 0
+    first = not state
+    day = f"{now.astimezone(TZ):%Y%m%d}"
+    f2b = data.get("fail2ban") if isinstance(data.get("fail2ban"), dict) else {}
+    if f2b.get("running") is False:
+        new += await _emit(db, f"f2b-down:{day}", "protection", "critical", None, "fail2ban לא פועל במרכזייה", {}, now)
+    if cfg["bans"]:
+        for b in (f2b.get("bans") or [])[:200]:
+            jail, ip = str(b.get("jail") or ""), str(b.get("ip") or "")
+            if not ip:
+                continue
+            sev = "medium" if jail in BAN_MEDIUM else "high"
+            new += await _emit(db, f"ban:{jail}:{ip}:{b.get('since') or day}", "ban", sev, None, f"fail2ban חסם את הכתובת {ip} ({jail})", {"ip": ip, "jail": jail, "since": b.get("since")}, now)
+    if not first:
+        if cfg["new_port"]:
+            for p in sorted(set(cur["ports"]) - set(state.get("ports") or [])):
+                proc = next((str(x.get("process") or "") for x in (data.get("ports") or []) if f"{x.get('proto')}/{x.get('port')}" == p), "")
+                new += await _emit(db, f"port:{p}", "new_port", "high", None, f"פורט חדש פתוח במרכזייה: {p}" + (f" ({proc})" if proc else ""), {"port": p, "process": proc}, now)
+        if cfg["config_drift"]:
+            old = state.get("hash") or {}
+            for name, h in sorted(cur["hash"].items()):
+                if name in old and old[name] != h:
+                    sev, label = DRIFT.get(name, ("medium", name))
+                    new += await _emit(db, f"drift:{name}:{h[:10]}", "config_drift", sev, None, f"השתנו {label} במרכזייה", {"part": name}, now)
+        if cfg["new_admin"]:
+            for a in sorted(set(cur["admins"]) - set(state.get("admins") or [])):
+                new += await _emit(db, f"admin:{a}", "new_admin", "critical", None, f"נוסף מנהל חדש ב-FreePBX: {a}", {"admin": a}, now)
+            if cur["password_auth"] == "yes" and state.get("password_auth") != "yes":
+                new += await _emit(db, f"ssh:pw:{day}", "new_admin", "high", None, "כניסת SSH בסיסמה נפתחה לכל הכתובות", {"password_auth": "yes"}, now)
+    return new, cur

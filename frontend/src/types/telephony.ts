@@ -192,7 +192,7 @@ export interface TpBlf { rows: TpBlfRow[]; source: 'saved' | 'template' | 'none'
 // stage B: security monitoring of the PBX (services/pbx/security.py)
 export interface TpSecuritySettings {
     enabled: boolean; emails: string[]; start: string; end: string; days: number[];
-    international: boolean; premium: boolean; new_caller: boolean; off_hours: boolean; burst: boolean; long_call: boolean; channels: boolean; new_device: boolean; many_devices: boolean;
+    international: boolean; premium: boolean; new_caller: boolean; off_hours: boolean; burst: boolean; long_call: boolean; channels: boolean; new_device: boolean; many_devices: boolean; bans: boolean; config_drift: boolean; new_port: boolean; new_admin: boolean;
     new_days: number; burst_calls: number; burst_minutes: number; long_minutes: number; channels_open: number; max_devices: number;
 }
 export interface TpSecurityEvent { id: string; kind: string; severity: 'critical' | 'high' | 'medium'; ext: string | null; title: string; detail: Record<string, unknown>; at: string | null; mailed: boolean; ack_at: string | null; ack_by: string | null }

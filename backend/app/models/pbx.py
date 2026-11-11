@@ -48,6 +48,7 @@ class PbxSettings(Base):
     ami_public_key = Column(Text, nullable=True)
     ami_key_created_at = Column(DateTime(timezone=True), nullable=True)
     security = Column(JSONB, nullable=False, default=dict, server_default="{}")            # stage B: thresholds and recipients (services/pbx/security.normalize)
+    security_state = Column(JSONB, nullable=False, default=dict, server_default="{}")      # the last security.status baseline: ports, config hashes, admins, ssh (security.scan_status)
     blf_rows = Column(JSONB, nullable=False, default=list, server_default="[]")           # the BLF buttons the page lays over the template: [{ext, label}]
     admin_pwd_enc = Column(LargeBinary, nullable=True)          # the one admin password of the M7 phones (Fernet), sent to the PBX by admin.password.set
     admin_pwd_set_at = Column(DateTime(timezone=True), nullable=True)

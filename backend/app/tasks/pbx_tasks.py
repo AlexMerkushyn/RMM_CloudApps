@@ -131,6 +131,13 @@ async def _monitor() -> dict:
         from app.services.pbx import security
         cfg = security.normalize(row.security)
         n = await security.scan_registrations(db, status, cfg, now)
+        if cfg["enabled"] and int(status.get("helper_version") or 0) >= 4:
+            try:                                                                  # the protection state of the PBX (helper v4); a refusal is not a failure of the monitor
+                data = await store.build_client(row).security_status()
+                added, row.security_state = await security.scan_status(db, data, cfg, row.security_state or {}, now)
+                n += added
+            except PbxError as e:
+                log.info("security.status skipped: %s", e.code)
         await db.commit()
         if n:
             await _security_mail(db, cfg)

@@ -63,3 +63,11 @@ class PbxClient:
         if any(e["ext"] == ext for e in await self.ext_list()):
             return True
         return any(e["ext"] == ext for e in await self.ext_list(fresh=True))
+
+    async def security_status(self) -> dict:
+        """The read-only state of the PBX's protection (helper v4+): fail2ban, listening ports, hashes of the configuration, admins, ssh. The helper
+        answers at most once per 20 s (`rate_limited`)."""
+        data = await self.call("security.status")
+        if not isinstance(data, dict) or not isinstance(data.get("fail2ban"), dict):
+            raise PbxError("bad_reply")
+        return data

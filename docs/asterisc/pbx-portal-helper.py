@@ -5,11 +5,13 @@
 # Linphone one-time links (via linphone-link). No routes, trunks, dialplan, SQL from input, or shell.
 # The only FreePBX write (v2, 09.11.2026, owner decision): ext.rotate_secret changes the SIP secret of one extension through the
 # BMO API (pbx-portal-setsecret: getDevice -> delDevice(edit) -> addDevice(edit)) + `fwconsole reload`.
+# v4 (11.11.2026): security.status — read-only security snapshot (fail2ban, listening ports, config hashes without secret fields,
+# admins, sshd policy, versions, last backup). Changes nothing.
 # Never prints or logs secrets: SIP passwords, the M7 admin password, Linphone links/tokens, private keys, XML/PEM bodies.
-import datetime, fcntl, glob, gzip, ipaddress, json, os, re, secrets, shutil, signal, string, subprocess, sys, tempfile, time
+import datetime, fcntl, hashlib, sqlite3, glob, gzip, ipaddress, json, os, re, secrets, shutil, signal, string, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
 
-VERSION = 3
+VERSION = 4
 CONTRACT = "pbx-portal/1"
 MAX_IN = 300 * 1024
 MAX_XML = 256 * 1024
@@ -43,6 +45,10 @@ PROTECT_DIR = STATE + "/protect"
 NOTIFY_TYPE = "ale-check-sync"                         # [ale-check-sync] in /etc/asterisk/sip_notify_custom.conf (Event: check-sync;reboot=false)
 NOTIFY_CONF = "/etc/asterisk/sip_notify_custom.conf"
 CA = "/etc/ssl/certs/ca-certificates.crt"
+SEC_RATE = STATE + "/security-rate"            # v4: security.status at most once per SEC_RATE_S
+SEC_RATE_S = 20
+SEC_MAX = 200                                  # every list in security.status is capped
+F2B_DB = "/var/lib/fail2ban/fail2ban.sqlite3"
 BACKUP_GLOB = "/var/spool/asterisk/backup/**/*.tar.gz"
 ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root"}
 # keys that are personal/secret or written by ale-prov-gen itself: never part of the common template
@@ -741,6 +747,237 @@ def op_cert_install(a):
     return {"not_after": new_after}
 
 
+# ---------- v4: security.status (read only) ----------
+SECRET_RE = re.compile(r"(?i)secret|pass|md5")
+TRUNK_DROP = {"username", "auth_username", "contact_user", "from_user", "client_uri", "peerdetails", "userconfig", "register"}
+
+
+def sql_rows(query, ncols):
+    r = run(["mysql", "asterisk", "-N", "-B", "-e", query], timeout=15)
+    if r.returncode != 0:
+        raise Err("internal", "database read failed")
+    rows = []
+    for line in r.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) == ncols:
+            rows.append([None if v == "NULL" else v for v in parts])
+    return rows
+
+
+def chash(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def cfg_extensions():
+    out = {}
+    for ext, name, ocid, vm in sql_rows("SELECT extension, name, outboundcid, voicemail FROM users", 4):
+        out.setdefault(ext, {})["user"] = {"name": name, "outboundcid": ocid, "voicemail": vm}
+    for did, tech, dial, dtype, user, desc in sql_rows("SELECT id, tech, dial, devicetype, user, description FROM devices", 6):
+        out.setdefault(did, {})["device"] = {"tech": tech, "dial": dial, "devicetype": dtype, "user": user, "description": desc}
+    for did, kw, data in sql_rows("SELECT id, keyword, data FROM sip", 3):
+        if not SECRET_RE.search(kw):
+            out.setdefault(did, {}).setdefault("sip", {})[kw] = data
+    return out
+
+
+def cfg_trunks():
+    cols = ["trunkid", "tech", "channelid", "name", "outcid", "keepcid", "maxchans", "failscript", "dialoutprefix",
+            "usercontext", "provider", "disabled", "`continue`", "routedisplay"]
+    out = {}
+    for row in sql_rows("SELECT " + ",".join(cols) + " FROM trunks", len(cols)):
+        out[row[0]] = {"trunk": dict(zip([c.strip("`") for c in cols], row)), "patterns": [], "pjsip": {}}
+    for tid, pre, pas, prep, seq in sql_rows("SELECT trunkid, match_pattern_prefix, match_pattern_pass, prepend_digits, seq FROM trunk_dialpatterns", 5):
+        out.setdefault(tid, {"patterns": [], "pjsip": {}})["patterns"].append([seq, pre, pas, prep])
+    for tid, kw, data in sql_rows("SELECT id, keyword, data FROM pjsip", 3):
+        if kw not in TRUNK_DROP and not SECRET_RE.search(kw):
+            out.setdefault(tid, {"patterns": [], "pjsip": {}})["pjsip"][kw] = data
+    for t in out.values():
+        t["patterns"].sort()
+    return out
+
+
+def cfg_routes():
+    cols = ["route_id", "name", "outcid", "outcid_mode", "emergency_route", "intracompany_route", "mohclass", "time_group_id",
+            "dest", "time_mode", "timezone", "calendar_id", "calendar_group_id", "notification_on"]
+    out = {r[0]: {"route": dict(zip(cols, r)), "patterns": [], "trunks": [], "seq": None, "pinset": None}
+           for r in sql_rows("SELECT " + ",".join(cols) + " FROM outbound_routes", len(cols))}
+    for rid, pre, pas, cid, prep in sql_rows("SELECT route_id, match_pattern_prefix, match_pattern_pass, match_cid, prepend_digits FROM outbound_route_patterns", 5):
+        if rid in out:
+            out[rid]["patterns"].append([pre, pas, cid, prep])
+    for rid, tid, seq in sql_rows("SELECT route_id, trunk_id, seq FROM outbound_route_trunks", 3):
+        if rid in out:
+            out[rid]["trunks"].append([seq, tid])
+    for rid, seq in sql_rows("SELECT route_id, seq FROM outbound_route_sequence", 2):
+        if rid in out:
+            out[rid]["seq"] = seq
+    for pid, fid in sql_rows("SELECT pinsets_id, foreign_id FROM pinset_usage WHERE dispname = 'routing'", 2):
+        if fid in out:
+            out[fid]["pinset"] = pid
+    for r in out.values():
+        r["patterns"].sort()
+        r["trunks"].sort()
+    return out
+
+
+def cfg_pinsets():
+    return [{"id": i, "description": d, "pins": int(n or 0), "addtocdr": a, "deptname": dep} for i, d, n, a, dep in sql_rows(
+        "SELECT pinsets_id, description, IF(passwords = '', 0, LENGTH(passwords) - LENGTH(REPLACE(passwords, '\\n', '')) + 1), addtocdr, deptname FROM pinsets", 5)]
+
+
+def cfg_pjsip_settings():
+    a = [[k, s, t, d] for k, s, t, d in sql_rows("SELECT keyword, seq, type, data FROM sipsettings", 4) if not SECRET_RE.search(k)]
+    b = {k: v for k, v in sql_rows("SELECT `key`, val FROM kvstore_Sipsettings", 2) if not SECRET_RE.search(k)}
+    return {"sipsettings": sorted(a), "kvstore": b}
+
+
+def cfg_ampusers():
+    return {u: {"sections": s, "extension_low": lo, "extension_high": hi, "deptname": d}
+            for u, s, lo, hi, d in sql_rows("SELECT username, sections, extension_low, extension_high, deptname FROM ampusers", 5)}
+
+
+def sshd_t(spec=None):
+    r = run(["sshd", "-T"] + (["-C", spec] if spec else []), timeout=10)
+    if r.returncode != 0:
+        raise Err("internal", "sshd -T failed")
+    return [l for l in r.stdout.splitlines() if l.strip()]
+
+
+def f2b(*args, timeout=10):
+    r = run(["fail2ban-client"] + list(args), timeout=timeout)
+    return r.stdout if r.returncode == 0 else None
+
+
+def sec_fail2ban():
+    res = {"running": False, "dbpurgeage_s": None, "jails": [], "bans": [], "ignoreip": []}
+    if f2b("ping") is None:
+        return res
+    res["running"] = True
+    m = re.search(r"(\d+)", f2b("get", "dbpurgeage") or "")
+    res["dbpurgeage_s"] = int(m.group(1)) if m else None
+    cfg = {}
+    for line in (f2b("-d", timeout=15) or "").splitlines():
+        m = re.match(r"\['set', '([^']+)', '(bantime|findtime|maxretry)', '?(-?\d+)'?\]", line)
+        if m:
+            cfg.setdefault(m.group(1), {})[m.group(2)] = int(m.group(3))
+    m = re.search(r"Jail list:\s*(.*)", f2b("status") or "")
+    jails = [j.strip() for j in m.group(1).split(",") if j.strip()] if m else []
+    since = {}
+    try:
+        con = sqlite3.connect(f"file:{F2B_DB}?mode=ro", uri=True, timeout=3)
+        for jail, ip, tob in con.execute("SELECT jail, ip, timeofban FROM bips"):
+            since[(jail, ip)] = tob
+        con.close()
+    except sqlite3.Error:
+        pass
+    for j in jails[:SEC_MAX]:
+        st = f2b("status", j) or ""
+        g = lambda k: int(re.search(k + r":\s*(\d+)", st).group(1)) if re.search(k + r":\s*(\d+)", st) else None
+        c = cfg.get(j, {})
+        res["jails"].append({"name": j, "enabled": True, "currently_banned": g("Currently banned"), "total_banned": g("Total banned"),
+                             "bantime_s": c.get("bantime"), "findtime_s": c.get("findtime"), "maxretry": c.get("maxretry")})
+        m = re.search(r"Banned IP list:\s*(.*)", st)
+        for ip in (m.group(1).split() if m else []):
+            if len(res["bans"]) < SEC_MAX:
+                t = since.get((j, ip))
+                res["bans"].append({"jail": j, "ip": ip, "since": now_iso(t) if t else None})
+    ig = f2b("get", "asterisk-iptables", "ignoreip") or ""
+    res["ignoreip"] = [m.group(1) for m in (re.search(r"[|`]-\s*(\S+)", l) for l in ig.splitlines()) if m][:SEC_MAX]
+    return res
+
+
+def sec_ports():
+    r = run(["ss", "-ltnupH"], timeout=10)
+    seen, out = set(), []
+    for line in r.stdout.splitlines():
+        f = line.split()
+        if len(f) < 5:
+            continue
+        bind, _, port = f[4].rpartition(":")
+        bind = bind.strip("[]") or "*"
+        m = re.search(r'users:\(\("([^"]+)"', line)
+        key = (f[0], bind, port)
+        if key in seen or not port.isdigit():
+            continue
+        seen.add(key)
+        out.append({"proto": f[0], "bind": bind, "port": int(port), "process": m.group(1) if m else None})
+    out.sort(key=lambda x: (x["proto"], x["port"], x["bind"]))
+    return out[:SEC_MAX]
+
+
+def sec_ssh(lines):
+    kv = {}
+    for l in lines:
+        k, _, v = l.partition(" ")
+        kv.setdefault(k, []).append(v)
+    pa = (kv.get("passwordauthentication") or ["yes"])[0]
+    if pa == "no":
+        files = ["/etc/ssh/sshd_config"] + sorted(glob.glob("/etc/ssh/sshd_config.d/*.conf"))
+        in_match = False
+        for p in files:
+            try:
+                for raw in open(p, encoding="utf-8", errors="replace"):
+                    t = raw.split("#", 1)[0].strip().lower()
+                    if t.startswith("match "):
+                        in_match = t != "match all"
+                    elif in_match and re.fullmatch(r"passwordauthentication\s+yes", t):
+                        pa = "restricted"
+            except OSError:
+                pass
+            in_match = False
+    root = (kv.get("permitrootlogin") or [None])[0]
+    return {"password_auth": pa, "permit_root": "prohibit-password" if root == "without-password" else root,
+            "allow_users": [u for v in kv.get("allowusers", []) for u in v.split()][:SEC_MAX]}
+
+
+def sec_versions():
+    fw = sql_rows("SELECT version FROM modules WHERE modulename = 'framework'", 1)
+    r = run(["asterisk", "-rx", "core show version"], timeout=10)
+    m = re.search(r"Asterisk (\S+)", r.stdout or "")
+    pend = None
+    n = sql_rows("SELECT display_text FROM notifications WHERE module = 'freepbx' AND id = 'NEWUPDATES'", 1)
+    if n:
+        m2 = re.search(r"(\d+)", n[0][0] or "")
+        pend = int(m2.group(1)) if m2 else None
+    elif sql_rows("SELECT id FROM module_xml WHERE id = 'modules'", 1):
+        pend = 0
+    return {"freepbx": fw[0][0] if fw else None, "asterisk": m.group(1) if m else None, "helper": VERSION, "pending_module_updates": pend}
+
+
+def sec_rate():
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    fd = os.open(SEC_RATE, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        last = os.read(fd, 64).decode("ascii", "replace").strip()
+        now = time.time()
+        if re.fullmatch(r"\d+(\.\d+)?", last) and 0 <= now - float(last) < SEC_RATE_S:
+            raise Err("rate_limited", f"at most once per {SEC_RATE_S} s")
+        os.lseek(fd, 0, 0)
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{now:.0f}".encode())
+    finally:
+        os.close(fd)
+
+
+def op_security_status(a):
+    sec_rate()
+    sshd = sshd_t()
+    f2b_cfg = sorted(l for l in (f2b("-d", timeout=15) or "").splitlines() if l.strip())
+    backups = sorted(glob.glob(BACKUP_GLOB, recursive=True), key=os.path.getmtime)
+    return {
+        "fail2ban": sec_fail2ban(),
+        "ports": sec_ports(),
+        "config_hash": {
+            "extensions": chash(cfg_extensions()), "trunks": chash(cfg_trunks()), "outbound_routes": chash(cfg_routes()),
+            "pinsets": chash(cfg_pinsets()), "pjsip_settings": chash(cfg_pjsip_settings()), "ampusers": chash(cfg_ampusers()),
+            "sshd": chash(sorted(sshd)), "fail2ban": chash(f2b_cfg)},
+        "admins": sorted(cfg_ampusers())[:SEC_MAX],
+        "ssh": sec_ssh(sshd),
+        "versions": sec_versions(),
+        "backup": {"last_at": now_iso(os.path.getmtime(backups[-1])) if backups else None},
+    }
+
+
 # op -> (handler, required args, optional args, timeout s)
 OPS = {
     "status": (op_status, set(), set(), 20),
@@ -757,6 +994,7 @@ OPS = {
     "ext.rotate_secret": (op_ext_rotate_secret, {"ext"}, {"protect"}, 85),      # portal waits 90 s
     "admin.password.set": (op_admin_password_set, {"password"}, set(), 60),
     "admin.password.status": (op_admin_password_status, set(), set(), 20),
+    "security.status": (op_security_status, set(), set(), 40),                  # v4, read only, once per 20 s
 }
 
 
@@ -805,7 +1043,7 @@ def main():
         signal.alarm(limit)
         data = handler(args)
         signal.alarm(0)
-        if op in ("status", "ext.list", "phones.get", "template.get", "cert.status", "admin.password.status"):
+        if op in ("status", "ext.list", "phones.get", "template.get", "cert.status", "admin.password.status", "security.status"):
             log(op, "ok")
         answer({"ok": True, "data": data}, 0)
     except Err as e:

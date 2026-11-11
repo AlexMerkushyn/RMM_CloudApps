@@ -22,6 +22,10 @@ const RULES: { key: keyof TpSecuritySettings; label: string; hint: string }[] = 
     { key: 'channels', label: 'הרבה קווים יוצאים פתוחים יחד', hint: 'בינוני — המגבלה בקו היא 8' },
     { key: 'new_device', label: 'רישום מכתובת / מסוג מכשיר חדש', hint: 'גבוה לטלפון שולחני מכתובת חדשה, בינוני לסוג מכשיר חדש' },
     { key: 'many_devices', label: 'יותר מדי מכשירים על מספר אחד', hint: 'בינוני' },
+    { key: 'bans', label: 'fail2ban חסם כתובת', hint: 'בינוני לחסימת SIP וקבצי הטלפונים, גבוה ל-SSH ולממשק הניהול; fail2ban שנעצר — קריטי תמיד' },
+    { key: 'config_drift', label: 'הגדרות המרכזייה השתנו', hint: 'קריטי למנהלים, גבוה לניתובים / קווים / PIN / SSH / fail2ban, בינוני למספרים והגדרות SIP — השוואה לבדיקה הקודמת' },
+    { key: 'new_port', label: 'פורט חדש נפתח במרכזייה', hint: 'גבוה — פורט שאינו מקומי ולא היה פתוח קודם' },
+    { key: 'new_admin', label: 'מנהל FreePBX חדש / כניסת SSH בסיסמה נפתחה', hint: 'קריטי / גבוה' },
 ];
 const when = (v: string | null) => (v ? new Date(v).toLocaleString('he-IL') : '—');
 
