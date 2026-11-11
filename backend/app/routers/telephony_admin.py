@@ -7,11 +7,13 @@ import string
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import decrypt_password, encrypt_password
 from app.db.session import get_db
 from app.dependencies import check_permission, client_ip
+from app.models.pbx import PbxPhone
 from app.models.user import User
 from app.services.pbx import keys, store
 from app.services.pbx.contract import EXT_RE, PbxError
@@ -54,6 +56,11 @@ async def rotate_secret(ext: str, body: RotateIn, request: Request, db: AsyncSes
         raise HTTPException(status_code=422, detail="מספר פנימי: 2–6 ספרות")
     if not body.confirm:
         raise HTTPException(status_code=422, detail="נדרש אישור מפורש")
+    # 2026-11-11 (the test on phone 201): a desk phone keeps asking with the OLD password until it fetches the new file; five refusals and fail2ban on the
+    # PBX bans the office address — every phone of the office loses the PBX for ~15 minutes. Until the PBX can make the phone re-read its file at once
+    # (SIP NOTIFY check-sync) or the office address is exempt during the change, a number WITH a desk phone is not rotated from the portal.
+    if (await db.execute(select(PbxPhone.mac).where(PbxPhone.ext == ext).limit(1))).first():
+        raise HTTPException(status_code=409, detail="למספר הזה מוגדר טלפון שולחני: החלפת סיסמה תנתק אותו, ואחרי 5 ניסיונות כושלים המרכזייה תחסום את כתובת המשרד ותנתק את כל הטלפונים. ההחלפה למספרים עם טלפון שולחני מושבתת עד לפתרון.")
     _row, client = await _client(db)
     ip = client_ip(request)
     try:

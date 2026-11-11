@@ -17,7 +17,7 @@ from app.core.permissions import normalize_permissions
 from app.db.session import AsyncSessionLocal
 from app.models.company import Company
 from app.models.employee import Employee
-from app.models.pbx import PbxCall, PbxNumber, PbxSettings
+from app.models.pbx import PbxCall, PbxNumber, PbxPhone, PbxSettings
 from app.models.user import User
 from app.models.user_group import UserGroup
 from app.services.pbx import calls
@@ -459,6 +459,16 @@ def test_rotate_secret_and_admin_password(ctx, monkeypatch):
     assert client.post("/api/telephony/ext/203/rotate", json={}, **A).status_code == 422
     assert client.post("/api/telephony/ext/2 3/rotate", json={"confirm": True}, **A).status_code == 422
     assert client.post("/api/telephony/ext/999/rotate", json={"confirm": True}, **A).status_code == 422
+    async def phones(mac=None, ext=None):
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(PbxPhone))
+            if mac:
+                db.add(PbxPhone(mac=mac, ext=ext))
+            await db.commit()
+    client.portal.call(phones, "3c28a620dc41", "202")
+    r = client.post("/api/telephony/ext/202/rotate", json={"confirm": True}, **A)                  # a desk phone is bound: the office would be banned (fail2ban)
+    assert r.status_code == 409 and "טלפון שולחני" in r.json()["detail"] and helper.rotated == []
+    client.portal.call(phones)
     r = client.post("/api/telephony/ext/203/rotate", json={"confirm": True}, **A)
     assert r.status_code == 200 and r.json()["rotated"] is True and helper.rotated == ["203"] and "secret" not in r.text.lower()
     helper.fail["ext.rotate_secret"] = "locked"
