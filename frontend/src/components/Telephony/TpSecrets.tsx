@@ -27,9 +27,14 @@ export const TpSecretsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =>
     useEffect(() => { load(); }, [load]);
     useEffect(() => { if (!shown) return; const t = setTimeout(() => setShown(''), 30000); return () => clearTimeout(t); }, [shown]);
     const rotate = async () => {
-        if (!ext || !window.confirm(`להחליף את סיסמת SIP של מספר ${ext}? הסיסמה הישנה מפסיקה לעבוד מיד. טלפון שולחני לא יירשם עד שיקבל את הקובץ החדש (עד יממה) — יש לאתחל אותו או ללחוץ «Auto Provision Now» בטלפון; נייד (Linphone) צריך QR חדש.`)) return;
+        if (!ext || !window.confirm(`להחליף את סיסמת SIP של מספר ${ext}? הסיסמה הישנה מפסיקה לעבוד מיד. במספר עם טלפון שולחני המרכזייה מגינה על כתובת המשרד מחסימה (עד 30 דקות) ושולחת לטלפון פקודת עדכון (דורש helper גרסה 3; אחרת ההחלפה תידחה); נייד (Linphone) צריך QR חדש.`)) return;
         setBusy(true);
-        try { await api.tpRotateSecret(ext); enqueueSnackbar(`הסיסמה של ${ext} הוחלפה`, { variant: 'success' }); setExt(''); }
+        try {
+            const r = await api.tpRotateSecret(ext);
+            enqueueSnackbar(r.protected_s
+                ? `הסיסמה של ${ext} הוחלפה. כתובת המשרד מוגנת מחסימה עד ${Math.round(r.protected_s / 60)} דקות. ` + (r.resync_sent ? 'הטלפון קיבל פקודת עדכון.' : 'הטלפון לא קיבל פקודת עדכון — יש ללחוץ בו «Auto Provision Now».')
+                : `הסיסמה של ${ext} הוחלפה`, { variant: r.protected_s && !r.resync_sent ? 'warning' : 'success' }); setExt('');
+        }
         catch (e) { enqueueSnackbar(apiErrorText(e, 'ההחלפה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
     };
     const setAdmin = async () => {

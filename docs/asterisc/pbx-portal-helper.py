@@ -2,12 +2,14 @@
 # pbx-portal-helper — narrow provisioning API of the serviceSupport portal on the PBX (contract pbx-portal/1, 08.11.2026).
 # Runs as root via sudo for user portalprov (ssh forced command). One JSON request on stdin -> one JSON answer on stdout.
 # Touches only provisioning: /etc/ale-prov (phones.csv, common.xml, tls/), /var/www/ale-prov (via ale-prov-gen),
-# Linphone one-time links (via linphone-link). No routes, trunks, dialplan, FreePBX writes, SQL from input, or shell.
-# Never prints or logs secrets: SIP passwords, Linphone links/tokens, private keys, XML/PEM bodies.
-import datetime, fcntl, glob, gzip, json, os, re, shutil, signal, subprocess, sys, tempfile, time
+# Linphone one-time links (via linphone-link). No routes, trunks, dialplan, SQL from input, or shell.
+# The only FreePBX write (v2, 09.11.2026, owner decision): ext.rotate_secret changes the SIP secret of one extension through the
+# BMO API (pbx-portal-setsecret: getDevice -> delDevice(edit) -> addDevice(edit)) + `fwconsole reload`.
+# Never prints or logs secrets: SIP passwords, the M7 admin password, Linphone links/tokens, private keys, XML/PEM bodies.
+import datetime, fcntl, glob, gzip, json, os, re, secrets, shutil, signal, string, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
 
-VERSION = 1
+VERSION = 2
 CONTRACT = "pbx-portal/1"
 MAX_IN = 300 * 1024
 MAX_XML = 256 * 1024
@@ -31,6 +33,11 @@ LOG = "/var/log/pbx-portal-helper.log"
 LOCK = "/run/lock/pbx-portal-helper.lock"
 STATE = "/var/lib/pbx-portal-helper"
 RATE = STATE + "/linphone-rate.json"
+ROTATE_RATE = STATE + "/rotate-rate.json"
+ROTATE_LIMIT = 10                    # ext.rotate_secret per hour, all extensions together
+SETSECRET = "/usr/local/sbin/pbx-portal-setsecret"
+ADMIN_PWD = PROV + "/admin.pwd"      # the one M7 admin password (root 600); ale-prov-gen puts it into every phone file
+SECRET_LEN = 32                      # = FreePBX SIPSECRETSIZE
 CA = "/etc/ssl/certs/ca-certificates.crt"
 BACKUP_GLOB = "/var/spool/asterisk/backup/**/*.tar.gz"
 ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root"}
@@ -446,6 +453,137 @@ def op_linphone_link(a):
     return {"url": url, "expires_unused_s": 86400}
 
 
+def take_rate(path, limit):
+    """Sliding hour limit; returns the stamps to save after success, or raises rate_limited. Call under lock()."""
+    now = time.time()
+    try:
+        with open(path) as f:
+            stamps = [t for t in json.load(f) if isinstance(t, (int, float)) and now - t < 3600]
+    except (OSError, ValueError):
+        stamps = []
+    if len(stamps) >= limit:
+        raise Err("rate_limited", f"at most {limit} per hour")
+    return stamps + [now]
+
+
+def sip_secret(ext):
+    r = run(["mysql", "asterisk", "-N", "-B", "-e", f"SELECT data FROM sip WHERE id='{ext}' AND keyword='secret'"])  # ext: ^[0-9]{2,6}$
+    if r.returncode != 0:
+        raise Err("internal", "cannot read the extension")
+    return r.stdout.rstrip("\n")
+
+
+def set_secret(ext, secret):
+    """FreePBX write through BMO; the secret goes over stdin only. Returns the RESULT code."""
+    r = run([SETSECRET], timeout=40, input=json.dumps({"ext": ext, "secret": secret}))
+    lines = [l for l in (r.stdout or "").splitlines() if l.startswith("RESULT:")]
+    return lines[-1][7:] if lines else "no_result"
+
+
+def fw_reload():
+    return run(["fwconsole", "reload"], timeout=60).returncode == 0
+
+
+def op_ext_rotate_secret(a):
+    ext = a["ext"]
+    if not isinstance(ext, (str, int)) or isinstance(ext, bool):
+        raise Err("bad_request", "ext must be digits")
+    ext = str(ext)
+    if not re.fullmatch(r"[0-9]{2,6}", ext) or ext not in {e for e, _ in extensions()}:
+        raise Err("unknown_ext", "no such extension")
+    fd = lock()
+    # from here on never stop half way: no global alarm (each step has its own subprocess timeout), survive a dropped ssh session
+    signal.alarm(0)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    try:
+        stamps = take_rate(ROTATE_RATE, ROTATE_LIMIT)
+        bdir = backup("ext.rotate_secret", www=True)
+        for table in ("sip", "devices"):              # the old secret stays only here (root 700 / 600), for a manual rollback
+            r = run(["mysqldump", "asterisk", table, f"--where=id='{ext}'"], timeout=20)
+            if r.returncode != 0:
+                raise Err("internal", "backup failed")
+            with open(os.open(f"{bdir}/{table}-{ext}.sql", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+                f.write(r.stdout)
+        old = sip_secret(ext)
+        if not old:
+            raise Err("unknown_ext", "no such extension")
+        new = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(SECRET_LEN))
+        res = set_secret(ext, new)
+        if res != "ok":
+            del new
+            log("ext.rotate_secret", "write_failed", f"ext={ext} result={res} backup={os.path.basename(bdir)}")
+            raise Err("internal", "the PBX did not accept the change; the old secret is kept" if res != "write_failed_NOT_restored"
+                      else "the PBX write failed; restore the extension from the backup")
+        del new
+        atomic_write(ROTATE_RATE, json.dumps(stamps), 0o600)
+
+        def restore(why):
+            back = set_secret(ext, old) if re.fullmatch(r"[A-Za-z0-9]{24,64}", old) else "old_secret_not_alnum"
+            reloaded = fw_reload() if back == "ok" else False
+            try:
+                generate()
+            except Err:
+                pass
+            log("ext.rotate_secret", why, f"ext={ext} rollback={'ok' if back == 'ok' and reloaded else 'FAILED:' + back} backup={os.path.basename(bdir)}")
+            return back == "ok" and reloaded
+
+        if not fw_reload():
+            ok = restore("reload_failed")
+            raise Err("internal", "FreePBX reload failed; the old secret is restored" if ok else
+                      "FreePBX reload failed and the rollback failed: restore from the backup")
+        try:
+            files, _, _ = generate()
+        except Err:
+            ok = restore("gen_failed")
+            raise Err("gen_failed", "the provisioning generator failed; the old secret is restored" if ok else
+                      "the provisioning generator failed and the rollback failed: restore from the backup")
+        del old
+    finally:
+        os.close(fd)
+    devices = sum(1 for p in read_phones()[0] if p["ext"] == ext)
+    log("ext.rotate_secret", "ok", f"ext={ext} devices={devices} files={files} backup={os.path.basename(bdir)}")   # never the secret
+    return {"ext": ext, "rotated": True, "devices": devices}
+
+
+def op_admin_password_set(a):
+    pwd = a["password"]
+    if not isinstance(pwd, str) or not re.fullmatch(r"[A-Za-z0-9]{12,32}", pwd):
+        raise Err("bad_request", "password must be 12-32 letters and digits")
+    fd = lock()
+    try:
+        had = os.path.exists(ADMIN_PWD)
+        bdir = backup("admin.password.set", [ADMIN_PWD], www=True)
+        atomic_write(ADMIN_PWD, pwd + "\n", 0o600)
+        try:
+            files, _, _ = generate()
+        except Err:
+            if had:
+                shutil.copy2(os.path.join(bdir, "admin.pwd"), ADMIN_PWD)
+            else:
+                os.unlink(ADMIN_PWD)
+            try:
+                generate()
+            except Err:
+                pass
+            log("admin.password.set", "gen_failed", f"previous password restored backup={os.path.basename(bdir)}")
+            raise Err("gen_failed", "the provisioning generator failed; the previous admin password is kept")
+    finally:
+        os.close(fd)
+    log("admin.password.set", "ok", f"phones={files} backup={os.path.basename(bdir)}")   # never the password
+    return {"set": True, "phones": files}
+
+
+def op_admin_password_status(a):
+    try:
+        st = os.stat(ADMIN_PWD)
+        with open(ADMIN_PWD) as f:
+            ok = bool(re.fullmatch(r"[A-Za-z0-9]{12,32}", f.read().strip()))
+    except OSError:
+        return {"set": False, "updated_at": None}
+    return {"set": ok, "updated_at": now_iso(st.st_mtime) if ok else None}
+
+
 def op_cert_status(a):
     return cert_info(FULLCHAIN)
 
@@ -555,6 +693,9 @@ OPS = {
     "cert.status": (op_cert_status, set(), set(), 20),
     "cert.csr": (op_cert_csr, set(), set(), 20),
     "cert.install": (op_cert_install, {"fullchain_pem"}, set(), 20),
+    "ext.rotate_secret": (op_ext_rotate_secret, {"ext"}, set(), 85),      # portal waits 90 s
+    "admin.password.set": (op_admin_password_set, {"password"}, set(), 60),
+    "admin.password.status": (op_admin_password_status, set(), set(), 20),
 }
 
 
@@ -593,7 +734,7 @@ def main():
         signal.alarm(limit)
         data = handler(args)
         signal.alarm(0)
-        if op in ("status", "ext.list", "phones.get", "template.get", "cert.status"):
+        if op in ("status", "ext.list", "phones.get", "template.get", "cert.status", "admin.password.status"):
             log(op, "ok")
         answer({"ok": True, "data": data}, 0)
     except Err as e:
