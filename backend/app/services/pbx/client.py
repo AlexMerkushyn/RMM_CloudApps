@@ -7,7 +7,8 @@ from app.services.pbx.contract import CONTRACT, ERRORS, MIN_HELPER_VERSION, OPS,
 from app.services.pbx.transport import Transport
 
 TIMEOUTS = {"phones.put": 60, "template.put": 60, "prov.generate": 60, "ext.rotate_secret": 90, "admin.password.set": 90,
-            "route.patterns.set": 90, "trunk.maxchans.set": 90, "ext.max_contacts.set": 90, "change.rollback": 90}     # the rest: 20 s (the contract)
+            "route.patterns.set": 90, "trunk.maxchans.set": 90, "ext.max_contacts.set": 90, "change.rollback": 90,
+            "pin.add": 90, "pin.clear": 90, "fail2ban.set": 90, "fail2ban.unban": 60, "lockdown": 90}     # the rest: 20 s (the contract)
 SHOW_HELPER_MESSAGE = ("conflict", "unsafe_pattern", "verify_failed")
 _lock = asyncio.Lock()
 # the list of extensions changes rarely, and every page asked for it again (the PBX agent saw 31 calls in half an hour, 4–10 s apart): kept
@@ -34,6 +35,8 @@ class PbxClient:
             data = out.get("data")
             return data if isinstance(data, (dict, list)) else {}
         code = str(out.get("error") or "internal")
+        if code == "locked" and "password-rotation" in str(out.get("message") or ""):          # fail2ban cannot be reloaded now (it would drop the temporary protection of a phone's password change)
+            raise PbxError("locked", "יש כרגע הגנה פעילה על החלפת סיסמה למספר — נסו שוב בעוד כמה דקות (עד 30)")
         if code in SHOW_HELPER_MESSAGE and out.get("message"):                    # the helper's own explanation (English, no secrets): which change blocks a rollback, why a pattern is refused
             raise PbxError(code, f"{ERRORS[code]} ({str(out['message'])[:200]})")
         raise PbxError(code if code in ERRORS else "internal")
@@ -102,6 +105,8 @@ class PbxClient:
             if not reason.strip():
                 raise PbxError("bad_request", "חובה לציין סיבה")
             body["reason"] = reason.strip()[:200]
+            if op == "pin.add" and "pin" not in body:
+                raise PbxError("bad_request", "חסר PIN")
         data = await self.call(op, body)
         if not isinstance(data, dict) or not isinstance(data.get("diff"), list):
             raise PbxError("bad_reply")

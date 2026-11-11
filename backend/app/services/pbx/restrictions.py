@@ -3,13 +3,18 @@ applies; the portal checks the same rules first (a clear message before a round 
 (`digest`). Pure functions here: the dialplan pattern matcher, the pattern / argument rules, the digest, the mail."""
 import hashlib
 import html
+import ipaddress
 import json
 import re
+import secrets
 
 from app.services.pbx.contract import EXT_RE, PbxError
 
-WRITE_OPS = ("route.patterns.set", "trunk.maxchans.set", "ext.max_contacts.set", "change.rollback")
+WRITE_OPS = ("route.patterns.set", "trunk.maxchans.set", "ext.max_contacts.set", "change.rollback", "pin.add", "pin.clear", "fail2ban.set", "fail2ban.unban", "lockdown")
 MIN_WRITE_HELPER = 6
+OP_MIN_HELPER = {"pin.add": 7, "pin.clear": 7, "fail2ban.set": 7, "fail2ban.unban": 7, "lockdown": 7}       # the rest: MIN_WRITE_HELPER (v6)
+PIN_RE = re.compile(r"^[0-9]{4,8}$")
+JAIL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,48}$")
 PATTERN_RE = re.compile(r"^[0-9XZN.+*\[\]\-!]{1,32}$")
 MAX_PATTERNS = 40
 CHANGE_ID_RE = re.compile(r"^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$")
@@ -79,6 +84,20 @@ def clean_patterns(patterns, has_pin: bool) -> list[str]:
     return out
 
 
+def pin_too_simple(pin: str) -> bool:
+    """All the same digit, or a straight run up or down («1234», «8765»)."""
+    d = [int(c) for c in pin]
+    return len(set(d)) == 1 or all(b - a == 1 for a, b in zip(d, d[1:])) or all(a - b == 1 for a, b in zip(d, d[1:]))
+
+
+def new_pin() -> str:
+    """A fresh 6-digit PIN for the international route (shown once, never stored by the portal)."""
+    while True:
+        pin = "".join(secrets.choice("0123456789") for _ in range(6))
+        if not pin_too_simple(pin):
+            return pin
+
+
 def clean_args(op: str, args: dict) -> dict:
     """The arguments of one writing operation, checked and reduced to the fields of the contract (nothing else is ever sent to the PBX)."""
     a = args if isinstance(args, dict) else {}
@@ -97,6 +116,38 @@ def clean_args(op: str, args: dict) -> dict:
         if not EXT_RE.match(ext) or isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 5:
             raise PbxError("bad_request", "מכשירים למספר: מספר שלם 1–5")
         return {"ext": ext, "max_contacts": n}
+    if op in ("pin.add", "pin.clear"):
+        ps = a.get("pinset")
+        if isinstance(ps, bool) or not isinstance(ps, int) or not 1 <= ps <= 100000:
+            raise PbxError("bad_request", "מזהה קבוצת PIN לא תקין")
+        out = {"pinset": ps}
+        if op == "pin.add" and a.get("pin") is not None:
+            pin = a["pin"]
+            if not isinstance(pin, str) or not PIN_RE.match(pin) or pin_too_simple(pin):
+                raise PbxError("bad_request", "PIN: 4–8 ספרות, לא פשוט מדי")
+            out["pin"] = pin
+        return out
+    if op == "fail2ban.set":
+        jail = str(a.get("jail") or "")
+        bounds = {"bantime_s": (60, 604800), "findtime_s": (60, 86400), "maxretry": (1, 50)}
+        out = {"jail": jail}
+        for k, (lo, hi) in bounds.items():
+            if k in a and a[k] is not None:
+                if isinstance(a[k], bool) or not isinstance(a[k], int) or not lo <= a[k] <= hi:
+                    raise PbxError("bad_request", f"{k}: מספר שלם {lo}–{hi}")
+                out[k] = a[k]
+        if not JAIL_RE.match(jail) or len(out) < 2:
+            raise PbxError("bad_request", "שם jail או ערך חסר")
+        return out
+    if op == "fail2ban.unban":
+        try:
+            return {"ip": str(ipaddress.ip_address(str(a.get("ip") or "")))}
+        except ValueError:
+            raise PbxError("bad_request", "כתובת IP לא תקינה")
+    if op == "lockdown":
+        if not isinstance(a.get("on"), bool):
+            raise PbxError("bad_request", "יש לציין הפעלה או כיבוי")
+        return {"on": a["on"]}
     if op == "change.rollback":
         cid = str(a.get("change_id") or "")
         if not CHANGE_ID_RE.match(cid):
@@ -111,7 +162,8 @@ def digest(diff) -> str:
 
 
 def render_mail(op: str, by: str, reason: str, diff: list, change_id: str, link: str) -> tuple[str, str]:
-    names = {"route.patterns.set": "תבניות ניתוב", "trunk.maxchans.set": "מגבלת קווים", "ext.max_contacts.set": "מכשירים למספר", "change.rollback": "ביטול שינוי"}
+    names = {"route.patterns.set": "תבניות ניתוב", "trunk.maxchans.set": "מגבלת קווים", "ext.max_contacts.set": "מכשירים למספר", "change.rollback": "ביטול שינוי",
+             "pin.add": "הוספת PIN לחיוג לחו״ל", "pin.clear": "מחיקת כל קודי ה-PIN", "fail2ban.set": "הגדרות fail2ban", "fail2ban.unban": "שחרור כתובת מחסימה", "lockdown": "כפתור אדום — חסימת שיחות יוצאות"}
     rows = "".join(f"<li>{html.escape(str(d.get('object')))} · {html.escape(str(d.get('field')))}: {html.escape(str(d.get('before')))} ← {html.escape(str(d.get('after')))}</li>" for d in diff[:30])
     subject = f"[מרכזייה] שונתה הגבלה: {names.get(op, op)}"
     body = (f"<div dir='rtl' style='font-family:Arial,sans-serif'><p>{html.escape(by)} שינה/תה הגבלה במרכזייה ({html.escape(names.get(op, op))}).</p>"
