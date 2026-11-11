@@ -7,11 +7,13 @@
 # BMO API (pbx-portal-setsecret: getDevice -> delDevice(edit) -> addDevice(edit)) + `fwconsole reload`.
 # v4 (11.11.2026): security.status — read-only security snapshot (fail2ban, listening ports, config hashes without secret fields,
 # admins, sshd policy, versions, last backup). Changes nothing.
+# v5 (11.11.2026, stage C step C1): restrictions.get (routes / trunks / PIN sets / extensions, read only) and change.list
+# (journal of portal changes, empty until C2). Changes nothing.
 # Never prints or logs secrets: SIP passwords, the M7 admin password, Linphone links/tokens, private keys, XML/PEM bodies.
 import datetime, fcntl, hashlib, sqlite3, glob, gzip, ipaddress, json, os, re, secrets, shutil, signal, string, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
 
-VERSION = 4
+VERSION = 5
 CONTRACT = "pbx-portal/1"
 MAX_IN = 300 * 1024
 MAX_XML = 256 * 1024
@@ -49,6 +51,11 @@ SEC_RATE = STATE + "/security-rate"            # v4: security.status at most onc
 SEC_RATE_S = 20
 SEC_MAX = 200                                  # every list in security.status is capped
 F2B_DB = "/var/lib/fail2ban/fail2ban.sqlite3"
+RESTR_RATE = STATE + "/restrictions-rate"      # v5: restrictions.get at most once per RESTR_RATE_S
+RESTR_RATE_S = 5
+RESTR_MAX_BYTES = 64 * 1024
+CHANGES_DIR = STATE + "/changes"              # v5: journal of portal changes (written from step C2)
+CHANGES_INDEX = CHANGES_DIR + "/index.jsonl"  # one JSON object per line, oldest first
 BACKUP_GLOB = "/var/spool/asterisk/backup/**/*.tar.gz"
 ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root"}
 # keys that are personal/secret or written by ale-prov-gen itself: never part of the common template
@@ -943,20 +950,78 @@ def sec_versions():
     return {"freepbx": fw[0][0] if fw else None, "asterisk": m.group(1) if m else None, "helper": VERSION, "pending_module_updates": pend}
 
 
-def sec_rate():
+def sec_rate(path=None, period=None):
+    path, period = path or SEC_RATE, period or SEC_RATE_S
     os.makedirs(STATE, mode=0o700, exist_ok=True)
-    fd = os.open(SEC_RATE, os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         last = os.read(fd, 64).decode("ascii", "replace").strip()
         now = time.time()
-        if re.fullmatch(r"\d+(\.\d+)?", last) and 0 <= now - float(last) < SEC_RATE_S:
-            raise Err("rate_limited", f"at most once per {SEC_RATE_S} s")
+        if re.fullmatch(r"\d+(\.\d+)?", last) and 0 <= now - float(last) < period:
+            raise Err("rate_limited", f"at most once per {period} s")
         os.lseek(fd, 0, 0)
         os.ftruncate(fd, 0)
         os.write(fd, f"{now:.0f}".encode())
     finally:
         os.close(fd)
+
+
+# ---------- v5: restrictions.get / change.list (read only) ----------
+def op_restrictions_get(a):
+    sec_rate(RESTR_RATE, RESTR_RATE_S)
+    trunk_names = {t: n for t, n in sql_rows("SELECT trunkid, name FROM trunks", 2)}
+    rows = sql_rows("SELECT r.route_id, r.name, IFNULL(s.seq, ''), r.emergency_route FROM outbound_routes r "
+                    "LEFT JOIN outbound_route_sequence s ON s.route_id = r.route_id", 4)
+    pats, rtr, pin = {}, {}, {}
+    for rid, pre, pas, cid, prep in sql_rows("SELECT route_id, match_pattern_prefix, match_pattern_pass, match_cid, prepend_digits "
+                                             "FROM outbound_route_patterns ORDER BY route_id, match_pattern_pass", 5):
+        pats.setdefault(rid, []).append({"pattern": pas or "", "prefix": pre or "", "prepend": prep or "", "cid": cid or ""})
+    for rid, tid, seq in sql_rows("SELECT route_id, trunk_id, seq FROM outbound_route_trunks", 3):
+        rtr.setdefault(rid, []).append((int(seq or 0), trunk_names.get(tid, tid)))
+    for pid, fid in sql_rows("SELECT pinsets_id, foreign_id FROM pinset_usage WHERE dispname = 'routing'", 2):
+        pin[fid] = int(pid)
+    emergency = {rid for rid, _, _, e in rows if (e or "").upper() == "YES"}
+    # strings while FreePBX uses only match_pattern_pass; objects as soon as any non-emergency route uses prefix / prepend / CID
+    rich = any(p["prefix"] or p["prepend"] or p["cid"] for rid, lst in pats.items() if rid not in emergency for p in lst)
+    routes = []
+    for rid, name, seq, e in rows:
+        is_em = rid in emergency
+        lst = [] if is_em else pats.get(rid, [])
+        routes.append({"id": int(rid), "name": name, "order": int(seq) if seq.isdigit() else None, "emergency": is_em,
+                       "patterns": (lst if rich else [p["pattern"] for p in lst])[:SEC_MAX],
+                       "trunks": [n for _, n in sorted(rtr.get(rid, []))], "pinset": pin.get(rid)})
+    routes.sort(key=lambda r: (r["order"] is None, r["order"] if r["order"] is not None else 0, r["id"]))
+    trunks = [{"id": int(t), "name": n, "tech": tech, "maxchans": int(m) if (m or "").isdigit() else None, "disabled": (d or "").lower() == "on"}
+              for t, n, tech, m, d in sql_rows("SELECT trunkid, name, tech, maxchans, disabled FROM trunks ORDER BY trunkid", 5)]
+    pinsets = [{"id": p["id"] if not str(p["id"]).isdigit() else int(p["id"]), "description": p["description"], "pins": p["pins"]} for p in cfg_pinsets()]
+    maxc = {i: d for i, d in sql_rows("SELECT id, data FROM sip WHERE keyword = 'max_contacts'", 2)}
+    desk = {p["ext"] for p in read_phones()[0]}
+    exts = [{"ext": e, "name": n, "max_contacts": int(maxc[e]) if (maxc.get(e) or "").isdigit() else None, "desk_phone": e in desk}
+            for e, n in extensions()]
+    data = {"routes": routes[:SEC_MAX], "trunks": trunks[:SEC_MAX], "pinsets": pinsets[:SEC_MAX], "extensions": exts[:SEC_MAX],
+            "lockdown": {"on": False}}
+    if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > RESTR_MAX_BYTES:
+        raise Err("too_large", "answer exceeds 64 KB")
+    return data
+
+
+def op_change_list(a):
+    out = []
+    try:
+        with open(CHANGES_INDEX, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(obj, dict):
+                        out.append(obj)
+    except FileNotFoundError:
+        pass
+    return {"changes": out[-SEC_MAX:][::-1]}          # newest first, at most 200
 
 
 def op_security_status(a):
@@ -995,6 +1060,8 @@ OPS = {
     "admin.password.set": (op_admin_password_set, {"password"}, set(), 60),
     "admin.password.status": (op_admin_password_status, set(), set(), 20),
     "security.status": (op_security_status, set(), set(), 40),                  # v4, read only, once per 20 s
+    "restrictions.get": (op_restrictions_get, set(), set(), 20),                # v5, read only, once per 5 s
+    "change.list": (op_change_list, set(), set(), 20),                          # v5, read only
 }
 
 
@@ -1043,7 +1110,7 @@ def main():
         signal.alarm(limit)
         data = handler(args)
         signal.alarm(0)
-        if op in ("status", "ext.list", "phones.get", "template.get", "cert.status", "admin.password.status", "security.status"):
+        if op in ("status", "ext.list", "phones.get", "template.get", "cert.status", "admin.password.status", "security.status", "restrictions.get", "change.list"):
             log(op, "ok")
         answer({"ok": True, "data": data}, 0)
     except Err as e:

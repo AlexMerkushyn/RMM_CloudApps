@@ -522,7 +522,7 @@ def test_real_answers_are_read_by_the_client():
     async def flow():
         c = PbxClient(FixtureTransport())
         st = await c.status()
-        assert st["helper_version"] == 4 and st["cert"]["cn"] == "pbx.cloudapps.co.il" and len(st["phones"]) == 7 and st["phones"][1]["last_fetch"]
+        assert st["helper_version"] == 5 and st["cert"]["cn"] == "pbx.cloudapps.co.il" and len(st["phones"]) == 7 and st["phones"][1]["last_fetch"]
         c201 = next(r for r in st["registrations"] if r["ext"] == "201")["contacts"][0]
         assert c201["user_agent"].startswith("ALE M7") and c201["expires_in"] > 0                 # v3 reads the full contacts (v1/v2: empty user agent, 0)
         assert [e["ext"] for e in await c.ext_list()] == [str(n) for n in range(200, 209)]
@@ -623,7 +623,34 @@ def test_real_answers_of_security_status():
     assert e.value.code == "rate_limited"
     assert set(FakeHelper(version=4).handle("security.status", {})["data"]) == set(ok)
     assert FakeHelper(version=3).handle("security.status", {})["ok"] is False                      # an older helper has no such operation
-    assert asyncio.run(PbxClient(One("status")).status())["helper_version"] == 4
+    assert asyncio.run(PbxClient(One("status")).status())["helper_version"] == 5
+
+
+def test_real_answers_of_restrictions_and_changes():
+    """Helper v5 / step C1 (PBX report 2026-11-11 helper-v5-c1): `restrictions.get` and `change.list` — read by the client from the REAL answers."""
+    from app.services.pbx.demo import FakeHelper
+
+    class One:
+        def __init__(self, name):
+            self.name = name
+
+        async def call(self, op, args, timeout):
+            return _fx(self.name)
+
+    r = asyncio.run(PbxClient(One("restrictions.get")).restrictions())
+    assert set(r) == {"routes", "trunks", "pinsets", "extensions", "lockdown"} and r["lockdown"] == {"on": False}
+    by = {x["name"]: x for x in r["routes"]}
+    assert by["Emergency"]["emergency"] and by["Emergency"]["patterns"] == []                               # an emergency route never shows its patterns
+    assert by["Bezeq_Outbound"]["patterns"] == ["+972X.", "0[2-9]X.", "1222X.", "1599X.", "1700X.", "1800X.", "1801X.", "972X."] and by["Bezeq_Outbound"]["pinset"] is None
+    assert by["International"]["pinset"] == 2 and r["pinsets"] == [{"id": 2, "description": "International", "pins": 1}]
+    assert [(t["name"], t["maxchans"]) for t in r["trunks"]] == [("Bezeq", 8), ("Bezeq_JLM", 8)] and len(r["extensions"]) == 9 and r["extensions"][0]["max_contacts"] == 3
+    assert asyncio.run(PbxClient(One("change.list")).changes()) == []
+    with pytest.raises(PbxError) as e:
+        asyncio.run(PbxClient(One("err.restrictions.get.rate_limited")).restrictions())
+    assert e.value.code == "rate_limited"
+    assert set(FakeHelper(version=5).handle("restrictions.get", {})["data"]) == set(r)
+    assert FakeHelper(version=4).handle("restrictions.get", {})["ok"] is False and FakeHelper(version=5).handle("change.list", {})["data"] == {"changes": []}
+    assert asyncio.run(PbxClient(One("status")).status())["helper_version"] == 5
 
 
 def test_real_template_is_read_and_a_round_trip_changes_nothing():

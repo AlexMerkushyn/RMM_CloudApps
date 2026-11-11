@@ -164,6 +164,9 @@ CATALOG: List[Dict[str, Any]] = [
             {"key": "telephony.template", "label": "תבנית ההגדרות של טלפוני M7", "module": "telephony",
              "description": "צפייה: התבנית והיסטוריית הגרסאות; עריכה: טעינת XML מטלפון לדוגמה, השוואה לפני שמירה, שמירה ושחזור גרסה — "
                             "ההגדרות המשותפות של כל הטלפונים (מפתחות אישיים וסודיים נזרקים במרכזייה)"},
+            {"key": "telephony.restrictions", "label": "הגבלות המרכזייה (ניתובי יציאה, קווים, PIN, fail2ban)", "module": "telephony",
+             "description": "צפייה: ניתובי השיחות היוצאות, מגבלת הקווים, מספר ה-PIN והגדרות המכשירים למספר — קריאה בלבד. עריכה (בהמשך): שינוי ההגבלות מהפורטל "
+                            "בתצוגה מקדימה ובאישור, עם תיעוד וביטול. ברירת מחדל: רק Creator"},
         ],
     },
     {
@@ -428,6 +431,7 @@ _LEGACY_SOURCES = {
     "telephony.calls_own": None,
     "telephony.calls_all": None,
     "telephony.provision_any": None,
+    "telephony.restrictions": None,
     "portfolio.domains": None,
     "wa_relay.settings": None,
     "acronis.view": None,

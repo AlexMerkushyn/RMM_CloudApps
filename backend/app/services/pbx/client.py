@@ -71,3 +71,18 @@ class PbxClient:
         if not isinstance(data, dict) or not isinstance(data.get("fail2ban"), dict):
             raise PbxError("bad_reply")
         return data
+
+    async def restrictions(self) -> dict:
+        """The limits of the PBX as they are now (helper v5, read-only, at most once per 5 s): outgoing routes with their patterns, trunk channel limits, PIN
+        sets (only how many PINs), extensions' `max_contacts`. Emergency routes come without patterns; PIN values never."""
+        data = await self.call("restrictions.get")
+        if not isinstance(data, dict) or not isinstance(data.get("routes"), list):
+            raise PbxError("bad_reply")
+        return data
+
+    async def changes(self) -> list[dict]:
+        data = await self.call("change.list")
+        items = data.get("changes") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise PbxError("bad_reply")
+        return [c for c in items if isinstance(c, dict)]

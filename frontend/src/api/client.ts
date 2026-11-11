@@ -78,7 +78,7 @@ import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
 import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendResult } from '../types/employeeMail';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
-import type { TpCall, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpSecurityEvent, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
+import type { TpCall, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpSecurityEvent, TpRestrictions, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
@@ -1586,6 +1586,7 @@ export const api = {
     tpLive: () => client.get<TpLive>('/telephony/live').then(r => r.data),
     tpSetPopup: (mode: string) => client.put<{ mode: string }>('/telephony/me/popup', { mode }).then(r => r.data),
     tpMonitor: () => client.get<TpMonitor>('/telephony/monitor').then(r => r.data),
+    tpRestrictions: (refresh = false) => client.get<TpRestrictions>('/telephony/restrictions', { params: refresh ? { refresh: true } : {} }).then(r => r.data),
     tpSecurity: () => client.get<TpSecurity>('/telephony/security').then(r => r.data),
     tpSecuritySave: (body: TpSecuritySettings) => client.put<TpSecurity>('/telephony/security', body).then(r => r.data),
     tpSecurityAck: (id: string) => client.post<TpSecurityEvent>(`/telephony/security/events/${id}/ack`).then(r => r.data),

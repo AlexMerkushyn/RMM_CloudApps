@@ -40,6 +40,7 @@ class FakeHelper:
         self.admin_set_at: str | None = None
         self.calls: list[tuple[str, dict]] = []
         self.fail: dict[str, str] = {}            # op → error code to answer with (tests)
+        self.restrictions: dict | None = None     # the answer of restrictions.get (tests set it; helper v5+)
         self.security: dict | None = None         # the answer of security.status (tests set it; helper v4+)
 
     def _status(self) -> dict:
@@ -65,6 +66,15 @@ class FakeHelper:
     def _run(self, op: str, args: dict):
         if op == "status":
             return self._status()
+        if op == "restrictions.get":
+            if self.version < 5 or args:
+                raise PbxError("bad_request")
+            return self.restrictions if self.restrictions is not None else {"routes": [], "trunks": [], "pinsets": [], "extensions": [{"ext": e, "name": n, "max_contacts": 3, "desk_phone": False} for e, n in self.exts.items()],
+                                                                             "lockdown": {"on": False}}
+        if op == "change.list":
+            if self.version < 5 or args:
+                raise PbxError("bad_request")
+            return {"changes": []}
         if op == "security.status":
             if self.version < 4 or args:
                 raise PbxError("bad_request")

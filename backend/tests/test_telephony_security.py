@@ -290,3 +290,91 @@ def test_scan_status_baseline_bans_drift_ports_admins(clean):
     assert ("config_drift", "critical") in kinds and ("config_drift", "high") in kinds and ("protection", "critical") in kinds
     assert out["summary"]["admins"] == ["compu"] and "tcp/22" in out["summary"]["ports"] and out["summary"]["password_auth"] == "restricted"
     assert not any(p.startswith("tcp/5555") for p in out["summary"]["ports"])
+
+
+def test_restrictions_api_read_only(clean, monkeypatch):
+    """GET /telephony/restrictions (step C1): needs telephony.restrictions; an old helper is explained, not an error; the answer is the helper's, nothing is written."""
+    import json
+    from pathlib import Path
+    from app.routers import telephony_restrictions as tr
+    from app.services.pbx import store as pbx_store
+    from app.services.pbx.client import PbxClient
+    from app.services.pbx.demo import FakeHelper, FakeTransport
+    client = clean
+    helper = FakeHelper(version=5)
+    helper.restrictions = json.loads((Path(__file__).parent / "fixtures" / "pbx_helper" / "restrictions.get.json").read_text(encoding="utf-8"))["data"]
+    monkeypatch.setattr(pbx_store, "build_client", lambda row: PbxClient(FakeTransport(helper)))
+    tr._cache.clear()
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": P + "%"})
+            await db.execute(delete(User).where(User.username.like(P + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(P + "%")))
+            heads = {}
+            for n, perms in (("res", {"telephony.restrictions": "read", "system.modules": "write"}), ("set", {"telephony.settings": "write"})):
+                g = UserGroup(name=f"{P}_{n}", permissions=normalize_permissions(perms))
+                db.add(g)
+                await db.flush()
+                u = User(username=f"{P}_{n}", email=f"{P}_{n}@example.com", full_name=n, hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+                db.add(u)
+                await db.flush()
+                heads[n] = {"Authorization": f"Bearer {security.create_user_token(u)}"}
+            row = await db.get(PbxSettings, 1)
+            saved = None if row is None else {c.name: getattr(row, c.name) for c in PbxSettings.__table__.columns}
+            if row is None:
+                row = PbxSettings(id=1)
+                db.add(row)
+            row.enabled, row.simulate, row.host, row.host_key, row.private_key_enc = True, False, "127.0.0.1", "ssh-ed25519 AAAA", b"x"
+            row.last_status = {"helper_version": 5}
+            await db.commit()
+            return heads, saved
+
+    async def teardown(saved):
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": P + "%"})
+            await db.execute(delete(User).where(User.username.like(P + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(P + "%")))
+            row = await db.get(PbxSettings, 1)
+            if saved is None:
+                if row is not None:
+                    await db.delete(row)
+            elif row is not None:
+                for k, v in saved.items():
+                    setattr(row, k, v)
+            await db.commit()
+    heads, saved = client.portal.call(setup)
+    was_on = client.get("/api/system/modules", headers=heads["res"]).json().get("telephony", False)
+    client.patch("/api/system/modules/telephony", json={"enabled": True}, headers=heads["res"])
+    try:
+        assert client.get("/api/telephony/restrictions", headers=heads["set"]).status_code == 403                 # telephony.settings alone does not open the limits
+        r = client.get("/api/telephony/restrictions", headers=heads["res"])
+        assert r.status_code == 200 and r.json()["available"] is True and r.json()["helper_version"] == 5
+        by = {x["name"]: x["kind"] for x in r.json()["routes"]}
+        assert by == {"Emergency": "emergency", "Bezeq_Outbound": "open", "International": "pin"}
+        assert [t["maxchans"] for t in r.json()["trunks"]] == [8, 8] and r.json()["pinsets"][0]["pins"] == 1 and r.json()["changes"] == []
+        assert "pin" not in json.dumps(r.json()["pinsets"]).replace("pins", "")                                  # only a count, never a value
+        calls = [c[0] for c in helper.calls]
+        assert calls.count("restrictions.get") == 1 and "ext.rotate_secret" not in calls and not any(c.endswith(".set") or c.endswith(".put") for c in calls)
+        client.get("/api/telephony/restrictions", headers=heads["res"])                                          # the second call within seconds shares the answer
+        assert [c[0] for c in helper.calls].count("restrictions.get") == 1
+        tr._cache.clear()
+        helper.version = 4
+        helper.calls.clear()
+        async def stale():
+            async with AsyncSessionLocal() as db:
+                row = await db.get(PbxSettings, 1)
+                row.last_status = {"helper_version": 4}
+                await db.commit()
+        client.portal.call(stale)
+        old = client.get("/api/telephony/restrictions", headers=heads["res"]).json()
+        assert old["available"] is False and old["reason"] == "helper_outdated" and old["helper_version"] == 4
+        helper.version = 5
+        tr._cache.clear()
+        helper.fail["restrictions.get"] = "rate_limited"
+        err = client.get("/api/telephony/restrictions?refresh=true", headers=heads["res"]).json()
+        assert err["available"] is False and err["reason"] == "rate_limited"
+    finally:
+        client.patch("/api/system/modules/telephony", json={"enabled": was_on}, headers=heads["res"])
+        client.portal.call(teardown, saved)
+        tr._cache.clear()
