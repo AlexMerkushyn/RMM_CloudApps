@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-- Docs: задание агенту АТС `docs/asterisc/PROMPT_PBX_AGENT_HARDEN_OUTBOUND.md` (маршрут Bezeq_Outbound только Израиль, заграница по PIN, Maximum Channels 8, откат) и решения владельца после аудита в `SECURITY_PLAN.md` §9. Кода портала не касается.
+- Docs: задание агенту АТС `docs/asterisc/PROMPT_PBX_AGENT_HARDEN_OUTBOUND.md` (маршрут Bezeq_Outbound только Израиль, заграница по PIN, Maximum Channels 8, откат) и решения владельца после аудита в `SECURITY_PLAN.md` §9. Кода портала не касается. Добавлено задание `PROMPT_PBX_AGENT_HARDEN_ACCESS.md` (админы FreePBX и `tzvi`, SSH, fail2ban; запускать после маршрутов).
 
 ### Verified
 - **Телефония: helper v3 проверен агентом АТС вместе с владельцем на телефоне 201 (2026-11-11, `PBX_REPORT_2026-11-11_helper-v3.md`).** Смена пароля 201 с `protect: true`: адрес офиса защищён от fail2ban, бана нет; M7 (fw 2.14.26) понимает SIP NOTIFY `check-sync` и забирает файл через ~2 с без нажатий; защита снимается сама после перерегистрации (34 с). Исправлено чтение контактов в `status` (`user_agent`, `expires_in`). 6 новых фикстур в `helper-fixtures/` (теперь 47) и `backend/tests/fixtures/pbx_helper/`; новый тест `test_real_answers_of_the_protected_rotation`, `status.json` теперь v3 (7 телефонов). Портал (2.33.2) на `helper_version` ≥ 3 сам шлёт `protect: true`.
