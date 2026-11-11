@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Verified
+- **Телефония: helper v3 проверен агентом АТС вместе с владельцем на телефоне 201 (2026-11-11, `PBX_REPORT_2026-11-11_helper-v3.md`).** Смена пароля 201 с `protect: true`: адрес офиса защищён от fail2ban, бана нет; M7 (fw 2.14.26) понимает SIP NOTIFY `check-sync` и забирает файл через ~2 с без нажатий; защита снимается сама после перерегистрации (34 с). Исправлено чтение контактов в `status` (`user_agent`, `expires_in`). 6 новых фикстур в `helper-fixtures/` (теперь 47) и `backend/tests/fixtures/pbx_helper/`; новый тест `test_real_answers_of_the_protected_rotation`, `status.json` теперь v3 (7 телефонов). Портал (2.33.2) на `helper_version` ≥ 3 сам шлёт `protect: true`; первая смена из портала на живом номере ещё не делалась. Пароль админа M7 на 201 всё ещё не подтверждён; лимит 10 смен в час не проверялся.
+
 ## [2.33.2] - 2026-11-11
 
 ### Fixed

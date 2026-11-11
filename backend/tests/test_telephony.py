@@ -522,7 +522,9 @@ def test_real_answers_are_read_by_the_client():
     async def flow():
         c = PbxClient(FixtureTransport())
         st = await c.status()
-        assert st["helper_version"] == 1 and st["cert"]["cn"] == "pbx.cloudapps.co.il" and len(st["phones"]) == 3 and st["phones"][1]["last_fetch"] is None
+        assert st["helper_version"] == 3 and st["cert"]["cn"] == "pbx.cloudapps.co.il" and len(st["phones"]) == 7 and st["phones"][1]["last_fetch"]
+        c201 = next(r for r in st["registrations"] if r["ext"] == "201")["contacts"][0]
+        assert c201["user_agent"].startswith("ALE M7") and c201["expires_in"] > 0                 # v3 reads the full contacts (v1/v2: empty user agent, 0)
         assert [e["ext"] for e in await c.ext_list()] == [str(n) for n in range(200, 209)]
         assert len(await c.call("phones.get")) == 3
         assert (await c.call("phones.put", {"phones": [{"mac": "3c28a620dc74", "ext": "201"}]}))["files"] == 7
@@ -573,6 +575,33 @@ def test_real_answers_of_the_password_operations():
         assert not set(_fx(n)["data"]) & {"secret", "password", "pwd", "admin_pwd"}
 
 
+def test_real_answers_of_the_protected_rotation():
+    """Helper v3 (PBX report 2026-11-11): `ext.rotate_secret` with `protect` — the portal reads the three answers, the errors, and the fake has the same keys."""
+    from app.services.pbx.contract import ERRORS
+    from app.services.pbx.demo import FakeHelper
+
+    class One:
+        def __init__(self, name):
+            self.name = name
+
+        async def call(self, op, args, timeout):
+            return _fx(self.name)
+
+    def run(name):
+        return asyncio.run(PbxClient(One(name)).call("ext.rotate_secret", {"ext": "201", "protect": True}))
+
+    assert run("ext.rotate_secret.protect") == {"ext": "201", "rotated": True, "devices": 1, "protected_s": 1800, "resync_sent": 1}
+    assert run("ext.rotate_secret.protect_noresync")["resync_sent"] == 0 and run("ext.rotate_secret.protect_noresync")["protected_s"] == 1800     # the owner is asked to press «Auto Provision Now»
+    assert run("ext.rotate_secret.protect_nocontacts")["protected_s"] == 0
+    for name in ("err.bad_request.protect_type", "err.bad_request.protect_false"):
+        with pytest.raises(PbxError) as e:
+            run(name)
+        assert e.value.code == "bad_request" and "bad_request" in ERRORS
+    got = FakeHelper(version=3).handle("ext.rotate_secret", {"ext": "201", "protect": True})["data"]
+    assert set(got) == set(_fx("ext.rotate_secret.protect")["data"])
+    assert FakeHelper(version=3).handle("ext.rotate_secret", {"ext": "201", "protect": False})["ok"] is False     # as the real helper: protect must be true
+
+
 def test_real_template_is_read_and_a_round_trip_changes_nothing():
     xml = _fx("template.get")["data"]["xml"]                        # no root element, a comment in front: not what the first parser expected
     assert tpl.count(xml) == 57
@@ -600,11 +629,12 @@ def test_api_on_real_answers(ctx, monkeypatch):
     client.portal.call(wipe)
     try:
         st = client.get("/api/telephony/status", headers=h["viewer"]).json()
-        assert st["cert"]["not_after"] == "2027-02-05" and len(st["registrations"]) == 9
+        assert st["cert"]["not_after"] == "2027-02-06" and len(st["registrations"]) == 9
         assert client.post("/api/telephony/phones/import", headers=h["pbxadmin"]).json() == {"added": 3}
         d = client.get("/api/telephony/phones", headers=h["pbxadmin"]).json()
         assert d["drift"] == {"only_portal": [], "only_pbx": [], "different": []} and d["unknown"] == [] and len(d["extensions"]) == 9
-        assert [p["last_fetch"] is not None for p in d["phones"]] == [True, False, False]
+        fetched = {x["mac"]: x["last_fetch"] is not None for x in _fx("status")["data"]["phones"]}
+        assert [p["last_fetch"] is not None for p in d["phones"]] == [fetched[p["mac"]] for p in d["phones"]] and any(fetched.values())        # as the PBX says
         t = client.get("/api/telephony/template", headers=h["pbxadmin"]).json()
         assert t["settings"] == 57 and t["versions"][0]["source"] == "pbx"
         pr = client.post("/api/telephony/template/preview", json={"xml": t["xml"]}, headers=h["pbxadmin"]).json()
