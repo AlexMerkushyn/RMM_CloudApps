@@ -6,7 +6,9 @@ from typing import Optional
 from app.services.pbx.contract import CONTRACT, ERRORS, MIN_HELPER_VERSION, OPS, PbxError
 from app.services.pbx.transport import Transport
 
-TIMEOUTS = {"phones.put": 60, "template.put": 60, "prov.generate": 60, "ext.rotate_secret": 90, "admin.password.set": 90}     # the rest: 20 s (the contract)
+TIMEOUTS = {"phones.put": 60, "template.put": 60, "prov.generate": 60, "ext.rotate_secret": 90, "admin.password.set": 90,
+            "route.patterns.set": 90, "trunk.maxchans.set": 90, "ext.max_contacts.set": 90, "change.rollback": 90}     # the rest: 20 s (the contract)
+SHOW_HELPER_MESSAGE = ("conflict", "unsafe_pattern", "verify_failed")
 _lock = asyncio.Lock()
 # the list of extensions changes rarely, and every page asked for it again (the PBX agent saw 31 calls in half an hour, 4–10 s apart): kept
 # for 2 minutes per PBX; a number that is not in it is looked up fresh once (a new extension must not be refused for two minutes)
@@ -32,6 +34,8 @@ class PbxClient:
             data = out.get("data")
             return data if isinstance(data, (dict, list)) else {}
         code = str(out.get("error") or "internal")
+        if code in SHOW_HELPER_MESSAGE and out.get("message"):                    # the helper's own explanation (English, no secrets): which change blocks a rollback, why a pattern is refused
+            raise PbxError(code, f"{ERRORS[code]} ({str(out['message'])[:200]})")
         raise PbxError(code if code in ERRORS else "internal")
 
     async def status(self) -> dict:
@@ -63,3 +67,48 @@ class PbxClient:
         if any(e["ext"] == ext for e in await self.ext_list()):
             return True
         return any(e["ext"] == ext for e in await self.ext_list(fresh=True))
+
+    async def security_status(self) -> dict:
+        """The read-only state of the PBX's protection (helper v4+): fail2ban, listening ports, hashes of the configuration, admins, ssh. The helper
+        answers at most once per 20 s (`rate_limited`)."""
+        data = await self.call("security.status")
+        if not isinstance(data, dict) or not isinstance(data.get("fail2ban"), dict):
+            raise PbxError("bad_reply")
+        return data
+
+    async def restrictions(self) -> dict:
+        """The limits of the PBX as they are now (helper v5, read-only, at most once per 5 s): outgoing routes with their patterns, trunk channel limits, PIN
+        sets (only how many PINs), extensions' `max_contacts`. Emergency routes come without patterns; PIN values never."""
+        data = await self.call("restrictions.get")
+        if not isinstance(data, dict) or not isinstance(data.get("routes"), list):
+            raise PbxError("bad_reply")
+        return data
+
+    async def changes(self) -> list[dict]:
+        data = await self.call("change.list")
+        items = data.get("changes") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise PbxError("bad_reply")
+        return [c for c in items if isinstance(c, dict)]
+
+    async def change(self, op: str, args: dict, *, dry_run: bool, by: str = "", reason: str = "") -> dict:
+        """One writing operation of stage C2 (helper v6). `dry_run=True` is the preview (nothing is written); a real write needs a reason. The helper's
+        `diff` is returned as is — the portal shows it and signs what was shown."""
+        from app.services.pbx.restrictions import WRITE_OPS, clean_args
+        if op not in WRITE_OPS:
+            raise PbxError("bad_request", f"פעולה לא מוכרת: {op}")
+        body = {**clean_args(op, args), "dry_run": dry_run, "by": by[:64] or "portal"}
+        if not dry_run:
+            if not reason.strip():
+                raise PbxError("bad_request", "חובה לציין סיבה")
+            body["reason"] = reason.strip()[:200]
+        data = await self.call(op, body)
+        if not isinstance(data, dict) or not isinstance(data.get("diff"), list):
+            raise PbxError("bad_reply")
+        return data
+
+    async def change_get(self, change_id: str) -> dict:
+        data = await self.call("change.get", {"change_id": change_id})
+        if not isinstance(data, dict) or not isinstance(data.get("diff"), list):
+            raise PbxError("bad_reply")
+        return data

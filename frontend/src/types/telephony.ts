@@ -188,3 +188,27 @@ export interface TpAdminPwd { configured: boolean; set_at: string | null; set_by
 
 export interface TpBlfRow { ext: string; label: string }
 export interface TpBlf { rows: TpBlfRow[]; source: 'saved' | 'template' | 'none'; slots: number; label_max: number; demo: boolean }
+
+// stage B: security monitoring of the PBX (services/pbx/security.py)
+export interface TpSecuritySettings {
+    enabled: boolean; emails: string[]; start: string; end: string; days: number[];
+    international: boolean; premium: boolean; new_caller: boolean; off_hours: boolean; burst: boolean; long_call: boolean; channels: boolean; new_device: boolean; many_devices: boolean; bans: boolean; config_drift: boolean; new_port: boolean; new_admin: boolean;
+    new_days: number; burst_calls: number; burst_minutes: number; long_minutes: number; channels_open: number; max_devices: number;
+}
+export interface TpSecurityEvent { id: string; kind: string; severity: 'critical' | 'high' | 'medium'; ext: string | null; title: string; detail: Record<string, unknown>; at: string | null; mailed: boolean; ack_at: string | null; ack_by: string | null }
+export interface TpSecurity { settings: TpSecuritySettings; events: TpSecurityEvent[]; open: number; journal_days: number; baseline_ready: boolean; demo: boolean; listening: boolean }
+
+// stage C1: the limits of the PBX (helper v5, read-only)
+export interface TpRestRoute { id: number; name: string; order: number | null; emergency: boolean; patterns: (string | { pattern: string; prefix?: string; prepend?: string; cid?: string })[]; trunks: string[]; pinset: number | null; kind: 'emergency' | 'pin' | 'open' }
+export interface TpRestrictions {
+    available: boolean; reason: string | null; message?: string; helper_version: number | null; demo: boolean;
+    routes?: TpRestRoute[]; trunks?: { id: number; name: string; tech: string; maxchans: number | null; disabled: boolean }[]; pinsets?: { id: number; description: string; pins: number }[];
+    extensions?: { ext: string; name: string; max_contacts: number | null; desk_phone: boolean }[]; lockdown?: { on: boolean }; changes?: Record<string, unknown>[];
+}
+
+// stage C2: changing the limits (preview → confirm → apply)
+export type TpChangeOp = 'route.patterns.set' | 'trunk.maxchans.set' | 'ext.max_contacts.set' | 'change.rollback';
+export interface TpChangeItem { op: TpChangeOp; args: Record<string, unknown>; title: string }
+export interface TpDiffRow { object: string; field: string; before: unknown; after: unknown }
+export interface TpChangePreview { op: TpChangeOp; diff: TpDiffRow[]; digest: string; note?: string | null; changed: boolean }
+export interface TpChangeApplied { change_id: string | null; applied: boolean; diff: TpDiffRow[]; reloaded: boolean; note?: string | null }

@@ -184,6 +184,13 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
             if ast is None or ast.get("state") == "error":
                 out.append({"key": f"tpami:{(ast or {}).get('error', 'down')}", "kind": "telephony", "severity": "error", "title": "ההאזנה לשיחות במרכזייה לא פועלת",
                             "text": "השירות servicedesk-pbx לא רץ" if ast is None else f"שגיאה: {ast.get('error')}", "link": "/admin/modules/telephony", "at": ast.get("at") if ast else None})
+        from app.services.pbx import security as pbx_sec
+        evs = await pbx_sec.open_events(db)
+        if evs:
+            top = max(evs, key=lambda e_: (pbx_sec.SEV_RANK.get(e_.severity, 0), e_.created_at))
+            out.append({"key": f"tpsec:{len(evs)}:{top.id}", "kind": "telephony", "severity": "error" if pbx_sec.SEV_RANK.get(top.severity, 0) >= 2 else "warn",
+                        "title": f"{len(evs)} התראות אבטחה במרכזייה" if len(evs) > 1 else "התראת אבטחה במרכזייה", "text": top.title, "link": "/telephony?tab=security",
+                        "at": top.created_at.isoformat() if top.created_at else None})
         if rows:
             who, det, at = rows[0]
             out.append({"key": f"tpqr:{len(rows)}:{at.isoformat()}", "kind": "telephony", "severity": "warn",

@@ -1,0 +1,1 @@
+{"ok": true, "data": {"change_id": null, "applied": false, "diff": [{"object": "trunk:Bezeq", "field": "maxchans", "before": 8, "after": 10}], "reloaded": false}}

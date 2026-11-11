@@ -1,0 +1,111 @@
+/**
+ * «אבטחה» (docs/asterisc/SECURITY_PLAN.md §4, stage B): the portal watches the journal of calls and the registrations of the PBX and raises a signal —
+ * a call abroad or to a premium number, a number that never called out, calls at night, a burst, too many open lines, a desk phone registered from a new
+ * address. The watcher is here, not on the PBX. Serious events are also e-mailed through the system SMTP.
+ */
+import React, { useCallback, useEffect, useState } from 'react';
+import { Alert, Box, Button, Chip, CircularProgress, FormControlLabel, Paper, Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography } from '@mui/material';
+import { useSnackbar } from 'notistack';
+import { api } from '../../api/client';
+import type { TpSecurity, TpSecurityEvent, TpSecuritySettings } from '../../types/telephony';
+import { apiErrorText } from '../../utils/passwords';
+
+const SEV: Record<string, { label: string; color: 'error' | 'warning' | 'default' }> = { critical: { label: 'קריטי', color: 'error' }, high: { label: 'גבוה', color: 'error' }, medium: { label: 'בינוני', color: 'warning' } };
+const DAYS: { d: number; label: string }[] = [{ d: 6, label: 'א׳' }, { d: 0, label: 'ב׳' }, { d: 1, label: 'ג׳' }, { d: 2, label: 'ד׳' }, { d: 3, label: 'ה׳' }, { d: 4, label: 'ו׳' }, { d: 5, label: 'ש׳' }];
+const RULES: { key: keyof TpSecuritySettings; label: string; hint: string }[] = [
+    { key: 'international', label: 'שיחה לחו״ל', hint: 'קריטי — המרכזייה מאפשרת זאת רק עם קוד PIN, וכל שיחה כזו מוצגת' },
+    { key: 'premium', label: 'שיחה למספר בתשלום (1-9xx)', hint: 'קריטי — הניתוב במרכזייה אמור לחסום, שיחה כזו אומרת שהניתוב השתנה' },
+    { key: 'new_caller', label: 'מספר שלא חייג החוצה זמן רב', hint: 'גבוה — פועל רק אחרי שביומן יש לפחות שבוע נתונים' },
+    { key: 'off_hours', label: 'שיחה יוצאת מחוץ לשעות העבודה', hint: 'גבוה' },
+    { key: 'burst', label: 'הרבה שיחות יוצאות בזמן קצר', hint: 'גבוה' },
+    { key: 'long_call', label: 'שיחה יוצאת ארוכה במיוחד', hint: 'בינוני' },
+    { key: 'channels', label: 'הרבה קווים יוצאים פתוחים יחד', hint: 'בינוני — המגבלה בקו היא 8' },
+    { key: 'new_device', label: 'רישום מכתובת / מסוג מכשיר חדש', hint: 'גבוה לטלפון שולחני מכתובת חדשה, בינוני לסוג מכשיר חדש' },
+    { key: 'many_devices', label: 'יותר מדי מכשירים על מספר אחד', hint: 'בינוני' },
+    { key: 'bans', label: 'fail2ban חסם כתובת', hint: 'בינוני לחסימת SIP וקבצי הטלפונים, גבוה ל-SSH ולממשק הניהול; fail2ban שנעצר — קריטי תמיד' },
+    { key: 'config_drift', label: 'הגדרות המרכזייה השתנו', hint: 'קריטי למנהלים, גבוה לניתובים / קווים / PIN / SSH / fail2ban, בינוני למספרים והגדרות SIP — השוואה לבדיקה הקודמת' },
+    { key: 'new_port', label: 'פורט חדש נפתח במרכזייה', hint: 'גבוה — פורט שאינו מקומי ולא היה פתוח קודם' },
+    { key: 'new_admin', label: 'מנהל FreePBX חדש / כניסת SSH בסיסמה נפתחה', hint: 'קריטי / גבוה' },
+];
+const when = (v: string | null) => (v ? new Date(v).toLocaleString('he-IL') : '—');
+
+export const TpSecurityPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [data, setData] = useState<TpSecurity | null>(null);
+    const [f, setF] = useState<TpSecuritySettings | null>(null);
+    const [mails, setMails] = useState('');
+    const [busy, setBusy] = useState(false);
+    const [showAll, setShowAll] = useState(false);
+    const load = useCallback(async () => {
+        try { const r = await api.tpSecurity(); setData(r); setF(r.settings); setMails(r.settings.emails.join(', ')); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'הטעינה נכשלה'), { variant: 'error' }); }
+    }, [enqueueSnackbar]);
+    useEffect(() => { void load(); }, [load]);
+    if (!data || !f) return <CircularProgress />;
+    const body = (): TpSecuritySettings => ({ ...f, emails: mails.split(/[,\s;]+/).filter(Boolean) });
+    const dirty = JSON.stringify({ ...body(), emails: [...body().emails].sort() }) !== JSON.stringify(data.settings);
+    const save = async () => {
+        setBusy(true);
+        try { const r = await api.tpSecuritySave(body()); setData(r); setF(r.settings); setMails(r.settings.emails.join(', ')); enqueueSnackbar('נשמר', { variant: 'success' }); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
+    };
+    const ack = async (e: TpSecurityEvent) => {
+        try { const r = await api.tpSecurityAck(e.id); setData({ ...data, events: data.events.map(x => (x.id === e.id ? r : x)), open: Math.max(data.open - 1, 0) }); }
+        catch (x) { enqueueSnackbar(apiErrorText(x, 'הפעולה נכשלה'), { variant: 'error' }); }
+    };
+    const ackAll = async () => {
+        try { setData(await api.tpSecurityAckAll()); } catch (x) { enqueueSnackbar(apiErrorText(x, 'הפעולה נכשלה'), { variant: 'error' }); }
+    };
+    const num = (k: keyof TpSecuritySettings, label: string, min: number, max: number) => (
+        <TextField size="small" type="number" label={label} value={f[k] as number} onChange={e => setF({ ...f, [k]: Number(e.target.value) })} slotProps={{ htmlInput: { min, max } }} />);
+    const shown = data.events.filter(e => showAll || !e.ack_at);
+    return (
+        <Box data-testid="tp-security" sx={{ display: 'grid', gap: 2 }}>
+            <Alert severity={data.open ? 'warning' : 'success'}>
+                {data.open ? `${data.open} התראות שלא טופלו` : 'אין התראות פתוחות'} · הפורטל עוקב אחרי יומן השיחות והרישומים של המרכזייה ומתריע בפעמון ובמייל. את הפעולה עצמה (חסימה, שינוי ניתוב) עושים במרכזייה.
+            </Alert>
+            {!data.listening && !data.demo && <Alert severity="warning">ההאזנה לשיחות כבויה — אין מקור לזיהוי שיחות חשודות (הגדרות המודול ← האזנה לשיחות).</Alert>}
+            {data.listening && !data.baseline_ready && <Alert severity="info">ביומן {data.journal_days} ימים בלבד. הכלל «מספר שלא חייג החוצה זמן רב» ייכנס לפעולה אחרי שבוע.</Alert>}
+            <Paper variant="outlined" sx={{ p: 2 }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1, flexWrap: 'wrap' }}>
+                    <Typography fontWeight={600} sx={{ flexGrow: 1 }}>אירועים</Typography>
+                    <FormControlLabel label="כולל שטופלו" control={<Switch size="small" checked={showAll} onChange={e => setShowAll(e.target.checked)} />} />
+                    {canWrite && data.open > 0 && <Button size="small" onClick={ackAll} data-testid="tp-sec-ack-all">סימון הכול כנבדק</Button>}
+                </Box>
+                {shown.length === 0 ? <Typography variant="body2" color="text.secondary">אין אירועים להצגה.</Typography> : (
+                    <Table size="small"><TableHead><TableRow><TableCell>חומרה</TableCell><TableCell>מתי</TableCell><TableCell>אירוע</TableCell><TableCell>פרטים</TableCell><TableCell /></TableRow></TableHead>
+                        <TableBody>{shown.map(e => (
+                            <TableRow key={e.id} sx={{ opacity: e.ack_at ? 0.55 : 1 }} data-testid="tp-sec-event">
+                                <TableCell><Chip size="small" label={SEV[e.severity]?.label ?? e.severity} color={SEV[e.severity]?.color ?? 'default'} /></TableCell>
+                                <TableCell sx={{ whiteSpace: 'nowrap' }}>{when(e.at)}</TableCell>
+                                <TableCell>{e.title}</TableCell>
+                                <TableCell dir="ltr" sx={{ textAlign: 'start' }}>{[e.detail.number, e.detail.trunk, e.detail.ip, e.detail.device].filter(Boolean).join(' · ')}</TableCell>
+                                <TableCell>{e.ack_at ? <Tooltip title={`${e.ack_by ?? ''} · ${when(e.ack_at)}`}><span>נבדק</span></Tooltip>
+                                    : canWrite && <Button size="small" onClick={() => ack(e)}>בדקתי</Button>}</TableCell>
+                            </TableRow>))}</TableBody></Table>)}
+            </Paper>
+            <Paper variant="outlined" sx={{ p: 2, display: 'grid', gap: 1.5 }}>
+                <Typography fontWeight={600}>הגדרות</Typography>
+                <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <FormControlLabel label="העוקב פעיל" control={<Switch checked={f.enabled} disabled={!canWrite} onChange={e => setF({ ...f, enabled: e.target.checked })} />} />
+                    <TextField size="small" sx={{ minWidth: 280, flexGrow: 1 }} label="נמעני מייל להתראות קריטיות וגבוהות (מופרדים בפסיק)" value={mails} disabled={!canWrite} onChange={e => setMails(e.target.value)} slotProps={{ htmlInput: { dir: 'ltr' } }} />
+                </Box>
+                <Box sx={{ display: 'grid', gap: 0.5, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
+                    {RULES.map(r => <Tooltip key={r.key} title={r.hint} placement="top-start"><FormControlLabel label={r.label} control={<Switch size="small" checked={f[r.key] as boolean} disabled={!canWrite} onChange={e => setF({ ...f, [r.key]: e.target.checked })} />} /></Tooltip>)}
+                </Box>
+                <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(6, 1fr)' } }}>
+                    {num('new_days', 'ימים ל«מספר שלא חייג»', 7, 365)}{num('burst_calls', 'שיחות ב«הרבה שיחות»', 3, 100)}{num('burst_minutes', 'דקות ל«הרבה שיחות»', 1, 120)}
+                    {num('long_minutes', 'דקות ל«שיחה ארוכה»', 5, 600)}{num('channels_open', 'קווים פתוחים יחד', 2, 30)}{num('max_devices', 'מכשירים מקסימום למספר', 1, 10)}
+                </Box>
+                <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <TextField size="small" type="time" label="שעות עבודה — מ-" value={f.start} disabled={!canWrite} onChange={e => setF({ ...f, start: e.target.value })} slotProps={{ inputLabel: { shrink: true } }} />
+                    <TextField size="small" type="time" label="עד" value={f.end} disabled={!canWrite} onChange={e => setF({ ...f, end: e.target.value })} slotProps={{ inputLabel: { shrink: true } }} />
+                    {DAYS.map(x => <Chip key={x.d} size="small" label={x.label} color={f.days.includes(x.d) ? 'primary' : 'default'} variant={f.days.includes(x.d) ? 'filled' : 'outlined'}
+                        onClick={canWrite ? () => setF({ ...f, days: f.days.includes(x.d) ? f.days.filter(d => d !== x.d) : [...f.days, x.d].sort() }) : undefined} />)}
+                    <Box sx={{ flexGrow: 1 }} />
+                    {canWrite && <Button variant="contained" size="small" onClick={save} disabled={!dirty || busy} data-testid="tp-sec-save">שמירה</Button>}
+                </Box>
+            </Paper>
+        </Box>
+    );
+};

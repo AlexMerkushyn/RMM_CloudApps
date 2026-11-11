@@ -1,0 +1,15 @@
+{
+ "minutes": 11.0,
+ "security_by_type": {
+  "SuccessfulAuth": 89,
+  "ChallengeSent": 46,
+  "ChallengeResponseFailed": 1,
+  "InvalidAccountID": 1
+ },
+ "events_by_class": {
+  "security": 137
+ },
+ "all_events": 137,
+ "security_per_min": 12.45,
+ "all_per_min": 12.45
+}

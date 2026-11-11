@@ -1,0 +1,337 @@
+{
+ "ok": true,
+ "data": {
+  "fail2ban": {
+   "running": true,
+   "dbpurgeage_s": 2592000,
+   "jails": [
+    {
+     "name": "ale-prov-auth",
+     "enabled": true,
+     "currently_banned": 0,
+     "total_banned": 0,
+     "bantime_s": 3600,
+     "findtime_s": 600,
+     "maxretry": 10
+    },
+    {
+     "name": "apache-badbots",
+     "enabled": true,
+     "currently_banned": 0,
+     "total_banned": 0,
+     "bantime_s": 1800,
+     "findtime_s": 600,
+     "maxretry": 1
+    },
+    {
+     "name": "apache-tcpwrapper",
+     "enabled": true,
+     "currently_banned": 0,
+     "total_banned": 0,
+     "bantime_s": 1800,
+     "findtime_s": 600,
+     "maxretry": 3
+    },
+    {
+     "name": "asterisk-iptables",
+     "enabled": true,
+     "currently_banned": 0,
+     "total_banned": 7,
+     "bantime_s": 3600,
+     "findtime_s": 3600,
+     "maxretry": 5
+    },
+    {
+     "name": "pbx-gui",
+     "enabled": true,
+     "currently_banned": 0,
+     "total_banned": 0,
+     "bantime_s": 1800,
+     "findtime_s": 600,
+     "maxretry": 5
+    },
+    {
+     "name": "recidive",
+     "enabled": true,
+     "currently_banned": 0,
+     "total_banned": 0,
+     "bantime_s": 604800,
+     "findtime_s": 86400,
+     "maxretry": 20
+    },
+    {
+     "name": "ssh-iptables",
+     "enabled": true,
+     "currently_banned": 0,
+     "total_banned": 0,
+     "bantime_s": 1800,
+     "findtime_s": 600,
+     "maxretry": 3
+    },
+    {
+     "name": "vsftpd-iptables",
+     "enabled": true,
+     "currently_banned": 0,
+     "total_banned": 0,
+     "bantime_s": 1800,
+     "findtime_s": 600,
+     "maxretry": 3
+    }
+   ],
+   "bans": [],
+   "ignoreip": [
+    "127.0.0.1"
+   ]
+  },
+  "ports": [
+   {
+    "proto": "tcp",
+    "bind": "0.0.0.0",
+    "port": 22,
+    "process": "sshd"
+   },
+   {
+    "proto": "tcp",
+    "bind": "::",
+    "port": 22,
+    "process": "sshd"
+   },
+   {
+    "proto": "tcp",
+    "bind": "127.0.0.1",
+    "port": 25,
+    "process": "master"
+   },
+   {
+    "proto": "tcp",
+    "bind": "*",
+    "port": 80,
+    "process": "apache2"
+   },
+   {
+    "proto": "tcp",
+    "bind": "*",
+    "port": 443,
+    "process": "apache2"
+   },
+   {
+    "proto": "tcp",
+    "bind": "127.0.0.1",
+    "port": 631,
+    "process": "cupsd"
+   },
+   {
+    "proto": "tcp",
+    "bind": "::1",
+    "port": 631,
+    "process": "cupsd"
+   },
+   {
+    "proto": "tcp",
+    "bind": "127.0.0.1",
+    "port": 3306,
+    "process": "mariadbd"
+   },
+   {
+    "proto": "tcp",
+    "bind": "127.0.0.1",
+    "port": 4573,
+    "process": "node /var/www/h"
+   },
+   {
+    "proto": "tcp",
+    "bind": "127.0.0.1",
+    "port": 5038,
+    "process": "asterisk"
+   },
+   {
+    "proto": "tcp",
+    "bind": "0.0.0.0",
+    "port": 5061,
+    "process": "asterisk"
+   },
+   {
+    "proto": "tcp",
+    "bind": "127.0.0.1",
+    "port": 6001,
+    "process": "node /var/www/h"
+   },
+   {
+    "proto": "tcp",
+    "bind": "127.0.0.1",
+    "port": 6006,
+    "process": "node /var/www/h"
+   },
+   {
+    "proto": "tcp",
+    "bind": "127.0.0.1",
+    "port": 6081,
+    "process": "node /var/www/h"
+   },
+   {
+    "proto": "tcp",
+    "bind": "*",
+    "port": 6082,
+    "process": "node /var/www/h"
+   },
+   {
+    "proto": "tcp",
+    "bind": "*",
+    "port": 6083,
+    "process": "node /var/www/h"
+   },
+   {
+    "proto": "tcp",
+    "bind": "127.0.0.1",
+    "port": 6086,
+    "process": "node /var/www/h"
+   },
+   {
+    "proto": "tcp",
+    "bind": "127.0.0.1",
+    "port": 6379,
+    "process": "redis-server"
+   },
+   {
+    "proto": "tcp",
+    "bind": "::1",
+    "port": 6379,
+    "process": "redis-server"
+   },
+   {
+    "proto": "tcp",
+    "bind": "*",
+    "port": 8001,
+    "process": "node /var/www/h"
+   },
+   {
+    "proto": "tcp",
+    "bind": "*",
+    "port": 8003,
+    "process": "node /var/www/h"
+   },
+   {
+    "proto": "tcp",
+    "bind": "127.0.0.1",
+    "port": 8088,
+    "process": "asterisk"
+   },
+   {
+    "proto": "tcp",
+    "bind": "127.0.0.1",
+    "port": 8089,
+    "process": "asterisk"
+   },
+   {
+    "proto": "tcp",
+    "bind": "*",
+    "port": 8443,
+    "process": "apache2"
+   },
+   {
+    "proto": "udp",
+    "bind": "0.0.0.0",
+    "port": 69,
+    "process": "in.tftpd"
+   },
+   {
+    "proto": "udp",
+    "bind": "::",
+    "port": 69,
+    "process": "in.tftpd"
+   },
+   {
+    "proto": "udp",
+    "bind": "127.0.0.1",
+    "port": 323,
+    "process": "chronyd"
+   },
+   {
+    "proto": "udp",
+    "bind": "::1",
+    "port": 323,
+    "process": "chronyd"
+   },
+   {
+    "proto": "udp",
+    "bind": "0.0.0.0",
+    "port": 5060,
+    "process": "asterisk"
+   },
+   {
+    "proto": "udp",
+    "bind": "0.0.0.0",
+    "port": 5353,
+    "process": "avahi-daemon"
+   },
+   {
+    "proto": "udp",
+    "bind": "::",
+    "port": 5353,
+    "process": "avahi-daemon"
+   },
+   {
+    "proto": "udp",
+    "bind": "0.0.0.0",
+    "port": 45343,
+    "process": "avahi-daemon"
+   },
+   {
+    "proto": "udp",
+    "bind": "::",
+    "port": 53953,
+    "process": "asterisk"
+   },
+   {
+    "proto": "udp",
+    "bind": "0.0.0.0",
+    "port": 55466,
+    "process": "asterisk"
+   },
+   {
+    "proto": "udp",
+    "bind": "::",
+    "port": 58730,
+    "process": "avahi-daemon"
+   },
+   {
+    "proto": "udp",
+    "bind": "0.0.0.0",
+    "port": 60000,
+    "process": "pnp_server"
+   }
+  ],
+  "config_hash": {
+   "extensions": "5412e39f71e6f8a1e5a11dd23aa96ff49dacc8d372c11bc61dcf531e3d8ec086",
+   "trunks": "2ee01aa192c0b2c32fc182a1e6454048b041d0750536bc89bdd1065bf2518b15",
+   "outbound_routes": "47a968cc035d87de250c0b40383648016fa7094cae4118852dad8e13d44d38af",
+   "pinsets": "51974147035931f564cf7f03d33fae8b50c2d3da4c12fa525fa3b1d5196a941e",
+   "pjsip_settings": "f81b8d59b9b117289093bb61aa849951a4e175bddd52020a546883e84f8531e2",
+   "ampusers": "0b8ecc05e04ed1d5a0d4e82acc9394666bd48faded8b89e2422c6941735e9aa4",
+   "sshd": "1c388588c9de759575820e4cbfaa180b8045d5f2f5dfa808ae8987a09cd42a0f",
+   "fail2ban": "11f8fd9ec415cfe18964a2390601662be4b081862140f68360af22917c336d99"
+  },
+  "admins": [
+   "compu"
+  ],
+  "ssh": {
+   "password_auth": "restricted",
+   "permit_root": "prohibit-password",
+   "allow_users": [
+    "compu",
+    "portalprov",
+    "portalami",
+    "root@172.18.100.53"
+   ]
+  },
+  "versions": {
+   "freepbx": "17.0.33.2",
+   "asterisk": "22.10.1",
+   "helper": 4,
+   "pending_module_updates": 8
+  },
+  "backup": {
+   "last_at": null
+  }
+ }
+}

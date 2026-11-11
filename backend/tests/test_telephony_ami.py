@@ -264,3 +264,15 @@ def test_authorized_line_has_the_restrictions_the_pbx_expects():
     _private, public = keys.generate(keys.COMMENT_AMI)
     line = ami.authorized_line(public)
     assert line.startswith('from="172.18.100.53",restrict,port-forwarding,permitopen="127.0.0.1:5038",command="/bin/false" ssh-ed25519 ') and line.endswith("servicedesk-portal-ami")
+
+
+def test_real_security_events_are_skipped_by_the_call_assembler():
+    """AMI class `security` (PBX report 2026-11-11 security-feed): `portal_ro` now reads it, the call assembler must ignore these events (they are not calls)."""
+    import json
+    from pathlib import Path
+    from app.services.pbx.ami_calls import Assembler
+    rows = [json.loads(line) for line in (Path(__file__).parent / "fixtures" / "pbx_ami" / "17-security-events.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert {r["Event"] for r in rows} == {"SuccessfulAuth", "ChallengeSent", "ChallengeResponseFailed", "InvalidAccountID"}
+    a = Assembler()
+    assert all(a.feed(r) == [] for r in rows) and not a.calls
+    assert not any(k for r in rows for k in r if k in ("Secret", "Password")) and all(r.get("UsingPassword", "<masked>") == "<masked>" for r in rows)

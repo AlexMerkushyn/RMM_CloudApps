@@ -522,7 +522,9 @@ def test_real_answers_are_read_by_the_client():
     async def flow():
         c = PbxClient(FixtureTransport())
         st = await c.status()
-        assert st["helper_version"] == 1 and st["cert"]["cn"] == "pbx.cloudapps.co.il" and len(st["phones"]) == 3 and st["phones"][1]["last_fetch"] is None
+        assert st["helper_version"] == 6 and st["cert"]["cn"] == "pbx.cloudapps.co.il" and len(st["phones"]) == 7 and st["phones"][1]["last_fetch"]
+        c201 = next(r for r in st["registrations"] if r["ext"] == "201")["contacts"][0]
+        assert c201["user_agent"].startswith("ALE M7") and c201["expires_in"] > 0                 # v3 reads the full contacts (v1/v2: empty user agent, 0)
         assert [e["ext"] for e in await c.ext_list()] == [str(n) for n in range(200, 209)]
         assert len(await c.call("phones.get")) == 3
         assert (await c.call("phones.put", {"phones": [{"mac": "3c28a620dc74", "ext": "201"}]}))["files"] == 7
@@ -573,6 +575,84 @@ def test_real_answers_of_the_password_operations():
         assert not set(_fx(n)["data"]) & {"secret", "password", "pwd", "admin_pwd"}
 
 
+def test_real_answers_of_the_protected_rotation():
+    """Helper v3 (PBX report 2026-11-11): `ext.rotate_secret` with `protect` — the portal reads the three answers, the errors, and the fake has the same keys."""
+    from app.services.pbx.contract import ERRORS
+    from app.services.pbx.demo import FakeHelper
+
+    class One:
+        def __init__(self, name):
+            self.name = name
+
+        async def call(self, op, args, timeout):
+            return _fx(self.name)
+
+    def run(name):
+        return asyncio.run(PbxClient(One(name)).call("ext.rotate_secret", {"ext": "201", "protect": True}))
+
+    assert run("ext.rotate_secret.protect") == {"ext": "201", "rotated": True, "devices": 1, "protected_s": 1800, "resync_sent": 1}
+    assert run("ext.rotate_secret.protect_noresync")["resync_sent"] == 0 and run("ext.rotate_secret.protect_noresync")["protected_s"] == 1800     # the owner is asked to press «Auto Provision Now»
+    assert run("ext.rotate_secret.protect_nocontacts")["protected_s"] == 0
+    for name in ("err.bad_request.protect_type", "err.bad_request.protect_false"):
+        with pytest.raises(PbxError) as e:
+            run(name)
+        assert e.value.code == "bad_request" and "bad_request" in ERRORS
+    got = FakeHelper(version=3).handle("ext.rotate_secret", {"ext": "201", "protect": True})["data"]
+    assert set(got) == set(_fx("ext.rotate_secret.protect")["data"])
+    assert FakeHelper(version=3).handle("ext.rotate_secret", {"ext": "201", "protect": False})["ok"] is False     # as the real helper: protect must be true
+
+
+def test_real_answers_of_security_status():
+    """Helper v4 (PBX report 2026-11-11 security-feed): `security.status` — read by the client from the REAL answers; the fake has the same keys."""
+    from app.services.pbx.demo import FakeHelper
+
+    class One:
+        def __init__(self, name):
+            self.name = name
+
+        async def call(self, op, args, timeout):
+            return _fx(self.name)
+
+    ok = asyncio.run(PbxClient(One("security.status")).security_status())
+    assert set(ok) == {"fail2ban", "ports", "config_hash", "admins", "ssh", "versions", "backup"} and ok["admins"] == ["compu"] and ok["ssh"]["password_auth"] == "restricted"
+    assert len(ok["config_hash"]) == 8 and all(len(v) == 64 for v in ok["config_hash"].values()) and ok["fail2ban"]["bans"] == []
+    banned = asyncio.run(PbxClient(One("security.status.banned")).security_status())
+    assert banned["fail2ban"]["bans"][0]["jail"] == "ale-prov-auth" and banned["fail2ban"]["bans"][0]["ip"] == "192.0.2.77"
+    with pytest.raises(PbxError) as e:
+        asyncio.run(PbxClient(One("err.security.status.rate_limited")).security_status())
+    assert e.value.code == "rate_limited"
+    assert set(FakeHelper(version=4).handle("security.status", {})["data"]) == set(ok)
+    assert FakeHelper(version=3).handle("security.status", {})["ok"] is False                      # an older helper has no such operation
+    assert asyncio.run(PbxClient(One("status")).status())["helper_version"] == 6
+
+
+def test_real_answers_of_restrictions_and_changes():
+    """Helper v5 / step C1 (PBX report 2026-11-11 helper-v5-c1): `restrictions.get` and `change.list` — read by the client from the REAL answers."""
+    from app.services.pbx.demo import FakeHelper
+
+    class One:
+        def __init__(self, name):
+            self.name = name
+
+        async def call(self, op, args, timeout):
+            return _fx(self.name)
+
+    r = asyncio.run(PbxClient(One("restrictions.get")).restrictions())
+    assert set(r) == {"routes", "trunks", "pinsets", "extensions", "lockdown"} and r["lockdown"] == {"on": False}
+    by = {x["name"]: x for x in r["routes"]}
+    assert by["Emergency"]["emergency"] and by["Emergency"]["patterns"] == []                               # an emergency route never shows its patterns
+    assert by["Bezeq_Outbound"]["patterns"] == ["+972X.", "0[2-9]X.", "1222X.", "1599X.", "1700X.", "1800X.", "1801X.", "972X."] and by["Bezeq_Outbound"]["pinset"] is None
+    assert by["International"]["pinset"] == 2 and r["pinsets"] == [{"id": 2, "description": "International", "pins": 1}]
+    assert [(t["name"], t["maxchans"]) for t in r["trunks"]] == [("Bezeq", 8), ("Bezeq_JLM", 8)] and len(r["extensions"]) == 9 and r["extensions"][0]["max_contacts"] == 3
+    assert asyncio.run(PbxClient(One("change.list")).changes()) == []
+    with pytest.raises(PbxError) as e:
+        asyncio.run(PbxClient(One("err.restrictions.get.rate_limited")).restrictions())
+    assert e.value.code == "rate_limited"
+    assert set(FakeHelper(version=5).handle("restrictions.get", {})["data"]) == set(r)
+    assert FakeHelper(version=4).handle("restrictions.get", {})["ok"] is False and FakeHelper(version=5).handle("change.list", {})["data"] == {"changes": []}
+    assert asyncio.run(PbxClient(One("status")).status())["helper_version"] == 6
+
+
 def test_real_template_is_read_and_a_round_trip_changes_nothing():
     xml = _fx("template.get")["data"]["xml"]                        # no root element, a comment in front: not what the first parser expected
     assert tpl.count(xml) == 57
@@ -600,11 +680,12 @@ def test_api_on_real_answers(ctx, monkeypatch):
     client.portal.call(wipe)
     try:
         st = client.get("/api/telephony/status", headers=h["viewer"]).json()
-        assert st["cert"]["not_after"] == "2027-02-05" and len(st["registrations"]) == 9
+        assert st["cert"]["not_after"] == "2027-02-06" and len(st["registrations"]) == 9
         assert client.post("/api/telephony/phones/import", headers=h["pbxadmin"]).json() == {"added": 3}
         d = client.get("/api/telephony/phones", headers=h["pbxadmin"]).json()
         assert d["drift"] == {"only_portal": [], "only_pbx": [], "different": []} and d["unknown"] == [] and len(d["extensions"]) == 9
-        assert [p["last_fetch"] is not None for p in d["phones"]] == [True, False, False]
+        fetched = {x["mac"]: x["last_fetch"] is not None for x in _fx("status")["data"]["phones"]}
+        assert [p["last_fetch"] is not None for p in d["phones"]] == [fetched[p["mac"]] for p in d["phones"]] and any(fetched.values())        # as the PBX says
         t = client.get("/api/telephony/template", headers=h["pbxadmin"]).json()
         assert t["settings"] == 57 and t["versions"][0]["source"] == "pbx"
         pr = client.post("/api/telephony/template/preview", json={"xml": t["xml"]}, headers=h["pbxadmin"]).json()
@@ -983,7 +1064,7 @@ def test_monitor_api_tick_and_bell(pbx, monkeypatch):
             await db.commit()
     client.portal.call(lambda: real_mode(True))
     try:
-        assert client.portal.call(pbx_tasks._monitor) == {"ok": True}
+        assert client.portal.call(pbx_tasks._monitor)["ok"] is True                                  # (it also feeds the security baseline: tests/test_telephony_security.py)
         m = client.get("/api/telephony/monitor", **A).json()
         by = {i["ext"]: i for i in m["items"]}
         assert by["202"]["registered"] and by["202"]["watched"] and by["201"]["registered"] is False and by["201"]["unregistered_since"]
@@ -1015,13 +1096,21 @@ def test_monitor_api_tick_and_bell(pbx, monkeypatch):
         assert client.portal.call(pbx_tasks._monitor)["fails"] == 3
         assert [i for i in client.get("/api/notifications", **A).json()["items"] if i["title"] == "אין חיבור לשרת הטלפוניה"]
         del helper.fail["status"]
-        assert client.portal.call(pbx_tasks._monitor) == {"ok": True}
+        assert client.portal.call(pbx_tasks._monitor)["ok"] is True
         assert client.get("/api/telephony/monitor", **A).json()["check_fails"] == 0
         # the phone list shows what the monitor saw
         d = client.get("/api/telephony/phones", **A).json()["phones"]
         assert {p["ext"]: p["last_registered_at"] is not None for p in d}["202"] is True
     finally:
         client.portal.call(lambda: real_mode(False, monitor={}, check_fails=0))
+
+        async def forget_baseline():                                          # the ticks above learned the fake registrations (192.0.2.x): not for the real table
+            from app.models.pbx import PbxRegSeen, PbxSecurityEvent
+            async with AsyncSessionLocal() as db:
+                await db.execute(delete(PbxRegSeen).where(PbxRegSeen.ip.like("192.0.2.%")))
+                await db.execute(delete(PbxSecurityEvent).where(PbxSecurityEvent.kind.in_(("new_device", "many_devices")), PbxSecurityEvent.detail["ip"].astext.like("192.0.2.%")))
+                await db.commit()
+        client.portal.call(forget_baseline)
 
 
 def test_extension_list_is_cached_and_a_missing_number_is_looked_up_fresh():

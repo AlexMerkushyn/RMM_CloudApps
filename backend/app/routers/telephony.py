@@ -24,6 +24,9 @@ POST   /telephony/template/unmirror          the current template with Hebrew va
 GET/PUT /telephony/blf, POST /telephony/blf/generate  the BLF buttons from a list of numbers: saved here, laid over the template (nothing saved on the PBX until «שמירה»)  telephony.template
 POST   /telephony/template/preview           what saving this XML would do (kept / dropped / difference)                              telephony.template write
 GET    /telephony/monitor                    the monitor: settings + the state of every number with a desk phone                      telephony.view
+GET    /telephony/restrictions            stage C1: the limits of the PBX as they are (routes, trunk channels, PIN sets, devices per number), read-only      telephony.restrictions
+GET | PUT /telephony/security              stage B: security events and thresholds / working hours / recipients                       telephony.settings
+POST   /telephony/security/events/{id}/ack | /security/ack-all   «בדקתי» — out of the bell, kept in the history       telephony.settings write
 PUT    /telephony/monitor                    the monitor's settings (on / off, minutes, working hours and days, numbers to ignore)     telephony.settings write
 GET    /telephony/calls                      the journal (mine / all, missed, company, number, dates)                                  telephony.calls_own | calls_all
 GET    /telephony/live/stream                server-sent events: a tick when a call changed → the page asks /live (instead of polling every 3 s)  telephony.calls_own | calls_all
@@ -1089,3 +1092,7 @@ from app.routers.telephony_admin import router as _admin_router  # noqa: E402
 router.include_router(_admin_router)
 from app.routers.telephony_blf import router as _blf_router  # noqa: E402
 router.include_router(_blf_router)
+from app.routers.telephony_security import router as _security_router  # noqa: E402
+router.include_router(_security_router)
+from app.routers.telephony_restrictions import router as _restrictions_router  # noqa: E402
+router.include_router(_restrictions_router)

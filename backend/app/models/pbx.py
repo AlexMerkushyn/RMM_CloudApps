@@ -47,6 +47,8 @@ class PbxSettings(Base):
     ami_private_key_enc = Column(LargeBinary, nullable=True)    # the tunnel key (OpenSSH PEM), Fernet
     ami_public_key = Column(Text, nullable=True)
     ami_key_created_at = Column(DateTime(timezone=True), nullable=True)
+    security = Column(JSONB, nullable=False, default=dict, server_default="{}")            # stage B: thresholds and recipients (services/pbx/security.normalize)
+    security_state = Column(JSONB, nullable=False, default=dict, server_default="{}")      # the last security.status baseline: ports, config hashes, admins, ssh (security.scan_status)
     blf_rows = Column(JSONB, nullable=False, default=list, server_default="[]")           # the BLF buttons the page lays over the template: [{ext, label}]
     admin_pwd_enc = Column(LargeBinary, nullable=True)          # the one admin password of the M7 phones (Fernet), sent to the PBX by admin.password.set
     admin_pwd_set_at = Column(DateTime(timezone=True), nullable=True)
@@ -136,3 +138,33 @@ class PbxNumber(Base):
     note = Column(String(255), nullable=True)
     created_by = Column(String(255), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class PbxSecurityEvent(Base):
+    """A security signal of the PBX (docs/asterisc/SECURITY_PLAN.md §4, stage B): a suspicious call or a registration from a new place, found by the
+    portal itself (`services/pbx/security.py`). `key` makes it once-only; a person's «ack» removes it from the bell, never from the history. Numbers are
+    kept as a prefix + length only."""
+    __tablename__ = "pbx_security_events"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    key = Column(String(160), unique=True, nullable=False)
+    kind = Column(String(24), nullable=False, index=True)
+    severity = Column(String(10), nullable=False)                                  # critical | high | medium
+    ext = Column(String(10), nullable=True, index=True)
+    title = Column(String(200), nullable=False)
+    detail = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    mailed_at = Column(DateTime(timezone=True), nullable=True)
+    ack_at = Column(DateTime(timezone=True), nullable=True)
+    ack_by = Column(String(255), nullable=True)
+
+
+class PbxRegSeen(Base):
+    """Where an extension has been registered from: (number, IP, device family) — the baseline for «a registration from a new place»."""
+    __tablename__ = "pbx_reg_seen"
+
+    ext = Column(String(10), primary_key=True)
+    ip = Column(String(64), primary_key=True)
+    agent = Column(String(64), primary_key=True)                                   # the User-Agent without version digits (an update is not a new device)
+    first_seen = Column(DateTime(timezone=True), server_default=func.now())
+    last_seen = Column(DateTime(timezone=True), server_default=func.now())

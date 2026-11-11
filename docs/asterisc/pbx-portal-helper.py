@@ -5,11 +5,17 @@
 # Linphone one-time links (via linphone-link). No routes, trunks, dialplan, SQL from input, or shell.
 # The only FreePBX write (v2, 09.11.2026, owner decision): ext.rotate_secret changes the SIP secret of one extension through the
 # BMO API (pbx-portal-setsecret: getDevice -> delDevice(edit) -> addDevice(edit)) + `fwconsole reload`.
+# v4 (11.11.2026): security.status — read-only security snapshot (fail2ban, listening ports, config hashes without secret fields,
+# admins, sshd policy, versions, last backup). Changes nothing.
+# v5 (11.11.2026, stage C step C1): restrictions.get (routes / trunks / PIN sets / extensions, read only) and change.list
+# (journal of portal changes, empty until C2). Changes nothing.
+# v6 (12.11.2026, stage C step C2, owner decision 11.11): route.patterns.set, trunk.maxchans.set, ext.max_contacts.set with
+# preview (dry_run, default true), snapshot, journal (change.list / change.get) and change.rollback; verified after reload, auto-undo.
 # Never prints or logs secrets: SIP passwords, the M7 admin password, Linphone links/tokens, private keys, XML/PEM bodies.
-import datetime, fcntl, glob, gzip, json, os, re, secrets, shutil, signal, string, subprocess, sys, tempfile, time
+import datetime, fcntl, hashlib, sqlite3, glob, gzip, ipaddress, json, os, re, secrets, shutil, signal, string, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
 
-VERSION = 2
+VERSION = 6
 CONTRACT = "pbx-portal/1"
 MAX_IN = 300 * 1024
 MAX_XML = 256 * 1024
@@ -38,7 +44,20 @@ ROTATE_LIMIT = 10                    # ext.rotate_secret per hour, all extension
 SETSECRET = "/usr/local/sbin/pbx-portal-setsecret"
 ADMIN_PWD = PROV + "/admin.pwd"      # the one M7 admin password (root 600); ale-prov-gen puts it into every phone file
 SECRET_LEN = 32                      # = FreePBX SIPSECRETSIZE
+UNPROTECT = "/usr/local/sbin/pbx-portal-unprotect"     # v3: fail2ban protection of the phone's address during rotate (root only)
+PROTECT_DIR = STATE + "/protect"
+NOTIFY_TYPE = "ale-check-sync"                         # [ale-check-sync] in /etc/asterisk/sip_notify_custom.conf (Event: check-sync;reboot=false)
+NOTIFY_CONF = "/etc/asterisk/sip_notify_custom.conf"
 CA = "/etc/ssl/certs/ca-certificates.crt"
+SEC_RATE = STATE + "/security-rate"            # v4: security.status at most once per SEC_RATE_S
+SEC_RATE_S = 20
+SEC_MAX = 200                                  # every list in security.status is capped
+F2B_DB = "/var/lib/fail2ban/fail2ban.sqlite3"
+RESTR_RATE = STATE + "/restrictions-rate"      # v5: restrictions.get at most once per RESTR_RATE_S
+RESTR_RATE_S = 5
+RESTR_MAX_BYTES = 64 * 1024
+CHANGES_DIR = STATE + "/changes"              # v5: journal of portal changes (written from step C2)
+CHANGES_INDEX = CHANGES_DIR + "/index.jsonl"  # one JSON object per line, oldest first
 BACKUP_GLOB = "/var/spool/asterisk/backup/**/*.tar.gz"
 ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root"}
 # keys that are personal/secret or written by ale-prov-gen itself: never part of the common template
@@ -256,6 +275,32 @@ def served_not_after():
 
 
 # ---------- operations ----------
+def contacts_db(ext=None):
+    """[{ext, key, ip, user_agent, expiration_time}] from astdb registrar/contact. ip = contact URI host = packet source (rewrite_contact)."""
+    out = []
+    r = run(["asterisk", "-rx", "database show registrar/contact"])
+    for line in r.stdout.splitlines():
+        m = re.match(r"^/registrar/contact/([^;\s]+);@(\S+?)\s*:\s*(\{.*\})\s*$", line)
+        if not m or (ext is not None and m.group(1) != ext):
+            continue
+        try:
+            d = json.loads(m.group(3))
+        except ValueError:
+            continue
+        host = str(d.get("uri", "")).split("@", 1)[-1].split(";", 1)[0].split(">", 1)[0]
+        ip = host[1:host.find("]")] if host.startswith("[") else (host.rsplit(":", 1)[0] if host.count(":") == 1 else host)
+        try:
+            ip = str(ipaddress.ip_address(ip))
+        except ValueError:
+            ip = None
+        try:
+            exp = int(d.get("expiration_time", 0))
+        except (TypeError, ValueError):
+            exp = 0
+        out.append({"ext": m.group(1), "key": m.group(2), "ip": ip, "user_agent": str(d.get("user_agent", ""))[:200], "expiration_time": exp})
+    return out
+
+
 def op_status(a):
     phones, _ = read_phones()
     known = {p["mac"] for p in phones}
@@ -273,27 +318,10 @@ def op_status(a):
 
     exts = [e for e, _ in extensions()]
     contacts = {e: [] for e in exts}
-    r = run(["asterisk", "-rx", "pjsip show contacts"])
-    for line in r.stdout.splitlines():
-        m = re.match(r"\s*Contact:\s+([0-9]+)/(sip:\S+)\s+\S+\s+\S+", line)
-        if not m or m.group(1) not in contacts:
-            continue
-        cid = f"{m.group(1)}/{m.group(2)}"
-        d = {}
-        for dl in run(["asterisk", "-rx", f"pjsip show contact {cid}"]).stdout.splitlines():
-            dm = re.match(r"^ (\w+)\s+: ?(.*)$", dl)
-            if dm:
-                d[dm.group(1)] = dm.group(2).strip()
-        host = m.group(2).split("@", 1)[-1].split(";", 1)[0]
-        if host.startswith("["):
-            ip = host[1:host.find("]")]
-        else:
-            ip = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
-        try:
-            exp = max(0, int(d.get("expiration_time", "0")) - int(time.time()))
-        except ValueError:
-            exp = 0
-        contacts[m.group(1)].append({"ip": ip, "user_agent": d.get("user_agent", ""), "expires_in": exp})
+    for c in contacts_db():                     # v3: astdb, full records (the CLI table truncates long contact URIs -> empty fields in v1/v2)
+        if c["ext"] in contacts:
+            contacts[c["ext"]].append({"ip": c["ip"] or "", "user_agent": c["user_agent"],
+                                       "expires_in": max(0, c["expiration_time"] - int(time.time()))})
 
     backups = sorted(glob.glob(BACKUP_GLOB, recursive=True), key=os.path.getmtime)
     try:
@@ -484,10 +512,40 @@ def fw_reload():
     return run(["fwconsole", "reload"], timeout=60).returncode == 0
 
 
+def unprotect(*args, timeout=40):
+    r = run([UNPROTECT] + list(args), timeout=timeout)
+    try:
+        return r.returncode, json.loads((r.stdout or "").strip().splitlines()[-1]) if r.stdout.strip() else {}
+    except ValueError:
+        return r.returncode, {}
+
+
+def notify_ready():
+    try:
+        with open(NOTIFY_CONF) as f:
+            return f"[{NOTIFY_TYPE}]" in f.read()
+    except OSError:
+        return False
+
+
+def send_resync(ext):
+    """SIP NOTIFY check-sync to every registered contact of ext (only when [ale-check-sync] is configured). Returns how many got it."""
+    if not notify_ready():
+        return 0
+    n = len(contacts_db(ext))
+    if not n:
+        return 0
+    r = run(["asterisk", "-rx", f"pjsip send notify {NOTIFY_TYPE} endpoint {ext}"])
+    return n if r.returncode == 0 and "Unable" not in r.stdout and "No such" not in r.stdout else 0
+
+
 def op_ext_rotate_secret(a):
     ext = a["ext"]
     if not isinstance(ext, (str, int)) or isinstance(ext, bool):
         raise Err("bad_request", "ext must be digits")
+    if "protect" in a and a["protect"] is not True:
+        raise Err("bad_request", "protect must be true")
+    protect = a.get("protect") is True
     ext = str(ext)
     if not re.fullmatch(r"[0-9]{2,6}", ext) or ext not in {e for e, _ in extensions()}:
         raise Err("unknown_ext", "no such extension")
@@ -496,6 +554,7 @@ def op_ext_rotate_secret(a):
     signal.alarm(0)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+    protected_s, resync = 0, 0
     try:
         stamps = take_rate(ROTATE_RATE, ROTATE_LIMIT)
         bdir = backup("ext.rotate_secret", www=True)
@@ -508,42 +567,59 @@ def op_ext_rotate_secret(a):
         old = sip_secret(ext)
         if not old:
             raise Err("unknown_ext", "no such extension")
-        new = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(SECRET_LEN))
-        res = set_secret(ext, new)
-        if res != "ok":
-            del new
-            log("ext.rotate_secret", "write_failed", f"ext={ext} result={res} backup={os.path.basename(bdir)}")
-            raise Err("internal", "the PBX did not accept the change; the old secret is kept" if res != "write_failed_NOT_restored"
-                      else "the PBX write failed; restore the extension from the backup")
-        del new
-        atomic_write(ROTATE_RATE, json.dumps(stamps), 0o600)
-
-        def restore(why):
-            back = set_secret(ext, old) if re.fullmatch(r"[A-Za-z0-9]{24,64}", old) else "old_secret_not_alnum"
-            reloaded = fw_reload() if back == "ok" else False
-            try:
-                generate()
-            except Err:
-                pass
-            log("ext.rotate_secret", why, f"ext={ext} rollback={'ok' if back == 'ok' and reloaded else 'FAILED:' + back} backup={os.path.basename(bdir)}")
-            return back == "ok" and reloaded
-
-        if not fw_reload():
-            ok = restore("reload_failed")
-            raise Err("internal", "FreePBX reload failed; the old secret is restored" if ok else
-                      "FreePBX reload failed and the rollback failed: restore from the backup")
+        if protect:                                   # BEFORE the change: the phone's own registration addresses into the jail ignore list
+            rc, pr = unprotect("add", ext)
+            if rc != 0:
+                raise Err("internal", "could not protect the phone address; nothing changed")
+            protected_s = int(pr.get("protected_s", 0))
         try:
-            files, _, _ = generate()
-        except Err:
-            ok = restore("gen_failed")
-            raise Err("gen_failed", "the provisioning generator failed; the old secret is restored" if ok else
-                      "the provisioning generator failed and the rollback failed: restore from the backup")
-        del old
+            new = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(SECRET_LEN))
+            res = set_secret(ext, new)
+            if res != "ok":
+                del new
+                log("ext.rotate_secret", "write_failed", f"ext={ext} result={res} backup={os.path.basename(bdir)}")
+                raise Err("internal", "the PBX did not accept the change; the old secret is kept" if res != "write_failed_NOT_restored"
+                          else "the PBX write failed; restore the extension from the backup")
+            del new
+            atomic_write(ROTATE_RATE, json.dumps(stamps), 0o600)
+
+            def restore(why):
+                back = set_secret(ext, old) if re.fullmatch(r"[A-Za-z0-9]{24,64}", old) else "old_secret_not_alnum"
+                reloaded = fw_reload() if back == "ok" else False
+                try:
+                    generate()
+                except Err:
+                    pass
+                log("ext.rotate_secret", why, f"ext={ext} rollback={'ok' if back == 'ok' and reloaded else 'FAILED:' + back} backup={os.path.basename(bdir)}")
+                return back == "ok" and reloaded
+
+            if not fw_reload():
+                ok = restore("reload_failed")
+                raise Err("internal", "FreePBX reload failed; the old secret is restored" if ok else
+                          "FreePBX reload failed and the rollback failed: restore from the backup")
+            try:
+                files, _, _ = generate()
+            except Err:
+                ok = restore("gen_failed")
+                raise Err("gen_failed", "the provisioning generator failed; the old secret is restored" if ok else
+                          "the provisioning generator failed and the rollback failed: restore from the backup")
+            del old
+        except BaseException:
+            if protected_s:
+                unprotect("remove", ext, "rotate_failed")      # the change did not happen: drop the exception at once
+            raise
+        if protected_s:
+            unprotect("arm", ext)                     # from now on a larger expiration_time = re-registered with the new secret
+            resync = send_resync(ext)
     finally:
         os.close(fd)
     devices = sum(1 for p in read_phones()[0] if p["ext"] == ext)
-    log("ext.rotate_secret", "ok", f"ext={ext} devices={devices} files={files} backup={os.path.basename(bdir)}")   # never the secret
-    return {"ext": ext, "rotated": True, "devices": devices}
+    log("ext.rotate_secret", "ok", f"ext={ext} devices={devices} files={files} protect={'yes' if protect else 'no'} protected_s={protected_s} "
+        f"resync_sent={resync} backup={os.path.basename(bdir)}")   # never the secret
+    out = {"ext": ext, "rotated": True, "devices": devices}
+    if protect:
+        out.update(protected_s=protected_s, resync_sent=resync)
+    return out
 
 
 def op_admin_password_set(a):
@@ -680,6 +756,735 @@ def op_cert_install(a):
     return {"not_after": new_after}
 
 
+# ---------- v4: security.status (read only) ----------
+SECRET_RE = re.compile(r"(?i)secret|pass|md5")
+TRUNK_DROP = {"username", "auth_username", "contact_user", "from_user", "client_uri", "peerdetails", "userconfig", "register"}
+
+
+def sql_rows(query, ncols):
+    r = run(["mysql", "asterisk", "-N", "-B", "-e", query], timeout=15)
+    if r.returncode != 0:
+        raise Err("internal", "database read failed")
+    rows = []
+    for line in r.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) == ncols:
+            rows.append([None if v == "NULL" else v for v in parts])
+    return rows
+
+
+def chash(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def cfg_extensions():
+    out = {}
+    for ext, name, ocid, vm in sql_rows("SELECT extension, name, outboundcid, voicemail FROM users", 4):
+        out.setdefault(ext, {})["user"] = {"name": name, "outboundcid": ocid, "voicemail": vm}
+    for did, tech, dial, dtype, user, desc in sql_rows("SELECT id, tech, dial, devicetype, user, description FROM devices", 6):
+        out.setdefault(did, {})["device"] = {"tech": tech, "dial": dial, "devicetype": dtype, "user": user, "description": desc}
+    for did, kw, data in sql_rows("SELECT id, keyword, data FROM sip", 3):
+        if not SECRET_RE.search(kw):
+            out.setdefault(did, {}).setdefault("sip", {})[kw] = data
+    return out
+
+
+def cfg_trunks():
+    cols = ["trunkid", "tech", "channelid", "name", "outcid", "keepcid", "maxchans", "failscript", "dialoutprefix",
+            "usercontext", "provider", "disabled", "`continue`", "routedisplay"]
+    out = {}
+    for row in sql_rows("SELECT " + ",".join(cols) + " FROM trunks", len(cols)):
+        out[row[0]] = {"trunk": dict(zip([c.strip("`") for c in cols], row)), "patterns": [], "pjsip": {}}
+    for tid, pre, pas, prep, seq in sql_rows("SELECT trunkid, match_pattern_prefix, match_pattern_pass, prepend_digits, seq FROM trunk_dialpatterns", 5):
+        out.setdefault(tid, {"patterns": [], "pjsip": {}})["patterns"].append([seq, pre, pas, prep])
+    for tid, kw, data in sql_rows("SELECT id, keyword, data FROM pjsip", 3):
+        if kw not in TRUNK_DROP and not SECRET_RE.search(kw):
+            out.setdefault(tid, {"patterns": [], "pjsip": {}})["pjsip"][kw] = data
+    for t in out.values():
+        t["patterns"].sort()
+    return out
+
+
+def cfg_routes():
+    cols = ["route_id", "name", "outcid", "outcid_mode", "emergency_route", "intracompany_route", "mohclass", "time_group_id",
+            "dest", "time_mode", "timezone", "calendar_id", "calendar_group_id", "notification_on"]
+    out = {r[0]: {"route": dict(zip(cols, r)), "patterns": [], "trunks": [], "seq": None, "pinset": None}
+           for r in sql_rows("SELECT " + ",".join(cols) + " FROM outbound_routes", len(cols))}
+    for rid, pre, pas, cid, prep in sql_rows("SELECT route_id, match_pattern_prefix, match_pattern_pass, match_cid, prepend_digits FROM outbound_route_patterns", 5):
+        if rid in out:
+            out[rid]["patterns"].append([pre, pas, cid, prep])
+    for rid, tid, seq in sql_rows("SELECT route_id, trunk_id, seq FROM outbound_route_trunks", 3):
+        if rid in out:
+            out[rid]["trunks"].append([seq, tid])
+    for rid, seq in sql_rows("SELECT route_id, seq FROM outbound_route_sequence", 2):
+        if rid in out:
+            out[rid]["seq"] = seq
+    for pid, fid in sql_rows("SELECT pinsets_id, foreign_id FROM pinset_usage WHERE dispname = 'routing'", 2):
+        if fid in out:
+            out[fid]["pinset"] = pid
+    for r in out.values():
+        r["patterns"].sort()
+        r["trunks"].sort()
+    return out
+
+
+def cfg_pinsets():
+    return [{"id": i, "description": d, "pins": int(n or 0), "addtocdr": a, "deptname": dep} for i, d, n, a, dep in sql_rows(
+        "SELECT pinsets_id, description, IF(passwords = '', 0, LENGTH(passwords) - LENGTH(REPLACE(passwords, '\\n', '')) + 1), addtocdr, deptname FROM pinsets", 5)]
+
+
+def cfg_pjsip_settings():
+    a = [[k, s, t, d] for k, s, t, d in sql_rows("SELECT keyword, seq, type, data FROM sipsettings", 4) if not SECRET_RE.search(k)]
+    b = {k: v for k, v in sql_rows("SELECT `key`, val FROM kvstore_Sipsettings", 2) if not SECRET_RE.search(k)}
+    return {"sipsettings": sorted(a), "kvstore": b}
+
+
+def cfg_ampusers():
+    return {u: {"sections": s, "extension_low": lo, "extension_high": hi, "deptname": d}
+            for u, s, lo, hi, d in sql_rows("SELECT username, sections, extension_low, extension_high, deptname FROM ampusers", 5)}
+
+
+def sshd_t(spec=None):
+    r = run(["sshd", "-T"] + (["-C", spec] if spec else []), timeout=10)
+    if r.returncode != 0:
+        raise Err("internal", "sshd -T failed")
+    return [l for l in r.stdout.splitlines() if l.strip()]
+
+
+def f2b(*args, timeout=10):
+    r = run(["fail2ban-client"] + list(args), timeout=timeout)
+    return r.stdout if r.returncode == 0 else None
+
+
+def sec_fail2ban():
+    res = {"running": False, "dbpurgeage_s": None, "jails": [], "bans": [], "ignoreip": []}
+    if f2b("ping") is None:
+        return res
+    res["running"] = True
+    m = re.search(r"(\d+)", f2b("get", "dbpurgeage") or "")
+    res["dbpurgeage_s"] = int(m.group(1)) if m else None
+    cfg = {}
+    for line in (f2b("-d", timeout=15) or "").splitlines():
+        m = re.match(r"\['set', '([^']+)', '(bantime|findtime|maxretry)', '?(-?\d+)'?\]", line)
+        if m:
+            cfg.setdefault(m.group(1), {})[m.group(2)] = int(m.group(3))
+    m = re.search(r"Jail list:\s*(.*)", f2b("status") or "")
+    jails = [j.strip() for j in m.group(1).split(",") if j.strip()] if m else []
+    since = {}
+    try:
+        con = sqlite3.connect(f"file:{F2B_DB}?mode=ro", uri=True, timeout=3)
+        for jail, ip, tob in con.execute("SELECT jail, ip, timeofban FROM bips"):
+            since[(jail, ip)] = tob
+        con.close()
+    except sqlite3.Error:
+        pass
+    for j in jails[:SEC_MAX]:
+        st = f2b("status", j) or ""
+        g = lambda k: int(re.search(k + r":\s*(\d+)", st).group(1)) if re.search(k + r":\s*(\d+)", st) else None
+        c = cfg.get(j, {})
+        res["jails"].append({"name": j, "enabled": True, "currently_banned": g("Currently banned"), "total_banned": g("Total banned"),
+                             "bantime_s": c.get("bantime"), "findtime_s": c.get("findtime"), "maxretry": c.get("maxretry")})
+        m = re.search(r"Banned IP list:\s*(.*)", st)
+        for ip in (m.group(1).split() if m else []):
+            if len(res["bans"]) < SEC_MAX:
+                t = since.get((j, ip))
+                res["bans"].append({"jail": j, "ip": ip, "since": now_iso(t) if t else None})
+    ig = f2b("get", "asterisk-iptables", "ignoreip") or ""
+    res["ignoreip"] = [m.group(1) for m in (re.search(r"[|`]-\s*(\S+)", l) for l in ig.splitlines()) if m][:SEC_MAX]
+    return res
+
+
+def sec_ports():
+    r = run(["ss", "-ltnupH"], timeout=10)
+    seen, out = set(), []
+    for line in r.stdout.splitlines():
+        f = line.split()
+        if len(f) < 5:
+            continue
+        bind, _, port = f[4].rpartition(":")
+        bind = bind.strip("[]") or "*"
+        m = re.search(r'users:\(\("([^"]+)"', line)
+        key = (f[0], bind, port)
+        if key in seen or not port.isdigit():
+            continue
+        seen.add(key)
+        out.append({"proto": f[0], "bind": bind, "port": int(port), "process": m.group(1) if m else None})
+    out.sort(key=lambda x: (x["proto"], x["port"], x["bind"]))
+    return out[:SEC_MAX]
+
+
+def sec_ssh(lines):
+    kv = {}
+    for l in lines:
+        k, _, v = l.partition(" ")
+        kv.setdefault(k, []).append(v)
+    pa = (kv.get("passwordauthentication") or ["yes"])[0]
+    if pa == "no":
+        files = ["/etc/ssh/sshd_config"] + sorted(glob.glob("/etc/ssh/sshd_config.d/*.conf"))
+        in_match = False
+        for p in files:
+            try:
+                for raw in open(p, encoding="utf-8", errors="replace"):
+                    t = raw.split("#", 1)[0].strip().lower()
+                    if t.startswith("match "):
+                        in_match = t != "match all"
+                    elif in_match and re.fullmatch(r"passwordauthentication\s+yes", t):
+                        pa = "restricted"
+            except OSError:
+                pass
+            in_match = False
+    root = (kv.get("permitrootlogin") or [None])[0]
+    return {"password_auth": pa, "permit_root": "prohibit-password" if root == "without-password" else root,
+            "allow_users": [u for v in kv.get("allowusers", []) for u in v.split()][:SEC_MAX]}
+
+
+def sec_versions():
+    fw = sql_rows("SELECT version FROM modules WHERE modulename = 'framework'", 1)
+    r = run(["asterisk", "-rx", "core show version"], timeout=10)
+    m = re.search(r"Asterisk (\S+)", r.stdout or "")
+    pend = None
+    n = sql_rows("SELECT display_text FROM notifications WHERE module = 'freepbx' AND id = 'NEWUPDATES'", 1)
+    if n:
+        m2 = re.search(r"(\d+)", n[0][0] or "")
+        pend = int(m2.group(1)) if m2 else None
+    elif sql_rows("SELECT id FROM module_xml WHERE id = 'modules'", 1):
+        pend = 0
+    return {"freepbx": fw[0][0] if fw else None, "asterisk": m.group(1) if m else None, "helper": VERSION, "pending_module_updates": pend}
+
+
+def sec_rate(path=None, period=None):
+    path, period = path or SEC_RATE, period or SEC_RATE_S
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        last = os.read(fd, 64).decode("ascii", "replace").strip()
+        now = time.time()
+        if re.fullmatch(r"\d+(\.\d+)?", last) and 0 <= now - float(last) < period:
+            raise Err("rate_limited", f"at most once per {period} s")
+        os.lseek(fd, 0, 0)
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{now:.0f}".encode())
+    finally:
+        os.close(fd)
+
+
+# ---------- v5: restrictions.get / change.list (read only) ----------
+def op_restrictions_get(a):
+    sec_rate(RESTR_RATE, RESTR_RATE_S)
+    trunk_names = {t: n for t, n in sql_rows("SELECT trunkid, name FROM trunks", 2)}
+    rows = sql_rows("SELECT r.route_id, r.name, IFNULL(s.seq, ''), r.emergency_route FROM outbound_routes r "
+                    "LEFT JOIN outbound_route_sequence s ON s.route_id = r.route_id", 4)
+    pats, rtr, pin = {}, {}, {}
+    for rid, pre, pas, cid, prep in sql_rows("SELECT route_id, match_pattern_prefix, match_pattern_pass, match_cid, prepend_digits "
+                                             "FROM outbound_route_patterns ORDER BY route_id, match_pattern_pass", 5):
+        pats.setdefault(rid, []).append({"pattern": pas or "", "prefix": pre or "", "prepend": prep or "", "cid": cid or ""})
+    for rid, tid, seq in sql_rows("SELECT route_id, trunk_id, seq FROM outbound_route_trunks", 3):
+        rtr.setdefault(rid, []).append((int(seq or 0), trunk_names.get(tid, tid)))
+    for pid, fid in sql_rows("SELECT pinsets_id, foreign_id FROM pinset_usage WHERE dispname = 'routing'", 2):
+        pin[fid] = int(pid)
+    emergency = {rid for rid, _, _, e in rows if (e or "").upper() == "YES"}
+    # strings while FreePBX uses only match_pattern_pass; objects as soon as any non-emergency route uses prefix / prepend / CID
+    rich = any(p["prefix"] or p["prepend"] or p["cid"] for rid, lst in pats.items() if rid not in emergency for p in lst)
+    routes = []
+    for rid, name, seq, e in rows:
+        is_em = rid in emergency
+        lst = [] if is_em else pats.get(rid, [])
+        routes.append({"id": int(rid), "name": name, "order": int(seq) if seq.isdigit() else None, "emergency": is_em,
+                       "patterns": (lst if rich else [p["pattern"] for p in lst])[:SEC_MAX],
+                       "trunks": [n for _, n in sorted(rtr.get(rid, []))], "pinset": pin.get(rid)})
+    routes.sort(key=lambda r: (r["order"] is None, r["order"] if r["order"] is not None else 0, r["id"]))
+    trunks = [{"id": int(t), "name": n, "tech": tech, "maxchans": int(m) if (m or "").isdigit() else None, "disabled": (d or "").lower() == "on"}
+              for t, n, tech, m, d in sql_rows("SELECT trunkid, name, tech, maxchans, disabled FROM trunks ORDER BY trunkid", 5)]
+    pinsets = [{"id": p["id"] if not str(p["id"]).isdigit() else int(p["id"]), "description": p["description"], "pins": p["pins"]} for p in cfg_pinsets()]
+    maxc = {i: d for i, d in sql_rows("SELECT id, data FROM sip WHERE keyword = 'max_contacts'", 2)}
+    desk = {p["ext"] for p in read_phones()[0]}
+    exts = [{"ext": e, "name": n, "max_contacts": int(maxc[e]) if (maxc.get(e) or "").isdigit() else None, "desk_phone": e in desk}
+            for e, n in extensions()]
+    data = {"routes": routes[:SEC_MAX], "trunks": trunks[:SEC_MAX], "pinsets": pinsets[:SEC_MAX], "extensions": exts[:SEC_MAX],
+            "lockdown": {"on": False}}
+    if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > RESTR_MAX_BYTES:
+        raise Err("too_large", "answer exceeds 64 KB")
+    return data
+
+
+# ---------- v6: stage C step C2 — writes with preview, snapshot, journal, rollback ----------
+WRITE_RATE = STATE + "/restrict-write-rate.json"   # real writes of C2 (all ops together), sliding hour
+WRITE_LIMIT = 10
+KEEP_DAYS, KEEP_MAX = 90, 200
+PAT_RE = re.compile(r"[0-9XZN.+*\[\]\-]{1,32}")
+TEST_NUMBERS = ("00441234567", "+441234567", "1900123456", "1919123456")
+ALWAYS_UNSAFE = {".", "X.", "Z.", "N."}
+PHP_WRITE = r"""
+include '/etc/freepbx.conf';   // never assign $db here: needreload() uses FreePBX's global $db
+$in = json_decode(stream_get_contents(STDIN), true);
+$pdo = \FreePBX::Database();
+switch ($in['action']) {
+case 'route_patterns':
+    $r = new \FreePBX\modules\Core\Components\Outboundrouting();
+    $rows = array();
+    foreach ($in['rows'] as $p) $rows[] = array('match_pattern_prefix' => $p['prefix'], 'match_pattern_pass' => $p['pattern'], 'match_cid' => $p['cid'], 'prepend_digits' => $p['prepend']);
+    $r->updatePatterns((int)$in['route_id'], $rows, true);
+    break;
+case 'trunk_maxchans':
+    $st = $pdo->prepare('UPDATE trunks SET maxchans = ? WHERE trunkid = ?');
+    $st->execute(array((string)$in['value'], (int)$in['trunkid']));
+    break;
+case 'ext_max_contacts':
+    if ($in['value'] === null) {
+        $pdo->prepare("DELETE FROM sip WHERE id = ? AND keyword = 'max_contacts'")->execute(array($in['ext']));
+    } else {
+        $st = $pdo->prepare("SELECT COUNT(*) FROM sip WHERE id = ? AND keyword = 'max_contacts'"); $st->execute(array($in['ext']));
+        if ($st->fetchColumn() > 0) {
+            $pdo->prepare("UPDATE sip SET data = ? WHERE id = ? AND keyword = 'max_contacts'")->execute(array((string)$in['value'], $in['ext']));
+        } else {
+            $st = $pdo->prepare('SELECT IFNULL(MAX(flags), 0) + 1 FROM sip WHERE id = ?'); $st->execute(array($in['ext']));
+            $pdo->prepare("INSERT INTO sip (id, keyword, data, flags) VALUES (?, 'max_contacts', ?, ?)")->execute(array($in['ext'], (string)$in['value'], (int)$st->fetchColumn()));
+        }
+    }
+    break;
+default:
+    fwrite(STDERR, "unknown action\n"); exit(2);
+}
+needreload();
+echo "OK\n";
+"""
+
+
+def php_write(obj):
+    r = run(["php", "-r", PHP_WRITE], timeout=30, input=json.dumps(obj))
+    # FreePBX's bootstrap ends every CLI php run with exit code 151 (also on success) -> success = 0/151 and the last line "OK"
+    lines = r.stdout.strip().splitlines()
+    if r.returncode not in (0, 151) or not lines or lines[-1].strip() != "OK":
+        raise Err("internal", "FreePBX write failed")
+
+
+def ast_rx(pattern):
+    """Asterisk extension pattern -> Python regex (X Z N . ! [..]; '-' outside brackets is ignored)."""
+    out, i = "", 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "X": out += "[0-9]"
+        elif c == "Z": out += "[1-9]"
+        elif c == "N": out += "[2-9]"
+        elif c == ".": out += ".+"
+        elif c == "!": out += ".*"
+        elif c == "-": pass
+        elif c == "[":
+            j = pattern.find("]", i)
+            if j < 0:
+                raise Err("bad_request", "unclosed [ in a pattern")
+            body = pattern[i + 1:j]
+            if not body or not re.fullmatch(r"[0-9\-]+", body):
+                raise Err("bad_request", "only digits and - are allowed inside [ ]")
+            out += "[" + body + "]"
+            i = j
+        elif c == "]":
+            raise Err("bad_request", "unexpected ] in a pattern")
+        else:
+            out += re.escape(c)
+        i += 1
+    return re.compile("^" + out + "$")
+
+
+def pattern_unsafe(full, with_pin):
+    """Reason string if the dialled form (prefix+pattern) lets calls abroad / premium through, else None."""
+    if full in ALWAYS_UNSAFE:
+        return "matches any number"
+    if with_pin:
+        return None
+    if full.startswith("+") and not full.startswith("+972"):
+        return "international (+)"
+    if full.startswith("00") and not full.startswith("00972"):
+        return "international (00)"
+    if full in ("0X.", "0.", "1X."):
+        return "too wide"
+    if full.startswith("19"):
+        return "premium 19xx"
+    if full.startswith("*") and len(full) < 3:
+        return "operator code too short"
+    rx = ast_rx(full)
+    for n in TEST_NUMBERS:
+        if rx.match(n):
+            return "lets " + n[:4] + "… through"
+    return None
+
+
+def write_args(a):
+    dry = a.get("dry_run", True)
+    if not isinstance(dry, bool):
+        raise Err("bad_request", "dry_run must be true or false")
+    by = a.get("by", "")
+    if not isinstance(by, str) or len(by) > 64:
+        raise Err("bad_request", "by must be a string of at most 64 characters")
+    by = re.sub(r"[\x00-\x1f\x7f]", "", by).strip() or "portal"
+    reason = a.get("reason", "")
+    if not isinstance(reason, str) or len(reason) > 200:
+        raise Err("bad_request", "reason must be a string of at most 200 characters")
+    reason = re.sub(r"[\x00-\x1f\x7f]", " ", reason).strip()
+    if not dry and not reason:
+        raise Err("bad_request", "reason is required when dry_run is false")
+    return dry, by, reason
+
+
+# --- objects: read current state, apply a state, verify a state ---
+def route_rows(rid):
+    return [{"prefix": p or "", "pattern": s or "", "cid": c or "", "prepend": d or ""} for p, s, c, d in sql_rows(
+        f"SELECT match_pattern_prefix, match_pattern_pass, match_cid, prepend_digits FROM outbound_route_patterns WHERE route_id = {int(rid)}", 4)]
+
+
+def find_route(name):
+    if not isinstance(name, str) or not name or len(name) > 40:
+        raise Err("bad_request", "route must be a route name")
+    for rid, n, em, pin in sql_rows("SELECT r.route_id, r.name, r.emergency_route, IFNULL(u.pinsets_id, '') FROM outbound_routes r "
+                                    "LEFT JOIN pinset_usage u ON u.dispname = 'routing' AND u.foreign_id = r.route_id", 4):
+        if n == name:
+            if (em or "").upper() == "YES":
+                raise Err("emergency_route", "the emergency route is never changed from the portal")
+            return {"id": int(rid), "name": n, "pinset": pin or None}
+    raise Err("unknown_route", "no such outbound route")
+
+
+def find_trunk(name):
+    if not isinstance(name, str) or not name or len(name) > 64:
+        raise Err("bad_request", "trunk must be a trunk name")
+    for tid, n in sql_rows("SELECT trunkid, name FROM trunks", 2):
+        if n == name:
+            return {"id": int(tid), "name": n}
+    raise Err("unknown_trunk", "no such trunk")
+
+
+def find_ext(ext):
+    if not isinstance(ext, str) or not re.fullmatch(r"[0-9]{2,8}", ext):
+        raise Err("unknown_ext", "no such extension")
+    if ext not in {e for e, _ in extensions()}:
+        raise Err("unknown_ext", "no such extension")
+    return ext
+
+
+def cur_maxchans(tid):
+    v = sql_rows(f"SELECT maxchans FROM trunks WHERE trunkid = {int(tid)}", 1)
+    return v[0][0] or "" if v else ""
+
+
+def cur_max_contacts(ext):
+    v = sql_rows(f"SELECT data FROM sip WHERE id = '{ext}' AND keyword = 'max_contacts'", 1)   # ext is validated digits
+    return v[0][0] if v else None
+
+
+def as_num(s):
+    return int(s) if isinstance(s, str) and s.isdigit() and int(s) > 0 else None
+
+
+def state_of(snap):
+    """Contract value (as restrictions.get shows it) of a snapshot / target state."""
+    if snap["type"] == "route":
+        return sorted({r["pattern"] for r in snap["rows"]})
+    if snap["type"] == "trunk":
+        return as_num(snap["maxchans"])
+    return as_num(snap["max_contacts"]) if snap["max_contacts"] is not None else None
+
+
+def read_snap(obj):
+    if obj["type"] == "route":
+        return dict(obj, rows=route_rows(obj["route_id"]))
+    if obj["type"] == "trunk":
+        return dict(obj, maxchans=cur_maxchans(obj["trunkid"]))
+    return dict(obj, max_contacts=cur_max_contacts(obj["ext"]))
+
+
+def apply_snap(s):
+    if s["type"] == "route":
+        php_write({"action": "route_patterns", "route_id": s["route_id"], "rows": s["rows"]})
+    elif s["type"] == "trunk":
+        php_write({"action": "trunk_maxchans", "trunkid": s["trunkid"], "value": s["maxchans"]})
+    else:
+        php_write({"action": "ext_max_contacts", "ext": s["ext"], "value": s["max_contacts"]})
+
+
+def live_ok(s):
+    """After fwconsole reload: database AND the running Asterisk show the target state."""
+    now = read_snap(s)
+    if s["type"] == "route":
+        key = lambda rows: sorted((r["prefix"], r["pattern"], r["cid"], r["prepend"]) for r in rows)
+        if key(now["rows"]) != key(s["rows"]):
+            return False
+        if any(r["cid"] for r in s["rows"]):
+            return True
+        out = run(["asterisk", "-rx", f"dialplan show outrt-{int(s['route_id'])}"]).stdout
+        have = {m.group(1).lstrip("_") for m in re.finditer(r"^\s+'([^'/]+)'\s+=>", out, re.M)}
+        return have == {r["prefix"] + r["pattern"] for r in s["rows"]}
+    if s["type"] == "trunk":
+        if (now["maxchans"] or "") != (s["maxchans"] or ""):
+            return False
+        out = run(["asterisk", "-rx", "dialplan show globals"]).stdout
+        m = re.search(rf"^\s*OUTMAXCHANS_{int(s['trunkid'])}=(.*)$", out, re.M)
+        return m is not None and m.group(1).strip() == (s["maxchans"] or "")
+    if now["max_contacts"] != s["max_contacts"]:
+        return False
+    if s["max_contacts"] is None:
+        return True
+    out = run(["asterisk", "-rx", f"pjsip show aor {s['ext']}"]).stdout
+    m = re.search(r"^\s*max_contacts\s*:\s*(\d+)", out, re.M)
+    return m is not None and m.group(1) == str(s["max_contacts"])
+
+
+def obj_key(s):
+    return {"route": "route:", "trunk": "trunk:", "ext": "ext:"}[s["type"]] + s["name"]
+
+
+def field_of(s):
+    return {"route": "patterns", "trunk": "maxchans", "ext": "max_contacts"}[s["type"]]
+
+
+def summary_of(before, after, prefix=""):
+    b, a = state_of(before), state_of(after)
+    if before["type"] == "route":
+        return f"{prefix}route {before['name']}: patterns +{len(set(a) - set(b))} −{len(set(b) - set(a))}"
+    return f"{prefix}{before['type']} {before['name']}: {field_of(before)} {b if b is not None else 'none'} → {a if a is not None else 'none'}"
+
+
+# --- journal ---
+def journal_load():
+    out = []
+    try:
+        with open(CHANGES_INDEX, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict) and obj.get("change_id"):
+                    out.append(obj)
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def journal_save(items):
+    cutoff = time.time() - KEEP_DAYS * 86400
+    keep = [c for c in items if c.get("ts", 0) >= cutoff][-KEEP_MAX:]
+    ids = {c["change_id"] for c in keep}
+    os.makedirs(CHANGES_DIR, mode=0o700, exist_ok=True)
+    atomic_write(CHANGES_INDEX, "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in keep), 0o600)
+    for d in os.listdir(CHANGES_DIR):
+        if re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", d) and d not in ids:
+            shutil.rmtree(os.path.join(CHANGES_DIR, d), ignore_errors=True)
+
+
+PUBLIC = ("change_id", "at", "op", "by", "reason", "summary", "rollbackable", "rolled_back")
+
+
+def new_change_id():
+    return time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+
+
+def do_write(op, before, after, by, reason, rollback_of=None):
+    """Snapshot -> journal -> apply -> reload -> verify (auto-undo on failure). Called under lock()."""
+    stamps = take_rate(WRITE_RATE, WRITE_LIMIT)
+    cid = new_change_id()
+    d = os.path.join(CHANGES_DIR, cid)
+    os.makedirs(d, mode=0o700)
+    atomic_write(os.path.join(d, "before.json"), json.dumps(before, ensure_ascii=False), 0o600)
+    diff = [{"object": obj_key(before), "field": field_of(before), "before": state_of(before), "after": state_of(after)}]
+    rec = {"change_id": cid, "at": now_iso(), "ts": time.time(), "op": op, "by": by, "reason": reason,
+           "summary": summary_of(before, after, f"rollback of {rollback_of}: " if rollback_of else ""),
+           "rollbackable": rollback_of is None, "rolled_back": False, "diff": diff, "objects": [obj_key(before)],
+           "after": after}
+    if rollback_of:
+        rec["rollback_of"] = rollback_of
+    items = journal_load()
+    items.append(rec)
+    if rollback_of:
+        for c in items:
+            if c["change_id"] == rollback_of:
+                c["rolled_back"], c["rolled_back_by"] = True, cid
+    journal_save(items)
+    atomic_write(WRITE_RATE, json.dumps(stamps), 0o600)
+
+    def undo(code, msg):
+        try:
+            apply_snap(before)
+            fw_reload()
+        except Err:
+            pass
+        items2 = journal_load()
+        for c in items2:
+            if c["change_id"] == cid:
+                c["rolled_back"], c["rollbackable"], c["summary"] = True, False, c["summary"] + f" (undone: {code})"
+            if rollback_of and c["change_id"] == rollback_of:
+                c["rolled_back"] = False
+                c.pop("rolled_back_by", None)
+        journal_save(items2)
+        log(op, code, f"change={cid} undone")
+        raise Err(code, msg)
+
+    try:
+        apply_snap(after)
+    except Exception:
+        undo("internal", "FreePBX did not accept the change; the previous state is restored")
+    try:
+        reloaded = fw_reload()
+    except Exception:
+        reloaded = False
+    if not reloaded:
+        undo("reload_failed", "fwconsole reload failed; the previous state is restored")
+    try:
+        ok = live_ok(after)
+    except Exception:
+        ok = False
+    if not ok:
+        undo("verify_failed", "the PBX does not show the expected state after reload; the previous state is restored")
+    log(op, "ok", f"dry_run=false change={cid} {rec['summary']}")
+    return cid, diff
+
+
+def write_answer(op, a, before, after, note=None):
+    dry, by, reason = write_args(a)
+    diff = [{"object": obj_key(before), "field": field_of(before), "before": state_of(before), "after": state_of(after)}]
+    same = state_of(before) == state_of(after) and (before.get("rows") is None or
+                                                     sorted(r["pattern"] for r in before["rows"]) == sorted(r["pattern"] for r in after["rows"]))
+    res = {"change_id": None, "applied": False, "diff": [] if same else diff, "reloaded": False}
+    if note:
+        res["note"] = note
+    if dry or same:
+        log(op, "ok", f"dry_run={'true' if dry else 'false'}{' nochange' if same else ''}")
+        return res
+    fd = lock()
+    try:
+        cur = read_snap(before)                 # state may have changed since the preview
+        if state_of(cur) != state_of(before):
+            raise Err("conflict", "the object changed meanwhile; read restrictions.get and retry")
+        cid, diff = do_write(op, cur, after, by, reason)
+    finally:
+        os.close(fd)
+    res.update(change_id=cid, applied=True, diff=diff, reloaded=True)
+    return res
+
+
+def op_route_patterns_set(a):
+    r = find_route(a.get("route"))
+    pats = a.get("patterns")
+    if not isinstance(pats, list) or not pats or len(pats) > 40:
+        raise Err("bad_request", "patterns must be a list of 1..40 patterns")
+    want = []
+    for p in pats:
+        if not isinstance(p, str) or not PAT_RE.fullmatch(p):
+            raise Err("bad_request", "a pattern is 1..32 characters of 0-9 X Z N . + * [ ] -")
+        ast_rx(p)                                 # brackets must be well formed
+        if p not in want:
+            want.append(p)
+    cur = route_rows(r["id"])
+    rows = [x for x in cur if x["pattern"] in want]
+    rows += [{"prefix": "", "pattern": p, "cid": "", "prepend": ""} for p in want if p not in {x["pattern"] for x in cur}]
+    for x in rows:
+        why = pattern_unsafe(x["prefix"] + x["pattern"], r["pinset"] is not None)
+        if why:
+            raise Err("unsafe_pattern", f"pattern {x['prefix'] + x['pattern']} is not allowed on a route without a PIN set: {why}"
+                      if r["pinset"] is None else f"pattern {x['pattern']} is never allowed: {why}")
+    base = {"type": "route", "name": r["name"], "route_id": r["id"]}
+    return write_answer("route.patterns.set", a, dict(base, rows=cur), dict(base, rows=rows))
+
+
+def op_trunk_maxchans_set(a):
+    t = find_trunk(a.get("trunk"))
+    v = a.get("maxchans")
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 50:
+        raise Err("bad_request", "maxchans must be an integer 0..50 (0 = no limit)")
+    base = {"type": "trunk", "name": t["name"], "trunkid": t["id"]}
+    return write_answer("trunk.maxchans.set", a, dict(base, maxchans=cur_maxchans(t["id"])), dict(base, maxchans=str(v) if v else ""))
+
+
+def op_ext_max_contacts_set(a):
+    ext = find_ext(a.get("ext"))
+    v = a.get("max_contacts")
+    if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 5:
+        raise Err("bad_request", "max_contacts must be an integer 1..5")
+    n = len(contacts_db(ext))
+    note = f"{n} devices are registered now" if n > v else None
+    base = {"type": "ext", "name": ext, "ext": ext}
+    return write_answer("ext.max_contacts.set", a, dict(base, max_contacts=cur_max_contacts(ext)), dict(base, max_contacts=str(v)), note)
+
+
+def op_change_list(a):
+    items = journal_load()
+    return {"changes": [{k: c.get(k) for k in PUBLIC} for c in items[-SEC_MAX:][::-1]]}
+
+
+def get_change(a):
+    cid = a.get("change_id")
+    if not isinstance(cid, str) or not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", cid):
+        raise Err("not_found", "no such change")
+    items = journal_load()
+    for i, c in enumerate(items):
+        if c["change_id"] == cid:
+            return items, i, c
+    raise Err("not_found", "no such change")
+
+
+def op_change_get(a):
+    _, _, c = get_change(a)
+    return dict({k: c.get(k) for k in PUBLIC}, diff=c.get("diff", []))
+
+
+def op_change_rollback(a):
+    dry, by, reason = write_args(a)
+    items, i, c = get_change(a)
+    if c.get("rolled_back"):
+        raise Err("conflict", "this change is already rolled back")
+    if not c.get("rollbackable"):
+        raise Err("conflict", "this change cannot be rolled back (it is itself a rollback or was undone)")
+    try:
+        with open(os.path.join(CHANGES_DIR, c["change_id"], "before.json"), encoding="utf-8") as f:
+            snap = json.load(f)
+    except (OSError, ValueError):
+        raise Err("conflict", "the snapshot of this change is missing")
+    later = {x["change_id"]: x for x in items[i + 1:]}
+    for x in items[i + 1:]:
+        if not set(x.get("objects", [])) & set(c.get("objects", [])):
+            continue
+        if x.get("rolled_back"):
+            continue
+        if x.get("rollback_of") in later:          # a newer change that was itself rolled back: net zero
+            continue
+        raise Err("conflict", f"change {x['change_id']} changed the same object later; roll it back first")
+    cur = read_snap(snap)
+    if state_of(cur) != state_of(c["after"]) or (snap["type"] == "route" and
+                                                  sorted(r["pattern"] for r in cur["rows"]) != sorted(r["pattern"] for r in c["after"]["rows"])):
+        raise Err("conflict", "the object was changed outside the portal since this change; check restrictions.get")
+    diff = [{"object": obj_key(snap), "field": field_of(snap), "before": state_of(cur), "after": state_of(snap)}]
+    res = {"change_id": None, "applied": False, "diff": diff, "reloaded": False}
+    if dry:
+        log("change.rollback", "ok", f"dry_run=true of={c['change_id']}")
+        return res
+    fd = lock()
+    try:
+        cid, diff = do_write("change.rollback", cur, snap, by, reason, rollback_of=c["change_id"])
+    finally:
+        os.close(fd)
+    res.update(change_id=cid, applied=True, diff=diff, reloaded=True)
+    return res
+
+
+def op_security_status(a):
+    sec_rate()
+    sshd = sshd_t()
+    f2b_cfg = sorted(l for l in (f2b("-d", timeout=15) or "").splitlines() if l.strip())
+    backups = sorted(glob.glob(BACKUP_GLOB, recursive=True), key=os.path.getmtime)
+    return {
+        "fail2ban": sec_fail2ban(),
+        "ports": sec_ports(),
+        "config_hash": {
+            "extensions": chash(cfg_extensions()), "trunks": chash(cfg_trunks()), "outbound_routes": chash(cfg_routes()),
+            "pinsets": chash(cfg_pinsets()), "pjsip_settings": chash(cfg_pjsip_settings()), "ampusers": chash(cfg_ampusers()),
+            "sshd": chash(sorted(sshd)), "fail2ban": chash(f2b_cfg)},
+        "admins": sorted(cfg_ampusers())[:SEC_MAX],
+        "ssh": sec_ssh(sshd),
+        "versions": sec_versions(),
+        "backup": {"last_at": now_iso(os.path.getmtime(backups[-1])) if backups else None},
+    }
+
+
 # op -> (handler, required args, optional args, timeout s)
 OPS = {
     "status": (op_status, set(), set(), 20),
@@ -693,9 +1498,17 @@ OPS = {
     "cert.status": (op_cert_status, set(), set(), 20),
     "cert.csr": (op_cert_csr, set(), set(), 20),
     "cert.install": (op_cert_install, {"fullchain_pem"}, set(), 20),
-    "ext.rotate_secret": (op_ext_rotate_secret, {"ext"}, set(), 85),      # portal waits 90 s
+    "ext.rotate_secret": (op_ext_rotate_secret, {"ext"}, {"protect"}, 85),      # portal waits 90 s
     "admin.password.set": (op_admin_password_set, {"password"}, set(), 60),
     "admin.password.status": (op_admin_password_status, set(), set(), 20),
+    "security.status": (op_security_status, set(), set(), 40),                  # v4, read only, once per 20 s
+    "restrictions.get": (op_restrictions_get, set(), set(), 20),                # v5, read only, once per 5 s
+    "change.list": (op_change_list, set(), set(), 20),                          # v5, read only (v6: real journal)
+    "change.get": (op_change_get, {"change_id"}, set(), 20),                   # v6, read only
+    "route.patterns.set": (op_route_patterns_set, {"route", "patterns"}, {"dry_run", "by", "reason"}, 85),   # v6
+    "trunk.maxchans.set": (op_trunk_maxchans_set, {"trunk", "maxchans"}, {"dry_run", "by", "reason"}, 85),   # v6
+    "ext.max_contacts.set": (op_ext_max_contacts_set, {"ext", "max_contacts"}, {"dry_run", "by", "reason"}, 85),  # v6
+    "change.rollback": (op_change_rollback, {"change_id"}, {"dry_run", "by", "reason"}, 85),  # v6
 }
 
 
@@ -709,8 +1522,18 @@ def on_alarm(signum, frame):
     raise Err("internal", "timeout")
 
 
+def sweep_protections():
+    """v3: drop orphaned fail2ban exceptions (timer lost after a crash / reboot, or older than 30 min)."""
+    try:
+        if os.path.isdir(PROTECT_DIR) and any(n.endswith(".json") for n in os.listdir(PROTECT_DIR)):
+            run([UNPROTECT, "sweep"], timeout=20)
+    except Exception:
+        pass
+
+
 def main():
     op = "?"
+    sweep_protections()
     try:
         raw = sys.stdin.buffer.read(MAX_IN + 1)
         if len(raw) > MAX_IN:
@@ -734,7 +1557,7 @@ def main():
         signal.alarm(limit)
         data = handler(args)
         signal.alarm(0)
-        if op in ("status", "ext.list", "phones.get", "template.get", "cert.status", "admin.password.status"):
+        if op in ("status", "ext.list", "phones.get", "template.get", "cert.status", "admin.password.status", "security.status", "restrictions.get", "change.list", "change.get"):
             log(op, "ok")
         answer({"ok": True, "data": data}, 0)
     except Err as e:

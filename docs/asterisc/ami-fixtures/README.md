@@ -60,3 +60,7 @@
 - **Шаг «секретарь» (группа 600).** 200 был не в сети, и группа 600 пропускалась сразу.
 - **Настоящий BUSY** (см. №12).
 - **Настоящий экстренный звонок** (см. №16).
+
+
+## События безопасности (11.11.2026)
+Записано под `portal_ro` (`read = call,cdr,security`), `Events: on`, 127.0.0.1, 11 минут ночью (см. `PBX_REPORT_2026-11-11_security-feed.md` §2). `17-security-events.jsonl` — по одному настоящему событию: `SuccessfulAuth` (AMI), `ChallengeSent` (PJSIP), `ChallengeResponseFailed` (PJSIP, неверный пароль 205), `InvalidAccountID` (AMI). `Challenge`, `Response`, `ExpectedResponse`, `UsingPassword` → `<masked>`; адреса → `192.0.2.x`. Не наблюдались: `InvalidPassword`, `FailedACL`, `UnexpectedAddress`. REGISTER несуществующего SIP-пользователя события не даёт — такой перебор виден только fail2ban (`security.status`). Слушатель звонков эти события пропускает (`test_real_security_events_are_skipped_by_the_call_assembler`). `security-observation-summary.json` — счётчики (12,5 события/мин ночью).
