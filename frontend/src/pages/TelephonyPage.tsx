@@ -214,7 +214,7 @@ const TelephonyPage: React.FC = () => {
             {tab === 'stats' && <TpStatsPanel canCompany={checkPermission(user, 'portfolio.home', 'read')} />}
             {tab === 'app' && <TpApp />}
             {tab === 'template' && <TpTemplatePanel canWrite={checkPermission(user, 'telephony.template', 'write')} />}
-            {tab === 'security' && <Box sx={{ display: 'grid', gap: 2 }}>{canSettings && <TpSecurityPanel canWrite={canWrite} />}{canRestrictions && <TpRestrictionsPanel />}</Box>}
+            {tab === 'security' && <Box sx={{ display: 'grid', gap: 2 }}>{canSettings && <TpSecurityPanel canWrite={canWrite} />}{canRestrictions && <TpRestrictionsPanel canWrite={checkPermission(user, 'telephony.restrictions', 'write')} />}</Box>}
             {tab === 'ext' && <ExtensionsTab canWrite={canWrite} />}
             {tab === 'search' && <SearchTab />}
         </Box>

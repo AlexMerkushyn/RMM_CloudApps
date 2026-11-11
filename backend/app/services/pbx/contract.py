@@ -6,8 +6,9 @@ CONTRACT = "pbx-portal/1"
 MIN_HELPER_VERSION = 1
 
 # read-only operations (stage 1); the writing ones are added with the stage that uses them
-OPS_READ = ("status", "ext.list", "phones.get", "template.get", "cert.status", "admin.password.status", "security.status", "restrictions.get", "change.list")
-OPS_WRITE = ("phones.put", "template.put", "prov.generate", "linphone.link", "cert.csr", "cert.install", "ext.rotate_secret", "admin.password.set")
+OPS_READ = ("status", "ext.list", "phones.get", "template.get", "cert.status", "admin.password.status", "security.status", "restrictions.get", "change.list", "change.get")
+OPS_WRITE = ("phones.put", "template.put", "prov.generate", "linphone.link", "cert.csr", "cert.install", "ext.rotate_secret", "admin.password.set",
+             "route.patterns.set", "trunk.maxchans.set", "ext.max_contacts.set", "change.rollback")
 OPS = OPS_READ + OPS_WRITE
 
 # the error codes of the helper (the portal shows its own Hebrew text; the message of the helper is shown only for these)
@@ -16,6 +17,9 @@ ERRORS = {
     "locked": "פעולה אחרת רצה כרגע בשרת הטלפוניה", "gen_failed": "יצירת קבצי ההגדרות נכשלה", "cert_mismatch": "התעודה לא מתאימה למפתח",
     "cert_name": "שם התעודה לא תואם", "cert_expired": "התעודה פגה", "reload_failed": "טעינה מחדש של Apache נכשלה",
     "rate_limited": "חרגתם ממגבלת הבקשות", "empty_list": "הרשימה ריקה — השמירה נדחתה", "too_many_removed": "מחיקת יותר מדי טלפונים בבת אחת",
+    "unknown_route": "הניתוב לא קיים במרכזייה", "unknown_trunk": "הקו לא קיים במרכזייה", "emergency_route": "ניתוב החירום אינו ניתן לשינוי",
+    "unsafe_pattern": "התבנית פותחת חיוג לחו״ל או למספרי תשלום", "conflict": "השינוי מתנגש בשינוי מאוחר יותר באותם אובייקטים", "not_found": "השינוי לא נמצא",
+    "verify_failed": "המרכזייה לא אישרה את השינוי — הוא בוטל אוטומטית",
     "too_large": "הבקשה גדולה מדי", "internal": "שגיאה פנימית בשרת הטלפוניה",
     # portal-side
     "unreachable": "אין חיבור לשרת הטלפוניה", "timeout": "שרת הטלפוניה לא ענה בזמן", "auth": "שרת הטלפוניה דחה את המפתח של הפורטל",

@@ -205,3 +205,10 @@ export interface TpRestrictions {
     routes?: TpRestRoute[]; trunks?: { id: number; name: string; tech: string; maxchans: number | null; disabled: boolean }[]; pinsets?: { id: number; description: string; pins: number }[];
     extensions?: { ext: string; name: string; max_contacts: number | null; desk_phone: boolean }[]; lockdown?: { on: boolean }; changes?: Record<string, unknown>[];
 }
+
+// stage C2: changing the limits (preview → confirm → apply)
+export type TpChangeOp = 'route.patterns.set' | 'trunk.maxchans.set' | 'ext.max_contacts.set' | 'change.rollback';
+export interface TpChangeItem { op: TpChangeOp; args: Record<string, unknown>; title: string }
+export interface TpDiffRow { object: string; field: string; before: unknown; after: unknown }
+export interface TpChangePreview { op: TpChangeOp; diff: TpDiffRow[]; digest: string; note?: string | null; changed: boolean }
+export interface TpChangeApplied { change_id: string | null; applied: boolean; diff: TpDiffRow[]; reloaded: boolean; note?: string | null }

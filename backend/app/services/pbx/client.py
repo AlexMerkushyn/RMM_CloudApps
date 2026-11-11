@@ -6,7 +6,8 @@ from typing import Optional
 from app.services.pbx.contract import CONTRACT, ERRORS, MIN_HELPER_VERSION, OPS, PbxError
 from app.services.pbx.transport import Transport
 
-TIMEOUTS = {"phones.put": 60, "template.put": 60, "prov.generate": 60, "ext.rotate_secret": 90, "admin.password.set": 90}     # the rest: 20 s (the contract)
+TIMEOUTS = {"phones.put": 60, "template.put": 60, "prov.generate": 60, "ext.rotate_secret": 90, "admin.password.set": 90,
+            "route.patterns.set": 90, "trunk.maxchans.set": 90, "ext.max_contacts.set": 90, "change.rollback": 90}     # the rest: 20 s (the contract)
 _lock = asyncio.Lock()
 # the list of extensions changes rarely, and every page asked for it again (the PBX agent saw 31 calls in half an hour, 4–10 s apart): kept
 # for 2 minutes per PBX; a number that is not in it is looked up fresh once (a new extension must not be refused for two minutes)
@@ -86,3 +87,25 @@ class PbxClient:
         if not isinstance(items, list):
             raise PbxError("bad_reply")
         return [c for c in items if isinstance(c, dict)]
+
+    async def change(self, op: str, args: dict, *, dry_run: bool, by: str = "", reason: str = "") -> dict:
+        """One writing operation of stage C2 (helper v6). `dry_run=True` is the preview (nothing is written); a real write needs a reason. The helper's
+        `diff` is returned as is — the portal shows it and signs what was shown."""
+        from app.services.pbx.restrictions import WRITE_OPS, clean_args
+        if op not in WRITE_OPS:
+            raise PbxError("bad_request", f"פעולה לא מוכרת: {op}")
+        body = {**clean_args(op, args), "dry_run": dry_run, "by": by[:64] or "portal"}
+        if not dry_run:
+            if not reason.strip():
+                raise PbxError("bad_request", "חובה לציין סיבה")
+            body["reason"] = reason.strip()[:200]
+        data = await self.call(op, body)
+        if not isinstance(data, dict) or not isinstance(data.get("diff"), list):
+            raise PbxError("bad_reply")
+        return data
+
+    async def change_get(self, change_id: str) -> dict:
+        data = await self.call("change.get", {"change_id": change_id})
+        if not isinstance(data, dict) or not isinstance(data.get("diff"), list):
+            raise PbxError("bad_reply")
+        return data
