@@ -1,0 +1,249 @@
+"""PBX security monitoring, stage B (docs/asterisc/SECURITY_PLAN.md §4). The watcher lives in the portal, not on the PBX — whoever breaks into the PBX cannot
+switch off what is not there. Two sources, both already read-only: the journal of calls (`pbx_calls`, filled by the AMI listener) and the registrations of
+the `status` answer (who is registered from which IP with which device). Pure functions here (`classify`, `normalize`, `agent_family`, `mask`); the DB part
+is `scan_calls` / `scan_registrations`, which only INSERT events (once per `key`) and mail the serious new ones.
+
+Rules (every one can be switched off, thresholds are settings):
+  international   an outgoing call abroad                                   critical (the PBX lets it through only with a PIN; any such call is shown)
+  premium         an outgoing call to a premium 1-9xx number                critical (the PBX routes must refuse it — a call means the routes changed)
+  new_caller      an extension that has not called out in `new_days` days   high (only once the journal is a week old, so a fresh install is quiet)
+  off_hours       an outgoing call outside the working hours                high
+  burst           ≥ `burst_calls` outgoing calls of one extension in `burst_minutes`    high
+  long_call       an outgoing call longer than `long_minutes`               medium
+  channels        ≥ `channels` outgoing calls open at once                  medium (the trunks are limited to 8 each)
+  new_device      a desk-phone number registered from a new IP / a number registered with a new device family   high / medium
+  many_devices    more devices on a number than `max_devices`               medium
+A scan looks only at what happened in the last `WINDOW_MIN` minutes, so switching it on never floods the bell with history. Numbers are stored as a
+prefix and a length only (the journal has the rest for who may open it)."""
+import hashlib
+import logging
+import re
+from datetime import datetime, time, timedelta, timezone
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.pbx import PbxCall, PbxPhone, PbxRegSeen, PbxSecurityEvent
+
+log = logging.getLogger(__name__)
+TZ = ZoneInfo("Asia/Jerusalem")
+WINDOW_MIN = 45                      # how far back a scan looks (the tick runs every minute; the rest is margin for a stopped worker)
+BASELINE_DAYS = 7                    # the journal must be at least this old before «new caller» can fire
+KEEP_DAYS = 365
+SEV_RANK = {"critical": 3, "high": 2, "medium": 1}
+DEFAULT = {
+    "enabled": True, "emails": [],
+    "start": "07:00", "end": "20:00", "days": [6, 0, 1, 2, 3, 4],                 # Sun–Fri (python weekday: Mon 0 … Sun 6)
+    "international": True, "premium": True, "new_caller": True, "off_hours": True, "burst": True, "long_call": True, "channels": True,
+    "new_device": True, "many_devices": True,
+    "new_days": 30, "burst_calls": 8, "burst_minutes": 10, "long_minutes": 60, "channels_open": 6, "max_devices": 2,
+}
+_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+_MAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$")
+_INTS = {"new_days": (7, 365), "burst_calls": (3, 100), "burst_minutes": (1, 120), "long_minutes": (5, 600), "channels_open": (2, 30), "max_devices": (1, 10)}
+_FLAGS = ("international", "premium", "new_caller", "off_hours", "burst", "long_call", "channels", "new_device", "many_devices")
+ISRAEL_SERVICE = ("1800", "1801", "1700", "1599", "1222")                         # the free / service numbers of Israeli companies (owner 2026-11-11)
+
+
+def normalize(raw) -> dict:
+    r = raw if isinstance(raw, dict) else {}
+    out = {**DEFAULT, "emails": [], "days": list(DEFAULT["days"])}
+    out["enabled"] = bool(r.get("enabled", True))
+    for k in _FLAGS:
+        out[k] = bool(r.get(k, True))
+    for k, (lo, hi) in _INTS.items():
+        try:
+            out[k] = min(max(int(r.get(k, DEFAULT[k])), lo), hi)
+        except (TypeError, ValueError):
+            pass
+    start, end = str(r.get("start", DEFAULT["start"])), str(r.get("end", DEFAULT["end"]))
+    if _HHMM.match(start) and _HHMM.match(end) and start < end:
+        out["start"], out["end"] = start, end
+    days = r.get("days")
+    if isinstance(days, list):
+        d = sorted({int(x) for x in days if isinstance(x, (int, str)) and str(x).isdigit() and 0 <= int(x) <= 6})
+        if d:
+            out["days"] = d
+    mails = r.get("emails")
+    if isinstance(mails, list):
+        out["emails"] = sorted({str(m).strip().lower() for m in mails if _MAIL.match(str(m).strip())})[:20]
+    return out
+
+
+def classify(raw: Optional[str]) -> str:
+    """israel | service (Israeli 1-8xx / 1-7xx / 1-5xx) | premium (1-9xx) | international | other. Only the dialled number is looked at."""
+    v = re.sub(r"[\s\-()]", "", (raw or "").strip())
+    if not v or v.lower() in ("anonymous", "unknown"):
+        return "other"
+    if v.startswith(("+972", "00972", "972")):
+        return "israel"
+    if v.startswith("+") or (v.startswith("00") and len(v) > 4):
+        return "international"
+    d = re.sub(r"\D", "", v)
+    if d.startswith("19") and len(d) >= 4:
+        return "premium"
+    if d.startswith(ISRAEL_SERVICE):
+        return "service"
+    if d.startswith("0"):
+        return "israel"
+    return "other"
+
+
+def mask(raw: Optional[str]) -> str:
+    """«0044… (13 digits)» — the prefix is what tells the country; the rest stays in the journal."""
+    d = re.sub(r"[^\d+]", "", raw or "")
+    n = len(d.lstrip("+"))
+    return f"{d[:4]}… ({n})" if d else ""
+
+
+def agent_family(ua: Optional[str]) -> str:
+    """The User-Agent without versions / serials: «ALE M7 2.14.26.000.2646 3c28a620dc74» → «ALE M7»; a firmware update is not a new device."""
+    s = re.sub(r"\b[0-9a-fA-F]{12}\b", " ", ua or "")
+    s = re.sub(r"/?\b\d+(?:\.\d+)+\b", " ", s)
+    return re.sub(r"\s+", " ", s).strip()[:64] or "unknown"
+
+
+def in_hours(when: datetime, cfg: dict) -> bool:
+    local = when.astimezone(TZ)
+    return local.weekday() in cfg["days"] and time.fromisoformat(cfg["start"]) <= local.time().replace(second=0, microsecond=0) < time.fromisoformat(cfg["end"])
+
+
+def _aware(v: datetime) -> datetime:
+    return v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v
+
+
+async def _emit(db: AsyncSession, key: str, kind: str, severity: str, ext: Optional[str], title: str, detail: dict, now: datetime) -> bool:
+    """Inserts the event once (by key). True when it is new."""
+    res = await db.execute(insert(PbxSecurityEvent).values(key=key[:160], kind=kind, severity=severity, ext=ext, title=title[:200], detail=detail, created_at=now)
+                           .on_conflict_do_nothing(index_elements=["key"]).returning(PbxSecurityEvent.id))
+    return res.first() is not None
+
+
+async def scan_calls(db: AsyncSession, cfg: dict, now: Optional[datetime] = None) -> int:
+    """Looks at the outgoing calls of the last WINDOW_MIN minutes. Returns how many NEW events were written (the caller commits)."""
+    if not cfg["enabled"]:
+        return 0
+    now = now or datetime.now(timezone.utc)
+    since = now - timedelta(minutes=WINDOW_MIN)
+    rows = (await db.execute(select(PbxCall).where(PbxCall.direction == "out", PbxCall.source == "ami", PbxCall.started_at >= since).order_by(PbxCall.started_at))).scalars().all()
+    new = 0
+    first = (await db.execute(select(func.min(PbxCall.started_at)).where(PbxCall.source == "ami"))).scalar()
+    journal_old = bool(first and _aware(first) <= now - timedelta(days=BASELINE_DAYS))
+    for c in rows:
+        ext, kls, tag = c.ext or "?", classify(c.external_number), c.linkedid
+        base = {"number": mask(c.external_number), "trunk": c.trunk, "at": _aware(c.started_at).isoformat()}
+        if cfg["international"] and kls == "international":
+            new += await _emit(db, f"call:{tag}:intl", "international", "critical", c.ext, f"שיחה לחו״ל ממספר {ext}", base, now)
+        if cfg["premium"] and kls == "premium":
+            new += await _emit(db, f"call:{tag}:premium", "premium", "critical", c.ext, f"שיחה למספר בתשלום (1-9xx) ממספר {ext}", base, now)
+        if cfg["off_hours"] and kls != "other" and not in_hours(_aware(c.started_at), cfg):
+            new += await _emit(db, f"call:{tag}:hours", "off_hours", "high", c.ext, f"שיחה יוצאת מחוץ לשעות העבודה ממספר {ext}", base, now)
+        if cfg["new_caller"] and journal_old and c.ext and kls != "other":
+            before = (await db.execute(select(func.count()).select_from(PbxCall).where(
+                PbxCall.direction == "out", PbxCall.ext == c.ext, PbxCall.started_at < c.started_at, PbxCall.started_at >= c.started_at - timedelta(days=cfg["new_days"])))).scalar()
+            if not before:
+                new += await _emit(db, f"call:{tag}:newcaller", "new_caller", "high", c.ext,
+                                   f"מספר {ext} חייג החוצה לראשונה ב-{cfg['new_days']} הימים האחרונים", base, now)
+        if cfg["long_call"] and c.duration_s and c.duration_s >= cfg["long_minutes"] * 60:
+            new += await _emit(db, f"call:{tag}:long", "long_call", "medium", c.ext, f"שיחה יוצאת ארוכה ({c.duration_s // 60} דקות) ממספר {ext}", {**base, "minutes": c.duration_s // 60}, now)
+    if cfg["burst"]:
+        win = now - timedelta(minutes=cfg["burst_minutes"])
+        for ext, n in (await db.execute(select(PbxCall.ext, func.count()).where(PbxCall.direction == "out", PbxCall.source == "ami", PbxCall.started_at >= win, PbxCall.ext.is_not(None))
+                                         .group_by(PbxCall.ext).having(func.count() >= cfg["burst_calls"]))).all():
+            new += await _emit(db, f"burst:{ext}:{now.astimezone(TZ):%Y%m%d%H}", "burst", "high", ext, f"{n} שיחות יוצאות ב-{cfg['burst_minutes']} דקות ממספר {ext}", {"calls": n, "minutes": cfg["burst_minutes"]}, now)
+    if cfg["channels"]:
+        open_n = (await db.execute(select(func.count()).select_from(PbxCall).where(PbxCall.direction == "out", PbxCall.source == "ami", PbxCall.state != "ended", PbxCall.started_at >= now - timedelta(hours=4)))).scalar() or 0
+        if open_n >= cfg["channels_open"]:
+            new += await _emit(db, f"chan:{now.astimezone(TZ):%Y%m%d%H}", "channels", "medium", None, f"{open_n} שיחות יוצאות פתוחות בו-זמנית (מגבלת הקווים 8 לכל קו)", {"open": open_n}, now)
+    return new
+
+
+async def scan_registrations(db: AsyncSession, status: dict, cfg: dict, now: Optional[datetime] = None) -> int:
+    """From one `status` answer: a desk-phone number registered from a new IP (high), a number registered with a new device family (medium), too many
+    devices on a number (medium). The very first fill of the baseline is silent. The caller commits."""
+    if not cfg["enabled"]:
+        return 0
+    now = now or datetime.now(timezone.utc)
+    regs = [r for r in (status.get("registrations") or []) if str(r.get("ext") or "")]
+    desk = {p for (p,) in (await db.execute(select(PbxPhone.ext))).all()}
+    known: dict[str, set] = {}
+    for ext, ip, agent in (await db.execute(select(PbxRegSeen.ext, PbxRegSeen.ip, PbxRegSeen.agent))).all():
+        known.setdefault(ext, set()).add((ip, agent))
+    silent = not known                                                                  # an empty baseline: learn, do not alert
+    new = 0
+    for r in regs:
+        ext, contacts = str(r["ext"]), r.get("contacts") or []
+        for ct in contacts:
+            ip, fam = str(ct.get("ip") or "")[:64], agent_family(ct.get("user_agent"))
+            if not ip:
+                continue
+            pair = (ip, fam)
+            if pair in known.get(ext, set()):
+                await db.execute(PbxRegSeen.__table__.update().where(PbxRegSeen.ext == ext, PbxRegSeen.ip == ip, PbxRegSeen.agent == fam).values(last_seen=now))
+                continue
+            before = set(known.get(ext, set()))
+            await db.execute(insert(PbxRegSeen).values(ext=ext, ip=ip, agent=fam, first_seen=now, last_seen=now).on_conflict_do_nothing())
+            known.setdefault(ext, set()).add(pair)
+            if silent or not cfg["new_device"]:
+                continue
+            new_ip = ip not in {i for i, _ in before}
+            new_fam = fam not in {f for _, f in before}
+            digest = hashlib.sha1(f"{ip}|{fam}".encode()).hexdigest()[:10]
+            if ext in desk and new_ip:
+                new += await _emit(db, f"dev:{ext}:{digest}", "new_device", "high", ext, f"טלפון שולחני {ext} נרשם מכתובת חדשה", {"ip": ip, "device": fam, "known_before": len(before)}, now)
+            elif new_fam:
+                new += await _emit(db, f"dev:{ext}:{digest}", "new_device", "medium", ext, f"מספר {ext} נרשם עם סוג מכשיר חדש", {"ip": ip, "device": fam, "known_before": len(before)}, now)
+        if cfg["many_devices"] and len(contacts) > cfg["max_devices"]:
+            new += await _emit(db, f"many:{ext}:{now.astimezone(TZ):%Y%m%d}", "many_devices", "medium", ext, f"{len(contacts)} מכשירים רשומים על מספר {ext}", {"devices": len(contacts), "max": cfg["max_devices"]}, now)
+    return new
+
+
+async def open_events(db: AsyncSession, days: int = 7) -> list[PbxSecurityEvent]:
+    """Unacknowledged events of the last `days` days — what the bell shows."""
+    return list((await db.execute(select(PbxSecurityEvent).where(PbxSecurityEvent.ack_at.is_(None), PbxSecurityEvent.created_at >= datetime.now(timezone.utc) - timedelta(days=days))
+                                  .order_by(PbxSecurityEvent.created_at.desc()))).scalars().all())
+
+
+def render_mail(events: list[PbxSecurityEvent], link: str) -> tuple[str, str]:
+    import html
+    sev = {"critical": "קריטי", "high": "גבוה", "medium": "בינוני"}
+    top = max((SEV_RANK.get(e.severity, 0) for e in events), default=0)
+    subject = f"[מרכזייה] התראת אבטחה{' קריטית' if top == 3 else ''}: {events[0].title}" + (f" (+{len(events) - 1})" if len(events) > 1 else "")
+    rows = "".join(f"<li><b>{html.escape(sev.get(e.severity, e.severity))}</b> — {html.escape(e.title)}"
+                   f"{' · ' + html.escape(str((e.detail or {}).get('number'))) if (e.detail or {}).get('number') else ''}</li>" for e in events[:30])
+    body = (f"<div dir='rtl' style='font-family:Arial,sans-serif'><p>זוהו אירועי אבטחה חדשים במרכזייה:</p><ul>{rows}</ul>"
+            f"<p>אם זה לא אתם — בדקו מיד את המרכזייה, והחליפו סיסמה למספר הרלוונטי.</p><p><a href='{html.escape(link)}'>פתיחה בפורטל</a></p></div>")
+    return subject, body
+
+
+async def mail_new(db: AsyncSession, cfg: dict, link: str) -> dict:
+    """One e-mail for the serious (critical / high) events not mailed yet — through the system SMTP. Without recipients nothing is sent and the events stay
+    unmailed (they are in the bell either way). A failed send is retried by the next tick."""
+    if not cfg["emails"]:
+        return {"sent": 0, "reason": "no recipients"}
+    rows = list((await db.execute(select(PbxSecurityEvent).where(PbxSecurityEvent.mailed_at.is_(None), PbxSecurityEvent.severity.in_(("critical", "high")),
+                                                                  PbxSecurityEvent.created_at >= datetime.now(timezone.utc) - timedelta(hours=6)).order_by(PbxSecurityEvent.created_at))).scalars().all())
+    if not rows:
+        return {"sent": 0}
+    from app.services.domain_email_service import SmtpNotConfigured, resolve_any_smtp, send_html
+    subject, body = render_mail(rows, link)
+    try:
+        ok, err = await send_html(await resolve_any_smtp(db), cfg["emails"], subject, body)
+    except SmtpNotConfigured as e:
+        ok, err = False, str(e)
+    if ok:
+        now = datetime.now(timezone.utc)
+        for e in rows:
+            e.mailed_at = now
+    else:
+        log.warning("PBX security mail not sent: %s", err)
+    return {"sent": len(rows) if ok else 0, "error": None if ok else err}
+
+
+async def purge(db: AsyncSession) -> int:
+    from sqlalchemy import delete
+    cutoff = datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)
+    return (await db.execute(delete(PbxSecurityEvent).where(PbxSecurityEvent.created_at < cutoff))).rowcount or 0

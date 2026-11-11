@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Link, Navigate } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import {
     Alert, Autocomplete, Box, Button, Card, CardContent, Chip, CircularProgress, InputAdornment, Paper, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Typography,
 } from '@mui/material';
@@ -17,6 +17,7 @@ import { TpCalls } from '../components/Telephony/TpCalls';
 import { TpStatsPanel } from '../components/Telephony/TpStats';
 import { TpCertCard } from '../components/Telephony/TpCert';
 import { TpMonitorCard } from '../components/Telephony/TpMonitor';
+import { TpSecurityPanel } from '../components/Telephony/TpSecurity';
 import { apiErrorText } from '../utils/passwords';
 
 /**
@@ -184,10 +185,13 @@ const TelephonyPage: React.FC = () => {
         { key: 'phones', label: 'טלפונים', show: canPhones || canAssign },
         { key: 'template', label: 'תבנית M7', show: canTemplate },
         { key: 'app', label: 'אפליקציה', show: canApp },
+        { key: 'security', label: 'אבטחה', show: canSettings },
         { key: 'ext', label: 'שיוך מספרים', show: canSettings },
         { key: 'search', label: 'חיפוש לפי טלפון', show: canSearch },
     ].filter(t => t.show);
-    const [tab, setTab] = useState(tabs[0]?.key);
+    const [params] = useSearchParams();
+    const wanted = params.get('tab');
+    const [tab, setTab] = useState(tabs.find(t => t.key === wanted)?.key ?? tabs[0]?.key);
     if (!canView && !canSettings && !canPhones && !canAssign && !canTemplate && !canApp && !canCalls) return <Navigate to="/" replace />;
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }}>
@@ -208,6 +212,7 @@ const TelephonyPage: React.FC = () => {
             {tab === 'stats' && <TpStatsPanel canCompany={checkPermission(user, 'portfolio.home', 'read')} />}
             {tab === 'app' && <TpApp />}
             {tab === 'template' && <TpTemplatePanel canWrite={checkPermission(user, 'telephony.template', 'write')} />}
+            {tab === 'security' && <TpSecurityPanel canWrite={canWrite} />}
             {tab === 'ext' && <ExtensionsTab canWrite={canWrite} />}
             {tab === 'search' && <SearchTab />}
         </Box>

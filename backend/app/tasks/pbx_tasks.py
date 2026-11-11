@@ -128,8 +128,13 @@ async def _monitor() -> dict:
             return {"ok": False, "error": e.code, "fails": row.check_fails}
         row.check_fails, row.last_check_ok, row.last_error, row.last_status, row.last_check_at = 0, True, None, status, now
         await monitor.record(db, status, now)
+        from app.services.pbx import security
+        cfg = security.normalize(row.security)
+        n = await security.scan_registrations(db, status, cfg, now)
         await db.commit()
-        return {"ok": True}
+        if n:
+            await _security_mail(db, cfg)
+        return {"ok": True, "security": n}
 
 
 @celery_app.task(name="pbx_monitor_tick")
@@ -141,7 +146,9 @@ async def _purge() -> int:
     from app.db.session import AsyncSessionLocal
     from app.services.pbx import calls
     async with AsyncSessionLocal() as db:
+        from app.services.pbx import security
         n = await calls.purge(db)
+        await security.purge(db)
         await db.commit()
         return n
 
@@ -152,3 +159,36 @@ def pbx_calls_purge():
     n = run_async(_purge())
     log.info("PBX calls purge: %s removed", n)
     return n
+
+
+async def _security_mail(db, cfg) -> dict:
+    from app.services import portal_address
+    from app.services.pbx import security
+    link = f"{((await portal_address.direct_base(db)) or '').rstrip('/')}/telephony?tab=security"
+    res = await security.mail_new(db, cfg, link)
+    await db.commit()
+    return res
+
+
+async def _security_tick() -> dict:
+    """Every minute: the outgoing calls of the last minutes against the rules (services/pbx/security.py). Reads only our journal; no PBX call."""
+    from app.core.permissions import module_enabled
+    from app.db.session import AsyncSessionLocal
+    from app.dependencies import get_module_settings
+    from app.services.pbx import security, store
+    async with AsyncSessionLocal() as db:
+        if not module_enabled(await get_module_settings(db), "telephony"):
+            return {"skipped": "module off"}
+        row = await store.get_or_create(db)
+        cfg = security.normalize(row.security)
+        if not row.enabled or row.simulate or not cfg["enabled"]:
+            return {"skipped": "not connected or monitoring off"}
+        n = await security.scan_calls(db, cfg)
+        await db.commit()
+        mailed = await _security_mail(db, cfg) if n or cfg["emails"] else {}
+        return {"new": n, "mail": mailed}
+
+
+@celery_app.task(name="pbx_security_tick")
+def pbx_security_tick():
+    return run_async(_security_tick())

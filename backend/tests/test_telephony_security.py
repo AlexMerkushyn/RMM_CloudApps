@@ -1,0 +1,244 @@
+"""
+Telephony stage B — security monitoring of the PBX (services/pbx/security.py, routers/telephony_security.py, the bell).
+The rules run on a FAKE clock in 2031 (a Tuesday), so no real call of the journal can fall into a scan window; everything the test writes (calls «tps-…»,
+events created in 2031, the registration baseline, a desk phone, a user group) is removed at the end and the baseline table is put back as it was.
+"""
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import delete, select, text
+
+from app.core import security
+from app.core.permissions import normalize_permissions
+from app.db.session import AsyncSessionLocal
+from app.models.pbx import PbxCall, PbxPhone, PbxRegSeen, PbxSecurityEvent, PbxSettings
+from app.models.user import User
+from app.models.user_group import UserGroup
+from app.services.pbx import security as sec
+
+P = "tps"
+NOW = datetime(2031, 3, 4, 8, 0, tzinfo=timezone.utc)            # Tuesday 10:00 in Israel — inside the working hours
+
+
+def test_classify_destinations():
+    cases = {"0501234567": "israel", "02-555-1234": "israel", "+972501234567": "israel", "972501234567": "israel", "00972501234567": "israel",
+             "1800800800": "service", "1700123456": "service", "1599123456": "service", "1234": "other",
+             "1900123456": "premium", "1919123456": "premium", "1956123456": "premium",
+             "0044207946000": "international", "+442079460000": "international", "001212555": "international", "+12125550100": "international",
+             "": "other", "anonymous": "other", "203": "other", None: "other"}
+    for raw, want in cases.items():
+        assert sec.classify(raw) == want, raw
+
+
+def test_mask_agent_family_and_hours():
+    assert sec.mask("0044207946000") == "0044… (13)" and sec.mask("+442079460000") == "+442… (12)" and sec.mask(None) == ""
+    assert sec.agent_family("ALE M7 2.14.26.000.2646 3c28a620dc74") == sec.agent_family("ALE M7 2.14.23.000.2608 3c28a620dc81") == "ALE M7"
+    assert sec.agent_family("Linphone Android/5.2.1 (Pixel 7) LinphoneSDK/5.3") != "ALE M7" and sec.agent_family(None) == "unknown"
+    cfg = sec.normalize({})
+    assert sec.in_hours(NOW, cfg)                                                                   # Tuesday 10:00
+    assert not sec.in_hours(NOW.replace(hour=1), cfg)                                              # 03:00 at night
+    assert not sec.in_hours(NOW + timedelta(days=4), cfg)                                          # Saturday
+
+
+def test_normalize_settings():
+    n = sec.normalize({"emails": ["A@x.co", "bad", "a@x.co"], "burst_calls": 9999, "start": "21:00", "end": "07:00", "days": ["1", 9, "x"], "channels": 0, "enabled": 0})
+    assert n["emails"] == ["a@x.co"] and n["burst_calls"] == 100 and (n["start"], n["end"]) == ("07:00", "20:00") and n["days"] == [1]
+    assert n["channels"] is False and n["enabled"] is False and sec.normalize(None) == sec.normalize({})
+
+
+@pytest.fixture()
+def clean(app_client):
+    async def wipe():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(PbxCall).where(PbxCall.linkedid.like(P + "-%")))
+            await db.execute(delete(PbxSecurityEvent).where(PbxSecurityEvent.created_at >= datetime(2031, 1, 1, tzinfo=timezone.utc)))
+            await db.execute(delete(PbxPhone).where(PbxPhone.mac.like("abcdef0000%")))
+            await db.commit()
+
+    async def keep():
+        async with AsyncSessionLocal() as db:
+            return [(r.ext, r.ip, r.agent, r.first_seen, r.last_seen) for r in (await db.execute(select(PbxRegSeen))).scalars().all()]
+
+    async def put_back(rows):
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(PbxRegSeen))
+            for e, i, a, f, l in rows:
+                db.add(PbxRegSeen(ext=e, ip=i, agent=a, first_seen=f, last_seen=l))
+            await db.commit()
+    app_client.portal.call(wipe)
+    saved = app_client.portal.call(keep)
+    yield app_client
+    app_client.portal.call(wipe)
+    app_client.portal.call(put_back, saved)
+
+
+def _call(n, ext, number, at, **kw):
+    return PbxCall(linkedid=f"{P}-{n}", direction="out", state=kw.pop("state", "ended"), started_at=at, ext=ext, external_number=number, trunk="Bezeq", source="ami", **kw)
+
+
+def test_scan_calls_rules_and_once_only(clean):
+    cfg = sec.normalize({})
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            db.add_all([
+                _call("old", "303", "0501111111", NOW - timedelta(days=10)),                              # 303 called out before → not «new»
+                _call("intl", "301", "0044207946000", NOW - timedelta(minutes=5)),                        # abroad
+                _call("prem", "303", "1919123456", NOW - timedelta(minutes=6)),                           # premium
+                _call("night", "303", "0502222222", NOW - timedelta(hours=7)),                           # outside the window (and outside the scan window, below)
+                _call("svc", "303", "1800800800", NOW - timedelta(minutes=7)),                            # an Israeli service number: nothing
+                _call("long", "303", "0503333333", NOW - timedelta(minutes=30), duration_s=3 * 3600),    # a three-hour call
+            ])
+            db.add_all([_call(f"b{i}", "304", "0504444444", NOW - timedelta(minutes=i)) for i in range(1, 9)])           # 8 calls in 8 minutes: a burst (304 is also «new»)
+            db.add_all([_call(f"o{i}", f"31{i}", "0505555555", NOW - timedelta(minutes=2), state="answered") for i in range(6)])   # 6 open at once
+            await db.commit()
+            first = await sec.scan_calls(db, cfg, NOW)
+            await db.commit()
+            again = await sec.scan_calls(db, cfg, NOW)
+            await db.commit()
+            ev = (await db.execute(select(PbxSecurityEvent).where(PbxSecurityEvent.created_at >= datetime(2031, 1, 1, tzinfo=timezone.utc)))).scalars().all()
+            off = await sec.scan_calls(db, {**cfg, "enabled": False}, NOW)
+            return first, again, off, [(e.kind, e.severity, e.ext, e.detail) for e in ev]
+    first, again, off, ev = clean.portal.call(go)
+    kinds = [k for k, *_ in ev]
+    assert again == 0 and off == 0 and first == len(ev)                                                  # once per key; a switched-off watcher writes nothing
+    assert ("international", "critical", "301") in [(k, s, e) for k, s, e, _ in ev] and ("premium", "critical", "303") in [(k, s, e) for k, s, e, _ in ev]
+    assert kinds.count("burst") == 1 and kinds.count("channels") == 1 and kinds.count("long_call") == 1
+    newcallers = {e for k, _s, e, _d in ev if k == "new_caller"}
+    assert "303" not in newcallers and "301" in newcallers and "304" in newcallers                      # 303 has a history; 301 / 304 do not
+    assert not any(d.get("number") == "1800…" or (e == "303" and k == "off_hours") for k, _s, e, d in ev)  # the service number and the old night call stay quiet
+    assert all("0044207946000" not in str(d) for *_x, d in ev) and any(d.get("number") == "0044… (13)" for *_x, d in ev)       # only a prefix + length is kept
+
+
+def test_scan_registrations_new_places(clean):
+    cfg = sec.normalize({})
+    m7 = "ALE M7 2.14.26.000.2646 3c28a620dc74"
+
+    def status(*regs):
+        return {"registrations": [{"ext": e, "contacts": [{"ip": ip, "user_agent": ua, "expires_in": 100} for ip, ua in cts]} for e, cts in regs]}
+
+    async def go():
+        out = {}
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(PbxRegSeen))
+            db.add(PbxPhone(mac="abcdef000001", ext="391"))
+            await db.commit()
+            out["first"] = await sec.scan_registrations(db, status(("391", [("192.0.2.10", m7)]), ("392", [])), cfg, NOW)                       # empty baseline: silent
+            await db.commit()
+            out["update"] = await sec.scan_registrations(db, status(("391", [("192.0.2.10", m7.replace("2.14.26", "2.14.30"))])), cfg, NOW)   # firmware update: same device
+            await db.commit()
+            out["new_ip"] = await sec.scan_registrations(db, status(("391", [("203.0.113.9", m7)])), cfg, NOW)                                  # desk phone from a new IP
+            await db.commit()
+            out["linphone"] = await sec.scan_registrations(db, status(("392", [("198.51.100.5", "Linphone Android/5.2.1")])), cfg, NOW)          # a number with no history
+            await db.commit()
+            out["linphone_again"] = await sec.scan_registrations(db, status(("392", [("198.51.100.5", "Linphone Android/5.2.1")])), cfg, NOW)
+            await db.commit()
+            out["many"] = await sec.scan_registrations(db, status(("392", [("198.51.100.5", "Linphone Android/5.2.1"), ("198.51.100.5", "Linphone Android/5.2.1"), ("198.51.100.5", "Linphone Android/5.2.1")])), cfg, NOW)
+            await db.commit()
+            ev = (await db.execute(select(PbxSecurityEvent).where(PbxSecurityEvent.created_at >= datetime(2031, 1, 1, tzinfo=timezone.utc)))).scalars().all()
+            out["events"] = sorted((e.ext, e.kind, e.severity) for e in ev)
+            await db.execute(delete(PbxRegSeen))
+            await db.commit()
+        return out
+    out = clean.portal.call(go)
+    assert (out["first"], out["update"]) == (0, 0)
+    assert out["new_ip"] == 1 and out["linphone"] == 1 and out["linphone_again"] == 0 and out["many"] == 1
+    assert out["events"] == [("391", "new_device", "high"), ("392", "many_devices", "medium"), ("392", "new_device", "medium")]
+
+
+def test_api_settings_events_ack_and_bell(clean):
+    client = clean
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": P + "%"})
+            await db.execute(delete(User).where(User.username.like(P + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(P + "%")))
+            heads = {}
+            for n, perms in (("w", {"telephony.settings": "write", "telephony.view": "read", "system.modules": "write"}), ("r", {"telephony.settings": "read"}), ("none", {"telephony.view": "read"})):
+                g = UserGroup(name=f"{P}_{n}", permissions=normalize_permissions(perms))
+                db.add(g)
+                await db.flush()
+                u = User(username=f"{P}_{n}", email=f"{P}_{n}@example.com", full_name=n, hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+                db.add(u)
+                await db.flush()
+                heads[n] = {"Authorization": f"Bearer {security.create_user_token(u)}"}
+            row = await db.get(PbxSettings, 1)
+            saved = None if row is None else row.security
+            db.add(PbxSecurityEvent(key=f"{P}-ev-1", kind="international", severity="critical", ext="301", title="שיחה לחו״ל ממספר 301", detail={"number": "0044… (13)"}, created_at=NOW))
+            await db.commit()
+            return heads, saved
+
+    async def teardown(saved):
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(PbxSecurityEvent).where(PbxSecurityEvent.key.like(P + "-%")))
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": P + "%"})
+            await db.execute(delete(User).where(User.username.like(P + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(P + "%")))
+            row = await db.get(PbxSettings, 1)
+            if row is not None:
+                row.security = saved or {}
+            await db.commit()
+    heads, saved = client.portal.call(setup)
+    was_on = client.get("/api/system/modules", headers=heads["w"]).json().get("telephony", False)
+    client.patch("/api/system/modules/telephony", json={"enabled": True}, headers=heads["w"])
+    try:
+        assert client.get("/api/telephony/security", headers=heads["none"]).status_code == 403
+        r = client.get("/api/telephony/security", headers=heads["r"])
+        assert r.status_code == 200 and r.json()["settings"]["burst_calls"] == 8 and any(e["id"] for e in r.json()["events"])
+        assert client.put("/api/telephony/security", json={"emails": ["boss@example.com"], "burst_calls": 5}, headers=heads["r"]).status_code == 403
+        bad = client.put("/api/telephony/security", json={"start": "20:00", "end": "07:00"}, headers=heads["w"])
+        assert bad.status_code == 422
+        bad = client.put("/api/telephony/security", json={"emails": ["not-an-address"]}, headers=heads["w"])
+        assert bad.status_code == 422
+        ok = client.put("/api/telephony/security", json={"emails": ["Boss@Example.com"], "burst_calls": 5, "premium": False}, headers=heads["w"])
+        assert ok.status_code == 200 and ok.json()["settings"]["emails"] == ["boss@example.com"] and ok.json()["settings"]["burst_calls"] == 5 and ok.json()["settings"]["premium"] is False
+        ev = [e for e in client.get("/api/telephony/security", headers=heads["w"]).json()["events"] if e["title"].startswith("שיחה לחו״ל ממספר 301")][0]
+        bell = [i for i in client.get("/api/notifications", headers=heads["r"]).json()["items"] if i["kind"] == "telephony" and i["key"].startswith("tpsec:")]
+        assert bell and bell[0]["link"] == "/telephony?tab=security" and bell[0]["severity"] == "error"                      # a critical event shows in the bell of who sees settings
+        assert not [i for i in client.get("/api/notifications", headers=heads["none"]).json()["items"] if i["key"].startswith("tpsec:")]
+        assert client.post(f"/api/telephony/security/events/{ev['id']}/ack", headers=heads["r"]).status_code == 403
+        assert client.post("/api/telephony/security/events/not-a-uuid/ack", headers=heads["w"]).status_code == 404
+        acked = client.post(f"/api/telephony/security/events/{ev['id']}/ack", headers=heads["w"])
+        assert acked.status_code == 200 and acked.json()["ack_by"] == f"{P}_w"
+        assert not [i for i in client.get("/api/notifications", headers=heads["w"]).json()["items"] if i["key"].startswith("tpsec:") and i["text"] == ev["title"]]   # acknowledged: out of the bell
+    finally:
+        client.patch("/api/system/modules/telephony", json={"enabled": was_on}, headers=heads["w"])
+        client.portal.call(teardown, saved)
+
+
+def test_mail_goes_once_and_only_for_serious_events(clean):
+    sent = []
+
+    async def fake_send(smtp, to, subject, body):
+        sent.append((to, subject))
+        return True, None
+
+    async def fake_smtp(db):
+        return object()
+
+    async def go():
+        import app.services.domain_email_service as des
+        orig = (des.send_html, des.resolve_any_smtp)
+        des.send_html, des.resolve_any_smtp = fake_send, fake_smtp
+        try:
+            async with AsyncSessionLocal() as db:
+                now = datetime.now(timezone.utc)
+                db.add_all([PbxSecurityEvent(key=f"{P}-m1", kind="international", severity="critical", ext="301", title="t1", created_at=now),
+                            PbxSecurityEvent(key=f"{P}-m2", kind="long_call", severity="medium", ext="301", title="t2", created_at=now)])
+                await db.commit()
+                none = await sec.mail_new(db, sec.normalize({}), "https://x/y")                                  # no recipients: nothing leaves
+                cfg = sec.normalize({"emails": ["boss@example.com"]})
+                one = await sec.mail_new(db, cfg, "https://x/y")
+                two = await sec.mail_new(db, cfg, "https://x/y")
+                await db.commit()
+                m2 = (await db.execute(select(PbxSecurityEvent).where(PbxSecurityEvent.key == f"{P}-m2"))).scalar_one()
+                await db.execute(delete(PbxSecurityEvent).where(PbxSecurityEvent.key.like(P + "-%")))
+                await db.commit()
+                return none, one, two, m2.mailed_at
+        finally:
+            des.send_html, des.resolve_any_smtp = orig
+    none, one, two, medium_mailed = clean.portal.call(go)
+    assert none["sent"] == 0 and one["sent"] == 1 and two["sent"] == 0 and medium_mailed is None
+    assert len(sent) == 1 and sent[0][0] == ["boss@example.com"] and "שיחה" not in sent[0][1] and "מרכזייה" in sent[0][1]

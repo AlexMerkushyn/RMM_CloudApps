@@ -188,3 +188,12 @@ export interface TpAdminPwd { configured: boolean; set_at: string | null; set_by
 
 export interface TpBlfRow { ext: string; label: string }
 export interface TpBlf { rows: TpBlfRow[]; source: 'saved' | 'template' | 'none'; slots: number; label_max: number; demo: boolean }
+
+// stage B: security monitoring of the PBX (services/pbx/security.py)
+export interface TpSecuritySettings {
+    enabled: boolean; emails: string[]; start: string; end: string; days: number[];
+    international: boolean; premium: boolean; new_caller: boolean; off_hours: boolean; burst: boolean; long_call: boolean; channels: boolean; new_device: boolean; many_devices: boolean;
+    new_days: number; burst_calls: number; burst_minutes: number; long_minutes: number; channels_open: number; max_devices: number;
+}
+export interface TpSecurityEvent { id: string; kind: string; severity: 'critical' | 'high' | 'medium'; ext: string | null; title: string; detail: Record<string, unknown>; at: string | null; mailed: boolean; ack_at: string | null; ack_by: string | null }
+export interface TpSecurity { settings: TpSecuritySettings; events: TpSecurityEvent[]; open: number; journal_days: number; baseline_ready: boolean; demo: boolean; listening: boolean }

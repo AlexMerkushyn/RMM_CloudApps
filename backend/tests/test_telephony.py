@@ -1013,7 +1013,7 @@ def test_monitor_api_tick_and_bell(pbx, monkeypatch):
             await db.commit()
     client.portal.call(lambda: real_mode(True))
     try:
-        assert client.portal.call(pbx_tasks._monitor) == {"ok": True}
+        assert client.portal.call(pbx_tasks._monitor)["ok"] is True                                  # (it also feeds the security baseline: tests/test_telephony_security.py)
         m = client.get("/api/telephony/monitor", **A).json()
         by = {i["ext"]: i for i in m["items"]}
         assert by["202"]["registered"] and by["202"]["watched"] and by["201"]["registered"] is False and by["201"]["unregistered_since"]
@@ -1045,13 +1045,21 @@ def test_monitor_api_tick_and_bell(pbx, monkeypatch):
         assert client.portal.call(pbx_tasks._monitor)["fails"] == 3
         assert [i for i in client.get("/api/notifications", **A).json()["items"] if i["title"] == "אין חיבור לשרת הטלפוניה"]
         del helper.fail["status"]
-        assert client.portal.call(pbx_tasks._monitor) == {"ok": True}
+        assert client.portal.call(pbx_tasks._monitor)["ok"] is True
         assert client.get("/api/telephony/monitor", **A).json()["check_fails"] == 0
         # the phone list shows what the monitor saw
         d = client.get("/api/telephony/phones", **A).json()["phones"]
         assert {p["ext"]: p["last_registered_at"] is not None for p in d}["202"] is True
     finally:
         client.portal.call(lambda: real_mode(False, monitor={}, check_fails=0))
+
+        async def forget_baseline():                                          # the ticks above learned the fake registrations (192.0.2.x): not for the real table
+            from app.models.pbx import PbxRegSeen, PbxSecurityEvent
+            async with AsyncSessionLocal() as db:
+                await db.execute(delete(PbxRegSeen).where(PbxRegSeen.ip.like("192.0.2.%")))
+                await db.execute(delete(PbxSecurityEvent).where(PbxSecurityEvent.kind.in_(("new_device", "many_devices")), PbxSecurityEvent.detail["ip"].astext.like("192.0.2.%")))
+                await db.commit()
+        client.portal.call(forget_baseline)
 
 
 def test_extension_list_is_cached_and_a_missing_number_is_looked_up_fresh():
