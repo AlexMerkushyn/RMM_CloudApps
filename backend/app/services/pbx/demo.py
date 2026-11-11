@@ -26,11 +26,12 @@ def _demo_csr() -> str:
 
 
 class FakeHelper:
-    def __init__(self, phones: dict | None = None, unknown: list | None = None, template: str = DEMO_TEMPLATE):
+    def __init__(self, phones: dict | None = None, unknown: list | None = None, template: str = DEMO_TEMPLATE, version: int = 1):
         self.phones = dict(phones if phones is not None else {"3c28a620dc74": "201", "3c28a620dc41": "202"})
         self.unknown = list(unknown if unknown is not None else [{"mac": "3c28a6200099", "requests": 4}])
         self.template = template
         self.exts = dict(NAMES)
+        self.version = version                     # helper_version of the status (3 = rotates a number with a desk phone safely)
         self.links_issued = 0
         self.cert_days = 90                        # days left on the certificate (cert.install renews it to 90)
         self.pending_key = False
@@ -42,7 +43,7 @@ class FakeHelper:
 
     def _status(self) -> dict:
         now = datetime.now(timezone.utc)
-        return {"helper_version": 1, "contract": CONTRACT, "demo": True,
+        return {"helper_version": self.version, "contract": CONTRACT, "demo": True,
                 "cert": {"cn": "pbx.cloudapps.co.il", "not_after": (now + timedelta(days=self.cert_days)).date().isoformat()},
                 "files": len(self.phones),
                 "unknown_macs": [{"mac": u["mac"], "last_seen": now.isoformat(), "requests": u["requests"]} for u in self.unknown],
@@ -100,8 +101,13 @@ class FakeHelper:
         if op == "ext.rotate_secret":
             if args.get("ext") not in self.exts:
                 raise PbxError("unknown_ext")
+            if set(args) - {"ext", "protect"} or ("protect" in args and (args["protect"] is not True or self.version < 3)):
+                raise PbxError("bad_request")
             self.rotated.append(args["ext"])
-            return {"ext": args["ext"], "rotated": True, "devices": sum(1 for e in self.phones.values() if e == args["ext"])}      # never the new secret
+            out = {"ext": args["ext"], "rotated": True, "devices": sum(1 for e in self.phones.values() if e == args["ext"])}      # never the new secret
+            if args.get("protect"):
+                out |= {"protected_s": 1800, "resync_sent": out["devices"]}
+            return out
         if op == "admin.password.set":
             if not re.fullmatch(r"[A-Za-z0-9]{12,32}", str(args.get("password") or "")):
                 raise PbxError("bad_request")

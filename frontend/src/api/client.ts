@@ -1570,7 +1570,7 @@ export const api = {
     tpAmi: () => client.get<TpAmi>('/telephony/ami').then(r => r.data),
     tpAmiSave: (d: TpAmiIn) => client.put<TpAmi>('/telephony/ami', d).then(r => r.data),
     tpAmiKeypair: () => client.post<TpAmi>('/telephony/ami/keypair').then(r => r.data),
-    tpRotateSecret: (ext: string) => client.post<{ ext: string; rotated: boolean; devices: number | null }>(`/telephony/ext/${encodeURIComponent(ext)}/rotate`, { confirm: true }).then(r => r.data),
+    tpRotateSecret: (ext: string) => client.post<{ ext: string; rotated: boolean; devices: number | null; protected_s: number | null; resync_sent: number | null }>(`/telephony/ext/${encodeURIComponent(ext)}/rotate`, { confirm: true }).then(r => r.data),
     tpAdminPwd: () => client.get<TpAdminPwd>('/telephony/admin-password').then(r => r.data),
     tpAdminPwdSet: (password: string) => client.post<TpAdminPwd>('/telephony/admin-password', { password, confirm: true }).then(r => r.data),
     tpAdminPwdReveal: () => client.post<{ password: string }>('/telephony/admin-password/reveal').then(r => r.data.password),

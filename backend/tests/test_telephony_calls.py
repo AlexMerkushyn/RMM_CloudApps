@@ -467,8 +467,16 @@ def test_rotate_secret_and_admin_password(ctx, monkeypatch):
             await db.commit()
     client.portal.call(phones, "3c28a620dc41", "202")
     r = client.post("/api/telephony/ext/202/rotate", json={"confirm": True}, **A)                  # a desk phone is bound: the office would be banned (fail2ban)
-    assert r.status_code == 409 and "טלפון שולחני" in r.json()["detail"] and helper.rotated == []
+    assert r.status_code == 409 and "טלפון שולחני" in r.json()["detail"] and helper.rotated == []          # helper v1: refused
+    helper.version = 3                                                                                    # helper v3: protects the office from fail2ban + check-sync
+    r = client.post("/api/telephony/ext/202/rotate", json={"confirm": True}, **A)
+    assert r.status_code == 200 and r.json()["protected_s"] == 1800 and r.json()["resync_sent"] == 1 and helper.rotated == ["202"]
+    assert ("ext.rotate_secret", {"ext": "202", "protect": True}) in helper.calls
     client.portal.call(phones)
+    helper.version, helper.rotated = 1, []
+    r = client.post("/api/telephony/ext/203/rotate", json={"confirm": True}, **A)                  # no desk phone: as before, no `protect` argument
+    assert r.status_code == 200 and r.json()["protected_s"] is None and ("ext.rotate_secret", {"ext": "203"}) in helper.calls
+    helper.rotated = []
     r = client.post("/api/telephony/ext/203/rotate", json={"confirm": True}, **A)
     assert r.status_code == 200 and r.json()["rotated"] is True and helper.rotated == ["203"] and "secret" not in r.text.lower()
     helper.fail["ext.rotate_secret"] = "locked"
