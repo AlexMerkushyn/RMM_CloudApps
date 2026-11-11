@@ -1,4 +1,4 @@
-# RMM CloudApps (v2.33.1)
+# RMM CloudApps (v2.33.2)
 
 Service Support Platform — MSP portal: companies portfolio, knowledge base, draw.io diagrams, domain monitoring
 (DNS / mail / SSL / registration with optional Cloudflare and other integrations), feedback reports, Duo two-factor
