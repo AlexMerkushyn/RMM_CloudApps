@@ -8,6 +8,7 @@ from app.services.pbx.transport import Transport
 
 TIMEOUTS = {"phones.put": 60, "template.put": 60, "prov.generate": 60, "ext.rotate_secret": 90, "admin.password.set": 90,
             "route.patterns.set": 90, "trunk.maxchans.set": 90, "ext.max_contacts.set": 90, "change.rollback": 90}     # the rest: 20 s (the contract)
+SHOW_HELPER_MESSAGE = ("conflict", "unsafe_pattern", "verify_failed")
 _lock = asyncio.Lock()
 # the list of extensions changes rarely, and every page asked for it again (the PBX agent saw 31 calls in half an hour, 4–10 s apart): kept
 # for 2 minutes per PBX; a number that is not in it is looked up fresh once (a new extension must not be refused for two minutes)
@@ -33,6 +34,8 @@ class PbxClient:
             data = out.get("data")
             return data if isinstance(data, (dict, list)) else {}
         code = str(out.get("error") or "internal")
+        if code in SHOW_HELPER_MESSAGE and out.get("message"):                    # the helper's own explanation (English, no secrets): which change blocks a rollback, why a pattern is refused
+            raise PbxError(code, f"{ERRORS[code]} ({str(out['message'])[:200]})")
         raise PbxError(code if code in ERRORS else "internal")
 
     async def status(self) -> dict:

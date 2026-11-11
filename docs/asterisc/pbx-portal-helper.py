@@ -9,11 +9,13 @@
 # admins, sshd policy, versions, last backup). Changes nothing.
 # v5 (11.11.2026, stage C step C1): restrictions.get (routes / trunks / PIN sets / extensions, read only) and change.list
 # (journal of portal changes, empty until C2). Changes nothing.
+# v6 (12.11.2026, stage C step C2, owner decision 11.11): route.patterns.set, trunk.maxchans.set, ext.max_contacts.set with
+# preview (dry_run, default true), snapshot, journal (change.list / change.get) and change.rollback; verified after reload, auto-undo.
 # Never prints or logs secrets: SIP passwords, the M7 admin password, Linphone links/tokens, private keys, XML/PEM bodies.
 import datetime, fcntl, hashlib, sqlite3, glob, gzip, ipaddress, json, os, re, secrets, shutil, signal, string, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
 
-VERSION = 5
+VERSION = 6
 CONTRACT = "pbx-portal/1"
 MAX_IN = 300 * 1024
 MAX_XML = 256 * 1024
@@ -1006,22 +1008,462 @@ def op_restrictions_get(a):
     return data
 
 
-def op_change_list(a):
+# ---------- v6: stage C step C2 — writes with preview, snapshot, journal, rollback ----------
+WRITE_RATE = STATE + "/restrict-write-rate.json"   # real writes of C2 (all ops together), sliding hour
+WRITE_LIMIT = 10
+KEEP_DAYS, KEEP_MAX = 90, 200
+PAT_RE = re.compile(r"[0-9XZN.+*\[\]\-]{1,32}")
+TEST_NUMBERS = ("00441234567", "+441234567", "1900123456", "1919123456")
+ALWAYS_UNSAFE = {".", "X.", "Z.", "N."}
+PHP_WRITE = r"""
+include '/etc/freepbx.conf';   // never assign $db here: needreload() uses FreePBX's global $db
+$in = json_decode(stream_get_contents(STDIN), true);
+$pdo = \FreePBX::Database();
+switch ($in['action']) {
+case 'route_patterns':
+    $r = new \FreePBX\modules\Core\Components\Outboundrouting();
+    $rows = array();
+    foreach ($in['rows'] as $p) $rows[] = array('match_pattern_prefix' => $p['prefix'], 'match_pattern_pass' => $p['pattern'], 'match_cid' => $p['cid'], 'prepend_digits' => $p['prepend']);
+    $r->updatePatterns((int)$in['route_id'], $rows, true);
+    break;
+case 'trunk_maxchans':
+    $st = $pdo->prepare('UPDATE trunks SET maxchans = ? WHERE trunkid = ?');
+    $st->execute(array((string)$in['value'], (int)$in['trunkid']));
+    break;
+case 'ext_max_contacts':
+    if ($in['value'] === null) {
+        $pdo->prepare("DELETE FROM sip WHERE id = ? AND keyword = 'max_contacts'")->execute(array($in['ext']));
+    } else {
+        $st = $pdo->prepare("SELECT COUNT(*) FROM sip WHERE id = ? AND keyword = 'max_contacts'"); $st->execute(array($in['ext']));
+        if ($st->fetchColumn() > 0) {
+            $pdo->prepare("UPDATE sip SET data = ? WHERE id = ? AND keyword = 'max_contacts'")->execute(array((string)$in['value'], $in['ext']));
+        } else {
+            $st = $pdo->prepare('SELECT IFNULL(MAX(flags), 0) + 1 FROM sip WHERE id = ?'); $st->execute(array($in['ext']));
+            $pdo->prepare("INSERT INTO sip (id, keyword, data, flags) VALUES (?, 'max_contacts', ?, ?)")->execute(array($in['ext'], (string)$in['value'], (int)$st->fetchColumn()));
+        }
+    }
+    break;
+default:
+    fwrite(STDERR, "unknown action\n"); exit(2);
+}
+needreload();
+echo "OK\n";
+"""
+
+
+def php_write(obj):
+    r = run(["php", "-r", PHP_WRITE], timeout=30, input=json.dumps(obj))
+    # FreePBX's bootstrap ends every CLI php run with exit code 151 (also on success) -> success = 0/151 and the last line "OK"
+    lines = r.stdout.strip().splitlines()
+    if r.returncode not in (0, 151) or not lines or lines[-1].strip() != "OK":
+        raise Err("internal", "FreePBX write failed")
+
+
+def ast_rx(pattern):
+    """Asterisk extension pattern -> Python regex (X Z N . ! [..]; '-' outside brackets is ignored)."""
+    out, i = "", 0
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "X": out += "[0-9]"
+        elif c == "Z": out += "[1-9]"
+        elif c == "N": out += "[2-9]"
+        elif c == ".": out += ".+"
+        elif c == "!": out += ".*"
+        elif c == "-": pass
+        elif c == "[":
+            j = pattern.find("]", i)
+            if j < 0:
+                raise Err("bad_request", "unclosed [ in a pattern")
+            body = pattern[i + 1:j]
+            if not body or not re.fullmatch(r"[0-9\-]+", body):
+                raise Err("bad_request", "only digits and - are allowed inside [ ]")
+            out += "[" + body + "]"
+            i = j
+        elif c == "]":
+            raise Err("bad_request", "unexpected ] in a pattern")
+        else:
+            out += re.escape(c)
+        i += 1
+    return re.compile("^" + out + "$")
+
+
+def pattern_unsafe(full, with_pin):
+    """Reason string if the dialled form (prefix+pattern) lets calls abroad / premium through, else None."""
+    if full in ALWAYS_UNSAFE:
+        return "matches any number"
+    if with_pin:
+        return None
+    if full.startswith("+") and not full.startswith("+972"):
+        return "international (+)"
+    if full.startswith("00") and not full.startswith("00972"):
+        return "international (00)"
+    if full in ("0X.", "0.", "1X."):
+        return "too wide"
+    if full.startswith("19"):
+        return "premium 19xx"
+    if full.startswith("*") and len(full) < 3:
+        return "operator code too short"
+    rx = ast_rx(full)
+    for n in TEST_NUMBERS:
+        if rx.match(n):
+            return "lets " + n[:4] + "… through"
+    return None
+
+
+def write_args(a):
+    dry = a.get("dry_run", True)
+    if not isinstance(dry, bool):
+        raise Err("bad_request", "dry_run must be true or false")
+    by = a.get("by", "")
+    if not isinstance(by, str) or len(by) > 64:
+        raise Err("bad_request", "by must be a string of at most 64 characters")
+    by = re.sub(r"[\x00-\x1f\x7f]", "", by).strip() or "portal"
+    reason = a.get("reason", "")
+    if not isinstance(reason, str) or len(reason) > 200:
+        raise Err("bad_request", "reason must be a string of at most 200 characters")
+    reason = re.sub(r"[\x00-\x1f\x7f]", " ", reason).strip()
+    if not dry and not reason:
+        raise Err("bad_request", "reason is required when dry_run is false")
+    return dry, by, reason
+
+
+# --- objects: read current state, apply a state, verify a state ---
+def route_rows(rid):
+    return [{"prefix": p or "", "pattern": s or "", "cid": c or "", "prepend": d or ""} for p, s, c, d in sql_rows(
+        f"SELECT match_pattern_prefix, match_pattern_pass, match_cid, prepend_digits FROM outbound_route_patterns WHERE route_id = {int(rid)}", 4)]
+
+
+def find_route(name):
+    if not isinstance(name, str) or not name or len(name) > 40:
+        raise Err("bad_request", "route must be a route name")
+    for rid, n, em, pin in sql_rows("SELECT r.route_id, r.name, r.emergency_route, IFNULL(u.pinsets_id, '') FROM outbound_routes r "
+                                    "LEFT JOIN pinset_usage u ON u.dispname = 'routing' AND u.foreign_id = r.route_id", 4):
+        if n == name:
+            if (em or "").upper() == "YES":
+                raise Err("emergency_route", "the emergency route is never changed from the portal")
+            return {"id": int(rid), "name": n, "pinset": pin or None}
+    raise Err("unknown_route", "no such outbound route")
+
+
+def find_trunk(name):
+    if not isinstance(name, str) or not name or len(name) > 64:
+        raise Err("bad_request", "trunk must be a trunk name")
+    for tid, n in sql_rows("SELECT trunkid, name FROM trunks", 2):
+        if n == name:
+            return {"id": int(tid), "name": n}
+    raise Err("unknown_trunk", "no such trunk")
+
+
+def find_ext(ext):
+    if not isinstance(ext, str) or not re.fullmatch(r"[0-9]{2,8}", ext):
+        raise Err("unknown_ext", "no such extension")
+    if ext not in {e for e, _ in extensions()}:
+        raise Err("unknown_ext", "no such extension")
+    return ext
+
+
+def cur_maxchans(tid):
+    v = sql_rows(f"SELECT maxchans FROM trunks WHERE trunkid = {int(tid)}", 1)
+    return v[0][0] or "" if v else ""
+
+
+def cur_max_contacts(ext):
+    v = sql_rows(f"SELECT data FROM sip WHERE id = '{ext}' AND keyword = 'max_contacts'", 1)   # ext is validated digits
+    return v[0][0] if v else None
+
+
+def as_num(s):
+    return int(s) if isinstance(s, str) and s.isdigit() and int(s) > 0 else None
+
+
+def state_of(snap):
+    """Contract value (as restrictions.get shows it) of a snapshot / target state."""
+    if snap["type"] == "route":
+        return sorted({r["pattern"] for r in snap["rows"]})
+    if snap["type"] == "trunk":
+        return as_num(snap["maxchans"])
+    return as_num(snap["max_contacts"]) if snap["max_contacts"] is not None else None
+
+
+def read_snap(obj):
+    if obj["type"] == "route":
+        return dict(obj, rows=route_rows(obj["route_id"]))
+    if obj["type"] == "trunk":
+        return dict(obj, maxchans=cur_maxchans(obj["trunkid"]))
+    return dict(obj, max_contacts=cur_max_contacts(obj["ext"]))
+
+
+def apply_snap(s):
+    if s["type"] == "route":
+        php_write({"action": "route_patterns", "route_id": s["route_id"], "rows": s["rows"]})
+    elif s["type"] == "trunk":
+        php_write({"action": "trunk_maxchans", "trunkid": s["trunkid"], "value": s["maxchans"]})
+    else:
+        php_write({"action": "ext_max_contacts", "ext": s["ext"], "value": s["max_contacts"]})
+
+
+def live_ok(s):
+    """After fwconsole reload: database AND the running Asterisk show the target state."""
+    now = read_snap(s)
+    if s["type"] == "route":
+        key = lambda rows: sorted((r["prefix"], r["pattern"], r["cid"], r["prepend"]) for r in rows)
+        if key(now["rows"]) != key(s["rows"]):
+            return False
+        if any(r["cid"] for r in s["rows"]):
+            return True
+        out = run(["asterisk", "-rx", f"dialplan show outrt-{int(s['route_id'])}"]).stdout
+        have = {m.group(1).lstrip("_") for m in re.finditer(r"^\s+'([^'/]+)'\s+=>", out, re.M)}
+        return have == {r["prefix"] + r["pattern"] for r in s["rows"]}
+    if s["type"] == "trunk":
+        if (now["maxchans"] or "") != (s["maxchans"] or ""):
+            return False
+        out = run(["asterisk", "-rx", "dialplan show globals"]).stdout
+        m = re.search(rf"^\s*OUTMAXCHANS_{int(s['trunkid'])}=(.*)$", out, re.M)
+        return m is not None and m.group(1).strip() == (s["maxchans"] or "")
+    if now["max_contacts"] != s["max_contacts"]:
+        return False
+    if s["max_contacts"] is None:
+        return True
+    out = run(["asterisk", "-rx", f"pjsip show aor {s['ext']}"]).stdout
+    m = re.search(r"^\s*max_contacts\s*:\s*(\d+)", out, re.M)
+    return m is not None and m.group(1) == str(s["max_contacts"])
+
+
+def obj_key(s):
+    return {"route": "route:", "trunk": "trunk:", "ext": "ext:"}[s["type"]] + s["name"]
+
+
+def field_of(s):
+    return {"route": "patterns", "trunk": "maxchans", "ext": "max_contacts"}[s["type"]]
+
+
+def summary_of(before, after, prefix=""):
+    b, a = state_of(before), state_of(after)
+    if before["type"] == "route":
+        return f"{prefix}route {before['name']}: patterns +{len(set(a) - set(b))} −{len(set(b) - set(a))}"
+    return f"{prefix}{before['type']} {before['name']}: {field_of(before)} {b if b is not None else 'none'} → {a if a is not None else 'none'}"
+
+
+# --- journal ---
+def journal_load():
     out = []
     try:
         with open(CHANGES_INDEX, encoding="utf-8") as f:
             for line in f:
-                line = line.strip()
-                if line:
-                    try:
-                        obj = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(obj, dict):
-                        out.append(obj)
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict) and obj.get("change_id"):
+                    out.append(obj)
     except FileNotFoundError:
         pass
-    return {"changes": out[-SEC_MAX:][::-1]}          # newest first, at most 200
+    return out
+
+
+def journal_save(items):
+    cutoff = time.time() - KEEP_DAYS * 86400
+    keep = [c for c in items if c.get("ts", 0) >= cutoff][-KEEP_MAX:]
+    ids = {c["change_id"] for c in keep}
+    os.makedirs(CHANGES_DIR, mode=0o700, exist_ok=True)
+    atomic_write(CHANGES_INDEX, "".join(json.dumps(c, ensure_ascii=False) + "\n" for c in keep), 0o600)
+    for d in os.listdir(CHANGES_DIR):
+        if re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", d) and d not in ids:
+            shutil.rmtree(os.path.join(CHANGES_DIR, d), ignore_errors=True)
+
+
+PUBLIC = ("change_id", "at", "op", "by", "reason", "summary", "rollbackable", "rolled_back")
+
+
+def new_change_id():
+    return time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(2)
+
+
+def do_write(op, before, after, by, reason, rollback_of=None):
+    """Snapshot -> journal -> apply -> reload -> verify (auto-undo on failure). Called under lock()."""
+    stamps = take_rate(WRITE_RATE, WRITE_LIMIT)
+    cid = new_change_id()
+    d = os.path.join(CHANGES_DIR, cid)
+    os.makedirs(d, mode=0o700)
+    atomic_write(os.path.join(d, "before.json"), json.dumps(before, ensure_ascii=False), 0o600)
+    diff = [{"object": obj_key(before), "field": field_of(before), "before": state_of(before), "after": state_of(after)}]
+    rec = {"change_id": cid, "at": now_iso(), "ts": time.time(), "op": op, "by": by, "reason": reason,
+           "summary": summary_of(before, after, f"rollback of {rollback_of}: " if rollback_of else ""),
+           "rollbackable": rollback_of is None, "rolled_back": False, "diff": diff, "objects": [obj_key(before)],
+           "after": after}
+    if rollback_of:
+        rec["rollback_of"] = rollback_of
+    items = journal_load()
+    items.append(rec)
+    if rollback_of:
+        for c in items:
+            if c["change_id"] == rollback_of:
+                c["rolled_back"], c["rolled_back_by"] = True, cid
+    journal_save(items)
+    atomic_write(WRITE_RATE, json.dumps(stamps), 0o600)
+
+    def undo(code, msg):
+        try:
+            apply_snap(before)
+            fw_reload()
+        except Err:
+            pass
+        items2 = journal_load()
+        for c in items2:
+            if c["change_id"] == cid:
+                c["rolled_back"], c["rollbackable"], c["summary"] = True, False, c["summary"] + f" (undone: {code})"
+            if rollback_of and c["change_id"] == rollback_of:
+                c["rolled_back"] = False
+                c.pop("rolled_back_by", None)
+        journal_save(items2)
+        log(op, code, f"change={cid} undone")
+        raise Err(code, msg)
+
+    try:
+        apply_snap(after)
+    except Exception:
+        undo("internal", "FreePBX did not accept the change; the previous state is restored")
+    try:
+        reloaded = fw_reload()
+    except Exception:
+        reloaded = False
+    if not reloaded:
+        undo("reload_failed", "fwconsole reload failed; the previous state is restored")
+    try:
+        ok = live_ok(after)
+    except Exception:
+        ok = False
+    if not ok:
+        undo("verify_failed", "the PBX does not show the expected state after reload; the previous state is restored")
+    log(op, "ok", f"dry_run=false change={cid} {rec['summary']}")
+    return cid, diff
+
+
+def write_answer(op, a, before, after, note=None):
+    dry, by, reason = write_args(a)
+    diff = [{"object": obj_key(before), "field": field_of(before), "before": state_of(before), "after": state_of(after)}]
+    same = state_of(before) == state_of(after) and (before.get("rows") is None or
+                                                     sorted(r["pattern"] for r in before["rows"]) == sorted(r["pattern"] for r in after["rows"]))
+    res = {"change_id": None, "applied": False, "diff": [] if same else diff, "reloaded": False}
+    if note:
+        res["note"] = note
+    if dry or same:
+        log(op, "ok", f"dry_run={'true' if dry else 'false'}{' nochange' if same else ''}")
+        return res
+    fd = lock()
+    try:
+        cur = read_snap(before)                 # state may have changed since the preview
+        if state_of(cur) != state_of(before):
+            raise Err("conflict", "the object changed meanwhile; read restrictions.get and retry")
+        cid, diff = do_write(op, cur, after, by, reason)
+    finally:
+        os.close(fd)
+    res.update(change_id=cid, applied=True, diff=diff, reloaded=True)
+    return res
+
+
+def op_route_patterns_set(a):
+    r = find_route(a.get("route"))
+    pats = a.get("patterns")
+    if not isinstance(pats, list) or not pats or len(pats) > 40:
+        raise Err("bad_request", "patterns must be a list of 1..40 patterns")
+    want = []
+    for p in pats:
+        if not isinstance(p, str) or not PAT_RE.fullmatch(p):
+            raise Err("bad_request", "a pattern is 1..32 characters of 0-9 X Z N . + * [ ] -")
+        ast_rx(p)                                 # brackets must be well formed
+        if p not in want:
+            want.append(p)
+    cur = route_rows(r["id"])
+    rows = [x for x in cur if x["pattern"] in want]
+    rows += [{"prefix": "", "pattern": p, "cid": "", "prepend": ""} for p in want if p not in {x["pattern"] for x in cur}]
+    for x in rows:
+        why = pattern_unsafe(x["prefix"] + x["pattern"], r["pinset"] is not None)
+        if why:
+            raise Err("unsafe_pattern", f"pattern {x['prefix'] + x['pattern']} is not allowed on a route without a PIN set: {why}"
+                      if r["pinset"] is None else f"pattern {x['pattern']} is never allowed: {why}")
+    base = {"type": "route", "name": r["name"], "route_id": r["id"]}
+    return write_answer("route.patterns.set", a, dict(base, rows=cur), dict(base, rows=rows))
+
+
+def op_trunk_maxchans_set(a):
+    t = find_trunk(a.get("trunk"))
+    v = a.get("maxchans")
+    if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 50:
+        raise Err("bad_request", "maxchans must be an integer 0..50 (0 = no limit)")
+    base = {"type": "trunk", "name": t["name"], "trunkid": t["id"]}
+    return write_answer("trunk.maxchans.set", a, dict(base, maxchans=cur_maxchans(t["id"])), dict(base, maxchans=str(v) if v else ""))
+
+
+def op_ext_max_contacts_set(a):
+    ext = find_ext(a.get("ext"))
+    v = a.get("max_contacts")
+    if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 5:
+        raise Err("bad_request", "max_contacts must be an integer 1..5")
+    n = len(contacts_db(ext))
+    note = f"{n} devices are registered now" if n > v else None
+    base = {"type": "ext", "name": ext, "ext": ext}
+    return write_answer("ext.max_contacts.set", a, dict(base, max_contacts=cur_max_contacts(ext)), dict(base, max_contacts=str(v)), note)
+
+
+def op_change_list(a):
+    items = journal_load()
+    return {"changes": [{k: c.get(k) for k in PUBLIC} for c in items[-SEC_MAX:][::-1]]}
+
+
+def get_change(a):
+    cid = a.get("change_id")
+    if not isinstance(cid, str) or not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", cid):
+        raise Err("not_found", "no such change")
+    items = journal_load()
+    for i, c in enumerate(items):
+        if c["change_id"] == cid:
+            return items, i, c
+    raise Err("not_found", "no such change")
+
+
+def op_change_get(a):
+    _, _, c = get_change(a)
+    return dict({k: c.get(k) for k in PUBLIC}, diff=c.get("diff", []))
+
+
+def op_change_rollback(a):
+    dry, by, reason = write_args(a)
+    items, i, c = get_change(a)
+    if c.get("rolled_back"):
+        raise Err("conflict", "this change is already rolled back")
+    if not c.get("rollbackable"):
+        raise Err("conflict", "this change cannot be rolled back (it is itself a rollback or was undone)")
+    try:
+        with open(os.path.join(CHANGES_DIR, c["change_id"], "before.json"), encoding="utf-8") as f:
+            snap = json.load(f)
+    except (OSError, ValueError):
+        raise Err("conflict", "the snapshot of this change is missing")
+    later = {x["change_id"]: x for x in items[i + 1:]}
+    for x in items[i + 1:]:
+        if not set(x.get("objects", [])) & set(c.get("objects", [])):
+            continue
+        if x.get("rolled_back"):
+            continue
+        if x.get("rollback_of") in later:          # a newer change that was itself rolled back: net zero
+            continue
+        raise Err("conflict", f"change {x['change_id']} changed the same object later; roll it back first")
+    cur = read_snap(snap)
+    if state_of(cur) != state_of(c["after"]) or (snap["type"] == "route" and
+                                                  sorted(r["pattern"] for r in cur["rows"]) != sorted(r["pattern"] for r in c["after"]["rows"])):
+        raise Err("conflict", "the object was changed outside the portal since this change; check restrictions.get")
+    diff = [{"object": obj_key(snap), "field": field_of(snap), "before": state_of(cur), "after": state_of(snap)}]
+    res = {"change_id": None, "applied": False, "diff": diff, "reloaded": False}
+    if dry:
+        log("change.rollback", "ok", f"dry_run=true of={c['change_id']}")
+        return res
+    fd = lock()
+    try:
+        cid, diff = do_write("change.rollback", cur, snap, by, reason, rollback_of=c["change_id"])
+    finally:
+        os.close(fd)
+    res.update(change_id=cid, applied=True, diff=diff, reloaded=True)
+    return res
 
 
 def op_security_status(a):
@@ -1061,7 +1503,12 @@ OPS = {
     "admin.password.status": (op_admin_password_status, set(), set(), 20),
     "security.status": (op_security_status, set(), set(), 40),                  # v4, read only, once per 20 s
     "restrictions.get": (op_restrictions_get, set(), set(), 20),                # v5, read only, once per 5 s
-    "change.list": (op_change_list, set(), set(), 20),                          # v5, read only
+    "change.list": (op_change_list, set(), set(), 20),                          # v5, read only (v6: real journal)
+    "change.get": (op_change_get, {"change_id"}, set(), 20),                   # v6, read only
+    "route.patterns.set": (op_route_patterns_set, {"route", "patterns"}, {"dry_run", "by", "reason"}, 85),   # v6
+    "trunk.maxchans.set": (op_trunk_maxchans_set, {"trunk", "maxchans"}, {"dry_run", "by", "reason"}, 85),   # v6
+    "ext.max_contacts.set": (op_ext_max_contacts_set, {"ext", "max_contacts"}, {"dry_run", "by", "reason"}, 85),  # v6
+    "change.rollback": (op_change_rollback, {"change_id"}, {"dry_run", "by", "reason"}, 85),  # v6
 }
 
 
@@ -1110,7 +1557,7 @@ def main():
         signal.alarm(limit)
         data = handler(args)
         signal.alarm(0)
-        if op in ("status", "ext.list", "phones.get", "template.get", "cert.status", "admin.password.status", "security.status", "restrictions.get", "change.list"):
+        if op in ("status", "ext.list", "phones.get", "template.get", "cert.status", "admin.password.status", "security.status", "restrictions.get", "change.list", "change.get"):
             log(op, "ok")
         answer({"ok": True, "data": data}, 0)
     except Err as e:

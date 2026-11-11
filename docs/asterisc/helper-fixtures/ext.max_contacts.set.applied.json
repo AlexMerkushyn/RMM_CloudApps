@@ -1,0 +1,1 @@
+{"ok": true, "data": {"change_id": "20261112-001142-cb75", "applied": true, "diff": [{"object": "ext:206", "field": "max_contacts", "before": 3, "after": 2}], "reloaded": true}}

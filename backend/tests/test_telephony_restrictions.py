@@ -29,6 +29,7 @@ def test_pattern_matcher_and_unsafe_rules():
     assert all(rs.pattern_problem(p, False) is None for p in safe)
     for bad in ("0X.", "+X.", "00X.", "1X.", "19XXXXXXXX", "X.", ".", "N.", "Z.", "*X", "*"):
         assert rs.pattern_problem(bad, False) == "unsafe_pattern", bad
+    assert rs.pattern_problem("*22XX", False) is None and rs.pattern_problem("*22X.", False) == "unsafe_pattern" and rs.pattern_problem("*22X.", True) is None      # a bounded code is fine, an open-ended one is not
     assert rs.pattern_problem("00X.", True) is None and rs.pattern_problem("+X.", True) is None and rs.pattern_problem("X.", True) == "unsafe_pattern"      # with a PIN: abroad is the point
     assert rs.pattern_problem("0 5", False) == "bad_request" and rs.pattern_problem("a" * 33, False) == "bad_request" and rs.pattern_problem("", False) == "bad_request"
     assert rs.clean_patterns(["1800X.", "0[2-9]X.", "1800X."], False) == ["0[2-9]X.", "1800X."]
@@ -93,6 +94,60 @@ def test_fake_helper_v6_follows_the_contract():
         assert _call(h3, "trunk.maxchans.set", {"trunk": "Bezeq", "maxchans": 20 + i, "dry_run": False, "reason": "x"})["ok"]
     assert _call(h3, "trunk.maxchans.set", {"trunk": "Bezeq", "maxchans": 40, "dry_run": False, "reason": "x"})["error"] == "rate_limited"
     assert _call(FakeHelper(version=5), "trunk.maxchans.set", {"trunk": "Bezeq", "maxchans": 6})["error"] == "bad_request"                    # an older helper has no writes
+
+
+def _fx(name):
+    return json.loads((Path(__file__).parent / "fixtures" / "pbx_helper" / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def test_real_answers_of_the_write_operations():
+    """Helper v6 (PBX report 2026-11-12 helper-v6-c2): the REAL answers of preview / write / rollback / journal / errors are read by the client; the fake has the same keys."""
+    import asyncio
+
+    class One:
+        def __init__(self, name):
+            self.name = name
+
+        async def call(self, op, args, timeout):
+            return _fx(self.name)
+
+    def run(name, op="route.patterns.set", args=None, dry_run=True, **kw):
+        return asyncio.run(PbxClient(One(name)).change(op, args or {"route": "Bezeq_Outbound", "patterns": ["0[2-9]X."]}, dry_run=dry_run, **kw))
+    pre = run("route.patterns.set.preview")
+    assert pre["applied"] is False and pre["change_id"] is None and pre["diff"][0]["object"] == "route:Bezeq_Outbound" and "*22X." in pre["diff"][0]["after"] and "1222X." in pre["diff"][0]["before"]
+    assert rs.digest(pre["diff"]) == rs.digest(_fx("route.patterns.set.preview")["data"]["diff"])
+    w = run("ext.max_contacts.set.applied", "ext.max_contacts.set", {"ext": "206", "max_contacts": 2}, dry_run=False, by="u", reason="two devices")
+    assert w["applied"] and w["reloaded"] and w["change_id"] == "20261112-001142-cb75" and rs.CHANGE_ID_RE.match(w["change_id"]) and w["diff"][0] == {"object": "ext:206", "field": "max_contacts", "before": 3, "after": 2}
+    assert run("trunk.maxchans.set.preview", "trunk.maxchans.set", {"trunk": "Bezeq", "maxchans": 10})["diff"][0]["after"] == 10
+    assert run("ext.max_contacts.set.preview", "ext.max_contacts.set", {"ext": "206", "max_contacts": 2})["diff"][0]["before"] == 3
+    rb = run("change.rollback.preview", "change.rollback", {"change_id": "20261112-001142-cb75"})
+    assert rb["diff"][0]["before"] == 2 and rb["diff"][0]["after"] == 3 and run("change.rollback.applied", "change.rollback", {"change_id": "20261112-001142-cb75"}, dry_run=False, reason="undo")["applied"]
+    one = asyncio.run(PbxClient(One("change.get")).change_get("20261112-001142-cb75"))
+    assert one["diff"] and one["rollbackable"] and not one["rolled_back"] and one["by"] == "pbx-agent"
+    lst = asyncio.run(PbxClient(One("change.list.after_write")).changes())
+    assert [c["change_id"] for c in lst][0] == "20261112-001142-cb75" and [c["rolled_back"] for c in lst] == [False, True, True, True] and all(set(c) == {"change_id", "at", "op", "by", "reason", "summary", "rollbackable", "rolled_back"} for c in lst)
+    assert asyncio.run(PbxClient(One("change.list")).changes()) == []
+    for name, code, extra in (("err.route.patterns.set.unsafe_pattern", "unsafe_pattern", "international"), ("err.route.patterns.set.emergency_route", "emergency_route", None),
+                              ("err.route.patterns.set.unknown_route", "unknown_route", None), ("err.route.patterns.set.bad_request_dry_run", "bad_request", None),
+                              ("err.route.patterns.set.bad_request_reason", "bad_request", None), ("err.change.rollback.conflict", "conflict", "20261112-001149-677b"),
+                              ("err.change.rollback.already", "conflict", "already"), ("err.change.rollback.of_rollback", "conflict", None)):
+        with pytest.raises(PbxError) as e:
+            run(name)
+        assert e.value.code == code and (extra is None or extra in e.value.message), name
+    with pytest.raises(PbxError) as e:
+        run("err.trunk.maxchans.set.unknown_trunk", "trunk.maxchans.set", {"trunk": "Nope", "maxchans": 5})
+    assert e.value.code == "unknown_trunk"
+    with pytest.raises(PbxError) as e:
+        run("err.ext.max_contacts.set.unknown_ext", "ext.max_contacts.set", {"ext": "999", "max_contacts": 2})
+    assert e.value.code == "unknown_ext"
+    with pytest.raises(PbxError) as e:
+        asyncio.run(PbxClient(One("err.change.get.not_found")).change_get("20261112-001142-cb75"))
+    assert e.value.code == "not_found"
+    # the fake answers with the same keys as the real helper
+    h = FakeHelper(version=6)
+    fake = h.handle("ext.max_contacts.set", {"ext": "206", "max_contacts": 2, "dry_run": False, "by": "u", "reason": "x"})["data"]
+    assert set(fake) == set(w) and set(h.handle("change.get", {"change_id": fake["change_id"]})["data"]) == set(_fx("change.get")["data"])
+    assert set(h.handle("change.list", {})["data"]["changes"][0]) == set(lst[0])
 
 
 def test_client_change_rules():

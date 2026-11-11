@@ -55,6 +55,7 @@ export const TpRestChange: React.FC<{ items: TpChangeItem[]; onClose: () => void
                             <TableBody>{changed.flatMap(({ p }) => p.diff).map((d, i) => (
                                 <TableRow key={i}><TableCell dir="ltr" sx={{ textAlign: 'start' }}>{d.object}</TableCell><TableCell>{FIELD[d.field] ?? d.field}</TableCell>
                                     <TableCell dir="ltr" sx={{ textAlign: 'start' }}>{show(d.before)}</TableCell><TableCell dir="ltr" sx={{ textAlign: 'start', fontWeight: 600 }}>{show(d.after)}</TableCell></TableRow>))}</TableBody></Table>
+                        {changed.some(c => c.p.op === 'ext.max_contacts.set') && <Alert severity="warning">אם על מספר רשומים יותר מכשירים מהמגבלה החדשה, מכשיר קיים לא יוסר מיד — כשיירשם מכשיר חדש, המרכזייה תנתק את הוותיק ביותר.</Alert>}
                         {changed.some(c => c.p.note) && <Alert severity="info">{changed.map(c => c.p.note).filter(Boolean).join(' · ')}</Alert>}
                         <TextField size="small" label="סיבה לשינוי (חובה)" value={reason} onChange={e => setReason(e.target.value)} slotProps={{ htmlInput: { maxLength: 200, 'data-testid': 'tp-rest-reason' } }} />
                     </>)}

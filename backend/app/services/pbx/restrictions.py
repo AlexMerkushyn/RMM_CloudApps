@@ -56,7 +56,7 @@ def pattern_problem(pattern: str, has_pin: bool) -> str | None:
         return "unsafe_pattern"
     if has_pin:
         return None
-    if pattern.startswith("*") and len(pattern) < 3:
+    if pattern.startswith("*") and (len(pattern) < 3 or "." in pattern or "!" in pattern):          # operator codes: a bounded code only, never «anything after *» (owner: `*X.` was removed on purpose)
         return "unsafe_pattern"
     if any(matches(pattern, n) for n in UNSAFE_SAMPLES):
         return "unsafe_pattern"

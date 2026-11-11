@@ -522,7 +522,7 @@ def test_real_answers_are_read_by_the_client():
     async def flow():
         c = PbxClient(FixtureTransport())
         st = await c.status()
-        assert st["helper_version"] == 5 and st["cert"]["cn"] == "pbx.cloudapps.co.il" and len(st["phones"]) == 7 and st["phones"][1]["last_fetch"]
+        assert st["helper_version"] == 6 and st["cert"]["cn"] == "pbx.cloudapps.co.il" and len(st["phones"]) == 7 and st["phones"][1]["last_fetch"]
         c201 = next(r for r in st["registrations"] if r["ext"] == "201")["contacts"][0]
         assert c201["user_agent"].startswith("ALE M7") and c201["expires_in"] > 0                 # v3 reads the full contacts (v1/v2: empty user agent, 0)
         assert [e["ext"] for e in await c.ext_list()] == [str(n) for n in range(200, 209)]
@@ -623,7 +623,7 @@ def test_real_answers_of_security_status():
     assert e.value.code == "rate_limited"
     assert set(FakeHelper(version=4).handle("security.status", {})["data"]) == set(ok)
     assert FakeHelper(version=3).handle("security.status", {})["ok"] is False                      # an older helper has no such operation
-    assert asyncio.run(PbxClient(One("status")).status())["helper_version"] == 5
+    assert asyncio.run(PbxClient(One("status")).status())["helper_version"] == 6
 
 
 def test_real_answers_of_restrictions_and_changes():
@@ -650,7 +650,7 @@ def test_real_answers_of_restrictions_and_changes():
     assert e.value.code == "rate_limited"
     assert set(FakeHelper(version=5).handle("restrictions.get", {})["data"]) == set(r)
     assert FakeHelper(version=4).handle("restrictions.get", {})["ok"] is False and FakeHelper(version=5).handle("change.list", {})["data"] == {"changes": []}
-    assert asyncio.run(PbxClient(One("status")).status())["helper_version"] == 5
+    assert asyncio.run(PbxClient(One("status")).status())["helper_version"] == 6
 
 
 def test_real_template_is_read_and_a_round_trip_changes_nothing():
