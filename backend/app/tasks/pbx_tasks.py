@@ -164,6 +164,27 @@ async def _purge() -> int:
         return n
 
 
+async def _close_stale() -> int:
+    from app.db.session import AsyncSessionLocal
+    from app.services.pbx import calls
+    async with AsyncSessionLocal() as db:
+        n = await calls.close_stale(db)
+        await db.commit()
+    if n:
+        from app.services.pbx import events
+        await events.publish()
+    return n
+
+
+@celery_app.task(name="pbx_calls_close_stale")
+def pbx_calls_close_stale():
+    """Every 10 minutes: a call «in progress» for more than 4 hours lost its end (restart of the listener, broken link) and is closed."""
+    n = run_async(_close_stale())
+    if n:
+        log.info("PBX calls closed as stale: %s", n)
+    return n
+
+
 @celery_app.task(name="pbx_calls_purge")
 def pbx_calls_purge():
     """The journal of calls keeps 12 months (personal data)."""

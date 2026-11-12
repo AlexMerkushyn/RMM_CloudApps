@@ -10,7 +10,9 @@ What the recordings showed (the rules below):
   * the call ends with `Hangup` of the root channel. `Cdr`, bridges, hold, device states carry nothing the portal needs.
   * `AttendedTransfer`: the consultation leg (`TransferTargetLinkedid`) is a call of its own that belongs to the main one — it is dropped, not logged twice.
   * a dialled number starting with `*` is not a phone call (a misdialled code that reached the trunk): never recorded.
-A call that began before the listener connected has no root `Newchannel` here and is ignored (the portal cannot ask for the state: `CoreShowChannels` is denied)."""
+A call that began before the listener connected has no root `Newchannel` here and is not invented (the portal cannot ask for the state: `CoreShowChannels` is denied).
+Its END is still reported (`{"_late_end": linkedid, "ended_at": …}`): the call may have begun under the previous process (a deploy restarts the listener in the middle of a
+talk) and then the database holds it as open; `calls.late_end` closes such a row and does nothing when there is none (PBX report 2026-11-12, stuck call)."""
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -117,6 +119,8 @@ class Assembler:
                 return []
             return self._emit(c)
         if c is None:
+            if kind == "Hangup" and root and lid not in self.merged:
+                return [{"_late_end": lid, "ended_at": t}]
             return []
         if kind == "DialBegin":
             dest = e.get("DestChannel")
