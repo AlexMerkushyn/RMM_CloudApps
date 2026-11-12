@@ -121,6 +121,39 @@ async def ingest(db: AsyncSession, data: dict) -> Optional[PbxCall]:
     return row
 
 
+STALE_HOURS = 4                     # a call "in progress" longer than this lost its end (the listener restarted, the link to the PBX broke)
+
+
+def _close(row: PbxCall) -> None:
+    row.state = "ended"
+    if row.answered_at and row.ended_at:
+        row.duration_s = max(int((_aware(row.ended_at) - _aware(row.answered_at)).total_seconds()), 0)
+    if not row.disposition:
+        row.disposition = "answered" if row.answered_at else ("missed" if row.direction == "in" else "failed")
+
+
+async def late_end(db: AsyncSession, linkedid: str, ended_at: datetime) -> Optional[PbxCall]:
+    """The end of a call the listener did not see begin (the process was replaced in the middle of the talk): closes the row recorded earlier. A call that is not in the
+    journal is not invented; a row that already has its end is left alone. The caller commits."""
+    row = (await db.execute(select(PbxCall).where(PbxCall.linkedid == str(linkedid)[:64]))).scalars().first()
+    if row is None or row.ended_at is not None:
+        return None
+    ended = _aware(ended_at)
+    row.ended_at = max(ended, _aware(row.answered_at or row.started_at))
+    _close(row)
+    return row
+
+
+async def close_stale(db: AsyncSession, now: Optional[datetime] = None, hours: int = STALE_HOURS) -> int:
+    """Calls still open after `hours` hours: their end was lost. They are closed WITHOUT an end time (it is unknown, so no invented duration); a late `Hangup`
+    that does arrive afterwards still fills it in (`late_end`). The caller commits."""
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=hours)
+    rows = (await db.execute(select(PbxCall).where(PbxCall.state != "ended", PbxCall.started_at < cutoff))).scalars().all()
+    for r in rows:
+        _close(r)
+    return len(rows)
+
+
 async def drop(db: AsyncSession, linkedid: str) -> int:
     """Removes the call of a Linkedid (a consultation leg of an attended transfer: the main call already says it). The caller commits."""
     return (await db.execute(delete(PbxCall).where(PbxCall.linkedid == str(linkedid)[:64]))).rowcount or 0

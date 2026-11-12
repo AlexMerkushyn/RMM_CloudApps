@@ -58,7 +58,8 @@ def test_every_recorded_call_is_read_right():
 def test_a_call_the_listener_did_not_see_begin_and_junk_are_ignored():
     a = ami_calls.Assembler()
     late = [e for e in events("02-in-day-601-answered.jsonl") if e["Event"] != "Newchannel"]
-    assert [r for e in late for r in a.feed(e)] == []                                    # no root Newchannel: nothing is invented
+    out = [r for e in late for r in a.feed(e)]
+    assert len(out) == 1 and set(out[0]) == {"_late_end", "ended_at"} and out[0]["_late_end"] == events("02-in-day-601-answered.jsonl")[0]["Linkedid"] and not a.calls   # no root Newchannel: no call is invented, only its END is reported
     assert a.feed({"Event": "Newchannel", "Uniqueid": "1.1", "Linkedid": "1.1", "Channel": "Local/s@x;1"}) == [] and not a.calls
     assert a.feed({"Event": "Hangup"}) == [] and a.feed({}) == []
     assert ami_calls.clean_number("<unknown>") == "anonymous" and ami_calls.clean_number(" 0501234567 ") == "0501234567"
@@ -104,6 +105,57 @@ def test_replay_into_the_database_and_the_emergency_call_is_never_written(app_cl
     assert not [r for r in rows if r.external_number in ("100", "*2203")] and len(rows) == 5
     assert all(r.source == "ami" and r.state == "ended" and (r.duration_s is not None) == bool(r.answered_at) for r in rows)
     assert s.events == n and not s.asm.calls                                                                # every call ended: nothing stays open
+
+
+def test_a_call_that_lost_its_end_to_a_restart_is_closed_and_stale_ones_too(app_client):
+    """PBX report 2026-11-12 (stuck call): the listener was replaced in the middle of a talk and the end was thrown away. The end of an unknown call now closes the open row;
+    a call that was never recorded is not invented; a row open for 4+ hours is closed by the periodic task, without an invented end time."""
+    from datetime import timedelta
+    from app.services.pbx import calls
+    ev = events("02-in-day-601-answered.jsonl")
+    lid = ev[0]["Linkedid"]
+    first = [e for e in ev if e["Event"] != "Hangup" or e.get("Uniqueid") != lid]                                     # what the OLD process saw: everything but the end
+    ended = next(e for e in ev if e["Event"] == "Hangup" and e.get("Uniqueid") == lid)
+
+    async def flow():
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(PbxCall).where(PbxCall.linkedid.in_([lid, "stale.1", "stale.2", "fresh.1"])))
+            await db.commit()
+        old, new = ami_service.Session(), ami_service.Session()
+        try:
+            for e in first:
+                await old.on_event(e)
+            async with AsyncSessionLocal() as db:
+                before = (await db.execute(select(PbxCall).where(PbxCall.linkedid == lid))).scalars().first()
+                state_before = (before.state, before.ended_at)
+            await new.on_event(ended)                                                                                 # the NEW process only sees the end
+            await new.on_event({**ended, "Linkedid": "never.recorded", "Uniqueid": "never.recorded"})
+            async with AsyncSessionLocal() as db:
+                row = (await db.execute(select(PbxCall).where(PbxCall.linkedid == lid))).scalars().first()
+                ghost = (await db.execute(select(PbxCall).where(PbxCall.linkedid == "never.recorded"))).scalars().first()
+                snap = (row.state, row.ended_at is not None, row.disposition, row.duration_s, row.ext)
+                await calls.late_end(db, lid, datetime.now(timezone.utc))                                                # a second end does not move the first
+                again = row.ended_at
+                now = datetime.now(timezone.utc)
+                for linkedid, age, st in (("stale.1", 5, "answered"), ("stale.2", 6, "ringing"), ("fresh.1", 1, "answered")):
+                    db.add(PbxCall(linkedid=linkedid, direction="in", state=st, started_at=now - timedelta(hours=age), answered_at=(now - timedelta(hours=age)) if st == "answered" else None,
+                                   rang_exts=[], candidates=[], match="none", source="ami"))
+                await db.flush()
+                n = await calls.close_stale(db, now)
+                got = {r.linkedid: (r.state, r.ended_at, r.duration_s, r.disposition) for r in (await db.execute(select(PbxCall).where(PbxCall.linkedid.like("%.%")))).scalars().all()
+                       if r.linkedid in ("stale.1", "stale.2", "fresh.1")}
+                late = await calls.late_end(db, "stale.1", now - timedelta(hours=4))                                     # the real end that arrives after the cleanup still fills the time
+                await db.commit()
+                return state_before, snap, ghost, again, row.ended_at, n, got, (late.ended_at is not None, late.duration_s)
+        finally:
+            async with AsyncSessionLocal() as db:
+                await db.execute(delete(PbxCall).where(PbxCall.linkedid.in_([lid, "stale.1", "stale.2", "fresh.1"])))
+                await db.commit()
+    state_before, snap, ghost, again, ended_at, n, got, late = app_client.portal.call(flow)
+    assert state_before == ("answered", None)                                                                         # the stuck row of the report
+    assert snap == ("ended", True, "answered", snap[3], "204") and snap[3] is not None and ghost is None and again == ended_at
+    assert n == 2 and got["stale.1"] == ("ended", None, None, "answered") and got["stale.2"][0] == "ended" and got["stale.2"][3] == "missed" and got["fresh.1"][0] == "answered"
+    assert late[0] is True and late[1] is not None
 
 
 # ---------- the AMI protocol ----------

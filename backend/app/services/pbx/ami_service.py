@@ -45,6 +45,9 @@ class Session:
             async with AsyncSessionLocal() as db:
                 if "_drop" in r:
                     await calls.drop(db, r["_drop"])
+                elif "_late_end" in r:
+                    if await calls.late_end(db, r["_late_end"], r["ended_at"]) is None:
+                        continue                                                      # no open row (the call was never recorded): nothing to publish
                 else:
                     await calls.ingest(db, {**r, "source": "ami"})
                 await db.commit()
