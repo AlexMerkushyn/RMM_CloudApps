@@ -1,0 +1,140 @@
+{
+  "ok": true,
+  "data": {
+    "routes": [
+      {
+        "id": 3,
+        "name": "Emergency",
+        "order": 0,
+        "emergency": true,
+        "patterns": [],
+        "trunks": [
+          "Bezeq",
+          "Bezeq_JLM"
+        ],
+        "pinset": null
+      },
+      {
+        "id": 2,
+        "name": "Bezeq_Outbound",
+        "order": 1,
+        "emergency": false,
+        "patterns": [
+          "+972X.",
+          "0[2-9]X.",
+          "1222X.",
+          "1599X.",
+          "1700X.",
+          "1800X.",
+          "1801X.",
+          "972X."
+        ],
+        "trunks": [
+          "Bezeq",
+          "Bezeq_JLM"
+        ],
+        "pinset": null
+      },
+      {
+        "id": 4,
+        "name": "International",
+        "order": 2,
+        "emergency": false,
+        "patterns": [
+          "+X.",
+          "00X."
+        ],
+        "trunks": [
+          "Bezeq",
+          "Bezeq_JLM"
+        ],
+        "pinset": 2
+      }
+    ],
+    "trunks": [
+      {
+        "id": 1,
+        "name": "Bezeq",
+        "tech": "pjsip",
+        "maxchans": 8,
+        "disabled": false
+      },
+      {
+        "id": 2,
+        "name": "Bezeq_JLM",
+        "tech": "pjsip",
+        "maxchans": 8,
+        "disabled": false
+      }
+    ],
+    "pinsets": [
+      {
+        "id": 2,
+        "description": "International",
+        "pins": 1
+      }
+    ],
+    "extensions": [
+      {
+        "ext": "200",
+        "name": "Secretary",
+        "max_contacts": 2,
+        "desk_phone": true
+      },
+      {
+        "ext": "201",
+        "name": "Arie",
+        "max_contacts": 2,
+        "desk_phone": true
+      },
+      {
+        "ext": "202",
+        "name": "Tomer",
+        "max_contacts": 2,
+        "desk_phone": true
+      },
+      {
+        "ext": "203",
+        "name": "Alex",
+        "max_contacts": 3,
+        "desk_phone": true
+      },
+      {
+        "ext": "204",
+        "name": "Avi",
+        "max_contacts": 3,
+        "desk_phone": true
+      },
+      {
+        "ext": "205",
+        "name": "Eyal",
+        "max_contacts": 3,
+        "desk_phone": false
+      },
+      {
+        "ext": "206",
+        "name": "Ron",
+        "max_contacts": 3,
+        "desk_phone": false
+      },
+      {
+        "ext": "207",
+        "name": "Dima",
+        "max_contacts": 3,
+        "desk_phone": true
+      },
+      {
+        "ext": "208",
+        "name": "Dudi",
+        "max_contacts": 3,
+        "desk_phone": true
+      }
+    ],
+    "lockdown": {
+      "on": true,
+      "since": "2026-11-12T07:21:41+02:00",
+      "by": "pbx-agent",
+      "reason": "C4 test, owner approved, at most 60 s"
+    }
+  }
+}

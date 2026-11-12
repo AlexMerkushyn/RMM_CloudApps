@@ -203,12 +203,13 @@ export interface TpRestRoute { id: number; name: string; order: number | null; e
 export interface TpRestrictions {
     available: boolean; reason: string | null; message?: string; helper_version: number | null; demo: boolean;
     routes?: TpRestRoute[]; trunks?: { id: number; name: string; tech: string; maxchans: number | null; disabled: boolean }[]; pinsets?: { id: number; description: string; pins: number }[];
-    extensions?: { ext: string; name: string; max_contacts: number | null; desk_phone: boolean }[]; lockdown?: { on: boolean }; changes?: Record<string, unknown>[];
+    extensions?: { ext: string; name: string; max_contacts: number | null; desk_phone: boolean }[]; lockdown?: { on: boolean; since?: string; by?: string }; changes?: Record<string, unknown>[];
+    fail2ban?: { jails: { name: string; bantime_s: number | null; findtime_s: number | null; maxretry: number | null; currently_banned: number | null }[]; bans: { jail: string; ip: string; since: string | null }[]; running?: boolean | null } | null;
 }
 
 // stage C2: changing the limits (preview → confirm → apply)
-export type TpChangeOp = 'route.patterns.set' | 'trunk.maxchans.set' | 'ext.max_contacts.set' | 'change.rollback';
+export type TpChangeOp = 'route.patterns.set' | 'trunk.maxchans.set' | 'ext.max_contacts.set' | 'change.rollback' | 'pin.add' | 'pin.clear' | 'fail2ban.set' | 'fail2ban.unban' | 'lockdown';
 export interface TpChangeItem { op: TpChangeOp; args: Record<string, unknown>; title: string }
 export interface TpDiffRow { object: string; field: string; before: unknown; after: unknown }
 export interface TpChangePreview { op: TpChangeOp; diff: TpDiffRow[]; digest: string; note?: string | null; changed: boolean }
-export interface TpChangeApplied { change_id: string | null; applied: boolean; diff: TpDiffRow[]; reloaded: boolean; note?: string | null }
+export interface TpChangeApplied { change_id: string | null; applied: boolean; diff: TpDiffRow[]; reloaded: boolean; note?: string | null; secret?: { pin: string } }

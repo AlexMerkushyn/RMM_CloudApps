@@ -134,8 +134,12 @@ async def _monitor() -> dict:
         if cfg["enabled"] and int(status.get("helper_version") or 0) >= 4:
             try:                                                                  # the protection state of the PBX (helper v4); a refusal is not a failure of the monitor
                 data = await store.build_client(row).security_status()
-                added, row.security_state = await security.scan_status(db, data, cfg, row.security_state or {}, now)
+                prev = row.security_state or {}
+                added, cur = await security.scan_status(db, data, cfg, prev, now)
+                row.security_state = {**cur, **({"lockdown": prev["lockdown"]} if "lockdown" in prev else {})}
                 n += added
+                if int(status.get("helper_version") or 0) >= 7:                       # the red button state (helper v7): shown in the bell while it is on
+                    row.security_state = {**row.security_state, "lockdown": (await store.build_client(row).restrictions()).get("lockdown") or {"on": False}}
             except PbxError as e:
                 log.info("security.status skipped: %s", e.code)
         await db.commit()

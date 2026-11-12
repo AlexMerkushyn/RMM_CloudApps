@@ -269,7 +269,11 @@ def summarize_status(data: dict) -> dict:
     """What is kept as the baseline of a `security.status` answer: listening ports, hashes, admins, the SSH posture."""
     ports = sorted({f"{p.get('proto')}/{p.get('port')}" for p in (data.get("ports") or []) if isinstance(p, dict) and not _local(str(p.get("bind") or ""))})
     ssh = data.get("ssh") if isinstance(data.get("ssh"), dict) else {}
-    return {"ports": ports, "hash": {str(k): str(v) for k, v in (data.get("config_hash") or {}).items()}, "admins": sorted(str(a) for a in (data.get("admins") or [])),
+    f2b = data.get("fail2ban") if isinstance(data.get("fail2ban"), dict) else {}
+    f2b_keep = {"jails": [{k: j.get(k) for k in ("name", "enabled", "currently_banned", "total_banned", "bantime_s", "findtime_s", "maxretry")} for j in (f2b.get("jails") or [])[:50] if isinstance(j, dict)],
+                "bans": [{k: b.get(k) for k in ("jail", "ip", "since")} for b in (f2b.get("bans") or [])[:100] if isinstance(b, dict)], "ignoreip": [str(i) for i in (f2b.get("ignoreip") or [])[:50]],
+                "running": f2b.get("running")}
+    return {"fail2ban": f2b_keep, "ports": ports, "hash": {str(k): str(v) for k, v in (data.get("config_hash") or {}).items()}, "admins": sorted(str(a) for a in (data.get("admins") or [])),
             "password_auth": str(ssh.get("password_auth") or "")}
 
 
@@ -280,7 +284,7 @@ async def scan_status(db: AsyncSession, data: dict, cfg: dict, state: dict, now:
     if not cfg["enabled"]:
         return 0, state
     cur, new = summarize_status(data), 0
-    first = not state
+    first = not (state.get("hash") or state.get("ports") or state.get("admins"))               # a baseline that only holds the lockdown flag is still empty
     day = f"{now.astimezone(TZ):%Y%m%d}"
     f2b = data.get("fail2ban") if isinstance(data.get("fail2ban"), dict) else {}
     if f2b.get("running") is False:

@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.35.0] - 2026-11-12
+
+**Deploy notes:** no migrations; no new settings. After the deploy press «בדיקת חיבור» on the telephony tab so the portal sees helper v7; restart of `servicedesk-pbx` is still pending from 2.34.0 if not yet done.
+
+- Telephony — stage C, steps C3 + C4 (owner 2026-11-12, «приступай к C3 C4 вместе»; the portal side is built against the helper v7 contract in `docs/asterisc/PROMPT_PBX_AGENT_HELPER_V7_C3C4.md` — helper v7 is installed on the real PBX (2026-11-12, report `docs/asterisc/PBX_REPORT_2026-11-12_helper-v7-c3c4.md`: real answers match the contract, 32 fixtures added, tested by the agent with the owner's permission — PIN on a temporary set, jail + rollback, unban of a test address, lockdown for ~1 s); the controls appear once the portal sees helper ≥ 7): a new PIN for the international route (the portal makes it and shows it once; never stored, mailed, audited or logged; «delete all PINs» with a typed confirmation), fail2ban jail settings (ban time, window, retries; rollbackable) and releasing a banned address, and the **red button** — blocks every outgoing call (emergency, incoming, internal and active calls are not touched; typed confirmation «נעילה», a red bell item while it is on, a letter to the Creators; its own helper limit of 20/hour). Same preview → reason → digest-confirmed apply flow as C2. Tests: `test_c3_c4_argument_rules`, `test_fake_helper_v7_follows_the_contract`, `test_restrictions_c3_c4_api_flow`. Help: `telephony/security.md`.
+
 ## [2.34.0] - 2026-11-12
 
 **Deploy notes:** 2 migrations (`b1d3f5h7j9l1`, `c2e4g6i8k0m2`) via `servicedesk-migrate`; new permission `telephony.restrictions` (Creator by default); restart `servicedesk-pbx` once so the AMI listener gets the `security` class; editing the PBX limits needs helper v6 on the PBX (installed 2026-11-12). Help: `telephony/security.md` (new).

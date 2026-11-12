@@ -1,0 +1,5 @@
+{
+  "ok": false,
+  "error": "unknown_jail",
+  "message": "no such fail2ban jail"
+}

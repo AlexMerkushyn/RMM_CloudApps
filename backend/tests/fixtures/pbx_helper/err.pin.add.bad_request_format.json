@@ -1,0 +1,5 @@
+{
+  "ok": false,
+  "error": "bad_request",
+  "message": "pin must be 4..8 digits"
+}

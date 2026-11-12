@@ -1,0 +1,5 @@
+{
+  "ok": false,
+  "error": "bad_request",
+  "message": "ip must be an IPv4 or IPv6 address"
+}

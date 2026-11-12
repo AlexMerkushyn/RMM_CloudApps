@@ -11,11 +11,14 @@
 # (journal of portal changes, empty until C2). Changes nothing.
 # v6 (12.11.2026, stage C step C2, owner decision 11.11): route.patterns.set, trunk.maxchans.set, ext.max_contacts.set with
 # preview (dry_run, default true), snapshot, journal (change.list / change.get) and change.rollback; verified after reload, auto-undo.
-# Never prints or logs secrets: SIP passwords, the M7 admin password, Linphone links/tokens, private keys, XML/PEM bodies.
+# v7 (12.11.2026, stage C steps C3 + C4, owner decision 12.11): pin.add / pin.clear (PIN values are never written anywhere: only their
+# number), fail2ban.set (keys of one jail section in jail.d/zz-pbx-hardening.local) / fail2ban.unban, lockdown ("red button": the
+# dialplan file /etc/asterisk/pbx-portal-lockdown.conf, #tryinclude'd from extensions_custom.conf; FreePBX routes are not touched).
+# Never prints or logs secrets: SIP passwords, the M7 admin password, Linphone links/tokens, private keys, XML/PEM bodies, PIN values.
 import datetime, fcntl, hashlib, sqlite3, glob, gzip, ipaddress, json, os, re, secrets, shutil, signal, string, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
 
-VERSION = 6
+VERSION = 7
 CONTRACT = "pbx-portal/1"
 MAX_IN = 300 * 1024
 MAX_XML = 256 * 1024
@@ -90,14 +93,18 @@ def log(op, result, detail=""):
         f.write(f"{now_iso()} op={op} result={result}{(' ' + detail) if detail else ''}\n")
 
 
-def lock():
+def lock(wait=0):
     fd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(fd)
-        raise Err("locked", "another change is in progress, retry later")
-    return fd
+    end = time.time() + wait
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.time() >= end:
+                os.close(fd)
+                raise Err("locked", "another change is in progress, retry later")
+            time.sleep(0.5)
 
 
 def backup(op, files=(), www=False):
@@ -1002,7 +1009,7 @@ def op_restrictions_get(a):
     exts = [{"ext": e, "name": n, "max_contacts": int(maxc[e]) if (maxc.get(e) or "").isdigit() else None, "desk_phone": e in desk}
             for e, n in extensions()]
     data = {"routes": routes[:SEC_MAX], "trunks": trunks[:SEC_MAX], "pinsets": pinsets[:SEC_MAX], "extensions": exts[:SEC_MAX],
-            "lockdown": {"on": False}}
+            "lockdown": lockdown_public()}
     if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > RESTR_MAX_BYTES:
         raise Err("too_large", "answer exceeds 64 KB")
     return data
@@ -1019,7 +1026,18 @@ PHP_WRITE = r"""
 include '/etc/freepbx.conf';   // never assign $db here: needreload() uses FreePBX's global $db
 $in = json_decode(stream_get_contents(STDIN), true);
 $pdo = \FreePBX::Database();
+$reload = true;
 switch ($in['action']) {
+case 'pinset_get':      // v7: PIN values go only to the helper's memory over this pipe
+    $reload = false;
+    $st = $pdo->prepare('SELECT passwords FROM pinsets WHERE pinsets_id = ?'); $st->execute(array((int)$in['id']));
+    $row = $st->fetch(\PDO::FETCH_NUM);
+    echo json_encode(array('exists' => $row !== false, 'passwords' => $row === false ? '' : (string)$row[0])), "\n";
+    break;
+case 'pinset_put':      // v7: the same UPDATE as pinsets_edit() of the GUI, passwords only
+    $st = $pdo->prepare('UPDATE pinsets SET passwords = ? WHERE pinsets_id = ?');
+    $st->execute(array((string)$in['passwords'], (int)$in['id']));
+    break;
 case 'route_patterns':
     $r = new \FreePBX\modules\Core\Components\Outboundrouting();
     $rows = array();
@@ -1046,7 +1064,7 @@ case 'ext_max_contacts':
 default:
     fwrite(STDERR, "unknown action\n"); exit(2);
 }
-needreload();
+if ($reload) needreload();
 echo "OK\n";
 """
 
@@ -1182,6 +1200,8 @@ def state_of(snap):
         return sorted({r["pattern"] for r in snap["rows"]})
     if snap["type"] == "trunk":
         return as_num(snap["maxchans"])
+    if snap["type"] == "jail":
+        return dict(snap["values"])
     return as_num(snap["max_contacts"]) if snap["max_contacts"] is not None else None
 
 
@@ -1190,6 +1210,9 @@ def read_snap(obj):
         return dict(obj, rows=route_rows(obj["route_id"]))
     if obj["type"] == "trunk":
         return dict(obj, maxchans=cur_maxchans(obj["trunkid"]))
+    if obj["type"] == "jail":
+        return dict(obj, keys=jail_keys(f2b_dropin_read(), obj["name"]), values=jail_values(obj["name"]),
+                    jails=f2b_jails(), chains=sorted(f2b_chains()))       # list: the snapshot is stored as JSON
     return dict(obj, max_contacts=cur_max_contacts(obj["ext"]))
 
 
@@ -1198,12 +1221,25 @@ def apply_snap(s):
         php_write({"action": "route_patterns", "route_id": s["route_id"], "rows": s["rows"]})
     elif s["type"] == "trunk":
         php_write({"action": "trunk_maxchans", "trunkid": s["trunkid"], "value": s["maxchans"]})
+    elif s["type"] == "jail":
+        atomic_write(F2B_DROPIN, jail_set_keys(f2b_dropin_read(), s["name"], s["keys"]), 0o644)
     else:
         php_write({"action": "ext_max_contacts", "ext": s["ext"], "value": s["max_contacts"]})
 
 
+def reload_for(s):
+    """jail -> fail2ban-client reload; everything else -> fwconsole reload."""
+    if s["type"] == "jail":
+        return f2b("reload", timeout=40) is not None
+    return fw_reload()
+
+
 def live_ok(s):
     """After fwconsole reload: database AND the running Asterisk show the target state."""
+    if s["type"] == "jail":
+        # the effective values, every jail still running, no fail2ban chain lost
+        return (jail_values(s["name"]) == s["values"] and set(f2b_jails()) >= set(s.get("jails", [s["name"]]))
+                and f2b_chains() >= set(s.get("chains", [])))
     now = read_snap(s)
     if s["type"] == "route":
         key = lambda rows: sorted((r["prefix"], r["pattern"], r["cid"], r["prepend"]) for r in rows)
@@ -1230,15 +1266,28 @@ def live_ok(s):
 
 
 def obj_key(s):
-    return {"route": "route:", "trunk": "trunk:", "ext": "ext:"}[s["type"]] + s["name"]
+    return {"route": "route:", "trunk": "trunk:", "ext": "ext:", "jail": "jail:"}[s["type"]] + s["name"]
 
 
 def field_of(s):
     return {"route": "patterns", "trunk": "maxchans", "ext": "max_contacts"}[s["type"]]
 
 
+def diff_of(before, after):
+    """Contract diff rows; [] when nothing changes (jail: one row per changed field)."""
+    b, a = state_of(before), state_of(after)
+    if before["type"] == "jail":
+        return [{"object": obj_key(before), "field": f, "before": b.get(f), "after": a.get(f)} for f in JAIL_FIELDS if b.get(f) != a.get(f)]
+    if b == a:
+        return []
+    return [{"object": obj_key(before), "field": field_of(before), "before": b, "after": a}]
+
+
 def summary_of(before, after, prefix=""):
     b, a = state_of(before), state_of(after)
+    if before["type"] == "jail":
+        parts = [f"{JAIL_FIELDS[f]} {b.get(f)} → {a.get(f)}" for f in JAIL_FIELDS if b.get(f) != a.get(f)]
+        return f"{prefix}jail {before['name']}: " + (", ".join(parts) or "no change")
     if before["type"] == "route":
         return f"{prefix}route {before['name']}: patterns +{len(set(a) - set(b))} −{len(set(b) - set(a))}"
     return f"{prefix}{before['type']} {before['name']}: {field_of(before)} {b if b is not None else 'none'} → {a if a is not None else 'none'}"
@@ -1286,7 +1335,7 @@ def do_write(op, before, after, by, reason, rollback_of=None):
     d = os.path.join(CHANGES_DIR, cid)
     os.makedirs(d, mode=0o700)
     atomic_write(os.path.join(d, "before.json"), json.dumps(before, ensure_ascii=False), 0o600)
-    diff = [{"object": obj_key(before), "field": field_of(before), "before": state_of(before), "after": state_of(after)}]
+    diff = diff_of(before, after)
     rec = {"change_id": cid, "at": now_iso(), "ts": time.time(), "op": op, "by": by, "reason": reason,
            "summary": summary_of(before, after, f"rollback of {rollback_of}: " if rollback_of else ""),
            "rollbackable": rollback_of is None, "rolled_back": False, "diff": diff, "objects": [obj_key(before)],
@@ -1305,7 +1354,7 @@ def do_write(op, before, after, by, reason, rollback_of=None):
     def undo(code, msg):
         try:
             apply_snap(before)
-            fw_reload()
+            reload_for(before)
         except Err:
             pass
         items2 = journal_load()
@@ -1324,11 +1373,12 @@ def do_write(op, before, after, by, reason, rollback_of=None):
     except Exception:
         undo("internal", "FreePBX did not accept the change; the previous state is restored")
     try:
-        reloaded = fw_reload()
+        reloaded = reload_for(after)
     except Exception:
         reloaded = False
     if not reloaded:
-        undo("reload_failed", "fwconsole reload failed; the previous state is restored")
+        undo("reload_failed", ("fail2ban-client reload" if after["type"] == "jail" else "fwconsole reload")
+             + " failed; the previous state is restored")
     try:
         ok = live_ok(after)
     except Exception:
@@ -1341,10 +1391,9 @@ def do_write(op, before, after, by, reason, rollback_of=None):
 
 def write_answer(op, a, before, after, note=None):
     dry, by, reason = write_args(a)
-    diff = [{"object": obj_key(before), "field": field_of(before), "before": state_of(before), "after": state_of(after)}]
-    same = state_of(before) == state_of(after) and (before.get("rows") is None or
-                                                     sorted(r["pattern"] for r in before["rows"]) == sorted(r["pattern"] for r in after["rows"]))
-    res = {"change_id": None, "applied": False, "diff": [] if same else diff, "reloaded": False}
+    diff = diff_of(before, after)
+    same = not diff
+    res = {"change_id": None, "applied": False, "diff": diff, "reloaded": False}
     if note:
         res["note"] = note
     if dry or same:
@@ -1352,6 +1401,8 @@ def write_answer(op, a, before, after, note=None):
         return res
     fd = lock()
     try:
+        if before["type"] == "jail":
+            protection_guard()
         cur = read_snap(before)                 # state may have changed since the preview
         if state_of(cur) != state_of(before):
             raise Err("conflict", "the object changed meanwhile; read restrictions.get and retry")
@@ -1430,6 +1481,8 @@ def op_change_get(a):
 def op_change_rollback(a):
     dry, by, reason = write_args(a)
     items, i, c = get_change(a)
+    if c.get("op") in NO_ROLLBACK:
+        raise Err("conflict", NO_ROLLBACK[c["op"]])
     if c.get("rolled_back"):
         raise Err("conflict", "this change is already rolled back")
     if not c.get("rollbackable"):
@@ -1452,17 +1505,524 @@ def op_change_rollback(a):
     if state_of(cur) != state_of(c["after"]) or (snap["type"] == "route" and
                                                   sorted(r["pattern"] for r in cur["rows"]) != sorted(r["pattern"] for r in c["after"]["rows"])):
         raise Err("conflict", "the object was changed outside the portal since this change; check restrictions.get")
-    diff = [{"object": obj_key(snap), "field": field_of(snap), "before": state_of(cur), "after": state_of(snap)}]
+    diff = diff_of(cur, snap)
     res = {"change_id": None, "applied": False, "diff": diff, "reloaded": False}
     if dry:
         log("change.rollback", "ok", f"dry_run=true of={c['change_id']}")
         return res
     fd = lock()
     try:
+        if snap["type"] == "jail":
+            protection_guard()
+            cur = read_snap(snap)
+            snap = dict(snap, jails=cur["jails"], chains=cur["chains"])   # verify against today's jails / chains
         cid, diff = do_write("change.rollback", cur, snap, by, reason, rollback_of=c["change_id"])
     finally:
         os.close(fd)
     res.update(change_id=cid, applied=True, diff=diff, reloaded=True)
+    return res
+
+
+# ---------- v7: stage C steps C3 (PIN sets, fail2ban) + C4 (lockdown) ----------
+NO_ROLLBACK = {
+    "pin.add": "PIN changes cannot be rolled back (PIN values are never stored); use pin.add / pin.clear",
+    "pin.clear": "PIN changes cannot be rolled back (PIN values are never stored); use pin.add / pin.clear",
+    "fail2ban.unban": "an unban cannot be rolled back (there is no manual ban)",
+    "lockdown": "a lockdown change cannot be rolled back; call lockdown with the opposite \"on\"",
+}
+F2B_DROPIN = "/etc/fail2ban/jail.d/zz-pbx-hardening.local"     # read after jail.local (generated by the FreePBX sysadmin module)
+JAIL_FIELDS = {"bantime_s": "bantime", "findtime_s": "findtime", "maxretry": "maxretry"}
+JAIL_LIMITS = {"bantime_s": (60, 604800), "findtime_s": (60, 86400), "maxretry": (1, 50)}
+PIN_MAX = 200
+LOCKDOWN_RATE = STATE + "/lockdown-rate.json"   # separate sliding hour limit: the red button must not hit the limit of other writes
+LOCKDOWN_LIMIT = 20
+LOCKDOWN_STATE = STATE + "/lockdown.json"       # since / by / reason / change_id / baseline routing of the test numbers
+LOCKDOWN_CONF = "/etc/asterisk/pbx-portal-lockdown.conf"
+EXT_CUSTOM = "/etc/asterisk/extensions_custom.conf"
+LOCKDOWN_INCLUDE = "#tryinclude pbx-portal-lockdown.conf"
+LOCKDOWN_CTX = "portal-lockdown"
+LOCKDOWN_OFF_TEXT = ("; pbx-portal-helper: portal lockdown (red button) is OFF. This file stays empty unless the lockdown is on.\n"
+                     "; It is #tryinclude'd from extensions_custom.conf. Lift a lockdown by hand: put this text back and run\n"
+                     ";   asterisk -rx 'dialplan reload'\n")
+BLOCKED_TESTS = ("0501234567", "+441234567", "1800800800")
+EMERGENCY_TESTS = ("112", "100", "101", "102")
+LOCKDOWN_PAT_RE = re.compile(r"[0-9XZN.+*#\[\]\-!]{1,40}")
+
+
+def protection_guard():
+    """fail2ban-client reload would drop the temporary ignoreip of a running ext.rotate_secret (v3)."""
+    try:
+        busy = any(n.endswith(".json") for n in os.listdir(PROTECT_DIR))
+    except OSError:
+        busy = False
+    if busy:
+        raise Err("locked", "a password-rotation protection is active; try again later")
+
+
+def do_special(op, objects, diff, summary, by, reason, apply, verify, undo, before, rate=None, cid=None):
+    """Journal + apply + verify for changes that have no reusable snapshot (PIN, unban, lockdown): rollbackable false.
+    apply() raises Err(reload_failed / internal); verify() -> True / False; undo() restores the previous state (or None)."""
+    stamps = take_rate(*(rate or (WRITE_RATE, WRITE_LIMIT)))
+    cid = cid or new_change_id()
+    d = os.path.join(CHANGES_DIR, cid)
+    os.makedirs(d, mode=0o700)
+    atomic_write(os.path.join(d, "before.json"), json.dumps(before, ensure_ascii=False), 0o600)
+    rec = {"change_id": cid, "at": now_iso(), "ts": time.time(), "op": op, "by": by, "reason": reason, "summary": summary,
+           "rollbackable": False, "rolled_back": False, "diff": diff, "objects": objects}
+    items = journal_load()
+    items.append(rec)
+    journal_save(items)
+    atomic_write((rate or (WRITE_RATE,))[0], json.dumps(stamps), 0o600)
+
+    def fail(code, msg):
+        done = False
+        if undo:
+            try:
+                undo()
+                done = True
+            except Exception:
+                pass
+        items2 = journal_load()
+        for c in items2:
+            if c["change_id"] == cid:
+                c["rolled_back"] = done
+                c["summary"] += f" ({'undone' if done else 'failed'}: {code})"
+        journal_save(items2)
+        log(op, code, f"change={cid} {'undone' if done else 'not undone'}")
+        raise Err(code, msg + ("; the previous state is restored" if done else ""))
+
+    try:
+        apply()
+    except Err as e:
+        fail(e.code if e.code in ("reload_failed",) else "internal", e.msg)
+    except Exception:
+        fail("internal", "the change was not accepted")
+    try:
+        ok = verify()
+    except Exception:
+        ok = False
+    if not ok:
+        fail("verify_failed", "the PBX does not show the expected state")
+    log(op, "ok", f"dry_run=false change={cid} {summary}")
+    return cid
+
+
+# --- PIN sets (values only in memory of one call; never in an answer, diff, snapshot, journal or log) ---
+def php_call(obj):
+    r = run(["php", "-r", PHP_WRITE], timeout=30, input=json.dumps(obj))
+    lines = r.stdout.strip().splitlines()
+    if r.returncode not in (0, 151) or not lines or lines[-1].strip() != "OK":
+        raise Err("internal", "FreePBX write failed")
+    return lines[:-1]
+
+
+def find_pinset(pid):
+    if isinstance(pid, bool) or not isinstance(pid, int) or not 1 <= pid <= 999999:
+        raise Err("unknown_pinset", "no such PIN set")
+    for p in cfg_pinsets():
+        if str(p["id"]) == str(pid):
+            return {"id": pid, "pins": p["pins"], "description": p["description"]}
+    raise Err("unknown_pinset", "no such PIN set")
+
+
+def pin_check(pin):
+    if not isinstance(pin, str) or not re.fullmatch(r"[0-9]{4,8}", pin):
+        raise Err("bad_request", "pin must be 4..8 digits")
+    d = [int(c) for c in pin]
+    if len({(d[i + 1] - d[i]) % 10 for i in range(len(d) - 1)}) == 1:      # 0000, 1234, 4321, 7890, 2468 ...
+        raise Err("bad_request", "PIN is too simple")
+
+
+def pinset_raw(pid):
+    out = php_call({"action": "pinset_get", "id": pid})
+    try:
+        obj = json.loads(out[-1])
+    except (IndexError, ValueError):
+        raise Err("internal", "cannot read the PIN set")
+    if not obj.get("exists"):
+        raise Err("unknown_pinset", "no such PIN set")
+    return [p.strip() for p in str(obj.get("passwords") or "").split("\n") if p.strip()]
+
+
+def pin_counts(pid):
+    """(PINs in the database, PINs Asterisk checks against = astdb PINSETS/<id>) — counts only."""
+    db = next((p["pins"] for p in cfg_pinsets() if str(p["id"]) == str(pid)), None)
+    out = run(["asterisk", "-rx", f"database show PINSETS/{int(pid)}"]).stdout
+    ast = len(re.findall(rf"^/PINSETS/{int(pid)}/\S+\s*:", out, re.M))
+    return db, ast
+
+
+def pin_write(op, a, ps, new_of, summary):
+    """Real pin.add / pin.clear under lock(): new_of(pins) -> new list (or raises)."""
+    dry, by, reason = write_args(a)
+    fd = lock()
+    pins = new = None
+    try:
+        pins = pinset_raw(ps["id"])
+        new = new_of(pins)
+        n0, n1 = len(pins), len(new)
+        diff = [] if n0 == n1 == 0 else [{"object": f"pinset:{ps['id']}", "field": "pins", "before": n0, "after": n1}]
+        if not diff:
+            log(op, "ok", "dry_run=false nochange")
+            return {"change_id": None, "applied": False, "diff": [], "reloaded": False}
+
+        def put(lst):
+            php_call({"action": "pinset_put", "id": ps["id"], "passwords": "\n".join(lst)})
+            if not fw_reload():
+                raise Err("reload_failed", "fwconsole reload failed")
+
+        cid = do_special(op, [f"pinset:{ps['id']}"], diff, summary, by, reason,
+                         apply=lambda: put(new), verify=lambda: pin_counts(ps["id"]) == (n1, n1),
+                         undo=lambda: put(pins), before={"type": "pinset", "name": str(ps["id"]), "pinset": ps["id"], "pins": n0})
+        return {"change_id": cid, "applied": True, "diff": diff, "reloaded": True}
+    finally:
+        pins = new = None
+        os.close(fd)
+
+
+def op_pin_add(a):
+    dry, by, reason = write_args(a)
+    ps = find_pinset(a.get("pinset"))
+    pin = a.get("pin")
+    if not dry and pin is None:
+        raise Err("bad_request", "pin is required when dry_run is false")
+    if pin is not None:
+        pin_check(pin)                           # format only; the value is not kept, not logged
+    if ps["pins"] >= PIN_MAX:
+        raise Err("bad_request", f"a PIN set holds at most {PIN_MAX} PINs")
+    if dry:
+        log("pin.add", "ok", "dry_run=true")
+        return {"change_id": None, "applied": False, "reloaded": False,
+                "diff": [{"object": f"pinset:{ps['id']}", "field": "pins", "before": ps["pins"], "after": ps["pins"] + 1}]}
+
+    def add(pins):
+        if pin in pins:
+            raise Err("conflict", "this PIN is already in the set")
+        return pins + [pin]
+    return pin_write("pin.add", a, ps, add, f"pinset {ps['id']}: +1 PIN")
+
+
+def op_pin_clear(a):
+    dry, by, reason = write_args(a)
+    ps = find_pinset(a.get("pinset"))
+    if dry or ps["pins"] == 0:
+        log("pin.clear", "ok", f"dry_run={'true' if dry else 'false'}{' nochange' if ps['pins'] == 0 else ''}")
+        return {"change_id": None, "applied": False, "reloaded": False,
+                "diff": [] if ps["pins"] == 0 else [{"object": f"pinset:{ps['id']}", "field": "pins", "before": ps["pins"], "after": 0}]}
+    return pin_write("pin.clear", a, ps, lambda pins: [], f"pinset {ps['id']}: all {ps['pins']} PINs removed")
+
+
+# --- fail2ban ---
+def f2b_jails():
+    m = re.search(r"Jail list:\s*(.*)", f2b("status") or "")
+    return [j.strip() for j in m.group(1).split(",") if j.strip()] if m else []
+
+
+def f2b_chains():
+    out = set()
+    for tool in ("iptables", "ip6tables"):
+        if shutil.which(tool, path=ENV["PATH"]):
+            for m in re.finditer(r"^-N ((?:fail2ban|f2b)-\S+)", run([tool, "-S"], timeout=10).stdout, re.M):
+                out.add(f"{tool}:{m.group(1)}")
+    return out
+
+
+def jail_values(jail):
+    out = {}
+    for f, k in JAIL_FIELDS.items():
+        m = re.search(r"(-?\d+)", f2b("get", jail, k) or "")
+        out[f] = int(m.group(1)) if m else None
+    return out
+
+
+def f2b_dropin_read():
+    try:
+        with open(F2B_DROPIN, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def _section(lines, jail):
+    start = None
+    for i, l in enumerate(lines):
+        s = l.strip()
+        if re.fullmatch(r"\[[^\]]+\]", s):
+            if start is not None:
+                return start, i
+            if s[1:-1].strip() == jail:
+                start = i
+    return (start, len(lines)) if start is not None else (None, None)
+
+
+def jail_keys(text, jail):
+    """bantime / findtime / maxretry as written in the drop-in section of the jail (None = not set there)."""
+    lines = text.splitlines()
+    s, e = _section(lines, jail)
+    out = {k: None for k in JAIL_FIELDS.values()}
+    for l in (lines[s + 1:e] if s is not None else []):
+        m = re.match(r"^\s*(bantime|findtime|maxretry)\s*[=:]\s*(.*?)\s*$", l)
+        if m:
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+def jail_set_keys(text, jail, keys):
+    """The drop-in with only these keys of [jail] changed (None = remove the key); other lines and sections stay as they are."""
+    lines = text.splitlines()
+    s, e = _section(lines, jail)
+    if s is None:
+        if all(v is None for v in keys.values()):
+            return text
+        add = ["", "# set from the portal (pbx-portal-helper fail2ban.set)", f"[{jail}]"] + [f"{k:<8} = {v}" for k, v in keys.items() if v is not None]
+        return "\n".join(lines + add) + "\n"
+    body, done = [], set()
+    for l in lines[s + 1:e]:
+        m = re.match(r"^\s*(bantime|findtime|maxretry)\s*[=:]", l)
+        if m and m.group(1) in keys:
+            k = m.group(1)
+            if keys[k] is not None and k not in done:
+                body.append(f"{k:<8} = {keys[k]}")
+                done.add(k)
+            continue
+        body.append(l)
+    missing = [f"{k:<8} = {v}" for k, v in keys.items() if v is not None and k not in done]
+    if missing:                                  # after the last "key = value" line of the section (not after a comment of the next one)
+        j = max([i + 1 for i, l in enumerate(body) if l.strip() and not l.lstrip().startswith(("#", ";"))] or [0])
+        body = body[:j] + missing + body[j:]
+    return "\n".join(lines[:s + 1] + body + lines[e:]) + "\n"
+
+
+def op_fail2ban_set(a):
+    jail = a.get("jail")
+    if not isinstance(jail, str) or not re.fullmatch(r"[A-Za-z0-9_.\-]{1,64}", jail) or jail not in f2b_jails():
+        raise Err("unknown_jail", "no such fail2ban jail")
+    want = {}
+    for f, (lo, hi) in JAIL_LIMITS.items():
+        if f in a:
+            v = a[f]
+            if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+                raise Err("bad_request", f"{f} must be an integer {lo}..{hi}")
+            want[f] = v
+    if not want:
+        raise Err("bad_request", "give at least one of bantime_s, findtime_s, maxretry")
+    before = read_snap({"type": "jail", "name": jail})
+    if None in before["values"].values():
+        raise Err("internal", "cannot read the jail settings")
+    keys, values = dict(before["keys"]), dict(before["values"])
+    for f, v in want.items():
+        keys[JAIL_FIELDS[f]], values[f] = str(v), v
+    return write_answer("fail2ban.set", a, before, dict(before, keys=keys, values=values))
+
+
+def banned_in(ip):
+    out = []
+    for j in f2b_jails():
+        m = re.search(r"Banned IP list:\s*(.*)", f2b("status", j) or "")
+        for x in (m.group(1).split() if m else []):
+            try:
+                if str(ipaddress.ip_address(x)) == ip:
+                    out.append(j)
+                    break
+            except ValueError:
+                pass
+    return out
+
+
+def op_fail2ban_unban(a):
+    dry, by, reason = write_args(a)
+    raw = a.get("ip")
+    try:
+        if not isinstance(raw, str) or len(raw) > 64:
+            raise ValueError
+        ip = str(ipaddress.ip_address(raw.strip()))
+    except ValueError:
+        raise Err("bad_request", "ip must be an IPv4 or IPv6 address")
+    jails = banned_in(ip)
+    res = {"change_id": None, "applied": False, "reloaded": False,
+           "diff": [{"object": f"ban:{ip}", "field": "jails", "before": jails, "after": []}] if jails else []}
+    if dry or not jails:
+        log("fail2ban.unban", "ok", f"dry_run={'true' if dry else 'false'}{'' if jails else ' nochange'}")
+        return res
+    fd = lock()
+    try:
+        jails = banned_in(ip)
+        if not jails:
+            res["diff"] = []
+            return res
+        diff = [{"object": f"ban:{ip}", "field": "jails", "before": jails, "after": []}]
+
+        def apply():
+            for j in jails:
+                f2b("set", j, "unbanip", ip)
+        cid = do_special("fail2ban.unban", [f"ban:{ip}"], diff, f"unban {ip}: {', '.join(jails)}", by, reason,
+                         apply=apply, verify=lambda: banned_in(ip) == [], undo=None, before={"type": "ban", "ip": ip, "jails": jails})
+    finally:
+        os.close(fd)
+    res.update(change_id=cid, applied=True, diff=diff)
+    return res
+
+
+# --- lockdown ("red button"): dialplan overlay, FreePBX routes / trunks are not touched ---
+def lockdown_installed():
+    try:
+        with open(EXT_CUSTOM, encoding="utf-8") as f:
+            return any(l.strip() == LOCKDOWN_INCLUDE for l in f)
+    except OSError:
+        return False
+
+
+def lockdown_conf_text():
+    try:
+        with open(LOCKDOWN_CONF, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def lockdown_on():
+    return f"[{LOCKDOWN_CTX}]" in lockdown_conf_text()
+
+
+def lockdown_meta():
+    try:
+        with open(LOCKDOWN_STATE, encoding="utf-8") as f:
+            m = json.load(f)
+        return m if isinstance(m, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def lockdown_public():
+    if not lockdown_on():
+        return {"on": False}
+    m = lockdown_meta() if lockdown_meta().get("on") else {}
+    return {"on": True, "since": m.get("since"), "by": m.get("by"), "reason": m.get("reason")}
+
+
+def first_ctx(num):
+    """The context that wins for a number dialled from a phone (dialplan show lists matches in search order)."""
+    out = run(["asterisk", "-rx", f"dialplan show {num}@from-internal"]).stdout
+    m = re.search(r"^\[ (?:Included c|C)ontext '([^']+)'", out, re.M)
+    return m.group(1) if m else None
+
+
+def dialplan_reload():
+    r = run(["asterisk", "-rx", "dialplan reload"], timeout=30)
+    if r.returncode != 0:
+        raise Err("reload_failed", "dialplan reload failed")
+
+
+def lockdown_routes():
+    """(emergency route ids, dial patterns of every other route)"""
+    em = [int(r) for r, e in sql_rows("SELECT route_id, emergency_route FROM outbound_routes", 2) if (e or "").upper() == "YES"]
+    pats = []
+    for rid, pre, pas in sql_rows("SELECT route_id, match_pattern_prefix, match_pattern_pass FROM outbound_route_patterns", 3):
+        p = (pre or "") + (pas or "")
+        if int(rid) in em or not LOCKDOWN_PAT_RE.fullmatch(p):
+            continue
+        p = ("_" + p) if re.search(r"[XZN.\[!]", p) else p
+        if p not in pats:
+            pats.append(p)
+    return em, pats
+
+
+def lockdown_on_text(em, pats, cid, since):
+    lines = [f"; pbx-portal-helper: portal lockdown (red button) is ON since {since}, change {cid}. Generated - do not edit.",
+             "; All outgoing calls through trunks are refused; the emergency route(s) below stay first. Lift it from the portal",
+             "; (lockdown on=false) or by hand: replace this file with an empty one and run  asterisk -rx 'dialplan reload'",
+             "[outbound-allroutes-custom]"]
+    lines += [f"include => outrt-{i}" for i in em] + [f"include => {LOCKDOWN_CTX}", "", f"[{LOCKDOWN_CTX}]"]
+    for p in ["_X.", "_+X."] + [p for p in pats if p not in ("_X.", "_+X.")]:
+        lines += [f"exten => {p},1,Noop(portal lockdown: outgoing calls are blocked)", " same => n,Progress()",
+                  " same => n,Playback(ss-noservice,noanswer)", " same => n,Congestion(5)", " same => n,Hangup(21)"]
+    return "\n".join(lines) + "\n"
+
+
+def active_outgoing():
+    """Outgoing legs on trunks now (AppDial channels of trunk endpoints), or None if not determinable."""
+    try:
+        names = [n for (n,) in sql_rows("SELECT channelid FROM trunks", 1) if n]
+        r = run(["asterisk", "-rx", "core show channels concise"])
+        if r.returncode != 0:
+            return None
+        return sum(1 for l in r.stdout.splitlines() if len(l.split("!")) > 5 and l.split("!")[5] == "AppDial"
+                   and any(l.split("!")[0].startswith(f"PJSIP/{t}-") or l.split("!")[0].startswith(f"SIP/{t}-") for t in names))
+    except Exception:
+        return None
+
+
+def op_lockdown(a):
+    on = a.get("on")
+    if not isinstance(on, bool):
+        raise Err("bad_request", "on must be true or false")
+    dry, by, reason = write_args(a)
+    cur = lockdown_on()
+    res = {"change_id": None, "applied": False, "reloaded": False,
+           "diff": [] if cur == on else [{"object": "lockdown", "field": "on", "before": cur, "after": on}]}
+    if on and not cur:
+        n = active_outgoing()
+        if n is not None:
+            res["note"] = f"{n} active outgoing calls are not cut"
+    if dry or cur == on:
+        log("lockdown", "ok", f"dry_run={'true' if dry else 'false'}{' nochange' if cur == on else ''}")
+        return res
+    if not lockdown_installed():
+        raise Err("internal", "lockdown is not installed on this PBX (include line missing in extensions_custom.conf)")
+    fd = lock(wait=60)                           # in an incident wait for a running change instead of failing
+    try:
+        if lockdown_on() == on:
+            res["diff"] = []
+            return res
+        old_text, old_meta = lockdown_conf_text(), lockdown_meta()
+        em, pats = lockdown_routes()
+        if on and not em:
+            raise Err("conflict", "no emergency route: a lockdown would block 112")
+        em_ctx = {f"outrt-{i}" for i in em}
+        internal = [e for e, _ in extensions()][:1]
+        cid, since = new_change_id(), now_iso()
+        if on:
+            baseline = {n: first_ctx(n) for n in BLOCKED_TESTS + EMERGENCY_TESTS + tuple(internal)}
+            meta = {"on": True, "since": since, "by": by, "reason": reason, "change_id": cid, "baseline": baseline}
+            text = lockdown_on_text(em, pats, cid, since)
+        else:
+            baseline = old_meta.get("baseline") or {}
+            meta = {"on": False, "last": {k: old_meta.get(k) for k in ("since", "by", "reason", "change_id")}, "off_at": since, "off_by": by}
+            text = LOCKDOWN_OFF_TEXT
+        diffs = []
+
+        def put(t, m):
+            atomic_write(LOCKDOWN_CONF, t, 0o644)
+            atomic_write(LOCKDOWN_STATE, json.dumps(m, ensure_ascii=False), 0o600)
+            dialplan_reload()
+
+        def verify():
+            now = {n: first_ctx(n) for n in BLOCKED_TESTS + EMERGENCY_TESTS + tuple(internal)}
+            if on:
+                if now["112"] not in em_ctx:
+                    return False
+                if any(baseline.get(n) in em_ctx and now[n] != baseline[n] for n in EMERGENCY_TESTS):
+                    return False
+                if any(baseline.get(e) and now[e] != baseline[e] for e in internal):
+                    return False                  # internal calls must not change
+                return lockdown_on() and all(now[n] == LOCKDOWN_CTX for n in BLOCKED_TESTS)
+            # OFF: the overlay must be gone; nothing else can get worse by removing it
+            if lockdown_on() or LOCKDOWN_CTX in now.values():
+                return False
+            # routes edited in FreePBX during the lockdown are not ours to judge: report, do not fail
+            diffs.extend(f"{n}: {baseline[n]} → {now[n]}" for n in now if baseline.get(n) and now[n] != baseline[n])
+            return True
+
+        diff = [{"object": "lockdown", "field": "on", "before": not on, "after": on}]
+        do_special("lockdown", ["lockdown"], diff, "lockdown ON" if on else "lockdown OFF", by, reason,
+                   apply=lambda: put(text, meta), verify=verify, undo=lambda: put(old_text, old_meta),
+                   before={"type": "lockdown", "on": not on, "since": old_meta.get("since") if not on else None},
+                   rate=(LOCKDOWN_RATE, LOCKDOWN_LIMIT), cid=cid)
+    finally:
+        os.close(fd)
+    res.update(change_id=cid, applied=True, diff=diff, reloaded=True)
+    if diffs:
+        res["note"] = "routing differs from before the lockdown (routes changed meanwhile?): " + "; ".join(diffs)
     return res
 
 
@@ -1509,6 +2069,11 @@ OPS = {
     "trunk.maxchans.set": (op_trunk_maxchans_set, {"trunk", "maxchans"}, {"dry_run", "by", "reason"}, 85),   # v6
     "ext.max_contacts.set": (op_ext_max_contacts_set, {"ext", "max_contacts"}, {"dry_run", "by", "reason"}, 85),  # v6
     "change.rollback": (op_change_rollback, {"change_id"}, {"dry_run", "by", "reason"}, 85),  # v6
+    "pin.add": (op_pin_add, {"pinset"}, {"pin", "dry_run", "by", "reason"}, 85),                 # v7 (C3)
+    "pin.clear": (op_pin_clear, {"pinset"}, {"dry_run", "by", "reason"}, 85),                    # v7 (C3)
+    "fail2ban.set": (op_fail2ban_set, {"jail"}, {"bantime_s", "findtime_s", "maxretry", "dry_run", "by", "reason"}, 85),  # v7 (C3)
+    "fail2ban.unban": (op_fail2ban_unban, {"ip"}, {"dry_run", "by", "reason"}, 60),             # v7 (C3)
+    "lockdown": (op_lockdown, {"on"}, {"dry_run", "by", "reason"}, 85),                          # v7 (C4), own limit 20/h
 }
 
 

@@ -1,0 +1,5 @@
+{
+  "ok": false,
+  "error": "bad_request",
+  "message": "PIN is too simple"
+}

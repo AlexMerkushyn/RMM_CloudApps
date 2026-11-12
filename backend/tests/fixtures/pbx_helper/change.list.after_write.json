@@ -1,1 +1,177 @@
-{"ok": true, "data": {"changes": [{"change_id": "20261112-001142-cb75", "at": "2026-11-12T00:11:42+02:00", "op": "ext.max_contacts.set", "by": "pbx-agent", "reason": "C2 fixture test (owner approved), rolled back right after", "summary": "ext 206: max_contacts 3 → 2", "rollbackable": true, "rolled_back": false}, {"change_id": "20261112-001049-c600", "at": "2026-11-12T00:10:49+02:00", "op": "ext.max_contacts.set", "by": "pbx-agent", "reason": "C2 fixture test (owner approved), rolled back right after", "summary": "ext 206: max_contacts 3 → 2 (undone: internal)", "rollbackable": false, "rolled_back": true}, {"change_id": "20261112-000930-44b1", "at": "2026-11-12T00:09:30+02:00", "op": "ext.max_contacts.set", "by": "pbx-agent", "reason": "C2 conflict demo (owner approved)", "summary": "ext 206: max_contacts 3 → 1 (undone: internal)", "rollbackable": false, "rolled_back": true}, {"change_id": "20261112-000929-d643", "at": "2026-11-12T00:09:29+02:00", "op": "ext.max_contacts.set", "by": "pbx-agent", "reason": "C2 fixture test (owner approved), rolled back right after", "summary": "ext 206: max_contacts 3 → 2 (undone: internal)", "rollbackable": false, "rolled_back": true}]}}
+{
+  "ok": true,
+  "data": {
+    "changes": [
+      {
+        "change_id": "20261112-072142-a562",
+        "at": "2026-11-12T07:21:42+02:00",
+        "op": "lockdown",
+        "by": "pbx-agent",
+        "reason": "C4 test: lockdown off right after",
+        "summary": "lockdown OFF",
+        "rollbackable": false,
+        "rolled_back": false
+      },
+      {
+        "change_id": "20261112-072141-8d27",
+        "at": "2026-11-12T07:21:41+02:00",
+        "op": "lockdown",
+        "by": "pbx-agent",
+        "reason": "C4 test, owner approved, at most 60 s",
+        "summary": "lockdown ON",
+        "rollbackable": false,
+        "rolled_back": false
+      },
+      {
+        "change_id": "20261112-072139-6c77",
+        "at": "2026-11-12T07:21:39+02:00",
+        "op": "fail2ban.unban",
+        "by": "pbx-agent",
+        "reason": "C3 fixture test: unban of the test address (owner approved)",
+        "summary": "unban 192.0.2.77: asterisk-iptables",
+        "rollbackable": false,
+        "rolled_back": false
+      },
+      {
+        "change_id": "20261112-072136-8b4c",
+        "at": "2026-11-12T07:21:36+02:00",
+        "op": "change.rollback",
+        "by": "pbx-agent",
+        "reason": "C3 fixture test: back to 3600",
+        "summary": "rollback of 20261112-072133-d7b4: jail asterisk-iptables: bantime 7200 → 3600",
+        "rollbackable": false,
+        "rolled_back": false
+      },
+      {
+        "change_id": "20261112-072133-d7b4",
+        "at": "2026-11-12T07:21:33+02:00",
+        "op": "fail2ban.set",
+        "by": "pbx-agent",
+        "reason": "C3 fixture test (owner approved), rolled back right after",
+        "summary": "jail asterisk-iptables: bantime 3600 → 7200",
+        "rollbackable": true,
+        "rolled_back": true
+      },
+      {
+        "change_id": "20261112-072031-367b",
+        "at": "2026-11-12T07:20:31+02:00",
+        "op": "pin.clear",
+        "by": "pbx-agent",
+        "reason": "C3 fixture test: remove the test PIN",
+        "summary": "pinset 3: all 1 PINs removed",
+        "rollbackable": false,
+        "rolled_back": false
+      },
+      {
+        "change_id": "20261112-072024-6889",
+        "at": "2026-11-12T07:20:24+02:00",
+        "op": "pin.add",
+        "by": "pbx-agent",
+        "reason": "C3 fixture test on a temporary PIN set (owner approved)",
+        "summary": "pinset 3: +1 PIN",
+        "rollbackable": false,
+        "rolled_back": false
+      },
+      {
+        "change_id": "20261112-003300-8d6d",
+        "at": "2026-11-12T00:33:00+02:00",
+        "op": "ext.max_contacts.set",
+        "by": "alex",
+        "reason": "אלכס החלית",
+        "summary": "ext 202: max_contacts 3 → 2",
+        "rollbackable": true,
+        "rolled_back": false
+      },
+      {
+        "change_id": "20261112-003251-6134",
+        "at": "2026-11-12T00:32:51+02:00",
+        "op": "ext.max_contacts.set",
+        "by": "alex",
+        "reason": "אלכס החלית",
+        "summary": "ext 201: max_contacts 3 → 2",
+        "rollbackable": true,
+        "rolled_back": false
+      },
+      {
+        "change_id": "20261112-003243-417b",
+        "at": "2026-11-12T00:32:43+02:00",
+        "op": "ext.max_contacts.set",
+        "by": "alex",
+        "reason": "אלכס החלית",
+        "summary": "ext 200: max_contacts 3 → 2",
+        "rollbackable": true,
+        "rolled_back": false
+      },
+      {
+        "change_id": "20261112-001204-ab25",
+        "at": "2026-11-12T00:12:04+02:00",
+        "op": "change.rollback",
+        "by": "pbx-agent",
+        "reason": "C2 fixture test: back to 3",
+        "summary": "rollback of 20261112-001142-cb75: ext 206: max_contacts 2 → 3",
+        "rollbackable": false,
+        "rolled_back": false
+      },
+      {
+        "change_id": "20261112-001156-f4a2",
+        "at": "2026-11-12T00:11:56+02:00",
+        "op": "change.rollback",
+        "by": "pbx-agent",
+        "reason": "undo conflict demo",
+        "summary": "rollback of 20261112-001149-677b: ext 206: max_contacts 1 → 2",
+        "rollbackable": false,
+        "rolled_back": false
+      },
+      {
+        "change_id": "20261112-001149-677b",
+        "at": "2026-11-12T00:11:49+02:00",
+        "op": "ext.max_contacts.set",
+        "by": "pbx-agent",
+        "reason": "C2 conflict demo (owner approved)",
+        "summary": "ext 206: max_contacts 2 → 1",
+        "rollbackable": true,
+        "rolled_back": true
+      },
+      {
+        "change_id": "20261112-001142-cb75",
+        "at": "2026-11-12T00:11:42+02:00",
+        "op": "ext.max_contacts.set",
+        "by": "pbx-agent",
+        "reason": "C2 fixture test (owner approved), rolled back right after",
+        "summary": "ext 206: max_contacts 3 → 2",
+        "rollbackable": true,
+        "rolled_back": true
+      },
+      {
+        "change_id": "20261112-001049-c600",
+        "at": "2026-11-12T00:10:49+02:00",
+        "op": "ext.max_contacts.set",
+        "by": "pbx-agent",
+        "reason": "C2 fixture test (owner approved), rolled back right after",
+        "summary": "ext 206: max_contacts 3 → 2 (undone: internal)",
+        "rollbackable": false,
+        "rolled_back": true
+      },
+      {
+        "change_id": "20261112-000930-44b1",
+        "at": "2026-11-12T00:09:30+02:00",
+        "op": "ext.max_contacts.set",
+        "by": "pbx-agent",
+        "reason": "C2 conflict demo (owner approved)",
+        "summary": "ext 206: max_contacts 3 → 1 (undone: internal)",
+        "rollbackable": false,
+        "rolled_back": true
+      },
+      {
+        "change_id": "20261112-000929-d643",
+        "at": "2026-11-12T00:09:29+02:00",
+        "op": "ext.max_contacts.set",
+        "by": "pbx-agent",
+        "reason": "C2 fixture test (owner approved), rolled back right after",
+        "summary": "ext 206: max_contacts 3 → 2 (undone: internal)",
+        "rollbackable": false,
+        "rolled_back": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "ok": true,
+  "data": {
+    "change_id": null,
+    "applied": false,
+    "reloaded": false,
+    "diff": [
+      {
+        "object": "lockdown",
+        "field": "on",
+        "before": false,
+        "after": true
+      }
+    ],
+    "note": "0 active outgoing calls are not cut"
+  }
+}

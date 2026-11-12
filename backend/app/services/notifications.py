@@ -185,6 +185,10 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                 out.append({"key": f"tpami:{(ast or {}).get('error', 'down')}", "kind": "telephony", "severity": "error", "title": "ההאזנה לשיחות במרכזייה לא פועלת",
                             "text": "השירות servicedesk-pbx לא רץ" if ast is None else f"שגיאה: {ast.get('error')}", "link": "/admin/modules/telephony", "at": ast.get("at") if ast else None})
         from app.services.pbx import security as pbx_sec
+        lock = ((arow.security_state if arow is not None else None) or {}).get("lockdown") or {}
+        if lock.get("on"):
+            out.append({"key": f"tplock:{lock.get('since')}", "kind": "telephony", "severity": "error", "title": "כפתור אדום פעיל — השיחות היוצאות במרכזייה חסומות",
+                        "text": "שיחות נכנסות ופנימיות פועלות; שיחות חירום תמיד פתוחות. לביטול: «טלפוניה» ← «אבטחה»", "link": "/telephony?tab=security", "at": lock.get("since")})
         evs = await pbx_sec.open_events(db)
         if evs:
             top = max(evs, key=lambda e_: (pbx_sec.SEV_RANK.get(e_.severity, 0), e_.created_at))

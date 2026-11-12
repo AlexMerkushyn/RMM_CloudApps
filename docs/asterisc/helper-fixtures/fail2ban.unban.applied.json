@@ -1,0 +1,18 @@
+{
+  "ok": true,
+  "data": {
+    "change_id": "20261112-072139-6c77",
+    "applied": true,
+    "reloaded": false,
+    "diff": [
+      {
+        "object": "ban:192.0.2.77",
+        "field": "jails",
+        "before": [
+          "asterisk-iptables"
+        ],
+        "after": []
+      }
+    ]
+  }
+}

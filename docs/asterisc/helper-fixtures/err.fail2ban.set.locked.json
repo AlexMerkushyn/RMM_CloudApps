@@ -1,0 +1,5 @@
+{
+  "ok": false,
+  "error": "locked",
+  "message": "a password-rotation protection is active; try again later"
+}

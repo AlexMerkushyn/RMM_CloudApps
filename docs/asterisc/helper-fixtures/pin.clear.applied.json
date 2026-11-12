@@ -1,0 +1,16 @@
+{
+  "ok": true,
+  "data": {
+    "change_id": "20261112-072031-367b",
+    "applied": true,
+    "diff": [
+      {
+        "object": "pinset:3",
+        "field": "pins",
+        "before": 1,
+        "after": 0
+      }
+    ],
+    "reloaded": true
+  }
+}

@@ -43,6 +43,8 @@ class FakeHelper:
         self.restrictions: dict | None = None     # the state behind restrictions.get (tests set it; helper v5+); writes (v6) change it
         self.changes: list[dict] = []             # the journal of writes (helper v6): newest last
         self.writes: list[float] = []             # times of real writes (the limit is 10 per hour)
+        self.lock_writes: list[float] = []        # times of lockdown switches (their own limit: 20 per hour)
+        self.pin_values: dict[int, list] = {2: ["482913"]}   # the PIN values live only here (never in an answer); the count is in restrictions.get
         self.security: dict | None = None         # the answer of security.status (tests set it; helper v4+)
 
     def _status(self) -> dict:
@@ -68,17 +70,31 @@ class FakeHelper:
                 "lockdown": {"on": False}}
         return self.restrictions
 
-    def _target(self, op: str, a: dict):
-        """(object name, field, holder dict, key, new value) of a writing operation, validated like the real helper."""
+    # ---- writes of stage C (helper v6: route / trunk / extension; v7: PIN, fail2ban, lockdown) ----
+    F2B_DEFAULT = {"asterisk-iptables": {"bantime_s": 3600, "findtime_s": 3600, "maxretry": 5}, "ale-prov-auth": {"bantime_s": 3600, "findtime_s": 600, "maxretry": 10}}
+
+    def _f2b(self) -> dict:
+        if not hasattr(self, "f2b"):
+            self.f2b = {"jails": {k: dict(v) for k, v in self.F2B_DEFAULT.items()}, "bans": [], "protect": False}
+        return self.f2b
+
+    def _plan(self, op: str, a: dict):
+        """(diff, apply(), undo() or None, objects, summary, note) of a writing operation, validated like the real helper — nothing is changed here."""
         from app.services.pbx import restrictions as rs
         r = self._restr()
+
+        def setter(holder, key, new):
+            old = holder[key]
+            return (lambda: holder.__setitem__(key, new)), (lambda: holder.__setitem__(key, old))
         if op == "route.patterns.set":
             route = next((x for x in r["routes"] if x["name"] == a.get("route")), None)
             if route is None:
                 raise PbxError("unknown_route")
             if route["emergency"]:
                 raise PbxError("emergency_route")
-            return f"route:{route['name']}", "patterns", route, "patterns", rs.clean_patterns(a.get("patterns"), route.get("pinset") is not None)
+            new = rs.clean_patterns(a.get("patterns"), route.get("pinset") is not None)
+            do, undo = setter(route, "patterns", new)
+            return ([] if route["patterns"] == new else [{"object": f"route:{route['name']}", "field": "patterns", "before": route["patterns"], "after": new}]), do, undo, {f"route:{route['name']}"}, f"route {route['name']}: patterns", None
         if op == "trunk.maxchans.set":
             t = next((x for x in r["trunks"] if x["name"] == a.get("trunk")), None)
             n = a.get("maxchans")
@@ -86,20 +102,79 @@ class FakeHelper:
                 raise PbxError("unknown_trunk")
             if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= 50:
                 raise PbxError("bad_request")
-            return f"trunk:{t['name']}", "maxchans", t, "maxchans", (n or None)
-        x = next((e for e in r["extensions"] if e["ext"] == a.get("ext")), None)
-        n = a.get("max_contacts")
-        if x is None:
-            raise PbxError("unknown_ext")
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 5:
-            raise PbxError("bad_request")
-        return f"ext:{x['ext']}", "max_contacts", x, "max_contacts", n
+            do, undo = setter(t, "maxchans", n or None)
+            return ([] if t["maxchans"] == (n or None) else [{"object": f"trunk:{t['name']}", "field": "maxchans", "before": t["maxchans"], "after": n or None}]), do, undo, {f"trunk:{t['name']}"}, f"trunk {t['name']}: maxchans", None
+        if op == "ext.max_contacts.set":
+            x = next((e for e in r["extensions"] if e["ext"] == a.get("ext")), None)
+            n = a.get("max_contacts")
+            if x is None:
+                raise PbxError("unknown_ext")
+            if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 5:
+                raise PbxError("bad_request")
+            do, undo = setter(x, "max_contacts", n)
+            return ([] if x["max_contacts"] == n else [{"object": f"ext:{x['ext']}", "field": "max_contacts", "before": x["max_contacts"], "after": n}]), do, undo, {f"ext:{x['ext']}"}, f"ext {x['ext']}: max_contacts", None
+        if op in ("pin.add", "pin.clear"):
+            ps = next((x for x in r["pinsets"] if x["id"] == a.get("pinset")), None)
+            if ps is None or isinstance(a.get("pinset"), bool):
+                raise PbxError("unknown_pinset")
+            vals = self.pin_values.setdefault(ps["id"], [])
+            if op == "pin.clear":
+                def do_clear():
+                    vals.clear()
+                    ps["pins"] = 0
+                return ([] if ps["pins"] == 0 else [{"object": f"pinset:{ps['id']}", "field": "pins", "before": ps["pins"], "after": 0}]), do_clear, None, {f"pinset:{ps['id']}"}, f"pinset {ps['id']}: all PINs removed", None
+            pin = a.get("pin")
+            if pin is not None:
+                if not isinstance(pin, str) or not rs.PIN_RE.match(pin) or rs.pin_too_simple(pin):
+                    raise PbxError("bad_request", "PIN must be 4-8 digits and not too simple")
+                if pin in vals:
+                    raise PbxError("conflict", "this PIN is already in the set")
+
+            def do_add():
+                vals.append(pin)
+                ps["pins"] = len(vals) if len(vals) >= ps["pins"] else ps["pins"] + 1
+            return [{"object": f"pinset:{ps['id']}", "field": "pins", "before": ps["pins"], "after": ps["pins"] + 1}], do_add, None, {f"pinset:{ps['id']}"}, f"pinset {ps['id']}: +1 PIN", None
+        if op == "fail2ban.set":
+            f = self._f2b()
+            jail = f["jails"].get(a.get("jail"))
+            if jail is None:
+                raise PbxError("unknown_jail")
+            if f["protect"]:
+                raise PbxError("locked", "a password-rotation protection is active; try again later")
+            bounds = {"bantime_s": (60, 604800), "findtime_s": (60, 86400), "maxretry": (1, 50)}
+            new = {k: a[k] for k in bounds if k in a}
+            if not new or any(isinstance(v, bool) or not isinstance(v, int) or not bounds[k][0] <= v <= bounds[k][1] for k, v in new.items()):
+                raise PbxError("bad_request")
+            old = {k: jail[k] for k in new}
+            diff = [{"object": f"jail:{a['jail']}", "field": k, "before": jail[k], "after": v} for k, v in new.items() if jail[k] != v]
+            return diff, (lambda: jail.update(new)), (lambda: jail.update(old)), {f"jail:{a['jail']}"}, f"jail {a['jail']}: " + ", ".join(f"{k} {jail[k]} → {v}" for k, v in new.items()), None
+        if op == "fail2ban.unban":
+            import ipaddress
+            try:
+                ip = str(ipaddress.ip_address(str(a.get("ip"))))
+            except ValueError:
+                raise PbxError("bad_request")
+            f = self._f2b()
+            jails = sorted({b["jail"] for b in f["bans"] if b["ip"] == ip})
+            return ([{"object": f"ban:{ip}", "field": "jails", "before": jails, "after": []}] if jails else []), (lambda: f.__setitem__("bans", [b for b in f["bans"] if b["ip"] != ip])), None, {f"ban:{ip}"}, f"unban {ip}", None
+        if op == "lockdown":
+            on = a.get("on")
+            if not isinstance(on, bool):
+                raise PbxError("bad_request")
+            cur = bool((r.get("lockdown") or {}).get("on"))
+            return ([] if cur == on else [{"object": "lockdown", "field": "on", "before": cur, "after": on}]), (lambda: r.__setitem__("lockdown", {"on": True, "since": datetime.now(timezone.utc).isoformat()} if on else {"on": False})), None, {"lockdown"}, f"lockdown {'ON' if on else 'OFF'}", "0 active outgoing calls are not cut"
+        raise PbxError("bad_request")
+
+    WRITE_SPECS = {"route.patterns.set": ({"route", "patterns"}, {"route", "patterns"}), "trunk.maxchans.set": ({"trunk", "maxchans"}, {"trunk", "maxchans"}),
+                   "ext.max_contacts.set": ({"ext", "max_contacts"}, {"ext", "max_contacts"}), "change.rollback": ({"change_id"}, {"change_id"}),
+                   "pin.add": ({"pinset", "pin"}, {"pinset"}), "pin.clear": ({"pinset"}, {"pinset"}),
+                   "fail2ban.set": ({"jail", "bantime_s", "findtime_s", "maxretry"}, {"jail"}), "fail2ban.unban": ({"ip"}, {"ip"}), "lockdown": ({"on"}, {"on"})}
+    V7_OPS = ("pin.add", "pin.clear", "fail2ban.set", "fail2ban.unban", "lockdown")
 
     def _write(self, op: str, args: dict) -> dict:
-        import time
-        allowed = {"route.patterns.set": {"route", "patterns"}, "trunk.maxchans.set": {"trunk", "maxchans"}, "ext.max_contacts.set": {"ext", "max_contacts"}, "change.rollback": {"change_id"}}[op]
+        allowed, required = self.WRITE_SPECS[op]
         common = {"dry_run", "by", "reason"}
-        if set(args) - allowed - common or not allowed <= set(args):
+        if set(args) - allowed - common or not required <= set(args):
             raise PbxError("bad_request")
         dry = args.get("dry_run", True)
         if dry is not True and dry is not False:
@@ -109,28 +184,36 @@ class FakeHelper:
             raise PbxError("bad_request")
         if op == "change.rollback":
             return self._rollback(args["change_id"], dry, by, reason)
-        obj, field, holder, key, new = self._target(op, {k: args[k] for k in allowed})
-        before = holder[key]
-        diff = [] if before == new else [{"object": obj, "field": field, "before": before, "after": new}]
+        if op == "pin.add" and not dry and "pin" not in args:
+            raise PbxError("bad_request", "pin is required when dry_run is false")
+        diff, do, undo, objects, summary, note = self._plan(op, {k: args[k] for k in allowed if k in args})
+        if op == "fail2ban.set" and not any(k in args for k in ("bantime_s", "findtime_s", "maxretry")):
+            raise PbxError("bad_request")
+        out = {"change_id": None, "applied": False, "diff": diff, "reloaded": False}
+        if op == "lockdown" and diff and note:
+            out["note"] = note
         if dry or not diff:
-            return {"change_id": None, "applied": False, "diff": diff, "reloaded": False}
-        return self._apply(op, holder, key, new, diff, {obj: before}, by, reason, f"{obj}: {field}")
+            return out
+        self._commit(op, diff, do, undo, objects, summary, by, reason)
+        c = self.changes[-1]
+        return {**out, "change_id": c["change_id"], "applied": True, "reloaded": op not in ("fail2ban.unban",)}
 
-    def _apply(self, op, holder, key, new, diff, snap, by, reason, summary, rolled=None) -> dict:
+    def _commit(self, op, diff, do, undo, objects, summary, by, reason, rolled=None) -> None:
         import time
         now = time.time()
-        self.writes = [t for t in self.writes if now - t < 3600]
-        if len(self.writes) >= 10:
+        bucket = "lock_writes" if op == "lockdown" else "writes"
+        limit = 20 if op == "lockdown" else 10
+        recent = [t for t in getattr(self, bucket, []) if now - t < 3600]
+        if len(recent) >= limit:
             raise PbxError("rate_limited")
-        self.writes.append(now)
+        setattr(self, bucket, recent + [now])
         stamp = datetime.now(timezone.utc)
         cid = f"{stamp:%Y%m%d-%H%M%S}-{len(self.changes):04x}"
-        holder[key] = new
-        self.changes.append({"change_id": cid, "at": stamp.isoformat(), "op": op, "by": by, "reason": reason, "summary": summary, "rollbackable": op != "change.rollback",
-                             "rolled_back": False, "diff": diff, "snap": snap, "holder": holder, "key": key, "objects": set(snap)})
+        do()
+        self.changes.append({"change_id": cid, "at": stamp.isoformat(), "op": op, "by": by, "reason": reason, "summary": summary, "rollbackable": undo is not None and op != "change.rollback",
+                             "rolled_back": False, "diff": diff, "undo": undo, "objects": objects})
         if rolled is not None:
             rolled["rolled_back"] = True
-        return {"change_id": cid, "applied": True, "diff": diff, "reloaded": True}
 
     def _rollback(self, change_id: str, dry: bool, by: str, reason: str) -> dict:
         c = next((c for c in self.changes if c["change_id"] == change_id), None)
@@ -141,11 +224,11 @@ class FakeHelper:
         newer = [x for x in self.changes if x["change_id"] > change_id and not x["rolled_back"] and x["objects"] & c["objects"]]
         if newer:
             raise PbxError("conflict", newer[0]["change_id"])
-        (obj, value), = c["snap"].items()
         diff = [{"object": d["object"], "field": d["field"], "before": d["after"], "after": d["before"]} for d in c["diff"]]
         if dry:
             return {"change_id": None, "applied": False, "diff": diff, "reloaded": False}
-        return self._apply("change.rollback", c["holder"], c["key"], value, diff, {obj: value}, by, reason, f"rollback of {change_id}", rolled=c)
+        self._commit("change.rollback", diff, c["undo"], None, c["objects"], f"rollback of {change_id}", by, reason, rolled=c)
+        return {"change_id": self.changes[-1]["change_id"], "applied": True, "diff": diff, "reloaded": True}
 
     def handle(self, op: str, args: dict) -> dict:
         self.calls.append((op, args))
@@ -172,8 +255,8 @@ class FakeHelper:
             if c is None:
                 raise PbxError("not_found" if self.version >= 6 else "bad_request")
             return {k: c[k] for k in ("change_id", "at", "op", "by", "reason", "summary", "rollbackable", "rolled_back", "diff")}
-        if op in ("route.patterns.set", "trunk.maxchans.set", "ext.max_contacts.set", "change.rollback"):
-            if self.version < 6:
+        if op in ("route.patterns.set", "trunk.maxchans.set", "ext.max_contacts.set", "change.rollback") + self.V7_OPS:
+            if self.version < (7 if op in self.V7_OPS else 6):
                 raise PbxError("bad_request")
             return self._write(op, args)
         if op == "security.status":
