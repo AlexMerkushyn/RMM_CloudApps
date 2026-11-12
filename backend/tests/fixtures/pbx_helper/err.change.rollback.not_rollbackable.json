@@ -1,0 +1,5 @@
+{
+  "ok": false,
+  "error": "conflict",
+  "message": "PIN changes cannot be rolled back (PIN values are never stored); use pin.add / pin.clear"
+}

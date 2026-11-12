@@ -1,0 +1,16 @@
+{
+  "ok": true,
+  "data": {
+    "change_id": "20261112-072133-d7b4",
+    "applied": true,
+    "diff": [
+      {
+        "object": "jail:asterisk-iptables",
+        "field": "bantime_s",
+        "before": 3600,
+        "after": 7200
+      }
+    ],
+    "reloaded": true
+  }
+}

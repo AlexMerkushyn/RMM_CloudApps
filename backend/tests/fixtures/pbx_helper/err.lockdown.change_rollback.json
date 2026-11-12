@@ -1,0 +1,5 @@
+{
+  "ok": false,
+  "error": "conflict",
+  "message": "a lockdown change cannot be rolled back; call lockdown with the opposite \"on\""
+}

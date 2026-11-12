@@ -1,0 +1,5 @@
+{
+  "ok": false,
+  "error": "bad_request",
+  "message": "bantime_s must be an integer 60..604800"
+}

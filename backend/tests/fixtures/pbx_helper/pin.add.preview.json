@@ -1,0 +1,16 @@
+{
+  "ok": true,
+  "data": {
+    "change_id": null,
+    "applied": false,
+    "reloaded": false,
+    "diff": [
+      {
+        "object": "pinset:2",
+        "field": "pins",
+        "before": 1,
+        "after": 2
+      }
+    ]
+  }
+}

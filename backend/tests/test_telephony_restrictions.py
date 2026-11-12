@@ -125,8 +125,9 @@ def test_real_answers_of_the_write_operations():
     one = asyncio.run(PbxClient(One("change.get")).change_get("20261112-001142-cb75"))
     assert one["diff"] and one["rollbackable"] and not one["rolled_back"] and one["by"] == "pbx-agent"
     lst = asyncio.run(PbxClient(One("change.list.after_write")).changes())
-    assert [c["change_id"] for c in lst][0] == "20261112-001142-cb75" and [c["rolled_back"] for c in lst] == [False, True, True, True] and all(set(c) == {"change_id", "at", "op", "by", "reason", "summary", "rollbackable", "rolled_back"} for c in lst)
-    assert asyncio.run(PbxClient(One("change.list")).changes()) == []
+    assert "20261112-001142-cb75" in [c["change_id"] for c in lst] and all(set(c) == {"change_id", "at", "op", "by", "reason", "summary", "rollbackable", "rolled_back"} for c in lst)
+    assert [c["rolled_back"] for c in lst if c["change_id"] in ("20261112-001142-cb75", "20261112-001149-677b")] == [True, True]
+    assert len(asyncio.run(PbxClient(One("change.list")).changes())) == 10                      # the journal as the owner left it before the C3/C4 tests
     for name, code, extra in (("err.route.patterns.set.unsafe_pattern", "unsafe_pattern", "international"), ("err.route.patterns.set.emergency_route", "emergency_route", None),
                               ("err.route.patterns.set.unknown_route", "unknown_route", None), ("err.route.patterns.set.bad_request_dry_run", "bad_request", None),
                               ("err.route.patterns.set.bad_request_reason", "bad_request", None), ("err.change.rollback.conflict", "conflict", "20261112-001149-677b"),
@@ -148,6 +149,62 @@ def test_real_answers_of_the_write_operations():
     fake = h.handle("ext.max_contacts.set", {"ext": "206", "max_contacts": 2, "dry_run": False, "by": "u", "reason": "x"})["data"]
     assert set(fake) == set(w) and set(h.handle("change.get", {"change_id": fake["change_id"]})["data"]) == set(_fx("change.get")["data"])
     assert set(h.handle("change.list", {})["data"]["changes"][0]) == set(lst[0])
+
+
+def test_real_answers_of_c3_c4_helper_v7():
+    """Helper v7 (PBX report 2026-11-12 helper-v7-c3c4): the REAL answers of PIN / fail2ban / unban / lockdown are read by the client; the fake has the same keys."""
+    import asyncio
+
+    class One:
+        def __init__(self, name):
+            self.name = name
+
+        async def call(self, op, args, timeout):
+            return _fx(self.name)
+
+    def run(name, op, args, dry_run=True, **kw):
+        return asyncio.run(PbxClient(One(name)).change(op, args, dry_run=dry_run, **kw))
+    pre = run("pin.add.preview", "pin.add", {"pinset": 2})
+    assert pre["diff"] == [{"object": "pinset:2", "field": "pins", "before": 1, "after": 2}] and pre["change_id"] is None
+    assert run("pin.clear.preview", "pin.clear", {"pinset": 2})["diff"][0]["after"] == 0
+    add = run("pin.add.applied", "pin.add", {"pinset": 3, "pin": "48291637"}, dry_run=False, by="u", reason="r")
+    assert add["applied"] and add["reloaded"] and rs.CHANGE_ID_RE.match(add["change_id"]) and "48291637" not in json.dumps(add)
+    assert run("pin.clear.applied", "pin.clear", {"pinset": 3}, dry_run=False, reason="r")["diff"][0]["before"] == 1
+    f2b = run("fail2ban.set.preview", "fail2ban.set", {"jail": "asterisk-iptables", "bantime_s": 7200})
+    assert f2b["diff"] == [{"object": "jail:asterisk-iptables", "field": "bantime_s", "before": 3600, "after": 7200}]
+    assert run("fail2ban.set.preview_nochange", "fail2ban.set", {"jail": "asterisk-iptables", "bantime_s": 3600})["diff"] == []
+    f2b_done = run("fail2ban.set.applied", "fail2ban.set", {"jail": "asterisk-iptables", "bantime_s": 7200}, dry_run=False, reason="r")
+    assert f2b_done["reloaded"]
+    assert run("change.rollback.fail2ban.applied", "change.rollback", {"change_id": "20261112-072133-d7b4"}, dry_run=False, reason="r")["diff"][0]["after"] == 3600
+    ub = run("fail2ban.unban.preview", "fail2ban.unban", {"ip": "192.0.2.77"})
+    assert ub["diff"][0] == {"object": "ban:192.0.2.77", "field": "jails", "before": ["asterisk-iptables"], "after": []}
+    assert run("fail2ban.unban.preview_not_banned", "fail2ban.unban", {"ip": "192.0.2.78"})["diff"] == []
+    assert run("fail2ban.unban.applied", "fail2ban.unban", {"ip": "192.0.2.77"}, dry_run=False, reason="r")["reloaded"] is False
+    lk = run("lockdown.preview", "lockdown", {"on": True})
+    assert lk["diff"] == [{"object": "lockdown", "field": "on", "before": False, "after": True}] and lk["note"].endswith("active outgoing calls are not cut")
+    assert run("lockdown.preview_off", "lockdown", {"on": False})["diff"] == []
+    on = run("lockdown.applied", "lockdown", {"on": True}, dry_run=False, reason="r")
+    assert on["applied"] and on["reloaded"] and run("lockdown.applied_off", "lockdown", {"on": False}, dry_run=False, reason="r")["diff"][0]["after"] is False
+    errs = (("err.pin.add.unknown_pinset", "pin.add", {"pinset": 99}, "unknown_pinset", None), ("err.pin.add.bad_request_format", "pin.add", {"pinset": 2, "pin": "12"}, "bad_request", None),
+            ("err.pin.add.too_simple", "pin.add", {"pinset": 2, "pin": "1234"}, "bad_request", None), ("err.pin.add.conflict", "pin.add", {"pinset": 2, "pin": "48291637"}, "conflict", "already"),
+            ("err.pin.add.no_pin", "pin.add", {"pinset": 2}, "bad_request", None), ("err.pin.clear.unknown_pinset", "pin.clear", {"pinset": 99}, "unknown_pinset", None),
+            ("err.fail2ban.set.unknown_jail", "fail2ban.set", {"jail": "sshd", "bantime_s": 600}, "unknown_jail", None), ("err.fail2ban.set.locked", "fail2ban.set", {"jail": "recidive", "bantime_s": 600}, "locked", "סיסמה"),
+            ("err.fail2ban.set.bad_request", "fail2ban.set", {"jail": "recidive", "bantime_s": 5}, "bad_request", None), ("err.fail2ban.unban.bad_request", "fail2ban.unban", {"ip": "x"}, "bad_request", None),
+            ("err.lockdown.bad_request", "lockdown", {"on": True}, "bad_request", None), ("err.lockdown.change_rollback", "change.rollback", {"change_id": "20261112-072141-8d27"}, "conflict", "opposite"),
+            ("err.change.rollback.not_rollbackable", "change.rollback", {"change_id": "20261112-072024-6889"}, "conflict", "cannot be rolled back"))
+    for name, op, args, code, extra in errs:
+        with pytest.raises(PbxError) as e:
+            run(name, op, args)
+        assert e.value.code == code and (extra is None or extra in e.value.message), name
+    rg = _fx("restrictions.get.lockdown_on")["data"]["lockdown"]
+    assert rg["on"] is True and set(rg) == {"on", "since", "by", "reason"} and _fx("restrictions.get")["data"]["lockdown"] == {"on": False}
+    jl = asyncio.run(PbxClient(One("change.list.after_write")).changes())
+    assert [c["op"] for c in jl][:2] == ["lockdown", "lockdown"] and next(c for c in jl if c["op"] == "pin.add")["rollbackable"] is False and next(c for c in jl if c["op"] == "fail2ban.set")["rollbackable"] is True
+    # the fake answers with the same keys
+    h = FakeHelper(version=7)
+    for op, args, real in (("pin.add", {"pinset": 2, "pin": "48291637"}, add), ("fail2ban.set", {"jail": "asterisk-iptables", "bantime_s": 7200}, f2b_done), ("lockdown", {"on": True}, on)):
+        got = h.handle(op, {**args, "dry_run": False, "by": "u", "reason": "x"})
+        assert got["ok"] and set(got["data"]) == set(real), (op, got)
 
 
 def test_client_change_rules():

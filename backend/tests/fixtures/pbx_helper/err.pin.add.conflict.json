@@ -1,0 +1,5 @@
+{
+  "ok": false,
+  "error": "conflict",
+  "message": "this PIN is already in the set"
+}
