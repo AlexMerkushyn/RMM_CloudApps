@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.35.1] - 2026-11-12
+
+**Deploy notes:** no migrations; the new Celery beat entry `pbx-calls-close-stale` is picked up by the restart of the worker/beat services on deploy.
+
 - Telephony — fix: a call that was in progress during a deploy (restart of `servicedesk-pbx`) stayed «בשיחה» forever (PBX agent's report 2026-11-12: call 201 → 1800800800, 13:45–13:53, the new listener dropped the `Hangup` of a call it had not seen begin). The assembler now reports the END of an unknown call (`_late_end`) and `calls.late_end` closes the open row it belongs to (nothing is invented for a call that was never recorded); a new Celery task `pbx_calls_close_stale` (every 10 minutes) closes calls open for 4+ hours, without an invented end time (a late `Hangup` still fills it). Tests on the real recorded events (`test_telephony_ami.py`). The row already stuck on production is closed by the first run of the task (no exact end time; a precise one — 13:53:40 / 480 s — is a one-off write the owner decides on). No migration.
 
 ## [2.35.0] - 2026-11-12
