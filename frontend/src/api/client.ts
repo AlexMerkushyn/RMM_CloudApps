@@ -72,7 +72,7 @@ export interface EmpImportResult {
 import type {
     M2pCheck, M2pCustomer, M2pEmail, M2pHealth, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
 } from '../types/mail2priority';
-import type { AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrAutoFetch, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
+import type { AcrFinDetail, AcrFinOverview, AcrFinanceSettings, AcrPricePreview, AcrPriceTable, AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrAutoFetch, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
@@ -1407,6 +1407,21 @@ export const api = {
     acrBillSkus: () => client.get<AcrSkuRow[]>('/acronis/billing/skus').then(r => r.data),
     acrBillSkuNote: (sku: string, note: string) => client.put(`/acronis/billing/skus/${encodeURIComponent(sku)}`, { note }).then(r => r.data),
     acrBillInvoice: (id: number) => client.get<AcrInvoiceView>(`/acronis/billing/invoice/${id}`).then(r => r.data),
+    // finance (permission acronis.finance)
+    acrFinPrices: () => client.get<AcrPriceTable>('/acronis/finance/prices').then(r => r.data),
+    acrFinPriceUpload: (kind: 'cost' | 'sale', file: File, month: string | null, preview: boolean) => {
+        const form = new FormData();
+        form.append('kind', kind);
+        if (month) form.append('month', month);
+        form.append('file', file);
+        return client.post<AcrPricePreview & { rows: number }>(`/acronis/finance/prices/${preview ? 'preview' : 'import'}`, form).then(r => r.data);
+    },
+    acrFinSalePrice: (sku: string, sale_price: number | null) => client.put(`/acronis/finance/prices/${encodeURIComponent(sku)}`, { sale_price }).then(r => r.data),
+    acrFinVersionDelete: (id: number) => client.delete(`/acronis/finance/prices/versions/${id}`).then(r => r.data),
+    acrFinSettings: (body: Partial<AcrFinanceSettings>) => client.put<AcrFinanceSettings>('/acronis/finance/settings', body).then(r => r.data),
+    acrFinMonths: () => client.get<string[]>('/acronis/finance/months').then(r => r.data),
+    acrFinOverview: (month: string) => client.get<AcrFinOverview>('/acronis/finance/overview', { params: { month } }).then(r => r.data),
+    acrFinCustomer: (month: string, name: string) => client.get<AcrFinDetail>('/acronis/finance/customer', { params: { month, name } }).then(r => r.data),
     acrTariffs: () => client.get<{ tariffs: AcrTariff[]; defaults: AcrTariffSettings }>('/acronis/billing/tariffs').then(r => r.data),
     acrTariffSave: (body: { name: string; settings: AcrTariffSettings; is_default: boolean }, id?: number) =>
         (id ? client.put<AcrTariff>(`/acronis/billing/tariffs/${id}`, body) : client.post<AcrTariff>('/acronis/billing/tariffs', body)).then(r => r.data),

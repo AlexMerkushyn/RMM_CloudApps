@@ -197,6 +197,8 @@ CATALOG: List[Dict[str, Any]] = [
              "description": "צפייה: דוח שימוש לתקופה, SKU וחשבוניות Acronis; עריכה: העלאת קבצים מ-Acronis ותצוגות שמורות"},
             {"key": "acronis.settings", "label": "הגדרות וחיבור", "module": "acronis",
              "description": "כתובת מרכז הנתונים ו-API client. הסוד לעולם לא מוצג"},
+            {"key": "acronis.finance", "label": "כספים ורווחיות", "module": "acronis",
+             "description": "צפייה: מחירון Acronis, מחיר ללקוח, עלות / הכנסה / רווח של כל לקוח ושותף; עריכה: העלאת מחירונים, מחיר ללקוח ודרגת ה-Commitment"},
         ],
     },
     {
@@ -438,6 +440,7 @@ _LEGACY_SOURCES = {
     "acronis.settings": None,
     "acronis.reports": None,
     "acronis.billing": None,
+    "acronis.finance": None,     # 2026-11-13: only groups that are given it (Creator always)
     "m365.view": None,
     "m365.priority": None,
     "m365.settings": None,

@@ -3,7 +3,9 @@
  *   דוח שימוש לתקופה — like Acronis's «Current usage» report, but any period (last day / maximum / average), partners or
  *                      customers, any metrics, locations apart or together, GB, saved views, Excel / CSV
  *   קבצים מ-Acronis  — upload a «Current usage» CSV (past months, other data centers) or a distributor invoice (xlsx)
- *   SKU ועלויות       — the SKU catalog from the invoices, and each invoice per customer
+ *   SKU ועלויות       — the SKU catalog from the invoices, and each invoice per customer; with acronis.finance — the price lists
+ *                      (Acronis's tiers, our sale price) instead of the catalog (AcrFinance.tsx)
+ *   רווחיות לקוחות    — acronis.finance: cost / revenue / profit per customer and partner (AcrFinance.tsx)
  *   תעריפים / חשבונות ללקוחות — AcrInvoicing.tsx
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -21,6 +23,7 @@ import type { AcrAutoFetch, AcrBillingImport, AcrRemoteReportRow, AcrInvoiceView
 import { apiErrorText } from '../../utils/passwords';
 import { dt } from './acrUtil';
 import { Invoices, Tariffs } from './AcrInvoicing';
+import { FinancePrices, Profitability } from './AcrFinance';
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const monthRange = (y: number, m: number) => [iso(new Date(y, m, 1)), iso(new Date(y, m + 1, 0))];
@@ -502,19 +505,21 @@ const Files: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     );
 };
 
-const Skus: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+const Skus: React.FC<{ canWrite: boolean; billing: boolean; finance: boolean; financeWrite: boolean }> = ({ canWrite, billing, finance, financeWrite }) => {
     const { enqueueSnackbar } = useSnackbar();
-    const [skus, setSkus] = useState<AcrSkuRow[] | null>(null);
+    const [skus, setSkus] = useState<AcrSkuRow[] | null>(billing ? null : []);
     const [invoices, setInvoices] = useState<AcrBillingImport[]>([]);
     const [inv, setInv] = useState<AcrInvoiceView | null>(null);
     const [open, setOpen] = useState<string | null>(null);
     useEffect(() => {
+        if (!billing) return;
         api.acrBillSkus().then(setSkus).catch(e => enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }));
         api.acrBillImports().then(d => { const l = d.imports.filter(i => i.kind === 'invoice'); setInvoices(l); if (l[0]) api.acrBillInvoice(l[0].id).then(setInv); }).catch(() => undefined);
-    }, [enqueueSnackbar]);
+    }, [enqueueSnackbar, billing]);
     if (!skus) return <Box textAlign="center" py={6}><CircularProgress /></Box>;
     return (
         <Box sx={{ display: 'grid', gap: 2 }}>
+            {finance ? <FinancePrices canWrite={financeWrite} /> : <>
             <Alert severity="info">
                 הקטלוג נבנה מחשבוניות Acronis שמעלים (קוד, תיאור, יחידה, מחיר עלות, מרכז נתונים) ומדוחות השימוש שנטענים מ-Acronis — שם לכל מדד מופיע ה-SKU שלו.
                 SKU בלי מחיר הגיע מדוח שימוש ועוד לא הופיע בחשבונית.
@@ -535,6 +540,7 @@ const Skus: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                     </TableBody>
                 </Table>
             </Paper>
+            </>}
             {invoices.length > 0 && (
                 <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
                     <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mb: 1 }}>
@@ -568,18 +574,27 @@ const Skus: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     );
 };
 
-export const AcrBillingTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
-    const [tab, setTab] = useState(0);
+export const AcrBillingTab: React.FC<{ canWrite: boolean; billing?: boolean; finance?: boolean; financeWrite?: boolean }> = ({ canWrite, billing = true, finance = false, financeWrite = false }) => {
+    const tabs = [
+        { key: 'usage', label: 'דוח שימוש לתקופה', show: billing },
+        { key: 'files', label: 'קבצים מ-Acronis', show: billing },
+        { key: 'skus', label: 'SKU ועלויות', show: billing || finance },
+        { key: 'profit', label: 'רווחיות לקוחות', show: finance },
+        { key: 'tariffs', label: 'תעריפים', show: billing },
+        { key: 'invoices', label: 'חשבונות ללקוחות', show: billing },
+    ].filter(t => t.show);
+    const [tab, setTab] = useState(tabs[0]?.key || 'skus');
     return (
         <Box>
-            <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }}>
-                <Tab label="דוח שימוש לתקופה" /><Tab label="קבצים מ-Acronis" /><Tab label="SKU ועלויות" /><Tab label="תעריפים" /><Tab label="חשבונות ללקוחות" />
+            <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }} variant="scrollable">
+                {tabs.map(t => <Tab key={t.key} value={t.key} label={t.label} data-testid={`acr-bill-tab-${t.key}`} />)}
             </Tabs>
-            {tab === 0 && <UsageReport canWrite={canWrite} />}
-            {tab === 1 && <Files canWrite={canWrite} />}
-            {tab === 2 && <Skus canWrite={canWrite} />}
-            {tab === 3 && <Tariffs canWrite={canWrite} />}
-            {tab === 4 && <Invoices canWrite={canWrite} />}
+            {tab === 'usage' && <UsageReport canWrite={canWrite} />}
+            {tab === 'files' && <Files canWrite={canWrite} />}
+            {tab === 'skus' && <Skus canWrite={canWrite} billing={billing} finance={finance} financeWrite={financeWrite} />}
+            {tab === 'profit' && <Profitability canWrite={financeWrite} />}
+            {tab === 'tariffs' && <Tariffs canWrite={canWrite} />}
+            {tab === 'invoices' && <Invoices canWrite={canWrite} />}
         </Box>
     );
 };

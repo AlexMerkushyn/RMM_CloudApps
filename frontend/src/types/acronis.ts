@@ -124,3 +124,50 @@ export interface AcrInvoiceRow {
     net: number; vat: number; total: number; status?: 'draft' | 'approved' | 'sent' | 'cancelled'; notes?: string | null; data: AcrInvData;
     created_by?: string | null; updated_at?: string | null;
 }
+
+// finance: cost / revenue / profit per customer and partner (services/acronis/finance.py, docs/acronis/FINANCE.md)
+export interface AcrTier { key: string; label: string; threshold: number | null }
+export interface AcrFinanceSettings { tier: string | null; no_backup_days: number }
+export interface AcrPriceRow {
+    sku: string; name: string; category: string | null; model: string | null; dc_group: string | null; prices: Record<string, number>;
+    cost: number | null; sale_price: number | null; sale_source: 'file' | 'manual' | null; margin: number | null; in_cost_list: boolean;
+    invoice_price: number | null; unit_type: string | null; dc: string | null; last_invoice: string | null; note: string | null; in_use: boolean;
+}
+export interface AcrPriceVersion { id: number; kind: 'cost' | 'sale'; month: string; filename: string | null; rows: number; uploaded_by: string | null; uploaded_at: string | null }
+export interface AcrPriceTable { tier: string | null; tiers: AcrTier[]; settings: AcrFinanceSettings; rows: AcrPriceRow[]; versions: AcrPriceVersion[] }
+export interface AcrPricePreview {
+    kind: 'cost' | 'sale'; month: string; rows: number; tiers: AcrTier[]; unchanged: number; conflicts: number; replaces: boolean; current: boolean;
+    new: { sku: string; name: string; price?: number; prices?: Record<string, number> }[];
+    changed: { sku: string; name: string; old: number | Record<string, number>; new: number | Record<string, number> }[];
+    missing: { sku: string; name: string | null }[];
+}
+export interface AcrFinUsage { counts: Record<string, number>; workloads: number; cloud_gb: number; class2_gb: number; local_gb: number }
+export interface AcrFinRow {
+    name: string; uuid: string | null; kind: string | null; path: string | null; cost: number; cost_estimate: number; cost_invoice: number | null;
+    revenue: number; profit: number; margin: number | null; missing_cost: string[]; missing_sale: string[]; usage: AcrFinUsage;
+    profit_per_workload: number | null; cost_per_gb: number | null; model: 'WL' | 'GB' | 'mixed' | null; best_model: 'WL' | 'GB' | null;
+    model_gain: number; no_backup: number; no_backup_cost: number; company?: { id: string; name: string | null } | null;
+}
+export interface AcrFinTotals { cost: number; cost_estimate: number; revenue: number; profit: number; margin: number | null; no_backup: number; no_backup_cost: number; model_gain: number }
+export interface AcrCommitment {
+    tier: string; label: string; threshold: number | null; spend: number; below_threshold: boolean;
+    next: { tier: string; label: string; threshold: number; gap: number; progress: number | null; saving: number } | null;
+}
+export interface AcrFinOverview {
+    month: string; source: 'report' | 'invoice' | 'api' | 'none'; sources: { report: boolean; invoice: boolean; api: boolean }; invoiced: boolean;
+    pricing: { tier: string | null; tiers: AcrTier[]; cost_list: { month: string; filename: string | null } | null; sale_list: { month: string; filename: string | null } | null };
+    settings: AcrFinanceSettings; totals: AcrFinTotals; commitment: AcrCommitment | null; missing_prices: string[]; rows: AcrFinRow[];
+    forecast?: AcrFinTotals | null;
+}
+export interface AcrFinLine { sku: string; name: string; qty: number; cost_price: number | null; cost: number | null; sale_price: number | null; revenue: number | null; profit: number | null; priced: boolean; billed: boolean }
+export interface AcrModelSide {
+    lines: { label: string; sku: string | null; qty: number; cost_price: number | null; sale_price: number | null; cost: number | null; revenue: number | null; free?: boolean }[];
+    cost: number; revenue: number; profit: number; missing: string[];
+}
+export interface AcrFinDetail extends AcrFinRow {
+    source: string; lines: AcrFinLine[];
+    comparison: { current: 'WL' | 'GB' | 'mixed' | null; WL: AcrModelSide; GB: AcrModelSide; cheaper: 'WL' | 'GB'; saving: number; more_profit: 'WL' | 'GB'; customer_cheaper: 'WL' | 'GB'; solution_based: boolean } | null;
+    devices_no_backup: { name: string; license: string; kind: string; sku: string | null; last_success: string | null; resource_id: string }[];
+    history: { month: string; source: string; cost: number; revenue: number; profit: number; cloud_gb: number; class2_gb: number; local_gb: number; workloads: number }[];
+    forecast: { slope_gb_per_month: number; from_month: string; to_month: string; points: number; class2_gb: Record<string, number>; base_gb: number; cost_per_gb: number | null; sale_per_gb: number | null; extra_cost: Record<string, number | null> } | null;
+}

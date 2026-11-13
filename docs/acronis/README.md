@@ -1,6 +1,6 @@
 # Модуль Acronis Cyber Protect Cloud (только чтение)
 
-Справочник API — [API.md](API.md).
+Справочник API — [API.md](API.md). Биллинг и счета партнёрам — [BILLING.md](BILLING.md); себестоимость и доход по клиентам, прайс и цена для клиента — [FINANCE.md](FINANCE.md).
 
 ## Главное правило
 

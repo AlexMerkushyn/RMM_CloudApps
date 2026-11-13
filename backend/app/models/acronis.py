@@ -416,3 +416,50 @@ class AcrInvoice(Base):
     created_by = Column(String(255), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+# ---------- finance: what each customer / partner costs us and pays (services/acronis/finance.py, docs/acronis/FINANCE.md) ----------
+
+class AcrPriceList(Base):
+    """One uploaded price list, kept as a version: `cost` = Acronis's price list (each SKU at every commitment tier,
+    `tiers` = the tiers with their monthly thresholds); `sale` = our price to customers and partners (one per SKU — the
+    «Unit cost» of Acronis's Billing report). A month is priced by the version with the latest `effective_month` ≤ it."""
+    __tablename__ = "acr_price_lists"
+    __table_args__ = (UniqueConstraint("kind", "effective_month", name="uq_acr_price_list_month"),)
+
+    id = Column(Integer, primary_key=True)
+    kind = Column(String(10), nullable=False)                 # cost | sale
+    effective_month = Column(Date, nullable=False)            # the first day of the month it applies from
+    filename = Column(String(255), nullable=True)
+    tiers = Column(JSONB, nullable=False, default=list)       # cost: [{key: "C7", label, threshold}]
+    items = Column(JSONB, nullable=False, default=dict)       # cost: {sku: {name, dc_group, prices: {C7: …}}}; sale: {sku: {name, price}}
+    rows = Column(Integer, nullable=False, default=0)
+    uploaded_by = Column(String(255), nullable=True)
+    uploaded_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class AcrPriceItem(Base):
+    """The current price of a SKU: Acronis's prices per tier (from the latest cost list) and our sale price."""
+    __tablename__ = "acr_price_items"
+
+    sku = Column(String(40), primary_key=True)
+    name = Column(String(300), nullable=True)
+    dc_group = Column(String(20), nullable=True)              # G1 | G2 | All
+    category = Column(String(120), nullable=True)             # «Backup», «Disaster Recovery», …
+    model = Column(String(20), nullable=True)                 # WL | GB | solution | bundle | other
+    prices = Column(JSONB, nullable=False, default=dict)      # {C7: 1.5, C8: 1.47}
+    in_cost_list = Column(Boolean, nullable=False, default=False)   # in the latest uploaded Acronis price list
+    sale_price = Column(Float, nullable=True)
+    sale_source = Column(String(20), nullable=True)           # file | manual
+    sale_updated_by = Column(String(255), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class AcrFinanceSettings(Base):
+    """One row (id=1): the commitment tier we are on now and the options of the profitability page."""
+    __tablename__ = "acr_finance_settings"
+
+    id = Column(Integer, primary_key=True)
+    settings = Column(JSONB, nullable=False, default=dict)    # {tier: "C7", no_backup_days: 7}
+    updated_by = Column(String(255), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

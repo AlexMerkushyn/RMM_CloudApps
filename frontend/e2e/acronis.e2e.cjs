@@ -2,7 +2,8 @@
  * End-to-end test of the Acronis monitoring (pages/AcronisPage.tsx, components/Acronis/*, docs/acronis/README.md).
  *   E2E_TOKEN=<JWT of a Creator> E2E_BASE=http://127.0.0.1 node e2e/acronis.e2e.cjs     (optional E2E_CHROME, E2E_SHOTS)
  * Needs a synced copy (ניהול of the module → סנכרון עכשיו). Read-only: opens screens, runs a report, loads one device's
- * recovery points (a GET to Acronis); saves / changes nothing in Acronis or in the portal.
+ * recovery points (a GET to Acronis); saves / changes nothing in Acronis or in the portal. With E2E_PRICE_FILE (an Acronis price list
+ * xlsx) the finance price upload is checked up to its preview — never confirmed.
  * On this host run with: env -u DBUS_SESSION_BUS_ADDRESS -u DISPLAY …
  */
 const { chromium } = require('playwright-core');
@@ -117,9 +118,38 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('acr-bill-auto').waitFor({ timeout: 10000 }).catch(() => undefined);
         check('billing: automatic monthly sync switches', await page.getByTestId('acr-bill-auto').count() === 1);
         await page.getByRole('tab', { name: 'SKU ועלויות' }).click();
-        await page.getByTestId('acr-skus').waitFor();
-        check('billing: SKU catalog', await page.getByTestId('acr-skus').locator('tbody tr').count() >= 1);
+        // a Creator has acronis.finance: the price table (Acronis's tiers, our sale price) replaces the plain catalog
+        await page.getByTestId('acr-fin-prices').or(page.getByTestId('acr-skus')).first().waitFor({ timeout: 20000 });
+        const finance = await page.getByTestId('acr-fin-prices').count() === 1;
+        check('billing: SKU catalog / price table', await page.locator('[data-testid="acr-fin-prices"] tbody tr, [data-testid="acr-skus"] tbody tr').count() >= 1,
+            finance ? 'finance' : 'catalog');
         await shot('billing');
+        if (finance && process.env.E2E_PRICE_FILE) {
+            // the check of an upload only — «אישור וטעינה» is never pressed (a preview saves nothing)
+            await page.getByTestId('acr-fin-up-cost').click();
+            await page.getByTestId('acr-fin-file').setInputFiles(process.env.E2E_PRICE_FILE);
+            await page.getByTestId('acr-fin-preview').waitFor({ timeout: 20000 });
+            check('finance: price list upload shows the check first', await page.getByTestId('acr-fin-preview').getByText('SKU בקובץ').count() === 1);
+            await shot('finance-preview');
+            await page.getByRole('button', { name: 'ביטול' }).click();
+        }
+        if (finance) {
+            await page.getByRole('tab', { name: 'רווחיות לקוחות' }).click();
+            await page.getByTestId('acr-fin-table').waitFor({ timeout: 30000 });
+            await page.getByTestId('acr-fin-row').first().waitFor({ timeout: 30000 }).catch(() => undefined);
+            const n = await page.getByTestId('acr-fin-row').count();
+            check('finance: customers and partners of the month', n >= 1, `${n} rows`);
+            check('finance: commitment and totals', await page.getByTestId('acr-fin-cost').count() === 1);
+            await shot('finance');
+            if (n) {
+                await page.getByTestId('acr-fin-row').first().click();
+                await page.getByTestId('acr-fin-lines').waitFor({ timeout: 30000 });
+                check('finance: side panel with SKU lines', await page.getByTestId('acr-fin-lines').locator('tbody tr').count() >= 1);
+                check('finance: Per workload ↔ Per gigabyte or no backup service', await page.getByTestId('acr-fin-models').count() + await page.getByText('אין לו שירות גיבוי').count() === 1);
+                await shot('finance-drawer');
+                await page.keyboard.press('Escape');
+            }
+        }
         // tariffs: a test tariff through the editor (removed right after), the partners' plans
         await page.getByRole('tab', { name: 'תעריפים' }).click();
         await page.getByTestId('acr-plans').waitFor({ timeout: 20000 });

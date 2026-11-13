@@ -32,6 +32,7 @@ link: /acronis
 | «צפייה בנתוני Acronis» (`acronis.view`) | לקוחות, מכשירים, התראות, מגמות |
 | «דוחות» (`acronis.reports`) | צפייה — הפקה וייצוא; עריכה — שמירת תבניות ושליחה אוטומטית |
 | «חיוב ושימוש» (`acronis.billing`) | שימוש לתקופה, SKU, תעריפים וחשבוניות |
+| «כספים ורווחיות» (`acronis.finance`) | המחירון עם המחיר ללקוח ו«רווחיות לקוחות» — [כספים ורווחיות](/help/acronis/finance) |
 | «הגדרות וחיבור» (`acronis.settings`) | חיבורים וסנכרון |
 | «Acronis של החברה» (`portfolio.acronis`) | הלשונית בתיק לקוח — [הלשונית](/help/acronis/company-tab) |
 
@@ -43,7 +44,7 @@ link: /acronis
 | «לקוחות» | טבלת הלקוחות → דף לקוח ([לקוחות ומכשירים](/help/acronis/customers-devices)) |
 | «התראות» | כל ההתראות עם סינון |
 | «דוחות» | 21 דוחות מוכנים ועורך שלבים, שליחה אוטומטית |
-| «חיוב ושימוש» | [שימוש וחיוב](/help/acronis/usage-billing), [חשבוניות](/help/acronis/invoices) |
+| «חיוב ושימוש» | [שימוש וחיוב](/help/acronis/usage-billing), [כספים ורווחיות](/help/acronis/finance), [חשבוניות](/help/acronis/invoices) |
 | «חיבור והגדרות» | [חיבורים והגדרות](/help/acronis/settings) |
 
 ## ראו גם

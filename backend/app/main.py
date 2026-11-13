@@ -7,7 +7,7 @@ from app.db.session import engine
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi import Request, Response
 
-from app.routers import companies, smtp_config, forms, tickets, employees, knowledge, auth, users, company_notes, article_attachments, domains, domain_settings, domain_recipients, domain_integrations, network_topology, infrastructure_diagram, internal_kms, feedback, mfa, tls, mail2priority, mail_templates, whatsapp, wa_relay, firewall, acronis, acronis_data, portfolio_home, m365, acronis_billing, priority_sync, ad_sync, priority_connection, employee_site, employee_view_templates, notifications, diagnostics, screenconnect, work_procedures, cdata, documents, employee_mail, telephony
+from app.routers import companies, smtp_config, forms, tickets, employees, knowledge, auth, users, company_notes, article_attachments, domains, domain_settings, domain_recipients, domain_integrations, network_topology, infrastructure_diagram, internal_kms, feedback, mfa, tls, mail2priority, mail_templates, whatsapp, wa_relay, firewall, acronis, acronis_data, portfolio_home, m365, acronis_billing, acronis_finance, priority_sync, ad_sync, priority_connection, employee_site, employee_view_templates, notifications, diagnostics, screenconnect, work_procedures, cdata, documents, employee_mail, telephony
 from fastapi.staticfiles import StaticFiles
 import os
 
@@ -189,6 +189,7 @@ app.include_router(m365.router, prefix="/api")
 app.include_router(priority_sync.router, prefix="/api")
 app.include_router(ad_sync.router, prefix="/api")
 app.include_router(acronis_billing.router, prefix="/api")
+app.include_router(acronis_finance.router, prefix="/api")
 app.include_router(internal_kms.router, prefix="/api/kms", tags=["Internal-KMS"])
 
 @app.get("/")
