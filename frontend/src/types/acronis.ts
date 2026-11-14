@@ -71,7 +71,7 @@ export interface AcrUsageConfig {
     /** columns of Acronis's own report: storage_type (Location) | unit | period_begin | quota | production | trial | total */
     extra_columns?: string[];
 }
-export interface AcrUsageMetric { metric: string; unit: string | null; tenants: number; default: boolean }
+export interface AcrUsageMetric { metric: string; unit: string | null; tenants: number; default: boolean; billed?: boolean }
 export interface AcrUsageAvailable {
     metrics: AcrUsageMetric[]; tenants: { path: string; name: string; kind: string | null; partner: string | null }[];
     coverage: { source: string; days: number; first: string; last: string }[];
@@ -83,6 +83,7 @@ export interface AcrUsageReport {
     config: AcrUsageConfig; columns: { metric: string; unit: string; location: string | null }[]; rows: AcrUsageRow[]; detail: AcrUsageDetail[];
     totals: Record<string, number>; grand_total_gb: number; available: AcrUsageAvailable;
     no_data: boolean; missing: { month: string; connection_id: number; connection: string }[];
+    money?: { amount?: number | null; sale_amount?: number | null }; price_tier?: string | null; price_list?: { month: string; filename: string | null } | null;
 }
 export interface AcrAutoFetch { connection_id: number; connection: string; enabled: boolean; shift_saturday: boolean; mode: 'prev_month' | 'month_end'; usable: boolean }
 export interface AcrBillingImport { id: number; kind: 'usage' | 'invoice'; filename: string; account: string | null; period_day: string | null; rows: number; uploaded_by: string | null; uploaded_at: string | null }

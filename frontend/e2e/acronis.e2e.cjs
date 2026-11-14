@@ -106,6 +106,16 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByTestId('acr-bill-run').click();
             await page.getByTestId('acr-bill-report').getByText('Cloud Storage').first().waitFor({ timeout: 20000 });
             check('billing: a month fetched from Acronis shows its data', true);
+            // SKU and price columns are on by default (owner 2026-11-14); the money total above the table
+            check('billing: SKU and price columns', await page.getByTestId('acr-bill-report').getByText('SKU', { exact: true }).count() >= 1
+                && await page.getByTestId('acr-bill-report').getByText('מחיר Acronis ($)').count() >= 1);
+            check('billing: amount of the report', await page.getByText('סכום Acronis:').count() === 1);
+            // «מדדים לחיוב» — the metrics Acronis charges for (with a SKU): the report gets a price and an amount
+            await page.getByTestId('acr-bill-billed').click();
+            await page.getByTestId('acr-bill-run').click();
+            await page.getByTestId('acr-bill-report').getByText(/S[A-Z0-9]{8}/).first().waitFor({ timeout: 20000 });
+            check('billing: billed metrics are priced', await page.getByText(/סכום Acronis: \$[1-9]/).count() === 1);
+            await shot('billing-report-sku');
             // the columns of Acronis's own report (Location … Total usage)
             await page.getByTestId('acr-bill-extra').getByRole('button', { name: 'כמו הדוח של Acronis' }).click();
             await page.getByTestId('acr-bill-run').click();

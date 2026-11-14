@@ -27,7 +27,7 @@ from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from app.dependencies import check_permission, client_ip
+from app.dependencies import check_permission, client_ip, user_can
 from app.models.acronis import AcrBillingImport, AcrInvoiceLine, AcrSku, AcrUsageHistory, AcrUsageView
 from app.models.user import User
 from app.services.acronis import billing
@@ -66,13 +66,13 @@ async def available(start: date = Query(..., alias="from"), end: date = Query(..
 
 
 @router.post("/report")
-async def report(body: ReportIn, db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
-    return await billing.report(db, _cfg(body.config))
+async def report(body: ReportIn, db: AsyncSession = Depends(get_db), user: User = Depends(read)):
+    return await billing.report(db, _cfg(body.config), sale=user_can(user, "acronis.finance", "read"))
 
 
 @router.post("/report/export")
-async def export(body: ReportIn, fmt: str = Query("xlsx", pattern="^(xlsx|csv)$"), db: AsyncSession = Depends(get_db), _u: User = Depends(read)):
-    rep = await billing.report(db, _cfg(body.config))
+async def export(body: ReportIn, fmt: str = Query("xlsx", pattern="^(xlsx|csv)$"), db: AsyncSession = Depends(get_db), user: User = Depends(read)):
+    rep = await billing.report(db, _cfg(body.config), sale=user_can(user, "acronis.finance", "read"))
     title = (body.title or "דוח שימוש Acronis").strip()
     name = f"{title} {rep['config']['from']}_{rep['config']['to']}"
     if fmt == "csv":

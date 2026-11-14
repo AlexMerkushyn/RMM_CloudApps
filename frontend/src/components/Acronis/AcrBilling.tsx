@@ -51,26 +51,37 @@ const ColHead: React.FC<{ metric: string; unit: string }> = ({ metric, unit }) =
     );
 };
 /** the other columns of Acronis's «Current usage» report (backend billing.EXTRA_COLUMNS); «Total usage» is the value itself */
-const EXTRA: { key: string; label: string; hint: string }[] = [
+const EXTRA: { key: string; label: string; hint: string; finance?: boolean }[] = [
     { key: 'storage_type', label: 'Location', hint: 'סוג האחסון: Acronis Cloud / Microsoft Azure (ריק = מקומי)' },
     { key: 'unit', label: 'Metric unit', hint: 'יחידת המדד (GB לאחסון)' },
     { key: 'period_begin', label: 'Beginning of the billing period', hint: 'תחילת תקופת החיוב ב-Acronis' },
     { key: 'quota', label: 'Quota', hint: 'המכסה (Unlimited = ללא הגבלה)' },
     { key: 'production', label: 'Production usage', hint: 'שימוש בייצור' },
     { key: 'trial', label: 'Trial usage', hint: 'שימוש בניסיון (Trial)' },
+    { key: 'sku', label: 'SKU', hint: 'קוד המוצר של Acronis למדד (מדדים ש-Acronis מחייב עליהם — Class 2, שרתים, מכונות…; ל-Total ול-Local אין SKU)' },
+    { key: 'price', label: 'מחיר Acronis ($)', hint: 'המחיר שאנחנו משלמים ל-Acronis ליחידה — לפי דרגת ה-Commitment שלנו (המחירון ב«SKU ועלויות»)' },
+    { key: 'amount', label: 'סכום Acronis ($)', hint: 'הכמות בדוח × מחיר Acronis' },
+    { key: 'sale_price', label: 'מחיר ללקוח ($)', hint: 'המחיר ללקוחות ולשותפים (בלי מע"מ) — רק בהרשאת «כספים ורווחיות»', finance: true },
+    { key: 'sale_amount', label: 'סכום ללקוח ($)', hint: 'הכמות בדוח × המחיר ללקוח', finance: true },
     { key: 'total', label: 'Total usage', hint: 'הערך עצמו — מוצג תמיד' },
 ];
-const PIVOT_EXTRA = ['storage_type', 'period_begin', 'quota', 'production', 'trial'];
+const PIVOT_EXTRA = ['storage_type', 'period_begin', 'quota', 'production', 'trial', 'sku', 'price', 'amount', 'sale_price', 'sale_amount'];
+const ACRONIS_COLUMNS = ['storage_type', 'unit', 'period_begin', 'quota', 'production', 'trial', 'sku', 'total'];
+const MONEY = ['amount', 'sale_amount'];
+const usd = (v?: number | null, digits = 2) => (v == null ? '—' : `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: digits === 2 ? 2 : 0, maximumFractionDigits: digits })}`);
 const xval = (k: string, v: unknown, unit?: string | null) => (k === 'unit' ? (unit || '—') : k === 'quota' && v == null ? 'Unlimited'
+    : (k === 'price' || k === 'sale_price') ? usd(v as number | null, 4) : MONEY.includes(k) ? usd(v as number | null)
     : typeof v === 'number' ? num(v) : (v as string) || '—');
 const num = (v?: number | null) => (v == null ? '—' : v.toLocaleString('he-IL', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 
 const defaults = (): AcrUsageConfig => {
     const [from, to] = PRESETS[0].range();
-    return { from, to, calc: 'last', level: 'partner', layout: 'pivot', combine_locations: false, hide_zero: true, total_column: true, metrics: [], tenants: [] };
+    // SKU and price on by default (owner 2026-11-14)
+    return { from, to, calc: 'last', level: 'partner', layout: 'pivot', combine_locations: false, hide_zero: true, total_column: true, metrics: [], tenants: [],
+        extra_columns: ['sku', 'price', 'amount'] };
 };
 
-const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+const UsageReport: React.FC<{ canWrite: boolean; finance?: boolean }> = ({ canWrite, finance = false }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [cfg, setCfg] = useState<AcrUsageConfig>(defaults);
     const [preset, setPreset] = useState('this');
@@ -134,6 +145,11 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
         catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
     };
     const ex = rep?.config.extra_columns || [];
+    /** the sum of a money column of one metric in the pivot — «—» when no row of it has a price (Total / Local have no SKU) */
+    const colMoney = (metric: string, k: string) => {
+        const vals = (rep?.rows || []).map(r => (r.extra?.[metric] as unknown as Record<string, unknown> | undefined)?.[k]).filter(v => typeof v === 'number') as number[];
+        return vals.length ? usd(vals.reduce((s, v) => s + v, 0)) : '—';
+    };
     const px = ex.filter(k => PIVOT_EXTRA.includes(k));
     const dx = EXTRA.map(x => x.key).filter(k => k !== 'total' && ex.includes(k));
     const exp = async (fmt: 'xlsx' | 'csv') => { try { await api.acrBillExport(cfg, fmt, title); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הייצוא נכשל'), { variant: 'error' }); } };
@@ -206,6 +222,8 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                         ))}
                     </Box>
                     {!auto && <Button size="small" onClick={() => set({ metrics: [] })}>חזרה לברירת המחדל (Local + Cloud Total של כל מיקום)</Button>}
+                    {metrics.some(m => m.billed) && <Tooltip title="המדדים ש-Acronis מחייב עליהם בתקופה (יש להם SKU): Class 2, שרתים, מכונות, תיבות דואר… — ל-Total ול-Local אין SKU ומחיר">
+                        <Button size="small" data-testid="acr-bill-billed" onClick={() => set({ metrics: metrics.filter(m => m.billed).map(m => m.metric) })}>מדדים לחיוב (עם SKU ומחיר)</Button></Tooltip>}
                 </Box>
                 <Box>
                     <Typography variant="subtitle2" gutterBottom>5. תצוגה</Typography>
@@ -222,10 +240,10 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                 <Box data-testid="acr-bill-extra">
                     <Box sx={{ display: 'flex', alignItems: 'center' }}>
                         <Typography variant="subtitle2" sx={{ flex: 1 }}>6. עמודות מדוח Acronis</Typography>
-                        <Button size="small" onClick={() => set({ layout: 'rows', extra_columns: EXTRA.map(x => x.key) })}>כמו הדוח של Acronis</Button>
+                        <Button size="small" onClick={() => set({ layout: 'rows', extra_columns: ACRONIS_COLUMNS })}>כמו הדוח של Acronis</Button>
                     </Box>
                     <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
-                        {EXTRA.map(x => (
+                        {EXTRA.filter(x => finance || !x.finance).map(x => (
                             <Tooltip key={x.key} title={x.hint} placement="top">
                                 <FormControlLabel sx={{ m: 0 }} control={<Checkbox size="small" sx={{ p: 0.5 }} disabled={x.key === 'total'}
                                     checked={x.key === 'total' || (cfg.extra_columns || []).includes(x.key)}
@@ -262,6 +280,9 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                     <>
                         <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
                             {rep.config.from} – {rep.config.to} · {CALC[rep.config.calc].label} · {rep.rows.length} {rep.config.level === 'customer' ? 'לקוחות' : 'שותפים'} · נפחים ב-GB
+                            {ex.includes('amount') && rep.money && <> · <b>סכום Acronis: <span dir="ltr">{usd(rep.money.amount)}</span></b>{rep.price_tier ? ` (מחירי ${rep.price_tier})` : ''}
+                                {rep.money.amount == null && ' — למדדים שנבחרו אין SKU; לחצו «מדדים לחיוב»'}</>}
+                            {ex.includes('sale_amount') && rep.money?.sale_amount != null && <> · <b>סכום ללקוח: <span dir="ltr">{usd(rep.money.sale_amount)}</span></b></>}
                         </Typography>
                         {rep.config.layout === 'pivot' ? (
                             <Box sx={{ overflow: 'auto', maxHeight: 'calc(100vh - 300px)' }}>
@@ -289,7 +310,8 @@ const UsageReport: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                                         <TableRow sx={{ '& td': { fontWeight: 700, borderTop: 2 } }}>
                                             <TableCell>סה"כ</TableCell>
                                             {rep.columns.map(c => <React.Fragment key={c.metric}>
-                                                <TableCell align="left">{num(rep.totals[c.metric])}</TableCell>{px.map(k => <TableCell key={k} />)}
+                                                <TableCell align="left">{num(rep.totals[c.metric])}</TableCell>
+                                                {px.map(k => <TableCell key={k} align="left">{MONEY.includes(k) ? colMoney(c.metric, k) : null}</TableCell>)}
                                             </React.Fragment>)}
                                             {rep.config.total_column && <TableCell align="left">{num(rep.grand_total_gb)}</TableCell>}
                                         </TableRow>
@@ -590,7 +612,7 @@ export const AcrBillingTab: React.FC<{ canWrite: boolean; billing?: boolean; fin
             <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ mb: 2 }} variant="scrollable">
                 {tabs.map(t => <Tab key={t.key} value={t.key} label={t.label} data-testid={`acr-bill-tab-${t.key}`} />)}
             </Tabs>
-            {tab === 'usage' && <UsageReport canWrite={canWrite} />}
+            {tab === 'usage' && <UsageReport canWrite={canWrite} finance={finance} />}
             {tab === 'files' && <Files canWrite={canWrite} />}
             {tab === 'skus' && <Skus canWrite={canWrite} billing={billing} finance={finance} financeWrite={financeWrite} />}
             {tab === 'profit' && <Profitability canWrite={financeWrite} />}
