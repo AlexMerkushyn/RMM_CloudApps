@@ -125,6 +125,32 @@ class ElevenStt(Stt):
         return (r.json().get("text") or "").strip()
 
 
+class LocalStt(Stt):
+    """Our own server (local_speech): in the voice service the engine itself, elsewhere (API, Celery) its port on 127.0.0.1."""
+
+    def __init__(self, model: str = "fast"):
+        self.model = model
+        self.name = "local_whisper" if model == "whisper" else "local"
+
+    async def transcribe(self, pcm8k, long=False):
+        from app.services.voice_ai import local_speech as ls
+        if ls.ENGINE is not None:
+            try:
+                return await ls.ENGINE.astt(pcm8k, self.model)
+            except Exception as e:
+                raise SpeechError(f"תמלול מקומי: {type(e).__name__}: {str(e)[:160]}")
+        timeout = httpx.Timeout(540.0 if self.model == "whisper" else (120.0 if long else 20.0), connect=2.0)
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as c:
+                r = await c.post(f"http://{ls.LOCAL_HOST}:{ls.LOCAL_PORT}/stt", params={"model": self.model}, content=pcm8k,
+                                 headers={"Content-Type": "application/octet-stream"})
+        except httpx.HTTPError as e:
+            raise SpeechError(f"תמלול מקומי: שירות הקול לא זמין ({type(e).__name__})")
+        if r.status_code != 200:
+            raise _err(r, "תמלול מקומי")
+        return (r.json().get("text") or "").strip()
+
+
 class FakeStt(Stt):
     """Tests: `script` is the list of texts to return, one per call (then empty)."""
     name = "fake"
@@ -217,6 +243,29 @@ class ElevenTts(Tts):
         return audio.resample(r.content, 16000, audio.RATE)
 
 
+class LocalTts(Tts):
+    name = "local"
+
+    def __init__(self, voice: str = "noa", speed: float = 1.0):
+        self.voice, self.speed = voice, speed
+
+    async def synthesize(self, text):
+        from app.services.voice_ai import local_speech as ls
+        if ls.ENGINE is not None:
+            try:
+                return await ls.ENGINE.atts(text, self.speed)
+            except Exception as e:
+                raise SpeechError(f"הקראה מקומית: {type(e).__name__}: {str(e)[:160]}")
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=2.0)) as c:
+                r = await c.post(f"http://{ls.LOCAL_HOST}:{ls.LOCAL_PORT}/tts", json={"text": text, "speed": self.speed})
+        except httpx.HTTPError as e:
+            raise SpeechError(f"הקראה מקומית: שירות הקול לא זמין ({type(e).__name__})")
+        if r.status_code != 200:
+            raise _err(r, "הקראה מקומית")
+        return r.content
+
+
 class FakeTts(Tts):
     """Tests and the dry run: 40 ms of a quiet tone per character (so «speech» has a length), never a network call."""
     name = "fake"
@@ -233,16 +282,30 @@ class FakeTts(Tts):
 
 # ------------------------------------------------------------------ factories
 
-def missing_secret(kind: str, cfg: dict, secrets: dict) -> Optional[str]:
+def missing(kind: str, cfg: dict, secrets: dict, provider: Optional[str] = None) -> Optional[str]:
+    """None when the provider can run; otherwise what is missing (a key name, or — for our own server — the models / libraries)."""
+    from app.services.voice_ai import local_speech
     from app.services.voice_ai.config import STT_PROVIDERS, TTS_PROVIDERS
-    prov = cfg["stt" if kind == "stt" else "tts"]["provider"]
-    need = (STT_PROVIDERS if kind == "stt" else TTS_PROVIDERS)[prov]["secret"]
-    return None if secrets.get(need) else need
+    prov = provider or cfg["stt" if kind == "stt" else "tts"]["provider"]
+    spec = (STT_PROVIDERS if kind == "stt" else TTS_PROVIDERS)[prov]
+    if spec.get("local"):
+        return local_speech.ready(f"{kind}:{prov}")
+    return None if secrets.get(spec["secret"]) else spec["secret"]
+
+
+def long_provider(cfg: dict) -> str:
+    """Who transcribes the recordings after the call (D messages, a C call that became a message)."""
+    p = cfg["stt"].get("provider_long") or "same"
+    return cfg["stt"]["provider"] if p == "same" else p
 
 
 def make_stt(cfg: dict, secrets: dict, provider: Optional[str] = None) -> Stt:
     p = provider or cfg["stt"]["provider"]
     model = cfg["stt"]["model"] if p == cfg["stt"]["provider"] else None
+    if p == "local":
+        return LocalStt("fast")
+    if p == "local_whisper":
+        return LocalStt("whisper")
     if p == "google":
         return GoogleStt(_need(secrets, "google"), model or "default")
     if p == "openai":
@@ -254,8 +317,14 @@ def make_stt(cfg: dict, secrets: dict, provider: Optional[str] = None) -> Stt:
     raise SpeechError(f"ספק תמלול לא מוכר: {p}")
 
 
+def make_stt_long(cfg: dict, secrets: dict) -> Stt:
+    return make_stt(cfg, secrets, long_provider(cfg))
+
+
 def make_tts(cfg: dict, secrets: dict) -> Tts:
     t = cfg["tts"]
+    if t["provider"] == "local":
+        return LocalTts(t["voice"], t["speed"])
     if t["provider"] == "google":
         return GoogleTts(_need(secrets, "google"), t["voice"], t["speed"])
     if t["provider"] == "azure":
@@ -290,6 +359,23 @@ class CachedTts(Tts):
             self.cache.pop(next(iter(self.cache)))
         self.cache[k] = pcm
         return pcm
+
+
+class PromptTts(Tts):
+    """The owner's own recordings of the fixed texts (voice_ai_prompts): a text said exactly as recorded plays the recording, anything
+    else goes to the synthesizer. `recordings` = {text: 8 kHz PCM} — only recordings whose text is still the current one (store.prompts)."""
+
+    def __init__(self, inner: Tts, recordings: dict):
+        self.inner, self.recordings = inner, recordings or {}
+        self.name = inner.name
+        self.played = 0
+
+    async def synthesize(self, text):
+        pcm = self.recordings.get((text or "").strip())
+        if pcm:
+            self.played += 1
+            return pcm
+        return await self.inner.synthesize(text)
 
 
 def tts_key(cfg: dict) -> str:

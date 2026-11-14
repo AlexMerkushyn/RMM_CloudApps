@@ -6,6 +6,7 @@ voice_ai_settings  one row (id=1): on / off, the mode (D — a voice message bec
                    the token the PBX sends (only its SHA-256 here; the value is shown once, when it is made) and the PBX addresses
 voice_ai_calls     one call the assistant took: who called, the dialog, the fields it understood, the ticket in Priority
 voice_ai_audio     the caller's recording of a call (8 kHz WAV) — kept `retention_days`, then removed by voice_ai_tick
+voice_ai_prompts   the owner's recordings of the fixed texts, played instead of the synthesizer
 """
 import uuid
 
@@ -78,3 +79,16 @@ class VoiceAiAudio(Base):
     wav = Column(LargeBinary, nullable=False)
     seconds = Column(Float, nullable=False, default=0)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class VoiceAiPrompt(Base):
+    """The owner's own recording of a fixed text (config.RECORDABLE): played instead of the synthesizer while the text is still the
+    one recorded (`text`); after the text is edited the recording waits (shown «לא תואם») until it is recorded again or removed."""
+    __tablename__ = "voice_ai_prompts"
+
+    key = Column(String(30), primary_key=True)                                            # config.TEXTS key
+    text = Column(Text, nullable=False)                                                   # the text at the time of the recording
+    pcm = Column(LargeBinary, nullable=False)                                             # 8 kHz 16-bit mono, level-normalized
+    seconds = Column(Float, nullable=False, default=0)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    updated_by = Column(String(255), nullable=True)

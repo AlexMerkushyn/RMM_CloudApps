@@ -249,8 +249,9 @@ async def _voice_ai(db: AsyncSession) -> dict:
         return _out("setup", "חסר: " + ", ".join(missing), metrics, configured=False, next_step="אשף ההגדרה: מפתחות, טוקן ומשימה לסוכן המרכזייה", **upd)
     hb = None
     try:
-        from app.core.sessions import get_redis
-        raw = await get_redis().get("voice_ai:hb")
+        from app.services.voice_ai.store import redis
+        async with redis() as r:
+            raw = await r.get("voice_ai:hb")
         hb = _json.loads(raw) if raw else None
     except Exception:
         hb = None

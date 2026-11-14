@@ -4,6 +4,8 @@
 - voice_ai_tick (beat, 5 min): calls still «pending» after 3 minutes (the queueing was lost) and «failed» ones (up to 3 attempts, 10 minutes apart)
   are finalized again; routed calls whose audio never came / active calls of a dead service are closed; recordings older than `retention_days` and
   calls older than 12 months (personal data, like the PBX journal) are removed.
+- voice_ai_models_download(keys): our own speech models (services/voice_ai/local_speech.PACKS — fixed repositories and revisions) into the
+  model folder, one job at a time (Redis `voice_ai:models`, also the progress the settings page shows); queued only by the settings button.
 The module switch is checked first: a switched-off module does nothing."""
 import logging
 from datetime import datetime, timedelta, timezone
@@ -22,20 +24,19 @@ async def _module_on(db) -> bool:
 
 async def _finalize(call_id: str) -> str:
     import uuid
-    from app.core.sessions import get_redis
     from app.db.session import AsyncSessionLocal
-    from app.services.voice_ai import actions
-    r = get_redis()
+    from app.services.voice_ai import actions, store
     key = f"vai:fin:{call_id}"
-    if not await r.set(key, "1", nx=True, ex=600):
-        return "locked"
-    try:
-        async with AsyncSessionLocal() as db:
-            if not await _module_on(db):
-                return "module off"
-            return await actions.finalize(db, uuid.UUID(call_id))
-    finally:
-        await r.delete(key)
+    async with store.redis() as r:
+        if not await r.set(key, "1", nx=True, ex=600):
+            return "locked"
+        try:
+            async with AsyncSessionLocal() as db:
+                if not await _module_on(db):
+                    return "module off"
+                return await actions.finalize(db, uuid.UUID(call_id))
+        finally:
+            await r.delete(key)
 
 
 @celery_app.task(name="voice_ai_finalize")
@@ -74,3 +75,40 @@ async def _tick() -> dict:
 @celery_app.task(name="voice_ai_tick")
 def voice_ai_tick():
     return run_async(_tick())
+
+
+MODELS_KEY = "voice_ai:models"
+
+
+def _models_state(r, **kw):
+    import json as _json
+    cur = r.get(MODELS_KEY)
+    st = _json.loads(cur) if cur else {}
+    st.update(kw, at=datetime.now(timezone.utc).isoformat())
+    r.set(MODELS_KEY, _json.dumps(st, ensure_ascii=False), ex=6 * 3600)
+
+
+@celery_app.task(name="voice_ai_models_download")
+def voice_ai_models_download(keys: list):
+    """Synchronous on purpose (huggingface_hub is blocking): the progress goes to Redis after every file."""
+    import redis as _redis
+    from app.core.config import settings
+    from app.services.voice_ai import local_speech
+    r = _redis.Redis.from_url(settings.REDIS_URL, decode_responses=True)
+    keys = [k for k in keys or [] if k in local_speech.PACKS]
+    if not keys:
+        return "nothing"
+    _models_state(r, state="running", keys=keys, error=None, done=[])
+    done = []
+    try:
+        def progress(key, i, n):
+            _models_state(r, state="running", current=key, file=i, files=n, done=done)
+            if i == n:
+                done.append(key)
+        local_speech.download(keys, progress)
+        _models_state(r, state="done", current=None, done=done)
+        return "ok"
+    except Exception as e:
+        log.warning("voice models download failed: %s", type(e).__name__)
+        _models_state(r, state="error", error=f"{type(e).__name__}: {str(e)[:200]}", done=done)
+        return "error"

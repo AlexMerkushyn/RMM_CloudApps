@@ -82,6 +82,7 @@ backend/celerybeat-schedule*
 /vendor/
 backend/data/feedback/*
 backend/data/tls/*
+backend/data/voice_models/
 /_import/
 
 # runtime / scratch files (audit 2026-11-06, I7)

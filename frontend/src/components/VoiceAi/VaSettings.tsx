@@ -10,8 +10,9 @@ import {
 import { CheckCircle as OkIcon, ContentCopy as CopyIcon, ErrorOutline as MissingIcon, PlayArrow as PlayIcon, Restore as RestoreIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
-import type { VaConfig, VaSettings } from '../../types/voiceAi';
+import type { VaConfig, VaPrompt, VaSettings } from '../../types/voiceAi';
 import { apiErrorText } from '../../utils/passwords';
+import { LocalModels, PromptRecorder } from './VaLocal';
 
 export type VaSection = 'mode' | 'voice' | 'script' | 'tickets' | 'pbx';
 
@@ -167,7 +168,7 @@ const VoiceSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: boo
     };
     return (
         <>
-            <Section title="מפתחות API" hint="נשמרים מוצפנים ולעולם לא מוצגים. צריך מפתח של Claude ומפתח לספק התמלול ולספק ההקראה שנבחרו (אפשר אותו ספק לשניהם).">
+            <Section title="מפתחות API" hint="נשמרים מוצפנים ולעולם לא מוצגים. צריך מפתח של Claude ומפתח לספק התמלול ולספק ההקראה שנבחרו (אפשר אותו ספק לשניהם). «השרת שלנו» לא צריך מפתח.">
                 {Object.keys(SECRET_LABELS).map(k => <SecretRow key={k} name={k} isSet={!!s.secrets[k]} ro={ro} onDone={onSecret} />)}
             </Section>
             <Section title="Claude — הבינה המלאכותית" hint="Haiku עונה הכי מהר (חשוב בשיחה חיה); Opus הכי מדויק. «מאמץ» נמוך = תשובה מהירה יותר.">
@@ -192,13 +193,20 @@ const VoiceSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: boo
                     <FormControl size="small" sx={{ minWidth: 260 }}><InputLabel>ספק</InputLabel>
                         <Select label="ספק" value={cfg.stt.provider} disabled={ro} data-testid="va-stt-provider"
                             onChange={e => set('stt', { ...cfg.stt, provider: e.target.value, model: s.catalog.stt[e.target.value].models?.[0] || '' })}>
-                            {Object.entries(s.catalog.stt).map(([k, v]) => <MenuItem key={k} value={k}>{v.label}</MenuItem>)}
+                            {Object.entries(s.catalog.stt).filter(([, v]) => !v.long_only).map(([k, v]) => <MenuItem key={k} value={k}>{v.label}</MenuItem>)}
                         </Select></FormControl>
                     {(stt.models || []).length > 1 && <FormControl size="small" sx={{ minWidth: 200 }}><InputLabel>מודל</InputLabel>
                         <Select label="מודל" value={cfg.stt.model} disabled={ro} onChange={e => set('stt', { ...cfg.stt, model: e.target.value })}>
                             {(stt.models || []).map(m => <MenuItem key={m} value={m} dir="ltr">{m}</MenuItem>)}
                         </Select></FormControl>}
+                    <FormControl size="small" sx={{ minWidth: 340 }}><InputLabel>תמלול הקלטות (הודעות D)</InputLabel>
+                        <Select label="תמלול הקלטות (הודעות D)" value={cfg.stt.provider_long} disabled={ro} data-testid="va-stt-long"
+                            onChange={e => set('stt', { ...cfg.stt, provider_long: e.target.value })}>
+                            <MenuItem value="same">כמו בשיחה</MenuItem>
+                            {Object.entries(s.catalog.stt).map(([k, v]) => <MenuItem key={k} value={k}>{v.label}</MenuItem>)}
+                        </Select></FormControl>
                 </Stack>
+                <Typography variant="caption" color="text.secondary">ההקלטות מתומללות אחרי השיחה, ברקע — שם אפשר ספק איטי ומדויק יותר (למשל Whisper בשרת שלנו).</Typography>
             </Section>
             <Section title="הקראה (טקסט ← דיבור)" hint="קול נשי (העוזרת מדברת בלשון נקבה).">
                 <Stack direction="row" gap={2} flexWrap="wrap" alignItems="center">
@@ -228,6 +236,11 @@ const VoiceSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: boo
                     <TextField size="small" label="אזור Azure" value={cfg.azure_region} disabled={ro} onChange={e => set('azure_region', e.target.value)} sx={{ width: 220 }}
                         helperText="למשל westeurope" slotProps={{ htmlInput: { dir: 'ltr' } }} />)}
                 <Typography variant="caption" color="text.secondary">«השמעת הפתיח» משתמשת בהגדרות השמורות — שמרו קודם אם שיניתם ספק או קול.</Typography>
+                {cfg.tts.provider === 'local' && <Typography variant="caption" color="text.secondary">
+                    הקול בשרת שלנו קורא רק אותיות עבריות: מספרים וראשי תיבות באנגלית (VPN) מוקראים אות אחר אות, ו-Claude מקבל הנחיה לכתוב הכול בעברית.</Typography>}
+            </Section>
+            <Section title="השרת שלנו — בלי ספק חיצוני" hint="תמלול והקראה במודלים פתוחים שרצים בשרת הפורטל: הקול לא יוצא מהשרת (רק הטקסט נשלח ל-Claude). מורידים פעם אחת, ובוחרים «השרת שלנו» בתמלול / בהקראה למעלה.">
+                <LocalModels ro={ro} onChange={onSecret} />
             </Section>
         </>
     );
@@ -235,6 +248,13 @@ const VoiceSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: boo
 
 const ScriptSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: boolean }> = ({ s, cfg, set, ro }) => {
     const dg = cfg.dialog;
+    const [prompts, setPrompts] = useState<Record<string, VaPrompt>>({});
+    const [tick, setTick] = useState(0);
+    useEffect(() => {
+        let live = true;
+        api.vaPrompts().then(r => { if (live) setPrompts(Object.fromEntries(r.items.map(p => [p.key, p]))); }).catch(() => { /* recordings are optional */ });
+        return () => { live = false; };
+    }, [tick, s.updated_at]);
     const setDg = (k: keyof VaConfig['dialog'], v: unknown) => set('dialog', { ...dg, [k]: v } as VaConfig['dialog']);
     return (
         <>
@@ -264,12 +284,16 @@ const ScriptSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: bo
                     <FormControlLabel control={<Switch checked={cfg.record.beep} disabled={ro} onChange={e => set('record', { ...cfg.record, beep: e.target.checked })} />} label="צליל לפני ההקלטה" />
                 </Stack>
             </Section>
-            <Section title="מה העוזרת אומרת" hint="טקסטים קבועים (מוקראים מראש ונשמרים בזיכרון — עונים מיד). {name}, {company}, {ticket} מוחלפים בערכים. הפתיח + הודעת ההקלטה + השאלה הראשונה נאמרים יחד.">
+            <Section title="מה העוזרת אומרת" hint="טקסטים קבועים (מוקראים מראש ונשמרים בזיכרון — עונים מיד). {name}, {company}, {ticket} מוחלפים בערכים. הפתיח + הודעת ההקלטה + השאלה הראשונה נאמרים יחד. טקסט בלי {…} אפשר להקליט בקול שלכם — ההקלטה מושמעת במקום ההקראה כל עוד הטקסט לא השתנה.">
                 {Object.entries(s.catalog.texts).map(([k, label]) => (
-                    <Box key={k} sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
-                        <TextField fullWidth multiline size="small" label={label} value={cfg.texts[k] || ''} disabled={ro}
-                            onChange={e => set('texts', { ...cfg.texts, [k]: e.target.value })} slotProps={{ htmlInput: { 'data-testid': `va-text-${k}` } }} />
-                        {!ro && cfg.texts[k] !== s.catalog.defaults[k] && <Button size="small" startIcon={<RestoreIcon />} onClick={() => set('texts', { ...cfg.texts, [k]: s.catalog.defaults[k] })}>ברירת מחדל</Button>}
+                    <Box key={k} sx={{ display: 'grid', gap: 0.5 }}>
+                        <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+                            <TextField fullWidth multiline size="small" label={label} value={cfg.texts[k] || ''} disabled={ro}
+                                onChange={e => set('texts', { ...cfg.texts, [k]: e.target.value })} slotProps={{ htmlInput: { 'data-testid': `va-text-${k}` } }} />
+                            {!ro && cfg.texts[k] !== s.catalog.defaults[k] && <Button size="small" startIcon={<RestoreIcon />} onClick={() => set('texts', { ...cfg.texts, [k]: s.catalog.defaults[k] })}>ברירת מחדל</Button>}
+                        </Box>
+                        {prompts[k] && <PromptRecorder item={prompts[k]} currentText={cfg.texts[k] || ''} ro={ro}
+                            onDone={p => p ? setPrompts({ ...prompts, [k]: p }) : setTick(t => t + 1)} />}
                     </Box>
                 ))}
             </Section>

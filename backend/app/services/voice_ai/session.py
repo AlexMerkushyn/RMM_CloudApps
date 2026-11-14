@@ -168,6 +168,16 @@ class CallSession:
         self.note("assistant", text)
         return await self.play(pcm, barge)
 
+    async def say_parts(self, parts: list[str], barge: bool = False) -> bool:
+        """The greeting: its parts one after the other (a fixed part may be the owner's recording), played as one."""
+        pcm = b""
+        for p in parts:
+            pcm += (audio.silence(150) if pcm else b"") + await self.synth(p)
+        if not pcm:
+            return True
+        self.note("assistant", " ".join(parts))
+        return await self.play(pcm, barge)
+
     async def beep(self):
         if self.cfg["record"]["beep"]:
             await self.play(audio.silence(200) + audio.tone(350))
@@ -205,7 +215,7 @@ class CallSession:
         return b""
 
     async def run_d(self) -> str:
-        await self.say(config.greeting(self.cfg, self.known, "D"))
+        await self.say_parts(config.greeting_parts(self.cfg, self.known, "D"))
         msg = await self.record_message()
         await self.say(self.cfg["texts"]["d_thanks"] if msg else self.cfg["texts"]["goodbye"])
         self.end_reason = "message" if msg else "no_message"
@@ -213,10 +223,10 @@ class CallSession:
 
     async def run_c(self) -> str:
         dg = self.cfg["dialog"]
-        said = config.greeting(self.cfg, self.known, "C")
+        parts = config.greeting_parts(self.cfg, self.known, "C")
         try:
-            self.dialog = self.dialog_factory(config.system_prompt(self.cfg, self.known, self.call.get("caller"), said))
-            await self.say(said, barge=dg["barge_in"])
+            self.dialog = self.dialog_factory(config.system_prompt(self.cfg, self.known, self.call.get("caller"), " ".join(parts)))
+            await self.say_parts(parts, barge=dg["barge_in"])
         except (BrainError, SpeechError) as e:
             return await self.on_failure(e)
         silent = 0

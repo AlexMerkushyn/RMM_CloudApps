@@ -112,7 +112,7 @@ async def finalize(db: AsyncSession, call_id, client: Optional[PriorityAPIClient
                 rec = await db.get(VoiceAiAudio, call.id)
                 if rec is not None:
                     pcm, _ = audio.from_wav(bytes(rec.wav))
-                    engine = stt or speech.make_stt(cfg, secrets)
+                    engine = stt or speech.make_stt_long(cfg, secrets)        # stt.provider_long (e.g. our Whisper)
                     text = await engine.transcribe(pcm, long=True)
                     if text:
                         call.transcript = [*(call.transcript or []), {"role": "caller", "text": ("[ההקלטה] " if switched else "") + text, "t": None}]

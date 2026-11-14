@@ -2,7 +2,8 @@
  * End-to-end test of «עוזר קולי» (pages/VoiceAiPage.tsx, components/VoiceAi/*, docs/asterisc/VOICE_AI.md).
  *   E2E_TOKEN=<JWT of a Creator> E2E_BASE=http://127.0.0.1:3010 node e2e/voice-ai.e2e.cjs     (optional E2E_CHROME, E2E_SHOTS)
  * Switches the MODULE on for the run (and back to what it was); never switches the assistant on, never saves settings, never creates a token,
- * never calls Claude or a speech provider (the simulator is only started — the greeting comes from the portal's own texts).
+ * never calls Claude or a speech provider (the simulator is only started — the greeting comes from the portal's own texts), never downloads / removes
+ * a local model and never records or uploads a recording (it only checks the controls are there).
  * On this host run with: env -u DBUS_SESSION_BUS_ADDRESS -u DISPLAY …
  */
 const { chromium } = require('playwright-core');
@@ -50,6 +51,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('va-tab-test').click();
         await page.getByTestId('va-say').waitFor();
         check('voice test', await page.getByTestId('va-stt-go').count() === 1 && await page.getByTestId('va-rec').count() === 1);
+        check('voice test offers our own server', await page.getByText('השרת שלנו — Zipformer', { exact: false }).count() >= 1);
         await shot('test');
         // settings in «מודולים ואינטגרציות»
         await page.goto(`${BASE}/admin/modules/voice_ai`);
@@ -64,8 +66,20 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('service state shown', await page.getByTestId('va-service-ok').or(page.getByTestId('va-service-down')).count() === 1);
         await page.getByRole('tab', { name: 'קול ובינה מלאכותית' }).click();
         check('keys are write-only', await page.getByTestId('va-secret-anthropic').getAttribute('type') === 'password');
+        await page.getByTestId('va-local').waitFor({ timeout: 15000 });
+        const local = await (await api.get(`${BASE}/api/voice-ai/local`, { headers })).json();
+        check('our own server: every model listed', (await Promise.all(local.packs.map(p => page.getByTestId(`va-pack-${p.key}`).count()))).every(n => n === 1));
+        const instRow = local.packs.find(p => p.installed);
+        check('our own server: state shown', !instRow || await page.getByTestId(`va-pack-${instRow.key}`).getByText('מותקן').count() === 1);
+        check('recordings provider select', await page.getByTestId('va-stt-long').count() === 1);
+        await page.getByTestId('va-stt-provider').click();
+        check('Whisper only for recordings (not in the live list)', await page.getByRole('option', { name: /Zipformer/ }).count() === 1 && await page.getByRole('option', { name: /Whisper/ }).count() === 0);
+        await page.keyboard.press('Escape');
+        await shot('local');
         await page.getByRole('tab', { name: 'תסריט וטקסטים' }).click();
         check('every text editable', await page.locator('[data-testid^="va-text-"]').count() >= 10);
+        await page.getByTestId('va-prompt-intro').waitFor({ timeout: 15000 });
+        check('fixed texts can be recorded', await page.getByTestId('va-prompt-rec-intro').count() === 1 && await page.getByTestId('va-prompt-ask_known').count() === 0);
         await shot('settings');
         check('no page errors', errors.length === 0, errors.join(' | '));
     } catch (e) {

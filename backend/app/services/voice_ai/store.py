@@ -12,6 +12,7 @@ import hmac
 import json
 import secrets as pysecrets
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -23,13 +24,24 @@ from app.core.security import decrypt_password, encrypt_password
 from app.models.company import Company
 from app.models.employee import Employee
 from app.models.pbx import PbxCall
-from app.models.voice_ai import VoiceAiAudio, VoiceAiCall, VoiceAiSettings
+from app.models.voice_ai import VoiceAiAudio, VoiceAiCall, VoiceAiPrompt, VoiceAiSettings
 from app.services.pbx import calls as pbx_calls
 from app.services.voice_ai import config
-from app.services.voice_ai.speech import missing_secret
+from app.services.voice_ai.speech import long_provider, missing
 
 CLAIM_SECONDS = 120              # a routed call whose audio did not come within 2 minutes is not taken any more
 ACTIVE_WINDOW = timedelta(minutes=20)
+
+
+@asynccontextmanager
+async def redis():
+    """A Redis client for one use (closed after it) — the service, the API and Celery each run their own event loop."""
+    from app.core.sessions import _client
+    r = _client()
+    try:
+        yield r
+    finally:
+        await r.aclose()
 
 
 def now() -> datetime:
@@ -84,14 +96,31 @@ def readiness(row: Optional[VoiceAiSettings], cfg: Optional[dict] = None) -> lis
     """What the assistant needs before it may take calls: [{key, label, ok}]."""
     cfg = cfg or config.normalize(row.config if row else None)
     sec = read_secrets(row)
-    stt_need, tts_need = missing_secret("stt", cfg, sec), missing_secret("tts", cfg, sec)
-    return [
-        {"key": "anthropic", "label": "מפתח Claude (Anthropic)", "ok": bool(sec.get("anthropic"))},
-        {"key": "stt", "label": f"מפתח תמלול ({config.STT_PROVIDERS[cfg['stt']['provider']]['label']})", "ok": stt_need is None},
-        {"key": "tts", "label": f"מפתח הקראה ({config.TTS_PROVIDERS[cfg['tts']['provider']]['label']})", "ok": tts_need is None},
+    out = [{"key": "anthropic", "label": "מפתח Claude (Anthropic)", "ok": bool(sec.get("anthropic"))}]
+    for key, kind, prov, what in (("stt", "stt", cfg["stt"]["provider"], "תמלול"), ("stt_long", "stt", long_provider(cfg), "תמלול הקלטות"),
+                                  ("tts", "tts", cfg["tts"]["provider"], "הקראה")):
+        if key == "stt_long" and prov == cfg["stt"]["provider"]:
+            continue
+        spec = (config.STT_PROVIDERS if kind == "stt" else config.TTS_PROVIDERS)[prov]
+        need = missing(kind, cfg, sec, prov)
+        if spec.get("local"):
+            out.append({"key": key, "label": f"{what}: {spec['label']}" + (f" — {need}" if need else ""), "ok": need is None})
+        else:
+            out.append({"key": key, "label": f"מפתח {what} ({spec['label']})", "ok": need is None})
+    return out + [
         {"key": "token", "label": "טוקן למרכזייה (נמסר לסוכן המרכזייה)", "ok": bool(row and row.token_hash)},
         {"key": "ips", "label": "כתובת המרכזייה", "ok": bool(row and config.normalize_ips(row.allowed_ips))},
     ]
+
+
+async def prompts(db: AsyncSession, cfg: dict) -> dict:
+    """{text: 8 kHz PCM} of the owner's recordings whose text is still the current one (speech.PromptTts)."""
+    out = {}
+    for p in (await db.execute(select(VoiceAiPrompt))).scalars():
+        cur = cfg["texts"].get(p.key)
+        if cur and cur.strip() == (p.text or "").strip():
+            out[cur.strip()] = bytes(p.pcm)
+    return out
 
 
 async def module_on(db: AsyncSession) -> bool:
@@ -130,7 +159,7 @@ async def route(db: AsyncSession, caller: Optional[str], linkedid: Optional[str]
     ctx = context if context in config.CONTEXTS else "day"
     if not cfg["contexts"][ctx]:
         return "off"
-    if not all(r["ok"] for r in readiness(row, cfg) if r["key"] in ("anthropic", "stt", "tts")):
+    if not all(r["ok"] for r in readiness(row, cfg) if r["key"] in ("anthropic", "stt", "stt_long", "tts")):
         return "off"
     if pbx_calls.is_emergency(caller):
         return "off"

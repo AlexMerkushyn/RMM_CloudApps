@@ -10,6 +10,10 @@ PUT  /voice-ai/secrets                    set / clear one API key (never returne
 POST /voice-ai/token                      a new token for the dialplan — shown ONCE                                      voice_ai.settings write
 POST /voice-ai/test/tts | /test/stt | /test/llm   hear a text / transcribe an upload with each provider / ping Claude  voice_ai.settings write
 POST /voice-ai/simulate/start | /simulate | /simulate/extract   a typed dialog with the same scenario (nothing opened)  voice_ai.settings write
+GET  /voice-ai/local                      our own speech models: downloaded? libraries? the download job, the engine     voice_ai.settings read
+POST /voice-ai/local/download             download packs (Celery, fixed repositories / revisions); DELETE /local/{key}     voice_ai.settings write
+GET  /voice-ai/prompts, /prompts/{key}/audio   the owner's recordings of the fixed texts                                 voice_ai.settings read
+PUT  /voice-ai/prompts/{key} (WAV upload) | DELETE /voice-ai/prompts/{key}                                               voice_ai.settings write
 GET  /voice-ai/calls, /calls/{id}, /calls/{id}/audio   the journal (personal data)                                voice_ai.calls read
 POST /voice-ai/calls/{id}/retry | /ack    open the ticket again / «טופל»                                                 voice_ai.calls write
 The test buttons call only the fixed provider addresses of services/voice_ai/speech.py with the STORED keys (core/secret_guard).
@@ -29,8 +33,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_db
 from app.dependencies import check_any_permission, check_permission, client_ip, user_can
 from app.models.user import User
-from app.models.voice_ai import VoiceAiAudio, VoiceAiCall
-from app.services.voice_ai import audio, brain, config, speech, store
+from app.models.voice_ai import VoiceAiAudio, VoiceAiCall, VoiceAiPrompt
+from app.services.voice_ai import audio, brain, config, local_speech, speech, store
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/voice-ai", tags=["voice-ai"])
@@ -53,8 +57,8 @@ async def _audit(request: Request, user: User, action: str, details: Optional[di
 
 async def _heartbeat() -> Optional[dict]:
     try:
-        from app.core.sessions import get_redis
-        raw = await get_redis().get("voice_ai:hb")
+        async with store.redis() as r:
+            raw = await r.get("voice_ai:hb")
         return json.loads(raw) if raw else None
     except Exception:
         return None
@@ -101,7 +105,9 @@ def _settings_out(row, hb) -> dict:
         "readiness": store.readiness(row, cfg), "service": hb, "dialplan": dialplan(row.token_hint),
         "listen": {"address": config.PORTAL_ADDR, "http_port": config.HTTP_PORT, "audio_port": config.AUDIO_PORT},
         "catalog": {"models": config.LLM_MODELS, "efforts": list(config.EFFORTS), "stt": config.STT_PROVIDERS, "tts": config.TTS_PROVIDERS,
-                    "texts": {k: v["label"] for k, v in config.TEXTS.items()}, "defaults": config.DEFAULTS["texts"]},
+                    "texts": {k: v["label"] for k, v in config.TEXTS.items()}, "defaults": config.DEFAULTS["texts"], "recordable": config.RECORDABLE,
+                    "available": {"stt": {p: speech.missing("stt", cfg, sec, p) is None for p in config.STT_PROVIDERS},
+                                  "tts": {p: speech.missing("tts", cfg, sec, p) is None for p in config.TTS_PROVIDERS}}},
         "updated_at": _iso(row.updated_at), "updated_by": row.updated_by,
     }
 
@@ -231,8 +237,10 @@ async def test_stt(file: UploadFile = File(...), providers: str = Form(""), db: 
     wanted = [p for p in (providers.split(",") if providers else config.STT_PROVIDERS) if p in config.STT_PROVIDERS]
     out = []
     for p in wanted:
-        if not sec.get(config.STT_PROVIDERS[p]["secret"]):
-            out.append({"provider": p, "label": config.STT_PROVIDERS[p]["label"], "ok": False, "error": "אין מפתח"})
+        need = speech.missing("stt", cfg, sec, p)
+        if need:
+            out.append({"provider": p, "label": config.STT_PROVIDERS[p]["label"], "ok": False,
+                        "error": need if config.STT_PROVIDERS[p].get("local") else "אין מפתח"})
             continue
         try:
             t0 = time.monotonic()
@@ -252,6 +260,138 @@ async def test_llm(db: AsyncSession = Depends(get_db), _u: User = Depends(set_wr
         return await brain.ping(sec.get("anthropic", ""), cfg["llm"]["model_live"])
     except brain.BrainError as e:
         raise HTTPException(502, str(e))
+
+
+# ---------------------------------------------------------------- our own speech models
+
+MODELS_KEY = "voice_ai:models"
+
+
+async def _models_job() -> Optional[dict]:
+    try:
+        async with store.redis() as r:
+            raw = await r.get(MODELS_KEY)
+        return json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+
+@router.get("/local")
+async def local_status(_u: User = Depends(set_read)):
+    hb = await _heartbeat()
+    return {**local_speech.status(), "job": await _models_job(), "engine": (hb or {}).get("local"), "service": bool(hb),
+            "needs": local_speech.NEEDS}
+
+
+class DownloadIn(BaseModel):
+    keys: list[str] = Field(..., min_length=1, max_length=4)
+
+
+@router.post("/local/download")
+async def local_download(body: DownloadIn, request: Request, user: User = Depends(set_write)):
+    keys = [k for k in dict.fromkeys(body.keys) if k in local_speech.PACKS]
+    if not keys:
+        raise HTTPException(422, "מודל לא מוכר")
+    job = await _models_job()
+    if job and job.get("state") == "running":
+        raise HTTPException(409, "הורדה כבר רצה")
+    need_mb = sum(local_speech.PACKS[k]["mb"] for k in keys)
+    free = local_speech.status()["disk_free_mb"]
+    if free is not None and free < need_mb + 2000:
+        raise HTTPException(409, f"אין מספיק מקום בדיסק: צריך כ-{need_mb + 2000} MB, פנוי {free} MB")
+    async with store.redis() as r:
+        await r.set(MODELS_KEY, json.dumps({"state": "running", "keys": keys, "done": [], "at": datetime.now(timezone.utc).isoformat()}), ex=6 * 3600)
+    from app.tasks.voice_ai_tasks import voice_ai_models_download
+    voice_ai_models_download.delay(keys)
+    await _audit(request, user, "VOICE_AI_MODELS_DOWNLOAD", {"keys": keys})
+    return {"queued": keys}
+
+
+@router.delete("/local/{key}")
+async def local_remove(key: str, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(set_write)):
+    if key not in local_speech.PACKS:
+        raise HTTPException(404, "מודל לא מוכר")
+    row = await store.get_or_create(db)
+    cfg = config.normalize(row.config)
+    used = {"zipformer": cfg["stt"]["provider"] == "local" or speech.long_provider(cfg) == "local",
+            "whisper": speech.long_provider(cfg) == "local_whisper",
+            "noa": cfg["tts"]["provider"] == "local", "renikud": cfg["tts"]["provider"] == "local"}
+    if used.get(key):
+        raise HTTPException(409, "המודל בשימוש בהגדרות — בחרו קודם ספק אחר")
+    local_speech.remove(key)
+    await _audit(request, user, "VOICE_AI_MODELS_REMOVE", {"key": key})
+    return {"removed": key}
+
+
+# ---------------------------------------------------------------- the owner's recordings of the fixed texts
+
+MAX_PROMPT_S = 30
+
+
+def _prompt_out(p: Optional[VoiceAiPrompt], key: str, cfg: dict) -> dict:
+    cur = cfg["texts"].get(key, "")
+    return {"key": key, "label": config.TEXTS[key]["label"], "text": cur, "recorded": bool(p),
+            "matches": bool(p) and (p.text or "").strip() == cur.strip(), "recorded_text": p.text if p else None,
+            "seconds": round(p.seconds, 1) if p else None, "updated_at": _iso(p.updated_at) if p else None, "updated_by": p.updated_by if p else None}
+
+
+@router.get("/prompts")
+async def list_prompts(db: AsyncSession = Depends(get_db), _u: User = Depends(set_read)):
+    row = await store.get_or_create(db)
+    cfg = config.normalize(row.config)
+    have = {p.key: p for p in (await db.execute(select(VoiceAiPrompt))).scalars()}
+    return {"items": [_prompt_out(have.get(k), k, cfg) for k in config.RECORDABLE]}
+
+
+@router.put("/prompts/{key}")
+async def put_prompt(key: str, request: Request, file: UploadFile = File(...), db: AsyncSession = Depends(get_db), user: User = Depends(set_write)):
+    if key not in config.RECORDABLE:
+        raise HTTPException(404, "אי אפשר להקליט את הטקסט הזה")
+    data = await file.read(MAX_UPLOAD + 1)
+    if len(data) > MAX_UPLOAD:
+        raise HTTPException(413, "הקובץ גדול מ-10MB")
+    try:
+        pcm = audio.to_8k(data)
+    except ValueError:
+        raise HTTPException(422, "צריך קובץ WAV (‏16 ביט)")
+    if not any(audio.rms(f) >= 300 for f in audio.frames(pcm)):
+        raise HTTPException(422, "לא נשמע קול בהקלטה")
+    pcm = audio.level(audio.trim(pcm))
+    secs = audio.seconds(pcm)
+    if secs < 0.5:
+        raise HTTPException(422, "ההקלטה ריקה או קצרה מדי")
+    if secs > MAX_PROMPT_S:
+        raise HTTPException(422, f"עד {MAX_PROMPT_S} שניות להקלטה")
+    row = await store.get_or_create(db)
+    cfg = config.normalize(row.config)
+    p = await db.get(VoiceAiPrompt, key)
+    if p is None:
+        p = VoiceAiPrompt(key=key)
+        db.add(p)
+    p.text, p.pcm, p.seconds, p.updated_by = cfg["texts"][key], pcm, secs, user.username
+    await db.commit()
+    await db.refresh(p)
+    await _audit(request, user, "VOICE_AI_PROMPT", {"key": key, "seconds": round(secs, 1)})
+    return _prompt_out(p, key, cfg)
+
+
+@router.delete("/prompts/{key}")
+async def delete_prompt(key: str, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(set_write)):
+    p = await db.get(VoiceAiPrompt, key)
+    if p is None:
+        raise HTTPException(404, "אין הקלטה")
+    await db.delete(p)
+    await db.commit()
+    await _audit(request, user, "VOICE_AI_PROMPT", {"key": key, "removed": True})
+    return {"removed": key}
+
+
+@router.get("/prompts/{key}/audio")
+async def prompt_audio(key: str, db: AsyncSession = Depends(get_db), _u: User = Depends(set_read)):
+    p = await db.get(VoiceAiPrompt, key)
+    if p is None:
+        raise HTTPException(404, "אין הקלטה")
+    return Response(content=audio.to_wav(bytes(p.pcm)), media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
 
 # ---------------------------------------------------------------- simulator (typed, nothing is opened)

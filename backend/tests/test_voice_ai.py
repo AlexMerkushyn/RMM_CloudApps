@@ -16,10 +16,10 @@ from app.db.session import AsyncSessionLocal
 from app.models.pbx import PbxCall
 from app.models.user import User
 from app.models.user_group import UserGroup
-from app.models.voice_ai import VoiceAiAudio, VoiceAiCall, VoiceAiSettings
+from app.models.voice_ai import VoiceAiAudio, VoiceAiCall, VoiceAiPrompt, VoiceAiSettings
 from app.services.mail2priority.priority_client import Contact, PriorityError
 from app.services.pbx import calls as pbx_calls
-from app.services.voice_ai import actions, audio, config, service, store
+from app.services.voice_ai import actions, audio, config, local_speech, service, speech, store
 from app.services.voice_ai.session import CallSession, Port
 from app.services.voice_ai.speech import FakeStt, FakeTts
 
@@ -133,7 +133,7 @@ def test_session_mode_d_records_the_message():
     s = CallSession({"mode": "D", "caller": NUM, "known": {}}, cfg, port, FakeStt(), tts)
     assert run(s.run()) == "done"
     r = s.result()
-    assert s.end_reason == "message" and tts.said[0] == config.greeting(cfg, {}, "D") and tts.said[-1] == cfg["texts"]["d_thanks"]
+    assert s.end_reason == "message" and tts.said[:3] == config.greeting_parts(cfg, {}, "D") and tts.said[-1] == cfg["texts"]["d_thanks"]
     assert [t["role"] for t in r["transcript"]] == ["assistant", "assistant"] and r["metrics"]["seconds"] >= 6.5 and len(r["audio"]) > 0
     assert any(e["kind"] == "message" for e in r["events"]) and port.sent > 0
 
@@ -164,7 +164,8 @@ def test_session_mode_c_dialog_opens_the_ticket():
     assert dialog.seen == ["כן זה דני", "השרת לא עולה", "כן"] and s.end_reason == "done"
     assert r["fields"]["urgent"] is True and r["fields"]["subject"] == "השרת לא עולה" and r["fields"]["from"] == "dialog"
     assert [t["role"] for t in r["transcript"]][:3] == ["assistant", "caller", "assistant"] and r["metrics"]["turns"] == 3
-    assert "דני" in tts.said[0] and tts.said[-1] == "טכנאי יחזור אליכם בהקדם, יום טוב."
+    assert "דני" in tts.said[2] and r["transcript"][0]["text"] == config.greeting(cfg, {"name": "דני", "company": "אלפא"}, "C")
+    assert tts.said[-1] == "טכנאי יחזור אליכם בהקדם, יום טוב."
 
 
 def test_session_mode_c_silence_and_errors():
@@ -477,7 +478,7 @@ def test_audiosocket_wire_protocol(env, monkeypatch):
     from app.tasks import voice_ai_tasks
     queued = []
     monkeypatch.setattr(voice_ai_tasks.voice_ai_finalize, "delay", lambda *a: queued.append(a))
-    monkeypatch.setattr(service, "build", lambda cfg, secrets: (FakeStt(), FakeTts(), None))
+    monkeypatch.setattr(service, "build", lambda cfg, secrets, prompts=None: (FakeStt(), FakeTts(), None))
     monkeypatch.setattr(service.AudioSocketPort, "realtime", False)
     assert _Port.realtime is True
 
@@ -633,3 +634,258 @@ def test_finalize_reads_the_message_after_a_dialog_failure(env):
             assert await actions.finalize(db, c.id, client=FakePriority([]), extract_fn=extract, stt=stt) == "review"
             assert stt.calls == 1 and "[ההקלטה] אין רשת במשרד" in seen[0] and "שלום" in seen[0]
     client.portal.call(go)
+
+
+
+# ------------------------------------------------------------------ speech on our own server (local_speech) and the owner's recordings
+
+def _fake_packs(root, keys):
+    for k in keys:
+        d = root / k
+        for f in local_speech.PACKS[k]["files"]:
+            (d / f).parent.mkdir(parents=True, exist_ok=True)
+            (d / f).write_bytes(b"x")
+        (d / local_speech.MARK).write_text(local_speech.PACKS[k]["revision"])
+
+
+def test_local_providers_settings_and_readiness(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_speech, "MODEL_DIR", tmp_path)
+    monkeypatch.setattr(local_speech, "libs_ok", lambda key: True)
+    cfg = config.normalize({"stt": {"provider": "local", "provider_long": "local_whisper"}, "tts": {"provider": "local", "voice": "other"}})
+    assert cfg["stt"]["provider"] == "local" and cfg["stt"]["provider_long"] == "local_whisper" and cfg["tts"]["voice"] == "noa"
+    assert config.normalize({"stt": {"provider": "local_whisper"}})["stt"]["provider"] == "google"          # Whisper only for recordings
+    assert config.normalize({"stt": {"provider_long": "nope"}})["stt"]["provider_long"] == "same"
+    assert speech.long_provider(cfg) == "local_whisper" and speech.long_provider(config.normalize({})) == "google"
+    row = VoiceAiSettings(id=1, config=cfg, allowed_ips=[PBX_IP])
+    store.write_secret(row, "anthropic", "sk-ant-test-0000")
+    rd = {r["key"]: r for r in store.readiness(row, cfg)}
+    assert not rd["stt"]["ok"] and "המודל לא הורד" in rd["stt"]["label"] and not rd["stt_long"]["ok"] and not rd["tts"]["ok"]
+    _fake_packs(tmp_path, ["zipformer", "noa", "renikud"])
+    rd = {r["key"]: r for r in store.readiness(row, cfg)}
+    assert rd["stt"]["ok"] and rd["tts"]["ok"] and not rd["stt_long"]["ok"]                    # Whisper still missing
+    _fake_packs(tmp_path, ["whisper"])
+    assert all(r["ok"] for r in store.readiness(row, cfg) if r["key"] in ("stt", "stt_long", "tts"))
+    (tmp_path / "noa" / local_speech.MARK).write_text("another revision")                      # an old / half download is not «installed»
+    assert not local_speech.installed("noa") and local_speech.ready("tts:local")
+    monkeypatch.setattr(local_speech, "libs_ok", lambda key: False)
+    assert "חסרות ספריות" in local_speech.ready("stt:local")
+    # no key is needed for our own speech; the prompt tells Claude to write only Hebrew letters for our voice
+    assert speech.missing("stt", config.normalize({}), {}) == "google"
+    sp = config.system_prompt(cfg, {}, NUM, "x")
+    assert "Hebrew letters" in sp and "Hebrew letters" not in config.system_prompt(config.normalize({}), {}, NUM, "x")
+
+
+def test_local_text_for_the_voice():
+    t = local_speech.tts_text("בעיה ב-VPN, קריאה 12. מספר: 0 5 0")
+    assert "וי פי אן" in t and "אחת שתיים" in t and "אפס חמש אפס" in t and "VPN" not in t and not any(c.isdigit() for c in t)
+    assert "ג'י" in local_speech.tts_text("G") or local_speech.tts_text("G") == "G"                          # one capital letter stays as is
+    assert local_speech.tts_text('צה"ל ו-ג\'ירפה') == 'צה"ל ו ג\'ירפה'
+    assert local_speech.sentences("שלום. מה שלומך? טוב!") == ["שלום.", "מה שלומך?", "טוב!"]
+
+
+class FakeEngine:
+    def __init__(self):
+        self.calls = []
+
+    async def astt(self, pcm, model="fast"):
+        self.calls.append(("stt", model, len(pcm)))
+        return f"טקסט {model}"
+
+    async def atts(self, text, speed=1.0):
+        self.calls.append(("tts", text, speed))
+        return audio.tone(100)
+
+    def state(self):
+        return {"loaded": [], "errors": {}, "counts": {}}
+
+
+def test_local_clients_engine_and_port(monkeypatch):
+    """In the voice service the clients use the engine itself; elsewhere (API, Celery) the 127.0.0.1 port of the service."""
+    eng = FakeEngine()
+    monkeypatch.setattr(local_speech, "ready", lambda need: None)
+    monkeypatch.setattr(local_speech, "ENGINE", eng)
+    assert run(speech.LocalStt("fast").transcribe(audio.tone(200))) == "טקסט fast"
+    assert run(speech.LocalTts("noa", 1.2).synthesize("שלום")) == audio.tone(100) and eng.calls[-1] == ("tts", "שלום", 1.2)
+    cfg = config.normalize({"stt": {"provider": "local", "provider_long": "local_whisper"}, "tts": {"provider": "local"}})
+    assert isinstance(speech.make_stt(cfg, {}), speech.LocalStt) and speech.make_stt_long(cfg, {}).model == "whisper"
+    assert isinstance(speech.make_tts(cfg, {}), speech.LocalTts)
+
+    async def through_port():
+        srv = await asyncio.start_server(service.on_local, "127.0.0.1", 0)
+        port = srv.sockets[0].getsockname()[1]
+        monkeypatch.setattr(local_speech, "LOCAL_PORT", port)
+        monkeypatch.setattr(local_speech, "ENGINE", None)                       # the client side (API / Celery) has no engine …
+        monkeypatch.setattr(service.local_speech, "ENGINE", None)
+        try:
+            with pytest.raises(speech.SpeechError):                            # … and neither has the service yet: a clear error
+                await speech.LocalStt("fast").transcribe(audio.tone(100))
+            orig = service.handle_local
+
+            async def with_engine(method, target, body):
+                local_speech.ENGINE = eng                                       # the service's side of the socket
+                try:
+                    return await orig(method, target, body)
+                finally:
+                    local_speech.ENGINE = None
+            monkeypatch.setattr(service, "handle_local", with_engine)
+            text_ = await speech.LocalStt("whisper").transcribe(audio.tone(300), long=True)
+            pcm = await speech.LocalTts("noa").synthesize("בדיקה")
+            return text_, pcm
+        finally:
+            srv.close()
+    text_, pcm = run(through_port())
+    assert text_ == "טקסט whisper" and pcm == audio.tone(100) and ("stt", "whisper", 4800) in eng.calls
+    st, body, _ = run(service.handle_local("GET", "/status", b""))
+    assert st == 200 and b"zipformer" in body
+    monkeypatch.setattr(local_speech, "ENGINE", eng)
+    monkeypatch.setattr(local_speech, "ready", lambda need: "המודל לא הורד: x")
+    st, body, _ = run(service.handle_local("POST", "/tts", b'{"text": "x"}'))
+    assert st == 503 and "המודל לא הורד".encode() in body
+
+
+def test_recorded_prompts_play_instead_of_the_synthesizer():
+    cfg = config.normalize({})
+    rec = {cfg["texts"]["intro"]: audio.tone(500, hz=200), cfg["texts"]["d_thanks"]: audio.tone(300, hz=250)}
+    inner = FakeTts()
+    tts = speech.PromptTts(inner, rec)
+    port = FakePort(quiet_frames(0.5) + speech_frames(2.0) + quiet_frames(4.2) + quiet_frames(1))
+    s = CallSession({"mode": "D", "caller": NUM, "known": {}}, cfg, port, FakeStt(), tts)
+    assert run(s.run()) == "done"
+    assert cfg["texts"]["intro"] not in inner.said and cfg["texts"]["d_thanks"] not in inner.said and tts.played == 2
+    assert inner.said[:2] == [cfg["texts"]["notice"], cfg["texts"]["d_prompt"]]
+    assert s.result()["transcript"][0]["text"] == config.greeting(cfg, {}, "D")                # the transcript keeps the words
+    assert set(config.RECORDABLE) >= {"intro", "notice", "d_prompt", "goodbye"} and "ask_known" not in config.RECORDABLE
+    assert "confirm_whatsapp" not in config.RECORDABLE
+    a = audio.level(audio.silence(500) + audio.tone(400, level=1000) + audio.silence(500))
+    assert max(abs(x) for x in audio.samples(a)) > 25000 and audio.seconds(audio.trim(a)) < 0.8
+
+
+def test_prompts_and_local_models_api(env, monkeypatch, tmp_path):
+    client, _ = env
+    monkeypatch.setattr(local_speech, "MODEL_DIR", tmp_path)
+    from app.tasks import voice_ai_tasks
+    queued = []
+    monkeypatch.setattr(voice_ai_tasks.voice_ai_models_download, "delay", lambda keys: queued.append(keys))
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": P + "%"})
+            await db.execute(delete(User).where(User.username.like(P + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(P + "%")))
+            saved = [(p.key, p.text, bytes(p.pcm), p.seconds, p.updated_by) for p in (await db.execute(VoiceAiPrompt.__table__.select())).all()]
+            await db.execute(delete(VoiceAiPrompt))
+            heads = {}
+            for n, perms in (("admin", {"voice_ai.settings": "write"}), ("calls", {"voice_ai.calls": "write"})):
+                g = UserGroup(name=f"{P}_{n}", permissions=normalize_permissions(perms))
+                db.add(g)
+                await db.flush()
+                u = User(username=f"{P}_{n}", email=f"{P}_{n}@example.com", full_name=n, hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+                db.add(u)
+                await db.flush()
+                heads[n] = {"Authorization": f"Bearer {security.create_user_token(u)}"}
+            await db.commit()
+            return heads, saved
+
+    async def teardown(saved):
+        from app.core.sessions import _client
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(VoiceAiPrompt))
+            for k, t, pcm, sec, by in saved:
+                db.add(VoiceAiPrompt(key=k, text=t, pcm=pcm, seconds=sec, updated_by=by))
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": P + "%"})
+            await db.execute(delete(User).where(User.username.like(P + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(P + "%")))
+            await db.commit()
+        r = _client()
+        await r.delete("voice_ai:models")
+        await r.aclose()
+
+    async def current_prompts():
+        async with AsyncSessionLocal() as db:
+            row = await db.get(VoiceAiSettings, 1)
+            return await store.prompts(db, config.normalize(row.config))
+    heads, saved = client.portal.call(setup)
+    try:
+        wav = audio.to_wav(audio.silence(400) + audio.tone(1500, hz=300, level=3000) + audio.silence(400), 8000)
+        assert client.put("/api/voice-ai/prompts/intro", files={"file": ("a.wav", wav, "audio/wav")}, headers=heads["calls"]).status_code == 403
+        assert client.put("/api/voice-ai/prompts/ask_known", files={"file": ("a.wav", wav, "audio/wav")}, headers=heads["admin"]).status_code == 404
+        assert client.put("/api/voice-ai/prompts/intro", files={"file": ("a.wav", b"nope", "audio/wav")}, headers=heads["admin"]).status_code == 422
+        assert client.put("/api/voice-ai/prompts/intro", files={"file": ("a.wav", audio.to_wav(audio.silence(2000)), "audio/wav")},
+                          headers=heads["admin"]).status_code == 422                                  # silence only
+        up = client.put("/api/voice-ai/prompts/intro", files={"file": ("a.wav", wav, "audio/wav")}, headers=heads["admin"])
+        assert up.status_code == 200 and up.json()["matches"] and 1.4 < up.json()["seconds"] < 1.9                # trimmed to the speech
+        items = {i["key"]: i for i in client.get("/api/voice-ai/prompts", headers=heads["admin"]).json()["items"]}
+        assert items["intro"]["recorded"] and not items["goodbye"]["recorded"] and "ask_known" not in items
+        assert client.get("/api/voice-ai/prompts/intro/audio", headers=heads["admin"]).content[:4] == b"RIFF"
+        cur = client.portal.call(current_prompts)
+        assert list(cur) == [config.TEXTS["intro"]["text"]]
+        # the text changes → the recording waits («לא תואם»), the synthesizer says the new text
+        assert client.put("/api/voice-ai/settings", json={"mode": "C", "config": {"texts": {"intro": "שלום, קומפיוסנטר."}}, "allowed_ips": [PBX_IP]},
+                          headers=heads["admin"]).status_code == 200
+        items = {i["key"]: i for i in client.get("/api/voice-ai/prompts", headers=heads["admin"]).json()["items"]}
+        assert items["intro"]["recorded"] and not items["intro"]["matches"] and client.portal.call(current_prompts) == {}
+        assert client.delete("/api/voice-ai/prompts/intro", headers=heads["admin"]).status_code == 200
+        assert client.delete("/api/voice-ai/prompts/intro", headers=heads["admin"]).status_code == 404
+        # our own models
+        st = client.get("/api/voice-ai/local", headers=heads["admin"])
+        assert st.status_code == 200 and {p["key"] for p in st.json()["packs"]} == set(local_speech.PACKS) and not any(p["installed"] for p in st.json()["packs"])
+        assert client.get("/api/voice-ai/local", headers=heads["calls"]).status_code == 403
+        assert client.post("/api/voice-ai/local/download", json={"keys": ["evil/../x"]}, headers=heads["admin"]).status_code == 422
+        dl = client.post("/api/voice-ai/local/download", json={"keys": ["zipformer", "noa", "renikud", "noa"]}, headers=heads["admin"])
+        assert dl.status_code == 200 and queued == [["zipformer", "noa", "renikud"]]
+        assert client.post("/api/voice-ai/local/download", json={"keys": ["whisper"]}, headers=heads["admin"]).status_code == 409     # one at a time
+        assert client.get("/api/voice-ai/local", headers=heads["admin"]).json()["job"]["state"] == "running"
+        # a model in use is not removed
+        assert client.put("/api/voice-ai/settings", json={"mode": "C", "config": {"tts": {"provider": "local"}}, "allowed_ips": [PBX_IP]},
+                          headers=heads["admin"]).status_code == 200
+        assert client.delete("/api/voice-ai/local/noa", headers=heads["admin"]).status_code == 409
+        _fake_packs(tmp_path, ["whisper"])
+        assert client.delete("/api/voice-ai/local/whisper", headers=heads["admin"]).status_code == 200 and not (tmp_path / "whisper").exists()
+        assert client.delete("/api/voice-ai/local/nope", headers=heads["admin"]).status_code == 404
+    finally:
+        client.portal.call(teardown, saved)
+
+
+def test_models_download_task_and_finalize_lock(env, monkeypatch, tmp_path):
+    """The Celery side: the download job writes its progress to Redis; the ticket task takes its Redis lock (it used a helper that did not exist)."""
+    client, _ = env
+    from app.tasks import voice_ai_tasks
+    got = []
+
+    def fake_download(keys, progress):
+        for k in keys:
+            got.append(k)
+            progress(k, 0, 1)
+            progress(k, 1, 1)
+    monkeypatch.setattr(local_speech, "download", fake_download)
+    assert voice_ai_tasks.voice_ai_models_download.run(["zipformer", "bad"]) == "ok" and got == ["zipformer"]
+
+    async def state():
+        from app.core.sessions import _client
+        r = _client()
+        raw = await r.get("voice_ai:models")
+        await r.delete("voice_ai:models")
+        await r.aclose()
+        return raw
+    import json as _json
+    st = _json.loads(client.portal.call(state))
+    assert st["state"] == "done" and st["done"] == ["zipformer"]
+
+    def broken(keys, progress):
+        raise OSError("disk full")
+    monkeypatch.setattr(local_speech, "download", broken)
+    assert voice_ai_tasks.voice_ai_models_download.run(["noa"]) == "error"
+    st = _json.loads(client.portal.call(state))
+    assert st["state"] == "error" and "disk full" in st["error"]
+    assert client.portal.call(voice_ai_tasks._finalize, str(uuid.uuid4())) == "missing"
+
+
+@pytest.mark.skipif(not all(local_speech.installed(k) and local_speech.libs_ok(k) for k in ("zipformer", "noa", "renikud")),
+                    reason="the local speech models are not downloaded on this host")
+def test_local_engine_real_models_round_trip():
+    """The real models (no network): our voice says a sentence on the phone line, our recognizer reads it back."""
+    eng = local_speech.Engine()
+    pcm = eng.tts("פתחתי קריאה, וטכנאי יחזור אליכם בהקדם.")
+    assert 2.0 < audio.seconds(pcm) < 8.0
+    text_ = eng.stt_fast(pcm)
+    assert "טכנאי" in text_ and "בהקדם" in text_

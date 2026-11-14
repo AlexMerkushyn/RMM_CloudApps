@@ -12,6 +12,7 @@ import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { VaExtract, VaSttResult } from '../../types/voiceAi';
 import { apiErrorText } from '../../utils/passwords';
+import { toWav } from './wav';
 
 interface Line { who: 'caller' | 'assistant' | 'tool'; text: string }
 
@@ -91,28 +92,7 @@ export const VaSimulator: React.FC = () => {
     );
 };
 
-/** Browser recording → 16 kHz mono 16-bit WAV (what the test endpoint takes). */
-async function toWav(blob: Blob): Promise<Blob> {
-    const ctx = new AudioContext();
-    const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
-    await ctx.close();
-    const rate = 16000;
-    const off = new OfflineAudioContext(1, Math.ceil(buf.duration * rate), rate);
-    const src = off.createBufferSource();
-    src.buffer = buf;
-    src.connect(off.destination);
-    src.start();
-    const out = (await off.startRendering()).getChannelData(0);
-    const data = new DataView(new ArrayBuffer(44 + out.length * 2));
-    const str = (o: number, s: string) => { for (let i = 0; i < s.length; i++) data.setUint8(o + i, s.charCodeAt(i)); };
-    str(0, 'RIFF'); data.setUint32(4, 36 + out.length * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
-    data.setUint32(16, 16, true); data.setUint16(20, 1, true); data.setUint16(22, 1, true); data.setUint32(24, rate, true);
-    data.setUint32(28, rate * 2, true); data.setUint16(32, 2, true); data.setUint16(34, 16, true); str(36, 'data'); data.setUint32(40, out.length * 2, true);
-    for (let i = 0; i < out.length; i++) data.setInt16(44 + i * 2, Math.max(-1, Math.min(1, out[i])) * 0x7fff, true);
-    return new Blob([data], { type: 'audio/wav' });
-}
-
-export const VaVoiceTest: React.FC<{ providers: Record<string, { label: string }> | null; secrets: Record<string, boolean> | null; sttSecret: Record<string, string> }> = ({ providers, secrets, sttSecret }) => {
+export const VaVoiceTest: React.FC<{ providers: Record<string, { label: string }> | null; available: Record<string, boolean> | null }> = ({ providers, available }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [say, setSay] = useState('שלום, הגעתם לקומפיוסנטר. אני העוזרת הווירטואלית.');
     const [busy, setBusy] = useState('');
@@ -121,7 +101,7 @@ export const VaVoiceTest: React.FC<{ providers: Record<string, { label: string }
     const [chosen, setChosen] = useState<string[]>([]);
     const [results, setResults] = useState<{ seconds: number; results: VaSttResult[] } | null>(null);
     const chunks = useRef<Blob[]>([]);
-    useEffect(() => { if (providers && !chosen.length) setChosen(Object.keys(providers).filter(p => secrets?.[sttSecret[p]])); }, [providers, secrets, sttSecret, chosen.length]);
+    useEffect(() => { if (providers && !chosen.length) setChosen(Object.keys(providers).filter(p => available?.[p])); }, [providers, available, chosen.length]);
     const hear = async () => {
         setBusy('tts');
         try { const r = await api.vaTestTts(say); new Audio(URL.createObjectURL(r.blob)).play(); enqueueSnackbar(`הוכן תוך ${r.ms} מ״ש`, { variant: 'info' }); }
@@ -158,7 +138,7 @@ export const VaVoiceTest: React.FC<{ providers: Record<string, { label: string }
             </Paper>
             <Paper variant="outlined" sx={{ p: 2, display: 'grid', gap: 1.5 }}>
                 <Typography fontWeight={700}>תמלול — השוואת ספקים על אותה הקלטה</Typography>
-                <Typography variant="body2" color="text.secondary">מקליטים משפט כמו של לקוח (שם, חברה, בעיה, מספר טלפון) או מעלים WAV, ובודקים כל ספק שיש לו מפתח. ההקלטה מומרת ל-8kHz — כמו בטלפון.</Typography>
+                <Typography variant="body2" color="text.secondary">מקליטים משפט כמו של לקוח (שם, חברה, בעיה, מספר טלפון) או מעלים WAV, ובודקים כל ספק שיש לו מפתח (או מודל שהורד לשרת שלנו). ההקלטה מומרת ל-8kHz — כמו בטלפון.</Typography>
                 <Stack direction="row" gap={1} flexWrap="wrap" alignItems="center">
                     <Button variant={rec ? 'contained' : 'outlined'} color={rec ? 'error' : 'primary'} startIcon={rec ? <StopIcon /> : <RecIcon />} onClick={record} data-testid="va-rec">
                         {rec ? 'עצירה' : 'הקלטה מהמיקרופון'}</Button>
@@ -166,7 +146,7 @@ export const VaVoiceTest: React.FC<{ providers: Record<string, { label: string }
                     {clip && <Chip label={`הקלטה מוכנה (${Math.round(clip.size / 1024)} KB)`} onDelete={() => setClip(null)} />}
                 </Stack>
                 {providers && <Stack direction="row" gap={1} flexWrap="wrap">
-                    {Object.entries(providers).map(([k, v]) => <FormControlLabel key={k} label={v.label} disabled={!secrets?.[sttSecret[k]]}
+                    {Object.entries(providers).map(([k, v]) => <FormControlLabel key={k} label={v.label} disabled={!available?.[k]}
                         control={<Checkbox checked={chosen.includes(k)} onChange={e => setChosen(e.target.checked ? [...chosen, k] : chosen.filter(x => x !== k))} />} />)}
                 </Stack>}
                 <Box><Button variant="contained" onClick={compare} disabled={!clip || !chosen.length || !!busy} startIcon={busy === 'stt' ? <CircularProgress size={14} /> : undefined} data-testid="va-stt-go">תמלול</Button></Box>

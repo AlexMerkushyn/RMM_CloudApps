@@ -7,7 +7,7 @@ export interface VaConfig {
     on_error: 'record' | 'shidurit';
     max_calls: number;
     llm: { model_live: string; effort_live: string; model_extract: string };
-    stt: { provider: string; model: string; language: string };
+    stt: { provider: string; model: string; language: string; provider_long: string };
     tts: { provider: string; voice: string; model: string; speed: number };
     azure_region: string;
     dialog: { max_turns: number; max_call_s: number; end_silence_ms: number; no_input_s: number; barge_in: boolean; vad_level: number; max_utterance_s: number;
@@ -23,15 +23,22 @@ export interface VaConfig {
 }
 
 export interface VaReady { key: string; label: string; ok: boolean }
-export interface VaService { at: string; active: number; calls: number; since: string; errors: number; last_error: string; audio_port: number; http_port: number }
+export interface VaService {
+    at: string; active: number; calls: number; since: string; errors: number; last_error: string; audio_port: number; http_port: number;
+    local_port?: number; local?: VaEngine | null;
+}
+export interface VaEngine { loaded: string[]; errors: Record<string, string>; counts: Record<string, number>; threads: number }
 
-export interface VaProvider { label: string; secret: string; models?: string[]; voices?: string[] }
+export interface VaProvider { label: string; secret: string | null; models?: string[]; voices?: string[]; local?: boolean; long_only?: boolean }
 export interface VaSettings {
     enabled: boolean; mode: VaMode; config: VaConfig; allowed_ips: string[];
     secrets: Record<string, boolean>; token: { set: boolean; hint: string | null; at: string | null };
     readiness: VaReady[]; service: VaService | null; dialplan: string;
     listen: { address: string; http_port: number; audio_port: number };
-    catalog: { models: Record<string, string>; efforts: string[]; stt: Record<string, VaProvider>; tts: Record<string, VaProvider>; texts: Record<string, string>; defaults: Record<string, string> };
+    catalog: {
+        models: Record<string, string>; efforts: string[]; stt: Record<string, VaProvider>; tts: Record<string, VaProvider>; texts: Record<string, string>;
+        defaults: Record<string, string>; recordable: string[]; available: { stt: Record<string, boolean>; tts: Record<string, boolean> };
+    };
     updated_at: string | null; updated_by: string | null;
 }
 
@@ -64,3 +71,15 @@ export interface VaExtract {
     ms: number;
 }
 export interface VaSttResult { provider: string; label: string; ok: boolean; text?: string; ms?: number; error?: string }
+
+/** Speech on our own server (backend services/voice_ai/local_speech.py). */
+export interface VaPack { key: string; label: string; mb: number; license: string; author: string; source: string; installed: boolean; libs: boolean }
+export interface VaLocal {
+    packs: VaPack[]; disk_free_mb: number | null; cpus: number; dir: string; service: boolean; engine: VaEngine | null;
+    job: { state: 'running' | 'done' | 'error'; keys?: string[]; done?: string[]; current?: string | null; file?: number; files?: number; error?: string | null; at: string } | null;
+    needs: Record<string, string[]>;
+}
+export interface VaPrompt {
+    key: string; label: string; text: string; recorded: boolean; matches: boolean; recorded_text: string | null; seconds: number | null;
+    updated_at: string | null; updated_by: string | null;
+}

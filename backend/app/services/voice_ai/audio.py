@@ -105,6 +105,26 @@ def tone(ms: int = 300, hz: int = 1000, level: int = 6000) -> bytes:
     return array("h", [int(level * math.sin(2 * math.pi * hz * i / RATE)) for i in range(n)]).tobytes()
 
 
+def level(pcm: bytes, peak: float = 0.8) -> bytes:
+    """A recording at a steady loudness: the peak brought to `peak` of full scale (an owner's recording next to the synthesizer)."""
+    a = samples(pcm)
+    top = max((abs(x) for x in a), default=0)
+    if not top:
+        return pcm
+    k = peak * 32767 / top
+    return array("h", [max(-32768, min(32767, int(x * k))) for x in a]).tobytes()
+
+
+def trim(pcm: bytes, threshold: int = 300, keep_ms: int = 150) -> bytes:
+    """Cuts the silence at both ends of a recording (keeps `keep_ms`)."""
+    fr = [pcm[i:i + FRAME_BYTES] for i in range(0, len(pcm), FRAME_BYTES)]
+    loud = [i for i, f in enumerate(fr) if rms(f) >= threshold]
+    if not loud:
+        return pcm
+    k = keep_ms // FRAME_MS
+    return b"".join(fr[max(0, loud[0] - k): loud[-1] + 1 + k])
+
+
 def silence(ms: int) -> bytes:
     return b"\x00\x00" * (RATE * ms // 1000)
 

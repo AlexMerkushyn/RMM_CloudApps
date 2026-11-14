@@ -80,7 +80,6 @@ const VoiceAiPage: React.FC = () => {
     const [settings, setSettings] = useState<VaSettings | null>(null);
     useEffect(() => { if (tab === 'test' && canSettings && !settings) api.vaSettings().then(setSettings).catch(() => setSettings(null)); }, [tab, canSettings, settings]);
     if (!canCalls && !canSettings) return <Navigate to="/" replace />;
-    const sttSecret = Object.fromEntries(Object.entries(settings?.catalog.stt || {}).map(([k, v]) => [k, v.secret]));
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 2, flexWrap: 'wrap' }}>
@@ -98,7 +97,7 @@ const VoiceAiPage: React.FC = () => {
             </Tabs>}
             {tab === 'calls' && <VaCalls canWrite={canCallsWrite} />}
             {tab === 'sim' && <VaSimulator />}
-            {tab === 'test' && <VaVoiceTest providers={settings?.catalog.stt || null} secrets={settings?.secrets || null} sttSecret={sttSecret} />}
+            {tab === 'test' && <VaVoiceTest providers={settings?.catalog.stt || null} available={settings?.catalog.available.stt || null} />}
         </Box>
     );
 };

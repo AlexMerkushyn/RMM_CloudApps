@@ -8,6 +8,8 @@ only for the PBX (the source address must be in voice_ai_settings.allowed_ips; a
                        GET /health                                                    → «ok»
   AUDIO_PORT (9092)  Asterisk AudioSocket(<call id>, portal:9092): 8 kHz 16-bit mono, 20 ms frames; the call id must be one
                      /route gave in the last 2 minutes (store.claim), otherwise the connection is hung up.
+  LOCAL_PORT (9094)  only 127.0.0.1: our own speech models (local_speech) for the API and Celery — POST /stt?model=fast|whisper
+                     (8 kHz PCM → {"text"}), POST /tts ({"text", "speed"} → 8 kHz PCM), GET /status. The models live in THIS process.
 
 Nothing here writes to the PBX. The service keeps a heartbeat in Redis (voice_ai:hb) for the portal page; every call ends with
 the Celery task voice_ai_finalize (the ticket). Secrets and audio are never logged.
@@ -17,6 +19,7 @@ import json
 import logging
 import signal
 import struct
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
@@ -24,7 +27,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from app.db.session import AsyncSessionLocal
 from app.models.voice_ai import VoiceAiSettings
-from app.services.voice_ai import audio, brain, config, speech, store
+from app.services.voice_ai import audio, brain, config, local_speech, speech, store
 from app.services.voice_ai.session import CallSession, Port
 
 logger = logging.getLogger("servicedesk-voice")
@@ -102,6 +105,15 @@ async def load() -> tuple[Optional[VoiceAiSettings], dict, dict]:
         return row, config.normalize(row.config if row else None), store.read_secrets(row)
 
 
+async def load_prompts(cfg: dict) -> dict:
+    try:
+        async with AsyncSessionLocal() as db:
+            return await store.prompts(db, cfg)
+    except Exception:                                          # a recording is a nicety — never a reason to lose the call
+        logger.exception("prompts: load failed")
+        return {}
+
+
 def allowed(row: Optional[VoiceAiSettings], peer: str) -> bool:
     return bool(row) and peer in config.normalize_ips(row.allowed_ips)
 
@@ -128,7 +140,7 @@ async def on_audio(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
             await writer.drain()
             return
         port = AudioSocketPort(reader, writer)
-        await run_call(call, cfg, secrets, port)
+        await run_call(call, cfg, secrets, port, await load_prompts(cfg))
     except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError, OSError) as e:
         logger.info("audio: connection ended: %s", type(e).__name__)
     finally:
@@ -140,22 +152,22 @@ async def on_audio(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
             pass
 
 
-def build(cfg: dict, secrets: dict):
+def build(cfg: dict, secrets: dict, prompts: Optional[dict] = None):
     stt = speech.make_stt(cfg, secrets)
-    tts = speech.CachedTts(speech.make_tts(cfg, secrets), speech.tts_key(cfg), _tts_cache)
+    tts = speech.PromptTts(speech.CachedTts(speech.make_tts(cfg, secrets), speech.tts_key(cfg), _tts_cache), prompts or {})
     llm = cfg["llm"]
     client = brain.client_for(secrets.get("anthropic", ""))
     factory = lambda system: brain.Dialog(secrets.get("anthropic", ""), llm["model_live"], llm["effort_live"], system, client=client)   # noqa: E731
     return stt, tts, factory
 
 
-async def run_call(call, cfg: dict, secrets: dict, port: Port) -> str:
+async def run_call(call, cfg: dict, secrets: dict, port: Port, prompts: Optional[dict] = None) -> str:
     _state["active"] += 1
     _state["calls"] += 1
     await heartbeat()
     outcome, sess = "fallback", None
     try:
-        stt, tts, factory = build(cfg, secrets)
+        stt, tts, factory = build(cfg, secrets, prompts)
         sess = CallSession({"id": str(call.id), "uuid": call.call_uuid, "caller": call.caller, "known": call.known or {}, "mode": call.mode},
                            cfg, port, stt, tts, factory)
         outcome = await sess.run()
@@ -236,14 +248,90 @@ async def handle_http(peer: str, method: str, target: str, headers: dict) -> tup
     return 404, "off"
 
 
+# ------------------------------------------------------------------ our own speech models (127.0.0.1 only)
+
+MAX_LOCAL_BODY = 12 * 1024 * 1024          # ~6 minutes of 8 kHz PCM
+
+
+def _local_reply(writer, status: int, body: bytes, ctype: str = "application/json"):
+    reason = {200: "OK", 400: "Bad Request", 404: "Not Found", 413: "Too Large", 503: "Unavailable"}.get(status, "OK")
+    writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+
+
+async def on_local(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    try:
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+        lines = head.decode("latin-1").split("\r\n")
+        method, target = (lines[0].split(" ") + ["", ""])[:2]
+        headers = {k.strip().lower(): v.strip() for k, _, v in (ln.partition(":") for ln in lines[1:] if ":" in ln)}
+        n = int(headers.get("content-length") or 0)
+        if n > MAX_LOCAL_BODY:
+            _local_reply(writer, 413, b'{"error": "too large"}')
+            return
+        body = await asyncio.wait_for(reader.readexactly(n), 30) if n else b""
+        status, data, ctype = await handle_local(method, target, body)
+        _local_reply(writer, status, data, ctype)
+    except (asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError, OSError, ValueError):
+        pass
+    finally:
+        try:
+            await writer.drain()
+            writer.close()
+        except Exception:
+            pass
+
+
+async def handle_local(method: str, target: str, body: bytes) -> tuple[int, bytes, str]:
+    url = urlsplit(target)
+    q = {k: v[0] for k, v in parse_qs(url.query).items()}
+    eng = local_speech.ENGINE
+    if url.path == "/status" and method == "GET":
+        return 200, json.dumps({"engine": eng.state() if eng else None, **local_speech.status()}, ensure_ascii=False).encode(), "application/json"
+    if eng is None:
+        return 503, b'{"error": "engine off"}', "application/json"
+    try:
+        if url.path == "/stt" and method == "POST":
+            model = "whisper" if q.get("model") == "whisper" else "fast"
+            need = local_speech.ready("stt:local_whisper" if model == "whisper" else "stt:local")
+            if need:
+                return 503, json.dumps({"error": need}, ensure_ascii=False).encode(), "application/json"
+            t0 = time.monotonic()
+            text = await eng.astt(body, model)
+            return 200, json.dumps({"text": text, "ms": int((time.monotonic() - t0) * 1000)}, ensure_ascii=False).encode(), "application/json"
+        if url.path == "/tts" and method == "POST":
+            need = local_speech.ready("tts:local")
+            if need:
+                return 503, json.dumps({"error": need}, ensure_ascii=False).encode(), "application/json"
+            req = json.loads(body or b"{}")
+            text = str(req.get("text") or "")[:1500]
+            if not text.strip():
+                return 400, b'{"error": "empty text"}', "application/json"
+            speed = float(req.get("speed") or 1.0)
+            return 200, await eng.atts(text, speed), "application/octet-stream"
+    except Exception as e:
+        logger.warning("local speech failed: %s", type(e).__name__)
+        return 503, json.dumps({"error": f"{type(e).__name__}: {str(e)[:160]}"}, ensure_ascii=False).encode(), "application/json"
+    return 404, b'{"error": "not found"}', "application/json"
+
+
+def local_needs(cfg: dict) -> list[str]:
+    out = []
+    if config.STT_PROVIDERS[cfg["stt"]["provider"]].get("local"):
+        out.append(f"stt:{cfg['stt']['provider']}")
+    if config.TTS_PROVIDERS[cfg["tts"]["provider"]].get("local"):
+        out.append(f"tts:{cfg['tts']['provider']}")
+    return [n for n in out if local_speech.ready(n) is None]
+
+
 # ------------------------------------------------------------------ heartbeat / main
 
 async def heartbeat():
     try:
-        from app.core.sessions import get_redis
-        r = get_redis()
-        await r.set(HB_KEY, json.dumps({**_state, "at": datetime.now(timezone.utc).isoformat(), "audio_port": config.AUDIO_PORT,
-                                        "http_port": config.HTTP_PORT}), ex=180)
+        eng = local_speech.ENGINE
+        async with store.redis() as r:
+            await r.set(HB_KEY, json.dumps({**_state, "at": datetime.now(timezone.utc).isoformat(), "audio_port": config.AUDIO_PORT,
+                                            "http_port": config.HTTP_PORT, "local_port": local_speech.LOCAL_PORT,
+                                            "local": eng.state() if eng else None}, ensure_ascii=False), ex=180)
     except Exception:
         pass
 
@@ -253,12 +341,13 @@ async def housekeeping():
         await heartbeat()
         try:
             row, cfg, secrets = await load()
-            if row and row.enabled and secrets:                 # warm the cache of the fixed texts (the first caller does not wait)
-                tts = speech.CachedTts(speech.make_tts(cfg, secrets), speech.tts_key(cfg), _tts_cache)
-                for key in ("intro", "notice", "d_prompt", "d_thanks", "goodbye", "no_input", "not_heard", "error_to_record"):
+            needs = local_needs(cfg)
+            if needs and local_speech.ENGINE is not None:      # our models in memory before the first caller (also for the test buttons)
+                await asyncio.to_thread(local_speech.ENGINE.preload, needs)
+            if row and row.enabled and speech.missing("tts", cfg, secrets) is None:     # warm the cache of the fixed texts
+                tts = speech.PromptTts(speech.CachedTts(speech.make_tts(cfg, secrets), speech.tts_key(cfg), _tts_cache), await load_prompts(cfg))
+                for key in ("intro", "notice", "d_prompt", "d_thanks", "goodbye", "no_input", "not_heard", "error_to_record", "ask_unknown"):
                     await tts.synthesize(cfg["texts"][key])
-                for mode in ("C", "D"):
-                    await tts.synthesize(config.greeting(cfg, {}, mode))
         except Exception as e:
             _state["last_error"] = f"warm-up: {type(e).__name__}: {str(e)[:160]}"
         await asyncio.sleep(60)
@@ -268,7 +357,10 @@ async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     a = await asyncio.start_server(on_audio, config.BIND, config.AUDIO_PORT)
     h = await asyncio.start_server(on_http, config.BIND, config.HTTP_PORT)
-    logger.info("listening: audio %s:%s, control %s:%s", config.BIND, config.AUDIO_PORT, config.BIND, config.HTTP_PORT)
+    local_speech.ENGINE = local_speech.Engine()
+    loc = await asyncio.start_server(on_local, local_speech.LOCAL_HOST, local_speech.LOCAL_PORT)
+    logger.info("listening: audio %s:%s, control %s:%s, local speech %s:%s", config.BIND, config.AUDIO_PORT, config.BIND, config.HTTP_PORT,
+                local_speech.LOCAL_HOST, local_speech.LOCAL_PORT)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -278,6 +370,7 @@ async def main():
     hk.cancel()
     a.close()
     h.close()
+    loc.close()
 
 
 if __name__ == "__main__":

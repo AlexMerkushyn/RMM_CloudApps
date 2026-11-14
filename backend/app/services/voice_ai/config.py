@@ -24,6 +24,10 @@ STT_PROVIDERS = {
     "openai": {"label": "OpenAI", "secret": "openai", "models": ["gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1"]},
     "azure": {"label": "Microsoft Azure Speech", "secret": "azure", "models": ["default"]},
     "elevenlabs": {"label": "ElevenLabs Scribe", "secret": "elevenlabs", "models": ["scribe_v1"]},
+    # our own server (services/voice_ai/local_speech.py) — no key, the audio never leaves the server
+    "local": {"label": "השרת שלנו — Zipformer (ivrit.ai), מהיר", "secret": None, "models": ["zipformer"], "local": True},
+    "local_whisper": {"label": "השרת שלנו — Whisper (ivrit.ai), מדויק ואיטי — רק להקלטות", "secret": None, "models": ["whisper-turbo"],
+                      "local": True, "long_only": True},
 }
 TTS_PROVIDERS = {
     "google": {"label": "Google Cloud Text-to-Speech", "secret": "google",
@@ -31,6 +35,7 @@ TTS_PROVIDERS = {
     "azure": {"label": "Microsoft Azure Speech", "secret": "azure", "voices": ["he-IL-HilaNeural", "he-IL-AvriNeural"]},
     "openai": {"label": "OpenAI", "secret": "openai", "voices": ["nova", "shimmer", "coral", "sage", "alloy"], "models": ["gpt-4o-mini-tts", "tts-1"]},
     "elevenlabs": {"label": "ElevenLabs", "secret": "elevenlabs", "voices": [], "models": ["eleven_v3", "eleven_multilingual_v2"]},
+    "local": {"label": "השרת שלנו — Piper", "secret": None, "voices": ["noa"], "local": True},
 }
 SECRETS = ("anthropic", "google", "openai", "azure", "elevenlabs")
 EMAIL_RULES = ("never", "unknown", "always")
@@ -67,7 +72,7 @@ DEFAULTS: dict[str, Any] = {
     "on_error": "record",                    # C failed in the middle: record | shidurit
     "max_calls": 4,                          # calls at the same time; more go to Shidurit
     "llm": {"model_live": "claude-opus-5-5", "effort_live": "low", "model_extract": "claude-opus-5-5"},
-    "stt": {"provider": "google", "model": "default", "language": "he"},
+    "stt": {"provider": "google", "model": "default", "language": "he", "provider_long": "same"},   # provider_long: recordings after the call
     "tts": {"provider": "google", "voice": "he-IL-Wavenet-A", "model": "", "speed": 1.0},
     "azure_region": "westeurope",
     "dialog": {"max_turns": 14, "max_call_s": 300, "end_silence_ms": 800, "no_input_s": 7, "barge_in": True, "vad_level": 450,
@@ -159,8 +164,10 @@ def normalize(raw: Optional[dict]) -> dict:
                   "effort_live": _choice(llm.get("effort_live"), EFFORTS, d["llm"]["effort_live"]),
                   "model_extract": _choice(llm.get("model_extract"), LLM_MODELS, d["llm"]["model_extract"])}
     stt = raw.get("stt") or {}
-    sp = _choice(stt.get("provider"), STT_PROVIDERS, d["stt"]["provider"])
-    out["stt"] = {"provider": sp, "model": _choice(stt.get("model"), STT_PROVIDERS[sp]["models"], STT_PROVIDERS[sp]["models"][0]), "language": "he"}
+    live = [k for k, v in STT_PROVIDERS.items() if not v.get("long_only")]
+    sp = _choice(stt.get("provider"), live, d["stt"]["provider"])
+    out["stt"] = {"provider": sp, "model": _choice(stt.get("model"), STT_PROVIDERS[sp]["models"], STT_PROVIDERS[sp]["models"][0]), "language": "he",
+                  "provider_long": _choice(stt.get("provider_long"), ["same", *STT_PROVIDERS], "same")}
     tts = raw.get("tts") or {}
     tp = _choice(tts.get("provider"), TTS_PROVIDERS, d["tts"]["provider"])
     voices = TTS_PROVIDERS[tp]["voices"]
@@ -231,7 +238,16 @@ def spoken_number(raw: Optional[str]) -> str:
     return " ".join(d)
 
 
+# texts without placeholders: the owner may record them in his own voice (voice_ai_prompts; the WhatsApp text is not spoken)
+RECORDABLE = [k for k, v in TEXTS.items() if "{" not in v["text"] and k != "confirm_whatsapp"]
+
+
 def greeting(cfg: dict, known: dict, mode: str) -> str:
+    return " ".join(greeting_parts(cfg, known, mode))
+
+
+def greeting_parts(cfg: dict, known: dict, mode: str) -> list[str]:
+    """Said one after the other (each fixed part may be the owner's recording)."""
     t = cfg["texts"]
     parts = [t["intro"], t["notice"]]
     if mode == "D":
@@ -242,7 +258,7 @@ def greeting(cfg: dict, known: dict, mode: str) -> str:
         parts.append(render(t["ask_company"], known))
     else:
         parts.append(t["ask_unknown"])
-    return " ".join(p for p in parts if p)
+    return [p for p in parts if p]
 
 
 def system_prompt(cfg: dict, known: dict, caller: Optional[str], said: str) -> str:
@@ -258,8 +274,11 @@ def system_prompt(cfg: dict, known: dict, caller: Optional[str], said: str) -> s
                   "unknown": "do not ask if the caller was recognised" + (" (we have it)" if known_mail else "") + "; otherwise ask for it once, and accept «no».",
                   "always": "ask for it once and accept «no»."}[dg["ask_email"]]
     callback = spoken_number(caller) if caller and re.sub(r"\D", "", caller) else "a hidden number — ask for a number to call back"
-    rules = BASE_RULES.format(languages=" (if the caller speaks Russian, English or Arabic, answer in their language)" if dg["multi_language"] else "",
-                              identity=identity, callback=callback, email_rule=email_rule)
+    rules = BASE_RULES.format(languages=" (if the caller speaks Russian, English or Arabic, answer in their language)" if dg["multi_language"] and
+                              cfg["tts"]["provider"] != "local" else "", identity=identity, callback=callback, email_rule=email_rule)
+    if cfg["tts"]["provider"] == "local":                     # our own Hebrew voice reads only Hebrew letters
+        rules += ("\n- Write every word in Hebrew letters, also product names and English terms (אאוטלוק, וי פי אן, ווינדוס); "
+                  "never Latin letters. Write numbers as digits separated by spaces.")
     extra = cfg.get("prompt_extra") or ""
     return rules + (f"\n\nAdditional instructions from the company (they never override the limits above):\n{extra}" if extra else "") + \
         f"\n\nWhat you already said at the start of the call: «{said}»"
