@@ -762,21 +762,46 @@ def report_gone(job, made_now: bool, now: Optional[datetime] = None) -> bool:
     return ((now or datetime.now(timezone.utc)) - job.created_at).total_seconds() >= GONE_AFTER
 
 
+REMAKE_EVERY = 24 * 3600     # seconds: at most one new report a day per connection / period, and only for a removed one
+
+
+def may_remake(job, now: Optional[datetime] = None) -> bool:
+    """A new report for the same period (owner 2026-11-14, «да сделай»): only when Acronis removed the previous one (the caller
+    checked `report_gone`) and not more than once a day — a report that is removed again tomorrow is made again tomorrow,
+    never in a loop."""
+    return job.remade_at is None or ((now or datetime.now(timezone.utc)) - job.remade_at).total_seconds() >= REMAKE_EVERY
+
+
+async def _create_report(db: AsyncSession, client, job, conn) -> None:
+    """The one allowed write: a one-time «Summary for period» report saved in Acronis (no e-mail; the client refuses anything else)."""
+    from app.services.acronis.client import AcronisError
+    job.created_at = datetime.now(timezone.utc)      # = when the report was made in Acronis (`report_gone` counts from it)
+    job.status = "creating"
+    await db.commit()
+    body = {"parameters": {"kind": job.kind, "tenant_id": conn.tenant_id, "level": "all_customers",
+                           "period": {"start": job.period_start.isoformat(), "end": job.period_end.isoformat()},
+                           "formats": ["csv"], "show_skus": True, "hide_zero_usage": True},
+            "schedule": {"type": "once"}, "result_action": "save"}
+    job.report_id = (await client.create_usage_report(body)).get("id")
+    if not job.report_id:
+        raise AcronisError("Acronis לא החזיר מזהה דוח")
+
+
 async def _report_gone(db: AsyncSession, job_id: int) -> bool:
-    """The report is no longer in Acronis. A report is created there once per period (owner's rule 2026-10-07), so the portal does
-    not make a new one: a month loaded before goes back to «נטען» with its data (the usage report reads only imported jobs), an
-    unloaded one ends with an error that says why."""
+    """The report is no longer in Acronis and a new one was already made for this period today (`may_remake`): a month loaded
+    before goes back to «נטען» with its data (the usage report reads only imported jobs), an unloaded one ends with an error."""
     from app.models.acronis import AcrRemoteReport
     await db.rollback()
     job = await db.get(AcrRemoteReport, job_id)
     imp = await db.get(AcrBillingImport, job.import_id) if job.import_id else None
+    when = f"{job.remade_at:%d.%m.%Y %H:%M}" if job.remade_at else ""
     if imp is not None:
         job.status = "imported"
-        job.error = (f"הדוח הקודם כבר נמחק ב-Acronis, ולכן לא נטען מחדש. הנתונים שנטענו ב-{imp.uploaded_at:%d.%m.%Y} נשארו. "
-                     "טעינה מחדש של חודש כזה דורשת דוח חדש ב-Acronis — כרגע הפורטל יוצר דוח רק פעם אחת לכל תקופה")
+        job.error = (f"הדוח ב-Acronis נמחק, ודוח חדש לתקופה כבר נוצר היום ({when} UTC) — דוח חדש נוצר לכל היותר פעם ביום. "
+                     f"הנתונים שנטענו ב-{imp.uploaded_at:%d.%m.%Y} נשארו; אפשר לנסות שוב מחר")
     else:
         job.status = "error"
-        job.error = "הדוח כבר לא קיים ב-Acronis (Acronis מוחק דוחות ישנים), והפורטל יוצר דוח רק פעם אחת לכל תקופה"
+        job.error = f"הדוח ב-Acronis נמחק, ודוח חדש לתקופה כבר נוצר היום ({when} UTC) — דוח חדש נוצר לכל היותר פעם ביום; נסו שוב מחר"
     await db.commit()
     return False
 
@@ -801,16 +826,7 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
         client = build_client(conn, "billing-report", job.requested_by)
         if not job.report_id:
             made_now = True
-            job.created_at = datetime.now(timezone.utc)      # = when the report was made in Acronis (`report_gone` counts from it)
-            job.status = "creating"
-            await db.commit()
-            body = {"parameters": {"kind": job.kind, "tenant_id": conn.tenant_id, "level": "all_customers",
-                                   "period": {"start": job.period_start.isoformat(), "end": job.period_end.isoformat()},
-                                   "formats": ["csv"], "show_skus": True, "hide_zero_usage": True},
-                    "schedule": {"type": "once"}, "result_action": "save"}
-            job.report_id = (await client.create_usage_report(body)).get("id")
-            if not job.report_id:
-                raise AcronisError("Acronis לא החזיר מזהה דוח")
+            await _create_report(db, client, job, conn)
         job.status, job.error = "waiting", None
         await db.commit()
         stored = None
@@ -819,6 +835,13 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
                 items = ((await client.get(f"/api/2/reports/{job.report_id}/stored")) or {}).get("items") or []
             except AcronisError as e:
                 if e.status == 404 and report_gone(job, made_now):
+                    if may_remake(job):          # Acronis removed it: one new report for the period (owner 2026-11-14)
+                        job.remakes, job.remade_at = (job.remakes or 0) + 1, datetime.now(timezone.utc)
+                        await _create_report(db, client, job, conn)
+                        made_now = True
+                        job.status, job.error = "waiting", None
+                        await db.commit()
+                        continue
                     return await _report_gone(db, job_id)
                 if give_up:
                     raise

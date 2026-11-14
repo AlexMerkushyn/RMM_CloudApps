@@ -590,10 +590,11 @@ def test_slow_report_waits_and_acronis_file_beats_api_snapshot(ctx, monkeypatch)
     assert client_call(ctx, precedence) == 7041.09
 
 
-def test_report_removed_in_acronis_ends_the_wait(ctx, monkeypatch):
+def test_report_removed_in_acronis_is_made_again_once_a_day(ctx, monkeypatch):
     """Owner's bug 2026-11-14: «לטעון מחדש» of a month loaded on 7.10 reused that report; Acronis had removed it (404) and the job
-    waited 4 hours on «ממתין לדוח» — and the month left the usage report meanwhile. Now: a loaded month goes back to «נטען» with its
-    data and a note, an unloaded one is an error; no new report is made in Acronis. A report made minutes ago keeps waiting."""
+    waited 4 hours on «ממתין לדוח» — and the month left the usage report meanwhile. Owner «да сделай»: a removed report is made
+    again — once a day at most; a second removal the same day ends the wait (a loaded month back to «נטען» with its data and a
+    note, an unloaded one an error). A report made minutes ago keeps waiting."""
     from datetime import date, datetime, timedelta, timezone
     from app.models.acronis import AcrRemoteReport
     from app.services.acronis import store
@@ -618,28 +619,36 @@ def test_report_removed_in_acronis_ends_the_wait(ctx, monkeypatch):
             old = datetime.now(timezone.utc) - timedelta(days=38)
             loaded = AcrRemoteReport(connection_id=conn.id, period_start=date(2026, 8, 1), period_end=date(2026, 8, 31), requested_by="btest",
                                      report_id="rep-old", status="queued", import_id=imp.id, created_at=old)
+            # made again 2 hours ago (its new report is gone too): no third one today
+            again = AcrRemoteReport(connection_id=conn.id, period_start=date(2026, 5, 1), period_end=date(2026, 5, 31), requested_by="btest",
+                                    report_id="rep-again", status="queued", import_id=imp.id, created_at=datetime.now(timezone.utc) - timedelta(hours=2),
+                                    remakes=1, remade_at=datetime.now(timezone.utc) - timedelta(hours=2))
             never = AcrRemoteReport(connection_id=conn.id, period_start=date(2026, 7, 1), period_end=date(2026, 7, 31), requested_by="btest",
-                                    report_id="rep-old2", status="queued", created_at=old)
+                                    report_id="rep-old2", status="queued", created_at=old, remakes=1,
+                                    remade_at=datetime.now(timezone.utc) - timedelta(hours=3))
             fresh = AcrRemoteReport(connection_id=conn.id, period_start=date(2026, 6, 1), period_end=date(2026, 6, 30), requested_by="btest",
                                     report_id="rep-fresh", status="queued", created_at=datetime.now(timezone.utc) - timedelta(minutes=5))
-            db.add_all([loaded, never, fresh])
+            db.add_all([loaded, again, never, fresh])
             await db.commit()
             out = []
-            for j in (loaded, never, fresh):
-                pending = await billing.fetch_report(db, j.id, poll_seconds=0, attempts=1, give_up=False)
+            for j in (loaded, again, never, fresh):
+                pending = await billing.fetch_report(db, j.id, poll_seconds=0, attempts=2, give_up=False)
                 row = await db.get(AcrRemoteReport, j.id)
                 await db.refresh(row)
-                out.append((pending, row.status, bool(row.error)))
-            note = (await db.get(AcrRemoteReport, loaded.id)).error
-            for j in (loaded, never, fresh):
+                out.append((pending, row.status, bool(row.error), row.report_id, row.remakes))
+            note = (await db.get(AcrRemoteReport, again.id)).error
+            for j in (loaded, again, never, fresh):
                 await db.delete(await db.get(AcrRemoteReport, j.id))
             await db.delete(await db.get(AcrBillingImport, imp.id))
             await db.delete(await db.get(AcronisSettings, conn.id))
             await db.commit()
             return out, note
     out, note = client_call(ctx, run)
-    assert out == [(False, "imported", True), (False, "error", True), (True, "waiting", False)]
-    assert "נשארו" in note and made == []                       # nothing new was created in Acronis
+    assert out == [(True, "waiting", False, "rep-new", 1),          # removed → made again, waits for the new one (404 now = on its way)
+                   (False, "imported", True, "rep-again", 1),       # made again today already → back to «נטען», data kept
+                   (False, "error", True, "rep-old2", 1),           # never loaded, made again today already → error
+                   (True, "waiting", False, "rep-fresh", 0)]        # made minutes ago → keeps waiting
+    assert "נשארו" in note and len(made) == 1 and made[0]["schedule"] == {"type": "once"} and made[0]["result_action"] == "save"
 
 
 def client_call(ctx, fn):

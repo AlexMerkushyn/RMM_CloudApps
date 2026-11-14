@@ -362,8 +362,11 @@ class AcrRemoteReport(Base):
     import_id = Column(Integer, nullable=True)
     rows = Column(Integer, nullable=True)
     requested_by = Column(String(255), nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    created_at = Column(DateTime(timezone=True), server_default=func.now())     # = when its report was made in Acronis
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    # a new report for the same period, only because Acronis removed the previous one (owner 2026-11-14), at most once a day
+    remakes = Column(Integer, nullable=False, default=0, server_default="0")
+    remade_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class AcrTariff(Base):
