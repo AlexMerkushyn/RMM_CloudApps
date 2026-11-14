@@ -45,3 +45,4 @@ from .work_procedure import WorkProcedure, WorkProcedureConfirmation  # noqa: E4
 from .cdata import CdSettings, CdCustomer, CdLink, CdSubscription, CdInvoice, CdCatalogItem, CdCache, CdOperation, CdRequest, CdAlertLog  # noqa: E402,F401
 from .documents import DocFolder, DocFile  # noqa: E402,F401
 from .employee_mail import EmployeeMailTemplate, EmployeeMailFile  # noqa: E402,F401
+from .voice_ai import VoiceAiSettings, VoiceAiCall, VoiceAiAudio  # noqa: E402,F401

@@ -73,6 +73,7 @@ import type {
     M2pCheck, M2pCustomer, M2pEmail, M2pHealth, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
 } from '../types/mail2priority';
 import type { AcrBillingStatus, AcrFinDetail, AcrFinOverview, AcrFinanceSettings, AcrPricePreview, AcrPriceTable, AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrAutoFetch, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
+import type { VaCallFull, VaCallRow, VaConfig, VaExtract, VaSettings, VaSimReply, VaStatus, VaSttResult } from '../types/voiceAi';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
@@ -160,6 +161,7 @@ export interface ModuleSettings {
     ad?: boolean;              // local Active Directory push (2026-10-08)
     screenconnect?: boolean;   // the computers from ScreenConnect, read-only (2026-10-17)
     telephony?: boolean;       // the company PBX provisioning (2026-11-08), off by default
+    voice_ai?: boolean;        // «עוזר קולי» — the AI instead of Shidurit (2026-11-14), off by default
     cdata?: boolean;           // C-Data — Microsoft licences, the live purchasing account (2026-10-22)
     documents?: boolean;       // «ספריית מסמכים» (2026-10-27)
     portfolio: {
@@ -1605,6 +1607,33 @@ export const api = {
     tpRestrictions: (refresh = false) => client.get<TpRestrictions>('/telephony/restrictions', { params: refresh ? { refresh: true } : {} }).then(r => r.data),
     tpRestrictionPreview: (op: TpChangeOp, args: Record<string, unknown>) => client.post<TpChangePreview>('/telephony/restrictions/preview', { op, args }).then(r => r.data),
     tpRestrictionApply: (op: TpChangeOp, args: Record<string, unknown>, reason: string, digest: string) => client.post<TpChangeApplied>('/telephony/restrictions/apply', { op, args, reason, digest }).then(r => r.data),
+    // «עוזר קולי» (routers/voice_ai.py)
+    vaStatus: () => client.get<VaStatus>('/voice-ai/status').then(r => r.data),
+    vaSettings: () => client.get<VaSettings>('/voice-ai/settings').then(r => r.data),
+    vaSaveSettings: (body: { mode: string; config: VaConfig; allowed_ips: string[] }) => client.put<VaSettings>('/voice-ai/settings', body).then(r => r.data),
+    vaSwitch: (enabled: boolean) => client.post<{ enabled: boolean }>('/voice-ai/switch', { enabled }).then(r => r.data),
+    vaSecret: (name: string, value: string | null) => client.put<{ secrets: Record<string, boolean> }>('/voice-ai/secrets', { name, value }).then(r => r.data),
+    vaToken: () => client.post<{ token: string; hint: string }>('/voice-ai/token').then(r => r.data),
+    vaTestTts: async (text: string) => {
+        const r = await client.post('/voice-ai/test/tts', { text }, { responseType: 'blob' });
+        return { blob: r.data as Blob, ms: Number(r.headers['x-synth-ms'] || 0) };
+    },
+    vaTestStt: (file: Blob, providers: string[]) => {
+        const fd = new FormData();
+        fd.append('file', file, 'test.wav');
+        fd.append('providers', providers.join(','));
+        return client.post<{ seconds: number; results: VaSttResult[] }>('/voice-ai/test/stt', fd).then(r => r.data);
+    },
+    vaTestLlm: () => client.post<{ ok: boolean; ms: number; model: string; text: string }>('/voice-ai/test/llm').then(r => r.data),
+    vaSimStart: (body: { mode: string; name: string; company: string }) => client.post<{ greeting: string }>('/voice-ai/simulate/start', body).then(r => r.data),
+    vaSimulate: (body: { text: string; history: unknown[]; name: string; company: string; caller: string }) => client.post<VaSimReply>('/voice-ai/simulate', body).then(r => r.data),
+    vaSimExtract: (text: string) => client.post<VaExtract>('/voice-ai/simulate/extract', { text }).then(r => r.data),
+    vaCalls: (params: { q?: string; status?: string; ticket?: string; urgent?: boolean; days?: number; limit?: number; offset?: number }) =>
+        client.get<{ total: number; items: VaCallRow[] }>('/voice-ai/calls', { params }).then(r => r.data),
+    vaCall: (id: string) => client.get<VaCallFull>(`/voice-ai/calls/${id}`).then(r => r.data),
+    vaCallAudio: async (id: string) => (await client.get(`/voice-ai/calls/${id}/audio`, { responseType: 'blob' })).data as Blob,
+    vaRetry: (id: string) => client.post<{ ticket_status: string }>(`/voice-ai/calls/${id}/retry`).then(r => r.data),
+    vaAck: (id: string) => client.post<{ ack_at: string; ack_by: string }>(`/voice-ai/calls/${id}/ack`).then(r => r.data),
     tpSecurity: () => client.get<TpSecurity>('/telephony/security').then(r => r.data),
     tpSecuritySave: (body: TpSecuritySettings) => client.put<TpSecurity>('/telephony/security', body).then(r => r.data),
     tpSecurityAck: (id: string) => client.post<TpSecurityEvent>(`/telephony/security/events/${id}/ack`).then(r => r.data),

@@ -13,7 +13,7 @@ import {
 import {
     AccountTree as AdIcon, Email as SmtpIcon, Hub as PriorityIcon, ConfirmationNumber as TicketIcon, FolderShared as PortfolioIcon, ForwardToInbox as MailIcon, Language as DomainIcon,
     MenuBook as KmsIcon, Folder as DocsIcon, Microsoft as MsIcon, Shield as AcronisIcon, Sync as SyncIcon, WhatsApp as WaIcon, Engineering as TechIcon, Security as FwIcon, Computer as PcIcon,
-    CardMembership as LicenceIcon, Phone as PhoneIcon,
+    CardMembership as LicenceIcon, Phone as PhoneIcon, SupportAgent as VoiceIcon,
 } from '@mui/icons-material';
 import M2pSettingsTab from '../Mail2Priority/M2pSettingsTab';
 import { WaSettingsTab } from '../WhatsApp/WaSettingsTab';
@@ -22,6 +22,7 @@ import { FwSettingsPanel } from '../Firewall/FwSettingsPanel';
 import { ScSettingsPanel } from '../ScreenConnect/ScSettings';
 import { ScGroups } from '../ScreenConnect/ScGroups';
 import { TpSettingsPanel } from '../Telephony/TpSettings';
+import { VaSettingsPanel } from '../VoiceAi/VaSettings';
 import { CdRequestsLog, CdSettingsPanel, CdWritesSwitch } from '../Cdata/CdSettings';
 import { M365SettingsTab } from '../M365/M365Settings';
 import { ConnectionTab, SyncPanel } from '../Acronis/AcrSettings';
@@ -294,6 +295,46 @@ const telephony: ModuleDef = {
     ],
 };
 
+const voiceAi: ModuleDef = {
+    key: 'voice_ai', title: 'עוזר קולי (AI) — במקום שידורית', group: 'priority', icon: <VoiceIcon />, color: '#c2185b', open: '/voice-ai', settings: 'voice_ai.settings',
+    short: 'שיחה שאף אחד לא ענה עליה מגיעה לבינה מלאכותית (Claude) במקום לשידורית — והיא פותחת קריאה ב-Priority',
+    about: ['מזכירה 15 שניות ← כולם 15 שניות ← במקום שידורית: העוזרת הקולית עונה',
+        'מצב D — המתקשר משאיר הודעה אחרי הצליל; Claude קורא אותה ופותח קריאה. מצב C — שיחה חיה: שם, חברה, הבעיה, מספר לחזרה, סיכום ופתיחת קריאה',
+        'מזהה את המתקשר לפי המספר (עובדים / מספרים מקושרים) ואת הלקוח ב-Priority',
+        'כיבוי במתג בדף «עוזר קולי» מחזיר מיד את המצב הקודם — כל שיחה לשידורית',
+        'בהתחלה — מצב בדיקה: הכול נרשם ביומן, קריאות לא נפתחות באמת'],
+    prepare: ['מפתח API של Anthropic (Claude)', 'מפתח לספק תמלול והקראה בעברית (Google Cloud / Azure / OpenAI / ElevenLabs)',
+        'שירות הקול בשרת הפורטל (sudo bash scripts/install_voice_service.sh) והרשאת חומת האש מהמרכזייה לפורטים 9092–9093',
+        'סוכן המרכזייה מחבר את העוזר במקום «Shidurit» (המשימה בלשונית «חיבור למרכזייה»)'],
+    minutes: 30,
+    offEffects: ['המרכזייה מקבלת «לא» על כל שיחה ושולחת לשידורית — בדיוק כמו לפני העוזר', 'המודול נעלם מהתפריט', 'ההגדרות, המפתחות ויומן השיחות נשמרים'],
+    wizard: [
+        { title: 'מפתחות וקול', render: ({ canWrite }) => <>
+            <Lead>מזינים מפתח של Claude ומפתח של ספק הקול, ובוחרים ספק תמלול, ספק הקראה וקול. «השמעת הפתיח» — לשמוע איך זה נשמע בטלפון.</Lead>
+            <VaSettingsPanel canWrite={canWrite} section="voice" />
+        </> },
+        { title: 'אופן המענה', render: ({ canWrite }) => <>
+            <Lead>D — הודעה קולית (פשוט ואמין) או C — שיחה חיה. אפשר להחליף בכל רגע.</Lead>
+            <VaSettingsPanel canWrite={canWrite} section="mode" />
+        </> },
+        { title: 'קריאות והתראות', render: ({ canWrite }) => <>
+            <Lead>מצב בדיקה דלוק בהתחלה: הכול נרשם, שום קריאה לא נפתחת. מכבים אחרי כמה שיחות בדיקה.</Lead>
+            <VaSettingsPanel canWrite={canWrite} section="tickets" />
+        </> },
+        { title: 'חיבור למרכזייה', render: ({ canWrite }) => <>
+            <Lead>יוצרים טוקן, ומעבירים לסוכן המרכזייה את הטוקן ואת המשימה. ההפעלה עצמה — במתג בדף «עוזר קולי».</Lead>
+            <VaSettingsPanel canWrite={canWrite} section="pbx" />
+        </> },
+    ],
+    tabs: [
+        { key: 'mode', label: 'אופן ושעות', render: ({ canWrite }) => <VaSettingsPanel canWrite={canWrite} section="mode" /> },
+        { key: 'voice', label: 'קול ובינה מלאכותית', render: ({ canWrite }) => <VaSettingsPanel canWrite={canWrite} section="voice" /> },
+        { key: 'script', label: 'תסריט וטקסטים', render: ({ canWrite }) => <VaSettingsPanel canWrite={canWrite} section="script" /> },
+        { key: 'tickets', label: 'קריאות והתראות', render: ({ canWrite }) => <VaSettingsPanel canWrite={canWrite} section="tickets" /> },
+        { key: 'pbx', label: 'חיבור למרכזייה', render: ({ canWrite }) => <VaSettingsPanel canWrite={canWrite} section="pbx" /> },
+    ],
+};
+
 const cdata: ModuleDef = {
     key: 'cdata', title: 'C-Data — רישיונות Microsoft', group: 'cloud', icon: <LicenceIcon />, color: '#00897b', open: '/cdata', settings: 'cdata.settings',
     short: 'חשבון הרכש שלנו ב-C-Data: לקוחות, מנויי Microsoft, חשבוניות, מחירים, רכישות ושינויים',
@@ -545,7 +586,7 @@ const smtp: ModuleDef = {
     about: ['מיילים למשתמשים, התראות, דוחות של Acronis, התראות דומיינים, קודי כניסה'], prepare: [], offEffects: [], tabs: [],
 };
 
-export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, cdata, acronis, firewall, screenconnect, telephony, ad, domains, ticket, kms, documents, portfolio];
+export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, cdata, acronis, firewall, screenconnect, telephony, voiceAi, ad, domains, ticket, kms, documents, portfolio];
 // modules without own settings get the «what it does» card
 for (const m of MODULES) if (!m.tabs.length) m.tabs.push({ key: 'about', label: 'על המודול', render: () => <Info def={m} /> });
 

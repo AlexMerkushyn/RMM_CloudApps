@@ -118,7 +118,7 @@ class PbxCall(Base):
     employee_id = Column(UUID(as_uuid=True), nullable=True)
     match = Column(String(10), nullable=False, default="none", server_default="none")   # one | many | none | anonymous
     candidates = Column(JSONB, nullable=False, default=list, server_default="[]")        # the people of a «many» match (never more than 10)
-    disposition = Column(String(10), nullable=True)                              # answered | missed | busy | failed | shidurit
+    disposition = Column(String(10), nullable=True)                              # answered | missed | busy | failed | shidurit | ai («עוזר קולי»)
     trunk = Column(String(40), nullable=True)
     path = Column(String(16), nullable=True)                                     # secretary | group601 | smart_return | direct
     callback_at = Column(DateTime(timezone=True), nullable=True)                 # a missed call somebody called back

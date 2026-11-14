@@ -21,7 +21,7 @@ celery_app.conf.result_backend_transport_options = {
 }
 
 # Explicitly include the task modules here
-celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.tasks.kms_tasks', 'app.tasks.tls_tasks', 'app.tasks.mail2priority_tasks', 'app.tasks.whatsapp_tasks', 'app.tasks.wa_relay_tasks', 'app.tasks.firewall_tasks', 'app.tasks.acronis_tasks', 'app.tasks.m365_tasks', 'app.tasks.priority_sync_tasks', 'app.tasks.release_tasks', 'app.tasks.diagnostics_tasks', 'app.tasks.screenconnect_tasks', 'app.tasks.remote_access_tasks', 'app.tasks.cdata_tasks', 'app.tasks.pbx_tasks', 'app.worker'])
+celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.tasks.kms_tasks', 'app.tasks.tls_tasks', 'app.tasks.mail2priority_tasks', 'app.tasks.whatsapp_tasks', 'app.tasks.wa_relay_tasks', 'app.tasks.firewall_tasks', 'app.tasks.acronis_tasks', 'app.tasks.m365_tasks', 'app.tasks.priority_sync_tasks', 'app.tasks.release_tasks', 'app.tasks.diagnostics_tasks', 'app.tasks.screenconnect_tasks', 'app.tasks.remote_access_tasks', 'app.tasks.cdata_tasks', 'app.tasks.pbx_tasks', 'app.tasks.voice_ai_tasks', 'app.worker'])
 
 from celery.schedules import crontab
 
@@ -57,6 +57,8 @@ celery_app.conf.beat_schedule = {
     'pbx-calls-close-stale': {'task': 'pbx_calls_close_stale', 'schedule': 600.0, 'options': {'expires': 540}},
     'pbx-calls-purge': {'task': 'pbx_calls_purge', 'schedule': crontab(hour=3, minute=10)},
     'pbx-cert-daily': {'task': 'pbx_cert_daily', 'schedule': crontab(hour=4, minute=40)},
+    # «עוזר קולי»: retry the tickets, close lost calls, remove old recordings (tasks/voice_ai_tasks.py)
+    'voice-ai-tick': {'task': 'voice_ai_tick', 'schedule': 300.0, 'options': {'expires': 240}},
     'renew-portal-tls-daily': {
         'task': 'tls_renew_daily',
         'schedule': crontab(hour=4, minute=15),

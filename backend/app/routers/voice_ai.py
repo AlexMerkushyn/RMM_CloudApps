@@ -1,0 +1,417 @@
+"""
+«עוזר קולי» — the AI that answers instead of Shidurit (docs/asterisc/VOICE_AI.md). The calls themselves are handled by the service
+`servicedesk-voice` (services/voice_ai/service.py); this router is the portal's side: settings, the switch, the journal, tests.
+
+GET  /voice-ai/status                     on / off, mode, the service heartbeat, what is missing, today's numbers      voice_ai.calls | voice_ai.settings read
+GET  /voice-ai/settings                   the settings (keys: only «set / not set»), the dialplan task for the PBX      voice_ai.settings read
+PUT  /voice-ai/settings                   mode, texts, scenario, providers, PBX addresses                                voice_ai.settings write
+POST /voice-ai/switch                     on / off at once (off = every call goes to Shidurit, as before)                voice_ai.settings write
+PUT  /voice-ai/secrets                    set / clear one API key (never returned, never logged)                         voice_ai.settings write
+POST /voice-ai/token                      a new token for the dialplan — shown ONCE                                      voice_ai.settings write
+POST /voice-ai/test/tts | /test/stt | /test/llm   hear a text / transcribe an upload with each provider / ping Claude  voice_ai.settings write
+POST /voice-ai/simulate/start | /simulate | /simulate/extract   a typed dialog with the same scenario (nothing opened)  voice_ai.settings write
+GET  /voice-ai/calls, /calls/{id}, /calls/{id}/audio   the journal (personal data)                                voice_ai.calls read
+POST /voice-ai/calls/{id}/retry | /ack    open the ticket again / «טופל»                                                 voice_ai.calls write
+The test buttons call only the fixed provider addresses of services/voice_ai/speech.py with the STORED keys (core/secret_guard).
+"""
+import json
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.session import get_db
+from app.dependencies import check_any_permission, check_permission, client_ip, user_can
+from app.models.user import User
+from app.models.voice_ai import VoiceAiAudio, VoiceAiCall
+from app.services.voice_ai import audio, brain, config, speech, store
+from app.utils.audit_logger import log_audit_event
+
+router = APIRouter(prefix="/voice-ai", tags=["voice-ai"])
+set_read = check_permission("voice_ai.settings", "read")
+set_write = check_permission("voice_ai.settings", "write")
+calls_read = check_permission("voice_ai.calls", "read")
+calls_write = check_permission("voice_ai.calls", "write")
+any_read = check_any_permission(["voice_ai.calls", "voice_ai.settings"], "read")
+MAX_UPLOAD = 10 * 1024 * 1024
+
+
+def _iso(v):
+    return v.isoformat() if v else None
+
+
+async def _audit(request: Request, user: User, action: str, details: Optional[dict] = None, target: Optional[str] = None):
+    await log_audit_event(user_id=user.id, user_name=user.username, action=action, module="voice_ai", target_id=target, status=200,
+                          ip_address=client_ip(request), details=details or {})
+
+
+async def _heartbeat() -> Optional[dict]:
+    try:
+        from app.core.sessions import get_redis
+        raw = await get_redis().get("voice_ai:hb")
+        return json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+
+def dialplan(token_hint: Optional[str]) -> str:
+    """The dialplan part for the PBX agent (the full task: docs/asterisc/PROMPT_PBX_AGENT_VOICE_AI.md) — the token itself is never in it.
+    Three entries, each with its own «as before» target: day (after group 601, instead of the Misc Destination «Shidurit»), night (instead of the
+    «We_are_closed» announcement) and holiday (instead of the holiday message). «off», no answer within 3 s, or a failed call → that target."""
+    a, h, p = config.PORTAL_ADDR, config.HTTP_PORT, config.AUDIO_PORT
+    return f"""; /etc/asterisk/extensions_custom.conf — «עוזר קולי» (portal: עוזר קולי). FreePBX: Custom Destinations compu-voice-ai,day|night|holiday,1
+; VAI_TOKEN — the token from the portal (…{token_hint or '????'}), only on the PBX: /etc/asterisk/globals_custom.conf  VAI_TOKEN=<token>
+[compu-voice-ai]
+exten => day,1,Set(VAI_CTX=day)
+ same => n,Set(VAI_BACK=ext-miscdests,<Shidurit id>,1)
+ same => n,Goto(run,1)
+exten => night,1,Set(VAI_CTX=night)
+ same => n,Set(VAI_BACK=<the current target of the closed branch: app-announcement-<We_are_closed id>,s,1>)
+ same => n,Goto(run,1)
+exten => holiday,1,Set(VAI_CTX=holiday)
+ same => n,Set(VAI_BACK=<the current target of the holiday branch>)
+ same => n,Goto(run,1)
+exten => run,1,NoOp(voice-ai ${{VAI_CTX}} ${{CALLERID(num)}})
+ same => n,Set(CURLOPT(conntimeout)=2)
+ same => n,Set(CURLOPT(httptimeout)=3)
+ same => n,Set(CURLOPT(httpheader)=X-Voice-Token: ${{VAI_TOKEN}})
+ same => n,Set(VAI=${{CURL(http://{a}:{h}/route?cid=${{URIENCODE(${{CALLERID(num)}})}}&lid=${{CHANNEL(linkedid)}}&ctx=${{VAI_CTX}})}})
+ same => n,GotoIf($[${{LEN(${{VAI}})}} != 36]?back)
+ same => n,Answer()
+ same => n,AudioSocket(${{VAI}},{a}:{p})
+ same => n,Set(VAR=${{CURL(http://{a}:{h}/result?id=${{VAI}})}})
+ same => n,GotoIf($["${{VAR}}" = "done"]?bye)
+ same => n(back),Goto(${{VAI_BACK}})
+ same => n(bye),Hangup()
+"""
+
+
+def _settings_out(row, hb) -> dict:
+    cfg = config.normalize(row.config)
+    sec = store.read_secrets(row)
+    return {
+        "enabled": bool(row.enabled), "mode": row.mode, "config": cfg, "allowed_ips": config.normalize_ips(row.allowed_ips),
+        "secrets": {k: bool(sec.get(k)) for k in config.SECRETS}, "token": {"set": bool(row.token_hash), "hint": row.token_hint, "at": _iso(row.token_set_at)},
+        "readiness": store.readiness(row, cfg), "service": hb, "dialplan": dialplan(row.token_hint),
+        "listen": {"address": config.PORTAL_ADDR, "http_port": config.HTTP_PORT, "audio_port": config.AUDIO_PORT},
+        "catalog": {"models": config.LLM_MODELS, "efforts": list(config.EFFORTS), "stt": config.STT_PROVIDERS, "tts": config.TTS_PROVIDERS,
+                    "texts": {k: v["label"] for k, v in config.TEXTS.items()}, "defaults": config.DEFAULTS["texts"]},
+        "updated_at": _iso(row.updated_at), "updated_by": row.updated_by,
+    }
+
+
+@router.get("/status")
+async def status(db: AsyncSession = Depends(get_db), _u: User = Depends(any_read)):
+    row = await store.get_or_create(db)
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+    q = select(VoiceAiCall.ticket_status, func.count()).where(VoiceAiCall.started_at >= since, VoiceAiCall.source == "pbx").group_by(VoiceAiCall.ticket_status)
+    counts = {k: n for k, n in (await db.execute(q)).all()}
+    cfg = config.normalize(row.config)
+    return {"enabled": bool(row.enabled), "mode": row.mode, "module": await store.module_on(db), "service": await _heartbeat(),
+            "readiness": store.readiness(row, cfg), "dry_run": cfg["ticket"]["dry_run"], "contexts": cfg["contexts"],
+            "day": {"calls": sum(counts.values()), "tickets": counts.get("created", 0) + counts.get("merged", 0), "review": counts.get("review", 0) + counts.get("failed", 0)}}
+
+
+@router.get("/settings")
+async def get_settings(db: AsyncSession = Depends(get_db), _u: User = Depends(set_read)):
+    return _settings_out(await store.get_or_create(db), await _heartbeat())
+
+
+class SettingsIn(BaseModel):
+    mode: str = Field("D", pattern="^[DC]$")
+    config: dict[str, Any] = Field(default_factory=dict)
+    allowed_ips: list[str] = Field(default_factory=list, max_length=10)
+
+
+@router.put("/settings")
+async def put_settings(body: SettingsIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(set_write)):
+    row = await store.get_or_create(db)
+    ips = config.normalize_ips(body.allowed_ips)
+    if body.allowed_ips and len(ips) != len({x.strip() for x in body.allowed_ips if x.strip()}):
+        raise HTTPException(422, "כתובת IP לא תקינה")
+    before = {"mode": row.mode}
+    row.mode, row.config, row.allowed_ips = body.mode, config.normalize(body.config), ips
+    row.updated_by = user.username
+    await db.commit()
+    await db.refresh(row)
+    await _audit(request, user, "VOICE_AI_SETTINGS", {**before, "after_mode": body.mode, "dry_run": row.config["ticket"]["dry_run"], "ips": ips})
+    return _settings_out(row, await _heartbeat())
+
+
+class SwitchIn(BaseModel):
+    enabled: bool
+
+
+@router.post("/switch")
+async def switch(body: SwitchIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(set_write)):
+    row = await store.get_or_create(db)
+    if body.enabled:
+        missing = [r["label"] for r in store.readiness(row) if not r["ok"]]
+        if missing:
+            raise HTTPException(409, "אי אפשר להפעיל — חסר: " + ", ".join(missing))
+    row.enabled = body.enabled
+    row.updated_by = user.username
+    await db.commit()
+    await _audit(request, user, "VOICE_AI_SWITCH", {"enabled": body.enabled, "mode": row.mode})
+    return {"enabled": row.enabled}
+
+
+class SecretIn(BaseModel):
+    name: str = Field(..., pattern="^(anthropic|google|openai|azure|elevenlabs)$")
+    value: Optional[str] = Field(None, max_length=400)
+
+
+@router.put("/secrets")
+async def put_secret(body: SecretIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(set_write)):
+    row = await store.get_or_create(db)
+    value = (body.value or "").strip()
+    if value and (len(value) < 8 or any(c.isspace() for c in value)):
+        raise HTTPException(422, "המפתח לא נראה תקין")
+    store.write_secret(row, body.name, value or None)
+    row.updated_by = user.username
+    await db.commit()
+    await _audit(request, user, "VOICE_AI_SECRET", {"name": body.name, "set": bool(value)})              # never the value
+    return {"secrets": {k: bool(store.read_secrets(row).get(k)) for k in config.SECRETS}, "readiness": store.readiness(row)}
+
+
+@router.post("/token")
+async def rotate_token(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(set_write)):
+    row = await store.get_or_create(db)
+    token = store.new_token(row)
+    row.updated_by = user.username
+    await db.commit()
+    await _audit(request, user, "VOICE_AI_TOKEN", {"hint": row.token_hint})
+    return Response(content=json.dumps({"token": token, "hint": row.token_hint}), media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------- tests of the voice
+
+async def _cfg_secrets(db):
+    row = await store.get_or_create(db)
+    return row, config.normalize(row.config), store.read_secrets(row)
+
+
+class TtsIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=600)
+
+
+@router.post("/test/tts")
+async def test_tts(body: TtsIn, db: AsyncSession = Depends(get_db), _u: User = Depends(set_write)):
+    _row, cfg, sec = await _cfg_secrets(db)
+    try:
+        t0 = time.monotonic()
+        pcm = await speech.make_tts(cfg, sec).synthesize(body.text)
+        ms = int((time.monotonic() - t0) * 1000)
+    except speech.SpeechError as e:
+        raise HTTPException(502, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"ההקראה נכשלה: {type(e).__name__}")
+    return Response(content=audio.to_wav(pcm), media_type="audio/wav", headers={"Cache-Control": "no-store", "X-Synth-Ms": str(ms)})
+
+
+@router.post("/test/stt")
+async def test_stt(file: UploadFile = File(...), providers: str = Form(""), db: AsyncSession = Depends(get_db), _u: User = Depends(set_write)):
+    """Stage 0 of the plan: the same recording through every provider that has a key — the text and the time of each."""
+    data = await file.read(MAX_UPLOAD + 1)
+    if len(data) > MAX_UPLOAD:
+        raise HTTPException(413, "הקובץ גדול מ-10MB")
+    try:
+        pcm = audio.to_8k(data)
+    except ValueError:
+        raise HTTPException(422, "צריך קובץ WAV (‏16 ביט)")
+    if audio.seconds(pcm) > 120:
+        raise HTTPException(422, "עד 2 דקות הקלטה")
+    _row, cfg, sec = await _cfg_secrets(db)
+    wanted = [p for p in (providers.split(",") if providers else config.STT_PROVIDERS) if p in config.STT_PROVIDERS]
+    out = []
+    for p in wanted:
+        if not sec.get(config.STT_PROVIDERS[p]["secret"]):
+            out.append({"provider": p, "label": config.STT_PROVIDERS[p]["label"], "ok": False, "error": "אין מפתח"})
+            continue
+        try:
+            t0 = time.monotonic()
+            text = await speech.make_stt(cfg, sec, p).transcribe(pcm, long=True)
+            out.append({"provider": p, "label": config.STT_PROVIDERS[p]["label"], "ok": True, "text": text, "ms": int((time.monotonic() - t0) * 1000)})
+        except speech.SpeechError as e:
+            out.append({"provider": p, "label": config.STT_PROVIDERS[p]["label"], "ok": False, "error": str(e)})
+        except Exception as e:
+            out.append({"provider": p, "label": config.STT_PROVIDERS[p]["label"], "ok": False, "error": type(e).__name__})
+    return {"seconds": round(audio.seconds(pcm), 1), "results": out}
+
+
+@router.post("/test/llm")
+async def test_llm(db: AsyncSession = Depends(get_db), _u: User = Depends(set_write)):
+    _row, cfg, sec = await _cfg_secrets(db)
+    try:
+        return await brain.ping(sec.get("anthropic", ""), cfg["llm"]["model_live"])
+    except brain.BrainError as e:
+        raise HTTPException(502, str(e))
+
+
+# ---------------------------------------------------------------- simulator (typed, nothing is opened)
+
+class SimStartIn(BaseModel):
+    mode: str = Field("C", pattern="^[DC]$")
+    name: str = Field("", max_length=80)
+    company: str = Field("", max_length=120)
+
+
+@router.post("/simulate/start")
+async def sim_start(body: SimStartIn, db: AsyncSession = Depends(get_db), _u: User = Depends(set_write)):
+    _row, cfg, _sec = await _cfg_secrets(db)
+    known = {k: v for k, v in (("name", body.name.strip()), ("company", body.company.strip())) if v}
+    return {"greeting": config.greeting(cfg, known, body.mode)}
+
+
+class SimIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=1000)
+    history: list[dict[str, Any]] = Field(default_factory=list, max_length=80)
+    name: str = Field("", max_length=80)
+    company: str = Field("", max_length=120)
+    caller: str = Field("0501234567", max_length=20)
+
+
+@router.post("/simulate")
+async def simulate(body: SimIn, db: AsyncSession = Depends(get_db), _u: User = Depends(set_write)):
+    if len(json.dumps(body.history)) > 400_000:
+        raise HTTPException(413, "השיחה ארוכה מדי — התחילו מחדש")
+    _row, cfg, sec = await _cfg_secrets(db)
+    known = {k: v for k, v in (("name", body.name.strip()), ("company", body.company.strip())) if v}
+    said = config.greeting(cfg, known, "C")
+    try:
+        dlg = brain.Dialog(sec.get("anthropic", ""), cfg["llm"]["model_live"], cfg["llm"]["effort_live"], config.system_prompt(cfg, known, body.caller, said))
+    except brain.BrainError as e:
+        raise HTTPException(502, str(e))
+    dlg.messages = list(body.history)
+    replies, tickets = [], []
+
+    async def on_sentence(s: str):
+        replies.append(s)
+
+    async def on_tool(name: str, args: dict) -> str:
+        tickets.append(args)
+        return "הקריאה נרשמה ותיפתח במערכת מיד אחרי השיחה; טכנאי יחזור ללקוח בהקדם."
+
+    t0 = time.monotonic()
+    try:
+        res = await dlg.turn(body.text, on_sentence, on_tool)
+    except brain.BrainError as e:
+        raise HTTPException(502, str(e))
+    return {"replies": replies, "tools": [{"name": n, "input": a} for n, a in res["tools"]], "end": res["end"], "history": dlg.messages,
+            "ms": int((time.monotonic() - t0) * 1000), "usage": dlg.usage}
+
+
+class ExtractIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=8000)
+    caller: str = Field("0501234567", max_length=20)
+
+
+@router.post("/simulate/extract")
+async def sim_extract(body: ExtractIn, db: AsyncSession = Depends(get_db), _u: User = Depends(set_write)):
+    _row, cfg, sec = await _cfg_secrets(db)
+    try:
+        t0 = time.monotonic()
+        fields = await brain.extract(sec.get("anthropic", ""), cfg["llm"]["model_extract"], body.text, body.caller, {})
+    except brain.BrainError as e:
+        raise HTTPException(502, str(e))
+    return {"fields": fields, "ms": int((time.monotonic() - t0) * 1000)}
+
+
+# ---------------------------------------------------------------- the journal
+
+def _row(c: VoiceAiCall, company: Optional[str] = None) -> dict:
+    f = c.fields or {}
+    return {"id": str(c.id), "source": c.source, "caller": c.caller, "context": c.context, "mode": c.mode, "status": c.status,
+            "started_at": _iso(c.started_at), "duration_s": c.duration_s, "company_id": str(c.company_id) if c.company_id else None,
+            "company_name": company, "known": c.known or {}, "name": f.get("caller_name") or (c.known or {}).get("name"),
+            "subject": f.get("subject"), "urgent": c.urgent, "ticket_status": c.ticket_status, "ticket_no": c.ticket_no,
+            "ack_at": _iso(c.ack_at), "end_reason": (c.metrics or {}).get("end_reason")}
+
+
+@router.get("/calls")
+async def list_calls(q: str = "", status: str = "", ticket: str = "", urgent: bool = False, days: int = 30, limit: int = 100, offset: int = 0,
+                     db: AsyncSession = Depends(get_db), _u: User = Depends(calls_read)):
+    from app.models.company import Company
+    days, limit, offset = max(1, min(days, 400)), max(1, min(limit, 500)), max(0, offset)
+    cond = [VoiceAiCall.started_at >= datetime.now(timezone.utc) - timedelta(days=days)]
+    if status:
+        cond.append(VoiceAiCall.status == status)
+    if ticket == "attention":
+        cond.append(VoiceAiCall.ticket_status.in_(("review", "failed")))
+    elif ticket:
+        cond.append(VoiceAiCall.ticket_status == ticket)
+    if urgent:
+        cond.append(VoiceAiCall.urgent.is_(True))
+    if q.strip():
+        like = f"%{q.strip()}%"
+        cond.append(or_(VoiceAiCall.caller.ilike(like), VoiceAiCall.ticket_no.ilike(like), VoiceAiCall.summary.ilike(like),
+                        VoiceAiCall.fields["caller_name"].astext.ilike(like), VoiceAiCall.fields["company"].astext.ilike(like)))
+    total = (await db.execute(select(func.count()).select_from(VoiceAiCall).where(*cond))).scalar() or 0
+    rows = (await db.execute(select(VoiceAiCall, Company.name).outerjoin(Company, Company.id == VoiceAiCall.company_id).where(*cond)
+                             .order_by(VoiceAiCall.started_at.desc()).limit(limit).offset(offset))).all()
+    return {"total": total, "items": [_row(c, n) for c, n in rows]}
+
+
+async def _get_call(db, call_id: str) -> VoiceAiCall:
+    try:
+        cid = uuid.UUID(call_id)
+    except ValueError:
+        raise HTTPException(404, "השיחה לא נמצאה")
+    c = await db.get(VoiceAiCall, cid)
+    if c is None:
+        raise HTTPException(404, "השיחה לא נמצאה")
+    return c
+
+
+@router.get("/calls/{call_id}")
+async def get_call(call_id: str, db: AsyncSession = Depends(get_db), user: User = Depends(calls_read)):
+    from app.models.company import Company
+    c = await _get_call(db, call_id)
+    company = await db.get(Company, c.company_id) if c.company_id else None
+    rec = (await db.execute(select(VoiceAiAudio.seconds).where(VoiceAiAudio.call_id == c.id))).scalar()
+    can_company = user_can(user, "portfolio.employees", "read") or user_can(user, "companies", "read")
+    return {**_row(c, company.name if company and can_company else None), "linkedid": c.linkedid, "transcript": c.transcript or [], "events": c.events or [],
+            "metrics": c.metrics or {}, "fields": c.fields or {}, "contact": c.contact or {}, "summary": c.summary, "ticket_error": c.ticket_error,
+            "ticket_attempts": c.ticket_attempts, "confirm_status": c.confirm_status, "fallback_reason": c.fallback_reason, "answered_at": _iso(c.answered_at),
+            "ended_at": _iso(c.ended_at), "ack_by": c.ack_by, "audio_seconds": rec, "match": c.match,
+            "can_company": bool(company and can_company)}
+
+
+@router.get("/calls/{call_id}/audio")
+async def call_audio(call_id: str, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(calls_read)):
+    c = await _get_call(db, call_id)
+    rec = await db.get(VoiceAiAudio, c.id)
+    if rec is None:
+        raise HTTPException(404, "אין הקלטה לשיחה הזאת")
+    await _audit(request, user, "VOICE_AI_AUDIO", target=str(c.id))
+    return Response(content=bytes(rec.wav), media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@router.post("/calls/{call_id}/retry")
+async def retry(call_id: str, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(calls_write)):
+    c = await _get_call(db, call_id)
+    if c.status != "done" or c.ticket_status not in ("failed", "review", "dry_run", "skipped"):
+        raise HTTPException(409, "אין מה לנסות שוב בשיחה הזאת")
+    if (c.fields or {}).get("from") == "extract":
+        c.fields = {}                                         # read the call again (maybe with other settings); a dialog's open_ticket stays
+    c.ticket_status, c.ticket_attempts, c.ticket_error = "pending", 0, None
+    await db.commit()
+    from app.tasks.voice_ai_tasks import voice_ai_finalize
+    voice_ai_finalize.delay(str(c.id))
+    await _audit(request, user, "VOICE_AI_RETRY", target=str(c.id))
+    return {"ticket_status": "pending"}
+
+
+@router.post("/calls/{call_id}/ack")
+async def ack(call_id: str, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(calls_write)):
+    c = await _get_call(db, call_id)
+    c.ack_at, c.ack_by = datetime.now(timezone.utc), user.username
+    await db.commit()
+    await _audit(request, user, "VOICE_AI_ACK", target=str(c.id))
+    return {"ack_at": _iso(c.ack_at), "ack_by": c.ack_by}

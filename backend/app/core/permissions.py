@@ -170,6 +170,17 @@ CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "key": "voice_ai", "label": "עוזר קולי (AI) — מענה לשיחות שלא נענו במקום שידורית",
+        "permissions": [
+            {"key": "voice_ai.calls", "label": "השיחות של העוזר הקולי", "module": "voice_ai",
+             "description": "צפייה: יומן השיחות שהעוזר ענה עליהן — תמליל, הקלטה, השדות שהבין והקריאה ב-Priority (מידע אישי, נשמר 12 חודשים); "
+                            "עריכה: ניסיון חוזר לפתיחת קריאה ו«טופל» לשיחה דחופה / לטיפול ידני"},
+            {"key": "voice_ai.settings", "label": "הגדרות העוזר הקולי והפעלה / כיבוי", "module": "voice_ai",
+             "description": "צפייה: ההגדרות והמצב; עריכה: הפעלה וכיבוי מיידי (כבוי = שידורית כמו קודם), מצב D / C, טקסטים, תסריט, ספקי קול, מפתחות API "
+                            "(לעולם לא מוצגים), טוקן למרכזייה, סימולטור ובדיקות קול"},
+        ],
+    },
+    {
         "key": "cdata", "label": "C-Data — רישיונות Microsoft (חשבון חי!)",
         "permissions": [
             {"key": "cdata.view", "label": "צפייה ברישיונות", "module": "cdata", "levels": ["none", "read"],
@@ -322,7 +333,7 @@ def exceeding_keys(candidate: Dict[str, Any], ceiling: Dict[str, Any]) -> List[s
 
 
 # modules that are OFF until an administrator switches them on (a missing switch means off): they reach a system that is not ours
-OFF_BY_DEFAULT = ("telephony",)
+OFF_BY_DEFAULT = ("telephony", "voice_ai")
 
 
 def module_enabled(module_settings: Optional[Dict[str, Any]], module: Optional[str]) -> bool:
@@ -434,6 +445,8 @@ _LEGACY_SOURCES = {
     "telephony.calls_all": None,
     "telephony.provision_any": None,
     "telephony.restrictions": None,
+    "voice_ai.calls": None,
+    "voice_ai.settings": None,
     "portfolio.domains": None,
     "wa_relay.settings": None,
     "acronis.view": None,

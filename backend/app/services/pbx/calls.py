@@ -19,12 +19,14 @@ HIDDEN = {"", "anonymous", "unknown", "private", "restricted", "unavailable", "w
 RETENTION_MONTHS = 12
 MAX_CANDIDATES = 10
 STATES = ("ringing", "answered", "ended")
+NOT_MISSED = ("shidurit", "ai")       # handled without a person: Shidurit, «עוזר קולי»
 
 
 def missed_cond() -> list:
-    """The one definition of «a missed call» (journal filter, bell): an incoming call that ended unanswered and did not go to Shidurit — the night
-    announcement is the PBX's decision, not a call nobody picked up. The bell adds «not called back yet»."""
-    return [PbxCall.direction == "in", PbxCall.answered_at.is_(None), PbxCall.state == "ended", func.coalesce(PbxCall.disposition, "") != "shidurit"]
+    """The one definition of «a missed call» (journal filter, bell): an incoming call that ended unanswered and did not go to Shidurit or to
+    «עוזר קולי» (disposition «ai», services/voice_ai) — the night announcement and the assistant are the PBX's decision, not a call nobody picked up.
+    The bell adds «not called back yet»."""
+    return [PbxCall.direction == "in", PbxCall.answered_at.is_(None), PbxCall.state == "ended", func.coalesce(PbxCall.disposition, "").notin_(NOT_MISSED)]
 
 
 def digits(raw: Optional[str]) -> str:
@@ -118,6 +120,10 @@ async def ingest(db: AsyncSession, data: dict) -> Optional[PbxCall]:
         row.duration_s = max(int((_aware(row.ended_at) - _aware(row.answered_at)).total_seconds()), 0)
     if row.state == "ended" and not row.disposition:
         row.disposition = "answered" if row.answered_at else ("missed" if row.direction == "in" else "failed")
+    if row.state == "ended" and row.disposition in ("missed", "busy") and row.direction == "in":
+        from app.services.voice_ai.store import ai_handled              # the assistant took it (its Answer() is not an extension's answer)
+        if await ai_handled(db, linkedid):
+            row.disposition = "ai"
     return row
 
 
