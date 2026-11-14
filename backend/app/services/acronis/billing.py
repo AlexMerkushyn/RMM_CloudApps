@@ -750,6 +750,37 @@ def auto_request(options: Optional[dict], today: date) -> Optional[tuple]:
     return auto_period(today, bool(o.get("auto_shift_saturday")), mode)
 
 
+GONE_AFTER = 3600       # seconds: a report made earlier than this that Acronis answers 404 for was removed there
+
+
+def report_gone(job, made_now: bool, now: Optional[datetime] = None) -> bool:
+    """Acronis's 404 for the stored files of a report made in an earlier run, an hour or more ago = Acronis removed the report
+    (owner's bug 2026-11-14: «לטעון מחדש» of August reused the report of 7 October and waited 4 hours on «ממתין לדוח»).
+    A report made in this run, or minutes ago, may still be on its way — that keeps waiting."""
+    if made_now or not job.created_at:
+        return False
+    return ((now or datetime.now(timezone.utc)) - job.created_at).total_seconds() >= GONE_AFTER
+
+
+async def _report_gone(db: AsyncSession, job_id: int) -> bool:
+    """The report is no longer in Acronis. A report is created there once per period (owner's rule 2026-10-07), so the portal does
+    not make a new one: a month loaded before goes back to «נטען» with its data (the usage report reads only imported jobs), an
+    unloaded one ends with an error that says why."""
+    from app.models.acronis import AcrRemoteReport
+    await db.rollback()
+    job = await db.get(AcrRemoteReport, job_id)
+    imp = await db.get(AcrBillingImport, job.import_id) if job.import_id else None
+    if imp is not None:
+        job.status = "imported"
+        job.error = (f"הדוח הקודם כבר נמחק ב-Acronis, ולכן לא נטען מחדש. הנתונים שנטענו ב-{imp.uploaded_at:%d.%m.%Y} נשארו. "
+                     "טעינה מחדש של חודש כזה דורשת דוח חדש ב-Acronis — כרגע הפורטל יוצר דוח רק פעם אחת לכל תקופה")
+    else:
+        job.status = "error"
+        job.error = "הדוח כבר לא קיים ב-Acronis (Acronis מוחק דוחות ישנים), והפורטל יוצר דוח רק פעם אחת לכל תקופה"
+    await db.commit()
+    return False
+
+
 async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, attempts: int = 45, give_up: bool = True) -> bool:
     """One AcrRemoteReport job: create the one-time «Summary for period» report in Acronis (once — an existing report
     id is reused), wait for its stored CSV, download it (GET) and import it like an uploaded file.
@@ -763,11 +794,14 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
     conn = await db.get(AcronisSettings, job.connection_id) if job else None
     if not job or not conn:
         return False
+    made_now = False
     try:
         if not conn.tenant_id:
             raise AcronisError("החיבור לא נבדק — אין חשבון ראשי")
         client = build_client(conn, "billing-report", job.requested_by)
         if not job.report_id:
+            made_now = True
+            job.created_at = datetime.now(timezone.utc)      # = when the report was made in Acronis (`report_gone` counts from it)
             job.status = "creating"
             await db.commit()
             body = {"parameters": {"kind": job.kind, "tenant_id": conn.tenant_id, "level": "all_customers",
@@ -783,7 +817,9 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
         for _ in range(attempts):
             try:
                 items = ((await client.get(f"/api/2/reports/{job.report_id}/stored")) or {}).get("items") or []
-            except AcronisError:
+            except AcronisError as e:
+                if e.status == 404 and report_gone(job, made_now):
+                    return await _report_gone(db, job_id)
                 if give_up:
                     raise
                 items = []        # a network blip while the slow EU report is made is not the end of the job: the next check asks again

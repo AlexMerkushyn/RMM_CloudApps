@@ -590,6 +590,58 @@ def test_slow_report_waits_and_acronis_file_beats_api_snapshot(ctx, monkeypatch)
     assert client_call(ctx, precedence) == 7041.09
 
 
+def test_report_removed_in_acronis_ends_the_wait(ctx, monkeypatch):
+    """Owner's bug 2026-11-14: «לטעון מחדש» of a month loaded on 7.10 reused that report; Acronis had removed it (404) and the job
+    waited 4 hours on «ממתין לדוח» — and the month left the usage report meanwhile. Now: a loaded month goes back to «נטען» with its
+    data and a note, an unloaded one is an error; no new report is made in Acronis. A report made minutes ago keeps waiting."""
+    from datetime import date, datetime, timedelta, timezone
+    from app.models.acronis import AcrRemoteReport
+    from app.services.acronis import store
+    from app.services.acronis.client import AcronisError
+    made = []
+
+    class Gone:
+        async def create_usage_report(self, body):
+            made.append(body)
+            return {"id": "rep-new"}
+
+        async def get(self, path, params=None, tenant_id=None):
+            raise AcronisError("HTTP 404: report with id None was not found", 404)
+    monkeypatch.setattr(store, "build_client", lambda *a, **k: Gone())
+
+    async def run():
+        async with AsyncSessionLocal() as db:
+            conn = AcronisSettings(name="btest gone", enabled=True, tenant_id="btest-gone", options={})
+            imp = AcrBillingImport(kind="usage", filename="btest-gone.csv", account="btest gone", period_day=date(2026, 8, 31), rows=1)
+            db.add_all([conn, imp])
+            await db.flush()
+            old = datetime.now(timezone.utc) - timedelta(days=38)
+            loaded = AcrRemoteReport(connection_id=conn.id, period_start=date(2026, 8, 1), period_end=date(2026, 8, 31), requested_by="btest",
+                                     report_id="rep-old", status="queued", import_id=imp.id, created_at=old)
+            never = AcrRemoteReport(connection_id=conn.id, period_start=date(2026, 7, 1), period_end=date(2026, 7, 31), requested_by="btest",
+                                    report_id="rep-old2", status="queued", created_at=old)
+            fresh = AcrRemoteReport(connection_id=conn.id, period_start=date(2026, 6, 1), period_end=date(2026, 6, 30), requested_by="btest",
+                                    report_id="rep-fresh", status="queued", created_at=datetime.now(timezone.utc) - timedelta(minutes=5))
+            db.add_all([loaded, never, fresh])
+            await db.commit()
+            out = []
+            for j in (loaded, never, fresh):
+                pending = await billing.fetch_report(db, j.id, poll_seconds=0, attempts=1, give_up=False)
+                row = await db.get(AcrRemoteReport, j.id)
+                await db.refresh(row)
+                out.append((pending, row.status, bool(row.error)))
+            note = (await db.get(AcrRemoteReport, loaded.id)).error
+            for j in (loaded, never, fresh):
+                await db.delete(await db.get(AcrRemoteReport, j.id))
+            await db.delete(await db.get(AcrBillingImport, imp.id))
+            await db.delete(await db.get(AcronisSettings, conn.id))
+            await db.commit()
+            return out, note
+    out, note = client_call(ctx, run)
+    assert out == [(False, "imported", True), (False, "error", True), (True, "waiting", False)]
+    assert "נשארו" in note and made == []                       # nothing new was created in Acronis
+
+
 def client_call(ctx, fn):
     return ctx[0].portal.call(fn)
 

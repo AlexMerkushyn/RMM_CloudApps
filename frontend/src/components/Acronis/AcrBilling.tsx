@@ -435,7 +435,8 @@ const FetchFromAcronis: React.FC<{ canWrite: boolean; onDone: () => void }> = ({
                             <TableCell>{j.period_start.slice(0, 7)}{j.period_end.slice(8) !== String(new Date(Number(j.period_start.slice(0, 4)), Number(j.period_start.slice(5, 7)), 0).getDate()) ? ` (עד ${j.period_end})` : ''}</TableCell>
                             <TableCell>{j.connection}</TableCell>
                             <TableCell><Tooltip title={j.error || ''}><Chip size="small" label={FETCH_STATUS[j.status]?.label || j.status} color={FETCH_STATUS[j.status]?.color} /></Tooltip>
-                                {['creating', 'waiting'].includes(j.status) && <CircularProgress size={12} sx={{ mr: 1 }} />}</TableCell>
+                                {['creating', 'waiting'].includes(j.status) && <CircularProgress size={12} sx={{ mr: 1 }} />}
+                                {j.status === 'imported' && j.error && <Typography variant="caption" color="warning.main" display="block" data-testid="acr-fetch-note">{j.error}</Typography>}</TableCell>
                             <TableCell>{j.rows ?? '—'}</TableCell><TableCell>{dt(j.updated_at)}</TableCell>
                         </TableRow>
                     ))}</TableBody>
