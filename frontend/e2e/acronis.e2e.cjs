@@ -109,12 +109,30 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             // SKU and price columns are on by default (owner 2026-11-14); the money total above the table
             check('billing: SKU and price columns', await page.getByTestId('acr-bill-report').getByText('SKU', { exact: true }).count() >= 1
                 && await page.getByTestId('acr-bill-report').getByText('מחיר Acronis ($)').count() >= 1);
-            check('billing: amount of the report', await page.getByText('סכום Acronis:').count() === 1);
+            check('billing: amount of the report', await page.getByTestId('acr-bill-amount').count() === 1);
+            check('billing: data status strip above the tabs', await page.getByTestId('acr-bill-status').count() === 1 && await page.getByTestId('acr-st-cost').count() === 1);
             // «מדדים לחיוב» — the metrics Acronis charges for (with a SKU): the report gets a price and an amount
             await page.getByTestId('acr-bill-billed').click();
             await page.getByTestId('acr-bill-run').click();
             await page.getByTestId('acr-bill-report').getByText(/S[A-Z0-9]{8}/).first().waitFor({ timeout: 20000 });
-            check('billing: billed metrics are priced', await page.getByText(/סכום Acronis: \$[1-9]/).count() === 1);
+            check('billing: billed metrics are priced', /\$[1-9]/.test(await page.getByTestId('acr-bill-amount').innerText()));
+            check('billing: every metric says whether Acronis charges for it', await page.getByTestId('acr-bill-report').getByText('מחויב', { exact: true }).count() >= 1
+                && await page.getByTestId('acr-bill-metrics').getByText('מידע בלבד', { exact: true }).count() >= 1);
+            // hovering a metric explains it; clicking a value opens what stands behind it; the amount opens its metrics
+            await page.getByTestId('acr-bill-report').locator('thead').getByText('מחויב', { exact: true }).first().hover();
+            await page.getByTestId('acr-metric-tip').first().waitFor({ timeout: 5000 });
+            check('billing: hover on a metric explains it', (await page.getByTestId('acr-metric-tip').first().innerText()).includes('נכלל בחשבונית'));
+            await page.mouse.move(5, 5);
+            await page.getByTestId('acr-bill-cell').first().click();
+            await page.getByTestId('acr-bill-cell-dialog').waitFor({ timeout: 5000 });
+            check('billing: click on a value — editions, production, price', await page.getByTestId('acr-bill-cell-dialog').getByText('Production').count() >= 1);
+            await page.keyboard.press('Escape');
+            await page.getByTestId('acr-bill-cell-dialog').waitFor({ state: 'detached', timeout: 5000 });
+            await page.getByTestId('acr-bill-amount').click();
+            await page.getByTestId('acr-bill-money-dialog').waitFor({ timeout: 5000 });
+            check('billing: click on the amount — per metric', await page.getByTestId('acr-bill-money-dialog').locator('tbody tr').count() >= 2);
+            await page.keyboard.press('Escape');
+            await page.getByTestId('acr-bill-money-dialog').waitFor({ state: 'detached', timeout: 5000 });
             await shot('billing-report-sku');
             // the columns of Acronis's own report (Location … Total usage)
             await page.getByTestId('acr-bill-extra').getByRole('button', { name: 'כמו הדוח של Acronis' }).click();
@@ -150,11 +168,28 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             const n = await page.getByTestId('acr-fin-row').count();
             check('finance: customers and partners of the month', n >= 1, `${n} rows`);
             check('finance: commitment and totals', await page.getByTestId('acr-fin-cost').count() === 1);
+            // every figure opens what stands behind it
+            for (const [tile, dlg, what] of [['acr-fin-cost', 'acr-fin-dialog-sku', 'cost by SKU'], ['acr-fin-nobackup', 'acr-fin-dialog-nobackup', 'machines without a backup'],
+                ['acr-fin-model', 'acr-fin-dialog-model', 'model change'], ['acr-fin-profit', 'acr-fin-dialog-profit', 'profit per customer']]) {
+                await page.getByTestId(tile).click();
+                await page.getByTestId(dlg).waitFor({ timeout: 8000 });
+                check(`finance: click on a figure — ${what}`, await page.getByTestId(dlg).locator('table').count() >= 1);
+                await page.keyboard.press('Escape');
+                await page.getByTestId(dlg).waitFor({ state: 'detached', timeout: 5000 });
+            }
+            if (await page.getByTestId('acr-fin-reconcile-tile').count()) {
+                await page.getByTestId('acr-fin-reconcile-tile').click();
+                await page.getByTestId('acr-fin-dialog-reconcile').waitFor({ timeout: 8000 });
+                check('finance: the report against Acronis\'s invoice', await page.getByTestId('acr-fin-reconcile').count() + await page.getByTestId('acr-fin-dialog-reconcile').getByText('לא הועלתה חשבונית').count() >= 1);
+                await page.keyboard.press('Escape');
+                await page.getByTestId('acr-fin-dialog-reconcile').waitFor({ state: 'detached', timeout: 5000 });
+            }
             await shot('finance');
             if (n) {
                 await page.getByTestId('acr-fin-row').first().click();
                 await page.getByTestId('acr-fin-lines').waitFor({ timeout: 30000 });
                 check('finance: side panel with SKU lines', await page.getByTestId('acr-fin-lines').locator('tbody tr').count() >= 1);
+                check('finance: side panel — every metric with its billing mark', await page.getByTestId('acr-fin-usage').locator('tbody tr').count() >= 1);
                 check('finance: Per workload ↔ Per gigabyte or no backup service', await page.getByTestId('acr-fin-models').count() + await page.getByText('אין לו שירות גיבוי').count() === 1);
                 await shot('finance-drawer');
                 await page.keyboard.press('Escape');

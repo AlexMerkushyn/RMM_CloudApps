@@ -320,13 +320,19 @@ def test_report_sku_and_price(ctx, monkeypatch):
     from app.services.acronis import finance
 
     async def fake_pricing(db, month):
-        return {"tier": "C7", "cost_list": None, "cost": {"SPDAMSENS": 0.0209, "SPFAMSENS": 5.15}, "sale": {"SPDAMSENS": 0.0232, "SPFAMSENS": 5.58}}
+        return {"tier": "C7", "cost_list": None, "sale_list": None, "names": {"SPFAMSENS": "Backup - WL - VM"},
+                "cost": {"SPDAMSENS": 0.0209, "SPFAMSENS": 5.15}, "sale": {"SPDAMSENS": 0.0232, "SPFAMSENS": 5.58}}
     monkeypatch.setattr(finance, "pricing_for", fake_pricing)
     data = ("\ufeffsep=,\nTenant name,BTESTSKU\nReport type,Summary for period\nReporting period,2026-03-01 - 2026-03-31\n\n\n"
             "Tenant name,Identifier,Type,Status,Mode,Usage calculation mode,Service name,Edition,Metric name,Location,Metric unit,Beginning of the billing period,Quota,Production usage,Trial usage,Total usage,SKU\n"
             '/BTESTSKU,,Partner,Enabled,,Last day,Cyber Protection,Per workload,"Cloud Storage (tlv) used - Class 2",Acronis Cloud,GB,2026-03-01,Unlimited,1000,0,1000,SPDAMSENS\n'
             "/BTESTSKU,,Partner,Enabled,,Last day,Cyber Protection,Per workload,VMs protected,,,2026-03-01,Unlimited,2,0,2,SPFAMSENS\n"
-            "/BTESTSKU,,Partner,Enabled,,Last day,Cyber Protection,,Local Storage used total,,GB,2026-03-01,Unlimited,10,0,10,\n").encode()
+            "/BTESTSKU,,Partner,Enabled,,Last day,Cyber Protection,,Local Storage used total,,GB,2026-03-01,Unlimited,10,0,10,\n"
+            # a partner with three end customers: Acronis invoices each of them, every line rounded (docs/acronis/FINANCE.md)
+            '/BTESTSKU2,,Partner,Enabled,,Last day,Cyber Protection,Per workload,"Cloud Storage (tlv) used - Class 2",Acronis Cloud,GB,2026-03-01,Unlimited,99.9,0,99.9,SPDAMSENS\n'
+            "/BTESTSKU2,,Partner,Enabled,,Last day,Cyber Protection,Per workload,VMs protected,,,2026-03-01,Unlimited,1,2,3,SPFAMSENS\n"
+            + "".join(f'/BTESTSKU2/K{i},,Customer,Enabled,,Last day,Cyber Protection,Per workload,"Cloud Storage (tlv) used - Class 2",Acronis Cloud,GB,2026-03-01,Unlimited,33.3,0,33.3,SPDAMSENS\n'
+                      for i in (1, 2, 3))).encode()
     assert _up(client, h["w"], "btest-sku.csv", data).status_code == 200
     cfg = {"from": "2026-03-01", "to": "2026-03-31", "tenants": ["/BTESTSKU"], "layout": "rows",
            "metrics": ["Cloud Storage (tlv) used - Class 2", "VMs protected", "Local Storage used total"],
@@ -338,8 +344,23 @@ def test_report_sku_and_price(ctx, monkeypatch):
     assert by["Local Storage used total"]["sku"] is None and by["Local Storage used total"]["price"] is None     # not billed by a SKU
     assert rep["config"]["extra_columns"] == ["sku", "price", "amount"] and "sale_price" not in by["VMs protected"]   # no acronis.finance
     assert rep["money"] == {"amount": round(10.3 + 20.9, 2)} and rep["price_tier"] == "C7"
-    billed = {m["metric"]: m["billed"] for m in rep["available"]["metrics"]}
-    assert billed["VMs protected"] and not billed["Local Storage used total"]                # «מדדים לחיוב» picks the metrics with a SKU
+    billed = {m["metric"]: m for m in rep["available"]["metrics"]}
+    assert billed["VMs protected"]["billed"] and not billed["Local Storage used total"]["billed"]      # «מדדים לחיוב» picks the metrics with a priced SKU
+    assert billed["VMs protected"]["skus"] == [{"sku": "SPFAMSENS", "edition": "Per workload", "name": "Backup - WL - VM", "price": 5.15}]
+    assert billed["Local Storage used total"]["skus"] == []                                  # no SKU: information only
+    # a partner's amount is the sum of its end customers' rounded lines: 3 × round(33.3 × 0.0209) = 2.10, not 99.9 × 0.0209 = 2.09;
+    # only the production usage is charged (1 VM, the 2 on trial are not)
+    p2 = client.post("/api/acronis/billing/report", headers=h["r"], json={"config": {**cfg, "tenants": ["/BTESTSKU2"]}}).json()
+    c2 = {d["metric"]: d for d in p2["detail"]}
+    cl2 = c2["Cloud Storage (tlv) used - Class 2"]
+    assert cl2["amount"] == 2.10 and [(x["name"], x["qty"], x["amount"]) for x in cl2["parts"]] == [("K1", 33.3, 0.7), ("K2", 33.3, 0.7), ("K3", 33.3, 0.7)]
+    assert (c2["VMs protected"]["value"], c2["VMs protected"]["production"], c2["VMs protected"]["amount"]) == (3, 1, 5.15)
+    assert p2["money"] == {"amount": 7.25} and p2["money_totals"]["VMs protected"] == {"amount": 5.15}
+    # «הכול»: the partner and its customers are shown, and counted once
+    al = client.post("/api/acronis/billing/report", headers=h["r"], json={"config": {
+        **cfg, "level": "all", "layout": "pivot", "tenants": ["/BTESTSKU2"] + [f"/BTESTSKU2/K{i}" for i in (1, 2, 3)]}}).json()
+    assert [(r["tenant"], r["nested"]) for r in al["rows"]] == [("BTESTSKU2", False), ("K1", True), ("K2", True), ("K3", True)]
+    assert al["totals"]["Cloud Storage (tlv) used - Class 2"] == 99.9 and al["money"] == {"amount": 7.25}
     local = client.post("/api/acronis/billing/report", headers=h["r"], json={"config": {**cfg, "metrics": ["Local Storage used total"]}}).json()
     assert local["money"] == {"amount": None}                                                 # nothing priced: «—», not $0
     piv = client.post("/api/acronis/billing/report", headers=h["r"], json={"config": {**cfg, "layout": "pivot"}}).json()
@@ -351,6 +372,10 @@ def test_report_sku_and_price(ctx, monkeypatch):
     vm = next(d for d in rep["detail"] if d["metric"] == "VMs protected")
     assert (vm["sale_price"], vm["sale_amount"]) == (5.58, 11.16) and rep["money"]["sale_amount"] == round(11.16 + 23.2, 2)
     assert rep["config"]["extra_columns"] == cfg["extra_columns"]
+    p2 = client.post("/api/acronis/billing/report", headers=h["r"], json={"config": {**cfg, "tenants": ["/BTESTSKU2"]}}).json()
+    assert next(d for d in p2["detail"] if d["metric"].startswith("Cloud"))["sale_amount"] == 2.32      # we charge the partner as one row: 99.9 × 0.0232
+    st = client.get("/api/acronis/billing/status", headers=h["r"]).json()
+    assert {"month", "reports", "invoice", "tier", "cost_list"} <= set(st)
     xl = client.post("/api/acronis/billing/report/export?fmt=xlsx", headers=h["r"], json={"config": cfg, "title": "btest"})
     ws = openpyxl.load_workbook(io.BytesIO(xl.content)).active
     assert any(r[0] == "סכום ללקוח ($)" and r[1] == rep["money"]["sale_amount"] for r in ws.iter_rows(values_only=True))

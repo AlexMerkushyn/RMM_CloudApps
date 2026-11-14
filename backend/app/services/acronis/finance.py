@@ -17,6 +17,16 @@ the partner's row is their sum, as Acronis bills it):
   invoice  the distributor invoice lines of the month (acr_invoice_lines), when there is no report
   api      the current month without a report: the highest daily API value so far of each customer (a minimum for the month)
 The actual cost is the invoice of the month when one is uploaded; otherwise the quantities × the tier price.
+
+To the cent (checked against the invoices of 08.2026 and 10.2026 and the Billing report of 10.2026, owner 2026-11-14):
+  cost     Acronis invoices every END customer apart — a partner's customers each get their own lines — and every line is
+           round(quantity to 2 places × price, 2). So a partner's cost is the sum of its customers' lines (`_Top.leaves`),
+           not its own row × price (that differs by cents).
+  revenue  Acronis's Billing report charges a partner as ONE row: round(the partner's own quantity × our price, 2) per SKU;
+           a customer's total there is round(the sum of the unrounded lines, 2); the report's total is the sum of its
+           «Summary» lines, one per SKU: round(the SKU's whole quantity × price, 2) (so a total may differ by a cent from the
+           sum of the lines shown — as in Acronis's report).
+`_reconcile` lists every line where the report and the invoice differ (a customer Acronis did not invoice, a quantity, a price).
 """
 import io
 import re
@@ -246,6 +256,17 @@ async def _latest_version(db: AsyncSession, kind: str, month: Optional[date]) ->
     return (await db.execute(q.order_by(AcrPriceList.effective_month.desc()).limit(1))).scalars().first()
 
 
+def invoice_in(data: bytes) -> Optional[dict]:
+    """Acronis's price-list file carries the month's invoice on its first sheet (1292662_Acronis_10-2026.xlsx): what it holds, or None."""
+    from app.services.acronis import billing
+    try:
+        lines = billing.parse_invoice(data)
+    except billing.BillingFileError:
+        return None
+    day = max((l["invoice_date"] for l in lines if l["invoice_date"]), default=None)
+    return {"rows": len(lines), "date": day.isoformat() if day else None, "total": round(sum(l["total"] for l in lines), 2)}
+
+
 async def preview(db: AsyncSession, kind: str, filename: str, data: bytes, month: Optional[date]) -> dict:
     """What an upload would change (nothing saved)."""
     parsed = parse_cost_list(data) if kind == "cost" else parse_sale_list(data)
@@ -275,6 +296,7 @@ async def preview(db: AsyncSession, kind: str, filename: str, data: bytes, month
     latest = await _latest_version(db, kind, None)
     return {"kind": kind, "month": month.isoformat()[:7], "rows": len(parsed["items"]), "tiers": parsed.get("tiers") or [],
             "new": new, "changed": changed, "missing": missing, "unchanged": same, "conflicts": parsed.get("conflicts", 0),
+            "invoice": invoice_in(data) if kind == "cost" else None,
             "replaces": existing is not None, "current": latest is None or month >= latest.effective_month}
 
 
@@ -293,7 +315,11 @@ async def apply(db: AsyncSession, kind: str, filename: str, data: bytes, month: 
     await db.flush()
     await rebuild_current(db, kind)
     await db.commit()
-    return {"kind": kind, "month": month.isoformat()[:7], "rows": len(parsed["items"])}
+    inv = invoice_in(data) if kind == "cost" else None
+    if inv:          # the invoice sheet of the same file: the month's actual cost (and the check of our estimate against it)
+        from app.services.acronis import billing
+        await billing.import_invoice(db, filename or "invoice.xlsx", data, user)
+    return {"kind": kind, "month": month.isoformat()[:7], "rows": len(parsed["items"]), "invoice": inv}
 
 
 async def rebuild_current(db: AsyncSession, kind: str) -> None:
@@ -505,6 +531,9 @@ class _Top:
         self.metrics: list = []                          # (metric, edition, storage_type, sku, value)
         self.invoice: Optional[float] = None
         self.invoice_qty: dict = defaultdict(float)
+        # end customers (what Acronis invoices): «» for a direct customer itself, «Customer» / «Partner / Customer» below a partner
+        self.leaves: dict = defaultdict(lambda: defaultdict(float))     # leaf → sku → quantity
+        self.inv_lines: list = []                                        # (leaf, sku, quantity, price, total)
 
 
 async def _collect(db: AsyncSession, start: date, end: date, source: Optional[str] = None) -> tuple[dict, str, dict]:
@@ -543,26 +572,32 @@ async def _collect(db: AsyncSession, start: date, end: date, source: Optional[st
         is_top = len(parts) == 1
         if is_top:
             t.uuid, t.kind, t.path = r.tenant_uuid or t.uuid, r.tenant_kind, r.tenant_path
+        leaf = " / ".join(parts[1:])
         if used == "report":
+            v, sku = _val(r), r.sku
+            if r.tenant_kind == "customer" and sku and v:
+                t.leaves[leaf][sku] += v
             if not is_top:           # the top row of a partner already holds the sum of its customers' peaks
                 continue
-            v, sku = _val(r), r.sku
         else:
             # API: a partner's own row is not the bill — add up its customers (each one's peak); a direct customer is itself
             if r.tenant_kind != "customer":
                 continue
             v, sku = ((r.value or 0.0) / GB if r.unit == "bytes" else (r.value or 0.0)), _lookup_sku(skus, r.metric, r.edition)
+            if sku and v:
+                t.leaves[leaf][sku] += v
         t.metrics.append((r.metric, r.edition or "", r.storage_type, sku, v))
         if sku and v:
             t.qty[sku] += v
     for l in inv_lines:
-        name = (l.customer or "").split("/")[0].strip()
-        if not name:
+        segs = [x.strip() for x in (l.customer or "").split("/") if x.strip()]
+        if not segs:
             continue
-        t = top(name)
+        t = top(segs[0])
         t.invoice = (t.invoice or 0.0) + (l.total or 0.0)
         if l.sku:
             t.invoice_qty[l.sku] += (l.quantity or 0.0)
+            t.inv_lines.append((" / ".join(segs[1:]), l.sku, l.quantity or 0.0, l.price, l.total or 0.0))
     if used is None and inv_lines:
         used = "invoice"
     for t in tops.values():
@@ -581,21 +616,97 @@ async def _collect(db: AsyncSession, start: date, end: date, source: Optional[st
     return tops, used or "none", have
 
 
+def money(qty: float, price: Optional[float]) -> Optional[float]:
+    """One line as Acronis writes it: the quantity to 2 places × the price, to the cent."""
+    return round(round(qty, 2) * price, 2) if price is not None else None
+
+
+def leaf_cost(t: _Top, sku: str, price: Optional[float]) -> Optional[float]:
+    """What Acronis invoices for a SKU of a top-level tenant: a line per end customer, each rounded (a partner without customer
+    rows — its own quantity)."""
+    if price is None:
+        return None
+    parts = [q for leaf in t.leaves.values() for s, q in leaf.items() if s == sku]
+    return round(sum(money(q, price) for q in parts), 2) if parts else money(t.qty.get(sku, 0.0), price)
+
+
 def _lines(t: _Top, pr: dict) -> list:
     """A line per SKU. A SKU that no price list and no invoice knows (Acronis's own «C…» items: DR cloud servers, M365 shared seats,
-    Teams …) is not billed by Acronis — `billed` False, cost 0, and it is not a missing price."""
+    Teams …) is not billed by Acronis — `billed` False, cost 0, and it is not a missing price.
+    `cost` is the invoice's amount of the SKU when the tenant is on the month's invoice, else `cost_estimate` (the price list)."""
     out = []
-    for sku, q in sorted(t.qty.items(), key=lambda x: -(x[1] * (pr["cost"].get(x[0]) or 0))):
+    inv: dict = defaultdict(float)
+    inv_q: dict = defaultdict(float)
+    for _leaf, sku, q, _p, total in t.inv_lines:
+        inv[sku] += total
+        inv_q[sku] += q
+    invoiced = t.invoice is not None
+    qtys = dict(t.qty)
+    for sku in inv:                       # on the invoice but not in the report
+        qtys.setdefault(sku, inv_q[sku])
+    for sku, q in sorted(qtys.items(), key=lambda x: -(x[1] * (pr["cost"].get(x[0]) or 0))):
         c, s = pr["cost"].get(sku), pr["sale"].get(sku)
         billed = c is not None or sku in pr["known"]
         if not billed:
             c, s = 0.0, (s if s is not None else 0.0)
-        out.append({"sku": sku, "name": pr["names"].get(sku) or sku, "qty": round(q, 4),
-                    "cost_price": c, "cost": round(q * c, 2) if c is not None else None,
-                    "sale_price": s, "revenue": round(q * s, 2) if s is not None else None,
-                    "profit": round(q * (s - c), 2) if c is not None and s is not None else None,
-                    "priced": c is not None, "billed": billed})
+        est = leaf_cost(t, sku, c) if sku in t.qty else money(q, c)
+        cost = round(inv.get(sku, 0.0), 2) if invoiced else est
+        rev = money(q, s)
+        out.append({"sku": sku, "name": pr["names"].get(sku) or sku, "qty": round(q, 2),
+                    "cost_price": c, "cost": cost, "cost_estimate": est, "cost_invoice": round(inv[sku], 2) if sku in inv else (0.0 if invoiced else None),
+                    "sale_price": s, "revenue": rev,
+                    "profit": round(rev - cost, 2) if cost is not None and rev is not None else None,
+                    "priced": c is not None, "billed": billed, "only_invoice": sku not in t.qty})
     return out
+
+
+def _reconcile(t: _Top, pr: dict) -> Optional[dict]:
+    """The report against the month's invoice, line by line (end customer × SKU): what Acronis did not invoice, invoiced without a
+    report line, or invoiced with another quantity / price. None when the tenant is not on an invoice."""
+    if t.invoice is None:
+        return None
+    rep: dict = {}
+    for leaf, skus in t.leaves.items():
+        for sku, q in skus.items():
+            if pr["cost"].get(sku) is not None and round(q, 2):
+                rep[(leaf.lower(), sku)] = (leaf, round(q, 2))
+    if not t.leaves:
+        for sku, q in t.qty.items():
+            if pr["cost"].get(sku) is not None and round(q, 2):
+                rep[("", sku)] = ("", round(q, 2))
+    inv: dict = {}
+    for leaf, sku, q, p, total in t.inv_lines:
+        e = inv.setdefault((leaf.lower(), sku), {"leaf": leaf, "qty": 0.0, "total": 0.0, "price": p})
+        e["qty"] += q
+        e["total"] += total
+    lines, est = [], 0.0
+    for key in sorted(set(rep) | set(inv)):
+        sku = key[1]
+        c = pr["cost"].get(sku)
+        a, b = rep.get(key), inv.get(key)
+        mine = money(a[1], c) if a else 0.0
+        est += mine or 0.0
+        theirs = round(b["total"], 2) if b else 0.0
+        kind = "only_report" if b is None else "only_invoice" if a is None else \
+            "qty" if abs(a[1] - round(b["qty"], 2)) > 0.004 else "price" if abs(mine - theirs) > 0.004 else None
+        if kind:
+            lines.append({"customer": (a[0] if a else b["leaf"]) or t.name, "sku": sku, "name": pr["names"].get(sku) or sku, "kind": kind,
+                          "report_qty": a[1] if a else None, "invoice_qty": round(b["qty"], 2) if b else None,
+                          "price": c, "invoice_price": b["price"] if b else None,
+                          "report_cost": mine if a else None, "invoice_cost": theirs if b else None, "diff": round(theirs - (mine or 0.0), 2)})
+    return {"estimate": round(est, 2), "invoice": round(t.invoice, 2), "diff": round(t.invoice - est, 2), "lines": lines}
+
+
+def _end_customers(t: _Top, pr: dict) -> list:
+    """A partner's end customers with what Acronis invoices for each (the price list; the partner pays us as one row)."""
+    out = []
+    for leaf, skus in t.leaves.items():
+        if not leaf:
+            continue
+        lines = [{"sku": s, "name": pr["names"].get(s) or s, "qty": round(q, 2), "price": pr["cost"].get(s), "cost": money(q, pr["cost"].get(s))}
+                 for s, q in sorted(skus.items()) if round(q, 2)]
+        out.append({"name": leaf, "cost": round(sum(l["cost"] or 0 for l in lines), 2), "lines": lines})
+    return sorted(out, key=lambda c: -c["cost"])
 
 
 def _metric_sum(t: _Top, pred) -> float:
@@ -703,24 +814,27 @@ async def _companies(db: AsyncSession, uuids: list) -> dict:
 
 def _row(t: _Top, pr: dict, nobackup: list) -> dict:
     lines = _lines(t, pr)
-    est = round(sum(l["cost"] or 0 for l in lines), 2)
-    rev = round(sum(l["revenue"] or 0 for l in lines), 2)
+    est = round(sum(l["cost_estimate"] or 0 for l in lines if not l["only_invoice"]), 2)
+    rev_raw = sum(round(l["qty"], 2) * l["sale_price"] for l in lines if l["sale_price"] is not None)      # as the Billing report totals
+    rev = round(rev_raw, 2)
     cost = round(t.invoice, 2) if t.invoice is not None else est
     profit = round(rev - cost, 2)
     u = _usage(t)
     cmp = compare_models(t, pr)
-    waste = round(sum(pr["cost"].get(d["sku"]) or 0 for d in nobackup if d["sku"]), 2)
+    nobackup = [{**d, "cost": pr["cost"].get(d["sku"]) if d["sku"] else None} for d in nobackup]
+    waste = round(sum(d["cost"] or 0 for d in nobackup), 2)
     storage_cost = sum(l["cost"] or 0 for l in lines if STORAGE_GROUP.get(l["sku"]))
     return {"name": t.name, "uuid": t.uuid, "kind": t.kind, "path": t.path, "cost": cost, "cost_estimate": est,
             "cost_invoice": round(t.invoice, 2) if t.invoice is not None else None, "revenue": rev, "profit": profit,
             "margin": round(profit / rev * 100, 1) if rev else None,
-            "missing_cost": [l["sku"] for l in lines if l["cost"] is None and l["qty"]],
+            "missing_cost": [l["sku"] for l in lines if l["cost_estimate"] is None and l["qty"]],
             "missing_sale": [l["sku"] for l in lines if l["revenue"] is None and l["qty"] and l["billed"]],
             "usage": u, "profit_per_workload": round(profit / u["workloads"], 2) if u["workloads"] else None,
             "cost_per_gb": round(storage_cost / u["class2_gb"], 4) if u["class2_gb"] and storage_cost else None,
             "model": cmp["current"] if cmp else None, "best_model": cmp["cheaper"] if cmp else None,
             "model_gain": cmp["saving"] if cmp and cmp["current"] in ("WL", "GB") and cmp["cheaper"] != cmp["current"] else 0.0,
-            "no_backup": len(nobackup), "no_backup_cost": waste, "_lines": lines, "_cmp": cmp, "_nobackup": nobackup}
+            "end_customers": len([k for k in t.leaves if k]),
+            "no_backup": len(nobackup), "no_backup_cost": waste, "_lines": lines, "_cmp": cmp, "_nobackup": nobackup, "_rev_raw": rev_raw}
 
 
 def _commitment(tops: dict, pr: dict, spend: float) -> Optional[dict]:
@@ -736,10 +850,10 @@ def _commitment(tops: dict, pr: dict, spend: float) -> Optional[dict]:
         nxt_prices = pr["by_tier"].get(nxt["key"]) or {}
         saving = 0.0
         for t in tops.values():
-            for sku, q in t.qty.items():
+            for sku in t.qty:
                 a, b = pr["cost"].get(sku), nxt_prices.get(sku)
                 if a is not None and b is not None:
-                    saving += q * (a - b)
+                    saving += leaf_cost(t, sku, a) - leaf_cost(t, sku, b)
         out["next"] = {"tier": nxt["key"], "label": nxt["label"], "threshold": nxt["threshold"], "gap": round(max(0.0, nxt["threshold"] - spend), 2),
                        "progress": round(spend / nxt["threshold"] * 100, 1) if nxt["threshold"] else None, "saving": round(saving, 2)}
     return out
@@ -752,21 +866,56 @@ async def overview(db: AsyncSession, month: str, source: Optional[str] = None) -
     nob = await _devices_without_backup(db, pr["settings"]["no_backup_days"])
     comp = await _companies(db, [t.uuid for t in tops.values()])
     rows = []
+    by_sku: dict = {}
+    rec_lines, rec_est, rec_inv = [], 0.0, 0.0
     for key, t in tops.items():
         if not t.qty and t.invoice is None:
             continue
         r = _row(t, pr, nob.get(key, []))
         r["company"] = comp.get(t.uuid or "")
         rows.append(r)
+        for l in r["_lines"]:
+            b = by_sku.setdefault(l["sku"], {"sku": l["sku"], "name": l["name"], "qty": 0.0, "cost": 0.0, "revenue": 0.0, "customers": 0,
+                                             "cost_price": l["cost_price"], "sale_price": l["sale_price"], "billed": l["billed"],
+                                             "missing_cost": False, "missing_sale": False})
+            b["qty"] += l["qty"]
+            b["cost"] += l["cost"] or 0
+            b["revenue"] += l["revenue"] or 0
+            b["customers"] += 1
+            b["missing_cost"] = b["missing_cost"] or (l["cost_estimate"] is None and bool(l["qty"]))
+            b["missing_sale"] = b["missing_sale"] or (l["revenue"] is None and bool(l["qty"]) and l["billed"])
+        rec = _reconcile(t, pr) if used == "report" else None
+        if rec:
+            rec_est += rec["estimate"]
+            rec_inv += rec["invoice"]
+            rec_lines += [{**l, "top": t.name} for l in rec["lines"]]
+            if rec["lines"]:
+                r["invoice_diff"] = rec["diff"]
     rows.sort(key=lambda r: -r["revenue"])
-    totals = {k: round(sum(r[k] or 0 for r in rows), 2) for k in ("cost", "cost_estimate", "revenue", "profit", "no_backup_cost")}
+    skus = [{**b, "qty": round(b["qty"], 2), "cost": round(b["cost"], 2),
+             "revenue": money(b["qty"], b["sale_price"]) or 0.0} for b in by_sku.values()]       # the «Summary» line of the Billing report
+    for b in skus:
+        b["profit"] = round(b["revenue"] - b["cost"], 2)
+    skus.sort(key=lambda b: -b["cost"])
+    totals = {k: round(sum(r[k] or 0 for r in rows), 2) for k in ("cost", "cost_estimate", "no_backup_cost")}
+    totals["revenue"] = round(sum(b["revenue"] for b in skus), 2)
+    totals["profit"] = round(totals["revenue"] - totals["cost"], 2)
     totals["margin"] = round(totals["profit"] / totals["revenue"] * 100, 1) if totals["revenue"] else None
     totals["no_backup"] = sum(r["no_backup"] for r in rows)
     totals["model_gain"] = round(sum(r["model_gain"] for r in rows), 2)
     invoiced = any(r["cost_invoice"] is not None for r in rows)
-    out = {"month": month, "source": used, "sources": have, "invoiced": invoiced,
+    devices = sorted(({**d, "customer": r["name"]} for r in rows for d in r["_nobackup"]), key=lambda d: (-(d["cost"] or 0), d["customer"], d["name"] or ""))
+    commitment = _commitment(tops, pr, totals["cost"])
+    if commitment:           # the same quantities at every tier of the price list
+        commitment["at"] = [{"tier": tr["key"], "label": tr["label"], "threshold": tr.get("threshold"),
+                             "cost": round(sum(leaf_cost(t, sku, p) for t in tops.values() for sku in t.qty
+                                               if (p := (pr["by_tier"].get(tr["key"]) or {}).get(sku)) is not None), 2)} for tr in pr["tiers"]]
+    out = {"month": month, "source": used, "sources": have, "invoiced": invoiced, "by_sku": skus, "no_backup_devices": devices,
+           # the report against the invoice: equal to the cent, or the lines that differ
+           "reconcile": {"estimate": round(rec_est, 2), "invoice": round(rec_inv, 2), "diff": round(rec_inv - rec_est, 2),
+                         "lines": sorted(rec_lines, key=lambda l: -abs(l["diff"]))} if invoiced and used == "report" else None,
            "pricing": {"tier": pr["tier"], "tiers": pr["tiers"], "cost_list": pr["cost_list"], "sale_list": pr["sale_list"]},
-           "settings": pr["settings"], "totals": totals, "commitment": _commitment(tops, pr, totals["cost"]),
+           "settings": pr["settings"], "totals": totals, "commitment": commitment,
            # without any sale list every SKU would «miss» its price — the page says so once instead
            "missing_prices": sorted({s for r in rows for s in r["missing_cost"] + (r["missing_sale"] if pr["sale_list"] else [])}),
            "rows": [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]}
@@ -800,7 +949,14 @@ async def detail(db: AsyncSession, month: str, name: str) -> Optional[dict]:
     r = _row(t, pr, nob.get(name.strip().lower(), []))
     r["company"] = (await _companies(db, [t.uuid])).get(t.uuid or "")
     r["lines"], r["comparison"], r["devices_no_backup"] = r.pop("_lines"), r.pop("_cmp"), r.pop("_nobackup")
+    r.pop("_rev_raw")
     r["source"] = used
+    r["reconcile"] = _reconcile(t, pr) if used == "report" else None
+    r["customers"] = _end_customers(t, pr)
+    # every metric of the tenant in the month, with the SKU Acronis gives it and whether it is charged
+    r["usage_lines"] = sorted(({"metric": m, "edition": e, "sku": sku, "qty": round(v, 2),
+                                "billed": bool(sku) and pr["cost"].get(sku) is not None} for (m, e, _st, sku, v) in t.metrics if v),
+                              key=lambda x: (not x["billed"], x["metric"], x["edition"]))
     r["history"] = await _history(db, name, start)
     fc = _forecast(r["history"])
     if fc:

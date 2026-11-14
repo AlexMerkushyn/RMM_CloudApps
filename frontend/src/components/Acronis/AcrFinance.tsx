@@ -6,7 +6,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    Alert, Box, Button, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, FormControlLabel, IconButton,
+    Alert, Box, Button, ButtonBase, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, FormControlLabel, IconButton,
     InputAdornment, LinearProgress, MenuItem, Paper, Switch, Table, TableBody, TableCell, TableHead, TableRow, TableSortLabel, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { Close as CloseIcon, CloudUpload as UploadIcon, Delete as DeleteIcon, ExpandMore as MoreIcon, Search as SearchIcon } from '@mui/icons-material';
@@ -16,17 +16,19 @@ import { api } from '../../api/client';
 import type { AcrFinDetail, AcrFinOverview, AcrFinRow, AcrPricePreview, AcrPriceTable } from '../../types/acronis';
 import { apiErrorText } from '../../utils/passwords';
 import { dt } from './acrUtil';
+import { BillChip, Hint, Ltr, MetricTip, SkuChip } from './acrFinUi';
+import { COST_RULE, MODEL, SALE_RULE, pct, price, qty, usd } from './acrFinText';
+import { DevicesTable, FinanceDialog, ReconcileView, type FinDialogKind } from './AcrFinanceDialogs';
 
-const usd = (v?: number | null) => (v == null ? '—' : `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
-const price = (v?: number | null) => (v == null ? '—' : `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-US', { maximumFractionDigits: 4 })}`);
-const qty = (v?: number | null) => (v == null ? '—' : v.toLocaleString('en-US', { maximumFractionDigits: 2 }));
-const pct = (v?: number | null) => (v == null ? '—' : `${v.toLocaleString('en-US', { maximumFractionDigits: 1 })}%`);
-const Ltr: React.FC<{ children: React.ReactNode; bold?: boolean; color?: string }> = ({ children, bold, color }) =>
-    <Box component="span" dir="ltr" sx={{ fontWeight: bold ? 700 : undefined, color, whiteSpace: 'nowrap' }}>{children}</Box>;
-const MODEL: Record<string, string> = { WL: 'Per workload', GB: 'Per gigabyte', mixed: 'מעורב', solution: 'Solution-based', bundle: 'חבילה', other: '—' };
 const KIND: Record<string, string> = { partner: 'שותף', customer: 'לקוח' };
 const SOURCE: Record<string, string> = {
     report: 'דוח שימוש מ-Acronis (שימוש בייצור לחודש)', invoice: 'חשבונית Acronis', api: 'נתוני API עד היום — השיא עד עכשיו (לפחות)', none: 'אין נתונים',
+};
+const SOURCE_HINT: Record<string, string> = {
+    report: 'הכמויות הן ה-Production usage של דוח השימוש החודשי שנטען מ-Acronis — השיא היומי של כל לקוח בחודש, מה ש-Acronis מחייב עליו',
+    invoice: 'לחודש הזה אין דוח שימוש מ-Acronis — הכמויות והעלות נלקחו מהחשבונית של Acronis',
+    api: 'החודש עוד לא נסגר: הכמויות הן השיא היומי של כל לקוח עד היום, מהסנכרון היומי. הסכום הסופי יהיה לפחות כזה',
+    none: 'אין דוח שימוש, חשבונית או נתוני API לחודש הזה',
 };
 const thisMonth = () => new Date().toISOString().slice(0, 7);
 
@@ -50,7 +52,7 @@ const UploadDialog: React.FC<{ kind: 'cost' | 'sale' | null; onClose: (done: boo
         setBusy(true);
         try {
             const r = await api.acrFinPriceUpload(kind, file, month || null, false);
-            enqueueSnackbar(`${kind === 'cost' ? 'מחירון Acronis' : 'מחירים ללקוחות'} לחודש ${r.month} — ${r.rows} SKU`, { variant: 'success' });
+            enqueueSnackbar(`${kind === 'cost' ? 'מחירון Acronis' : 'מחירים ללקוחות'} לחודש ${r.month} — ${r.rows} SKU${r.invoice ? ` · נטענה גם החשבונית (${r.invoice.rows} שורות)` : ''}`, { variant: 'success' });
             onClose(true);
         } catch (e) { setErr(apiErrorText(e, 'הטעינה נכשלה')); }
         setBusy(false);
@@ -85,6 +87,8 @@ const UploadDialog: React.FC<{ kind: 'cost' | 'sale' | null; onClose: (done: boo
                             {pv.missing.length > 0 && <Chip color="default" variant="outlined" label={`${pv.missing.length} לא בקובץ (יסומנו, לא יימחקו)`} />}
                             {pv.tiers.map(t => <Chip key={t.key} variant="outlined" label={`${t.label}${t.threshold ? ` — סף ${usd(t.threshold)}` : ''}`} />)}
                         </Box>
+                        {pv.invoice && <Alert severity="success" data-testid="acr-fin-preview-invoice">הקובץ כולל גם את החשבונית של Acronis{pv.invoice.date ? ` מ-${pv.invoice.date}` : ''} ({pv.invoice.rows} שורות, <span dir="ltr">{usd(pv.invoice.total)}</span>) —
+                            היא תיטען יחד עם המחירון: העלות של החודש תהיה לפי החשבונית, וב«רווחיות לקוחות» תופיע ההתאמה מול דוח השימוש.</Alert>}
                         {pv.replaces && <Alert severity="info">כבר יש מחירון לחודש {pv.month} — הוא יוחלף.</Alert>}
                         {!pv.current && <Alert severity="info">יש מחירון לחודש מאוחר יותר: הקובץ יתמחר רק את החודשים מ-{pv.month} עד אליו, המחירים הנוכחיים לא ישתנו.</Alert>}
                         {pv.conflicts > 0 && <Alert severity="warning">{pv.conflicts} SKU מופיעים בכמה גיליונות במחיר שונה — נלקח המחיר מהגיליון הראשון.</Alert>}
@@ -140,21 +144,29 @@ export const FinancePrices: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
                 <Box sx={{ flex: 1 }} />
                 <TextField size="small" placeholder="חיפוש SKU / שם…" value={q} onChange={e => setQ(e.target.value)}
                     InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }} />
-                <FormControlLabel control={<Switch checked={onlyUsed} onChange={e => setOnlyUsed(e.target.checked)} />} label="רק בשימוש" />
+                <Tooltip title="רק SKU שמופיעים בדוחות השימוש או בחשבוניות שלנו"><FormControlLabel control={<Switch checked={onlyUsed} onChange={e => setOnlyUsed(e.target.checked)} />} label="רק בשימוש" /></Tooltip>
             </Box>
             {!d.rows.some(r => r.in_cost_list) && <Alert severity="info">עוד לא נטען מחירון Acronis — העלות מוצגת לפי החשבונית האחרונה. העלו את קובץ המחירון («טעינת מחירון Acronis»).</Alert>}
             <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'auto' }}>
                 <Table size="small" data-testid="acr-fin-prices">
                     <TableHead><TableRow>
-                        <TableCell>SKU</TableCell><TableCell>שם</TableCell><TableCell>מודל</TableCell><TableCell>G</TableCell>
-                        {tiers.map(t => <TableCell key={t.key} sx={{ fontWeight: t.key === d.tier ? 700 : undefined }}>{t.label}</TableCell>)}
-                        <TableCell>עלות שלנו</TableCell><TableCell>מחיר ללקוח</TableCell><TableCell>מרווח</TableCell><TableCell>חשבונית אחרונה</TableCell>
+                        <TableCell><Hint text="קוד המוצר של Acronis. כך מופיע בדוח השימוש, בחשבונית ובדוח ה-Billing">SKU</Hint></TableCell><TableCell>שם</TableCell>
+                        <TableCell><Hint text="לאיזה מודל שייך ה-SKU: Per workload, Per gigabyte, Solution-based או חבילה">מודל</Hint></TableCell>
+                        <TableCell><Hint text="קבוצת מרכזי הנתונים של המחיר (DC group): G1, G2 או All">G</Hint></TableCell>
+                        {tiers.map(t => <TableCell key={t.key} sx={{ fontWeight: t.key === d.tier ? 700 : undefined }}>
+                            <Hint text={`המחיר ליחידה בדרגה ${t.label}${t.threshold ? ` (התחייבות של ${usd(t.threshold)} לחודש)` : ''}${t.key === d.tier ? ' — הדרגה שלנו' : ''}`}>{t.label}</Hint></TableCell>)}
+                        <TableCell><Hint text="מה שאנחנו משלמים ל-Acronis ליחידה: המחיר בדרגה שלנו; בלי מחירון — המחיר בחשבונית האחרונה">עלות שלנו</Hint></TableCell>
+                        <TableCell><Hint text="המחיר ללקוחות ולשותפים ליחידה, בדולר בלי מע״מ. מגיע מדוח ה-Billing של Acronis («Unit cost») או מהקלדה כאן">מחיר ללקוח</Hint></TableCell>
+                        <TableCell><Hint text="(מחיר ללקוח − עלות שלנו) חלקי המחיר ללקוח">מרווח</Hint></TableCell>
+                        <TableCell><Hint text="המחיר והתאריך של החשבונית האחרונה של Acronis שבה הופיע ה-SKU">חשבונית אחרונה</Hint></TableCell>
                     </TableRow></TableHead>
                     <TableBody>
                         {rows.map(r => (
                             <TableRow key={r.sku} hover sx={{ opacity: r.in_cost_list || r.in_use ? 1 : 0.6 }}>
                                 <TableCell dir="ltr" sx={{ fontFamily: 'monospace' }}>{r.sku}</TableCell>
-                                <TableCell sx={{ fontSize: 13, maxWidth: 420 }}>{r.name}{!r.in_cost_list && r.prices && Object.keys(r.prices).length > 0 && <Chip size="small" label="לא במחירון האחרון" sx={{ ms: 1 }} />}</TableCell>
+                                <TableCell sx={{ fontSize: 13, maxWidth: 420 }}>{r.name}
+                                    {r.in_use && r.cost == null && <Tooltip title="ה-SKU מופיע בדוחות השימוש, אבל הוא לא במחירון ולא בחשבוניות — Acronis לא גובה עליו"><Chip size="small" variant="outlined" label="ללא חיוב" sx={{ ms: 1 }} /></Tooltip>}
+                                    {!r.in_cost_list && r.prices && Object.keys(r.prices).length > 0 && <Chip size="small" label="לא במחירון האחרון" sx={{ ms: 1 }} />}</TableCell>
                                 <TableCell sx={{ fontSize: 13 }}>{MODEL[r.model || ''] || '—'}</TableCell><TableCell>{r.dc_group || '—'}</TableCell>
                                 {tiers.map(t => <TableCell key={t.key}><Ltr bold={t.key === d.tier}>{price(r.prices[t.key])}</Ltr></TableCell>)}
                                 <TableCell><Ltr bold>{price(r.cost)}</Ltr></TableCell>
@@ -199,15 +211,29 @@ export const FinancePrices: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
 
 // ---------- «רווחיות לקוחות» ----------
 
-const Tile: React.FC<{ label: string; value: React.ReactNode; hint?: React.ReactNode; color?: string; testid?: string }> = ({ label, value, hint, color, testid }) => (
-    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 3, minWidth: 170, flex: '1 1 170px' }} data-testid={testid}>
-        <Typography variant="caption" color="text.secondary">{label}</Typography>
-        <Typography variant="h6" fontWeight={700} sx={{ color }}>{value}</Typography>
-        {hint && <Typography variant="caption" color="text.secondary" component="div">{hint}</Typography>}
-    </Paper>
-);
+/** A figure of the page: hovering explains it, clicking opens what stands behind it */
+const Tile: React.FC<{ label: string; value: React.ReactNode; tip: React.ReactNode; hint?: React.ReactNode; color?: string; testid?: string; onClick?: () => void }> =
+    ({ label, value, tip, hint, color, testid, onClick }) => (
+        <Paper variant="outlined" component={onClick ? ButtonBase : 'div'} onClick={onClick} data-testid={testid}
+            sx={{ p: 1.5, borderRadius: 3, minWidth: 170, flex: '1 1 170px', display: 'block', textAlign: 'start', '&:hover': onClick ? { borderColor: 'primary.main', bgcolor: 'action.hover' } : undefined }}>
+            <Typography variant="caption" color="text.secondary" component="div"><Hint text={<>{tip}{onClick ? ' לחיצה — פירוט.' : ''}</>} icon>{label}</Hint></Typography>
+            <Typography variant="h6" fontWeight={700} sx={{ color }}>{value}</Typography>
+            {hint && <Typography variant="caption" color="text.secondary" component="div">{hint}</Typography>}
+        </Paper>
+    );
 
 type SortKey = 'name' | 'cost' | 'revenue' | 'profit' | 'margin' | 'profit_per_workload' | 'cost_per_gb' | 'no_backup' | 'model_gain';
+const TIPS = {
+    cost: `מה Acronis גובה מאיתנו. כשהועלתה חשבונית של החודש — הסכום שבחשבונית; אחרת — מדוח השימוש והמחירון. ${COST_RULE}`,
+    revenue: `מה שאנחנו גובים מהלקוחות ומהשותפים. ${SALE_RULE}`,
+    profit: 'הכנסה פחות עלות Acronis. המרווח = הרווח חלקי ההכנסה.',
+    margin: 'הרווח חלקי ההכנסה',
+    ppw: 'הרווח חלקי מספר השרתים, המכונות הווירטואליות והתחנות המוגנים',
+    cpg: 'עלות האחסון בענן (Class 2) חלקי מספר ה-GB — כמה עולה לנו GB אצל הלקוח הזה',
+    model: 'כמה היינו חוסכים בעלות Acronis בחודש, אם לקוחות שהמודל השני (Per workload ↔ Per gigabyte) זול להם יותר היו עוברים אליו. על שירות הגיבוי בלבד.',
+    nobackup: 'מכונות שיש להן רישיון גיבוי (ולכן מחויבות) אבל אין להן גיבוי מוצלח מספר ימים. המצב נכון להיום, לא לחודש שנבחר.',
+    reconcile: 'השוואה של החישוב שלנו (דוח השימוש × המחירון) לחשבונית של Acronis, שורה מול שורה.',
+};
 
 export const Profitability: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const { enqueueSnackbar } = useSnackbar();
@@ -218,6 +244,7 @@ export const Profitability: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
     const [q, setQ] = useState('');
     const [sort, setSort] = useState<{ key: SortKey; dir: 'asc' | 'desc' }>({ key: 'revenue', dir: 'desc' });
     const [open, setOpen] = useState<string | null>(null);
+    const [dlg, setDlg] = useState<{ kind: FinDialogKind; customer?: string | null }>({ kind: null });
     useEffect(() => {
         api.acrFinMonths().then(m => {
             setMonths(m);
@@ -230,6 +257,7 @@ export const Profitability: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
     }, [month, tick, enqueueSnackbar]);
     const load = () => setTick(x => x + 1);
     const closeDrawer = useCallback(() => setOpen(null), []);
+    const closeDlg = useCallback(() => setDlg({ kind: null }), []);
     const busy = !!month && o?.month !== month;
     const rows = useMemo(() => {
         const list = (o?.rows || []).filter(r => !q || `${r.name} ${r.company?.name || ''}`.toLowerCase().includes(q.toLowerCase()));
@@ -243,54 +271,69 @@ export const Profitability: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
     }, [o, q, sort]);
     const top = useMemo(() => [...(o?.rows || [])].sort((a, b) => b.profit - a.profit).slice(0, 10), [o]);
     const losing = useMemo(() => (o?.rows || []).filter(r => r.profit < 0).sort((a, b) => a.profit - b.profit).slice(0, 10), [o]);
-    const head = (key: SortKey, label: string, hint?: string) => (
+    const head = (key: SortKey, label: string, hint: string) => (
         <TableCell sortDirection={sort.key === key ? sort.dir : false}>
-            <Tooltip title={hint || ''}><TableSortLabel active={sort.key === key} direction={sort.key === key ? sort.dir : 'desc'}
-                onClick={() => setSort(s => ({ key, dir: s.key === key && s.dir === 'desc' ? 'asc' : 'desc' }))}>{label}</TableSortLabel></Tooltip>
+            <Hint text={hint}><TableSortLabel active={sort.key === key} direction={sort.key === key ? sort.dir : 'desc'}
+                onClick={() => setSort(s => ({ key, dir: s.key === key && s.dir === 'desc' ? 'asc' : 'desc' }))}>{label}</TableSortLabel></Hint>
         </TableCell>
     );
     const t = o?.totals;
     const c = o?.commitment;
+    const rec = o?.reconcile;
     return (
         <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: 'minmax(0, 1fr)' }}>
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
                 <TextField select size="small" label="חודש" value={month} onChange={e => setMonth(e.target.value)} sx={{ minWidth: 160 }} data-testid="acr-fin-month">
                     {months.map(m => <MenuItem key={m} value={m}>{m}{m === thisMonth() ? ' (עד היום)' : ''}</MenuItem>)}
                 </TextField>
-                {o && <Chip variant="outlined" label={`מקור הכמויות: ${SOURCE[o.source]}`} />}
-                {o?.invoiced && <Chip color="success" variant="outlined" label="העלות לפי חשבונית Acronis" />}
-                {o?.pricing.tier && <Chip variant="outlined" label={`מחירי ${o.pricing.tier}${o.pricing.cost_list ? ` · מחירון ${o.pricing.cost_list.month}` : ''}`} />}
+                {o && <Tooltip title={SOURCE_HINT[o.source]}><Chip variant="outlined" label={`מקור הכמויות: ${SOURCE[o.source]}`} /></Tooltip>}
+                {o?.invoiced && <Tooltip title="לחודש הזה הועלתה חשבונית של Acronis — העלות של כל לקוח היא הסכום שבחשבונית"><Chip color="success" variant="outlined" label="העלות לפי חשבונית Acronis" /></Tooltip>}
+                {o?.pricing.tier && <Tooltip title="דרגת ה-Commitment שלנו והמחירון שבתוקף בחודש הזה (לשונית «SKU ועלויות»)">
+                    <Chip variant="outlined" label={`מחירי ${o.pricing.tier}${o.pricing.cost_list ? ` · מחירון ${o.pricing.cost_list.month}` : ''}`} /></Tooltip>}
                 {busy && <CircularProgress size={22} />}
                 <Box sx={{ flex: 1 }} />
-                {canWrite && o && <TextField size="small" type="number" label="ללא גיבוי — ימים" defaultValue={o.settings.no_backup_days} sx={{ width: 150 }} key={o.settings.no_backup_days}
-                    onBlur={async e => { const v = Number(e.target.value); if (v && v !== o.settings.no_backup_days) { await api.acrFinSettings({ no_backup_days: v }); load(); } }} />}
+                {canWrite && o && <Tooltip title="אחרי כמה ימים בלי גיבוי מוצלח מכונה עם רישיון נספרת ב«רישיונות ללא גיבוי»">
+                    <TextField size="small" type="number" label="ללא גיבוי — ימים" defaultValue={o.settings.no_backup_days} sx={{ width: 150 }} key={o.settings.no_backup_days}
+                        onBlur={async e => { const v = Number(e.target.value); if (v && v !== o.settings.no_backup_days) { await api.acrFinSettings({ no_backup_days: v }); load(); } }} /></Tooltip>}
             </Box>
             {o && !o.pricing.cost_list && <Alert severity="warning">לא נטען מחירון Acronis — העלות מחושבת לפי המחיר בחשבונית האחרונה. טענו אותו בלשונית «SKU ועלויות».</Alert>}
             {o && !o.pricing.sale_list && <Alert severity="warning">לא נטענו מחירים ללקוחות — ההכנסה לא מחושבת. טענו את דוח ה-Billing של Acronis בלשונית «SKU ועלויות».</Alert>}
             {o && o.missing_prices.length > 0 && (
-                <Alert severity="warning" data-testid="acr-fin-missing">חסר מחיר ל-SKU בשימוש: <Box component="span" dir="ltr" sx={{ wordBreak: 'break-word' }}>{o.missing_prices.join(', ')}</Box> — השורות שלהם לא נספרו בעלות / בהכנסה. הוסיפו מחיר ב«SKU ועלויות».</Alert>
+                <Alert severity="warning" data-testid="acr-fin-missing" action={<Button color="inherit" size="small" onClick={() => setDlg({ kind: 'missing' })}>פירוט</Button>}>
+                    חסר מחיר ל-SKU בשימוש: <Box component="span" dir="ltr" sx={{ wordBreak: 'break-word' }}>{o.missing_prices.join(', ')}</Box> — השורות שלהם לא נספרו בעלות / בהכנסה. הוסיפו מחיר ב«SKU ועלויות».</Alert>
             )}
-            {t && (
+            {t && o && (
                 <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
-                    <Tile testid="acr-fin-cost" label="עלות Acronis" value={<Ltr>{usd(t.cost)}</Ltr>} hint={o?.invoiced && t.cost !== t.cost_estimate ? <>לפי המחירון: <Ltr>{usd(t.cost_estimate)}</Ltr></> : undefined} />
-                    <Tile testid="acr-fin-revenue" label="הכנסה מלקוחות ושותפים" value={<Ltr>{usd(t.revenue)}</Ltr>} />
-                    <Tile testid="acr-fin-profit" label="רווח" value={<Ltr>{usd(t.profit)}</Ltr>} hint={`מרווח ${pct(t.margin)}`} color={t.profit < 0 ? 'error.main' : 'success.main'} />
-                    {o?.forecast && o.month === thisMonth() && o.source !== 'api' && <Tile label="החודש הנוכחי עד היום" value={<Ltr>{usd(o.forecast.cost)}</Ltr>} hint="עלות לפי השיא עד עכשיו — החודש יעלה לפחות כך" />}
-                    {o?.source === 'api' && <Tile label="צפי לחודש (לפחות)" value={<Ltr>{usd(t.cost)}</Ltr>} hint="Acronis גובה לפי השיא היומי — ירידה בהמשך החודש לא מוחקת שיא" />}
-                    <Tile testid="acr-fin-nobackup" label="רישיונות ללא גיבוי" value={`${t.no_backup}`} hint={<>עולים <Ltr>{usd(t.no_backup_cost)}</Ltr> בחודש · {o?.settings.no_backup_days} ימים ומעלה, נכון להיום</>} color={t.no_backup ? 'warning.main' : undefined} />
-                    <Tile label="חיסכון אפשרי בהחלפת מודל" value={<Ltr>{usd(t.model_gain)}</Ltr>} hint="Per workload ↔ Per gigabyte, בעלות שלנו" />
+                    <Tile testid="acr-fin-cost" label="עלות Acronis" value={<Ltr>{usd(t.cost)}</Ltr>} tip={TIPS.cost} onClick={() => setDlg({ kind: 'cost' })}
+                        hint={o.invoiced ? <>לפי החשבונית{t.cost !== t.cost_estimate ? <> · לפי המחירון <Ltr>{usd(t.cost_estimate)}</Ltr></> : ''}</> : 'לפי דוח השימוש והמחירון'} />
+                    <Tile testid="acr-fin-revenue" label="הכנסה מלקוחות ושותפים" value={<Ltr>{usd(t.revenue)}</Ltr>} tip={TIPS.revenue} onClick={() => setDlg({ kind: 'revenue' })}
+                        hint={o.pricing.sale_list ? `מחירים ללקוחות ${o.pricing.sale_list.month}` : 'לא נטענו מחירים ללקוחות'} />
+                    <Tile testid="acr-fin-profit" label="רווח" value={<Ltr>{usd(t.profit)}</Ltr>} hint={`מרווח ${pct(t.margin)}`} color={t.profit < 0 ? 'error.main' : 'success.main'}
+                        tip={TIPS.profit} onClick={() => setDlg({ kind: 'profit' })} />
+                    {o.source === 'report' && <Tile testid="acr-fin-reconcile-tile" label="התאמה לחשבונית" tip={TIPS.reconcile} onClick={() => setDlg({ kind: 'reconcile' })}
+                        value={rec ? (rec.lines.length ? <Ltr>{usd(rec.diff)}</Ltr> : 'תואם לסנט') : 'אין חשבונית'} color={rec ? (rec.lines.length ? 'warning.main' : 'success.main') : 'text.disabled'}
+                        hint={rec ? (rec.lines.length ? `${rec.lines.length} שורות שונות מהחשבונית` : 'כל השורות שוות לחשבונית') : 'לחודש הזה לא הועלתה חשבונית'} />}
+                    {o.forecast && o.month === thisMonth() && o.source !== 'api' && <Tile label="החודש הנוכחי עד היום" value={<Ltr>{usd(o.forecast.cost)}</Ltr>} hint="החודש יעלה לפחות כך"
+                        tip="העלות לפי השיא היומי של כל לקוח עד היום (נתוני ה-API). Acronis גובה לפי השיא, ולכן החודש לא יעלה פחות מזה." />}
+                    {o.source === 'api' && <Tile label="צפי לחודש (לפחות)" value={<Ltr>{usd(t.cost)}</Ltr>} hint="לפי השיא היומי עד היום"
+                        tip="Acronis גובה לפי השיא היומי בחודש — ירידה בהמשך החודש לא מוחקת שיא. הסכום הסופי יהיה בדוח של החודש אחרי שייסגר." />}
+                    <Tile testid="acr-fin-nobackup" label="רישיונות ללא גיבוי" value={`${t.no_backup}`} color={t.no_backup ? 'warning.main' : undefined} tip={TIPS.nobackup}
+                        onClick={() => setDlg({ kind: 'nobackup' })} hint={<>עולים <Ltr>{usd(t.no_backup_cost)}</Ltr> בחודש · {o.settings.no_backup_days} ימים ומעלה, נכון להיום</>} />
+                    <Tile testid="acr-fin-model" label="חיסכון אפשרי בהחלפת מודל" value={<Ltr>{usd(t.model_gain)}</Ltr>} hint="Per workload ↔ Per gigabyte, בעלות שלנו" tip={TIPS.model}
+                        onClick={() => setDlg({ kind: 'model' })} />
                 </Box>
             )}
             {c && (
-                <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }} data-testid="acr-fin-commitment">
+                <Paper variant="outlined" component={ButtonBase} onClick={() => setDlg({ kind: 'commitment' })} data-testid="acr-fin-commitment"
+                    sx={{ p: 2, borderRadius: 3, display: 'block', textAlign: 'start', '&:hover': { borderColor: 'primary.main', bgcolor: 'action.hover' } }}>
                     <Box sx={{ display: 'flex', gap: 1, alignItems: 'baseline', flexWrap: 'wrap' }}>
-                        <Typography fontWeight={700}>Commitment</Typography>
-                        <Typography variant="body2">אנחנו ב-{c.label}{c.threshold ? <> (סף <Ltr>{usd(c.threshold)}</Ltr>)</> : ''} · הוצאה החודש <Ltr bold>{usd(c.spend)}</Ltr></Typography>
+                        <Typography fontWeight={700} component="span"><Hint icon text="דרגת ההתחייבות החודשית מול Acronis קובעת את המחיר ליחידה. לחיצה — העלות של החודש בכל דרגה.">Commitment</Hint></Typography>
+                        <Typography variant="body2" component="span">אנחנו ב-{c.label}{c.threshold ? <> (סף <Ltr>{usd(c.threshold)}</Ltr>)</> : ''} · הוצאה החודש <Ltr bold>{usd(c.spend)}</Ltr></Typography>
                         {c.below_threshold && <Chip size="small" color="info" variant="outlined" label="מתחת לסף — Acronis לא גובה את ההפרש" />}
                     </Box>
                     {c.next && <>
                         <LinearProgress variant="determinate" value={Math.min(100, c.next.progress || 0)} sx={{ my: 1, height: 8, borderRadius: 4 }} />
-                        <Typography variant="body2" color="text.secondary">
+                        <Typography variant="body2" color="text.secondary" component="div">
                             עד {c.next.label} (<Ltr>{usd(c.next.threshold)}</Ltr>) חסרים <Ltr bold>{usd(c.next.gap)}</Ltr> · {pct(c.next.progress)} ·
                             באותה כמות, מחירי {c.next.tier} היו חוסכים <Ltr bold>{usd(c.next.saving)}</Ltr> בחודש
                         </Typography>
@@ -317,38 +360,47 @@ export const Profitability: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
             {o && (
                 <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'auto' }}>
                     <Box sx={{ p: 1.5, display: 'flex', gap: 1, alignItems: 'center' }}>
-                        <Typography fontWeight={700} sx={{ flex: 1 }}>לקוחות ושותפים ({rows.length})</Typography>
+                        <Typography fontWeight={700} sx={{ flex: 1 }}><Hint text="הלקוחות הישירים שלנו והשותפים. שותף הוא שורה אחת — הסכום של הלקוחות שלו; הלקוחות עצמם בחלון של השותף. לחיצה על שורה פותחת את הפירוט.">לקוחות ושותפים ({rows.length})</Hint></Typography>
                         <TextField size="small" placeholder="חיפוש…" value={q} onChange={e => setQ(e.target.value)}
                             InputProps={{ startAdornment: <InputAdornment position="start"><SearchIcon fontSize="small" /></InputAdornment> }} />
                     </Box>
                     <Table size="small" data-testid="acr-fin-table">
                         <TableHead><TableRow>
-                            {head('name', 'לקוח / שותף')}<TableCell>מודל</TableCell>
-                            {head('cost', 'עלות', 'מה Acronis גובה מאיתנו עליו')}{head('revenue', 'הכנסה', 'כמות × המחיר ללקוח')}{head('profit', 'רווח')}{head('margin', 'מרווח')}
-                            {head('profit_per_workload', 'רווח לעומס', 'רווח לשרת / מכונה / תחנה מוגנים')}{head('cost_per_gb', 'עלות ל-GB', 'עלות האחסון בענן ל-GB (Class 2)')}
-                            {head('model_gain', 'חיסכון במודל', 'כמה נחסוך בעלות אם נעבור למודל השני')}{head('no_backup', 'ללא גיבוי')}
+                            {head('name', 'לקוח / שותף', 'השם ב-Acronis; מתחתיו — הסוג, החברה המקושרת בפורטל ומספר לקוחות הקצה של שותף')}
+                            <TableCell><Hint text="המודל של שירות הגיבוי אצל הלקוח: Per workload (משלמים על מכונות + אחסון בענן) או Per gigabyte (משלמים על אחסון בלבד, כולל מקומי)">מודל</Hint></TableCell>
+                            {head('cost', 'עלות', TIPS.cost)}{head('revenue', 'הכנסה', TIPS.revenue)}{head('profit', 'רווח', TIPS.profit)}{head('margin', 'מרווח', TIPS.margin)}
+                            {head('profit_per_workload', 'רווח לעומס', TIPS.ppw)}{head('cost_per_gb', 'עלות ל-GB', TIPS.cpg)}
+                            {head('model_gain', 'חיסכון במודל', TIPS.model)}{head('no_backup', 'ללא גיבוי', TIPS.nobackup)}
                         </TableRow></TableHead>
                         <TableBody>
-                            {rows.map(r => <FinRow key={r.name} r={r} sales={!!o.pricing.sale_list} onOpen={() => setOpen(r.name)} />)}
+                            {rows.map(r => <FinRow key={r.name} r={r} sales={!!o.pricing.sale_list} onOpen={() => setOpen(r.name)} onDevices={() => setDlg({ kind: 'nobackup', customer: r.name })} />)}
                             {!rows.length && <TableRow><TableCell colSpan={10}><Typography variant="body2" color="text.secondary" sx={{ py: 1 }}>
                                 אין נתונים לחודש הזה — טענו דוח שימוש מ-Acronis («קבצים מ-Acronis» ← «טעינה מ-Acronis») או חשבונית.</Typography></TableCell></TableRow>}
+                            {rows.length > 0 && t && !q && <TableRow sx={{ '& td': { fontWeight: 700, borderTop: 2 } }} data-testid="acr-fin-total">
+                                <TableCell colSpan={2}><Hint text="סכום ההכנסה מחושב כמו בדוח ה-Billing של Acronis (שורה לכל SKU), ולכן יכול להיות שונה בסנט מסכום השורות">סה"כ</Hint></TableCell>
+                                <TableCell><Ltr>{usd(t.cost)}</Ltr></TableCell><TableCell><Ltr>{usd(t.revenue)}</Ltr></TableCell><TableCell><Ltr>{usd(t.profit)}</Ltr></TableCell>
+                                <TableCell><Ltr>{pct(t.margin)}</Ltr></TableCell><TableCell colSpan={2} /><TableCell><Ltr>{usd(t.model_gain)}</Ltr></TableCell><TableCell>{t.no_backup || '—'}</TableCell></TableRow>}
                         </TableBody>
                     </Table>
                 </Paper>
             )}
+            {o && <FinanceDialog kind={dlg.kind} customer={dlg.customer} o={o} onClose={closeDlg} onOpenCustomer={setOpen} />}
             <FinanceDrawer month={month} name={open} onClose={closeDrawer} />
         </Box>
     );
 };
 
-const FinRow: React.FC<{ r: AcrFinRow; sales: boolean; onOpen: () => void }> = ({ r, sales, onOpen }) => (
+const FinRow: React.FC<{ r: AcrFinRow; sales: boolean; onOpen: () => void; onDevices: () => void }> = ({ r, sales, onOpen, onDevices }) => (
     <TableRow hover sx={{ cursor: 'pointer' }} onClick={onOpen} data-testid="acr-fin-row">
         <TableCell>
             <Typography variant="body2" fontWeight={600}>{r.name}</Typography>
             <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
-                {r.kind && <Chip size="small" variant="outlined" label={KIND[r.kind] || r.kind} />}
-                {r.company?.name && <Chip size="small" label={r.company.name} />}
-                {(r.missing_cost.length > 0 || (sales && r.missing_sale.length > 0)) && <Chip size="small" color="warning" variant="outlined" label="חסר מחיר" />}
+                {r.kind && <Chip size="small" variant="outlined" label={`${KIND[r.kind] || r.kind}${r.kind === 'partner' && r.end_customers ? ` · ${r.end_customers} לקוחות` : ''}`} />}
+                {r.company?.name && <Tooltip title="החברה בפורטל שהלקוח מקושר אליה"><Chip size="small" label={r.company.name} /></Tooltip>}
+                {(r.missing_cost.length > 0 || (sales && r.missing_sale.length > 0)) && <Tooltip title={`אין מחיר ל-${[...r.missing_cost, ...(sales ? r.missing_sale : [])].join(', ')} — השורות שלהם לא נספרו`}>
+                    <Chip size="small" color="warning" variant="outlined" label="חסר מחיר" /></Tooltip>}
+                {!!r.invoice_diff && <Tooltip title="החישוב מדוח השימוש שונה מהחשבונית של Acronis בסכום הזה — הפירוט בחלון של הלקוח">
+                    <Chip size="small" color="info" variant="outlined" label={<>הפרש מהחשבונית <span dir="ltr">{usd(r.invoice_diff)}</span></>} /></Tooltip>}
             </Box>
         </TableCell>
         <TableCell sx={{ fontSize: 13 }}>{r.model ? MODEL[r.model] : '—'}{r.model_gain > 0 && r.best_model ? <Typography variant="caption" color="warning.main" display="block">משתלם: {MODEL[r.best_model]}</Typography> : null}</TableCell>
@@ -356,10 +408,11 @@ const FinRow: React.FC<{ r: AcrFinRow; sales: boolean; onOpen: () => void }> = (
         <TableCell><Ltr>{usd(r.revenue)}</Ltr></TableCell>
         <TableCell><Ltr bold color={r.profit < 0 ? 'error.main' : undefined}>{usd(r.profit)}</Ltr></TableCell>
         <TableCell><Ltr>{pct(r.margin)}</Ltr></TableCell>
-        <TableCell><Ltr>{usd(r.profit_per_workload)}</Ltr></TableCell>
-        <TableCell><Ltr>{price(r.cost_per_gb)}</Ltr></TableCell>
+        <TableCell><Tooltip title={r.usage.workloads ? `${qty(r.usage.workloads)} שרתים / מכונות / תחנות` : ''}><span><Ltr>{usd(r.profit_per_workload)}</Ltr></span></Tooltip></TableCell>
+        <TableCell><Tooltip title={r.usage.class2_gb ? `${qty(r.usage.class2_gb)} GB בענן (Class 2)` : ''}><span><Ltr>{price(r.cost_per_gb)}</Ltr></span></Tooltip></TableCell>
         <TableCell>{r.model_gain > 0 ? <Ltr color="warning.main">{usd(r.model_gain)}</Ltr> : '—'}</TableCell>
-        <TableCell>{r.no_backup ? <Tooltip title={`עולים ${usd(r.no_backup_cost)} בחודש`}><Chip size="small" color="warning" label={r.no_backup} /></Tooltip> : '—'}</TableCell>
+        <TableCell>{r.no_backup ? <Tooltip title={`עולים ${usd(r.no_backup_cost)} בחודש — לחיצה לרשימת המכשירים`}>
+            <Chip size="small" color="warning" label={r.no_backup} onClick={e => { e.stopPropagation(); onDevices(); }} data-testid="acr-fin-row-nobackup" /></Tooltip> : '—'}</TableCell>
     </TableRow>
 );
 
@@ -370,20 +423,30 @@ const ModelSide: React.FC<{ title: string; side: NonNullable<AcrFinDetail['compa
             {current && <Chip size="small" label="המודל הנוכחי" />}
             {cheaper && <Chip size="small" color="success" label="זול יותר לנו" />}
         </Box>
-        <Table size="small"><TableBody>
-            {side.lines.map((l, i) => (
-                <TableRow key={i}>
-                    <TableCell sx={{ fontSize: 13 }}>{l.label}{l.sku && <Typography variant="caption" color="text.secondary" display="block" dir="ltr">{l.sku}</Typography>}</TableCell>
-                    <TableCell><Ltr>{qty(l.qty)}</Ltr></TableCell>
-                    <TableCell>{l.free ? <Typography variant="caption" color="text.secondary">כלול</Typography> : <Ltr>{usd(l.cost)}</Ltr>}</TableCell>
-                    <TableCell>{l.free ? '' : <Ltr>{usd(l.revenue)}</Ltr>}</TableCell>
-                </TableRow>
-            ))}
-            <TableRow><TableCell sx={{ fontWeight: 700 }}>סה"כ</TableCell><TableCell /><TableCell><Ltr bold>{usd(side.cost)}</Ltr></TableCell><TableCell><Ltr bold>{usd(side.revenue)}</Ltr></TableCell></TableRow>
-        </TableBody></Table>
+        <Table size="small">
+            <TableHead><TableRow><TableCell /><TableCell>כמות</TableCell><TableCell>עלות</TableCell><TableCell>הכנסה</TableCell></TableRow></TableHead>
+            <TableBody>
+                {side.lines.map((l, i) => (
+                    <TableRow key={i}>
+                        <TableCell sx={{ fontSize: 13 }}>{l.label}{l.sku && <Typography variant="caption" color="text.secondary" display="block" dir="ltr">{l.sku} · {price(l.cost_price)}</Typography>}</TableCell>
+                        <TableCell><Ltr>{qty(l.qty)}</Ltr></TableCell>
+                        <TableCell>{l.free ? <Tooltip title="במודל הזה לא משלמים על השורה הזו"><Typography variant="caption" color="text.secondary">כלול</Typography></Tooltip> : <Ltr>{usd(l.cost)}</Ltr>}</TableCell>
+                        <TableCell>{l.free ? '' : <Ltr>{usd(l.revenue)}</Ltr>}</TableCell>
+                    </TableRow>
+                ))}
+                <TableRow><TableCell sx={{ fontWeight: 700 }}>סה"כ</TableCell><TableCell /><TableCell><Ltr bold>{usd(side.cost)}</Ltr></TableCell><TableCell><Ltr bold>{usd(side.revenue)}</Ltr></TableCell></TableRow>
+            </TableBody>
+        </Table>
         <Typography variant="body2" sx={{ mt: 1 }}>רווח: <Ltr bold color={side.profit < 0 ? 'error.main' : undefined}>{usd(side.profit)}</Ltr></Typography>
         {side.missing.length > 0 && <Typography variant="caption" color="warning.main" sx={{ wordBreak: 'break-word' }}>חסר מחיר: <span dir="ltr">{side.missing.join(', ')}</span></Typography>}
     </Paper>
+);
+
+const Section: React.FC<{ title: React.ReactNode; tip?: React.ReactNode; children: React.ReactNode }> = ({ title, tip, children }) => (
+    <Box sx={{ display: 'grid', gap: 1, gridTemplateColumns: 'minmax(0, 1fr)' }}>
+        <Typography fontWeight={700}>{tip ? <Hint text={tip} icon>{title}</Hint> : title}</Typography>
+        {children}
+    </Box>
 );
 
 const FinanceDrawer: React.FC<{ month: string; name: string | null; onClose: () => void }> = props => <FinanceDrawerInner key={`${props.month}:${props.name || ''}`} {...props} />;
@@ -391,100 +454,152 @@ const FinanceDrawer: React.FC<{ month: string; name: string | null; onClose: () 
 const FinanceDrawerInner: React.FC<{ month: string; name: string | null; onClose: () => void }> = ({ month, name, onClose }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [d, setD] = useState<AcrFinDetail | null>(null);
+    const [cust, setCust] = useState<string | null>(null);
     useEffect(() => {
         if (name) api.acrFinCustomer(month, name).then(setD).catch(e => { enqueueSnackbar(apiErrorText(e, 'שגיאה'), { variant: 'error' }); onClose(); });
     }, [month, name, enqueueSnackbar, onClose]);
     const cmp = d?.comparison;
+    const invoiced = d?.cost_invoice != null;
     return (
-        <Drawer anchor="left" open={!!name} onClose={onClose} PaperProps={{ sx: { width: { xs: '100%', md: 900 } } }}>
+        <Drawer anchor="left" open={!!name} onClose={onClose} PaperProps={{ sx: { width: { xs: '100%', md: 980 } } }}>
             <Box sx={{ p: 2, display: 'grid', gap: 2, gridTemplateColumns: 'minmax(0, 1fr)' }} data-testid="acr-fin-drawer">
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                     <Box sx={{ flex: 1 }}>
                         <Typography variant="h6" fontWeight={700}>{name}</Typography>
-                        <Typography variant="body2" color="text.secondary">{month}{d?.kind ? ` · ${KIND[d.kind] || d.kind}` : ''}{d ? ` · ${SOURCE[d.source] || d.source}` : ''}</Typography>
+                        <Typography variant="body2" color="text.secondary">{month}{d?.kind ? ` · ${KIND[d.kind] || d.kind}` : ''}{d?.end_customers ? ` · ${d.end_customers} לקוחות קצה` : ''}{d ? ` · ${SOURCE[d.source] || d.source}` : ''}</Typography>
                     </Box>
                     {d?.company?.id && <Button size="small" component={Link} to={`/portfolio/${d.company.id}/home`}>תיק לקוח: {d.company.name}</Button>}
                     <IconButton onClick={onClose} aria-label="סגירה"><CloseIcon /></IconButton>
                 </Box>
                 {!d ? <Box textAlign="center" py={6}><CircularProgress /></Box> : <>
                     <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
-                        <Tile label="עלות" value={<Ltr>{usd(d.cost)}</Ltr>} hint={d.cost_invoice != null ? <>חשבונית · לפי המחירון <Ltr>{usd(d.cost_estimate)}</Ltr></> : 'לפי המחירון'} />
-                        <Tile label="הכנסה" value={<Ltr>{usd(d.revenue)}</Ltr>} />
-                        <Tile label="רווח" value={<Ltr>{usd(d.profit)}</Ltr>} hint={`מרווח ${pct(d.margin)}`} color={d.profit < 0 ? 'error.main' : 'success.main'} />
-                        <Tile label="רווח לעומס" value={<Ltr>{usd(d.profit_per_workload)}</Ltr>} hint={`${qty(d.usage.workloads)} שרתים / מכונות / תחנות`} />
-                        <Tile label="עלות ל-GB בענן" value={<Ltr>{price(d.cost_per_gb)}</Ltr>} hint={<>Class 2: <Ltr>{qty(d.usage.class2_gb)}</Ltr> GB</>} />
+                        <Tile label="עלות" value={<Ltr>{usd(d.cost)}</Ltr>} tip={TIPS.cost} hint={invoiced ? <>חשבונית · לפי המחירון <Ltr>{usd(d.cost_estimate)}</Ltr></> : 'לפי דוח השימוש והמחירון'} />
+                        <Tile label="הכנסה" value={<Ltr>{usd(d.revenue)}</Ltr>} tip={TIPS.revenue} />
+                        <Tile label="רווח" value={<Ltr>{usd(d.profit)}</Ltr>} hint={`מרווח ${pct(d.margin)}`} color={d.profit < 0 ? 'error.main' : 'success.main'} tip={TIPS.profit} />
+                        <Tile label="רווח לעומס" value={<Ltr>{usd(d.profit_per_workload)}</Ltr>} hint={`${qty(d.usage.workloads)} שרתים / מכונות / תחנות`} tip={TIPS.ppw} />
+                        <Tile label="עלות ל-GB בענן" value={<Ltr>{price(d.cost_per_gb)}</Ltr>} hint={<>Class 2: <Ltr>{qty(d.usage.class2_gb)}</Ltr> GB</>} tip={TIPS.cpg} />
                     </Box>
 
-                    <Typography fontWeight={700}>פירוט לפי SKU</Typography>
-                    <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'auto' }}>
-                        <Table size="small" data-testid="acr-fin-lines">
-                            <TableHead><TableRow><TableCell>SKU</TableCell><TableCell>שם</TableCell><TableCell>כמות</TableCell><TableCell>מחיר Acronis</TableCell><TableCell>עלות</TableCell><TableCell>מחיר ללקוח</TableCell><TableCell>הכנסה</TableCell><TableCell>רווח</TableCell></TableRow></TableHead>
-                            <TableBody>{d.lines.map(l => (
-                                <TableRow key={l.sku} sx={{ opacity: l.billed ? 1 : 0.6 }}>
-                                    <TableCell dir="ltr" sx={{ fontFamily: 'monospace' }}>{l.sku}</TableCell>
-                                    <TableCell sx={{ fontSize: 13 }}>{l.name}{!l.billed && <Typography variant="caption" color="text.secondary" display="block">Acronis לא גובה עליו</Typography>}</TableCell>
-                                    <TableCell><Ltr>{qty(l.qty)}</Ltr></TableCell><TableCell><Ltr>{price(l.cost_price)}</Ltr></TableCell><TableCell><Ltr>{usd(l.cost)}</Ltr></TableCell>
-                                    <TableCell><Ltr>{price(l.sale_price)}</Ltr></TableCell><TableCell><Ltr>{usd(l.revenue)}</Ltr></TableCell>
-                                    <TableCell><Ltr color={(l.profit ?? 0) < 0 ? 'error.main' : undefined}>{usd(l.profit)}</Ltr></TableCell>
-                                </TableRow>
-                            ))}</TableBody>
-                        </Table>
-                    </Paper>
+                    {d.reconcile && <Section title="התאמה לחשבונית של Acronis" tip={TIPS.reconcile}><ReconcileView rec={d.reconcile} /></Section>}
 
-                    <Divider />
-                    <Typography fontWeight={700}>Per workload מול Per gigabyte — שירות הגיבוי</Typography>
-                    {cmp ? <>
-                        <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }} data-testid="acr-fin-models">
-                            <ModelSide title="Per workload" side={cmp.WL} current={cmp.current === 'WL'} cheaper={cmp.cheaper === 'WL'} />
-                            <ModelSide title="Per gigabyte" side={cmp.GB} current={cmp.current === 'GB'} cheaper={cmp.cheaper === 'GB'} />
-                        </Box>
-                        <Alert severity={cmp.current && cmp.current !== 'mixed' && cmp.current !== cmp.cheaper ? 'warning' : 'info'}>
-                            {cmp.current && cmp.current !== 'mixed' && cmp.current !== cmp.cheaper
-                                ? <>מעבר ל-{MODEL[cmp.cheaper]} יחסוך לנו <Ltr bold>{usd(cmp.saving)}</Ltr> בחודש. </>
-                                : <>ההפרש בעלות בין המודלים: <Ltr bold>{usd(cmp.saving)}</Ltr>. </>}
-                            ללקוח זול יותר: {MODEL[cmp.customer_cheaper]} · רווח גבוה יותר לנו: {MODEL[cmp.more_profit]}.
-                            {' '}ההשוואה כוללת רק את שירות הגיבוי (עומסים, אחסון בענן Class 2, אחסון מקומי); שאר השירותים (Email Security, Microsoft 365, DR…) עולים אותו דבר בשני המודלים.
-                            {cmp.solution_based && ' חלק מהשימוש הוא Solution-based — הוא לא נכלל בהשוואה.'}
-                            {' '}החלפת המודל נעשית ב-Acronis בלבד — הפורטל לא משנה דבר.
-                        </Alert>
-                    </> : <Typography variant="body2" color="text.secondary">אין לו שירות גיבוי במודל Per workload / Per gigabyte.</Typography>}
-
-                    <Divider />
-                    <Typography fontWeight={700}>שימוש</Typography>
-                    <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                        {Object.entries(d.usage.counts).map(([k, v]) => <Chip key={k} variant="outlined" label={`${k}: ${qty(v)}`} />)}
-                        <Chip variant="outlined" label={`Cloud: ${qty(d.usage.cloud_gb)} GB`} />
-                        <Chip variant="outlined" label={`Local: ${qty(d.usage.local_gb)} GB`} />
-                    </Box>
-
-                    {d.devices_no_backup.length > 0 && <>
-                        <Typography fontWeight={700}>רישיונות ללא גיבוי ({d.devices_no_backup.length}) — עולים <Ltr>{usd(d.no_backup_cost)}</Ltr> בחודש</Typography>
+                    <Section title="פירוט לפי SKU" tip="כל SKU ש-Acronis מדווח ללקוח בחודש: הכמות לחיוב, מה אנחנו משלמים ומה אנחנו גובים. שורה אפורה — SKU ש-Acronis לא גובה עליו.">
                         <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'auto' }}>
-                            <Table size="small" data-testid="acr-fin-nobackup-list"><TableBody>{d.devices_no_backup.map(x => (
-                                <TableRow key={x.resource_id}><TableCell>{x.name}</TableCell><TableCell sx={{ fontSize: 13 }}>{x.kind}</TableCell>
-                                    <TableCell>{x.last_success ? `גיבוי מוצלח אחרון: ${dt(x.last_success)}` : 'אין גיבוי מוצלח'}</TableCell></TableRow>
-                            ))}</TableBody></Table>
+                            <Table size="small" data-testid="acr-fin-lines">
+                                <TableHead><TableRow>
+                                    <TableCell>SKU</TableCell><TableCell>שם</TableCell><TableCell><Hint text="Production usage של החודש — השיא היומי, כפי ש-Acronis מחייב">כמות</Hint></TableCell>
+                                    <TableCell><Hint text="המחיר שלנו ב-Acronis ליחידה, לפי דרגת ה-Commitment">מחיר Acronis</Hint></TableCell>
+                                    <TableCell><Hint text={invoiced ? 'הסכום בחשבונית של Acronis ל-SKU הזה' : COST_RULE}>עלות</Hint></TableCell>
+                                    <TableCell><Hint text="המחיר ליחידה ללקוחות ולשותפים, בלי מע״מ">מחיר ללקוח</Hint></TableCell>
+                                    <TableCell><Hint text={SALE_RULE}>הכנסה</Hint></TableCell><TableCell><Hint text="הכנסה פחות עלות">רווח</Hint></TableCell>
+                                </TableRow></TableHead>
+                                <TableBody>
+                                    {d.lines.map(l => (
+                                        <TableRow key={l.sku} sx={{ opacity: l.billed ? 1 : 0.6 }}>
+                                            <TableCell dir="ltr" sx={{ fontFamily: 'monospace' }}>{l.sku}</TableCell>
+                                            <TableCell sx={{ fontSize: 13 }}>{l.name}{!l.billed && <Typography variant="caption" color="text.secondary" display="block">Acronis לא גובה עליו</Typography>}
+                                                {l.only_invoice && <Typography variant="caption" color="warning.main" display="block">רק בחשבונית — אין שורה בדוח השימוש</Typography>}</TableCell>
+                                            <TableCell><Ltr>{qty(l.qty)}</Ltr></TableCell><TableCell><Ltr>{price(l.cost_price)}</Ltr></TableCell>
+                                            <TableCell><Ltr>{usd(l.cost)}</Ltr>{invoiced && l.cost_estimate != null && l.cost !== l.cost_estimate &&
+                                                <Tooltip title="לפי דוח השימוש והמחירון — שונה מהחשבונית"><Typography variant="caption" color="warning.main" display="block" dir="ltr">{usd(l.cost_estimate)}</Typography></Tooltip>}</TableCell>
+                                            <TableCell><Ltr>{price(l.sale_price)}</Ltr></TableCell><TableCell><Ltr>{usd(l.revenue)}</Ltr></TableCell>
+                                            <TableCell><Ltr color={(l.profit ?? 0) < 0 ? 'error.main' : undefined}>{usd(l.profit)}</Ltr></TableCell>
+                                        </TableRow>
+                                    ))}
+                                    <TableRow sx={{ '& td': { fontWeight: 700, borderTop: 2 } }}><TableCell colSpan={4}>סה"כ</TableCell><TableCell><Ltr>{usd(d.cost)}</Ltr></TableCell><TableCell />
+                                        <TableCell><Ltr>{usd(d.revenue)}</Ltr></TableCell><TableCell><Ltr color={d.profit < 0 ? 'error.main' : undefined}>{usd(d.profit)}</Ltr></TableCell></TableRow>
+                                </TableBody>
+                            </Table>
                         </Paper>
-                    </>}
+                    </Section>
+
+                    {d.customers.length > 0 && (
+                        <Section title={`לקוחות הקצה של השותף (${d.customers.length})`} tip={`Acronis מחייב כל לקוח קצה בנפרד, ולכן העלות של השותף היא סכום השורות האלה. ${COST_RULE} השותף עצמו משלם לנו כשורה אחת.`}>
+                            <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'auto', maxHeight: 420 }}>
+                                <Table size="small" stickyHeader data-testid="acr-fin-end-customers">
+                                    <TableHead><TableRow><TableCell>לקוח קצה</TableCell><TableCell>SKU</TableCell><TableCell><Hint text="לפי המחירון">עלות Acronis</Hint></TableCell><TableCell>חלק מהשותף</TableCell><TableCell /></TableRow></TableHead>
+                                    <TableBody>{d.customers.map(c => (
+                                        <React.Fragment key={c.name}>
+                                            <TableRow hover sx={{ cursor: 'pointer' }} onClick={() => setCust(cust === c.name ? null : c.name)}>
+                                                <TableCell sx={{ fontWeight: 600 }}>{c.name}</TableCell><TableCell>{c.lines.length}</TableCell><TableCell><Ltr>{usd(c.cost)}</Ltr></TableCell>
+                                                <TableCell><Ltr>{pct(d.cost_estimate ? c.cost / d.cost_estimate * 100 : null)}</Ltr></TableCell>
+                                                <TableCell><MoreIcon fontSize="small" sx={{ transform: cust === c.name ? 'rotate(180deg)' : 'none' }} /></TableCell>
+                                            </TableRow>
+                                            <TableRow><TableCell colSpan={5} sx={{ p: 0, border: 0 }}><Collapse in={cust === c.name} unmountOnExit>
+                                                <Table size="small" sx={{ bgcolor: 'action.hover' }}><TableBody>{c.lines.map(l => (
+                                                    <TableRow key={l.sku}><TableCell dir="ltr" sx={{ fontFamily: 'monospace' }}>{l.sku}</TableCell><TableCell sx={{ fontSize: 13 }}>{l.name}</TableCell>
+                                                        <TableCell><Ltr>{qty(l.qty)} × {price(l.price)}</Ltr></TableCell><TableCell><Ltr>{usd(l.cost)}</Ltr></TableCell></TableRow>
+                                                ))}</TableBody></Table>
+                                            </Collapse></TableCell></TableRow>
+                                        </React.Fragment>
+                                    ))}</TableBody>
+                                </Table>
+                            </Paper>
+                        </Section>
+                    )}
+
+                    <Divider />
+                    <Section title="Per workload מול Per gigabyte — שירות הגיבוי" tip="אותו שימוש של הלקוח בשני המודלים: Per workload — משלמים על כל מכונה ועל האחסון בענן במחיר נמוך, אחסון מקומי בחינם; Per gigabyte — המכונות בחינם, משלמים על האחסון בענן במחיר גבוה יותר וגם על האחסון המקומי.">
+                        {cmp ? <>
+                            <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }} data-testid="acr-fin-models">
+                                <ModelSide title="Per workload" side={cmp.WL} current={cmp.current === 'WL'} cheaper={cmp.cheaper === 'WL'} />
+                                <ModelSide title="Per gigabyte" side={cmp.GB} current={cmp.current === 'GB'} cheaper={cmp.cheaper === 'GB'} />
+                            </Box>
+                            <Alert severity={cmp.current && cmp.current !== 'mixed' && cmp.current !== cmp.cheaper ? 'warning' : 'info'}>
+                                {cmp.current && cmp.current !== 'mixed' && cmp.current !== cmp.cheaper
+                                    ? <>מעבר ל-{MODEL[cmp.cheaper]} יחסוך לנו <Ltr bold>{usd(cmp.saving)}</Ltr> בחודש. </>
+                                    : <>ההפרש בעלות בין המודלים: <Ltr bold>{usd(cmp.saving)}</Ltr>. </>}
+                                ללקוח זול יותר: {MODEL[cmp.customer_cheaper]} · רווח גבוה יותר לנו: {MODEL[cmp.more_profit]}.
+                                {' '}ההשוואה כוללת רק את שירות הגיבוי (עומסים, אחסון בענן Class 2, אחסון מקומי); שאר השירותים (Email Security, Microsoft 365, DR…) עולים אותו דבר בשני המודלים.
+                                {cmp.solution_based && ' חלק מהשימוש הוא Solution-based — הוא לא נכלל בהשוואה.'}
+                                {' '}החלפת המודל נעשית ב-Acronis בלבד — הפורטל לא משנה דבר.
+                            </Alert>
+                        </> : <Typography variant="body2" color="text.secondary">אין לו שירות גיבוי במודל Per workload / Per gigabyte.</Typography>}
+                    </Section>
+
+                    <Divider />
+                    <Section title="שימוש בחודש — כל המדדים" tip="כל המדדים שדוח השימוש של Acronis מציג ללקוח בחודש. ליד כל מדד — האם Acronis מחייב עליו. ריחוף על מדד מסביר אותו.">
+                        <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'auto', maxHeight: 380 }}>
+                            <Table size="small" stickyHeader data-testid="acr-fin-usage">
+                                <TableHead><TableRow><TableCell>מדד</TableCell><TableCell>Edition</TableCell><TableCell>כמות</TableCell><TableCell>חיוב</TableCell></TableRow></TableHead>
+                                <TableBody>{d.usage_lines.map((u, i) => {
+                                    const state = u.billed ? 'billed' : u.sku ? 'free' : 'info';
+                                    return (
+                                        <TableRow key={i} sx={{ opacity: u.billed ? 1 : 0.75 }}>
+                                            <TableCell sx={{ fontSize: 13 }}><MetricTip metric={u.metric} skus={u.sku ? [{ sku: u.sku, edition: u.edition, name: null, price: d.lines.find(l => l.sku === u.sku)?.cost_price ?? null }] : []}>
+                                                <span style={{ cursor: 'help' }}><bdi dir="ltr">{u.metric}</bdi></span></MetricTip></TableCell>
+                                            <TableCell sx={{ fontSize: 13 }}>{u.edition || '—'}</TableCell><TableCell><Ltr>{qty(u.qty)}</Ltr></TableCell>
+                                            <TableCell><Box sx={{ display: 'flex', gap: 0.5 }}><BillChip state={state} />{u.sku && <SkuChip sku={u.sku} muted={!u.billed} />}</Box></TableCell>
+                                        </TableRow>
+                                    );
+                                })}</TableBody>
+                            </Table>
+                        </Paper>
+                    </Section>
+
+                    {d.devices_no_backup.length > 0 && (
+                        <Section title={<>רישיונות ללא גיבוי ({d.devices_no_backup.length}) — עולים <Ltr>{usd(d.no_backup_cost)}</Ltr> בחודש</>} tip={TIPS.nobackup}>
+                            <DevicesTable devices={d.devices_no_backup} />
+                        </Section>
+                    )}
 
                     {d.history.length > 0 && <>
                         <Divider />
-                        <Typography fontWeight={700}>היסטוריה</Typography>
-                        <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'auto' }}>
-                            <Table size="small" data-testid="acr-fin-history">
-                                <TableHead><TableRow><TableCell>חודש</TableCell><TableCell>עלות</TableCell><TableCell>הכנסה</TableCell><TableCell>רווח</TableCell><TableCell>עומסים</TableCell><TableCell>ענן Class 2 (GB)</TableCell><TableCell>מקומי (GB)</TableCell></TableRow></TableHead>
-                                <TableBody>{d.history.map(h => (
-                                    <TableRow key={h.month}><TableCell>{h.month}</TableCell><TableCell><Ltr>{usd(h.cost)}</Ltr></TableCell><TableCell><Ltr>{usd(h.revenue)}</Ltr></TableCell>
-                                        <TableCell><Ltr color={h.profit < 0 ? 'error.main' : undefined}>{usd(h.profit)}</Ltr></TableCell><TableCell>{qty(h.workloads)}</TableCell>
-                                        <TableCell><Ltr>{qty(h.class2_gb)}</Ltr></TableCell><TableCell><Ltr>{qty(h.local_gb)}</Ltr></TableCell></TableRow>
-                                ))}</TableBody>
-                            </Table>
-                        </Paper>
-                        <Typography variant="caption" color="text.secondary">המחירים של כל חודש — לפי המחירון שהיה בתוקף בו; החודשים לפני המחירון הראשון — לפי המחירון הראשון.</Typography>
+                        <Section title="היסטוריה" tip="החודשים שיש להם דוח שימוש מ-Acronis או חשבונית. המחירים של כל חודש — לפי המחירון שהיה בתוקף בו; החודשים לפני המחירון הראשון — לפי המחירון הראשון.">
+                            <Paper variant="outlined" sx={{ borderRadius: 3, overflow: 'auto' }}>
+                                <Table size="small" data-testid="acr-fin-history">
+                                    <TableHead><TableRow><TableCell>חודש</TableCell><TableCell>עלות</TableCell><TableCell>הכנסה</TableCell><TableCell>רווח</TableCell><TableCell>עומסים</TableCell><TableCell>ענן Class 2 (GB)</TableCell><TableCell>מקומי (GB)</TableCell></TableRow></TableHead>
+                                    <TableBody>{d.history.map(h => (
+                                        <TableRow key={h.month}><TableCell><Tooltip title={SOURCE[h.source] || h.source}><span>{h.month}</span></Tooltip></TableCell><TableCell><Ltr>{usd(h.cost)}</Ltr></TableCell><TableCell><Ltr>{usd(h.revenue)}</Ltr></TableCell>
+                                            <TableCell><Ltr color={h.profit < 0 ? 'error.main' : undefined}>{usd(h.profit)}</Ltr></TableCell><TableCell>{qty(h.workloads)}</TableCell>
+                                            <TableCell><Ltr>{qty(h.class2_gb)}</Ltr></TableCell><TableCell><Ltr>{qty(h.local_gb)}</Ltr></TableCell></TableRow>
+                                    ))}</TableBody>
+                                </Table>
+                            </Paper>
+                        </Section>
                     </>}
                     {d.forecast && (
                         <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 3 }} data-testid="acr-fin-forecast">
-                            <Typography fontWeight={700}>צפי אחסון בענן</Typography>
+                            <Typography fontWeight={700}><Hint icon text="קו מגמה (ריבועים פחותים) על האחסון בענן (Class 2) בחודשים שיש להם דוח. העלות הנוספת = הגידול ב-GB × העלות ל-GB של הלקוח.">צפי אחסון בענן</Hint></Typography>
                             <Typography variant="body2" color="text.secondary">
                                 לפי {d.forecast.points} חודשים ({d.forecast.from_month} – {d.forecast.to_month}): <Ltr>{d.forecast.slope_gb_per_month >= 0 ? '+' : ''}{qty(d.forecast.slope_gb_per_month)}</Ltr> GB בחודש
                             </Typography>

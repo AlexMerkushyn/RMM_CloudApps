@@ -429,10 +429,18 @@ async def available(db: AsyncSession, start: date, end: date, level: str, source
         .where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, cond)
     if level != "all":
         q = q.where(AcrUsageHistory.tenant_kind == level)
-    # «billed» = Acronis's report gives the metric a SKU in this period (what Acronis charges for: Class 2, servers, VMs …)
-    billed = set((await db.execute(select(AcrUsageHistory.metric).where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, cond,
-                                                                     AcrUsageHistory.sku.isnot(None)).distinct())).scalars().all())
-    metrics = [{"metric": m, "unit": u, "tenants": n, "default": bool(DEFAULT_METRIC_RE.match(m)), "billed": m in billed}
+    # the SKUs Acronis's report gives a metric in this period, per edition, with our cost. «billed» = one of them has a price —
+    # that is what Acronis charges for (Class 2, servers, VMs …); a SKU without a price in the price list and the invoices
+    # (Acronis's «C…» items) is not charged; a metric without a SKU (Total, Local, the breakdowns) is information only
+    from app.services.acronis import finance
+    pricing = await finance.pricing_for(db, end.replace(day=1))
+    sku_rows = (await db.execute(select(AcrUsageHistory.metric, AcrUsageHistory.edition, AcrUsageHistory.sku).where(
+        AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, cond, AcrUsageHistory.sku.isnot(None)).distinct())).all()
+    skus: dict = defaultdict(list)
+    for m, e, s in sorted(sku_rows, key=lambda x: (x[0], x[1] or "", x[2])):
+        skus[m].append({"sku": s, "edition": e or "", "name": pricing["names"].get(s), "price": pricing["cost"].get(s)})
+    metrics = [{"metric": m, "unit": u, "tenants": n, "default": bool(DEFAULT_METRIC_RE.match(m)), "skus": skus.get(m, []),
+                "billed": any(x["price"] is not None for x in skus.get(m, []))}
                for m, u, n in (await db.execute(q.group_by(AcrUsageHistory.metric, AcrUsageHistory.unit))).all()]
     metrics.sort(key=lambda m: (not m["default"], m["unit"] != "bytes", not m["metric"].startswith("Local"), m["metric"]))
     tq = select(AcrUsageHistory.tenant_path, AcrUsageHistory.tenant_name, AcrUsageHistory.tenant_kind, AcrUsageHistory.partner) \
@@ -441,7 +449,8 @@ async def available(db: AsyncSession, start: date, end: date, level: str, source
     days = [{"source": s, "days": c, "first": f.isoformat(), "last": l.isoformat()} for s, c, f, l in (await db.execute(
         select(AcrUsageHistory.source, func.count(func.distinct(AcrUsageHistory.day)), func.min(AcrUsageHistory.day), func.max(AcrUsageHistory.day))
         .where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, cond).group_by(AcrUsageHistory.source))).all()]
-    return {"metrics": metrics, "tenants": sorted(tenants, key=lambda t: (t["kind"] != "partner", t["path"])), "coverage": days}
+    return {"metrics": metrics, "tenants": sorted(tenants, key=lambda t: (t["kind"] != "partner", t["path"])), "coverage": days,
+            "price_tier": pricing["tier"]}
 
 
 async def report(db: AsyncSession, cfg: dict, sale: bool = False) -> dict:
@@ -492,6 +501,23 @@ async def report(db: AsyncSession, cfg: dict, sale: bool = False) -> dict:
         info[r.tenant_path] = {"tenant": r.tenant_name, "path": r.tenant_path, "kind": r.tenant_kind, "partner": r.partner}
         units[col] = r.unit
 
+    # Acronis invoices a partner's END customers apart, each line rounded (docs/acronis/FINANCE.md) — so a partner's amount is the sum
+    # of its customers' lines, not its own quantity × price: the customers' production usage per partner row
+    from app.services.acronis import finance
+    kids: dict = defaultdict(lambda: defaultdict(lambda: defaultdict(float)))      # partner key → customer path → day → production
+    # (our own account — kind «root» — is above everybody, whatever form its path has)
+    parents = {p: ([] if i["kind"] == "root" else [x.lower() for x in finance.path_parts(p)[0]]) for p, i in info.items() if i["kind"] in ("partner", "root")}
+    if parents:
+        kq = select(AcrUsageHistory).where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, cond, AcrUsageHistory.metric.in_(metrics),
+                                           AcrUsageHistory.tenant_kind == "customer", AcrUsageHistory.sku.isnot(None))
+        krows = sorted((await db.execute(kq)).scalars().all(), key=lambda r: (r.source == "csv", r.id))
+        for r in {(r.tenant_path, r.metric, r.edition, r.day): r for r in krows}.values():
+            mine = [x.lower() for x in finance.path_parts(r.tenant_path)[0]]
+            col = combined(r.metric) if c["combine_locations"] else r.metric
+            for p, pp in parents.items():
+                if len(mine) > len(pp) and mine[:len(pp)] == pp:
+                    kids[(p, col, r.edition)][r.tenant_path][r.day] += r.production if r.production is not None else r.value
+
     def calc(days: dict) -> tuple[float, int]:
         if not days:
             return 0.0, 0
@@ -503,12 +529,17 @@ async def report(db: AsyncSession, cfg: dict, sale: bool = False) -> dict:
 
     # SKU and price (owner 2026-11-14): the SKU Acronis's report gives the metric, our cost at the tier of the period's month
     # (docs/acronis/FINANCE.md — the price list, else the last invoice) and, for who may see it, our price to customers
-    from app.services.acronis import finance
     pricing = await finance.pricing_for(db, end.replace(day=1))
 
     def priced(sku: Optional[str], qty: float, prices: dict) -> tuple:
         p = prices.get(sku) if sku else None
-        return p, (round(qty * p, 2) if p is not None else None)
+        return p, finance.money(qty, p)
+
+    def at_parent(parent: dict, days: dict) -> float:
+        """A customer's value by the period rule, on the day(s) its partner's value is taken from."""
+        if c["calc"] == "avg":
+            return sum(days.get(d, 0.0) for d in parent) / len(parent)
+        return days.get(max(parent, key=parent.get) if c["calc"] == "max" else max(parent), 0.0)
 
     def extras(key, unit) -> dict:
         """Acronis's report columns of one tenant / metric: production / trial by the period rule, the rest of the last day."""
@@ -516,9 +547,14 @@ async def report(db: AsyncSession, cfg: dict, sale: bool = False) -> dict:
         q = quota[key].get(last)
         sk = sorted(skus[key].get(last) or [])
         one = sk[0] if len(sk) == 1 else None
-        qty = value_out(calc(series[key])[0], unit)
+        qty = value_out(calc(prod[key])[0], unit)            # Acronis charges the production usage (not the trial)
         price, amount = priced(one, qty, pricing["cost"])
-        out = {"storage_type": ", ".join(sorted(stype[key].get(last) or [])) or None,
+        parts = None
+        if price is not None and kids.get(key):               # a partner: a line per end customer, as on Acronis's invoice
+            parts = [{"name": finance.path_parts(p)[0][-1], "edition": key[2], "sku": one, "qty": q, "amount": finance.money(q, price)}
+                     for p, days in sorted(kids[key].items()) if (q := value_out(at_parent(prod[key], days), unit))]
+            amount = round(sum(x["amount"] for x in parts), 2)
+        out = {"parts": parts, "storage_type": ", ".join(sorted(stype[key].get(last) or [])) or None,
                "period_begin": begin[key][last].isoformat() if last in begin[key] else None,
                "quota": value_out(q, unit) if q is not None else None,
                "production": value_out(calc(prod[key])[0], unit), "trial": value_out(calc(trial[key])[0], unit),
@@ -541,6 +577,7 @@ async def report(db: AsyncSession, cfg: dict, sale: bool = False) -> dict:
                 e[f] = round(e[f] + x[f], 2)
             e["quota"] = None if e["quota"] is None or x["quota"] is None else round(e["quota"] + x["quota"], 2)
             e["sku"] = ", ".join(sorted({*(e["sku"] or "").split(", "), *(x["sku"] or "").split(", ")} - {""})) or None
+            e["parts"] = ((e["parts"] or []) + (x["parts"] or [])) or None
             for p, a in (("price", "amount"), ("sale_price", "sale_amount")):
                 if a in e:
                     e[p] = e[p] if e[p] == x.get(p) else None          # two editions at different prices: no one price
@@ -566,16 +603,33 @@ async def report(db: AsyncSession, cfg: dict, sale: bool = False) -> dict:
     if c["hide_zero"]:
         detail = [d for d in detail if d["value"]]
     detail.sort(key=lambda d: (d["kind"] != "partner", d["path"], d["metric"]))
-    totals = {col: round(sum(r["values"][col] for r in out_rows), 2) for col in columns}
+    # «הכול» shows a partner and its customers (and our own account): the totals count everything once, the way we are charged and
+    # charge — our direct customers and partners. A customer below a partner of the report, and our own account beside other
+    # rows, are `nested` and left out of the totals
+    shown = {r["path"]: [x.lower() for x in finance.path_parts(r["path"])[0]] for r in out_rows}
+    tops = [(p, parents[p]) for p in shown if p in parents and info[p]["kind"] == "partner"]
+    nested = {p for p, mine in shown.items() if (info[p]["kind"] == "root" and len(shown) > 1) or any(
+        q != p and len(mine) > len(pp) and mine[:len(pp)] == pp for q, pp in tops)}
+    for r in out_rows:
+        r["nested"] = r["path"] in nested
+    for d in detail:
+        d["nested"] = d["path"] in nested
+    once = [r for r in out_rows if not r["nested"]]
+    totals = {col: round(sum(r["values"][col] for r in once), 2) for col in columns}
     c["extra_columns"] = [k for k in EXTRA_COLUMNS if k in (c.get("extra_columns") or []) and (sale or k not in SALE_COLUMNS)]
     # the whole report in money: every tenant / metric / edition line priced (the rows of the table, before merging editions)
-    money = {a: (round(sum(d.get(a) or 0 for d in detail), 2) if any(d.get(a) is not None for d in detail) else None)
-             for a in ("amount", "sale_amount") if sale or a == "amount"}      # None = no line of the report has a price
+    keys_money = [a for a in ("amount", "sale_amount") if sale or a == "amount"]
+    lines_once = [d for d in detail if not d["nested"]]
+    money = {a: (round(sum(d.get(a) or 0 for d in lines_once), 2) if any(d.get(a) is not None for d in lines_once) else None)
+             for a in keys_money}                                            # None = no line of the report has a price
+    money_totals = {col: {a: (round(sum(v), 2) if (v := [d[a] for d in lines_once if d["metric"] == col and d.get(a) is not None]) else None)
+                          for a in keys_money} for col in columns}
     return {"config": {**c, "from": start.isoformat(), "to": end.isoformat(), "metrics": metrics},
             "columns": [{"metric": col, "unit": "GB" if units.get(col) == "bytes" else (units.get(col) or ""), "location": location_of(col)} for col in columns],
             "rows": out_rows, "detail": detail, "totals": totals,
-            "grand_total_gb": round(sum(r["total_gb"] or 0 for r in out_rows), 2), "available": avail,
-            "money": money, "price_tier": pricing["tier"], "price_list": pricing["cost_list"],
+            "grand_total_gb": round(sum(r["total_gb"] or 0 for r in once), 2), "available": avail,
+            "money": money, "money_totals": money_totals, "price_tier": pricing["tier"], "price_list": pricing["cost_list"],
+            "sale_list": pricing["sale_list"] if sale else None,
             "no_data": not out_rows, "missing": await missing_months(db, start, end)}
 
 
@@ -732,6 +786,35 @@ async def missing_months(db: AsyncSession, start: date, end: date) -> list:
                 out.append({"month": f"{m:%Y-%m}", "connection_id": c.id, "connection": c.name})
         m = date(m.year + (m.month == 12), m.month % 12 + 1, 1)
     return out
+
+
+async def module_status(db: AsyncSession, sale: bool = False) -> dict:
+    """What «חיוב ושימוש» stands on, for the strip above its tabs (our copy only): the last usage report fetched per connection
+    and whether the last closed month is there, the last Acronis invoice, the price lists in force (ours to customers only for
+    who may see finance)."""
+    from datetime import timedelta
+    from app.models.acronis import AcrRemoteReport
+    from app.services.acronis import finance
+    from app.services.acronis.store import connections
+    closed = last_closed_day()
+    prev_end = closed.replace(day=1) - timedelta(days=1)
+    month = prev_end.replace(day=1)                                  # the last month that is closed whole
+    jobs = (await db.execute(select(AcrRemoteReport).where(AcrRemoteReport.status == "imported"))).scalars().all()
+    reports = []
+    for c in await connections(db):
+        if not (c.enabled and c.tenant_id):
+            continue
+        mine = [j for j in jobs if j.connection_id == c.id]
+        last = max(mine, key=lambda j: j.period_end, default=None)
+        reports.append({"connection_id": c.id, "connection": c.name, "last": f"{last.period_start:%Y-%m}" if last else None,
+                        "last_end": last.period_end.isoformat() if last else None,
+                        "has_month": any(j.period_start == month and j.period_end >= prev_end for j in mine)})
+    inv = (await db.execute(select(AcrBillingImport).where(AcrBillingImport.kind == "invoice").order_by(AcrBillingImport.period_day.desc()).limit(1))).scalars().first()
+    pr = await finance.pricing_for(db, month)
+    return {"month": f"{month:%Y-%m}", "reports": reports,
+            "invoice": {"date": inv.period_day.isoformat() if inv.period_day else None, "filename": inv.filename, "rows": inv.rows,
+                        "for_month": bool(inv.period_day and inv.period_day.replace(day=1) == month)} if inv else None,
+            "tier": pr["tier"], "cost_list": pr["cost_list"], "sale_list": pr["sale_list"] if sale else None, "finance": sale}
 
 
 async def queue_report_jobs(db: AsyncSession, items: list, user: str, refresh: bool = False) -> list:

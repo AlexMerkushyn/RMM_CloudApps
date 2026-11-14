@@ -290,6 +290,66 @@ def test_month_overview_models_commitment(ctx):
     assert "2031-03" in client.get("/api/acronis/finance/months", headers=t["r"]).json()
 
 
+def test_exact_like_acronis_invoice_and_reconcile(ctx):
+    """Owner 2026-11-14 («до последней цифры»; checked against the invoices of 08 / 10.2026 and the Billing report): Acronis invoices
+    a partner's END customers apart, each line round(qty to 2 places × price, 2) — 3 × 33.3 GB cost 3 × 0.70 = 2.10, not
+    99.9 × 0.0209 = 2.09; we charge the partner as one row; the revenue total is the sum of the per-SKU lines; and the report is
+    checked against the invoice line by line (a customer Acronis did not invoice)."""
+    client, t = ctx
+
+    async def seed():
+        async with AsyncSessionLocal() as db:
+            conn = AcronisSettings(name="ftest exact", enabled=False, tenant_id="ftest-exact", options={})
+            imp = AcrBillingImport(kind="usage", filename="ftest-2031-05.csv", account="FTESTROOT", period_day=dt.date(2031, 5, 31), rows=0)
+            db.add_all([conn, imp])
+            await db.flush()
+            db.add(AcrRemoteReport(connection_id=conn.id, kind="usage_summary", period_start=dt.date(2031, 5, 1), period_end=dt.date(2031, 5, 31),
+                                   status="imported", import_id=imp.id))
+            sk, day, m = f"csv:{imp.id}", dt.date(2031, 5, 31), "Cloud Storage (abgw-tlv1) used - Class 2"
+            rows = [_row(day, "FTESTROOT / FTEST-X", "partner", m, 99.9, sku="SPDAMSENS", unit="bytes", source_key=sk, storage="Acronis Cloud")]
+            rows += [_row(day, f"FTESTROOT / FTEST-X / K{i}", "customer", m, 33.3, sku="SPDAMSENS", unit="bytes", source_key=sk, storage="Acronis Cloud") for i in (1, 2, 3)]
+            rows += [_row(day, f"FTESTROOT / FTEST-D{i}", "customer", m, 10.6, sku="SPDAMSENS", unit="bytes", source_key=sk, storage="Acronis Cloud") for i in (1, 2)]
+            await db.execute(AcrUsageHistory.__table__.insert(), rows)
+            imp2 = AcrBillingImport(kind="invoice", filename="ftest-invoice-05.xlsx", account="ftest", period_day=day, rows=4)
+            db.add(imp2)
+            await db.flush()
+            for cust, q, total in (("FTEST-X/K1", 33.3, 0.70), ("FTEST-X/K2", 33.3, 0.70), ("FTEST-D1", 10.6, 0.22), ("FTEST-D2", 10.6, 0.22)):
+                db.add(AcrInvoiceLine(import_id=imp2.id, invoice_date=day, customer=cust, sku="SPDAMSENS", quantity=q, price=0.0209, total=total,
+                                      start=dt.date(2031, 5, 1), end=day))
+            await db.commit()
+    client.portal.call(seed)
+    o = client.get("/api/acronis/finance/overview?month=2031-05", headers=t["r"]).json()
+    rows = {r["name"]: r for r in o["rows"]}
+    x = rows["FTEST-X"]
+    assert x["cost_estimate"] == 2.10 and x["end_customers"] == 3            # 3 lines of 0.70 — not 99.9 × 0.0209 = 2.09
+    assert x["cost_invoice"] == 1.40 and x["cost"] == 1.40 and x["invoice_diff"] == -0.70
+    assert x["revenue"] == 2.32                                              # the partner pays us as one row: 99.9 × 0.0232
+    assert rows["FTEST-D1"]["revenue"] == 0.25 and rows["FTEST-D1"]["cost"] == 0.22 and "invoice_diff" not in rows["FTEST-D1"]
+    # the Billing report's total: one line per SKU — 121.1 × 0.0232 = 2.81, not 2.32 + 0.25 + 0.25
+    assert o["totals"]["revenue"] == 2.81 and o["totals"]["cost"] == 1.84 and o["totals"]["profit"] == 0.97
+    sku = {s["sku"]: s for s in o["by_sku"]}["SPDAMSENS"]
+    assert (sku["qty"], sku["cost"], sku["revenue"], sku["customers"]) == (121.1, 1.84, 2.81, 3)
+    rec = o["reconcile"]
+    assert (rec["estimate"], rec["invoice"], rec["diff"]) == (2.54, 1.84, -0.70)
+    assert [(l["top"], l["customer"], l["kind"], l["report_qty"], l["diff"]) for l in rec["lines"]] == [("FTEST-X", "K3", "only_report", 33.3, -0.70)]
+    assert [a["tier"] for a in o["commitment"]["at"]] == ["C7", "C8"] and o["commitment"]["at"][0]["cost"] == 2.54
+
+    d = client.get("/api/acronis/finance/customer", headers=t["r"], params={"month": "2031-05", "name": "FTEST-X"}).json()
+    assert [(c["name"], c["cost"]) for c in d["customers"]] == [("K1", 0.70), ("K2", 0.70), ("K3", 0.70)]
+    line = d["lines"][0]
+    assert (line["qty"], line["cost"], line["cost_estimate"], line["cost_invoice"], line["revenue"], line["profit"]) == (99.9, 1.40, 2.10, 1.40, 2.32, 0.92)
+    assert d["reconcile"]["lines"][0]["customer"] == "K3" and d["usage_lines"][0]["billed"] and d["usage_lines"][0]["sku"] == "SPDAMSENS"
+    # the month before the invoice change: a quantity that differs is named, not hidden
+
+    async def other_qty():
+        async with AsyncSessionLocal() as db:
+            await db.execute(AcrInvoiceLine.__table__.update().where(AcrInvoiceLine.customer == "FTEST-D2").values(quantity=11.6, total=0.24))
+            await db.commit()
+    client.portal.call(other_qty)
+    rec = client.get("/api/acronis/finance/overview?month=2031-05", headers=t["r"]).json()["reconcile"]
+    assert {(l["customer"], l["kind"]) for l in rec["lines"]} == {("K3", "only_report"), ("FTEST-D2", "qty")}
+
+
 def test_api_month_so_far_adds_customers_peaks(ctx):
     client, _t = ctx
 

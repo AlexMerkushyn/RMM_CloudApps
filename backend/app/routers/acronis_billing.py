@@ -27,7 +27,7 @@ from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from app.dependencies import check_permission, client_ip, user_can
+from app.dependencies import check_any_permission, check_permission, client_ip, user_can
 from app.models.acronis import AcrBillingImport, AcrInvoiceLine, AcrSku, AcrUsageHistory, AcrUsageView
 from app.models.user import User
 from app.services.acronis import billing
@@ -57,6 +57,12 @@ def _cfg(c: dict) -> dict:
     if c.get("calc", "last") not in ("last", "max", "avg") or c.get("level", "partner") not in ("partner", "customer", "all"):
         raise HTTPException(status_code=422, detail="הגדרות דוח לא תקינות")
     return c
+
+
+@router.get("/status")
+async def status(db: AsyncSession = Depends(get_db), user: User = Depends(check_any_permission(["acronis.billing", "acronis.finance"], "read"))):
+    """The data «חיוב ושימוש» stands on: last usage reports, the last invoice, the price lists (ours — only with acronis.finance)."""
+    return await billing.module_status(db, sale=user_can(user, "acronis.finance", "read"))
 
 
 @router.get("/available")

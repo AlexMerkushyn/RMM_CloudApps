@@ -72,7 +72,7 @@ export interface EmpImportResult {
 import type {
     M2pCheck, M2pCustomer, M2pEmail, M2pHealth, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
 } from '../types/mail2priority';
-import type { AcrFinDetail, AcrFinOverview, AcrFinanceSettings, AcrPricePreview, AcrPriceTable, AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrAutoFetch, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
+import type { AcrBillingStatus, AcrFinDetail, AcrFinOverview, AcrFinanceSettings, AcrPricePreview, AcrPriceTable, AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrAutoFetch, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
@@ -1377,6 +1377,7 @@ export const api = {
     raWizRemove: () => client.post<{ removed: { label: string; ok: boolean; message?: string }[]; portal_url: string | null }>('/remote-access/wizard/remove', {}, { timeout: 120000 }).then(r => r.data),
 
     // Acronis billing (routers/acronis_billing.py, docs/acronis/BILLING.md)
+    acrBillStatus: () => client.get<AcrBillingStatus>('/acronis/billing/status').then(r => r.data),
     acrBillAvailable: (from: string, to: string, level: string) => client.get<AcrUsageAvailable>('/acronis/billing/available', { params: { from, to, level } }).then(r => r.data),
     acrBillReport: (config: AcrUsageConfig) => client.post<AcrUsageReport>('/acronis/billing/report', { config }).then(r => r.data),
     acrBillExport: async (config: AcrUsageConfig, fmt: 'xlsx' | 'csv', title: string) => {
