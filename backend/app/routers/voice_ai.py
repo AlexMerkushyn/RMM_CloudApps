@@ -116,7 +116,7 @@ def _settings_out(row, hb, mail: Optional[dict] = None, credit_state: Optional[d
         "catalog": {"models": config.LLM_MODELS, "efforts": list(config.EFFORTS), "stt": config.STT_PROVIDERS, "tts": config.TTS_PROVIDERS,
                     "vapi": {"models": config.VAPI_MODELS, "model_providers": config.VAPI_MODEL_PROVIDER, "tuning": config.VAPI_TUNING, "transcribers": {k: v["label"] for k, v in config.VAPI_TRANSCRIBERS.items()},
                              "voices": config.VAPI_VOICES},
-                    "texts": {k: v["label"] for k, v in config.TEXTS.items()}, "defaults": config.DEFAULTS["texts"], "recordable": config.RECORDABLE,
+                    "texts": {k: v["label"] for k, v in config.TEXTS.items()}, "text_modes": config.TEXT_MODES, "steps": config.STEPS, "max_own_steps": config.MAX_OWN_STEPS, "defaults": config.DEFAULTS["texts"], "recordable": config.RECORDABLE,
                     "available": {"stt": {p: speech.missing("stt", cfg, sec, p) is None for p in config.STT_PROVIDERS},
                                   "tts": {p: speech.missing("tts", cfg, sec, p) is None for p in config.TTS_PROVIDERS}}},
         "updated_at": _iso(row.updated_at), "updated_by": row.updated_by,

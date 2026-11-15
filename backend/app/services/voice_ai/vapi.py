@@ -63,7 +63,7 @@ def ticket_output(cfg: dict, call: dict) -> dict:
     who = (f" Caller ID: {call.get('caller') or 'hidden'}. What the portal knows about this number: "
            + (json.dumps(known, ensure_ascii=False) if known else "nothing") + ".")
     props = {k: {"type": v["type"], "description": FIELD_HINTS[k]} for k, v in EXTRACT_SCHEMA["properties"].items()}
-    return {"type": "ai", "name": OUTPUT_NAME, "description": config.EXTRACT_RULES + who,
+    return {"type": "ai", "name": OUTPUT_NAME, "description": config.extract_rules(cfg) + who,
             "schema": {"type": "object", "properties": props, "required": list(EXTRACT_SCHEMA["required"])},
             "model": dict(zip(("provider", "model"), output_model(cfg["vapi"]["model"])), maxTokens=1500)}
 

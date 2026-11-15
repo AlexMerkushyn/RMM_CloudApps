@@ -102,6 +102,7 @@ TEXTS: dict[str, dict[str, str]] = {
     "ask_known": {"label": "C — מתקשר מזוהה ({name}, {company})", "text": "האם אני מדברת עם {name} מ{company}?"},
     "ask_company": {"label": "C — רק החברה מזוהה ({company})", "text": "אני רואה שאתם מתקשרים מ{company}. מה השם שלכם?"},
     "ask_unknown": {"label": "C — מתקשר לא מזוהה", "text": "מה השם שלכם, ומאיזו חברה אתם?"},
+    "ask_problem": {"label": "C — שאלה ראשונה כששלב «שם וחברה» כבוי", "text": "במה אפשר לעזור?"},
     "not_heard": {"label": "C — לא נשמע / לא הובן", "text": "סליחה, לא שמעתי טוב. אפשר לחזור על זה?"},
     "no_input": {"label": "C — שקט", "text": "אתם עדיין איתי?"},
     "closing": {"label": "C — סיום אחרי פתיחת קריאה (אם הבינה המלאכותית לא אמרה)", "text": "פתחתי קריאה, וטכנאי יחזור אליכם בהקדם. יום טוב."},
@@ -114,6 +115,23 @@ TEXTS: dict[str, dict[str, str]] = {
     "error_to_human": {"label": "תקלה ← מעבר לשידורית", "text": "סליחה, אני מעבירה את השיחה למוקד שלנו."},
     "confirm_whatsapp": {"label": "WhatsApp למתקשר ({ticket})", "text": "שלום, פתחנו עבורכם קריאת שירות מספר {ticket} בקומפיוסנטר. טכנאי יחזור אליכם בהקדם."},
 }
+
+# where each text is said — the filter of «מה העוזרת אומרת»: C = the live dialog, D = the voice message, both = said in both
+TEXT_MODES = {"intro": "both", "notice": "both", "ask_known": "C", "ask_company": "C", "ask_unknown": "C", "ask_problem": "C", "not_heard": "C",
+              "no_input": "C", "closing": "C", "goodbye": "both", "too_long": "C", "d_prompt": "D", "d_thanks": "D", "d_empty": "D",
+              "error_to_record": "C", "error_to_human": "C", "confirm_whatsapp": "both"}
+
+# the steps of the live dialog (C), in the owner's order (owner 2026-11-15: switch steps off, add own questions). «problem» is the ticket itself
+# and cannot be switched off; opening the ticket is always the last step (not in the list). Own steps: c_<id>, a question and its ticket label.
+STEPS = {
+    "identity": {"label": "שם וחברה", "locked": False},
+    "problem": {"label": "תיאור הבעיה", "locked": True},
+    "callback": {"label": "מספר לחזרה", "locked": False},
+    "email": {"label": "כתובת מייל", "locked": False},
+    "summary": {"label": "סיכום ואישור לפני פתיחת הקריאה", "locked": False},
+}
+MAX_OWN_STEPS = 10
+OWN_STEP_KEY = re.compile(r"^c_[a-z0-9]{4,12}$")
 
 DEFAULTS: dict[str, Any] = {
     "contexts": {"day": True, "night": False, "holiday": False},
@@ -135,6 +153,7 @@ DEFAULTS: dict[str, Any] = {
     "texts": {k: v["text"] for k, v in TEXTS.items()},
     "prompt_extra": "",
     "engine": "portal",
+    "steps": [{"key": k, "on": True, "note": ""} for k in STEPS],
     "vapi": {"model": "claude-sonnet-5", "transcriber": "deepgram", "voice": "azure", "voice_id": "he-IL-HilaNeural", "byok_anthropic": False,
              "denoise": False, "greeting_interrupt": False, **{k: v[0] for k, v in VAPI_TUNING.items()}},
 }
@@ -147,13 +166,8 @@ How you speak (everything you write is read aloud by a speech synthesizer):
 - You are female (פתחתי, אני רושמת). Address the caller in the plural (אתם) unless their gender is obvious.
 - Ask one thing at a time. Write phone numbers {number_style}.
 
-Steps:
-1. Name and company. {identity}
-2. A description of the problem. If it is vague, ask at most one clarifying question.
-3. The callback number: offer the number they are calling from ({callback}); accept another number if they give one.
-4. E-mail: {email_rule}
-5. Say a one-sentence summary of the ticket and ask whether it is correct.
-6. When they confirm, call open_ticket. Then tell them the ticket is open and a technician will call back as soon as possible, say goodbye, and call end_call.
+Steps (in this order):
+{steps}
 
 Limits that always apply:
 - Never give technical advice or troubleshooting steps, prices, times or promises beyond "a technician will call back as soon as possible".
@@ -275,11 +289,57 @@ def normalize(raw: Optional[dict]) -> dict:
                    "denoise": _bool(va.get("denoise"), False), "greeting_interrupt": _bool(va.get("greeting_interrupt"), False)}
     for k, (dv, lo, hi) in VAPI_TUNING.items():
         out["vapi"][k] = _int(va.get(k), dv, lo, hi) if isinstance(dv, int) else round(_float(va.get(k), dv, lo, hi), 2)
+    out["steps"] = normalize_steps(raw.get("steps"))
+    if not next(st for st in out["steps"] if st["key"] == "email")["on"]:
+        out["dialog"]["ask_email"] = "never"                # the e-mail step switched off = never ask (one rule for both settings)
     out["retention_days"] = _int(raw.get("retention_days"), d["retention_days"], 7, 365)
     tx = raw.get("texts") or {}
     out["texts"] = {k: _text(tx.get(k), v) for k, v in d["texts"].items()}
     out["prompt_extra"] = raw.get("prompt_extra").strip()[:3000] if isinstance(raw.get("prompt_extra"), str) else ""
     return out
+
+
+def _short(v, n: int) -> str:
+    return re.sub(r"\s+", " ", v).strip()[:n] if isinstance(v, str) else ""
+
+
+def normalize_steps(raw) -> list[dict]:
+    """The owner's order; every built-in step exactly once (a missing one is added, «problem» is always on), own steps need a question."""
+    out, seen = [], set()
+    for st in raw if isinstance(raw, list) else []:
+        if not isinstance(st, dict) or not isinstance(st.get("key"), str) or st["key"] in seen:
+            continue
+        k = st["key"]
+        if k in STEPS:
+            out.append({"key": k, "on": True if STEPS[k]["locked"] else _bool(st.get("on"), True), "note": _short(st.get("note"), 300)})
+        elif OWN_STEP_KEY.match(k) and _short(st.get("ask"), 300) and sum(1 for x in out if x["key"] not in STEPS) < MAX_OWN_STEPS:
+            out.append({"key": k, "on": _bool(st.get("on"), True), "label": _short(st.get("label"), 60) or _short(st.get("ask"), 60),
+                        "ask": _short(st.get("ask"), 300)})
+        else:
+            continue
+        seen.add(k)
+    for k in STEPS:
+        if k not in seen:
+            out.append({"key": k, "on": True, "note": ""})
+    return out
+
+
+def step_on(cfg: dict, key: str) -> bool:
+    return any(st["key"] == key and st["on"] for st in cfg.get("steps") or DEFAULTS["steps"])
+
+
+def own_steps(cfg: dict) -> list[dict]:
+    return [st for st in cfg.get("steps") or [] if st["key"] not in STEPS and st["on"]]
+
+
+def extract_rules(cfg: dict) -> str:
+    """EXTRACT_RULES + the owner's own questions: their answers go into details, one line each (our Claude and Vapi's structured output)."""
+    own = own_steps(cfg)
+    if not own:
+        return EXTRACT_RULES
+    labels = ", ".join(f"«{st['label']}»" for st in own)
+    return EXTRACT_RULES + (f"\nThe assistant also asked: {labels}. Add each answer that was given to the end of details, on its own line, "
+                            "as «<label>: <answer>».")
 
 
 def normalize_ips(raw) -> list[str]:
@@ -338,6 +398,8 @@ def greeting_parts(cfg: dict, known: dict, mode: str) -> list[str]:
     parts = [t["intro"], t["notice"]]
     if mode == "D":
         parts.append(t["d_prompt"])
+    elif not step_on(cfg, "identity"):
+        parts.append(t["ask_problem"])
     elif known.get("name") and known.get("company"):
         parts.append(speakable(render(t["ask_known"], known)))
     elif known.get("company"):
@@ -345,6 +407,40 @@ def greeting_parts(cfg: dict, known: dict, mode: str) -> list[str]:
     else:
         parts.append(t["ask_unknown"])
     return [p for p in parts if p]
+
+
+def dialog_steps(cfg: dict, identity: str, callback: str, email_rule: str, hidden: bool = False) -> str:
+    """The numbered steps of the dialog from cfg["steps"] (order, switches, the owner's notes and own questions); opening the ticket is last."""
+    lines, own = [], []
+    for st in cfg.get("steps") or DEFAULTS["steps"]:
+        k = st["key"]
+        if not st["on"] and not (k == "callback" and hidden):          # a hidden number: the callback is asked anyway
+            continue
+        if k == "identity":
+            line = f"Name and company. {identity}"
+        elif k == "problem":
+            line = "A description of the problem. If it is vague, ask at most one clarifying question."
+        elif k == "callback":
+            line = f"The callback number: offer the number they are calling from ({callback}); accept another number if they give one."
+        elif k == "email":
+            if cfg["dialog"]["ask_email"] == "never":
+                continue
+            line = f"E-mail: {email_rule}"
+        elif k == "summary":
+            line = "Say a one-sentence summary of the ticket and ask whether it is correct."
+        else:
+            own.append(st["label"])
+            line = f"Ask: «{st['ask']}» (for the ticket: «{st['label']}»). If they do not know or do not want to say, accept it and go on."
+        if st.get("note"):
+            line += f" The company adds: {st['note']}"
+        lines.append(line)
+    if not step_on(cfg, "identity"):
+        lines.insert(0, "Do not ask for the name or the company (the portal takes them from the number if it knows it); start with the problem.")
+    finish = ("When they confirm, call open_ticket." if step_on(cfg, "summary") else "Call open_ticket.")
+    if own:
+        finish += " Put the answers to " + ", ".join(f"«{x}»" for x in own) + " in details, each on its own line as «<label>: <answer>»."
+    lines.append(finish + " Then tell them the ticket is open and a technician will call back as soon as possible, say goodbye, and call end_call.")
+    return "\n".join(f"{i}. {line}" for i, line in enumerate(lines, 1))
 
 
 def system_prompt(cfg: dict, known: dict, caller: Optional[str], said: str) -> str:
@@ -361,8 +457,9 @@ def system_prompt(cfg: dict, known: dict, caller: Optional[str], said: str) -> s
                   "always": "ask for it once and accept «no»."}[dg["ask_email"]]
     words = digits_as_words(cfg)
     callback = spoken_number(caller, words) if caller and re.sub(r"\D", "", caller) else "a hidden number — ask for a number to call back"
+    steps = dialog_steps(cfg, identity, callback, email_rule, hidden=not (caller and re.sub(r"\D", "", caller)))
     rules = BASE_RULES.format(languages=" (if the caller speaks Russian, English or Arabic, answer in their language)" if dg["multi_language"] and
-                              cfg["tts"]["provider"] != "local" else "", identity=identity, callback=callback, email_rule=email_rule,
+                              cfg["tts"]["provider"] != "local" else "", steps=steps,
                               number_style="digit by digit in Hebrew words, e.g. אפס חמש אפס אחת שתיים" if words else
                               "digit by digit with spaces, e.g. 0 5 0 1 2 3 4 5 6 7")
     if cfg["tts"]["provider"] != "local" or cfg.get("engine") == "vapi":
@@ -383,7 +480,7 @@ def vapi_prompt(cfg: dict, known: dict, caller: Optional[str], said: str) -> str
     """The same rules for Vapi — but Vapi has no open_ticket: the ticket is made after the call from the transcript (actions.finalize → extract)."""
     return system_prompt(cfg, known, caller, said) + (
         "\n\nOn this line there is no open_ticket tool: the ticket is opened automatically from this conversation right after the call. "
-        "So in step 6, when the caller confirms the summary, say exactly: «" + cfg["texts"]["closing"] + "» — and then use the tool that ends the call. "
+        "So in the last step, instead of calling open_ticket, say exactly: «" + cfg["texts"]["closing"] + "» — and then use the tool that ends the call. "
         "Use that tool also wherever these instructions say end_call. The tool itself says nothing: your own goodbye is the last thing the caller "
         "hears, so say it once, before the tool, and never twice.")
 

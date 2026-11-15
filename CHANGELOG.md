@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Telephony — «עוזר קולי» → «תסריט וטקסטים» (owner 2026-11-15): **«שלבי השיחה החיה (C)»** — the dialog's steps are a setting (`config.steps`, read only through `normalize_steps`): order (↑ ↓), a switch per step («תיאור הבעיה» always on; the e-mail step = «לשאול כתובת מייל», «לא לשאול» switches it off; a hidden number is asked for a callback even with that step off), «הנחיה נוספת לשלב», and up to 10 own questions (`c_<id>`: «שם השדה בקריאה» + «מה לשאול»). The assistant's instructions are built from the list (`config.dialog_steps`; «פתיחת הקריאה וסיום» always last; the defaults read as before); the answers to own questions go into the ticket details as «label: answer» — through the dialog's open_ticket, our Claude's extraction and Vapi's structured output (`config.extract_rules`). With «שם וחברה» off the greeting asks the new text «C — שאלה ראשונה כששלב «שם וחברה» כבוי» (`ask_problem`). **«מה העוזרת אומרת»** — every text carries where it is said (`config.TEXT_MODES`: C / D / both), with a filter «הכול / שיחה חיה (C) / הודעה קולית (D)» and «חיפוש בטקסטים».
 ## [2.36.3] - 2026-11-15
 
 Deploy notes: no migrations, no new dependencies; the ordinary auto-deploy restarts `servicedesk-voice`. After the deploy: a test call with an ElevenLabs voice — the callback number in Hebrew words.

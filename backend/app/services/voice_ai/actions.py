@@ -128,7 +128,8 @@ async def finalize(db: AsyncSession, call_id, client: Optional[PriorityAPIClient
                     if text:
                         call.transcript = [*(call.transcript or []), {"role": "caller", "text": ("[ההקלטה] " if switched else "") + text, "t": None}]
                     event(call, "stt", f"תמלול ההודעה: {len(text)} תווים")
-            ex = extract_fn or (lambda t: brain.extract(secrets.get("anthropic", ""), cfg["llm"]["model_extract"], t, call.caller, call.known or {}))
+            ex = extract_fn or (lambda t: brain.extract(secrets.get("anthropic", ""), cfg["llm"]["model_extract"], t, call.caller, call.known or {},
+                                                            rules=config.extract_rules(cfg)))
             got = await ex(caller_text(call))
             fields = {**got, "from": "extract"}
             event(call, "extract", "Claude מילא את שדות הקריאה" if got.get("has_request") else "לא נמצאה בקשה בשיחה")
