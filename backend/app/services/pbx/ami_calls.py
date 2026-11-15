@@ -62,6 +62,7 @@ class _Call:
     answered_at: Optional[datetime] = None
     path: Optional[str] = None
     shidurit: bool = False
+    shidurit_end: Optional[str] = None          # DialStatus of the Shidurit leg (an incoming call dialled out through a trunk); ANSWER wins
     busy: bool = False
     ignored: bool = False
     last: Optional[dict] = None
@@ -145,6 +146,8 @@ class Assembler:
             return self._emit(c)
         if kind == "DialEnd":
             status, dest = e.get("DialStatus"), e.get("DestChannel")
+            if c.direction == "in" and c.shidurit and trunk_of(dest) and c.shidurit_end != "ANSWER":
+                c.shidurit_end = status
             if status == "ANSWER" and c.answered_at is None:
                 if c.direction == "in" and ext_of(dest):
                     c.answered_at, c.ext = t, ext_of(dest)
@@ -160,5 +163,8 @@ class Assembler:
             if c.direction is None:
                 return []
             disposition = "shidurit" if c.shidurit else "answered" if c.answered_at else "busy" if c.busy else "missed"
+            if c.shidurit and not c.answered_at and c.shidurit_end not in (None, "ANSWER"):
+                # Shidurit did not take it (PBX agent 2026-11-15: Bezeq answered «busy», cause 17) — nobody handled the call: a missed one
+                disposition = "busy" if c.shidurit_end == "BUSY" else "missed"
             return self._emit(c, "ended", t, disposition)
         return []

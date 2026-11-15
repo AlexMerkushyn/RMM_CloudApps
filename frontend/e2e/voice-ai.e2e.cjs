@@ -55,7 +55,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('va-tab-test').click();
         await page.getByTestId('va-say').waitFor();
         check('voice test', await page.getByTestId('va-stt-go').count() === 1 && await page.getByTestId('va-rec').count() === 1);
-        check('voice test offers our own server', await page.getByText('השרת שלנו — Zipformer', { exact: false }).count() >= 1);
+        check('voice test offers our own server', await page.getByText('השרת שלנו — Zipformer', { exact: false }).first().waitFor({ timeout: 10000 }).then(() => true, () => false));   // the list arrives after the tab renders
         await shot('test');
         // settings in «מודולים ואינטגרציות»
         await page.goto(`${BASE}/admin/modules/voice_ai`);

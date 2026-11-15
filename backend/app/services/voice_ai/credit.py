@@ -6,7 +6,7 @@ portal can know:
 
   state   «ok» / «empty» / «unknown» in Redis `voice_ai:credit`: every Claude answer marks «ok», an answer «Your credit balance is too low»
           marks «empty» (brain._seen); voice_ai_tick checks with a tiny request (`check`) — every 30 minutes while «empty», else when
-          nothing confirmed the credit for 3 hours. While «empty» the PBX gets «off» (calls go to Shidurit as before), the readiness shows it,
+          nothing confirmed the credit for 3 hours. While «empty» the PBX gets «off» (calls go to Shidurit as before) — except while Vapi runs the live dialog (`stops_calls`), the readiness shows it,
           the bell shows it and ONE e-mail goes to the alert addresses per outage (`alert`).
   spend   tokens of every Claude request, by source (call / sim / check) and model, in Redis hashes per day and per month
           (`voice_ai:spend:YYYY-MM-DD`, `voice_ai:spend:YYYY-MM`) → an estimate in USD by Anthropic's list prices (`PRICES`). An estimate:
@@ -177,14 +177,26 @@ def due(st: dict) -> bool:
     return last >= RECHECK_OK
 
 
+async def stops_calls(db, cfg: dict) -> bool:
+    """Does an empty credit stop the assistant? Not while Vapi runs the live dialog (mode C, engine vapi): Vapi talks and fills the ticket
+    fields itself, billed by Vapi (owner 2026-11-15) — then our Claude is only the fallback for a call Vapi gave no fields for, and D / the simulator."""
+    from app.models.voice_ai import VoiceAiSettings
+    row = await db.get(VoiceAiSettings, 1)
+    return not (cfg.get("engine") == "vapi" and row is not None and row.mode == "C")
+
+
 async def alert(db, cfg: dict, send_mail=None) -> bool:
     """ONE e-mail per outage to the alert addresses (system SMTP). True when sent."""
     st = await read()
     if st["state"] != "empty" or st.get("alerted_at") or not cfg["alerts"]["emails"]:
         return False
-    title = "עוזר קולי: נגמר הקרדיט בחשבון Anthropic — העוזר לא עונה"
+    stops = await stops_calls(db, cfg)
+    title = "עוזר קולי: נגמר הקרדיט בחשבון Anthropic" + (" — העוזר לא עונה" if stops else "")
+    effect = ("עד שיטען קרדיט, השיחות הולכות לשידורית כמו לפני העוזר." if stops else
+              "השיחה החיה עוברת דרך Vapi וממשיכה לעבוד (Vapi ממלא גם את שדות הקריאה). Claude של הפורטל נדרש רק לשיחה ש-Vapi לא החזיר לה שדות, "
+              "להודעה קולית (מצב D) ולסימולטור.")
     body = ("<div dir='rtl' style='font-family:Arial'><h3>נגמר הקרדיט בחשבון Anthropic (Claude)</h3>"
-            "<p>Anthropic מסרב לבקשות: «Your credit balance is too low». עד שיטען קרדיט, השיחות הולכות לשידורית כמו לפני העוזר.</p>"
+            f"<p>Anthropic מסרב לבקשות: «Your credit balance is too low». {effect}</p>"
             "<p>מה לעשות: console.anthropic.com ← Plans &amp; Billing — לטעון קרדיט (מומלץ להפעיל Auto reload), "
             "ואז בפורטל: הגדרות «עוזר קולי» ← «קול ובינה מלאכותית» ← «בדיקה» ליד מפתח Claude.</p></div>")
     try:

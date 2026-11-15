@@ -31,6 +31,13 @@ def final(name: str) -> dict | None:
 def test_every_recorded_call_is_read_right():
     f = final("01-in-day-601-noanswer-to-shidurit.jsonl")
     assert (f["direction"], f["disposition"], f["path"], f["trunk"], f["rang_exts"]) == ("in", "shidurit", "group601", "Bezeq", ["203", "204"]) and "answered_at" not in f
+    # Shidurit busy (PBX agent 2026-11-15, Bezeq cause 17): not «הועברה לשידורית» but a busy (= missed) call; NOANSWER / CANCEL → missed
+    for status, disp in (("BUSY", "busy"), ("NOANSWER", "missed"), ("CANCEL", "missed")):
+        a = ami_calls.Assembler()
+        evs = [dict(e, DialStatus=status) if e.get("Event") == "DialEnd" and "Bezeq" in (e.get("DestChannel") or "") else e
+               for e in events("01-in-day-601-noanswer-to-shidurit.jsonl")]
+        out = [r for e in evs for r in a.feed(e) if "_drop" not in r]
+        assert out[-1]["disposition"] == disp and "answered_at" not in out[-1], status
     f = final("02-in-day-601-answered.jsonl")
     assert (f["direction"], f["disposition"], f["ext"], f["state"], f["external_number"]) == ("in", "answered", "204", "ended", "+97239990000")
     assert (f["answered_at"] - f["started_at"]).total_seconds() == pytest.approx(3.1, abs=0.5) and (f["ended_at"] - f["answered_at"]).total_seconds() == pytest.approx(6.4, abs=0.6)

@@ -296,7 +296,7 @@ const VoiceSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: boo
                     {!ro && <Box><Button size="small" variant="outlined" onClick={vapiTest} disabled={!!testing || !s.secrets.vapi} data-testid="va-test-vapi"
                         startIcon={testing === 'vapi' ? <CircularProgress size={14} /> : undefined}>בדיקת Vapi</Button></Box>}
                     <Typography variant="caption" color="text.secondary">
-                        Vapi לא פונה לפורטל: אחרי השיחה הפורטל מושך ממנו את התמליל והעלות, ו-Claude שלנו פותח את הקריאה מהתמליל — אותם כללים (מצב בדיקה, Priority / מייל).
+                        Vapi לא פונה לפורטל: אחרי השיחה Vapi ממלא בעצמו את שדות הקריאה (על החשבון של Vapi), והפורטל מושך ממנו את השדות, התמליל והעלות ופותח את הקריאה לפי אותם כללים (מצב בדיקה, Priority / מייל). לכן עם Vapi לא צריך קרדיט ב-Anthropic: Claude של הפורטל משמש רק אם Vapi לא החזיר שדות, ולהודעה קולית (מצב D) ולסימולטור.
                         ההקלטות שלכם של הטקסטים הקבועים לא מושמעות ב-Vapi.
                     </Typography>
                 </>}
