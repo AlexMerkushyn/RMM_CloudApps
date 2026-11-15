@@ -70,6 +70,14 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('service state shown', await page.getByTestId('va-service-ok').or(page.getByTestId('va-service-down')).count() === 1);
         await page.getByRole('tab', { name: 'קול ובינה מלאכותית' }).click();
         check('keys are write-only', await page.getByTestId('va-secret-anthropic').getAttribute('type') === 'password');
+        const vs = await (await api.get(`${BASE}/api/voice-ai/settings`, { headers })).json();
+        if (vs.secrets.anthropic) {
+            await page.getByTestId('va-spend').waitFor({ timeout: 15000 });
+            const chip = await page.getByTestId('va-credit').innerText();
+            check('Claude credit state next to the key', { ok: 'יש קרדיט', empty: 'אין קרדיט בחשבון', unknown: 'קרדיט: לא נבדק' }[vs.credit.state] === chip, chip);
+            check('Claude spend: today / month / 30 days', await page.getByTestId('va-spend').getByRole('row').count() === 4);
+            await shot('credit');
+        }
         await page.getByTestId('va-local').waitFor({ timeout: 15000 });
         const local = await (await api.get(`${BASE}/api/voice-ai/local`, { headers })).json();
         check('our own server: every model listed', (await Promise.all(local.packs.map(p => page.getByTestId(`va-pack-${p.key}`).count()))).every(n => n === 1));

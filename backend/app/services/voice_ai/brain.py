@@ -4,7 +4,10 @@ The «brain» of «עוזר קולי» — Claude through the official `anthropi
   Dialog.turn     mode C: one streamed reply to the caller; every finished sentence goes to the synthesizer at once (low latency),
                   the tools are only `open_ticket` and `end_call` — the model physically cannot do anything else
   extract         mode D (and a C call that ended before open_ticket): the ticket fields from what the caller said (structured output)
-  ping            the settings page's «בדיקה»
+  ping            the settings page's «בדיקה» and the credit check of voice_ai_tick (credit.check)
+
+Every answer marks the Anthropic credit «ok» and counts its tokens (credit.mark / credit.spent: call / sim / check); the error «credit balance
+is too low» marks it «empty» (the PBX then gets «off»).
 
 Opus 5.5 / Sonnet 5.5 requests carry the server-side refusal fallback (beta `server-side-fallback-2026-07-01`, `fallbacks: "default"`);
 a refusal that still comes back is an error of the call (the session falls back to recording / Shidurit).
@@ -17,6 +20,7 @@ from typing import Any, Awaitable, Callable, Optional
 import anthropic
 from anthropic import AsyncAnthropic
 
+from app.services.voice_ai import credit
 from app.services.voice_ai.config import EXTRACT_RULES
 
 FALLBACK_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5")
@@ -75,7 +79,11 @@ EXTRACT_SCHEMA = {
 
 
 class BrainError(Exception):
-    pass
+    """kind: credit | auth | rate | model | permission | http | connection | other (credit = no money on the Anthropic account)."""
+
+    def __init__(self, message: str, kind: str = "other"):
+        super().__init__(message)
+        self.kind = kind
 
 
 def client_for(api_key: str, timeout: float = 25.0) -> AsyncAnthropic:
@@ -86,23 +94,36 @@ def client_for(api_key: str, timeout: float = 25.0) -> AsyncAnthropic:
 
 def _api_error(e: Exception) -> BrainError:
     if isinstance(e, anthropic.AuthenticationError):
-        return BrainError("Claude: מפתח ה-API נדחה")
+        return BrainError("Claude: מפתח ה-API נדחה", "auth")
     if isinstance(e, anthropic.RateLimitError):
-        return BrainError("Claude: חריגה ממגבלת הקצב")
+        return BrainError("Claude: חריגה ממגבלת הקצב", "rate")
     if isinstance(e, anthropic.APIStatusError):
         body = e.body if isinstance(e.body, dict) else {}
         err = body.get("error") if isinstance(body.get("error"), dict) else {}
         said = str(err.get("message") or "").strip()              # Anthropic's own reason (never carries the key)
         if "credit balance" in said.lower():
-            return BrainError("Claude: אין יתרה בחשבון Anthropic — צריך לטעון קרדיט ב-console.anthropic.com ← Plans & Billing (המפתח עצמו תקין)")
+            return BrainError("Claude: אין יתרה בחשבון Anthropic — צריך לטעון קרדיט ב-console.anthropic.com ← Plans & Billing (המפתח עצמו תקין)", "credit")
         if e.status_code == 404 or err.get("type") == "not_found_error":
-            return BrainError(f"Claude: המודל לא זמין בחשבון הזה ({said[:160]})" if said else "Claude: המודל לא זמין בחשבון הזה")
+            return BrainError(f"Claude: המודל לא זמין בחשבון הזה ({said[:160]})" if said else "Claude: המודל לא זמין בחשבון הזה", "model")
         if e.status_code == 403 or err.get("type") == "permission_error":
-            return BrainError("Claude: למפתח אין הרשאה" + (f" — {said[:160]}" if said else ""))
-        return BrainError(f"Claude: HTTP {e.status_code}" + (f" — {said[:200]}" if said else ""))
+            return BrainError("Claude: למפתח אין הרשאה" + (f" — {said[:160]}" if said else ""), "permission")
+        return BrainError(f"Claude: HTTP {e.status_code}" + (f" — {said[:200]}" if said else ""), "http")
     if isinstance(e, anthropic.APIConnectionError):
-        return BrainError("Claude: אין חיבור לשרת")
+        return BrainError("Claude: אין חיבור לשרת", "connection")
     return BrainError(f"Claude: {type(e).__name__}")
+
+
+async def _failed(e: Exception) -> BrainError:
+    err = _api_error(e)
+    if err.kind == "credit":
+        await credit.mark(False, str(err))
+    return err
+
+
+async def _answered(model: str, msg, source: str, checked: bool = False) -> None:
+    u = getattr(msg, "usage", None)
+    await credit.mark(True, checked=checked)
+    await credit.spent(model, int(getattr(u, "input_tokens", 0) or 0) if u else 0, int(getattr(u, "output_tokens", 0) or 0) if u else 0, source)
 
 
 def block_dicts(content) -> list[dict]:
@@ -121,6 +142,7 @@ class Dialog:
         self.model, self.effort, self.system = model, effort, system
         self.messages: list[dict] = []
         self.usage = {"input": 0, "output": 0, "requests": 0, "ms": 0}
+        self.source = "call"                                 # the simulator sets «sim» (credit.spent)
 
     async def _stream(self, on_sentence: Callable[[str], Awaitable[None]]):
         kw: dict[str, Any] = dict(model=self.model, max_tokens=4096, system=[{"type": "text", "text": self.system}], messages=self.messages,
@@ -150,7 +172,8 @@ class Dialog:
                     await on_sentence(buf.strip())
                 msg = await stream.get_final_message()
         except anthropic.APIError as e:
-            raise _api_error(e) from e
+            raise await _failed(e) from e
+        await _answered(self.model, msg, self.source)
         self.usage["requests"] += 1
         self.usage["ms"] += int((time.monotonic() - t0) * 1000)
         u = getattr(msg, "usage", None)
@@ -197,7 +220,8 @@ class Dialog:
         return {"text": " ".join(said), "tools": tools, "end": end}
 
 
-async def extract(api_key: str, model: str, transcript: str, caller: Optional[str], known: dict, client: Optional[AsyncAnthropic] = None) -> dict:
+async def extract(api_key: str, model: str, transcript: str, caller: Optional[str], known: dict, client: Optional[AsyncAnthropic] = None,
+                  source: str = "call") -> dict:
     """The ticket fields from what the caller said. Never raises for an empty text (has_request false)."""
     if not (transcript or "").strip():
         return {"has_request": False, "caller_name": "", "company": "", "subject": "", "details": "", "callback_number": "", "email": "", "urgent": False}
@@ -208,7 +232,8 @@ async def extract(api_key: str, model: str, transcript: str, caller: Optional[st
                                       messages=[{"role": "user", "content": f"{who}\n\nWhat was said:\n{transcript}"}],
                                       output_config={"effort": "low", "format": {"type": "json_schema", "schema": EXTRACT_SCHEMA}})
     except anthropic.APIError as e:
-        raise _api_error(e) from e
+        raise await _failed(e) from e
+    await _answered(model, msg, source)
     if msg.stop_reason == "refusal":
         raise BrainError("Claude סירב לעבד את ההודעה")
     text = next((b.text for b in msg.content if getattr(b, "type", "") == "text"), "")
@@ -219,13 +244,15 @@ async def extract(api_key: str, model: str, transcript: str, caller: Optional[st
     return {k: data.get(k, False if k in ("has_request", "urgent") else "") for k in EXTRACT_SCHEMA["properties"]}
 
 
-async def ping(api_key: str, model: str, client: Optional[AsyncAnthropic] = None) -> dict:
+async def ping(api_key: str, model: str, client: Optional[AsyncAnthropic] = None, max_tokens: int = 512, source: str = "check") -> dict:
+    """The «בדיקה» button (and credit.check with a few tokens): an answer at all = the key works and the account has credit."""
     c = client or client_for(api_key, timeout=30.0)
     t0 = time.monotonic()
     try:
-        msg = await c.messages.create(model=model, max_tokens=512, output_config={"effort": "low"},
+        msg = await c.messages.create(model=model, max_tokens=max_tokens, output_config={"effort": "low"},
                                       messages=[{"role": "user", "content": "ענו במילה אחת בעברית: שלום"}])
     except anthropic.APIError as e:
-        raise _api_error(e) from e
+        raise await _failed(e) from e
+    await _answered(model, msg, source, checked=True)
     text = next((b.text for b in msg.content if getattr(b, "type", "") == "text"), "")
     return {"ok": True, "ms": int((time.monotonic() - t0) * 1000), "model": msg.model, "text": text[:80]}

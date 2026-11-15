@@ -13,6 +13,7 @@ import { api } from '../../api/client';
 import type { VaConfig, VaPrompt, VaSettings } from '../../types/voiceAi';
 import { apiErrorText } from '../../utils/passwords';
 import { LocalModels, PromptRecorder } from './VaLocal';
+import { ClaudeSpend, CreditChip } from './VaCredit';
 
 export type VaSection = 'mode' | 'voice' | 'script' | 'tickets' | 'pbx';
 
@@ -127,7 +128,7 @@ const ModeSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; mode: 'D
     </>
 );
 
-const SecretRow: React.FC<{ name: string; isSet: boolean; ro: boolean; onDone: () => void }> = ({ name, isSet, ro, onDone }) => {
+const SecretRow: React.FC<{ name: string; isSet: boolean; ro: boolean; onDone: () => void; extra?: React.ReactNode }> = ({ name, isSet, ro, onDone, extra }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [v, setV] = useState('');
     const go = async (value: string | null) => {
@@ -138,6 +139,7 @@ const SecretRow: React.FC<{ name: string; isSet: boolean; ro: boolean; onDone: (
         <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
             <Typography sx={{ width: 260 }}>{SECRET_LABELS[name]}</Typography>
             <Chip size="small" color={isSet ? 'success' : 'default'} variant={isSet ? 'filled' : 'outlined'} label={isSet ? 'מוגדר' : 'לא מוגדר'} />
+            {isSet && extra}
             {!ro && <>
                 <TextField size="small" type="password" autoComplete="new-password" placeholder={isSet ? 'מפתח חדש במקום הקיים' : 'הדביקו את המפתח'} value={v} onChange={e => setV(e.target.value)}
                     slotProps={{ htmlInput: { dir: 'ltr', 'data-testid': `va-secret-${name}` } }} sx={{ width: 300 }} />
@@ -151,6 +153,7 @@ const SecretRow: React.FC<{ name: string; isSet: boolean; ro: boolean; onDone: (
 const VoiceSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: boolean; onSecret: () => void }> = ({ s, cfg, set, ro, onSecret }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [testing, setTesting] = useState('');
+    const [spendTick, setSpendTick] = useState(0);
     const stt = s.catalog.stt[cfg.stt.provider];
     const tts = s.catalog.tts[cfg.tts.provider];
     const hear = async () => {
@@ -164,12 +167,14 @@ const VoiceSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: boo
     const ping = async () => {
         setTesting('llm');
         try { const r = await api.vaTestLlm(); enqueueSnackbar(`Claude ענה תוך ${r.ms} מ״ש (${r.model}): ${r.text}`, { variant: 'success' }); }
-        catch (e) { enqueueSnackbar(apiErrorText(e, 'Claude לא ענה'), { variant: 'error' }); } finally { setTesting(''); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'Claude לא ענה'), { variant: 'error' }); }
+        finally { setTesting(''); setSpendTick(t => t + 1); onSecret(); }          // the check marks the credit state: show it
     };
     return (
         <>
             <Section title="מפתחות API" hint="נשמרים מוצפנים ולעולם לא מוצגים. צריך מפתח של Claude ומפתח לספק התמלול ולספק ההקראה שנבחרו (אפשר אותו ספק לשניהם). «השרת שלנו» לא צריך מפתח.">
-                {Object.keys(SECRET_LABELS).map(k => <SecretRow key={k} name={k} isSet={!!s.secrets[k]} ro={ro} onDone={onSecret} />)}
+                {Object.keys(SECRET_LABELS).map(k => <SecretRow key={k} name={k} isSet={!!s.secrets[k]} ro={ro} onDone={onSecret}
+                    extra={k === 'anthropic' ? <CreditChip credit={s.credit} /> : undefined} />)}
             </Section>
             <Section title="Claude — הבינה המלאכותית" hint="Haiku עונה הכי מהר (חשוב בשיחה חיה); Opus הכי מדויק. «מאמץ» נמוך = תשובה מהירה יותר.">
                 <Stack direction="row" gap={2} flexWrap="wrap">
@@ -186,8 +191,11 @@ const VoiceSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: boo
                             {Object.entries(s.catalog.models).map(([k, v]) => <MenuItem key={k} value={k}>{v}</MenuItem>)}
                         </Select></FormControl>
                 </Stack>
-                {!ro && <Box><Button size="small" variant="outlined" onClick={ping} disabled={!!testing || !s.secrets.anthropic} startIcon={testing === 'llm' ? <CircularProgress size={14} /> : undefined}>בדיקת Claude</Button></Box>}
+                {!ro && <Box><Button size="small" variant="outlined" onClick={ping} disabled={!!testing || !s.secrets.anthropic} startIcon={testing === 'llm' ? <CircularProgress size={14} /> : undefined} data-testid="va-test-llm">בדיקת Claude</Button></Box>}
             </Section>
+            {s.secrets.anthropic && <Section title="קרדיט והוצאות על Claude" hint="האם יש כסף בחשבון Anthropic, וכמה העוזר הוציא — לפי המחירון.">
+                <ClaudeSpend tick={spendTick} />
+            </Section>}
             <Section title="תמלול (דיבור ← טקסט)" hint="איכות העברית שונה בין הספקים — השוו על הקלטות אמיתיות בדף «עוזר קולי» ← «בדיקת קול».">
                 <Stack direction="row" gap={2} flexWrap="wrap">
                     <FormControl size="small" sx={{ minWidth: 260 }}><InputLabel>ספק</InputLabel>

@@ -42,6 +42,7 @@ export interface VaSettings {
     };
     /** where «e-mail instead of a ticket» goes when ticket.email_to is empty (the system SMTP of «דואר יוצא») */
     mail: { server: boolean; recipients: string[] };
+    credit: VaCredit;
     updated_at: string | null; updated_by: string | null;
 }
 
@@ -85,4 +86,14 @@ export interface VaLocal {
 export interface VaPrompt {
     key: string; label: string; text: string; recorded: boolean; matches: boolean; recorded_text: string | null; seconds: number | null;
     updated_at: string | null; updated_by: string | null;
+}
+
+/** Is there credit on the Anthropic account (backend services/voice_ai/credit.py) — Anthropic gives no balance through the API. */
+export interface VaCredit {
+    state: 'ok' | 'empty' | 'unknown'; at?: string | null; checked_at?: string | null; since?: string | null; alerted_at?: string | null; message?: string | null;
+}
+export interface VaSpendPart { usd: number; tokens_in: number; tokens_out: number; requests: number; by_source: Record<string, number>; by_model: Record<string, number> }
+export interface VaSpend {
+    credit: VaCredit; today: VaSpendPart; month: VaSpendPart; last30: VaSpendPart; calls_month: number; per_call_usd: number | null;
+    prices: Record<string, [number, number]>;
 }

@@ -121,6 +121,15 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                         "severity": "error" if any(r["severity"] == "error" for r in rows) else "warn",
                         "title": f"{TITLES.get(kind, kind)} ({len(rows)})", "text": " · ".join(r["title"].split(": ", 1)[-1] for r in rows[:3]),
                         "link": "/cdata/changes" if kind == "outside" else "/cdata", "at": None})
+    if module_enabled(ms, "voice_ai") and (user_can(user, "voice_ai.calls", "read") or user_can(user, "voice_ai.settings", "read")):
+        # «עוזר קולי»: no credit on the Anthropic account (services/voice_ai/credit.py) — the assistant cannot talk, calls go to Shidurit
+        from app.services.voice_ai import credit as _credit
+        cst = await _credit.read()
+        if cst["state"] == "empty":
+            out.append({"key": f"vai:credit:{cst.get('since') or ''}", "kind": "voice_ai", "severity": "error",
+                        "title": "עוזר קולי: נגמר הקרדיט בחשבון Anthropic",
+                        "text": "השיחות הולכות לשידורית. לטעון קרדיט ב-console.anthropic.com ← Plans & Billing, ואז «בדיקה» בהגדרות",
+                        "link": "/admin/modules/voice_ai", "at": cst.get("since")})
     if module_enabled(ms, "voice_ai") and user_can(user, "voice_ai.calls", "read"):
         # «עוזר קולי»: urgent calls and calls that need a person (no customer found / the ticket failed) — until «טופל» (services/voice_ai)
         from app.models.voice_ai import VoiceAiCall

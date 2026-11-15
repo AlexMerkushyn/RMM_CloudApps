@@ -14,6 +14,7 @@ GET  /voice-ai/local                      our own speech models: downloaded? lib
 POST /voice-ai/local/download             download packs (Celery, fixed repositories / revisions); DELETE /local/{key}     voice_ai.settings write
 GET  /voice-ai/prompts, /prompts/{key}/audio   the owner's recordings of the fixed texts                                 voice_ai.settings read
 PUT  /voice-ai/prompts/{key} (WAV upload) | DELETE /voice-ai/prompts/{key}                                               voice_ai.settings write
+GET  /voice-ai/spend                      Claude: credit state and the estimated spend (today / month / 30 days / a call)   voice_ai.settings read
 GET  /voice-ai/calls, /calls/{id}, /calls/{id}/audio   the journal (personal data)                                voice_ai.calls read
 POST /voice-ai/calls/{id}/retry | /ack    open the ticket again / «טופל»                                                 voice_ai.calls write
 The test buttons call only the fixed provider addresses of services/voice_ai/speech.py with the STORED keys (core/secret_guard).
@@ -34,7 +35,7 @@ from app.db.session import get_db
 from app.dependencies import check_any_permission, check_permission, client_ip, user_can
 from app.models.user import User
 from app.models.voice_ai import VoiceAiAudio, VoiceAiCall, VoiceAiPrompt
-from app.services.voice_ai import audio, brain, config, local_speech, speech, store
+from app.services.voice_ai import audio, brain, config, credit, local_speech, speech, store
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/voice-ai", tags=["voice-ai"])
@@ -103,13 +104,13 @@ async def _mail_out(db: AsyncSession) -> dict:
     return {"server": is_server(sysc), "recipients": split_recipients(sysc.recipients if sysc else None)[:10]}
 
 
-def _settings_out(row, hb, mail: Optional[dict] = None) -> dict:
+def _settings_out(row, hb, mail: Optional[dict] = None, credit_state: Optional[dict] = None) -> dict:
     cfg = config.normalize(row.config)
     sec = store.read_secrets(row)
-    return {"mail": mail or {"server": False, "recipients": []},
+    return {"mail": mail or {"server": False, "recipients": []}, "credit": credit_state or {"state": "unknown"},
         "enabled": bool(row.enabled), "mode": row.mode, "config": cfg, "allowed_ips": config.normalize_ips(row.allowed_ips),
         "secrets": {k: bool(sec.get(k)) for k in config.SECRETS}, "token": {"set": bool(row.token_hash), "hint": row.token_hint, "at": _iso(row.token_set_at)},
-        "readiness": store.readiness(row, cfg), "service": hb, "dialplan": dialplan(row.token_hint),
+        "readiness": store.readiness(row, cfg, credit_state), "service": hb, "dialplan": dialplan(row.token_hint),
         "listen": {"address": config.PORTAL_ADDR, "http_port": config.HTTP_PORT, "audio_port": config.AUDIO_PORT},
         "catalog": {"models": config.LLM_MODELS, "efforts": list(config.EFFORTS), "stt": config.STT_PROVIDERS, "tts": config.TTS_PROVIDERS,
                     "texts": {k: v["label"] for k, v in config.TEXTS.items()}, "defaults": config.DEFAULTS["texts"], "recordable": config.RECORDABLE,
@@ -127,13 +128,13 @@ async def status(db: AsyncSession = Depends(get_db), _u: User = Depends(any_read
     counts = {k: n for k, n in (await db.execute(q)).all()}
     cfg = config.normalize(row.config)
     return {"enabled": bool(row.enabled), "mode": row.mode, "module": await store.module_on(db), "service": await _heartbeat(),
-            "readiness": store.readiness(row, cfg), "dry_run": cfg["ticket"]["dry_run"], "contexts": cfg["contexts"],
+            "readiness": store.readiness(row, cfg, await credit.read()), "dry_run": cfg["ticket"]["dry_run"], "contexts": cfg["contexts"],
             "day": {"calls": sum(counts.values()), "tickets": counts.get("created", 0) + counts.get("merged", 0) + counts.get("emailed", 0), "review": counts.get("review", 0) + counts.get("failed", 0)}}
 
 
 @router.get("/settings")
 async def get_settings(db: AsyncSession = Depends(get_db), _u: User = Depends(set_read)):
-    return _settings_out(await store.get_or_create(db), await _heartbeat(), await _mail_out(db))
+    return _settings_out(await store.get_or_create(db), await _heartbeat(), await _mail_out(db), await credit.read())
 
 
 class SettingsIn(BaseModel):
@@ -154,7 +155,7 @@ async def put_settings(body: SettingsIn, request: Request, db: AsyncSession = De
     await db.commit()
     await db.refresh(row)
     await _audit(request, user, "VOICE_AI_SETTINGS", {**before, "after_mode": body.mode, "dry_run": row.config["ticket"]["dry_run"], "ips": ips})
-    return _settings_out(row, await _heartbeat(), await _mail_out(db))
+    return _settings_out(row, await _heartbeat(), await _mail_out(db), await credit.read())
 
 
 class SwitchIn(BaseModel):
@@ -264,9 +265,15 @@ async def test_stt(file: UploadFile = File(...), providers: str = Form(""), db: 
 async def test_llm(db: AsyncSession = Depends(get_db), _u: User = Depends(set_write)):
     _row, cfg, sec = await _cfg_secrets(db)
     try:
-        return await brain.ping(sec.get("anthropic", ""), cfg["llm"]["model_live"])
+        return await brain.ping(sec.get("anthropic", ""), cfg["llm"]["model_live"])      # also marks the credit (credit.mark)
     except brain.BrainError as e:
         raise HTTPException(502, str(e))
+
+
+@router.get("/spend")
+async def spend(db: AsyncSession = Depends(get_db), _u: User = Depends(set_read)):
+    """Is there credit (Anthropic gives no balance through the API) and what the assistant spent — an estimate by list prices."""
+    return {"credit": await credit.read(), **await credit.spend_report(db)}
 
 
 # ---------------------------------------------------------------- our own speech models
@@ -436,6 +443,7 @@ async def simulate(body: SimIn, db: AsyncSession = Depends(get_db), _u: User = D
     except brain.BrainError as e:
         raise HTTPException(502, str(e))
     dlg.messages = list(body.history)
+    dlg.source = "sim"
     replies, tickets = [], []
 
     async def on_sentence(s: str):
@@ -464,7 +472,7 @@ async def sim_extract(body: ExtractIn, db: AsyncSession = Depends(get_db), _u: U
     _row, cfg, sec = await _cfg_secrets(db)
     try:
         t0 = time.monotonic()
-        fields = await brain.extract(sec.get("anthropic", ""), cfg["llm"]["model_extract"], body.text, body.caller, {})
+        fields = await brain.extract(sec.get("anthropic", ""), cfg["llm"]["model_extract"], body.text, body.caller, {}, source="sim")
     except brain.BrainError as e:
         raise HTTPException(502, str(e))
     return {"fields": fields, "ms": int((time.monotonic() - t0) * 1000)}

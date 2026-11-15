@@ -92,11 +92,13 @@ def token_ok(row: Optional[VoiceAiSettings], token: Optional[str]) -> bool:
     return hmac.compare_digest(row.token_hash, hashlib.sha256(token.encode()).hexdigest())
 
 
-def readiness(row: Optional[VoiceAiSettings], cfg: Optional[dict] = None) -> list[dict]:
-    """What the assistant needs before it may take calls: [{key, label, ok}]."""
+def readiness(row: Optional[VoiceAiSettings], cfg: Optional[dict] = None, credit_state: Optional[dict] = None) -> list[dict]:
+    """What the assistant needs before it may take calls: [{key, label, ok}]. `credit_state` (credit.read): «empty» adds a missing item."""
     cfg = cfg or config.normalize(row.config if row else None)
     sec = read_secrets(row)
     out = [{"key": "anthropic", "label": "מפתח Claude (Anthropic)", "ok": bool(sec.get("anthropic"))}]
+    if sec.get("anthropic") and credit_state and credit_state.get("state") == "empty":
+        out.append({"key": "credit", "label": "קרדיט בחשבון Anthropic — נגמר (לטעון ב-console.anthropic.com, ואז «בדיקה»)", "ok": False})
     for key, kind, prov, what in (("stt", "stt", cfg["stt"]["provider"], "תמלול"), ("stt_long", "stt", long_provider(cfg), "תמלול הקלטות"),
                                   ("tts", "tts", cfg["tts"]["provider"], "הקראה")):
         if key == "stt_long" and prov == cfg["stt"]["provider"]:
@@ -159,8 +161,9 @@ async def route(db: AsyncSession, caller: Optional[str], linkedid: Optional[str]
     ctx = context if context in config.CONTEXTS else "day"
     if not cfg["contexts"][ctx]:
         return "off"
-    if not all(r["ok"] for r in readiness(row, cfg) if r["key"] in ("anthropic", "stt", "stt_long", "tts")):
-        return "off"
+    from app.services.voice_ai import credit
+    if not all(r["ok"] for r in readiness(row, cfg, await credit.read()) if r["key"] in ("anthropic", "credit", "stt", "stt_long", "tts")):
+        return "off"                                              # no credit on the Anthropic account → Shidurit, as before
     if pbx_calls.is_emergency(caller):
         return "off"
     if await active_count(db) >= cfg["max_calls"]:

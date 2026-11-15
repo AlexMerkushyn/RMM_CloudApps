@@ -1,7 +1,8 @@
 """«עוזר קולי» (docs/asterisc/VOICE_AI.md) — the work after a call, in Celery:
 - voice_ai_finalize(call_id): the ticket of one call (services/voice_ai/actions.finalize) under the Redis lock `vai:fin:<id>` — queued by the voice
   service when a call ends, and by «ניסיון חוזר» on the page.
-- voice_ai_tick (beat, 5 min): calls still «pending» after 3 minutes (the queueing was lost) and «failed» ones (up to 3 attempts, 10 minutes apart)
+- voice_ai_tick (beat, 5 min): calls still «pending» after 3 minutes (the queueing was lost) and «failed» ones (up to 3 attempts, 10 minutes apart);
+  the Anthropic credit check (services/voice_ai/credit.py: every 30 min while empty, else after 3 h without an answer) and its one e-mail
   are finalized again; routed calls whose audio never came / active calls of a dead service are closed; recordings older than `retention_days` and
   calls older than 12 months (personal data, like the PBX journal) are removed.
 - voice_ai_models_download(keys): our own speech models (services/voice_ai/local_speech.PACKS — fixed repositories and revisions) into the
@@ -58,6 +59,7 @@ async def _tick() -> dict:
         await db.commit()
         row = await store.get_or_create(db)
         cfg = config.normalize(row.config)
+        api_key = store.read_secrets(row).get("anthropic", "")   # read before the commit below expires the row
         ids = (await db.execute(select(VoiceAiCall.id).where(VoiceAiCall.status == "done", (
             ((VoiceAiCall.ticket_status == "pending") & (VoiceAiCall.ended_at < now - timedelta(minutes=3)))
             | ((VoiceAiCall.ticket_status == "failed") & (VoiceAiCall.ticket_attempts < actions.MAX_ATTEMPTS)
@@ -69,7 +71,23 @@ async def _tick() -> dict:
     for cid in ids:
         voice_ai_finalize.delay(str(cid))
         out["retried"] += 1
+    out["credit"] = await _credit(cfg, api_key)
     return out
+
+
+async def _credit(cfg: dict, api_key: str, send_mail=None) -> str:
+    """Is there credit on the Anthropic account: a tiny request when due (credit.due), then ONE e-mail per outage."""
+    from app.db.session import AsyncSessionLocal
+    from app.services.voice_ai import credit
+    if not api_key:
+        return "no key"
+    st = await credit.read()
+    if credit.due(st):
+        st = {**st, **await credit.check(api_key, cfg["llm"]["model_extract"])}
+    async with AsyncSessionLocal() as db:
+        if await credit.alert(db, cfg, send_mail):
+            return "empty, mailed"
+    return st["state"]
 
 
 @celery_app.task(name="voice_ai_tick")

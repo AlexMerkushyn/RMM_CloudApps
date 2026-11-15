@@ -19,7 +19,7 @@ from app.models.user_group import UserGroup
 from app.models.voice_ai import VoiceAiAudio, VoiceAiCall, VoiceAiPrompt, VoiceAiSettings
 from app.services.mail2priority.priority_client import Contact, PriorityError
 from app.services.pbx import calls as pbx_calls
-from app.services.voice_ai import actions, audio, config, local_speech, service, speech, store
+from app.services.voice_ai import actions, audio, config, credit, local_speech, service, speech, store
 from app.services.voice_ai.session import CallSession, Port
 from app.services.voice_ai.speech import FakeStt, FakeTts
 
@@ -124,6 +124,26 @@ class FakeDialog:
 
 def run(coro):
     return asyncio.new_event_loop().run_until_complete(coro)
+
+
+@pytest.fixture(autouse=True)
+def _own_credit_keys(monkeypatch):
+    """Every Claude answer / credit error of a test writes the credit state and the spend counters to Redis: test keys, never the portal's."""
+    tag = f"test:{uuid.uuid4().hex[:8]}:"
+    monkeypatch.setattr(credit, "KEY", tag + "voice_ai:credit")
+    monkeypatch.setattr(credit, "SPEND", tag + "voice_ai:spend:")
+    monkeypatch.setitem(credit._last, "state", None)
+    yield tag
+
+    async def clean():
+        async with store.redis() as r:
+            keys = [k async for k in r.scan_iter(match=tag + "*")]
+            if keys:
+                await r.delete(*keys)
+    try:
+        run(clean())
+    except Exception:
+        pass
 
 
 def test_session_mode_d_records_the_message():
@@ -521,6 +541,9 @@ def test_api_permissions_settings_and_journal(env, monkeypatch):
         assert client.put("/api/voice-ai/settings", json={"mode": "C", "allowed_ips": ["999.1.1.1"]}, headers=heads["admin"]).status_code == 422
         ok = client.put("/api/voice-ai/settings", json={"mode": "D", "config": {"contexts": {"night": True}}, "allowed_ips": [PBX_IP]}, headers=heads["admin"])
         assert ok.status_code == 200 and ok.json()["mode"] == "D" and ok.json()["config"]["contexts"]["night"] is True
+        sp = client.get("/api/voice-ai/spend", headers=heads["admin"])
+        assert sp.status_code == 200 and {"credit", "today", "month", "last30", "per_call_usd"} <= set(sp.json()) and "credit" in body
+        assert client.get("/api/voice-ai/spend", headers=heads["calls"]).status_code == 403
         em = client.put("/api/voice-ai/settings", json={"mode": "D", "config": {"ticket": {"target": "email", "unknown": "email", "email_to": ["x@example.com"]}},
                                                        "allowed_ips": [PBX_IP]}, headers=heads["admin"]).json()
         assert em["config"]["ticket"]["target"] == "email" and em["config"]["ticket"]["unknown"] == "email" and set(em["mail"]) == {"server", "recipients"}
@@ -713,6 +736,73 @@ def test_brain_errors_say_why():
         msgs.append(str(e.value))
     assert "אין יתרה" in msgs[0] and "המודל לא זמין" in msgs[1] and msgs[2] == "Claude: HTTP 400 — max_tokens: too large"
     assert all("sk-test" not in m for m in msgs)
+
+
+def test_credit_state_spend_check_route_and_alert(env):
+    """No credit on the Anthropic account: marked by any request, the PBX gets «off», the bell and ONE mail; spend counted by source and model."""
+    import httpx2
+    from anthropic import AsyncAnthropic
+    from app.services.voice_ai import brain
+    from app.tasks import voice_ai_tasks
+    client, _token = env
+    answers = []
+
+    def handler(request):
+        code, body = answers.pop(0)
+        return httpx2.Response(code, json=body)
+    ok = (200, {"id": "m", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "stop_reason": "end_turn", "stop_sequence": None,
+                "content": [{"type": "text", "text": "שלום"}], "usage": {"input_tokens": 1000, "output_tokens": 100}})
+    empty = (400, {"type": "error", "error": {"type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API."}})
+    sdk = AsyncAnthropic(api_key="sk-test", http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)), max_retries=0)
+    mails = []
+
+    async def send_mail(to, subject, body):
+        mails.append(subject)
+        return True, None
+
+    async def go():
+        assert (await credit.read())["state"] == "unknown"
+        async with AsyncSessionLocal() as db:
+            assert await store.route(db, "0509990077", f"{P}-credit-1", "day") != "off"           # unknown credit: calls are taken
+        answers.append(ok)
+        await brain.ping("sk-test", "claude-opus-5-5", client=sdk)
+        st = await credit.read()
+        assert st["state"] == "ok" and st["checked_at"] and not credit.due(st)
+        answers.append(empty)
+        try:
+            await brain.ping("sk-test", "claude-opus-5-5", client=sdk)
+        except brain.BrainError as e:
+            assert e.kind == "credit"
+        st = await credit.read()
+        assert st["state"] == "empty" and st["since"] and "אין יתרה" in st["message"]
+        async with AsyncSessionLocal() as db:
+            row = await db.get(VoiceAiSettings, 1)
+            row.enabled = True
+            row.config = config.normalize({"alerts": {"emails": ["ops@example.com"]}})
+            await db.commit()
+            cfg = config.normalize(row.config)
+            assert any(r["key"] == "credit" and not r["ok"] for r in store.readiness(row, cfg, st))
+            assert await store.route(db, "0509990078", f"{P}-credit-2", "day") == "off"             # Shidurit, as before
+            assert await credit.alert(db, cfg, send_mail) and not await credit.alert(db, cfg, send_mail) and len(mails) == 1   # one mail per outage
+        # the tick's check: due while empty after 30 minutes; credit came back → «ok», the next outage mails again
+        await credit._write(checked_at=(datetime.now(timezone.utc) - timedelta(minutes=31)).isoformat())
+        assert credit.due(await credit.read())
+        orig = brain.client_for
+        brain.client_for = lambda key, timeout=25.0: sdk
+        try:
+            answers.append(ok)
+            assert await voice_ai_tasks._credit(cfg, "sk-test", send_mail) == "ok"
+            assert (await credit.read())["state"] == "ok" and (await credit.read())["alerted_at"] is None
+        finally:
+            brain.client_for = orig
+        # the spend: 2 answered requests (the refused one costs nothing) of 1000 in / 100 out on Opus 5.5 ($4 / $20 per MTok) = 2 × $0.006
+        await credit.spent("claude-haiku-5-5", 10_000, 1_000, "call")                          # + $0.0015 of a call
+        async with AsyncSessionLocal() as db:
+            rep = await credit.spend_report(db)
+        assert rep["today"]["requests"] == 3 and rep["last30"]["requests"] == 3
+        assert abs(rep["month"]["usd"] - 0.0135) < 1e-9 and rep["month"]["by_source"] == {"check": 0.012, "call": 0.0015}
+        assert rep["month"]["by_model"]["claude-haiku-5-5"] == 0.0015 and rep["prices"]["claude-haiku-5-5"] == (0.10, 0.50)
+    client.portal.call(go)
 
 
 def test_finalize_reads_the_message_after_a_dialog_failure(env):
