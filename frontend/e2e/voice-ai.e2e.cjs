@@ -81,6 +81,20 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('va-prompt-intro').waitFor({ timeout: 15000 });
         check('fixed texts can be recorded', await page.getByTestId('va-prompt-rec-intro').count() === 1 && await page.getByTestId('va-prompt-ask_known').count() === 0);
         await shot('settings');
+        // where a call goes: Priority or e-mail (not saved — the page is reloaded below / nothing is stored)
+        await page.getByRole('tab', { name: 'קריאות והתראות' }).click();
+        await page.getByTestId('va-target').click();
+        await page.getByRole('option', { name: /לשלוח מייל במקום קריאה/ }).click();
+        await page.getByTestId('va-email-to').waitFor({ timeout: 10000 });
+        check('e-mail instead of a ticket: address field, Priority section hidden', await page.getByText('פתיחת קריאה ב-Priority').count() === 0);
+        await page.getByTestId('va-email-to').fill('desk@example.com, ');
+        check('address list keeps the comma while typing', (await page.getByTestId('va-email-to').inputValue()) === 'desk@example.com, ');
+        await shot('tickets-email');
+        await page.getByTestId('va-target').click();
+        await page.getByRole('option', { name: /לפתוח קריאה ב-Priority/ }).click();
+        await page.getByTestId('va-unknown').click();
+        check('unknown caller can go by e-mail', await page.getByRole('option', { name: /לשלוח מייל עם פרטי השיחה/ }).count() === 1);
+        await page.keyboard.press('Escape');
         check('no page errors', errors.length === 0, errors.join(' | '));
     } catch (e) {
         check('run', false, String(e).slice(0, 300));

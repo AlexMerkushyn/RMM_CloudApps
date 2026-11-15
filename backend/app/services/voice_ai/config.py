@@ -39,7 +39,8 @@ TTS_PROVIDERS = {
 }
 SECRETS = ("anthropic", "google", "openai", "azure", "elevenlabs")
 EMAIL_RULES = ("never", "unknown", "always")
-UNKNOWN_POLICY = ("review", "customer")
+UNKNOWN_POLICY = ("review", "customer", "email")
+TICKET_TARGETS = ("priority", "email")          # where a call with a request goes: a Priority ticket, or an e-mail (actions.email_ticket)
 
 # where the voice service listens (the PBX connects to these; firewall: only from the PBX) — systemd unit environment
 BIND = os.environ.get("VOICE_AI_BIND", "0.0.0.0")
@@ -79,7 +80,7 @@ DEFAULTS: dict[str, Any] = {
                "max_utterance_s": 30, "ask_email": "unknown", "multi_language": False},
     "record": {"max_s": 120, "end_silence_s": 4, "beep": True},
     "ticket": {"create": True, "dry_run": True, "technician": "", "subject": "קולי: {problem}", "unknown": "review",
-               "default_custname": "", "merge_minutes": 30},
+               "default_custname": "", "merge_minutes": 30, "target": "priority", "email_to": []},
     "alerts": {"emails": [], "urgent_only": True},
     "confirm": {"whatsapp": False, "template": "", "language": "he"},
     "store_audio": True,
@@ -152,6 +153,16 @@ VOICE_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}$")
 CODE_RE = re.compile(r"^[\w.\- ]{0,20}$")              # a Priority code: customer number, technician login (Hebrew allowed)
 
 
+def _emails(raw) -> list[str]:
+    """Valid, distinct, lower-case addresses (at most 10) from a list."""
+    out: list[str] = []
+    for e in raw if isinstance(raw, list) else []:
+        e = str(e).strip().lower()
+        if EMAIL_RE.match(e) and e not in out:
+            out.append(e)
+    return out[:10]
+
+
 def normalize(raw: Optional[dict]) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     d = deepcopy(DEFAULTS)
@@ -192,16 +203,12 @@ def normalize(raw: Optional[dict]) -> dict:
     cust = tk.get("default_custname").strip() if isinstance(tk.get("default_custname"), str) and CODE_RE.match(tk.get("default_custname").strip()) else ""
     out["ticket"] = {"create": _bool(tk.get("create"), td["create"]), "dry_run": _bool(tk.get("dry_run"), td["dry_run"]), "technician": tech,
                      "subject": _text(tk.get("subject"), td["subject"], 120), "unknown": _choice(tk.get("unknown"), UNKNOWN_POLICY, td["unknown"]),
-                     "default_custname": cust, "merge_minutes": _int(tk.get("merge_minutes"), td["merge_minutes"], 0, 240)}
+                     "default_custname": cust, "merge_minutes": _int(tk.get("merge_minutes"), td["merge_minutes"], 0, 240),
+                     "target": _choice(tk.get("target"), TICKET_TARGETS, td["target"]), "email_to": _emails(tk.get("email_to"))}
     if out["ticket"]["unknown"] == "customer" and not cust:
         out["ticket"]["unknown"] = "review"
     al = raw.get("alerts") or {}
-    emails = []
-    for e in al.get("emails") or []:
-        e = str(e).strip().lower()
-        if EMAIL_RE.match(e) and e not in emails:
-            emails.append(e)
-    out["alerts"] = {"emails": emails[:10], "urgent_only": _bool(al.get("urgent_only"), True)}
+    out["alerts"] = {"emails": _emails(al.get("emails")), "urgent_only": _bool(al.get("urgent_only"), True)}
     cf = raw.get("confirm") or {}
     tpl = cf.get("template") if isinstance(cf.get("template"), str) and re.match(r"^[a-z0-9_]{0,64}$", cf.get("template") or "") else ""
     out["confirm"] = {"whatsapp": _bool(cf.get("whatsapp"), False), "template": tpl, "language": _choice(cf.get("language"), ("he", "en", "en_US"), "he")}

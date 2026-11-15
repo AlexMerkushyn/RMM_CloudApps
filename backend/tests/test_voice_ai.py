@@ -391,6 +391,85 @@ def test_finalize_ticket_paths(env):
     client.portal.call(go)
 
 
+def test_finalize_by_email_instead_of_priority(env):
+    """ticket.target = email (no Priority at all) and unknown = email (only callers Priority does not know); the address falls back to «דואר יוצא»."""
+    client, _ = env
+    from sqlalchemy import select
+    from app.models.smtp import SmtpConfig
+    alpha = Contact(phone_id=1, name="דני כהן", email="d@alpha.co", custname="C100", custdes="אלפא", phone="0509990031")
+    dialog = {"caller_name": "רות", "company": "בטא", "subject": "מדפסת", "details": "המדפסת לא מדפיסה", "callback_number": "0509990031",
+              "email": "ruth@beta.co", "urgent": False, "has_request": True, "from": "dialog"}
+
+    async def make(db, n):
+        c = VoiceAiCall(call_uuid=str(uuid.uuid4()), caller=f"05099900{n:02d}", number_key=pbx_calls.number_key(f"05099900{n:02d}"), status="done", mode="D",
+                        ticket_status="pending", fields=dict(dialog), transcript=[{"role": "caller", "text": "המדפסת לא מדפיסה <b>"}],
+                        started_at=datetime.now(timezone.utc))
+        db.add(c)
+        await db.commit()
+        return c.id
+
+    async def go():
+        mails = []
+
+        async def send_mail(to, subject, body, attachments=None, reply_to=None):
+            mails.append({"to": to, "subject": subject, "body": body, "files": attachments or [], "reply_to": reply_to})
+            return True, None
+
+        async def broken(to, subject, body, attachments=None, reply_to=None):
+            return False, "smtp down"
+        async with AsyncSessionLocal() as db:
+            row = await db.get(VoiceAiSettings, 1)
+            # every call by e-mail: Priority is never asked, the recording goes along, a reply goes to the caller
+            row.config = config.normalize({"ticket": {"dry_run": False, "target": "email", "email_to": ["Desk@Example.com", "bad", "desk@example.com"]}})
+            await db.commit()
+            assert row.config["ticket"]["email_to"] == ["desk@example.com"]
+            prio = FakePriority([alpha])
+            cid = await make(db, 31)
+            db.add(VoiceAiAudio(call_id=cid, wav=audio.to_wav(audio.tone(500)), seconds=0.5))
+            await db.commit()
+            assert await actions.finalize(db, cid, client=prio, send_mail=send_mail) == "emailed"
+            m = mails[-1]
+            assert m["to"] == ["desk@example.com"] and "מדפסת" in m["subject"] and "רות" in m["subject"] and m["reply_to"] == "ruth@beta.co"
+            assert m["files"] and m["files"][0].mime_type == "audio/wav" and "&lt;b&gt;" in m["body"] and "במקום לפתוח קריאות" in m["body"]
+            assert not prio.created and (await db.get(VoiceAiCall, cid)).ticket_no is None
+            # dry run: nothing is sent
+            row.config = config.normalize({"ticket": {"dry_run": True, "target": "email", "email_to": ["desk@example.com"]}})
+            await db.commit()
+            n = len(mails)
+            assert await actions.finalize(db, await make(db, 32), send_mail=send_mail) == "dry_run" and len(mails) == n
+            # the mail fails → failed (the tick retries)
+            row.config = config.normalize({"ticket": {"dry_run": False, "target": "email", "email_to": ["desk@example.com"]}})
+            await db.commit()
+            assert await actions.finalize(db, await make(db, 33), send_mail=broken) == "failed"
+            # Priority first; only a caller it does not know goes by e-mail — to the ticket-notification recipients of «דואר יוצא»
+            row.config = config.normalize({"ticket": {"dry_run": False, "unknown": "email", "merge_minutes": 0}})
+            await db.commit()
+            sysc = (await db.execute(select(SmtpConfig).where(SmtpConfig.company_id.is_(None)))).scalars().first()
+            created = sysc is None
+            if created:
+                sysc = SmtpConfig(company_id=None, host="smtp.example.com", port=587, sender_email="portal@example.com")
+                db.add(sysc)
+            old = sysc.recipients
+            try:
+                sysc.recipients = ""
+                await db.commit()
+                assert await actions.finalize(db, await make(db, 34), client=FakePriority([]), send_mail=send_mail) == "review"   # no address at all
+                sysc.recipients = "a@example.com; b@example.com"
+                await db.commit()
+                cid = await make(db, 35)
+                assert await actions.finalize(db, cid, client=FakePriority([]), send_mail=send_mail) == "emailed"
+                assert mails[-1]["to"] == ["a@example.com", "b@example.com"] and "לא נמצא ב-Priority" in mails[-1]["body"] and not mails[-1]["files"]
+                prio = FakePriority([alpha])
+                assert await actions.finalize(db, await make(db, 36), client=prio, send_mail=send_mail) == "created" and prio.created   # a known caller: a ticket
+            finally:
+                if created:
+                    await db.delete(sysc)
+                else:
+                    sysc.recipients = old
+                await db.commit()
+    client.portal.call(go)
+
+
 def test_mobile_numbers_for_whatsapp():
     assert actions.is_mobile("050-123-4567") == "972501234567" and actions.is_mobile("+972 52 1234567") == "972521234567"
     assert actions.is_mobile("02-5551234") is None and actions.is_mobile("") is None
@@ -442,6 +521,9 @@ def test_api_permissions_settings_and_journal(env, monkeypatch):
         assert client.put("/api/voice-ai/settings", json={"mode": "C", "allowed_ips": ["999.1.1.1"]}, headers=heads["admin"]).status_code == 422
         ok = client.put("/api/voice-ai/settings", json={"mode": "D", "config": {"contexts": {"night": True}}, "allowed_ips": [PBX_IP]}, headers=heads["admin"])
         assert ok.status_code == 200 and ok.json()["mode"] == "D" and ok.json()["config"]["contexts"]["night"] is True
+        em = client.put("/api/voice-ai/settings", json={"mode": "D", "config": {"ticket": {"target": "email", "unknown": "email", "email_to": ["x@example.com"]}},
+                                                       "allowed_ips": [PBX_IP]}, headers=heads["admin"]).json()
+        assert em["config"]["ticket"]["target"] == "email" and em["config"]["ticket"]["unknown"] == "email" and set(em["mail"]) == {"server", "recipients"}
         assert client.put("/api/voice-ai/secrets", json={"name": "openai", "value": "sk-x"}, headers=heads["admin"]).status_code == 422
         sec = client.put("/api/voice-ai/secrets", json={"name": "openai", "value": "sk-openai-test-123"}, headers=heads["admin"])
         assert sec.status_code == 200 and sec.json()["secrets"]["openai"] is True and "sk-openai" not in sec.text

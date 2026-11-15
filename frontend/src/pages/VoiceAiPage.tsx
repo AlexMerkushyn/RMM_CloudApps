@@ -58,7 +58,7 @@ const StatusBar: React.FC<{ canSwitch: boolean }> = ({ canSwitch }) => {
             </Box>
             {!ready && <Alert severity="warning">עוד לא אפשר להפעיל. חסר: <ReadinessList items={st.readiness.filter(r => !r.ok)} /></Alert>}
             {st.enabled && !st.service && <Alert severity="error">העוזר מופעל אבל שירות הקול לא פועל — המרכזייה מקבלת «לא» ושולחת כל שיחה לשידורית.</Alert>}
-            {st.dry_run && <Alert severity="warning" data-testid="va-dry-run">מצב בדיקה: העוזר עונה ורושם, אבל לא פותח קריאות ב-Priority. מכבים בהגדרות ← «קריאות והתראות».</Alert>}
+            {st.dry_run && <Alert severity="warning" data-testid="va-dry-run">מצב בדיקה: העוזר עונה ורושם, אבל לא פותח קריאות ב-Priority ולא שולח אותן במייל. מכבים בהגדרות ← «קריאות והתראות».</Alert>}
         </Box>
     );
 };

@@ -5,8 +5,11 @@ again only for a call still «pending» / «failed» (voice_ai_tick retries a fa
   1. fields — from the dialog (open_ticket) or, for a voice message / a dialog cut short, Claude reads what was said (brain.extract);
      a message needs speech-to-text first (the recording of the call).
   2. nothing asked (silence, wrong number) → «skipped»: no ticket.
+  2a. ticket.target = «email» → no Priority at all: the call goes by e-mail («emailed», email_ticket) — to ticket.email_to, or, when empty,
+     to the recipients of «התראות על קריאות שירות חדשות» in «ניהול» → «דואר יוצא»; through the system SMTP; the recording attached.
   3. the Priority contact — by the caller's number (PHONEBOOK, the Mail2Priority client), else by the e-mail said; several customers →
-     the one whose name matches the company said. Not found → «review» (a person decides; the bell) or, by setting, the default customer.
+     the one whose name matches the company said. Not found → «review» (a person decides; the bell), or, by setting, the default customer,
+     or the same e-mail as 2a (unknown = «email»; also when Priority is not connected).
   4. the same number opened a ticket in the last `merge_minutes` → the text is added to that ticket («merged»), no second ticket.
   5. dry_run (the default until the owner switches it off) → «dry_run»: the ticket that WOULD be opened is in the call, nothing goes to Priority.
   6. the ticket (Priority via the shared connection; on an error the ticket is looked up by subject — it may exist despite the error).
@@ -32,6 +35,7 @@ from app.services.voice_ai import audio, brain, config, speech, store
 
 log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
+ATTACH_MAX = 10 * 1024 * 1024                            # a longer recording is not attached (the link to the portal is in the mail)
 ROLE_HE = {"caller": "מתקשר", "assistant": "עוזרת", "system": "מערכת"}
 
 
@@ -135,9 +139,18 @@ async def finalize(db: AsyncSession, call_id, client: Optional[PriorityAPIClient
             await db.commit()
             await notify(db, call, cfg, send_mail)
             return call.ticket_status
+        # 2a. e-mail instead of Priority
+        if cfg["ticket"]["target"] == "email":
+            await email_ticket(db, call, cfg, fields, "target", send_mail)
+            await notify(db, call, cfg, send_mail)
+            return call.ticket_status
         # 3. the contact
         m2p = await db.get(Mail2PrioritySettings, 1)
         pc = client or priority_client(m2p)
+        if pc is None and cfg["ticket"]["unknown"] == "email":
+            await email_ticket(db, call, cfg, fields, "no_priority", send_mail)
+            await notify(db, call, cfg, send_mail)
+            return call.ticket_status
         if pc is None:
             call.ticket_status = "review"
             event(call, "ticket", "אין חיבור ל-Priority — לטיפול ידני", ok=False)
@@ -149,6 +162,11 @@ async def finalize(db: AsyncSession, call_id, client: Optional[PriorityAPIClient
             contact = Contact(phone_id=0, name=(fields.get("caller_name") or "")[:40], email=fields.get("email") or "", custname=cfg["ticket"]["default_custname"],
                               phone=fields.get("callback_number") or call.caller or "")
             how = "default"
+        if contact is None and cfg["ticket"]["unknown"] == "email":
+            call.contact = {}
+            await email_ticket(db, call, cfg, fields, "many" if how == "many" else "unknown", send_mail)
+            await notify(db, call, cfg, send_mail)
+            return call.ticket_status
         if contact is None:
             call.ticket_status = "review"
             call.contact = {}
@@ -211,6 +229,76 @@ async def finalize(db: AsyncSession, call_id, client: Optional[PriorityAPIClient
     return call.ticket_status
 
 
+WHY = {"target": "הפורטל מוגדר לשלוח שיחות במייל במקום לפתוח קריאות ב-Priority",
+       "unknown": "המתקשר לא נמצא ב-Priority (לא לפי המספר ולא לפי המייל)",
+       "many": "המספר שייך לכמה לקוחות ב-Priority, ולא ברור לאיזה",
+       "no_priority": "אין חיבור ל-Priority"}
+
+
+async def mail_recipients(db: AsyncSession, cfg: dict) -> list[str]:
+    """ticket.email_to, else the recipients of the portal's ticket notifications («ניהול» → «דואר יוצא»)."""
+    if cfg["ticket"]["email_to"]:
+        return list(cfg["ticket"]["email_to"])
+    from app.services.system_mail import split_recipients, system_config
+    sysc = await system_config(db)
+    return split_recipients(sysc.recipients if sysc else None)[:10]
+
+
+def ticket_mail(call: VoiceAiCall, fields: dict, why: str, base: str) -> tuple[str, str]:
+    """(subject, html) of a call sent by e-mail: who, what, the reason it is a mail, the whole conversation and the link to the portal."""
+    known = call.known or {}
+    name = fields.get("caller_name") or known.get("name")
+    company = fields.get("company") or known.get("company")
+    who = " / ".join(x for x in (name, company, fields.get("callback_number") or call.caller) if x)
+    subject = ("דחוף — " if fields.get("urgent") else "") + f"קריאה מהעוזר הקולי: {fields.get('subject') or 'ללא נושא'}" + (f" — {who}" if who else "")
+    when = (call.started_at or _now()).astimezone(TZ).strftime("%d/%m/%Y %H:%M")
+    rows = "".join(f"<tr><td style='padding:2px 8px;color:#555;vertical-align:top'>{escape(lbl)}</td><td>{escape(str(v))}</td></tr>" for lbl, v in (
+        ("שם", name), ("חברה", company), ("טלפון לחזרה", fields.get("callback_number")), ("התקשר מ", call.caller), ("מייל", fields.get("email")),
+        ("מתי", when), ("דחוף", "כן" if fields.get("urgent") else None), ("הבעיה", fields.get("details") or fields.get("subject"))) if v)
+    talk = "".join(f"<p style='margin:2px 0'><b>{escape(ROLE_HE.get(t.get('role'), ''))}:</b> {escape(str(t.get('text')))}</p>"
+                   for t in (call.transcript or []) if t.get("text"))
+    link = f"<p><a href='{escape(base)}/voice-ai?call={call.id}'>פתיחת השיחה בפורטל</a></p>" if base else ""
+    html = (f"<div dir='rtl' style='font-family:Arial'><h3>{escape(subject)}</h3>"
+            f"<p style='color:#555'>למה זה מייל ולא קריאה: {escape(WHY.get(why, why))}.</p><table>{rows}</table>"
+            + (f"<h4>השיחה</h4>{talk}" if talk else "") + link + "</div>")
+    return subject[:250], html
+
+
+async def email_ticket(db: AsyncSession, call: VoiceAiCall, cfg: dict, fields: dict, why: str, send_mail=None) -> None:
+    """The call by e-mail instead of a Priority ticket → «emailed» (dry_run: «dry_run»; no address: «review»). A send error raises (the retry)."""
+    to = await mail_recipients(db, cfg)
+    if not to:
+        call.ticket_status = "review"
+        event(call, "ticket", f"{WHY.get(why, why)} — אבל אין כתובת למייל (הגדרות ← «קריאות והתראות», או נמעני ההתראות ב«דואר יוצא»)", ok=False)
+        await db.commit()
+        return
+    if cfg["ticket"]["dry_run"]:
+        call.ticket_status = "dry_run"
+        event(call, "ticket", f"מצב בדיקה: היה נשלח מייל אל {', '.join(to)} ({WHY.get(why, why)})")
+        await db.commit()
+        return
+    from app.services import portal_address
+    base = ((await portal_address.direct_base(db)) or "").rstrip("/")
+    subject, html = ticket_mail(call, fields, why, base)
+    files = []
+    rec = await db.get(VoiceAiAudio, call.id)
+    if rec is not None and rec.wav and len(rec.wav) <= ATTACH_MAX:
+        from app.services.domain_email_service import MailAttachment
+        files.append(MailAttachment(filename=f"call-{(call.started_at or _now()).astimezone(TZ):%Y%m%d-%H%M}.wav", content=bytes(rec.wav), mime_type="audio/wav"))
+    said = (fields.get("email") or "").strip()
+    reply_to = said if config.EMAIL_RE.match(said) else None
+    if send_mail is not None:
+        ok, err = await send_mail(to, subject, html, attachments=files, reply_to=reply_to)
+    else:
+        from app.services.domain_email_service import resolve_any_smtp, send_html
+        ok, err = await send_html(await resolve_any_smtp(db), to, subject, html, attachments=files, reply_to=reply_to)
+    if not ok:
+        raise RuntimeError(f"המייל לא נשלח: {err or ''}")
+    call.ticket_status, call.ticket_error = "emailed", None
+    event(call, "ticket", f"נשלח במייל אל {', '.join(to)}" + (" עם ההקלטה" if files else "") + f" — {WHY.get(why, why)}")
+    await db.commit()
+
+
 async def notify(db: AsyncSession, call: VoiceAiCall, cfg: dict, send_mail=None) -> None:
     """One e-mail per call to the alert addresses: urgent calls (or every call that needs a person, by setting). The bell needs nothing here."""
     al = cfg["alerts"]
@@ -220,6 +308,7 @@ async def notify(db: AsyncSession, call: VoiceAiCall, cfg: dict, send_mail=None)
     f = call.fields or {}
     title = ("דחוף — " if call.urgent else "") + f"שיחה לעוזר הקולי: {f.get('subject') or 'ללא נושא'}"
     status = {"created": f"נפתחה קריאה {call.ticket_no}", "merged": f"נוסף לקריאה {call.ticket_no}", "dry_run": "מצב בדיקה — לא נפתחה קריאה",
+              "emailed": "נשלח במייל במקום קריאה",
               "review": "לא נפתחה קריאה — לטיפול ידני", "failed": f"פתיחת הקריאה נכשלה: {call.ticket_error or ''}"}.get(call.ticket_status, call.ticket_status)
     from app.services import portal_address
     base = ((await portal_address.direct_base(db)) or "").rstrip("/")

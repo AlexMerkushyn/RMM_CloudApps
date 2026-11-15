@@ -12,7 +12,7 @@ import type { VaCallFull, VaCallRow, VaTicketStatus } from '../../types/voiceAi'
 import { apiErrorText } from '../../utils/passwords';
 
 const TICKET: Record<VaTicketStatus, { label: string; color: 'default' | 'success' | 'warning' | 'error' | 'info' }> = {
-    pending: { label: 'בתהליך', color: 'info' }, created: { label: 'נפתחה קריאה', color: 'success' }, merged: { label: 'נוסף לקריאה', color: 'success' },
+    pending: { label: 'בתהליך', color: 'info' }, created: { label: 'נפתחה קריאה', color: 'success' }, merged: { label: 'נוסף לקריאה', color: 'success' }, emailed: { label: 'נשלח במייל', color: 'success' },
     dry_run: { label: 'מצב בדיקה', color: 'warning' }, review: { label: 'לטיפול ידני', color: 'error' }, skipped: { label: 'אין בקשה', color: 'default' },
     failed: { label: 'נכשל', color: 'error' },
 };

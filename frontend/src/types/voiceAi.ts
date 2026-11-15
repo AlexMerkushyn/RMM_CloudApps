@@ -1,6 +1,6 @@
 /** «עוזר קולי» — the AI that answers instead of Shidurit (backend routers/voice_ai.py, services/voice_ai/config.py). */
 export type VaMode = 'D' | 'C';
-export type VaTicketStatus = 'pending' | 'created' | 'merged' | 'dry_run' | 'review' | 'skipped' | 'failed';
+export type VaTicketStatus = 'pending' | 'created' | 'merged' | 'emailed' | 'dry_run' | 'review' | 'skipped' | 'failed';
 
 export interface VaConfig {
     contexts: { day: boolean; night: boolean; holiday: boolean };
@@ -13,7 +13,8 @@ export interface VaConfig {
     dialog: { max_turns: number; max_call_s: number; end_silence_ms: number; no_input_s: number; barge_in: boolean; vad_level: number; max_utterance_s: number;
         ask_email: 'never' | 'unknown' | 'always'; multi_language: boolean };
     record: { max_s: number; end_silence_s: number; beep: boolean };
-    ticket: { create: boolean; dry_run: boolean; technician: string; subject: string; unknown: 'review' | 'customer'; default_custname: string; merge_minutes: number };
+    ticket: { create: boolean; dry_run: boolean; technician: string; subject: string; unknown: 'review' | 'customer' | 'email'; default_custname: string; merge_minutes: number;
+        target: 'priority' | 'email'; email_to: string[] };
     alerts: { emails: string[]; urgent_only: boolean };
     confirm: { whatsapp: boolean; template: string; language: string };
     store_audio: boolean;
@@ -39,6 +40,8 @@ export interface VaSettings {
         models: Record<string, string>; efforts: string[]; stt: Record<string, VaProvider>; tts: Record<string, VaProvider>; texts: Record<string, string>;
         defaults: Record<string, string>; recordable: string[]; available: { stt: Record<string, boolean>; tts: Record<string, boolean> };
     };
+    /** where «e-mail instead of a ticket» goes when ticket.email_to is empty (the system SMTP of «דואר יוצא») */
+    mail: { server: boolean; recipients: string[] };
     updated_at: string | null; updated_by: string | null;
 }
 

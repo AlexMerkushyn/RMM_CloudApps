@@ -96,10 +96,17 @@ exten => run,1,NoOp(voice-ai ${{VAI_CTX}} ${{CALLERID(num)}})
 """
 
 
-def _settings_out(row, hb) -> dict:
+async def _mail_out(db: AsyncSession) -> dict:
+    """Where «e-mail instead of a ticket» goes when ticket.email_to is empty: the system SMTP and its ticket-notification recipients."""
+    from app.services.system_mail import is_server, split_recipients, system_config
+    sysc = await system_config(db)
+    return {"server": is_server(sysc), "recipients": split_recipients(sysc.recipients if sysc else None)[:10]}
+
+
+def _settings_out(row, hb, mail: Optional[dict] = None) -> dict:
     cfg = config.normalize(row.config)
     sec = store.read_secrets(row)
-    return {
+    return {"mail": mail or {"server": False, "recipients": []},
         "enabled": bool(row.enabled), "mode": row.mode, "config": cfg, "allowed_ips": config.normalize_ips(row.allowed_ips),
         "secrets": {k: bool(sec.get(k)) for k in config.SECRETS}, "token": {"set": bool(row.token_hash), "hint": row.token_hint, "at": _iso(row.token_set_at)},
         "readiness": store.readiness(row, cfg), "service": hb, "dialplan": dialplan(row.token_hint),
@@ -121,12 +128,12 @@ async def status(db: AsyncSession = Depends(get_db), _u: User = Depends(any_read
     cfg = config.normalize(row.config)
     return {"enabled": bool(row.enabled), "mode": row.mode, "module": await store.module_on(db), "service": await _heartbeat(),
             "readiness": store.readiness(row, cfg), "dry_run": cfg["ticket"]["dry_run"], "contexts": cfg["contexts"],
-            "day": {"calls": sum(counts.values()), "tickets": counts.get("created", 0) + counts.get("merged", 0), "review": counts.get("review", 0) + counts.get("failed", 0)}}
+            "day": {"calls": sum(counts.values()), "tickets": counts.get("created", 0) + counts.get("merged", 0) + counts.get("emailed", 0), "review": counts.get("review", 0) + counts.get("failed", 0)}}
 
 
 @router.get("/settings")
 async def get_settings(db: AsyncSession = Depends(get_db), _u: User = Depends(set_read)):
-    return _settings_out(await store.get_or_create(db), await _heartbeat())
+    return _settings_out(await store.get_or_create(db), await _heartbeat(), await _mail_out(db))
 
 
 class SettingsIn(BaseModel):
@@ -147,7 +154,7 @@ async def put_settings(body: SettingsIn, request: Request, db: AsyncSession = De
     await db.commit()
     await db.refresh(row)
     await _audit(request, user, "VOICE_AI_SETTINGS", {**before, "after_mode": body.mode, "dry_run": row.config["ticket"]["dry_run"], "ips": ips})
-    return _settings_out(row, await _heartbeat())
+    return _settings_out(row, await _heartbeat(), await _mail_out(db))
 
 
 class SwitchIn(BaseModel):

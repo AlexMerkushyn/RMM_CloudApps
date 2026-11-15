@@ -82,7 +82,7 @@ export const VaSettingsPanel: React.FC<{ canWrite: boolean; section: VaSection }
             {section === 'mode' && <ModeSection s={s} cfg={cfg} set={set} mode={mode} setMode={setMode} ro={ro} />}
             {section === 'voice' && <VoiceSection s={s} cfg={cfg} set={set} ro={ro} onSecret={load} />}
             {section === 'script' && <ScriptSection s={s} cfg={cfg} set={set} ro={ro} />}
-            {section === 'tickets' && <TicketsSection cfg={cfg} set={set} ro={ro} />}
+            {section === 'tickets' && <TicketsSection s={s} cfg={cfg} set={set} ro={ro} />}
             {section === 'pbx' && <PbxSection s={s} ips={ips} setIps={setIps} ro={ro} onSave={save} busy={busy} onToken={load} />}
             {saveBar}
         </Box>
@@ -301,31 +301,55 @@ const ScriptSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: bo
     );
 };
 
-const TicketsSection: React.FC<{ cfg: VaConfig; set: SetFn; ro: boolean }> = ({ cfg, set, ro }) => {
+/** A comma separated list of addresses: the text stays as typed (a trailing comma too), the list is what parses. */
+const EmailsField: React.FC<{ label: string; value: string[]; ro: boolean; onChange: (v: string[]) => void; helperText?: React.ReactNode; testid?: string }> = (
+    { label, value, ro, onChange, helperText, testid }) => {
+    const [text, setText] = useState(value.join(', '));
+    return <TextField size="small" label={label} value={text} disabled={ro} sx={{ maxWidth: 560 }} helperText={helperText}
+        onChange={e => { setText(e.target.value); onChange(e.target.value.split(/[,;\s]+/).filter(Boolean)); }}
+        slotProps={{ htmlInput: { dir: 'ltr', 'data-testid': testid } }} />;
+};
+
+const TicketsSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: boolean }> = ({ s, cfg, set, ro }) => {
     const tk = cfg.ticket;
     const setTk = (k: keyof VaConfig['ticket'], v: unknown) => set('ticket', { ...tk, [k]: v } as VaConfig['ticket']);
+    const byMail = tk.target === 'email';
+    const usesMail = byMail || tk.unknown === 'email';
+    const fallback = s.mail.recipients.length ? `ריק — לנמעני «התראות על קריאות שירות חדשות» בדף «דואר יוצא»: ${s.mail.recipients.join(', ')}`
+        : 'ריק — לנמעני ההתראות על קריאות בדף «דואר יוצא» (שם עכשיו אין נמענים)';
     return (
         <>
-            <Section title="פתיחת קריאה ב-Priority" hint="דרך החיבור המשותף ל-Priority. הלקוח מזוהה לפי המספר שממנו התקשרו (ואם לא — לפי המייל שנאמר).">
+            <Section title="לאן הולכת שיחה עם בקשה" hint="קריאה ב-Priority, או מייל עם כל פרטי השיחה, התמליל וההקלטה — דרך שרת הדואר היוצא של הפורטל.">
+                <FormControl size="small" sx={{ width: 420 }}><InputLabel>שיחה עם בקשה</InputLabel>
+                    <Select label="שיחה עם בקשה" value={tk.target} disabled={ro} onChange={e => setTk('target', e.target.value)} data-testid="va-target">
+                        <MenuItem value="priority">לפתוח קריאה ב-Priority</MenuItem>
+                        <MenuItem value="email">לשלוח מייל במקום קריאה (בלי Priority)</MenuItem>
+                    </Select></FormControl>
                 <FormControlLabel control={<Switch checked={tk.dry_run} disabled={ro} onChange={e => setTk('dry_run', e.target.checked)} />}
-                    label={<Box><Typography fontWeight={600} color={tk.dry_run ? 'warning.dark' : undefined}>מצב בדיקה — לא לפתוח קריאות באמת</Typography>
-                        <Typography variant="body2" color="text.secondary">השיחה, התמליל והקריאה ש«הייתה נפתחת» נשמרים ביומן. לכבות כשהכול נבדק.</Typography></Box>} />
-                <FormControlLabel control={<Switch checked={tk.create} disabled={ro} onChange={e => setTk('create', e.target.checked)} />} label="לפתוח קריאות (כבוי — כל שיחה עם בקשה מסומנת «לטיפול ידני»)" />
+                    label={<Box><Typography fontWeight={600} color={tk.dry_run ? 'warning.dark' : undefined}>מצב בדיקה — לא לפתוח קריאות ולא לשלוח אותן באמת</Typography>
+                        <Typography variant="body2" color="text.secondary">השיחה, התמליל והקריאה ש«הייתה נפתחת» (או המייל ש«היה נשלח») נשמרים ביומן. לכבות כשהכול נבדק.</Typography></Box>} />
+                <FormControlLabel control={<Switch checked={tk.create} disabled={ro} onChange={e => setTk('create', e.target.checked)} />} label="לטפל בשיחות (כבוי — כל שיחה עם בקשה מסומנת «לטיפול ידני»)" />
+                {usesMail && <>
+                    <EmailsField label="כתובות למייל במקום קריאה (מופרדות בפסיק)" value={tk.email_to} ro={ro} onChange={v => setTk('email_to', v)} helperText={fallback} testid="va-email-to" />
+                    {!s.mail.server && <Alert severity="warning">שרת הדואר היוצא של הפורטל לא הוגדר (ניהול ← דואר יוצא) — המייל לא יישלח.</Alert>}
+                </>}
+            </Section>
+            {!byMail && <Section title="פתיחת קריאה ב-Priority" hint="דרך החיבור המשותף ל-Priority. הלקוח מזוהה לפי המספר שממנו התקשרו (ואם לא — לפי המייל שנאמר).">
                 <Stack direction="row" gap={2} flexWrap="wrap">
                     <TextField size="small" label="נושא הקריאה" value={tk.subject} disabled={ro} onChange={e => setTk('subject', e.target.value)} helperText="{problem} — הבעיה בכמה מילים; Priority שומר עד 24 תווים" sx={{ width: 300 }} />
                     <TextField size="small" label="טכנאי (קוד ב-Priority)" value={tk.technician} disabled={ro} onChange={e => setTk('technician', e.target.value)} helperText="ריק — כמו Mail2Priority" sx={{ width: 220 }} />
                     <Num label="איחוד שיחות מאותו מספר (דקות)" value={tk.merge_minutes} disabled={ro} onChange={v => setTk('merge_minutes', v)} helper="שיחה חוזרת מתווספת לקריאה הקודמת; 0 — כבוי" />
                 </Stack>
                 <FormControl size="small" sx={{ width: 420 }}><InputLabel>מתקשר שלא נמצא ב-Priority</InputLabel>
-                    <Select label="מתקשר שלא נמצא ב-Priority" value={tk.unknown} disabled={ro} onChange={e => setTk('unknown', e.target.value)}>
+                    <Select label="מתקשר שלא נמצא ב-Priority" value={tk.unknown} disabled={ro} onChange={e => setTk('unknown', e.target.value)} data-testid="va-unknown">
                         <MenuItem value="review">לא לפתוח — «לטיפול ידני» (פעמון + מייל)</MenuItem>
                         <MenuItem value="customer">לפתוח על לקוח קבוע</MenuItem>
+                        <MenuItem value="email">לשלוח מייל עם פרטי השיחה</MenuItem>
                     </Select></FormControl>
                 {tk.unknown === 'customer' && <TextField size="small" label="מספר הלקוח הקבוע ב-Priority" value={tk.default_custname} disabled={ro} onChange={e => setTk('default_custname', e.target.value)} sx={{ width: 260 }} slotProps={{ htmlInput: { dir: 'ltr' } }} />}
-            </Section>
+            </Section>}
             <Section title="התראות" hint="הפעמון מראה לכל מי שרואה את יומן העוזר שיחות דחופות ושיחות לטיפול ידני. כאן — מייל.">
-                <TextField size="small" label="כתובות מייל (מופרדות בפסיק)" value={cfg.alerts.emails.join(', ')} disabled={ro} sx={{ maxWidth: 560 }}
-                    onChange={e => set('alerts', { ...cfg.alerts, emails: e.target.value.split(/[,\s]+/).filter(Boolean) })} slotProps={{ htmlInput: { dir: 'ltr' } }} />
+                <EmailsField label="כתובות מייל (מופרדות בפסיק)" value={cfg.alerts.emails} ro={ro} onChange={v => set('alerts', { ...cfg.alerts, emails: v })} />
                 <FormControlLabel control={<Switch checked={cfg.alerts.urgent_only} disabled={ro} onChange={e => set('alerts', { ...cfg.alerts, urgent_only: e.target.checked })} />}
                     label="רק שיחות דחופות (כבוי — גם שיחות שלא נפתחה להן קריאה)" />
             </Section>
