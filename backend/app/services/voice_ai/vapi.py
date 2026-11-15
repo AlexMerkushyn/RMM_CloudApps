@@ -4,9 +4,11 @@
 The PBX side does not change: the call still comes over AudioSocket to servicedesk-voice; here its audio is bridged to Vapi:
 
   1. POST https://api.vapi.ai/call — websocket transport (raw pcm_s16le, 8 kHz both ways) and a TRANSIENT assistant built from the
-     portal's settings: the greeting (firstMessage), our dialog rules (config.vapi_prompt), Claude, a Hebrew transcriber and voice, the
-     Hang Up tool only, no background sound, no server URL — Vapi never calls the portal (no inbound webhook, nothing opened to the internet).
-  2. the audio: caller frames → binary websocket frames; Vapi's audio → 20 ms frames to Asterisk, paced in real time;
+     portal's settings: the greeting (firstMessage), our dialog rules (config.vapi_prompt), the chosen model (Claude / OpenAI / Gemini / Grok),
+     a Hebrew transcriber and voice with the owner's speed / pauses / interruption settings, the Hang Up tool only (silent — our closing is
+     the last words), no background sound, no server URL — Vapi never calls the portal (no inbound webhook, nothing opened to the internet).
+  2. the audio: caller frames → binary websocket frames; Vapi's audio → 20 ms frames to Asterisk, paced in real time, silence in between
+     and until the line is released;
      the JSON message «user-interrupted» drops what is still queued (barge-in). Either side hanging up ends the bridge.
   3. after the call GET /call/{id}: the transcript (artifact.messages), endedReason, the real cost and its breakdown → the call row;
      the ticket is opened by actions.finalize from the transcript (Claude reads it — the same path as a voice message), so dry run,
@@ -63,7 +65,19 @@ def ticket_output(cfg: dict, call: dict) -> dict:
     props = {k: {"type": v["type"], "description": FIELD_HINTS[k]} for k, v in EXTRACT_SCHEMA["properties"].items()}
     return {"type": "ai", "name": OUTPUT_NAME, "description": config.EXTRACT_RULES + who,
             "schema": {"type": "object", "properties": props, "required": list(EXTRACT_SCHEMA["required"])},
-            "model": {"provider": "anthropic", "model": cfg["vapi"]["model"], "maxTokens": 1500}}
+            "model": dict(zip(("provider", "model"), output_model(cfg["vapi"]["model"])), maxTokens=1500)}
+
+
+def output_model(model: str) -> tuple[str, str]:
+    """The model of the structured output: the dialog's own, unless Vapi does not take its provider there (xAI)."""
+    provider = config.VAPI_MODEL_PROVIDER.get(model, "anthropic")
+    return (provider, model) if provider in ("anthropic", "openai", "google") else config.VAPI_OUTPUT_FALLBACK
+
+
+# Hebrew words that never / always stop the assistant (stopSpeakingPlan) — next to Vapi's English defaults, which callers also use
+ACK_PHRASES = ["כן", "אוקיי", "בסדר", "אהה", "נכון", "מממ", "יופי", "טוב", "הבנתי", "ok", "okay", "yes", "mm-hmm", "uh-huh"]
+STOP_PHRASES = ["רגע", "חכי", "עצרי", "שניה", "סליחה", "לא", "stop", "wait", "no"]
+SILENCE = b"\x00" * FRAME
 
 
 def ticket_fields(data: dict) -> Optional[dict]:
@@ -83,22 +97,30 @@ def assistant_body(cfg: dict, call: dict, secrets: dict) -> dict:
     va = cfg["vapi"]
     known = call.get("known") or {}
     greeting = config.greeting(cfg, known, "C")
-    voice = {"provider": va["voice"], "voiceId": va["voice_id"]}
+    voice = {"provider": va["voice"], "voiceId": va["voice_id"], "speed": va["speed"]}
     if va["voice"] == "11labs":
-        voice["model"] = "eleven_v3"                        # the only ElevenLabs model with Hebrew
+        voice.update(model="eleven_v3", stability=va["stability"], similarityBoost=va["similarity"])   # the only ElevenLabs model with Hebrew
     if va["voice"] == "openai":
         voice["model"] = "gpt-4o-mini-tts"
+    provider = config.VAPI_MODEL_PROVIDER.get(va["model"], "anthropic")
     dg = cfg["dialog"]
     body = {
         "name": "compucenter-voice-ai",
         "firstMessageMode": "assistant-speaks-first",
         "firstMessage": greeting,
         "transcriber": dict(config.VAPI_TRANSCRIBERS[va["transcriber"]]["body"]),
-        "model": {"provider": "anthropic", "model": va["model"], "maxTokens": 400,
+        "model": {"provider": provider, "model": va["model"], "maxTokens": 400, "temperature": va["temperature"],
                   "messages": [{"role": "system", "content": config.vapi_prompt(cfg, known, call.get("caller"), greeting)}],
-                  "tools": [{"type": "endCall"}]},
+                  # the tool says nothing: without this Vapi adds its own «goodbye» («להתראות»), which talked over our closing and clipped
+                  # into a loud noise at the end (owner's test call 2026-11-15)
+                  "tools": [{"type": "endCall", "messages": [{"type": "request-start", "content": ""}]}]},
         "voice": voice,
         "backgroundSound": "off",
+        "firstMessageInterruptionsEnabled": va["greeting_interrupt"],
+        "startSpeakingPlan": {"waitSeconds": va["wait_s"],
+                              "transcriptionEndpointingPlan": {"onPunctuationSeconds": 0.1, "onNoPunctuationSeconds": va["end_pause_s"],
+                                                               "onNumberSeconds": min(3.0, max(1.0, va["end_pause_s"]))}},
+        "stopSpeakingPlan": {"numWords": va["interrupt_words"], "acknowledgementPhrases": ACK_PHRASES, "interruptionPhrases": STOP_PHRASES},
         "maxDurationSeconds": max(60, min(dg["max_call_s"], 1800)),
         "hooks": [{"on": "customer.speech.timeout", "options": {"timeoutSeconds": max(10, dg["no_input_s"] * 3)},
                    "do": [{"type": "say", "exact": cfg["texts"]["too_long"]}, {"type": "tool", "tool": {"type": "endCall"}}]}],
@@ -107,7 +129,9 @@ def assistant_body(cfg: dict, call: dict, secrets: dict) -> dict:
         "metadata": {"portal_call": str(call.get("id") or "")},
         "artifactPlan": {"structuredOutputs": [ticket_output(cfg, call)]},
     }
-    if va["byok_anthropic"] and secrets.get("anthropic"):
+    if va["denoise"]:
+        body["backgroundSpeechDenoisingPlan"] = {"smartDenoisingPlan": {"enabled": True}}
+    if va["byok_anthropic"] and provider == "anthropic" and secrets.get("anthropic"):
         body["credentials"] = [{"provider": "anthropic", "apiKey": secrets["anthropic"]}]
     return body
 
@@ -147,6 +171,7 @@ class Bridge:
         self.vapi_id = ""
         self.end_reason = ""
         self.fallback_reason = ""
+        self.player: Optional[asyncio.Task] = None
 
     def _event(self, kind: str, text: str, ok: bool = True):
         self.events.append({"t": round(time.monotonic() - self.t0, 1), "kind": kind, "text": text[:500], "ok": ok, "at": datetime.now(timezone.utc).isoformat()})
@@ -269,7 +294,13 @@ class Bridge:
         async def play():                                       # the queue → Asterisk, one frame every 20 ms
             nxt = time.monotonic()
             while True:
-                f = await self.out_q.get()
+                if self.port.realtime:                          # a steady stream: silence while Vapi is quiet and after it hung up, until
+                    try:                                        # the line is released (a stopped stream ends in carrier noise)
+                        f = self.out_q.get_nowait()
+                    except asyncio.QueueEmpty:
+                        f = SILENCE
+                else:
+                    f = await self.out_q.get()
                 await self.port.send(f)
                 nxt += audio.FRAME_MS / 1000
                 ahead = nxt - time.monotonic()
@@ -279,22 +310,28 @@ class Bridge:
                     nxt = time.monotonic()
 
         tasks = [asyncio.create_task(up()), asyncio.create_task(down())]
-        player = asyncio.create_task(play())
+        player = self.player = asyncio.create_task(play())
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
             for t in tasks:
                 t.cancel()
             await asyncio.sleep(0)
-            if not self.hung_up:                                # Vapi ended it: let the last words play out (at most 8 s)
-                end = time.monotonic() + 8
+            if not self.hung_up:                                # Vapi ended it: let the last words play out (at most 8 s);
+                end = time.monotonic() + 8                      # the player keeps sending silence until run_call releases the line
                 while not self.out_q.empty() and time.monotonic() < end:
                     await asyncio.sleep(0.05)
-            player.cancel()
+            else:
+                self.stop_audio()
             try:
                 await ws.close()
             except Exception:
                 pass
+
+    def stop_audio(self):
+        if self.player is not None:
+            self.player.cancel()
+            self.player = None
 
     def result(self, data: dict) -> dict:
         """The same shape as CallSession.result() (store.finish)."""
@@ -324,13 +361,17 @@ async def run_call(cfg: dict, secrets: dict, call: dict, port: Port, http=None, 
     """After the dialog: `on_done(partial result)` saves the call as «done», THEN the line is released (no silence while Vapi finishes its
     report, and the PBX's /result already says «done»), THEN Vapi's report is read (transcript, cost, the ticket fields)."""
     b = Bridge(cfg, secrets, call, port, http=http, connect=connect)
-    outcome = await b.run()
     data: dict = {}
-    if b.vapi_id and outcome == "done":
-        if on_done is not None:
-            await on_done(b.result({}))
-        await port.hangup()
-        data = await b.fetch()
+    try:
+        outcome = await b.run()
+        if b.vapi_id and outcome == "done":
+            if on_done is not None:
+                await on_done(b.result({}))
+            b.stop_audio()
+            await port.hangup()
+            data = await b.fetch()
+    finally:
+        b.stop_audio()
     return outcome, b.result(data)
 
 

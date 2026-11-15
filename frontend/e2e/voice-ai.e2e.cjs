@@ -88,6 +88,19 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('va-engine').click();
         await page.getByRole('option', { name: 'Vapi.ai' }).click();
         check('Vapi engine: its transcriber / voice settings', await page.getByTestId('va-vapi-transcriber').count() === 1);
+        await page.getByTestId('va-vapi-model').click();
+        check('Vapi engine: models besides Claude', await page.getByRole('option', { name: /OpenAI GPT-4\.1 mini/ }).count() === 1
+            && await page.getByRole('option', { name: /Gemini/ }).count() === 1);
+        await page.keyboard.press('Escape');
+        check('Vapi engine: voice speed / pauses / interruptions', (await Promise.all(['speed', 'wait_s', 'end_pause_s', 'interrupt_words', 'temperature']
+            .map(k => page.getByTestId(`va-vapi-${k}`).count()))).every(n => n === 1));
+        await page.getByTestId('va-vapi-voice').click();
+        await page.getByRole('option', { name: /ElevenLabs/ }).click();
+        await page.getByTestId('va-vapi-voice-id').click();
+        check('Vapi engine: ElevenLabs preset voices and an own ID', await page.getByRole('option', { name: 'Sarah — אישה' }).count() === 1
+            && await page.getByRole('option', { name: /מזהה אחר/ }).count() === 1);
+        await page.keyboard.press('Escape');
+        check('Vapi engine: ElevenLabs stability shown', await page.getByTestId('va-vapi-stability').count() === 1);
         await page.getByTestId('va-engine').click();
         await page.getByRole('option', { name: /הפורטל/ }).click();
         await page.getByTestId('va-costs').waitFor({ timeout: 15000 });

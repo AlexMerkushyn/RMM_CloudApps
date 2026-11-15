@@ -909,22 +909,24 @@ def test_vapi_bridge_audio_both_ways_transcript_cost_and_fallback(monkeypatch):
     assert seen[0][:2] == ("POST", "/call") and seen[0][3] == "Bearer vapi-private-key" and seen[1][:2] == ("GET", "/call/vc_1")
     assert body["transport"] == {"provider": "vapi.websocket", "audioFormat": {"format": "pcm_s16le", "container": "raw", "sampleRate": 8000}}
     a = body["assistant"]
-    assert a["model"]["provider"] == "anthropic" and a["model"]["model"] == "claude-sonnet-5" and a["model"]["tools"] == [{"type": "endCall"}]
+    assert a["model"]["provider"] == "anthropic" and a["model"]["model"] == "claude-sonnet-5" and a["model"]["tools"] == [{"type": "endCall", "messages": [{"type": "request-start", "content": ""}]}]
     assert "דני" in a["firstMessage"] and "open_ticket tool" in a["model"]["messages"][0]["content"] and a["serverMessages"] == []
-    assert a["transcriber"] == {"provider": "deepgram", "model": "nova-3", "language": "he"} and a["voice"] == {"provider": "azure", "voiceId": "he-IL-HilaNeural"}
+    assert a["transcriber"] == {"provider": "deepgram", "model": "nova-3", "language": "he"} and a["voice"] == {"provider": "azure", "voiceId": "he-IL-HilaNeural", "speed": 1.0}
     assert "credentials" not in a and "server" not in a                                   # our Claude key is not sent; Vapi never calls us
     so = a["artifactPlan"]["structuredOutputs"][0]                                          # Vapi fills the ticket fields itself (billed by Vapi)
     assert so["name"] == "portal_ticket" and so["model"] == {"provider": "anthropic", "model": "claude-sonnet-5", "maxTokens": 1500}
     assert set(so["schema"]["properties"]) == set(so["schema"]["required"]) and "additionalProperties" not in so["schema"] and "0501234567" in so["description"]
     assert [m for m in ws.sent if isinstance(m, bytes)] and len([m for m in ws.sent if isinstance(m, bytes)]) == 5        # the caller's audio went up
-    assert res["metrics"]["interrupted"] == 1 and 2 <= len(port.frames_sent) < 10 and all(len(f) == 320 for f in port.frames_sent)
+    speech = [f for f in port.frames_sent if f != vapi.SILENCE]                             # a steady stream: silence fills the gaps
+    assert res["metrics"]["interrupted"] == 1 and 2 <= len(speech) < 10 and all(len(f) == 320 for f in port.frames_sent)
     assert res["metrics"]["vapi_cost"] == 0.2134 and res["metrics"]["vapi_breakdown"]["vapi"] == 0.125 and res["end_reason"] == "assistant-ended-call"
     assert res["audio"] and "vapi-private-key" not in json.dumps(res["events"], ensure_ascii=False)
     assert vapi.ticket_fields({"artifact": {"structuredOutputs": {"x": {"name": "other", "result": {}}}}}) is None
     # our own Claude key only when the owner allows it
     cfg2 = config.normalize({"engine": "vapi", "vapi": {"byok_anthropic": True, "voice": "11labs", "voice_id": "Abc123"}})
     a2 = vapi.assistant_body(cfg2, call, secrets)
-    assert a2["credentials"] == [{"provider": "anthropic", "apiKey": "sk-ant-x"}] and a2["voice"] == {"provider": "11labs", "voiceId": "Abc123", "model": "eleven_v3"}
+    assert a2["credentials"] == [{"provider": "anthropic", "apiKey": "sk-ant-x"}] and a2["voice"] == {"provider": "11labs", "voiceId": "Abc123", "speed": 1.0,
+                                                                                                        "model": "eleven_v3", "stability": 0.5, "similarityBoost": 0.75}
     # the caller hangs up: Vapi is told to end the call
     ws3 = FakeVapiWS([], wait=True)
     outcome, res = run(vapi.run_call(cfg, secrets, call, SlowPort([b"\x01\x00" * 160] * 2, hang=True), http=http, connect=lambda url: ws3))
@@ -940,6 +942,72 @@ def test_vapi_bridge_audio_both_ways_transcript_cost_and_fallback(monkeypatch):
     assert run(vapi.ping("k", http=http))["ok"] is True
     with pytest.raises(vapi.VapiError):
         run(vapi.ping("k", http=bad))
+
+
+def test_vapi_models_voices_tuning_and_clean_ending(monkeypatch):
+    """Owner's test calls 2026-11-15: other models than Claude, ElevenLabs without an own Voice ID, speed / pauses / interruptions, a Latin
+    company name glued to «מ» was not spoken, and a loud noise at the end (Vapi's own «goodbye» over our closing, and no audio before hang-up)."""
+    import httpx
+    from app.services.voice_ai import costs, vapi
+    call = {"id": "c1", "caller": "0501234567", "known": {"company": "CloudApps"}, "mode": "C"}
+    secrets = {"vapi": "k", "anthropic": "sk-ant-x"}
+    # every model Vapi may run has a provider and a price; the structured output uses the same model, xAI falls back to OpenAI
+    assert set(config.VAPI_MODELS) == set(config.VAPI_MODEL_PROVIDER) and all(m in costs.LLM for m in config.VAPI_MODELS)
+    for model, provider, so_model in [("gpt-4.1-mini", "openai", ("openai", "gpt-4.1-mini")), ("gemini-3.1-flash-lite", "google", ("google", "gemini-3.1-flash-lite")),
+                                      ("grok-4.20-0309-non-reasoning", "xai", config.VAPI_OUTPUT_FALLBACK)]:
+        cfg = config.normalize({"engine": "vapi", "vapi": {"model": model, "byok_anthropic": True}})
+        a = vapi.assistant_body(cfg, call, secrets)
+        so = a["artifactPlan"]["structuredOutputs"][0]["model"]
+        assert a["model"]["provider"] == provider and a["model"]["model"] == model and (so["provider"], so["model"]) == so_model
+        assert "credentials" not in a                                                     # our Anthropic key never goes with another model
+    assert config.normalize({"vapi": {"model": "gpt-99"}})["vapi"]["model"] == "claude-sonnet-5"
+    # the tuning: clamped to Vapi's ranges, sent where Vapi reads it
+    cfg = config.normalize({"engine": "vapi", "vapi": {"speed": 9, "temperature": -1, "wait_s": 0.8, "end_pause_s": 2.2, "interrupt_words": 2,
+                                                       "denoise": True, "greeting_interrupt": True, "voice": "11labs", "voice_id": "matilda",
+                                                       "stability": 0.3, "similarity": "x"}})
+    va = cfg["vapi"]
+    assert (va["speed"], va["temperature"], va["stability"], va["similarity"]) == (1.2, 0.0, 0.3, 0.75)
+    a = vapi.assistant_body(cfg, call, secrets)
+    assert a["voice"] == {"provider": "11labs", "voiceId": "matilda", "speed": 1.2, "model": "eleven_v3", "stability": 0.3, "similarityBoost": 0.75}
+    assert a["model"]["temperature"] == 0.0 and a["firstMessageInterruptionsEnabled"] is True
+    assert a["startSpeakingPlan"] == {"waitSeconds": 0.8, "transcriptionEndpointingPlan": {"onPunctuationSeconds": 0.1, "onNoPunctuationSeconds": 2.2,
+                                                                                         "onNumberSeconds": 2.2}}
+    assert a["stopSpeakingPlan"]["numWords"] == 2 and "כן" in a["stopSpeakingPlan"]["acknowledgementPhrases"] and "רגע" in a["stopSpeakingPlan"]["interruptionPhrases"]
+    assert a["backgroundSpeechDenoisingPlan"] == {"smartDenoisingPlan": {"enabled": True}}
+    assert "backgroundSpeechDenoisingPlan" not in vapi.assistant_body(config.normalize({"engine": "vapi"}), call, secrets)
+    # ElevenLabs: a preset by default, an own library ID is kept; Azure: only its two Hebrew voices
+    assert config.normalize({"vapi": {"voice": "11labs"}})["vapi"]["voice_id"] == "sarah"
+    assert config.normalize({"vapi": {"voice": "11labs", "voice_id": "Xb7hH8MSUJpSbSDYk0k2"}})["vapi"]["voice_id"] == "Xb7hH8MSUJpSbSDYk0k2"
+    assert config.normalize({"vapi": {"voice": "azure", "voice_id": "sarah"}})["vapi"]["voice_id"] == "he-IL-HilaNeural"
+    # «מCloudApps» was skipped by the voice: the greeting and the model's rules separate the prefix
+    assert "מ-CloudApps" in a["firstMessage"] and "מCloudApps" not in a["firstMessage"] and "«מ-CloudApps»" in a["model"]["messages"][0]["content"]
+    assert config.speakable("מדברת עם Alex מCloudApps ב-2") == "מדברת עם Alex מ-CloudApps ב-2"
+    # the hang-up tool is silent (no Vapi «goodbye» over our closing) and the line gets silence until it is released
+    assert a["model"]["tools"] == [{"type": "endCall", "messages": [{"type": "request-start", "content": ""}]}]
+
+    def handler(request):
+        if request.method == "POST":
+            return httpx.Response(201, json={"id": "vc_9", "transport": {"websocketCallUrl": "wss://api.vapi.ai/vc_9/transport"}})
+        return httpx.Response(200, json={"id": "vc_9", "status": "ended", "endedReason": "assistant-ended-call", "artifact": {"messages": []}})
+    monkeypatch.setattr(vapi, "POLL_WAIT", 0.01)
+    monkeypatch.setattr(vapi, "OUTPUT_POLLS", 1)
+    port = SlowPort([b"\x01\x00" * 160] * 3)
+    at_hangup = {}
+
+    async def hangup():
+        at_hangup["sent"] = list(port.frames_sent)
+    port.hangup = hangup
+
+    async def saving(partial):                     # the service writes «done» here — the caller must not hear a dead line meanwhile
+        await asyncio.sleep(0.15)
+    ws = FakeVapiWS([audio.tone(200)[:640], json.dumps({"type": "status-update", "status": "ended"})])
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    outcome, _ = run(vapi.run_call(cfg, secrets, call, port, http=http, connect=lambda url: ws, on_done=saving))
+    sent = at_hangup["sent"]
+    assert outcome == "done" and len([f for f in sent if f != vapi.SILENCE]) == 2 and sent[-1] == vapi.SILENCE and sent.count(vapi.SILENCE) >= 4
+    n = len(port.frames_sent)
+    run(asyncio.sleep(0.1))
+    assert len(port.frames_sent) == n                                                      # and nothing after the line is released
 
 
 def test_vapi_engine_readiness_and_costs(env):
