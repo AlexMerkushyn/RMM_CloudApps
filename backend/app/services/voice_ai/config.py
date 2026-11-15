@@ -39,8 +39,22 @@ TTS_PROVIDERS = {
 }
 SECRETS = ("anthropic", "google", "openai", "azure", "elevenlabs", "vapi")
 ENGINES = ("portal", "vapi")                  # who runs the live dialog (C): our pipeline, or Vapi.ai over a websocket (services/voice_ai/vapi.py)
-# Vapi (docs.vapi.ai, checked 2026-11-15): Claude ids Vapi accepts; Hebrew transcribers / voices and how they are named there
-VAPI_MODELS = {"claude-haiku-5-5": "Claude Haiku 5.5 — מהיר וזול", "claude-sonnet-5": "Claude Sonnet 5 — מאוזן"}
+# Vapi (docs.vapi.ai + the OpenAPI spec api.vapi.ai/api-json, checked 2026-11-15): models Vapi accepts, Hebrew transcribers / voices.
+# A model id → its Vapi provider; ids must be in Vapi's enum of that provider. Non-reasoning models only (a phone turn must answer in ~1 s).
+VAPI_MODELS = {
+    "claude-haiku-5-5": "Claude Haiku 5.5 — מהיר וזול",
+    "claude-sonnet-5": "Claude Sonnet 5 — מאוזן",
+    "gpt-4.1-mini": "OpenAI GPT-4.1 mini — מהיר וזול",
+    "gpt-4.1": "OpenAI GPT-4.1 — חכם יותר",
+    "gpt-4o-mini": "OpenAI GPT-4o mini — הזול ביותר",
+    "gpt-4o": "OpenAI GPT-4o",
+    "gemini-3.1-flash-lite": "Google Gemini 3.1 Flash-Lite — מהיר וזול",
+    "grok-4.20-0309-non-reasoning": "xAI Grok 4.20 (בלי חשיבה)",
+}
+VAPI_MODEL_PROVIDER = {"claude-haiku-5-5": "anthropic", "claude-sonnet-5": "anthropic", "gpt-4.1-mini": "openai", "gpt-4.1": "openai",
+                       "gpt-4o-mini": "openai", "gpt-4o": "openai", "gemini-3.1-flash-lite": "google", "grok-4.20-0309-non-reasoning": "xai"}
+# Vapi's structured output (the ticket fields) takes only OpenAI / Anthropic / Google models — xAI dialogs extract with this one
+VAPI_OUTPUT_FALLBACK = ("openai", "gpt-4.1-mini")
 VAPI_TRANSCRIBERS = {
     "deepgram": {"label": "Deepgram Nova-3", "body": {"provider": "deepgram", "model": "nova-3", "language": "he"}},
     "azure": {"label": "Microsoft Azure", "body": {"provider": "azure", "language": "he-IL"}},
@@ -48,10 +62,28 @@ VAPI_TRANSCRIBERS = {
     "openai": {"label": "OpenAI gpt-4o-transcribe", "body": {"provider": "openai", "model": "gpt-4o-transcribe", "language": "he"}},
     "gladia": {"label": "Gladia Solaria", "body": {"provider": "gladia", "model": "solaria-1", "language": "he", "languageBehaviour": "manual"}},
 }
+# 11labs: Vapi's preset voices (no own ElevenLabs library needed; Eleven v3 speaks Hebrew with any of them) — or any Voice ID of your library
 VAPI_VOICES = {
-    "azure": {"label": "Microsoft Azure", "voices": ["he-IL-HilaNeural", "he-IL-AvriNeural"]},
-    "11labs": {"label": "ElevenLabs Eleven v3 (מזהה קול מהספרייה שלכם)", "voices": []},
-    "openai": {"label": "OpenAI gpt-4o-mini-tts", "voices": ["coral", "nova", "shimmer", "sage", "alloy"]},
+    "azure": {"label": "Microsoft Azure", "voices": ["he-IL-HilaNeural", "he-IL-AvriNeural"],
+              "labels": {"he-IL-HilaNeural": "Hila — אישה", "he-IL-AvriNeural": "Avri — גבר"}},
+    "11labs": {"label": "ElevenLabs Eleven v3", "custom": True,
+               "voices": ["sarah", "matilda", "andrea", "marissa", "myra", "paula", "mark", "ryan", "drew", "paul", "phillip", "steve", "joseph", "burt", "mrb"],
+               "labels": {"sarah": "Sarah — אישה", "matilda": "Matilda — אישה", "andrea": "Andrea — אישה", "marissa": "Marissa — אישה",
+                          "myra": "Myra — אישה", "paula": "Paula — אישה", "mark": "Mark — גבר", "ryan": "Ryan — גבר", "drew": "Drew — גבר",
+                          "paul": "Paul — גבר", "phillip": "Phillip — גבר", "steve": "Steve — גבר", "joseph": "Joseph — גבר", "burt": "Burt — גבר",
+                          "mrb": "Mr. B — גבר"}},
+    "openai": {"label": "OpenAI gpt-4o-mini-tts", "voices": ["coral", "nova", "shimmer", "sage", "alloy"], "labels": {}},
+}
+# the voice / turn-taking settings of a Vapi call: key → (default, min, max) — sent as voice.speed, model.temperature, startSpeakingPlan,
+# transcriptionEndpointingPlan, stopSpeakingPlan (ranges = Vapi's schema; speed = the range all three voices accept)
+VAPI_TUNING = {
+    "speed": (1.0, 0.7, 1.2),
+    "temperature": (0.5, 0.0, 1.0),
+    "wait_s": (0.4, 0.0, 2.0),
+    "end_pause_s": (1.5, 0.3, 3.0),
+    "interrupt_words": (0, 0, 5),
+    "stability": (0.5, 0.0, 1.0),
+    "similarity": (0.75, 0.0, 1.0),
 }
 EMAIL_RULES = ("never", "unknown", "always")
 UNKNOWN_POLICY = ("review", "customer", "email")
@@ -103,7 +135,8 @@ DEFAULTS: dict[str, Any] = {
     "texts": {k: v["text"] for k, v in TEXTS.items()},
     "prompt_extra": "",
     "engine": "portal",
-    "vapi": {"model": "claude-sonnet-5", "transcriber": "deepgram", "voice": "azure", "voice_id": "he-IL-HilaNeural", "byok_anthropic": False},
+    "vapi": {"model": "claude-sonnet-5", "transcriber": "deepgram", "voice": "azure", "voice_id": "he-IL-HilaNeural", "byok_anthropic": False,
+             "denoise": False, "greeting_interrupt": False, **{k: v[0] for k, v in VAPI_TUNING.items()}},
 }
 
 BASE_RULES = """You are the virtual phone assistant of Compucenter (קומפיוסנטר), an IT services company in Israel. A customer called the support line,
@@ -234,10 +267,14 @@ def normalize(raw: Optional[dict]) -> dict:
     va, vd = raw.get("vapi") or {}, d["vapi"]
     voice = _choice(va.get("voice"), VAPI_VOICES, vd["voice"])
     vid = va.get("voice_id") if isinstance(va.get("voice_id"), str) and re.match(r"^[A-Za-z0-9_\-]{1,64}$", va.get("voice_id") or "") else ""
-    if VAPI_VOICES[voice]["voices"] and vid not in VAPI_VOICES[voice]["voices"]:
-        vid = VAPI_VOICES[voice]["voices"][0]
+    vcat = VAPI_VOICES[voice]
+    if vcat["voices"] and vid not in vcat["voices"] and not (vcat.get("custom") and vid):
+        vid = vcat["voices"][0]
     out["vapi"] = {"model": _choice(va.get("model"), VAPI_MODELS, vd["model"]), "transcriber": _choice(va.get("transcriber"), VAPI_TRANSCRIBERS, vd["transcriber"]),
-                   "voice": voice, "voice_id": vid, "byok_anthropic": _bool(va.get("byok_anthropic"), vd["byok_anthropic"])}
+                   "voice": voice, "voice_id": vid, "byok_anthropic": _bool(va.get("byok_anthropic"), vd["byok_anthropic"]),
+                   "denoise": _bool(va.get("denoise"), False), "greeting_interrupt": _bool(va.get("greeting_interrupt"), False)}
+    for k, (dv, lo, hi) in VAPI_TUNING.items():
+        out["vapi"][k] = _int(va.get(k), dv, lo, hi) if isinstance(dv, int) else round(_float(va.get(k), dv, lo, hi), 2)
     out["retention_days"] = _int(raw.get("retention_days"), d["retention_days"], 7, 365)
     tx = raw.get("texts") or {}
     out["texts"] = {k: _text(tx.get(k), v) for k, v in d["texts"].items()}
@@ -278,6 +315,12 @@ def greeting(cfg: dict, known: dict, mode: str) -> str:
     return " ".join(greeting_parts(cfg, known, mode))
 
 
+def speakable(text: str) -> str:
+    """«מCloudApps» → «מ-CloudApps»: a Hebrew prefix glued to a Latin name made the synthesizer skip the name (owner's test call 2026-11-15:
+    «אני רואה שאתם מתקשרים מCloudApps» was heard without the company)."""
+    return re.sub(r"(?<=[\u05d0-\u05ea])(?=[A-Za-z])", "-", text or "")
+
+
 def greeting_parts(cfg: dict, known: dict, mode: str) -> list[str]:
     """Said one after the other (each fixed part may be the owner's recording)."""
     t = cfg["texts"]
@@ -285,9 +328,9 @@ def greeting_parts(cfg: dict, known: dict, mode: str) -> list[str]:
     if mode == "D":
         parts.append(t["d_prompt"])
     elif known.get("name") and known.get("company"):
-        parts.append(render(t["ask_known"], known))
+        parts.append(speakable(render(t["ask_known"], known)))
     elif known.get("company"):
-        parts.append(render(t["ask_company"], known))
+        parts.append(speakable(render(t["ask_company"], known)))
     else:
         parts.append(t["ask_unknown"])
     return [p for p in parts if p]
@@ -308,6 +351,9 @@ def system_prompt(cfg: dict, known: dict, caller: Optional[str], said: str) -> s
     callback = spoken_number(caller) if caller and re.sub(r"\D", "", caller) else "a hidden number — ask for a number to call back"
     rules = BASE_RULES.format(languages=" (if the caller speaks Russian, English or Arabic, answer in their language)" if dg["multi_language"] and
                               cfg["tts"]["provider"] != "local" else "", identity=identity, callback=callback, email_rule=email_rule)
+    if cfg["tts"]["provider"] != "local" or cfg.get("engine") == "vapi":
+        rules += ("\n- A name in Latin letters after a Hebrew prefix letter (מ, ב, ל, ו, ש, ה, כ) is written with a hyphen: «מ-CloudApps», "
+                  "never «מCloudApps» (the voice skips a glued name).")
     if cfg["tts"]["provider"] == "local":                     # our own Hebrew voice reads only Hebrew letters
         rules += ("\n- Write every word in Hebrew letters, also product names and English terms (אאוטלוק, וי פי אן, ווינדוס); "
                   "never Latin letters. Write numbers as digits separated by spaces.")
@@ -321,7 +367,8 @@ def vapi_prompt(cfg: dict, known: dict, caller: Optional[str], said: str) -> str
     return system_prompt(cfg, known, caller, said) + (
         "\n\nOn this line there is no open_ticket tool: the ticket is opened automatically from this conversation right after the call. "
         "So in step 6, when the caller confirms the summary, say exactly: «" + cfg["texts"]["closing"] + "» — and then use the tool that ends the call. "
-        "Use that tool also wherever these instructions say end_call.")
+        "Use that tool also wherever these instructions say end_call. The tool itself says nothing: your own goodbye is the last thing the caller "
+        "hears, so say it once, before the tool, and never twice.")
 
 
 def as_json(v) -> str:

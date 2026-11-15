@@ -22,7 +22,10 @@ export interface VaConfig {
     texts: Record<string, string>;
     prompt_extra: string;
     engine: 'portal' | 'vapi';
-    vapi: { model: string; transcriber: string; voice: string; voice_id: string; byok_anthropic: boolean };
+    vapi: {
+        model: string; transcriber: string; voice: string; voice_id: string; byok_anthropic: boolean; denoise: boolean; greeting_interrupt: boolean;
+        speed: number; temperature: number; wait_s: number; end_pause_s: number; interrupt_words: number; stability: number; similarity: number;
+    };
 }
 
 export interface VaReady { key: string; label: string; ok: boolean }
@@ -41,7 +44,11 @@ export interface VaSettings {
     catalog: {
         models: Record<string, string>; efforts: string[]; stt: Record<string, VaProvider>; tts: Record<string, VaProvider>; texts: Record<string, string>;
         defaults: Record<string, string>; recordable: string[]; available: { stt: Record<string, boolean>; tts: Record<string, boolean> };
-        vapi: { models: Record<string, string>; transcribers: Record<string, string>; voices: Record<string, { label: string; voices: string[] }> };
+        vapi: {
+            models: Record<string, string>; model_providers: Record<string, string>; transcribers: Record<string, string>;
+            voices: Record<string, { label: string; voices: string[]; labels?: Record<string, string>; custom?: boolean }>;
+            tuning: Record<string, [number, number, number]>;   // key → [default, min, max]
+        };
     };
     /** where «e-mail instead of a ticket» goes when ticket.email_to is empty (the system SMTP of «דואר יוצא») */
     mail: { server: boolean; recipients: string[] };

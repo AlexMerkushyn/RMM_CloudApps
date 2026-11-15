@@ -53,6 +53,14 @@ LLM = {
     "claude-sonnet-5-5": (2.0, 10.0),
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-sonnet-5": (2.0, 10.0),                    # the Sonnet Vapi accepts — the same price as Sonnet 5.5
+    # the other models Vapi can run the dialog with (config.VAPI_MODELS; checked 2026-11-15: developers.openai.com/api/docs/pricing,
+    # aistudio.google.com/docs/pricing, docs.x.ai/docs/models — standard tier, short prompts)
+    "gpt-4.1": (2.0, 8.0),
+    "gpt-4.1-mini": (0.40, 1.60),
+    "gpt-4o": (2.50, 10.0),
+    "gpt-4o-mini": (0.15, 0.60),
+    "gemini-3.1-flash-lite": (0.25, 1.50),
+    "grok-4.20-0309-non-reasoning": (1.25, 2.50),
 }
 LLM_SOURCE = "Anthropic — platform.claude.com pricing"
 
