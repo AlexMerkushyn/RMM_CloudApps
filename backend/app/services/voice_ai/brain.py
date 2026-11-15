@@ -90,7 +90,16 @@ def _api_error(e: Exception) -> BrainError:
     if isinstance(e, anthropic.RateLimitError):
         return BrainError("Claude: חריגה ממגבלת הקצב")
     if isinstance(e, anthropic.APIStatusError):
-        return BrainError(f"Claude: HTTP {e.status_code}")
+        body = e.body if isinstance(e.body, dict) else {}
+        err = body.get("error") if isinstance(body.get("error"), dict) else {}
+        said = str(err.get("message") or "").strip()              # Anthropic's own reason (never carries the key)
+        if "credit balance" in said.lower():
+            return BrainError("Claude: אין יתרה בחשבון Anthropic — צריך לטעון קרדיט ב-console.anthropic.com ← Plans & Billing (המפתח עצמו תקין)")
+        if e.status_code == 404 or err.get("type") == "not_found_error":
+            return BrainError(f"Claude: המודל לא זמין בחשבון הזה ({said[:160]})" if said else "Claude: המודל לא זמין בחשבון הזה")
+        if e.status_code == 403 or err.get("type") == "permission_error":
+            return BrainError("Claude: למפתח אין הרשאה" + (f" — {said[:160]}" if said else ""))
+        return BrainError(f"Claude: HTTP {e.status_code}" + (f" — {said[:200]}" if said else ""))
     if isinstance(e, anthropic.APIConnectionError):
         return BrainError("Claude: אין חיבור לשרת")
     return BrainError(f"Claude: {type(e).__name__}")
@@ -210,8 +219,8 @@ async def extract(api_key: str, model: str, transcript: str, caller: Optional[st
     return {k: data.get(k, False if k in ("has_request", "urgent") else "") for k in EXTRACT_SCHEMA["properties"]}
 
 
-async def ping(api_key: str, model: str) -> dict:
-    c = client_for(api_key, timeout=30.0)
+async def ping(api_key: str, model: str, client: Optional[AsyncAnthropic] = None) -> dict:
+    c = client or client_for(api_key, timeout=30.0)
     t0 = time.monotonic()
     try:
         msg = await c.messages.create(model=model, max_tokens=512, output_config={"effort": "low"},

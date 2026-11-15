@@ -693,6 +693,28 @@ def test_brain_extract_through_the_sdk():
     assert run(brain.extract("sk-test", "claude-haiku-5-5", "  ", None, {}, client=client))["has_request"] is False and len(seen) == 1
 
 
+def test_brain_errors_say_why():
+    """Anthropic's reason reaches the page («בדיקה»): an empty credit balance is a 400 that used to show as a bare «HTTP 400»."""
+    import httpx2
+    from anthropic import AsyncAnthropic
+    from app.services.voice_ai import brain
+    answers = [(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API."}}),
+               (404, {"type": "error", "error": {"type": "not_found_error", "message": "model: claude-x"}}),
+               (400, {"type": "error", "error": {"type": "invalid_request_error", "message": "max_tokens: too large"}})]
+
+    def handler(request):
+        code, body = answers.pop(0)
+        return httpx2.Response(code, json=body)
+    client = AsyncAnthropic(api_key="sk-test", http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)), max_retries=0)
+    msgs = []
+    for _ in range(3):
+        with pytest.raises(brain.BrainError) as e:
+            run(brain.ping("sk-test", "claude-opus-5-5", client=client))
+        msgs.append(str(e.value))
+    assert "אין יתרה" in msgs[0] and "המודל לא זמין" in msgs[1] and msgs[2] == "Claude: HTTP 400 — max_tokens: too large"
+    assert all("sk-test" not in m for m in msgs)
+
+
 def test_finalize_reads_the_message_after_a_dialog_failure(env):
     """C fell back to a voice message (on_error=record): the message is only in the recording — it is transcribed even though the dialog had caller lines."""
     client, _ = env
