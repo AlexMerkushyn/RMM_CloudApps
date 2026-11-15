@@ -86,6 +86,7 @@ class AudioSocketPort(Port):
     async def hangup(self):
         try:
             if not self.closed:
+                self.closed = True                     # once: the Vapi bridge releases the line early, on_audio hangs up again at the end
                 self.writer.write(struct.pack(">BH", KIND_HANGUP, 0))
                 await self.writer.drain()
         except (ConnectionError, OSError):
@@ -167,10 +168,20 @@ async def run_call(call, cfg: dict, secrets: dict, port: Port, prompts: Optional
     await heartbeat()
     outcome, sess, res = "fallback", None, None
     info = {"id": str(call.id), "uuid": call.call_uuid, "caller": call.caller, "known": call.known or {}, "mode": call.mode}
+    saved = False
+
+    async def released(partial: dict) -> None:
+        """Vapi: the dialog is over — the call is «done» BEFORE the line is released (the PBX asks /result at once and must hang up, not go
+        to Shidurit); the transcript, the cost and the ticket fields come from Vapi afterwards (store.complete)."""
+        nonlocal saved
+        async with AsyncSessionLocal() as db:
+            await store.finish(db, call, "done", partial, cfg["store_audio"])
+        saved = True
+
     try:
         if cfg.get("engine") == "vapi" and call.mode == "C":   # the live dialog through Vapi.ai (services/voice_ai/vapi.py); D stays ours
             from app.services.voice_ai import vapi
-            outcome, res = await vapi.run_call(cfg, secrets, info, port)
+            outcome, res = await vapi.run_call(cfg, secrets, info, port, on_done=released)
         else:
             stt, tts, factory = build(cfg, secrets, prompts)
             sess = CallSession(info, cfg, port, stt, tts, factory)
@@ -183,11 +194,16 @@ async def run_call(call, cfg: dict, secrets: dict, port: Port, prompts: Optional
             sess.fallback_reason = sess.fallback_reason or _state["last_error"]
     finally:
         _state["active"] -= 1
+    if saved:
+        outcome = "done"                                         # the dialog happened even if reading Vapi's report failed: the ticket still follows
     res = res or (sess.result() if sess else {"transcript": [], "events": [], "fields": {}, "hung_up": False, "switched": False, "end_reason": "error",
                                        "fallback_reason": _state["last_error"], "audio": b"", "metrics": {}})
     try:
         async with AsyncSessionLocal() as db:
-            await store.finish(db, call, outcome, res, cfg["store_audio"])
+            if saved:
+                await store.complete(db, call, res)
+            else:
+                await store.finish(db, call, outcome, res, cfg["store_audio"])
         if outcome == "done":
             from app.tasks.voice_ai_tasks import voice_ai_finalize
             voice_ai_finalize.delay(str(call.id))

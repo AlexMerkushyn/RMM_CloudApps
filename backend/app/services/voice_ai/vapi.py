@@ -25,6 +25,7 @@ from typing import Callable, Optional
 import httpx
 
 from app.services.voice_ai import audio, config
+from app.services.voice_ai.brain import EXTRACT_SCHEMA
 from app.services.voice_ai.session import Port
 
 log = logging.getLogger("servicedesk-voice")
@@ -35,6 +36,46 @@ ROLES = {"user": "caller", "bot": "assistant", "assistant": "assistant"}
 
 class VapiError(Exception):
     pass
+
+
+OUTPUT_NAME = "portal_ticket"
+POLL_WAIT = 1.5          # seconds between GET /call polls after the dialog
+OUTPUT_POLLS = 12        # polls to wait for the structured output once the call is «ended» (the line is already released)
+FIELD_HINTS = {
+    "has_request": "true when the caller asked for anything (a problem, a question, a call back); false only for silence, a wrong number, "
+                   "an advertisement or a hang-up",
+    "caller_name": "the caller's name as said, in Hebrew; empty if not said",
+    "company": "the caller's company as said, in Hebrew; empty if not said",
+    "subject": "the problem in a few words, up to 60 characters, in Hebrew",
+    "details": "everything useful for the technician, 1-5 sentences, in Hebrew",
+    "callback_number": "the number to call back, digits only; empty if not said",
+    "email": "the e-mail address the caller said; empty if not said",
+    "urgent": "true only for a real emergency (a server or the whole office down, a security incident, 'urgent' said explicitly)",
+}
+
+
+def ticket_output(cfg: dict, call: dict) -> dict:
+    """Vapi's own extraction of the ticket fields after the call (artifactPlan.structuredOutputs, the same fields and rules as brain.extract) —
+    done and billed by Vapi, so a Vapi call needs no credit on our Anthropic account (owner 2026-11-15)."""
+    known = call.get("known") or {}
+    who = (f" Caller ID: {call.get('caller') or 'hidden'}. What the portal knows about this number: "
+           + (json.dumps(known, ensure_ascii=False) if known else "nothing") + ".")
+    props = {k: {"type": v["type"], "description": FIELD_HINTS[k]} for k, v in EXTRACT_SCHEMA["properties"].items()}
+    return {"type": "ai", "name": OUTPUT_NAME, "description": config.EXTRACT_RULES + who,
+            "schema": {"type": "object", "properties": props, "required": list(EXTRACT_SCHEMA["required"])},
+            "model": {"provider": "anthropic", "model": cfg["vapi"]["model"], "maxTokens": 1500}}
+
+
+def ticket_fields(data: dict) -> Optional[dict]:
+    """GET /call/{id} → the fields of our structured output (artifact.structuredOutputs = {id: {name, result}}), or None when Vapi gave none."""
+    so = (data.get("artifact") or {}).get("structuredOutputs") or data.get("structuredOutputs")
+    items = so.values() if isinstance(so, dict) else so if isinstance(so, list) else []
+    for it in items:
+        if isinstance(it, dict) and it.get("name") == OUTPUT_NAME and isinstance(it.get("result"), dict):
+            r = it["result"]
+            return {k: (r.get(k) is True if k in ("has_request", "urgent") else str(r.get(k) or "").strip()[:2000])
+                    for k in EXTRACT_SCHEMA["properties"]}
+    return None
 
 
 def assistant_body(cfg: dict, call: dict, secrets: dict) -> dict:
@@ -64,6 +105,7 @@ def assistant_body(cfg: dict, call: dict, secrets: dict) -> dict:
         "serverMessages": [],                               # nothing is sent to a server: the portal fetches the call afterwards
         "clientMessages": ["user-interrupted", "status-update", "transcript"],
         "metadata": {"portal_call": str(call.get("id") or "")},
+        "artifactPlan": {"structuredOutputs": [ticket_output(cfg, call)]},
     }
     if va["byok_anthropic"] and secrets.get("anthropic"):
         body["credentials"] = [{"provider": "anthropic", "apiKey": secrets["anthropic"]}]
@@ -136,19 +178,25 @@ class Bridge:
             raise VapiError("Vapi לא החזיר כתובת websocket")
         return url
 
-    async def fetch(self, tries: int = 10, wait: float = 1.5) -> dict:
-        """The ended call (transcript, cost). Vapi finishes the report a moment after the hang-up."""
+    async def fetch(self, tries: int = 30, wait: Optional[float] = None, output_wait: Optional[int] = None) -> dict:
+        """The ended call (transcript, cost, our structured output). Vapi finishes the report a moment after the hang-up and the structured
+        output a little later — wait for it at most `output_wait` more polls (the line is already released, nobody waits on the phone)."""
         if not self.vapi_id:
             return {}
+        wait = POLL_WAIT if wait is None else wait
+        output_wait = OUTPUT_POLLS if output_wait is None else output_wait
         c = await self._client()
         data: dict = {}
+        ended = 0
         try:
             for _ in range(tries):
                 r = await c.get(f"{API}/call/{self.vapi_id}", headers=self._headers())
                 if r.status_code < 300:
                     data = r.json()
                     if data.get("status") == "ended" and (data.get("artifact") or data.get("endedReason")):
-                        break
+                        ended += 1
+                        if ticket_fields(data) is not None or ended > output_wait:
+                            break
                 await asyncio.sleep(wait)
         except httpx.HTTPError as e:
             self._event("vapi", f"קריאת סיכום השיחה מ-Vapi נכשלה: {type(e).__name__}", ok=False)
@@ -255,7 +303,15 @@ class Bridge:
         reason = str(data.get("endedReason") or self.end_reason or ("caller-hung-up" if self.hung_up else ""))
         if data:
             self._event("vapi", f"סיום: {reason or '—'}" + (f" · עלות Vapi ${float(cost):.3f}" if isinstance(cost, (int, float)) else ""))
-        return {"transcript": transcript_of(data), "events": self.events, "fields": {}, "hung_up": self.hung_up, "switched": False,
+        fields: dict = {}
+        if data:
+            got = ticket_fields(data)
+            if got is not None:
+                fields = {**got, "from": "vapi"}
+                self._event("vapi", "Vapi מילא את שדות הקריאה" if got["has_request"] else "Vapi: לא נמצאה בקשה בשיחה")
+            else:
+                self._event("vapi", "Vapi לא החזיר את שדות הקריאה — Claude של הפורטל ימלא אותם מהתמליל", ok=False)
+        return {"transcript": transcript_of(data), "events": self.events, "fields": fields, "hung_up": self.hung_up, "switched": False,
                 "end_reason": reason[:120], "fallback_reason": self.fallback_reason, "audio": bytes(self.caller_audio),
                 "metrics": {"engine": "vapi", "vapi_call": self.vapi_id, "vapi_cost": cost if isinstance(cost, (int, float)) else None,
                             "vapi_breakdown": {k: cb.get(k) for k in ("stt", "llm", "tts", "vapi", "transport", "total", "llmPromptTokens",
@@ -263,10 +319,18 @@ class Bridge:
                             "interrupted": self.interrupted, "seconds": round(len(self.caller_audio) / (audio.RATE * 2), 1)}}
 
 
-async def run_call(cfg: dict, secrets: dict, call: dict, port: Port, http=None, connect=None) -> tuple[str, dict]:
+async def run_call(cfg: dict, secrets: dict, call: dict, port: Port, http=None, connect=None,
+                   on_done: Optional[Callable] = None) -> tuple[str, dict]:
+    """After the dialog: `on_done(partial result)` saves the call as «done», THEN the line is released (no silence while Vapi finishes its
+    report, and the PBX's /result already says «done»), THEN Vapi's report is read (transcript, cost, the ticket fields)."""
     b = Bridge(cfg, secrets, call, port, http=http, connect=connect)
     outcome = await b.run()
-    data = await b.fetch() if b.vapi_id and outcome == "done" else {}
+    data: dict = {}
+    if b.vapi_id and outcome == "done":
+        if on_done is not None:
+            await on_done(b.result({}))
+        await port.hangup()
+        data = await b.fetch()
     return outcome, b.result(data)
 
 

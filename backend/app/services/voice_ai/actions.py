@@ -109,8 +109,15 @@ async def finalize(db: AsyncSession, call_id, client: Optional[PriorityAPIClient
     call.ticket_attempts = (call.ticket_attempts or 0) + 1
     fields = dict(call.fields or {})
     try:
-        # 1. the fields
-        if not fields.get("has_request"):
+        # 1. the fields (a Vapi call brings them from Vapi's own structured output — no Claude of ours, no credit needed)
+        if not fields.get("has_request") and fields.get("from") != "vapi" and extract_fn is None and not secrets.get("anthropic") \
+                and (call.metrics or {}).get("engine") == "vapi":
+            call.ticket_status = "review"                                 # Vapi gave no fields and we have no Claude key: a person reads the transcript
+            event(call, "ticket", "Vapi לא החזיר את שדות הקריאה ואין מפתח Claude בפורטל — לטיפול ידני (התמליל המלא בשיחה)", ok=False)
+            await db.commit()
+            await notify(db, call, cfg, send_mail)
+            return call.ticket_status
+        if not fields.get("has_request") and fields.get("from") != "vapi":
             switched = bool((call.metrics or {}).get("switched"))         # C fell back to a message: the message is only in the recording
             if switched or not any(t.get("role") == "caller" for t in call.transcript or []):
                 rec = await db.get(VoiceAiAudio, call.id)

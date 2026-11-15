@@ -320,6 +320,10 @@ def test_journal_ai_call_is_not_missed(env):
     client.portal.call(go)
 
 
+async def _no_mail(to, subject, body, attachments=None, reply_to=None):
+    return True, None
+
+
 class FakePriority:
     def __init__(self, contacts=(), fail=False):
         self.contacts, self.fail, self.created, self.appended = list(contacts), fail, [], []
@@ -857,20 +861,27 @@ class SlowPort(FakePort):
         self.frames_sent.append(frame)
 
 
-def test_vapi_bridge_audio_both_ways_transcript_cost_and_fallback():
+def test_vapi_bridge_audio_both_ways_transcript_cost_and_fallback(monkeypatch):
     import httpx
     from app.services.voice_ai import vapi
-    seen = []
+    monkeypatch.setattr(vapi, "POLL_WAIT", 0.01)
+    seen, order = [], []
+    ticket = {"has_request": True, "caller_name": "דני", "company": "אלפא", "subject": "מדפסת", "details": "המדפסת לא עובדת", "callback_number": "0501234567",
+              "email": "", "urgent": False}
     ended = {"id": "vc_1", "status": "ended", "endedReason": "assistant-ended-call", "cost": 0.2134,
              "costBreakdown": {"stt": 0.02, "llm": 0.05, "tts": 0.01, "vapi": 0.125, "transport": 0, "total": 0.2134, "llmPromptTokens": 9000},
              "artifact": {"messages": [{"role": "system", "message": "rules"}, {"role": "bot", "message": "שלום, הגעתם לקומפיוסנטר", "secondsFromStart": 0.4},
                                        {"role": "user", "message": "המדפסת לא עובדת", "secondsFromStart": 3.2}]}}
+    polls = {"n": 0}
 
     def handler(request):
         seen.append((request.method, request.url.path, json.loads(request.content) if request.content else None, request.headers.get("authorization")))
         if request.method == "POST":
             return httpx.Response(201, json={"id": "vc_1", "status": "queued", "transport": {"websocketCallUrl": "wss://api.vapi.ai/vc_1/transport"}})
-        return httpx.Response(200, json=ended)
+        order.append("get")
+        polls["n"] += 1                            # the structured output comes a little after «ended»
+        art = {**ended["artifact"], **({"structuredOutputs": {"so-1": {"name": "portal_ticket", "result": ticket}}} if polls["n"] >= 3 else {})}
+        return httpx.Response(200, json={**ended, "artifact": art})
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     cfg = config.normalize({"engine": "vapi", "vapi": {"transcriber": "deepgram", "voice": "azure"}})
     secrets = {"vapi": "vapi-private-key", "anthropic": "sk-ant-x"}
@@ -879,7 +890,19 @@ def test_vapi_bridge_audio_both_ways_transcript_cost_and_fallback():
     ws = FakeVapiWS([tone[:3200], ("sleep", 0.05), json.dumps({"type": "user-interrupted"}), ("sleep", 0.02), tone[:640],
                      json.dumps({"type": "status-update", "status": "ended", "endedReason": "assistant-ended-call"})])
     port = SlowPort([b"\x01\x00" * 160] * 5)
-    outcome, res = run(vapi.run_call(cfg, secrets, call, port, http=http, connect=lambda url: ws))
+    orig_hangup = port.hangup
+
+    async def hangup():
+        order.append("hangup")
+        await orig_hangup()
+    port.hangup = hangup
+
+    async def released(partial):                   # the service saves «done» here — before the line is released, before Vapi's report
+        order.append("done")
+        assert partial["fields"] == {} and partial["audio"]
+    outcome, res = run(vapi.run_call(cfg, secrets, call, port, http=http, connect=lambda url: ws, on_done=released))
+    assert order[:3] == ["done", "hangup", "get"] and polls["n"] == 3
+    assert res["fields"] == {**ticket, "from": "vapi"} and any("Vapi מילא" in e["text"] for e in res["events"])
     assert outcome == "done" and res["transcript"] == [{"role": "assistant", "text": "שלום, הגעתם לקומפיוסנטר", "t": 0.4},
                                                        {"role": "caller", "text": "המדפסת לא עובדת", "t": 3.2}]
     body = seen[0][2]
@@ -890,10 +913,14 @@ def test_vapi_bridge_audio_both_ways_transcript_cost_and_fallback():
     assert "דני" in a["firstMessage"] and "open_ticket tool" in a["model"]["messages"][0]["content"] and a["serverMessages"] == []
     assert a["transcriber"] == {"provider": "deepgram", "model": "nova-3", "language": "he"} and a["voice"] == {"provider": "azure", "voiceId": "he-IL-HilaNeural"}
     assert "credentials" not in a and "server" not in a                                   # our Claude key is not sent; Vapi never calls us
+    so = a["artifactPlan"]["structuredOutputs"][0]                                          # Vapi fills the ticket fields itself (billed by Vapi)
+    assert so["name"] == "portal_ticket" and so["model"] == {"provider": "anthropic", "model": "claude-sonnet-5", "maxTokens": 1500}
+    assert set(so["schema"]["properties"]) == set(so["schema"]["required"]) and "additionalProperties" not in so["schema"] and "0501234567" in so["description"]
     assert [m for m in ws.sent if isinstance(m, bytes)] and len([m for m in ws.sent if isinstance(m, bytes)]) == 5        # the caller's audio went up
     assert res["metrics"]["interrupted"] == 1 and 2 <= len(port.frames_sent) < 10 and all(len(f) == 320 for f in port.frames_sent)
     assert res["metrics"]["vapi_cost"] == 0.2134 and res["metrics"]["vapi_breakdown"]["vapi"] == 0.125 and res["end_reason"] == "assistant-ended-call"
-    assert res["fields"] == {} and res["audio"] and "vapi-private-key" not in json.dumps(res["events"], ensure_ascii=False)
+    assert res["audio"] and "vapi-private-key" not in json.dumps(res["events"], ensure_ascii=False)
+    assert vapi.ticket_fields({"artifact": {"structuredOutputs": {"x": {"name": "other", "result": {}}}}}) is None
     # our own Claude key only when the owner allows it
     cfg2 = config.normalize({"engine": "vapi", "vapi": {"byok_anthropic": True, "voice": "11labs", "voice_id": "Abc123"}})
     a2 = vapi.assistant_body(cfg2, call, secrets)
@@ -902,6 +929,9 @@ def test_vapi_bridge_audio_both_ways_transcript_cost_and_fallback():
     ws3 = FakeVapiWS([], wait=True)
     outcome, res = run(vapi.run_call(cfg, secrets, call, SlowPort([b"\x01\x00" * 160] * 2, hang=True), http=http, connect=lambda url: ws3))
     assert outcome == "done" and res["hung_up"] and json.dumps({"type": "end-call"}) in ws3.sent
+    polls["n"] = -100                                                                       # Vapi never gives the fields: wait a little, then without
+    outcome, res = run(vapi.run_call(cfg, secrets, call, SlowPort([b"\x01\x00" * 160] * 2, hang=True), http=http, connect=lambda url: FakeVapiWS([], wait=True)))
+    assert res["fields"] == {} and any("Vapi לא החזיר" in e["text"] for e in res["events"])
     # Vapi refuses the call → fallback (Shidurit), nothing heard
     bad = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(401, json={"message": "Invalid Key"})))
     outcome, res = run(vapi.run_call(cfg, secrets, call, SlowPort([]), http=bad, connect=lambda url: ws))
@@ -928,8 +958,38 @@ def test_vapi_engine_readiness_and_costs(env):
             store.write_secret(row, "vapi", "vapi-key-0000")
             await db.commit()
             assert {r["key"]: r["ok"] for r in store.readiness(row)}["vapi"] is True
+            # no Claude key and no credit at Anthropic do not stop Vapi (owner 2026-11-15)
+            keys = {r["key"]: r["ok"] for r in store.readiness(row, credit_state={"state": "empty"})}
+            assert "anthropic" not in keys and "credit" not in keys and all(keys.values())
             row.mode = "D"                                                                      # D always uses our pipeline
-            assert "stt" in {r["key"] for r in store.readiness(row)}
+            keys = {r["key"]: r["ok"] for r in store.readiness(row, credit_state={"state": "empty"})}
+            assert "stt" in keys and "anthropic" in keys
+            # the ticket: Vapi's fields are used as they are — our Claude is never asked
+            row.mode = "C"
+            row.config = config.normalize({"engine": "vapi", "ticket": {"dry_run": True, "merge_minutes": 0}})
+            anth = store.read_secrets(row).get("anthropic")
+            store.write_secret(row, "anthropic", None)
+            await db.commit()
+            vf = {"has_request": True, "caller_name": "רות", "company": "בטא", "subject": "רשת", "details": "אין רשת", "callback_number": "0509990061",
+                  "email": "", "urgent": False, "from": "vapi"}
+            c1 = VoiceAiCall(call_uuid=str(uuid.uuid4()), caller="0509990061", status="done", mode="C", ticket_status="pending", fields=vf,
+                             metrics={"engine": "vapi"}, transcript=[{"role": "caller", "text": "אין רשת"}])
+            c2 = VoiceAiCall(call_uuid=str(uuid.uuid4()), caller="0509990062", status="done", mode="C", ticket_status="pending", fields={},
+                             metrics={"engine": "vapi"}, transcript=[{"role": "caller", "text": "שלום"}])
+            c3 = VoiceAiCall(call_uuid=str(uuid.uuid4()), caller="0509990063", status="done", mode="C", ticket_status="pending",
+                             fields={**vf, "has_request": False}, metrics={"engine": "vapi"}, transcript=[{"role": "caller", "text": "טעות"}])
+            db.add_all([c1, c2, c3])
+            await db.commit()
+
+            async def never(t):
+                raise AssertionError("our Claude must not be asked")
+            alpha = Contact(phone_id=1, name="רות", email="", custname="C100", custdes="בטא", phone="0509990061")
+            assert await actions.finalize(db, c1.id, client=FakePriority([alpha]), extract_fn=never) == "dry_run"
+            assert await actions.finalize(db, c3.id, client=FakePriority([]), extract_fn=never) == "skipped"          # Vapi: no request
+            assert await actions.finalize(db, c2.id, client=FakePriority([]), send_mail=_no_mail) == "review"          # no fields, no Claude key
+            assert any("לטיפול ידני" in e["text"] for e in (await db.get(VoiceAiCall, c2.id)).events)
+            store.write_secret(row, "anthropic", anth)
+            await db.commit()
     client.portal.call(go)
     cfg = config.normalize({"engine": "vapi"})
     r = costs.report(cfg, 100, 2.0, "C")
@@ -940,6 +1000,42 @@ def test_vapi_engine_readiness_and_costs(env):
     assert local["call"]["stt"] == 0 and local["call"]["tts"] == 0 and local["call"]["total"] < 0.01
     d = costs.report(config.normalize({}), 50, 1.0, "D")
     assert not any(p["vapi"] for p in d["presets"]) and d["current"]["call"]["tts"] == 0
+
+
+def test_vapi_call_is_done_before_the_line_is_released(env, monkeypatch):
+    """service.run_call with Vapi: the call is «done» (the PBX's /result) before the line is released; Vapi's report is written afterwards."""
+    client, _ = env
+    from app.services.voice_ai import vapi
+    from app.tasks import voice_ai_tasks
+    queued = []
+    monkeypatch.setattr(voice_ai_tasks.voice_ai_finalize, "delay", lambda *a: queued.append(a))
+    base = {"transcript": [], "events": [], "fields": {}, "hung_up": False, "switched": False, "end_reason": "", "fallback_reason": None,
+            "audio": audio.tone(300), "metrics": {"engine": "vapi", "vapi_call": "vc_9"}}
+    fields = {"has_request": True, "caller_name": "רות", "company": "", "subject": "רשת", "details": "אין רשת", "callback_number": "", "email": "",
+              "urgent": True, "from": "vapi"}
+
+    async def fake_run_call(cfg, secrets, info, port, on_done=None):
+        await on_done(dict(base))
+        async with AsyncSessionLocal() as db:
+            assert await store.result(db, info["uuid"]) == "done"            # the PBX asks now → hangs up, never Shidurit
+        return "done", {**base, "transcript": [{"role": "caller", "text": "אין רשת", "t": 1.0}], "fields": fields, "end_reason": "assistant-ended-call",
+                        "metrics": {**base["metrics"], "vapi_cost": 0.12}}
+    monkeypatch.setattr(vapi, "run_call", fake_run_call)
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            c = VoiceAiCall(call_uuid=str(uuid.uuid4()), caller="0509990071", status="active", mode="C", ticket_status="pending",
+                            answered_at=datetime.now(timezone.utc))
+            db.add(c)
+            await db.commit()
+            cfg = config.normalize({"engine": "vapi"})
+            assert await service.run_call(c, cfg, {}, FakePort([])) == "done"
+        async with AsyncSessionLocal() as db:
+            got = await db.get(VoiceAiCall, c.id)
+            assert got.status == "done" and got.fields == fields and got.urgent and got.transcript[0]["text"] == "אין רשת"
+            assert got.metrics["vapi_cost"] == 0.12 and got.metrics["end_reason"] == "assistant-ended-call" and got.duration_s is not None
+            assert (await db.get(VoiceAiAudio, c.id)) is not None and queued == [(str(c.id),)]
+    client.portal.call(go)
 
 
 def test_finalize_reads_the_message_after_a_dialog_failure(env):

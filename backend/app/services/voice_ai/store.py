@@ -96,12 +96,15 @@ def readiness(row: Optional[VoiceAiSettings], cfg: Optional[dict] = None, credit
     """What the assistant needs before it may take calls: [{key, label, ok}]. `credit_state` (credit.read): «empty» adds a missing item."""
     cfg = cfg or config.normalize(row.config if row else None)
     sec = read_secrets(row)
-    out = [{"key": "anthropic", "label": "מפתח Claude (Anthropic)", "ok": bool(sec.get("anthropic"))}]
-    if sec.get("anthropic") and credit_state and credit_state.get("state") == "empty":
-        out.append({"key": "credit", "label": "קרדיט בחשבון Anthropic — נגמר (לטעון ב-console.anthropic.com, ואז «בדיקה»)", "ok": False})
     vapi_live = cfg.get("engine") == "vapi" and bool(row) and row.mode == "C"
-    if vapi_live:                                             # Vapi runs the dialog (its own speech); our Claude key still makes the ticket
-        out.append({"key": "vapi", "label": "מפתח Vapi (השיחה החיה עוברת דרך Vapi)", "ok": bool(sec.get("vapi"))})
+    if vapi_live:
+        # Vapi runs the dialog AND fills the ticket fields (its structured output, billed by Vapi) — our Claude key / credit is not needed
+        # (owner 2026-11-15: no credit at Anthropic must not stop Vapi). Without Vapi's fields the call waits for a person.
+        out = [{"key": "vapi", "label": "מפתח Vapi (השיחה החיה ושדות הקריאה — דרך Vapi)", "ok": bool(sec.get("vapi"))}]
+    else:
+        out = [{"key": "anthropic", "label": "מפתח Claude (Anthropic)", "ok": bool(sec.get("anthropic"))}]
+        if sec.get("anthropic") and credit_state and credit_state.get("state") == "empty":
+            out.append({"key": "credit", "label": "קרדיט בחשבון Anthropic — נגמר (לטעון ב-console.anthropic.com, ואז «בדיקה»)", "ok": False})
     for key, kind, prov, what in () if vapi_live else (("stt", "stt", cfg["stt"]["provider"], "תמלול"), ("stt_long", "stt", long_provider(cfg), "תמלול הקלטות"),
                                                       ("tts", "tts", cfg["tts"]["provider"], "הקראה")):
         if key == "stt_long" and prov == cfg["stt"]["provider"]:
@@ -221,6 +224,18 @@ async def finish(db: AsyncSession, call: VoiceAiCall, outcome: str, res: dict, s
         db.add(VoiceAiAudio(call_id=call.id, wav=audio.to_wav(res["audio"]), seconds=audio.seconds(res["audio"])))
     if call.linkedid and outcome == "done":
         await mark_journal(db, call.linkedid)
+    await db.commit()
+
+
+async def complete(db: AsyncSession, call: VoiceAiCall, res: dict) -> None:
+    """A Vapi call already saved as «done» (the line was released first): what Vapi reported afterwards — the transcript, the events,
+    the real cost and the ticket fields of its structured output. The audio and the times stay as finish() wrote them."""
+    call = await db.get(VoiceAiCall, call.id)
+    call.transcript = res["transcript"][:400]
+    call.events = res["events"][:300]
+    call.metrics = {**(call.metrics or {}), **res["metrics"], "end_reason": res["end_reason"], "hung_up": res["hung_up"]}
+    call.fields = res["fields"] or {}
+    call.urgent = bool((res["fields"] or {}).get("urgent"))
     await db.commit()
 
 
