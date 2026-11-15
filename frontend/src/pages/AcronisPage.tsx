@@ -76,7 +76,7 @@ const AcronisPage: React.FC = () => {
         { path: '/acronis/devices', label: 'מכשירים', show: canView },
         { path: '/acronis/alerts', label: 'התראות', show: canView },
         { path: '/acronis/reports', label: 'דוחות', show: checkPermission(user, 'acronis.reports', 'read') },
-        { path: '/acronis/billing', label: 'חיוב ושימוש', show: checkPermission(user, 'acronis.billing', 'read') },
+        { path: '/acronis/billing', label: 'חיוב ושימוש', show: checkPermission(user, 'acronis.billing', 'read') || checkPermission(user, 'acronis.finance', 'read') },
         { path: '/acronis/explorer', label: 'חוקר API', show: !!user?.is_superuser },
     ].filter(t => t.show);
     const clean = pathname.replace(/\/$/, '');
@@ -108,7 +108,8 @@ const AcronisPage: React.FC = () => {
             {current.path === '/acronis/customers' && <AcrCustomersTab uid={uid} />}
             {current.path === '/acronis/devices' && <DevicesTable initialStatus={status} />}
             {current.path === '/acronis/alerts' && <AlertsFeed />}
-            {current.path === '/acronis/billing' && <AcrBillingTab canWrite={checkPermission(user, 'acronis.billing', 'write')} />}
+            {current.path === '/acronis/billing' && <AcrBillingTab canWrite={checkPermission(user, 'acronis.billing', 'write')} billing={checkPermission(user, 'acronis.billing', 'read')}
+                finance={checkPermission(user, 'acronis.finance', 'read')} financeWrite={checkPermission(user, 'acronis.finance', 'write')} />}
             {current.path === '/acronis/reports' && <AcrReportsTab canSave={checkPermission(user, 'acronis.reports', 'write')} />}
             {current.path === '/acronis/explorer' && <ExplorerTab />}
         </Box>

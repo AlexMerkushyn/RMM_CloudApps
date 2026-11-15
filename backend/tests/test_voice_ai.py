@@ -1,0 +1,1222 @@
+"""
+«עוזר קולי» (services/voice_ai, routers/voice_ai.py, docs/asterisc/VOICE_AI.md). No network anywhere: the PBX is a scripted `Port`, speech is
+FakeStt / FakeTts, Claude is a scripted dialog / extract function, Priority is a fake client. The settings row (id=1), the module switch and
+everything the tests write («vai-test» users, calls of the test numbers) are put back / removed at the end.
+"""
+import asyncio
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import delete, text
+
+from app.core import security
+from app.core.permissions import normalize_permissions
+from app.db.session import AsyncSessionLocal
+from app.models.pbx import PbxCall
+from app.models.user import User
+from app.models.user_group import UserGroup
+from app.models.voice_ai import VoiceAiAudio, VoiceAiCall, VoiceAiPrompt, VoiceAiSettings
+from app.services.mail2priority.priority_client import Contact, PriorityError
+from app.services.pbx import calls as pbx_calls
+from app.services.voice_ai import actions, audio, config, credit, local_speech, service, speech, store
+from app.services.voice_ai.session import CallSession, Port
+from app.services.voice_ai.speech import FakeStt, FakeTts
+
+P = "vai-test"
+PBX_IP = "10.99.0.7"
+NUM = "0509990001"
+
+
+# ------------------------------------------------------------------ pure parts
+
+def test_normalize_defaults_and_bad_values():
+    d = config.normalize(None)
+    assert d["contexts"] == {"day": True, "night": False, "holiday": False} and d["ticket"]["dry_run"] is True and d["llm"]["model_live"] == "claude-opus-5-5"
+    bad = config.normalize({"contexts": {"night": "yes"}, "llm": {"model_live": "gpt-5"}, "stt": {"provider": "x"}, "tts": {"provider": "azure", "voice": "evil'/>"},
+                            "dialog": {"max_turns": 999, "vad_level": -5}, "azure_region": "west europe!", "alerts": {"emails": ["A@B.co", "bad", "a@b.co"]},
+                            "ticket": {"unknown": "customer", "default_custname": "", "technician": "מעבדה"}, "texts": {"intro": "  ", "goodbye": "ביי"},
+                            "retention_days": 1})
+    assert bad["contexts"]["night"] is False and bad["llm"]["model_live"] == "claude-opus-5-5" and bad["stt"]["provider"] == "google"
+    assert bad["tts"]["voice"] == "he-IL-HilaNeural" and bad["dialog"]["max_turns"] == 40 and bad["dialog"]["vad_level"] == 100
+    assert bad["azure_region"] == "westeurope" and bad["alerts"]["emails"] == ["a@b.co"] and bad["retention_days"] == 7
+    assert bad["ticket"]["unknown"] == "review" and bad["ticket"]["technician"] == "מעבדה"                          # «customer» needs a customer number
+    assert bad["texts"]["intro"] == config.TEXTS["intro"]["text"] and bad["texts"]["goodbye"] == "ביי"
+    assert config.normalize_ips(["176.88.15.10", "x", "176.88.15.10", " 10.0.0.1 "]) == ["176.88.15.10", "10.0.0.1"]
+
+
+def test_greeting_prompt_and_numbers():
+    cfg = config.normalize({})
+    g = config.greeting(cfg, {"name": "דני", "company": "אלפא"}, "C")
+    assert "דני" in g and "אלפא" in g and cfg["texts"]["notice"] in g
+    assert cfg["texts"]["d_prompt"] in config.greeting(cfg, {}, "D") and cfg["texts"]["ask_unknown"] in config.greeting(cfg, {}, "C")
+    sp = config.system_prompt(cfg, {}, "+972501234567", "שלום")
+    assert "0 5 0 1 2 3 4 5 6 7" in sp and "Never give technical advice" in sp and "«שלום»" in sp
+    extra = config.system_prompt({**cfg, "prompt_extra": "תמיד לשאול על מספר מחשב"}, {}, None, "x")
+    assert "תמיד לשאול על מספר מחשב" in extra and "hidden number" in extra and extra.index("Limits") < extra.index("תמיד לשאול")
+
+
+def test_audio_helpers():
+    one_s = audio.tone(1000)
+    assert len(one_s) == 16000 and audio.seconds(one_s) == 1.0
+    assert abs(len(audio.resample(one_s, 8000, 16000)) - 32000) <= 4 and abs(len(audio.resample(audio.resample(one_s, 8000, 24000), 24000, 8000)) - 16000) <= 6
+    pcm, rate = audio.from_wav(audio.to_wav(one_s))
+    assert pcm == one_s and rate == 8000
+    with pytest.raises(ValueError):
+        audio.from_wav(b"not a wav")
+    v = audio.Vad(450)
+    assert not v.loud(audio.silence(20)) and v.loud(audio.tone(20, level=6000))
+    assert [v.feed(audio.tone(20, level=6000)) for _ in range(3)] == [False, False, True]
+    assert len(audio.ulaw_to_pcm(b"\xff\x7f")) == 4 and all(len(f) == audio.FRAME_BYTES for f in audio.frames(b"\x01" * 700))
+
+
+# ------------------------------------------------------------------ the call
+
+def speech_frames(seconds_: float) -> list[bytes]:
+    return list(audio.frames(audio.tone(int(seconds_ * 1000), hz=300, level=5000)))
+
+
+def quiet_frames(seconds_: float) -> list[bytes]:
+    return list(audio.frames(audio.silence(int(seconds_ * 1000))))
+
+
+class FakePort(Port):
+    realtime = False
+
+    def __init__(self, script: list[bytes], during_play: list[bytes] = ()):
+        self.script, self.during, self.sent, self.hung = list(script), list(during_play), 0, False
+
+    async def read(self):
+        return self.script.pop(0) if self.script else None
+
+    def drain(self):
+        out, self.during = self.during[:5], self.during[5:]
+        return out
+
+    async def send(self, frame):
+        self.sent += 1
+
+    async def hangup(self):
+        self.hung = True
+
+
+class FakeDialog:
+    """Scripted Claude: each turn = (sentences, tools)."""
+
+    def __init__(self, turns):
+        self.turns, self.seen = list(turns), []
+        self.usage = {"input": 10, "output": 5, "requests": 0, "ms": 7}
+
+    async def turn(self, text, on_sentence, on_tool):
+        self.seen.append(text)
+        sentences, tools = self.turns.pop(0) if self.turns else (["?"], [])
+        for s in sentences:
+            await on_sentence(s)
+        used, end = [], False
+        for name, args in tools:
+            used.append((name, args))
+            if name == "end_call":
+                end = True
+            else:
+                await on_tool(name, args)
+        return {"text": " ".join(sentences), "tools": used, "end": end}
+
+
+def run(coro):
+    return asyncio.new_event_loop().run_until_complete(coro)
+
+
+@pytest.fixture(autouse=True)
+def _own_credit_keys(monkeypatch):
+    """Every Claude answer / credit error of a test writes the credit state and the spend counters to Redis: test keys, never the portal's."""
+    tag = f"test:{uuid.uuid4().hex[:8]}:"
+    monkeypatch.setattr(credit, "KEY", tag + "voice_ai:credit")
+    monkeypatch.setattr(credit, "SPEND", tag + "voice_ai:spend:")
+    monkeypatch.setitem(credit._last, "state", None)
+    yield tag
+
+    async def clean():
+        async with store.redis() as r:
+            keys = [k async for k in r.scan_iter(match=tag + "*")]
+            if keys:
+                await r.delete(*keys)
+    try:
+        run(clean())
+    except Exception:
+        pass
+
+
+def test_session_mode_d_records_the_message():
+    cfg = config.normalize({})
+    port = FakePort(quiet_frames(0.5) + speech_frames(2.0) + quiet_frames(4.2) + quiet_frames(1))
+    tts = FakeTts()
+    s = CallSession({"mode": "D", "caller": NUM, "known": {}}, cfg, port, FakeStt(), tts)
+    assert run(s.run()) == "done"
+    r = s.result()
+    assert s.end_reason == "message" and tts.said[:3] == config.greeting_parts(cfg, {}, "D") and tts.said[-1] == cfg["texts"]["d_thanks"]
+    assert [t["role"] for t in r["transcript"]] == ["assistant", "assistant"] and r["metrics"]["seconds"] >= 6.5 and len(r["audio"]) > 0
+    assert any(e["kind"] == "message" for e in r["events"]) and port.sent > 0
+
+
+def test_session_mode_d_nothing_said_and_hangup():
+    cfg = config.normalize({})
+    s = CallSession({"mode": "D"}, cfg, FakePort(quiet_frames(8.1) + quiet_frames(8.1)), FakeStt(), FakeTts())
+    assert run(s.run()) == "done" and s.end_reason == "no_message"
+    s2 = CallSession({"mode": "D"}, cfg, FakePort(speech_frames(1.5)), FakeStt(), FakeTts())          # hung up in the middle of the message
+    assert run(s2.run()) == "done" and s2.hung_up and s2.end_reason == "caller_hangup" and len(s2.result()["audio"]) == 1.5 * 16000
+
+
+def test_session_mode_c_dialog_opens_the_ticket():
+    cfg = config.normalize({})
+    script = []
+    for _ in range(3):
+        script += quiet_frames(0.3) + speech_frames(1.0) + quiet_frames(0.9)
+    dialog = FakeDialog([(["תודה דני. מה הבעיה?"], []),
+                         (["הבנתי, השרת לא עולה. לחזור למספר שממנו התקשרתם?"], []),
+                         (["פתחתי קריאה דחופה.", "טכנאי יחזור אליכם בהקדם, יום טוב."],
+                          [("open_ticket", {"caller_name": "דני", "company": "אלפא", "problem": "השרת לא עולה", "details": "השרת במשרד לא עולה מהבוקר",
+                                            "callback_number": "0501234567", "email": "", "urgent": True}), ("end_call", {"reason": "done"})])])
+    tts = FakeTts()
+    s = CallSession({"mode": "C", "caller": NUM, "known": {"name": "דני", "company": "אלפא"}}, cfg, FakePort(script), FakeStt(["כן זה דני", "השרת לא עולה", "כן"]), tts,
+                    dialog_factory=lambda system: dialog)
+    assert run(s.run()) == "done"
+    r = s.result()
+    assert dialog.seen == ["כן זה דני", "השרת לא עולה", "כן"] and s.end_reason == "done"
+    assert r["fields"]["urgent"] is True and r["fields"]["subject"] == "השרת לא עולה" and r["fields"]["from"] == "dialog"
+    assert [t["role"] for t in r["transcript"]][:3] == ["assistant", "caller", "assistant"] and r["metrics"]["turns"] == 3
+    assert "דני" in tts.said[2] and r["transcript"][0]["text"] == config.greeting(cfg, {"name": "דני", "company": "אלפא"}, "C")
+    assert tts.said[-1] == "טכנאי יחזור אליכם בהקדם, יום טוב."
+
+
+def test_session_mode_c_silence_and_errors():
+    cfg = config.normalize({"dialog": {"no_input_s": 3}})
+    s = CallSession({"mode": "C"}, cfg, FakePort(quiet_frames(3.1) * 3), FakeStt(), FakeTts(), dialog_factory=lambda system: FakeDialog([]))
+    assert run(s.run()) == "done" and s.end_reason == "silence"
+    # speech-to-text down: on_error=record → the caller leaves a message instead
+    script = quiet_frames(0.2) + speech_frames(1.0) + quiet_frames(1.0) + quiet_frames(0.2) + speech_frames(2.0) + quiet_frames(4.1) + quiet_frames(1)
+    s = CallSession({"mode": "C"}, cfg, FakePort(script), FakeStt(fail=True), FakeTts(), dialog_factory=lambda system: FakeDialog([]))
+    assert run(s.run()) == "done" and s.switched and s.end_reason == "error_message" and "fake STT failure" in s.fallback_reason
+    # on_error=shidurit → «fallback» (the dialplan sends the call to Shidurit)
+    cfg2 = config.normalize({"on_error": "shidurit"})
+    s = CallSession({"mode": "C"}, cfg2, FakePort(quiet_frames(0.2) + speech_frames(1.0) + quiet_frames(1.0)), FakeStt(fail=True), FakeTts(),
+                    dialog_factory=lambda system: FakeDialog([]))
+    assert run(s.run()) == "fallback" and s.end_reason == "error_shidurit"
+    # the synthesizer down at the very start: nothing can be said → Shidurit
+    s = CallSession({"mode": "D"}, cfg, FakePort(quiet_frames(1)), FakeStt(), FakeTts(fail=True))
+    assert run(s.run()) == "fallback"
+
+
+def test_session_barge_in_stops_the_assistant():
+    cfg = config.normalize({})
+    port = FakePort(quiet_frames(0.2) + speech_frames(1.0) + quiet_frames(1.0), during_play=speech_frames(0.24))            # 240 ms of speech over the greeting
+    s = CallSession({"mode": "C"}, cfg, port, FakeStt(["שלום"]), FakeTts(),
+                    dialog_factory=lambda system: FakeDialog([(["להתראות."], [("end_call", {"reason": "caller_request"})])]))
+    assert run(s.run()) == "done" and s.metrics["interrupted"] == 1 and s.end_reason == "caller_request"
+
+
+# ------------------------------------------------------------------ the database parts
+
+@pytest.fixture()
+def env(app_client):
+    """The settings row and the module switch as the tests need them; everything is put back afterwards."""
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            from app.routers.backup import get_or_create_settings
+            ss = await get_or_create_settings(db)
+            saved_ms = dict(ss.module_settings or {})
+            ss.module_settings = {**saved_ms, "voice_ai": True}
+            row = await db.get(VoiceAiSettings, 1)
+            saved = None if row is None else {c: getattr(row, c) for c in ("enabled", "mode", "config", "secrets_enc", "token_hash", "token_hint", "token_set_at", "allowed_ips", "updated_by")}
+            if row is None:
+                row = VoiceAiSettings(id=1)
+                db.add(row)
+            row.enabled, row.mode, row.config, row.allowed_ips = True, "C", config.normalize({}), [PBX_IP]
+            store.write_secret(row, "anthropic", "sk-ant-test-0000")
+            store.write_secret(row, "google", "AIza-test-0000")
+            token = store.new_token(row)
+            await db.commit()
+            return saved_ms, saved, token
+
+    async def teardown(saved_ms, saved):
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(VoiceAiCall).where(VoiceAiCall.caller.like("050999%")))
+            await db.execute(delete(PbxCall).where(PbxCall.linkedid.like(P + "%")))
+            from app.routers.backup import get_or_create_settings
+            ss = await get_or_create_settings(db)
+            ss.module_settings = saved_ms
+            row = await db.get(VoiceAiSettings, 1)
+            if saved is None:
+                await db.delete(row)
+            else:
+                for k, v in saved.items():
+                    setattr(row, k, v)
+            await db.commit()
+    saved_ms, saved, token = app_client.portal.call(setup)
+    yield app_client, token
+    app_client.portal.call(teardown, saved_ms, saved)
+
+
+def test_route_decisions_and_result(env):
+    client, token = env
+
+    async def go():
+        h = {"x-voice-token": token}
+        q = f"/route?cid={NUM}&lid={P}-1&ctx=day"
+        assert await service.handle_http("10.1.1.1", "GET", q, h) == (403, "off")                       # not the PBX
+        assert await service.handle_http(PBX_IP, "GET", q, {"x-voice-token": "wrong"}) == (403, "off")
+        assert await service.handle_http(PBX_IP, "GET", "/health", {}) == (200, "ok")
+        st, uid = await service.handle_http(PBX_IP, "GET", q, h)
+        assert st == 200 and len(uid) == 36
+        assert (await service.handle_http(PBX_IP, "GET", f"/route?cid={NUM}&ctx=night", h))[1] == "off"     # night not enabled
+        assert (await service.handle_http(PBX_IP, "GET", "/route?cid=100&ctx=day", h))[1] == "off"          # emergency
+        assert (await service.handle_http(PBX_IP, "GET", f"/result?id={uid}", h))[1] == "fallback"          # not finished yet
+        async with AsyncSessionLocal() as db:
+            call = await store.claim(db, uid)
+            assert call is not None and call.status == "active" and call.mode == "C" and call.linkedid == f"{P}-1"
+            assert await store.claim(db, uid) is None                                                       # only once
+            res = {"transcript": [{"role": "caller", "text": "שלום", "t": 1}], "events": [], "fields": {}, "hung_up": True, "switched": False,
+                   "end_reason": "caller_hangup", "fallback_reason": "", "audio": audio.tone(500), "metrics": {"seconds": 3}}
+            await store.finish(db, call, "done", res, True)
+            assert await db.get(VoiceAiAudio, call.id) is not None
+        assert (await service.handle_http(PBX_IP, "GET", f"/result?id={uid}", h))[1] == "done"
+        # the switch off / a missing key → Shidurit at once
+        async with AsyncSessionLocal() as db:
+            row = await db.get(VoiceAiSettings, 1)
+            row.enabled = False
+            await db.commit()
+        assert (await service.handle_http(PBX_IP, "GET", q, h))[1] == "off"
+        async with AsyncSessionLocal() as db:
+            row = await db.get(VoiceAiSettings, 1)
+            row.enabled = True
+            store.write_secret(row, "google", None)
+            await db.commit()
+        assert (await service.handle_http(PBX_IP, "GET", q, h))[1] == "off"
+        async with AsyncSessionLocal() as db:
+            row = await db.get(VoiceAiSettings, 1)
+            store.write_secret(row, "google", "AIza-test-0000")
+            row.config = config.normalize({"max_calls": 1})
+            await db.commit()
+        first = (await service.handle_http(PBX_IP, "GET", f"/route?cid=0509990002&lid={P}-2", h))[1]
+        assert len(first) == 36 and (await service.handle_http(PBX_IP, "GET", f"/route?cid=0509990003&lid={P}-3", h))[1] == "off"   # max_calls
+    client.portal.call(go)
+
+
+def test_journal_ai_call_is_not_missed(env):
+    client, _ = env
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            db.add(VoiceAiCall(call_uuid=str(uuid.uuid4()), linkedid=f"{P}-j", caller="0509990009", status="done", mode="D", ticket_status="skipped"))
+            await db.commit()
+            t = datetime.now(timezone.utc)
+            await pbx_calls.ingest(db, {"linkedid": f"{P}-j", "direction": "in", "external_number": "0509990009", "state": "ringing", "started_at": t})
+            row = await pbx_calls.ingest(db, {"linkedid": f"{P}-j", "state": "ended", "ended_at": t + timedelta(seconds=40), "disposition": "missed"})
+            await db.commit()
+            assert row.disposition == "ai"
+            from sqlalchemy import func, select
+            n = (await db.execute(select(func.count()).select_from(PbxCall).where(PbxCall.linkedid == f"{P}-j", *pbx_calls.missed_cond()))).scalar()
+            assert n == 0
+    client.portal.call(go)
+
+
+class FakePriority:
+    def __init__(self, contacts=(), fail=False):
+        self.contacts, self.fail, self.created, self.appended = list(contacts), fail, [], []
+
+    def find_contacts_by_phone(self, phones):
+        return list(self.contacts)
+
+    def find_contacts(self, email):
+        return []
+
+    def create_ticket(self, payload):
+        if self.fail:
+            raise PriorityError("down", transient=True)
+        self.created.append(payload)
+        return f"SC{len(self.created):08d}"
+
+    def find_recent_ticket(self, custname, subject, since):
+        return None
+
+    def append_text(self, docno, html):
+        self.appended.append((docno, html))
+
+
+def test_finalize_ticket_paths(env):
+    client, _ = env
+    alpha = Contact(phone_id=1, name="דני כהן", email="d@alpha.co", custname="C100", custdes="אלפא בע\"מ", phone="0509990011")
+
+    async def make(db, n, fields=None, transcript=None):
+        c = VoiceAiCall(call_uuid=str(uuid.uuid4()), caller=f"05099900{n:02d}", number_key=pbx_calls.number_key(f"05099900{n:02d}"), status="done", mode="C",
+                        ticket_status="pending", fields=fields or {}, transcript=transcript or [], started_at=datetime.now(timezone.utc))
+        db.add(c)
+        await db.commit()
+        return c.id
+
+    async def go():
+        dialog = {"caller_name": "דני", "company": "אלפא", "subject": "השרת לא עולה", "details": "השרת לא עולה", "callback_number": "0509990011",
+                  "email": "", "urgent": True, "has_request": True, "from": "dialog"}
+        mails = []
+
+        async def send_mail(to, subject, body):
+            mails.append((to, subject))
+            return True, None
+        async with AsyncSessionLocal() as db:
+            row = await db.get(VoiceAiSettings, 1)
+            row.config = config.normalize({"ticket": {"dry_run": False}, "alerts": {"emails": ["ops@example.com"]}})
+            await db.commit()
+            # a dialog that called open_ticket → a real ticket, the urgent e-mail
+            prio = FakePriority([alpha])
+            cid = await make(db, 11, dialog)
+            assert await actions.finalize(db, cid, client=prio, send_mail=send_mail) == "created"
+            c = await db.get(VoiceAiCall, cid)
+            assert c.ticket_no == "SC00000001" and c.contact["custname"] == "C100" and prio.created[0].contact.phone == "0509990011"
+            assert len(prio.created[0].subject) <= 24 and "העוזר הקולי" in prio.created[0].html_text and mails and "דחוף" in mails[0][1]
+            assert await actions.finalize(db, cid, client=prio) == "created" and len(prio.created) == 1                  # never twice
+            # the same number a moment later → added to that ticket
+            cid2 = await make(db, 11, dialog)
+            assert await actions.finalize(db, cid2, client=prio, send_mail=send_mail) == "merged" and prio.appended[0][0] == "SC00000001"
+            # a voice message: speech-to-text + Claude's extraction; an unknown number → a person decides
+            cid3 = await make(db, 12)
+            db.add(VoiceAiAudio(call_id=cid3, wav=audio.to_wav(audio.tone(1500)), seconds=1.5))
+            await db.commit()
+
+            async def extract(t):
+                assert "המדפסת" in t
+                return {"has_request": True, "caller_name": "רות", "company": "בטא", "subject": "מדפסת", "details": "המדפסת לא מדפיסה",
+                        "callback_number": "", "email": "", "urgent": False}
+            assert await actions.finalize(db, cid3, client=FakePriority([]), extract_fn=extract, stt=FakeStt(["המדפסת לא מדפיסה"])) == "review"
+            c3 = await db.get(VoiceAiCall, cid3)
+            assert c3.fields["from"] == "extract" and c3.transcript[-1]["text"] == "המדפסת לא מדפיסה" and c3.summary == "המדפסת לא מדפיסה"
+            # nothing asked → no ticket
+            cid4 = await make(db, 13, transcript=[{"role": "caller", "text": "אה סליחה טעות"}])
+
+            async def nothing(t):
+                return {"has_request": False, "caller_name": "", "company": "", "subject": "", "details": "", "callback_number": "", "email": "", "urgent": False}
+            assert await actions.finalize(db, cid4, client=FakePriority([alpha]), extract_fn=nothing) == "skipped"
+            # Priority down → failed (retried by the tick); dry run → nothing goes to Priority
+            cid5 = await make(db, 14, dialog)
+            assert await actions.finalize(db, cid5, client=FakePriority([alpha], fail=True), send_mail=send_mail) == "failed"
+            row.config = config.normalize({"ticket": {"dry_run": True, "merge_minutes": 0}})
+            await db.commit()
+            prio2 = FakePriority([alpha])
+            cid6 = await make(db, 15, dialog)
+            assert await actions.finalize(db, cid6, client=prio2) == "dry_run" and not prio2.created
+            # unknown caller with the default customer
+            row.config = config.normalize({"ticket": {"dry_run": False, "unknown": "customer", "default_custname": "C999", "merge_minutes": 0}})
+            await db.commit()
+            prio3 = FakePriority([])
+            cid7 = await make(db, 16, {**dialog, "urgent": False})
+            assert await actions.finalize(db, cid7, client=prio3) == "created" and prio3.created[0].contact.custname == "C999"
+    client.portal.call(go)
+
+
+def test_finalize_by_email_instead_of_priority(env):
+    """ticket.target = email (no Priority at all) and unknown = email (only callers Priority does not know); the address falls back to «דואר יוצא»."""
+    client, _ = env
+    from sqlalchemy import select
+    from app.models.smtp import SmtpConfig
+    alpha = Contact(phone_id=1, name="דני כהן", email="d@alpha.co", custname="C100", custdes="אלפא", phone="0509990031")
+    dialog = {"caller_name": "רות", "company": "בטא", "subject": "מדפסת", "details": "המדפסת לא מדפיסה", "callback_number": "0509990031",
+              "email": "ruth@beta.co", "urgent": False, "has_request": True, "from": "dialog"}
+
+    async def make(db, n):
+        c = VoiceAiCall(call_uuid=str(uuid.uuid4()), caller=f"05099900{n:02d}", number_key=pbx_calls.number_key(f"05099900{n:02d}"), status="done", mode="D",
+                        ticket_status="pending", fields=dict(dialog), transcript=[{"role": "caller", "text": "המדפסת לא מדפיסה <b>"}],
+                        started_at=datetime.now(timezone.utc))
+        db.add(c)
+        await db.commit()
+        return c.id
+
+    async def go():
+        mails = []
+
+        async def send_mail(to, subject, body, attachments=None, reply_to=None):
+            mails.append({"to": to, "subject": subject, "body": body, "files": attachments or [], "reply_to": reply_to})
+            return True, None
+
+        async def broken(to, subject, body, attachments=None, reply_to=None):
+            return False, "smtp down"
+        async with AsyncSessionLocal() as db:
+            row = await db.get(VoiceAiSettings, 1)
+            # every call by e-mail: Priority is never asked, the recording goes along, a reply goes to the caller
+            row.config = config.normalize({"ticket": {"dry_run": False, "target": "email", "email_to": ["Desk@Example.com", "bad", "desk@example.com"]}})
+            await db.commit()
+            assert row.config["ticket"]["email_to"] == ["desk@example.com"]
+            prio = FakePriority([alpha])
+            cid = await make(db, 31)
+            db.add(VoiceAiAudio(call_id=cid, wav=audio.to_wav(audio.tone(500)), seconds=0.5))
+            await db.commit()
+            assert await actions.finalize(db, cid, client=prio, send_mail=send_mail) == "emailed"
+            m = mails[-1]
+            assert m["to"] == ["desk@example.com"] and "מדפסת" in m["subject"] and "רות" in m["subject"] and m["reply_to"] == "ruth@beta.co"
+            assert m["files"] and m["files"][0].mime_type == "audio/wav" and "&lt;b&gt;" in m["body"] and "במקום לפתוח קריאות" in m["body"]
+            assert not prio.created and (await db.get(VoiceAiCall, cid)).ticket_no is None
+            # dry run: nothing is sent
+            row.config = config.normalize({"ticket": {"dry_run": True, "target": "email", "email_to": ["desk@example.com"]}})
+            await db.commit()
+            n = len(mails)
+            assert await actions.finalize(db, await make(db, 32), send_mail=send_mail) == "dry_run" and len(mails) == n
+            # the mail fails → failed (the tick retries)
+            row.config = config.normalize({"ticket": {"dry_run": False, "target": "email", "email_to": ["desk@example.com"]}})
+            await db.commit()
+            assert await actions.finalize(db, await make(db, 33), send_mail=broken) == "failed"
+            # Priority first; only a caller it does not know goes by e-mail — to the ticket-notification recipients of «דואר יוצא»
+            row.config = config.normalize({"ticket": {"dry_run": False, "unknown": "email", "merge_minutes": 0}})
+            await db.commit()
+            sysc = (await db.execute(select(SmtpConfig).where(SmtpConfig.company_id.is_(None)))).scalars().first()
+            created = sysc is None
+            if created:
+                sysc = SmtpConfig(company_id=None, host="smtp.example.com", port=587, sender_email="portal@example.com")
+                db.add(sysc)
+            old = sysc.recipients
+            try:
+                sysc.recipients = ""
+                await db.commit()
+                assert await actions.finalize(db, await make(db, 34), client=FakePriority([]), send_mail=send_mail) == "review"   # no address at all
+                sysc.recipients = "a@example.com; b@example.com"
+                await db.commit()
+                cid = await make(db, 35)
+                assert await actions.finalize(db, cid, client=FakePriority([]), send_mail=send_mail) == "emailed"
+                assert mails[-1]["to"] == ["a@example.com", "b@example.com"] and "לא נמצא ב-Priority" in mails[-1]["body"] and not mails[-1]["files"]
+                prio = FakePriority([alpha])
+                assert await actions.finalize(db, await make(db, 36), client=prio, send_mail=send_mail) == "created" and prio.created   # a known caller: a ticket
+            finally:
+                if created:
+                    await db.delete(sysc)
+                else:
+                    sysc.recipients = old
+                await db.commit()
+    client.portal.call(go)
+
+
+def test_mobile_numbers_for_whatsapp():
+    assert actions.is_mobile("050-123-4567") == "972501234567" and actions.is_mobile("+972 52 1234567") == "972521234567"
+    assert actions.is_mobile("02-5551234") is None and actions.is_mobile("") is None
+
+
+def test_api_permissions_settings_and_journal(env, monkeypatch):
+    client, _ = env
+    from app.tasks import voice_ai_tasks
+    queued = []
+    monkeypatch.setattr(voice_ai_tasks.voice_ai_finalize, "delay", lambda *a: queued.append(a))
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": P + "%"})
+            await db.execute(delete(User).where(User.username.like(P + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(P + "%")))
+            heads = {}
+            for n, perms in (("admin", {"voice_ai.settings": "write", "voice_ai.calls": "write"}), ("calls", {"voice_ai.calls": "read"}), ("none", {"telephony.view": "read"})):
+                g = UserGroup(name=f"{P}_{n}", permissions=normalize_permissions(perms))
+                db.add(g)
+                await db.flush()
+                u = User(username=f"{P}_{n}", email=f"{P}_{n}@example.com", full_name=n, hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+                db.add(u)
+                await db.flush()
+                heads[n] = {"Authorization": f"Bearer {security.create_user_token(u)}"}
+            c = VoiceAiCall(call_uuid=str(uuid.uuid4()), caller="0509990021", status="done", mode="C", ticket_status="review", urgent=True,
+                            fields={"caller_name": "דני", "subject": "השרת לא עולה", "from": "extract", "has_request": True},
+                            transcript=[{"role": "caller", "text": "השרת לא עולה", "t": 2}])
+            db.add(c)
+            await db.flush()
+            db.add(VoiceAiAudio(call_id=c.id, wav=audio.to_wav(audio.tone(300)), seconds=0.3))
+            await db.commit()
+            return heads, str(c.id)
+
+    async def teardown():
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": P + "%"})
+            await db.execute(delete(User).where(User.username.like(P + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(P + "%")))
+            await db.commit()
+    heads, cid = client.portal.call(setup)
+    try:
+        assert client.get("/api/voice-ai/settings", headers=heads["none"]).status_code == 403
+        assert client.get("/api/voice-ai/settings", headers=heads["calls"]).status_code == 403
+        r = client.get("/api/voice-ai/settings", headers=heads["admin"])
+        body = r.json()
+        assert r.status_code == 200 and body["secrets"]["anthropic"] is True and "sk-ant" not in r.text and "AIza" not in r.text
+        assert "compu-voice-ai" in body["dialplan"] and body["token"]["set"] and body["token"]["hint"] not in ("", None)
+        assert client.put("/api/voice-ai/settings", json={"mode": "C", "allowed_ips": ["999.1.1.1"]}, headers=heads["admin"]).status_code == 422
+        ok = client.put("/api/voice-ai/settings", json={"mode": "D", "config": {"contexts": {"night": True}}, "allowed_ips": [PBX_IP]}, headers=heads["admin"])
+        assert ok.status_code == 200 and ok.json()["mode"] == "D" and ok.json()["config"]["contexts"]["night"] is True
+        sp = client.get("/api/voice-ai/spend", headers=heads["admin"])
+        assert sp.status_code == 200 and {"credit", "today", "month", "last30", "per_call_usd"} <= set(sp.json()) and "credit" in body
+        assert client.get("/api/voice-ai/spend", headers=heads["calls"]).status_code == 403
+        em = client.put("/api/voice-ai/settings", json={"mode": "D", "config": {"ticket": {"target": "email", "unknown": "email", "email_to": ["x@example.com"]}},
+                                                       "allowed_ips": [PBX_IP]}, headers=heads["admin"]).json()
+        assert em["config"]["ticket"]["target"] == "email" and em["config"]["ticket"]["unknown"] == "email" and set(em["mail"]) == {"server", "recipients"}
+        assert client.put("/api/voice-ai/secrets", json={"name": "openai", "value": "sk-x"}, headers=heads["admin"]).status_code == 422
+        sec = client.put("/api/voice-ai/secrets", json={"name": "openai", "value": "sk-openai-test-123"}, headers=heads["admin"])
+        assert sec.status_code == 200 and sec.json()["secrets"]["openai"] is True and "sk-openai" not in sec.text
+        tok = client.post("/api/voice-ai/token", headers=heads["admin"])
+        assert tok.status_code == 200 and len(tok.json()["token"]) >= 30 and tok.headers["cache-control"] == "no-store"
+        assert tok.json()["token"] not in client.get("/api/voice-ai/settings", headers=heads["admin"]).text
+        assert client.post("/api/voice-ai/switch", json={"enabled": False}, headers=heads["calls"]).status_code == 403
+        assert client.post("/api/voice-ai/switch", json={"enabled": False}, headers=heads["admin"]).json()["enabled"] is False
+        st = client.get("/api/voice-ai/status", headers=heads["calls"])
+        assert st.status_code == 200 and st.json()["enabled"] is False and st.json()["mode"] == "D"
+        # the journal
+        lst = client.get("/api/voice-ai/calls?ticket=attention", headers=heads["calls"])
+        assert lst.status_code == 200 and any(i["id"] == cid for i in lst.json()["items"])
+        d = client.get(f"/api/voice-ai/calls/{cid}", headers=heads["calls"]).json()
+        assert d["transcript"][0]["text"] == "השרת לא עולה" and d["audio_seconds"] == 0.3
+        a = client.get(f"/api/voice-ai/calls/{cid}/audio", headers=heads["calls"])
+        assert a.status_code == 200 and a.content[:4] == b"RIFF" and a.headers["cache-control"] == "no-store"
+        bell = [i for i in client.get("/api/notifications", headers=heads["calls"]).json()["items"] if i["kind"] == "voice_ai" and cid in i["key"]]
+        assert bell and bell[0]["severity"] == "error" and bell[0]["link"] == f"/telephony?tab=voice&call={cid}"
+        assert client.post(f"/api/voice-ai/calls/{cid}/retry", headers=heads["calls"]).status_code == 403
+        assert client.post(f"/api/voice-ai/calls/{cid}/retry", headers=heads["admin"]).json()["ticket_status"] == "pending" and queued
+        assert client.post(f"/api/voice-ai/calls/{cid}/ack", headers=heads["admin"]).status_code == 200
+        assert not [i for i in client.get("/api/notifications", headers=heads["calls"]).json()["items"] if cid in i["key"]]
+        assert client.get("/api/voice-ai/calls/not-a-uuid", headers=heads["calls"]).status_code == 404
+    finally:
+        client.portal.call(teardown)
+
+
+def test_audiosocket_wire_protocol(env, monkeypatch):
+    """A fake Asterisk on a real socket: UUID → the greeting comes back → the message → «thank you» → the hang-up message; the call is «done»."""
+    import struct
+    client, token = env
+    from app.services.voice_ai.session import Port as _Port
+    from app.tasks import voice_ai_tasks
+    queued = []
+    monkeypatch.setattr(voice_ai_tasks.voice_ai_finalize, "delay", lambda *a: queued.append(a))
+    monkeypatch.setattr(service, "build", lambda cfg, secrets, prompts=None: (FakeStt(), FakeTts(), None))
+    monkeypatch.setattr(service.AudioSocketPort, "realtime", False)
+    assert _Port.realtime is True
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            row = await db.get(VoiceAiSettings, 1)
+            row.mode, row.allowed_ips = "D", ["127.0.0.1"]
+            await db.commit()
+        st, uid = await service.handle_http("127.0.0.1", "GET", f"/route?cid=0509990031&lid={P}-w", {"x-voice-token": token})
+        assert st == 200 and len(uid) == 36
+        server = await asyncio.start_server(service.on_audio, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(struct.pack(">BH", 0x01, 16) + uuid.UUID(uid).bytes)
+        await writer.drain()
+        got, hung, sent_message = 0, False, False
+        while not hung:
+            try:
+                kind, payload = await asyncio.wait_for(service.read_message(reader), 0.4)
+            except asyncio.TimeoutError:
+                assert not sent_message, "the service went quiet after the message"
+                for f in quiet_frames(0.2) + speech_frames(2.0) + quiet_frames(4.5):          # the caller speaks after the beep
+                    writer.write(struct.pack(">BH", 0x10, len(f)) + f)
+                await writer.drain()
+                sent_message = True
+                continue
+            if kind == 0x10:
+                got += 1
+                assert len(payload) == audio.FRAME_BYTES
+            elif kind == 0x00:
+                hung = True
+        writer.close()
+        server.close()
+        for _ in range(50):
+            if (await service.handle_http("127.0.0.1", "GET", f"/result?id={uid}", {"x-voice-token": token}))[1] == "done":
+                break
+            await asyncio.sleep(0.05)
+        assert (await service.handle_http("127.0.0.1", "GET", f"/result?id={uid}", {"x-voice-token": token}))[1] == "done"
+        async with AsyncSessionLocal() as db:
+            from sqlalchemy import select
+            call = (await db.execute(select(VoiceAiCall).where(VoiceAiCall.call_uuid == uid))).scalars().first()
+            assert call.status == "done" and call.metrics["end_reason"] == "message" and await db.get(VoiceAiAudio, call.id) is not None
+        assert got > 100 and queued
+    client.portal.call(go)
+
+
+def _sse(events: list[dict]) -> bytes:
+    import json as _j
+    return b"".join(f"event: {e['type']}\ndata: {_j.dumps(e, ensure_ascii=False)}\n\n".encode() for e in events)
+
+
+def _stream(blocks: list[dict], stop: str) -> bytes:
+    ev = [{"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [],
+                                                "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 50, "output_tokens": 1}}}]
+    for i, b in enumerate(blocks):
+        if b["type"] == "text":
+            ev.append({"type": "content_block_start", "index": i, "content_block": {"type": "text", "text": ""}})
+            for piece in b["pieces"]:
+                ev.append({"type": "content_block_delta", "index": i, "delta": {"type": "text_delta", "text": piece}})
+        else:
+            ev.append({"type": "content_block_start", "index": i, "content_block": {"type": "tool_use", "id": b["id"], "name": b["name"], "input": {}}})
+            import json as _j
+            ev.append({"type": "content_block_delta", "index": i, "delta": {"type": "input_json_delta", "partial_json": _j.dumps(b["input"], ensure_ascii=False)}})
+        ev.append({"type": "content_block_stop", "index": i})
+    ev += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": 20}}, {"type": "message_stop"}]
+    return _sse(ev)
+
+
+def test_brain_dialog_through_the_sdk():
+    """The real `anthropic` SDK against a fake HTTP transport: the request shape (model, effort, strict tools, the refusal fallback beta) and the
+    streamed reply → sentences → open_ticket → the closing reply."""
+    import json as _j
+    import httpx2
+    from anthropic import AsyncAnthropic
+    from app.services.voice_ai import brain
+    seen = []
+    replies = [
+        _stream([{"type": "text", "pieces": ["תודה רבה דני, ", "רשמתי. פותחת ", "עכשיו קריאה."]},
+                 {"type": "tool_use", "id": "tu_1", "name": "open_ticket", "input": {"caller_name": "דני", "company": "אלפא", "problem": "מדפסת", "details": "המדפסת לא מדפיסה",
+                                                                                   "callback_number": "0501234567", "email": "", "urgent": False}}], "tool_use"),
+        _stream([{"type": "text", "pieces": ["הקריאה נפתחה, טכנאי יחזור אליכם. יום טוב."]},
+                 {"type": "tool_use", "id": "tu_2", "name": "end_call", "input": {"reason": "done"}}], "tool_use"),
+    ]
+
+    def handler(request):
+        seen.append((request.url.path, dict(request.headers), _j.loads(request.content)))
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=replies[len(seen) - 1])
+
+    client = AsyncAnthropic(api_key="sk-test", http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)), max_retries=0)
+    dlg = brain.Dialog("sk-test", "claude-opus-5-5", "low", "SYSTEM", client=client)
+    said, tools = [], []
+
+    async def on_sentence(s):
+        said.append(s)
+
+    async def on_tool(name, args):
+        tools.append((name, args))
+        return "נרשם"
+    res = run(dlg.turn("כן, המדפסת לא מדפיסה", on_sentence, on_tool))
+    assert said == ["תודה רבה דני, רשמתי.", "פותחת עכשיו קריאה.", "הקריאה נפתחה, טכנאי יחזור אליכם.", "יום טוב."]
+    assert tools == [("open_ticket", {"caller_name": "דני", "company": "אלפא", "problem": "מדפסת", "details": "המדפסת לא מדפיסה", "callback_number": "0501234567",
+                                      "email": "", "urgent": False})]
+    assert res["end"] is True and [n for n, _ in res["tools"]] == ["open_ticket", "end_call"]
+    path, headers, body = seen[0]
+    assert path == "/v1/messages" and body["model"] == "claude-opus-5-5" and body["output_config"] == {"effort": "low"} and body["stream"] is True
+    assert body["fallbacks"] == "default" and "server-side-fallback-2026-07-01" in headers.get("anthropic-beta", "")
+    assert {t["name"] for t in body["tools"]} == {"open_ticket", "end_call"} and all(t["strict"] is True for t in body["tools"])
+    second = seen[1][2]["messages"]
+    assert second[1]["role"] == "assistant" and second[2]["content"][0]["type"] == "tool_result" and second[2]["content"][0]["tool_use_id"] == "tu_1"
+    assert dlg.usage["requests"] == 2 and dlg.usage["input"] == 100
+
+
+def test_brain_extract_through_the_sdk():
+    import json as _j
+    import httpx2
+    from anthropic import AsyncAnthropic
+    from app.services.voice_ai import brain
+    seen = []
+    fields = {"has_request": True, "caller_name": "רות", "company": "בטא", "subject": "אין אינטרנט", "details": "אין אינטרנט במשרד", "callback_number": "",
+              "email": "", "urgent": True}
+
+    def handler(request):
+        seen.append(_j.loads(request.content))
+        return httpx2.Response(200, json={"id": "msg_2", "type": "message", "role": "assistant", "model": "claude-haiku-5-5", "stop_reason": "end_turn",
+                                          "stop_sequence": None, "content": [{"type": "text", "text": _j.dumps(fields, ensure_ascii=False)}],
+                                          "usage": {"input_tokens": 10, "output_tokens": 10}})
+    client = AsyncAnthropic(api_key="sk-test", http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)), max_retries=0)
+    got = run(brain.extract("sk-test", "claude-haiku-5-5", "מדברת רות מבטא, אין אינטרנט, דחוף", "0501234567", {}, client=client))
+    assert got == fields and seen[0]["output_config"]["format"]["type"] == "json_schema" and seen[0]["output_config"]["effort"] == "low"
+    assert run(brain.extract("sk-test", "claude-haiku-5-5", "  ", None, {}, client=client))["has_request"] is False and len(seen) == 1
+
+
+def test_brain_errors_say_why():
+    """Anthropic's reason reaches the page («בדיקה»): an empty credit balance is a 400 that used to show as a bare «HTTP 400»."""
+    import httpx2
+    from anthropic import AsyncAnthropic
+    from app.services.voice_ai import brain
+    answers = [(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API."}}),
+               (404, {"type": "error", "error": {"type": "not_found_error", "message": "model: claude-x"}}),
+               (400, {"type": "error", "error": {"type": "invalid_request_error", "message": "max_tokens: too large"}})]
+
+    def handler(request):
+        code, body = answers.pop(0)
+        return httpx2.Response(code, json=body)
+    client = AsyncAnthropic(api_key="sk-test", http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)), max_retries=0)
+    msgs = []
+    for _ in range(3):
+        with pytest.raises(brain.BrainError) as e:
+            run(brain.ping("sk-test", "claude-opus-5-5", client=client))
+        msgs.append(str(e.value))
+    assert "אין יתרה" in msgs[0] and "המודל לא זמין" in msgs[1] and msgs[2] == "Claude: HTTP 400 — max_tokens: too large"
+    assert all("sk-test" not in m for m in msgs)
+
+
+def test_credit_state_spend_check_route_and_alert(env):
+    """No credit on the Anthropic account: marked by any request, the PBX gets «off», the bell and ONE mail; spend counted by source and model."""
+    import httpx2
+    from anthropic import AsyncAnthropic
+    from app.services.voice_ai import brain
+    from app.tasks import voice_ai_tasks
+    client, _token = env
+    answers = []
+
+    def handler(request):
+        code, body = answers.pop(0)
+        return httpx2.Response(code, json=body)
+    ok = (200, {"id": "m", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "stop_reason": "end_turn", "stop_sequence": None,
+                "content": [{"type": "text", "text": "שלום"}], "usage": {"input_tokens": 1000, "output_tokens": 100}})
+    empty = (400, {"type": "error", "error": {"type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API."}})
+    sdk = AsyncAnthropic(api_key="sk-test", http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)), max_retries=0)
+    mails = []
+
+    async def send_mail(to, subject, body):
+        mails.append(subject)
+        return True, None
+
+    async def go():
+        assert (await credit.read())["state"] == "unknown"
+        async with AsyncSessionLocal() as db:
+            assert await store.route(db, "0509990077", f"{P}-credit-1", "day") != "off"           # unknown credit: calls are taken
+        answers.append(ok)
+        await brain.ping("sk-test", "claude-opus-5-5", client=sdk)
+        st = await credit.read()
+        assert st["state"] == "ok" and st["checked_at"] and not credit.due(st)
+        answers.append(empty)
+        try:
+            await brain.ping("sk-test", "claude-opus-5-5", client=sdk)
+        except brain.BrainError as e:
+            assert e.kind == "credit"
+        st = await credit.read()
+        assert st["state"] == "empty" and st["since"] and "אין יתרה" in st["message"]
+        async with AsyncSessionLocal() as db:
+            row = await db.get(VoiceAiSettings, 1)
+            row.enabled = True
+            row.config = config.normalize({"alerts": {"emails": ["ops@example.com"]}})
+            await db.commit()
+            cfg = config.normalize(row.config)
+            assert any(r["key"] == "credit" and not r["ok"] for r in store.readiness(row, cfg, st))
+            assert await store.route(db, "0509990078", f"{P}-credit-2", "day") == "off"             # Shidurit, as before
+            assert await credit.alert(db, cfg, send_mail) and not await credit.alert(db, cfg, send_mail) and len(mails) == 1   # one mail per outage
+        # the tick's check: due while empty after 30 minutes; credit came back → «ok», the next outage mails again
+        await credit._write(checked_at=(datetime.now(timezone.utc) - timedelta(minutes=31)).isoformat())
+        assert credit.due(await credit.read())
+        orig = brain.client_for
+        brain.client_for = lambda key, timeout=25.0: sdk
+        try:
+            answers.append(ok)
+            assert await voice_ai_tasks._credit(cfg, "sk-test", send_mail) == "ok"
+            assert (await credit.read())["state"] == "ok" and (await credit.read())["alerted_at"] is None
+        finally:
+            brain.client_for = orig
+        # the spend: 2 answered requests (the refused one costs nothing) of 1000 in / 100 out on Opus 5.5 ($4 / $20 per MTok) = 2 × $0.006
+        await credit.spent("claude-haiku-5-5", 10_000, 1_000, "call")                          # + $0.0015 of a call
+        async with AsyncSessionLocal() as db:
+            rep = await credit.spend_report(db)
+        assert rep["today"]["requests"] == 3 and rep["last30"]["requests"] == 3
+        assert abs(rep["month"]["usd"] - 0.0135) < 1e-9 and rep["month"]["by_source"] == {"check": 0.012, "call": 0.0015}
+        assert rep["month"]["by_model"]["claude-haiku-5-5"] == 0.0015 and rep["prices"]["claude-haiku-5-5"] == (0.10, 0.50)
+    client.portal.call(go)
+
+
+class FakeVapiWS:
+    """Vapi's websocket: `script` = binary audio / JSON text / ("sleep", s); ends after the script, or waits for close when `wait`."""
+
+    def __init__(self, script, wait=False):
+        self.script, self.wait, self.sent, self.closed = list(script), wait, [], asyncio.Event()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        self.closed.set()
+
+    async def send(self, m):
+        self.sent.append(m)
+
+    async def close(self):
+        self.closed.set()
+
+    def __aiter__(self):
+        return self._gen()
+
+    async def _gen(self):
+        for m in self.script:
+            if isinstance(m, tuple):
+                await asyncio.sleep(m[1])
+            else:
+                yield m
+        if self.wait:
+            await self.closed.wait()
+
+
+class SlowPort(FakePort):
+    """Caller frames, then silence until the far side ends (or None = hang up when `hang`); real-time playback."""
+    realtime = True
+
+    def __init__(self, frames, hang=False):
+        super().__init__(list(frames))
+        self.hang, self.frames_sent = hang, []
+
+    async def read(self):
+        if self.script:
+            await asyncio.sleep(0.005)
+            return self.script.pop(0)
+        if self.hang:
+            return None
+        await asyncio.sleep(30)
+
+    async def send(self, frame):
+        self.frames_sent.append(frame)
+
+
+def test_vapi_bridge_audio_both_ways_transcript_cost_and_fallback():
+    import httpx
+    from app.services.voice_ai import vapi
+    seen = []
+    ended = {"id": "vc_1", "status": "ended", "endedReason": "assistant-ended-call", "cost": 0.2134,
+             "costBreakdown": {"stt": 0.02, "llm": 0.05, "tts": 0.01, "vapi": 0.125, "transport": 0, "total": 0.2134, "llmPromptTokens": 9000},
+             "artifact": {"messages": [{"role": "system", "message": "rules"}, {"role": "bot", "message": "שלום, הגעתם לקומפיוסנטר", "secondsFromStart": 0.4},
+                                       {"role": "user", "message": "המדפסת לא עובדת", "secondsFromStart": 3.2}]}}
+
+    def handler(request):
+        seen.append((request.method, request.url.path, json.loads(request.content) if request.content else None, request.headers.get("authorization")))
+        if request.method == "POST":
+            return httpx.Response(201, json={"id": "vc_1", "status": "queued", "transport": {"websocketCallUrl": "wss://api.vapi.ai/vc_1/transport"}})
+        return httpx.Response(200, json=ended)
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    cfg = config.normalize({"engine": "vapi", "vapi": {"transcriber": "deepgram", "voice": "azure"}})
+    secrets = {"vapi": "vapi-private-key", "anthropic": "sk-ant-x"}
+    call = {"id": "c1", "caller": "0501234567", "known": {"name": "דני", "company": "אלפא"}, "mode": "C"}
+    tone = audio.tone(200)
+    ws = FakeVapiWS([tone[:3200], ("sleep", 0.05), json.dumps({"type": "user-interrupted"}), ("sleep", 0.02), tone[:640],
+                     json.dumps({"type": "status-update", "status": "ended", "endedReason": "assistant-ended-call"})])
+    port = SlowPort([b"\x01\x00" * 160] * 5)
+    outcome, res = run(vapi.run_call(cfg, secrets, call, port, http=http, connect=lambda url: ws))
+    assert outcome == "done" and res["transcript"] == [{"role": "assistant", "text": "שלום, הגעתם לקומפיוסנטר", "t": 0.4},
+                                                       {"role": "caller", "text": "המדפסת לא עובדת", "t": 3.2}]
+    body = seen[0][2]
+    assert seen[0][:2] == ("POST", "/call") and seen[0][3] == "Bearer vapi-private-key" and seen[1][:2] == ("GET", "/call/vc_1")
+    assert body["transport"] == {"provider": "vapi.websocket", "audioFormat": {"format": "pcm_s16le", "container": "raw", "sampleRate": 8000}}
+    a = body["assistant"]
+    assert a["model"]["provider"] == "anthropic" and a["model"]["model"] == "claude-sonnet-5" and a["model"]["tools"] == [{"type": "endCall"}]
+    assert "דני" in a["firstMessage"] and "open_ticket tool" in a["model"]["messages"][0]["content"] and a["serverMessages"] == []
+    assert a["transcriber"] == {"provider": "deepgram", "model": "nova-3", "language": "he"} and a["voice"] == {"provider": "azure", "voiceId": "he-IL-HilaNeural"}
+    assert "credentials" not in a and "server" not in a                                   # our Claude key is not sent; Vapi never calls us
+    assert [m for m in ws.sent if isinstance(m, bytes)] and len([m for m in ws.sent if isinstance(m, bytes)]) == 5        # the caller's audio went up
+    assert res["metrics"]["interrupted"] == 1 and 2 <= len(port.frames_sent) < 10 and all(len(f) == 320 for f in port.frames_sent)
+    assert res["metrics"]["vapi_cost"] == 0.2134 and res["metrics"]["vapi_breakdown"]["vapi"] == 0.125 and res["end_reason"] == "assistant-ended-call"
+    assert res["fields"] == {} and res["audio"] and "vapi-private-key" not in json.dumps(res["events"], ensure_ascii=False)
+    # our own Claude key only when the owner allows it
+    cfg2 = config.normalize({"engine": "vapi", "vapi": {"byok_anthropic": True, "voice": "11labs", "voice_id": "Abc123"}})
+    a2 = vapi.assistant_body(cfg2, call, secrets)
+    assert a2["credentials"] == [{"provider": "anthropic", "apiKey": "sk-ant-x"}] and a2["voice"] == {"provider": "11labs", "voiceId": "Abc123", "model": "eleven_v3"}
+    # the caller hangs up: Vapi is told to end the call
+    ws3 = FakeVapiWS([], wait=True)
+    outcome, res = run(vapi.run_call(cfg, secrets, call, SlowPort([b"\x01\x00" * 160] * 2, hang=True), http=http, connect=lambda url: ws3))
+    assert outcome == "done" and res["hung_up"] and json.dumps({"type": "end-call"}) in ws3.sent
+    # Vapi refuses the call → fallback (Shidurit), nothing heard
+    bad = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(401, json={"message": "Invalid Key"})))
+    outcome, res = run(vapi.run_call(cfg, secrets, call, SlowPort([]), http=bad, connect=lambda url: ws))
+    assert outcome == "fallback" and res["fallback_reason"] == "Vapi: HTTP 401 — Invalid Key"
+    # the key check
+    assert run(vapi.ping("k", http=http))["ok"] is True
+    with pytest.raises(vapi.VapiError):
+        run(vapi.ping("k", http=bad))
+
+
+def test_vapi_engine_readiness_and_costs(env):
+    from app.services.voice_ai import costs
+    client, _ = env
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            row = await db.get(VoiceAiSettings, 1)
+            row.mode = "C"
+            row.config = config.normalize({"engine": "vapi"})
+            store.write_secret(row, "vapi", None)               # the server may hold a real Vapi key — the env fixture puts secrets_enc back
+            await db.commit()
+            keys = {r["key"]: r["ok"] for r in store.readiness(row)}
+            assert keys.get("vapi") is False and "stt" not in keys and "tts" not in keys       # Vapi brings its own speech
+            store.write_secret(row, "vapi", "vapi-key-0000")
+            await db.commit()
+            assert {r["key"]: r["ok"] for r in store.readiness(row)}["vapi"] is True
+            row.mode = "D"                                                                      # D always uses our pipeline
+            assert "stt" in {r["key"] for r in store.readiness(row)}
+    client.portal.call(go)
+    cfg = config.normalize({"engine": "vapi"})
+    r = costs.report(cfg, 100, 2.0, "C")
+    cur = r["current"]
+    # Vapi: $0.05/min + Deepgram both channels + Azure + Claude Sonnet 5
+    assert cur["vapi"] and cur["call"]["vapi"] == 0.1 and abs(cur["call"]["stt"] - 0.0048 * 2 * 2) < 1e-9 and cur["month"] == round(cur["call"]["total"] * 100, 2)
+    local = next(p for p in r["presets"] if p["key"] == "cheapest")
+    assert local["call"]["stt"] == 0 and local["call"]["tts"] == 0 and local["call"]["total"] < 0.01
+    d = costs.report(config.normalize({}), 50, 1.0, "D")
+    assert not any(p["vapi"] for p in d["presets"]) and d["current"]["call"]["tts"] == 0
+
+
+def test_finalize_reads_the_message_after_a_dialog_failure(env):
+    """C fell back to a voice message (on_error=record): the message is only in the recording — it is transcribed even though the dialog had caller lines."""
+    client, _ = env
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            row = await db.get(VoiceAiSettings, 1)
+            row.config = config.normalize({"ticket": {"dry_run": True, "merge_minutes": 0}})
+            c = VoiceAiCall(call_uuid=str(uuid.uuid4()), caller="0509990041", status="done", mode="C", ticket_status="pending", metrics={"switched": True},
+                            transcript=[{"role": "caller", "text": "שלום", "t": 1}])
+            db.add(c)
+            await db.flush()
+            db.add(VoiceAiAudio(call_id=c.id, wav=audio.to_wav(audio.tone(1000)), seconds=1.0))
+            await db.commit()
+            seen = []
+
+            async def extract(t):
+                seen.append(t)
+                return {"has_request": True, "caller_name": "", "company": "", "subject": "רשת", "details": "אין רשת", "callback_number": "", "email": "", "urgent": False}
+            stt = FakeStt(["אין רשת במשרד"])
+            assert await actions.finalize(db, c.id, client=FakePriority([]), extract_fn=extract, stt=stt) == "review"
+            assert stt.calls == 1 and "[ההקלטה] אין רשת במשרד" in seen[0] and "שלום" in seen[0]
+    client.portal.call(go)
+
+
+
+# ------------------------------------------------------------------ speech on our own server (local_speech) and the owner's recordings
+
+def _fake_packs(root, keys):
+    for k in keys:
+        d = root / k
+        for f in local_speech.PACKS[k]["files"]:
+            (d / f).parent.mkdir(parents=True, exist_ok=True)
+            (d / f).write_bytes(b"x")
+        (d / local_speech.MARK).write_text(local_speech.PACKS[k]["revision"])
+
+
+def test_local_providers_settings_and_readiness(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_speech, "MODEL_DIR", tmp_path)
+    monkeypatch.setattr(local_speech, "libs_ok", lambda key: True)
+    cfg = config.normalize({"stt": {"provider": "local", "provider_long": "local_whisper"}, "tts": {"provider": "local", "voice": "other"}})
+    assert cfg["stt"]["provider"] == "local" and cfg["stt"]["provider_long"] == "local_whisper" and cfg["tts"]["voice"] == "noa"
+    assert config.normalize({"stt": {"provider": "local_whisper"}})["stt"]["provider"] == "google"          # Whisper only for recordings
+    assert config.normalize({"stt": {"provider_long": "nope"}})["stt"]["provider_long"] == "same"
+    assert speech.long_provider(cfg) == "local_whisper" and speech.long_provider(config.normalize({})) == "google"
+    row = VoiceAiSettings(id=1, config=cfg, allowed_ips=[PBX_IP])
+    store.write_secret(row, "anthropic", "sk-ant-test-0000")
+    rd = {r["key"]: r for r in store.readiness(row, cfg)}
+    assert not rd["stt"]["ok"] and "המודל לא הורד" in rd["stt"]["label"] and not rd["stt_long"]["ok"] and not rd["tts"]["ok"]
+    _fake_packs(tmp_path, ["zipformer", "noa", "renikud"])
+    rd = {r["key"]: r for r in store.readiness(row, cfg)}
+    assert rd["stt"]["ok"] and rd["tts"]["ok"] and not rd["stt_long"]["ok"]                    # Whisper still missing
+    _fake_packs(tmp_path, ["whisper"])
+    assert all(r["ok"] for r in store.readiness(row, cfg) if r["key"] in ("stt", "stt_long", "tts"))
+    (tmp_path / "noa" / local_speech.MARK).write_text("another revision")                      # an old / half download is not «installed»
+    assert not local_speech.installed("noa") and local_speech.ready("tts:local")
+    monkeypatch.setattr(local_speech, "libs_ok", lambda key: False)
+    assert "חסרות ספריות" in local_speech.ready("stt:local")
+    # no key is needed for our own speech; the prompt tells Claude to write only Hebrew letters for our voice
+    assert speech.missing("stt", config.normalize({}), {}) == "google"
+    sp = config.system_prompt(cfg, {}, NUM, "x")
+    assert "Hebrew letters" in sp and "Hebrew letters" not in config.system_prompt(config.normalize({}), {}, NUM, "x")
+
+
+def test_local_text_for_the_voice():
+    t = local_speech.tts_text("בעיה ב-VPN, קריאה 12. מספר: 0 5 0")
+    assert "וי פי אן" in t and "אחת שתיים" in t and "אפס חמש אפס" in t and "VPN" not in t and not any(c.isdigit() for c in t)
+    assert "ג'י" in local_speech.tts_text("G") or local_speech.tts_text("G") == "G"                          # one capital letter stays as is
+    assert local_speech.tts_text('צה"ל ו-ג\'ירפה') == 'צה"ל ו ג\'ירפה'
+    assert local_speech.sentences("שלום. מה שלומך? טוב!") == ["שלום.", "מה שלומך?", "טוב!"]
+
+
+class FakeEngine:
+    def __init__(self):
+        self.calls = []
+
+    async def astt(self, pcm, model="fast"):
+        self.calls.append(("stt", model, len(pcm)))
+        return f"טקסט {model}"
+
+    async def atts(self, text, speed=1.0):
+        self.calls.append(("tts", text, speed))
+        return audio.tone(100)
+
+    def state(self):
+        return {"loaded": [], "errors": {}, "counts": {}}
+
+
+def test_local_clients_engine_and_port(monkeypatch):
+    """In the voice service the clients use the engine itself; elsewhere (API, Celery) the 127.0.0.1 port of the service."""
+    eng = FakeEngine()
+    monkeypatch.setattr(local_speech, "ready", lambda need: None)
+    monkeypatch.setattr(local_speech, "ENGINE", eng)
+    assert run(speech.LocalStt("fast").transcribe(audio.tone(200))) == "טקסט fast"
+    assert run(speech.LocalTts("noa", 1.2).synthesize("שלום")) == audio.tone(100) and eng.calls[-1] == ("tts", "שלום", 1.2)
+    cfg = config.normalize({"stt": {"provider": "local", "provider_long": "local_whisper"}, "tts": {"provider": "local"}})
+    assert isinstance(speech.make_stt(cfg, {}), speech.LocalStt) and speech.make_stt_long(cfg, {}).model == "whisper"
+    assert isinstance(speech.make_tts(cfg, {}), speech.LocalTts)
+
+    async def through_port():
+        srv = await asyncio.start_server(service.on_local, "127.0.0.1", 0)
+        port = srv.sockets[0].getsockname()[1]
+        monkeypatch.setattr(local_speech, "LOCAL_PORT", port)
+        monkeypatch.setattr(local_speech, "ENGINE", None)                       # the client side (API / Celery) has no engine …
+        monkeypatch.setattr(service.local_speech, "ENGINE", None)
+        try:
+            with pytest.raises(speech.SpeechError):                            # … and neither has the service yet: a clear error
+                await speech.LocalStt("fast").transcribe(audio.tone(100))
+            orig = service.handle_local
+
+            async def with_engine(method, target, body):
+                local_speech.ENGINE = eng                                       # the service's side of the socket
+                try:
+                    return await orig(method, target, body)
+                finally:
+                    local_speech.ENGINE = None
+            monkeypatch.setattr(service, "handle_local", with_engine)
+            text_ = await speech.LocalStt("whisper").transcribe(audio.tone(300), long=True)
+            pcm = await speech.LocalTts("noa").synthesize("בדיקה")
+            return text_, pcm
+        finally:
+            srv.close()
+    text_, pcm = run(through_port())
+    assert text_ == "טקסט whisper" and pcm == audio.tone(100) and ("stt", "whisper", 4800) in eng.calls
+    st, body, _ = run(service.handle_local("GET", "/status", b""))
+    assert st == 200 and b"zipformer" in body
+    monkeypatch.setattr(local_speech, "ENGINE", eng)
+    monkeypatch.setattr(local_speech, "ready", lambda need: "המודל לא הורד: x")
+    st, body, _ = run(service.handle_local("POST", "/tts", b'{"text": "x"}'))
+    assert st == 503 and "המודל לא הורד".encode() in body
+
+
+def test_recorded_prompts_play_instead_of_the_synthesizer():
+    cfg = config.normalize({})
+    rec = {cfg["texts"]["intro"]: audio.tone(500, hz=200), cfg["texts"]["d_thanks"]: audio.tone(300, hz=250)}
+    inner = FakeTts()
+    tts = speech.PromptTts(inner, rec)
+    port = FakePort(quiet_frames(0.5) + speech_frames(2.0) + quiet_frames(4.2) + quiet_frames(1))
+    s = CallSession({"mode": "D", "caller": NUM, "known": {}}, cfg, port, FakeStt(), tts)
+    assert run(s.run()) == "done"
+    assert cfg["texts"]["intro"] not in inner.said and cfg["texts"]["d_thanks"] not in inner.said and tts.played == 2
+    assert inner.said[:2] == [cfg["texts"]["notice"], cfg["texts"]["d_prompt"]]
+    assert s.result()["transcript"][0]["text"] == config.greeting(cfg, {}, "D")                # the transcript keeps the words
+    assert set(config.RECORDABLE) >= {"intro", "notice", "d_prompt", "goodbye"} and "ask_known" not in config.RECORDABLE
+    assert "confirm_whatsapp" not in config.RECORDABLE
+    a = audio.level(audio.silence(500) + audio.tone(400, level=1000) + audio.silence(500))
+    assert max(abs(x) for x in audio.samples(a)) > 25000 and audio.seconds(audio.trim(a)) < 0.8
+
+
+def test_prompts_and_local_models_api(env, monkeypatch, tmp_path):
+    client, _ = env
+    monkeypatch.setattr(local_speech, "MODEL_DIR", tmp_path)
+    from app.tasks import voice_ai_tasks
+    queued = []
+    monkeypatch.setattr(voice_ai_tasks.voice_ai_models_download, "delay", lambda keys: queued.append(keys))
+
+    async def setup():
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": P + "%"})
+            await db.execute(delete(User).where(User.username.like(P + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(P + "%")))
+            saved = [(p.key, p.text, bytes(p.pcm), p.seconds, p.updated_by) for p in (await db.execute(VoiceAiPrompt.__table__.select())).all()]
+            await db.execute(delete(VoiceAiPrompt))
+            heads = {}
+            for n, perms in (("admin", {"voice_ai.settings": "write"}), ("calls", {"voice_ai.calls": "write"})):
+                g = UserGroup(name=f"{P}_{n}", permissions=normalize_permissions(perms))
+                db.add(g)
+                await db.flush()
+                u = User(username=f"{P}_{n}", email=f"{P}_{n}@example.com", full_name=n, hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+                db.add(u)
+                await db.flush()
+                heads[n] = {"Authorization": f"Bearer {security.create_user_token(u)}"}
+            await db.commit()
+            return heads, saved
+
+    async def teardown(saved):
+        from app.core.sessions import _client
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(VoiceAiPrompt))
+            for k, t, pcm, sec, by in saved:
+                db.add(VoiceAiPrompt(key=k, text=t, pcm=pcm, seconds=sec, updated_by=by))
+            await db.execute(text("DELETE FROM audit_logs WHERE user_name LIKE :p"), {"p": P + "%"})
+            await db.execute(delete(User).where(User.username.like(P + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(P + "%")))
+            await db.commit()
+        r = _client()
+        await r.delete("voice_ai:models")
+        await r.aclose()
+
+    async def current_prompts():
+        async with AsyncSessionLocal() as db:
+            row = await db.get(VoiceAiSettings, 1)
+            return await store.prompts(db, config.normalize(row.config))
+    heads, saved = client.portal.call(setup)
+    try:
+        wav = audio.to_wav(audio.silence(400) + audio.tone(1500, hz=300, level=3000) + audio.silence(400), 8000)
+        assert client.put("/api/voice-ai/prompts/intro", files={"file": ("a.wav", wav, "audio/wav")}, headers=heads["calls"]).status_code == 403
+        assert client.put("/api/voice-ai/prompts/ask_known", files={"file": ("a.wav", wav, "audio/wav")}, headers=heads["admin"]).status_code == 404
+        assert client.put("/api/voice-ai/prompts/intro", files={"file": ("a.wav", b"nope", "audio/wav")}, headers=heads["admin"]).status_code == 422
+        assert client.put("/api/voice-ai/prompts/intro", files={"file": ("a.wav", audio.to_wav(audio.silence(2000)), "audio/wav")},
+                          headers=heads["admin"]).status_code == 422                                  # silence only
+        up = client.put("/api/voice-ai/prompts/intro", files={"file": ("a.wav", wav, "audio/wav")}, headers=heads["admin"])
+        assert up.status_code == 200 and up.json()["matches"] and 1.4 < up.json()["seconds"] < 1.9                # trimmed to the speech
+        items = {i["key"]: i for i in client.get("/api/voice-ai/prompts", headers=heads["admin"]).json()["items"]}
+        assert items["intro"]["recorded"] and not items["goodbye"]["recorded"] and "ask_known" not in items
+        assert client.get("/api/voice-ai/prompts/intro/audio", headers=heads["admin"]).content[:4] == b"RIFF"
+        cur = client.portal.call(current_prompts)
+        assert list(cur) == [config.TEXTS["intro"]["text"]]
+        # the text changes → the recording waits («לא תואם»), the synthesizer says the new text
+        assert client.put("/api/voice-ai/settings", json={"mode": "C", "config": {"texts": {"intro": "שלום, קומפיוסנטר."}}, "allowed_ips": [PBX_IP]},
+                          headers=heads["admin"]).status_code == 200
+        items = {i["key"]: i for i in client.get("/api/voice-ai/prompts", headers=heads["admin"]).json()["items"]}
+        assert items["intro"]["recorded"] and not items["intro"]["matches"] and client.portal.call(current_prompts) == {}
+        assert client.delete("/api/voice-ai/prompts/intro", headers=heads["admin"]).status_code == 200
+        assert client.delete("/api/voice-ai/prompts/intro", headers=heads["admin"]).status_code == 404
+        # our own models
+        st = client.get("/api/voice-ai/local", headers=heads["admin"])
+        assert st.status_code == 200 and {p["key"] for p in st.json()["packs"]} == set(local_speech.PACKS) and not any(p["installed"] for p in st.json()["packs"])
+        assert client.get("/api/voice-ai/local", headers=heads["calls"]).status_code == 403
+        assert client.post("/api/voice-ai/local/download", json={"keys": ["evil/../x"]}, headers=heads["admin"]).status_code == 422
+        dl = client.post("/api/voice-ai/local/download", json={"keys": ["zipformer", "noa", "renikud", "noa"]}, headers=heads["admin"])
+        assert dl.status_code == 200 and queued == [["zipformer", "noa", "renikud"]]
+        assert client.post("/api/voice-ai/local/download", json={"keys": ["whisper"]}, headers=heads["admin"]).status_code == 409     # one at a time
+        assert client.get("/api/voice-ai/local", headers=heads["admin"]).json()["job"]["state"] == "running"
+        # a model in use is not removed
+        assert client.put("/api/voice-ai/settings", json={"mode": "C", "config": {"tts": {"provider": "local"}}, "allowed_ips": [PBX_IP]},
+                          headers=heads["admin"]).status_code == 200
+        assert client.delete("/api/voice-ai/local/noa", headers=heads["admin"]).status_code == 409
+        _fake_packs(tmp_path, ["whisper"])
+        assert client.delete("/api/voice-ai/local/whisper", headers=heads["admin"]).status_code == 200 and not (tmp_path / "whisper").exists()
+        assert client.delete("/api/voice-ai/local/nope", headers=heads["admin"]).status_code == 404
+    finally:
+        client.portal.call(teardown, saved)
+
+
+def test_models_download_task_and_finalize_lock(env, monkeypatch, tmp_path):
+    """The Celery side: the download job writes its progress to Redis; the ticket task takes its Redis lock (it used a helper that did not exist)."""
+    client, _ = env
+    from app.tasks import voice_ai_tasks
+    got = []
+
+    def fake_download(keys, progress):
+        for k in keys:
+            got.append(k)
+            progress(k, 0, 1)
+            progress(k, 1, 1)
+    monkeypatch.setattr(local_speech, "download", fake_download)
+    assert voice_ai_tasks.voice_ai_models_download.run(["zipformer", "bad"]) == "ok" and got == ["zipformer"]
+
+    async def state():
+        from app.core.sessions import _client
+        r = _client()
+        raw = await r.get("voice_ai:models")
+        await r.delete("voice_ai:models")
+        await r.aclose()
+        return raw
+    import json as _json
+    st = _json.loads(client.portal.call(state))
+    assert st["state"] == "done" and st["done"] == ["zipformer"]
+
+    def broken(keys, progress):
+        raise OSError("disk full")
+    monkeypatch.setattr(local_speech, "download", broken)
+    assert voice_ai_tasks.voice_ai_models_download.run(["noa"]) == "error"
+    st = _json.loads(client.portal.call(state))
+    assert st["state"] == "error" and "disk full" in st["error"]
+    assert client.portal.call(voice_ai_tasks._finalize, str(uuid.uuid4())) == "missing"
+
+
+@pytest.mark.skipif(not all(local_speech.installed(k) and local_speech.libs_ok(k) for k in ("zipformer", "noa", "renikud")),
+                    reason="the local speech models are not downloaded on this host")
+def test_local_engine_real_models_round_trip():
+    """The real models (no network): our voice says a sentence on the phone line, our recognizer reads it back."""
+    eng = local_speech.Engine()
+    pcm = eng.tts("פתחתי קריאה, וטכנאי יחזור אליכם בהקדם.")
+    assert 2.0 < audio.seconds(pcm) < 8.0
+    text_ = eng.stt_fast(pcm)
+    assert "טכנאי" in text_ and "בהקדם" in text_

@@ -1,0 +1,10 @@
+# «עוזר קולי» — speech on our own server (app/services/voice_ai/local_speech.py, docs/asterisc/VOICE_AI.md §«Локальная речь»).
+# OPTIONAL: installed by scripts/install_voice_service.sh (the portal works without them; the local providers then show «חסרות ספריות»).
+# Python >= 3.12 (renikud-onnx). CPU only, no GPU, no torch.
+sherpa-onnx==2.0.1          # Zipformer2 streaming speech-to-text (Apache-2.0)
+onnxruntime==1.32.0         # Piper voice + renikud (MIT)
+renikud-onnx==0.1.1         # Hebrew text → phonemes for the voice (CC-BY-4.0)
+faster-whisper==1.2.1       # Whisper (ivrit.ai) for recordings (MIT)
+ctranslate2==4.9.0
+numpy==2.5.4
+huggingface_hub==0.36.2     # the model download; <1 on purpose: 1.x upgrades click (celery, uvicorn) (fixed repositories and revisions in local_speech.PACKS)

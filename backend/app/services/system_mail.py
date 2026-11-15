@@ -35,6 +35,7 @@ USAGE = [
     {"key": "firewall_alerts", "label": "פיירוולים — התראות (לא מדווח, רישיון, VPN, קושחה פגיעה, גיבוי)", "source": "system"},
     {"key": "m365_alerts", "label": "Microsoft 365 — התראות (רישיונות, אבטחה, כניסות חשודות)", "source": "system"},
     {"key": "pbx_security", "label": "טלפוניה — התראות אבטחה על שיחות חשודות ורישום ממקום חדש", "source": "system"},
+    {"key": "voice_ai", "label": "עוזר קולי — התראה על שיחה דחופה / שיחה לטיפול ידני", "source": "system"},
     {"key": "pbx_restrictions", "label": "טלפוניה — הודעה ל-Creator על כל שינוי הגבלה במרכזייה", "source": "system"},
     {"key": "release_mail", "label": "דוח גרסה — מה חדש בכל גרסה של הפורטל (פעם אחת לכל גרסה)", "source": "system"},
     {"key": "employee_mail", "label": "מייל לעובדים — מיילים שנשלחים מדף «עובדים» (פרטי כניסה, הודעות) עם הקבצים המצורפים", "source": "system"},

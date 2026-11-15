@@ -12,8 +12,8 @@ TOP_COMPANIES = 20
 
 
 def is_missed(c) -> bool:
-    """An incoming call nobody answered. A call that went to the night announcement (Shidurit) is a decision of the PBX, not a miss."""
-    return c.direction == "in" and c.answered_at is None and c.state == "ended" and c.disposition != "shidurit"
+    """An incoming call nobody answered. A call that went to the night announcement (Shidurit) or to «עוזר קולי» is a decision of the PBX, not a miss."""
+    return c.direction == "in" and c.answered_at is None and c.state == "ended" and c.disposition not in ("shidurit", "ai")
 
 
 def _local(dt: datetime) -> datetime:
@@ -30,7 +30,7 @@ def month_range(month: str) -> tuple:
 
 def summarize(calls: Iterable, names: Optional[dict] = None, top: Optional[int] = TOP_COMPANIES) -> dict:
     names = names or {}
-    t = {"calls": 0, "in": 0, "out": 0, "answered": 0, "missed": 0, "shidurit": 0, "talk_s": 0, "callbacks": 0}
+    t = {"calls": 0, "in": 0, "out": 0, "answered": 0, "missed": 0, "shidurit": 0, "ai": 0, "talk_s": 0, "callbacks": 0}
     wait_total, wait_n = 0, 0
     hours = [{"hour": h, "in": 0, "missed": 0, "out": 0} for h in range(24)]
     weekdays = [{"weekday": d, "in": 0, "missed": 0, "out": 0} for d in range(7)]              # python weekday: Mon 0 … Sun 6
@@ -55,6 +55,8 @@ def summarize(calls: Iterable, names: Optional[dict] = None, top: Optional[int] 
             weekdays[loc.weekday()]["in"] += 1
             if c.disposition == "shidurit":
                 t["shidurit"] += 1
+            elif c.disposition == "ai":
+                t["ai"] += 1
             if c.answered_at is not None:
                 t["answered"] += 1
                 wait_total += max(int((c.answered_at - c.started_at).total_seconds()), 0)

@@ -71,6 +71,16 @@ const HelpGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   );
 };
 
+/** «עוזר קולי» moved into «טלפוניה» (owner 2026-11-15): old links (the bell, mails, bookmarks) keep working — `?call=` / `?tab=` go along. */
+const VoiceAiMoved = () => {
+    const loc = useLocation();
+    const old = new URLSearchParams(loc.search);
+    const p = new URLSearchParams({ tab: 'voice' });
+    if (old.get('call')) p.set('call', old.get('call') as string);
+    if (old.get('tab')) p.set('va', old.get('tab') as string);
+    return <Navigate to={`/telephony?${p}`} replace />;
+};
+
 function App() {
   React.useLayoutEffect(() => {
     document.dir = 'rtl';
@@ -130,7 +140,8 @@ function App() {
                       <Route path="/wa-relay/*" element={<RequireAuth permission="wa_relay" module="wa_relay"><WaRelayPage /></RequireAuth>} />
                       <Route path="/firewall/*" element={<RequireAuth permission="firewall" module="firewall"><FirewallPage /></RequireAuth>} />
                       <Route path="/acronis/*" element={<RequireAuth permission="acronis" module="acronis"><AcronisPage /></RequireAuth>} />
-                      <Route path="/telephony" element={<RequireAuth permission={['telephony.view', 'telephony.settings', 'telephony.phones', 'telephony.assign', 'telephony.template', 'telephony.restrictions', 'telephony.provision_own', 'telephony.provision_any', 'telephony.calls_own', 'telephony.calls_all']} module="telephony"><TelephonyPage /></RequireAuth>} />
+                      <Route path="/telephony" element={<RequireAuth permission={['voice_ai.calls', 'voice_ai.settings', 'telephony.view', 'telephony.settings', 'telephony.phones', 'telephony.assign', 'telephony.template', 'telephony.restrictions', 'telephony.provision_own', 'telephony.provision_any', 'telephony.calls_own', 'telephony.calls_all']} module="telephony"><TelephonyPage /></RequireAuth>} />
+                      <Route path="/voice-ai" element={<VoiceAiMoved />} />
                       <Route path="/screenconnect/*" element={<RequireAuth permission={['screenconnect.view', 'screenconnect.settings']} module="screenconnect"><ScreenConnectPage /></RequireAuth>} />
                       <Route path="/cdata/*" element={<RequireAuth permission={['cdata.view', 'cdata.settings']} module="cdata"><CdataPage /></RequireAuth>} />
                       <Route path="/m365/consent" element={<RequireAuth permission={['m365.settings', 'portfolio.m365']} level="write" module="m365"><M365ConsentPage /></RequireAuth>} />

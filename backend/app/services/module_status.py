@@ -19,7 +19,7 @@ from app.core.permissions import module_enabled
 log = logging.getLogger(__name__)
 
 # key → the switch in system_settings.module_settings (portfolio is a dict with its own «enabled»)
-MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "screenconnect", "telephony", "cdata", "domain_tracking",
+MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "screenconnect", "telephony", "voice_ai", "cdata", "domain_tracking",
                "documents", "open_ticket", "internal_kms", "portfolio")
 SHARED = ("priority", "smtp")          # shared connections: no switch, used by several modules (2026-10-09)
 PORTFOLIO_SUBMODULES = ("employees", "kb", "network_map", "diagram")
@@ -232,6 +232,40 @@ async def _telephony(db: AsyncSession) -> dict:
     return _out("ok", "המרכזייה מחוברת (ניהול הקצאת טלפונים בלבד)", metrics, **upd)
 
 
+async def _voice_ai(db: AsyncSession) -> dict:
+    """«עוזר קולי» (docs/asterisc/VOICE_AI.md): keys, token, the voice service's heartbeat (Redis), today's calls."""
+    import json as _json
+    from app.models.voice_ai import VoiceAiCall
+    from app.services.voice_ai import config as va_config, store as va_store
+    row = await va_store.get_or_create(db)
+    ready = va_store.readiness(row)
+    missing = [r["label"] for r in ready if not r["ok"]]
+    since = _now() - timedelta(days=1)
+    day = await _count(db, select(func.count()).select_from(VoiceAiCall).where(VoiceAiCall.started_at >= since, VoiceAiCall.source == "pbx"))
+    tickets = await _count(db, select(func.count()).select_from(VoiceAiCall).where(VoiceAiCall.started_at >= since, VoiceAiCall.ticket_status.in_(("created", "merged"))))
+    metrics = [{"label": "שיחות ב-24 שעות", "value": day}, {"label": "קריאות שנפתחו", "value": tickets}]
+    upd = {"updated": row.updated_at, "updated_by": row.updated_by}
+    if missing:
+        return _out("setup", "חסר: " + ", ".join(missing), metrics, configured=False, next_step="אשף ההגדרה: מפתחות, טוקן ומשימה לסוכן המרכזייה", **upd)
+    hb = None
+    try:
+        from app.services.voice_ai.store import redis
+        async with redis() as r:
+            raw = await r.get("voice_ai:hb")
+        hb = _json.loads(raw) if raw else None
+    except Exception:
+        hb = None
+    if hb is None:
+        return _out("error" if row.enabled else "idle", "שירות הקול (servicedesk-voice) לא פועל — שיחות הולכות לשידורית", metrics, **upd)
+    if not row.enabled:
+        return _out("idle", "מוגדר, כבוי — כל השיחות הולכות לשידורית כמו קודם", metrics, **upd)
+    cfg = va_config.normalize(row.config)
+    mode = "C — שיחה חיה" if row.mode == "C" else "D — הודעה קולית"
+    if cfg["ticket"]["dry_run"]:
+        return _out("warn", f"פעיל, מצב {mode} — מצב בדיקה: קריאות לא נפתחות ב-Priority", metrics, next_step="לכבות «מצב בדיקה» כשהכול נבדק", **upd)
+    return _out("ok", f"פעיל — מצב {mode}", metrics, **upd)
+
+
 async def _screenconnect(db: AsyncSession) -> dict:
     from app.models.screenconnect import ScGroupLink, ScMachine, ScSettings
     row = await db.get(ScSettings, 1)
@@ -436,7 +470,7 @@ async def _portfolio(db: AsyncSession) -> dict:
 COMPUTE: dict[str, Callable] = {
     "priority": _priority, "smtp": _smtp,
     "mail2priority": _mail2priority, "whatsapp": _whatsapp, "wa_relay": _wa_relay, "firewall": _firewall, "priority_sync": _priority_sync, "m365": _m365, "acronis": _acronis,
-    "ad": _ad, "screenconnect": _screenconnect, "telephony": _telephony, "cdata": _cdata, "documents": _documents, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
+    "ad": _ad, "screenconnect": _screenconnect, "telephony": _telephony, "voice_ai": _voice_ai, "cdata": _cdata, "documents": _documents, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
 }
 
 

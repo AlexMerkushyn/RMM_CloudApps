@@ -429,7 +429,18 @@ async def available(db: AsyncSession, start: date, end: date, level: str, source
         .where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, cond)
     if level != "all":
         q = q.where(AcrUsageHistory.tenant_kind == level)
-    metrics = [{"metric": m, "unit": u, "tenants": n, "default": bool(DEFAULT_METRIC_RE.match(m))}
+    # the SKUs Acronis's report gives a metric in this period, per edition, with our cost. «billed» = one of them has a price —
+    # that is what Acronis charges for (Class 2, servers, VMs …); a SKU without a price in the price list and the invoices
+    # (Acronis's «C…» items) is not charged; a metric without a SKU (Total, Local, the breakdowns) is information only
+    from app.services.acronis import finance
+    pricing = await finance.pricing_for(db, end.replace(day=1))
+    sku_rows = (await db.execute(select(AcrUsageHistory.metric, AcrUsageHistory.edition, AcrUsageHistory.sku).where(
+        AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, cond, AcrUsageHistory.sku.isnot(None)).distinct())).all()
+    skus: dict = defaultdict(list)
+    for m, e, s in sorted(sku_rows, key=lambda x: (x[0], x[1] or "", x[2])):
+        skus[m].append({"sku": s, "edition": e or "", "name": pricing["names"].get(s), "price": pricing["cost"].get(s)})
+    metrics = [{"metric": m, "unit": u, "tenants": n, "default": bool(DEFAULT_METRIC_RE.match(m)), "skus": skus.get(m, []),
+                "billed": any(x["price"] is not None for x in skus.get(m, []))}
                for m, u, n in (await db.execute(q.group_by(AcrUsageHistory.metric, AcrUsageHistory.unit))).all()]
     metrics.sort(key=lambda m: (not m["default"], m["unit"] != "bytes", not m["metric"].startswith("Local"), m["metric"]))
     tq = select(AcrUsageHistory.tenant_path, AcrUsageHistory.tenant_name, AcrUsageHistory.tenant_kind, AcrUsageHistory.partner) \
@@ -438,10 +449,12 @@ async def available(db: AsyncSession, start: date, end: date, level: str, source
     days = [{"source": s, "days": c, "first": f.isoformat(), "last": l.isoformat()} for s, c, f, l in (await db.execute(
         select(AcrUsageHistory.source, func.count(func.distinct(AcrUsageHistory.day)), func.min(AcrUsageHistory.day), func.max(AcrUsageHistory.day))
         .where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, cond).group_by(AcrUsageHistory.source))).all()]
-    return {"metrics": metrics, "tenants": sorted(tenants, key=lambda t: (t["kind"] != "partner", t["path"])), "coverage": days}
+    return {"metrics": metrics, "tenants": sorted(tenants, key=lambda t: (t["kind"] != "partner", t["path"])), "coverage": days,
+            "price_tier": pricing["tier"]}
 
 
-async def report(db: AsyncSession, cfg: dict) -> dict:
+async def report(db: AsyncSession, cfg: dict, sale: bool = False) -> dict:
+    """`sale` — the reader may see our price to customers (`acronis.finance`); otherwise those columns are dropped."""
     c = {**DEFAULT_CONFIG, **{k: v for k, v in cfg.items() if v is not None}}
     start, end = date.fromisoformat(c["from"]), date.fromisoformat(c["to"])
     if end < start:
@@ -468,6 +481,7 @@ async def report(db: AsyncSession, cfg: dict) -> dict:
     quota: dict = defaultdict(dict)                    # key → day → quota (None = unlimited somewhere)
     stype: dict = defaultdict(lambda: defaultdict(set))
     begin: dict = defaultdict(dict)
+    skus: dict = defaultdict(lambda: defaultdict(set))
     info: dict = {}
     units: dict = {}
     for r in rows:
@@ -482,8 +496,27 @@ async def report(db: AsyncSession, cfg: dict) -> dict:
             stype[key][r.day].add(r.storage_type)
         if r.period_begin:
             begin[key][r.day] = r.period_begin
+        if r.sku:
+            skus[key][r.day].add(r.sku)
         info[r.tenant_path] = {"tenant": r.tenant_name, "path": r.tenant_path, "kind": r.tenant_kind, "partner": r.partner}
         units[col] = r.unit
+
+    # Acronis invoices a partner's END customers apart, each line rounded (docs/acronis/FINANCE.md) — so a partner's amount is the sum
+    # of its customers' lines, not its own quantity × price: the customers' production usage per partner row
+    from app.services.acronis import finance
+    kids: dict = defaultdict(lambda: defaultdict(lambda: defaultdict(float)))      # partner key → customer path → day → production
+    # (our own account — kind «root» — is above everybody, whatever form its path has)
+    parents = {p: ([] if i["kind"] == "root" else [x.lower() for x in finance.path_parts(p)[0]]) for p, i in info.items() if i["kind"] in ("partner", "root")}
+    if parents:
+        kq = select(AcrUsageHistory).where(AcrUsageHistory.day >= start, AcrUsageHistory.day <= end, cond, AcrUsageHistory.metric.in_(metrics),
+                                           AcrUsageHistory.tenant_kind == "customer", AcrUsageHistory.sku.isnot(None))
+        krows = sorted((await db.execute(kq)).scalars().all(), key=lambda r: (r.source == "csv", r.id))
+        for r in {(r.tenant_path, r.metric, r.edition, r.day): r for r in krows}.values():
+            mine = [x.lower() for x in finance.path_parts(r.tenant_path)[0]]
+            col = combined(r.metric) if c["combine_locations"] else r.metric
+            for p, pp in parents.items():
+                if len(mine) > len(pp) and mine[:len(pp)] == pp:
+                    kids[(p, col, r.edition)][r.tenant_path][r.day] += r.production if r.production is not None else r.value
 
     def calc(days: dict) -> tuple[float, int]:
         if not days:
@@ -494,14 +527,41 @@ async def report(db: AsyncSession, cfg: dict) -> dict:
             return sum(days.values()) / len(days), len(days)
         return days[max(days)], len(days)
 
+    # SKU and price (owner 2026-11-14): the SKU Acronis's report gives the metric, our cost at the tier of the period's month
+    # (docs/acronis/FINANCE.md — the price list, else the last invoice) and, for who may see it, our price to customers
+    pricing = await finance.pricing_for(db, end.replace(day=1))
+
+    def priced(sku: Optional[str], qty: float, prices: dict) -> tuple:
+        p = prices.get(sku) if sku else None
+        return p, finance.money(qty, p)
+
+    def at_parent(parent: dict, days: dict) -> float:
+        """A customer's value by the period rule, on the day(s) its partner's value is taken from."""
+        if c["calc"] == "avg":
+            return sum(days.get(d, 0.0) for d in parent) / len(parent)
+        return days.get(max(parent, key=parent.get) if c["calc"] == "max" else max(parent), 0.0)
+
     def extras(key, unit) -> dict:
         """Acronis's report columns of one tenant / metric: production / trial by the period rule, the rest of the last day."""
         last = max(series[key])
         q = quota[key].get(last)
-        return {"storage_type": ", ".join(sorted(stype[key].get(last) or [])) or None,
-                "period_begin": begin[key][last].isoformat() if last in begin[key] else None,
-                "quota": value_out(q, unit) if q is not None else None,
-                "production": value_out(calc(prod[key])[0], unit), "trial": value_out(calc(trial[key])[0], unit)}
+        sk = sorted(skus[key].get(last) or [])
+        one = sk[0] if len(sk) == 1 else None
+        qty = value_out(calc(prod[key])[0], unit)            # Acronis charges the production usage (not the trial)
+        price, amount = priced(one, qty, pricing["cost"])
+        parts = None
+        if price is not None and kids.get(key):               # a partner: a line per end customer, as on Acronis's invoice
+            parts = [{"name": finance.path_parts(p)[0][-1], "edition": key[2], "sku": one, "qty": q, "amount": finance.money(q, price)}
+                     for p, days in sorted(kids[key].items()) if (q := value_out(at_parent(prod[key], days), unit))]
+            amount = round(sum(x["amount"] for x in parts), 2)
+        out = {"parts": parts, "storage_type": ", ".join(sorted(stype[key].get(last) or [])) or None,
+               "period_begin": begin[key][last].isoformat() if last in begin[key] else None,
+               "quota": value_out(q, unit) if q is not None else None,
+               "production": value_out(calc(prod[key])[0], unit), "trial": value_out(calc(trial[key])[0], unit),
+               "sku": ", ".join(sk) or None, "price": price, "amount": amount}
+        if sale:
+            out["sale_price"], out["sale_amount"] = priced(one, qty, pricing["sale"])
+        return out
 
     values: dict = defaultdict(lambda: defaultdict(float))
     extra: dict = defaultdict(dict)
@@ -516,6 +576,12 @@ async def report(db: AsyncSession, cfg: dict) -> dict:
             for f in ("production", "trial"):
                 e[f] = round(e[f] + x[f], 2)
             e["quota"] = None if e["quota"] is None or x["quota"] is None else round(e["quota"] + x["quota"], 2)
+            e["sku"] = ", ".join(sorted({*(e["sku"] or "").split(", "), *(x["sku"] or "").split(", ")} - {""})) or None
+            e["parts"] = ((e["parts"] or []) + (x["parts"] or [])) or None
+            for p, a in (("price", "amount"), ("sale_price", "sale_amount")):
+                if a in e:
+                    e[p] = e[p] if e[p] == x.get(p) else None          # two editions at different prices: no one price
+                    e[a] = round((e[a] or 0) + (x.get(a) or 0), 2) if e[a] is not None or x.get(a) is not None else None
             e["storage_type"] = ", ".join(sorted({*(e["storage_type"] or "").split(", "), *(x["storage_type"] or "").split(", ")} - {""})) or None
         else:
             extra[path][col] = dict(x)
@@ -537,19 +603,43 @@ async def report(db: AsyncSession, cfg: dict) -> dict:
     if c["hide_zero"]:
         detail = [d for d in detail if d["value"]]
     detail.sort(key=lambda d: (d["kind"] != "partner", d["path"], d["metric"]))
-    totals = {col: round(sum(r["values"][col] for r in out_rows), 2) for col in columns}
-    c["extra_columns"] = [k for k in EXTRA_COLUMNS if k in (c.get("extra_columns") or [])]
+    # «הכול» shows a partner and its customers (and our own account): the totals count everything once, the way we are charged and
+    # charge — our direct customers and partners. A customer below a partner of the report, and our own account beside other
+    # rows, are `nested` and left out of the totals
+    shown = {r["path"]: [x.lower() for x in finance.path_parts(r["path"])[0]] for r in out_rows}
+    tops = [(p, parents[p]) for p in shown if p in parents and info[p]["kind"] == "partner"]
+    nested = {p for p, mine in shown.items() if (info[p]["kind"] == "root" and len(shown) > 1) or any(
+        q != p and len(mine) > len(pp) and mine[:len(pp)] == pp for q, pp in tops)}
+    for r in out_rows:
+        r["nested"] = r["path"] in nested
+    for d in detail:
+        d["nested"] = d["path"] in nested
+    once = [r for r in out_rows if not r["nested"]]
+    totals = {col: round(sum(r["values"][col] for r in once), 2) for col in columns}
+    c["extra_columns"] = [k for k in EXTRA_COLUMNS if k in (c.get("extra_columns") or []) and (sale or k not in SALE_COLUMNS)]
+    # the whole report in money: every tenant / metric / edition line priced (the rows of the table, before merging editions)
+    keys_money = [a for a in ("amount", "sale_amount") if sale or a == "amount"]
+    lines_once = [d for d in detail if not d["nested"]]
+    money = {a: (round(sum(d.get(a) or 0 for d in lines_once), 2) if any(d.get(a) is not None for d in lines_once) else None)
+             for a in keys_money}                                            # None = no line of the report has a price
+    money_totals = {col: {a: (round(sum(v), 2) if (v := [d[a] for d in lines_once if d["metric"] == col and d.get(a) is not None]) else None)
+                          for a in keys_money} for col in columns}
     return {"config": {**c, "from": start.isoformat(), "to": end.isoformat(), "metrics": metrics},
             "columns": [{"metric": col, "unit": "GB" if units.get(col) == "bytes" else (units.get(col) or ""), "location": location_of(col)} for col in columns],
             "rows": out_rows, "detail": detail, "totals": totals,
-            "grand_total_gb": round(sum(r["total_gb"] or 0 for r in out_rows), 2), "available": avail,
+            "grand_total_gb": round(sum(r["total_gb"] or 0 for r in once), 2), "available": avail,
+            "money": money, "money_totals": money_totals, "price_tier": pricing["tier"], "price_list": pricing["cost_list"],
+            "sale_list": pricing["sale_list"] if sale else None,
             "no_data": not out_rows, "missing": await missing_months(db, start, end)}
 
 
 # the other columns of Acronis's «Current usage» report that can be added (in this order); «Total usage» is the value
 EXTRA_COLUMNS = {"storage_type": "Location", "unit": "Metric unit", "period_begin": "Beginning of the billing period",
-                 "quota": "Quota", "production": "Production usage", "trial": "Trial usage", "total": "Total usage"}
-PIVOT_EXTRAS = ("storage_type", "period_begin", "quota", "production", "trial")      # per metric, beside its value
+                 "quota": "Quota", "production": "Production usage", "trial": "Trial usage",
+                 "sku": "SKU", "price": "מחיר Acronis ($)", "amount": "סכום Acronis ($)",
+                 "sale_price": "מחיר ללקוח ($)", "sale_amount": "סכום ללקוח ($)", "total": "Total usage"}
+PIVOT_EXTRAS = ("storage_type", "period_begin", "quota", "production", "trial", "sku", "price", "amount", "sale_price", "sale_amount")
+SALE_COLUMNS = ("sale_price", "sale_amount")         # only for who has acronis.finance
 
 
 def _cell(d: dict, k: str, unit: str = ""):
@@ -619,6 +709,15 @@ def to_xlsx(rep: dict, title: str) -> bytes:
         hdr = ws.max_row
         for d in rep["detail"]:
             ws.append(safe_row(_detail_line(d, keys)))
+    money = rep.get("money") or {}
+    ex = c.get("extra_columns") or []
+    lines = [(f"סכום Acronis ($){' · ' + rep['price_tier'] if rep.get('price_tier') else ''}", money.get("amount")) if "amount" in ex else None,
+             ("סכום ללקוח ($)", money.get("sale_amount")) if "sale_amount" in ex else None]
+    if any(lines):
+        ws.append([])
+        for line in filter(None, lines):
+            ws.append(safe_row(list(line)))
+            ws.cell(ws.max_row, 1).font = Font(bold=True)
     for cell in ws[hdr]:
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="1F4E79")
@@ -689,6 +788,35 @@ async def missing_months(db: AsyncSession, start: date, end: date) -> list:
     return out
 
 
+async def module_status(db: AsyncSession, sale: bool = False) -> dict:
+    """What «חיוב ושימוש» stands on, for the strip above its tabs (our copy only): the last usage report fetched per connection
+    and whether the last closed month is there, the last Acronis invoice, the price lists in force (ours to customers only for
+    who may see finance)."""
+    from datetime import timedelta
+    from app.models.acronis import AcrRemoteReport
+    from app.services.acronis import finance
+    from app.services.acronis.store import connections
+    closed = last_closed_day()
+    prev_end = closed.replace(day=1) - timedelta(days=1)
+    month = prev_end.replace(day=1)                                  # the last month that is closed whole
+    jobs = (await db.execute(select(AcrRemoteReport).where(AcrRemoteReport.status == "imported"))).scalars().all()
+    reports = []
+    for c in await connections(db):
+        if not (c.enabled and c.tenant_id):
+            continue
+        mine = [j for j in jobs if j.connection_id == c.id]
+        last = max(mine, key=lambda j: j.period_end, default=None)
+        reports.append({"connection_id": c.id, "connection": c.name, "last": f"{last.period_start:%Y-%m}" if last else None,
+                        "last_end": last.period_end.isoformat() if last else None,
+                        "has_month": any(j.period_start == month and j.period_end >= prev_end for j in mine)})
+    inv = (await db.execute(select(AcrBillingImport).where(AcrBillingImport.kind == "invoice").order_by(AcrBillingImport.period_day.desc()).limit(1))).scalars().first()
+    pr = await finance.pricing_for(db, month)
+    return {"month": f"{month:%Y-%m}", "reports": reports,
+            "invoice": {"date": inv.period_day.isoformat() if inv.period_day else None, "filename": inv.filename, "rows": inv.rows,
+                        "for_month": bool(inv.period_day and inv.period_day.replace(day=1) == month)} if inv else None,
+            "tier": pr["tier"], "cost_list": pr["cost_list"], "sale_list": pr["sale_list"] if sale else None, "finance": sale}
+
+
 async def queue_report_jobs(db: AsyncSession, items: list, user: str, refresh: bool = False) -> list:
     """AcrRemoteReport rows to run: items are (connection id, period start, period end). A period is created in Acronis once
     (unique per connection / kind / period); an imported one is skipped unless `refresh`, one in progress too."""
@@ -750,6 +878,62 @@ def auto_request(options: Optional[dict], today: date) -> Optional[tuple]:
     return auto_period(today, bool(o.get("auto_shift_saturday")), mode)
 
 
+GONE_AFTER = 3600       # seconds: a report made earlier than this that Acronis answers 404 for was removed there
+
+
+def report_gone(job, made_now: bool, now: Optional[datetime] = None) -> bool:
+    """Acronis's 404 for the stored files of a report made in an earlier run, an hour or more ago = Acronis removed the report
+    (owner's bug 2026-11-14: «לטעון מחדש» of August reused the report of 7 October and waited 4 hours on «ממתין לדוח»).
+    A report made in this run, or minutes ago, may still be on its way — that keeps waiting."""
+    if made_now or not job.created_at:
+        return False
+    return ((now or datetime.now(timezone.utc)) - job.created_at).total_seconds() >= GONE_AFTER
+
+
+REMAKE_EVERY = 24 * 3600     # seconds: at most one new report a day per connection / period, and only for a removed one
+
+
+def may_remake(job, now: Optional[datetime] = None) -> bool:
+    """A new report for the same period (owner 2026-11-14, «да сделай»): only when Acronis removed the previous one (the caller
+    checked `report_gone`) and not more than once a day — a report that is removed again tomorrow is made again tomorrow,
+    never in a loop."""
+    return job.remade_at is None or ((now or datetime.now(timezone.utc)) - job.remade_at).total_seconds() >= REMAKE_EVERY
+
+
+async def _create_report(db: AsyncSession, client, job, conn) -> None:
+    """The one allowed write: a one-time «Summary for period» report saved in Acronis (no e-mail; the client refuses anything else)."""
+    from app.services.acronis.client import AcronisError
+    job.created_at = datetime.now(timezone.utc)      # = when the report was made in Acronis (`report_gone` counts from it)
+    job.status = "creating"
+    await db.commit()
+    body = {"parameters": {"kind": job.kind, "tenant_id": conn.tenant_id, "level": "all_customers",
+                           "period": {"start": job.period_start.isoformat(), "end": job.period_end.isoformat()},
+                           "formats": ["csv"], "show_skus": True, "hide_zero_usage": True},
+            "schedule": {"type": "once"}, "result_action": "save"}
+    job.report_id = (await client.create_usage_report(body)).get("id")
+    if not job.report_id:
+        raise AcronisError("Acronis לא החזיר מזהה דוח")
+
+
+async def _report_gone(db: AsyncSession, job_id: int) -> bool:
+    """The report is no longer in Acronis and a new one was already made for this period today (`may_remake`): a month loaded
+    before goes back to «נטען» with its data (the usage report reads only imported jobs), an unloaded one ends with an error."""
+    from app.models.acronis import AcrRemoteReport
+    await db.rollback()
+    job = await db.get(AcrRemoteReport, job_id)
+    imp = await db.get(AcrBillingImport, job.import_id) if job.import_id else None
+    when = f"{job.remade_at:%d.%m.%Y %H:%M}" if job.remade_at else ""
+    if imp is not None:
+        job.status = "imported"
+        job.error = (f"הדוח ב-Acronis נמחק, ודוח חדש לתקופה כבר נוצר היום ({when} UTC) — דוח חדש נוצר לכל היותר פעם ביום. "
+                     f"הנתונים שנטענו ב-{imp.uploaded_at:%d.%m.%Y} נשארו; אפשר לנסות שוב מחר")
+    else:
+        job.status = "error"
+        job.error = f"הדוח ב-Acronis נמחק, ודוח חדש לתקופה כבר נוצר היום ({when} UTC) — דוח חדש נוצר לכל היותר פעם ביום; נסו שוב מחר"
+    await db.commit()
+    return False
+
+
 async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, attempts: int = 45, give_up: bool = True) -> bool:
     """One AcrRemoteReport job: create the one-time «Summary for period» report in Acronis (once — an existing report
     id is reused), wait for its stored CSV, download it (GET) and import it like an uploaded file.
@@ -763,27 +947,30 @@ async def fetch_report(db: AsyncSession, job_id: int, poll_seconds: int = 20, at
     conn = await db.get(AcronisSettings, job.connection_id) if job else None
     if not job or not conn:
         return False
+    made_now = False
     try:
         if not conn.tenant_id:
             raise AcronisError("החיבור לא נבדק — אין חשבון ראשי")
         client = build_client(conn, "billing-report", job.requested_by)
         if not job.report_id:
-            job.status = "creating"
-            await db.commit()
-            body = {"parameters": {"kind": job.kind, "tenant_id": conn.tenant_id, "level": "all_customers",
-                                   "period": {"start": job.period_start.isoformat(), "end": job.period_end.isoformat()},
-                                   "formats": ["csv"], "show_skus": True, "hide_zero_usage": True},
-                    "schedule": {"type": "once"}, "result_action": "save"}
-            job.report_id = (await client.create_usage_report(body)).get("id")
-            if not job.report_id:
-                raise AcronisError("Acronis לא החזיר מזהה דוח")
+            made_now = True
+            await _create_report(db, client, job, conn)
         job.status, job.error = "waiting", None
         await db.commit()
         stored = None
         for _ in range(attempts):
             try:
                 items = ((await client.get(f"/api/2/reports/{job.report_id}/stored")) or {}).get("items") or []
-            except AcronisError:
+            except AcronisError as e:
+                if e.status == 404 and report_gone(job, made_now):
+                    if may_remake(job):          # Acronis removed it: one new report for the period (owner 2026-11-14)
+                        job.remakes, job.remade_at = (job.remakes or 0) + 1, datetime.now(timezone.utc)
+                        await _create_report(db, client, job, conn)
+                        made_now = True
+                        job.status, job.error = "waiting", None
+                        await db.commit()
+                        continue
+                    return await _report_gone(db, job_id)
                 if give_up:
                     raise
                 items = []        # a network blip while the slow EU report is made is not the end of the job: the next check asks again

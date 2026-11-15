@@ -24,7 +24,7 @@ MODULE_TITLES = {
     "priority": "חיבור ל-Priority", "smtp": "דואר יוצא (SMTP)", "mail2priority": "Mail2Priority", "whatsapp": "WhatsApp", "wa_relay": "בוט טכנאים",
     "firewall": "פיירוולים (FortiGate)", "priority_sync": "סנכרון עובדים ↔ Priority", "m365": "Microsoft 365", "acronis": "Acronis",
     "ad": "Active Directory מקומי", "domain_tracking": "מעקב דומיינים", "open_ticket": "פתיחת קריאה", "internal_kms": "מאגר מידע פנימי",
-    "portfolio": "תיק לקוח", "cdata": "C-Data — רישיונות Microsoft",
+    "portfolio": "תיק לקוח", "cdata": "C-Data — רישיונות Microsoft", "voice_ai": "עוזר קולי",
 }
 OFFLINE_HOURS = 26          # = routers/firewall.ONLINE_HOURS: a daily report a little late is not «offline»
 
@@ -121,6 +121,29 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                         "severity": "error" if any(r["severity"] == "error" for r in rows) else "warn",
                         "title": f"{TITLES.get(kind, kind)} ({len(rows)})", "text": " · ".join(r["title"].split(": ", 1)[-1] for r in rows[:3]),
                         "link": "/cdata/changes" if kind == "outside" else "/cdata", "at": None})
+    if module_enabled(ms, "voice_ai") and (user_can(user, "voice_ai.calls", "read") or user_can(user, "voice_ai.settings", "read")):
+        # «עוזר קולי»: no credit on the Anthropic account (services/voice_ai/credit.py) — the assistant cannot talk, calls go to Shidurit
+        from app.services.voice_ai import credit as _credit
+        cst = await _credit.read()
+        if cst["state"] == "empty":
+            out.append({"key": f"vai:credit:{cst.get('since') or ''}", "kind": "voice_ai", "severity": "error",
+                        "title": "עוזר קולי: נגמר הקרדיט בחשבון Anthropic",
+                        "text": "השיחות הולכות לשידורית. לטעון קרדיט ב-console.anthropic.com ← Plans & Billing, ואז «בדיקה» בהגדרות",
+                        "link": "/admin/modules/voice_ai", "at": cst.get("since")})
+    if module_enabled(ms, "voice_ai") and user_can(user, "voice_ai.calls", "read"):
+        # «עוזר קולי»: urgent calls and calls that need a person (no customer found / the ticket failed) — until «טופל» (services/voice_ai)
+        from app.models.voice_ai import VoiceAiCall
+        rows = (await db.execute(select(VoiceAiCall).where(VoiceAiCall.ack_at.is_(None), VoiceAiCall.started_at >= datetime.now(timezone.utc) - timedelta(days=3),
+                                                           (VoiceAiCall.urgent.is_(True)) | (VoiceAiCall.ticket_status.in_(("review", "failed"))))
+                                 .order_by(VoiceAiCall.started_at.desc()).limit(20))).scalars().all()
+        for c in rows:
+            f = c.fields or {}
+            who = " · ".join(x for x in (f.get("caller_name"), f.get("company") or (c.known or {}).get("company"), c.caller) if x)
+            state = {"review": "לטיפול ידני — לא נפתחה קריאה", "failed": "פתיחת הקריאה נכשלה", "created": f"קריאה {c.ticket_no}",
+                     "merged": f"קריאה {c.ticket_no}", "dry_run": "מצב בדיקה"}.get(c.ticket_status, "")
+            out.append({"key": f"vai:{c.id}:{c.ticket_status}", "kind": "voice_ai", "severity": "error" if c.urgent else "warn",
+                        "title": ("שיחה דחופה לעוזר הקולי" if c.urgent else "שיחה לעוזר הקולי לטיפול ידני") + (f": {f.get('subject')}" if f.get("subject") else ""),
+                        "text": " · ".join(x for x in (who, state) if x), "link": f"/telephony?tab=voice&call={c.id}", "at": c.started_at.isoformat() if c.started_at else None})
     if module_enabled(ms, "telephony") and user_can(user, "telephony.view", "read"):
         # desk phones that are not on the PBX (services/pbx/monitor.py, stage 5) and a PBX that does not answer
         from app.models.pbx import PbxExtState, PbxPhone, PbxSettings as _Ps

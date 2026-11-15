@@ -253,6 +253,10 @@ export const Tariffs: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const tname = (r: AcrPlanRow) => (r.plan?.custom ? 'הגדרות אישיות' : r.source || '—');
     return (
         <Box sx={{ display: 'grid', gap: 2 }}>
+            <Alert severity="info" data-testid="acr-tariffs-about">
+                תעריף קובע איך מפיקים <b>חשבון ללקוח או לשותף</b> בלשונית «חשבונות ללקוחות»: מטבע, מע"מ, עיגול, נפח חינם, מינימום ושורות קבועות — לכל שותף אפשר תעריף משלו.
+                זה נפרד מ«מחיר ללקוח» שב«SKU ועלויות»: שם זה המחיר לפי SKU בדולר, שממנו מחושבות ההכנסה והרווח ב«רווחיות לקוחות» וב«דוח שימוש לתקופה».
+            </Alert>
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
                 <Box sx={{ display: 'flex', alignItems: 'center', mb: 1 }}>
                     <Typography variant="subtitle1" fontWeight={700} sx={{ flex: 1 }}>תעריפים</Typography>

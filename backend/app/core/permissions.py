@@ -170,6 +170,17 @@ CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "key": "voice_ai", "label": "עוזר קולי (AI) — מענה לשיחות שלא נענו במקום שידורית",
+        "permissions": [
+            {"key": "voice_ai.calls", "label": "השיחות של העוזר הקולי", "module": "voice_ai",
+             "description": "צפייה: יומן השיחות שהעוזר ענה עליהן — תמליל, הקלטה, השדות שהבין והקריאה ב-Priority (מידע אישי, נשמר 12 חודשים); "
+                            "עריכה: ניסיון חוזר לפתיחת קריאה ו«טופל» לשיחה דחופה / לטיפול ידני"},
+            {"key": "voice_ai.settings", "label": "הגדרות העוזר הקולי והפעלה / כיבוי", "module": "voice_ai",
+             "description": "צפייה: ההגדרות והמצב; עריכה: הפעלה וכיבוי מיידי (כבוי = שידורית כמו קודם), מצב D / C, טקסטים, תסריט, ספקי קול, מפתחות API "
+                            "(לעולם לא מוצגים), טוקן למרכזייה, סימולטור ובדיקות קול"},
+        ],
+    },
+    {
         "key": "cdata", "label": "C-Data — רישיונות Microsoft (חשבון חי!)",
         "permissions": [
             {"key": "cdata.view", "label": "צפייה ברישיונות", "module": "cdata", "levels": ["none", "read"],
@@ -197,6 +208,8 @@ CATALOG: List[Dict[str, Any]] = [
              "description": "צפייה: דוח שימוש לתקופה, SKU וחשבוניות Acronis; עריכה: העלאת קבצים מ-Acronis ותצוגות שמורות"},
             {"key": "acronis.settings", "label": "הגדרות וחיבור", "module": "acronis",
              "description": "כתובת מרכז הנתונים ו-API client. הסוד לעולם לא מוצג"},
+            {"key": "acronis.finance", "label": "כספים ורווחיות", "module": "acronis",
+             "description": "צפייה: מחירון Acronis, מחיר ללקוח, עלות / הכנסה / רווח של כל לקוח ושותף; עריכה: העלאת מחירונים, מחיר ללקוח ודרגת ה-Commitment"},
         ],
     },
     {
@@ -320,7 +333,7 @@ def exceeding_keys(candidate: Dict[str, Any], ceiling: Dict[str, Any]) -> List[s
 
 
 # modules that are OFF until an administrator switches them on (a missing switch means off): they reach a system that is not ours
-OFF_BY_DEFAULT = ("telephony",)
+OFF_BY_DEFAULT = ("telephony", "voice_ai")
 
 
 def module_enabled(module_settings: Optional[Dict[str, Any]], module: Optional[str]) -> bool:
@@ -432,12 +445,15 @@ _LEGACY_SOURCES = {
     "telephony.calls_all": None,
     "telephony.provision_any": None,
     "telephony.restrictions": None,
+    "voice_ai.calls": None,
+    "voice_ai.settings": None,
     "portfolio.domains": None,
     "wa_relay.settings": None,
     "acronis.view": None,
     "acronis.settings": None,
     "acronis.reports": None,
     "acronis.billing": None,
+    "acronis.finance": None,     # 2026-11-13: only groups that are given it (Creator always)
     "m365.view": None,
     "m365.priority": None,
     "m365.settings": None,

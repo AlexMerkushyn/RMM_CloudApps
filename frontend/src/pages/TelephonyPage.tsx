@@ -19,6 +19,8 @@ import { TpCertCard } from '../components/Telephony/TpCert';
 import { TpMonitorCard } from '../components/Telephony/TpMonitor';
 import { TpSecurityPanel } from '../components/Telephony/TpSecurity';
 import { TpRestrictionsPanel } from '../components/Telephony/TpRestrictions';
+import { VoiceAiPanel } from '../components/VoiceAi/VoiceAiPanel';
+import { useSettings } from '../contexts/SettingsContext';
 import { apiErrorText } from '../utils/passwords';
 
 /**
@@ -180,6 +182,8 @@ const TelephonyPage: React.FC = () => {
     const canTemplate = checkPermission(user, 'telephony.template', 'read');
     const canCalls = checkAnyPermission(user, ['telephony.calls_own', 'telephony.calls_all'], 'read');
     const canApp = checkPermission(user, 'telephony.provision_own', 'write') || checkPermission(user, 'telephony.provision_any', 'write');
+    const { isModuleEnabled } = useSettings();
+    const canVoice = isModuleEnabled('voice_ai') && checkAnyPermission(user, ['voice_ai.calls', 'voice_ai.settings'], 'read');   // «עוזר קולי» — a tab here, not a menu item
     const tabs = [
         { key: 'status', label: 'מצב המרכזייה', show: canView },
         { key: 'calls', label: 'שיחות', show: canCalls },
@@ -190,11 +194,13 @@ const TelephonyPage: React.FC = () => {
         { key: 'security', label: 'אבטחה', show: canSettings || canRestrictions },
         { key: 'ext', label: 'שיוך מספרים', show: canSettings },
         { key: 'search', label: 'חיפוש לפי טלפון', show: canSearch },
+        { key: 'voice', label: 'עוזר קולי', show: canVoice },
     ].filter(t => t.show);
-    const [params] = useSearchParams();
+    const [params, setParams] = useSearchParams();
     const wanted = params.get('tab');
-    const [tab, setTab] = useState(tabs.find(t => t.key === wanted)?.key ?? tabs[0]?.key);
-    if (!canView && !canSettings && !canRestrictions && !canPhones && !canAssign && !canTemplate && !canApp && !canCalls) return <Navigate to="/" replace />;
+    const tab = tabs.find(t => t.key === wanted)?.key ?? tabs[0]?.key;
+    const setTab = (v: string) => setParams({ tab: v }, { replace: true });        // a tab's own parameters (?va=, ?call=) do not carry over
+    if (!canView && !canSettings && !canRestrictions && !canPhones && !canAssign && !canTemplate && !canApp && !canCalls && !canVoice) return <Navigate to="/" replace />;
     return (
         <Box sx={{ p: { xs: 1.5, md: 3 } }}>
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1, flexWrap: 'wrap' }}>
@@ -217,6 +223,7 @@ const TelephonyPage: React.FC = () => {
             {tab === 'security' && <Box sx={{ display: 'grid', gap: 2 }}>{canSettings && <TpSecurityPanel canWrite={canWrite} />}{canRestrictions && <TpRestrictionsPanel canWrite={checkPermission(user, 'telephony.restrictions', 'write')} />}</Box>}
             {tab === 'ext' && <ExtensionsTab canWrite={canWrite} />}
             {tab === 'search' && <SearchTab />}
+            {tab === 'voice' && <VoiceAiPanel />}
         </Box>
     );
 };

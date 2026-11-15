@@ -109,6 +109,7 @@ export const TpStatsPanel: React.FC<{ canCompany: boolean }> = ({ canCompany }) 
                 <Tile id="tp-stat-wait" label="זמן מענה ממוצע" value={t.avg_answer_s === null ? '—' : `${t.avg_answer_s} שנ׳`} />
                 <Tile id="tp-stat-talk" label="זמן שיחה" value={mins(t.talk_s)} />
                 <Tile id="tp-stat-shidurit" label="הלכו לשידורית" value={t.shidurit} />
+                {!!t.ai && <Tile id="tp-stat-ai" label="נענו ע״י העוזר הקולי" value={t.ai} />}
             </Box>
             <Paper variant="outlined" sx={{ p: 2, display: 'grid', gap: 1 }}>
                 <Typography fontWeight={600}>עומס לפי שעה (שעון ישראל)</Typography>

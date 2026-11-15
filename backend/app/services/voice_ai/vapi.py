@@ -1,0 +1,290 @@
+"""
+«עוזר קולי» — the live dialog (mode C) through Vapi.ai instead of our own pipeline (owner 2026-11-15; docs/asterisc/VOICE_AI.md §«Vapi»).
+
+The PBX side does not change: the call still comes over AudioSocket to servicedesk-voice; here its audio is bridged to Vapi:
+
+  1. POST https://api.vapi.ai/call — websocket transport (raw pcm_s16le, 8 kHz both ways) and a TRANSIENT assistant built from the
+     portal's settings: the greeting (firstMessage), our dialog rules (config.vapi_prompt), Claude, a Hebrew transcriber and voice, the
+     Hang Up tool only, no background sound, no server URL — Vapi never calls the portal (no inbound webhook, nothing opened to the internet).
+  2. the audio: caller frames → binary websocket frames; Vapi's audio → 20 ms frames to Asterisk, paced in real time;
+     the JSON message «user-interrupted» drops what is still queued (barge-in). Either side hanging up ends the bridge.
+  3. after the call GET /call/{id}: the transcript (artifact.messages), endedReason, the real cost and its breakdown → the call row;
+     the ticket is opened by actions.finalize from the transcript (Claude reads it — the same path as a voice message), so dry run,
+     Priority / e-mail and every rule stay the same.
+
+Any failure before the dialog starts → «fallback» (the PBX sends the call to Shidurit, as before). Mode D always uses our own pipeline.
+The Vapi key is a stored secret (never logged); our Claude key goes to Vapi only when the owner switched «byok_anthropic» on.
+"""
+import asyncio
+import json
+import logging
+import time
+from datetime import datetime, timezone
+from typing import Callable, Optional
+
+import httpx
+
+from app.services.voice_ai import audio, config
+from app.services.voice_ai.session import Port
+
+log = logging.getLogger("servicedesk-voice")
+API = "https://api.vapi.ai"
+FRAME = audio.RATE * 2 * audio.FRAME_MS // 1000          # 320 bytes = 20 ms of 8 kHz 16-bit mono
+ROLES = {"user": "caller", "bot": "assistant", "assistant": "assistant"}
+
+
+class VapiError(Exception):
+    pass
+
+
+def assistant_body(cfg: dict, call: dict, secrets: dict) -> dict:
+    """The transient assistant of one call (docs.vapi.ai/api-reference/calls/create)."""
+    va = cfg["vapi"]
+    known = call.get("known") or {}
+    greeting = config.greeting(cfg, known, "C")
+    voice = {"provider": va["voice"], "voiceId": va["voice_id"]}
+    if va["voice"] == "11labs":
+        voice["model"] = "eleven_v3"                        # the only ElevenLabs model with Hebrew
+    if va["voice"] == "openai":
+        voice["model"] = "gpt-4o-mini-tts"
+    dg = cfg["dialog"]
+    body = {
+        "name": "compucenter-voice-ai",
+        "firstMessageMode": "assistant-speaks-first",
+        "firstMessage": greeting,
+        "transcriber": dict(config.VAPI_TRANSCRIBERS[va["transcriber"]]["body"]),
+        "model": {"provider": "anthropic", "model": va["model"], "maxTokens": 400,
+                  "messages": [{"role": "system", "content": config.vapi_prompt(cfg, known, call.get("caller"), greeting)}],
+                  "tools": [{"type": "endCall"}]},
+        "voice": voice,
+        "backgroundSound": "off",
+        "maxDurationSeconds": max(60, min(dg["max_call_s"], 1800)),
+        "hooks": [{"on": "customer.speech.timeout", "options": {"timeoutSeconds": max(10, dg["no_input_s"] * 3)},
+                   "do": [{"type": "say", "exact": cfg["texts"]["too_long"]}, {"type": "tool", "tool": {"type": "endCall"}}]}],
+        "serverMessages": [],                               # nothing is sent to a server: the portal fetches the call afterwards
+        "clientMessages": ["user-interrupted", "status-update", "transcript"],
+        "metadata": {"portal_call": str(call.get("id") or "")},
+    }
+    if va["byok_anthropic"] and secrets.get("anthropic"):
+        body["credentials"] = [{"provider": "anthropic", "apiKey": secrets["anthropic"]}]
+    return body
+
+
+def call_body(cfg: dict, call: dict, secrets: dict) -> dict:
+    return {"transport": {"provider": "vapi.websocket", "audioFormat": {"format": "pcm_s16le", "container": "raw", "sampleRate": audio.RATE}},
+            "assistant": assistant_body(cfg, call, secrets)}
+
+
+def transcript_of(data: dict) -> list[dict]:
+    """GET /call/{id} → our transcript [{role, text, t}] (caller / assistant only)."""
+    msgs = ((data.get("artifact") or {}).get("messages")) or data.get("messages") or []
+    out = []
+    for m in msgs:
+        role = ROLES.get(m.get("role"))
+        text = (m.get("message") or "").strip() if isinstance(m.get("message"), str) else ""
+        if role and text:
+            t = m.get("secondsFromStart")
+            out.append({"role": role, "text": text, "t": round(float(t), 1) if isinstance(t, (int, float)) else None})
+    return out
+
+
+class Bridge:
+    """One call: AudioSocket ⇄ Vapi websocket. `http` / `connect` are the seams of the tests (no network there)."""
+
+    def __init__(self, cfg: dict, secrets: dict, call: dict, port: Port, http: Optional[httpx.AsyncClient] = None,
+                 connect: Optional[Callable] = None):
+        self.cfg, self.secrets, self.call, self.port = cfg, secrets, call, port
+        self.http = http
+        self.connect = connect
+        self.out_q: asyncio.Queue = asyncio.Queue()
+        self.caller_audio = bytearray()
+        self.events: list[dict] = []
+        self.t0 = time.monotonic()
+        self.hung_up = False
+        self.interrupted = 0
+        self.vapi_id = ""
+        self.end_reason = ""
+        self.fallback_reason = ""
+
+    def _event(self, kind: str, text: str, ok: bool = True):
+        self.events.append({"t": round(time.monotonic() - self.t0, 1), "kind": kind, "text": text[:500], "ok": ok, "at": datetime.now(timezone.utc).isoformat()})
+
+    def _headers(self) -> dict:
+        return {"Authorization": f"Bearer {self.secrets.get('vapi', '')}"}
+
+    async def _client(self) -> httpx.AsyncClient:
+        return self.http or httpx.AsyncClient(timeout=15.0)
+
+    async def create(self) -> str:
+        c = await self._client()
+        try:
+            r = await c.post(f"{API}/call", headers=self._headers(), json=call_body(self.cfg, self.call, self.secrets))
+        finally:
+            if self.http is None:
+                await c.aclose()
+        if r.status_code >= 300:
+            msg = ""
+            try:
+                msg = str((r.json() or {}).get("message") or "")[:200]
+            except ValueError:
+                pass
+            raise VapiError(f"Vapi: HTTP {r.status_code}" + (f" — {msg}" if msg else ""))
+        data = r.json()
+        self.vapi_id = str(data.get("id") or "")
+        url = ((data.get("transport") or {}).get("websocketCallUrl")) or ""
+        if not url.startswith("wss://"):
+            raise VapiError("Vapi לא החזיר כתובת websocket")
+        return url
+
+    async def fetch(self, tries: int = 10, wait: float = 1.5) -> dict:
+        """The ended call (transcript, cost). Vapi finishes the report a moment after the hang-up."""
+        if not self.vapi_id:
+            return {}
+        c = await self._client()
+        data: dict = {}
+        try:
+            for _ in range(tries):
+                r = await c.get(f"{API}/call/{self.vapi_id}", headers=self._headers())
+                if r.status_code < 300:
+                    data = r.json()
+                    if data.get("status") == "ended" and (data.get("artifact") or data.get("endedReason")):
+                        break
+                await asyncio.sleep(wait)
+        except httpx.HTTPError as e:
+            self._event("vapi", f"קריאת סיכום השיחה מ-Vapi נכשלה: {type(e).__name__}", ok=False)
+        finally:
+            if self.http is None:
+                await c.aclose()
+        return data
+
+    async def run(self) -> str:
+        """«done» (the dialog happened — finalize makes the ticket) or «fallback» (Vapi did not start: Shidurit)."""
+        try:
+            url = await self.create()
+        except (VapiError, httpx.HTTPError) as e:
+            self.fallback_reason = str(e) if isinstance(e, VapiError) else f"Vapi: {type(e).__name__}"
+            self._event("vapi", self.fallback_reason, ok=False)
+            return "fallback"
+        self._event("vapi", "השיחה עברה ל-Vapi")
+        connect = self.connect
+        if connect is None:
+            import websockets
+            connect = lambda u: websockets.connect(u, max_size=2 ** 22, open_timeout=10)   # noqa: E731
+        try:
+            async with connect(url) as ws:
+                await self._pump(ws)
+        except Exception as e:                                  # the socket broke: if nothing was heard yet → Shidurit
+            if not self.caller_audio:
+                self.fallback_reason = f"Vapi websocket: {type(e).__name__}"
+                self._event("vapi", self.fallback_reason, ok=False)
+                return "fallback"
+            self._event("vapi", f"החיבור ל-Vapi נסגר: {type(e).__name__}", ok=False)
+        return "done"
+
+    async def _pump(self, ws):
+        async def up():                                         # the caller → Vapi
+            while True:
+                f = await self.port.read()
+                if f is None:
+                    self.hung_up = True
+                    try:
+                        await ws.send(json.dumps({"type": "end-call"}))
+                    except Exception:
+                        pass
+                    return
+                self.caller_audio += f
+                await ws.send(f)
+
+        async def down():                                       # Vapi → a queue (bursts are fine)
+            buf = b""
+            async for msg in ws:
+                if isinstance(msg, (bytes, bytearray)):
+                    buf += bytes(msg)
+                    while len(buf) >= FRAME:
+                        await self.out_q.put(buf[:FRAME])
+                        buf = buf[FRAME:]
+                else:
+                    try:
+                        m = json.loads(msg)
+                    except ValueError:
+                        continue
+                    kind = m.get("type")
+                    if kind == "user-interrupted":              # barge-in: drop what was not played yet
+                        self.interrupted += 1
+                        buf = b""
+                        while not self.out_q.empty():
+                            self.out_q.get_nowait()
+                    elif kind == "status-update" and m.get("status") == "ended":
+                        self.end_reason = str(m.get("endedReason") or "")
+            return
+
+        async def play():                                       # the queue → Asterisk, one frame every 20 ms
+            nxt = time.monotonic()
+            while True:
+                f = await self.out_q.get()
+                await self.port.send(f)
+                nxt += audio.FRAME_MS / 1000
+                ahead = nxt - time.monotonic()
+                if ahead > 0 and self.port.realtime:
+                    await asyncio.sleep(ahead)
+                elif ahead < -0.2:
+                    nxt = time.monotonic()
+
+        tasks = [asyncio.create_task(up()), asyncio.create_task(down())]
+        player = asyncio.create_task(play())
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.sleep(0)
+            if not self.hung_up:                                # Vapi ended it: let the last words play out (at most 8 s)
+                end = time.monotonic() + 8
+                while not self.out_q.empty() and time.monotonic() < end:
+                    await asyncio.sleep(0.05)
+            player.cancel()
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+    def result(self, data: dict) -> dict:
+        """The same shape as CallSession.result() (store.finish)."""
+        cb = data.get("costBreakdown") or {}
+        cost = data.get("cost")
+        reason = str(data.get("endedReason") or self.end_reason or ("caller-hung-up" if self.hung_up else ""))
+        if data:
+            self._event("vapi", f"סיום: {reason or '—'}" + (f" · עלות Vapi ${float(cost):.3f}" if isinstance(cost, (int, float)) else ""))
+        return {"transcript": transcript_of(data), "events": self.events, "fields": {}, "hung_up": self.hung_up, "switched": False,
+                "end_reason": reason[:120], "fallback_reason": self.fallback_reason, "audio": bytes(self.caller_audio),
+                "metrics": {"engine": "vapi", "vapi_call": self.vapi_id, "vapi_cost": cost if isinstance(cost, (int, float)) else None,
+                            "vapi_breakdown": {k: cb.get(k) for k in ("stt", "llm", "tts", "vapi", "transport", "total", "llmPromptTokens",
+                                                                      "llmCompletionTokens", "ttsCharacters") if k in cb},
+                            "interrupted": self.interrupted, "seconds": round(len(self.caller_audio) / (audio.RATE * 2), 1)}}
+
+
+async def run_call(cfg: dict, secrets: dict, call: dict, port: Port, http=None, connect=None) -> tuple[str, dict]:
+    b = Bridge(cfg, secrets, call, port, http=http, connect=connect)
+    outcome = await b.run()
+    data = await b.fetch() if b.vapi_id and outcome == "done" else {}
+    return outcome, b.result(data)
+
+
+async def ping(api_key: str, http: Optional[httpx.AsyncClient] = None) -> dict:
+    """The settings page's «בדיקה»: the key works (GET /call?limit=1)."""
+    if not api_key:
+        raise VapiError("חסר מפתח API של Vapi")
+    c = http or httpx.AsyncClient(timeout=15.0)
+    t0 = time.monotonic()
+    try:
+        r = await c.get(f"{API}/call", params={"limit": 1}, headers={"Authorization": f"Bearer {api_key}"})
+    except httpx.HTTPError as e:
+        raise VapiError(f"Vapi: אין חיבור ({type(e).__name__})") from e
+    finally:
+        if http is None:
+            await c.aclose()
+    if r.status_code in (401, 403):
+        raise VapiError("Vapi: המפתח נדחה (צריך את ה-Private key)")
+    if r.status_code >= 300:
+        raise VapiError(f"Vapi: HTTP {r.status_code}")
+    return {"ok": True, "ms": int((time.monotonic() - t0) * 1000)}

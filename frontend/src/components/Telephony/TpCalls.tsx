@@ -14,7 +14,7 @@ import type { TpCall, TpCallsData } from '../../types/telephony';
 import { apiErrorText } from '../../utils/passwords';
 
 const PAGE = 50;
-const DISP: Record<string, string> = { answered: 'נענתה', missed: 'לא נענתה', busy: 'תפוס', failed: 'נכשלה', shidurit: 'הועברה לשידורית' };
+const DISP: Record<string, string> = { answered: 'נענתה', missed: 'לא נענתה', busy: 'תפוס', failed: 'נכשלה', shidurit: 'הועברה לשידורית', ai: 'נענתה ע"י העוזר הקולי' };
 const when = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL') : '—');
 const dur = (s: number | null) => (s === null ? '—' : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
 

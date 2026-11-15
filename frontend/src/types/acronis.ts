@@ -71,18 +71,34 @@ export interface AcrUsageConfig {
     /** columns of Acronis's own report: storage_type (Location) | unit | period_begin | quota | production | trial | total */
     extra_columns?: string[];
 }
-export interface AcrUsageMetric { metric: string; unit: string | null; tenants: number; default: boolean }
+/** `skus` — the SKUs Acronis's report gives the metric in the period, per edition, with our cost; `billed` — one of them has a price */
+export interface AcrMetricSku { sku: string; edition: string; name: string | null; price: number | null }
+export interface AcrUsageMetric { metric: string; unit: string | null; tenants: number; default: boolean; billed?: boolean; skus?: AcrMetricSku[] }
 export interface AcrUsageAvailable {
     metrics: AcrUsageMetric[]; tenants: { path: string; name: string; kind: string | null; partner: string | null }[];
-    coverage: { source: string; days: number; first: string; last: string }[];
+    coverage: { source: string; days: number; first: string; last: string }[]; price_tier?: string | null;
 }
-export interface AcrUsageExtra { storage_type: string | null; period_begin: string | null; quota: number | null; production: number; trial: number }
-export interface AcrUsageRow { tenant: string; path: string; kind: string | null; partner: string | null; values: Record<string, number>; total_gb: number | null; extra?: Record<string, AcrUsageExtra> }
-export interface AcrUsageDetail { tenant: string; path: string; kind: string | null; partner: string | null; metric: string; edition: string; location: string | null; unit: string | null; value: number; days: number; first_day: string; last_day: string; storage_type?: string | null; period_begin?: string | null; quota?: number | null; production?: number; trial?: number }
+/** a partner's amount is the sum of its end customers' lines (as Acronis invoices) — `parts` */
+export interface AcrUsagePart { name: string; edition: string; sku: string | null; qty: number; amount: number }
+export interface AcrUsageExtra {
+    storage_type: string | null; period_begin: string | null; quota: number | null; production: number; trial: number;
+    sku?: string | null; price?: number | null; amount?: number | null; sale_price?: number | null; sale_amount?: number | null; parts?: AcrUsagePart[] | null;
+}
+/** `nested` — a customer below a partner of the report (or our own account beside other rows): not counted in the totals */
+export interface AcrUsageRow { tenant: string; path: string; kind: string | null; partner: string | null; values: Record<string, number>; total_gb: number | null; extra?: Record<string, AcrUsageExtra>; nested?: boolean }
+export interface AcrUsageDetail extends Partial<AcrUsageExtra> { tenant: string; path: string; kind: string | null; partner: string | null; metric: string; edition: string; location: string | null; unit: string | null; value: number; days: number; first_day: string; last_day: string; nested?: boolean }
 export interface AcrUsageReport {
     config: AcrUsageConfig; columns: { metric: string; unit: string; location: string | null }[]; rows: AcrUsageRow[]; detail: AcrUsageDetail[];
     totals: Record<string, number>; grand_total_gb: number; available: AcrUsageAvailable;
     no_data: boolean; missing: { month: string; connection_id: number; connection: string }[];
+    money?: { amount?: number | null; sale_amount?: number | null }; price_tier?: string | null; price_list?: { month: string; filename: string | null } | null;
+    money_totals?: Record<string, { amount?: number | null; sale_amount?: number | null }>; sale_list?: { month: string; filename: string | null } | null;
+}
+/** what «חיוב ושימוש» stands on (GET /acronis/billing/status) */
+export interface AcrBillingStatus {
+    month: string; reports: { connection_id: number; connection: string; last: string | null; last_end: string | null; has_month: boolean }[];
+    invoice: { date: string | null; filename: string; rows: number; for_month: boolean } | null;
+    tier: string | null; cost_list: { month: string; filename: string | null } | null; sale_list: { month: string; filename: string | null } | null; finance: boolean;
 }
 export interface AcrAutoFetch { connection_id: number; connection: string; enabled: boolean; shift_saturday: boolean; mode: 'prev_month' | 'month_end'; usable: boolean }
 export interface AcrBillingImport { id: number; kind: 'usage' | 'invoice'; filename: string; account: string | null; period_day: string | null; rows: number; uploaded_by: string | null; uploaded_at: string | null }
@@ -123,4 +139,74 @@ export interface AcrInvoiceRow {
     id?: number; tenant_path: string; tenant_name: string; period_from: string; period_to: string; currency: string;
     net: number; vat: number; total: number; status?: 'draft' | 'approved' | 'sent' | 'cancelled'; notes?: string | null; data: AcrInvData;
     created_by?: string | null; updated_at?: string | null;
+}
+
+// finance: cost / revenue / profit per customer and partner (services/acronis/finance.py, docs/acronis/FINANCE.md)
+export interface AcrTier { key: string; label: string; threshold: number | null }
+export interface AcrFinanceSettings { tier: string | null; no_backup_days: number }
+export interface AcrPriceRow {
+    sku: string; name: string; category: string | null; model: string | null; dc_group: string | null; prices: Record<string, number>;
+    cost: number | null; sale_price: number | null; sale_source: 'file' | 'manual' | null; margin: number | null; in_cost_list: boolean;
+    invoice_price: number | null; unit_type: string | null; dc: string | null; last_invoice: string | null; note: string | null; in_use: boolean;
+}
+export interface AcrPriceVersion { id: number; kind: 'cost' | 'sale'; month: string; filename: string | null; rows: number; uploaded_by: string | null; uploaded_at: string | null }
+export interface AcrPriceTable { tier: string | null; tiers: AcrTier[]; settings: AcrFinanceSettings; rows: AcrPriceRow[]; versions: AcrPriceVersion[] }
+export interface AcrPricePreview {
+    kind: 'cost' | 'sale'; month: string; rows: number; tiers: AcrTier[]; unchanged: number; conflicts: number; replaces: boolean; current: boolean;
+    new: { sku: string; name: string; price?: number; prices?: Record<string, number> }[];
+    changed: { sku: string; name: string; old: number | Record<string, number>; new: number | Record<string, number> }[];
+    missing: { sku: string; name: string | null }[];
+    /** the month's invoice on the first sheet of Acronis's price file — loaded together with the price list */
+    invoice?: { rows: number; date: string | null; total: number } | null;
+}
+export interface AcrFinUsage { counts: Record<string, number>; workloads: number; cloud_gb: number; class2_gb: number; local_gb: number }
+export interface AcrFinRow {
+    name: string; uuid: string | null; kind: string | null; path: string | null; cost: number; cost_estimate: number; cost_invoice: number | null;
+    revenue: number; profit: number; margin: number | null; missing_cost: string[]; missing_sale: string[]; usage: AcrFinUsage;
+    profit_per_workload: number | null; cost_per_gb: number | null; model: 'WL' | 'GB' | 'mixed' | null; best_model: 'WL' | 'GB' | null;
+    model_gain: number; no_backup: number; no_backup_cost: number; company?: { id: string; name: string | null } | null;
+    end_customers: number; invoice_diff?: number;
+}
+export interface AcrNoBackupDevice { name: string; license: string; kind: string; sku: string | null; cost: number | null; last_success: string | null; resource_id: string; customer?: string }
+/** a line where the fetched report and Acronis's invoice differ */
+export interface AcrReconcileLine {
+    top?: string; customer: string; sku: string; name: string; kind: 'only_report' | 'only_invoice' | 'qty' | 'price';
+    report_qty: number | null; invoice_qty: number | null; price: number | null; invoice_price: number | null;
+    report_cost: number | null; invoice_cost: number | null; diff: number;
+}
+export interface AcrReconcile { estimate: number; invoice: number; diff: number; lines: AcrReconcileLine[] }
+export interface AcrFinSku {
+    sku: string; name: string; qty: number; cost: number; revenue: number; profit: number; customers: number; cost_price: number | null; sale_price: number | null;
+    billed: boolean; missing_cost: boolean; missing_sale: boolean;
+}
+export interface AcrFinTotals { cost: number; cost_estimate: number; revenue: number; profit: number; margin: number | null; no_backup: number; no_backup_cost: number; model_gain: number }
+export interface AcrCommitment {
+    tier: string; label: string; threshold: number | null; spend: number; below_threshold: boolean;
+    next: { tier: string; label: string; threshold: number; gap: number; progress: number | null; saving: number } | null;
+    at?: { tier: string; label: string; threshold: number | null; cost: number }[];
+}
+export interface AcrFinOverview {
+    month: string; source: 'report' | 'invoice' | 'api' | 'none'; sources: { report: boolean; invoice: boolean; api: boolean }; invoiced: boolean;
+    pricing: { tier: string | null; tiers: AcrTier[]; cost_list: { month: string; filename: string | null } | null; sale_list: { month: string; filename: string | null } | null };
+    settings: AcrFinanceSettings; totals: AcrFinTotals; commitment: AcrCommitment | null; missing_prices: string[]; rows: AcrFinRow[];
+    forecast?: AcrFinTotals | null;
+    by_sku: AcrFinSku[]; no_backup_devices: AcrNoBackupDevice[]; reconcile: AcrReconcile | null;
+}
+export interface AcrFinLine {
+    sku: string; name: string; qty: number; cost_price: number | null; cost: number | null; cost_estimate: number | null; cost_invoice: number | null;
+    sale_price: number | null; revenue: number | null; profit: number | null; priced: boolean; billed: boolean; only_invoice: boolean;
+}
+export interface AcrModelSide {
+    lines: { label: string; sku: string | null; qty: number; cost_price: number | null; sale_price: number | null; cost: number | null; revenue: number | null; free?: boolean }[];
+    cost: number; revenue: number; profit: number; missing: string[];
+}
+export interface AcrFinDetail extends AcrFinRow {
+    source: string; lines: AcrFinLine[];
+    comparison: { current: 'WL' | 'GB' | 'mixed' | null; WL: AcrModelSide; GB: AcrModelSide; cheaper: 'WL' | 'GB'; saving: number; more_profit: 'WL' | 'GB'; customer_cheaper: 'WL' | 'GB'; solution_based: boolean } | null;
+    devices_no_backup: AcrNoBackupDevice[]; reconcile: AcrReconcile | null;
+    /** a partner's end customers with what Acronis invoices for each */
+    customers: { name: string; cost: number; lines: { sku: string; name: string; qty: number; price: number | null; cost: number | null }[] }[];
+    usage_lines: { metric: string; edition: string; sku: string | null; qty: number; billed: boolean }[];
+    history: { month: string; source: string; cost: number; revenue: number; profit: number; cloud_gb: number; class2_gb: number; local_gb: number; workloads: number }[];
+    forecast: { slope_gb_per_month: number; from_month: string; to_month: string; points: number; class2_gb: Record<string, number>; base_gb: number; cost_per_gb: number | null; sale_per_gb: number | null; extra_cost: Record<string, number | null> } | null;
 }

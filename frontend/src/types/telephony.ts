@@ -167,7 +167,7 @@ export interface TpCall {
 export interface TpCallsData { total: number; demo: boolean; items: TpCall[] }
 export interface TpCallsQuery { scope: 'mine' | 'all'; direction?: string; missed?: boolean; company_id?: string; q?: string; limit?: number; offset?: number }
 export interface TpLive { mode: 'auto' | 'button' | 'off'; extension: string | null; now: string; items: TpCall[] }
-export interface TpStatsTotals { calls: number; in: number; out: number; answered: number; missed: number; shidurit: number; talk_s: number; callbacks: number; missed_pct: number; avg_answer_s: number | null }
+export interface TpStatsTotals { calls: number; in: number; out: number; answered: number; missed: number; shidurit: number; ai?: number; talk_s: number; callbacks: number; missed_pct: number; avg_answer_s: number | null }
 export interface TpStats {
     days: number; since: string; truncated: boolean; demo: boolean; totals: TpStatsTotals;
     hours: { hour: number; in: number; missed: number; out: number }[];
