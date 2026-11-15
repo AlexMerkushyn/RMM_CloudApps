@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.36.3] - 2026-11-15
+
+Deploy notes: no migrations, no new dependencies; the ordinary auto-deploy restarts `servicedesk-voice`. After the deploy: a test call with an ElevenLabs voice — the callback number in Hebrew words.
+
+- Telephony — «עוזר קולי» with an ElevenLabs voice: the owner's test call after 2.36.2 (2026-11-15 20:41, read from Vapi) confirmed the company name («מ-CloudApps» was spoken), the clean ending (the closing played to the end, no noise in Vapi's recording) and a turn latency of 2.0 s (Deepgram + GPT-4.1 mini + Sarah), but Eleven v3 read the phone number in English («3334ZeroS9», then «056»). With ElevenLabs (Vapi or our own pipeline, `config.digits_as_words`) the caller's number and the dialog rules now use Hebrew words («אפס חמש שלוש …»); Azure / Google / our own voice keep digits.
 ## [2.36.2] - 2026-11-15
 
 Deploy notes: no migrations, no new dependencies; the ordinary auto-deploy restarts `servicedesk-voice`. After the deploy: a test call through Vapi — the company name with «מ-», the closing without noise; the new «קול וקצב השיחה» settings default to Vapi's own values (nothing changes until the owner moves them).

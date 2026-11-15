@@ -982,6 +982,13 @@ def test_vapi_models_voices_tuning_and_clean_ending(monkeypatch):
     # «מCloudApps» was skipped by the voice: the greeting and the model's rules separate the prefix
     assert "מ-CloudApps" in a["firstMessage"] and "מCloudApps" not in a["firstMessage"] and "«מ-CloudApps»" in a["model"]["messages"][0]["content"]
     assert config.speakable("מדברת עם Alex מCloudApps ב-2") == "מדברת עם Alex מ-CloudApps ב-2"
+    # ElevenLabs reads digits in English («3334ZeroS9»): the number and the rule go in Hebrew words; Azure keeps digits
+    assert config.spoken_number("+972501234567", words=True) == "אפס חמש אפס אחת שתיים שלוש ארבע חמש שש שבע"
+    prompt = a["model"]["messages"][0]["content"]
+    assert "אפס חמש אפס אחת" in prompt and "digit by digit in Hebrew words" in prompt and "0 5 0 1" not in prompt
+    az = vapi.assistant_body(config.normalize({"engine": "vapi"}), call, secrets)["model"]["messages"][0]["content"]
+    assert "0 5 0 1 2 3 4 5 6 7" in az and "Hebrew words" not in az
+    assert config.digits_as_words(config.normalize({"tts": {"provider": "elevenlabs"}}))
     # the hang-up tool is silent (no Vapi «goodbye» over our closing) and the line gets silence until it is released
     assert a["model"]["tools"] == [{"type": "endCall", "messages": [{"type": "request-start", "content": ""}]}]
 
