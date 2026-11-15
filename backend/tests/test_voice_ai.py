@@ -542,7 +542,7 @@ def test_api_permissions_settings_and_journal(env, monkeypatch):
         a = client.get(f"/api/voice-ai/calls/{cid}/audio", headers=heads["calls"])
         assert a.status_code == 200 and a.content[:4] == b"RIFF" and a.headers["cache-control"] == "no-store"
         bell = [i for i in client.get("/api/notifications", headers=heads["calls"]).json()["items"] if i["kind"] == "voice_ai" and cid in i["key"]]
-        assert bell and bell[0]["severity"] == "error" and bell[0]["link"] == f"/voice-ai?call={cid}"
+        assert bell and bell[0]["severity"] == "error" and bell[0]["link"] == f"/telephony?tab=voice&call={cid}"
         assert client.post(f"/api/voice-ai/calls/{cid}/retry", headers=heads["calls"]).status_code == 403
         assert client.post(f"/api/voice-ai/calls/{cid}/retry", headers=heads["admin"]).json()["ticket_status"] == "pending" and queued
         assert client.post(f"/api/voice-ai/calls/{cid}/ack", headers=heads["admin"]).status_code == 200

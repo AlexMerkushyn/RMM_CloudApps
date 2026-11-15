@@ -257,7 +257,7 @@ def ticket_mail(call: VoiceAiCall, fields: dict, why: str, base: str) -> tuple[s
         ("מתי", when), ("דחוף", "כן" if fields.get("urgent") else None), ("הבעיה", fields.get("details") or fields.get("subject"))) if v)
     talk = "".join(f"<p style='margin:2px 0'><b>{escape(ROLE_HE.get(t.get('role'), ''))}:</b> {escape(str(t.get('text')))}</p>"
                    for t in (call.transcript or []) if t.get("text"))
-    link = f"<p><a href='{escape(base)}/voice-ai?call={call.id}'>פתיחת השיחה בפורטל</a></p>" if base else ""
+    link = f"<p><a href='{escape(base)}/telephony?tab=voice&amp;call={call.id}'>פתיחת השיחה בפורטל</a></p>" if base else ""
     html = (f"<div dir='rtl' style='font-family:Arial'><h3>{escape(subject)}</h3>"
             f"<p style='color:#555'>למה זה מייל ולא קריאה: {escape(WHY.get(why, why))}.</p><table>{rows}</table>"
             + (f"<h4>השיחה</h4>{talk}" if talk else "") + link + "</div>")
@@ -316,7 +316,7 @@ async def notify(db: AsyncSession, call: VoiceAiCall, cfg: dict, send_mail=None)
         ("שם", f.get("caller_name")), ("חברה", f.get("company")), ("טלפון", f.get("callback_number") or call.caller), ("מייל", f.get("email")),
         ("הבעיה", f.get("details") or f.get("subject")), ("מצב", status)) if v)
     body = (f"<div dir='rtl' style='font-family:Arial'><h3>{escape(title)}</h3><table>{rows}</table>"
-            f"<p><a href='{escape(base)}/voice-ai?call={call.id}'>פתיחת השיחה בפורטל</a></p></div>")
+            f"<p><a href='{escape(base)}/telephony?tab=voice&amp;call={call.id}'>פתיחת השיחה בפורטל</a></p></div>")
     try:
         if send_mail is not None:
             ok, err = await send_mail(al["emails"], title, body)

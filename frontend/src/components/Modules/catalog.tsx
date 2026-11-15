@@ -296,7 +296,7 @@ const telephony: ModuleDef = {
 };
 
 const voiceAi: ModuleDef = {
-    key: 'voice_ai', title: 'עוזר קולי (AI) — במקום שידורית', group: 'priority', icon: <VoiceIcon />, color: '#c2185b', open: '/voice-ai', settings: 'voice_ai.settings',
+    key: 'voice_ai', title: 'עוזר קולי (AI) — במקום שידורית', group: 'priority', icon: <VoiceIcon />, color: '#c2185b', open: '/telephony?tab=voice', settings: 'voice_ai.settings',
     short: 'שיחה שאף אחד לא ענה עליה מגיעה לבינה מלאכותית (Claude) במקום לשידורית — והיא פותחת קריאה ב-Priority',
     about: ['מזכירה 15 שניות ← כולם 15 שניות ← במקום שידורית: העוזרת הקולית עונה',
         'מצב D — המתקשר משאיר הודעה אחרי הצליל; Claude קורא אותה ופותח קריאה. מצב C — שיחה חיה: שם, חברה, הבעיה, מספר לחזרה, סיכום ופתיחת קריאה',

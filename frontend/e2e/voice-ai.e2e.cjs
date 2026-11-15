@@ -26,9 +26,13 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
     const was = (await (await api.get(`${BASE}/api/system/modules`, { headers })).json()).voice_ai === true;
     await api.patch(`${BASE}/api/system/modules/voice_ai`, { headers, data: { enabled: true } });
     try {
-        await page.goto(`${BASE}/voice-ai`);
-        await page.getByRole('heading', { name: 'עוזר קולי' }).waitFor({ timeout: 30000 });
-        check('menu item', await page.getByRole('link', { name: 'עוזר קולי' }).count() >= 1);
+        // «עוזר קולי» is a tab of «טלפוניה», not a menu item; the old address redirects (links from the bell and mails)
+        await page.goto(`${BASE}/voice-ai?tab=calls`);
+        await page.getByTestId('va-panel').waitFor({ timeout: 30000 });
+        const u = new URL(page.url());
+        check('old address goes to the «טלפוניה» tab', u.pathname === '/telephony' && u.searchParams.get('tab') === 'voice' && u.searchParams.get('va') === 'calls', page.url());
+        check('tab in «טלפוניה», no menu item', await page.getByTestId('tp-tab-voice').getAttribute('aria-selected') === 'true'
+            && await page.getByRole('link', { name: 'עוזר קולי' }).count() === 0 && await page.getByRole('link', { name: 'טלפוניה' }).count() >= 1);
         const sw = page.getByTestId('va-switch');
         await sw.waitFor();
         const st = await (await api.get(`${BASE}/api/voice-ai/status`, { headers })).json();

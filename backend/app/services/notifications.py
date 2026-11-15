@@ -134,7 +134,7 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                      "merged": f"קריאה {c.ticket_no}", "dry_run": "מצב בדיקה"}.get(c.ticket_status, "")
             out.append({"key": f"vai:{c.id}:{c.ticket_status}", "kind": "voice_ai", "severity": "error" if c.urgent else "warn",
                         "title": ("שיחה דחופה לעוזר הקולי" if c.urgent else "שיחה לעוזר הקולי לטיפול ידני") + (f": {f.get('subject')}" if f.get("subject") else ""),
-                        "text": " · ".join(x for x in (who, state) if x), "link": f"/voice-ai?call={c.id}", "at": c.started_at.isoformat() if c.started_at else None})
+                        "text": " · ".join(x for x in (who, state) if x), "link": f"/telephony?tab=voice&call={c.id}", "at": c.started_at.isoformat() if c.started_at else None})
     if module_enabled(ms, "telephony") and user_can(user, "telephony.view", "read"):
         # desk phones that are not on the PBX (services/pbx/monitor.py, stage 5) and a PBX that does not answer
         from app.models.pbx import PbxExtState, PbxPhone, PbxSettings as _Ps

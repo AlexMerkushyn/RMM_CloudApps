@@ -1,21 +1,21 @@
 /**
- * «עוזר קולי» — the AI that answers the calls nobody picked up, instead of Shidurit (docs/asterisc/VOICE_AI.md). The page: the switch (off = Shidurit at once,
- * exactly as before), the state, the journal of the calls, the simulator and the voice test. Settings live in «מודולים ואינטגרציות».
+ * «עוזר קולי» — the AI that answers the calls nobody picked up, instead of Shidurit (docs/asterisc/VOICE_AI.md). A tab of «טלפוניה» (owner 2026-11-15:
+ * not a menu item of its own; the old /voice-ai address redirects here): the switch (off = Shidurit at once, exactly as before), the state, the journal of
+ * the calls, the simulator and the voice test — sub-tabs in `?va=`, an open call in `?call=`. Settings live in «מודולים ואינטגרציות».
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Navigate, useSearchParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { Alert, Box, Card, CardContent, Chip, CircularProgress, FormControlLabel, Switch, Tab, Tabs, Typography } from '@mui/material';
-import { SupportAgent as AgentIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
-import { useAuth } from '../contexts/AuthContext';
-import { checkPermission } from '../components/PermissionGuard';
-import { api } from '../api/client';
-import type { VaSettings, VaStatus } from '../types/voiceAi';
-import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
-import { ReadinessList } from '../components/VoiceAi/VaSettings';
-import { VaCalls } from '../components/VoiceAi/VaCalls';
-import { VaSimulator, VaVoiceTest } from '../components/VoiceAi/VaTools';
-import { apiErrorText } from '../utils/passwords';
+import { useAuth } from '../../contexts/AuthContext';
+import { checkPermission } from '../PermissionGuard';
+import { api } from '../../api/client';
+import type { VaSettings, VaStatus } from '../../types/voiceAi';
+import { ModuleSettingsLink } from '../Modules/ModuleSettingsLink';
+import { ReadinessList } from './VaSettings';
+import { VaCalls } from './VaCalls';
+import { VaSimulator, VaVoiceTest } from './VaTools';
+import { apiErrorText } from '../../utils/passwords';
 
 const Stat: React.FC<{ label: string; value: React.ReactNode; tone?: string }> = ({ label, value, tone }) => (
     <Card variant="outlined" sx={{ borderRadius: 3, minWidth: 150 }}><CardContent sx={{ py: 1.5, '&:last-child': { pb: 1.5 } }}>
@@ -63,7 +63,7 @@ const StatusBar: React.FC<{ canSwitch: boolean }> = ({ canSwitch }) => {
     );
 };
 
-const VoiceAiPage: React.FC = () => {
+export const VoiceAiPanel: React.FC = () => {
     const { user } = useAuth();
     const [params, setParams] = useSearchParams();
     const canCalls = checkPermission(user, 'voice_ai.calls', 'read');
@@ -75,23 +75,20 @@ const VoiceAiPage: React.FC = () => {
         { key: 'sim', label: 'סימולטור', show: canWrite },
         { key: 'test', label: 'בדיקת קול', show: canWrite },
     ].filter(t => t.show);
-    const wanted = params.get('tab');
+    const wanted = params.get('va');
     const tab = tabs.find(t => t.key === wanted)?.key ?? tabs[0]?.key;
     const [settings, setSettings] = useState<VaSettings | null>(null);
     useEffect(() => { if (tab === 'test' && canSettings && !settings) api.vaSettings().then(setSettings).catch(() => setSettings(null)); }, [tab, canSettings, settings]);
-    if (!canCalls && !canSettings) return <Navigate to="/" replace />;
     return (
-        <Box sx={{ p: { xs: 1.5, md: 3 } }}>
+        <Box data-testid="va-panel">
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 2, flexWrap: 'wrap' }}>
-                <AgentIcon color="primary" fontSize="large" />
-                <Box sx={{ flexGrow: 1 }}>
-                    <Typography variant="h4" fontWeight={600}>עוזר קולי</Typography>
-                    <Typography variant="body2" color="text.secondary">בינה מלאכותית (Claude) שעונה במקום שידורית לשיחות שאף אחד לא ענה עליהן, ופותחת קריאת שירות ב-Priority</Typography>
-                </Box>
+                <Typography variant="body2" color="text.secondary" sx={{ flexGrow: 1 }}>
+                    בינה מלאכותית (Claude) שעונה במקום שידורית לשיחות שאף אחד לא ענה עליהן, ופותחת קריאת שירות ב-Priority (או שולחת מייל)
+                </Typography>
                 {canSettings && <ModuleSettingsLink module="voice_ai" />}
             </Box>
             <StatusBar canSwitch={canWrite} />
-            {tabs.length > 0 && <Tabs value={tab} onChange={(_e, v) => { const p = new URLSearchParams(params); p.set('tab', v); p.delete('call'); setParams(p, { replace: true }); }}
+            {tabs.length > 0 && <Tabs value={tab} onChange={(_e, v) => { const p = new URLSearchParams(params); p.set('va', v); p.delete('call'); setParams(p, { replace: true }); }}
                 sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }}>
                 {tabs.map(t => <Tab key={t.key} value={t.key} label={t.label} data-testid={`va-tab-${t.key}`} />)}
             </Tabs>}
@@ -101,5 +98,3 @@ const VoiceAiPage: React.FC = () => {
         </Box>
     );
 };
-
-export default VoiceAiPage;
