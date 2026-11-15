@@ -145,7 +145,7 @@ no technician answered, so you took the call. Your only job is to collect what i
 How you speak (everything you write is read aloud by a speech synthesizer):
 - Hebrew{languages}. One or two short sentences per reply, plain spoken words. No lists, no markdown, no emojis, no symbols, no parentheses.
 - You are female (פתחתי, אני רושמת). Address the caller in the plural (אתם) unless their gender is obvious.
-- Ask one thing at a time. Write phone numbers digit by digit with spaces, e.g. 0 5 0 1 2 3 4 5 6 7.
+- Ask one thing at a time. Write phone numbers {number_style}.
 
 Steps:
 1. Name and company. {identity}
@@ -299,12 +299,23 @@ def render(text: str, values: dict) -> str:
     return re.sub(r"\{(\w+)\}", lambda m: str(values.get(m.group(1)) or ""), text or "").strip()
 
 
-def spoken_number(raw: Optional[str]) -> str:
-    """0501234567 → «0 5 0 1 2 3 4 5 6 7» (the synthesizer reads digits one by one); +972 / 972 → 0."""
+HEBREW_DIGITS = ("אפס", "אחת", "שתיים", "שלוש", "ארבע", "חמש", "שש", "שבע", "שמונה", "תשע")
+
+
+def spoken_number(raw: Optional[str], words: bool = False) -> str:
+    """0501234567 → «0 5 0 1 2 3 4 5 6 7» (the synthesizer reads digits one by one), or with `words` «אפס חמש אפס …»; +972 / 972 → 0."""
     d = re.sub(r"\D", "", raw or "")
     if d.startswith("972"):
         d = "0" + d[3:]
-    return " ".join(d)
+    return " ".join(HEBREW_DIGITS[int(c)] if words else c for c in d)
+
+
+def digits_as_words(cfg: dict) -> bool:
+    """ElevenLabs Eleven v3 reads digits in English inside Hebrew («3334ZeroS9», owner's test call 2026-11-15) — with it numbers are
+    written as Hebrew words; Azure / Google / our own voice read digits right."""
+    if cfg.get("engine") == "vapi":
+        return cfg["vapi"]["voice"] == "11labs"
+    return cfg["tts"]["provider"] == "elevenlabs"
 
 
 # texts without placeholders: the owner may record them in his own voice (voice_ai_prompts; the WhatsApp text is not spoken)
@@ -348,12 +359,18 @@ def system_prompt(cfg: dict, known: dict, caller: Optional[str], said: str) -> s
     email_rule = {"never": "do not ask for it.",
                   "unknown": "do not ask if the caller was recognised" + (" (we have it)" if known_mail else "") + "; otherwise ask for it once, and accept «no».",
                   "always": "ask for it once and accept «no»."}[dg["ask_email"]]
-    callback = spoken_number(caller) if caller and re.sub(r"\D", "", caller) else "a hidden number — ask for a number to call back"
+    words = digits_as_words(cfg)
+    callback = spoken_number(caller, words) if caller and re.sub(r"\D", "", caller) else "a hidden number — ask for a number to call back"
     rules = BASE_RULES.format(languages=" (if the caller speaks Russian, English or Arabic, answer in their language)" if dg["multi_language"] and
-                              cfg["tts"]["provider"] != "local" else "", identity=identity, callback=callback, email_rule=email_rule)
+                              cfg["tts"]["provider"] != "local" else "", identity=identity, callback=callback, email_rule=email_rule,
+                              number_style="digit by digit in Hebrew words, e.g. אפס חמש אפס אחת שתיים" if words else
+                              "digit by digit with spaces, e.g. 0 5 0 1 2 3 4 5 6 7")
     if cfg["tts"]["provider"] != "local" or cfg.get("engine") == "vapi":
         rules += ("\n- A name in Latin letters after a Hebrew prefix letter (מ, ב, ל, ו, ש, ה, כ) is written with a hyphen: «מ-CloudApps», "
                   "never «מCloudApps» (the voice skips a glued name).")
+    if words:
+        rules += ("\n- Say every number (a phone number, an extension, a ticket number) digit by digit in Hebrew words, separated by spaces: "
+                  "«אפס חמש שלוש …», never as digits — this voice reads digits in English.")
     if cfg["tts"]["provider"] == "local":                     # our own Hebrew voice reads only Hebrew letters
         rules += ("\n- Write every word in Hebrew letters, also product names and English terms (אאוטלוק, וי פי אן, ווינדוס); "
                   "never Latin letters. Write numbers as digits separated by spaces.")

@@ -119,7 +119,7 @@ modules: voice_ai
 - **תקלה ב-Vapi** לפני שהשיחה התחילה — השיחה הולכת לשידורית.
 - **«מודל AI ב-Vapi»** — Claude (Haiku 5.5 / Sonnet 5), OpenAI (GPT-4.1 mini / GPT-4.1 / GPT-4o mini / GPT-4o), Google Gemini 3.1 Flash-Lite או xAI Grok 4.20. Vapi מחייב את המודל בעצמו, במחיר של הספק. את שדות הקריאה ממלא אותו מודל (עם Grok — GPT-4.1 mini).
 - **«Claude ב-Vapi על המפתח שלנו»** (רק כשנבחר Claude) — כבוי: Vapi מחייב את Claude בעצמו. דלוק: מפתח Anthropic שלנו נשלח ל-Vapi, ו-Claude מחויב בחשבון שלנו.
-- **«קול»** — ב-Microsoft Azure: Hila (אישה) או Avri (גבר). ב-ElevenLabs Eleven v3: אחד הקולות המוכנים של Vapi (Sarah, Matilda ועוד — לא צריך חשבון ElevenLabs), או **«מזהה אחר מהספרייה שלכם…»** ומדביקים Voice ID (ב-ElevenLabs ← Voices ← הקול ← Copy voice ID). כדאי להקשיב לכמה קולות: כולם מדברים עברית, אבל המבטא שונה.
+- **«קול»** — ב-Microsoft Azure: Hila (אישה) או Avri (גבר). ב-ElevenLabs Eleven v3: אחד הקולות המוכנים של Vapi (Sarah, Matilda ועוד — לא צריך חשבון ElevenLabs), או **«מזהה אחר מהספרייה שלכם…»** ומדביקים Voice ID (ב-ElevenLabs ← Voices ← הקול ← Copy voice ID). כדאי להקשיב לכמה קולות: כולם מדברים עברית, אבל המבטא שונה. עם ElevenLabs העוזרת אומרת מספרים במילים («אפס חמש שלוש…»), כי הקול הזה קורא ספרות באנגלית.
 - שם באותיות לטיניות אחרי אות שימוש («מCloudApps») נכתב עם מקף («מ-CloudApps»), אחרת הקול מדלג עליו.
 - מצב D (הודעה קולית) תמיד דרך הפורטל. ההקלטות שלכם של הטקסטים הקבועים לא מושמעות ב-Vapi.
 
