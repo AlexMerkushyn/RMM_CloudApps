@@ -123,7 +123,7 @@
 
 ## Установка (один раз, владелец / агент production; пошагово для 2.36.0 — `ROLLOUT_2.36.0.md`)
 1. `pip install -r backend/requirements.txt` (пакет `anthropic`), миграция `f5h7j9l1n3p5` — обычным деплоем.
-2. `sudo APP_DIR=… APP_USER=… PBX_IP=176.88.15.10 bash scripts/install_voice_service.sh` → юнит `servicedesk-voice`; добавить его в рестарты `update.sh` и sudoers деплоя.
+2. `sudo APP_DIR=… APP_USER=… PBX_IP=176.88.15.10 bash scripts/install_voice_service.sh` → юнит `servicedesk-voice`; добавить его в рестарты `update.sh` и sudoers деплоя. На production сделано (подтвердил владелец 2026-11-15).
 3. Портал: «מודולים ואינטגרציות» → «עוזר קולי»: ключи, голос, режим, «יצירת טוקן».
 4. Агент АТС — `PROMPT_PBX_AGENT_VOICE_AI.md` (диалплан, запасные пути, проверка, откат).
 5. Пробные звонки в `dry_run`, затем выключить `dry_run`.
