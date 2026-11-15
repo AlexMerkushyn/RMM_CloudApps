@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Telephony — «עוזר קולי»: the PBX is connected on production (PBX agent's report 2026-11-15, `docs/asterisc/PBX_REPORT_2026-11-15_voice-ai.md`: FortiGate rule, the `[compu-voice-ai]` context with the previous targets as fallbacks, `/route` answers `off` while the module is off). The token appears in the PBX's verbose log — accepted as low risk (it works only from the PBX address); documented in `VOICE_AI.md`. Docs only.
+
 ## [2.36.0] - 2026-11-15
 
 **Release summary:** Acronis finances and exact billing; telephony — «עוזר קולי» (AI instead of Shidurit: voice message / live dialog, our server or cloud speech, Vapi.ai, e-mail instead of a ticket, Claude credit and spend, cost of every option).
