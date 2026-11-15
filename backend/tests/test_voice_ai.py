@@ -921,6 +921,7 @@ def test_vapi_engine_readiness_and_costs(env):
             row = await db.get(VoiceAiSettings, 1)
             row.mode = "C"
             row.config = config.normalize({"engine": "vapi"})
+            store.write_secret(row, "vapi", None)               # the server may hold a real Vapi key — the env fixture puts secrets_enc back
             await db.commit()
             keys = {r["key"]: r["ok"] for r in store.readiness(row)}
             assert keys.get("vapi") is False and "stt" not in keys and "tts" not in keys       # Vapi brings its own speech
