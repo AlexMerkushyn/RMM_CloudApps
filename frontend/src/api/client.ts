@@ -73,7 +73,7 @@ import type {
     M2pCheck, M2pCustomer, M2pEmail, M2pHealth, M2pImportStatus, M2pPreview, M2pSchedule, M2pSettings, M2pSettingsIn, M2pWorkerStatus,
 } from '../types/mail2priority';
 import type { AcrBillingStatus, AcrFinDetail, AcrFinOverview, AcrFinanceSettings, AcrPricePreview, AcrPriceTable, AcrInvoiceRow, AcrPlanRow, AcrTariff, AcrTariffSettings, AcrBillingImport, AcrAutoFetch, AcrRemoteReportRow, AcrInvoiceView, AcrSkuRow, AcrUsageAvailable, AcrUsageConfig, AcrUsageReport, AcrSchedule, AcrAlert, AcrCustomer, AcrCustomerRow, AcrDeviceFull, AcrDeviceShort, AcrArchive, AcrOverview, AcrRecoveryPoint, AcrReport, AcrReportConfig, AcrReportColumn, AcrSyncRun } from '../types/acronis';
-import type { VaCallFull, VaCallRow, VaConfig, VaExtract, VaLocal, VaSpend, VaPrompt, VaSettings, VaSimReply, VaStatus, VaSttResult } from '../types/voiceAi';
+import type { VaCallFull, VaCallRow, VaConfig, VaExtract, VaCosts, VaLocal, VaSpend, VaPrompt, VaSettings, VaSimReply, VaStatus, VaSttResult } from '../types/voiceAi';
 import type { WaCheck, WaConversation, WaConversationDetail, WaEvent, WaSettings, WaSettingsIn, WaStatusOut } from '../types/whatsapp';
 import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
@@ -1635,6 +1635,8 @@ export const api = {
     vaRetry: (id: string) => client.post<{ ticket_status: string }>(`/voice-ai/calls/${id}/retry`).then(r => r.data),
     vaAck: (id: string) => client.post<{ ack_at: string; ack_by: string }>(`/voice-ai/calls/${id}/ack`).then(r => r.data),
     vaSpend: () => client.get<VaSpend>('/voice-ai/spend').then(r => r.data),
+    vaCosts: (params: { calls?: number; minutes?: number; mode?: string }) => client.get<VaCosts>('/voice-ai/costs', { params }).then(r => r.data),
+    vaTestVapi: () => client.post<{ ok: boolean; ms: number }>('/voice-ai/test/vapi').then(r => r.data),
     vaLocal: () => client.get<VaLocal>('/voice-ai/local').then(r => r.data),
     vaLocalDownload: (keys: string[]) => client.post<{ queued: string[] }>('/voice-ai/local/download', { keys }).then(r => r.data),
     vaLocalRemove: (key: string) => client.delete<{ removed: string }>(`/voice-ai/local/${key}`).then(r => r.data),

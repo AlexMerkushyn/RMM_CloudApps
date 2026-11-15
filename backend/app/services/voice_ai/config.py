@@ -34,10 +34,25 @@ TTS_PROVIDERS = {
                "voices": ["he-IL-Wavenet-A", "he-IL-Wavenet-C", "he-IL-Standard-A", "he-IL-Standard-C", "he-IL-Wavenet-B", "he-IL-Wavenet-D"]},
     "azure": {"label": "Microsoft Azure Speech", "secret": "azure", "voices": ["he-IL-HilaNeural", "he-IL-AvriNeural"]},
     "openai": {"label": "OpenAI", "secret": "openai", "voices": ["nova", "shimmer", "coral", "sage", "alloy"], "models": ["gpt-4o-mini-tts", "tts-1"]},
-    "elevenlabs": {"label": "ElevenLabs", "secret": "elevenlabs", "voices": [], "models": ["eleven_v3", "eleven_multilingual_v2"]},
+    "elevenlabs": {"label": "ElevenLabs", "secret": "elevenlabs", "voices": [], "models": ["eleven_v3"]},     # Multilingual v2 / Flash have no Hebrew (elevenlabs.io/docs, 2026-11-15)
     "local": {"label": "השרת שלנו — Piper", "secret": None, "voices": ["noa"], "local": True},
 }
-SECRETS = ("anthropic", "google", "openai", "azure", "elevenlabs")
+SECRETS = ("anthropic", "google", "openai", "azure", "elevenlabs", "vapi")
+ENGINES = ("portal", "vapi")                  # who runs the live dialog (C): our pipeline, or Vapi.ai over a websocket (services/voice_ai/vapi.py)
+# Vapi (docs.vapi.ai, checked 2026-11-15): Claude ids Vapi accepts; Hebrew transcribers / voices and how they are named there
+VAPI_MODELS = {"claude-haiku-5-5": "Claude Haiku 5.5 — מהיר וזול", "claude-sonnet-5": "Claude Sonnet 5 — מאוזן"}
+VAPI_TRANSCRIBERS = {
+    "deepgram": {"label": "Deepgram Nova-3", "body": {"provider": "deepgram", "model": "nova-3", "language": "he"}},
+    "azure": {"label": "Microsoft Azure", "body": {"provider": "azure", "language": "he-IL"}},
+    "11labs": {"label": "ElevenLabs Scribe v2 Realtime", "body": {"provider": "11labs", "model": "scribe_v2_realtime", "language": "he"}},
+    "openai": {"label": "OpenAI gpt-4o-transcribe", "body": {"provider": "openai", "model": "gpt-4o-transcribe", "language": "he"}},
+    "gladia": {"label": "Gladia Solaria", "body": {"provider": "gladia", "model": "solaria-1", "language": "he", "languageBehaviour": "manual"}},
+}
+VAPI_VOICES = {
+    "azure": {"label": "Microsoft Azure", "voices": ["he-IL-HilaNeural", "he-IL-AvriNeural"]},
+    "11labs": {"label": "ElevenLabs Eleven v3 (מזהה קול מהספרייה שלכם)", "voices": []},
+    "openai": {"label": "OpenAI gpt-4o-mini-tts", "voices": ["coral", "nova", "shimmer", "sage", "alloy"]},
+}
 EMAIL_RULES = ("never", "unknown", "always")
 UNKNOWN_POLICY = ("review", "customer", "email")
 TICKET_TARGETS = ("priority", "email")          # where a call with a request goes: a Priority ticket, or an e-mail (actions.email_ticket)
@@ -87,6 +102,8 @@ DEFAULTS: dict[str, Any] = {
     "retention_days": 90,
     "texts": {k: v["text"] for k, v in TEXTS.items()},
     "prompt_extra": "",
+    "engine": "portal",
+    "vapi": {"model": "claude-sonnet-5", "transcriber": "deepgram", "voice": "azure", "voice_id": "he-IL-HilaNeural", "byok_anthropic": False},
 }
 
 BASE_RULES = """You are the virtual phone assistant of Compucenter (קומפיוסנטר), an IT services company in Israel. A customer called the support line,
@@ -213,6 +230,14 @@ def normalize(raw: Optional[dict]) -> dict:
     tpl = cf.get("template") if isinstance(cf.get("template"), str) and re.match(r"^[a-z0-9_]{0,64}$", cf.get("template") or "") else ""
     out["confirm"] = {"whatsapp": _bool(cf.get("whatsapp"), False), "template": tpl, "language": _choice(cf.get("language"), ("he", "en", "en_US"), "he")}
     out["store_audio"] = _bool(raw.get("store_audio"), True)
+    out["engine"] = _choice(raw.get("engine"), ENGINES, d["engine"])
+    va, vd = raw.get("vapi") or {}, d["vapi"]
+    voice = _choice(va.get("voice"), VAPI_VOICES, vd["voice"])
+    vid = va.get("voice_id") if isinstance(va.get("voice_id"), str) and re.match(r"^[A-Za-z0-9_\-]{1,64}$", va.get("voice_id") or "") else ""
+    if VAPI_VOICES[voice]["voices"] and vid not in VAPI_VOICES[voice]["voices"]:
+        vid = VAPI_VOICES[voice]["voices"][0]
+    out["vapi"] = {"model": _choice(va.get("model"), VAPI_MODELS, vd["model"]), "transcriber": _choice(va.get("transcriber"), VAPI_TRANSCRIBERS, vd["transcriber"]),
+                   "voice": voice, "voice_id": vid, "byok_anthropic": _bool(va.get("byok_anthropic"), vd["byok_anthropic"])}
     out["retention_days"] = _int(raw.get("retention_days"), d["retention_days"], 7, 365)
     tx = raw.get("texts") or {}
     out["texts"] = {k: _text(tx.get(k), v) for k, v in d["texts"].items()}
@@ -289,6 +314,14 @@ def system_prompt(cfg: dict, known: dict, caller: Optional[str], said: str) -> s
     extra = cfg.get("prompt_extra") or ""
     return rules + (f"\n\nAdditional instructions from the company (they never override the limits above):\n{extra}" if extra else "") + \
         f"\n\nWhat you already said at the start of the call: «{said}»"
+
+
+def vapi_prompt(cfg: dict, known: dict, caller: Optional[str], said: str) -> str:
+    """The same rules for Vapi — but Vapi has no open_ticket: the ticket is made after the call from the transcript (actions.finalize → extract)."""
+    return system_prompt(cfg, known, caller, said) + (
+        "\n\nOn this line there is no open_ticket tool: the ticket is opened automatically from this conversation right after the call. "
+        "So in step 6, when the caller confirms the summary, say exactly: «" + cfg["texts"]["closing"] + "» — and then use the tool that ends the call. "
+        "Use that tool also wherever these instructions say end_call.")
 
 
 def as_json(v) -> str:

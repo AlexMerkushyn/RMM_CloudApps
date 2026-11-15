@@ -99,8 +99,11 @@ def readiness(row: Optional[VoiceAiSettings], cfg: Optional[dict] = None, credit
     out = [{"key": "anthropic", "label": "מפתח Claude (Anthropic)", "ok": bool(sec.get("anthropic"))}]
     if sec.get("anthropic") and credit_state and credit_state.get("state") == "empty":
         out.append({"key": "credit", "label": "קרדיט בחשבון Anthropic — נגמר (לטעון ב-console.anthropic.com, ואז «בדיקה»)", "ok": False})
-    for key, kind, prov, what in (("stt", "stt", cfg["stt"]["provider"], "תמלול"), ("stt_long", "stt", long_provider(cfg), "תמלול הקלטות"),
-                                  ("tts", "tts", cfg["tts"]["provider"], "הקראה")):
+    vapi_live = cfg.get("engine") == "vapi" and bool(row) and row.mode == "C"
+    if vapi_live:                                             # Vapi runs the dialog (its own speech); our Claude key still makes the ticket
+        out.append({"key": "vapi", "label": "מפתח Vapi (השיחה החיה עוברת דרך Vapi)", "ok": bool(sec.get("vapi"))})
+    for key, kind, prov, what in () if vapi_live else (("stt", "stt", cfg["stt"]["provider"], "תמלול"), ("stt_long", "stt", long_provider(cfg), "תמלול הקלטות"),
+                                                      ("tts", "tts", cfg["tts"]["provider"], "הקראה")):
         if key == "stt_long" and prov == cfg["stt"]["provider"]:
             continue
         spec = (config.STT_PROVIDERS if kind == "stt" else config.TTS_PROVIDERS)[prov]
@@ -162,7 +165,7 @@ async def route(db: AsyncSession, caller: Optional[str], linkedid: Optional[str]
     if not cfg["contexts"][ctx]:
         return "off"
     from app.services.voice_ai import credit
-    if not all(r["ok"] for r in readiness(row, cfg, await credit.read()) if r["key"] in ("anthropic", "credit", "stt", "stt_long", "tts")):
+    if not all(r["ok"] for r in readiness(row, cfg, await credit.read()) if r["key"] in ("anthropic", "credit", "vapi", "stt", "stt_long", "tts")):
         return "off"                                              # no credit on the Anthropic account → Shidurit, as before
     if pbx_calls.is_emergency(caller):
         return "off"

@@ -165,12 +165,16 @@ async def run_call(call, cfg: dict, secrets: dict, port: Port, prompts: Optional
     _state["active"] += 1
     _state["calls"] += 1
     await heartbeat()
-    outcome, sess = "fallback", None
+    outcome, sess, res = "fallback", None, None
+    info = {"id": str(call.id), "uuid": call.call_uuid, "caller": call.caller, "known": call.known or {}, "mode": call.mode}
     try:
-        stt, tts, factory = build(cfg, secrets, prompts)
-        sess = CallSession({"id": str(call.id), "uuid": call.call_uuid, "caller": call.caller, "known": call.known or {}, "mode": call.mode},
-                           cfg, port, stt, tts, factory)
-        outcome = await sess.run()
+        if cfg.get("engine") == "vapi" and call.mode == "C":   # the live dialog through Vapi.ai (services/voice_ai/vapi.py); D stays ours
+            from app.services.voice_ai import vapi
+            outcome, res = await vapi.run_call(cfg, secrets, info, port)
+        else:
+            stt, tts, factory = build(cfg, secrets, prompts)
+            sess = CallSession(info, cfg, port, stt, tts, factory)
+            outcome = await sess.run()
     except Exception as e:                                   # never leave the caller in silence: Shidurit takes it
         _state["errors"] += 1
         _state["last_error"] = f"{type(e).__name__}: {str(e)[:200]}"
@@ -179,8 +183,8 @@ async def run_call(call, cfg: dict, secrets: dict, port: Port, prompts: Optional
             sess.fallback_reason = sess.fallback_reason or _state["last_error"]
     finally:
         _state["active"] -= 1
-    res = sess.result() if sess else {"transcript": [], "events": [], "fields": {}, "hung_up": False, "switched": False, "end_reason": "error",
-                                       "fallback_reason": _state["last_error"], "audio": b"", "metrics": {}}
+    res = res or (sess.result() if sess else {"transcript": [], "events": [], "fields": {}, "hung_up": False, "switched": False, "end_reason": "error",
+                                       "fallback_reason": _state["last_error"], "audio": b"", "metrics": {}})
     try:
         async with AsyncSessionLocal() as db:
             await store.finish(db, call, outcome, res, cfg["store_audio"])

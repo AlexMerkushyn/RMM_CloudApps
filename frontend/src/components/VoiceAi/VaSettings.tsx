@@ -14,11 +14,13 @@ import type { VaConfig, VaPrompt, VaSettings } from '../../types/voiceAi';
 import { apiErrorText } from '../../utils/passwords';
 import { LocalModels, PromptRecorder } from './VaLocal';
 import { ClaudeSpend, CreditChip } from './VaCredit';
+import { VaCosts } from './VaCosts';
 
 export type VaSection = 'mode' | 'voice' | 'script' | 'tickets' | 'pbx';
 
 const SECRET_LABELS: Record<string, string> = {
     anthropic: 'Anthropic (Claude) — חובה', google: 'Google Cloud (תמלול / הקראה)', openai: 'OpenAI (תמלול / הקראה)', azure: 'Microsoft Azure Speech', elevenlabs: 'ElevenLabs',
+    vapi: 'Vapi.ai (Private key) — רק אם בוחרים Vapi',
 };
 
 const Section: React.FC<{ title: string; hint?: React.ReactNode; children: React.ReactNode }> = ({ title, hint, children }) => (
@@ -164,6 +166,18 @@ const VoiceSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: boo
             enqueueSnackbar(`ההקראה הוכנה ב-${r.ms} מ״ש (נשמע כמו בטלפון — 8kHz). ההגדרות שנבדקו — השמורות.`, { variant: 'info' });
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'ההקראה נכשלה'), { variant: 'error' }); } finally { setTesting(''); }
     };
+    const vapiTest = async () => {
+        setTesting('vapi');
+        try { const r = await api.vaTestVapi(); enqueueSnackbar(`Vapi ענה תוך ${r.ms} מ״ש — המפתח תקין`, { variant: 'success' }); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'Vapi לא ענה'), { variant: 'error' }); } finally { setTesting(''); }
+    };
+    const va = cfg.vapi;
+    const vcat = s.catalog.vapi;
+    const setVa = (k: keyof VaConfig['vapi'], v: unknown) => {
+        const next = { ...va, [k]: v } as VaConfig['vapi'];
+        if (k === 'voice') next.voice_id = vcat.voices[String(v)]?.voices[0] || '';
+        set('vapi', next);
+    };
     const ping = async () => {
         setTesting('llm');
         try { const r = await api.vaTestLlm(); enqueueSnackbar(`Claude ענה תוך ${r.ms} מ״ש (${r.model}): ${r.text}`, { variant: 'success' }); }
@@ -246,6 +260,49 @@ const VoiceSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: boo
                 <Typography variant="caption" color="text.secondary">«השמעת הפתיח» משתמשת בהגדרות השמורות — שמרו קודם אם שיניתם ספק או קול.</Typography>
                 {cfg.tts.provider === 'local' && <Typography variant="caption" color="text.secondary">
                     הקול בשרת שלנו קורא רק אותיות עבריות: מספרים וראשי תיבות באנגלית (VPN) מוקראים אות אחר אות, ו-Claude מקבל הנחיה לכתוב הכול בעברית.</Typography>}
+            </Section>
+            <Section title="מי מנהל את השיחה החיה (מצב C)" hint="«הפורטל» — התמלול, Claude וההקראה שנבחרו כאן. «Vapi.ai» — שירות חיצוני שמנהל את כל השיחה (תמלול, Claude, קול); הקול עובר אליו מהשרת שלנו, והמרכזייה לא משתנה. מצב D (הודעה) תמיד דרך הפורטל.">
+                <FormControl size="small" sx={{ width: 320 }}><InputLabel>שיחה חיה</InputLabel>
+                    <Select label="שיחה חיה" value={cfg.engine} disabled={ro} onChange={e => set('engine', e.target.value as VaConfig['engine'])} data-testid="va-engine">
+                        <MenuItem value="portal">הפורטל (הספקים שנבחרו למטה)</MenuItem>
+                        <MenuItem value="vapi">Vapi.ai</MenuItem>
+                    </Select></FormControl>
+                {cfg.engine === 'vapi' && <>
+                    <Stack direction="row" gap={2} flexWrap="wrap">
+                        <FormControl size="small" sx={{ minWidth: 220 }}><InputLabel>Claude ב-Vapi</InputLabel>
+                            <Select label="Claude ב-Vapi" value={va.model} disabled={ro} onChange={e => setVa('model', e.target.value)}>
+                                {Object.entries(vcat.models).map(([k, v]) => <MenuItem key={k} value={k}>{v}</MenuItem>)}
+                            </Select></FormControl>
+                        <FormControl size="small" sx={{ minWidth: 240 }}><InputLabel>תמלול ב-Vapi</InputLabel>
+                            <Select label="תמלול ב-Vapi" value={va.transcriber} disabled={ro} onChange={e => setVa('transcriber', e.target.value)} data-testid="va-vapi-transcriber">
+                                {Object.entries(vcat.transcribers).map(([k, v]) => <MenuItem key={k} value={k}>{v}</MenuItem>)}
+                            </Select></FormControl>
+                        <FormControl size="small" sx={{ minWidth: 240 }}><InputLabel>קול ב-Vapi</InputLabel>
+                            <Select label="קול ב-Vapi" value={va.voice} disabled={ro} onChange={e => setVa('voice', e.target.value)}>
+                                {Object.entries(vcat.voices).map(([k, v]) => <MenuItem key={k} value={k}>{v.label}</MenuItem>)}
+                            </Select></FormControl>
+                        {vcat.voices[va.voice]?.voices.length
+                            ? <FormControl size="small" sx={{ minWidth: 200 }}><InputLabel>קול</InputLabel>
+                                <Select label="קול" value={va.voice_id} disabled={ro} onChange={e => setVa('voice_id', e.target.value)}>
+                                    {vcat.voices[va.voice].voices.map(v => <MenuItem key={v} value={v} dir="ltr">{v}</MenuItem>)}
+                                </Select></FormControl>
+                            : <TextField size="small" label="מזהה הקול (Voice ID)" value={va.voice_id} disabled={ro} onChange={e => setVa('voice_id', e.target.value)}
+                                slotProps={{ htmlInput: { dir: 'ltr' } }} helperText="מספריית הקולות של ElevenLabs" />}
+                    </Stack>
+                    <FormControlLabel control={<Switch checked={va.byok_anthropic} disabled={ro} onChange={e => setVa('byok_anthropic', e.target.checked)} />}
+                        label={<Box><Typography>Claude ב-Vapi על המפתח שלנו</Typography>
+                            <Typography variant="body2" color="text.secondary">מפתח Anthropic שלנו נשלח ל-Vapi בכל שיחה, ו-Claude מחויב בחשבון שלנו. כבוי — Vapi מחייב את Claude בעצמו (באותו מחיר).</Typography></Box>} />
+                    {!s.secrets.vapi && <Alert severity="warning">חסר מפתח Vapi (Private key) — למעלה ב«מפתחות API». עד שיוגדר, המרכזייה מקבלת «לא» והשיחות הולכות לשידורית.</Alert>}
+                    {!ro && <Box><Button size="small" variant="outlined" onClick={vapiTest} disabled={!!testing || !s.secrets.vapi} data-testid="va-test-vapi"
+                        startIcon={testing === 'vapi' ? <CircularProgress size={14} /> : undefined}>בדיקת Vapi</Button></Box>}
+                    <Typography variant="caption" color="text.secondary">
+                        Vapi לא פונה לפורטל: אחרי השיחה הפורטל מושך ממנו את התמליל והעלות, ו-Claude שלנו פותח את הקריאה מהתמליל — אותם כללים (מצב בדיקה, Priority / מייל).
+                        ההקלטות שלכם של הטקסטים הקבועים לא מושמעות ב-Vapi.
+                    </Typography>
+                </>}
+            </Section>
+            <Section title="כמה זה עולה" hint="לכל אפשרות — עלות לשיחה ולחודש לפי מחירוני הספקים (דולר, בלי מע״מ). אפשר לשנות את מספר השיחות, האורך והמצב.">
+                <VaCosts />
             </Section>
             <Section title="השרת שלנו — בלי ספק חיצוני" hint="תמלול והקראה במודלים פתוחים שרצים בשרת הפורטל: הקול לא יוצא מהשרת (רק הטקסט נשלח ל-Claude). מורידים פעם אחת, ובוחרים «השרת שלנו» בתמלול / בהקראה למעלה.">
                 <LocalModels ro={ro} onChange={onSecret} />

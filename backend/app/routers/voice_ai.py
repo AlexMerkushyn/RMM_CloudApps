@@ -8,12 +8,13 @@ PUT  /voice-ai/settings                   mode, texts, scenario, providers, PBX 
 POST /voice-ai/switch                     on / off at once (off = every call goes to Shidurit, as before)                voice_ai.settings write
 PUT  /voice-ai/secrets                    set / clear one API key (never returned, never logged)                         voice_ai.settings write
 POST /voice-ai/token                      a new token for the dialplan — shown ONCE                                      voice_ai.settings write
-POST /voice-ai/test/tts | /test/stt | /test/llm   hear a text / transcribe an upload with each provider / ping Claude  voice_ai.settings write
+POST /voice-ai/test/tts | /test/stt | /test/llm | /test/vapi   hear a text / transcribe with each provider / ping Claude / the Vapi key  voice_ai.settings write
 POST /voice-ai/simulate/start | /simulate | /simulate/extract   a typed dialog with the same scenario (nothing opened)  voice_ai.settings write
 GET  /voice-ai/local                      our own speech models: downloaded? libraries? the download job, the engine     voice_ai.settings read
 POST /voice-ai/local/download             download packs (Celery, fixed repositories / revisions); DELETE /local/{key}     voice_ai.settings write
 GET  /voice-ai/prompts, /prompts/{key}/audio   the owner's recordings of the fixed texts                                 voice_ai.settings read
 PUT  /voice-ai/prompts/{key} (WAV upload) | DELETE /voice-ai/prompts/{key}                                               voice_ai.settings write
+GET  /voice-ai/costs?calls=&minutes=&mode=   what every option costs a call / a month (list prices; costs.py)               voice_ai.settings read
 GET  /voice-ai/spend                      Claude: credit state and the estimated spend (today / month / 30 days / a call)   voice_ai.settings read
 GET  /voice-ai/calls, /calls/{id}, /calls/{id}/audio   the journal (personal data)                                voice_ai.calls read
 POST /voice-ai/calls/{id}/retry | /ack    open the ticket again / «טופל»                                                 voice_ai.calls write
@@ -35,7 +36,7 @@ from app.db.session import get_db
 from app.dependencies import check_any_permission, check_permission, client_ip, user_can
 from app.models.user import User
 from app.models.voice_ai import VoiceAiAudio, VoiceAiCall, VoiceAiPrompt
-from app.services.voice_ai import audio, brain, config, credit, local_speech, speech, store
+from app.services.voice_ai import audio, brain, config, costs, credit, local_speech, speech, store
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/voice-ai", tags=["voice-ai"])
@@ -113,6 +114,8 @@ def _settings_out(row, hb, mail: Optional[dict] = None, credit_state: Optional[d
         "readiness": store.readiness(row, cfg, credit_state), "service": hb, "dialplan": dialplan(row.token_hint),
         "listen": {"address": config.PORTAL_ADDR, "http_port": config.HTTP_PORT, "audio_port": config.AUDIO_PORT},
         "catalog": {"models": config.LLM_MODELS, "efforts": list(config.EFFORTS), "stt": config.STT_PROVIDERS, "tts": config.TTS_PROVIDERS,
+                    "vapi": {"models": config.VAPI_MODELS, "transcribers": {k: v["label"] for k, v in config.VAPI_TRANSCRIBERS.items()},
+                             "voices": config.VAPI_VOICES},
                     "texts": {k: v["label"] for k, v in config.TEXTS.items()}, "defaults": config.DEFAULTS["texts"], "recordable": config.RECORDABLE,
                     "available": {"stt": {p: speech.missing("stt", cfg, sec, p) is None for p in config.STT_PROVIDERS},
                                   "tts": {p: speech.missing("tts", cfg, sec, p) is None for p in config.TTS_PROVIDERS}}},
@@ -177,7 +180,7 @@ async def switch(body: SwitchIn, request: Request, db: AsyncSession = Depends(ge
 
 
 class SecretIn(BaseModel):
-    name: str = Field(..., pattern="^(anthropic|google|openai|azure|elevenlabs)$")
+    name: str = Field(..., pattern="^(anthropic|google|openai|azure|elevenlabs|vapi)$")
     value: Optional[str] = Field(None, max_length=400)
 
 
@@ -268,6 +271,41 @@ async def test_llm(db: AsyncSession = Depends(get_db), _u: User = Depends(set_wr
         return await brain.ping(sec.get("anthropic", ""), cfg["llm"]["model_live"])      # also marks the credit (credit.mark)
     except brain.BrainError as e:
         raise HTTPException(502, str(e))
+
+
+@router.post("/test/vapi")
+async def test_vapi(db: AsyncSession = Depends(get_db), _u: User = Depends(set_write)):
+    """The Vapi key works (a read of the call list — nothing is created, nothing is charged)."""
+    from app.services.voice_ai import vapi
+    _row, _cfg, sec = await _cfg_secrets(db)
+    try:
+        return await vapi.ping(sec.get("vapi", ""))
+    except vapi.VapiError as e:
+        raise HTTPException(502, str(e))
+
+
+@router.get("/costs")
+async def costs_report(calls: Optional[int] = None, minutes: Optional[float] = None, mode: Optional[str] = None,
+                       db: AsyncSession = Depends(get_db), _u: User = Depends(set_read)):
+    """Each option a call and a month. Defaults: the calls that went to Shidurit / the assistant in the last 30 days (the PBX journal)."""
+    from app.models.pbx import PbxCall
+    row = await store.get_or_create(db)
+    cfg = config.normalize(row.config)
+    m = mode if mode in config.MODES else row.mode
+    since = datetime.now(timezone.utc) - timedelta(days=30)
+    seen = (await db.execute(select(func.count()).select_from(PbxCall).where(PbxCall.started_at >= since,
+                                                                            PbxCall.disposition.in_(("shidurit", "ai"))))).scalar() or 0
+    n = calls if calls is not None and 0 <= calls <= 100_000 else (seen or 100)          # no history yet: an example of 100 calls
+    mins = minutes if minutes is not None and 0.2 <= minutes <= 30 else (2.5 if m == "C" else 1.0)
+    measured = None
+    try:
+        measured = (await credit.spend_report(db)).get("per_call_usd")
+    except Exception:
+        pass
+    vapi_costs = [float((c or {}).get("vapi_cost")) for c in (await db.execute(select(VoiceAiCall.metrics).where(
+        VoiceAiCall.started_at >= since, VoiceAiCall.source == "pbx"))).scalars() if isinstance((c or {}).get("vapi_cost"), (int, float))]
+    vapi_avg = round(sum(vapi_costs) / len(vapi_costs), 4) if vapi_costs else None      # what Vapi really charged a call (GET /call)
+    return {**costs.report(cfg, n, mins, m, measured, vapi_avg), "seen_30_days": seen, "vapi_calls_30_days": len(vapi_costs)}
 
 
 @router.get("/spend")

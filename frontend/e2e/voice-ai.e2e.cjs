@@ -84,6 +84,23 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         const instRow = local.packs.find(p => p.installed);
         check('our own server: state shown', !instRow || await page.getByTestId(`va-pack-${instRow.key}`).getByText('מותקן').count() === 1);
         check('recordings provider select', await page.getByTestId('va-stt-long').count() === 1);
+        // Vapi as the live-dialog engine (not saved) and the cost table
+        await page.getByTestId('va-engine').click();
+        await page.getByRole('option', { name: 'Vapi.ai' }).click();
+        check('Vapi engine: its transcriber / voice settings', await page.getByTestId('va-vapi-transcriber').count() === 1);
+        await page.getByTestId('va-engine').click();
+        await page.getByRole('option', { name: /הפורטל/ }).click();
+        await page.getByTestId('va-costs').waitFor({ timeout: 15000 });
+        check('costs: current settings and every option', await page.getByTestId('va-cost-current').count() === 1 && await page.getByTestId('va-cost-cheapest').count() === 1);
+        await page.getByTestId('va-costs-mode').click();
+        await page.getByRole('option', { name: /C — שיחה חיה/ }).click();
+        check('costs: Vapi priced for a live dialog (C)', await page.getByTestId('va-cost-vapi_sonnet').waitFor({ timeout: 5000 }).then(() => true, () => false));
+        const before = await page.getByTestId('va-cost-azure_sonnet').locator('td').last().innerText();
+        await page.getByTestId('va-costs-calls').fill('1000');
+        await page.waitForTimeout(1200);
+        const after = await page.getByTestId('va-cost-azure_sonnet').locator('td').last().innerText();
+        check('costs: the month follows the number of calls', before !== after && /\$/.test(after), `${before} → ${after}`);
+        await shot('costs');
         await page.getByTestId('va-stt-provider').click();
         check('Whisper only for recordings (not in the live list)', await page.getByRole('option', { name: /Zipformer/ }).count() === 1 && await page.getByRole('option', { name: /Whisper/ }).count() === 0);
         await page.keyboard.press('Escape');

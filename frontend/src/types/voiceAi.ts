@@ -21,6 +21,8 @@ export interface VaConfig {
     retention_days: number;
     texts: Record<string, string>;
     prompt_extra: string;
+    engine: 'portal' | 'vapi';
+    vapi: { model: string; transcriber: string; voice: string; voice_id: string; byok_anthropic: boolean };
 }
 
 export interface VaReady { key: string; label: string; ok: boolean }
@@ -39,6 +41,7 @@ export interface VaSettings {
     catalog: {
         models: Record<string, string>; efforts: string[]; stt: Record<string, VaProvider>; tts: Record<string, VaProvider>; texts: Record<string, string>;
         defaults: Record<string, string>; recordable: string[]; available: { stt: Record<string, boolean>; tts: Record<string, boolean> };
+        vapi: { models: Record<string, string>; transcribers: Record<string, string>; voices: Record<string, { label: string; voices: string[] }> };
     };
     /** where «e-mail instead of a ticket» goes when ticket.email_to is empty (the system SMTP of «דואר יוצא») */
     mail: { server: boolean; recipients: string[] };
@@ -96,4 +99,19 @@ export interface VaSpendPart { usd: number; tokens_in: number; tokens_out: numbe
 export interface VaSpend {
     credit: VaCredit; today: VaSpendPart; month: VaSpendPart; last30: VaSpendPart; calls_month: number; per_call_usd: number | null;
     prices: Record<string, [number, number]>;
+}
+
+/** What each option costs (backend services/voice_ai/costs.py, GET /voice-ai/costs) — list prices, USD. */
+export interface VaCallCost { stt: number; tts: number; llm: number; vapi: number; total: number; unknown: string[] }
+export interface VaCostRow { key: string; label: string; call: VaCallCost; month: number; parts: { stt: string; tts: string; llm: string }; vapi: boolean }
+export interface VaCosts {
+    checked: string; profile: { calls_month: number; minutes: number; mode: 'C' | 'D'; turns: number; tokens: [number, number] };
+    current: VaCostRow; presets: VaCostRow[];
+    singles: {
+        stt: { key: string; label: string; usd_min: number | null; free: string; source: string; call: number }[];
+        tts: { key: string; label: string; usd_m: number | null; free: string; source: string; call: number | null }[];
+        llm: { key: string; usd_in: number; usd_out: number; call: number }[];
+    };
+    measured_call_usd: number | null; measured_vapi_usd: number | null; seen_30_days: number; vapi_calls_30_days: number;
+    sources: Record<string, string>; notes: string[];
 }

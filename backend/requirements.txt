@@ -39,6 +39,7 @@ qrcode==8.2                  # Linphone QR codes of the PBX module (services/pbx
 defusedxml==0.7.1
 dnspython==2.8.0
 httpx==0.28.1
+websockets==16.0          # «עוזר קולי» → Vapi (services/voice_ai/vapi.py): the call audio over a websocket
 anthropic==2.8.0              # «עוזר קולי»: Claude (services/voice_ai/brain.py) — the official SDK
 tldextract==5.3.2
 duo_universal==2.3.1
