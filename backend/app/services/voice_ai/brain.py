@@ -221,14 +221,14 @@ class Dialog:
 
 
 async def extract(api_key: str, model: str, transcript: str, caller: Optional[str], known: dict, client: Optional[AsyncAnthropic] = None,
-                  source: str = "call") -> dict:
+                  source: str = "call", rules: Optional[str] = None) -> dict:
     """The ticket fields from what the caller said. Never raises for an empty text (has_request false)."""
     if not (transcript or "").strip():
         return {"has_request": False, "caller_name": "", "company": "", "subject": "", "details": "", "callback_number": "", "email": "", "urgent": False}
     c = client or client_for(api_key, timeout=60.0)
     who = f"Caller ID: {caller or 'hidden'}. What the portal knows about this number: " + (json.dumps(known, ensure_ascii=False) if known else "nothing") + "."
     try:
-        msg = await c.messages.create(model=model, max_tokens=4096, system=EXTRACT_RULES,
+        msg = await c.messages.create(model=model, max_tokens=4096, system=rules or EXTRACT_RULES,
                                       messages=[{"role": "user", "content": f"{who}\n\nWhat was said:\n{transcript}"}],
                                       output_config={"effort": "low", "format": {"type": "json_schema", "schema": EXTRACT_SCHEMA}})
     except anthropic.APIError as e:

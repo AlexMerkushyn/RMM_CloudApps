@@ -1391,3 +1391,41 @@ def test_local_engine_real_models_round_trip():
     assert 2.0 < audio.seconds(pcm) < 8.0
     text_ = eng.stt_fast(pcm)
     assert "טכנאי" in text_ and "בהקדם" in text_
+
+
+def test_dialog_steps_switches_order_own_questions_and_text_modes():
+    """Owner 2026-11-15: the dialog's steps can be switched off, reordered and extended with own questions; texts carry their mode (C / D)."""
+    from app.services.voice_ai import vapi
+    assert set(config.TEXT_MODES) == set(config.TEXTS) and set(config.TEXT_MODES.values()) <= {"C", "D", "both"}
+    assert [st["key"] for st in config.normalize({})["steps"]] == list(config.STEPS)
+    # order kept, duplicates / unknown keys / empty questions dropped, «problem» always on, a missing built-in step comes back
+    raw = [{"key": "summary", "on": False}, {"key": "c_anydesk", "label": "מזהה AnyDesk", "ask": "מה מספר ה-AnyDesk שלכם?"},
+           {"key": "problem", "on": False, "note": "לשאול אם זה במחשב אחד או בכולם"}, {"key": "problem"}, {"key": "x_bad", "ask": "?"},
+           {"key": "c_empty1", "ask": "  "}, {"key": "identity", "on": False}, {"key": "email", "on": False}]
+    cfg = config.normalize({"steps": raw})
+    steps = cfg["steps"]
+    assert [st["key"] for st in steps] == ["summary", "c_anydesk", "problem", "identity", "email", "callback"]
+    assert steps[2] == {"key": "problem", "on": True, "note": "לשאול אם זה במחשב אחד או בכולם"} and not steps[0]["on"]
+    assert cfg["dialog"]["ask_email"] == "never"                                          # the e-mail step off = never ask
+    many = [{"key": f"c_q{i:04d}", "ask": f"שאלה {i}"} for i in range(15)]
+    assert len(config.own_steps(config.normalize({"steps": many}))) == config.MAX_OWN_STEPS
+    # the prompt follows the steps: no name question, own question numbered in place, no summary → open right away
+    prompt = config.system_prompt(cfg, {"company": "אלפא"}, "0501234567", "שלום")
+    block = prompt.split("Steps (in this order):")[1].split("Limits that always apply")[0]
+    assert "1. Do not ask for the name" in block and "2. Ask: «מה מספר ה-AnyDesk שלכם?» (for the ticket: «מזהה AnyDesk»)" in block
+    assert "3. A description of the problem." in block and "The company adds: לשאול אם זה במחשב אחד או בכולם" in block
+    assert "4. The callback number" in block and "E-mail" not in block and "summary" not in block
+    assert "5. Call open_ticket. Put the answers to «מזהה AnyDesk» in details" in block
+    assert config.greeting(cfg, {"company": "אלפא"}, "C").endswith("במה אפשר לעזור?")          # no name question in the greeting either
+    # a hidden number: the callback is asked even with its step off
+    off = config.normalize({"steps": [{"key": "callback", "on": False}]})
+    assert "The callback number" not in config.system_prompt(off, {}, "0501234567", "") and "The callback number" in config.system_prompt(off, {}, None, "")
+    # the default steps read as before
+    d = config.system_prompt(config.normalize({}), {}, "0501234567", "").split("Steps (in this order):")[1]
+    assert "1. Name and company." in d and "5. Say a one-sentence summary" in d and "6. When they confirm, call open_ticket." in d
+    # the answers reach the ticket: our Claude's rules and Vapi's structured output
+    assert "«מזהה AnyDesk»" in config.extract_rules(cfg) and config.extract_rules(config.normalize({})) == config.EXTRACT_RULES
+    call = {"id": "c1", "caller": "0501234567", "known": {}, "mode": "C"}
+    vcfg = config.normalize({"engine": "vapi", "steps": raw})
+    a = vapi.assistant_body(vcfg, call, {"vapi": "k"})
+    assert "«מזהה AnyDesk»" in a["artifactPlan"]["structuredOutputs"][0]["description"] and "in the last step, instead of calling open_ticket" in a["model"]["messages"][0]["content"]

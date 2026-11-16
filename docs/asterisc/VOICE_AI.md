@@ -145,3 +145,10 @@
 ключи, ночь, экстренный номер, `max_calls`), `/result`, настоящий сокет AudioSocket, журнал АТС (`ai` — не пропущенный), обращение (создано, слияние, D с
 извлечением, «לטיפול ידני», нет просьбы, Priority недоступен, dry run, постоянный клиент), SDK `anthropic` на поддельном транспорте (форма запроса, поток,
 инструменты), API и права, колокольчик.
+
+## Шаги разговора — настройка владельца (2026-11-15)
+- `config.steps` — список в порядке владельца: встроенные `identity` / `problem` / `callback` / `email` / `summary` (`config.STEPS`; `problem` заблокирован — всегда включён) и свои вопросы `c_<4–12 символов>` (`label` ≤ 60 — имя поля в обращении, `ask` ≤ 300 — что спросить; без `ask` не сохраняется; не больше `MAX_OWN_STEPS` = 10). Читается только через `normalize_steps` (дубликаты и чужие ключи отбрасываются, недостающий встроенный шаг добавляется в конец).
+- `config.dialog_steps` собирает нумерованный блок «Steps (in this order)» в `BASE_RULES`; «open_ticket + прощание + end_call» — всегда последний пункт («When they confirm…» только если `summary` включён). Выключенный `identity` → первая строка «не спрашивать имя и компанию» и приветствие с текстом `ask_problem`; выключенный `callback` при скрытом номере всё равно спрашивается; шаг `email` выключен ⇔ `dialog.ask_email = never` (normalize ставит `never`). У встроенного шага `note` — «The company adds: …».
+- Ответы на свои вопросы: в инструкции открытия обращения («Put the answers to «…» in details») и в `config.extract_rules(cfg)` — правила нашего Claude (`brain.extract(rules=…)` из `actions.finalize`) и structured output Vapi (`vapi.ticket_output`). Для Vapi «в последнем шаге вместо open_ticket скажи closing».
+- Тексты: `config.TEXT_MODES` (C / D / both) — фильтр «מה העוזרת אומרת». Новый текст `ask_problem`.
+

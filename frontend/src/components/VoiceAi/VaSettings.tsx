@@ -5,10 +5,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
     Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControl, FormControlLabel, InputLabel, MenuItem,
-    Paper, Radio, RadioGroup, Select, Slider, Stack, Switch, TextField, Typography,
+    Paper, Radio, RadioGroup, Select, Slider, Stack, Switch, TextField, ToggleButton, ToggleButtonGroup, Typography,
 } from '@mui/material';
 import { CheckCircle as OkIcon, ContentCopy as CopyIcon, ErrorOutline as MissingIcon, PlayArrow as PlayIcon, Restore as RestoreIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
+import { VaSteps } from './VaSteps';
 import { api } from '../../api/client';
 import type { VaConfig, VaPrompt, VaSettings } from '../../types/voiceAi';
 import { apiErrorText } from '../../utils/passwords';
@@ -348,15 +349,22 @@ const ScriptSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: bo
         return () => { live = false; };
     }, [tick, s.updated_at]);
     const setDg = (k: keyof VaConfig['dialog'], v: unknown) => set('dialog', { ...dg, [k]: v } as VaConfig['dialog']);
+    const [mode, setMode] = useState<'all' | 'C' | 'D'>('all');
+    const [q, setQ] = useState('');
+    const modes = s.catalog.text_modes || {};
+    const shown = Object.entries(s.catalog.texts).filter(([k, label]) => {
+        const m = modes[k] || 'both';
+        if (mode !== 'all' && m !== mode && m !== 'both') return false;
+        const needle = q.trim();
+        return !needle || label.includes(needle) || (cfg.texts[k] || '').includes(needle);
+    });
+    const modeChip = (k: string) => ({ C: 'C — שיחה חיה', D: 'D — הודעה', both: 'C + D' } as const)[modes[k] || 'both'];
     return (
         <>
-            <Section title="התסריט של השיחה החיה (C)" hint="העוזרת שואלת שם וחברה (או מאשרת את המתקשר המזוהה), את הבעיה, מספר לחזרה, מסכמת ופותחת קריאה. הכללים הקבועים — בלי עצות טכניות, בלי מחירים והבטחות, בלי למסור מידע — תמיד בתוקף.">
-                <FormControl size="small" sx={{ width: 340 }}><InputLabel>לשאול כתובת מייל</InputLabel>
-                    <Select label="לשאול כתובת מייל" value={dg.ask_email} disabled={ro} onChange={e => setDg('ask_email', e.target.value)}>
-                        <MenuItem value="never">לא לשאול</MenuItem>
-                        <MenuItem value="unknown">רק כשהמתקשר לא מזוהה</MenuItem>
-                        <MenuItem value="always">תמיד</MenuItem>
-                    </Select></FormControl>
+            <Section title="שלבי השיחה החיה (C)" hint="העוזרת עוברת על השלבים לפי הסדר. אפשר לכבות שלב, לשנות סדר, להוסיף הנחיה לשלב ולהוסיף שאלות משלכם — התשובות נכנסות לפרטי הקריאה. הכללים הקבועים — בלי עצות טכניות, בלי מחירים והבטחות, בלי למסור מידע — תמיד בתוקף. בהודעה קולית (D) המתקשר אומר הכול בבת אחת אחרי «D — הנחיה לפני הצליל».">
+                <VaSteps s={s} cfg={cfg} ro={ro} onChange={(steps, askEmail) => { set('steps', steps); if (askEmail) setDg('ask_email', askEmail); }} />
+            </Section>
+            <Section title="התנהגות בשיחה החיה (C)">
                 <FormControlLabel control={<Switch checked={dg.barge_in} disabled={ro} onChange={e => setDg('barge_in', e.target.checked)} />} label="אפשר להתפרץ לדברי העוזרת (היא עוצרת ומקשיבה)" />
                 <FormControlLabel control={<Switch checked={dg.multi_language} disabled={ro} onChange={e => setDg('multi_language', e.target.checked)} />} label="לענות ברוסית / אנגלית / ערבית אם המתקשר מדבר כך (התמלול עדיין מכוון לעברית)" />
                 <TextField multiline minRows={3} label="הנחיות נוספות לעוזרת (בעברית או באנגלית)" value={cfg.prompt_extra} disabled={ro} onChange={e => set('prompt_extra', e.target.value)}
@@ -377,9 +385,21 @@ const ScriptSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: bo
                 </Stack>
             </Section>
             <Section title="מה העוזרת אומרת" hint="טקסטים קבועים (מוקראים מראש ונשמרים בזיכרון — עונים מיד). {name}, {company}, {ticket} מוחלפים בערכים. הפתיח + הודעת ההקלטה + השאלה הראשונה נאמרים יחד. טקסט בלי {…} אפשר להקליט בקול שלכם — ההקלטה מושמעת במקום ההקראה כל עוד הטקסט לא השתנה.">
-                {Object.entries(s.catalog.texts).map(([k, label]) => (
-                    <Box key={k} sx={{ display: 'grid', gap: 0.5 }}>
+                <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <ToggleButtonGroup size="small" exclusive value={mode} onChange={(_e, v) => v && setMode(v)} data-testid="va-texts-mode">
+                        <ToggleButton value="all">הכול</ToggleButton>
+                        <ToggleButton value="C" data-testid="va-texts-mode-C">שיחה חיה (C)</ToggleButton>
+                        <ToggleButton value="D" data-testid="va-texts-mode-D">הודעה קולית (D)</ToggleButton>
+                    </ToggleButtonGroup>
+                    <TextField size="small" label="חיפוש בטקסטים" value={q} onChange={e => setQ(e.target.value)} sx={{ width: 260 }}
+                        slotProps={{ htmlInput: { 'data-testid': 'va-texts-search' } }} />
+                    <Typography variant="body2" color="text.secondary">{shown.length} מתוך {Object.keys(s.catalog.texts).length}</Typography>
+                </Box>
+                {!shown.length && <Typography color="text.secondary">אין טקסט שמתאים לסינון.</Typography>}
+                {shown.map(([k, label]) => (
+                    <Box key={k} sx={{ display: 'grid', gap: 0.5 }} data-testid={`va-text-row-${k}`}>
                         <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+                            <Chip size="small" variant="outlined" label={modeChip(k)} sx={{ mt: 1, minWidth: 92 }} />
                             <TextField fullWidth multiline size="small" label={label} value={cfg.texts[k] || ''} disabled={ro}
                                 onChange={e => set('texts', { ...cfg.texts, [k]: e.target.value })} slotProps={{ htmlInput: { 'data-testid': `va-text-${k}` } }} />
                             {!ro && cfg.texts[k] !== s.catalog.defaults[k] && <Button size="small" startIcon={<RestoreIcon />} onClick={() => set('texts', { ...cfg.texts, [k]: s.catalog.defaults[k] })}>ברירת מחדל</Button>}

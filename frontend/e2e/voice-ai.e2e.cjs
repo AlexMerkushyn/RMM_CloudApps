@@ -66,6 +66,32 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByTestId(testid).waitFor({ timeout: 15000 });
             check(`settings tab «${tab}»`, true);
         }
+        // «תסריט וטקסטים»: the dialog's steps and the texts filter (nothing is saved)
+        await page.getByRole('tab', { name: 'תסריט וטקסטים' }).click();
+        await page.getByTestId('va-steps').waitFor({ timeout: 15000 });
+        check('steps: every built-in step, «problem» locked', (await Promise.all(['identity', 'problem', 'callback', 'email', 'summary']
+            .map(k => page.getByTestId(`va-step-${k}`).count()))).every(n => n === 1) && await page.getByTestId('va-step-on-problem').isDisabled());
+        const ownBefore = await page.locator('[data-testid^="va-step-c_"]').count();
+        await page.getByTestId('va-step-add').click();
+        const ownRow = page.locator('[data-testid^="va-step-ask-c_"]').last();
+        await ownRow.fill('מה מספר ה-AnyDesk?');
+        check('steps: an own question added (not saved)', await page.locator('[data-testid^="va-step-c_"]').count() > ownBefore
+            && await page.getByText('שאלה שלכם').count() >= 1);
+        const all = await page.locator('[data-testid^="va-text-row-"]').count();
+        await page.getByTestId('va-texts-mode-D').click();
+        const onlyD = await page.locator('[data-testid^="va-text-row-"]').count();
+        check('texts filter: D shows the voice-message texts only', onlyD < all && await page.getByTestId('va-text-row-d_prompt').count() === 1
+            && await page.getByTestId('va-text-row-ask_known').count() === 0, `${onlyD}/${all}`);
+        await page.getByTestId('va-texts-mode-C').click();
+        check('texts filter: C hides the D texts', await page.getByTestId('va-text-row-d_prompt').count() === 0 && await page.getByTestId('va-text-row-closing').count() === 1);
+        await page.getByTestId('va-texts-search').fill('הצליל');
+        await page.getByRole('button', { name: 'הכול' }).click();
+        check('texts search', await page.getByTestId('va-text-row-d_prompt').count() === 1 && await page.locator('[data-testid^="va-text-row-"]').count() < all);
+        await page.getByTestId('va-texts-search').fill('');
+        await page.locator('[data-testid^="va-step-del-c_"]').last().click();
+        check('steps: an own question removed', await page.locator('[data-testid^="va-step-c_"]').count() === ownBefore);
+        await page.getByRole('tab', { name: 'חיבור למרכזייה' }).click();
+        await page.getByTestId('va-settings-pbx').waitFor({ timeout: 15000 });
         check('dialplan task with the fallback', (await page.getByTestId('va-dialplan').innerText()).includes('compu-voice-ai') && (await page.getByTestId('va-dialplan').innerText()).includes('VAI_BACK'));
         check('service state shown', await page.getByTestId('va-service-ok').or(page.getByTestId('va-service-down')).count() === 1);
         await page.getByRole('tab', { name: 'קול ובינה מלאכותית' }).click();
