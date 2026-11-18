@@ -65,6 +65,15 @@ export const TpSecurityPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
             <Alert severity={data.open ? 'warning' : 'success'}>
                 {data.open ? `${data.open} התראות שלא טופלו` : 'אין התראות פתוחות'} · הפורטל עוקב אחרי יומן השיחות והרישומים של המרכזייה ומתריע בפעמון ובמייל. את הפעולה עצמה (חסימה, שינוי ניתוב) עושים במרכזייה.
             </Alert>
+            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }} data-testid="tp-sec-check">
+                <Chip size="small" color={!data.check ? 'default' : data.check.ok ? 'success' : 'warning'}
+                    label={!data.check ? 'בדיקת ההגנה (כל דקה): עוד לא רצה' : data.check.ok ? `בדיקת ההגנה האחרונה: ${when(data.check.at)}` : `בדיקת ההגנה לא רצה: ${data.check.reason}`} />
+                {data.check && !data.check.ok && <Typography variant="caption" color="text.secondary">בדיקה מוצלחת אחרונה: {when(data.check.last_ok)}</Typography>}
+                {data.firewall && <Tooltip title={`מדיניות INPUT: ${data.firewall.input_policy || '—'}${data.firewall.input_policy6 ? ` · IPv6: ${data.firewall.input_policy6}` : ''} · חסימות של חומת האש: ${data.firewall.blocked}`}>
+                    <Chip size="small" variant="outlined" color={data.firewall.freepbx.running ? 'success' : 'warning'}
+                        label={data.firewall.freepbx.running ? 'חומת האש של FreePBX פועלת' : `חומת האש של FreePBX לא פועלת${data.firewall.input_policy === 'ACCEPT' ? ' (המרכזייה פתוחה — רק fail2ban מגן)' : ''}`} />
+                </Tooltip>}
+            </Box>
             {data.our_bans.map(b => <Alert key={`${b.ip}-${b.jail}`} severity="error" data-testid="tp-our-ban">
                 <b>המרכזייה חוסמת כתובת שלנו: {b.ip}</b> ({b.label}{b.jail ? ` · ${b.jail}` : ''}{b.since ? ` · מ-${when(b.since)}` : ''}) — המכשירים מהכתובת הזאת לא יכולים להתקשר. לשחרור: «הגבלות המרכזייה» למטה ← fail2ban ← החסימה.
             </Alert>)}

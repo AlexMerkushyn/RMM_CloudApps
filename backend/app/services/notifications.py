@@ -217,6 +217,15 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
         if lock.get("on"):
             out.append({"key": f"tplock:{lock.get('since')}", "kind": "telephony", "severity": "error", "title": "כפתור אדום פעיל — השיחות היוצאות במרכזייה חסומות",
                         "text": "שיחות נכנסות ופנימיות פועלות; שיחות חירום תמיד פתוחות. לביטול: «טלפוניה» ← «אבטחה»", "link": "/telephony?tab=security", "at": lock.get("since")})
+        chk = ((arow.security_state if arow is not None else None) or {}).get("check") or {}
+        if chk.get("at") and not chk.get("ok") and chk.get("reason") and chk.get("reason") not in pbx_sec.CHECK_CHOSEN:
+            from datetime import datetime as _dt
+            last = chk.get("last_ok")
+            stale = last is None or (datetime.now(timezone.utc) - _dt.fromisoformat(last)).total_seconds() > 900
+            if stale:                                                          # the minute check of bans has not succeeded for 15 minutes
+                out.append({"key": f"tpcheck:{chk.get('reason')}", "kind": "telephony", "severity": "warn",
+                            "title": "בדיקת ההגנה של המרכזייה (חסימות, fail2ban) לא רצה",
+                            "text": f"{chk.get('reason')} · בדיקה מוצלחת אחרונה: {last or 'אף פעם'}", "link": "/telephony?tab=security", "at": chk.get("at")})
         for b in (((arow.security_state if arow is not None else None) or {}).get("our_bans") or [])[:3]:   # while it lasts (pbx_bans_tick, every minute)
             out.append({"key": f"tpourban:{b.get('ip')}:{b.get('since')}", "kind": "telephony", "severity": "error",
                         "title": f"המרכזייה חוסמת כתובת שלנו: {b.get('ip')}", "text": f"{b.get('label') or ''} · {b.get('jail') or ''} — המכשירים מהכתובת הזאת "

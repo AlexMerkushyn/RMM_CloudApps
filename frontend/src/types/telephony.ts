@@ -199,7 +199,9 @@ export interface TpSecuritySettings {
 }
 export interface TpOurBan { ip: string; label: string; jail: string; since: string | null }
 export interface TpSecurityEvent { id: string; kind: string; severity: 'critical' | 'high' | 'medium'; ext: string | null; title: string; detail: Record<string, unknown>; at: string | null; mailed: boolean; ack_at: string | null; ack_by: string | null }
-export interface TpSecurity { settings: TpSecuritySettings; our_bans: TpOurBan[]; ours_auto: { ip: string; label: string }[]; events: TpSecurityEvent[]; open: number; journal_days: number; baseline_ready: boolean; demo: boolean; listening: boolean }
+export interface TpSecurityCheck { at: string; ok: boolean; reason: string; last_ok: string | null }
+export interface TpPbxFirewall { input_policy: string; input_policy6: string; freepbx: { installed: boolean | null; enabled: boolean | null; running: boolean | null }; blocked: number }
+export interface TpSecurity { settings: TpSecuritySettings; our_bans: TpOurBan[]; ours_auto: { ip: string; label: string }[]; check: TpSecurityCheck | null; firewall: TpPbxFirewall | null; events: TpSecurityEvent[]; open: number; journal_days: number; baseline_ready: boolean; demo: boolean; listening: boolean }
 
 // stage C1: the limits of the PBX (helper v5, read-only)
 export interface TpRestRoute { id: number; name: string; order: number | null; emergency: boolean; patterns: (string | { pattern: string; prefix?: string; prepend?: string; cid?: string })[]; trunks: string[]; pinset: number | null; kind: 'emergency' | 'pin' | 'open' }

@@ -14,11 +14,13 @@
 # v7 (12.11.2026, stage C steps C3 + C4, owner decision 12.11): pin.add / pin.clear (PIN values are never written anywhere: only their
 # number), fail2ban.set (keys of one jail section in jail.d/zz-pbx-hardening.local) / fail2ban.unban, lockdown ("red button": the
 # dialplan file /etc/asterisk/pbx-portal-lockdown.conf, #tryinclude'd from extensions_custom.conf; FreePBX routes are not touched).
+# v8 (18.11.2026, PROMPT_PBX_AGENT_2026-11-18 items 2-3, read only): security.status.firewall (INPUT policy, FreePBX Firewall module state,
+# addresses blocked besides fail2ban); status.registrations[].contacts[] + port, status, rtt_ms (qualify). Only new keys; old ones unchanged.
 # Never prints or logs secrets: SIP passwords, the M7 admin password, Linphone links/tokens, private keys, XML/PEM bodies, PIN values.
 import datetime, fcntl, hashlib, sqlite3, glob, gzip, ipaddress, json, os, re, secrets, shutil, signal, string, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
 
-VERSION = 7
+VERSION = 8
 CONTRACT = "pbx-portal/1"
 MAX_IN = 300 * 1024
 MAX_XML = 256 * 1024
@@ -296,6 +298,8 @@ def contacts_db(ext=None):
             continue
         host = str(d.get("uri", "")).split("@", 1)[-1].split(";", 1)[0].split(">", 1)[0]
         ip = host[1:host.find("]")] if host.startswith("[") else (host.rsplit(":", 1)[0] if host.count(":") == 1 else host)
+        pm = re.search(r"\]:(\d{1,5})$", host) if host.startswith("[") else (re.search(r":(\d{1,5})$", host) if host.count(":") == 1 else None)
+        port = int(pm.group(1)) if pm and 0 < int(pm.group(1)) < 65536 else None   # v8
         try:
             ip = str(ipaddress.ip_address(ip))
         except ValueError:
@@ -304,7 +308,26 @@ def contacts_db(ext=None):
             exp = int(d.get("expiration_time", 0))
         except (TypeError, ValueError):
             exp = 0
-        out.append({"ext": m.group(1), "key": m.group(2), "ip": ip, "user_agent": str(d.get("user_agent", ""))[:200], "expiration_time": exp})
+        out.append({"ext": m.group(1), "key": m.group(2), "ip": ip, "user_agent": str(d.get("user_agent", ""))[:200], "expiration_time": exp,
+                    "port": port})
+    return out
+
+
+def contacts_qualify():
+    """v8: {(aor, hash10): (status, rtt_ms)} from `pjsip show contacts` (the Hash column = first 10 chars of the astdb contact key)."""
+    out = {}
+    r = run(["asterisk", "-rx", "pjsip show contacts"], timeout=10)
+    for line in r.stdout.splitlines():
+        m = re.match(r"^\s*Contact:\s+([^/\s]+)/\S+\s+([0-9a-f]{10})\s+(\S+)\s+(\S+)\s*$", line)
+        if not m:
+            continue
+        st = {"Avail": "Avail", "Unavail": "Unavail", "Unknown": "Unknown", "NonQual": "Unknown", "Created": "Unknown", "Removed": "Unavail"}.get(m.group(3), "Unknown")
+        try:
+            rtt = round(float(m.group(4)), 1)
+            rtt = rtt if rtt == rtt and rtt >= 0 else None          # nan -> None
+        except ValueError:
+            rtt = None
+        out[(m.group(1), m.group(2))] = (st, rtt if st == "Avail" else None)
     return out
 
 
@@ -325,10 +348,16 @@ def op_status(a):
 
     exts = [e for e, _ in extensions()]
     contacts = {e: [] for e in exts}
+    try:
+        qual = contacts_qualify()
+    except Err:
+        qual = {}
     for c in contacts_db():                     # v3: astdb, full records (the CLI table truncates long contact URIs -> empty fields in v1/v2)
         if c["ext"] in contacts:
+            st, rtt = qual.get((c["ext"], c["key"][:10]), ("Unknown", None))
             contacts[c["ext"]].append({"ip": c["ip"] or "", "user_agent": c["user_agent"],
-                                       "expires_in": max(0, c["expiration_time"] - int(time.time()))})
+                                       "expires_in": max(0, c["expiration_time"] - int(time.time())),
+                                       "port": c["port"], "status": st, "rtt_ms": rtt})       # v8
 
     backups = sorted(glob.glob(BACKUP_GLOB, recursive=True), key=os.path.getmtime)
     try:
@@ -898,6 +927,68 @@ def sec_fail2ban():
                 res["bans"].append({"jail": j, "ip": ip, "since": now_iso(t) if t else None})
     ig = f2b("get", "asterisk-iptables", "ignoreip") or ""
     res["ignoreip"] = [m.group(1) for m in (re.search(r"[|`]-\s*(\S+)", l) for l in ig.splitlines()) if m][:SEC_MAX]
+    return res
+
+
+def sec_firewall():
+    """v8, read only: INPUT policy, FreePBX Firewall module state and single addresses blocked besides fail2ban."""
+    res = {"input_policy": None, "freepbx": {"installed": False, "enabled": False, "running": False}, "blocked": []}
+    rules = {}
+    for fam, cmd in (("4", "iptables"), ("6", "ip6tables")):
+        if not shutil.which(cmd):
+            continue
+        try:
+            r = run([cmd, "-w", "5", "-S"], timeout=10)
+        except Err:
+            continue
+        if r.returncode != 0:
+            continue
+        rules[fam] = r.stdout.splitlines()
+        m = re.search(r"^-P INPUT (\S+)$", r.stdout, re.M)
+        res["input_policy" if fam == "4" else "input_policy6"] = m.group(1) if m else None
+    try:
+        mod = sql_rows("SELECT enabled FROM modules WHERE modulename = 'firewall'", 1)
+        res["freepbx"]["installed"] = bool(mod)
+        st = sql_rows("SELECT val FROM kvstore_FreePBX_modules_Firewall WHERE `key` = 'status' AND id = 'noid'", 1) if mod else []
+        res["freepbx"]["enabled"] = bool(st) and str(st[0][0]).strip().strip('"').lower() in ("1", "true", "enabled", "yes")
+    except Err:
+        pass
+    all4 = rules.get("4", []) + rules.get("6", [])
+    res["freepbx"]["running"] = any(re.match(r"^-N fpbx", l) for l in all4)
+    seen, blocked = set(), []
+    def add(ip, source, since=None):
+        try:
+            ip = str(ipaddress.ip_address(ip))
+        except ValueError:
+            return
+        if (ip, source) not in seen and len(blocked) < SEC_MAX:
+            seen.add((ip, source))
+            blocked.append({"ip": ip, "source": source, "since": since})
+    for l in all4:
+        m = re.match(r"^-A (\S+) (.*)$", l)
+        if not m or not re.search(r"-j (DROP|REJECT)\b", m.group(2)):
+            continue
+        s = re.search(r"(?:^| )-s ([0-9a-fA-F.:]+?)(?:/(32|128))?(?: |$)", m.group(2))
+        if not s or re.search(r"(?:^| )-s \S+/(?!32\b|128\b)\d+", m.group(2)):
+            continue                                            # whole networks are not "an address"
+        chain = m.group(1)
+        if chain.startswith(("fail2ban-", "f2b-")):
+            continue                                            # fail2ban: already in fail2ban.bans
+        if chain.startswith("fpbx"):
+            add(s.group(1), "blacklist" if "blacklist" in chain.lower() else "responsive")
+        else:
+            add(s.group(1), "iptables")
+    if res["freepbx"]["running"]:
+        for name in ("ATTACKER", "CLAMPED"):                    # Responsive Firewall keeps its blocked sources in xt_recent lists
+            try:
+                with open(f"/proc/net/xt_recent/{name}") as f:
+                    for line in f:
+                        m = re.match(r"src=(\S+)", line)
+                        if m:
+                            add(m.group(1), "responsive")
+            except OSError:
+                pass
+    res["blocked"] = blocked
     return res
 
 
@@ -2033,6 +2124,7 @@ def op_security_status(a):
     backups = sorted(glob.glob(BACKUP_GLOB, recursive=True), key=os.path.getmtime)
     return {
         "fail2ban": sec_fail2ban(),
+        "firewall": sec_firewall(),                 # v8
         "ports": sec_ports(),
         "config_hash": {
             "extensions": chash(cfg_extensions()), "trunks": chash(cfg_trunks()), "outbound_routes": chash(cfg_routes()),

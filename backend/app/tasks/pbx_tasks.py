@@ -142,38 +142,70 @@ def pbx_monitor_tick():
     return run_async(_monitor())
 
 
+SKIP_TEXT = {"module off": "מודול הטלפוניה כבוי", "not connected": "החיבור לשרת הטלפוניה לא הוגדר או כבוי", "demo": "מצב הדגמה",
+             "security off": "מעקב האבטחה כבוי"}
+
+
 async def _bans() -> dict:
     """Every minute (owner 2026-11-18: the office was banned by fail2ban and nobody knew for 30 minutes): the protection state of the PBX
-    (`security.status`, helper v4+: fail2ban bans, ports, configuration hashes, admins) against the rules — a ban of OUR address is critical
-    (e-mail at once, its own bell item). Only for a real connection that is switched on; the helper answers it at most once per 20 s."""
+    (`security.status`, helper v4+: fail2ban bans, ports, configuration hashes, admins, the firewall from v8) against the rules — a ban of OUR
+    address is critical (e-mail at once, its own bell item). Only for a real connection that is switched on; the helper answers it at most once
+    per 20 s. Every run leaves its result in `security_state.check` ({at, ok, reason}) — the «אבטחה» tab and the bell show a check that does not
+    run (the PBX agent saw no security.status call from production since 2026-11-12, and nobody could tell why)."""
     from app.core.permissions import module_enabled
     from app.db.session import AsyncSessionLocal
     from app.dependencies import get_module_settings
-    from app.services.pbx import devices, monitor, security, store
+    from app.services.pbx import devices, security, store
     from app.services.pbx.contract import PbxError
     async with AsyncSessionLocal() as db:
-        if not module_enabled(await get_module_settings(db), "telephony"):
-            return {"skipped": "module off"}
-        row = await store.get_or_create(db)
-        if not (store.configured(row) and row.enabled) or row.simulate or not monitor.normalize(row.monitor)["enabled"]:
-            return {"skipped": "not connected or monitor off"}
-        cfg = security.normalize(row.security)
-        version = int((row.last_status or {}).get("helper_version") or 0)
-        if not cfg["enabled"] or version < 4:
-            return {"skipped": "security off or helper < 4"}
         now = datetime.now(timezone.utc)
+        row = await store.get_or_create(db)
+        cfg = security.normalize(row.security)
+        reason = None
+        if not module_enabled(await get_module_settings(db), "telephony"):
+            reason = "module off"
+        elif not (store.configured(row) and row.enabled):
+            reason = "not connected"
+        elif row.simulate:
+            reason = "demo"
+        elif not cfg["enabled"]:
+            reason = "security off"                     # NOT the desk-phone monitor: switching that off silenced this check before 2.38.1
+
+        def mark(ok: bool, why: str) -> None:
+            prev = row.security_state or {}
+            last_ok = now.isoformat() if ok else (prev.get("check") or {}).get("last_ok")
+            row.security_state = {**prev, "check": {"at": now.isoformat(), "ok": ok, "reason": why, "last_ok": last_ok}}
+
+        if reason:
+            if reason not in ("module off",):
+                mark(False, SKIP_TEXT[reason])
+                await db.commit()
+            log.info("pbx_bans_tick skipped: %s", reason)
+            return {"skipped": reason}
         client = store.build_client(row)
         try:
             data = await client.security_status()
-            prev = row.security_state or {}
-            n, cur = await security.scan_status(db, data, cfg, prev, now, await devices.our_addresses(db, cfg, now))
-            row.security_state = {**cur, **({"lockdown": prev["lockdown"]} if "lockdown" in prev else {})}
-            if version >= 7:                                                      # the red button state (helper v7): shown in the bell while it is on
-                row.security_state = {**row.security_state, "lockdown": (await client.restrictions()).get("lockdown") or {"on": False}}
         except PbxError as e:
-            log.info("security.status skipped: %s", e.code)
+            mark(False, "גרסת ה-helper במרכזייה ישנה (צריך 4 ומעלה)" if e.code == "bad_request" else f"המרכזייה לא ענתה: {e.message}")
+            await db.commit()
+            log.warning("security.status failed: %s", e.code)
             return {"ok": False, "error": e.code}
-        await db.commit()
+        prev = row.security_state or {}
+        n, cur = await security.scan_status(db, data, cfg, prev, now, await devices.our_addresses(db, cfg, now))
+        row.security_state = {**cur, **{k: prev[k] for k in ("lockdown", "check") if k in prev}}
+        mark(True, "")
+        await db.commit()                                         # the events and the baseline first: nothing below may lose them
+        try:
+            version = int(((data.get("versions") or {}).get("helper")) or (row.last_status or {}).get("helper_version") or 0)
+        except (TypeError, ValueError):
+            version = 0
+        if version >= 7:                                          # the red button state (helper v7): shown in the bell while it is on
+            try:
+                lock = (await client.restrictions()).get("lockdown") or {"on": False}
+                row.security_state = {**row.security_state, "lockdown": lock}
+                await db.commit()
+            except PbxError as e:                                 # rate-limited (someone has «הגבלות» open) — next minute
+                log.info("restrictions.get skipped: %s", e.code)
         if n:
             await _security_mail(db, cfg)
         return {"ok": True, "security": n, "our_bans": len(row.security_state.get("our_bans") or [])}
