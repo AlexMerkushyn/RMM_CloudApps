@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.38.0] - 2026-11-18
+
+Deploy notes: no migrations, no new dependencies. The ordinary auto-deploy restarts api / worker / beat / pbx / voice; beat gets the new task `pbx_bans_tick` (every minute). After the deploy: «טלפוניה» → «אבטחה» → «הכתובות שלנו» — add the office address. The PBX side (M7 call history, `security.status.firewall`, full contact data — helper v8) is the PBX agent's task `docs/asterisc/PROMPT_PBX_AGENT_2026-11-18.md`.
+
 - Telephony — owner's list of 2026-11-18:
   - **«שלוחות»** — a new tab of «טלפוניה» (`telephony.phones` read, `GET /telephony/lines`, `routers/telephony_lines.py`): every internal number; a click opens each registered device (kind, brand / model / app, version, MAC, the computer's or phone's name, OS — parsed from the User-Agent by `services/pbx/devices.parse_agent`; IP with «ours / internal / internet»; expiry), the desk phones of our MAC list with their last settings fetch, and where the number registered from in 90 days (`pbx_reg_seen`). Port / registration time / qualify RTT are shown once the helper gives them (asked as helper v8). When the PBX does not answer, the last saved state is shown.
   - **A ban of OUR address** (fail2ban banned the office on 11.11 and nobody knew for 30 minutes): the protection state (`security.status`) is now read **every minute** by a new Celery task `pbx_bans_tick` (moved out of the 5-minute monitor). «Ours» = the owner's list «הכתובות שלנו» (security settings `known_ips`, address or CIDR + label) plus every address our numbers registered from in 14 days (`devices.our_addresses`). Such a ban is a critical event `our_ban` (e-mail at once) and a bell item «המרכזייה חוסמת כתובת שלנו» while it lasts (`security_state.our_bans`); the «אבטחה» tab shows it on top. The PBX firewall's own blocked list is read the same way once the helper reports it (`firewall.blocked`, asked as helper v8).
