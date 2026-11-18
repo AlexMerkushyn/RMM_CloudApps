@@ -54,6 +54,8 @@ celery_app.conf.beat_schedule = {
     # the PBX web certificate: a daily look and (only when switched on) the renewal by CSR (tasks/pbx_tasks.py)
     'pbx-monitor-tick': {'task': 'pbx_monitor_tick', 'schedule': 300.0, 'options': {'expires': 240}},
     'pbx-security-tick': {'task': 'pbx_security_tick', 'schedule': 60.0, 'options': {'expires': 50}},
+    # the PBX protection state (fail2ban bans, ports, configuration): every minute — a ban of OUR address mails at once (owner 2026-11-18)
+    'pbx-bans-tick': {'task': 'pbx_bans_tick', 'schedule': 60.0, 'options': {'expires': 50}},
     'pbx-calls-close-stale': {'task': 'pbx_calls_close_stale', 'schedule': 600.0, 'options': {'expires': 540}},
     'pbx-calls-purge': {'task': 'pbx_calls_purge', 'schedule': crontab(hour=3, minute=10)},
     'pbx-cert-daily': {'task': 'pbx_cert_daily', 'schedule': crontab(hour=4, minute=40)},

@@ -168,6 +168,12 @@ async def run_call(call, cfg: dict, secrets: dict, port: Port, prompts: Optional
     await heartbeat()
     outcome, sess, res = "fallback", None, None
     info = {"id": str(call.id), "uuid": call.call_uuid, "caller": call.caller, "known": call.known or {}, "mode": call.mode}
+    if call.mode == "C" and call.company_id:
+        try:                                                   # a hint only: a failure never stops the call
+            async with AsyncSessionLocal() as db:
+                info["names"] = await store.names_of(db, call.company_id)
+        except Exception:
+            logger.exception("names of %s", call.company_id)
     saved = False
 
     async def released(partial: dict) -> None:

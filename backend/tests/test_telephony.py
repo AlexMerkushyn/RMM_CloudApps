@@ -739,6 +739,11 @@ def test_qr_permissions_privacy_limits_and_bell(pbx, monkeypatch, caplog):
         assert "no-store" in r.headers["cache-control"] and "t=" not in json.dumps(dict(r.headers))
         assert client.post("/api/telephony/provision/qr", json={"ext": "204"}, headers=h["provany"]).status_code == 200
         assert len(seen) == 2 and all(u.startswith("https://") and "t=" in u for u in seen)
+        # the picture AND the link (Linphone on a computer, owner 2026-11-18): one no-store answer, the link only there
+        r = client.post("/api/telephony/provision/qr", json={"ext": "204", "format": "json"}, headers=h["provany"])
+        j = r.json()
+        assert r.status_code == 200 and j["qr"].startswith("data:image/png;base64,") and j["link"] == seen[-1] and "no-store" in r.headers["cache-control"]
+        assert client.post("/api/telephony/provision/qr", json={"ext": "204", "format": "svg"}, headers=h["provany"]).status_code == 422
         # the link exists only inside the request: not in the logs, not in the audit
         assert not any("t=" + "0" * 16 in rec.getMessage() for rec in caplog.records)
 
@@ -1164,3 +1169,21 @@ def test_unmirror_endpoint_changes_nothing_until_saved(pbx):
     pv = client.post("/api/telephony/template/preview", json={"xml": r.json()["xml"]}, **A).json()
     assert pv["changed"] == [{"id": "DssKey1Label", "old": "םולש", "new": "שלום"}]
     assert client.post("/api/telephony/template/unmirror", headers=h["phonero"]).status_code == 403
+
+
+def test_lines_tab_every_number_with_its_devices(pbx):
+    """«שלוחות» (owner 2026-11-18): every internal number, what is registered on it (kind, model, MAC, address), our MAC list and the history."""
+    client, h, helper = pbx
+    assert client.get("/api/telephony/lines", headers=h["viewer"]).status_code == 403                                   # the phones permission, like «טלפונים»
+    assert client.post("/api/telephony/phones/import", headers=h["pbxadmin"]).json() == {"added": 2}
+    d = client.get("/api/telephony/lines", headers=h["phonero"]).json()
+    lines = {x["ext"]: x for x in d["lines"]}
+    assert d["stale"] is False and list(lines) == sorted(lines, key=int) and {"200", "201", "202"} <= set(lines)
+    l202 = lines["202"]
+    assert l202["registered"] == 1 and l202["name"] and l202["phones"][0]["mac"] == "3c28a620dc41"
+    dev = l202["devices"][0]
+    assert (dev["kind"], dev["brand"], dev["model"], dev["ip"]) == ("desk", "ALE", "M7", "10.0.0.50")
+    assert dev["where"]["kind"] in ("internal", "ours")                                                                 # «ours» once our numbers registered from it
+    assert dev["phone"]["mac"] == "3c28a620dc41" and dev["kind_label"] == "טלפון שולחני"                               # the one desk phone of the number
+    assert lines["201"]["registered"] == 0 and lines["201"]["phones"][0]["mac"] == "3c28a620dc74"
+

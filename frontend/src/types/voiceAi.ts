@@ -23,6 +23,8 @@ export interface VaConfig {
     prompt_extra: string;
     /** the live dialog's steps in order: built-in keys (identity / problem / callback / email / summary) or own c_<id> questions */
     steps: VaStep[];
+    /** «מילון הגייה»: a word / name as written → how the assistant says it (our pipeline, every voice) */
+    pronounce: { from: string; to: string }[];
     engine: 'portal' | 'vapi';
     vapi: {
         model: string; transcriber: string; voice: string; voice_id: string; byok_anthropic: boolean; denoise: boolean; greeting_interrupt: boolean;

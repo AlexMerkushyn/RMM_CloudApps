@@ -110,7 +110,7 @@ def assistant_body(cfg: dict, call: dict, secrets: dict) -> dict:
         "firstMessage": greeting,
         "transcriber": dict(config.VAPI_TRANSCRIBERS[va["transcriber"]]["body"]),
         "model": {"provider": provider, "model": va["model"], "maxTokens": 400, "temperature": va["temperature"],
-                  "messages": [{"role": "system", "content": config.vapi_prompt(cfg, known, call.get("caller"), greeting)}],
+                  "messages": [{"role": "system", "content": config.vapi_prompt(cfg, known, call.get("caller"), greeting, call.get("names"))}],
                   # the tool says nothing: without this Vapi adds its own «goodbye» («להתראות»), which talked over our closing and clipped
                   # into a loud noise at the end (owner's test call 2026-11-15)
                   "tools": [{"type": "endCall", "messages": [{"type": "request-start", "content": ""}]}]},

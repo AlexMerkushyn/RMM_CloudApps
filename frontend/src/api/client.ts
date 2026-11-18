@@ -79,7 +79,7 @@ import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
 import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendResult } from '../types/employeeMail';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
-import type { TpCall, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpSecurityEvent, TpRestrictions, TpChangeOp, TpChangePreview, TpChangeApplied, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
+import type { TpCall, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpLines, TpSecurityEvent, TpRestrictions, TpChangeOp, TpChangePreview, TpChangeApplied, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
@@ -1649,6 +1649,7 @@ export const api = {
     vaPromptRemove: (key: string) => client.delete<{ removed: string }>(`/voice-ai/prompts/${key}`).then(r => r.data),
     vaPromptAudio: async (key: string) => (await client.get(`/voice-ai/prompts/${key}/audio`, { responseType: 'blob' })).data as Blob,
     tpSecurity: () => client.get<TpSecurity>('/telephony/security').then(r => r.data),
+    tpLines: () => client.get<TpLines>('/telephony/lines').then(r => r.data),
     tpSecuritySave: (body: TpSecuritySettings) => client.put<TpSecurity>('/telephony/security', body).then(r => r.data),
     tpSecurityAck: (id: string) => client.post<TpSecurityEvent>(`/telephony/security/events/${id}/ack`).then(r => r.data),
     tpSecurityAckAll: () => client.post<TpSecurity>('/telephony/security/ack-all').then(r => r.data),
@@ -1659,6 +1660,8 @@ export const api = {
     tpProvision: () => client.get<TpProvision>('/telephony/provision').then(r => r.data),
     // a PNG of a Linphone link (= a SIP password): one response, no-store; the page shows it and lets it go
     tpQr: (ext: string) => client.post<Blob>('/telephony/provision/qr', { ext }, { responseType: 'blob' }).then(r => r.data),
+    /** the QR and the link itself (Linphone on a computer takes the link) — never stored or logged, shown for 5 minutes */
+    tpQrLink: (ext: string) => client.post<{ qr: string; link: string }>('/telephony/provision/qr', { ext, format: 'json' }).then(r => r.data),
     tpSearch: (q: string) => client.get<TpSearchRow[]>('/telephony/search', { params: { q } }).then(r => r.data),
     // ScreenConnect — the computers of the customers, read-only (routers/screenconnect.py)
     scSettings: () => client.get<ScSettings>('/screenconnect/settings').then(r => r.data),

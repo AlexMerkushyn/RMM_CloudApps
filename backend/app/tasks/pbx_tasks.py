@@ -131,18 +131,7 @@ async def _monitor() -> dict:
         from app.services.pbx import security
         cfg = security.normalize(row.security)
         n = await security.scan_registrations(db, status, cfg, now)
-        if cfg["enabled"] and int(status.get("helper_version") or 0) >= 4:
-            try:                                                                  # the protection state of the PBX (helper v4); a refusal is not a failure of the monitor
-                data = await store.build_client(row).security_status()
-                prev = row.security_state or {}
-                added, cur = await security.scan_status(db, data, cfg, prev, now)
-                row.security_state = {**cur, **({"lockdown": prev["lockdown"]} if "lockdown" in prev else {})}
-                n += added
-                if int(status.get("helper_version") or 0) >= 7:                       # the red button state (helper v7): shown in the bell while it is on
-                    row.security_state = {**row.security_state, "lockdown": (await store.build_client(row).restrictions()).get("lockdown") or {"on": False}}
-            except PbxError as e:
-                log.info("security.status skipped: %s", e.code)
-        await db.commit()
+        await db.commit()                     # the protection state (security.status, bans) is read every minute by pbx_bans_tick
         if n:
             await _security_mail(db, cfg)
         return {"ok": True, "security": n}
@@ -151,6 +140,48 @@ async def _monitor() -> dict:
 @celery_app.task(name="pbx_monitor_tick")
 def pbx_monitor_tick():
     return run_async(_monitor())
+
+
+async def _bans() -> dict:
+    """Every minute (owner 2026-11-18: the office was banned by fail2ban and nobody knew for 30 minutes): the protection state of the PBX
+    (`security.status`, helper v4+: fail2ban bans, ports, configuration hashes, admins) against the rules — a ban of OUR address is critical
+    (e-mail at once, its own bell item). Only for a real connection that is switched on; the helper answers it at most once per 20 s."""
+    from app.core.permissions import module_enabled
+    from app.db.session import AsyncSessionLocal
+    from app.dependencies import get_module_settings
+    from app.services.pbx import devices, monitor, security, store
+    from app.services.pbx.contract import PbxError
+    async with AsyncSessionLocal() as db:
+        if not module_enabled(await get_module_settings(db), "telephony"):
+            return {"skipped": "module off"}
+        row = await store.get_or_create(db)
+        if not (store.configured(row) and row.enabled) or row.simulate or not monitor.normalize(row.monitor)["enabled"]:
+            return {"skipped": "not connected or monitor off"}
+        cfg = security.normalize(row.security)
+        version = int((row.last_status or {}).get("helper_version") or 0)
+        if not cfg["enabled"] or version < 4:
+            return {"skipped": "security off or helper < 4"}
+        now = datetime.now(timezone.utc)
+        client = store.build_client(row)
+        try:
+            data = await client.security_status()
+            prev = row.security_state or {}
+            n, cur = await security.scan_status(db, data, cfg, prev, now, await devices.our_addresses(db, cfg, now))
+            row.security_state = {**cur, **({"lockdown": prev["lockdown"]} if "lockdown" in prev else {})}
+            if version >= 7:                                                      # the red button state (helper v7): shown in the bell while it is on
+                row.security_state = {**row.security_state, "lockdown": (await client.restrictions()).get("lockdown") or {"on": False}}
+        except PbxError as e:
+            log.info("security.status skipped: %s", e.code)
+            return {"ok": False, "error": e.code}
+        await db.commit()
+        if n:
+            await _security_mail(db, cfg)
+        return {"ok": True, "security": n, "our_bans": len(row.security_state.get("our_bans") or [])}
+
+
+@celery_app.task(name="pbx_bans_tick")
+def pbx_bans_tick():
+    return run_async(_bans())
 
 
 async def _purge() -> int:

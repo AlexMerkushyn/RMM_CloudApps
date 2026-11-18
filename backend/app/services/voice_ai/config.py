@@ -153,6 +153,7 @@ DEFAULTS: dict[str, Any] = {
     "texts": {k: v["text"] for k, v in TEXTS.items()},
     "prompt_extra": "",
     "engine": "portal",
+    "pronounce": [],
     "steps": [{"key": k, "on": True, "note": ""} for k in STEPS],
     "vapi": {"model": "claude-sonnet-5", "transcriber": "deepgram", "voice": "azure", "voice_id": "he-IL-HilaNeural", "byok_anthropic": False,
              "denoise": False, "greeting_interrupt": False, **{k: v[0] for k, v in VAPI_TUNING.items()}},
@@ -289,6 +290,7 @@ def normalize(raw: Optional[dict]) -> dict:
                    "denoise": _bool(va.get("denoise"), False), "greeting_interrupt": _bool(va.get("greeting_interrupt"), False)}
     for k, (dv, lo, hi) in VAPI_TUNING.items():
         out["vapi"][k] = _int(va.get(k), dv, lo, hi) if isinstance(dv, int) else round(_float(va.get(k), dv, lo, hi), 2)
+    out["pronounce"] = normalize_pronounce(raw.get("pronounce"))
     out["steps"] = normalize_steps(raw.get("steps"))
     if not next(st for st in out["steps"] if st["key"] == "email")["on"]:
         out["dialog"]["ask_email"] = "never"                # the e-mail step switched off = never ask (one rule for both settings)
@@ -301,6 +303,22 @@ def normalize(raw: Optional[dict]) -> dict:
 
 def _short(v, n: int) -> str:
     return re.sub(r"\s+", " ", v).strip()[:n] if isinstance(v, str) else ""
+
+
+MAX_PRONOUNCE = 100
+
+
+def normalize_pronounce(raw) -> list[dict]:
+    """«מילון הגייה»: [{from: a word or a name as written, to: how to say it}] — at most MAX_PRONOUNCE, one row per word."""
+    out, seen = [], set()
+    for r in raw if isinstance(raw, list) else []:
+        if not isinstance(r, dict):
+            continue
+        f, t = _short(r.get("from"), 40), _short(r.get("to"), 60)
+        if f and t and f.lower() not in seen and len(out) < MAX_PRONOUNCE:
+            seen.add(f.lower())
+            out.append({"from": f, "to": t})
+    return out
 
 
 def normalize_steps(raw) -> list[dict]:
@@ -443,7 +461,7 @@ def dialog_steps(cfg: dict, identity: str, callback: str, email_rule: str, hidde
     return "\n".join(f"{i}. {line}" for i, line in enumerate(lines, 1))
 
 
-def system_prompt(cfg: dict, known: dict, caller: Optional[str], said: str) -> str:
+def system_prompt(cfg: dict, known: dict, caller: Optional[str], said: str, names: Optional[list] = None) -> str:
     dg = cfg["dialog"]
     if known.get("name") and known.get("company"):
         identity = f"The portal recognised the number: {known['name']} from {known['company']}. You already asked whether it is them; if not, ask for the name and company."
@@ -465,6 +483,12 @@ def system_prompt(cfg: dict, known: dict, caller: Optional[str], said: str) -> s
     if cfg["tts"]["provider"] != "local" or cfg.get("engine") == "vapi":
         rules += ("\n- A name in Latin letters after a Hebrew prefix letter (מ, ב, ל, ו, ש, ה, כ) is written with a hyphen: «מ-CloudApps», "
                   "never «מCloudApps» (the voice skips a glued name).")
+    rules += ("\n- Speech recognition often distorts names (of people and companies). If a name sounds odd, repeat it once and ask "
+              "whether you got it right; accept a correction.")
+    if names:
+        rules += ("\n- People of the company this number belongs to: " + ", ".join(f"«{n}»" for n in names[:60]) + ". If the name the caller "
+                  "says sounds like one of them, use that spelling. Never say a name from this list that the caller did not say, and never "
+                  "tell the caller who works there.")
     if words:
         rules += ("\n- Say every number (a phone number, an extension, a ticket number) digit by digit in Hebrew words, separated by spaces: "
                   "«אפס חמש שלוש …», never as digits — this voice reads digits in English.")
@@ -476,9 +500,9 @@ def system_prompt(cfg: dict, known: dict, caller: Optional[str], said: str) -> s
         f"\n\nWhat you already said at the start of the call: «{said}»"
 
 
-def vapi_prompt(cfg: dict, known: dict, caller: Optional[str], said: str) -> str:
+def vapi_prompt(cfg: dict, known: dict, caller: Optional[str], said: str, names: Optional[list] = None) -> str:
     """The same rules for Vapi — but Vapi has no open_ticket: the ticket is made after the call from the transcript (actions.finalize → extract)."""
-    return system_prompt(cfg, known, caller, said) + (
+    return system_prompt(cfg, known, caller, said, names) + (
         "\n\nOn this line there is no open_ticket tool: the ticket is opened automatically from this conversation right after the call. "
         "So in the last step, instead of calling open_ticket, say exactly: «" + cfg["texts"]["closing"] + "» — and then use the tool that ends the call. "
         "Use that tool also wherever these instructions say end_call. The tool itself says nothing: your own goodbye is the last thing the caller "

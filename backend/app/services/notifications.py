@@ -217,6 +217,10 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
         if lock.get("on"):
             out.append({"key": f"tplock:{lock.get('since')}", "kind": "telephony", "severity": "error", "title": "כפתור אדום פעיל — השיחות היוצאות במרכזייה חסומות",
                         "text": "שיחות נכנסות ופנימיות פועלות; שיחות חירום תמיד פתוחות. לביטול: «טלפוניה» ← «אבטחה»", "link": "/telephony?tab=security", "at": lock.get("since")})
+        for b in (((arow.security_state if arow is not None else None) or {}).get("our_bans") or [])[:3]:   # while it lasts (pbx_bans_tick, every minute)
+            out.append({"key": f"tpourban:{b.get('ip')}:{b.get('since')}", "kind": "telephony", "severity": "error",
+                        "title": f"המרכזייה חוסמת כתובת שלנו: {b.get('ip')}", "text": f"{b.get('label') or ''} · {b.get('jail') or ''} — המכשירים מהכתובת הזאת "
+                        "לא יכולים להתקשר. לשחרור: «טלפוניה» ← «אבטחה» ← «הגבלות»", "link": "/telephony?tab=security", "at": b.get("since")})
         evs = await pbx_sec.open_events(db)
         if evs:
             top = max(evs, key=lambda e_: (pbx_sec.SEV_RANK.get(e_.severity, 0), e_.created_at))

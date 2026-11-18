@@ -33,7 +33,12 @@ async def _out(db: AsyncSession) -> dict:
     events = (await db.execute(select(PbxSecurityEvent).order_by(PbxSecurityEvent.created_at.desc()).limit(200))).scalars().all()
     first = (await db.execute(select(func.min(PbxCall.started_at)).where(PbxCall.source == "ami"))).scalar()
     days = int((datetime.now(timezone.utc) - (first if first.tzinfo else first.replace(tzinfo=timezone.utc))).total_seconds() // 86400) if first else 0
-    return {"settings": security.normalize(row.security), "events": [_event(e) for e in events], "open": sum(1 for e in events if e.ack_at is None),
+    from app.services.pbx import devices
+    cfg = security.normalize(row.security)
+    ours = await devices.our_addresses(db, cfg)
+    auto = [{"ip": ip, "label": label} for ip, label in ours.items() if ip not in {k["ip"] for k in cfg["known_ips"]}][:50]
+    return {"settings": cfg, "our_bans": (row.security_state or {}).get("our_bans") or [], "ours_auto": auto,
+            "events": [_event(e) for e in events], "open": sum(1 for e in events if e.ack_at is None),
             "journal_days": days, "baseline_ready": days >= security.BASELINE_DAYS, "demo": row.simulate, "listening": bool(row.ami_enabled)}
 
 
@@ -58,6 +63,8 @@ class SecurityIn(BaseModel):
     new_device: bool = True
     many_devices: bool = True
     bans: bool = True
+    our_bans: bool = True
+    known_ips: list[dict] = Field(default_factory=list, max_length=20)        # [{ip: address / CIDR, label}] — «הכתובות שלנו»
     config_drift: bool = True
     new_port: bool = True
     new_admin: bool = True
@@ -78,6 +85,8 @@ async def save_security(body: SecurityIn, request: Request, db: AsyncSession = D
     cfg = security.normalize(body.model_dump())
     if len(cfg["emails"]) != len({m.strip().lower() for m in body.emails if m.strip()}):
         raise HTTPException(status_code=422, detail="כתובת דוא״ל לא תקינה ברשימת הנמענים")
+    if len(cfg["known_ips"]) != len([k for k in body.known_ips if str((k or {}).get("ip") or "").strip()]):
+        raise HTTPException(status_code=422, detail="כתובת לא תקינה ב«הכתובות שלנו» (כתובת IP או טווח כמו 10.0.0.0/8, בלי כפילויות)")
     row = await store.get_or_create(db)
     before = security.normalize(row.security)
     row.security, row.updated_by = cfg, user.username

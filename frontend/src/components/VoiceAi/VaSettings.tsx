@@ -9,6 +9,7 @@ import {
 } from '@mui/material';
 import { CheckCircle as OkIcon, ContentCopy as CopyIcon, ErrorOutline as MissingIcon, PlayArrow as PlayIcon, Restore as RestoreIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
+import { VaPronounce } from './VaPronounce';
 import { VaSteps } from './VaSteps';
 import { api } from '../../api/client';
 import type { VaConfig, VaPrompt, VaSettings } from '../../types/voiceAi';
@@ -363,6 +364,9 @@ const ScriptSection: React.FC<{ s: VaSettings; cfg: VaConfig; set: SetFn; ro: bo
         <>
             <Section title="שלבי השיחה החיה (C)" hint="העוזרת עוברת על השלבים לפי הסדר. אפשר לכבות שלב, לשנות סדר, להוסיף הנחיה לשלב ולהוסיף שאלות משלכם — התשובות נכנסות לפרטי הקריאה. הכללים הקבועים — בלי עצות טכניות, בלי מחירים והבטחות, בלי למסור מידע — תמיד בתוקף. בהודעה קולית (D) המתקשר אומר הכול בבת אחת אחרי «D — הנחיה לפני הצליל».">
                 <VaSteps s={s} cfg={cfg} ro={ro} onChange={(steps, askEmail) => { set('steps', steps); if (askEmail) setDg('ask_email', askEmail); }} />
+            </Section>
+            <Section title="מילון הגייה" hint="שמות של לקוחות, מוצרים ומילים שהעוזרת אומרת לא נכון: כותבים איך זה כתוב ואיך לומר. חל על כל הקולות של הפורטל (לא על Vapi). מילים באנגלית שהקול שלנו («נועה») לא יודע לקרוא נכתבות אוטומטית באותיות עבריות — המילון קובע את ההגייה במקום הניחוש. ההשמעה משתמשת בהגדרות השמורות.">
+                <VaPronounce cfg={cfg} ro={ro} onChange={rows => set('pronounce', rows)} />
             </Section>
             <Section title="התנהגות בשיחה החיה (C)">
                 <FormControlLabel control={<Switch checked={dg.barge_in} disabled={ro} onChange={e => setDg('barge_in', e.target.checked)} />} label="אפשר להתפרץ לדברי העוזרת (היא עוצרת ומקשיבה)" />
