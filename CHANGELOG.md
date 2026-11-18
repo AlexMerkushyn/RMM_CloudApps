@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.38.1] - 2026-11-18
+
+Deploy notes: no migrations, no new dependencies; the ordinary auto-deploy restarts the services (beat keeps `pbx_bans_tick`). After the deploy: «טלפוניה» → «אבטחה» must show «בדיקת ההגנה האחרונה» with a time of the last minutes; if it shows a reason instead, that reason is why the check does not run.
+
 - Feedback — the red-panda button can be dragged anywhere on the screen (owner 2026-11-18): a press that moves more than 5 px drags it (pointer events, kept inside the window), the click that ends a drag does not open the form, a plain click still does; the place lives only in memory — a reload puts the panda back in its corner (`FeedbackButton.tsx`, inline `left` / `top` so the RTL flip of `sx` does not mirror it).
 - Telephony — the PBX agent's report of 2026-11-18 (`docs/asterisc/PBX_REPORT_2026-11-18.md`, helper v8 installed, its source `docs/asterisc/pbx-portal-helper.py`):
   - **The minute check of bans did not run on production** (the helper's journal: no `security.status` from the portal since 2026-11-12). It hung on the desk-phone monitor switch (`monitor.enabled` — switching off the «unregistered phone» alerts silently stopped every protection check, already in the old 5-minute monitor) and on a stored `status` answer. `pbx_bans_tick` now depends only on the module, the connection, demo mode and the security switch; the helper version comes from the `security.status` answer itself. A refused `restrictions.get` (rate limit 5 s — someone has «הגבלות» open) no longer rolls back the events and the baseline (they are committed first). Every run leaves `security_state.check` {at, ok, reason, last_ok}: the «אבטחה» tab shows «בדיקת ההגנה האחרונה» / why it did not run, and the bell warns «בדיקת ההגנה של המרכזייה לא רצה» after 15 minutes without a successful check (not for a person's own choice — `security.CHECK_CHOSEN`).
