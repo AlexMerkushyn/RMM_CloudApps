@@ -203,6 +203,25 @@ def test_api_settings_events_ack_and_bell(clean):
         acked = client.post(f"/api/telephony/security/events/{ev['id']}/ack", headers=heads["w"])
         assert acked.status_code == 200 and acked.json()["ack_by"] == f"{P}_w"
         assert not [i for i in client.get("/api/notifications", headers=heads["w"]).json()["items"] if i["key"].startswith("tpsec:") and i["text"] == ev["title"]]   # acknowledged: out of the bell
+        # «הכתובות שלנו» (owner 2026-11-18): saved, a wrong one refused; a ban of ours is its own bell item while it lasts
+        ok = client.put("/api/telephony/security", json={"known_ips": [{"ip": "84.109.44.178", "label": "משרד"}]}, headers=heads["w"])
+        assert ok.status_code == 200 and ok.json()["settings"]["known_ips"] == [{"ip": "84.109.44.178", "label": "משרד"}] and ok.json()["settings"]["our_bans"] is True
+        assert client.put("/api/telephony/security", json={"known_ips": [{"ip": "999.1.1.1"}]}, headers=heads["w"]).status_code == 422
+
+        async def set_bans(bans):
+            async with AsyncSessionLocal() as db:
+                row = await db.get(PbxSettings, 1)
+                prev = row.security_state
+                row.security_state = {**(prev or {}), "our_bans": bans}
+                await db.commit()
+                return prev
+        prev_state = client.portal.call(set_bans, [{"ip": "84.109.44.178", "label": "משרד", "jail": "asterisk-iptables", "since": "2031-03-04T10:00:00"}])
+        try:
+            bell = [i for i in client.get("/api/notifications", headers=heads["r"]).json()["items"] if i["key"].startswith("tpourban:")]
+            assert bell and bell[0]["severity"] == "error" and "84.109.44.178" in bell[0]["title"] and "משרד" in bell[0]["text"]
+            assert client.get("/api/telephony/security", headers=heads["r"]).json()["our_bans"][0]["ip"] == "84.109.44.178"
+        finally:
+            client.portal.call(set_bans, (prev_state or {}).get("our_bans") or [])
     finally:
         client.patch("/api/system/modules/telephony", json={"enabled": was_on}, headers=heads["w"])
         client.portal.call(teardown, saved)
@@ -378,3 +397,49 @@ def test_restrictions_api_read_only(clean, monkeypatch):
         client.patch("/api/system/modules/telephony", json={"enabled": was_on}, headers=heads["res"])
         client.portal.call(teardown, saved)
         tr._cache.clear()
+
+
+def test_our_address_banned_is_critical_and_devices_parsed(clean):
+    """Owner 2026-11-18: fail2ban banned the office and nobody knew for 30 minutes. A ban of OUR address (the owner's list, or where our numbers
+    registered from lately) is critical — mailed at once and kept in the baseline for the bell; another address stays an ordinary ban."""
+    import copy
+    from app.services.pbx import devices
+    cfg = sec.normalize({"known_ips": [{"ip": "84.109.44.178", "label": "משרד"}, {"ip": "10.0.0.0/8", "label": "VPN"}, {"ip": "x"}]})
+    assert cfg["known_ips"] == [{"ip": "84.109.44.178", "label": "משרד"}, {"ip": "10.0.0.0/8", "label": "VPN"}]
+    base = _status_fx("security.status")
+    banned = copy.deepcopy(base)
+    banned["fail2ban"]["bans"] = [{"jail": "asterisk-iptables", "ip": "84.109.44.178", "since": "2031-01-01T10:00:00"},
+                                  {"jail": "asterisk-iptables", "ip": "203.0.113.9", "since": "2031-01-01T10:00:00"},
+                                  {"jail": "sshd", "ip": "198.51.100.7", "since": "2031-01-01T10:00:00"}]
+    banned["firewall"] = {"blocked": [{"ip": "10.1.2.3", "source": "responsive", "since": "2031-01-01T10:01:00"}]}
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            db.add(PbxRegSeen(ext="201", ip="198.51.100.7", agent="Linphone", first_seen=NOW - timedelta(days=3), last_seen=NOW - timedelta(days=1)))
+            await db.commit()
+            ours = await devices.our_addresses(db, cfg, NOW)
+            _n, st = await sec.scan_status(db, base, cfg, {}, NOW, ours)
+            n, cur = await sec.scan_status(db, banned, cfg, st, NOW, ours)
+            again = (await sec.scan_status(db, banned, cfg, st, NOW, ours))[0]
+            await db.commit()
+            ev = (await db.execute(select(PbxSecurityEvent).where(PbxSecurityEvent.created_at >= datetime(2031, 1, 1, tzinfo=timezone.utc)))).scalars().all()
+            await db.execute(delete(PbxRegSeen).where(PbxRegSeen.ip == "198.51.100.7"))
+            await db.commit()
+            return ours, n, again, cur, sorted((e.kind, e.severity, e.detail.get("ip")) for e in ev)
+    ours, n, again, cur, ev = clean.portal.call(go)
+    assert ours["84.109.44.178"] == "משרד" and ours["198.51.100.7"] == "נרשמו ממנה 201"
+    assert n == 4 and again == 0
+    assert ("our_ban", "critical", "84.109.44.178") in ev and ("our_ban", "critical", "198.51.100.7") in ev       # the office, and where 201 registered from
+    assert ("our_ban", "critical", "10.1.2.3") in ev                                                                 # the PBX firewall (when the helper reports it), in our VPN range
+    assert ("ban", "medium", "203.0.113.9") in ev and not any(k == "ban" and ip == "84.109.44.178" for k, _s, ip in ev)
+    assert {b["ip"] for b in cur["our_bans"]} == {"84.109.44.178", "198.51.100.7", "10.1.2.3"}
+    # the devices of the «שלוחות» tab: what the User-Agent tells
+    ale = devices.parse_agent("ALE M7 2.14.26.000.2646 3c28a620dc74")
+    assert (ale["kind"], ale["brand"], ale["model"], ale["version"], ale["mac"]) == ("desk", "ALE", "M7", "2.14.26.000.2646", "3c28a620dc74")
+    lin = devices.parse_agent("Linphone-Desktop/5.2.6 (DESKTOP-ALEX) windows/10 Qt/5.15.2 LinphoneSDK/5.3.47")
+    assert (lin["kind"], lin["app"], lin["version"], lin["device_name"], lin["os"]) == ("desktop", "Linphone-Desktop", "5.2.6", "DESKTOP-ALEX", "windows 10")
+    mob = devices.parse_agent("LinphoneAndroid/5.2.5 (Galaxy S21) LinphoneSDK/5.3.47 (tags/5.3.47^0)")
+    assert (mob["kind"], mob["device_name"], mob["os"]) == ("mobile", "Galaxy S21", "Android")
+    assert devices.parse_agent("MicroSIP/3.21.3")["kind"] == "softphone" and devices.parse_agent("")["kind"] == "other"
+    assert devices.ip_kind("84.109.44.178", {"84.109.44.178": "משרד"}) == {"kind": "ours", "label": "משרד"}
+    assert devices.ip_kind("192.168.1.20", {})["kind"] == "internal" and devices.ip_kind("8.8.8.8", {})["kind"] == "internet"

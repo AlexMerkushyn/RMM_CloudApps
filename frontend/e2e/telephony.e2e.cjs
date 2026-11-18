@@ -2,6 +2,7 @@
  * End-to-end test of «טלפוניה» (pages/TelephonyPage.tsx, components/Telephony/TpSettings.tsx, docs/asterisc/INTEGRATION_PLAN.md).
  *   E2E_TOKEN=<JWT of a limited user with telephony.view + telephony.settings / phones / template / assign write + portfolio.employees read + system.modules write>
  *   E2E_BASE=http://127.0.0.1:3010 node e2e/telephony.e2e.cjs      (optional E2E_CHROME, E2E_SHOTS)
+ * Pages are loaded until «load», never «networkidle»: with the module on, the live calls stream (SSE) keeps the network busy.
  * Never talks to a PBX: the module runs in demo mode («מצב הדגמה»). The test switches the module on and puts its switch back at the end.
  */
 const { chromium } = require('playwright-core');
@@ -21,7 +22,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     await signIn(page, TOKEN);
-    await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+    await page.goto(`${BASE}/`, { waitUntil: 'load' });
     const api = (method, url, body) => page.evaluate(async ([m, u, b]) => {
         const r = await fetch(u, { method: m, headers: { 'X-Portal-Client': 'web', 'Content-Type': 'application/json' }, body: b ? JSON.stringify(b) : undefined });
         return { status: r.status, json: await r.json().catch(() => null) };
@@ -31,10 +32,10 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         console.log(`(the module was ${before ? 'on' : 'off'} before the test; it is put back at the end)`);
         await api('PATCH', '/api/system/modules/telephony', { enabled: true });
         await api('PUT', '/api/telephony/settings', { enabled: true, simulate: true, host: '', ssh_port: 22, ssh_user: 'portalprov', host_key: '' });
-        await page.goto(`${BASE}/`, { waitUntil: 'networkidle' });
+        await page.goto(`${BASE}/`, { waitUntil: 'load' });
         check('the menu has «טלפוניה»', await page.getByRole('link', { name: 'טלפוניה' }).first().waitFor({ timeout: 10000 }).then(() => true, () => false));
 
-        await page.goto(`${BASE}/telephony`, { waitUntil: 'networkidle' });
+        await page.goto(`${BASE}/telephony`, { waitUntil: 'load' });
         await page.getByTestId('tp-ext-201').waitFor({ timeout: 10000 }).catch(() => undefined);
         check('status tab: demo banner and the extensions', await page.getByText('מצב הדגמה — הנתונים מדומים').isVisible() && await page.getByTestId('tp-ext-201').isVisible());
         check('status tab: registered devices marked', await page.getByTestId('tp-ext-202').getByText('1 מחובר').isVisible() || await page.getByTestId('tp-ext-203').getByText('1 מחובר').isVisible());
@@ -79,7 +80,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('tp-phone-3c28a6200099').waitFor({ state: 'detached', timeout: 10000 }).catch(() => undefined);
         check('phones: deleting removes the row', !(await page.getByTestId('tp-phone-3c28a6200099').isVisible()));
 
-        // stage 3: a Linphone QR (demo helper) — a picture from one no-store response, nothing of the link on the page
+        // stage 3: a Linphone QR (demo helper) — the picture and the link from one no-store response, both gone after «הסתרה עכשיו»
         let qrHeaders = null;
         page.on('response', r => { if (r.url().endsWith('/telephony/provision/qr')) qrHeaders = { status: r.status(), cc: r.headers()['cache-control'] || '', type: r.headers()['content-type'] || '' }; });
         await page.getByTestId('tp-tab-app').click();
@@ -90,11 +91,20 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         const img = page.getByTestId('tp-qr-box').locator('img');
         await img.waitFor({ timeout: 10000 }).catch(() => undefined);
         check('qr: a picture is shown', await img.isVisible() && await img.evaluate(e => e.naturalWidth > 100));
-        check('qr: one PNG response, no-store', !!qrHeaders && qrHeaders.status === 200 && qrHeaders.type === 'image/png' && qrHeaders.cc.includes('no-store'), JSON.stringify(qrHeaders));
-        const html = await page.content();
-        check('qr: no link / token anywhere on the page', !/[?&]t=[0-9a-f]{16}/.test(html) && !html.includes('example.invalid'));
+        check('qr: one no-store response (the picture and the link)', !!qrHeaders && qrHeaders.status === 200 && qrHeaders.type.startsWith('application/json') && qrHeaders.cc.includes('no-store'), JSON.stringify(qrHeaders));
+        const link = await page.getByTestId('tp-qr-link').inputValue();
+        check('qr: the link for Linphone on a computer is shown with «העתקה»', link.startsWith('https://') && await page.getByTestId('tp-qr-copy').isVisible());
+        check('qr: the link is not in the address bar', !page.url().includes(link));
         await page.getByTestId('tp-qr-hide').click();
-        check('qr: «הסתרה עכשיו» lets the picture go', !(await page.getByTestId('tp-qr-box').isVisible()));
+        const after = await page.content();
+        check('qr: «הסתרה עכשיו» lets the picture and the link go', !(await page.getByTestId('tp-qr-box').isVisible()) && !after.includes(link));
+        // «שלוחות»: every number, a click opens its devices
+        await page.getByTestId('tp-tab-lines').click();
+        await page.getByTestId('tp-lines').waitFor({ timeout: 10000 });
+        check('lines: every internal number listed', await page.getByTestId('tp-line-201').isVisible() && await page.getByTestId('tp-line-202').isVisible());
+        await page.getByTestId('tp-line-202').click();
+        check('lines: a number opens its devices', await page.getByTestId('tp-line-detail-202').getByTestId('tp-line-device').first().waitFor({ timeout: 5000 }).then(() => true, () => false)
+            && await page.getByTestId('tp-line-detail-202').getByText('טלפון שולחני').first().isVisible());
 
         await page.getByTestId('tp-tab-template').click();
         await page.getByTestId('tp-tpl-xml').fill('<config><setting id="SettingDateFormat" value="1" override="true"/><setting id="NewKey" value="7"/><setting id="Account1Password" value="SECRET-PW"/></config>');
@@ -138,7 +148,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         // stage 6: the journal, the card of a call, binding a number and the tab that opens (demo simulator; Playwright allows pop-ups)
         const me = (await api('GET', '/api/telephony/users')).json.find(u => u.username === USER);
         await api('PUT', `/api/telephony/users/${me.id}/extension`, { extension: '203' });
-        await page.reload({ waitUntil: 'networkidle' });
+        await page.reload({ waitUntil: 'load' });
         await page.getByTestId('tp-tab-calls').click();
         await page.getByTestId('tp-sim').waitFor({ timeout: 10000 }).catch(() => undefined);
         check('calls: the simulator is there in demo mode', await page.getByTestId('tp-sim').isVisible());
@@ -176,7 +186,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         // the user card / profile: the number and «QR לנייד» (stage 4 request)
         const mine2 = (await api('GET', '/api/telephony/users')).json.find(u => u.username === USER);
         await api('PUT', `/api/telephony/users/${mine2.id}/extension`, { extension: '203' });
-        await page.reload({ waitUntil: 'networkidle' });
+        await page.reload({ waitUntil: 'load' });
         await page.getByRole('button', { name: 'account of current user' }).first().click();
         await page.getByTestId('menu-profile').click();
         await page.getByTestId('profile-pbx').waitFor({ timeout: 10000 }).catch(() => undefined);
@@ -190,7 +200,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.keyboard.press('Escape');
         await api('PUT', `/api/telephony/users/${mine2.id}/extension`, { extension: null });
 
-        await page.goto(`${BASE}/admin/modules/telephony`, { waitUntil: 'networkidle' });
+        await page.goto(`${BASE}/admin/modules/telephony`, { waitUntil: 'load' });
         const mk = page.getByTestId('tp-keypair');
         await mk.waitFor({ timeout: 15000 });
         await mk.click();

@@ -192,11 +192,14 @@ export interface TpBlf { rows: TpBlfRow[]; source: 'saved' | 'template' | 'none'
 // stage B: security monitoring of the PBX (services/pbx/security.py)
 export interface TpSecuritySettings {
     enabled: boolean; emails: string[]; start: string; end: string; days: number[];
-    international: boolean; premium: boolean; new_caller: boolean; off_hours: boolean; burst: boolean; long_call: boolean; channels: boolean; new_device: boolean; many_devices: boolean; bans: boolean; config_drift: boolean; new_port: boolean; new_admin: boolean;
+    international: boolean; premium: boolean; new_caller: boolean; off_hours: boolean; burst: boolean; long_call: boolean; channels: boolean; new_device: boolean; many_devices: boolean; bans: boolean; our_bans: boolean; config_drift: boolean; new_port: boolean; new_admin: boolean;
     new_days: number; burst_calls: number; burst_minutes: number; long_minutes: number; channels_open: number; max_devices: number;
+    /** «הכתובות שלנו»: an address or a CIDR with a label — a ban of one of them is critical */
+    known_ips: { ip: string; label: string }[];
 }
+export interface TpOurBan { ip: string; label: string; jail: string; since: string | null }
 export interface TpSecurityEvent { id: string; kind: string; severity: 'critical' | 'high' | 'medium'; ext: string | null; title: string; detail: Record<string, unknown>; at: string | null; mailed: boolean; ack_at: string | null; ack_by: string | null }
-export interface TpSecurity { settings: TpSecuritySettings; events: TpSecurityEvent[]; open: number; journal_days: number; baseline_ready: boolean; demo: boolean; listening: boolean }
+export interface TpSecurity { settings: TpSecuritySettings; our_bans: TpOurBan[]; ours_auto: { ip: string; label: string }[]; events: TpSecurityEvent[]; open: number; journal_days: number; baseline_ready: boolean; demo: boolean; listening: boolean }
 
 // stage C1: the limits of the PBX (helper v5, read-only)
 export interface TpRestRoute { id: number; name: string; order: number | null; emergency: boolean; patterns: (string | { pattern: string; prefix?: string; prepend?: string; cid?: string })[]; trunks: string[]; pinset: number | null; kind: 'emergency' | 'pin' | 'open' }
@@ -213,3 +216,19 @@ export interface TpChangeItem { op: TpChangeOp; args: Record<string, unknown>; t
 export interface TpDiffRow { object: string; field: string; before: unknown; after: unknown }
 export interface TpChangePreview { op: TpChangeOp; diff: TpDiffRow[]; digest: string; note?: string | null; changed: boolean }
 export interface TpChangeApplied { change_id: string | null; applied: boolean; diff: TpDiffRow[]; reloaded: boolean; note?: string | null; secret?: { pin: string } }
+
+// «שלוחות» (owner 2026-11-18): every internal number and what is connected to it (routers/telephony_lines.py)
+export interface TpWhere { kind: 'ours' | 'internal' | 'internet' | 'unknown'; label: string }
+export interface TpLinePhone { mac: string; mac_text: string; model: string | null; note: string | null; last_fetch: string | null }
+export interface TpLineDevice {
+    kind: 'desk' | 'mobile' | 'desktop' | 'softphone' | 'other'; kind_label: string; brand: string; model: string; app: string; version: string;
+    mac: string; mac_text: string; device_name: string; os: string; agent: string; ip: string; where: TpWhere; expires_in: number | null; phone: TpLinePhone | null;
+    port?: number | null; registered_at?: string | null; rtt_ms?: number | null; qualify?: string | null;   // helper v8, when given
+}
+export interface TpLine {
+    ext: string; name: string; user: { username: string; full_name: string | null } | null; registered: number; devices: TpLineDevice[]; phones: TpLinePhone[];
+    last_registered_at: string | null; unregistered_since: string | null;
+    history: { ip: string; where: TpWhere; agent: string; first_seen: string | null; last_seen: string | null }[];
+}
+export interface TpLines { lines: TpLine[]; stale: boolean; error: string | null; checked_at: string | null; demo: boolean }
+

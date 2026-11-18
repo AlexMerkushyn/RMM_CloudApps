@@ -22,6 +22,7 @@ const RULES: { key: keyof TpSecuritySettings; label: string; hint: string }[] = 
     { key: 'channels', label: 'הרבה קווים יוצאים פתוחים יחד', hint: 'בינוני — המגבלה בקו היא 8' },
     { key: 'new_device', label: 'רישום מכתובת / מסוג מכשיר חדש', hint: 'גבוה לטלפון שולחני מכתובת חדשה, בינוני לסוג מכשיר חדש' },
     { key: 'many_devices', label: 'יותר מדי מכשירים על מספר אחד', hint: 'בינוני' },
+    { key: 'our_bans', label: 'כתובת שלנו נחסמה', hint: 'קריטי — נבדק כל דקה: מייל מיד ושורה בפעמון עד השחרור. «שלנו» = הרשימה למטה + כתובות שהמספרים שלנו נרשמו מהן ב-14 הימים האחרונים' },
     { key: 'bans', label: 'fail2ban חסם כתובת', hint: 'בינוני לחסימת SIP וקבצי הטלפונים, גבוה ל-SSH ולממשק הניהול; fail2ban שנעצר — קריטי תמיד' },
     { key: 'config_drift', label: 'הגדרות המרכזייה השתנו', hint: 'קריטי למנהלים, גבוה לניתובים / קווים / PIN / SSH / fail2ban, בינוני למספרים והגדרות SIP — השוואה לבדיקה הקודמת' },
     { key: 'new_port', label: 'פורט חדש נפתח במרכזייה', hint: 'גבוה — פורט שאינו מקומי ולא היה פתוח קודם' },
@@ -64,6 +65,9 @@ export const TpSecurityPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
             <Alert severity={data.open ? 'warning' : 'success'}>
                 {data.open ? `${data.open} התראות שלא טופלו` : 'אין התראות פתוחות'} · הפורטל עוקב אחרי יומן השיחות והרישומים של המרכזייה ומתריע בפעמון ובמייל. את הפעולה עצמה (חסימה, שינוי ניתוב) עושים במרכזייה.
             </Alert>
+            {data.our_bans.map(b => <Alert key={`${b.ip}-${b.jail}`} severity="error" data-testid="tp-our-ban">
+                <b>המרכזייה חוסמת כתובת שלנו: {b.ip}</b> ({b.label}{b.jail ? ` · ${b.jail}` : ''}{b.since ? ` · מ-${when(b.since)}` : ''}) — המכשירים מהכתובת הזאת לא יכולים להתקשר. לשחרור: «הגבלות המרכזייה» למטה ← fail2ban ← החסימה.
+            </Alert>)}
             {!data.listening && !data.demo && <Alert severity="warning">ההאזנה לשיחות כבויה — אין מקור לזיהוי שיחות חשודות (הגדרות המודול ← האזנה לשיחות).</Alert>}
             {data.listening && !data.baseline_ready && <Alert severity="info">ביומן {data.journal_days} ימים בלבד. הכלל «מספר שלא חייג החוצה זמן רב» ייכנס לפעולה אחרי שבוע.</Alert>}
             <Paper variant="outlined" sx={{ p: 2 }}>
@@ -92,6 +96,21 @@ export const TpSecurityPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                 </Box>
                 <Box sx={{ display: 'grid', gap: 0.5, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
                     {RULES.map(r => <Tooltip key={r.key} title={r.hint} placement="top-start"><FormControlLabel label={r.label} control={<Switch size="small" checked={f[r.key] as boolean} disabled={!canWrite} onChange={e => setF({ ...f, [r.key]: e.target.checked })} />} /></Tooltip>)}
+                </Box>
+                <Box sx={{ display: 'grid', gap: 1 }} data-testid="tp-known-ips">
+                    <Typography variant="body2" fontWeight={600}>הכתובות שלנו (משרד, VPN, השרת) — חסימה שלהן היא התראה קריטית</Typography>
+                    {f.known_ips.map((k, i) => <Box key={i} sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <TextField size="small" label="כתובת IP או טווח" value={k.ip} disabled={!canWrite} sx={{ width: 220 }} slotProps={{ htmlInput: { dir: 'ltr', 'data-testid': `tp-known-ip-${i}` } }}
+                            onChange={e => setF({ ...f, known_ips: f.known_ips.map((x, j) => j === i ? { ...x, ip: e.target.value } : x) })} placeholder="84.109.44.178" />
+                        <TextField size="small" label="שם" value={k.label} disabled={!canWrite} sx={{ width: 200 }}
+                            onChange={e => setF({ ...f, known_ips: f.known_ips.map((x, j) => j === i ? { ...x, label: e.target.value } : x) })} placeholder="משרד" />
+                        {canWrite && <Button size="small" color="inherit" onClick={() => setF({ ...f, known_ips: f.known_ips.filter((_x, j) => j !== i) })}>הסרה</Button>}
+                    </Box>)}
+                    {canWrite && f.known_ips.length < 20 && <Box><Button size="small" variant="outlined" onClick={() => setF({ ...f, known_ips: [...f.known_ips, { ip: '', label: '' }] })} data-testid="tp-known-add">הוספת כתובת</Button></Box>}
+                    {!!data.ours_auto.length && <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', alignItems: 'center' }}>
+                        <Typography variant="caption" color="text.secondary">נמצאו אוטומטית (המספרים שלנו נרשמו מהן):</Typography>
+                        {data.ours_auto.map(a => <Tooltip key={a.ip} title={a.label}><Chip size="small" variant="outlined" label={a.ip} sx={{ direction: 'ltr' }} /></Tooltip>)}
+                    </Box>}
                 </Box>
                 <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(6, 1fr)' } }}>
                     {num('new_days', 'ימים ל«מספר שלא חייג»', 7, 365)}{num('burst_calls', 'שיחות ב«הרבה שיחות»', 3, 100)}{num('burst_minutes', 'דקות ל«הרבה שיחות»', 1, 120)}

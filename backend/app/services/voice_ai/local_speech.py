@@ -130,10 +130,59 @@ LETTERS = {"A": "איי", "B": "בי", "C": "סי", "D": "די", "E": "אי", "F
            "U": "יו", "V": "וי", "W": "דאבל יו", "X": "אקס", "Y": "וואי", "Z": "זד"}
 
 
+# Latin words the Hebrew voice would drop (the G2P passes them through, the voice has no sounds for them — owner's test calls 2026-11-18:
+# the company «CloudApps» and English words were not heard). Known IT words first, then a phonetic transliteration; the owner's own
+# dictionary («מילון הגייה», speech.Pronounce) is applied before this. Spellings were checked against the G2P (renikud).
+IT_WORDS = {
+    "outlook": "אאוטלוק", "windows": "ווינדוס", "office": "אופיס", "teams": "טימס", "excel": "אקסל", "word": "וורד", "powerpoint": "פאוורפוינט",
+    "google": "גוגל", "chrome": "כרום", "gmail": "ג'ימייל", "microsoft": "מייקרוסופט", "zoom": "זום", "wifi": "וויי פיי", "router": "ראוטר",
+    "server": "סרבר", "printer": "פרינטר", "email": "אימייל", "mail": "מייל", "password": "פאסוורד", "login": "לוגאין", "internet": "אינטרנט",
+    "laptop": "לפטופ", "computer": "קומפיוטר", "iphone": "אייפון", "android": "אנדרואיד", "whatsapp": "וואטסאפ", "anydesk": "אניי דסק",
+    "teamviewer": "טים וויואר", "priority": "פריוריטי", "sharepoint": "שרפוינט", "onedrive": "וואן דרייב", "cloud": "קלאוד", "backup": "בקאפ",
+    "acronis": "אקרוניס", "fortinet": "פורטינט", "fortigate": "פורטיגייט", "linphone": "לינפון", "skype": "סקייפ", "adobe": "אדובי",
+    "screen": "סקרין", "connect": "קונקט", "screenconnect": "סקרין קונקט", "update": "אפדייט", "mac": "מאק", "online": "אונליין",
+    "ok": "אוקיי", "okay": "אוקיי", "hello": "הלו", "bye": "ביי", "sorry": "סורי", "phone": "פון", "app": "אפ", "apps": "אאפס",
+}
+_RULES = [("tion", "שן"), ("sion", "ז'ן"), ("ough", "או"), ("igh", "איי"), ("sch", "סק"), ("ee", "י"), ("ea", "י"), ("oo", "ו"), ("ou", "או"),
+          ("ow", "או"), ("oa", "או"), ("ai", "יי"), ("ay", "יי"), ("ey", "יי"), ("ie", "י"), ("sh", "ש"), ("ch", "צ'"), ("th", "ת"), ("ph", "פ"),
+          ("ck", "ק"), ("qu", "קו"), ("wh", "וו"), ("x", "קס"), ("w", "וו"), ("j", "ג'"), ("g", "ג"), ("k", "ק"), ("q", "ק"), ("s", "ס"),
+          ("z", "ז"), ("v", "ו"), ("f", "פ"), ("p", "פ"), ("b", "ב"), ("d", "ד"), ("t", "ט"), ("l", "ל"), ("m", "מ"), ("n", "נ"), ("r", "ר"),
+          ("h", "ה"), ("y", "י"), ("a", "א"), ("i", "י"), ("o", "ו"), ("u", "ו"), ("e", "")]
+_FIRST = {"a": "א", "e": "א", "i": "אי", "o": "או", "u": "או"}
+_FINAL = {"כ": "ך", "מ": "ם", "נ": "ן", "פ": "ף", "צ": "ץ"}
+
+
+def latin_word(word: str) -> str:
+    """One Latin word in Hebrew letters: the IT dictionary, else phonetic rules (CloudApps → קלאודאפס, Alex → אלקס)."""
+    w = word.lower().replace("'", "").replace("’", "")
+    if w in IT_WORDS:
+        return IT_WORDS[w]
+    out, i = "", 0
+    if w[:1] in _FIRST:
+        out, i = _FIRST[w[0]], 1
+        if w[:2] in ("ou", "ow", "ai", "ay", "ea", "ee", "oo"):          # the vowel pair is read as one sound
+            i = 2
+    while i < len(w):
+        c = w[i]
+        if c == "c":                                                 # soft c before e / i / y
+            heb, n = ("ס" if w[i + 1:i + 2] in ("e", "i", "y") else "ק"), 1
+        else:
+            heb, n = next(((h, len(k)) for k, h in _RULES if w.startswith(k, i)), ("", 1))
+        if heb and not (out.endswith(heb) and len(heb) == 1 and heb not in "יו"):          # a doubled consonant is one letter
+            out += heb
+        i += n
+    if out and out[-1] in _FINAL:
+        out = out[:-1] + _FINAL[out[-1]]
+    return out
+
+
 def tts_text(text: str) -> str:
     """The Hebrew G2P reads only Hebrew letters: digits become words (one by one — phone numbers, ticket numbers), short Latin
-    acronyms are spelled (VPN → וי פי אן), symbols that would be read as sounds are dropped."""
-    t = re.sub(r"\b([A-Z]{2,5})\b", lambda m: " ".join(LETTERS[c] for c in m.group(1)), text)
+    acronyms are spelled (VPN → וי פי אן), other Latin words are written in Hebrew letters (latin_word), symbols that would be read
+    as sounds are dropped."""
+    t = re.sub(r"\b([A-Z]{1,5})\b", lambda m: " ".join(LETTERS[c] for c in m.group(1)), text)       # «כונן D», «VPN»
+    t = re.sub(r"(?<![\u05d0-\u05ea])([ומבלהשכ]{1,3})-(?=[A-Za-z])", r"\1", t)      # «מ-CloudApps» → one word «מקלאודאפס» (read «mi…»)
+    t = re.sub(r"[A-Za-z][A-Za-z'’]*", lambda m: latin_word(m.group(0)), t)
     t = re.sub(r"\d", lambda m: f" {DIGITS[int(m.group(0))]} ", t)
     t = t.replace("@", " שטרודל ").replace("%", " אחוז ")
     t = re.sub(r"[`*_#<>{}\[\]|\\/~^=+()]", " ", t)                       # ' and " stay: geresh / gershayim (ג'ירפה, צה"ל)

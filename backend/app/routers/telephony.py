@@ -47,13 +47,14 @@ GET    /telephony/provision                  what this user may do with Linphone
 POST   /telephony/provision/qr               a PNG QR of a Linphone link (never stored / logged; 5 per hour per user)                    telephony.provision_own | _any write
 PUT    /telephony/template                   save (the PBX throws away personal and secret keys);  versions/{id}[/restore]            telephony.template write
 """
+import base64
 import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
@@ -672,6 +673,9 @@ async def provision_options(db: AsyncSession = Depends(get_db), user: User = Dep
 
 class QrIn(BaseModel):
     ext: str = Field(..., max_length=10)
+    # «json»: the picture AND the link itself (owner 2026-11-18: Linphone on a computer has no camera — it takes the link). Same rules:
+    # one no-store response, never logged / stored / audited / put in a portal URL
+    format: str = Field("png", pattern="^(png|json)$")
 
 
 @router.post("/provision/qr")
@@ -693,15 +697,22 @@ async def make_qr(body: QrIn, request: Request, db: AsyncSession = Depends(get_d
         await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_LINPHONE_QR", module="telephony", status=502 if e.code != "rate_limited" else 429,
                               ip_address=ip, details={"ext": body.ext, "error": e.code})
         raise _http(e) if e.code != "rate_limited" else HTTPException(status_code=429, detail="שרת הטלפוניה הגביל את מספר הקישורים — נסו שוב מאוחר יותר")
+    link = str((data or {}).get("url") or "") if isinstance(data, dict) else ""
     try:
-        image = pbx_qr.png(str((data or {}).get("url") or "") if isinstance(data, dict) else "")
+        image = pbx_qr.png(link)                                 # also checks the link (https, short, no spaces)
     except Exception:
         raise HTTPException(status_code=502, detail="תשובה לא תקינה משרת הטלפוניה")
     finally:
         data = None
     await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_LINPHONE_QR", module="telephony", status=200, ip_address=ip,
-                          details={"ext": body.ext, "own": body.ext == user.pbx_extension})
-    return Response(content=image, media_type="image/png", headers={"Cache-Control": "no-store, private", "Pragma": "no-cache", "Expires": "0"})
+                          details={"ext": body.ext, "own": body.ext == user.pbx_extension, "format": body.format})
+    headers = {"Cache-Control": "no-store, private", "Pragma": "no-cache", "Expires": "0"}
+    if body.format == "json":
+        out = JSONResponse({"qr": "data:image/png;base64," + base64.b64encode(image).decode(), "link": link}, headers=headers)
+        link = ""
+        return out
+    link = ""
+    return Response(content=image, media_type="image/png", headers=headers)
 
 
 # ---------- the PBX certificate (stage 4) ----------
@@ -1096,3 +1107,5 @@ from app.routers.telephony_security import router as _security_router  # noqa: E
 router.include_router(_security_router)
 from app.routers.telephony_restrictions import router as _restrictions_router  # noqa: E402
 router.include_router(_restrictions_router)
+from app.routers.telephony_lines import router as _lines_router  # noqa: E402
+router.include_router(_lines_router)

@@ -6,6 +6,8 @@ All audio in and out is 8 kHz 16-bit mono PCM (what the PBX speaks).
 """
 import base64
 import hashlib
+import re
+import json
 import time
 from typing import Optional
 from xml.sax.saxutils import escape
@@ -321,7 +323,29 @@ def make_stt_long(cfg: dict, secrets: dict) -> Stt:
     return make_stt(cfg, secrets, long_provider(cfg))
 
 
+class Pronounce(Tts):
+    """The owner's «מילון הגייה» (cfg["pronounce"]: a word → how to say it), applied to every text before any synthesizer — names of
+    customers / products the voice says wrong (a Latin name for our own Hebrew voice, owner 2026-11-18)."""
+
+    def __init__(self, inner: Tts, words: list[dict]):
+        self.inner, self.name = inner, inner.name
+        self.subs = [(re.compile(r"(?<![\w])" + re.escape(w["from"]) + r"(?![\w])", re.IGNORECASE), w["to"]) for w in words if w.get("from")]
+
+    def apply(self, text: str) -> str:
+        for rx, to in self.subs:
+            text = rx.sub(to, text)
+        return text
+
+    async def synthesize(self, text):
+        return await self.inner.synthesize(self.apply(text))
+
+
 def make_tts(cfg: dict, secrets: dict) -> Tts:
+    tts = _make_tts(cfg, secrets)
+    return Pronounce(tts, cfg["pronounce"]) if cfg.get("pronounce") else tts
+
+
+def _make_tts(cfg: dict, secrets: dict) -> Tts:
     t = cfg["tts"]
     if t["provider"] == "local":
         return LocalTts(t["voice"], t["speed"])
@@ -380,7 +404,8 @@ class PromptTts(Tts):
 
 def tts_key(cfg: dict) -> str:
     t = cfg["tts"]
-    return f"{t['provider']}|{t['voice']}|{t['model']}|{t['speed']}|{cfg['azure_region']}"
+    words = hashlib.sha256(json.dumps(cfg.get("pronounce") or [], ensure_ascii=False).encode()).hexdigest()[:12]   # a changed dictionary = new audio
+    return f"{t['provider']}|{t['voice']}|{t['model']}|{t['speed']}|{cfg['azure_region']}|{words}"
 
 
 async def timed(coro):

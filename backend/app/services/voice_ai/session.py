@@ -225,7 +225,8 @@ class CallSession:
         dg = self.cfg["dialog"]
         parts = config.greeting_parts(self.cfg, self.known, "C")
         try:
-            self.dialog = self.dialog_factory(config.system_prompt(self.cfg, self.known, self.call.get("caller"), " ".join(parts)))
+            self.dialog = self.dialog_factory(config.system_prompt(self.cfg, self.known, self.call.get("caller"), " ".join(parts),
+                                                                              self.call.get("names")))
             await self.say_parts(parts, barge=dg["barge_in"])
         except (BrainError, SpeechError) as e:
             return await self.on_failure(e)

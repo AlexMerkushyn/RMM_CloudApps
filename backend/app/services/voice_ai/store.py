@@ -158,6 +158,21 @@ async def known_of(db: AsyncSession, caller: Optional[str]) -> tuple[dict, dict]
     return m, known
 
 
+MAX_NAMES = 60
+
+
+async def names_of(db: AsyncSession, company_id) -> list[str]:
+    """The names of the company's people (the number's company) — only a hint for the dialog model to spell a misheard name right
+    (owner's test calls 2026-11-18: our own speech recognition got the name wrong); never stored with the call."""
+    if not company_id:
+        return []
+    q = select(Employee.full_name).where(Employee.company_id == company_id, Employee.terminated_date.is_(None))
+    if hasattr(Employee, "hidden_at"):
+        q = q.where(Employee.hidden_at.is_(None))
+    rows = (await db.execute(q.order_by(Employee.full_name).limit(MAX_NAMES))).scalars().all()
+    return [n.strip() for n in rows if n and n.strip()]
+
+
 async def route(db: AsyncSession, caller: Optional[str], linkedid: Optional[str], context: Optional[str]) -> str:
     """The answer to the dialplan: a new call id (the assistant takes the call) or «off» (Shidurit, as before)."""
     row = await db.get(VoiceAiSettings, 1)

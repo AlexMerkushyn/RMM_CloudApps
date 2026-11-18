@@ -1180,7 +1180,11 @@ def test_local_providers_settings_and_readiness(tmp_path, monkeypatch):
 def test_local_text_for_the_voice():
     t = local_speech.tts_text("בעיה ב-VPN, קריאה 12. מספר: 0 5 0")
     assert "וי פי אן" in t and "אחת שתיים" in t and "אפס חמש אפס" in t and "VPN" not in t and not any(c.isdigit() for c in t)
-    assert "ג'י" in local_speech.tts_text("G") or local_speech.tts_text("G") == "G"                          # one capital letter stays as is
+    assert local_speech.tts_text("G") == "ג'י"                                                                # one capital letter: its name
+    # Latin words were dropped by our Hebrew voice (owner's test calls 2026-11-18): IT words, names, a prefix glued to the name
+    assert local_speech.tts_text("אתם מתקשרים מ-CloudApps") == "אתם מתקשרים מקלאודאפס"
+    assert local_speech.tts_text("וה-Outlook של Alex") == "והאאוטלוק של אלקס"
+    assert not any("a" <= c.lower() <= "z" for c in local_speech.tts_text("Teams, Linphone, Dropbox, Smith, Office365 ו-WiFi"))
     assert local_speech.tts_text('צה"ל ו-ג\'ירפה') == 'צה"ל ו ג\'ירפה'
     assert local_speech.sentences("שלום. מה שלומך? טוב!") == ["שלום.", "מה שלומך?", "טוב!"]
 
@@ -1429,3 +1433,22 @@ def test_dialog_steps_switches_order_own_questions_and_text_modes():
     vcfg = config.normalize({"engine": "vapi", "steps": raw})
     a = vapi.assistant_body(vcfg, call, {"vapi": "k"})
     assert "«מזהה AnyDesk»" in a["artifactPlan"]["structuredOutputs"][0]["description"] and "in the last step, instead of calling open_ticket" in a["model"]["messages"][0]["content"]
+
+
+def test_pronounce_dictionary_and_name_hints():
+    """Owner 2026-11-18: «מילון הגייה» for every voice, and the company's names as a hint against misheard names."""
+    from app.services.voice_ai import speech
+    cfg = config.normalize({"pronounce": [{"from": "CloudApps", "to": "קלאוד אפס"}, {"from": "cloudapps", "to": "x"}, {"from": "", "to": "y"},
+                                          {"from": "Compucenter", "to": "קומפיוסנטר"}]})
+    assert cfg["pronounce"] == [{"from": "CloudApps", "to": "קלאוד אפס"}, {"from": "Compucenter", "to": "קומפיוסנטר"}]
+    fake = speech.FakeTts()
+    tts = speech.Pronounce(fake, cfg["pronounce"])
+    assert tts.apply("שלום מ-cloudapps ומ-CloudAppsX") == "שלום מ-קלאוד אפס ומ-CloudAppsX"            # whole words, any case
+    run(tts.synthesize("CloudApps"))
+    assert fake.said[-1] == "קלאוד אפס"
+    assert speech.tts_key(cfg) != speech.tts_key(config.normalize({}))                              # a changed dictionary = new audio
+    assert isinstance(speech.make_tts(config.normalize({"tts": {"provider": "local"}, "pronounce": cfg["pronounce"]}), {}), speech.Pronounce)
+    p = config.system_prompt(config.normalize({}), {"company": "אלפא"}, "0501234567", "", names=["יבגני כהן", "אלכס לוי"])
+    assert "«יבגני כהן», «אלכס לוי»" in p and "Never say a name from this list" in p and "repeat it once" in p
+    assert "People of the company" not in config.system_prompt(config.normalize({}), {}, "0501234567", "")
+

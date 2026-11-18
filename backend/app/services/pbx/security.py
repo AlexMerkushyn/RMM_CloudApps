@@ -15,6 +15,9 @@ Rules (every one can be switched off, thresholds are settings):
   many_devices    more devices on a number than `max_devices`               medium
 From `security.status` of the helper (v4, read-only, every 5 minutes; the first fill is silent):
   bans            fail2ban banned an address                                medium (SIP / M7 files) / high (SSH, admin web)
+  our_bans        fail2ban (or the PBX firewall, when the helper reports it) banned OUR address — the owner's list `known_ips` or an address
+                  our numbers registered from in the last 14 days (devices.our_addresses)   critical: e-mail at once + its own bell item while
+                  it lasts (owner 2026-11-18: the office was banned and nobody knew for 30 minutes). Checked every minute (pbx_bans_tick).
   config_drift    a hash of the configuration changed (extensions, trunks, routes, PIN sets, SIP settings, admins, sshd, fail2ban)   critical (admins) / high / medium
   new_port        a new non-local listening port                            high
   new_admin       a new FreePBX admin, or SSH passwords turned on          critical / high
@@ -44,19 +47,21 @@ DEFAULT = {
     "enabled": True, "emails": [],
     "start": "07:00", "end": "20:00", "days": [6, 0, 1, 2, 3, 4],                 # Sun–Fri (python weekday: Mon 0 … Sun 6)
     "international": True, "premium": True, "new_caller": True, "off_hours": True, "burst": True, "long_call": True, "channels": True,
-    "new_device": True, "many_devices": True, "bans": True, "config_drift": True, "new_port": True, "new_admin": True,
+    "new_device": True, "many_devices": True, "bans": True, "our_bans": True, "config_drift": True, "new_port": True, "new_admin": True, "known_ips": [],
     "new_days": 30, "burst_calls": 8, "burst_minutes": 10, "long_minutes": 60, "channels_open": 6, "max_devices": 2,
 }
 _HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _MAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[^@\s]{2,}$")
 _INTS = {"new_days": (7, 365), "burst_calls": (3, 100), "burst_minutes": (1, 120), "long_minutes": (5, 600), "channels_open": (2, 30), "max_devices": (1, 10)}
-_FLAGS = ("international", "premium", "new_caller", "off_hours", "burst", "long_call", "channels", "new_device", "many_devices", "bans", "config_drift", "new_port", "new_admin")
+_FLAGS = ("international", "premium", "new_caller", "off_hours", "burst", "long_call", "channels", "new_device", "many_devices", "bans", "our_bans", "config_drift",
+          "new_port", "new_admin")
 ISRAEL_SERVICE = ("1800", "1801", "1700", "1599", "1222")                         # the free / service numbers of Israeli companies (owner 2026-11-11)
 
 
 def normalize(raw) -> dict:
     r = raw if isinstance(raw, dict) else {}
-    out = {**DEFAULT, "emails": [], "days": list(DEFAULT["days"])}
+    from app.services.pbx.devices import normalize_known
+    out = {**DEFAULT, "emails": [], "days": list(DEFAULT["days"]), "known_ips": normalize_known(r.get("known_ips") if isinstance(raw, dict) else None)}
     out["enabled"] = bool(r.get("enabled", True))
     for k in _FLAGS:
         out[k] = bool(r.get(k, True))
@@ -277,7 +282,18 @@ def summarize_status(data: dict) -> dict:
             "password_auth": str(ssh.get("password_auth") or "")}
 
 
-async def scan_status(db: AsyncSession, data: dict, cfg: dict, state: dict, now: Optional[datetime] = None) -> tuple[int, dict]:
+def blocked(data: dict) -> list[dict]:
+    """Every banned address of a `security.status` answer: fail2ban's bans, and the PBX firewall's blocked list when the helper reports one
+    (`firewall.blocked`: [{ip, source, since}] — asked of the PBX agent 2026-11-18; until then only fail2ban)."""
+    f2b = data.get("fail2ban") if isinstance(data.get("fail2ban"), dict) else {}
+    out = [{"jail": str(b.get("jail") or ""), "ip": str(b.get("ip") or ""), "since": b.get("since")} for b in (f2b.get("bans") or [])[:200] if isinstance(b, dict)]
+    fw = data.get("firewall") if isinstance(data.get("firewall"), dict) else {}
+    out += [{"jail": "firewall" + (f":{b.get('source')}" if b.get("source") else ""), "ip": str(b.get("ip") or ""), "since": b.get("since")}
+            for b in (fw.get("blocked") or [])[:200] if isinstance(b, dict)]
+    return [b for b in out if b["ip"]]
+
+
+async def scan_status(db: AsyncSession, data: dict, cfg: dict, state: dict, now: Optional[datetime] = None, ours: Optional[dict] = None) -> tuple[int, dict]:
     """Compares one `security.status` answer with the last baseline. Returns (new events, the new baseline). The first fill (empty `state`) is silent
     except for bans and a stopped fail2ban, which are facts of now. The caller commits and stores the baseline."""
     now = now or datetime.now(timezone.utc)
@@ -289,13 +305,21 @@ async def scan_status(db: AsyncSession, data: dict, cfg: dict, state: dict, now:
     f2b = data.get("fail2ban") if isinstance(data.get("fail2ban"), dict) else {}
     if f2b.get("running") is False:
         new += await _emit(db, f"f2b-down:{day}", "protection", "critical", None, "fail2ban לא פועל במרכזייה", {}, now)
-    if cfg["bans"]:
-        for b in (f2b.get("bans") or [])[:200]:
-            jail, ip = str(b.get("jail") or ""), str(b.get("ip") or "")
-            if not ip:
-                continue
+    from app.services.pbx.devices import ip_kind
+    our_bans = []
+    for b in blocked(data):
+        jail, ip = b["jail"], b["ip"]
+        mine = ip_kind(ip, ours or {}) if cfg["our_bans"] else {"kind": ""}
+        if mine["kind"] == "ours":
+            our_bans.append({**b, "label": mine["label"]})
+            who = "חומת האש של המרכזייה" if jail.startswith("firewall") else "fail2ban"
+            new += await _emit(db, f"ourban:{jail}:{ip}:{b['since'] or day}", "our_ban", "critical", None,
+                               f"{who} חסם כתובת שלנו: {ip} ({mine['label']}) — המכשירים משם לא יכולים להתקשר", {"ip": ip, "jail": jail, "since": b["since"],
+                                                                                                                  "label": mine["label"]}, now)
+        elif cfg["bans"] and not jail.startswith("firewall"):
             sev = "medium" if jail in BAN_MEDIUM else "high"
-            new += await _emit(db, f"ban:{jail}:{ip}:{b.get('since') or day}", "ban", sev, None, f"fail2ban חסם את הכתובת {ip} ({jail})", {"ip": ip, "jail": jail, "since": b.get("since")}, now)
+            new += await _emit(db, f"ban:{jail}:{ip}:{b['since'] or day}", "ban", sev, None, f"fail2ban חסם את הכתובת {ip} ({jail})", {"ip": ip, "jail": jail, "since": b["since"]}, now)
+    cur["our_bans"] = our_bans                                                     # the bell shows them while they last
     if not first:
         if cfg["new_port"]:
             for p in sorted(set(cur["ports"]) - set(state.get("ports") or [])):
