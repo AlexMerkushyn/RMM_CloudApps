@@ -220,6 +220,20 @@ def test_api_settings_events_ack_and_bell(clean):
             bell = [i for i in client.get("/api/notifications", headers=heads["r"]).json()["items"] if i["key"].startswith("tpourban:")]
             assert bell and bell[0]["severity"] == "error" and "84.109.44.178" in bell[0]["title"] and "משרד" in bell[0]["text"]
             assert client.get("/api/telephony/security", headers=heads["r"]).json()["our_bans"][0]["ip"] == "84.109.44.178"
+
+            async def set_check(check):
+                async with AsyncSessionLocal() as db:
+                    row = await db.get(PbxSettings, 1)
+                    row.security_state = {**(row.security_state or {}), "check": check}
+                    await db.commit()
+            # the minute check failing for 15 minutes is a bell item with the reason; a check a person switched off is not
+            client.portal.call(set_check, {"at": "2031-03-04T10:00:00+00:00", "ok": False, "reason": "המרכזייה לא ענתה: timeout", "last_ok": None})
+            bell = [i for i in client.get("/api/notifications", headers=heads["r"]).json()["items"] if i["key"].startswith("tpcheck:")]
+            assert bell and "לא רצה" in bell[0]["title"] and "timeout" in bell[0]["text"]
+            assert client.get("/api/telephony/security", headers=heads["r"]).json()["check"]["reason"] == "המרכזייה לא ענתה: timeout"
+            client.portal.call(set_check, {"at": "2031-03-04T10:00:00+00:00", "ok": False, "reason": "מעקב האבטחה כבוי", "last_ok": None})
+            assert not [i for i in client.get("/api/notifications", headers=heads["r"]).json()["items"] if i["key"].startswith("tpcheck:")]
+            client.portal.call(set_check, None)
         finally:
             client.portal.call(set_bans, (prev_state or {}).get("our_bans") or [])
     finally:
@@ -443,3 +457,65 @@ def test_our_address_banned_is_critical_and_devices_parsed(clean):
     assert devices.parse_agent("MicroSIP/3.21.3")["kind"] == "softphone" and devices.parse_agent("")["kind"] == "other"
     assert devices.ip_kind("84.109.44.178", {"84.109.44.178": "משרד"}) == {"kind": "ours", "label": "משרד"}
     assert devices.ip_kind("192.168.1.20", {})["kind"] == "internal" and devices.ip_kind("8.8.8.8", {})["kind"] == "internet"
+
+
+def test_bans_tick_runs_without_the_phone_monitor_and_never_loses_a_ban(clean):
+    """The PBX agent saw no security.status from production since 2026-11-12: the check hung on the desk-phone monitor switch and on a
+    status answer, silently. Now: it runs with the monitor off, a refused restrictions.get loses nothing, every run leaves {at, ok, reason}."""
+    import copy
+    import app.core.permissions as perms
+    from app.services.pbx import store as pbx_store
+    from app.services.pbx.contract import PbxError
+    from app.tasks import pbx_tasks
+    data = copy.deepcopy(_status_fx("security.status"))
+    data["versions"] = {"helper": 8}
+    data["fail2ban"]["bans"] = [{"jail": "asterisk-iptables", "ip": "84.109.44.178", "since": "2031-01-01T11:00:00"}]
+    data["firewall"] = {"input_policy": "ACCEPT", "input_policy6": "ACCEPT", "freepbx": {"installed": True, "enabled": False, "running": False}, "blocked": []}
+    calls = []
+
+    class Fake:
+        async def security_status(self):
+            calls.append("security.status")
+            return data
+
+        async def restrictions(self):
+            calls.append("restrictions.get")
+            raise PbxError("rate_limited")
+
+    async def go():
+        saved = {}
+        async with AsyncSessionLocal() as db:
+            row = await pbx_store.get_or_create(db)
+            for k in ("enabled", "simulate", "monitor", "security", "security_state", "last_status"):
+                saved[k] = getattr(row, k)
+            row.enabled, row.simulate, row.monitor, row.last_status = True, False, {"enabled": False}, None        # the phone monitor OFF, no status yet
+            row.security = {"known_ips": [{"ip": "84.109.44.178", "label": "משרד"}]}
+            row.security_state = {}
+            await db.commit()
+        orig = (perms.module_enabled, pbx_store.configured, pbx_store.build_client)
+        perms.module_enabled, pbx_store.configured, pbx_store.build_client = (lambda ms, key: True), (lambda r: True), (lambda r: Fake())
+        try:
+            res = await pbx_tasks._bans()
+            async with AsyncSessionLocal() as db:
+                row = await pbx_store.get_or_create(db)
+                state = dict(row.security_state or {})
+                ev = (await db.execute(select(PbxSecurityEvent).where(PbxSecurityEvent.kind == "our_ban", PbxSecurityEvent.created_at >= NOW - timedelta(days=3650)))).scalars().all()
+                found = [e.detail.get("ip") for e in ev if (e.detail or {}).get("since") == "2031-01-01T11:00:00"]
+                row.security = {"enabled": False}                                                                   # switched off by a person
+                await db.commit()
+            off = await pbx_tasks._bans()
+            async with AsyncSessionLocal() as db:
+                row = await pbx_store.get_or_create(db)
+                off_check = dict((row.security_state or {}).get("check") or {})
+                await db.execute(delete(PbxSecurityEvent).where(PbxSecurityEvent.kind == "our_ban", PbxSecurityEvent.title.like("%84.109.44.178%")))
+                for k, v in saved.items():
+                    setattr(row, k, v)
+                await db.commit()
+            return res, state, found, off, off_check
+        finally:
+            perms.module_enabled, pbx_store.configured, pbx_store.build_client = orig
+    res, state, found, off, off_check = clean.portal.call(go)
+    assert calls == ["security.status", "restrictions.get"] and res["ok"] is True and res["our_bans"] == 1
+    assert found == ["84.109.44.178"]                                                            # kept although restrictions.get was refused
+    assert state["check"]["ok"] is True and state["check"]["last_ok"] and state["firewall"]["freepbx"]["running"] is False and state["firewall"]["input_policy"] == "ACCEPT"
+    assert off == {"skipped": "security off"} and off_check["ok"] is False and off_check["reason"] in sec.CHECK_CHOSEN

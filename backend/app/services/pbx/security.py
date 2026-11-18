@@ -260,6 +260,8 @@ async def purge(db: AsyncSession) -> int:
     return (await db.execute(delete(PbxSecurityEvent).where(PbxSecurityEvent.created_at < cutoff))).rowcount or 0
 
 
+# why the minute check of the protection state did not run, when it is a person's choice (not a fault for the bell) — tasks/pbx_tasks._bans
+CHECK_CHOSEN = ("מודול הטלפוניה כבוי", "החיבור לשרת הטלפוניה לא הוגדר או כבוי", "מצב הדגמה", "מעקב האבטחה כבוי")
 BAN_MEDIUM = ("asterisk-iptables", "ale-prov-auth")
 DRIFT = {"ampusers": ("critical", "רשימת מנהלי FreePBX או ההרשאות שלהם"), "outbound_routes": ("high", "ניתובי השיחות היוצאות"), "trunks": ("high", "הקווים (טראנקים)"),
          "pinsets": ("high", "קודי ה-PIN (מספרם או הגדרתם)"), "sshd": ("high", "הגדרות SSH"), "fail2ban": ("high", "הגדרות fail2ban"),
@@ -278,7 +280,11 @@ def summarize_status(data: dict) -> dict:
     f2b_keep = {"jails": [{k: j.get(k) for k in ("name", "enabled", "currently_banned", "total_banned", "bantime_s", "findtime_s", "maxretry")} for j in (f2b.get("jails") or [])[:50] if isinstance(j, dict)],
                 "bans": [{k: b.get(k) for k in ("jail", "ip", "since")} for b in (f2b.get("bans") or [])[:100] if isinstance(b, dict)], "ignoreip": [str(i) for i in (f2b.get("ignoreip") or [])[:50]],
                 "running": f2b.get("running")}
-    return {"fail2ban": f2b_keep, "ports": ports, "hash": {str(k): str(v) for k, v in (data.get("config_hash") or {}).items()}, "admins": sorted(str(a) for a in (data.get("admins") or [])),
+    fw = data.get("firewall") if isinstance(data.get("firewall"), dict) else None          # helper v8: the PBX firewall (read only)
+    fw_keep = None if fw is None else {"input_policy": str(fw.get("input_policy") or ""), "input_policy6": str(fw.get("input_policy6") or ""),
+                                       "freepbx": {k: (fw.get("freepbx") or {}).get(k) for k in ("installed", "enabled", "running")},
+                                       "blocked": len(fw.get("blocked") or [])}
+    return {"fail2ban": f2b_keep, "firewall": fw_keep, "ports": ports, "hash": {str(k): str(v) for k, v in (data.get("config_hash") or {}).items()}, "admins": sorted(str(a) for a in (data.get("admins") or [])),
             "password_auth": str(ssh.get("password_auth") or "")}
 
 

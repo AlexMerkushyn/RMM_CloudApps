@@ -37,7 +37,8 @@ async def _out(db: AsyncSession) -> dict:
     cfg = security.normalize(row.security)
     ours = await devices.our_addresses(db, cfg)
     auto = [{"ip": ip, "label": label} for ip, label in ours.items() if ip not in {k["ip"] for k in cfg["known_ips"]}][:50]
-    return {"settings": cfg, "our_bans": (row.security_state or {}).get("our_bans") or [], "ours_auto": auto,
+    st = row.security_state or {}
+    return {"settings": cfg, "our_bans": st.get("our_bans") or [], "ours_auto": auto, "check": st.get("check"), "firewall": st.get("firewall"),
             "events": [_event(e) for e in events], "open": sum(1 for e in events if e.ack_at is None),
             "journal_days": days, "baseline_ready": days >= security.BASELINE_DAYS, "demo": row.simulate, "listening": bool(row.ami_enabled)}
 
