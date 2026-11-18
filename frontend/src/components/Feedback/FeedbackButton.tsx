@@ -22,6 +22,8 @@ type Kind = 'bug' | 'suggestion' | 'question';
 interface Shot { id: number; blob: Blob; url: string; name: string }
 
 const MAX_FILES = 6;
+const FAB = 60;               // the button's size (px)
+const DRAG_START = 5;         // px the pointer must move before a press becomes a drag (a plain click still opens the form)
 const EMPTY = { title: '', description: '', steps: '', expected: '', actual: '', severity: 'normal' };
 let shotSeq = 0;
 
@@ -67,6 +69,7 @@ async function captureScreen(): Promise<Blob> {
  * Floating red-panda button on every page (signed-in users): opens a bug / suggestion form with an
  * automatic screenshot of the current screen, markup, pasted images and technical data.
  * Backend: POST /api/feedback (routers/feedback.py) — stored and e-mailed to Creator.
+ * The button can be dragged anywhere (owner 2026-11-18: it covered things); the place is kept only in memory — a reload puts it back.
  */
 export default function FeedbackButton() {
     const { user } = useAuth();
@@ -83,8 +86,17 @@ export default function FeedbackButton() {
     const [sending, setSending] = useState(false);
     const [page, setPage] = useState({ url: '', title: '' });
     const fileRef = useRef<HTMLInputElement>(null);
+    const [pos, setPos] = useState<{ x: number; y: number } | null>(null);       // null = the usual corner; never stored
+    const drag = useRef<{ dx: number; dy: number; sx: number; sy: number; moved: boolean } | null>(null);
+    const dragged = useRef(false);
 
     useEffect(() => { recordPage(location.pathname + location.search); }, [location]);
+    useEffect(() => {                                                              // a smaller window must not hide the panda
+        if (!pos) return undefined;
+        const keep = () => setPos(p => (p ? { x: Math.min(p.x, window.innerWidth - FAB), y: Math.min(p.y, window.innerHeight - FAB) } : p));
+        window.addEventListener('resize', keep);
+        return () => window.removeEventListener('resize', keep);
+    }, [pos]);
 
     if (!user || location.pathname === '/login') return null;
 
@@ -180,20 +192,51 @@ export default function FeedbackButton() {
         }
     };
 
+    const onPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+        if (e.button !== 0) return;
+        const r = e.currentTarget.getBoundingClientRect();
+        drag.current = { dx: e.clientX - r.left, dy: e.clientY - r.top, sx: e.clientX, sy: e.clientY, moved: false };
+        e.currentTarget.setPointerCapture(e.pointerId);
+    };
+    const onPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+        const d = drag.current;
+        if (!d) return;
+        if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < DRAG_START) return;
+        d.moved = true;
+        setPos({ x: Math.min(Math.max(e.clientX - d.dx, 0), window.innerWidth - FAB), y: Math.min(Math.max(e.clientY - d.dy, 0), window.innerHeight - FAB) });
+    };
+    const onPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+        dragged.current = !!drag.current?.moved;                                    // the click that ends a drag does not open the form
+        drag.current = null;
+    };
+    const onFabClick = () => {
+        if (dragged.current) { dragged.current = false; return; }
+        void openForm();
+    };
+
     const set = (k: keyof typeof EMPTY) => (e: React.ChangeEvent<HTMLInputElement>) => setForm(f => ({ ...f, [k]: e.target.value }));
     const canScreen = !!navigator.mediaDevices?.getDisplayMedia && window.isSecureContext;
     const diag = open && showDiag ? collectDiagnostics() : null;
 
     return (
         <>
-            <Tooltip title="דיווח על באג או הצעה לשיפור" placement="left">
+            <Tooltip title="דיווח על באג או הצעה לשיפור · אפשר לגרור למקום אחר" placement="left">
                 <Fab
                     data-feedback-ignore=""
-                    onClick={openForm}
+                    data-testid="feedback-fab"
+                    onClick={onFabClick}
+                    onPointerDown={onPointerDown}
+                    onPointerMove={onPointerMove}
+                    onPointerUp={onPointerUp}
+                    onPointerCancel={onPointerUp}
                     disabled={capturing}
                     aria-label="דיווח על באג או הצעה"
+                    // the dragged place as inline style: physical left / top, untouched by the RTL flip of `sx`
+                    style={pos ? { left: pos.x, top: pos.y, right: 'auto', bottom: 'auto' } : undefined}
                     sx={{
-                        position: 'fixed', bottom: 44, right: 20, zIndex: 1250, width: 60, height: 60,
+                        position: 'fixed', bottom: 44, right: 20, zIndex: 1250, width: FAB, height: FAB, touchAction: 'none', cursor: 'grab',
+                        '&:active': { cursor: 'grabbing' },
                         bgcolor: '#fff', border: '2px solid #D65A2A', boxShadow: '0 4px 14px rgba(214,90,42,.35)',
                         '&:hover': { bgcolor: '#fff4ee' },
                         '& .rp-ear': { transition: 'transform .25s', transformBox: 'fill-box', transformOrigin: 'bottom center' },
