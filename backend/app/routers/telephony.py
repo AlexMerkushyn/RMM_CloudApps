@@ -23,7 +23,7 @@ GET    /telephony/template                   the template on the PBX + the versi
 POST   /telephony/template/unmirror          the current template with Hebrew values in the normal order (nothing saved)             telephony.template write
 GET/PUT /telephony/blf, POST /telephony/blf/generate  the BLF buttons from a list of numbers: saved here, laid over the template (nothing saved on the PBX until «שמירה»)  telephony.template
 POST   /telephony/template/preview           what saving this XML would do (kept / dropped / difference)                              telephony.template write
-GET    /telephony/monitor                    the monitor: settings + the state of every number with a desk phone                      telephony.view
+GET    /telephony/monitor                    the monitor: settings + the state of every number with a desk phone                      telephony.view | settings
 GET    /telephony/restrictions            stage C1: the limits of the PBX as they are (routes, trunk channels, PIN sets, devices per number), read-only      telephony.restrictions
 GET | PUT /telephony/security              stage B: security events and thresholds / working hours / recipients                       telephony.settings
 POST   /telephony/security/events/{id}/ack | /security/ack-all   «בדקתי» — out of the bell, kept in the history       telephony.settings write
@@ -43,7 +43,7 @@ GET    /telephony/numbers | POST | DELETE    numbers a person tied to a company 
 GET    /telephony/numbers/info                the dialog «קישור המספר»: the binding, who has the number on «עובדים», the company's people   telephony.calls_all write
 GET/PUT /telephony/ami, POST /telephony/ami/keypair  the AMI listener: switch, AMI user + secret (never returned), its own tunnel key + status       telephony.settings
 POST   /telephony/calls/simulate (+ /{id}/simulate)  a call from nowhere — demo mode only                                                 telephony.settings write
-GET    /telephony/cert                       the PBX certificate: expiry, last renewal, the automatic one                              telephony.view
+GET    /telephony/cert                       the PBX certificate: expiry, last renewal, the automatic one                              telephony.view | settings
 POST   /telephony/cert/renew                 «חידוש עכשיו» (a Celery task: CSR → Let's Encrypt → install → check from outside)        telephony.settings write
 PUT    /telephony/cert/settings              the automatic renewal on / off (only after a person's renewal succeeded), the account e-mail  telephony.settings write
 GET    /telephony/provision                  what this user may do with Linphone QR: own number + devices, every number for «provision_any»  telephony.provision_own | _any
@@ -80,6 +80,7 @@ router = APIRouter(prefix="/telephony", tags=["telephony"])
 view = check_permission("telephony.view", "read")
 settings_read = check_permission("telephony.settings", "read")
 settings_write = check_permission("telephony.settings", "write")
+view_or_settings = check_any_permission(["telephony.view", "telephony.settings"], "read")   # the monitor / certificate tabs of the module settings (2026-11-19)
 
 STATUS_TTL = 10
 _status_cache: dict = {"at": 0.0, "data": None}
@@ -744,7 +745,7 @@ async def _cert_out(db: AsyncSession, row: PbxSettings) -> dict:
 
 
 @router.get("/cert")
-async def get_cert(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def get_cert(db: AsyncSession = Depends(get_db), _u: User = Depends(view_or_settings)):
     row = await store.get_or_create(db)
     if not store.configured(row):
         raise HTTPException(status_code=409, detail="החיבור לשרת הטלפוניה לא הוגדר")
@@ -815,7 +816,7 @@ async def _monitor_out(db: AsyncSession, row: PbxSettings) -> dict:
 
 
 @router.get("/monitor")
-async def get_monitor(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def get_monitor(db: AsyncSession = Depends(get_db), _u: User = Depends(view_or_settings)):
     return await _monitor_out(db, await store.get_or_create(db))
 
 

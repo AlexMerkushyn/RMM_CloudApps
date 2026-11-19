@@ -1,20 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import {
-    Alert, Box, Button, Card, CardContent, Chip, CircularProgress, InputAdornment, Paper, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Typography,
+    Alert, Box, Button, Chip, InputAdornment, Paper, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Typography,
 } from '@mui/material';
-import { Phone as PhoneIcon, Refresh as RefreshIcon, Search as SearchIcon } from '@mui/icons-material';
+import { Phone as PhoneIcon, Search as SearchIcon } from '@mui/icons-material';
 import { useAuth } from '../contexts/AuthContext';
 import { checkAnyPermission, checkPermission } from '../components/PermissionGuard';
 import { api } from '../api/client';
-import type { TpExtension, TpMonitor, TpSearchRow, TpStatus } from '../types/telephony';
+import type { TpSearchRow } from '../types/telephony';
 import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 import { TpTemplatePanel } from '../components/Telephony/TpTemplate';
 import { TpNumbers } from '../components/Telephony/TpNumbers';
 import { TpCalls } from '../components/Telephony/TpCalls';
 import { TpStatsPanel } from '../components/Telephony/TpStats';
-import { TpCertCard } from '../components/Telephony/TpCert';
-import { TpMonitorCard } from '../components/Telephony/TpMonitor';
 import { TpSecurityPanel } from '../components/Telephony/TpSecurity';
 import { TpRestrictionsPanel } from '../components/Telephony/TpRestrictions';
 import { VoiceAiPanel } from '../components/VoiceAi/VoiceAiPanel';
@@ -22,71 +20,9 @@ import { useSettings } from '../contexts/SettingsContext';
 import { apiErrorText } from '../utils/passwords';
 
 /**
- * Telephony — the company PBX (docs/asterisc/INTEGRATION_PLAN.md). Stage 1: the PBX state, the internal numbers of the portal users and
- * the search by phone. The portal reads the PBX through the helper; it never touches routes, trunks or the dialplan.
+ * Telephony — the company PBX (docs/asterisc/INTEGRATION_PLAN.md): numbers and devices, calls, statistics, the M7 template, security, the search by
+ * phone and «עוזר קולי». The desk-phone monitor and the PBX certificate are module settings («ניהול» → «מודולים ואינטגרציות» → «טלפוניה»; owner 2026-11-19). The portal reads the PBX through the helper; it never touches routes, trunks or the dialplan.
  */
-const daysLeft = (iso?: string) => (iso ? Math.floor((new Date(iso).getTime() - Date.now()) / 86_400_000) : null);
-const when = (v: string | null | undefined) => (v ? new Date(v).toLocaleString('he-IL') : '—');
-
-const Stat: React.FC<{ label: string; value: React.ReactNode; tone?: string }> = ({ label, value, tone }) => (
-    <Card variant="outlined" sx={{ borderRadius: 3 }}><CardContent sx={{ py: 1.5, '&:last-child': { pb: 1.5 } }}>
-        <Typography variant="caption" color="text.secondary">{label}</Typography><Typography variant="h5" fontWeight={700} color={tone}>{value}</Typography>
-    </CardContent></Card>
-);
-
-const StatusTab: React.FC<{ canCertWrite: boolean }> = ({ canCertWrite }) => {
-    const [st, setSt] = useState<TpStatus | null>(null);
-    const [exts, setExts] = useState<TpExtension[]>([]);
-    const [mon, setMon] = useState<TpMonitor | null>(null);
-    const [error, setError] = useState('');
-    const [busy, setBusy] = useState(false);
-    const load = useCallback(async () => {
-        setBusy(true);
-        try { const [a, b, c] = await Promise.all([api.tpStatus(), api.tpExtensions(), api.tpMonitor()]); setSt(a); setExts(b); setMon(c); setError(''); }
-        catch (e) { setError(apiErrorText(e, 'לא ניתן לקרוא את מצב המרכזייה')); } finally { setBusy(false); }
-    }, []);
-    useEffect(() => { load(); }, [load]);
-    const regs = new Map((st?.registrations || []).map(r => [r.ext, r.contacts]));
-    const monBy = new Map((mon?.items || []).map(i => [i.ext, i]));
-    const left = daysLeft(st?.cert?.not_after);
-    return (
-        <Box>
-            {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-            {st?.demo && <Alert severity="warning" sx={{ mb: 2 }}>מצב הדגמה — הנתונים מדומים.</Alert>}
-            {st && <TpCertCard canWrite={canCertWrite} />}
-            {mon && <TpMonitorCard m={mon} canWrite={canCertWrite} onSaved={setMon} />}
-            {st && <Box sx={{ display: 'grid', gap: 1.5, mb: 2, gridTemplateColumns: { xs: '1fr 1fr', md: 'repeat(4, 1fr)' } }}>
-                <Stat label="קבצי הגדרות לטלפונים" value={st.files ?? '—'} />
-                <Stat label="טלפונים לא מוכרים (24 שעות)" value={st.unknown_macs?.length ?? 0} tone={st.unknown_macs?.length ? 'warning.dark' : undefined} />
-                <Stat label="תעודת SSL — ימים לתפוגה" value={left ?? '—'} tone={left !== null && left < 14 ? 'error.main' : left !== null && left < 30 ? 'warning.dark' : undefined} />
-                <Stat label="גרסת helper" value={st.helper_version} />
-            </Box>}
-            <Box sx={{ display: 'flex', alignItems: 'center', mb: 1 }}>
-                <Typography fontWeight={600} sx={{ flexGrow: 1 }}>מספרים פנימיים</Typography>
-                <Button size="small" startIcon={busy ? <CircularProgress size={14} /> : <RefreshIcon />} onClick={load} disabled={busy}>רענון</Button>
-            </Box>
-            <Paper variant="outlined" sx={{ overflowX: 'auto' }}>
-                <Table size="small">
-                    <TableHead><TableRow><TableCell>מספר</TableCell><TableCell>שם במרכזייה</TableCell><TableCell>משתמש בפורטל</TableCell><TableCell>מכשירים רשומים</TableCell><TableCell>נראה רשום לאחרונה</TableCell></TableRow></TableHead>
-                    <TableBody>
-                        {exts.map(e => {
-                            const c = regs.get(e.ext) || [];
-                            return (
-                                <TableRow key={e.ext} data-testid={`tp-ext-${e.ext}`}>
-                                    <TableCell>{e.ext}</TableCell><TableCell>{e.name}</TableCell>
-                                    <TableCell>{e.user ? (e.user.full_name || e.user.username) : <Typography variant="body2" color="text.secondary">—</Typography>}</TableCell>
-                                    <TableCell>{c.length ? <Chip size="small" color="success" label={`${c.length} מחובר`} /> : <Chip size="small" variant="outlined" label="לא רשום" />}</TableCell>
-                                    <TableCell>{c.length ? 'עכשיו' : when(monBy.get(e.ext)?.last_registered_at)}</TableCell>
-                                </TableRow>
-                            );
-                        })}
-                    </TableBody>
-                </Table>
-            </Paper>
-        </Box>
-    );
-};
-
 const SearchTab: React.FC = () => {
     const [q, setQ] = useState('');
     const [rows, setRows] = useState<TpSearchRow[] | null>(null);
@@ -143,17 +79,16 @@ const TelephonyPage: React.FC = () => {
     const { isModuleEnabled } = useSettings();
     const canVoice = isModuleEnabled('voice_ai') && checkAnyPermission(user, ['voice_ai.calls', 'voice_ai.settings'], 'read');   // «עוזר קולי» — a tab here, not a menu item
     const tabs = [
-        { key: 'status', label: 'מצב המרכזייה', show: canView },
         { key: 'calls', label: 'שיחות', show: canCalls },
         { key: 'stats', label: 'סטטיסטיקה', show: checkPermission(user, 'telephony.calls_all', 'read') },
-        { key: 'numbers', label: 'מספרים ומכשירים', show: canPhones || canAssign || canSettings || canApp },   // was «טלפונים», «שלוחות», «אפליקציה», «שיוך מספרים»
+        { key: 'numbers', label: 'מספרים ומכשירים', show: canView || canPhones || canAssign || canSettings || canApp },   // was «טלפונים», «שלוחות», «אפליקציה», «שיוך מספרים» and, until 2026-11-19 evening, «מצב המרכזייה»
         { key: 'template', label: 'תבנית M7', show: canTemplate },
         { key: 'security', label: 'אבטחה', show: canSettings || canRestrictions },
         { key: 'search', label: 'חיפוש לפי טלפון', show: canSearch },
         { key: 'voice', label: 'עוזר קולי', show: canVoice },
     ].filter(t => t.show);
     const [params, setParams] = useSearchParams();
-    const OLD_TABS: Record<string, string> = { phones: 'numbers', lines: 'numbers', ext: 'numbers', app: 'numbers' };    // links made before 2026-11-19
+    const OLD_TABS: Record<string, string> = { phones: 'numbers', lines: 'numbers', ext: 'numbers', app: 'numbers', status: 'numbers' };    // links made before 2026-11-19
     const wanted = OLD_TABS[params.get('tab') || ''] || params.get('tab');
     const tab = tabs.find(t => t.key === wanted)?.key ?? tabs[0]?.key;
     const setTab = (v: string) => setParams({ tab: v }, { replace: true });        // a tab's own parameters (?va=, ?call=) do not carry over
@@ -164,16 +99,15 @@ const TelephonyPage: React.FC = () => {
                 <PhoneIcon color="primary" fontSize="large" />
                 <Box sx={{ flexGrow: 1 }}>
                     <Typography variant="h4" fontWeight={600}>טלפוניה</Typography>
-                    <Typography variant="body2" color="text.secondary">המרכזייה של החברה (Asterisk / FreePBX): מצב, מספרים פנימיים וחיפוש לפי טלפון. הפורטל מנהל במרכזייה רק את הקצאת הטלפונים — לא ניתובים, קווים או תוכנית חיוג</Typography>
+                    <Typography variant="body2" color="text.secondary">המרכזייה של החברה (Asterisk / FreePBX): מספרים ומכשירים, שיחות וחיפוש לפי טלפון. הפורטל מנהל במרכזייה רק את הקצאת הטלפונים — לא ניתובים, קווים או תוכנית חיוג</Typography>
                 </Box>
                 {canSettings && <ModuleSettingsLink module="telephony" />}
             </Box>
             <Tabs value={tab} onChange={(_e, v) => setTab(v)} sx={{ mb: 2, borderBottom: 1, borderColor: 'divider' }}>
                 {tabs.map(t => <Tab key={t.key} value={t.key} label={t.label} data-testid={`tp-tab-${t.key}`} />)}
             </Tabs>
-            {tab === 'status' && <StatusTab canCertWrite={canWrite} />}
             {tab === 'numbers' && <TpNumbers perms={{ phonesRead: canPhones, phonesWrite: checkPermission(user, 'telephony.phones', 'write'), assign: canAssign,
-                                                       settingsRead: canSettings, settingsWrite: canWrite, app: canApp }} />}
+                                                       settingsRead: canSettings, settingsWrite: canWrite, app: canApp, view: canView }} />}
             {tab === 'calls' && <TpCalls canAll={checkPermission(user, 'telephony.calls_all', 'read')} canWrite={checkPermission(user, 'telephony.calls_all', 'write')} canSimulate={canWrite} />}
             {tab === 'stats' && <TpStatsPanel canCompany={checkPermission(user, 'portfolio.home', 'read')} />}
             {tab === 'template' && <TpTemplatePanel canWrite={checkPermission(user, 'telephony.template', 'write')} />}
