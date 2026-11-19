@@ -155,6 +155,9 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('tp-sim-number').fill('058-777-6655');
         await page.getByTestId('tp-sim-go').click();
         check('calls: the call is in the journal', await page.getByTestId('tp-call-row').first().waitFor({ timeout: 10000 }).then(() => true, () => false));
+        // «התקשרות חזרה»: the demo helper is older than v9 — the button explains it, nothing is dialled
+        await page.getByTestId('tp-dial').first().click();
+        check('calls: «התקשרות» explains what is missing (helper v9 / my number / a device)', await page.getByText(/גרסה 9|לא שויך לך מספר|אין מכשיר מחובר/).first().waitFor({ timeout: 8000 }).then(() => true, () => false));
         check('calls: the card of an unknown caller appears (nothing is opened)', await page.getByText(/שיחה: 058-777-6655/).first().waitFor({ timeout: 12000 }).then(() => true, () => false));
         check('calls: the browser listens to the SSE stream (not only the 3 s polling)', streamOpened);
         await page.getByRole('button', { name: 'סגירה' }).first().click().catch(() => undefined);
@@ -173,7 +176,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('calls: an answered call opens the company «בית» in a new tab', !!opened && /\/portfolio\/[0-9a-f-]+\/home/.test(opened.url()), opened ? opened.url() : 'no tab');
         if (opened) await opened.close();
         await page.getByTestId('tp-calls-missed').check();
-        await page.waitForTimeout(800);
+        await page.getByTestId('tp-call-row').first().waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);   // the list reloads
         check('calls: «שלא נענו» filters the journal', (await page.getByTestId('tp-call-row').count()) === 0);
         await page.getByTestId('tp-calls-missed').uncheck();
         // statistics (stage 7): the tiles and the company table count the simulated answered call

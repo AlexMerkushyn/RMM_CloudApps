@@ -6,6 +6,10 @@ only for the PBX (the source address must be in voice_ai_settings.allowed_ips; a
                        GET /route?cid=<caller>&lid=<linkedid>&ctx=day|night|holiday  → a call id (take it) or «off» (Shidurit)
                        GET /result?id=<call id>                                       → «done» (hang up) or «fallback» (Shidurit)
                        GET /health                                                    → «ok»
+                       GET /cid?number=<caller>   (FreePBX «CallerID Lookup», HTTP source; owner 2026-11-19) → the caller's name for the
+                                                  phone screen, plain text: «<name> - <company>», «<company>» or empty (the number stays).
+                                                  Only people shown on «עובדים» (pbx.calls.match). The token may come as the password of
+                                                  HTTP Basic (the lookup source has user / password fields), the header or ?t=.
   AUDIO_PORT (9092)  Asterisk AudioSocket(<call id>, portal:9092): 8 kHz 16-bit mono, 20 ms frames; the call id must be one
                      /route gave in the last 2 minutes (store.claim), otherwise the connection is hung up.
   LOCAL_PORT (9094)  only 127.0.0.1: our own speech models (local_speech) for the API and Celery — POST /stt?model=fast|whisper
@@ -15,6 +19,8 @@ Nothing here writes to the PBX. The service keeps a heartbeat in Redis (voice_ai
 the Celery task voice_ai_finalize (the ticket). Secrets and audio are never logged.
 """
 import asyncio
+import base64
+import binascii
 import json
 import logging
 import signal
@@ -224,7 +230,31 @@ async def run_call(call, cfg: dict, secrets: dict, port: Port, prompts: Optional
 def _reply(writer, status: int, body: str):
     reason = {200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found"}.get(status, "OK")
     data = body.encode()
-    writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain\r\nContent-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode() + data)
+    writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode() + data)
+
+
+CID_MAX = 40                                   # what a phone screen shows on one line; FreePBX keeps the name in CALLERID(name)
+
+
+def basic_password(headers: dict) -> Optional[str]:
+    """The password of `Authorization: Basic …` (FreePBX «CallerID Lookup» sends its user / password fields so)."""
+    v = headers.get("authorization") or ""
+    if not v.lower().startswith("basic "):
+        return None
+    try:
+        return base64.b64decode(v[6:].strip()).decode("utf-8", "replace").partition(":")[2] or None
+    except (ValueError, binascii.Error):
+        return None
+
+
+async def caller_name(db, number: Optional[str]) -> str:
+    """The text for the phone: «<name> - <company>» (one person of «עובדים»), «<company>» (several people of one company or a number
+    bound to a company), empty otherwise — the phone then shows the number as before."""
+    _m, known = await store.known_of(db, number)
+    name, company = (known.get("name") or "").strip(), (known.get("company") or "").strip()
+    text = f"{name} - {company}" if name and company else (name or company)
+    text = " ".join(text.replace('"', "").replace("\\", "").split())          # one line, nothing that breaks a SIP display name
+    return text[:CID_MAX].strip()
 
 
 async def on_http(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
@@ -253,16 +283,23 @@ async def handle_http(peer: str, method: str, target: str, headers: dict) -> tup
     """Separate from the socket so the tests call it directly. Every refusal is «off» for /route (the dialplan goes to Shidurit)."""
     url = urlsplit(target)
     q = {k: v[0] for k, v in parse_qs(url.query).items()}
+    no = "" if url.path == "/cid" else "off"          # a refusal must never become the caller's name on a phone
     async with AsyncSessionLocal() as db:
         row = await db.get(VoiceAiSettings, 1)
         if not allowed(row, peer):
-            return 403, "off"
+            return 403, no
         if url.path == "/health":
             return 200, "ok"
         if method != "GET":
-            return 400, "off"
-        if not store.token_ok(row, headers.get("x-voice-token") or q.get("t")):
-            return 403, "off"
+            return 400, no
+        if not store.token_ok(row, headers.get("x-voice-token") or basic_password(headers) or q.get("t")):
+            return 403, no
+        if url.path == "/cid":
+            try:
+                return 200, await caller_name(db, q.get("number") or q.get("cid"))
+            except Exception:
+                logger.exception("cid lookup failed")
+                return 200, ""
         if url.path == "/route":
             try:
                 return 200, await store.route(db, q.get("cid"), q.get("lid"), q.get("ctx"))

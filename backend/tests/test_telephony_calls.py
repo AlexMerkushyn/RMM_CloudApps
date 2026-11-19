@@ -443,6 +443,73 @@ def test_company_report_endpoint(ctx):
     assert all({"in", "out", "talk_s", "calls", "missed"} <= set(c) for c in j["companies"])
 
 
+def test_dial_number_forms():
+    from app.routers.telephony_dial import dial_number
+    assert [dial_number(x) for x in ("+972501234567", "972501234567", "050-123-4567", "02-5551234", "1800123456", "*2000")] == \
+        ["0501234567", "0501234567", "0501234567", "025551234", "1800123456", "2000"]
+    assert [dial_number(x) for x in ("100", "112", "", None, "anonymous", "+447700900123", "00447700900123", "12", "05012")] == [None] * 9
+
+
+def test_dial_from_the_journal_rings_my_phone(ctx, monkeypatch):
+    """«התקשרות חזרה» (owner 2026-11-19): the PBX (helper ≥ 9) rings MY number — one device or all — and then dials the number of a call
+    of the journal I may see. No hand-typed number, no hidden / emergency / abroad, nothing without a registered device."""
+    from app.services.pbx import store as pbx_store
+    from app.services.pbx.client import PbxClient
+    from app.services.pbx.demo import FakeHelper, FakeTransport
+    client, h, _u, _c = ctx
+    helper = FakeHelper()
+    monkeypatch.setattr(pbx_store, "build_client", lambda row: PbxClient(FakeTransport(helper)))
+    assert client.put("/api/telephony/settings", json={"enabled": True, "simulate": True}, headers=h["admin"]).status_code == 200
+    now = datetime.now(timezone.utc)
+
+    async def calls():
+        async with AsyncSessionLocal() as db:
+            ids = {}
+            for key, num, rang in (("mine", "+972501234567", ["203"]), ("hidden", "anonymous", ["203"]), ("abroad", "+447700900123", ["203"]),
+                                   ("other", "0502223333", ["204"])):
+                c = PbxCall(linkedid=f"{P}-dial-{key}", direction="in", state="ended", started_at=now, external_number=num, rang_exts=rang, candidates=[],
+                            match="none", source="ami")
+                db.add(c)
+                await db.flush()
+                ids[key] = str(c.id)
+            await db.commit()
+            return ids
+    ids = run(client, calls)
+    url = lambda k: f"/api/telephony/calls/{ids[k]}/dial"                                   # noqa: E731
+    assert client.post(url("mine"), json={}, headers=h["none"]).status_code == 403
+    assert client.get("/api/telephony/me/devices", headers=h["none"]).status_code == 403
+    # helper < 9: not yet
+    d = client.get("/api/telephony/me/devices", headers=h["own"]).json()
+    assert d["ext"] == "203" and d["ready"] is False and "9" in d["reason"] and len(d["devices"]) == 1
+    r = client.post(url("mine"), json={}, headers=h["own"])
+    assert r.status_code == 409 and helper.originated == []
+    helper.version = 9
+    d = client.get("/api/telephony/me/devices", headers=h["own"]).json()
+    assert d["ready"] is True and d["devices"][0]["id"] == "10.0.0.50:" and d["devices"][0]["kind"] == "desk"
+    # all devices / one device
+    r = client.post(url("mine"), json={}, headers=h["own"])
+    assert r.status_code == 200 and r.json()["number"] == "0501234567" and helper.originated[-1] == {"ext": "203", "number": "0501234567"}
+    r = client.post(url("mine"), json={"device": "10.0.0.50:"}, headers=h["own"])
+    assert r.status_code == 200 and helper.originated[-1] == {"ext": "203", "number": "0501234567", "contact": {"ip": "10.0.0.50", "port": None}}
+    assert client.post(url("mine"), json={"device": "10.9.9.9:5060"}, headers=h["own"]).status_code == 409    # not registered now
+    # not dialable / not mine / no device / no number of my own
+    assert client.post(url("hidden"), json={}, headers=h["own"]).status_code == 422
+    assert client.post(url("abroad"), json={}, headers=h["own"]).status_code == 422
+    assert client.post(url("other"), json={}, headers=h["own"]).status_code == 404                     # a call of 204: not in my journal
+    r = client.post(url("other"), json={}, headers=h["own2"])
+    assert r.status_code == 409 and "אין מכשיר" in r.json()["detail"]                                   # 204 has no device registered
+    r = client.post(url("mine"), json={}, headers=h["all"])
+    assert r.status_code == 409 and "מספר פנימי" in r.json()["detail"]                                  # sees every call, but has no number
+    helper.fail["call.originate"] = "rate_limited"
+    assert client.post(url("mine"), json={}, headers=h["own"]).status_code == 409
+    n = len(helper.originated)
+
+    async def audit():
+        async with AsyncSessionLocal() as db:
+            return (await db.execute(text("SELECT count(*) FROM audit_logs WHERE action = 'PBX_CALL_DIAL' AND user_name LIKE :p"), {"p": P + "%"})).scalar()
+    assert run(client, audit) >= 3 and n == 2
+
+
 def test_rotate_secret_and_admin_password(ctx, monkeypatch):
     from app.services.pbx import store as pbx_store
     from app.services.pbx.client import PbxClient

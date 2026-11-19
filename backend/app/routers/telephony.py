@@ -37,6 +37,8 @@ GET/POST /telephony/admin-password, POST …/reveal  the one admin password of t
 GET    /telephony/stats/companies?month=YYYY-MM  minutes of talk per company for one calendar month (all companies; the page makes the CSV)  telephony.calls_all
 GET    /telephony/stats                      minutes per company, calls per technician / hour / weekday, missed share (days 7–365)        telephony.calls_all
 POST   /telephony/calls/{id}/callback        «חזרנו ללקוח» on a missed call                                                            telephony.calls_own | calls_all
+GET    /telephony/me/devices                 my number and the devices on it (routers/telephony_dial.py)                               telephony.calls_own | calls_all
+POST   /telephony/calls/{id}/dial            «התקשרות חזרה»: the PBX rings my phone, then calls the number of that call (helper ≥ 9)     telephony.calls_own | calls_all
 GET    /telephony/numbers | POST | DELETE    numbers a person tied to a company (win over the employees' numbers)                      telephony.calls_all read | write
 GET/PUT /telephony/ami, POST /telephony/ami/keypair  the AMI listener: switch, AMI user + secret (never returned), its own tunnel key + status       telephony.settings
 POST   /telephony/calls/simulate (+ /{id}/simulate)  a call from nowhere — demo mode only                                                 telephony.settings write
@@ -1111,3 +1113,5 @@ from app.routers.telephony_restrictions import router as _restrictions_router  #
 router.include_router(_restrictions_router)
 from app.routers.telephony_lines import router as _lines_router  # noqa: E402
 router.include_router(_lines_router)
+from app.routers.telephony_dial import router as _dial_router  # noqa: E402
+router.include_router(_dial_router)
