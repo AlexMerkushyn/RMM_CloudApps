@@ -192,8 +192,9 @@ async def _bans() -> dict:
             return {"ok": False, "error": e.code}
         prev = row.security_state or {}
         n, cur = await security.scan_status(db, data, cfg, prev, now, await devices.our_addresses(db, cfg, now))
-        row.security_state = {**cur, **{k: prev[k] for k in ("lockdown", "check") if k in prev}}
+        row.security_state = {**cur, **{k: prev[k] for k in ("lockdown", "check", "ports_mail") if k in prev}}
         mark(True, "")
+        await security.settle_noise(db, now)                      # RTP / ephemeral «new ports» of before 2.38.2 — checked by the portal itself
         await db.commit()                                         # the events and the baseline first: nothing below may lose them
         try:
             version = int(((data.get("versions") or {}).get("helper")) or (row.last_status or {}).get("helper_version") or 0)
@@ -208,6 +209,16 @@ async def _bans() -> dict:
                 log.info("restrictions.get skipped: %s", e.code)
         if n:
             await _security_mail(db, cfg)
+        try:                                                      # ports: one short e-mail a day, never per port (owner 2026-11-19)
+            from app.services import portal_address
+            link = f"{((await portal_address.direct_base(db)) or '').rstrip('/')}/telephony?tab=security"
+            day = await security.ports_digest(db, cfg, row.security_state, link, now)
+            if day:
+                row.security_state = {**row.security_state, "ports_mail": day}
+                await db.commit()
+        except Exception as e:                                    # the mail never breaks the check
+            await db.rollback()
+            log.warning("PBX ports digest failed: %s", type(e).__name__)
         return {"ok": True, "security": n, "our_bans": len(row.security_state.get("our_bans") or [])}
 
 

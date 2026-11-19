@@ -39,6 +39,7 @@ async def _out(db: AsyncSession) -> dict:
     auto = [{"ip": ip, "label": label} for ip, label in ours.items() if ip not in {k["ip"] for k in cfg["known_ips"]}][:50]
     st = row.security_state or {}
     return {"settings": cfg, "our_bans": st.get("our_bans") or [], "ours_auto": auto, "check": st.get("check"), "firewall": st.get("firewall"),
+            "firewall_off": security.firewall_off(st.get("firewall")), "ports": st.get("ports") or [], "ports_mail": st.get("ports_mail"),
             "events": [_event(e) for e in events], "open": sum(1 for e in events if e.ack_at is None),
             "journal_days": days, "baseline_ready": days >= security.BASELINE_DAYS, "demo": row.simulate, "listening": bool(row.ami_enabled)}
 
@@ -117,8 +118,13 @@ async def ack_event(event_id: str, request: Request, db: AsyncSession = Depends(
 
 
 @router.post("/security/ack-all")
-async def ack_all(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(sec_write)):
-    res = await db.execute(update(PbxSecurityEvent).where(PbxSecurityEvent.ack_at.is_(None)).values(ack_at=datetime.now(timezone.utc), ack_by=user.username))
+async def ack_all(request: Request, kind: str | None = None, db: AsyncSession = Depends(get_db), user: User = Depends(sec_write)):
+    """«סימון הכול כנבדק»; with `kind` only the events of that kind (the grouped «new ports» row)."""
+    q = update(PbxSecurityEvent).where(PbxSecurityEvent.ack_at.is_(None))
+    if kind:
+        q = q.where(PbxSecurityEvent.kind == kind[:32])
+    res = await db.execute(q.values(ack_at=datetime.now(timezone.utc), ack_by=user.username))
     await db.commit()
-    await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_SECURITY_ACK_ALL", module="telephony", status=200, ip_address=client_ip(request), details={"count": res.rowcount})
+    await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_SECURITY_ACK_ALL", module="telephony", status=200, ip_address=client_ip(request),
+                          details={"count": res.rowcount, "kind": kind[:32] if kind else None})
     return await _out(db)

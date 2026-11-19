@@ -25,7 +25,7 @@ const RULES: { key: keyof TpSecuritySettings; label: string; hint: string }[] = 
     { key: 'our_bans', label: 'כתובת שלנו נחסמה', hint: 'קריטי — נבדק כל דקה: מייל מיד ושורה בפעמון עד השחרור. «שלנו» = הרשימה למטה + כתובות שהמספרים שלנו נרשמו מהן ב-14 הימים האחרונים' },
     { key: 'bans', label: 'fail2ban חסם כתובת', hint: 'בינוני לחסימת SIP וקבצי הטלפונים, גבוה ל-SSH ולממשק הניהול; fail2ban שנעצר — קריטי תמיד' },
     { key: 'config_drift', label: 'הגדרות המרכזייה השתנו', hint: 'קריטי למנהלים, גבוה לניתובים / קווים / PIN / SSH / fail2ban, בינוני למספרים והגדרות SIP — השוואה לבדיקה הקודמת' },
-    { key: 'new_port', label: 'פורט חדש נפתח במרכזייה', hint: 'גבוה — פורט שאינו מקומי ולא היה פתוח קודם' },
+    { key: 'new_port', label: 'פורט חדש נפתח במרכזייה', hint: 'גבוה — פורט שאינו מקומי ולא היה פתוח קודם. מייל מסכם אחד ביום, בלי רשימה; פורטי השמע של השיחות (UDP 10000–20000) ופורטי UDP זמניים לא נחשבים' },
     { key: 'new_admin', label: 'מנהל FreePBX חדש / כניסת SSH בסיסמה נפתחה', hint: 'קריטי / גבוה' },
 ];
 const when = (v: string | null) => (v ? new Date(v).toLocaleString('he-IL') : '—');
@@ -37,6 +37,7 @@ export const TpSecurityPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
     const [mails, setMails] = useState('');
     const [busy, setBusy] = useState(false);
     const [showAll, setShowAll] = useState(false);
+    const [portsOpen, setPortsOpen] = useState(false);
     const load = useCallback(async () => {
         try { const r = await api.tpSecurity(); setData(r); setF(r.settings); setMails(r.settings.emails.join(', ')); }
         catch (e) { enqueueSnackbar(apiErrorText(e, 'הטעינה נכשלה'), { variant: 'error' }); }
@@ -54,12 +55,15 @@ export const TpSecurityPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
         try { const r = await api.tpSecurityAck(e.id); setData({ ...data, events: data.events.map(x => (x.id === e.id ? r : x)), open: Math.max(data.open - 1, 0) }); }
         catch (x) { enqueueSnackbar(apiErrorText(x, 'הפעולה נכשלה'), { variant: 'error' }); }
     };
-    const ackAll = async () => {
-        try { setData(await api.tpSecurityAckAll()); } catch (x) { enqueueSnackbar(apiErrorText(x, 'הפעולה נכשלה'), { variant: 'error' }); }
+    const ackAll = async (kind?: string) => {
+        try { setData(await api.tpSecurityAckAll(kind)); } catch (x) { enqueueSnackbar(apiErrorText(x, 'הפעולה נכשלה'), { variant: 'error' }); }
     };
     const num = (k: keyof TpSecuritySettings, label: string, min: number, max: number) => (
         <TextField size="small" type="number" label={label} value={f[k] as number} onChange={e => setF({ ...f, [k]: Number(e.target.value) })} slotProps={{ htmlInput: { min, max } }} />);
-    const shown = data.events.filter(e => showAll || !e.ack_at);
+    const visible = data.events.filter(e => showAll || !e.ack_at);
+    const portEvents = visible.filter(e => e.kind === 'new_port');           // one row for all of them (owner 2026-11-19: the list was huge)
+    const portsOpenN = portEvents.filter(e => !e.ack_at).length;
+    const shown = visible.filter(e => e.kind !== 'new_port' || portsOpen);
     return (
         <Box data-testid="tp-security" sx={{ display: 'grid', gap: 2 }}>
             <Alert severity={data.open ? 'warning' : 'success'}>
@@ -74,6 +78,10 @@ export const TpSecurityPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                         label={data.firewall.freepbx.running ? 'חומת האש של FreePBX פועלת' : `חומת האש של FreePBX לא פועלת${data.firewall.input_policy === 'ACCEPT' ? ' (המרכזייה פתוחה — רק fail2ban מגן)' : ''}`} />
                 </Tooltip>}
             </Box>
+            {data.firewall_off && <Alert severity="warning" data-testid="tp-sec-fw-off">
+                <b>חומת האש של המרכזייה כבויה</b> (מדיניות INPUT: ACCEPT, חומת האש של FreePBX לא פועלת) — כל {data.ports.length} הפורטים שהמרכזייה מאזינה להם פתוחים לכל מי שמגיע אליה דרך ה-FortiGate; מה שמגן כרגע הוא ה-FortiGate ו-fail2ban.
+                כל עוד היא כבויה, המייל היומי אומר רק את זה, בלי רשימת פורטים. את חומת האש מפעילים במרכזייה (סוכן המרכזייה), לא מהפורטל.
+            </Alert>}
             {data.our_bans.map(b => <Alert key={`${b.ip}-${b.jail}`} severity="error" data-testid="tp-our-ban">
                 <b>המרכזייה חוסמת כתובת שלנו: {b.ip}</b> ({b.label}{b.jail ? ` · ${b.jail}` : ''}{b.since ? ` · מ-${when(b.since)}` : ''}) — המכשירים מהכתובת הזאת לא יכולים להתקשר. לשחרור: «הגבלות המרכזייה» למטה ← fail2ban ← החסימה.
             </Alert>)}
@@ -83,9 +91,18 @@ export const TpSecurityPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
                 <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, mb: 1, flexWrap: 'wrap' }}>
                     <Typography fontWeight={600} sx={{ flexGrow: 1 }}>אירועים</Typography>
                     <FormControlLabel label="כולל שטופלו" control={<Switch size="small" checked={showAll} onChange={e => setShowAll(e.target.checked)} />} />
-                    {canWrite && data.open > 0 && <Button size="small" onClick={ackAll} data-testid="tp-sec-ack-all">סימון הכול כנבדק</Button>}
+                    {canWrite && data.open > 0 && <Button size="small" onClick={() => ackAll()} data-testid="tp-sec-ack-all">סימון הכול כנבדק</Button>}
                 </Box>
-                {shown.length === 0 ? <Typography variant="body2" color="text.secondary">אין אירועים להצגה.</Typography> : (
+                {portEvents.length > 0 && <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 1, p: 1, borderRadius: 1, bgcolor: 'action.hover' }} data-testid="tp-sec-ports">
+                    <Chip size="small" label={SEV.high.label} color={portsOpenN ? 'error' : 'default'} />
+                    <Typography variant="body2" sx={{ flexGrow: 1 }}>
+                        {portsOpenN ? `${portsOpenN} פורטים חדשים נפתחו במרכזייה` : `${portEvents.length} פורטים חדשים (נבדקו)`}{data.firewall_off ? ' · חומת האש כבויה, כל הפורטים פתוחים' : ''}
+                        {' · '}מייל מסכם פעם ביום{data.ports_mail ? ` (אחרון: ${data.ports_mail.slice(6, 8)}.${data.ports_mail.slice(4, 6)})` : ''}
+                    </Typography>
+                    <Button size="small" onClick={() => setPortsOpen(!portsOpen)} data-testid="tp-sec-ports-toggle">{portsOpen ? 'הסתרת הפורטים' : 'הצגת הפורטים'}</Button>
+                    {canWrite && portsOpenN > 0 && <Button size="small" onClick={() => ackAll('new_port')} data-testid="tp-sec-ports-ack">סימון הפורטים כנבדקו</Button>}
+                </Box>}
+                {shown.length === 0 ? (portEvents.length ? null : <Typography variant="body2" color="text.secondary">אין אירועים להצגה.</Typography>) : (
                     <Table size="small"><TableHead><TableRow><TableCell>חומרה</TableCell><TableCell>מתי</TableCell><TableCell>אירוע</TableCell><TableCell>פרטים</TableCell><TableCell /></TableRow></TableHead>
                         <TableBody>{shown.map(e => (
                             <TableRow key={e.id} sx={{ opacity: e.ack_at ? 0.55 : 1 }} data-testid="tp-sec-event">
