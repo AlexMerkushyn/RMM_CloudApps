@@ -138,6 +138,9 @@ export interface TpMonitor { settings: TpMonitorSettings; items: TpMonitorItem[]
 
 /* stage 6: calls */
 export interface TpCandidate { employee_id: string; full_name: string; position: string | null; company_id: string; company_name: string | null; field: string }
+/** «התקשרות חזרה»: my number and the devices registered on it now (helper ≥ 9 = `ready`) */
+export interface TpMyDevice { id: string; kind: 'desk' | 'mobile' | 'desktop' | 'softphone' | 'other'; kind_label: string; label: string; ip: string }
+export interface TpMyDevices { ext: string | null; devices: TpMyDevice[]; ready: boolean; reason: string | null }
 export interface TpCall {
     id: string;
     direction: 'in' | 'out' | 'internal';

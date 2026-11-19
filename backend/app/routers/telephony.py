@@ -37,6 +37,8 @@ GET/POST /telephony/admin-password, POST …/reveal  the one admin password of t
 GET    /telephony/stats/companies?month=YYYY-MM  minutes of talk per company for one calendar month (all companies; the page makes the CSV)  telephony.calls_all
 GET    /telephony/stats                      minutes per company, calls per technician / hour / weekday, missed share (days 7–365)        telephony.calls_all
 POST   /telephony/calls/{id}/callback        «חזרנו ללקוח» on a missed call                                                            telephony.calls_own | calls_all
+GET    /telephony/me/devices                 my number and the devices on it (routers/telephony_dial.py)                               telephony.calls_own | calls_all
+POST   /telephony/calls/{id}/dial            «התקשרות חזרה»: the PBX rings my phone, then calls the number of that call (helper ≥ 9)     telephony.calls_own | calls_all
 GET    /telephony/numbers | POST | DELETE    numbers a person tied to a company (win over the employees' numbers)                      telephony.calls_all read | write
 GET/PUT /telephony/ami, POST /telephony/ami/keypair  the AMI listener: switch, AMI user + secret (never returned), its own tunnel key + status       telephony.settings
 POST   /telephony/calls/simulate (+ /{id}/simulate)  a call from nowhere — demo mode only                                                 telephony.settings write
@@ -254,7 +256,7 @@ async def set_extension(user_id: uuid.UUID, body: ExtensionIn, request: Request,
 
 @router.get("/search")
 async def search_phone(q: str = Query(..., min_length=1, max_length=60), db: AsyncSession = Depends(get_db), user: User = Depends(view)):
-    """«חיפוש לפי טלפון»: the people (active and left) whose work or mobile number is the one typed — in any format
+    """«חיפוש לפי טלפון»: the people of «עובדים» (active and left, and «מוסתרים») whose work or mobile number is the one typed — in any format
     (0501234567, +972-50-123-4567, 972501234567). Needs the right to read «עובדים» as well: it shows their data."""
     if not user_can(user, "portfolio.employees", "read"):
         raise HTTPException(status_code=403, detail="Read permission required")
@@ -263,10 +265,12 @@ async def search_phone(q: str = Query(..., min_length=1, max_length=60), db: Asy
         raise HTTPException(status_code=422, detail="יש להקליד מספר טלפון מלא (לפחות 9 ספרות)")
     tails = {k[-7:] for k in keys_}            # a number may be written «02-5551234 / 5551299»: only the subscriber part is always there
     digits = func.regexp_replace(func.coalesce(Employee.work_phone, "") + " " + func.coalesce(Employee.mobile_phone, ""), r"\D", "", "g")
-    rows = (await db.execute(select(Employee, Company.name).join(Company, Company.id == Employee.company_id)
+    rows = (await db.execute(select(Employee, Company).join(Company, Company.id == Employee.company_id)
                              .where(or_(*[digits.like(f"%{t}%") for t in tails]), Employee.delete_due_at.is_(None)).limit(200))).all()
+    from app.services import employee_identity as ident
     out = []
-    for emp, company_name in rows:
+    for emp, company in await ident.on_employees_page(db, [tuple(r) for r in rows]):     # not M365 / AD users waiting for approval
+        company_name = company.name
         found = [f for f, v in (("work_phone", emp.work_phone), ("mobile_phone", emp.mobile_phone)) if phone_keys(v) & keys_]
         if not found:
             continue
@@ -1109,3 +1113,5 @@ from app.routers.telephony_restrictions import router as _restrictions_router  #
 router.include_router(_restrictions_router)
 from app.routers.telephony_lines import router as _lines_router  # noqa: E402
 router.include_router(_lines_router)
+from app.routers.telephony_dial import router as _dial_router  # noqa: E402
+router.include_router(_dial_router)

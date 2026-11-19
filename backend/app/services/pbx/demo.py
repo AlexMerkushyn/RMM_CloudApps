@@ -36,6 +36,7 @@ class FakeHelper:
         self.cert_days = 90                        # days left on the certificate (cert.install renews it to 90)
         self.pending_key = False
         self.rotated: list[str] = []
+        self.originated: list[dict] = []           # call.originate (helper v9)
         self.admin_pwd: str | None = None
         self.admin_set_at: str | None = None
         self.calls: list[tuple[str, dict]] = []
@@ -299,6 +300,20 @@ class FakeHelper:
             if self.links_issued > 10:
                 raise PbxError("rate_limited")
             return {"url": "https://pbx.example.invalid:8443/l/?t=" + "0" * 64, "expires_unused_s": 86400}
+        if op == "call.originate":                    # v9: rings the number's phone (one contact or all), then dials
+            if self.version < 9:
+                raise PbxError("bad_request")
+            if args.get("ext") not in self.exts:
+                raise PbxError("unknown_ext")
+            if set(args) - {"ext", "number", "contact"} or not re.fullmatch(r"\*?\d{4,10}", str(args.get("number") or "")):
+                raise PbxError("bad_request")
+            regs = next((r["contacts"] for r in self._status()["registrations"] if r["ext"] == args["ext"]), [])
+            if not regs:
+                raise PbxError("no_device")
+            if "contact" in args and not any(c.get("ip") == args["contact"].get("ip") and c.get("port") == args["contact"].get("port") for c in regs):
+                raise PbxError("no_device")
+            self.originated.append(dict(args))
+            return {"ringing": args["ext"], "contacts": 1 if "contact" in args else len(regs)}
         if op == "ext.rotate_secret":
             if args.get("ext") not in self.exts:
                 raise PbxError("unknown_ext")

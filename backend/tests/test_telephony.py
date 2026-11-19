@@ -192,7 +192,9 @@ def ctx(app_client):
             await db.flush()
             db.add_all([Employee(company_id=c.id, full_name=f"{PREFIX} Dana", mobile_phone="050-123-4567", position="CFO"),
                         Employee(company_id=c.id, full_name=f"{PREFIX} Ron", work_phone="+972 2 5551234 / 5551299"),
-                        Employee(company_id=c.id, full_name=f"{PREFIX} Gone", mobile_phone="0509999991", terminated_date=text("now()"))])
+                        Employee(company_id=c.id, full_name=f"{PREFIX} Gone", mobile_phone="0509999991", terminated_date=text("now()")),
+                        # an M365 user still waiting on «אישור לעובדים» is not on «עובדים» — the phone search does not find it (2026-11-19)
+                        Employee(company_id=c.id, full_name=f"{PREFIX} M365 waiting", mobile_phone="050-123-4567", source="m365", m365_pending={"new": True})])
             await db.commit()
             return tokens, users, saved
 

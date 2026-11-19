@@ -307,6 +307,42 @@ def env(app_client):
     app_client.portal.call(teardown, saved_ms, saved)
 
 
+def test_cid_lookup_for_the_phone_screen(env):
+    """FreePBX «CallerID Lookup» (HTTP source) asks /cid?number=… — the name and company of one person of «עובדים», the company of several
+    people of one company, nothing for an unknown number; every refusal is an empty body (never «off» on a phone screen)."""
+    import base64 as b64
+    from app.models.company import Company
+    from app.models.employee import Employee
+    client, token = env
+    basic = {"authorization": "Basic " + b64.b64encode(f"pbx:{token}".encode()).decode()}
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            c = Company(name="CID Test Co", slug=f"{P}-cid")
+            db.add(c)
+            await db.flush()
+            db.add_all([Employee(company_id=c.id, full_name=f"{P} Dana Cohen", mobile_phone="050-999-1101"),
+                        Employee(company_id=c.id, full_name=f"{P} Twin A", work_phone="03-9991102"),
+                        Employee(company_id=c.id, full_name=f"{P} Twin B", work_phone="03-9991102")])
+            await db.commit()
+            try:
+                assert await service.handle_http(PBX_IP, "GET", "/cid?number=0509991101", basic) == (200, f"{P} Dana Cohen - CID Test Co"[:service.CID_MAX].strip())
+                assert await service.handle_http(PBX_IP, "GET", "/cid?number=%2B972509991101", {"x-voice-token": token}) == (200, f"{P} Dana Cohen - CID Test Co"[:service.CID_MAX].strip())
+                assert await service.handle_http(PBX_IP, "GET", "/cid?number=039991102", basic) == (200, "CID Test Co")        # two people, one company
+                assert await service.handle_http(PBX_IP, "GET", "/cid?number=0521119999", basic) == (200, "")                 # unknown: the number stays
+                assert await service.handle_http(PBX_IP, "GET", "/cid?number=anonymous", basic) == (200, "")
+                bad = {"authorization": "Basic " + b64.b64encode(b"pbx:wrong").decode()}
+                assert await service.handle_http(PBX_IP, "GET", "/cid?number=0509991101", bad) == (403, "")
+                assert await service.handle_http("10.1.1.1", "GET", "/cid?number=0509991101", basic) == (403, "")
+                assert await service.handle_http(PBX_IP, "POST", "/cid?number=0509991101", basic) == (400, "")
+                assert service.basic_password({"authorization": "Basic !!!"}) is None and service.basic_password({}) is None
+            finally:
+                await db.execute(delete(Employee).where(Employee.company_id == c.id))
+                await db.execute(delete(Company).where(Company.id == c.id))
+                await db.commit()
+    client.portal.call(go)
+
+
 def test_route_decisions_and_result(env):
     client, token = env
 

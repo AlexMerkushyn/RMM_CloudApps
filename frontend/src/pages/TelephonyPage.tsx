@@ -1,19 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import {
-    Alert, Autocomplete, Box, Button, Card, CardContent, Chip, CircularProgress, InputAdornment, Paper, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Typography,
+    Alert, Box, Button, Card, CardContent, Chip, CircularProgress, InputAdornment, Paper, Tab, Table, TableBody, TableCell, TableHead, TableRow, Tabs, TextField, Typography,
 } from '@mui/material';
 import { Phone as PhoneIcon, Refresh as RefreshIcon, Search as SearchIcon } from '@mui/icons-material';
-import { useSnackbar } from 'notistack';
 import { useAuth } from '../contexts/AuthContext';
 import { checkAnyPermission, checkPermission } from '../components/PermissionGuard';
 import { api } from '../api/client';
-import type { TpExtension, TpMonitor, TpSearchRow, TpStatus, TpUser } from '../types/telephony';
+import type { TpExtension, TpMonitor, TpSearchRow, TpStatus } from '../types/telephony';
 import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
-import { TpLinesPanel } from '../components/Telephony/TpLines';
-import { TpPhones } from '../components/Telephony/TpPhones';
 import { TpTemplatePanel } from '../components/Telephony/TpTemplate';
-import { TpApp } from '../components/Telephony/TpApp';
+import { TpNumbers } from '../components/Telephony/TpNumbers';
 import { TpCalls } from '../components/Telephony/TpCalls';
 import { TpStatsPanel } from '../components/Telephony/TpStats';
 import { TpCertCard } from '../components/Telephony/TpCert';
@@ -90,46 +87,6 @@ const StatusTab: React.FC<{ canCertWrite: boolean }> = ({ canCertWrite }) => {
     );
 };
 
-const ExtensionsTab: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
-    const { enqueueSnackbar } = useSnackbar();
-    const [users, setUsers] = useState<TpUser[]>([]);
-    const [exts, setExts] = useState<TpExtension[]>([]);
-    const load = useCallback(async () => {
-        try { setUsers(await api.tpUsers()); } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון משתמשים'), { variant: 'error' }); }
-        try { setExts(await api.tpExtensions()); } catch { setExts([]); }          // the list of the PBX is a suggestion, the number can be typed
-    }, [enqueueSnackbar]);
-    useEffect(() => { load(); }, [load]);
-    const save = async (u: TpUser, value: string | null) => {
-        const ext = (value || '').trim() || null;
-        if (ext === u.pbx_extension) return;
-        try { await api.tpSetExtension(u.id, ext); enqueueSnackbar('נשמר', { variant: 'success' }); await load(); }
-        catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); await load(); }
-    };
-    return (
-        <Box>
-            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>כל משתמש בפורטל יכול להיות משויך למספר פנימי אחד במרכזייה (ולמספר — משתמש אחד). השיוך משמש ל-QR של Linphone ולכרטיס הטכנאי.</Typography>
-            <Paper variant="outlined" sx={{ overflowX: 'auto' }}>
-                <Table size="small">
-                    <TableHead><TableRow><TableCell>משתמש</TableCell><TableCell>שם</TableCell><TableCell sx={{ width: 260 }}>מספר פנימי</TableCell></TableRow></TableHead>
-                    <TableBody>
-                        {users.map(u => (
-                            <TableRow key={u.id}>
-                                <TableCell>{u.username}</TableCell><TableCell>{u.full_name}</TableCell>
-                                <TableCell>
-                                    <Autocomplete freeSolo size="small" disabled={!canWrite} options={exts.map(e => e.ext)} value={u.pbx_extension || ''} key={`${u.id}-${u.pbx_extension}`}
-                                        getOptionLabel={o => { const n = exts.find(e => e.ext === o)?.name; return n ? `${o} — ${n}` : String(o); }}
-                                        onChange={(_e, v) => save(u, v)} onBlur={e => save(u, (e.target as HTMLInputElement).value.split(' ')[0])}
-                                        renderInput={p => <TextField {...p} placeholder="—" slotProps={{ htmlInput: { ...p.inputProps, dir: 'ltr', 'data-testid': `tp-user-${u.username}` } }} />} />
-                                </TableCell>
-                            </TableRow>
-                        ))}
-                    </TableBody>
-                </Table>
-            </Paper>
-        </Box>
-    );
-};
-
 const SearchTab: React.FC = () => {
     const [q, setQ] = useState('');
     const [rows, setRows] = useState<TpSearchRow[] | null>(null);
@@ -189,17 +146,15 @@ const TelephonyPage: React.FC = () => {
         { key: 'status', label: 'מצב המרכזייה', show: canView },
         { key: 'calls', label: 'שיחות', show: canCalls },
         { key: 'stats', label: 'סטטיסטיקה', show: checkPermission(user, 'telephony.calls_all', 'read') },
-        { key: 'phones', label: 'טלפונים', show: canPhones || canAssign },
-        { key: 'lines', label: 'שלוחות', show: canPhones },
+        { key: 'numbers', label: 'מספרים ומכשירים', show: canPhones || canAssign || canSettings || canApp },   // was «טלפונים», «שלוחות», «אפליקציה», «שיוך מספרים»
         { key: 'template', label: 'תבנית M7', show: canTemplate },
-        { key: 'app', label: 'אפליקציה', show: canApp },
         { key: 'security', label: 'אבטחה', show: canSettings || canRestrictions },
-        { key: 'ext', label: 'שיוך מספרים', show: canSettings },
         { key: 'search', label: 'חיפוש לפי טלפון', show: canSearch },
         { key: 'voice', label: 'עוזר קולי', show: canVoice },
     ].filter(t => t.show);
     const [params, setParams] = useSearchParams();
-    const wanted = params.get('tab');
+    const OLD_TABS: Record<string, string> = { phones: 'numbers', lines: 'numbers', ext: 'numbers', app: 'numbers' };    // links made before 2026-11-19
+    const wanted = OLD_TABS[params.get('tab') || ''] || params.get('tab');
     const tab = tabs.find(t => t.key === wanted)?.key ?? tabs[0]?.key;
     const setTab = (v: string) => setParams({ tab: v }, { replace: true });        // a tab's own parameters (?va=, ?call=) do not carry over
     if (!canView && !canSettings && !canRestrictions && !canPhones && !canAssign && !canTemplate && !canApp && !canCalls && !canVoice) return <Navigate to="/" replace />;
@@ -217,14 +172,12 @@ const TelephonyPage: React.FC = () => {
                 {tabs.map(t => <Tab key={t.key} value={t.key} label={t.label} data-testid={`tp-tab-${t.key}`} />)}
             </Tabs>
             {tab === 'status' && <StatusTab canCertWrite={canWrite} />}
-            {tab === 'phones' && <TpPhones canRead={canPhones} canWrite={checkPermission(user, 'telephony.phones', 'write')} canAssign={canAssign} />}
-            {tab === 'lines' && <TpLinesPanel />}
+            {tab === 'numbers' && <TpNumbers perms={{ phonesRead: canPhones, phonesWrite: checkPermission(user, 'telephony.phones', 'write'), assign: canAssign,
+                                                       settingsRead: canSettings, settingsWrite: canWrite, app: canApp }} />}
             {tab === 'calls' && <TpCalls canAll={checkPermission(user, 'telephony.calls_all', 'read')} canWrite={checkPermission(user, 'telephony.calls_all', 'write')} canSimulate={canWrite} />}
             {tab === 'stats' && <TpStatsPanel canCompany={checkPermission(user, 'portfolio.home', 'read')} />}
-            {tab === 'app' && <TpApp />}
             {tab === 'template' && <TpTemplatePanel canWrite={checkPermission(user, 'telephony.template', 'write')} />}
             {tab === 'security' && <Box sx={{ display: 'grid', gap: 2 }}>{canSettings && <TpSecurityPanel canWrite={canWrite} />}{canRestrictions && <TpRestrictionsPanel canWrite={checkPermission(user, 'telephony.restrictions', 'write')} />}</Box>}
-            {tab === 'ext' && <ExtensionsTab canWrite={canWrite} />}
             {tab === 'search' && <SearchTab />}
             {tab === 'voice' && <VoiceAiPanel />}
         </Box>

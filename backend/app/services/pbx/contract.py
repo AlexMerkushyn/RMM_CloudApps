@@ -9,7 +9,8 @@ MIN_HELPER_VERSION = 1
 OPS_READ = ("status", "ext.list", "phones.get", "template.get", "cert.status", "admin.password.status", "security.status", "restrictions.get", "change.list", "change.get")
 OPS_WRITE = ("phones.put", "template.put", "prov.generate", "linphone.link", "cert.csr", "cert.install", "ext.rotate_secret", "admin.password.set",
              "route.patterns.set", "trunk.maxchans.set", "ext.max_contacts.set", "change.rollback",
-             "pin.add", "pin.clear", "fail2ban.set", "fail2ban.unban", "lockdown")
+             "pin.add", "pin.clear", "fail2ban.set", "fail2ban.unban", "lockdown",
+             "call.originate")                     # v9 (owner 2026-11-19): ring a number's phone, then dial (routers/telephony_dial.py)
 OPS = OPS_READ + OPS_WRITE
 
 # the error codes of the helper (the portal shows its own Hebrew text; the message of the helper is shown only for these)
@@ -22,6 +23,7 @@ ERRORS = {
     "unsafe_pattern": "התבנית פותחת חיוג לחו״ל או למספרי תשלום", "conflict": "השינוי מתנגש בשינוי מאוחר יותר באותם אובייקטים", "not_found": "השינוי לא נמצא",
     "verify_failed": "המרכזייה לא אישרה את השינוי — הוא בוטל אוטומטית", "unknown_pinset": "קבוצת ה-PIN לא קיימת", "unknown_jail": "ה-jail לא קיים ב-fail2ban",
     "too_large": "הבקשה גדולה מדי", "internal": "שגיאה פנימית בשרת הטלפוניה",
+    "no_device": "אין מכשיר מחובר למספר", "not_dialable": "המרכזייה לא מחייגת למספר הזה מהפורטל",
     # portal-side
     "unreachable": "אין חיבור לשרת הטלפוניה", "timeout": "שרת הטלפוניה לא ענה בזמן", "auth": "שרת הטלפוניה דחה את המפתח של הפורטל",
     "host_key": "מפתח השרת לא תואם למפתח השמור", "bad_reply": "תשובה לא תקינה משרת הטלפוניה", "helper_outdated": "גרסת ה-helper בשרת הטלפוניה ישנה",
