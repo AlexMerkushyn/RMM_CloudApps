@@ -64,6 +64,7 @@ class CallSession:
         self.fields: dict = {}                     # what open_ticket said
         self.hung_up = False
         self.switched = False                      # C fell back to a recorded message
+        self.message_span: Optional[list] = None   # [start_s, end_s] of the message inside caller_audio — only it goes to speech-to-text
         self.end_reason = ""
         self.fallback_reason = ""
         self.dialog = None
@@ -208,6 +209,8 @@ class CallSession:
             await self.beep()
             msg = await self.listen(rc["max_s"], rc["end_silence_s"] * 1000, no_input_s=8)
             if audio.seconds(msg) >= 1.0:
+                end = len(self.caller_audio)                         # the message is the last frames the caller sent
+                self.message_span = [round((end - len(msg)) / (2 * audio.RATE), 2), round(end / (2 * audio.RATE), 2)]
                 await self.event("message", f"הודעה של {audio.seconds(msg):.0f} שניות")
                 return msg
             if attempt == 0:
@@ -337,4 +340,4 @@ class CallSession:
                 "end_reason": self.end_reason, "fallback_reason": self.fallback_reason, "audio": bytes(self.caller_audio),
                 "metrics": {"stt_ms": avg(m["stt_ms"]), "tts_ms": avg(m["tts_ms"]), "llm_ms": m["llm_ms"], "turns": m["turns"],
                             "tokens_in": m["tokens_in"], "tokens_out": m["tokens_out"], "interrupted": m["interrupted"],
-                            "seconds": round(self.heard_ms / 1000, 1)}}
+                            "seconds": round(self.heard_ms / 1000, 1), "message": self.message_span}}

@@ -284,7 +284,8 @@ class Engine:
         x16 = _resample(_to_float(pcm8k), RATE, 16000)
         with self._locks["whisper"]:
             wm = self._load_whisper()
-            segs, _info = wm.transcribe(x16, language="he", beam_size=1, vad_filter=False, condition_on_previous_text=False)
+            segs, _info = wm.transcribe(x16, language="he", beam_size=1, vad_filter=True,   # VAD: silence in a recording made Whisper drop or invent text (2026-11-19)
+                                       condition_on_previous_text=False)
             text = " ".join(s.text.strip() for s in segs)
         self.counts["stt_long"] += 1
         return text.strip()

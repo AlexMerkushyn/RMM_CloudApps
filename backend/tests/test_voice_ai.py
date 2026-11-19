@@ -157,12 +157,26 @@ def test_session_mode_d_records_the_message():
     assert s.end_reason == "message" and tts.said[:3] == config.greeting_parts(cfg, {}, "D") and tts.said[-1] == cfg["texts"]["d_thanks"]
     assert [t["role"] for t in r["transcript"]] == ["assistant", "assistant"] and r["metrics"]["seconds"] >= 6.5 and len(r["audio"]) > 0
     assert any(e["kind"] == "message" for e in r["events"]) and port.sent > 0
+    # only the message goes to speech-to-text: its place in the recording, the quiet edges cut (2026-11-19: the greeting's silence spoilt Whisper)
+    a, b = r["metrics"]["message"]
+    assert 6.0 <= b - a <= 6.5 and b <= audio.seconds(r["audio"]) + 0.01 and a >= 0.25        # 240 ms before the speech are kept
+    msg = actions.message_audio(r["audio"], r["metrics"])
+    assert 2.0 <= audio.seconds(msg) <= 2.7
+
+
+def test_message_audio_without_or_with_a_bad_mark():
+    pcm = audio.silence(20000) + audio.tone(3000, hz=300, level=5000) + audio.silence(4000)
+    assert 3.0 <= audio.seconds(actions.message_audio(pcm, {})) <= 3.7                      # an older call: the whole recording, edges cut
+    assert 3.0 <= audio.seconds(actions.message_audio(pcm, {"message": ["x", None]})) <= 3.7
+    assert 3.0 <= audio.seconds(actions.message_audio(pcm, {"message": [99, 120]})) <= 3.7   # outside the recording: ignored
+    quiet = audio.silence(5000)
+    assert actions.message_audio(quiet, {"message": [1, 3]}) == quiet[16000:48000]           # nothing loud: the marked part as it is
 
 
 def test_session_mode_d_nothing_said_and_hangup():
     cfg = config.normalize({})
     s = CallSession({"mode": "D"}, cfg, FakePort(quiet_frames(8.1) + quiet_frames(8.1)), FakeStt(), FakeTts())
-    assert run(s.run()) == "done" and s.end_reason == "no_message"
+    assert run(s.run()) == "done" and s.end_reason == "no_message" and s.result()["metrics"]["message"] is None
     s2 = CallSession({"mode": "D"}, cfg, FakePort(speech_frames(1.5)), FakeStt(), FakeTts())          # hung up in the middle of the message
     assert run(s2.run()) == "done" and s2.hung_up and s2.end_reason == "caller_hangup" and len(s2.result()["audio"]) == 1.5 * 16000
 
@@ -1121,19 +1135,27 @@ def test_finalize_reads_the_message_after_a_dialog_failure(env):
         async with AsyncSessionLocal() as db:
             row = await db.get(VoiceAiSettings, 1)
             row.config = config.normalize({"ticket": {"dry_run": True, "merge_minutes": 0}})
-            c = VoiceAiCall(call_uuid=str(uuid.uuid4()), caller="0509990041", status="done", mode="C", ticket_status="pending", metrics={"switched": True},
-                            transcript=[{"role": "caller", "text": "שלום", "t": 1}])
+            c = VoiceAiCall(call_uuid=str(uuid.uuid4()), caller="0509990041", status="done", mode="C", ticket_status="pending",
+                            metrics={"switched": True, "message": [20.0, 26.0]}, transcript=[{"role": "caller", "text": "שלום", "t": 1}])
             db.add(c)
             await db.flush()
-            db.add(VoiceAiAudio(call_id=c.id, wav=audio.to_wav(audio.tone(1000)), seconds=1.0))
+            rec = audio.silence(20000) + audio.silence(500) + audio.tone(1000, hz=300, level=5000) + audio.silence(4500)
+            db.add(VoiceAiAudio(call_id=c.id, wav=audio.to_wav(rec), seconds=audio.seconds(rec)))
             await db.commit()
             seen = []
 
             async def extract(t):
                 seen.append(t)
                 return {"has_request": True, "caller_name": "", "company": "", "subject": "רשת", "details": "אין רשת", "callback_number": "", "email": "", "urgent": False}
-            stt = FakeStt(["אין רשת במשרד"])
+            got = []
+
+            class Stt(FakeStt):
+                async def transcribe(self, pcm8k, long=False):
+                    got.append(audio.seconds(pcm8k))
+                    return await super().transcribe(pcm8k, long)
+            stt = Stt(["אין רשת במשרד"])
             assert await actions.finalize(db, c.id, client=FakePriority([]), extract_fn=extract, stt=stt) == "review"
+            assert 1.0 <= got[0] <= 1.7                                     # only the message, not the 20 s before it
             assert stt.calls == 1 and "[ההקלטה] אין רשת במשרד" in seen[0] and "שלום" in seen[0]
     client.portal.call(go)
 
