@@ -22,7 +22,7 @@ export const CATEGORIES: HelpCategory[] = [
     { id: 'acronis', title: 'Acronis — גיבוי והגנה', description: 'לקוחות ומכשירים, גיבויים והתראות, שימוש וחיוב, חשבוניות לשותפים', icon: 'acronis' },
     { id: 'firewall', title: 'פיירוולים (FortiGate)', description: 'חיבור FortiGate, דיווחים, גיבויי תצורה, קושחה ופגיעויות, התראות', icon: 'firewall' },
     { id: 'screenconnect', title: 'ScreenConnect — מחשבים', description: 'המחשבים של הלקוחות, קבוצות, אתרים ושיוך לחברות', icon: 'screenconnect' },
-    { id: 'telephony', title: 'טלפוניה — מרכזיית החברה', description: 'מצב המרכזייה, שיוך מספרים פנימיים, חיפוש לפי טלפון וחיבור הפורטל למרכזייה', icon: 'screenconnect' },
+    { id: 'telephony', title: 'טלפוניה — מרכזיית החברה', description: 'מספרים ומכשירים, שיחות, שיוך מספרים פנימיים, חיפוש לפי טלפון וחיבור הפורטל למרכזייה', icon: 'screenconnect' },
     { id: 'cdata', title: 'C-Data — רישיונות Microsoft', description: 'חשבון הרכש החי: לקוחות, מנויים, רכישה ושינויים, חשבוניות, היסטוריה ויומן', icon: 'cdata' },
     { id: 'users', title: 'משתמשים, קבוצות והרשאות', description: 'ניהול משתמשים, קבוצות הרשאה, כל ההרשאות ויומן הביקורת', icon: 'users' },
     { id: 'admin', title: 'ניהול המערכת', description: 'חברות, דואר יוצא, מודולים ואינטגרציות, גיבוי, אבטחה וגישה, אבחון', icon: 'admin' },

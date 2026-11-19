@@ -251,6 +251,34 @@ def test_binding_numbers_rematches_calls_and_is_audited(ctx):
     assert {"PBX_NUMBER_BIND", "PBX_NUMBER_UNBIND"} <= set(run(client, audit))
 
 
+def test_number_dialog_info_bind_employee_and_unbind(ctx):
+    """«קישור המספר» (PBX report 2026-11-19): see the binding, pick a person of the company, change it, take it away."""
+    client, h, _u, cids = ctx
+    q = {"number": "+972-50-111-2222"}
+    assert client.get("/api/telephony/numbers/info", params=q, headers=h["allro"]).status_code == 403
+    assert client.get("/api/telephony/numbers/info", params={"number": "12"}, headers=h["all"]).status_code == 422
+    r = client.get("/api/telephony/numbers/info", params=q, headers=h["all"]).json()
+    assert r["number_key"] == "501112222" and r["bound"] is None and "employees" not in r
+    assert [p["full_name"] for p in r["people"]] == [P + " Dana"]                   # the M365 user waiting for approval is not counted
+    assert r["without_binding"] == f"{P} Dana - TPC Alpha"
+    assert client.get("/api/telephony/numbers/info", params={"number": "03-9990000"}, headers=h["all"]).json()["without_binding"] == ""   # two companies
+    assert client.get("/api/telephony/numbers/info", params={"number": "050-777-8888"}, headers=h["all"]).json()["without_binding"] == "TPC Alpha"
+    emps = client.get("/api/telephony/numbers/info", params={**q, "company_id": cids["a"]}, headers=h["all"]).json()["employees"]
+    assert emps[0]["full_name"] == P + " Dana" and emps[0]["has_number"] and not any(e["has_number"] for e in emps[1:])
+    assert P + " Gone" not in [e["full_name"] for e in emps]                         # left
+    assert P + " M365 waiting" not in [e["full_name"] for e in client.get("/api/telephony/numbers/info", params={**q, "company_id": cids["b"]},
+                                                                          headers=h["all"]).json()["employees"]]
+    dana = emps[0]["employee_id"]
+    assert client.post("/api/telephony/numbers", json={**q, "company_id": cids["a"], "employee_id": dana}, headers=h["all"]).status_code == 200
+    b = client.get("/api/telephony/numbers/info", params=q, headers=h["all"]).json()["bound"]
+    assert b["company_name"] == "TPC Alpha" and b["employee_name"] == P + " Dana" and b["created_by"] == P + "_all"
+    assert client.post("/api/telephony/numbers", json={**q, "company_id": cids["b"]}, headers=h["all"]).status_code == 200       # changed: another company, nobody
+    b = client.get("/api/telephony/numbers/info", params=q, headers=h["all"]).json()["bound"]
+    assert b["company_name"] == "TPC Beta" and b["employee_id"] is None
+    assert client.delete("/api/telephony/numbers/501112222", headers=h["all"]).status_code == 200
+    assert client.get("/api/telephony/numbers/info", params=q, headers=h["all"]).json()["bound"] is None
+
+
 async def _emp(name: str) -> str:
     async with AsyncSessionLocal() as db:
         return str((await db.execute(select(Employee.id).where(Employee.full_name == name))).scalar())

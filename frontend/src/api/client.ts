@@ -79,7 +79,7 @@ import type { DiagFull, DiagSummary } from '../types/diagnostics';
 import type { DocFolderRow, DocFull, DocShort } from '../types/documents';
 import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendResult } from '../types/employeeMail';
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
-import type { TpCall, TpMyDevices, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpLines, TpSecurityEvent, TpRestrictions, TpChangeOp, TpChangePreview, TpChangeApplied, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
+import type { TpCall, TpMyDevices, TpNumberInfo, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpLines, TpSecurityEvent, TpRestrictions, TpChangeOp, TpChangePreview, TpChangeApplied, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
@@ -1600,6 +1600,8 @@ export const api = {
     tpMyDevices: () => client.get<TpMyDevices>('/telephony/me/devices').then(r => r.data),
     tpDial: (id: string, device?: string | null) => client.post<{ ext: string; number: string; device: string | null }>(`/telephony/calls/${id}/dial`, { device: device || null }).then(r => r.data),
     tpCallback: (id: string, done: boolean) => client.post<{ callback_at: string | null; callback_by: string | null }>(`/telephony/calls/${id}/callback`, { done }).then(r => r.data),
+    tpNumberInfo: (number: string, company_id?: string | null) => client.get<TpNumberInfo>('/telephony/numbers/info', { params: { number, company_id: company_id || undefined } }).then(r => r.data),
+    tpUnbindNumber: (number_key: string) => client.delete<{ calls_updated: number }>(`/telephony/numbers/${number_key}`).then(r => r.data),
     tpBindNumber: (number: string, company_id: string, employee_id?: string | null) => client.post<{ number_key: string; calls_updated: number }>('/telephony/numbers', { number, company_id, employee_id: employee_id || null }).then(r => r.data),
     tpSimulate: (body: { direction?: string; external_number: string; ext?: string; state?: string }) => client.post<{ id: string; match: string; company_id: string | null }>('/telephony/calls/simulate', body).then(r => r.data),
     tpSimulateState: (id: string, state: string) => client.post<{ state: string }>(`/telephony/calls/${id}/simulate`, { state }).then(r => r.data),

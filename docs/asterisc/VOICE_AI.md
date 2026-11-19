@@ -25,7 +25,7 @@
 | Где | Что |
 |---|---|
 | `services/voice_ai/config.py` | все настройки и тексты (`normalize` — единственный вход), правила диалога `BASE_RULES` (код, не настройка), приветствие, системный промпт |
-| `services/voice_ai/service.py` | сервис `servicedesk-voice`: порт 9093 (HTTP: `/route`, `/result`, `/health`, `/cid` — имя звонящего для экрана телефона, FreePBX «CallerID Lookup», токен и в HTTP Basic, 2026-11-19), порт 9092 (AudioSocket). Только с адресов `allowed_ips`, токен — SHA-256 в БД |
+| `services/voice_ai/service.py` | сервис `servicedesk-voice`: порт 9093 (HTTP: `/route`, `/result`, `/health`, `/cid` — имя звонящего для экрана телефона, FreePBX «CallerID Lookup», токен и в HTTP Basic, 2026-11-19; отвечает и на `//cid`, который строит FreePBX, любой отказ на `cid`-пути — пустой ответ; настройка АТС — `PBX_REPORT_2026-11-19_DIAL_CID.md`), порт 9092 (AudioSocket). Только с адресов `allowed_ips`, токен — SHA-256 в БД |
 | `services/voice_ai/session.py` | один звонок, независимо от транспорта: D (приветствие → сигнал → сообщение до тишины) и C (VAD → STT → Claude потоком → TTS по фразам, перебивание) |
 | `services/voice_ai/speech.py` | STT/TTS: Google, Azure, OpenAI, ElevenLabs, **«השרת שלנו»** (`LocalStt` / `LocalTts`); адреса зашиты в коде; Fake для тестов; кэш фиксированных фраз; `PromptTts` — записи владельца |
 | `services/voice_ai/local_speech.py` | речь на нашем сервере: модели (`PACKS`, фиксированные репозитории и ревизии), загрузка, движок `Engine` внутри `servicedesk-voice`, порт 127.0.0.1:9094 |

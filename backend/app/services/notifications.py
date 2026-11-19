@@ -158,7 +158,7 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
         if prow and prow.enabled and not prow.simulate and cfg["enabled"]:
             if (prow.check_fails or 0) >= pbx_monitor.FAILS_TO_ALERT:
                 out.append({"key": f"tpdown:{prow.check_fails // pbx_monitor.FAILS_TO_ALERT}", "kind": "telephony", "severity": "error", "title": "אין חיבור לשרת הטלפוניה",
-                            "text": f"{prow.last_error or ''} · {prow.check_fails} בדיקות רצופות נכשלו", "link": "/telephony", "at": prow.last_check_at.isoformat() if prow.last_check_at else None})
+                            "text": f"{prow.last_error or ''} · {prow.check_fails} בדיקות רצופות נכשלו", "link": "/admin/modules/telephony", "at": prow.last_check_at.isoformat() if prow.last_check_at else None})
             else:
                 now_ = datetime.now(timezone.utc)
                 states = {s_.ext: s_ for s_ in (await db.execute(select(PbxExtState))).scalars().all()}
@@ -167,7 +167,7 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                     h, m = divmod(a["offline_min"], 60)
                     out.append({"key": f"tpoff:{a['ext']}:{a['since'].date().isoformat()}", "kind": "telephony", "severity": "warn",
                                 "title": f"טלפון {a['ext']} לא מחובר למרכזייה",
-                                "text": f"לא רשום כבר {f'{h} שעות ' if h else ''}{m} דקות בשעות העבודה", "link": "/telephony", "at": a["since"].isoformat()})
+                                "text": f"לא רשום כבר {f'{h} שעות ' if h else ''}{m} דקות בשעות העבודה", "link": "/telephony?tab=numbers", "at": a["since"].isoformat()})
     if module_enabled(ms, "telephony") and (user_can(user, "telephony.calls_all", "read") or (user.pbx_extension and user_can(user, "telephony.calls_own", "read"))):
         # missed customer calls of the last 24 h nobody called back (stage 7, idea D): «mine» = the number rang on this person's extension; who sees all calls sees all
         from sqlalchemy import or_
@@ -195,7 +195,7 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
             if left is not None and left < pbx_cert.WARN_DAYS:
                 out.append({"key": f"tpcert:{left}", "kind": "telephony", "severity": "error" if left < 7 else "warn",
                             "title": f"תעודת ה-SSL של המרכזייה תפוג בעוד {max(left, 0)} ימים",
-                            "text": "ללא תעודה תקפה קישורי Linphone לא ייפתחו" + ("" if prow.cert_auto else " · החידוש האוטומטי כבוי"), "link": "/telephony", "at": None})
+                            "text": "ללא תעודה תקפה קישורי Linphone לא ייפתחו" + ("" if prow.cert_auto else " · החידוש האוטומטי כבוי"), "link": "/admin/modules/telephony?tab=cert", "at": None})
             if last.get("ok") is False and last.get("at"):
                 try:
                     recent = datetime.fromisoformat(last["at"]) > datetime.now(timezone.utc) - timedelta(days=3)
@@ -203,7 +203,7 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                     recent = False
                 if recent:
                     out.append({"key": f"tpcertfail:{last['at']}", "kind": "telephony", "severity": "error", "title": "חידוש תעודת המרכזייה נכשל",
-                                "text": str(last.get("error") or "")[:200], "link": "/telephony", "at": last["at"]})
+                                "text": str(last.get("error") or "")[:200], "link": "/admin/modules/telephony?tab=cert", "at": last["at"]})
         # the call listener is switched on but does not work (stage 6): no report from the service, or an error — real calls are not reaching the journal
         arow = await db.get(PbxSettings, 1)
         if arow is not None and arow.ami_enabled and not arow.simulate:

@@ -141,6 +141,16 @@ export interface TpCandidate { employee_id: string; full_name: string; position:
 /** «התקשרות חזרה»: my number and the devices registered on it now (helper ≥ 9 = `ready`) */
 export interface TpMyDevice { id: string; kind: 'desk' | 'mobile' | 'desktop' | 'softphone' | 'other'; kind_label: string; label: string; ip: string }
 export interface TpMyDevices { ext: string | null; devices: TpMyDevice[]; ready: boolean; reason: string | null }
+/** The dialog «קישור המספר»: the binding, who has the number on «עובדים» (what shows without a binding), the company's people. */
+export interface TpNumberPerson { employee_id: string; full_name: string; position?: string | null; company_id: string; company_name: string }
+export interface TpNumberInfo {
+    number_key: string;
+    bound: { company_id: string; company_name: string | null; employee_id: string | null; employee_name: string | null; created_by: string | null; created_at: string | null } | null;
+    people: TpNumberPerson[];
+    people_total: number;
+    without_binding: string;
+    employees?: { employee_id: string; full_name: string; position?: string | null; has_number: boolean }[];
+}
 export interface TpCall {
     id: string;
     direction: 'in' | 'out' | 'internal';

@@ -35,10 +35,10 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.goto(`${BASE}/`, { waitUntil: 'load' });
         check('the menu has «טלפוניה»', await page.getByRole('link', { name: 'טלפוניה' }).first().waitFor({ timeout: 10000 }).then(() => true, () => false));
 
-        await page.goto(`${BASE}/telephony`, { waitUntil: 'load' });
-        await page.getByTestId('tp-ext-201').waitFor({ timeout: 10000 }).catch(() => undefined);
-        check('status tab: demo banner and the extensions', await page.getByText('מצב הדגמה — הנתונים מדומים').isVisible() && await page.getByTestId('tp-ext-201').isVisible());
-        check('status tab: registered devices marked', await page.getByTestId('tp-ext-202').getByText('1 מחובר').isVisible() || await page.getByTestId('tp-ext-203').getByText('1 מחובר').isVisible());
+        await page.goto(`${BASE}/telephony?tab=status`, { waitUntil: 'load' });       // the old tab «מצב המרכזייה» (removed 2026-11-19) opens «מספרים ומכשירים»
+        check('the old status link opens «מספרים ומכשירים»', await page.getByTestId('tp-numbers').waitFor({ timeout: 10000 }).then(() => true, () => false));
+        check('«מצב המרכזייה» is no longer a tab', (await page.getByTestId('tp-tab-status').count()) === 0);
+        check('numbers: the extensions of the PBX are rows', await page.getByTestId('tp-ext-201').first().waitFor({ timeout: 10000 }).then(() => true, () => false));
 
         await page.getByTestId('tp-tab-numbers').click();       // «מספרים ומכשירים» (was «שיוך מספרים», «טלפונים», «שלוחות», «אפליקציה»)
         const input = page.getByTestId(`tp-user-${USER}`);
@@ -130,14 +130,16 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         const blfDiff = await page.getByTestId('tp-tpl-diff').innerText();
         check('blf: generate puts the buttons in the editor and shows the difference (nothing saved yet)', blfDiff.includes('ProgramKey1Label') && (await page.getByTestId('tp-tpl-xml').inputValue()).includes('Arie'), blfDiff.slice(0, 80));
 
-        // stage 4: the certificate card in the status tab (the renewal itself needs a Celery worker with the new code: not pressed here)
-        await page.getByTestId('tp-tab-status').click();
+        // stage 4: the certificate card — a tab of the module settings since 2026-11-19 (the renewal itself needs a Celery worker: not pressed here)
+        await page.goto(`${BASE}/admin/modules/telephony?tab=cert`, { waitUntil: 'load' });
         await page.getByTestId('tp-cert').waitFor({ timeout: 10000 }).catch(() => undefined);
         check('cert: the card shows days left and the last-run area', await page.getByTestId('tp-cert').isVisible() && await page.getByTestId('tp-cert-days').isVisible());
         check('cert: the automatic renewal is locked before a manual success', await page.getByTestId('tp-cert-auto').isDisabled());
         check('cert: «חידוש עכשיו» is there for who may', await page.getByTestId('tp-cert-renew').isVisible());
 
-        // stage 5: the monitor card — change the minutes and put them back
+        // stage 5: the monitor card (module settings → «ניטור טלפונים שולחניים») — change the minutes and put them back
+        await page.goto(`${BASE}/admin/modules/telephony?tab=monitor`, { waitUntil: 'load' });
+        await page.getByTestId('tp-monitor').waitFor({ timeout: 10000 }).catch(() => undefined);
         check('monitor: the card is there with its settings', await page.getByTestId('tp-monitor').isVisible() && await page.getByTestId('tp-monitor-minutes').isVisible());
         await page.getByTestId('tp-monitor-minutes').fill('20');
         await page.getByTestId('tp-monitor-save').click();
@@ -148,7 +150,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         // stage 6: the journal, the card of a call, binding a number and the tab that opens (demo simulator; Playwright allows pop-ups)
         const me = (await api('GET', '/api/telephony/users')).json.find(u => u.username === USER);
         await api('PUT', `/api/telephony/users/${me.id}/extension`, { extension: '203' });
-        await page.reload({ waitUntil: 'load' });
+        await page.goto(`${BASE}/telephony`, { waitUntil: 'load' });
         await page.getByTestId('tp-tab-calls').click();
         await page.getByTestId('tp-sim').waitFor({ timeout: 10000 }).catch(() => undefined);
         check('calls: the simulator is there in demo mode', await page.getByTestId('tp-sim').isVisible());
@@ -168,6 +170,11 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await first.click();
         await page.getByTestId('tp-bind-save').click();
         check('calls: binding a number to a company shows it on the call', await page.getByText(companyName).first().waitFor({ timeout: 10000 }).then(() => true, () => false), companyName);
+        // «קישור המספר» of a bound number: the binding is shown, an employee is optional, nothing changes on «סגירה»
+        await page.getByTestId('tp-bind-edit').first().click();
+        check('calls: the binding dialog shows the current binding', await page.getByTestId('tp-number-bound').waitFor({ timeout: 8000 }).then(() => true, () => false));
+        check('calls: the dialog keeps the bound company', (await page.getByRole('combobox', { name: 'חברה' }).inputValue()) === companyName);
+        await page.getByRole('button', { name: 'סגירה' }).click();
         const popup = ctx.waitForEvent('page', { timeout: 15000 }).catch(() => null);
         await page.getByTestId('tp-sim-number').fill('058-777-6655');
         await page.getByTestId('tp-sim-go').click();
@@ -175,6 +182,9 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         if (opened) await opened.waitForURL(/\/portfolio\//, { timeout: 10000 }).catch(() => undefined);      // a new tab is about:blank for a moment
         check('calls: an answered call opens the company «בית» in a new tab', !!opened && /\/portfolio\/[0-9a-f-]+\/home/.test(opened.url()), opened ? opened.url() : 'no tab');
         if (opened) await opened.close();
+        await page.getByTestId('tp-bind-edit').first().click();
+        await page.getByTestId('tp-number-unbind').click();
+        check('calls: «הסרת הקישור» gives the number back to «לא מוכר»', await page.getByTestId('tp-bind').first().waitFor({ timeout: 10000 }).then(() => true, () => false));
         await page.getByTestId('tp-calls-missed').check();
         await page.getByTestId('tp-call-row').first().waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);   // the list reloads
         check('calls: «שלא נענו» filters the journal', (await page.getByTestId('tp-call-row').count()) === 0);

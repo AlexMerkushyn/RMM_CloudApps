@@ -1,9 +1,10 @@
 /**
  * «ניטור טלפונים» (docs/asterisc/INTEGRATION_PLAN.md stage 5): a number that has a desk phone and no device on the PBX for a while, during the working
  * hours, shows in the bell. The PBX only says who is registered now — the portal keeps the history itself (checks every 5 minutes).
+ * Lives in «ניהול» → «מודולים ואינטגרציות» → «טלפוניה» → «ניטור טלפונים שולחניים» (owner 2026-11-19: the tab «מצב המרכזייה» was removed).
  */
-import React, { useState } from 'react';
-import { Alert, Box, Button, Chip, FormControlLabel, Paper, Switch, TextField, Typography } from '@mui/material';
+import React, { useEffect, useState } from 'react';
+import { Alert, Box, Button, Chip, CircularProgress, FormControlLabel, Paper, Switch, TextField, Typography } from '@mui/material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { TpMonitor, TpMonitorSettings } from '../../types/telephony';
@@ -51,4 +52,14 @@ export const TpMonitorCard: React.FC<{ m: TpMonitor; canWrite: boolean; onSaved:
             </Box>}
         </Paper>
     );
+};
+
+/** The settings tab «ניטור טלפונים שולחניים» of the telephony module: loads the monitor and shows its card. */
+export const TpMonitorPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const [m, setM] = useState<TpMonitor | null>(null);
+    const [error, setError] = useState('');
+    useEffect(() => { api.tpMonitor().then(setM).catch(e => setError(apiErrorText(e, 'לא ניתן לטעון את הניטור'))); }, []);
+    if (error) return <Alert severity="error">{error}</Alert>;
+    if (!m) return <Box sx={{ display: 'flex', justifyContent: 'center', py: 3 }}><CircularProgress size={24} /></Box>;
+    return <TpMonitorCard m={m} canWrite={canWrite} onSaved={setM} />;
 };

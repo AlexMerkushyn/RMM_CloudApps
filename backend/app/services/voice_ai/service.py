@@ -281,34 +281,35 @@ async def on_http(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
 
 async def handle_http(peer: str, method: str, target: str, headers: dict) -> tuple[int, str]:
     """Separate from the socket so the tests call it directly. Every refusal is «off» for /route (the dialplan goes to Shidurit)."""
-    url = urlsplit(target)
-    q = {k: v[0] for k, v in parse_qs(url.query).items()}
-    no = "" if url.path == "/cid" else "off"          # a refusal must never become the caller's name on a phone
+    raw_path, _, query = target.partition("?")                         # not urlsplit: it reads «//cid» as a host name
+    path = "/" + "/".join(p for p in raw_path.split("/") if p)        # FreePBX cidlookup builds «:9093//cid» from a path typed with «/» (PBX report 2026-11-19)
+    q = {k: v[0] for k, v in parse_qs(query).items()}
+    no = "" if "cid" in path else "off"               # a refusal must never become the caller's name on a phone
     async with AsyncSessionLocal() as db:
         row = await db.get(VoiceAiSettings, 1)
         if not allowed(row, peer):
             return 403, no
-        if url.path == "/health":
+        if path == "/health":
             return 200, "ok"
         if method != "GET":
             return 400, no
         if not store.token_ok(row, headers.get("x-voice-token") or basic_password(headers) or q.get("t")):
             return 403, no
-        if url.path == "/cid":
+        if path == "/cid":
             try:
                 return 200, await caller_name(db, q.get("number") or q.get("cid"))
             except Exception:
                 logger.exception("cid lookup failed")
                 return 200, ""
-        if url.path == "/route":
+        if path == "/route":
             try:
                 return 200, await store.route(db, q.get("cid"), q.get("lid"), q.get("ctx"))
             except Exception:
                 logger.exception("route failed")
                 return 200, "off"
-        if url.path == "/result":
+        if path == "/result":
             return 200, await store.result(db, q.get("id") or "")
-    return 404, "off"
+    return 404, no
 
 
 # ------------------------------------------------------------------ our own speech models (127.0.0.1 only)

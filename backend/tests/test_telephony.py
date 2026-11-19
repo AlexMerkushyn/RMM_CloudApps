@@ -177,7 +177,8 @@ def ctx(app_client):
                                            "telephony.assign": "write", "system.modules": "write"}),
                              ("assigner", {"telephony.assign": "write", "telephony.view": "read"}), ("phonero", {"telephony.phones": "read"}),
                              ("tplro", {"telephony.template": "read"}),
-                             ("provown", {"telephony.provision_own": "write"}), ("provany", {"telephony.provision_any": "write"})):
+                             ("provown", {"telephony.provision_own": "write"}), ("provany", {"telephony.provision_any": "write"}),
+                             ("setonly", {"telephony.settings": "read"})):
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()
@@ -904,6 +905,8 @@ def test_cert_api_manual_renewal_unlocks_the_automatic_one_and_daily_run(pbx, mo
     c = client.get("/api/telephony/cert", headers=h["viewer"]).json()
     assert c["cn"] == pbx_cert.DOMAIN and c["days_left"] in (89, 90) and c["auto"] is False and c["auto_unlocked"] is False and c["demo"] is True
     assert client.post("/api/telephony/cert/renew", headers=h["viewer"]).status_code == 403
+    assert client.get("/api/telephony/cert", headers=h["setonly"]).status_code == 200          # the module settings tab «תעודת SSL» (2026-11-19)
+    assert client.post("/api/telephony/cert/renew", headers=h["setonly"]).status_code == 403
     assert client.put("/api/telephony/cert/settings", json={"auto": True}, **A).status_code == 409           # not before a person's renewal succeeded
     assert client.put("/api/telephony/cert/settings", json={"auto": False, "email": "not-an-email"}, **A).status_code == 422
     assert client.post("/api/telephony/cert/renew", **A).json() == {"queued": True} and queued == [PREFIX + "_pbxadmin"]
@@ -953,7 +956,7 @@ def test_cert_api_manual_renewal_unlocks_the_automatic_one_and_daily_run(pbx, mo
         assert client.portal.call(pbx_tasks._daily)["renewed"] is False and helper.cert_days == 5
         # the bell tells (it is the status the daily run just read)
         items = [i for i in client.get("/api/notifications", **A).json()["items"] if i["kind"] == "telephony" and "תעודת" in i["title"]]
-        assert items and items[0]["severity"] == "error" and "5" in items[0]["title"]
+        assert items and items[0]["severity"] == "error" and "5" in items[0]["title"] and items[0]["link"] == "/admin/modules/telephony?tab=cert"   # the certificate lives in the module settings
         # after a failure the run waits (no new attempt for 20 hours) and the bell shows it
         client.portal.call(lambda: real_mode(True, cert_auto=True, cert_last={"at": datetime.now(timezone.utc).isoformat(), "ok": False, "step": "issue", "error": "boom", "by": "system", "manual": False}))
         assert client.portal.call(pbx_tasks._daily)["renewed"] is False and helper.cert_days == 5
@@ -1050,6 +1053,9 @@ def test_monitor_api_tick_and_bell(pbx, monkeypatch):
     m = client.get("/api/telephony/monitor", headers=h["viewer"]).json()
     assert m["settings"]["minutes"] == 30 and m["items"] == [] and m["check_fails"] == 0
     assert client.put("/api/telephony/monitor", json={"minutes": 20}, headers=h["viewer"]).status_code == 403
+    assert client.get("/api/telephony/monitor", headers=h["setonly"]).status_code == 200      # the module settings tab «ניטור טלפונים שולחניים» (2026-11-19)
+    assert client.put("/api/telephony/monitor", json={"minutes": 20}, headers=h["setonly"]).status_code == 403
+    assert client.get("/api/telephony/monitor", headers=h["none"]).status_code == 403
     assert client.put("/api/telephony/monitor", json={"minutes": 2}, **A).status_code == 422
     assert client.put("/api/telephony/monitor", json={"start": "9:00"}, **A).status_code == 422
     assert client.put("/api/telephony/monitor", json={"start": "18:00", "end": "08:00"}, **A).status_code == 422
@@ -1084,7 +1090,7 @@ def test_monitor_api_tick_and_bell(pbx, monkeypatch):
         client.portal.call(age)
         monkeypatch.setattr(pbx_monitor, "window_start", lambda now, cfg: now - timedelta(hours=5))          # «inside the working hours»
         items = [i for i in client.get("/api/notifications", **A).json()["items"] if i["title"].startswith("טלפון ")]
-        assert [i["title"] for i in items] == ["טלפון 201 לא מחובר למרכזייה"] and "שעות" in items[0]["text"]
+        assert [i["title"] for i in items] == ["טלפון 201 לא מחובר למרכזייה"] and "שעות" in items[0]["text"] and items[0]["link"] == "/telephony?tab=numbers"
         by = {i["ext"]: i for i in client.get("/api/telephony/monitor", **A).json()["items"]}
         assert by["201"]["alert"] >= 5 and by["202"]["alert"] is None and by["205"]["watched"] is False        # 205 is ignored / has no desk phone
         assert [i for i in client.get("/api/notifications", headers=h["viewer"]).json()["items"] if i["title"].startswith("טלפון ")]       # whoever sees the page sees it
@@ -1101,7 +1107,7 @@ def test_monitor_api_tick_and_bell(pbx, monkeypatch):
             assert client.portal.call(pbx_tasks._monitor)["fails"] == n
             assert not [i for i in client.get("/api/notifications", **A).json()["items"] if i["title"] == "אין חיבור לשרת הטלפוניה"]
         assert client.portal.call(pbx_tasks._monitor)["fails"] == 3
-        assert [i for i in client.get("/api/notifications", **A).json()["items"] if i["title"] == "אין חיבור לשרת הטלפוניה"]
+        assert [i["link"] for i in client.get("/api/notifications", **A).json()["items"] if i["title"] == "אין חיבור לשרת הטלפוניה"] == ["/admin/modules/telephony"]
         del helper.fail["status"]
         assert client.portal.call(pbx_tasks._monitor)["ok"] is True
         assert client.get("/api/telephony/monitor", **A).json()["check_fails"] == 0

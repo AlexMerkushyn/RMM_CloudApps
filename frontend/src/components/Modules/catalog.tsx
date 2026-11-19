@@ -22,6 +22,8 @@ import { FwSettingsPanel } from '../Firewall/FwSettingsPanel';
 import { ScSettingsPanel } from '../ScreenConnect/ScSettings';
 import { ScGroups } from '../ScreenConnect/ScGroups';
 import { TpSettingsPanel } from '../Telephony/TpSettings';
+import { TpMonitorPanel } from '../Telephony/TpMonitor';
+import { TpCertCard } from '../Telephony/TpCert';
 import { VaSettingsPanel } from '../VoiceAi/VaSettings';
 import { CdRequestsLog, CdSettingsPanel, CdWritesSwitch } from '../Cdata/CdSettings';
 import { M365SettingsTab } from '../M365/M365Settings';
@@ -276,7 +278,7 @@ const screenconnect: ModuleDef = {
 
 const telephony: ModuleDef = {
     key: 'telephony', title: 'טלפוניה — מרכזיית החברה', group: 'cloud', icon: <PhoneIcon />, color: '#6a1b9a', open: '/telephony', settings: 'telephony.settings',
-    short: 'מצב המרכזייה (Asterisk / FreePBX), שיוך מספרים פנימיים למשתמשים וחיפוש עובד לפי טלפון',
+    short: 'מרכזיית החברה (Asterisk / FreePBX): מספרים ומכשירים, יומן שיחות, תבנית הטלפונים וחיפוש עובד לפי טלפון',
     about: ['הפורטל מתחבר למרכזייה דרך helper צר בשרת המרכזייה (SSH עם מפתח של הפורטל ומפתח שרת מקובע)',
         'שלב ראשון: קריאה בלבד — מצב המרכזייה, מכשירים רשומים, תעודת SSL, ושיוך מספר פנימי לכל משתמש בפורטל',
         'בהמשך: רשימת טלפונים «MAC ← מספר», תבנית ההגדרות של הטלפונים, QR ל-Linphone וחידוש התעודה',
@@ -292,6 +294,8 @@ const telephony: ModuleDef = {
     ],
     tabs: [
         { key: 'settings', label: 'חיבור', render: ({ canWrite }) => <TpSettingsPanel canWrite={canWrite} /> },
+        { key: 'monitor', label: 'ניטור טלפונים שולחניים', render: ({ canWrite }) => <TpMonitorPanel canWrite={canWrite} /> },       // was in «מצב המרכזייה» (owner 2026-11-19)
+        { key: 'cert', label: 'תעודת SSL', render: ({ canWrite }) => <TpCertCard canWrite={canWrite} /> },
     ],
 };
 

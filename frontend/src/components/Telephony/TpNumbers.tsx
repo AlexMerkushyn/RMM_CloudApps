@@ -71,7 +71,7 @@ const Device: React.FC<{ d: TpLineDevice }> = ({ d }) => {
 interface Form { mac: string; ext: string; model: string; note: string; edit: boolean; assign: boolean }
 const EMPTY: Form = { mac: '', ext: '', model: '', note: '', edit: false, assign: false };
 
-interface Perms { phonesRead: boolean; phonesWrite: boolean; assign: boolean; settingsRead: boolean; settingsWrite: boolean; app: boolean }
+interface Perms { phonesRead: boolean; phonesWrite: boolean; assign: boolean; settingsRead: boolean; settingsWrite: boolean; app: boolean; view?: boolean }
 
 /** A row's data: the PBX line (with the devices when «טלפונים» may be read) or only the number and its name. */
 interface Row extends TpLine { known: boolean }
@@ -111,7 +111,7 @@ export const TpNumbers: React.FC<{ perms: Perms }> = ({ perms }) => {
                 if (p.pbx_error && !errs.includes(p.pbx_error)) errs.push(p.pbx_error);
             } catch (e) { note(e, 'לא ניתן לטעון את רשימת הטלפונים'); }
         }
-        if (!lines && (perms.phonesRead || perms.settingsRead)) {
+        if (!lines && (perms.phonesRead || perms.settingsRead || perms.view)) {
             try {
                 const e = await api.tpExtensions();
                 lines = e.map(x => ({ ext: x.ext, name: x.name, user: x.user, registered: 0, devices: [], phones: [], last_registered_at: null, unregistered_since: null,
@@ -140,7 +140,7 @@ export const TpNumbers: React.FC<{ perms: Perms }> = ({ perms }) => {
         }
         setError(errs.join(' · '));
         setBusy(false);
-    }, [perms.phonesRead, perms.settingsRead, perms.assign, perms.app]);
+    }, [perms.phonesRead, perms.settingsRead, perms.assign, perms.app, perms.view]);
     useEffect(() => { void load(); }, [load]);
     useEffect(() => { if (meta.stale && meta.error) enqueueSnackbar(`המרכזייה לא ענתה — מוצג המצב האחרון שנשמר (${meta.error})`, { variant: 'warning' }); }, [meta, enqueueSnackbar]);
 

@@ -23,7 +23,7 @@ GET    /telephony/template                   the template on the PBX + the versi
 POST   /telephony/template/unmirror          the current template with Hebrew values in the normal order (nothing saved)             telephony.template write
 GET/PUT /telephony/blf, POST /telephony/blf/generate  the BLF buttons from a list of numbers: saved here, laid over the template (nothing saved on the PBX until «שמירה»)  telephony.template
 POST   /telephony/template/preview           what saving this XML would do (kept / dropped / difference)                              telephony.template write
-GET    /telephony/monitor                    the monitor: settings + the state of every number with a desk phone                      telephony.view
+GET    /telephony/monitor                    the monitor: settings + the state of every number with a desk phone                      telephony.view | settings
 GET    /telephony/restrictions            stage C1: the limits of the PBX as they are (routes, trunk channels, PIN sets, devices per number), read-only      telephony.restrictions
 GET | PUT /telephony/security              stage B: security events and thresholds / working hours / recipients                       telephony.settings
 POST   /telephony/security/events/{id}/ack | /security/ack-all   «בדקתי» — out of the bell, kept in the history       telephony.settings write
@@ -39,10 +39,11 @@ GET    /telephony/stats                      minutes per company, calls per tech
 POST   /telephony/calls/{id}/callback        «חזרנו ללקוח» on a missed call                                                            telephony.calls_own | calls_all
 GET    /telephony/me/devices                 my number and the devices on it (routers/telephony_dial.py)                               telephony.calls_own | calls_all
 POST   /telephony/calls/{id}/dial            «התקשרות חזרה»: the PBX rings my phone, then calls the number of that call (helper ≥ 9)     telephony.calls_own | calls_all
-GET    /telephony/numbers | POST | DELETE    numbers a person tied to a company (win over the employees' numbers)                      telephony.calls_all read | write
+GET    /telephony/numbers | POST | DELETE    numbers a person tied to a company / employee (win over the employees' numbers)           telephony.calls_all read | write
+GET    /telephony/numbers/info                the dialog «קישור המספר»: the binding, who has the number on «עובדים», the company's people   telephony.calls_all write
 GET/PUT /telephony/ami, POST /telephony/ami/keypair  the AMI listener: switch, AMI user + secret (never returned), its own tunnel key + status       telephony.settings
 POST   /telephony/calls/simulate (+ /{id}/simulate)  a call from nowhere — demo mode only                                                 telephony.settings write
-GET    /telephony/cert                       the PBX certificate: expiry, last renewal, the automatic one                              telephony.view
+GET    /telephony/cert                       the PBX certificate: expiry, last renewal, the automatic one                              telephony.view | settings
 POST   /telephony/cert/renew                 «חידוש עכשיו» (a Celery task: CSR → Let's Encrypt → install → check from outside)        telephony.settings write
 PUT    /telephony/cert/settings              the automatic renewal on / off (only after a person's renewal succeeded), the account e-mail  telephony.settings write
 GET    /telephony/provision                  what this user may do with Linphone QR: own number + devices, every number for «provision_any»  telephony.provision_own | _any
@@ -79,6 +80,7 @@ router = APIRouter(prefix="/telephony", tags=["telephony"])
 view = check_permission("telephony.view", "read")
 settings_read = check_permission("telephony.settings", "read")
 settings_write = check_permission("telephony.settings", "write")
+view_or_settings = check_any_permission(["telephony.view", "telephony.settings"], "read")   # the monitor / certificate tabs of the module settings (2026-11-19)
 
 STATUS_TTL = 10
 _status_cache: dict = {"at": 0.0, "data": None}
@@ -743,7 +745,7 @@ async def _cert_out(db: AsyncSession, row: PbxSettings) -> dict:
 
 
 @router.get("/cert")
-async def get_cert(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def get_cert(db: AsyncSession = Depends(get_db), _u: User = Depends(view_or_settings)):
     row = await store.get_or_create(db)
     if not store.configured(row):
         raise HTTPException(status_code=409, detail="החיבור לשרת הטלפוניה לא הוגדר")
@@ -814,7 +816,7 @@ async def _monitor_out(db: AsyncSession, row: PbxSettings) -> dict:
 
 
 @router.get("/monitor")
-async def get_monitor(db: AsyncSession = Depends(get_db), _u: User = Depends(view)):
+async def get_monitor(db: AsyncSession = Depends(get_db), _u: User = Depends(view_or_settings)):
     return await _monitor_out(db, await store.get_or_create(db))
 
 
@@ -964,6 +966,36 @@ async def list_numbers(db: AsyncSession = Depends(get_db), _u: User = Depends(ca
              "note": n.note, "created_by": n.created_by, "created_at": _iso(n.created_at)} for n, name in rows]
 
 
+@router.get("/numbers/info")
+async def number_info(number: str = Query(..., max_length=40), company_id: Optional[uuid.UUID] = None, db: AsyncSession = Depends(get_db),
+                      _u: User = Depends(calls_all_write)):
+    """The dialog «קישור המספר» (PBX report 2026-11-19): the binding of the number (if any), the people of «עובדים» who have it — what the journal and
+    the phone screen (`/cid`) show without a binding — and, for the chosen company, its people to pick (the ones with this number first)."""
+    from app.services import employee_identity as ident
+    key = pbx_calls.number_key(number)
+    if key is None:
+        raise HTTPException(status_code=422, detail="מספר טלפון לא תקין (לפחות 9 ספרות)")
+    bound, b = await db.get(PbxNumber, key), None
+    if bound is not None:
+        comp = await db.get(Company, bound.company_id)
+        emp = await db.get(Employee, bound.employee_id) if bound.employee_id else None
+        b = {"company_id": str(bound.company_id), "company_name": comp.name if comp else None, "employee_id": str(emp.id) if emp else None,
+             "employee_name": emp.full_name if emp else None, "created_by": bound.created_by, "created_at": _iso(bound.created_at)}
+    people = await pbx_calls.find_people(db, number)
+    companies = {p["company_id"] for p in people}
+    without = f"{people[0]['full_name']} - {people[0]['company_name']}" if len(people) == 1 else people[0]["company_name"] if people and len(companies) == 1 else ""
+    out: dict = {"number_key": key, "bound": b, "people": people[:pbx_calls.MAX_CANDIDATES], "people_total": len(people), "without_binding": without}
+    if company_id:
+        rows = (await db.execute(select(Employee, Company).join(Company, Company.id == Employee.company_id).where(
+            Employee.company_id == company_id, Employee.terminated_date.is_(None), Employee.hidden_at.is_(None), Employee.delete_due_at.is_(None))
+            .order_by(Employee.full_name).limit(2000))).all()
+        has = {p["employee_id"] for p in people}
+        emps = [{"employee_id": str(e.id), "full_name": e.full_name, "position": e.position, "has_number": str(e.id) in has}
+                for e, _c in await ident.on_employees_page(db, [tuple(r) for r in rows])]
+        out["employees"] = sorted(emps, key=lambda r: (not r["has_number"], r["full_name"] or ""))
+    return out
+
+
 @router.post("/numbers")
 async def bind_number(body: NumberIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(calls_all_write)):
     """A person ties a number to a company (and maybe an employee). It never goes into «עובדים». The calls of this number that had no match get one."""
@@ -985,7 +1017,7 @@ async def bind_number(body: NumberIn, request: Request, db: AsyncSession = Depen
     n = await pbx_calls.rematch(db, key)
     await db.commit()
     await log_audit_event(user_id=user.id, user_name=user.username, action="PBX_NUMBER_BIND", module="telephony", status=200, ip_address=client_ip(request),
-                          details={"number_key": key, "company_id": str(body.company_id), "calls_updated": n})
+                          details={"number_key": key, "company_id": str(body.company_id), "employee": bool(body.employee_id), "calls_updated": n})
     return {"number_key": key, "calls_updated": n}
 
 

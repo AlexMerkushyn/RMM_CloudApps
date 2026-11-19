@@ -22,9 +22,11 @@ export const TpCertCard: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const [c, setC] = useState<TpCert | null>(null);
     const [email, setEmail] = useState('');
     const [busy, setBusy] = useState(false);
+    const [failed, setFailed] = useState('');
     const timer = useRef<number | undefined>(undefined);
     const load = useCallback(async () => {
-        try { const d = await api.tpCert(); setC(d); setEmail(e => e || d.email); return d; } catch { return null; }
+        try { const d = await api.tpCert(); setC(d); setFailed(''); setEmail(e => e || d.email); return d; }
+        catch (e) { setFailed(apiErrorText(e, 'לא ניתן לקרוא את מצב התעודה')); return null; }
     }, []);
     useEffect(() => { load(); return () => window.clearTimeout(timer.current); }, [load]);
     const poll = useCallback((started: number, before?: string) => {
@@ -38,7 +40,7 @@ export const TpCertCard: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
         }, 4000);
     }, [load, enqueueSnackbar]);
     useEffect(() => { if (c?.running && !busy) { setBusy(true); poll(Date.now(), c.last.at); } }, [c?.running]);   // eslint-disable-line react-hooks/exhaustive-deps
-    if (!c) return null;
+    if (!c) return failed ? <Alert severity="info" data-testid="tp-cert-unavailable">{failed}</Alert> : null;   // a settings tab of its own (2026-11-19): never an empty page
     const renew = async () => {
         if (!window.confirm('לחדש את תעודת ה-SSL של המרכזייה עכשיו? זה לוקח כדקה-שתיים: הפורטל מנפיק תעודה חדשה ל-pbx.cloudapps.co.il, המרכזייה מתקינה אותה וטוענת מחדש את Apache.')) return;
         setBusy(true);

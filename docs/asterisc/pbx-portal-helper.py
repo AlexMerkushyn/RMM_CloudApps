@@ -16,11 +16,14 @@
 # dialplan file /etc/asterisk/pbx-portal-lockdown.conf, #tryinclude'd from extensions_custom.conf; FreePBX routes are not touched).
 # v8 (18.11.2026, PROMPT_PBX_AGENT_2026-11-18 items 2-3, read only): security.status.firewall (INPUT policy, FreePBX Firewall module state,
 # addresses blocked besides fail2ban); status.registrations[].contacts[] + port, status, rtt_ms (qualify). Only new keys; old ones unchanged.
+# v9 (19.11.2026, PROMPT_PBX_AGENT_2026-11-19_DIAL_CID part A, owner decision 19.11): call.originate — rings the extension's phone (one
+# registered contact or all), and when it is answered dials the number from from-internal exactly as if typed on that phone (same routes,
+# PINs, outbound CID, restrictions). Mechanism: an Asterisk call file (pbx_spool), no AMI user, no FreePBX / dialplan change.
 # Never prints or logs secrets: SIP passwords, the M7 admin password, Linphone links/tokens, private keys, XML/PEM bodies, PIN values.
 import datetime, fcntl, hashlib, sqlite3, glob, gzip, ipaddress, json, os, re, secrets, shutil, signal, string, subprocess, sys, tempfile, time
 import xml.etree.ElementTree as ET
 
-VERSION = 8
+VERSION = 9
 CONTRACT = "pbx-portal/1"
 MAX_IN = 300 * 1024
 MAX_XML = 256 * 1024
@@ -64,6 +67,13 @@ RESTR_MAX_BYTES = 64 * 1024
 CHANGES_DIR = STATE + "/changes"              # v5: journal of portal changes (written from step C2)
 CHANGES_INDEX = CHANGES_DIR + "/index.jsonl"  # one JSON object per line, oldest first
 BACKUP_GLOB = "/var/spool/asterisk/backup/**/*.tar.gz"
+SPOOL_OUT = "/var/spool/asterisk/outgoing"     # v9: call.originate (pbx_spool picks a file up on rename)
+SPOOL_TMP = "/var/spool/asterisk/tmp"         # same filesystem as SPOOL_OUT, for an atomic rename
+DIAL_RATE = STATE + "/dial-rate.json"         # v9: call.originate, all extensions together, sliding hour
+DIAL_LIMIT = 60
+DIAL_RING_S = 30                              # how long the user's phone rings; not answered = nothing is dialled
+DIAL_NAME = "התקשרות"                          # caller name on the user's phone; the number = the number to be dialled
+EMERGENCY = {"100", "101", "102", "103", "104", "112", "911"}
 ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/root"}
 # keys that are personal/secret or written by ale-prov-gen itself: never part of the common template
 DROP_IDS = {"Account1RegName", "Account1DisplayName", "Account1UserName", "Account1Label", "Account1Server1Address",
@@ -2137,6 +2147,108 @@ def op_security_status(a):
     }
 
 
+# ---------- v9: call.originate ----------
+# Linphone (Android / iOS) registers with push parameters: pn-prid is a long token (142 chars seen, with "_"), 19.11.2026
+URI_RE = re.compile(r"sip:[A-Za-z0-9_.+-]{1,32}@[0-9A-Fa-f.:\[\]]{3,47}(?::\d{1,5})?(?:;[A-Za-z0-9=._:%+~\-]{1,256}){0,12}")
+URI_MAX = 512
+
+
+def contact_uri(ext, key):
+    """The contact URI of one registered contact (astdb registrar/contact/<ext>;@<key>), validated — it goes into a call file."""
+    r = run(["asterisk", "-rx", f"database get registrar/contact {ext};@{key}"], timeout=10)
+    m = re.match(r"^Value:\s*(\{.*\})\s*$", r.stdout.strip())
+    if not m:
+        return None
+    try:
+        uri = str(json.loads(m.group(1)).get("uri", ""))
+    except ValueError:
+        return None
+    return uri if len(uri) <= URI_MAX and URI_RE.fullmatch(uri) else None
+
+
+def mask_number(n):
+    return ("x" * max(0, len(n) - 3)) + n[-3:]
+
+
+def op_call_originate(a):
+    ext, number = a["ext"], a["number"]
+    if not isinstance(ext, (str, int)) or isinstance(ext, bool):
+        raise Err("bad_request", "ext must be digits")
+    ext = str(ext)
+    if not isinstance(number, str):
+        raise Err("bad_request", "number must be a string")
+    if number.startswith("+") or number.lstrip("*").startswith("00") or number.lstrip("*") in EMERGENCY:
+        raise Err("not_dialable", "the PBX does not dial this number from the portal")
+    if not re.fullmatch(r"\*?\d{4,10}", number):
+        raise Err("bad_request", "number must be 4-10 digits")
+    if not re.fullmatch(r"[0-9]{2,6}", ext) or ext not in {e for e, _ in extensions()}:
+        raise Err("unknown_ext", "no such extension")
+    contact = a.get("contact")
+    if contact is not None:
+        if not isinstance(contact, dict) or not set(contact) <= {"ip", "port"} or "ip" not in contact:
+            raise Err("bad_request", "contact must be {ip, port}")
+        port = contact.get("port")
+        if not isinstance(contact["ip"], str) or (port is not None and (not isinstance(port, int) or isinstance(port, bool))):
+            raise Err("bad_request", "contact must be {ip, port}")
+    regs = [c for c in contacts_db(ext) if c["expiration_time"] == 0 or c["expiration_time"] > time.time()]
+    if not regs:
+        raise Err("no_device", "no device is registered on this extension")
+    if contact is not None:
+        hit = next((c for c in regs if c["ip"] == contact["ip"] and c["port"] == contact.get("port")), None)
+        if hit is None:
+            raise Err("no_device", "this device is not registered on the extension")
+        uri = contact_uri(ext, hit["key"])
+        if uri is None:
+            raise Err("no_device", "cannot address this device")
+        channel, ringing, ip = f"PJSIP/{ext}/{uri}", 1, hit["ip"]
+    else:
+        channel, ringing, ip = f"PJSIP/{ext}", len(regs), "all"
+    callfile = os.path.join(SPOOL_OUT, f"portal-dial-{ext}.call")
+    fd = lock()
+    try:
+        try:
+            if time.time() - os.path.getmtime(callfile) > DIAL_RING_S + 60:
+                os.unlink(callfile)                # our own file that pbx_spool never finished (should not happen): not a lock forever
+        except OSError:
+            pass
+        if os.path.exists(callfile):
+            raise Err("locked", "a call from the portal is already ringing on this extension")
+        stamps = take_rate(DIAL_RATE, DIAL_LIMIT)
+        body = (f"Channel: {channel}\n"
+                f"CallerID: \"{DIAL_NAME}\" <{number}>\n"
+                f"WaitTime: {DIAL_RING_S}\n"
+                "MaxRetries: 0\n"
+                "RetryTime: 60\n"
+                "Account: portal-dial\n"
+                "Context: from-internal\n"
+                f"Extension: {number}\n"
+                "Priority: 1\n"
+                f"Setvar: REALCALLERIDNUM={ext}\n"
+                f"Setvar: AMPUSER={ext}\n"
+                "Setvar: __PORTAL_DIAL=1\n"
+                "Archive: no\n")
+        os.makedirs(SPOOL_TMP, exist_ok=True)
+        tfd, tmp = tempfile.mkstemp(prefix=".portal-dial-", dir=SPOOL_TMP)
+        try:
+            with os.fdopen(tfd, "w", encoding="utf-8") as f:
+                f.write(body)
+            st = os.stat(SPOOL_OUT)
+            os.chown(tmp, st.st_uid, st.st_gid)
+            os.chmod(tmp, 0o640)
+            os.rename(tmp, callfile)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        atomic_write(DIAL_RATE, json.dumps(stamps), 0o600)
+    finally:
+        os.close(fd)
+    log("call.originate", "ok", f"ext={ext} number={mask_number(number)} contact={ip} ringing={ringing}")
+    return {"ringing": ext, "contacts": ringing}
+
+
 # op -> (handler, required args, optional args, timeout s)
 OPS = {
     "status": (op_status, set(), set(), 20),
@@ -2166,6 +2278,7 @@ OPS = {
     "fail2ban.set": (op_fail2ban_set, {"jail"}, {"bantime_s", "findtime_s", "maxretry", "dry_run", "by", "reason"}, 85),  # v7 (C3)
     "fail2ban.unban": (op_fail2ban_unban, {"ip"}, {"dry_run", "by", "reason"}, 60),             # v7 (C3)
     "lockdown": (op_lockdown, {"on"}, {"dry_run", "by", "reason"}, 85),                          # v7 (C4), own limit 20/h
+    "call.originate": (op_call_originate, {"ext", "number"}, {"contact"}, 20),                  # v9: own limit 60/h, 1 at a time per ext
 }
 
 
