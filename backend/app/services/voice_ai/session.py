@@ -64,6 +64,8 @@ class CallSession:
         self.fields: dict = {}                     # what open_ticket said
         self.hung_up = False
         self.switched = False                      # C fell back to a recorded message
+        self.message_span: Optional[list] = None   # [start_s, end_s] of the message inside caller_audio — only it goes to speech-to-text
+        self.identity: Optional[str] = None        # D, a known caller: yes | no | unclear | silence | error — the answer to «האם אני מדברת עם…»
         self.end_reason = ""
         self.fallback_reason = ""
         self.dialog = None
@@ -208,15 +210,43 @@ class CallSession:
             await self.beep()
             msg = await self.listen(rc["max_s"], rc["end_silence_s"] * 1000, no_input_s=8)
             if audio.seconds(msg) >= 1.0:
+                end = len(self.caller_audio)                         # the message is the last frames the caller sent
+                self.message_span = [round((end - len(msg)) / (2 * audio.RATE), 2), round(end / (2 * audio.RATE), 2)]
                 await self.event("message", f"הודעה של {audio.seconds(msg):.0f} שניות")
                 return msg
             if attempt == 0:
                 await self.say(self.cfg["texts"]["d_empty"])
         return b""
 
+    async def confirm_identity(self) -> bool:
+        """D, a known caller: the greeting ended with «האם אני מדברת עם {name} מ{company}?» — listen to one short answer.
+        Only a clear «yes» counts; no answer, «no», an unclear answer or a speech error lead to the full prompt (name, company, problem)."""
+        dg = self.cfg["dialog"]
+        utt = await self.listen(6, dg["end_silence_ms"], dg["no_input_s"])
+        if not utt:
+            self.identity = "silence"
+        else:
+            try:
+                t0 = time.monotonic()
+                text = await self.stt.transcribe(utt)
+                self.metrics["stt_ms"].append(int((time.monotonic() - t0) * 1000))
+                self.note("caller", text)
+                ans = config.yes_no(text)
+                self.identity = "unclear" if ans is None else ("yes" if ans else "no")
+            except SpeechError as e:
+                self.identity = "error"
+                await self.event("error", f"תמלול התשובה: {e}", ok=False)
+        await self.event("identity", {"yes": "המתקשר אישר את השם והחברה", "no": "המתקשר אמר שזה לא הוא"}.get(self.identity, "אין תשובה ברורה — ההנחיה המלאה"),
+                         ok=self.identity in ("yes", "no"))
+        return self.identity == "yes"
+
     async def run_d(self) -> str:
         await self.say_parts(config.greeting_parts(self.cfg, self.known, "D"))
-        msg = await self.record_message()
+        prompt = None
+        if config.d_asks(self.known):
+            t = self.cfg["texts"]
+            prompt = t["d_prompt_known"] if await self.confirm_identity() else t["d_prompt"]
+        msg = await self.record_message(prompt)
         await self.say(self.cfg["texts"]["d_thanks"] if msg else self.cfg["texts"]["goodbye"])
         self.end_reason = "message" if msg else "no_message"
         return "done"
@@ -337,4 +367,4 @@ class CallSession:
                 "end_reason": self.end_reason, "fallback_reason": self.fallback_reason, "audio": bytes(self.caller_audio),
                 "metrics": {"stt_ms": avg(m["stt_ms"]), "tts_ms": avg(m["tts_ms"]), "llm_ms": m["llm_ms"], "turns": m["turns"],
                             "tokens_in": m["tokens_in"], "tokens_out": m["tokens_out"], "interrupted": m["interrupted"],
-                            "seconds": round(self.heard_ms / 1000, 1)}}
+                            "seconds": round(self.heard_ms / 1000, 1), "message": self.message_span, "identity": self.identity}}

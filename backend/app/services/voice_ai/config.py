@@ -99,7 +99,7 @@ DEFAULT_PBX_IPS = ["176.88.15.10"]
 TEXTS: dict[str, dict[str, str]] = {
     "intro": {"label": "פתיח (תמיד)", "text": "שלום, הגעתם לקומפיוסנטר. אני העוזרת הווירטואלית. כל הטכנאים שלנו עסוקים כרגע, ואשמח לפתוח עבורכם קריאת שירות."},
     "notice": {"label": "הודעה על הקלטה", "text": "השיחה מוקלטת ומתומללת לצורך פתיחת הקריאה."},
-    "ask_known": {"label": "C — מתקשר מזוהה ({name}, {company})", "text": "האם אני מדברת עם {name} מ{company}?"},
+    "ask_known": {"label": "מתקשר מזוהה ({name}, {company}) — ב-D: לפני ההנחיה, מחכה ל«כן» / «לא»", "text": "האם אני מדברת עם {name} מ{company}?"},
     "ask_company": {"label": "C — רק החברה מזוהה ({company})", "text": "אני רואה שאתם מתקשרים מ{company}. מה השם שלכם?"},
     "ask_unknown": {"label": "C — מתקשר לא מזוהה", "text": "מה השם שלכם, ומאיזו חברה אתם?"},
     "ask_problem": {"label": "C — שאלה ראשונה כששלב «שם וחברה» כבוי", "text": "במה אפשר לעזור?"},
@@ -109,6 +109,7 @@ TEXTS: dict[str, dict[str, str]] = {
     "goodbye": {"label": "סיום כללי", "text": "תודה שפניתם לקומפיוסנטר. יום טוב."},
     "too_long": {"label": "C — השיחה ארוכה מדי", "text": "אני רושמת את מה שאמרתם ופותחת קריאה, וטכנאי יחזור אליכם. יום טוב."},
     "d_prompt": {"label": "D — הנחיה לפני הצליל", "text": "אחרי הצליל, אמרו בבקשה את השם שלכם, את שם החברה, ותארו את הבעיה. כשתסיימו, אפשר לנתק."},
+    "d_prompt_known": {"label": "D — הנחיה לפני הצליל, כשהמתקשר המזוהה אמר «כן»", "text": "אחרי הצליל תארו את הבעיה. כשתסיימו, אפשר לנתק."},
     "d_thanks": {"label": "D — תודה בסוף ההודעה", "text": "תודה, ההודעה התקבלה. נפתח קריאה, וטכנאי יחזור אליכם בהקדם. יום טוב."},
     "d_empty": {"label": "D — לא נשמעה הודעה", "text": "לא שמעתי הודעה. אפשר לנסות שוב אחרי הצליל."},
     "error_to_record": {"label": "תקלה ← מעבר להודעה (D)", "text": "סליחה, יש לי תקלה קטנה. אפשר להשאיר הודעה אחרי הצליל, ונחזור אליכם."},
@@ -117,8 +118,8 @@ TEXTS: dict[str, dict[str, str]] = {
 }
 
 # where each text is said — the filter of «מה העוזרת אומרת»: C = the live dialog, D = the voice message, both = said in both
-TEXT_MODES = {"intro": "both", "notice": "both", "ask_known": "C", "ask_company": "C", "ask_unknown": "C", "ask_problem": "C", "not_heard": "C",
-              "no_input": "C", "closing": "C", "goodbye": "both", "too_long": "C", "d_prompt": "D", "d_thanks": "D", "d_empty": "D",
+TEXT_MODES = {"intro": "both", "notice": "both", "ask_known": "both", "ask_company": "C", "ask_unknown": "C", "ask_problem": "C", "not_heard": "C",
+              "no_input": "C", "closing": "C", "goodbye": "both", "too_long": "C", "d_prompt": "D", "d_prompt_known": "D", "d_thanks": "D", "d_empty": "D",
               "error_to_record": "C", "error_to_human": "C", "confirm_whatsapp": "both"}
 
 # the steps of the live dialog (C), in the owner's order (owner 2026-11-15: switch steps off, add own questions). «problem» is the ticket itself
@@ -183,7 +184,9 @@ EXTRACT_RULES = """You read what a customer of an IT services company said to th
 speech recognition may contain mistakes) and fill the fields of a service ticket. Write values in Hebrew as the customer meant them; fix obvious recognition
 errors only when sure. Empty string for anything not said. has_request is false only when there is no request at all (silence, a wrong number, an
 advertisement, a hang-up). urgent is true only for a real emergency (a server or the whole office down, a security incident, "urgent" said explicitly).
-subject: up to 60 characters, the problem in a few words. details: everything useful for the technician, 1–5 sentences."""
+subject: up to 60 characters, the problem in a few words. details: everything useful for the technician, 1–5 sentences.
+When the assistant asked whether it speaks with the person the portal knows for this number and the caller said yes, take the name and the company
+from what the portal knows."""
 
 
 def _bool(v, d: bool) -> bool:
@@ -400,6 +403,25 @@ def digits_as_words(cfg: dict) -> bool:
 RECORDABLE = [k for k, v in TEXTS.items() if "{" not in v["text"] and k != "confirm_whatsapp"]
 
 
+def d_asks(known: dict) -> bool:
+    """D: the number is known to a contact with a company — the assistant asks «האם אני מדברת עם…» before the message."""
+    return bool((known or {}).get("name") and (known or {}).get("company"))
+
+
+YES_WORDS = {"כן", "נכון", "בדיוק", "אכן", "כמובן", "בטח", "מדבר", "מדברת", "יס", "yes", "yeah", "yep", "ken", "ok", "אוקיי", "אוקי"}
+NO_WORDS = {"לא", "no", "nope", "טעות", "lo"}
+
+
+def yes_no(text: str) -> Optional[bool]:
+    """The caller's answer to «האם אני מדברת עם…?»: True / False / None (not clear). Any «לא» wins — a doubt leads to the full prompt."""
+    words = re.findall(r"[a-z\u05d0-\u05ea']+", re.sub(r"[\u0591-\u05c7]", "", (text or "").lower()))
+    if any(w in NO_WORDS for w in words):
+        return False
+    if any(w in YES_WORDS for w in words):
+        return True
+    return None
+
+
 def greeting(cfg: dict, known: dict, mode: str) -> str:
     return " ".join(greeting_parts(cfg, known, mode))
 
@@ -415,7 +437,8 @@ def greeting_parts(cfg: dict, known: dict, mode: str) -> list[str]:
     t = cfg["texts"]
     parts = [t["intro"], t["notice"]]
     if mode == "D":
-        parts.append(t["d_prompt"])
+        # a known caller is asked who they are first (owner 2026-11-19); the session then says d_prompt_known («כן») or d_prompt
+        parts.append(speakable(render(t["ask_known"], known)) if d_asks(known) else t["d_prompt"])
     elif not step_on(cfg, "identity"):
         parts.append(t["ask_problem"])
     elif known.get("name") and known.get("company"):

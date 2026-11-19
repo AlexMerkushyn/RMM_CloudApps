@@ -35,6 +35,7 @@ from app.services.voice_ai import audio, brain, config, speech, store
 
 log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
+TRIM_LEVEL = 100                                         # RMS ≈ −50 dBFS: below it the edges of the message are line silence (−72 dBFS on the test calls)
 ATTACH_MAX = 10 * 1024 * 1024                            # a longer recording is not attached (the link to the portal is in the mail)
 ROLE_HE = {"caller": "מתקשר", "assistant": "עוזרת", "system": "מערכת"}
 
@@ -98,6 +99,23 @@ def ticket_html(call: VoiceAiCall, fields: dict, cfg: dict, contact_name: str) -
     return format_ticket_entry(contact_name or "העוזר הקולי", when, "\n".join(lines))
 
 
+def message_audio(pcm: bytes, metrics: Optional[dict]) -> bytes:
+    """What goes to speech-to-text after the call: only the message (`metrics.message` = [start_s, end_s] inside the caller-side
+    recording, set by the session), its quiet edges cut. The recording starts at the answer, so ~20 s of the greeting time are silence:
+    on it Whisper dropped or invented text (the owner's test calls 2026-11-19, STT_D_REPORT). A call without the mark (older calls) —
+    the whole recording, edges cut."""
+    span = (metrics or {}).get("message")
+    if isinstance(span, (list, tuple)) and len(span) == 2:
+        try:
+            a, b = int(float(span[0]) * audio.RATE) * 2, int(float(span[1]) * audio.RATE) * 2
+        except (TypeError, ValueError):
+            a = b = -1
+        if 0 <= a < b and a < len(pcm):
+            pcm = pcm[a:b]
+    cut = audio.trim(pcm, threshold=TRIM_LEVEL, keep_ms=300)
+    return cut if audio.seconds(cut) >= 0.5 else pcm
+
+
 async def finalize(db: AsyncSession, call_id, client: Optional[PriorityAPIClient] = None, extract_fn=None, stt=None, send_mail=None, send_wa=None) -> str:
     """The ticket of one call; returns the ticket_status. The callables are the seams of the tests (no network there)."""
     call = await db.get(VoiceAiCall, call_id)
@@ -119,10 +137,11 @@ async def finalize(db: AsyncSession, call_id, client: Optional[PriorityAPIClient
             return call.ticket_status
         if not fields.get("has_request") and fields.get("from") != "vapi":
             switched = bool((call.metrics or {}).get("switched"))         # C fell back to a message: the message is only in the recording
-            if switched or not any(t.get("role") == "caller" for t in call.transcript or []):
+            # D: the message is only in the recording (a known caller's «כן» is already a caller line of the transcript)
+            if switched or call.mode == "D" or not any(t.get("role") == "caller" for t in call.transcript or []):
                 rec = await db.get(VoiceAiAudio, call.id)
                 if rec is not None:
-                    pcm, _ = audio.from_wav(bytes(rec.wav))
+                    pcm = message_audio(audio.from_wav(bytes(rec.wav))[0], call.metrics)
                     engine = stt or speech.make_stt_long(cfg, secrets)        # stt.provider_long (e.g. our Whisper)
                     text = await engine.transcribe(pcm, long=True)
                     if text:
