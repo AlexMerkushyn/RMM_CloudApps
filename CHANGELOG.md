@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Telephony — docs only (2026-11-19): the owner said «начинай» for the M7 call-history fix, but the history still shows our CID and there is no report of the change. New task for the PBX agent `docs/asterisc/PROMPT_PBX_AGENT_2026-11-19_M7.md`: check what is applied, take a live SIP trace, then, if the trunk sends our own number back after the answer, set `trust_connected_line=no` on the outbound trunks (with checks and rollback). Owner's decisions recorded: the portal's address 172.18.100.53 is now in fail2ban `ignoreip`; the PBX firewall stays off for now (the daily «חומת האש כבויה» mail is expected).
+
 ## [2.38.2] - 2026-11-19
 
 Deploy notes: no migrations, no new dependencies; the ordinary auto-deploy restarts the services. On the first minute after the deploy the portal marks the open «new port» events of RTP / ephemeral UDP ports as checked by itself; from then on a mail about ports goes at most once a day.
