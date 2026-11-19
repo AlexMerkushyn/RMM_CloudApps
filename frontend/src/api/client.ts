@@ -1652,7 +1652,7 @@ export const api = {
     tpLines: () => client.get<TpLines>('/telephony/lines').then(r => r.data),
     tpSecuritySave: (body: TpSecuritySettings) => client.put<TpSecurity>('/telephony/security', body).then(r => r.data),
     tpSecurityAck: (id: string) => client.post<TpSecurityEvent>(`/telephony/security/events/${id}/ack`).then(r => r.data),
-    tpSecurityAckAll: () => client.post<TpSecurity>('/telephony/security/ack-all').then(r => r.data),
+    tpSecurityAckAll: (kind?: string) => client.post<TpSecurity>('/telephony/security/ack-all', null, { params: kind ? { kind } : undefined }).then(r => r.data),
     tpMonitorSave: (body: TpMonitorSettings) => client.put<TpMonitor>('/telephony/monitor', body).then(r => r.data),
     tpCert: () => client.get<TpCert>('/telephony/cert').then(r => r.data),
     tpCertRenew: () => client.post<{ queued: boolean }>('/telephony/cert/renew').then(r => r.data),

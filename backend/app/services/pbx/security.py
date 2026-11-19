@@ -19,7 +19,10 @@ From `security.status` of the helper (v4, read-only, every 5 minutes; the first 
                   our numbers registered from in the last 14 days (devices.our_addresses)   critical: e-mail at once + its own bell item while
                   it lasts (owner 2026-11-18: the office was banned and nobody knew for 30 minutes). Checked every minute (pbx_bans_tick).
   config_drift    a hash of the configuration changed (extensions, trunks, routes, PIN sets, SIP settings, admins, sshd, fail2ban)   critical (admins) / high / medium
-  new_port        a new non-local listening port                            high
+  new_port        a new non-local listening port                            high — shown on the tab, NOT mailed one by one: one short e-mail a day
+                  (`ports_digest`, owner 2026-11-19: a mail every few minutes with a long port list). The RTP media ports of Asterisk (UDP 10000–20000,
+                  a new one for every call) and UDP client sockets of the ephemeral range are not «listening ports» (`noise_port`). While the PBX
+                  firewall is off (INPUT ACCEPT, no FreePBX firewall) the daily mail only says so — every port is open then, a list says nothing.
   new_admin       a new FreePBX admin, or SSH passwords turned on          critical / high
   (fail2ban not running                                                     critical, always)
 A scan looks only at what happened in the last `WINDOW_MIN` minutes, so switching it on never floods the bell with history. Numbers are stored as a
@@ -236,7 +239,7 @@ async def mail_new(db: AsyncSession, cfg: dict, link: str) -> dict:
     if not cfg["emails"]:
         return {"sent": 0, "reason": "no recipients"}
     rows = list((await db.execute(select(PbxSecurityEvent).where(PbxSecurityEvent.mailed_at.is_(None), PbxSecurityEvent.severity.in_(("critical", "high")),
-                                                                  PbxSecurityEvent.created_at >= datetime.now(timezone.utc) - timedelta(hours=6)).order_by(PbxSecurityEvent.created_at))).scalars().all())
+                                                                  PbxSecurityEvent.kind.not_in(DIGEST_KINDS), PbxSecurityEvent.created_at >= datetime.now(timezone.utc) - timedelta(hours=6)).order_by(PbxSecurityEvent.created_at))).scalars().all())
     if not rows:
         return {"sent": 0}
     from app.services.domain_email_service import SmtpNotConfigured, resolve_any_smtp, send_html
@@ -252,6 +255,66 @@ async def mail_new(db: AsyncSession, cfg: dict, link: str) -> dict:
     else:
         log.warning("PBX security mail not sent: %s", err)
     return {"sent": len(rows) if ok else 0, "error": None if ok else err}
+
+
+async def settle_noise(db: AsyncSession, now: Optional[datetime] = None) -> int:
+    """Open «new port» events of ports that are not services (`noise_port` — the RTP ports every call opened before 2.38.2) are marked checked by the
+    portal itself; they stay in the history."""
+    now = now or datetime.now(timezone.utc)
+    rows = (await db.execute(select(PbxSecurityEvent).where(PbxSecurityEvent.kind == "new_port", PbxSecurityEvent.ack_at.is_(None)))).scalars().all()
+    n = 0
+    for e in rows:
+        proto, _, port = str((e.detail or {}).get("port") or "").partition("/")
+        if noise_port(proto, port):
+            e.ack_at, e.ack_by = now, "הפורטל (פורט שמע / זמני)"
+            n += 1
+    return n
+
+
+def render_ports_mail(fw_off: bool, ports: int, new_ports: int, link: str) -> tuple[str, str]:
+    """The daily e-mail about ports — no list (the tab has it): either «the firewall is off» or «N new ports opened»."""
+    import html
+    if fw_off:
+        subject = "[מרכזייה] חומת האש של המרכזייה כבויה — הפורטים שלה פתוחים"
+        text = (f"חומת האש של המרכזייה כבויה (מדיניות INPUT: ACCEPT, חומת האש של FreePBX לא פועלת), ולכן כל {ports} הפורטים שהמרכזייה מאזינה להם פתוחים "
+                "לכל מי שמגיע אליה דרך ה-FortiGate. כל עוד חומת האש כבויה הפורטים לא מפורטים במייל — מה שמגן כרגע הוא ה-FortiGate ו-fail2ban.")
+        if new_ports:
+            text += f" מאז הבדיקה האחרונה נוספו {new_ports} פורטים חדשים."
+    else:
+        subject = f"[מרכזייה] נפתחו פורטים חדשים במרכזייה ({new_ports})"
+        text = f"במרכזייה נפתחו {new_ports} פורטים חדשים שלא היו פתוחים קודם. אם זה לא שינוי מתוכנן — בדקו מיד."
+    body = (f"<div dir='rtl' style='font-family:Arial,sans-serif'><p>{html.escape(text)}</p>"
+            f"<p>הפרטים — בפורטל: «טלפוניה» ← «אבטחה». <a href='{html.escape(link)}'>פתיחה בפורטל</a></p>"
+            "<p style='color:#888;font-size:12px'>מייל זה נשלח לכל היותר פעם ביום.</p></div>")
+    return subject, body
+
+
+async def ports_digest(db: AsyncSession, cfg: dict, state: dict, link: str, now: Optional[datetime] = None) -> Optional[str]:
+    """At most one e-mail a day about ports (owner 2026-11-19), from the start of the working day: while the PBX firewall is off, or while «new port»
+    events wait for a person. Returns the day it was sent (the caller keeps it in `security_state.ports_mail`), or None. A failed send is retried by
+    the next tick."""
+    now = now or datetime.now(timezone.utc)
+    local = now.astimezone(TZ)
+    day = f"{local:%Y%m%d}"
+    if not cfg["enabled"] or not cfg["emails"] or state.get("ports_mail") == day or f"{local:%H:%M}" < cfg["start"]:
+        return None
+    fw_off = firewall_off(state.get("firewall"))
+    new_ports = (await db.execute(select(func.count()).select_from(PbxSecurityEvent).where(PbxSecurityEvent.kind == "new_port", PbxSecurityEvent.ack_at.is_(None)))).scalar() or 0
+    if not fw_off and not (cfg["new_port"] and new_ports):
+        return None
+    from app.services.domain_email_service import SmtpNotConfigured, resolve_any_smtp, send_html
+    subject, body = render_ports_mail(fw_off, len(state.get("ports") or []), new_ports, link)
+    try:
+        ok, err = await send_html(await resolve_any_smtp(db), cfg["emails"], subject, body)
+    except SmtpNotConfigured as e:
+        ok, err = False, str(e)
+    if not ok:
+        log.warning("PBX ports mail not sent: %s", err)
+        return None
+    now_mailed = datetime.now(timezone.utc)
+    for e in (await db.execute(select(PbxSecurityEvent).where(PbxSecurityEvent.kind == "new_port", PbxSecurityEvent.mailed_at.is_(None)))).scalars().all():
+        e.mailed_at = now_mailed
+    return day
 
 
 async def purge(db: AsyncSession) -> int:
@@ -272,9 +335,30 @@ def _local(bind: str) -> bool:
     return bind.startswith("127.") or bind in ("::1", "[::1]")
 
 
+RTP_UDP = (10000, 20000)             # the PBX's RTP range (PBX_REPORT_2026-11-02 §8.1): Asterisk opens one of these for every call
+EPHEMERAL_UDP = (32768, 60999)       # Linux's ephemeral range: unconnected UDP client sockets (DNS lookups and the like), not services
+DIGEST_KINDS = ("new_port",)         # kinds e-mailed once a day in a summary (ports_digest), never one by one (mail_new)
+
+
+def noise_port(proto: str, port) -> bool:
+    """A UDP port that `ss -lu` lists but that is not a service someone opened: Asterisk's RTP media ports and ephemeral client sockets.
+    TCP is always a real listener."""
+    try:
+        n = int(port)
+    except (TypeError, ValueError):
+        return False
+    return str(proto).startswith("udp") and (RTP_UDP[0] <= n <= RTP_UDP[1] or EPHEMERAL_UDP[0] <= n <= EPHEMERAL_UDP[1])
+
+
+def firewall_off(fw) -> bool:
+    """The PBX firewall summary (`summarize_status`.firewall, helper v8) says nothing filters INPUT: policy ACCEPT and the FreePBX firewall not running."""
+    return isinstance(fw, dict) and str(fw.get("input_policy") or "").upper() == "ACCEPT" and not (fw.get("freepbx") or {}).get("running")
+
+
 def summarize_status(data: dict) -> dict:
     """What is kept as the baseline of a `security.status` answer: listening ports, hashes, admins, the SSH posture."""
-    ports = sorted({f"{p.get('proto')}/{p.get('port')}" for p in (data.get("ports") or []) if isinstance(p, dict) and not _local(str(p.get("bind") or ""))})
+    ports = sorted({f"{p.get('proto')}/{p.get('port')}" for p in (data.get("ports") or [])
+                    if isinstance(p, dict) and not _local(str(p.get("bind") or "")) and not noise_port(p.get("proto"), p.get("port"))})
     ssh = data.get("ssh") if isinstance(data.get("ssh"), dict) else {}
     f2b = data.get("fail2ban") if isinstance(data.get("fail2ban"), dict) else {}
     f2b_keep = {"jails": [{k: j.get(k) for k in ("name", "enabled", "currently_banned", "total_banned", "bantime_s", "findtime_s", "maxretry")} for j in (f2b.get("jails") or [])[:50] if isinstance(j, dict)],
