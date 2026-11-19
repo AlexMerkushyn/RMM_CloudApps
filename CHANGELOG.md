@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.38.2] - 2026-11-19
+
+Deploy notes: no migrations, no new dependencies; the ordinary auto-deploy restarts the services. On the first minute after the deploy the portal marks the open «new port» events of RTP / ephemeral UDP ports as checked by itself; from then on a mail about ports goes at most once a day.
+
 - Telephony — «אבטחה»: open ports no longer flood mail and the tab (owner 2026-11-19: an e-mail every 6-7 minutes «new open port» and a huge port list). Cause: the helper lists ports with `ss -ltnup`, which shows UDP sockets too — Asterisk opens a new RTP port (UDP 10000–20000) for every call, so every call was a «new port» (high) mailed within a minute. Now: the RTP range and the ephemeral UDP range (32768–60999) are not listening ports (`security.noise_port`, also for the baseline); open old events of such ports are marked checked by the portal itself («הפורטל (פורט שמע / זמני)», `settle_noise`, every minute); «new port» events are never mailed one by one (`DIGEST_KINDS`, skipped by `mail_new`) — instead **one short e-mail a day** from the start of the working day (`security.ports_digest`, sent by `pbx_bans_tick`, the day kept in `security_state.ports_mail`), no port list, a link to «טלפוניה» → «אבטחה». While the PBX firewall is off (INPUT ACCEPT and no FreePBX firewall — `security.firewall_off`, like today) the daily mail only says that the firewall is off and how many ports are open. On the tab: all «new port» events are one row («N פורטים חדשים נפתחו במרכזייה», «הצגת הפורטים», «סימון הפורטים כנבדקו» = `POST /telephony/security/ack-all?kind=new_port`), and a warning «חומת האש של המרכזייה כבויה» instead of a list; `GET /telephony/security` returns `firewall_off`, `ports`, `ports_mail`. No migration.
 
 ## [2.38.1] - 2026-11-18
