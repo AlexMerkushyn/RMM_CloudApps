@@ -45,17 +45,19 @@ def number_key(raw: Optional[str]) -> Optional[str]:
 
 
 async def find_people(db: AsyncSession, raw: str) -> list[dict]:
-    """The active people whose work or mobile number is this one (a number may be written «02-5551234 / 5551299», so only the last 7 digits are
-    pre-filtered in SQL and `phone_keys` decides)."""
+    """The active people of «עובדים» whose work or mobile number is this one (a number may be written «02-5551234 / 5551299», so only the
+    last 7 digits are pre-filtered in SQL and `phone_keys` decides). M365 / AD users waiting for approval are not counted (owner 2026-11-19)."""
+    from app.services import employee_identity as ident
     wanted = phone_keys(raw or "")
     if not wanted:
         return []
     tails = {k[-7:] for k in wanted}
     dg = func.regexp_replace(func.coalesce(Employee.work_phone, "") + " " + func.coalesce(Employee.mobile_phone, ""), r"\D", "", "g")
-    rows = (await db.execute(select(Employee, Company.name).join(Company, Company.id == Employee.company_id).where(
+    rows = (await db.execute(select(Employee, Company).join(Company, Company.id == Employee.company_id).where(
         or_(*[dg.like(f"%{t}%") for t in tails]), Employee.terminated_date.is_(None), Employee.hidden_at.is_(None), Employee.delete_due_at.is_(None)).limit(100))).all()
     out = []
-    for e, cname in rows:
+    for e, company in await ident.on_employees_page(db, [tuple(r) for r in rows]):
+        cname = company.name
         for field, v in (("mobile_phone", e.mobile_phone), ("work_phone", e.work_phone)):
             if phone_keys(v) & wanted:
                 out.append({"employee_id": str(e.id), "full_name": e.full_name, "position": e.position, "company_id": str(e.company_id), "company_name": cname, "field": field})

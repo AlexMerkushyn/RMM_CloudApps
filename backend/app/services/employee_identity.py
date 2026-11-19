@@ -160,6 +160,20 @@ def is_core(e: Employee, uses_priority: bool) -> bool:
     return not uses_priority and not pending_new(e)
 
 
+async def on_employees_page(db: AsyncSession, rows: list) -> list:
+    """[(Employee, Company), …] → only the people shown on «עובדים» (`is_core`): M365 / AD users still waiting on «אישור לעובדים» are
+    not there, so a phone number must not find them either (owner 2026-11-19: a test M365 account with the owner's mobile in another
+    company made his own number «many people» — the voice assistant did not recognise him)."""
+    uses: dict = {}
+    out = []
+    for e, c in rows:
+        if c.id not in uses:
+            uses[c.id] = await uses_priority(db, c)
+        if is_core(e, uses[c.id]):
+            out.append((e, c))
+    return out
+
+
 async def uses_priority(db: AsyncSession, company: Company) -> bool:
     """The company's employees go to Priority: it has its Priority customer number («מספר לקוח ב-Priority» on «דף הבית»)
     and the Priority sync module is on (off = like a company without Priority: nothing waits for it, 2026-10-19)."""

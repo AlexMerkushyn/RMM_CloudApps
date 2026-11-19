@@ -73,7 +73,9 @@ def ctx(app_client):
                         Employee(company_id=a.id, full_name=f"{P} Eli", mobile_phone="050-333-4444", work_phone="02-5550001"),
                         Employee(company_id=a.id, full_name=f"{P} Gone", mobile_phone="050-555-6666", terminated_date=datetime.now(timezone.utc)),
                         Employee(company_id=a.id, full_name=f"{P} Twin1", mobile_phone="050-777-8888"), Employee(company_id=a.id, full_name=f"{P} Twin2", mobile_phone="050-777-8888"),
-                        Employee(company_id=a.id, full_name=f"{P} Shared1", work_phone="03-9990000"), Employee(company_id=b.id, full_name=f"{P} Shared2", work_phone="03-9990000")])
+                        Employee(company_id=a.id, full_name=f"{P} Shared1", work_phone="03-9990000"), Employee(company_id=b.id, full_name=f"{P} Shared2", work_phone="03-9990000"),
+                        # an M365 user waiting for approval in another company, with Dana's number: not on «עובדים», not counted (2026-11-19)
+                        Employee(company_id=b.id, full_name=f"{P} M365 waiting", mobile_phone="050-111-2222", source="m365", m365_pending={"new": True})])
             await db.commit()
             return tokens, users, {"a": str(a.id), "b": str(b.id)}, saved
 

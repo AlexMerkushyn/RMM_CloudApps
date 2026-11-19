@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Telephony (owner 2026-11-19): **a phone number finds only the people shown on «עובדים».** M365 / AD users still waiting on «אישור לעובדים» are no longer counted by the caller identification (call card, journal, the voice assistant's greeting) nor by «חיפוש לפי טלפון» (`employee_identity.on_employees_page`, `is_core`). Found on the owner's test call: a waiting M365 account «testadmin» of another company had his mobile, so his number was «several people» and the assistant did not ask «האם אני מדברת עם…». Past calls in the journal keep their match.
+
 ## [2.39.0] - 2026-11-19
 
 Deploy notes: no migrations, no new dependencies; the ordinary auto-deploy restarts api / worker / beat / pbx / voice. Settings already saved get the new text «D — הנחיה לפני הצליל, כשהמתקשר המזוהה אמר «כן»» with its default. The «עוזר קולי» module on production was switched off by the owner (2026-11-19 15:23) — switch it on for the test calls.
