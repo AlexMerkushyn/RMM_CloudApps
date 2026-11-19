@@ -40,7 +40,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('status tab: demo banner and the extensions', await page.getByText('מצב הדגמה — הנתונים מדומים').isVisible() && await page.getByTestId('tp-ext-201').isVisible());
         check('status tab: registered devices marked', await page.getByTestId('tp-ext-202').getByText('1 מחובר').isVisible() || await page.getByTestId('tp-ext-203').getByText('1 מחובר').isVisible());
 
-        await page.getByTestId('tp-tab-ext').click();
+        await page.getByTestId('tp-tab-numbers').click();       // «מספרים ומכשירים» (was «שיוך מספרים», «טלפונים», «שלוחות», «אפליקציה»)
         const input = page.getByTestId(`tp-user-${USER}`);
         await input.waitFor({ timeout: 10000 });
         await input.fill('9123');
@@ -62,10 +62,11 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('no match → «לא נמצא עובד»', await page.getByText('לא נמצא עובד עם המספר הזה').waitFor({ timeout: 5000 }).then(() => true, () => false));
 
         // stage 2: the phone list (demo helper), a new phone, the template
-        await page.getByTestId('tp-tab-phones').click();
+        await page.getByTestId('tp-tab-numbers').click();
         await page.getByTestId('tp-drift').waitFor({ timeout: 10000 }).catch(() => undefined);
         check('phones: the lists differ before the first import', await page.getByTestId('tp-drift').isVisible());
         await page.getByTestId('tp-import').click();
+        await page.getByRole('button', { name: 'פתיחת הכול' }).click();        // the desk phones are in the details of their number
         check('phones: the import brings the PBX list', await page.getByTestId('tp-phone-3c28a620dc74').waitFor({ timeout: 10000 }).then(() => true, () => false));
         check('phones: the lists are in sync after the import', !(await page.getByTestId('tp-drift').isVisible()));
         check('phones: a new phone is offered', await page.getByTestId('tp-unknown').isVisible());
@@ -83,10 +84,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         // stage 3: a Linphone QR (demo helper) — the picture and the link from one no-store response, both gone after «הסתרה עכשיו»
         let qrHeaders = null;
         page.on('response', r => { if (r.url().endsWith('/telephony/provision/qr')) qrHeaders = { status: r.status(), cc: r.headers()['cache-control'] || '', type: r.headers()['content-type'] || '' }; });
-        await page.getByTestId('tp-tab-app').click();
+        await page.getByTestId('tp-qr-open-203').click();                     // the QR is an action of the number's row
         await page.getByTestId('tp-qr-make').waitFor({ timeout: 10000 });
-        await page.getByRole('combobox', { name: 'מספר פנימי' }).click();
-        await page.getByRole('option', { name: '203 — Alex' }).click();
         await page.getByTestId('tp-qr-make').click();
         const img = page.getByTestId('tp-qr-box').locator('img');
         await img.waitFor({ timeout: 10000 }).catch(() => undefined);
@@ -97,11 +96,12 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('qr: the link is not in the address bar', !page.url().includes(link));
         await page.getByTestId('tp-qr-hide').click();
         const after = await page.content();
+        await page.keyboard.press('Escape');
         check('qr: «הסתרה עכשיו» lets the picture and the link go', !(await page.getByTestId('tp-qr-box').isVisible()) && !after.includes(link));
         // «שלוחות»: every number, a click opens its devices
-        await page.getByTestId('tp-tab-lines').click();
-        await page.getByTestId('tp-lines').waitFor({ timeout: 10000 });
+        await page.getByTestId('tp-numbers').waitFor({ timeout: 10000 });
         check('lines: every internal number listed', await page.getByTestId('tp-line-201').isVisible() && await page.getByTestId('tp-line-202').isVisible());
+        if (await page.getByRole('button', { name: 'סגירת הכול' }).isVisible()) await page.getByRole('button', { name: 'סגירת הכול' }).click();
         await page.getByTestId('tp-line-202').click();
         check('lines: a number opens its devices', await page.getByTestId('tp-line-detail-202').getByTestId('tp-line-device').first().waitFor({ timeout: 5000 }).then(() => true, () => false)
             && await page.getByTestId('tp-line-detail-202').getByText('טלפון שולחני').first().isVisible());

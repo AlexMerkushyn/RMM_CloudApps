@@ -5,7 +5,7 @@
  * Used by the «אפליקציה» tab, the user's profile and the user card.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, TextField, Tooltip, Typography } from '@mui/material';
 import { ContentCopy as CopyIcon, QrCode2 as QrIcon } from '@mui/icons-material';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
@@ -66,11 +66,13 @@ export const TpQrPanel: React.FC<{ ext: string }> = ({ ext }) => {
 };
 
 /** «QR לנייד» next to a number: opens a dialog with the instructions and the code. */
-export const TpQrButton: React.FC<{ ext: string; testId?: string }> = ({ ext, testId = 'tp-qr-open' }) => {
+export const TpQrButton: React.FC<{ ext: string; testId?: string; compact?: boolean }> = ({ ext, testId = 'tp-qr-open', compact }) => {
     const [open, setOpen] = useState(false);
     return (
         <>
-            <Button size="small" variant="outlined" startIcon={<QrIcon />} onClick={() => setOpen(true)} data-testid={testId}>QR לנייד</Button>
+            {compact
+                ? <Tooltip title="QR / קישור ל-Linphone"><IconButton size="small" aria-label="QR ל-Linphone" onClick={() => setOpen(true)} data-testid={testId}><QrIcon fontSize="small" /></IconButton></Tooltip>
+                : <Button size="small" variant="outlined" startIcon={<QrIcon />} onClick={() => setOpen(true)} data-testid={testId}>QR לנייד</Button>}
             <Dialog open={open} onClose={() => setOpen(false)} maxWidth="xs" fullWidth>
                 <DialogTitle>Linphone — מספר {ext}</DialogTitle>
                 <DialogContent sx={{ display: 'grid', gap: 1.5 }}>
