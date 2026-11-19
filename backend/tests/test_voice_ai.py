@@ -164,6 +164,42 @@ def test_session_mode_d_records_the_message():
     assert 2.0 <= audio.seconds(msg) <= 2.7
 
 
+def test_session_mode_d_known_caller_is_asked_who_they_are():
+    """Owner 2026-11-19: a known number in D — «האם אני מדברת עם {name} מ{company}?»; «כן» → only the problem, anything else → the full prompt."""
+    cfg = config.normalize({})
+    t = cfg["texts"]
+    known = {"name": "אלכס", "company": "CloudApps"}
+    answer = quiet_frames(0.3) + speech_frames(0.6) + quiet_frames(0.9)
+    message = quiet_frames(0.5) + speech_frames(2.0) + quiet_frames(4.2) + quiet_frames(1)
+
+    def call(stt, script):
+        tts = FakeTts()
+        s = CallSession({"mode": "D", "caller": NUM, "known": known}, cfg, FakePort(script), stt, tts)
+        assert run(s.run()) == "done" and s.end_reason == "message"
+        return s, tts, s.result()
+
+    s, tts, r = call(FakeStt(["כן, זה אני"]), answer + message)
+    assert tts.said[2] == "האם אני מדברת עם אלכס מ-CloudApps?" and tts.said[3] == t["d_prompt_known"] and t["d_prompt"] not in tts.said
+    assert r["metrics"]["identity"] == "yes" and {"role": "caller", "text": "כן, זה אני"} in [{k: x[k] for k in ("role", "text")} for x in r["transcript"]]
+    a, b = r["metrics"]["message"]
+    assert a > 1.8 and 6.0 <= b - a <= 6.5                                   # the answer is not part of the message
+    for stt, why in ((FakeStt(["לא, זה דני"]), "no"), (FakeStt(["מה?"]), "unclear"), (FakeStt(fail=True), "error")):
+        s, tts, r = call(stt, answer + message)
+        assert tts.said[3] == t["d_prompt"] and r["metrics"]["identity"] == why
+    s, tts, r = call(FakeStt(["כן"]), quiet_frames(7.1) + message)          # no answer
+    assert tts.said[3] == t["d_prompt"] and r["metrics"]["identity"] == "silence" and s.stt.calls == 0
+    for who in ({"company": "CloudApps"}, {}):                                # only the company, or nothing known: as before, no question
+        tts = FakeTts()
+        s = CallSession({"mode": "D", "caller": NUM, "known": who}, cfg, FakePort(message), FakeStt(["כן"]), tts)
+        assert run(s.run()) == "done" and tts.said[2] == t["d_prompt"] and s.result()["metrics"]["identity"] is None and s.stt.calls == 0
+
+
+def test_yes_no_answers():
+    assert [config.yes_no(x) for x in ("כן", "כֵּן כן", "נכון", "Yes", "בדיוק, אני")] == [True] * 5
+    assert [config.yes_no(x) for x in ("לא", "לא, זה דני", "כן... לא", "No")] == [False] * 4
+    assert [config.yes_no(x) for x in ("", "מה?", "אני מהמשרד")] == [None] * 3
+
+
 def test_message_audio_without_or_with_a_bad_mark():
     pcm = audio.silence(20000) + audio.tone(3000, hz=300, level=5000) + audio.silence(4000)
     assert 3.0 <= audio.seconds(actions.message_audio(pcm, {})) <= 3.7                      # an older call: the whole recording, edges cut
@@ -1159,6 +1195,35 @@ def test_finalize_reads_the_message_after_a_dialog_failure(env):
             assert stt.calls == 1 and "[ההקלטה] אין רשת במשרד" in seen[0] and "שלום" in seen[0]
     client.portal.call(go)
 
+
+
+def test_finalize_d_known_caller_said_yes_the_message_is_still_transcribed(env):
+    """D, a known caller answered «כן»: that answer is a caller line, but the message itself is only in the recording."""
+    client, _ = env
+
+    async def go():
+        async with AsyncSessionLocal() as db:
+            row = await db.get(VoiceAiSettings, 1)
+            row.config = config.normalize({"ticket": {"dry_run": True, "merge_minutes": 0}})
+            c = VoiceAiCall(call_uuid=str(uuid.uuid4()), caller="0509990042", status="done", mode="D", ticket_status="pending",
+                            known={"name": "אלכס", "company": "CloudApps"}, metrics={"message": [3.0, 6.0], "identity": "yes"},
+                            transcript=[{"role": "assistant", "text": "האם אני מדברת עם אלכס מ-CloudApps?", "t": 0}, {"role": "caller", "text": "כן", "t": 2}])
+            db.add(c)
+            await db.flush()
+            rec = audio.silence(3000) + audio.tone(1500, hz=300, level=5000) + audio.silence(1500)
+            db.add(VoiceAiAudio(call_id=c.id, wav=audio.to_wav(rec), seconds=audio.seconds(rec)))
+            await db.commit()
+            seen = []
+
+            async def extract(t):
+                seen.append(t)
+                return {"has_request": True, "caller_name": "אלכס", "company": "CloudApps", "subject": "מחשב", "details": "המחשב לא נדלק",
+                        "callback_number": "", "email": "", "urgent": False}
+            stt = FakeStt(["המחשב לא נדלק"])
+            await actions.finalize(db, c.id, client=FakePriority([]), extract_fn=extract, stt=stt)
+            assert stt.calls == 1 and "המחשב לא נדלק" in seen[0] and "כן" in seen[0] and "האם אני מדברת עם" in seen[0]
+            assert "[ההקלטה]" not in seen[0]
+    client.portal.call(go)
 
 
 # ------------------------------------------------------------------ speech on our own server (local_speech) and the owner's recordings

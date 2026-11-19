@@ -137,7 +137,8 @@ async def finalize(db: AsyncSession, call_id, client: Optional[PriorityAPIClient
             return call.ticket_status
         if not fields.get("has_request") and fields.get("from") != "vapi":
             switched = bool((call.metrics or {}).get("switched"))         # C fell back to a message: the message is only in the recording
-            if switched or not any(t.get("role") == "caller" for t in call.transcript or []):
+            # D: the message is only in the recording (a known caller's «כן» is already a caller line of the transcript)
+            if switched or call.mode == "D" or not any(t.get("role") == "caller" for t in call.transcript or []):
                 rec = await db.get(VoiceAiAudio, call.id)
                 if rec is not None:
                     pcm = message_audio(audio.from_wav(bytes(rec.wav))[0], call.metrics)
