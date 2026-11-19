@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Telephony (PBX agent's report 2026-11-19, `docs/asterisc/PBX_REPORT_2026-11-19_DIAL_CID.md`): **the dialog «קישור המספר» in the call journal** (`components/Telephony/TpNumberDialog.tsx`, `GET /telephony/numbers/info`, `telephony.calls_all` write). A binding can now name an employee of the company (optional; then the journal shows the name and the phone screen «name - company»), and a bound number has a link button that opens the binding to change the company / employee or remove it («הסרת הקישור», `DELETE /telephony/numbers/{key}` already existed). The dialog shows what the number shows without a binding — the people of «עובדים» who have it. Before, «קישור לחברה» chose only a company and disappeared once the number was bound: the owner's mobile, bound to CloudApps without a person, showed only «CloudApps» on the phone. Tests: `test_number_dialog_info_bind_employee_and_unbind`; e2e checks the dialog and the removal.
+- «עוזר קולי» service: `/cid` also answers `//cid` (FreePBX cidlookup builds a double slash from a path typed with «/»), and any refusal on a cid-like path is empty, never «off» (it would become the caller's name on the phones). The request target is split by hand — `urlsplit` reads `//cid` as a host name.
+- Docs: the PBX agent's report on helper v9 (`call.originate` through an Asterisk call file, `Account: portal-dial`) and FreePBX CallerID Lookup; `docs/asterisc/pbx-portal-helper.py` is now v9, with `helper-v8-to-v9.diff`.
+
 ## [2.40.0] - 2026-11-19
 
 Deploy notes: no migrations, no new dependencies; the ordinary auto-deploy restarts api / worker / beat / pbx / voice. «התקשרות» needs helper v9 on the PBX and the caller's name needs FreePBX «CallerID Lookup» — both are the PBX agent's task `docs/asterisc/PROMPT_PBX_AGENT_2026-11-19_DIAL_CID.md` (after this release); until then the button explains that it is not available yet and nothing changes on the phones.

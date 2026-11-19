@@ -332,6 +332,8 @@ def test_cid_lookup_for_the_phone_screen(env):
                 assert await service.handle_http(PBX_IP, "GET", "/cid?number=0521119999", basic) == (200, "")                 # unknown: the number stays
                 assert await service.handle_http(PBX_IP, "GET", "/cid?number=anonymous", basic) == (200, "")
                 bad = {"authorization": "Basic " + b64.b64encode(b"pbx:wrong").decode()}
+                assert await service.handle_http(PBX_IP, "GET", "//cid?number=0509991101", basic) == (200, f"{P} Dana Cohen - CID Test Co"[:service.CID_MAX].strip())  # FreePBX «//cid»
+                assert await service.handle_http(PBX_IP, "GET", "/cidx?number=0509991101", basic) == (404, "")       # an unknown cid-like path: never «off» on a phone
                 assert await service.handle_http(PBX_IP, "GET", "/cid?number=0509991101", bad) == (403, "")
                 assert await service.handle_http("10.1.1.1", "GET", "/cid?number=0509991101", basic) == (403, "")
                 assert await service.handle_http(PBX_IP, "POST", "/cid?number=0509991101", basic) == (400, "")

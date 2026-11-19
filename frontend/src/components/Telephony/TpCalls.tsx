@@ -1,19 +1,20 @@
 /**
  * «שיחות» — the journal of the PBX calls (docs/asterisc/INTEGRATION_PLAN.md stage 6): mine / all, missed ones with «חזרנו», the company of each call
- * (the link only for who may open it), «קישור» for a number nobody knows, and «התקשרות» — the PBX rings my phone and dials the number (helper ≥ 9).
+ * (the link only for who may open it), «קישור» for a number nobody knows (and changing / removing a binding — TpNumberDialog), and «התקשרות» — the PBX rings my phone and dials the number (helper ≥ 9).
  * Calls are personal data: kept 12 months, shown by permission.
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-    Alert, Autocomplete, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, List, ListItemButton, ListItemIcon,
+    Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, List, ListItemButton, ListItemIcon,
     ListItemText, MenuItem, Paper, Switch, Table, TableBody, TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
 } from '@mui/material';
 import { Link } from 'react-router-dom';
 import {
-    Computer as DesktopIcon, DeviceUnknown as OtherIcon, Headset as SoftIcon, Phone as DeskIcon, PhoneAndroid as MobileIcon, PhoneForwarded as DialIcon, Refresh as RefreshIcon, SettingsPhone as AllIcon,
+    Computer as DesktopIcon, DeviceUnknown as OtherIcon, Headset as SoftIcon, Phone as DeskIcon, PhoneAndroid as MobileIcon, Link as LinkIcon, PhoneForwarded as DialIcon, Refresh as RefreshIcon, SettingsPhone as AllIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
-import { api, type Company } from '../../api/client';
+import { api } from '../../api/client';
+import { TpNumberDialog } from './TpNumberDialog';
 import type { TpCall, TpCallsData, TpMyDevice } from '../../types/telephony';
 import { apiErrorText } from '../../utils/passwords';
 
@@ -34,9 +35,7 @@ export const TpCalls: React.FC<{ canAll: boolean; canWrite: boolean; canSimulate
     const [page, setPage] = useState(0);
     const [data, setData] = useState<TpCallsData | null>(null);
     const [busy, setBusy] = useState(false);
-    const [bind, setBind] = useState<TpCall | null>(null);
-    const [companies, setCompanies] = useState<Company[]>([]);
-    const [company, setCompany] = useState<Company | null>(null);
+    const [bind, setBind] = useState<string | null>(null);                             // the number in «קישור המספר»
     const [sim, setSim] = useState({ number: '', state: 'answered' });
     const [dialing, setDialing] = useState<string | null>(null);                       // the call whose «התקשרות» is being asked
     const [pick, setPick] = useState<{ call: TpCall; devices: TpMyDevice[] } | null>(null);
@@ -46,7 +45,6 @@ export const TpCalls: React.FC<{ canAll: boolean; canWrite: boolean; canSimulate
         catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את יומן השיחות'), { variant: 'error' }); } finally { setBusy(false); }
     }, [scope, missed, direction, q, page, enqueueSnackbar]);
     useEffect(() => { load(); }, [load]);
-    useEffect(() => { if (bind && !companies.length) api.getCompanies().then(setCompanies).catch(() => undefined); }, [bind, companies.length]);
     const callback = async (c: TpCall) => {
         try { await api.tpCallback(c.id, !c.callback_at); await load(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'העדכון נכשל'), { variant: 'error' }); }
     };
@@ -68,11 +66,6 @@ export const TpCalls: React.FC<{ canAll: boolean; canWrite: boolean; canSimulate
             if (d.devices.length === 1) { await dialOn(c, d.devices[0]); return; }
             setPick({ call: c, devices: d.devices });
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן לקרוא את המכשירים שלך'), { variant: 'error' }); } finally { setDialing(x => (x === c.id ? null : x)); }
-    };
-    const doBind = async () => {
-        if (!bind?.external_number || !company) return;
-        try { const r = await api.tpBindNumber(bind.external_number, company.id); enqueueSnackbar(`המספר קושר ל-${company.name} (${r.calls_updated} שיחות עודכנו)`, { variant: 'success' }); setBind(null); setCompany(null); await load(); }
-        catch (e) { enqueueSnackbar(apiErrorText(e, 'הקישור נכשל'), { variant: 'error' }); }
     };
     const simulate = async () => {
         try { await api.tpSimulate({ external_number: sim.number, state: sim.state }); enqueueSnackbar('שיחת הדגמה נוצרה', { variant: 'success' }); await load(); }
@@ -126,7 +119,9 @@ export const TpCalls: React.FC<{ canAll: boolean; canWrite: boolean; canSimulate
                                     {c.direction === 'in' && c.state === 'ended' && !c.answered_at && (c.callback_at
                                         ? <Chip size="small" color="success" label={`חזרנו (${c.callback_by})`} onDelete={() => callback(c)} />
                                         : <Button size="small" onClick={() => callback(c)} data-testid="tp-callback">חזרנו ללקוח</Button>)}
-                                    {canWrite && (c.match === 'none' || c.match === 'many') && c.external_number && c.direction !== 'internal' && <Button size="small" onClick={() => { setBind(c); setCompany(null); }} data-testid="tp-bind">קישור לחברה</Button>}
+                                    {canWrite && c.external_number && c.direction !== 'internal' && c.match !== 'anonymous' && ((c.match === 'none' || c.match === 'many')
+                                        ? <Button size="small" onClick={() => setBind(c.external_number)} data-testid="tp-bind">קישור לחברה</Button>
+                                        : <Tooltip title="קישור המספר: חברה, עובד, הסרה"><IconButton size="small" aria-label="קישור המספר" onClick={() => setBind(c.external_number)} data-testid="tp-bind-edit"><LinkIcon fontSize="small" /></IconButton></Tooltip>)}
                                 </TableCell>
                             </TableRow>
                         ))}
@@ -158,14 +153,7 @@ export const TpCalls: React.FC<{ canAll: boolean; canWrite: boolean; canSimulate
                 </DialogContent>
                 <DialogActions><Button onClick={() => setPick(null)}>ביטול</Button></DialogActions>
             </Dialog>
-            <Dialog open={!!bind} onClose={() => setBind(null)} maxWidth="xs" fullWidth>
-                <DialogTitle>קישור המספר {bind?.external_number} לחברה</DialogTitle>
-                <DialogContent sx={{ display: 'grid', gap: 2, pt: '8px !important' }}>
-                    <Typography variant="body2" color="text.secondary">השיחות הבאות מהמספר הזה (וגם הקודמות ביומן) יוצגו עם החברה. הקישור נשמר בטלפוניה בלבד — לא ב«עובדים» ולא ב-Priority.</Typography>
-                    <Autocomplete options={companies} getOptionLabel={o => o.name} value={company} onChange={(_e, v) => setCompany(v)} renderInput={p => <TextField {...p} label="חברה" size="small" />} />
-                </DialogContent>
-                <DialogActions><Button onClick={() => setBind(null)}>ביטול</Button><Button variant="contained" onClick={doBind} disabled={!company} data-testid="tp-bind-save">קישור</Button></DialogActions>
-            </Dialog>
+            <TpNumberDialog number={bind} onClose={() => setBind(null)} onSaved={() => { setBind(null); load(); }} />
         </Box>
     );
 };

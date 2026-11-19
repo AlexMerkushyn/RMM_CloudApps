@@ -168,6 +168,11 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await first.click();
         await page.getByTestId('tp-bind-save').click();
         check('calls: binding a number to a company shows it on the call', await page.getByText(companyName).first().waitFor({ timeout: 10000 }).then(() => true, () => false), companyName);
+        // «קישור המספר» of a bound number: the binding is shown, an employee is optional, nothing changes on «סגירה»
+        await page.getByTestId('tp-bind-edit').first().click();
+        check('calls: the binding dialog shows the current binding', await page.getByTestId('tp-number-bound').waitFor({ timeout: 8000 }).then(() => true, () => false));
+        check('calls: the dialog keeps the bound company', (await page.getByRole('combobox', { name: 'חברה' }).inputValue()) === companyName);
+        await page.getByRole('button', { name: 'סגירה' }).click();
         const popup = ctx.waitForEvent('page', { timeout: 15000 }).catch(() => null);
         await page.getByTestId('tp-sim-number').fill('058-777-6655');
         await page.getByTestId('tp-sim-go').click();
@@ -175,6 +180,9 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         if (opened) await opened.waitForURL(/\/portfolio\//, { timeout: 10000 }).catch(() => undefined);      // a new tab is about:blank for a moment
         check('calls: an answered call opens the company «בית» in a new tab', !!opened && /\/portfolio\/[0-9a-f-]+\/home/.test(opened.url()), opened ? opened.url() : 'no tab');
         if (opened) await opened.close();
+        await page.getByTestId('tp-bind-edit').first().click();
+        await page.getByTestId('tp-number-unbind').click();
+        check('calls: «הסרת הקישור» gives the number back to «לא מוכר»', await page.getByTestId('tp-bind').first().waitFor({ timeout: 10000 }).then(() => true, () => false));
         await page.getByTestId('tp-calls-missed').check();
         await page.getByTestId('tp-call-row').first().waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);   // the list reloads
         check('calls: «שלא נענו» filters the journal', (await page.getByTestId('tp-call-row').count()) === 0);
