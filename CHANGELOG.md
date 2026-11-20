@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Ops (production agent's report 2026-11-20, copy `docs/ops/PROD_UPDATES_DONE_2026-11-20.md`): **TimescaleDB is removed on production and the update policy is set** (sections 3–4). Follow-ups are in `docs/ops/PROD_UPDATES_AND_TIMESCALEDB.md`. Section 4 is corrected: keep `"${distro_id}:${distro_codename}"` in the unattended-upgrades origins. The release pocket never changes and only supplies dependencies of security updates; the first version of the instruction wrongly removed it. New section 6: `servicedesk-api` took 90 s to stop and was SIGKILLed, because uvicorn waits forever for the open telephony SSE stream. A systemd drop-in sets `UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN=10` and `TimeoutStopSec=30`. It is done on dev and is a step for the production agent. Checked with a test app: without the limit, an open stream keeps uvicorn alive for more than 20 s; with 3 s it stops in 4 s.
+
 ## [2.42.0] - 2026-11-20
 
 Deploy notes: no migrations, no new dependencies. The ordinary auto-deploy restarts api / worker / beat / pbx / voice; beat picks up the new `portal_heartbeat` task, and `/api/health` answers 200 about a minute after the restart. On the server, after the deploy: the production agent runs sections 3 (remove TimescaleDB) and 4 (update policy) of `docs/ops/PROD_UPDATES_AND_TIMESCALEDB.md`, then `sudo bash /opt/servicedesk/scripts/ops/post-update-check.sh`. Until TimescaleDB is removed, «אבחון מערכת» shows a warning about it, as it should.
