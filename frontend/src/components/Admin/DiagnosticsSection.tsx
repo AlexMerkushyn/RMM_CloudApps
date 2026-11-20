@@ -176,6 +176,7 @@ export const DiagnosticsSection: React.FC = () => {
                             ['מיגרציות', db.migration.ok ? <Chip size="small" color="success" label="מעודכן" /> : db.migration.ok === false ? <Chip size="small" color="error" label={`לא מעודכן (${db.migration.current.join(',')} ← ${db.migration.heads.join(',')})`} /> : '—'],
                             ['השאילתה הארוכה כרגע', db.longest_query_s ? `${Math.round(db.longest_query_s)} שניות` : 'אין'],
                             ['Deadlocks (מאז ההפעלה)', db.deadlocks], ['פועל מאז', dt(db.started_at)],
+                            ['תוספים', <span dir="ltr" data-testid="diag-db-extensions">{(db.extensions || []).map(e => `${e.name} ${e.version}`).join(', ') || '—'}</span>],
                         ]} />
                         <Collapse in={tables}>
                             <Table size="small" sx={{ mt: 1 }}><TableHead><TableRow><TableCell>טבלה</TableCell><TableCell>גודל</TableCell><TableCell>שורות</TableCell><TableCell>מתות</TableCell></TableRow></TableHead>

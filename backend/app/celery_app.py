@@ -26,6 +26,8 @@ celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_task
 from celery.schedules import crontab
 
 celery_app.conf.beat_schedule = {
+    # GET /api/health: proves beat + worker + queue together (services/health.py, incident 2026-11-20)
+    'portal-heartbeat': {'task': 'portal_heartbeat', 'schedule': 60.0, 'options': {'expires': 60}},
     'acronis-tick': {'task': 'acronis_tick', 'schedule': 60.0, 'options': {'expires': 60}},
     # C-Data (Microsoft licences): the parts that are due — reading only (tasks/cdata_tasks.py)
     'cdata-tick': {'task': 'cdata_tick', 'schedule': 60.0, 'options': {'expires': 60}},
