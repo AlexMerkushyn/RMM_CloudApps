@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- «קריאות שירות», stage 0.2 (owner's go-ahead 2026-11-20). I probed the Priority **test** company: about 30 calls (op `svc_probe` / `svc_survey`), and wrote only to my own test tickets SC26000040 / SC26000041. Results are in `docs/service_calls/PRIORITY_FIELDS.md`.
+  - `DOCUMENTS_Q` has no modified-date field, and an `APPEND` changes neither `STATUSDATE` nor the change log. Sync will therefore read the list by `STATUSDATE` / `STARTDATE` (an `and (… or …)` filter works) plus a «hot set» of bodies in batches (`DOCNO eq … or …` with `$expand=DOCTEXT_Q_2_SUBFORM`).
+  - Status and technician go in one `PATCH`. «נסגרה» is still refused by the workflow.
+  - `TECHNICIANS` and `SERVCONT` are closed to the API, but `CONTNUM` is on most tickets.
+  - On test, 96 % of the «active» tickets are from 2019–2021, and there is a technician login «מעבדה». Three new questions for the owner are in concept §16.3.
+- Stage 0.3: `scripts/ops/priority_tickets_survey.py` is a read-only survey of the production Priority tickets. It sends GET only and refuses any other method. It prints aggregates only: ticket text is masked to א / a / 9, and no customer data is printed. It was tried on test: 11 calls, 23 s. Test: `tests/test_priority_survey.py`. Instructions for the production agent: `docs/service_calls/PROMPT_PROD_AGENT_SURVEY.md`.
 - **Removed: the old «פתיחת קריאה» module (`open_ticket`)** — owner's decision 2026-11-20, stage 0.1 of `docs/service_calls/CONCEPT.md`. It made way for the new «קריאות שירות» module.
   - Backend: removed the per-company ticket forms (`routers/forms.py`, `form_schemas`) and ticket submission with its e-mail and Excel export (`routers/tickets.py`, `tickets`, `notification_service`, `excel_service`, `schema_service`). Also removed: the `tickets.submit` / `tickets.forms` permissions, the module switch and hub card, the per-company recipients / own SMTP for those e-mails (`/companies/{id}/smtp`, company rows of `smtp_configs`, the «התראות על קריאות לפי חברה» section of «דואר יוצא») and `jsonschema`.
   - Frontend: removed `/new-ticket` and `/companies/:id/form` with their pages, the menu item, and the companies list's «קריאות» column and «טופס קריאה» / «התראות במייל» actions. Removed the npm packages `@rjsf/*`, `@ginkgo-bioworks/react-json-schema-form-builder` and `react-select`.
