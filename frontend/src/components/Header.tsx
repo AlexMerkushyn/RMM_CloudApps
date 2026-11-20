@@ -31,7 +31,6 @@ export const Header = () => {
     const [navOpen, setNavOpen] = React.useState(false);
     const path = location.pathname;
     const navItems = [
-        { to: '/new-ticket', label: 'פתיחת קריאה', active: path === '/new-ticket', show: isModuleEnabled('open_ticket') && checkPermission(user, 'tickets.submit', 'read') },
         { to: '/admin', label: 'ניהול', active: path.startsWith('/admin') || path.startsWith('/companies'), show: !!user && checkAnyPermission(user, MANAGEMENT_KEYS, 'read') },
         { to: '/portfolio', label: 'תיק לקוח', active: path.startsWith('/portfolio'), show: !!user && isModuleEnabled('portfolio') && hasPortfolioRead },
         { to: '/users', label: 'משתמשים', active: path === '/users', show: !!user && checkAnyPermission(user, ['users', 'users.groups', 'users.audit'], 'read') },

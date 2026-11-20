@@ -12,7 +12,6 @@ export interface HelpCategory {
 
 export const CATEGORIES: HelpCategory[] = [
     { id: 'start', title: 'תחילת עבודה', description: 'מה יש בפורטל, כניסה ואימות דו-שלבי, המסך הראשי, הפעמון, החיפוש, הפרופיל והמשוב', icon: 'start' },
-    { id: 'tickets', title: 'קריאות שירות וטפסים', description: 'פתיחת קריאה, טופס הקריאה של כל חברה ובניית הטופס', icon: 'tickets' },
     { id: 'portfolio', title: 'תיק לקוח', description: 'דף הבית של החברה, הלשוניות, פתקים, מפת רשת, דיאגרמות ונהלי עבודה', icon: 'portfolio' },
     { id: 'employees', title: 'עובדים וסנכרון עם Priority', description: 'רשימת העובדים, שדות ותצוגות, ייבוא מ-Excel, Microsoft 365 / AD, אנשי קשר ב-Priority ואתר הלקוחות', icon: 'employees' },
     { id: 'knowledge', title: 'מאגרי מידע', description: 'מאגר המידע של כל חברה, העורך, ייבוא קבצים, והמאגר הפנימי של הצוות', icon: 'knowledge' },

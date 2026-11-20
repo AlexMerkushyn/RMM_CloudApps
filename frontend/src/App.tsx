@@ -35,11 +35,9 @@ const TelephonyPage = React.lazy(() => import('./pages/TelephonyPage'));
 const CdataPage = React.lazy(() => import('./pages/CdataPage'));
 const M365Page = React.lazy(() => import('./pages/M365Page'));
 const M365ConsentPage = React.lazy(() => import('./pages/M365ConsentPage'));
-const FormBuilderPage = React.lazy(() => import('./pages/FormBuilderPage').then(m => ({ default: m.FormBuilderPage })));
 const EmployeesPage = React.lazy(() => import('./pages/EmployeesPage').then(m => ({ default: m.EmployeesPage })));
 const UsersPage = React.lazy(() => import('./pages/UsersPage').then(m => ({ default: m.UsersPage })));
 const PortfolioPage = React.lazy(() => import('./pages/PortfolioPage').then(m => ({ default: m.PortfolioPage })));
-const TicketSubmissionPage = React.lazy(() => import('./pages/TicketSubmissionPage').then(m => ({ default: m.TicketSubmissionPage })));
 const DocumentsPage = React.lazy(() => import('./pages/DocumentsPage').then(m => ({ default: m.DocumentsPage })));
 const InternalKmsPage = React.lazy(() => import('./pages/InternalKmsPage').then(m => ({ default: m.InternalKmsPage })));
 const HelpPortal = React.lazy(() => import('./pages/HelpPortal'));
@@ -103,7 +101,6 @@ function App() {
                       <Route path="/login" element={<LoginPage />} />
                       <Route path="/login/duo-callback" element={<DuoCallbackPage />} />
                       <Route path="/" element={<HomeRedirect />} />
-                      <Route path="/new-ticket" element={<RequireAuth permission="tickets.submit" module="open_ticket"><TicketSubmissionPage /></RequireAuth>} />
 
                       {/* Management */}
                       {/* «ניהול» — every administrative setting of the portal (docs/ADMIN_MODULE.md); old addresses redirect */}
@@ -114,7 +111,6 @@ function App() {
                       <Route path="/global-smtp" element={<Navigate to="/admin/mail" replace />} />
                       <Route path="/companies/:id/smtp" element={<Navigate to="/admin/mail" replace />} />
                       <Route path="/ssl" element={<Navigate to="/admin/ssl" replace />} />
-                      <Route path="/companies/:id/form" element={<RequireAuth permission="tickets.forms" level="write"><FormBuilderPage /></RequireAuth>} />
                       <Route path="/companies/:id/employees" element={<RequireAuth permission="portfolio.employees" module="employees"><EmployeesPage /></RequireAuth>} />
                       <Route path="/users" element={<RequireAuth permission={['users', 'users.groups', 'users.audit']}><UsersPage /></RequireAuth>} />
 

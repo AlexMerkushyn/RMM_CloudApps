@@ -12,7 +12,7 @@ import { api, type ModuleSettings, type ModuleStatus } from '../../api/client';
 import { useSettings } from '../../contexts/SettingsContext';
 import { apiErrorText } from '../../utils/passwords';
 import type { ModuleDef } from './catalog';
-import { Checklist, CopyValue, Lead } from './guide';
+import { Checklist, CopyValue } from './guide';
 import { STATE } from './moduleState';
 
 export const StateChip: React.FC<{ state: ModuleStatus['state']; size?: 'small' | 'medium' }> = ({ state, size = 'small' }) => {
@@ -45,14 +45,6 @@ export const WaWebhook: React.FC = () => {
         {s.verify && <CopyValue label="Verify token" value={s.verify} />}
     </>;
 };
-
-/** «פתיחת קריאה»: the forms are per company */
-export const TicketForms: React.FC = () => (
-    <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }}>
-        <Lead>לכל חברה טופס פתיחת קריאה משלה. עריכת הטופס: «ניהול» ← «חברות» ← בשורה של החברה «טופס».</Lead>
-        <Button component={Link} to="/admin/companies" variant="outlined">לרשימת החברות</Button>
-    </Paper>
-);
 
 /** «תיק לקוח»: the switches of its tabs */
 export const PortfolioParts: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {

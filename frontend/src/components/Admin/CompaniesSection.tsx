@@ -13,8 +13,8 @@ import {
     InputAdornment, Switch, TextField, Typography,
 } from '@mui/material';
 import {
-    Add as AddIcon, Dashboard as TemplateIcon, DeleteOutline as DeleteIcon, Edit as EditIcon, Email as MailIcon,
-    FolderShared as PortfolioIcon, Search as SearchIcon, SyncAlt as SyncIcon, UploadFile as UploadIcon, ViewList as FormIcon,
+    Add as AddIcon, Dashboard as TemplateIcon, DeleteOutline as DeleteIcon, Edit as EditIcon,
+    FolderShared as PortfolioIcon, Search as SearchIcon, SyncAlt as SyncIcon, UploadFile as UploadIcon,
 } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api, type Company, type CompanyUsage } from '../../api/client';
@@ -30,11 +30,11 @@ const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,48}[a-z0-9])?$/;
 const slugify = (s: string) => s.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50);
 
 type Form = { name: string; slug: string; parent_id: string | null; is_active: boolean };
-type Stats = Record<string, { employees: number; articles: number; tickets: number }>;
+type Stats = Record<string, { employees: number; articles: number }>;
 
 const USAGE_LABELS: [keyof CompanyUsage, string][] = [
     ['employees', 'עובדים'], ['articles', 'מאמרי מאגר מידע'], ['kb_folders', 'תיקיות במאגר'], ['notes', 'פתקים'],
-    ['tickets', 'קריאות שירות'], ['forms', 'גרסאות טופס קריאה'], ['topologies', 'מפות רשת'], ['diagrams', 'תרשימים'], ['smtp', 'הגדרת התראות'],
+    ['topologies', 'מפות רשת'], ['diagrams', 'תרשימים'],
 ];
 
 /** ids of the company and all its descendants (cannot be its parent) */
@@ -104,7 +104,7 @@ const CompanyDialog: React.FC<{ open: boolean; company: Company | null; companie
                             getOptionLabel={o => o.name} isOptionEqualToValue={(a, b) => a.id === b.id}
                             onChange={(_, v) => setForm({ ...form, parent_id: v?.id || null })}
                             renderInput={p => <TextField {...p} label="חברת אם" helperText="ריק = חברה ראשית. לא ניתן לבחור את החברה עצמה או תת-חברה שלה" />} />
-                        <FormControlLabel label={form.is_active ? 'פעילה' : 'לא פעילה (מוסתרת מבחירת חברה בתיק לקוח ובפתיחת קריאה)'}
+                        <FormControlLabel label={form.is_active ? 'פעילה' : 'לא פעילה (מוסתרת מבחירת חברה בתיק לקוח)'}
                             control={<Switch checked={form.is_active} onChange={e => setForm({ ...form, is_active: e.target.checked })} />} />
                     </Box>
                 </DialogContent>
@@ -174,8 +174,6 @@ export const CompaniesSection: React.FC = () => {
     const { enqueueSnackbar } = useSnackbar();
     const canRead = checkPermission(user, 'companies', 'read');
     const canWrite = checkPermission(user, 'companies', 'write');
-    const canMail = checkPermission(user, 'system.smtp', 'read');
-    const canForms = checkPermission(user, 'tickets.forms', 'write');
     const canPortfolio = checkPermission(user, 'portfolio', 'read');
     const [companies, setCompanies] = useState<Company[]>([]);
     const [stats, setStats] = useState<Stats>({});
@@ -229,7 +227,6 @@ export const CompaniesSection: React.FC = () => {
         ...(canRead ? [
             { field: 'employees', headerName: 'עובדים', width: 90, type: 'number' as const, valueGetter: (_v: unknown, row: Company) => stats[row.id]?.employees || 0 },
             { field: 'articles', headerName: 'מאמרים', width: 90, type: 'number' as const, valueGetter: (_v: unknown, row: Company) => stats[row.id]?.articles || 0 },
-            { field: 'tickets', headerName: 'קריאות', width: 90, type: 'number' as const, valueGetter: (_v: unknown, row: Company) => stats[row.id]?.tickets || 0 },
         ] : []),
         { field: 'created_at', headerName: 'נוצרה', width: 110, valueGetter: (_v, row) => (row.created_at ? new Date(row.created_at) : null), type: 'date' },
         {
@@ -240,8 +237,6 @@ export const CompaniesSection: React.FC = () => {
                     <GridActionsCellItem key="active" icon={<Switch size="small" checked={p.row.is_active !== false} />} label={p.row.is_active === false ? 'הפעלה' : 'השבתה'}
                         onClick={() => toggleActive(p.row)} />,
                 ] : []),
-                ...(canMail ? [<GridActionsCellItem key="mail" icon={<MailIcon />} label="התראות במייל" onClick={() => navigate('/admin/mail')} showInMenu />] : []),
-                ...(canForms ? [<GridActionsCellItem key="form" icon={<FormIcon />} label="טופס קריאה" onClick={() => navigate(`/companies/${p.row.id}/form`)} showInMenu />] : []),
                 ...(canPortfolio ? [<GridActionsCellItem key="portfolio" icon={<PortfolioIcon />} label="תיק לקוח" onClick={() => navigate(`/portfolio/${p.row.id}/home`)} showInMenu />] : []),
                 ...(canWrite ? [<GridActionsCellItem key="delete" icon={<DeleteIcon color="error" />} label="מחיקה" onClick={() => setToDelete(p.row)} showInMenu />] : []),
             ],

@@ -31,7 +31,7 @@ Write `backend/app/release_notes/<version>.json` in polished Hebrew (the `releas
 Run the `docs-sync-checker` subagent on `git diff main..beta`, `rbac-reviewer` when routers / permissions changed, `migration-reviewer` for new migrations and `external-writes-auditor` for integration changes; fix what they find.
 
 ## 5. Verify
-- `cd backend && source venv/bin/activate && set -a && . ./.env && set +a && python -m pytest tests -q` (about 2.5 minutes — run it in the background; the known failure `tests/test_admin.py::test_company_slug_parent_and_delete` is excluded while dev has `open_ticket` off). Do not run e2e at the same time.
+- `cd backend && source venv/bin/activate && set -a && . ./.env && set +a && python -m pytest tests -q` (about 2.5 minutes — run it in the background). Do not run e2e at the same time.
 - `cd frontend && npx tsc -b && npm run build`.
 - The e2e of the areas that changed (`env -u DBUS_SESSION_BUS_ADDRESS -u DISPLAY node e2e/<name>.e2e.cjs`; never one that sends mail or writes to Acronis / C-Data / ScreenConnect / M365).
 

@@ -12,7 +12,6 @@
 
 | Модуль | Назначение | Флаг в `module_settings` | RBAC-ключ |
 |---|---|---|---|
-| Открытие заявки | Форма тикета по JSON-схеме компании, письмо и выгрузка в Excel | `open_ticket` | `tickets.submit`; конструктор форм — `tickets.forms` |
 | Управление (ניהול) | Компании, SMTP, бэкапы, модули | — | `companies`, `system.smtp`, `system.backup`, `system.modules` |
 | Пользователи | Пользователи, группы, журнал аудита | — | `users`, `users.groups`, `users.audit` |
 | Microsoft 365 клиентов | Пользователи, лицензии и продления, 2FA, безопасность, отчёты; «עובדים» и контакты Priority (§5.18) | `m365` | `m365.view/priority/settings` |
@@ -58,10 +57,10 @@ serviceSupport/
 **Объём:** backend ~8k строк Python, фронтенд ~13.7k строк TS/TSX.
 
 ### Ключевые зависимости
-- **Backend** (`backend/requirements.txt`): fastapi 0.115.6, sqlalchemy 2.0.36, asyncpg, alembic 1.14, pydantic 2.10, celery 5.4, redis 5.2, python-jose, passlib[argon2], cryptography, openpyxl, jsonschema, python-docx, xhtml2pdf, mammoth, pypdf, bs4, lxml, arabic-reshaper, python-bidi, python-whois.
+- **Backend** (`backend/requirements.txt`): fastapi 0.115.6, sqlalchemy 2.0.36, asyncpg, alembic 1.14, pydantic 2.10, celery 5.4, redis 5.2, python-jose, passlib[argon2], cryptography, openpyxl, python-docx, xhtml2pdf, mammoth, pypdf, bs4, lxml, arabic-reshaper, python-bidi, python-whois.
   - Также: bleach + tinycss2, slowapi, requests, imap-tools 1.15 и pyspnego 0.12 (Mail2Priority: IMAP и SMTP NTLM), pdfplumber/pdfminer.six/pypdfium2/pillow (импорт PDF). Dev: `requirements-dev.txt` (pytest, pyflakes).
   - Опционально на сервере: LibreOffice (`libreoffice-writer-nogui`, `libreoffice-calc-nogui`) для импорта `.doc/.odt/.rtf/.xls/.ods`; Tesseract (`tesseract-ocr tesseract-ocr-heb`) для OCR сканов и PDF с повреждённым текстовым слоем. Без них соответствующие страницы импортируются картинкой с предупреждением.
-- **Frontend**: MUI 7 (+x-data-grid 8, x-date-pickers 8), react-router 7, axios, **TipTap 3** (`@tiptap/*`, ProseMirror; редактор статей), lowlight + highlight.js (подсветка кода), dompurify, react-diff-viewer, @xyflow/react 12 + dagre, html-to-image, @dnd-kit, @rjsf 6 + ginkgo form-builder, notistack, framer-motion. Dev: vitest + happy-dom (unit), playwright-core 1.47 (e2e, совместим с Node 18). Quill, react-quill-new и quill-better-table удалены 2026-09-26.
+- **Frontend**: MUI 7 (+x-data-grid 8, x-date-pickers 8), react-router 7, axios, **TipTap 3** (`@tiptap/*`, ProseMirror; редактор статей), lowlight + highlight.js (подсветка кода), dompurify, react-diff-viewer, @xyflow/react 12 + dagre, html-to-image, @dnd-kit, notistack, framer-motion. Dev: vitest + happy-dom (unit), playwright-core 1.47 (e2e, совместим с Node 18). Quill, react-quill-new и quill-better-table удалены 2026-09-26; @rjsf, ginkgo form-builder и react-select — 2026-11-20 вместе с «פתיחת קריאה».
   - `npm install` требует `--legacy-peer-deps` (react-diff-viewer 3 объявляет peer React ≤18).
   - ⚠ `zustand` и `@emotion/cache` импортируются, но не объявлены в `package.json` (приходят транзитивно).
 
@@ -235,7 +234,6 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 |---|---|---|
 | Компании | `companies` | none/read/write |
 | Портфель клиента | `portfolio.home`, `portfolio.employees`, `portfolio.kb`, `portfolio.notes`, `portfolio.network_map`, `portfolio.diagram`, `portfolio.acronis`, `portfolio.m365`, `portfolio.ad` | none/read/write |
-| Заявки | `tickets.submit` (read — форма, write — отправка), `tickets.forms` | `tickets.forms`: none/write |
 | Домены | `domains` | none/read/write |
 | KMS | `kms.general` (общая зона) | none/read/write |
 | Пользователи | `users`, `users.groups`, `users.audit` | `users.audit`: none/read |
@@ -270,7 +268,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Только зависимости FastAPI** (`app/dependencies.py`): `get_current_user`, `check_permission(key, level)`, `check_any_permission([keys], level)`, `require_module_access(key)` (уровень роутера: GET → read, остальное → write), `require_superuser`, `user_can(user, key, level)` для логики внутри эндпоинтов. Ключ проверяется при импорте: опечатка роняет старт, а не молча запрещает.
 - `RBACMiddleware` **удалён**: он был fail-open и из-за префиксов URL ломал доступ (форма заявки, список групп, карточка компании).
 - **Тест `tests/test_rbac_inventory.py`** проходит по всем маршрутам и падает, если у маршрута нет зависимости авторизации (публичны только `POST /api/auth/token` и `GET /`).
-- Флаги модулей проверяются в `check_permission` для ключей с модулем (`employees`, `kb`, `network_map`, `diagram`, `open_ticket`, `domain_tracking`, `internal_kms`, `mail2priority`, `whatsapp`, `acronis`, `m365`, с 2026-10-08 также `priority_sync` и `ad`): выключенный модуль → 403 «Module is disabled», KMS-роутер → 503.
+- Флаги модулей проверяются в `check_permission` для ключей с модулем (`employees`, `kb`, `network_map`, `diagram`, `domain_tracking`, `internal_kms`, `mail2priority`, `whatsapp`, `acronis`, `m365`, с 2026-10-08 также `priority_sync` и `ad`): выключенный модуль → 403 «Module is disabled», KMS-роутер → 503.
 - Аудит пишется для отказов (403) и изменений (POST/PUT/PATCH/DELETE); успешные чтения не пишутся.
 - Особые случаи: `GET /companies` и `/companies/{id}` доступны любому ключу, работающему с компаниями (`COMPANY_READERS` в `routers/companies.py`); `PUT /companies/{id}` без `companies:write` разрешает менять только `portfolio_data` (`portfolio.home:write`) и `employee_settings` (`portfolio.employees:write`). `POST /upload` — `portfolio.kb:write` или включённый KMS (личная зона). Личная зона KMS доступна любому пользователю, только свои объекты; вложения KMS скачиваются с проверкой зоны и владельца.
 - Вложения KB и KMS (`data/uploads/attachments`, `kms_attachments`) не отдаются через `/static` в FastAPI (`PublicUploads` в `main.py`). **В nginx закрытие этих путей нужно добавить** (см. §10, P0) — пока nginx раздаёт их без входа.
@@ -494,15 +492,8 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 
 **Тесты:** `tests/test_kms_overhaul.py`, `tests/test_kms_tree.py`; e2e: `e2e/kms.e2e.cjs`, `e2e/kms-sidebar.e2e.cjs`.
 
-### 5.6 Формы и тикеты: `forms.py`, `tickets.py`
-- `form_schemas`: JSON Schema, UI Schema, `excel_export_config`, версионирование (каждый PUT создаёт новую версию).
-- `POST /forms/schema/{target}/copy` копирует схему из другой компании. `GET` схемы — `tickets.submit` или `tickets.forms`; `PUT` и copy — `tickets.forms:write`.
-- `POST /tickets/` — perm(`tickets.submit`, write). Анонимная подача тикетов не поддерживается: роуты `/` и `/new-ticket` закрыты `RequireAuth`, а схема формы и раньше требовала логина.
-  - валидирует данные jsonschema и сохраняет со статусом NEW;
-  - отправляет RTL HTML-письмо на иврите через FastAPI BackgroundTasks (`notification_service`, `system_mail.ticket_mail`): сервер компании, если задан, иначе системный; получатели компании, иначе системные;
-  - дописывает строку в Excel по правилам export config.
-- Excel-выгрузка пишет в `data/exports/<basename>.xlsx`: имя файла из правила очищается от путей, и добавляется `.xlsx`.
-- Списка и обработки тикетов нет, статусы PENDING и CLOSED не используются.
+### 5.6 «קריאות שירות» (планируется); старый модуль «פתיחת קריאה» удалён
+- **Старый модуль `open_ticket` («פתיחת קריאה») удалён полностью 2026-11-20** (решение владельца, `docs/service_calls/CONCEPT.md` §17, этап 0.1): формы тикета по JSON-схеме компании (`forms.py`, `form_schemas`), отправка тикета с письмом и выгрузкой в Excel (`tickets.py`, `tickets`, `notification_service`, `excel_service`, `schema_service`), права `tickets.submit` / `tickets.forms`, переключатель модуля, страницы `/new-ticket` и `/companies/:id/form`, получатели / свой SMTP компании для этих писем (`/companies/{id}/smtp`, строки `smtp_configs` с `company_id`), статьи помощи `tickets/*`. Миграция `h7j9l1n3p5r7`: если строки были — сначала архив `backend/data/archive/open_ticket-<время>.json` (0600, без паролей SMTP; не удалось записать → миграция останавливается, ничего не удалено), затем удаление таблиц, строк компаний в `smtp_configs`, ключей прав у групп и `open_ticket` из `module_settings`. На dev таблицы были пустые. Тест `test_admin.py::test_open_ticket_module_removed`.
 - **Планируется отдельный модуль «קריאות שירות»** (ключ `service_calls`, права `service_calls.*`, таблицы `svc_*` — префикс `sc_*` занят ScreenConnect) — рабочее место техников для тикетов Priority (`DOCUMENTS_Q`): чтение тикетов и статусов, переписка только с клиентом (тело `DOCTEXT_Q_2_SUBFORM`, `APPEND` сразу при отправке) и внутренняя; в Priority пишутся только статус (включая «נסגרה»), `TECHNICIANLOGIN` и сообщения клиенту. Поставщиков в модуле нет; VIP — метка; особые состояния портала «הגעה ללקוח» (пул выездов по регионам, планирование выезда), «הצעת מחיר», «מעבדה» (мастерская, лёгкий реестр «ציוד לקוח»); менеджер дня; SLA и договоры обслуживания полностью в портале; данные хранятся вечно. Концепция v2 с решениями владельца, открытыми вопросами О1–О4 и планом — `docs/service_calls/CONCEPT.md` (2026-11-20, кода нет); исходный документ владельца — `docs/service_calls/source/`. **Старый модуль `open_ticket` («פתיחת קריאה»: формы по e-mail, таблицы `tickets` / `form_schemas`, права `tickets.*`) решено удалить полностью** — этап 0.1 концепции; системные получатели «דואר יוצא» при этом остаются (их читает «עוזר קולי»).
 
 ### 5.7 Мониторинг доменов (переработан 2026-09-27, анализ — `docs/DOMAIN_EVALUATION.md`)
@@ -633,10 +624,10 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - Тесты: `tests/test_release_mail.py` (у текущей версии есть описание, описания полные, письмо экранировано и RTL, отправка один раз, права).
 
 ### 5.8 Исходящая почта: `smtp_config.py`, `services/system_mail.py`, таблица `smtp_configs` (переработано 2026-10-01, `docs/ADMIN_MODULE.md`)
-- `company_id=NULL` — **системный SMTP** («ניהול» → «דואר יוצא»). Через него шлёт всё без своей настройки: письма пользователям, код входа по почте, репорты, предупреждения SSL, уведомления о тикетах, модуль доменов при `smtp_source=system`. `resolve_any_smtp` берёт только его (fallback на SMTP доменов убран). Свой SMTP — только у «מעקב דומיינים» (`smtp_source=module`) и Mail2Priority.
+- `company_id=NULL` — **системный SMTP** («ניהול» → «דואר יוצא»). Через него шлёт всё без своей настройки: письма пользователям, код входа по почте, репорты, предупреждения SSL, модуль доменов при `smtp_source=system`. `resolve_any_smtp` берёт только его (fallback на SMTP доменов убран). Свой SMTP — только у «מעקב דומיינים» (`smtp_source=module`) и Mail2Priority.
 - Поля: `host`, `port`, `security` (starttls/ssl/none), `username` (пусто = relay), `password_enc` (Fernet, не возвращается), `verify_certs`, `sender_email`, `sender_name`, `recipients`; серверные поля nullable.
-- Строка компании: получатели уведомлений о тикетах и, если задан `host`, собственный сервер компании.
-- API: `GET/PUT /smtp/global` (GET всегда 200 + `configured`), `POST /smtp/global/test` `{server?, to?}` (значения формы, адрес по умолчанию — свой), `GET /smtp/overview`, `GET/PUT/DELETE /companies/{id}/smtp`, `POST /companies/{id}/smtp/test`. Права `system.smtp`: GET — read, остальное — write.
+- `recipients` системной строки — «נמעני התראות»: туда «עוזר קולי» шлёт звонок письмом, если в его настройках адресов нет (`voice_ai/actions.mail_recipients`). Строк компаний больше нет (удалены вместе с «פתיחת קריאה», 2026-11-20).
+- API: `GET/PUT /smtp/global` (GET всегда 200 + `configured`), `POST /smtp/global/test` `{server?, to?}` (значения формы, адрес по умолчанию — свой), `GET /smtp/overview` (`system`, `usage`). Права `system.smtp`: GET — read, остальное — write.
 - Отправка — только `domain_email_service.send_html` (старый `email_service.py` удалён).
 
 ### 5.9 Бэкапы и системные настройки: `backup.py`, `tasks/backup_tasks.py`
@@ -1280,7 +1271,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 - **Локальная речь — опция (владелец 2026-11-14):** поставщики «השרת שלנו» — Zipformer (STT живого разговора), Whisper ivrit.ai (только записи, `stt.provider_long`), голос Piper «noa» + renikud (`services/voice_ai/local_speech.py`). Модели — фиксированные репозитории и ревизии (`PACKS`), скачиваются кнопкой (Celery `voice_ai_models_download`, Redis `voice_ai:models`) в `backend/data/voice_models` (gitignore); библиотеки — отдельный `requirements-voice-local.txt` (ставит `install_voice_service.sh`, Python ≥ 3.12; `huggingface_hub<1` — 1.x обновляет click). Модели в процессе `servicedesk-voice`, API и Celery — через 127.0.0.1:9094. API: `GET /voice-ai/local`, `POST /local/download`, `DELETE /local/{key}` (используемую — 409). Замеры на 4 ядрах и память — `docs/asterisc/VOICE_AI.md` §«Локальная речь».
 - **Свои записи фраз** (миграция `g6i8k0m2o4q6`, таблица `voice_ai_prompts`): фиксированный текст без `{…}` записывается своим голосом (`/voice-ai/prompts`, WAV → 8 кГц, обрезка тишины, громкость), звучит вместо синтеза (`speech.PromptTts`), пока текст тот же. Приветствие говорится частями (`config.greeting_parts`).
 - **Исправлено 2026-11-14:** сервис, страница, состояние модуля и задание `voice_ai_finalize` звали несуществующий `app.core.sessions.get_redis` — пульс сервиса не доходил, обращение после звонка не открывалось бы (ImportError). Теперь `store.redis()` (клиент на одно использование); тест `test_models_download_task_and_finalize_lock`.
-- **Мейл вместо обращения (владелец 2026-11-15):** `ticket.target = email` — Priority не трогается вовсе, каждый звонок с просьбой уходит письмом (`actions.email_ticket` → статус `emailed`); `ticket.unknown = email` — только звонящий, которого Priority не нашёл (или нет связи с Priority). Адреса — `ticket.email_to`, пусто → получатели «התראות על קריאות שירות חדשות» системного SMTP («דואר יוצא»); отправка через системный SMTP, запись звонка вложением (≤ 10 MB), Reply-To — названная почта. `dry_run` действует и здесь; ошибка отправки → `failed` (повтор), нет адреса → `review`. API настроек отдаёт `mail: {server, recipients}`. Тест `test_finalize_by_email_instead_of_priority`.
+- **Мейл вместо обращения (владелец 2026-11-15):** `ticket.target = email` — Priority не трогается вовсе, каждый звонок с просьбой уходит письмом (`actions.email_ticket` → статус `emailed`); `ticket.unknown = email` — только звонящий, которого Priority не нашёл (или нет связи с Priority). Адреса — `ticket.email_to`, пусто → «נמעני התראות» системного SMTP («דואר יוצא»); отправка через системный SMTP, запись звонка вложением (≤ 10 MB), Reply-To — названная почта. `dry_run` действует и здесь; ошибка отправки → `failed` (повтор), нет адреса → `review`. API настроек отдаёт `mail: {server, recipients}`. Тест `test_finalize_by_email_instead_of_priority`.
 - Ошибки Claude показывают причину Anthropic (`brain._api_error`; 2026-11-15: «HTTP 400» у владельца = пустой кредитный баланс аккаунта Anthropic). Тест `test_brain_errors_say_why`.
 - **Кредит и расходы Claude (владелец 2026-11-15, `services/voice_ai/credit.py`):** баланс через API недоступен — портал показывает «יש קרדיט / אין קרדיט» возле ключа (каждый ответ Claude и своя проверка в `voice_ai_tick`), при пустом кредите `/route` → `off`, колокольчик, одно письмо; оценка расходов (Redis, по прайсу) — блок «קרדיט והוצאות על Claude», `GET /voice-ai/spend`. Тест `test_credit_state_spend_check_route_and_alert`.
 - **Vapi.ai и стоимость (владелец 2026-11-15):** `engine = vapi` — живой разговор (C) идёт через Vapi по websocket из `servicedesk-voice` (`services/voice_ai/vapi.py`; АТС не меняется, без входящих webhook'ов, расшифровка и цена — `GET /call/{id}` после звонка, обращение — `finalize` по расшифровке). Калькулятор «כמה זה עולה» (`services/voice_ai/costs.py`, `GET /voice-ai/costs`): каждый вариант за звонок и за месяц по прайсам 2026-11-15. Тесты `test_vapi_bridge_audio_both_ways_transcript_cost_and_fallback`, `test_vapi_engine_readiness_and_costs`. Vapi на живом ключе не проверен.
@@ -1319,10 +1310,8 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
 | Путь | Страница | Защита |
 |---|---|---|
 | `/login` | LoginPage (на английском) | публичный |
-| `/`, `/new-ticket` | TicketSubmissionPage | RequireAuth |
 | `/admin`, `/admin/:section` | AdminPage «ניהול»: overview, companies, mail, modules, backup, ssl, security, remote (`docs/ADMIN_MODULE.md`, `docs/REMOTE_ACCESS.md`) | RequireAuth `MANAGEMENT_KEYS`, разделы по правам; ssl, security, remote — Creator |
 | `/companies`, `/global-smtp`, `/companies/:id/smtp`, `/ssl` | перенаправления на `/admin/companies`, `/admin/mail`, `/admin/ssl` | — |
-| `/companies/:id/form` | FormBuilderPage | RequireAuth |
 | `/companies/:id/employees` | EmployeesPage (с 2026-10-01 сама загружает компанию по id) | RequireAuth |
 | `/users` | UsersPage + RbacManagementModal + AuditLogModal | RequireAuth |
 | `/portfolio[/:id/{home,employees,kb,topology,diagram,acronis,m365,domains,firewall,ad,computers}]` | PortfolioPage (сайдбар-дерево компаний, вкладки) | RequireAuth, гейтинг вкладок внутри |
@@ -1466,7 +1455,7 @@ Header показывает пункты меню по правам и флаг�
 
 - **Ядро:** `users`, `user_groups`, `companies` (самоссылка parent), `system_settings` (id=1), `audit_logs`.
 - **Портфель:** `employees`, `company_notes`, `knowledge_articles`, `kb_folders`, `kb_article_relations`, `article_versions`, `article_attachments`, `network_topologies`, `network_devices`, `network_links`, `vlan_colors`, `infrastructure_diagrams`.
-- **Тикеты:** `form_schemas`, `tickets`, `smtp_configs`.
+- **Почта:** `smtp_configs` (только системная строка; `tickets` / `form_schemas` удалены 2026-11-20).
 - **Домены:** `domains`, `domain_settings`, `domain_recipients`, `domain_notification_logs`, `domain_scans` (отчёты полных проверок, JSONB), `domain_changes`, `domain_integrations`.
 - **KMS:** `kms_folders`, `kms_articles`, `kms_article_versions`, `kms_attachments`, `kms_read_confirmations`.
 - **ScreenConnect:** `sc_settings` (id=1, секрет Fernet), `sc_machines` (компьютеры), `sc_group_links` (группа → компания), `sc_requests` (журнал вызовов, 14 дней).

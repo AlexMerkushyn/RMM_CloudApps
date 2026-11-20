@@ -53,7 +53,6 @@ class SystemSettings(Base):
 
     # Dynamic module settings
     module_settings = Column(JSONB, default=lambda: {
-        "open_ticket": True,
         "domain_tracking": True,
         "internal_kms": True,
         "mail2priority": True,

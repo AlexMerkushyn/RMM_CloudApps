@@ -61,13 +61,6 @@ CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
-        "key": "tickets", "label": "קריאות שירות",
-        "permissions": [
-            {"key": "tickets.submit", "label": "פתיחת קריאה", "module": "open_ticket", "description": "צפייה: טופס הקריאה; עריכה: שליחת קריאה"},
-            {"key": "tickets.forms", "label": "עורך טפסים", "levels": ["none", "write"], "description": "עריכת טופס הקריאה של החברות"},
-        ],
-    },
-    {
         "key": "domains", "label": "ניטור דומיינים",
         "permissions": [
             {"key": "domains", "label": "דומיינים", "module": "domain_tracking", "description": "כולל נמענים והגדרות התראה"},
@@ -400,8 +393,6 @@ _LEGACY_SOURCES = {
     "portfolio.acronis": None,
     "portfolio.m365": None,
     "portfolio.ad": None,
-    "tickets.submit": "open_ticket",
-    "tickets.forms": "management",
     "domains": "domain_tracking",
     "kms.general": "internal_kms",
     "kms.approve": None,

@@ -83,7 +83,6 @@ link: /admin/modules
 | «C-Data — רישיונות Microsoft» | «חשבון הרכש שלנו ב-C-Data: לקוחות, מנויי Microsoft, חשבוניות, מחירים, רכישות ושינויים» | [C-Data](/help/cdata/overview) |
 | «Active Directory מקומי» | «משתמשים וסביבת ה-AD של הלקוח — סקריפט בשרת שולח לפורטל» | [Active Directory](/help/microsoft/ad) |
 | «מעקב דומיינים» | «תוקף דומיינים ותעודות SSL, DNS ודואר, התראות במייל» | [מעקב דומיינים](/help/domains/overview) |
-| «פתיחת קריאה» | «טופס פתיחת קריאה לכל חברה» | [פתיחת קריאה](/help/tickets/new-ticket) |
 | «מאגר מידע פנימי» | «ידע כללי של הארגון וידע אישי של כל משתמש — הוראות, סקריפטים וקוד» | [מאגר מידע פנימי](/help/knowledge/internal-kms) |
 | «ספריית מסמכים» | «מסמכים להעלאה, עריכה וצירוף למיילים» | [ספריית מסמכים](/help/knowledge/documents-library) |
 | «תיק לקוח» | «כל המידע על כל חברה במקום אחד» | [תיק לקוח](/help/portfolio/overview) |

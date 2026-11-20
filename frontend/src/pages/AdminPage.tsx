@@ -43,7 +43,7 @@ export default function AdminPage() {
     const sections: AdminSection[] = [
         { key: 'overview', label: 'סקירה', hint: 'מצב ההגדרות במבט אחד', icon: <OverviewIcon />, show: checkAnyPermission(user, OVERVIEW_KEYS, 'read') },
         { key: 'companies', label: 'חברות', hint: 'לקוחות, היררכיה, ייבוא', icon: <CompaniesIcon />,
-          show: checkAnyPermission(user, ['companies', 'tickets.forms', 'system.smtp'], 'read') },
+          show: checkAnyPermission(user, ['companies', 'system.smtp'], 'read') },
         { key: 'mail', label: 'דואר יוצא', hint: 'SMTP של המערכת, התראות, מיילים למשתמשים', icon: <MailIcon />, show: checkPermission(user, 'system.smtp', 'read') },
         { key: 'modules', label: 'מודולים ואינטגרציות', hint: 'הפעלה, אשפים והגדרות של כל מודול', icon: <ModulesIcon />,
           show: checkAnyPermission(user, MODULE_SETTINGS_KEYS, 'read') },

@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 
 # key → the switch in system_settings.module_settings (portfolio is a dict with its own «enabled»)
 MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "screenconnect", "telephony", "voice_ai", "cdata", "domain_tracking",
-               "documents", "open_ticket", "internal_kms", "portfolio")
+               "documents", "internal_kms", "portfolio")
 SHARED = ("priority", "smtp")          # shared connections: no switch, used by several modules (2026-10-09)
 PORTFOLIO_SUBMODULES = ("employees", "kb", "network_map", "diagram")
 
@@ -430,14 +430,6 @@ async def _domains(db: AsyncSession) -> dict:
     return _out("ok", "בודק דומיינים ותעודות SSL", metrics)
 
 
-async def _open_ticket(db: AsyncSession) -> dict:
-    from app.models.form_schema import FormSchema
-    from app.models.ticket import Ticket
-    forms = await _count(db, select(func.count()).select_from(FormSchema))
-    week = await _count(db, select(func.count()).select_from(Ticket).where(Ticket.created_at >= _now() - timedelta(days=7)))
-    return _out("ok", "טפסי פתיחת קריאה לחברות", [{"label": "טפסים", "value": forms}, {"label": "קריאות בשבוע", "value": week}])
-
-
 async def _kms(db: AsyncSession) -> dict:
     """«מאגר מידע פנימי» (routers/internal_kms.py): general articles, users with a personal zone, requests waiting."""
     from app.models.kms_article import KmsArticle
@@ -470,7 +462,7 @@ async def _portfolio(db: AsyncSession) -> dict:
 COMPUTE: dict[str, Callable] = {
     "priority": _priority, "smtp": _smtp,
     "mail2priority": _mail2priority, "whatsapp": _whatsapp, "wa_relay": _wa_relay, "firewall": _firewall, "priority_sync": _priority_sync, "m365": _m365, "acronis": _acronis,
-    "ad": _ad, "screenconnect": _screenconnect, "telephony": _telephony, "voice_ai": _voice_ai, "cdata": _cdata, "documents": _documents, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
+    "ad": _ad, "screenconnect": _screenconnect, "telephony": _telephony, "voice_ai": _voice_ai, "cdata": _cdata, "documents": _documents, "domain_tracking": _domains, "internal_kms": _kms, "portfolio": _portfolio,
 }
 
 

@@ -14,7 +14,6 @@ interface SettingsContextType {
 const SettingsContext = createContext<SettingsContextType | null>(null);
 
 const defaultSettings: ModuleSettings = {
-    open_ticket: true,
     domain_tracking: true,
     internal_kms: true,
     mail2priority: true,
@@ -69,7 +68,6 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const isModuleEnabled = (path: string): boolean => {
         if (!settings) return true;
 
-        if (path === 'open_ticket') return settings.open_ticket;
         if (path === 'domain_tracking') return settings.domain_tracking;
         if (path === 'internal_kms') return settings.internal_kms;
         if (path === 'mail2priority') return settings.mail2priority !== false;

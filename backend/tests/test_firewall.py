@@ -177,7 +177,7 @@ def ctx(app_client):
             db.add_all([c1, c2])
             tokens = {}
             for n, perms in {"admin": {"firewall.view": "read", "firewall.settings": "write", "firewall.backups": "read"},
-                             "viewer": {"firewall.view": "read"}, "tab": {"portfolio.firewall": "write"}, "none": {"tickets.submit": "write"}}.items():
+                             "viewer": {"firewall.view": "read"}, "tab": {"portfolio.firewall": "write"}, "none": {"documents": "read"}}.items():
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()

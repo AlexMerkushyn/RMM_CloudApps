@@ -11,7 +11,7 @@ import {
     Button, Paper, Table, TableBody, TableCell, TableHead, TableRow, Typography,
 } from '@mui/material';
 import {
-    AccountTree as AdIcon, Email as SmtpIcon, Hub as PriorityIcon, ConfirmationNumber as TicketIcon, FolderShared as PortfolioIcon, ForwardToInbox as MailIcon, Language as DomainIcon,
+    AccountTree as AdIcon, Email as SmtpIcon, Hub as PriorityIcon, FolderShared as PortfolioIcon, ForwardToInbox as MailIcon, Language as DomainIcon,
     MenuBook as KmsIcon, Folder as DocsIcon, Microsoft as MsIcon, Shield as AcronisIcon, Sync as SyncIcon, WhatsApp as WaIcon, Engineering as TechIcon, Security as FwIcon, Computer as PcIcon,
     CardMembership as LicenceIcon, Phone as PhoneIcon, SupportAgent as VoiceIcon,
 } from '@mui/icons-material';
@@ -34,7 +34,7 @@ import IntegrationsDialog from '../Domains/IntegrationsDialog';
 import { PrioritySyncSection } from '../Admin/PrioritySyncSection';
 import { Lead, Steps, Tip } from './guide';
 import { HostingIpNotice } from './HostingIpNotice';
-import { AdCompanies, Info, M365Redirect, PortfolioParts, TicketForms, WaWebhook } from './ModuleParts';
+import { AdCompanies, Info, M365Redirect, PortfolioParts, WaWebhook } from './ModuleParts';
 import { PriorityConnectionForm } from './PriorityConnection';
 
 export type ModuleGroup = 'shared' | 'priority' | 'cloud' | 'work';
@@ -523,14 +523,6 @@ const domains: ModuleDef = {
     ],
 };
 
-const ticket: ModuleDef = {
-    key: 'open_ticket', title: 'פתיחת קריאה', group: 'work', icon: <TicketIcon />, color: '#f57c00', open: '/new-ticket', settings: 'tickets.forms',
-    short: 'טופס פתיחת קריאה לכל חברה',
-    about: ['טופס פתיחת קריאה לכל חברה, עם שדות לפי החברה', 'הקריאה נשלחת במייל לפי הגדרות החברה'],
-    prepare: [], offEffects: ['«פתיחת קריאה» נעלם מהתפריט ולא ניתן לשלוח קריאות', 'הטפסים נשמרים'],
-    tabs: [{ key: 'forms', label: 'טפסים', render: () => <TicketForms /> }],
-};
-
 const kms: ModuleDef = {
     key: 'internal_kms', title: 'מאגר מידע פנימי', group: 'work', icon: <KmsIcon />, color: '#5d4037', open: '/internal-kms', settings: 'system.modules',
     short: 'ידע כללי של הארגון וידע אישי של כל משתמש — הוראות, סקריפטים וקוד',
@@ -590,7 +582,7 @@ const smtp: ModuleDef = {
     about: ['מיילים למשתמשים, התראות, דוחות של Acronis, התראות דומיינים, קודי כניסה'], prepare: [], offEffects: [], tabs: [],
 };
 
-export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, cdata, acronis, firewall, screenconnect, telephony, voiceAi, ad, domains, ticket, kms, documents, portfolio];
+export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, cdata, acronis, firewall, screenconnect, telephony, voiceAi, ad, domains, kms, documents, portfolio];
 // modules without own settings get the «what it does» card
 for (const m of MODULES) if (!m.tabs.length) m.tabs.push({ key: 'about', label: 'על המודול', render: () => <Info def={m} /> });
 

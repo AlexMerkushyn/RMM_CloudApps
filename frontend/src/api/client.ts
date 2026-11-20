@@ -148,7 +148,6 @@ export interface User {
 export interface ProfileIn { full_name?: string; email?: string; phone?: string; city?: string; address?: string; gender?: string; avatar?: string }
 
 export interface ModuleSettings {
-    open_ticket: boolean;
     domain_tracking: boolean;
     internal_kms: boolean;
     mail2priority: boolean;
@@ -362,7 +361,6 @@ export interface SmtpServer {
     sender_email?: string | null;
     sender_name?: string | null;
     recipients?: string | null;
-    own_server: boolean;
 }
 
 export interface SmtpServerIn {
@@ -380,13 +378,12 @@ export interface SmtpServerIn {
 
 export interface MailOverview {
     system: SmtpServer;
-    companies: { company_id: string; company_name: string; recipients?: string | null; own_server: boolean; host?: string | null }[];
-    usage: { key: string; label: string; source: 'system' | 'system_or_company' | 'domain_module' | 'own' }[];
+    usage: { key: string; label: string; source: 'system' | 'domain_module' | 'own' }[];
 }
 
 export interface CompanyUsage {
-    employees: number; tickets: number; forms: number; articles: number; kb_folders: number;
-    notes: number; topologies: number; diagrams: number; smtp: number; children: number;
+    employees: number; articles: number; kb_folders: number;
+    notes: number; topologies: number; diagrams: number; children: number;
 }
 
 /** Excel import of companies (backend services/company_import.py, docs/PORTFOLIO_HOME.md § Импорт) */
@@ -420,22 +417,6 @@ export interface SystemOverview {
     remote?: { enabled: boolean; sso_enabled: boolean; tunnel_url: string };
     redis: boolean;
     is_superuser: boolean;
-}
-
-export interface ExcelExportRule {
-    filename: string;
-    trigger_field?: string;
-    trigger_value?: string;
-    mapping: { form_field: string; excel_header: string }[];
-}
-
-export interface FormSchema {
-    id: string;
-    schema_type: string;
-    json_schema: any;
-    ui_schema: any;
-    excel_export_config?: ExcelExportRule[];
-    version: number;
 }
 
 /** a column-view template: portable column references (b = built-in key, p = Priority column, l = field label) */
@@ -683,12 +664,6 @@ export const api = {
 
     // Outgoing mail («ניהול» → «דואר יוצא»)
     getMailOverview: () => client.get<MailOverview>('/smtp/overview').then(r => r.data),
-    getCompanySmtp: (companyId: string) => client.get<SmtpServer>(`/companies/${companyId}/smtp`).then(r => r.data),
-    saveCompanySmtp: (companyId: string, data: { recipients?: string | null; own_server: boolean; server?: SmtpServerIn | null }) =>
-        client.put<SmtpServer>(`/companies/${companyId}/smtp`, data).then(r => r.data),
-    deleteCompanySmtp: (companyId: string) => client.delete(`/companies/${companyId}/smtp`).then(r => r.data),
-    testCompanySmtp: (companyId: string, data: { server?: SmtpServerIn | null; to?: string | null }) =>
-        client.post<{ ok: boolean; to: string; message: string }>(`/companies/${companyId}/smtp/test`, data).then(r => r.data),
     getSystemOverview: () => client.get<SystemOverview>('/system/overview').then(r => r.data),
 
     // Global SMTP
@@ -914,11 +889,6 @@ export const api = {
         window.URL.revokeObjectURL(url);
     },
 
-    // Forms
-    getSchema: (companyId: string) => client.get<FormSchema>(`/forms/schema/${companyId}`).then(r => r.data),
-    saveSchema: (companyId: string, data: any) => client.put<FormSchema>(`/forms/schema/${companyId}`, data).then(r => r.data),
-    copySchema: (targetCompanyId: string, sourceCompanyId: string) => client.post<FormSchema>(`/forms/schema/${targetCompanyId}/copy`, { source_company_id: sourceCompanyId }).then(r => r.data),
-
     // Knowledge Base
     getArticles: async (companyId: string) => {
         const response = await client.get<KnowledgeArticle[]>(`/companies/${companyId}/articles`);
@@ -1036,8 +1006,6 @@ export const api = {
         window.URL.revokeObjectURL(url);
     },
 
-    // Tickets
-    submitTicket: (data: any) => client.post('/tickets/', data).then(r => r.data),
 
     // Auth
     login: (username: string, password: string) => {

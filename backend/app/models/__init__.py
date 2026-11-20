@@ -1,8 +1,6 @@
 from .base import Base
 from .company import Company
 from .smtp import SmtpConfig
-from .form_schema import FormSchema
-from .ticket import Ticket
 from .user import User
 from .employee import Employee, EmployeeHistory, EmployeeLinkSuggestion
 from .knowledge_article import KnowledgeArticle

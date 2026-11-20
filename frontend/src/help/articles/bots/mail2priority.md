@@ -88,4 +88,3 @@ link: /mail2priority
 - [לוח בקרה, יומן וייבוא אנשי קשר](/help/bots/mail2priority-logs)
 - [הגדרות Mail2Priority](/help/bots/mail2priority-settings)
 - [חיבור Priority](/help/admin/priority-connection)
-- [פתיחת קריאה חדשה](/help/tickets/new-ticket)

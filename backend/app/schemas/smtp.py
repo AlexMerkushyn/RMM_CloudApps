@@ -33,27 +33,12 @@ class SmtpServerOut(BaseModel):
     sender_email: Optional[str] = None
     sender_name: Optional[str] = None
     recipients: Optional[str] = None
-    own_server: bool = False
 
 
 class SmtpTestIn(BaseModel):
     """A test with the values typed in the form (not saved yet); the stored password is used when empty."""
     server: Optional[SmtpServerIn] = None
     to: Optional[EmailStr] = None   # default: the current user's address
-
-
-class CompanyMailIn(BaseModel):
-    recipients: Optional[str] = Field(None, max_length=2000)
-    own_server: bool = False
-    server: Optional[SmtpServerIn] = None
-
-
-class CompanyMailRow(BaseModel):
-    company_id: UUID
-    company_name: str
-    recipients: Optional[str] = None
-    own_server: bool = False
-    host: Optional[str] = None
 
 
 class MailUsage(BaseModel):
@@ -64,5 +49,4 @@ class MailUsage(BaseModel):
 
 class MailOverview(BaseModel):
     system: SmtpServerOut
-    companies: List[CompanyMailRow]
     usage: List[MailUsage]

@@ -74,8 +74,7 @@ export const HomeRedirect = () => {
     if (!user) return <Navigate to="/login" replace />;
     const can = (keys: string[]) => checkAnyPermission(user, keys, 'read');
     const target =
-        (isModuleEnabled('open_ticket') && can(['tickets.submit'])) ? '/new-ticket'
-        : (isModuleEnabled('portfolio') && can(['portfolio'])) ? '/portfolio'
+        (isModuleEnabled('portfolio') && can(['portfolio'])) ? '/portfolio'
         : can(MANAGEMENT_KEYS) ? '/admin'
         : can(['users', 'users.groups', 'users.audit']) ? '/users'
         : (isModuleEnabled('domain_tracking') && can(['domains'])) ? '/domains'

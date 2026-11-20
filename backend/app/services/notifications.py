@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 MODULE_TITLES = {
     "priority": "חיבור ל-Priority", "smtp": "דואר יוצא (SMTP)", "mail2priority": "Mail2Priority", "whatsapp": "WhatsApp", "wa_relay": "בוט טכנאים",
     "firewall": "פיירוולים (FortiGate)", "priority_sync": "סנכרון עובדים ↔ Priority", "m365": "Microsoft 365", "acronis": "Acronis",
-    "ad": "Active Directory מקומי", "domain_tracking": "מעקב דומיינים", "open_ticket": "פתיחת קריאה", "internal_kms": "מאגר מידע פנימי",
+    "ad": "Active Directory מקומי", "domain_tracking": "מעקב דומיינים", "internal_kms": "מאגר מידע פנימי",
     "portfolio": "תיק לקוח", "cdata": "C-Data — רישיונות Microsoft", "voice_ai": "עוזר קולי",
 }
 OFFLINE_HOURS = 26          # = routers/firewall.ONLINE_HOURS: a daily report a little late is not «offline»

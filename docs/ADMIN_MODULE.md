@@ -5,7 +5,7 @@
 | Раздел | Путь | Право | Что внутри |
 |---|---|---|---|
 | סקירה | `/admin` | любой из `OVERVIEW_KEYS` | `GET /system/overview`: версия, адрес портала, число компаний и пользователей, SMTP, последний бэкап, SSL и Duo (только Creator), Redis; предупреждения |
-| חברות | `/admin/companies` | `companies` / `tickets.forms` / `system.smtp` (read) | `CompaniesSection.tsx`: список, поиск, фильтр неактивных, счётчики, создание и правка, удаление с отчётом, импорт из Excel с сопоставлением колонок в «דף הבית» (`CompanyImportDialog.tsx`, docs/PORTFOLIO_HOME.md § Импорт); «ייבוא וסנכרון מ-Priority» (`PriorityCustomersWizard.tsx`, право `priority_sync.customers`, docs/PRIORITY_SYNC.md § Компании) |
+| חברות | `/admin/companies` | `companies` / `system.smtp` (read) | `CompaniesSection.tsx`: список, поиск, фильтр неактивных, счётчики, создание и правка, удаление с отчётом, импорт из Excel с сопоставлением колонок в «דף הבית» (`CompanyImportDialog.tsx`, docs/PORTFOLIO_HOME.md § Импорт); «ייבוא וסנכרון מ-Priority» (`PriorityCustomersWizard.tsx`, право `priority_sync.customers`, docs/PRIORITY_SYNC.md § Компании) |
 | דואר יוצא | `/admin/mail` | `system.smtp` | `MailSection.tsx`: системный SMTP, таблица «кто через что шлёт», уведомления о тикетах по компаниям, письма пользователям (Creator) |
 | מודולים ואינטגרציות | `/admin/modules`, `/admin/modules/<key>` | `system.modules` или право настроек любого модуля (`MODULE_SETTINGS_KEYS`) | витрина модулей, мастера настройки и все настройки интеграций (docs/MODULES_HUB.md, с 2026-10-08) |
 | גיבוי ושחזור | `/admin/backup` | `system.backup:read` | `BackupRestoreDialog` в режиме `inline` |
@@ -41,23 +41,18 @@
 - `username` (пусто = relay без логина), `password_enc`;
 - `verify_certs`;
 - `sender_email`, `sender_name` — в From пишется «Имя <адрес>»;
-- `recipients` — получатели уведомлений о тикетах по умолчанию.
+- `recipients` — «נמעני התראות»: туда «עוזר קולי» шлёт звонок письмом, если в его настройках адресов нет (до 2026-11-20 — получатели уведомлений о тикетах «פתיחת קריאה»).
 
 `host`, `port`, `username`, `password_enc` и `sender_email` теперь nullable. Раньше при создании без пароля шифровалась строка `"dummy"`.
 
-**Строка компании** (`company_id` = id компании) хранит получателей уведомлений о тикетах. Если в ней заполнен `host`, компания шлёт через собственный сервер. `system_mail.ticket_mail` выбирает сервер и получателей так:
-- сервер — компании, если он задан, иначе системный;
-- получатели — компании, иначе системные.
+**Строки компаний** (получатели / свой сервер для писем «פתיחת קריאה») удалены вместе с модулем 2026-11-20 (миграция `h7j9l1n3p5r7`, архив строк в `backend/data/archive/`, если они были).
 
 **API** (`routers/smtp_config.py`):
 - `GET/PUT /smtp/global`. GET всегда отвечает 200 с `configured`; раньше был 404. Пустой пароль при сохранении означает «оставить сохранённый», `clear_password` удаляет пароль.
 - `POST /smtp/global/test` принимает `{server?, to?}`: проверяет значения из формы (сохранённый пароль подставляется) и отправляет на заданный адрес, по умолчанию — себе. Раньше тест слал на `recipients`.
-- `GET /smtp/overview` возвращает системный сервер, строки компаний и список «кто через что шлёт» (`system_mail.USAGE`).
-- `GET/PUT/DELETE /companies/{id}/smtp` и `POST /companies/{id}/smtp/test`; в PUT передаётся `{recipients, own_server, server?}`.
+- `GET /smtp/overview` возвращает системный сервер и список «кто через что шлёт» (`system_mail.USAGE`).
 
 **Отправка** идёт через общий `domain_email_service._send`. В `SmtpParams` добавлены поля `security` и `sender_name`. Если `security` = None, старые правила по порту (для параметров модуля доменов) сохраняются. Старый `services/email_service.py` удалён: он слал только plain text и только через STARTTLS, логировал через `print`.
-
-**Уведомление о тикете** (`notification_service.py`) — RTL HTML на иврите. Поля подписываются по `title` из JSON Schema формы, HTML экранируется. Раньше было «New Ticket: …» на английском и plain text. Ошибки уходят в log, а не в `print`.
 
 ## Компании (`routers/companies.py`)
 
@@ -69,9 +64,9 @@
 | slug вводился вручную, дубликат давал 500 | пустой slug генерируется из имени (`unique_slug`; для имени на иврите — `company-…`), формат `^[a-z0-9-]`, дубликат даёт 409 с текстом на иврите |
 | можно было сделать компанию родителем самой себя или своего потомка (цикл) | `_check_parent` → 422 |
 | имя могло быть пустым или из одних пробелов | `_norm_name` |
-| удаление молча удаляло тикеты и формы, вызывалось из ORM | `GET /companies/{id}/usage` показывает, что будет удалено; UI требует ввести имя компании; удаление явное (smtp, tickets, forms, employees; остальное — CASCADE в БД); дочерние компании становятся корневыми; запись в audit |
+| удаление молча удаляло тикеты и формы, вызывалось из ORM | `GET /companies/{id}/usage` показывает, что будет удалено; UI требует ввести имя компании; удаление явное (employees; остальное — CASCADE в БД; smtp, tickets, forms — до удаления «פתיחת קריאה» 2026-11-20); дочерние компании становятся корневыми; запись в audit |
 | импорт Excel: нечёткое совпадение заголовков (`v in header`), «שם מלא» считался именем; slug обязателен; только xlsx | точные заголовки (`IMPORT_COLUMNS`), чтение через `employee_import.read_sheets` (xlsx/xls/ods/csv), автогенерация slug, колонки «חברת אם» и «פעילה», отчёт по строкам, `GET /companies/import-template` ; с 2026-10-05 — мастер с сопоставлением колонок (`/companies/import/preview`, `/companies/import`), значения уходят в «דף הבית» |
-| `is_active` нельзя было поменять в UI | переключатель в строке и в диалоге; неактивные скрыты из выбора компании в «תיק לקוח» (кроме открытой по ссылке) и в «פתיחת קריאה» |
+| `is_active` нельзя было поменять в UI | переключатель в строке и в диалоге; неактивные скрыты из выбора компании в «תיק לקוח» (кроме открытой по ссылке) |
 | UI на английском, английская локаль DataGrid | иврит, `heIL` |
 | — | `GET /companies/stats` — число сотрудников, статей и тикетов в списке |
 

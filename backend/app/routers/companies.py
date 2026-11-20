@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/companies", tags=["companies"])
 
 # Everyone who works with a company's data needs its name and settings
-COMPANY_READERS = ["companies", "portfolio.home", "portfolio.employees", "portfolio.kb", "portfolio.notes", "portfolio.network_map", "portfolio.diagram", "tickets.submit", "tickets.forms", "system.smtp"]
+COMPANY_READERS = ["companies", "portfolio.home", "portfolio.employees", "portfolio.kb", "portfolio.notes", "portfolio.network_map", "portfolio.diagram", "system.smtp"]
 
 # Fields a portfolio editor may change without companies:write
 PORTFOLIO_FIELDS = {"portfolio_data": "portfolio.home", "employee_settings": "portfolio.employees"}
@@ -436,9 +436,8 @@ async def get_companies(
 async def companies_stats(db: AsyncSession = Depends(get_db), _user: User = Depends(check_permission("companies", "read"))):
     from app.models.employee import Employee
     from app.models.knowledge_article import KnowledgeArticle
-    from app.models.ticket import Ticket
     out: dict = {}
-    for field, model in (("employees", Employee), ("articles", KnowledgeArticle), ("tickets", Ticket)):
+    for field, model in (("employees", Employee), ("articles", KnowledgeArticle)):
         for cid, n in (await db.execute(select(model.company_id, func.count()).group_by(model.company_id))).all():
             if cid is not None:
                 out.setdefault(cid, {})[field] = n
@@ -504,13 +503,10 @@ async def company_usage(company_id: UUID, db: AsyncSession = Depends(get_db),
                         _user: User = Depends(check_permission("companies", "read"))):
     from app.models.company_note import CompanyNote
     from app.models.employee import Employee
-    from app.models.form_schema import FormSchema
     from app.models.infrastructure_diagram import InfrastructureDiagram
     from app.models.knowledge_article import KnowledgeArticle
     from app.models.knowledge_folder import KnowledgeFolder
     from app.models.network_topology import NetworkTopology
-    from app.models.smtp import SmtpConfig
-    from app.models.ticket import Ticket
     if not await db.get(Company, company_id):
         raise HTTPException(status_code=404, detail="החברה לא נמצאה")
 
@@ -518,9 +514,9 @@ async def company_usage(company_id: UUID, db: AsyncSession = Depends(get_db),
         return (await db.execute(select(func.count()).select_from(model).where(getattr(model, col) == company_id))).scalar() or 0
 
     return CompanyUsage(
-        employees=await count(Employee), tickets=await count(Ticket), forms=await count(FormSchema),
+        employees=await count(Employee),
         articles=await count(KnowledgeArticle), kb_folders=await count(KnowledgeFolder), notes=await count(CompanyNote),
-        topologies=await count(NetworkTopology), diagrams=await count(InfrastructureDiagram), smtp=await count(SmtpConfig),
+        topologies=await count(NetworkTopology), diagrams=await count(InfrastructureDiagram),
         children=await count(Company, "parent_id"))
 
 
@@ -532,16 +528,12 @@ async def delete_company(
     current_user: User = Depends(check_permission("companies", "write")),
 ):
     from app.models.employee import Employee
-    from app.models.form_schema import FormSchema
-    from app.models.smtp import SmtpConfig
-    from app.models.ticket import Ticket
     db_company = await db.get(Company, company_id)
     if not db_company:
         raise HTTPException(status_code=404, detail="החברה לא נמצאה")
     name = db_company.name
     # Tables without ON DELETE CASCADE; the rest (KB, notes, topologies, diagrams, VLAN colors) cascade in the DB
-    for model in (SmtpConfig, Ticket, FormSchema, Employee):
-        await db.execute(delete(model).where(model.company_id == company_id))
+    await db.execute(delete(Employee).where(Employee.company_id == company_id))
     await db.execute(Company.__table__.update().where(Company.parent_id == company_id).values(parent_id=None))
     await db.execute(delete(Company).where(Company.id == company_id))
     await db.commit()

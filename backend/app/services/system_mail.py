@@ -2,14 +2,14 @@
 The portal's outgoing mail server (docs/PROJECT_STATE.md §5.8, «ניהול» → «דואר יוצא»).
 
 Every service that sends mail and has no SMTP of its own uses the system SMTP (smtp_configs, company_id NULL):
-login details and password resets, 2FA e-mail codes, feedback reports, portal SSL alerts, ticket notifications
-and the domain module when its source is "system". Modules with their own SMTP setting keep it: the domain
-module (smtp_source = module) and Mail2Priority (its auto-reply SMTP).
+login details and password resets, 2FA e-mail codes, feedback reports, portal SSL alerts and the domain module
+when its source is "system". Modules with their own SMTP setting keep it: the domain module (smtp_source = module)
+and Mail2Priority (its auto-reply SMTP).
 
-A company row carries the recipients of the company's ticket notifications and, when `host` is set, a server
-of its own for those notifications.
+The system row's `recipients` are the notification addresses («נמעני התראות»): «עוזר קולי» sends a call by e-mail
+to them when its own address list is empty (voice_ai/actions.mail_recipients). The per-company rows (recipients /
+own server of the «פתיחת קריאה» forms) went with that module (2026-11-20, migration h7j9l1n3p5r7).
 """
-from dataclasses import dataclass
 from typing import List, Optional
 
 from sqlalchemy import select
@@ -27,7 +27,6 @@ USAGE = [
     {"key": "user_mail", "label": "פרטי כניסה למשתמש חדש ואיפוס סיסמה", "source": "system"},
     {"key": "mfa_code", "label": "קוד כניסה במייל (כש-Duo לא זמין)", "source": "system"},
     {"key": "password_help", "label": "«שכחתי סיסמה» במסך הכניסה — הודעה לנמענים (או לקבוצת Creator)", "source": "system"},
-    {"key": "tickets", "label": "התראות על קריאות שירות חדשות", "source": "system_or_company"},
     {"key": "feedback", "label": "דיווחים והצעות (הפנדה)", "source": "system"},
     {"key": "tls", "label": "התראה על תעודת SSL של הפורטל שעומדת לפוג", "source": "system"},
     {"key": "domains", "label": "מעקב דומיינים — התראות", "source": "domain_module"},
@@ -66,10 +65,6 @@ async def system_config(db: AsyncSession) -> Optional[SmtpConfig]:
     return (await db.execute(select(SmtpConfig).where(SmtpConfig.company_id.is_(None)).limit(1))).scalars().first()
 
 
-async def company_config(db: AsyncSession, company_id) -> Optional[SmtpConfig]:
-    return (await db.execute(select(SmtpConfig).where(SmtpConfig.company_id == company_id).limit(1))).scalars().first()
-
-
 async def system_smtp(db: AsyncSession) -> SmtpParams:
     cfg = await system_config(db)
     if not is_server(cfg):
@@ -79,15 +74,3 @@ async def system_smtp(db: AsyncSession) -> SmtpParams:
 
 def split_recipients(text: Optional[str]) -> List[str]:
     return [r.strip() for r in (text or "").replace(";", ",").split(",") if r.strip()]
-
-
-async def ticket_mail(db: AsyncSession, company_id) -> tuple[SmtpParams, List[str]]:
-    """Server and recipients of a company's ticket notifications: the company's own, else the system's."""
-    company = await company_config(db, company_id)
-    system = await system_config(db)
-    recipients = split_recipients(company.recipients if company and company.recipients else (system.recipients if system else None))
-    if is_server(company):
-        return params_from(company), recipients
-    if not is_server(system):
-        raise SmtpNotConfigured(MISSING)
-    return params_from(system), recipients

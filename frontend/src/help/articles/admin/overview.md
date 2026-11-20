@@ -4,7 +4,7 @@ summary: מה יש במסך «ניהול» — כל הסעיפים ומי רוא
 order: 10
 tags: ניהול, admin, סקירה, הגדרות מערכת, גרסה, מצב המערכת, דואר יוצא, גיבוי, SSL, Duo, Redis, שירותי רקע, אזהרות
 routes: /admin
-permissions: companies, tickets.forms, system.smtp, system.modules, system.backup, system.diagnostics
+permissions: companies, system.smtp, system.modules, system.backup, system.diagnostics
 link: /admin
 ---
 
@@ -17,8 +17,8 @@ link: /admin
 | סעיף | מה יש בו | מי רואה | מדריך |
 |---|---|---|---|
 | «סקירה» | מצב ההגדרות במבט אחד | מי שרואה לפחות סעיף אחד | למטה |
-| «חברות» | לקוחות, היררכיה, ייבוא, טופס קריאה | «חברות», «עורך טפסים» או «הגדרות SMTP» | [חברות](/help/admin/companies) |
-| «דואר יוצא» | SMTP של המערכת, התראות על קריאות, מיילים למשתמשים, דוח גרסה | «הגדרות SMTP» (`system.smtp`) | [דואר יוצא](/help/admin/mail) |
+| «חברות» | לקוחות, היררכיה, ייבוא | «חברות» או «הגדרות SMTP» | [חברות](/help/admin/companies) |
+| «דואר יוצא» | SMTP של המערכת, נמעני התראות, מיילים למשתמשים, דוח גרסה | «הגדרות SMTP» (`system.smtp`) | [דואר יוצא](/help/admin/mail) |
 | «מודולים ואינטגרציות» | הפעלה, אשפים והגדרות של כל מודול | «ניהול מודולים» או הרשאת הגדרות של מודול | [מודולים ואינטגרציות](/help/admin/modules) |
 | «גיבוי ושחזור» | גיבוי ידני ואוטומטי, שחזור | «גיבויים» (`system.backup`) | [גיבוי ושחזור](/help/admin/backup) |
 | «אבטחה וגישה» | תעודת SSL, אימות דו-שלבי (Duo), גישה מרחוק | **Creator בלבד** | [SSL](/help/admin/ssl), [Duo](/help/admin/duo), [גישה מרחוק](/help/admin/remote-access) |

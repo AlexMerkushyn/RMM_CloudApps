@@ -106,16 +106,11 @@ const NAME = `e2eadm ${Date.now().toString(36)}`;
                 && vals.includes('טלפון=03-5550000') && vals.includes('מספר עמדות=7') && vals.includes('contact=דנה'), vals.join(' | ').slice(0, 200));
         }
 
-        // ticket mail of a company
+        // «דואר יוצא»: no per-company ticket mail any more («פתיחת קריאה» removed 2026-11-20); the system recipients are «נמעני התראות»
         await page.goto(`${BASE}/admin/mail`);
         await page.getByTestId('mail-system').waitFor();
-        await page.getByRole('combobox', { name: 'הוספת חברה' }).fill(`${NAME} Parent`);
-        await page.getByRole('option', { name: `${NAME} Parent` }).click();
-        await page.getByRole('button', { name: 'הגדרה' }).click();
-        await page.getByTestId('company-recipients').fill('boss@example.com, it@example.com');
-        await page.getByRole('dialog').getByRole('button', { name: 'שמירה' }).click();
-        await page.getByTestId('mail-companies').getByText('boss@example.com, it@example.com').waitFor();
-        check('company recipients saved', true);
+        check('mail: no per-company section, recipients are «נמעני התראות»', await page.getByTestId('mail-companies').count() === 0
+            && await page.getByTestId('mail-system').getByLabel('נמעני התראות').count() === 1);
         // «דוח גרסה»: the release e-mail, one row per version, the preview exactly as sent (nothing is sent here)
         await page.getByTestId('mail-release').waitFor();
         await page.getByTestId('mail-release').locator('[data-testid^="release-preview-"]').first().click();
@@ -175,7 +170,7 @@ const NAME = `e2eadm ${Date.now().toString(36)}`;
         await row(`${NAME} Parent`).locator('button[aria-haspopup="menu"]').first().click();
         await page.getByRole('menuitem', { name: 'מחיקה' }).click();
         await page.getByText(/תת-חברות יהפכו לחברות ראשיות/).waitFor();
-        check('delete warns about sub-companies and settings', await page.getByRole('dialog').getByText(/הגדרת התראות: 1/).count() === 1);
+        check('delete warns about sub-companies, no ticket-mail / form counts', await page.getByRole('dialog').getByText(/הגדרת התראות|טופס קריאה|קריאות שירות/).count() === 0);
         check('delete disabled until the name is typed', await page.getByTestId('company-delete').isDisabled());
         await page.getByTestId('company-delete-confirm').fill(`${NAME} Parent`);
         await page.getByTestId('company-delete').click();
