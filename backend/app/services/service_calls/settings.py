@@ -1,0 +1,210 @@
+"""
+Settings of «קריאות שירות» (svc_settings, one row) — every rule is read through here, nothing hard-coded elsewhere.
+
+* the working calendar (owner 2026-11-20: working days and hours are a setting): per weekday a list of [from, to] periods
+  (Israel time) + holidays / closed days. The default (Sun–Thu 08:00–17:00) is only so the module works before someone
+  fills it; the hub card says so while it was never saved.
+* the status map: Priority status (CALLSTATUSES.CODE) → the portal's working state (CONCEPT.md §5.2). Statuses missing from
+  the map fall back by their flags (final / cancel → closed, inactive → closed, else «ממתינה להקצאה»).
+"""
+from __future__ import annotations
+
+import re
+from datetime import date, datetime, time, timedelta
+from typing import Any, Optional
+from zoneinfo import ZoneInfo
+
+TZ = ZoneInfo("Asia/Jerusalem")
+
+# the portal's working states (CONCEPT.md §5.2); «onsite», «quote», «lab» are portal-only and set by people later
+STATES = {
+    "unassigned": "ממתינה להקצאה",
+    "assigned": "משויכת",
+    "in_progress": "בטיפול",
+    "waiting": "ממתינה",
+    "onsite": "הגעה ללקוח",
+    "quote": "הצעת מחיר",
+    "lab": "מעבדה",
+    "closed": "נסגרה",
+    "final": "סגורה סופית",
+    "cancelled": "בוטלה",
+}
+DEFAULT_STATUS_MAP = {
+    "שיבוץ לטכנאי": "unassigned",
+    "החזרה לשיבוץ": "unassigned",
+    "שירות VIP": "unassigned",      # VIP is a mark, not a state (§5.3) — sync sets ticket.vip
+    "לביצוע": "assigned",
+    "תחילת טיפול": "in_progress",
+    "הקפאה": "waiting",
+    "נסגרה": "closed",
+    "FAQ": "closed",
+    "ביטול מהלקוח": "cancelled",
+    "מבוטלת": "cancelled",
+    "מאושר לחיוב": "final",
+    "ללא חיוב": "final",
+    "סופית": "final",
+}
+VIP_STATUSES = ("שירות VIP",)
+DAYS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
+DAY_LABELS = {"sun": "ראשון", "mon": "שני", "tue": "שלישי", "wed": "רביעי", "thu": "חמישי", "fri": "שישי", "sat": "שבת"}
+DEFAULT_CALENDAR = {
+    "days": {"sun": [["08:00", "17:00"]], "mon": [["08:00", "17:00"]], "tue": [["08:00", "17:00"]], "wed": [["08:00", "17:00"]],
+             "thu": [["08:00", "17:00"]], "fri": [], "sat": []},
+    "holidays": [],
+    "saved": False,
+}
+INTERVAL_MIN_S, INTERVAL_MAX_S = 30, 3600
+FULL_MIN, FULL_MAX = 15, 24 * 60
+_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$|^24:00$")
+
+
+class SettingsError(ValueError):
+    pass
+
+
+def _minutes(hhmm: str) -> int:
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def normalize_calendar(raw: Optional[dict], strict: bool = False) -> dict:
+    """{"days": {sun..sat: [[HH:MM, HH:MM], …]}, "holidays": [{"date": YYYY-MM-DD, "name": …}], "saved": bool}.
+    strict (a person's save): a bad value is an error; otherwise (stored data) it is dropped."""
+    raw = raw or {}
+    if not raw.get("days"):
+        out = {"days": {d: [list(p) for p in DEFAULT_CALENDAR["days"][d]] for d in DAYS}, "holidays": [], "saved": False}
+    else:
+        out = {"days": {}, "holidays": [], "saved": bool(raw.get("saved"))}
+        for d in DAYS:
+            periods = []
+            for p in (raw["days"].get(d) or []):
+                ok = isinstance(p, (list, tuple)) and len(p) == 2 and all(isinstance(x, str) and _HHMM.match(x) for x in p) \
+                    and _minutes(p[0]) < _minutes(p[1])
+                if not ok:
+                    if strict:
+                        raise SettingsError(f"שעות לא תקינות ביום {DAY_LABELS[d]}: {p}")
+                    continue
+                periods.append([p[0], p[1]])
+            periods.sort(key=lambda p: _minutes(p[0]))
+            for a, b in zip(periods, periods[1:]):
+                if _minutes(b[0]) < _minutes(a[1]):
+                    if strict:
+                        raise SettingsError(f"שעות חופפות ביום {DAY_LABELS[d]}")
+            out["days"][d] = periods[:4]
+    seen = set()
+    for h in (raw.get("holidays") or [])[:200]:
+        try:
+            day = date.fromisoformat(str(h.get("date") if isinstance(h, dict) else h))
+        except ValueError:
+            if strict:
+                raise SettingsError(f"תאריך חג לא תקין: {h}")
+            continue
+        if day.isoformat() in seen:
+            continue
+        seen.add(day.isoformat())
+        name = (str(h.get("name") or "") if isinstance(h, dict) else "").strip()[:60]
+        out["holidays"].append({"date": day.isoformat(), "name": name})
+    out["holidays"].sort(key=lambda h: h["date"])
+    return out
+
+
+def normalize_status_map(raw: Optional[dict]) -> dict:
+    out = dict(DEFAULT_STATUS_MAP)
+    for code, state in (raw or {}).items():
+        if isinstance(code, str) and code.strip() and state in STATES:
+            out[code.strip()[:32]] = state
+    return out
+
+
+def state_for(status: Optional[str], status_map: dict, active: bool = True) -> str:
+    if status and status in status_map:
+        return status_map[status]
+    return "unassigned" if active else "closed"
+
+
+def is_work_time(calendar: dict, now: Optional[datetime] = None) -> bool:
+    local = (now or datetime.now(TZ)).astimezone(TZ)
+    if local.date().isoformat() in {h["date"] for h in calendar.get("holidays", [])}:
+        return False
+    minute = local.hour * 60 + local.minute
+    day = DAYS[(local.weekday() + 1) % 7]           # Python: Monday = 0; ours start on Sunday
+    return any(_minutes(a) <= minute < _minutes(b) for a, b in calendar.get("days", {}).get(day, []))
+
+
+def interval_s(row: Any, now: Optional[datetime] = None) -> int:
+    cal = normalize_calendar(row.calendar)
+    return int(row.interval_work_s if is_work_time(cal, now) else row.interval_off_s)
+
+
+def validate_update(body: dict) -> dict:
+    """A person's change of the settings → the columns to set (raises SettingsError with a Hebrew text)."""
+    out: dict = {}
+    if "auto_sync" in body:
+        out["auto_sync"] = bool(body["auto_sync"])
+    if "monitor_from" in body:
+        v = body["monitor_from"]
+        if v in (None, ""):
+            out["monitor_from"] = None
+        else:
+            try:
+                d = date.fromisoformat(str(v))
+            except ValueError:
+                raise SettingsError("תאריך התחלת המעקב לא תקין")
+            if d > datetime.now(TZ).date() + timedelta(days=366):
+                raise SettingsError("תאריך התחלת המעקב רחוק מדי בעתיד")
+            out["monitor_from"] = d
+    for key, lo, hi, label in (("interval_work_s", INTERVAL_MIN_S, INTERVAL_MAX_S, "מרווח בשעות העבודה"),
+                               ("interval_off_s", INTERVAL_MIN_S, INTERVAL_MAX_S * 4, "מרווח מחוץ לשעות העבודה"),
+                               ("full_minutes", FULL_MIN, FULL_MAX, "רענון מלא")):
+        if key in body:
+            try:
+                n = int(body[key])
+            except (TypeError, ValueError):
+                raise SettingsError(f"{label}: מספר לא תקין")
+            if not lo <= n <= hi:
+                raise SettingsError(f"{label}: בין {lo} ל-{hi}")
+            out[key] = n
+    if "daily_call_limit" in body:
+        v = body["daily_call_limit"]
+        if v in (None, "", 0):
+            out["daily_call_limit"] = None
+        else:
+            try:
+                n = int(v)
+            except (TypeError, ValueError):
+                raise SettingsError("מגבלת קריאות ביום: מספר לא תקין")
+            if n < 50:
+                raise SettingsError("מגבלת קריאות ביום: לפחות 50 (או ריק = ללא מגבלה)")
+            out["daily_call_limit"] = n
+    if "calendar" in body:
+        cal = normalize_calendar(body["calendar"] or {}, strict=True)
+        cal["saved"] = True
+        out["calendar"] = cal
+    if "status_map" in body:
+        bad = [s for s in (body["status_map"] or {}).values() if s not in STATES]
+        if bad:
+            raise SettingsError(f"מצב לא מוכר: {bad[0]}")
+        out["status_map"] = {k: v for k, v in normalize_status_map(body["status_map"]).items() if DEFAULT_STATUS_MAP.get(k) != v}
+    return out
+
+
+def public(row: Any) -> dict:
+    return {
+        "auto_sync": bool(row.auto_sync),
+        "monitor_from": row.monitor_from.isoformat() if row.monitor_from else None,
+        "interval_work_s": row.interval_work_s, "interval_off_s": row.interval_off_s, "full_minutes": row.full_minutes,
+        "daily_call_limit": row.daily_call_limit,
+        "calendar": normalize_calendar(row.calendar),
+        "status_map": normalize_status_map(row.status_map),
+        "states": STATES,
+        "work_time_now": is_work_time(normalize_calendar(row.calendar)),
+        "last_sync": row.last_sync or {},
+        "last_list_at": row.last_list_at.isoformat() if row.last_list_at else None,
+        "last_full_at": row.last_full_at.isoformat() if row.last_full_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        "updated_by": row.updated_by,
+    }
+
+
+def day_start(d: date) -> datetime:
+    return datetime.combine(d, time.min, TZ)

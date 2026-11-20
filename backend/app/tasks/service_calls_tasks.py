@@ -1,0 +1,82 @@
+"""
+«קריאות שירות» — reading the Priority tickets (services/service_calls/sync.py, docs/service_calls/PRIORITY_FIELDS.md §3).
+- service_calls_tick (beat, every minute): what `sync.due` says — a full list every `full_minutes`, in between the changed
+  tickets every `interval_work_s` inside working hours / `interval_off_s` outside — only while «סנכרון אוטומטי» is on
+- service_calls_sync_now: «סנכרון עכשיו» (a full list) — also while the automatic sync is off
+One read at a time (Redis lock `svc:sync`); nothing runs while the module is off, the Priority connection is MOCK / missing
+or no «מעקב מתאריך» date is set. Tests never queue these tasks — they call `sync.run` with a fake reader.
+"""
+import logging
+from typing import Optional
+
+import redis
+
+from app.celery_app import celery_app
+from app.core.config import settings
+from app.tasks.async_runner import run_async
+
+log = logging.getLogger(__name__)
+LOCK = "svc:sync"
+
+
+def _redis():
+    return redis.from_url(settings.REDIS_URL, decode_responses=True, socket_timeout=5)
+
+
+def is_running() -> bool:
+    try:
+        return bool(_redis().exists(LOCK))
+    except Exception:
+        return False
+
+
+async def _run(force_full: bool) -> str:
+    from app.core.permissions import module_enabled
+    from app.db.session import AsyncSessionLocal
+    from app.dependencies import get_module_settings
+    from app.services.priority_sync.port import SyncError, count, port_for
+    from app.services.service_calls import sync
+
+    async with AsyncSessionLocal() as db:
+        if not module_enabled(await get_module_settings(db), "service_calls"):
+            return "module off"
+        row = await sync.get_or_create(db)
+        if not row.monitor_from:
+            return "no monitor_from"
+        if force_full:
+            kind = "full"
+        else:
+            if not row.auto_sync:
+                return "automatic sync off"
+            kind = sync.due(row)
+            if not kind:
+                return "not due"
+        try:
+            port = await port_for(db)
+        except SyncError as e:
+            return f"no connection: {e}"
+        if port.client.is_mock:
+            return "priority is MOCK"
+        res = await sync.run(db, sync.Reader(port.client, count), kind)
+        return f"{kind}: {res.get('counts') or res.get('error')}"
+
+
+def _locked(fn):
+    r = _redis()
+    if not r.set(LOCK, "1", nx=True, ex=900):
+        return "already running"
+    try:
+        return fn()
+    finally:
+        r.delete(LOCK)
+
+
+@celery_app.task(name="service_calls_tick")
+def service_calls_tick():
+    return _locked(lambda: run_async(_run(False)))
+
+
+@celery_app.task(name="service_calls_sync_now")
+def service_calls_sync_now(user_name: Optional[str] = None):
+    log.info("service_calls: full sync asked by %s", user_name)
+    return _locked(lambda: run_async(_run(True)))

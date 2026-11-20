@@ -1,0 +1,333 @@
+"""
+«קריאות שירות» stage 1A (docs/service_calls/CONCEPT.md, PRIORITY_FIELDS.md): settings, the working calendar, when a read is
+due, reading the Priority tickets into svc_tickets with their events, and the API (permissions, module switch, queue, card,
+technicians). Priority is a fake — no network, nothing written anywhere. Rows of this test: tickets «SVT…», companies /
+users / groups «svctest…»; the settings row and the module switch are put back afterwards.
+"""
+import re
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import delete, select
+
+from app.core import security
+from app.core.permissions import normalize_permissions
+from app.db.session import AsyncSessionLocal
+from app.models.company import Company
+from app.models.service_calls import SvcEvent, SvcSettings, SvcTechnician, SvcTicket
+from app.models.user import User
+from app.models.user_group import UserGroup
+from app.services.service_calls import settings as cfg
+from app.services.service_calls import sync
+
+PREFIX = "svctest"
+TZ = ZoneInfo("Asia/Jerusalem")
+
+
+# ------------------------------------------------------------------ pure parts
+
+def test_calendar_default_and_work_time():
+    cal = cfg.normalize_calendar({})
+    assert cal["saved"] is False and cal["days"]["sun"] == [["08:00", "17:00"]] and cal["days"]["fri"] == []
+    assert cfg.is_work_time(cal, datetime(2026, 11, 22, 10, 0, tzinfo=TZ))          # Sunday 10:00
+    assert not cfg.is_work_time(cal, datetime(2026, 11, 22, 17, 0, tzinfo=TZ))      # the end is not inside
+    assert not cfg.is_work_time(cal, datetime(2026, 11, 20, 10, 0, tzinfo=TZ))      # Friday
+    assert cfg.is_work_time(cal, datetime(2026, 11, 22, 6, 30, tzinfo=timezone.utc))  # 08:30 in Israel
+    cal = cfg.normalize_calendar({"days": {"fri": [["08:00", "13:00"]]}, "holidays": [{"date": "2026-11-22", "name": "חג"}, "bad"]})
+    assert cal["days"]["sun"] == [] and cal["days"]["fri"] == [["08:00", "13:00"]] and cal["holidays"] == [{"date": "2026-11-22", "name": "חג"}]
+    assert cfg.is_work_time(cal, datetime(2026, 11, 20, 12, 0, tzinfo=TZ)) and not cfg.is_work_time(cal, datetime(2026, 11, 22, 10, 0, tzinfo=TZ))
+    for bad in ({"days": {"sun": [["09:00", "08:00"]]}}, {"days": {"sun": [["08:00", "12:00"], ["11:00", "14:00"]]}},
+                {"days": {"sun": [["8", "9"]]}}, {"days": {"sun": []}, "holidays": ["2026-13-40"]}):
+        with pytest.raises(cfg.SettingsError):
+            cfg.normalize_calendar(bad, strict=True)
+
+
+def test_validate_update_and_status_map():
+    out = cfg.validate_update({"monitor_from": "2026-11-01", "interval_work_s": 60, "interval_off_s": 900, "daily_call_limit": "",
+                               "auto_sync": False, "calendar": {"days": {"sun": [["08:00", "18:00"]]}}})
+    assert out["monitor_from"] == date(2026, 11, 1) and out["daily_call_limit"] is None and out["auto_sync"] is False
+    assert out["calendar"]["saved"] is True and out["calendar"]["days"]["sun"] == [["08:00", "18:00"]]
+    for bad in ({"interval_work_s": 5}, {"daily_call_limit": 10}, {"monitor_from": "nope"}, {"status_map": {"X": "nope"}},
+                {"full_minutes": 1}):
+        with pytest.raises(cfg.SettingsError):
+            cfg.validate_update(bad)
+    m = cfg.normalize_status_map({"מעבדה חיצונית": "lab", "שירות VIP": "in_progress", "bad": "nope"})
+    assert m["מעבדה חיצונית"] == "lab" and m["שירות VIP"] == "in_progress" and "bad" not in m and m["נסגרה"] == "closed"
+    assert cfg.state_for("לא קיים", m, True) == "unassigned" and cfg.state_for("לא קיים", m, False) == "closed"
+    # only what differs from the default is stored
+    assert cfg.validate_update({"status_map": {"נסגרה": "closed", "X": "lab"}})["status_map"] == {"X": "lab"}
+
+
+def test_due():
+    now = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)                         # Sunday 10:00 Israel — working time
+    row = SimpleNamespace(monitor_from=None, full_minutes=60, daily_call_limit=None, last_full_at=None, last_sync={},
+                          calendar={}, interval_work_s=60, interval_off_s=900)
+    assert sync.due(row, now, 0) is None                                             # no date — nothing
+    row.monitor_from = date(2026, 11, 1)
+    assert sync.due(row, now, 0) == "full"
+    row.last_full_at, row.last_sync = now - timedelta(minutes=10), {"at": (now - timedelta(seconds=30)).isoformat()}
+    assert sync.due(row, now, 0) is None
+    row.last_sync = {"at": (now - timedelta(seconds=61)).isoformat()}
+    assert sync.due(row, now, 0) == "delta"
+    night = datetime(2026, 11, 22, 20, 0, tzinfo=timezone.utc)                       # 22:00 — outside: every 15 minutes
+    row.last_full_at, row.last_sync = night - timedelta(minutes=10), {"at": (night - timedelta(minutes=5)).isoformat()}
+    assert sync.due(row, night, 0) is None
+    row.daily_call_limit = 100                                                       # the limit reached: no deltas
+    row.last_sync = {"at": (now - timedelta(minutes=5)).isoformat()}
+    assert sync.due(row, now, 100) is None and sync.due(row, now, 99) == "delta"
+    row.last_full_at = now - timedelta(minutes=61)
+    assert sync.due(row, now, 500) == "full"
+
+
+# ------------------------------------------------------------------ a fake Priority
+
+class FakeClient:
+    """DOCUMENTS_Q by the filters sync.Reader builds; GET only."""
+
+    def __init__(self):
+        self.rows: dict[str, dict] = {}
+        self.methods = []
+
+    def put(self, docno, **f):
+        base = {"DOCNO": docno, "TYPE": "Q", "DOC": int(re.sub(r"\D", "", docno)), "CUSTNAME": "SVT001", "CDES": "svctest customer",
+                "NAME": "דנה", "PHONENUM": "050-0000000", "DETAILS": "מחשב לא עולה", "ACTIVEFLAG": "Y", "CALLSTATUSCODE": "שיבוץ לטכנאי",
+                "TECHNICIANLOGIN": "ODATA", "SUSERLOGIN": "ODATA", "PRIORITY": 0}
+        self.rows[docno] = {**base, **self.rows.get(docno, {}), **f}
+
+    def _request(self, method, path, params=None, **kw):
+        self.methods.append(method)
+        assert method == "GET" and path == "DOCUMENTS_Q"
+        flt = params["$filter"]
+        if "DOCNO eq" in flt:
+            want = set(re.findall(r"DOCNO eq '([^']+)'", flt))
+            return {"value": [r for d, r in self.rows.items() if d in want]}
+        since = datetime.fromisoformat(re.search(r"ge (\S+?Z)", flt).group(1).replace("Z", "+00:00"))
+        only_active = "ACTIVEFLAG eq 'Y'" in flt
+        out = [r for r in self.rows.values()
+               if (not only_active or r["ACTIVEFLAG"] == "Y")
+               and any(r.get(k) and datetime.fromisoformat(r[k]) >= since for k in ("STATUSDATE", "STARTDATE"))]
+        skip, top = int(params.get("$skip", 0)), int(params.get("$top", 1000))
+        return {"value": sorted(out, key=lambda r: r["DOC"])[skip:skip + top]}
+
+
+def _t(dt: datetime) -> str:
+    return dt.astimezone(TZ).isoformat()
+
+
+# ------------------------------------------------------------------ database parts
+
+@pytest.fixture()
+def env(app_client):
+    async def cleanup():
+        async with AsyncSessionLocal() as db:
+            ids = select(SvcTicket.id).where(SvcTicket.docno.like("SVT%"))
+            await db.execute(delete(SvcEvent).where(SvcEvent.ticket_id.in_(ids)))
+            await db.execute(delete(SvcTicket).where(SvcTicket.docno.like("SVT%")))
+            uids = select(User.id).where(User.username.like(PREFIX + "%"))
+            await db.execute(delete(SvcTechnician).where(SvcTechnician.user_id.in_(uids)))
+            await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(PREFIX + "%")))
+            await db.execute(delete(Company).where(Company.name.like(PREFIX + "%")))
+            await db.commit()
+
+    async def setup():
+        from app.routers.backup import get_or_create_settings
+        from app.services.priority_sync.customers import set_custname
+        async with AsyncSessionLocal() as db:
+            ss = await get_or_create_settings(db)
+            saved_ms = dict(ss.module_settings or {})
+            ss.module_settings = {**saved_ms, "service_calls": True}
+            row = await sync.get_or_create(db)
+            saved = {c.name: getattr(row, c.name) for c in SvcSettings.__table__.columns if c.name not in ("id", "updated_at")}
+            row.monitor_from, row.last_full_at, row.last_list_at, row.last_sync, row.status_map = date(2026, 11, 1), None, None, {}, {}
+            from app.services.portfolio_home import normalize
+            co = Company(name=PREFIX + " Alpha", slug=PREFIX + "-alpha", portfolio_data=set_custname(normalize({}), "SVT001"))
+            db.add(co)
+            tokens, users = {}, {}
+            for n, perms in {"admin": {"service_calls.settings": "write", "service_calls.work": "read"},
+                             "tech": {"service_calls.work": "read"}, "none": {"documents": "read"}}.items():
+                g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
+                db.add(g)
+                await db.flush()
+                u = User(username=f"{PREFIX}_{n}", email=f"{PREFIX}_{n}@example.com", hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+                db.add(u)
+                await db.flush()
+                tokens[n] = {"Authorization": f"Bearer {security.create_user_token(u)}"}
+                users[n] = str(u.id)
+            await db.commit()
+            return saved_ms, saved, str(co.id), tokens, users
+
+    async def teardown(saved_ms, saved):
+        from app.routers.backup import get_or_create_settings
+        async with AsyncSessionLocal() as db:
+            ss = await get_or_create_settings(db)
+            ss.module_settings = saved_ms
+            row = await sync.get_or_create(db)
+            for k, v in saved.items():
+                setattr(row, k, v)
+            await db.commit()
+
+    app_client.portal.call(cleanup)
+    try:
+        saved_ms, saved, cid, tokens, users = app_client.portal.call(setup)
+    except Exception as exc:  # pragma: no cover
+        pytest.skip(f"database not available: {exc}")
+    yield SimpleNamespace(client=app_client, cid=cid, h=tokens, users=users)
+    app_client.portal.call(teardown, saved_ms, saved)
+    app_client.portal.call(cleanup)
+
+
+async def _run(kind, fake, now):
+    async with AsyncSessionLocal() as db:
+        ops = []
+        res = await sync.run(db, sync.Reader(fake, ops.append), kind, now)
+        return res, ops
+
+
+async def _ticket(docno):
+    async with AsyncSessionLocal() as db:
+        t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().first()
+        ev = [] if t is None else [e.kind for e in (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == t.id).order_by(SvcEvent.id))).scalars().all()]
+        return t, ev
+
+
+def test_sync_full_and_delta(env):
+    c = env.client
+    now = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000001", STARTDATE=_t(now - timedelta(days=2)), STATUSDATE=_t(now - timedelta(days=2)))
+    fake.put("SVT26000003", STARTDATE=_t(now - timedelta(days=1)), STATUSDATE=_t(now - timedelta(days=1)), CALLSTATUSCODE="שירות VIP", CUSTNAME="SVT999")
+    fake.put("SVT26000004", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), CALLSTATUSCODE="לביצוע", TECHNICIANLOGIN="אלכס")
+    # older than «monitor_from»: never imported
+    fake.put("SVT26000002", STARTDATE="2025-03-01T10:00:00+02:00", STATUSDATE="2025-03-02T10:00:00+02:00")
+
+    res, ops = c.portal.call(_run, "full", fake, now)
+    # (other tickets already in this database are «missing» from the fake list and re-read by number — svc_get)
+    assert res["ok"] and res["counts"]["new"] == 3 and ops[0] == "svc_list" and set(fake.methods) == {"GET"}
+    t1, ev1 = c.portal.call(_ticket, "SVT26000001")
+    assert t1.state == "unassigned" and str(t1.company_id) == env.cid and ev1 == ["new"] and t1.contact_name == "דנה"
+    t3, _ = c.portal.call(_ticket, "SVT26000003")
+    assert t3.vip and t3.vip_source == "priority" and t3.company_id is None and t3.state == "unassigned"
+    t4, _ = c.portal.call(_ticket, "SVT26000004")
+    assert t4.state == "assigned" and t4.prio_technician == "אלכס"
+    assert c.portal.call(_ticket, "SVT26000002")[0] is None
+
+    # an unchanged second read changes nothing
+    later = now + timedelta(minutes=2)
+    res, _ = c.portal.call(_run, "delta", fake, later)
+    assert res["ok"] and res["counts"]["new"] == 0 and res["counts"]["changed"] == 0
+
+    # in Priority: 0001 taken by a technician, 0004 closed
+    later2 = later + timedelta(minutes=3)
+    fake.put("SVT26000001", CALLSTATUSCODE="תחילת טיפול", TECHNICIANLOGIN="תומר", STATUSDATE=_t(later2 - timedelta(minutes=1)))
+    fake.put("SVT26000004", CALLSTATUSCODE="נסגרה", ACTIVEFLAG="N", STATUSDATE=_t(later2 - timedelta(minutes=1)))
+    res, _ = c.portal.call(_run, "delta", fake, later2)
+    assert res["ok"] and res["counts"]["changed"] == 2 and res["counts"]["closed"] == 1
+    t1, ev1 = c.portal.call(_ticket, "SVT26000001")
+    assert t1.state == "in_progress" and t1.prio_technician == "תומר" and ev1 == ["new", "status", "technician"] and t1.version == 2
+    t4, ev4 = c.portal.call(_ticket, "SVT26000004")
+    assert t4.state == "closed" and not t4.prio_active and ev4 == ["new", "status", "closed"]
+
+    # a full list without 0003 (cancelled in Priority with an old date): read again by its number
+    fake.put("SVT26000003", CALLSTATUSCODE="מבוטלת", ACTIVEFLAG="N", STATUSDATE="2026-10-01T10:00:00+03:00")
+    asked = []
+    orig = fake._request
+    fake._request = lambda m, p, params=None, **kw: (asked.append(params["$filter"]) or orig(m, p, params=params, **kw))
+    res, ops = c.portal.call(_run, "full", fake, later2 + timedelta(hours=1))
+    assert res["ok"] and "svc_get" in ops and any("SVT26000003" in f for f in asked)
+    t3, ev3 = c.portal.call(_ticket, "SVT26000003")
+    assert t3.state == "cancelled" and not t3.prio_active and ev3[-1] == "closed" and t3.vip   # VIP stays
+
+
+def test_sync_error_is_recorded(env):
+    class Broken(FakeClient):
+        def _request(self, *a, **kw):
+            raise RuntimeError("HTTP 500: Priority down")
+    res, _ = env.client.portal.call(_run, "full", Broken(), datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc))
+    assert res["ok"] is False and "Priority down" in res["error"]
+
+    async def last():
+        async with AsyncSessionLocal() as db:
+            row = await sync.get_or_create(db)
+            return row.last_sync, row.last_full_at
+    ls, full = env.client.portal.call(last)
+    assert ls["ok"] is False and full is None
+
+
+def test_api(env, monkeypatch):
+    c, h = env.client, env.h
+    # settings
+    assert c.get("/api/service-calls/settings", headers=h["none"]).status_code == 403
+    assert c.get("/api/service-calls/settings", headers=h["tech"]).status_code == 403
+    s = c.get("/api/service-calls/settings", headers=h["admin"]).json()
+    assert s["monitor_from"] == "2026-11-01" and s["calendar"]["saved"] is False and "unassigned" in s["states"] and "connection" in s
+    r = c.put("/api/service-calls/settings", headers=h["admin"], json={"interval_work_s": 5})
+    assert r.status_code == 422 and "בין" in r.json()["detail"]
+    r = c.put("/api/service-calls/settings", headers=h["admin"], json={"calendar": {"days": {"sun": [["07:30", "16:30"]]}}, "monitor_from": "2026-10-15"})
+    assert r.status_code == 200 and r.json()["calendar"]["saved"] and r.json()["monitor_from"] == "2026-10-15"
+    assert c.put("/api/service-calls/settings", headers=h["tech"], json={"auto_sync": False}).status_code == 403
+    # «סנכרון עכשיו» only queues (never in tests)
+    from app.tasks import service_calls_tasks
+    queued = []
+    monkeypatch.setattr(service_calls_tasks.service_calls_sync_now, "delay", lambda *a: queued.append(a))
+    monkeypatch.setattr(service_calls_tasks, "is_running", lambda: False)
+    assert c.post("/api/service-calls/sync", headers=h["admin"]).json() == {"queued": True} and queued == [(f"{PREFIX}_admin",)]
+    assert c.post("/api/service-calls/sync", headers=h["tech"]).status_code == 403
+
+    # the queue and the card
+    now = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000011", STARTDATE=_t(now), STATUSDATE=_t(now), TECHNICIANLOGIN="svtlogin")
+    fake.put("SVT26000012", STARTDATE=_t(now), STATUSDATE=_t(now), CALLSTATUSCODE="שירות VIP")
+    c.portal.call(_run, "full", fake, now)
+    assert c.get("/api/service-calls/tickets", headers=h["none"]).status_code == 403
+    q = c.get("/api/service-calls/tickets", headers=h["tech"], params={"q": "SVT2600001"}).json()
+    assert [r["docno"] for r in q["rows"]] == ["SVT26000012", "SVT26000011"]          # VIP first
+    assert q["rows"][1]["company"] == PREFIX + " Alpha" and q["rows"][1]["state_label"] == "ממתינה להקצאה"
+    assert c.get("/api/service-calls/tickets", headers=h["tech"], params={"q": "SVT2600001", "vip": True}).json()["total"] == 1
+    card = c.get("/api/service-calls/tickets/svt26000011", headers=h["tech"]).json()
+    assert card["docno"] == "SVT26000011" and card["events"][0]["text"] == "הקריאה נקלטה מ-Priority" and card["technician_user"] is None
+    assert c.get("/api/service-calls/tickets/SVT00000000", headers=h["tech"]).status_code == 404
+
+    # technicians: a login once
+    tech_id = env.users["tech"]
+    assert c.put(f"/api/service-calls/technicians/{tech_id}", headers=h["admin"], json={"priority_login": "svtlogin"}).status_code == 200
+    r = c.put(f"/api/service-calls/technicians/{env.users['admin']}", headers=h["admin"], json={"priority_login": "svtlogin"})
+    assert r.status_code == 409 and "svtlogin" in r.json()["detail"]
+    lst = c.get("/api/service-calls/technicians", headers=h["admin"]).json()
+    assert any(x["login"] == "svtlogin" and x["linked"] for x in lst["logins_seen"])
+    assert c.get("/api/service-calls/tickets/SVT26000011", headers=h["tech"]).json()["technician_user"] == f"{PREFIX}_tech"
+
+    # the module switched off: 403 everywhere
+    async def module(on):
+        from app.routers.backup import get_or_create_settings
+        async with AsyncSessionLocal() as db:
+            ss = await get_or_create_settings(db)
+            ss.module_settings = {**(ss.module_settings or {}), "service_calls": on}
+            await db.commit()
+    c.portal.call(module, False)
+    assert c.get("/api/service-calls/tickets", headers=h["tech"]).status_code == 403
+    assert c.get("/api/service-calls/settings", headers=h["admin"]).status_code == 403
+
+
+def test_full_rereads_only_inside_the_border(env):
+    """«מעקב מתאריך» moved later: an older active ticket is not re-read by number every full pass (paid calls)."""
+    c = env.client
+    now = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000021", STARTDATE=_t(now - timedelta(days=5)), STATUSDATE=_t(now - timedelta(days=5)))
+    c.portal.call(_run, "full", fake, now)
+
+    async def move(d):
+        async with AsyncSessionLocal() as db:
+            row = await sync.get_or_create(db)
+            row.monitor_from = d
+            await db.commit()
+    c.portal.call(move, date(2026, 11, 20))
+    asked = []
+    orig = fake._request
+    fake._request = lambda m, p, params=None, **kw: (asked.append(params["$filter"]) or orig(m, p, params=params, **kw))
+    res, _ = c.portal.call(_run, "full", fake, now + timedelta(hours=1))
+    assert res["ok"] and not any("SVT26000021" in f for f in asked)

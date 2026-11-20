@@ -32,6 +32,7 @@ const FirewallPage = React.lazy(() => import('./pages/FirewallPage'));
 const AcronisPage = React.lazy(() => import('./pages/AcronisPage'));
 const ScreenConnectPage = React.lazy(() => import('./pages/ScreenConnectPage'));
 const TelephonyPage = React.lazy(() => import('./pages/TelephonyPage'));
+const ServiceCallsPage = React.lazy(() => import('./pages/ServiceCallsPage'));
 const CdataPage = React.lazy(() => import('./pages/CdataPage'));
 const M365Page = React.lazy(() => import('./pages/M365Page'));
 const M365ConsentPage = React.lazy(() => import('./pages/M365ConsentPage'));
@@ -136,6 +137,7 @@ function App() {
                       <Route path="/wa-relay/*" element={<RequireAuth permission="wa_relay" module="wa_relay"><WaRelayPage /></RequireAuth>} />
                       <Route path="/firewall/*" element={<RequireAuth permission="firewall" module="firewall"><FirewallPage /></RequireAuth>} />
                       <Route path="/acronis/*" element={<RequireAuth permission="acronis" module="acronis"><AcronisPage /></RequireAuth>} />
+                      <Route path="/service-calls" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsPage /></RequireAuth>} />
                       <Route path="/telephony" element={<RequireAuth permission={['voice_ai.calls', 'voice_ai.settings', 'telephony.view', 'telephony.settings', 'telephony.phones', 'telephony.assign', 'telephony.template', 'telephony.restrictions', 'telephony.provision_own', 'telephony.provision_any', 'telephony.calls_own', 'telephony.calls_all']} module="telephony"><TelephonyPage /></RequireAuth>} />
                       <Route path="/voice-ai" element={<VoiceAiMoved />} />
                       <Route path="/screenconnect/*" element={<RequireAuth permission={['screenconnect.view', 'screenconnect.settings']} module="screenconnect"><ScreenConnectPage /></RequireAuth>} />

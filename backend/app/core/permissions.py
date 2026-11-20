@@ -61,6 +61,15 @@ CATALOG: List[Dict[str, Any]] = [
         ],
     },
     {
+        "key": "service_calls", "label": "קריאות שירות (Priority)",
+        "permissions": [
+            {"key": "service_calls.work", "label": "עבודה על קריאות", "module": "service_calls",
+             "description": "צפייה: תור הקריאות וכרטיס הקריאה (מ-Priority); עריכה: עבודה על קריאה — בשלבים הבאים של המודול"},
+            {"key": "service_calls.settings", "label": "הגדרות קריאות שירות", "module": "service_calls",
+             "description": "צפייה: מצב הסנכרון וההגדרות; עריכה: מאיזה תאריך לעקוב, שעות עבודה, מרווחי סנכרון, מגבלת קריאות ל-Priority, מיפוי סטטוסים, טכנאים ו«סנכרון עכשיו»"},
+        ],
+    },
+    {
         "key": "domains", "label": "ניטור דומיינים",
         "permissions": [
             {"key": "domains", "label": "דומיינים", "module": "domain_tracking", "description": "כולל נמענים והגדרות התראה"},
@@ -326,7 +335,7 @@ def exceeding_keys(candidate: Dict[str, Any], ceiling: Dict[str, Any]) -> List[s
 
 
 # modules that are OFF until an administrator switches them on (a missing switch means off): they reach a system that is not ours
-OFF_BY_DEFAULT = ("telephony", "voice_ai")
+OFF_BY_DEFAULT = ("telephony", "voice_ai", "service_calls")
 
 
 def module_enabled(module_settings: Optional[Dict[str, Any]], module: Optional[str]) -> bool:
@@ -438,6 +447,8 @@ _LEGACY_SOURCES = {
     "telephony.restrictions": None,
     "voice_ai.calls": None,
     "voice_ai.settings": None,
+    "service_calls.work": None,
+    "service_calls.settings": None,
     "portfolio.domains": None,
     "wa_relay.settings": None,
     "acronis.view": None,

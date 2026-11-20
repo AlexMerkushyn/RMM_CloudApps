@@ -73,6 +73,7 @@ link: /admin/modules
 | מודול | מה הוא עושה | מדריך |
 |---|---|---|
 | Mail2Priority | «מיילים לתיבת התמיכה הופכים לקריאות שירות ב-Priority» | [Mail2Priority](/help/bots/mail2priority) |
+| «קריאות שירות» | «עמדת העבודה של הטכנאים לקריאות השירות שב-Priority» | [קריאות שירות](/help/service-calls/overview) |
 | WhatsApp | «בוט שפותח קריאות שירות ב-Priority מהודעות WhatsApp» | [בוט WhatsApp](/help/bots/whatsapp) |
 | «בוט טכנאים» | «לקוחות שולחים תמונות לטכנאי דרך WhatsApp — המספר של הטכנאי נשאר מוסתר» | [בוט הטכנאים](/help/bots/wa-relay) |
 | «סנכרון עובדים ↔ Priority» | «עובדי החברות ↔ אנשי קשר ב-Priority, וחברות ↔ לקוחות Priority» | [סנכרון עם Priority](/help/employees/priority-sync) |

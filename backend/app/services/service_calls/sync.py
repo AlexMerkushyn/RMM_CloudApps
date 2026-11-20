@@ -1,0 +1,262 @@
+"""
+Reading the Priority tickets into svc_tickets (docs/service_calls/PRIORITY_FIELDS.md §3). Runs only in Celery
+(tasks/service_calls_tasks.py, Redis lock `svc:sync`), never in the API process. READ-ONLY towards Priority.
+
+Priority has no «modified» date on DOCUMENTS_Q, so:
+* «full» (every `full_minutes`, and the first time): every ACTIVE ticket whose STATUSDATE or STARTDATE is on / after
+  `monitor_from`; local active tickets missing from that list are read again by number (they were closed or cancelled).
+* «delta» (every `interval_work_s` inside working hours, `interval_off_s` outside): tickets whose STATUSDATE or STARTDATE is
+  after the last read (minus a margin) — active or not, so closings are seen too.
+Every call is counted (`priority_sync.port.count`, ops `svc_list` / `svc_get`). With a daily limit set and reached, only a
+full list once in a while runs (the card says so). Each change becomes an svc_events row («priority» source).
+The body text (DOCTEXT_Q_2_SUBFORM) is not read here yet — stage 1, part B.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Callable, Iterable, Optional
+
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.service_calls import SvcEvent, SvcSettings, SvcTicket
+from app.services.service_calls import settings as cfg
+
+log = logging.getLogger(__name__)
+
+FIELDS = ("DOCNO,TYPE,DOC,CUSTNAME,CDES,NAME,PHONENUM,DETAILS,STARTDATE,CALLSTATUSCODE,STATUSDATE,ACTIVEFLAG,"
+          "TECHNICIANLOGIN,TECHNICIANLOGIN2,TECHNICIANLOGIN3,SUSERLOGIN,PRIORITY,CALLTYPECODE,SERVTDES,CONTNUM,SERNUM")
+PAGE = 1000
+BY_NUMBER = 40                  # tickets per «DOCNO eq … or …» request
+MARGIN = timedelta(minutes=10)  # overlap of «delta» reads (Priority keeps minutes, clocks differ)
+MAX_PAGES = 30
+EVENT_TEXT = {
+    "new": "הקריאה נקלטה מ-Priority",
+    "status": "הסטטוס ב-Priority השתנה",
+    "technician": "הטכנאי ב-Priority השתנה",
+    "closed": "הקריאה נסגרה ב-Priority",
+    "reopened": "הקריאה נפתחה מחדש ב-Priority",
+    "vip": "סומנה VIP (סטטוס «שירות VIP» ב-Priority)",
+}
+
+
+class Reader:
+    """GET-only access to DOCUMENTS_Q through the shared Priority connection; every call counted."""
+
+    def __init__(self, client: Any, counter: Callable[[str], None]):
+        self.client, self.counter, self.calls = client, counter, 0
+
+    def get(self, op: str, path: str, params: dict) -> dict:
+        self.calls += 1
+        self.counter(op)
+        return self.client._request("GET", path, params=params)
+
+    def rows(self, flt: str) -> list[dict]:
+        out, skip = [], 0
+        for _ in range(MAX_PAGES):
+            page = self.get("svc_list", "DOCUMENTS_Q", {"$select": FIELDS, "$filter": flt, "$orderby": "DOC",
+                                                         "$top": str(PAGE), "$skip": str(skip)}).get("value", [])
+            out += page
+            if len(page) < PAGE:
+                break
+            skip += PAGE
+        return out
+
+    def by_numbers(self, docnos: Iterable[str]) -> list[dict]:
+        docnos = list(docnos)
+        out = []
+        for i in range(0, len(docnos), BY_NUMBER):
+            part = docnos[i:i + BY_NUMBER]
+            flt = " or ".join("DOCNO eq '" + d.replace("'", "''") + "'" for d in part)
+            out += self.get("svc_get", "DOCUMENTS_Q", {"$select": FIELDS, "$filter": flt}).get("value", [])
+        return out
+
+
+def _odata_time(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _when(v: Optional[str]) -> Optional[datetime]:
+    if not v:
+        return None
+    try:
+        return datetime.fromisoformat(v)
+    except ValueError:
+        return None
+
+
+def _s(v: Any, n: int) -> Optional[str]:
+    v = (str(v).strip() if v is not None else "")
+    return v[:n] or None
+
+
+def fields_of(r: dict) -> dict:
+    """The Priority values kept on svc_tickets (and hashed to see a change)."""
+    techs = [x for x in (_s(r.get("TECHNICIANLOGIN2"), 32), _s(r.get("TECHNICIANLOGIN3"), 32)) if x]
+    pr = r.get("PRIORITY")
+    return {
+        "doc": r.get("DOC"), "custname": _s(r.get("CUSTNAME"), 16), "cust_des": _s(r.get("CDES"), 64),
+        "contact_name": _s(r.get("NAME"), 64), "contact_phone": _s(r.get("PHONENUM"), 32), "details": _s(r.get("DETAILS"), 64),
+        "started_at": _when(r.get("STARTDATE")), "prio_status": _s(r.get("CALLSTATUSCODE"), 32),
+        "prio_status_at": _when(r.get("STATUSDATE")), "prio_active": r.get("ACTIVEFLAG") == "Y",
+        "prio_technician": _s(r.get("TECHNICIANLOGIN"), 32), "prio_technicians": techs, "prio_opened_by": _s(r.get("SUSERLOGIN"), 32),
+        "prio_priority": int(pr) if isinstance(pr, (int, float)) else None, "call_type": _s(r.get("CALLTYPECODE"), 32),
+        "service_type": _s(r.get("SERVTDES"), 64), "contract_no": _s(r.get("CONTNUM"), 32), "serial_no": _s(r.get("SERNUM"), 64),
+    }
+
+
+def _hash(f: dict) -> str:
+    return hashlib.sha256(json.dumps(f, sort_keys=True, default=str, ensure_ascii=False).encode()).hexdigest()
+
+
+async def get_or_create(db: AsyncSession) -> SvcSettings:
+    row = await db.get(SvcSettings, 1)
+    if row is None:
+        row = SvcSettings(id=1, auto_sync=True, interval_work_s=60, interval_off_s=900, full_minutes=60, calendar={}, status_map={}, last_sync={})
+        db.add(row)
+        await db.commit()
+        await db.refresh(row)
+    return row
+
+
+def calls_today() -> int:
+    """Calls of this module to Priority today (UTC day, as the portal's «קריאות ל-Priority» card counts them)."""
+    try:
+        import redis
+        from app.core.config import settings
+        r = redis.from_url(settings.REDIS_URL, socket_timeout=2, decode_responses=True)
+        h = r.hgetall("prio:api:" + datetime.now(timezone.utc).strftime("%Y%m%d"))
+        return sum(int(v) for k, v in h.items() if k.startswith("svc_"))
+    except Exception:
+        return 0
+
+
+def due(row: SvcSettings, now: Optional[datetime] = None, used_today: Optional[int] = None) -> Optional[str]:
+    """«full», «delta» or None. Nothing before `monitor_from` is set."""
+    if not row.monitor_from:
+        return None
+    now = now or datetime.now(timezone.utc)
+    full_every = timedelta(minutes=row.full_minutes or 60)
+    if row.daily_call_limit and (used_today if used_today is not None else calls_today()) >= row.daily_call_limit:
+        # the limit is reached: one full list per `full_minutes` at most, no deltas (the card says so)
+        return "full" if not row.last_full_at or now - row.last_full_at >= full_every else None
+    if not row.last_full_at or now - row.last_full_at >= full_every:
+        return "full"
+    last = _when((row.last_sync or {}).get("at"))
+    if not last or (now - last).total_seconds() >= cfg.interval_s(row, now):
+        return "delta"
+    return None
+
+
+async def _company_map(db: AsyncSession) -> dict[str, Any]:
+    from app.models.company import Company
+    from app.services import portfolio_home as ph
+    out = {}
+    for c in (await db.execute(select(Company))).scalars().all():
+        cn = (ph.custname_of(c.portfolio_data) or "").upper()
+        if cn and cn not in out:
+            out[cn] = c.id
+    return out
+
+
+def _event(db: AsyncSession, t: SvcTicket, kind: str, data: Optional[dict] = None, now: Optional[datetime] = None) -> None:
+    db.add(SvcEvent(ticket_id=t.id, kind=kind, source="priority", data=data or {}, at=now or datetime.now(timezone.utc)))
+
+
+async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, companies: dict, now: datetime,
+                     monitor_from: date) -> dict:
+    """Upsert the rows read from Priority; returns counts."""
+    counts = {"read": len(rows), "new": 0, "changed": 0, "closed": 0, "skipped_old": 0}
+    border = cfg.day_start(monitor_from)
+    docnos = [r.get("DOCNO") for r in rows if r.get("DOCNO")]
+    have = {t.docno: t for t in (await db.execute(select(SvcTicket).where(SvcTicket.docno.in_(docnos)))).scalars().all()} if docnos else {}
+    for r in rows:
+        docno = _s(r.get("DOCNO"), 16)
+        if not docno:
+            continue
+        f = fields_of(r)
+        h = _hash(f)
+        t = have.get(docno)
+        if t is None:
+            # an old ticket that only shows up because of the overlap: below the border it is not monitored
+            if max((d for d in (f["started_at"], f["prio_status_at"]) if d), default=border) < border:
+                counts["skipped_old"] += 1
+                continue
+            t = SvcTicket(docno=docno, **f, prio_hash=h, synced_at=now, company_id=companies.get((f["custname"] or "").upper()),
+                          state=cfg.state_for(f["prio_status"], status_map, f["prio_active"]), state_since=now, version=1)
+            if f["prio_status"] in cfg.VIP_STATUSES:
+                t.vip, t.vip_source = True, "priority"
+            db.add(t)
+            await db.flush()
+            _event(db, t, "new", {"status": f["prio_status"], "technician": f["prio_technician"]}, now)
+            counts["new"] += 1
+            have[docno] = t
+            continue
+        t.synced_at = now
+        if t.prio_hash == h:
+            continue
+        counts["changed"] += 1
+        if f["prio_status"] != t.prio_status:
+            _event(db, t, "status", {"before": t.prio_status, "after": f["prio_status"]}, now)
+            new_state = cfg.state_for(f["prio_status"], status_map, f["prio_active"])
+            if new_state != t.state:
+                t.state, t.state_since = new_state, now
+            if f["prio_status"] in cfg.VIP_STATUSES and not t.vip:
+                t.vip, t.vip_source = True, "priority"
+                _event(db, t, "vip", {}, now)
+        if f["prio_technician"] != t.prio_technician:
+            _event(db, t, "technician", {"before": t.prio_technician, "after": f["prio_technician"]}, now)
+        if t.prio_active and not f["prio_active"]:
+            _event(db, t, "closed", {"status": f["prio_status"]}, now)
+            counts["closed"] += 1
+        elif not t.prio_active and f["prio_active"]:
+            _event(db, t, "reopened", {"status": f["prio_status"]}, now)
+        for k, v in f.items():
+            setattr(t, k, v)
+        if t.company_id is None and f["custname"]:
+            t.company_id = companies.get(f["custname"].upper())
+        t.prio_hash = h
+        t.version = (t.version or 1) + 1
+    return counts
+
+
+async def run(db: AsyncSession, reader: Reader, kind: str, now: Optional[datetime] = None) -> dict:
+    """One read; updates svc_settings.last_* and returns the result written to `last_sync`."""
+    now = now or datetime.now(timezone.utc)
+    row = await get_or_create(db)
+    if not row.monitor_from:
+        return {"kind": kind, "at": now.isoformat(), "ok": False, "error": "לא נקבע מאיזה תאריך לעקוב אחרי קריאות"}
+    status_map = cfg.normalize_status_map(row.status_map)
+    border = cfg.day_start(row.monitor_from)
+    companies = await _company_map(db)
+    result: dict = {"kind": kind, "at": now.isoformat()}
+    try:
+        if kind == "full":
+            b = _odata_time(border)
+            rows = reader.rows(f"ACTIVEFLAG eq 'Y' and (STATUSDATE ge {b} or STARTDATE ge {b})")
+            seen = {r.get("DOCNO") for r in rows}
+            # only tickets inside the border: after «מעקב מתאריך» moved later, older ones are no longer re-read every hour
+            inside = or_(SvcTicket.started_at >= border, SvcTicket.prio_status_at >= border)
+            missing = [d for (d,) in (await db.execute(select(SvcTicket.docno).where(SvcTicket.prio_active.is_(True), inside))).all() if d not in seen]
+            if missing:
+                rows += reader.by_numbers(missing)
+        else:
+            since = max(border, (row.last_list_at or border) - MARGIN)
+            s = _odata_time(since)
+            rows = reader.rows(f"STATUSDATE ge {s} or STARTDATE ge {s}")
+        counts = await apply_rows(db, rows, status_map, companies, now, row.monitor_from)
+        row.last_list_at = now
+        if kind == "full":
+            row.last_full_at = now
+        result.update(ok=True, counts=counts, calls=reader.calls)
+    except Exception as exc:   # noqa: BLE001 — the text goes to the card; Priority's own Hebrew error when it is one
+        await db.rollback()
+        row = await get_or_create(db)
+        log.warning("service_calls sync %s failed: %s", kind, exc)
+        result.update(ok=False, error=str(exc)[:300], calls=reader.calls)
+    row.last_sync = result
+    await db.commit()
+    return result

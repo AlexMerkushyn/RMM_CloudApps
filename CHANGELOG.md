@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 1, part A** (`docs/service_calls/CONCEPT.md` §17). New module `service_calls`, off by default, with a hub card in the Priority group, the permissions `service_calls.work` / `service_calls.settings` and the menu item «קריאות שירות».
+  - Tables `svc_settings`, `svc_tickets`, `svc_events` and `svc_technicians` (migration `i8k0m2o4q6s8`).
+  - Settings: «מעקב מתאריך», the automatic sync switch, intervals inside and outside working hours, the full-refresh interval and an optional daily Priority call limit (none by default).
+  - Working days, hours and holidays are configurable (owner 2026-11-20), as are the Priority status → portal state map and each portal user's Priority login.
+  - Priority is read in Celery (`service_calls_tick`, every minute through `sync.due`), GET only, and every call is counted.
+    - A full read takes the active tickets changed or opened since «מעקב מתאריך»; tickets missing from it are re-read by number, but only those still inside the date, so moving «מעקב מתאריך» later does not cost calls every hour (`test_full_rereads_only_inside_the_border`).
+    - A delta read takes the tickets changed since the last read: every minute inside working hours, every 15 minutes outside.
+    - Each change adds a timeline event: new, status, technician, closed, reopened or VIP. Customers are mapped to companies through «מספר לקוח ב-Priority».
+  - Queue `/service-calls`: state chips with counts, VIP, open / closed, search, and a side card with the timeline. It is read-only for now: nothing is written to Priority yet.
+  - Help: `service-calls/overview` and `service-calls/settings`, plus updates to `admin/modules` and `users/permissions-reference`. Tests: `tests/test_service_calls.py` (fake Priority, 7 tests). Backend total: 1457 passed; the one failure is the known AMI-secret test on dev. E2E: `e2e/service-calls.e2e.cjs` (16/16, read-only).
+  - On dev, «מעקב מתאריך» is 2019-01-01, so the test company's 1655 tickets are there for testing (owner's choice). The automatic sync is off there to save calls.
+- Concept v4: the owner's answers. Nothing changes in Priority when a device enters the lab. Production gets its start date from the «מעקב מתאריך» setting. `CONTNUM` is shown as a hint. Closing as «נסגרה» through the API waits for the Priority admin.
 - «קריאות שירות», stage 0.2 (owner's go-ahead 2026-11-20). I probed the Priority **test** company: about 30 calls (op `svc_probe` / `svc_survey`), and wrote only to my own test tickets SC26000040 / SC26000041. Results are in `docs/service_calls/PRIORITY_FIELDS.md`.
   - `DOCUMENTS_Q` has no modified-date field, and an `APPEND` changes neither `STATUSDATE` nor the change log. Sync will therefore read the list by `STATUSDATE` / `STARTDATE` (an `and (… or …)` filter works) plus a «hot set» of bodies in batches (`DOCNO eq … or …` with `$expand=DOCTEXT_Q_2_SUBFORM`).
   - Status and technician go in one `PATCH`. «נסגרה» is still refused by the workflow.

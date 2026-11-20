@@ -1,0 +1,284 @@
+/**
+ * «קריאות שירות» settings — «ניהול» → «מודולים ואינטגרציות» → «קריאות שירות» (docs/service_calls/CONCEPT.md):
+ * from which date tickets are monitored, the sync intervals and the daily call limit, the working calendar, the status map
+ * and the technicians' Priority logins. Backend: routers/service_calls.py (service_calls.settings).
+ */
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+    Alert, Autocomplete, Box, Button, Chip, CircularProgress, FormControlLabel, IconButton, MenuItem, Paper, Switch, Table, TableBody,
+    TableCell, TableHead, TableRow, TextField, Tooltip, Typography,
+} from '@mui/material';
+import { Add as AddIcon, DeleteOutline as DeleteIcon, Sync as SyncIcon } from '@mui/icons-material';
+import { useSnackbar } from 'notistack';
+import { api } from '../../api/client';
+import type { SvcCalendar, SvcPeriod, SvcSettings, SvcSettingsIn, SvcTechnicians } from '../../types/serviceCalls';
+import { apiErrorText } from '../../utils/passwords';
+
+const DAYS: [keyof SvcCalendar['days'], string][] = [['sun', 'ראשון'], ['mon', 'שני'], ['tue', 'שלישי'], ['wed', 'רביעי'], ['thu', 'חמישי'], ['fri', 'שישי'], ['sat', 'שבת']];
+const KIND: Record<string, string> = { full: 'רשימה מלאה', delta: 'שינויים' };
+const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
+
+const useSvcSettings = () => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [s, setS] = useState<SvcSettings | null>(null);
+    const load = useCallback(async () => {
+        try { const row = await api.svcSettings(); setS(row); } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את ההגדרות'), { variant: 'error' }); }
+    }, [enqueueSnackbar]);
+    useEffect(() => {
+        let alive = true;
+        api.svcSettings().then(row => { if (alive) setS(row); })
+            .catch(e => enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את ההגדרות'), { variant: 'error' }));
+        return () => { alive = false; };
+    }, [enqueueSnackbar]);
+    const save = async (data: SvcSettingsIn) => {
+        try { const row = await api.svcSaveSettings(data); setS(row); enqueueSnackbar('נשמר', { variant: 'success' }); return true; }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); return false; }
+    };
+    return { s, load, save };
+};
+
+const Panel: React.FC<{ title: string; actions?: React.ReactNode; children: React.ReactNode; testid?: string }> = ({ title, actions, children, testid }) => (
+    <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: 2, md: 2.5 }, mb: 2 }} data-testid={testid}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, flexWrap: 'wrap' }}>
+            <Typography variant="h6" fontWeight={700} sx={{ flex: 1 }}>{title}</Typography>
+            {actions}
+        </Box>
+        {children}
+    </Paper>
+);
+
+type SyncForm = { monitor_from: string; auto_sync: boolean; interval_work_s: number; interval_off_s: number; full_minutes: number; daily_call_limit: string };
+
+/** «סנכרון»: the monitoring date, the automatic sync, intervals, the daily limit, «סנכרון עכשיו» and the last read */
+export const SvcSyncPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const { s, load, save } = useSvcSettings();
+    const [edit, setForm] = useState<SyncForm | null>(null);
+    const [busy, setBusy] = useState('');
+    if (!s) return <Box textAlign="center" py={4}><CircularProgress /></Box>;
+    const form: SyncForm = edit ?? { monitor_from: s.monitor_from || '', auto_sync: s.auto_sync, interval_work_s: s.interval_work_s, interval_off_s: s.interval_off_s,
+        full_minutes: s.full_minutes, daily_call_limit: s.daily_call_limit ? String(s.daily_call_limit) : '' };
+    const dirty = form.monitor_from !== (s.monitor_from || '') || form.auto_sync !== s.auto_sync || form.interval_work_s !== s.interval_work_s
+        || form.interval_off_s !== s.interval_off_s || form.full_minutes !== s.full_minutes || form.daily_call_limit !== (s.daily_call_limit ? String(s.daily_call_limit) : '');
+    const num = (k: 'interval_work_s' | 'interval_off_s' | 'full_minutes') => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: Number(e.target.value) });
+    const last = s.last_sync || {};
+    return (
+        <Box data-testid="svc-sync">
+            {!s.connection.configured && <Alert severity="warning" sx={{ mb: 2 }}>החיבור המשותף ל-Priority לא הוגדר («חיבור ל-Priority» במודולים).</Alert>}
+            {s.connection.mock && <Alert severity="info" sx={{ mb: 2 }}>החיבור ל-Priority במצב MOCK — הסנכרון לא קורא דבר.</Alert>}
+            <Panel title="מעקב וסנכרון" actions={<>
+                <Chip size="small" color={s.work_time_now ? 'success' : 'default'} label={s.work_time_now ? 'עכשיו: שעות עבודה' : 'עכשיו: מחוץ לשעות העבודה'} />
+                <FormControlLabel disabled={!canWrite} control={<Switch checked={form.auto_sync} onChange={e => setForm({ ...form, auto_sync: e.target.checked })} />}
+                    label={form.auto_sync ? 'סנכרון אוטומטי פעיל' : 'סנכרון אוטומטי כבוי'} />
+            </>}>
+                <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
+                    <TextField label="מעקב מתאריך" type="date" size="small" value={form.monitor_from} disabled={!canWrite} required
+                        onChange={e => setForm({ ...form, monitor_from: e.target.value })} InputLabelProps={{ shrink: true }}
+                        inputProps={{ 'data-testid': 'svc-monitor-from' }}
+                        helperText="קריאות פתוחות שנפתחו או שהסטטוס שלהן השתנה מהתאריך הזה. קריאות ישנות יותר לא נכנסות לפורטל." />
+                    <TextField label="מגבלת קריאות ל-Priority ביום" size="small" value={form.daily_call_limit} disabled={!canWrite}
+                        onChange={e => setForm({ ...form, daily_call_limit: e.target.value.replace(/\D/g, '') })} inputProps={{ dir: 'ltr', inputMode: 'numeric' }}
+                        helperText={`ריק = ללא מגבלה. היום: ${s.calls_today} קריאות של המודול. כשהמגבלה מתמלאת — רק רשימה מלאה פעם ב«רענון מלא».`} />
+                    <TextField label="מרווח בשעות העבודה (שניות)" type="number" size="small" value={form.interval_work_s} onChange={num('interval_work_s')} disabled={!canWrite}
+                        helperText="בדיקת קריאות שהשתנו. ברירת מחדל 60" />
+                    <TextField label="מרווח מחוץ לשעות העבודה (שניות)" type="number" size="small" value={form.interval_off_s} onChange={num('interval_off_s')} disabled={!canWrite}
+                        helperText="ברירת מחדל 900 (רבע שעה)" />
+                    <TextField label="רענון מלא (דקות)" type="number" size="small" value={form.full_minutes} onChange={num('full_minutes')} disabled={!canWrite}
+                        helperText="כל הקריאות הפתוחות מחדש — כך גם שינויים בלי שינוי סטטוס נקלטים. ברירת מחדל 60" />
+                </Box>
+                {canWrite && (
+                    <Box sx={{ display: 'flex', gap: 1, mt: 2, flexWrap: 'wrap' }}>
+                        <Button variant="contained" disabled={!dirty || !form.monitor_from || !!busy} data-testid="svc-sync-save" onClick={async () => {
+                            setBusy('save');
+                            if (await save({ monitor_from: form.monitor_from || null, auto_sync: form.auto_sync, interval_work_s: form.interval_work_s,
+                                interval_off_s: form.interval_off_s, full_minutes: form.full_minutes, daily_call_limit: form.daily_call_limit ? Number(form.daily_call_limit) : null })) setForm(null);
+                            setBusy('');
+                        }}>שמירה</Button>
+                        <Button variant="outlined" startIcon={busy === 'sync' || s.running ? <CircularProgress size={14} /> : <SyncIcon />}
+                            disabled={!s.monitor_from || dirty || !!busy || s.running} onClick={async () => {
+                                setBusy('sync');
+                                try { await api.svcSyncNow(); enqueueSnackbar('הסנכרון התחיל — בעוד כמה שניות הקריאות יתעדכנו', { variant: 'info' }); setTimeout(load, 8000); }
+                                catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן להתחיל סנכרון'), { variant: 'error' }); } finally { setBusy(''); }
+                            }}>סנכרון עכשיו</Button>
+                    </Box>
+                )}
+            </Panel>
+            <Panel title="הקריאה האחרונה מ-Priority" testid="svc-last-sync">
+                {!last.at ? <Typography variant="body2" color="text.secondary">עוד לא היה סנכרון.</Typography> : (
+                    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
+                        <Typography variant="body2">
+                            {KIND[last.kind || ''] || last.kind} · {dt(last.at)} · {last.ok ? <Chip size="small" color="success" label="הצליח" /> : <Chip size="small" color="error" label="נכשל" />}
+                            {typeof last.calls === 'number' && <> · {last.calls} קריאות API</>}
+                        </Typography>
+                        {last.ok && last.counts && <Typography variant="body2" color="text.secondary">
+                            נקראו {last.counts.read} · חדשות {last.counts.new} · השתנו {last.counts.changed} · נסגרו {last.counts.closed}
+                        </Typography>}
+                        {!last.ok && last.error && <Alert severity="error">{last.error}</Alert>}
+                        <Typography variant="caption" color="text.secondary">רשימה מלאה אחרונה: {dt(s.last_full_at)}</Typography>
+                    </Box>
+                )}
+            </Panel>
+        </Box>
+    );
+};
+
+/** «שעות עבודה»: periods per weekday and holidays (owner 2026-11-20: a setting, not code) */
+export const SvcCalendarPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { s, save } = useSvcSettings();
+    const [edit, setCal] = useState<SvcCalendar | null>(null);
+    const [busy, setBusy] = useState(false);
+    if (!s) return <Box textAlign="center" py={4}><CircularProgress /></Box>;
+    const cal: SvcCalendar = edit ?? s.calendar;
+    const dirty = JSON.stringify(cal) !== JSON.stringify(s.calendar);
+    const setPeriod = (d: keyof SvcCalendar['days'], i: number, j: 0 | 1, v: string) => {
+        const days = { ...cal.days, [d]: cal.days[d].map((p, k) => (k === i ? (j === 0 ? [v, p[1]] : [p[0], v]) as SvcPeriod : p)) };
+        setCal({ ...cal, days });
+    };
+    return (
+        <Box data-testid="svc-calendar">
+            {!s.calendar.saved && <Alert severity="warning" sx={{ mb: 2 }}>שעות העבודה עוד לא נקבעו. עד השמירה הראשונה המודול פועל לפי ברירת המחדל: ראשון–חמישי 08:00–17:00.</Alert>}
+            <Panel title="ימים ושעות עבודה" actions={<Chip size="small" label="שעון ישראל" />}>
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                    בשעות העבודה הסנכרון בודק שינויים לפי «מרווח בשעות העבודה»; מחוץ להן — לפי «מרווח מחוץ לשעות העבודה». בהמשך אותן שעות ישמשו את חישוב ה-SLA.
+                </Typography>
+                <Table size="small">
+                    <TableBody>
+                        {DAYS.map(([d, label]) => (
+                            <TableRow key={d} data-testid={`svc-day-${d}`}>
+                                <TableCell sx={{ width: 90, fontWeight: 600 }}>{label}</TableCell>
+                                <TableCell>
+                                    <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+                                        {cal.days[d].length === 0 && <Typography variant="body2" color="text.secondary">לא עובדים</Typography>}
+                                        {cal.days[d].map((p, i) => (
+                                            <Box key={i} sx={{ display: 'flex', gap: 0.5, alignItems: 'center' }}>
+                                                <TextField type="time" size="small" value={p[0]} disabled={!canWrite} onChange={e => setPeriod(d, i, 0, e.target.value)} inputProps={{ 'aria-label': `${label} — מ` }} />
+                                                <span>–</span>
+                                                <TextField type="time" size="small" value={p[1]} disabled={!canWrite} onChange={e => setPeriod(d, i, 1, e.target.value)} inputProps={{ 'aria-label': `${label} — עד` }} />
+                                                {canWrite && <IconButton size="small" aria-label={`מחיקת טווח ביום ${label}`} onClick={() => setCal({ ...cal, days: { ...cal.days, [d]: cal.days[d].filter((_, k) => k !== i) } })}><DeleteIcon fontSize="small" /></IconButton>}
+                                            </Box>
+                                        ))}
+                                        {canWrite && cal.days[d].length < 4 && (
+                                            <Button size="small" startIcon={<AddIcon />} onClick={() => setCal({ ...cal, days: { ...cal.days, [d]: [...cal.days[d], ['08:00', '17:00']] } })}>טווח</Button>
+                                        )}
+                                    </Box>
+                                </TableCell>
+                            </TableRow>
+                        ))}
+                    </TableBody>
+                </Table>
+            </Panel>
+            <Panel title="חגים וימי סגירה" actions={canWrite ? <Button size="small" startIcon={<AddIcon />} onClick={() => setCal({ ...cal, holidays: [...cal.holidays, { date: '', name: '' }] })}>יום</Button> : undefined}>
+                {cal.holidays.length === 0 && <Typography variant="body2" color="text.secondary">אין ימים מיוחדים.</Typography>}
+                {cal.holidays.map((h, i) => (
+                    <Box key={i} sx={{ display: 'flex', gap: 1, mb: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <TextField type="date" size="small" value={h.date} disabled={!canWrite} InputLabelProps={{ shrink: true }} label="תאריך"
+                            onChange={e => setCal({ ...cal, holidays: cal.holidays.map((x, k) => (k === i ? { ...x, date: e.target.value } : x)) })} />
+                        <TextField size="small" value={h.name} disabled={!canWrite} label="שם (לא חובה)" sx={{ flex: 1, minWidth: 160 }}
+                            onChange={e => setCal({ ...cal, holidays: cal.holidays.map((x, k) => (k === i ? { ...x, name: e.target.value } : x)) })} />
+                        {canWrite && <IconButton size="small" aria-label="מחיקת היום" onClick={() => setCal({ ...cal, holidays: cal.holidays.filter((_, k) => k !== i) })}><DeleteIcon fontSize="small" /></IconButton>}
+                    </Box>
+                ))}
+            </Panel>
+            {canWrite && <Button variant="contained" disabled={(!dirty && s.calendar.saved) || busy} data-testid="svc-calendar-save"
+                onClick={async () => { setBusy(true); if (await save({ calendar: { ...cal, holidays: cal.holidays.filter(h => h.date) } })) setCal(null); setBusy(false); }}>שמירת שעות העבודה</Button>}
+        </Box>
+    );
+};
+
+/** «סטטוסים»: Priority status → the portal's working state */
+export const SvcStatusMapPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { s, save } = useSvcSettings();
+    const [edit, setMap] = useState<Record<string, string> | null>(null);
+    const [code, setCode] = useState('');
+    if (!s) return <Box textAlign="center" py={4}><CircularProgress /></Box>;
+    const map = edit ?? s.status_map;
+    const dirty = JSON.stringify(map) !== JSON.stringify(s.status_map);
+    const states = Object.entries(s.states).filter(([k]) => !['onsite', 'quote', 'lab'].includes(k));
+    return (
+        <Panel title="סטטוס ב-Priority ← מצב בפורטל" testid="svc-status-map">
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                כשהסטטוס של קריאה משתנה ב-Priority, הפורטל מעביר אותה למצב שנקבע כאן. סטטוס שלא ברשימה — «ממתינה להקצאה» (או «נסגרה» אם הקריאה לא פעילה).
+                «הגעה ללקוח», «הצעת מחיר» ו«מעבדה» הם מצבים של הפורטל בלבד — הם לא נקבעים מ-Priority.
+            </Typography>
+            <Table size="small">
+                <TableHead><TableRow><TableCell>סטטוס ב-Priority</TableCell><TableCell>מצב בפורטל</TableCell></TableRow></TableHead>
+                <TableBody>
+                    {Object.entries(map).map(([c, st]) => (
+                        <TableRow key={c}>
+                            <TableCell>{c}</TableCell>
+                            <TableCell>
+                                <TextField select size="small" value={st} disabled={!canWrite} sx={{ minWidth: 180 }} onChange={e => setMap({ ...map, [c]: e.target.value })}
+                                    inputProps={{ 'aria-label': `מצב עבור ${c}` }}>
+                                    {states.map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
+                                </TextField>
+                            </TableCell>
+                        </TableRow>
+                    ))}
+                </TableBody>
+            </Table>
+            {canWrite && (
+                <Box sx={{ display: 'flex', gap: 1, mt: 2, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <TextField size="small" label="סטטוס נוסף מ-Priority" value={code} onChange={e => setCode(e.target.value)} />
+                    <Button startIcon={<AddIcon />} disabled={!code.trim() || code.trim() in map} onClick={() => { setMap({ ...map, [code.trim()]: 'unassigned' }); setCode(''); }}>הוספה</Button>
+                    <Box sx={{ flex: 1 }} />
+                    <Button variant="contained" disabled={!dirty} onClick={async () => { if (await save({ status_map: map })) setMap(null); }}>שמירה</Button>
+                </Box>
+            )}
+        </Panel>
+    );
+};
+
+/** «טכנאים»: every portal user can be a technician; their Priority login (TECHNICIANLOGIN) */
+export const SvcTechniciansPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [data, setData] = useState<SvcTechnicians | null>(null);
+    const [edit, setEdit] = useState<Record<string, string>>({});
+    const load = useCallback(() => api.svcTechnicians()
+        .then(d => { setData(d); setEdit(Object.fromEntries(d.users.map(u => [u.id, u.priority_login || '']))); })
+        .catch(e => enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון'), { variant: 'error' })), [enqueueSnackbar]);
+    useEffect(() => { load(); }, [load]);
+    if (!data) return <Box textAlign="center" py={4}><CircularProgress /></Box>;
+    const free = data.logins_seen.filter(l => !l.linked);
+    const options = data.logins_seen.map(l => l.login);
+    return (
+        <Box data-testid="svc-technicians">
+            <Panel title="משתמשי הפורטל ← שם המשתמש ב-Priority">
+                <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                    כל משתמש פעיל בפורטל יכול לטפל בקריאות. כדי שהפורטל יזהה את הטכנאי של קריאה (TECHNICIANLOGIN) ובהמשך ירשום אותו ב-Priority, משייכים לו את שם המשתמש שלו ב-Priority.
+                    רשימת המשתמשים של Priority לא זמינה דרך ה-API — ההצעות הן השמות שמופיעים בקריאות.
+                </Typography>
+                <Table size="small">
+                    <TableHead><TableRow><TableCell>משתמש בפורטל</TableCell><TableCell>שם משתמש ב-Priority</TableCell><TableCell /></TableRow></TableHead>
+                    <TableBody>
+                        {data.users.map(u => {
+                            const changed = (edit[u.id] || '') !== (u.priority_login || '');
+                            return (
+                                <TableRow key={u.id}>
+                                    <TableCell>{u.full_name ? `${u.full_name} (${u.username})` : u.username}</TableCell>
+                                    <TableCell sx={{ minWidth: 200 }}>
+                                        <Autocomplete freeSolo size="small" options={options} value={edit[u.id] || ''} disabled={!canWrite}
+                                            onInputChange={(_, v) => setEdit({ ...edit, [u.id]: v })}
+                                            renderInput={p => <TextField {...p} placeholder="—" inputProps={{ ...p.inputProps, 'aria-label': `שם ב-Priority של ${u.username}` }} />} />
+                                    </TableCell>
+                                    <TableCell align="left">
+                                        {canWrite && changed && <Button size="small" variant="outlined" onClick={async () => {
+                                            try { await api.svcSetTechnician(u.id, (edit[u.id] || '').trim() || null); enqueueSnackbar('נשמר', { variant: 'success' }); load(); }
+                                            catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+                                        }}>שמירה</Button>}
+                                    </TableCell>
+                                </TableRow>
+                            );
+                        })}
+                    </TableBody>
+                </Table>
+            </Panel>
+            <Panel title="שמות ב-Priority בלי משתמש בפורטל">
+                {free.length === 0 ? <Typography variant="body2" color="text.secondary">כל השמות שמופיעים בקריאות משויכים.</Typography> : (
+                    <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                        {free.map(l => <Tooltip key={l.login} title={`${l.tickets} קריאות`}><Chip label={`${l.login} · ${l.tickets}`} variant="outlined" /></Tooltip>)}
+                    </Box>
+                )}
+            </Panel>
+        </Box>
+    );
+};

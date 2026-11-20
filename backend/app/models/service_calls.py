@@ -1,0 +1,95 @@
+"""
+«קריאות שירות» — the technicians' workplace for the tickets that live in Priority (docs/service_calls/CONCEPT.md,
+docs/service_calls/PRIORITY_FIELDS.md). Priority is the source of tickets, customers, contacts, status and the text the
+customer sees; the portal keeps everything else. Tables are `svc_*` (`sc_*` is ScreenConnect's).
+
+svc_settings     one row (id=1): from which date tickets are monitored, sync intervals inside / outside working hours,
+                 the working calendar, an optional daily call limit, the status map, the last sync
+svc_tickets      one Priority ticket (DOCUMENTS_Q, key DOCNO): the copy of its Priority fields + the portal's own state
+svc_events       everything that happened to a ticket (new, status / technician changed in Priority, closed…) —
+                 the timeline and, later, the statistics; never deleted (owner 2026-11-20: keep everything forever)
+svc_technicians  a portal user ↔ their Priority login (TECHNICIANLOGIN); every active portal user is a technician
+"""
+from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+
+from app.models.base import Base
+
+
+class SvcSettings(Base):
+    __tablename__ = "svc_settings"
+
+    id = Column(Integer, primary_key=True)
+    auto_sync = Column(Boolean, nullable=False, default=True, server_default="true")
+    monitor_from = Column(Date, nullable=True)               # tickets opened / changed from this day on (owner 2026-11-20)
+    interval_work_s = Column(Integer, nullable=False, default=60, server_default="60")      # inside working hours
+    interval_off_s = Column(Integer, nullable=False, default=900, server_default="900")     # outside them
+    full_minutes = Column(Integer, nullable=False, default=60, server_default="60")         # the whole monitored list
+    daily_call_limit = Column(Integer, nullable=True)        # None = no limit (owner 2026-11-20)
+    calendar = Column(JSONB, nullable=False, default=dict, server_default="{}")             # settings.normalize_calendar
+    status_map = Column(JSONB, nullable=False, default=dict, server_default="{}")           # settings.normalize_status_map
+    last_list_at = Column(DateTime(timezone=True), nullable=True)   # the newest STATUSDATE / STARTDATE already read
+    last_full_at = Column(DateTime(timezone=True), nullable=True)
+    last_sync = Column(JSONB, nullable=False, default=dict, server_default="{}")            # kind, at, ok, counts, error, calls
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    updated_by = Column(String(255), nullable=True)
+
+
+class SvcTicket(Base):
+    __tablename__ = "svc_tickets"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    docno = Column(String(16), nullable=False, unique=True, index=True)
+    doc = Column(BigInteger, nullable=True)                  # Priority's internal id (order of the pages)
+    # --- the copy of Priority ---
+    custname = Column(String(16), nullable=True, index=True)
+    cust_des = Column(String(64), nullable=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True, index=True)
+    contact_name = Column(String(64), nullable=True)
+    contact_phone = Column(String(32), nullable=True)
+    details = Column(String(64), nullable=True)
+    started_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    prio_status = Column(String(32), nullable=True)
+    prio_status_at = Column(DateTime(timezone=True), nullable=True)
+    prio_active = Column(Boolean, nullable=False, default=True, server_default="true", index=True)
+    prio_technician = Column(String(32), nullable=True, index=True)
+    prio_technicians = Column(JSONB, nullable=False, default=list, server_default="[]")   # TECHNICIANLOGIN2 / 3
+    prio_opened_by = Column(String(32), nullable=True)       # SUSERLOGIN (ODATA = the portal's own bots)
+    prio_priority = Column(Integer, nullable=True)
+    call_type = Column(String(32), nullable=True)
+    service_type = Column(String(64), nullable=True)
+    contract_no = Column(String(32), nullable=True)          # CONTNUM — a hint next to the portal's agreement (owner 2026-11-20)
+    serial_no = Column(String(64), nullable=True)
+    prio_hash = Column(String(64), nullable=True)
+    synced_at = Column(DateTime(timezone=True), nullable=True)
+    # --- the portal's own ---
+    state = Column(String(24), nullable=False, default="unassigned", server_default="unassigned", index=True)
+    state_since = Column(DateTime(timezone=True), nullable=True)
+    owner_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    vip = Column(Boolean, nullable=False, default=False, server_default="false")
+    vip_source = Column(String(16), nullable=True)           # priority / company / contact / ticket
+    version = Column(Integer, nullable=False, default=1, server_default="1")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class SvcEvent(Base):
+    __tablename__ = "svc_events"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(32), nullable=False)                # sync.EVENT_TEXT
+    source = Column(String(16), nullable=False)              # priority / portal / system
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    data = Column(JSONB, nullable=False, default=dict, server_default="{}")   # before / after
+    at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+
+
+class SvcTechnician(Base):
+    __tablename__ = "svc_technicians"
+
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    priority_login = Column(String(32), nullable=True, unique=True)
+    note = Column(Text, nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    updated_by = Column(String(255), nullable=True)

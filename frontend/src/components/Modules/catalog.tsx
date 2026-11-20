@@ -11,7 +11,7 @@ import {
     Button, Paper, Table, TableBody, TableCell, TableHead, TableRow, Typography,
 } from '@mui/material';
 import {
-    AccountTree as AdIcon, Email as SmtpIcon, Hub as PriorityIcon, FolderShared as PortfolioIcon, ForwardToInbox as MailIcon, Language as DomainIcon,
+    AccountTree as AdIcon, Email as SmtpIcon, Hub as PriorityIcon, ConfirmationNumber as TicketIcon, FolderShared as PortfolioIcon, ForwardToInbox as MailIcon, Language as DomainIcon,
     MenuBook as KmsIcon, Folder as DocsIcon, Microsoft as MsIcon, Shield as AcronisIcon, Sync as SyncIcon, WhatsApp as WaIcon, Engineering as TechIcon, Security as FwIcon, Computer as PcIcon,
     CardMembership as LicenceIcon, Phone as PhoneIcon, SupportAgent as VoiceIcon,
 } from '@mui/icons-material';
@@ -25,6 +25,7 @@ import { TpSettingsPanel } from '../Telephony/TpSettings';
 import { TpMonitorPanel } from '../Telephony/TpMonitor';
 import { TpCertCard } from '../Telephony/TpCert';
 import { VaSettingsPanel } from '../VoiceAi/VaSettings';
+import { SvcCalendarPanel, SvcStatusMapPanel, SvcSyncPanel, SvcTechniciansPanel } from '../ServiceCalls/SvcSettings';
 import { CdRequestsLog, CdSettingsPanel, CdWritesSwitch } from '../Cdata/CdSettings';
 import { M365SettingsTab } from '../M365/M365Settings';
 import { ConnectionTab, SyncPanel } from '../Acronis/AcrSettings';
@@ -523,6 +524,25 @@ const domains: ModuleDef = {
     ],
 };
 
+const serviceCalls: ModuleDef = {
+    key: 'service_calls', title: 'קריאות שירות', group: 'priority', icon: <TicketIcon />, color: '#f57c00', open: '/service-calls', settings: 'service_calls.settings',
+    short: 'עמדת העבודה של הטכנאים לקריאות השירות שב-Priority',
+    about: ['הפורטל קורא מ-Priority את קריאות השירות הפתוחות (DOCUMENTS_Q): לקוח, איש קשר, נושא, סטטוס, טכנאי',
+        'כל קריאה מקבלת מצב עבודה בפורטל (ממתינה להקצאה, משויכת, בטיפול, ממתינה, נסגרה…) לפי מיפוי הסטטוסים',
+        'בשלב הזה — קריאה בלבד: התור, כרטיס הקריאה וציר הזמן. העבודה על הקריאה (לקיחה, טיימר, תשובה ללקוח, סטטוס ב-Priority) — בשלבים הבאים',
+        'הפורטל לא פותח קריאות: Mail2Priority, WhatsApp, העוזר הקולי והתוכנה של הלקוחות פותחים אותן ב-Priority',
+        'Priority מחויב לפי קריאת API: בשעות העבודה בדיקה פעם בדקה, מחוץ להן פעם ברבע שעה; אפשר לקבוע מגבלה יומית'],
+    prepare: ['חיבור משותף ל-Priority (אם עוד לא הוגדר)', 'מאיזה תאריך לעקוב אחרי קריאות', 'ימים ושעות עבודה'],
+    minutes: 5,
+    offEffects: ['הקריאה מ-Priority נעצרת', 'המודול נעלם מהתפריט', 'הקריאות, ציר הזמן וההגדרות נשמרים'],
+    tabs: [
+        { key: 'sync', label: 'מעקב וסנכרון', render: ({ canWrite }) => <SvcSyncPanel canWrite={canWrite} /> },
+        { key: 'calendar', label: 'שעות עבודה', render: ({ canWrite }) => <SvcCalendarPanel canWrite={canWrite} /> },
+        { key: 'statuses', label: 'סטטוסים', render: ({ canWrite }) => <SvcStatusMapPanel canWrite={canWrite} /> },
+        { key: 'technicians', label: 'טכנאים', render: ({ canWrite }) => <SvcTechniciansPanel canWrite={canWrite} /> },
+    ],
+};
+
 const kms: ModuleDef = {
     key: 'internal_kms', title: 'מאגר מידע פנימי', group: 'work', icon: <KmsIcon />, color: '#5d4037', open: '/internal-kms', settings: 'system.modules',
     short: 'ידע כללי של הארגון וידע אישי של כל משתמש — הוראות, סקריפטים וקוד',
@@ -582,7 +602,7 @@ const smtp: ModuleDef = {
     about: ['מיילים למשתמשים, התראות, דוחות של Acronis, התראות דומיינים, קודי כניסה'], prepare: [], offEffects: [], tabs: [],
 };
 
-export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, cdata, acronis, firewall, screenconnect, telephony, voiceAi, ad, domains, kms, documents, portfolio];
+export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, serviceCalls, m365, cdata, acronis, firewall, screenconnect, telephony, voiceAi, ad, domains, kms, documents, portfolio];
 // modules without own settings get the «what it does» card
 for (const m of MODULES) if (!m.tabs.length) m.tabs.push({ key: 'about', label: 'על המודול', render: () => <Info def={m} /> });
 

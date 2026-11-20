@@ -32,6 +32,7 @@ export const Header = () => {
     const path = location.pathname;
     const navItems = [
         { to: '/admin', label: 'ניהול', active: path.startsWith('/admin') || path.startsWith('/companies'), show: !!user && checkAnyPermission(user, MANAGEMENT_KEYS, 'read') },
+        { to: '/service-calls', label: 'קריאות שירות', active: path.startsWith('/service-calls'), show: !!user && isModuleEnabled('service_calls') && checkPermission(user, 'service_calls.work', 'read') },
         { to: '/portfolio', label: 'תיק לקוח', active: path.startsWith('/portfolio'), show: !!user && isModuleEnabled('portfolio') && hasPortfolioRead },
         { to: '/users', label: 'משתמשים', active: path === '/users', show: !!user && checkAnyPermission(user, ['users', 'users.groups', 'users.audit'], 'read') },
         { to: '/domains', label: 'מעקב דומיינים', active: path.startsWith('/domains'), show: !!user && isModuleEnabled('domain_tracking') && checkPermission(user, 'domains', 'read') },

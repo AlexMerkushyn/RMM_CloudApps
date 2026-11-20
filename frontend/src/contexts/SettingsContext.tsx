@@ -26,6 +26,7 @@ const defaultSettings: ModuleSettings = {
     ad: true,
     screenconnect: true,
     telephony: false,
+    service_calls: false,
     cdata: true,
     documents: true,
     portfolio: {
@@ -80,6 +81,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (path === 'ad') return settings.ad !== false;
         if (path === 'screenconnect') return settings.screenconnect !== false;
         if (path === 'telephony') return settings.telephony === true;
+        if (path === 'service_calls') return settings.service_calls === true;
         if (path === 'voice_ai') return settings.voice_ai === true;
         if (path === 'cdata') return settings.cdata !== false;
         if (path === 'documents') return settings.documents !== false;

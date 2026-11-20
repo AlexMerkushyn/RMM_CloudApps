@@ -81,6 +81,7 @@ import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendRe
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { TpCall, TpMyDevices, TpNumberInfo, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpLines, TpSecurityEvent, TpRestrictions, TpChangeOp, TpChangePreview, TpChangeApplied, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
+import type { SvcSettings, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
     CdMarketplace, CdOperationRow, CdOpResult, CdOverview, CdPlans, CdPreview, CdProduct, CdReportDef, CdReportResult, CdRequestRow, CdSettings, CdSettingsIn, CdSub, CdSubFull, CdUnused,
@@ -160,6 +161,7 @@ export interface ModuleSettings {
     ad?: boolean;              // local Active Directory push (2026-10-08)
     screenconnect?: boolean;   // the computers from ScreenConnect, read-only (2026-10-17)
     telephony?: boolean;       // the company PBX provisioning (2026-11-08), off by default
+    service_calls?: boolean;   // «קריאות שירות» — the Priority tickets (2026-11-20), off by default
     voice_ai?: boolean;        // «עוזר קולי» — the AI instead of Shidurit (2026-11-14), off by default
     cdata?: boolean;           // C-Data — Microsoft licences, the live purchasing account (2026-10-22)
     documents?: boolean;       // «ספריית מסמכים» (2026-10-27)
@@ -1636,6 +1638,15 @@ export const api = {
     tpQrLink: (ext: string) => client.post<{ qr: string; link: string }>('/telephony/provision/qr', { ext, format: 'json' }).then(r => r.data),
     tpSearch: (q: string) => client.get<TpSearchRow[]>('/telephony/search', { params: { q } }).then(r => r.data),
     // ScreenConnect — the computers of the customers, read-only (routers/screenconnect.py)
+    // «קריאות שירות» — the Priority tickets (routers/service_calls.py)
+    svcSettings: () => client.get<SvcSettings>('/service-calls/settings').then(r => r.data),
+    svcSaveSettings: (data: SvcSettingsIn) => client.put<SvcSettings>('/service-calls/settings', data).then(r => r.data),
+    svcSyncNow: () => client.post<{ queued: boolean }>('/service-calls/sync').then(r => r.data),
+    svcTechnicians: () => client.get<SvcTechnicians>('/service-calls/technicians').then(r => r.data),
+    svcSetTechnician: (userId: string, priority_login: string | null) =>
+        client.put<{ id: string; priority_login: string | null }>(`/service-calls/technicians/${userId}`, { priority_login }).then(r => r.data),
+    svcTickets: (params: SvcTicketQuery) => client.get<SvcTicketList>('/service-calls/tickets', { params }).then(r => r.data),
+    svcTicket: (docno: string) => client.get<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}`).then(r => r.data),
     scSettings: () => client.get<ScSettings>('/screenconnect/settings').then(r => r.data),
     scSaveSettings: (body: ScSettingsIn) => client.put<ScSettings>('/screenconnect/settings', body).then(r => r.data),
     scCheck: (body: { base_url: string; connect_ip: string; secret?: string; verify_tls: boolean }) =>

@@ -16,6 +16,7 @@ export const CATEGORIES: HelpCategory[] = [
     { id: 'employees', title: 'עובדים וסנכרון עם Priority', description: 'רשימת העובדים, שדות ותצוגות, ייבוא מ-Excel, Microsoft 365 / AD, אנשי קשר ב-Priority ואתר הלקוחות', icon: 'employees' },
     { id: 'knowledge', title: 'מאגרי מידע', description: 'מאגר המידע של כל חברה, העורך, ייבוא קבצים, והמאגר הפנימי של הצוות', icon: 'knowledge' },
     { id: 'domains', title: 'מעקב דומיינים', description: 'סריקת דומיינים, ממצאים וציון, תוקף, התראות ותקציר יומי, אינטגרציות', icon: 'domains' },
+    { id: 'service-calls', title: 'קריאות שירות', description: 'הקריאות מ-Priority: התור, כרטיס הקריאה, מצבים, שעות עבודה, טכנאים והסנכרון', icon: 'tickets' },
     { id: 'bots', title: 'דואר ובוטים ל-Priority', description: 'Mail2Priority, בוט WhatsApp לפתיחת קריאות ובוט הטכנאים', icon: 'bots' },
     { id: 'microsoft', title: 'Microsoft 365 ו-Active Directory', description: 'חיבור טננט של לקוח, משתמשים ורישיונות, אבטחה והתראות, AD מקומי', icon: 'microsoft' },
     { id: 'acronis', title: 'Acronis — גיבוי והגנה', description: 'לקוחות ומכשירים, גיבויים והתראות, שימוש וחיוב, חשבוניות לשותפים', icon: 'acronis' },
