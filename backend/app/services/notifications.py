@@ -297,6 +297,28 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"svc:out:{t.docno}:{n}:{at.isoformat() if at else ''}", "kind": "service_calls", "severity": "error",
                         "title": f"עדכון ל-Priority לא עבר: {t.docno}", "text": "לפרטים — «עדכונים ל-Priority» בכרטיס הקריאה",
                         "link": f"/service-calls?t={t.docno}", "at": at.isoformat() if at else None})
+    # «הצעת מחיר» / «מעבדה» reminders (stage 2a)
+    from app.models.service_calls import SvcLabJob, SvcQuote
+    from app.services.service_calls import settings as svc_cfg
+    today = datetime.now(svc_cfg.TZ).date()
+    for q, t in (await db.execute(select(SvcQuote, SvcTicket).join(SvcTicket, SvcTicket.id == SvcQuote.ticket_id)
+                                  .where(SvcQuote.step.in_(("prepare", "sent")), SvcTicket.prio_active.is_(True)))).all():
+        if q.step == "prepare" and q.preparer_id == user.id and q.due_date and q.due_date < today:
+            out.append({"key": f"svc:qprep:{q.id}", "kind": "service_calls", "severity": "warn", "title": f"הצעת מחיר לא נשלחה: {t.docno}",
+                        "text": f"היה צריך לשלוח עד {q.due_date.strftime('%d/%m/%Y')}", "link": f"/service-calls?t={t.docno}", "at": None})
+        if q.step == "sent" and t.owner_id == user.id and q.sent_at and q.sent_at < now - timedelta(days=svc_cfg.QUOTE_NO_ANSWER_DAYS):
+            out.append({"key": f"svc:qwait:{q.id}", "kind": "service_calls", "severity": "warn", "title": f"אין תשובה להצעת מחיר: {t.docno}",
+                        "text": f"נשלחה {q.sent_at.astimezone(svc_cfg.TZ).strftime('%d/%m/%Y')}" + (f" · {q.prio_number}" if q.prio_number else ""),
+                        "link": f"/service-calls?t={t.docno}", "at": q.sent_at.isoformat()})
+    for j, t in (await db.execute(select(SvcLabJob, SvcTicket).join(SvcTicket, SvcTicket.id == SvcLabJob.ticket_id)
+                                  .where(SvcLabJob.step != "returned", SvcTicket.owner_id == user.id))).all():
+        if j.step == "waiting_parts" and j.part_eta and j.part_eta <= today:
+            out.append({"key": f"svc:part:{j.id}:{j.part_eta.isoformat()}", "kind": "service_calls", "severity": "warn",
+                        "title": f"הגיע מועד החלק: {t.docno}", "text": (j.part or "")[:80], "link": f"/service-calls?t={t.docno}", "at": None})
+        elif j.step not in ("waiting_parts", "ready") and j.step_since and j.step_since < now - timedelta(days=svc_cfg.LAB_STUCK_DAYS):
+            out.append({"key": f"svc:labstuck:{j.id}:{j.step}", "kind": "service_calls", "severity": "warn",
+                        "title": f"מכשיר במעבדה בלי התקדמות: {t.docno}", "text": f"«{svc_cfg.LAB_STEPS.get(j.step)}» כבר {(now - j.step_since).days} ימים",
+                        "link": f"/service-calls?t={t.docno}", "at": j.step_since.isoformat()})
     vip = (await db.execute(select(SvcTicket).where(SvcTicket.prio_active.is_(True), SvcTicket.vip.is_(True), SvcTicket.owner_id.is_(None),
                                                     SvcTicket.state == "unassigned",
                                                     or_(SvcTicket.started_at.is_(None), SvcTicket.started_at <= now - timedelta(minutes=VIP_UNTAKEN_MIN)),

@@ -19,11 +19,12 @@ from app.db.session import AsyncSessionLocal
 from app.models.service_calls import SvcTicket
 async def main(op):
     async with AsyncSessionLocal() as db:
-        await db.execute(delete(SvcTicket).where(SvcTicket.docno == 'SVE2E00001'))
+        await db.execute(delete(SvcTicket).where(SvcTicket.docno.in_(('SVE2E00001', 'SVE2E00002'))))
         if op == 'add':
             now = datetime.now(timezone.utc)
-            db.add(SvcTicket(docno='SVE2E00001', details='e2e — בדיקה', cust_des='e2e', started_at=now, prio_status='שיבוץ טכנאי', prio_status_at=now,
-                             prio_active=True, prio_technician='מעבדה', state='unassigned', state_since=now, version=1))
+            for d in ('SVE2E00001', 'SVE2E00002'):
+                db.add(SvcTicket(docno=d, details='e2e — בדיקה', cust_des='e2e', started_at=now, prio_status='שיבוץ טכנאי', prio_status_at=now,
+                                 prio_active=True, prio_technician='מעבדה', state='unassigned', state_since=now, version=1))
         await db.commit()
 asyncio.run(main(sys.argv[1]))
 `;
@@ -145,6 +146,38 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             check('closed; the timeline has the steps', card.includes('נלקחה לטיפול') && card.includes('המצב השתנה'), '');
             check('actions went through the API (POST take / state / reply / notes)', writes.filter(w => w.startsWith('POST')).length === 6, writes.join(' | ').slice(0, 200));
             await shot('actions');
+            // stage 2a: «נדרשת הגעה…» → the pool → plan my trip today → «היציאה שלי» → «הגעתי» → «נפתר במקום»
+            await page.goto(`${BASE}/service-calls?t=SVE2E00002`);
+            await page.getByTestId('svc-take').click();
+            await page.getByTestId('svc-to-onsite').click();
+            await page.getByLabel('כתובת').fill('הרצל 1, חולון');
+            await page.getByTestId('svc-onsite-what').fill('בדיקת e2e');
+            await page.getByTestId('svc-route-save').click();
+            await page.getByTestId('svc-route-panels').getByText('ממתינה ליציאה').waitFor();
+            check('onsite: the ticket waits for a trip', (await page.getByTestId('svc-card').innerText()).includes('הגעה ללקוח'));
+            await page.goto(`${BASE}/service-calls/boards`);
+            await page.getByTestId('svc-field').waitFor();
+            const item = page.getByTestId('svc-pool-item').filter({ hasText: 'SVE2E00002' });
+            await item.getByRole('checkbox').check();
+            await page.getByTestId('svc-plan').click();
+            await page.getByText(/תוכננו 1 ביקורים/).waitFor();
+            await page.getByRole('tab', { name: 'היציאה שלי' }).click();
+            const my = page.getByTestId('svc-my-day');
+            await my.getByText('SVE2E00002').waitFor();
+            check('«היציאה שלי»: the visit with navigation', (await my.innerText()).includes('ניווט'));
+            await my.getByRole('button', { name: 'הגעתי' }).first().click();
+            await page.getByTestId('svc-my-timer').waitFor({ timeout: 10000 });
+            await my.getByRole('button', { name: 'סיכום הביקור…' }).first().click();
+            await my.getByRole('button', { name: 'שמירה' }).click();
+            await my.getByText('נפתר במקום').waitFor();
+            check('visit outcome «נפתר במקום»; the timer stopped',
+                await page.getByTestId('svc-my-timer').waitFor({ state: 'detached', timeout: 10000 }).then(() => true, () => false));
+            await page.getByRole('tab', { name: 'מעבדה' }).click();
+            await page.getByTestId('svc-lab').waitFor();
+            await page.getByRole('tab', { name: 'הצעות מחיר' }).click();
+            await page.getByTestId('svc-quotes').waitFor();
+            check('boards «מעבדה» and «הצעות מחיר» open', true);
+            await shot('boards');
             writes.length = 0;
         }
 

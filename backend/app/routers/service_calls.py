@@ -22,8 +22,12 @@ POST /service-calls/tickets/{docno}/timer/start           service_calls.work:wri
 GET  /service-calls/timer, POST /service-calls/timer/stop service_calls.work — my running timer
 POST /service-calls/tickets/{docno}/time, PUT|DELETE /service-calls/time/{id}  service_calls.work:write — manual / fix (own, reason)
 GET  /service-calls/people                                service_calls.work:read — active users to hand a ticket to
+POST /service-calls/tickets/{docno}/onsite|quote|lab      service_calls.work:write — enter a special route (owner, with its form)
+GET  /service-calls/field, POST /service-calls/field/plan service_calls.work (planning for someone else: service_calls.assign)
+GET  /service-calls/field/my; POST /service-calls/visits/{id}/arrive|leave|outcome   the technician of the visit
+GET  /service-calls/lab, POST /service-calls/lab/{id}/step; GET /service-calls/quotes, POST /service-calls/quotes/{id}
 """
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Optional
 from uuid import UUID
 
@@ -36,10 +40,11 @@ from app.db.session import get_db
 from app.dependencies import check_permission, client_ip
 from app.models.company import Company
 from app.models.employee import Employee
-from app.models.service_calls import SvcBodySnapshot, SvcEvent, SvcMessage, SvcOutbox, SvcTechnician, SvcTicket, SvcTimeEntry
+from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLabJob, SvcMessage, SvcOutbox, SvcQuote, SvcTechnician,
+                                     SvcTicket, SvcTimeEntry, SvcVisit)
 from app.models.user import User
 from app.services.service_calls import settings as cfg
-from app.services.service_calls import actions, sync, timer
+from app.services.service_calls import actions, routes, sync, timer
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/service-calls", tags=["service-calls"])
@@ -266,6 +271,9 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "body_read_at": _iso(t.body_read_at), "last_customer_at": _iso(t.last_customer_at), "last_tech_at": _iso(t.last_tech_at),
         "full_text": snap.text if snap else None,
         "work_kinds": cfg.WORK_KINDS,
+        "visit": await _visit_of(db, t.id), "quote": await _quote_of(db, t.id), "lab": await _lab_of(db, t.id),
+        "visit_outcomes": cfg.VISIT_OUTCOMES, "quote_steps": cfg.QUOTE_STEPS, "lab_steps": cfg.LAB_STEPS,
+        "default_address": await routes.default_address(db, t.company_id) if t.state in cfg.ROUTE_FROM else None,
         "employee": ({"id": str(emp.id), "name": emp.full_name} if (emp := (await db.get(Employee, t.employee_id)) if t.employee_id else None) else None),
         "time": [_time_row(e, name, me) for e, name in entries],
         "time_total_min": sum(timer.minutes(e) for e, _ in entries),
@@ -274,7 +282,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
                       "send_error": (out_state[m.outbox_id].error if m.outbox_id in out_state else None)} for m in msgs],
         "outbox": [{"id": o.id, "payload": o.payload or {}, "state": o.state, "state_label": OUTBOX_STATE.get(o.state, o.state),
                     "error": o.error, "attempts": o.attempts, "created_at": _iso(o.created_at), "sent_at": _iso(o.sent_at)} for o in outbox],
-        "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind) or actions.EVENT_TEXT.get(e.kind, e.kind), "source": e.source,
+        "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind) or actions.EVENT_TEXT.get(e.kind) or routes.EVENT_TEXT.get(e.kind, e.kind), "source": e.source,
                     "data": e.data or {}, "at": _iso(e.at)} for e in events],
     }
 
@@ -517,3 +525,257 @@ async def time_delete(eid: int, reason: str = Query("", max_length=500), db: Asy
     except actions.ActionError as err:
         raise HTTPException(status_code=err.status, detail=err.message)
     return await ticket(t.docno, db, me)
+
+
+
+# ---------- the special routes (stage 2a) ----------
+
+def _d(v) -> Optional[str]:
+    return v.isoformat() if v else None
+
+
+def _visit_row(v: SvcVisit, names: dict) -> dict:
+    return {"id": v.id, "status": v.status, "address": v.address, "what": v.what, "bring": v.bring, "duration_min": v.duration_min,
+            "window": v.window, "due_date": _d(v.due_date), "trip_date": _d(v.trip_date), "technician": names.get(v.technician_id),
+            "technician_id": str(v.technician_id) if v.technician_id else None, "order_no": v.order_no, "arrived_at": _iso(v.arrived_at),
+            "left_at": _iso(v.left_at), "outcome": v.outcome, "outcome_label": cfg.VISIT_OUTCOMES.get(v.outcome or ""), "outcome_note": v.outcome_note}
+
+
+async def _names(db: AsyncSession) -> dict:
+    return {u.id: (u.full_name or u.username) for u in (await db.execute(select(User))).scalars().all()}
+
+
+async def _visit_of(db: AsyncSession, tid: int) -> Optional[dict]:
+    v = (await db.execute(select(SvcVisit).where(SvcVisit.ticket_id == tid, SvcVisit.status != "cancelled").order_by(SvcVisit.id.desc()).limit(1))).scalars().first()
+    return _visit_row(v, await _names(db)) if v else None
+
+
+def _quote_row(q: SvcQuote, names: dict) -> dict:
+    return {"id": q.id, "step": q.step, "step_label": cfg.QUOTE_STEPS.get(q.step), "description": q.description,
+            "amount": float(q.amount) if q.amount is not None else None, "preparer": names.get(q.preparer_id), "due_date": _d(q.due_date),
+            "prio_number": q.prio_number, "valid_until": _d(q.valid_until), "sent_at": _iso(q.sent_at), "answered_at": _iso(q.answered_at),
+            "answer_by": q.answer_by, "answer_how": q.answer_how, "decline_reason": q.decline_reason, "next": sorted(routes.QUOTE_NEXT.get(q.step, set()))}
+
+
+async def _quote_of(db: AsyncSession, tid: int) -> Optional[dict]:
+    q = (await db.execute(select(SvcQuote).where(SvcQuote.ticket_id == tid).order_by(SvcQuote.id.desc()).limit(1))).scalars().first()
+    return _quote_row(q, await _names(db)) if q else None
+
+
+def _lab_row(j: SvcLabJob, a: Optional[SvcAsset], names: dict) -> dict:
+    return {"id": j.id, "step": j.step, "step_label": cfg.LAB_STEPS.get(j.step), "step_since": _iso(j.step_since),
+            "device": {"kind": a.kind, "model": a.model, "serial": a.serial, "name": a.name} if a else None,
+            "received_items": j.received_items, "condition": j.condition, "complaint": j.complaint, "how_arrived": j.how_arrived,
+            "received_by": names.get(j.received_by), "received_at": _iso(j.received_at), "part": j.part, "part_eta": _d(j.part_eta),
+            "return_how": j.return_how, "returned_to": j.returned_to, "returned_at": _iso(j.returned_at)}
+
+
+async def _lab_of(db: AsyncSession, tid: int) -> Optional[dict]:
+    j = (await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == tid).order_by(SvcLabJob.id.desc()).limit(1))).scalars().first()
+    return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, await _names(db)) if j else None
+
+
+class OnsiteIn(BaseModel):
+    version: int
+    address: Optional[str] = Field(None, max_length=300)
+    what: str = Field(..., max_length=2000)
+    bring: Optional[str] = Field(None, max_length=2000)
+    duration_min: Optional[int] = Field(None, ge=0, le=24 * 60)
+    window: Optional[str] = Field(None, max_length=200)
+    due_date: Optional[date] = None
+
+
+class QuoteIn(BaseModel):
+    version: int
+    description: str = Field(..., max_length=4000)
+    amount: Optional[str] = Field(None, max_length=20)
+    preparer_id: Optional[UUID] = None
+    due_date: Optional[date] = None
+
+
+class LabIn(BaseModel):
+    version: int
+    kind: Optional[str] = Field(None, max_length=40)
+    model: Optional[str] = Field(None, max_length=120)
+    serial: Optional[str] = Field(None, max_length=80)
+    name: Optional[str] = Field(None, max_length=120)
+    received_items: Optional[str] = Field(None, max_length=2000)
+    condition: Optional[str] = Field(None, max_length=2000)
+    complaint: Optional[str] = Field(None, max_length=2000)
+    how_arrived: Optional[str] = Field(None, max_length=40)
+
+
+async def _route(db: AsyncSession, docno: str, me: User, fn, body: BaseModel):
+    t = await _get(db, docno)
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    data = body.model_dump()
+    try:
+        await fn(db, t, me, data.pop("version"), rules, data)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.post("/tickets/{docno}/onsite")
+async def to_onsite(docno: str, body: OnsiteIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    return await _route(db, docno, me, routes.to_onsite, body)
+
+
+@router.post("/tickets/{docno}/quote")
+async def to_quote(docno: str, body: QuoteIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    return await _route(db, docno, me, routes.to_quote, body)
+
+
+@router.post("/tickets/{docno}/lab")
+async def to_lab(docno: str, body: LabIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    return await _route(db, docno, me, routes.to_lab, body)
+
+
+def _ticket_brief(t: SvcTicket, company: Optional[str]) -> dict:
+    return {"docno": t.docno, "company": company or t.cust_des, "details": t.details, "contact_name": t.contact_name,
+            "contact_phone": t.contact_phone, "vip": t.vip, "state": t.state, "started_at": _iso(t.started_at)}
+
+
+async def _with_tickets(db: AsyncSession, rows: list, tid_of) -> dict:
+    ids = {tid_of(r) for r in rows}
+    if not ids:
+        return {}
+    res = (await db.execute(select(SvcTicket, Company.name).outerjoin(Company, Company.id == SvcTicket.company_id).where(SvcTicket.id.in_(ids)))).all()
+    return {t.id: _ticket_brief(t, name) for t, name in res}
+
+
+@router.get("/field")
+async def field(day: Optional[date] = None, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """The pool of visits (VIP first, then the due date, then age) and the planned trips of `day` (default today)."""
+    from app.dependencies import user_can
+    day = day or routes.today_il()
+    names = await _names(db)
+    pool = (await db.execute(select(SvcVisit).where(SvcVisit.status == "pool"))).scalars().all()
+    planned = (await db.execute(select(SvcVisit).where(SvcVisit.status.in_(("planned", "done")), SvcVisit.trip_date == day)
+                                .order_by(SvcVisit.technician_id, SvcVisit.order_no))).scalars().all()
+    tickets = await _with_tickets(db, list(pool) + list(planned), lambda v: v.ticket_id)
+    def pool_key(v):
+        tk = tickets.get(v.ticket_id) or {}
+        return (not tk.get("vip"), v.due_date or date.max, v.created_at)
+    return {"day": day.isoformat(), "can_plan_others": user_can(me, "service_calls.assign", "write"),
+            "pool": [{**_visit_row(v, names), "ticket": tickets.get(v.ticket_id)} for v in sorted(pool, key=pool_key)],
+            "planned": [{**_visit_row(v, names), "ticket": tickets.get(v.ticket_id)} for v in planned]}
+
+
+class PlanIn(BaseModel):
+    day: date
+    user_id: UUID
+    visit_ids: list[int] = Field(..., max_length=50)
+
+
+@router.post("/field/plan")
+async def plan(body: PlanIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    from app.dependencies import user_can
+    if body.user_id != me.id and not user_can(me, "service_calls.assign", "write"):
+        raise HTTPException(status_code=403, detail="תכנון יציאה לטכנאי אחר — בהרשאה «שיבוץ וניהול»")
+    if body.day < routes.today_il():
+        raise HTTPException(status_code=422, detail="התאריך כבר עבר")
+    tech = await db.get(User, body.user_id)
+    if not tech or not tech.is_active:
+        raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
+    try:
+        n = await routes.plan_trip(db, me, body.day, tech, body.visit_ids)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    if (await sync.get_or_create(db)).writes_enabled:
+        _queue_push()
+    return {"planned": n}
+
+
+@router.get("/field/my")
+async def my_field(day: Optional[date] = None, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    day = day or routes.today_il()
+    rows = (await db.execute(select(SvcVisit).where(SvcVisit.technician_id == me.id, SvcVisit.trip_date == day,
+                                                    SvcVisit.status.in_(("planned", "done"))).order_by(SvcVisit.order_no))).scalars().all()
+    tickets = await _with_tickets(db, rows, lambda v: v.ticket_id)
+    names = await _names(db)
+    return {"day": day.isoformat(), "visits": [{**_visit_row(v, names), "ticket": tickets.get(v.ticket_id)} for v in rows],
+            "outcomes": cfg.VISIT_OUTCOMES}
+
+
+class OutcomeIn(BaseModel):
+    outcome: str = Field(..., max_length=16)
+    note: Optional[str] = Field(None, max_length=2000)
+
+
+async def _visit_act(db: AsyncSession, fn, *args):
+    try:
+        v = await fn(db, *args)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    if (await sync.get_or_create(db)).writes_enabled:
+        _queue_push()
+    return _visit_row(v, await _names(db))
+
+
+@router.post("/visits/{vid}/arrive")
+async def visit_arrive(vid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    return await _visit_act(db, routes.arrive, vid, me)
+
+
+@router.post("/visits/{vid}/leave")
+async def visit_leave(vid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    return await _visit_act(db, routes.leave, vid, me)
+
+
+@router.post("/visits/{vid}/outcome")
+async def visit_outcome(vid: int, body: OutcomeIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    return await _visit_act(db, routes.outcome, vid, me, body.outcome, body.note or "", rules)
+
+
+@router.get("/lab")
+async def lab_board(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    jobs = (await db.execute(select(SvcLabJob).where(SvcLabJob.step != "returned").order_by(SvcLabJob.received_at))).scalars().all()
+    assets = {a.id: a for a in (await db.execute(select(SvcAsset).where(SvcAsset.id.in_({j.asset_id for j in jobs if j.asset_id} or {0})))).scalars().all()}
+    tickets = await _with_tickets(db, jobs, lambda j: j.ticket_id)
+    names = await _names(db)
+    return {"steps": cfg.LAB_STEPS, "jobs": [{**_lab_row(j, assets.get(j.asset_id), names), "ticket": tickets.get(j.ticket_id)} for j in jobs]}
+
+
+class LabStepIn(BaseModel):
+    step: str = Field(..., max_length=16)
+    part: Optional[str] = Field(None, max_length=2000)
+    part_eta: Optional[date] = None
+    return_how: Optional[str] = Field(None, max_length=40)
+    returned_to: Optional[str] = Field(None, max_length=120)
+
+
+@router.post("/lab/{jid}/step")
+async def lab_step(jid: int, body: LabStepIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    try:
+        j = await routes.lab_step(db, jid, me, body.step, body.model_dump())
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, await _names(db))
+
+
+@router.get("/quotes")
+async def quotes_board(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    rows = (await db.execute(select(SvcQuote).where(SvcQuote.step.in_(("prepare", "sent", "expired"))).order_by(SvcQuote.created_at))).scalars().all()
+    tickets = await _with_tickets(db, rows, lambda q: q.ticket_id)
+    names = await _names(db)
+    return {"steps": cfg.QUOTE_STEPS, "quotes": [{**_quote_row(q, names), "ticket": tickets.get(q.ticket_id)} for q in rows]}
+
+
+class QuoteStepIn(BaseModel):
+    step: str = Field(..., max_length=12)
+    prio_number: Optional[str] = Field(None, max_length=32)
+    valid_until: Optional[date] = None
+    answer_by: Optional[str] = Field(None, max_length=120)
+    answer_how: Optional[str] = Field(None, max_length=60)
+    decline_reason: Optional[str] = Field(None, max_length=2000)
+
+
+@router.post("/quotes/{qid}")
+async def quote_step(qid: int, body: QuoteStepIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    try:
+        q = await routes.quote_step(db, qid, me, body.step, body.model_dump())
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return _quote_row(q, await _names(db))

@@ -81,7 +81,7 @@ import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendRe
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { TpCall, TpMyDevices, TpNumberInfo, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpLines, TpSecurityEvent, TpRestrictions, TpChangeOp, TpChangePreview, TpChangeApplied, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
-import type { SvcMyTimer, SvcSettings, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
+import type { SvcLab, SvcMyTimer, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
     CdMarketplace, CdOperationRow, CdOpResult, CdOverview, CdPlans, CdPreview, CdProduct, CdReportDef, CdReportResult, CdRequestRow, CdSettings, CdSettingsIn, CdSub, CdSubFull, CdUnused,
@@ -1662,6 +1662,18 @@ export const api = {
     svcTimeAdd: (docno: string, data: { started_at: string; ended_at: string; kind: string; description?: string; reason: string }) =>
         client.post<SvcTicketCard & { warnings: string[] }>(`/service-calls/tickets/${encodeURIComponent(docno)}/time`, data).then(r => r.data),
     svcTimeDelete: (id: number, reason: string) => client.delete<SvcTicketCard>(`/service-calls/time/${id}`, { params: { reason } }).then(r => r.data),
+    svcToOnsite: (docno: string, data: Record<string, unknown>) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/onsite`, data).then(r => r.data),
+    svcToQuote: (docno: string, data: Record<string, unknown>) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/quote`, data).then(r => r.data),
+    svcToLab: (docno: string, data: Record<string, unknown>) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/lab`, data).then(r => r.data),
+    svcField: (day?: string) => client.get<{ day: string; can_plan_others: boolean; pool: SvcVisit[]; planned: SvcVisit[] }>('/service-calls/field', { params: { day } }).then(r => r.data),
+    svcPlan: (data: { day: string; user_id: string; visit_ids: number[] }) => client.post<{ planned: number }>('/service-calls/field/plan', data).then(r => r.data),
+    svcMyField: (day?: string) => client.get<{ day: string; visits: SvcVisit[]; outcomes: Record<string, string> }>('/service-calls/field/my', { params: { day } }).then(r => r.data),
+    svcVisit: (id: number, act: 'arrive' | 'leave') => client.post<SvcVisit>(`/service-calls/visits/${id}/${act}`).then(r => r.data),
+    svcVisitOutcome: (id: number, outcome: string, note?: string) => client.post<SvcVisit>(`/service-calls/visits/${id}/outcome`, { outcome, note }).then(r => r.data),
+    svcLabBoard: () => client.get<{ steps: Record<string, string>; jobs: SvcLab[] }>('/service-calls/lab').then(r => r.data),
+    svcLabStep: (id: number, data: { step: string; part?: string; part_eta?: string; return_how?: string; returned_to?: string }) => client.post<SvcLab>(`/service-calls/lab/${id}/step`, data).then(r => r.data),
+    svcQuotes: () => client.get<{ steps: Record<string, string>; quotes: SvcQuote[] }>('/service-calls/quotes').then(r => r.data),
+    svcQuoteStep: (id: number, data: { step: string; prio_number?: string; valid_until?: string; answer_by?: string; answer_how?: string; decline_reason?: string }) => client.post<SvcQuote>(`/service-calls/quotes/${id}`, data).then(r => r.data),
     svcOutboxCancel: (docno: string, id: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/outbox/${id}/cancel`).then(r => r.data),
     scSettings: () => client.get<ScSettings>('/screenconnect/settings').then(r => r.data),
     scSaveSettings: (body: ScSettingsIn) => client.put<ScSettings>('/screenconnect/settings', body).then(r => r.data),

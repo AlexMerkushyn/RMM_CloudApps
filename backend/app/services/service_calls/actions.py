@@ -114,6 +114,12 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
                wait_reason: Optional[str] = None, follow_up_at: Optional[datetime] = None, close_code: Optional[str] = None) -> Optional[SvcOutbox]:
     if t.owner_id != user.id:
         raise ActionError(409, "קודם לוקחים את הקריאה («קח אליי»)")
+    if state in ("onsite", "quote", "lab"):
+        raise ActionError(422, "למצב הזה עוברים דרך הטופס שלו")
+    if state == "closed" and t.state == "lab":
+        from app.services.service_calls.routes import open_lab_job
+        if await open_lab_job(db, t.id):
+            raise ActionError(422, "המכשיר עוד במעבדה — קודם «הוחזר ללקוח»")
     if state not in cfg.PERSON_MOVES.get(t.state, set()):
         raise ActionError(422, f"אי אפשר לעבור מ«{cfg.STATES.get(t.state, t.state)}» ל«{cfg.STATES.get(state, state)}»")
     values: dict = {"state": state, "state_since": datetime.now(timezone.utc), "wait_reason": None, "follow_up_at": None,

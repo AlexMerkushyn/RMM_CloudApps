@@ -65,6 +65,8 @@ CATALOG: List[Dict[str, Any]] = [
         "permissions": [
             {"key": "service_calls.work", "label": "עבודה על קריאות", "module": "service_calls",
              "description": "צפייה: תור הקריאות וכרטיס הקריאה (מ-Priority); עריכה: «קח אליי», מעבר בין מצבים ועדכון הסטטוס והטכנאי ב-Priority"},
+            {"key": "service_calls.assign", "label": "שיבוץ וניהול", "module": "service_calls", "levels": ["none", "write"],
+             "description": "תכנון יציאות לשטח לטכנאים אחרים (ובהמשך — שיבוץ לאחרים, העברה כפויה ופעולות מרובות)"},
             {"key": "service_calls.settings", "label": "הגדרות קריאות שירות", "module": "service_calls",
              "description": "צפייה: מצב הסנכרון וההגדרות; עריכה: מאיזה תאריך לעקוב, שעות עבודה, מרווחי סנכרון, מגבלת קריאות ל-Priority, מיפוי סטטוסים, טכנאים ו«סנכרון עכשיו»"},
         ],
@@ -448,6 +450,7 @@ _LEGACY_SOURCES = {
     "voice_ai.calls": None,
     "voice_ai.settings": None,
     "service_calls.work": None,
+    "service_calls.assign": None,
     "service_calls.settings": None,
     "portfolio.domains": None,
     "wa_relay.settings": None,

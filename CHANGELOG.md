@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 2a: the special routes** (migration `p6s8u0w2y4a6`). «נדרשת הגעה…», «הצעת מחיר…» and «קבלה למעבדה…» are entered from the card by the owner, with a form. Nothing is written to Priority for them. New board page `/service-calls/boards`.
+  - **«הגעה ללקוח»:**
+    - a pool of visits, VIP first, searchable by address, with no regions (owner);
+    - «תכנון יציאה» takes a date and the technician; the visit order is the order you tick them. The tickets go to that technician, and their Priority login goes through the outbox. Planning for someone else needs the new permission «שיבוץ וניהול» (`service_calls.assign`).
+    - «היציאה שלי» shows Waze, phone, «הגעתי» / «יצאתי» (the «באתר» timer) and «סיכום הביקור…»;
+    - a past day's visits without an outcome go back to the pool.
+  - **«מעבדה»:**
+    - intake records the device in «ציוד לקוח» (the same serial number = the same device); no device password is stored;
+    - steps: «התקבל», «באבחון», «ממתין לחלקים» (part and ETA), «בתיקון», «מוכן להחזרה», «הוחזר ללקוח»;
+    - the ticket closes only after the device is returned.
+  - **«הצעת מחיר»:**
+    - the quote itself is made in Priority and sent as a PDF, as today; the portal tracks it;
+    - steps: «להכנה» → «נשלחה» (the Priority number is required) → «אושרה» / «נדחתה» / «פג תוקף»;
+    - the answer returns the ticket to its owner, or to the lab if the device is there.
+  - **Bell:** a quote not sent in time, no answer for 3 days, a part's ETA, a device stuck for 3 days.
+  - Fixed before commit: the trip date defaulted to the browser's day. Near midnight that is a day behind Israel, and the server refused the plan. The default now comes from the server.
+  - Help: new article `service-calls/routes`, plus `permissions-reference`. Tests: `test_routes_onsite_quote_lab`, mutation-checked on the lab-close guard. E2E: 30/30. Backend: 1493 passed; the one failure is the known AMI-secret test on dev.
 - **«קריאות שירות» — stage 1B2b: time, «שחרור» / «העברה…», the bell, contacts.**
   - **Time** (`svc_time_entries`, migration `n4q6s8u0w2y4`):
     - one running timer per technician, enforced by a partial unique index;

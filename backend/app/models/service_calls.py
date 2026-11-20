@@ -11,7 +11,7 @@ svc_events       everything that happened to a ticket (new, status / technician 
 svc_technicians  a portal user ↔ their Priority login (TECHNICIANLOGIN); every active portal user is a technician
 svc_outbox       the writes to Priority (status + technician), one row per action, idempotent, visible as ממתין / נכשל
 """
-from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.models.base import Base
@@ -142,6 +142,89 @@ class SvcTimeEntry(Base):
     edit_reason = Column(Text, nullable=True)
     before = Column(JSONB, nullable=True)                     # the values before the last edit
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcAsset(Base):
+    """«ציוד לקוח» — a light register of customer devices, filled when a device enters the lab (CONCEPT.md §1, §6.3)."""
+    __tablename__ = "svc_assets"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=True, index=True)
+    kind = Column(String(40), nullable=True)                  # מחשב נייד, מחשב שולחני, מדפסת…
+    model = Column(String(120), nullable=True)
+    serial = Column(String(80), nullable=True, index=True)
+    name = Column(String(120), nullable=True)                 # the computer's name
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcVisit(Base):
+    """«הגעה ללקוח» (CONCEPT.md §6.1): a visit waits in the pool, is planned into a trip (date, technician, order), then done."""
+    __tablename__ = "svc_visits"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    status = Column(String(12), nullable=False, default="pool", server_default="pool", index=True)   # pool / planned / done / cancelled
+    address = Column(String(300), nullable=True)
+    what = Column(Text, nullable=True)                        # what to do on site
+    bring = Column(Text, nullable=True)                       # what to take along
+    duration_min = Column(Integer, nullable=True)
+    window = Column(String(200), nullable=True)               # when the customer is there
+    due_date = Column(Date, nullable=True)
+    trip_date = Column(Date, nullable=True, index=True)
+    technician_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    order_no = Column(Integer, nullable=True)
+    arrived_at = Column(DateTime(timezone=True), nullable=True)
+    left_at = Column(DateTime(timezone=True), nullable=True)
+    outcome = Column(String(16), nullable=True)               # settings.VISIT_OUTCOMES
+    outcome_note = Column(Text, nullable=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcQuote(Base):
+    """«הצעת מחיר» (CONCEPT.md §6.2): prepared in Priority and e-mailed as a PDF (owner); the portal tracks the steps."""
+    __tablename__ = "svc_quotes"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    step = Column(String(12), nullable=False, default="prepare", server_default="prepare", index=True)   # settings.QUOTE_STEPS
+    description = Column(Text, nullable=True)
+    amount = Column(Numeric(12, 2), nullable=True)            # before VAT, for the reports only
+    preparer_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    due_date = Column(Date, nullable=True)                    # to be sent by
+    prio_number = Column(String(32), nullable=True)
+    valid_until = Column(Date, nullable=True)
+    sent_at = Column(DateTime(timezone=True), nullable=True)
+    answered_at = Column(DateTime(timezone=True), nullable=True)
+    answer_by = Column(String(120), nullable=True)
+    answer_how = Column(String(60), nullable=True)
+    decline_reason = Column(Text, nullable=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcLabJob(Base):
+    """«מעבדה» (CONCEPT.md §6.3): a device in the workshop, step by step until it is back with the customer. Nothing changes
+    in Priority when it is received (owner 2026-11-20); no device password is kept (owner)."""
+    __tablename__ = "svc_lab_jobs"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    asset_id = Column(BigInteger, ForeignKey("svc_assets.id", ondelete="SET NULL"), nullable=True)
+    step = Column(String(16), nullable=False, default="received", server_default="received", index=True)   # settings.LAB_STEPS
+    received_items = Column(Text, nullable=True)              # charger, bag, disk…
+    condition = Column(Text, nullable=True)
+    complaint = Column(Text, nullable=True)
+    how_arrived = Column(String(40), nullable=True)
+    received_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    received_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    part = Column(Text, nullable=True)
+    part_eta = Column(Date, nullable=True)
+    return_how = Column(String(40), nullable=True)
+    returned_to = Column(String(120), nullable=True)
+    returned_at = Column(DateTime(timezone=True), nullable=True)
+    step_since = Column(DateTime(timezone=True), nullable=True)
 
 
 class SvcOutbox(Base):

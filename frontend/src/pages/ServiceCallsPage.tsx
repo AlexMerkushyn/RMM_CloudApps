@@ -21,6 +21,7 @@ import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { TimeTab } from '../components/ServiceCalls/SvcTime';
+import { RouteButtons, RoutePanels } from '../components/ServiceCalls/SvcRoutes';
 
 const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
 const ago = (v?: string | null) => {
@@ -231,6 +232,8 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                 </Box>
                 <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 1 }}>{t.details || '—'}</Typography>
                 <TicketActions t={t} onCard={onCard} reload={() => setTick(x => x + 1)} />
+                <RouteButtons t={t} onCard={onCard} />
+                <RoutePanels t={t} reload={() => { setTick(x => x + 1); onChanged(); }} />
                 <OutboxList t={t} onCard={onCard} />
                 <Field label="לקוח" value={t.company || <>{t.cust_des} <Chip size="small" variant="outlined" label="לקוח לא מקושר" /></>} />
                 <Field label="מספר לקוח" value={<bdi dir="ltr">{t.custname}</bdi>} />
@@ -333,6 +336,7 @@ const ServiceCallsPage: React.FC = () => {
                 <Typography variant="h5" fontWeight={700} sx={{ flex: 1 }}>קריאות שירות</Typography>
                 {data && <Chip size="small" color={data.sync_ok === false ? 'error' : 'default'} variant="outlined"
                     label={data.sync_ok === false ? 'הסנכרון האחרון נכשל' : `עודכן מ-Priority ${ago(data.synced_at)}`} data-testid="svc-freshness" />}
+                <Button component={RouterLink} to="/service-calls/boards" variant="outlined" size="small" data-testid="svc-boards-link">יציאות, מעבדה והצעות</Button>
                 {canSettings && <ModuleSettingsLink module="service_calls" />}
             </Box>
             {data && !data.monitor_from && (

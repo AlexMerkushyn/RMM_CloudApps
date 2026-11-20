@@ -60,9 +60,18 @@ WORK_KINDS = {"remote": "מרחוק", "onsite": "באתר", "travel": "נסיע�
 WAIT_REASONS = {"customer": "ממתין ללקוח", "part": "ממתין לחלק / לציוד", "agreed_date": "מועד מוסכם", "other": "אחר"}
 CLOSE_CODES = {"solved": "נפתר", "workaround": "פתרון זמני", "not_reproduced": "לא משתחזר", "quote_declined": "הצעה נדחתה",
                "cancelled_by_customer": "בוטל ע״י הלקוח", "duplicate": "כפילות", "other": "אחר"}
-# the portal's own moves of a ticket (stage 1B): from → allowed targets; «take» is separate
+# the portal's own moves of a ticket (stage 1B): from → allowed targets; «take» is separate. «onsite» / «quote» / «lab» are
+# entered only through their forms (services/service_calls/routes.py) — ROUTE_FROM says from where
 PERSON_MOVES = {"assigned": {"in_progress", "waiting", "closed"}, "in_progress": {"waiting", "closed"},
-                "waiting": {"in_progress", "closed"}}
+                "waiting": {"in_progress", "closed"}, "onsite": {"in_progress", "closed"}, "quote": {"in_progress", "closed"},
+                "lab": {"in_progress", "closed"}}
+ROUTE_FROM = {"assigned", "in_progress", "waiting", "onsite", "quote", "lab"}
+VISIT_OUTCOMES = {"solved": "נפתר במקום", "again": "נדרשת הגעה נוספת", "lab": "נלקח למעבדה", "quote": "נדרשת הצעת מחיר", "not_done": "לא בוצע"}
+QUOTE_STEPS = {"prepare": "להכנה", "sent": "נשלחה", "approved": "אושרה", "declined": "נדחתה", "expired": "פג תוקף"}
+LAB_STEPS = {"received": "התקבל", "diagnosis": "באבחון", "waiting_parts": "ממתין לחלקים", "repair": "בתיקון", "ready": "מוכן להחזרה",
+             "returned": "הוחזר ללקוח"}
+QUOTE_NO_ANSWER_DAYS = 3
+LAB_STUCK_DAYS = 3
 DAYS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
 DAY_LABELS = {"sun": "ראשון", "mon": "שני", "tue": "שלישי", "wed": "רביעי", "thu": "חמישי", "fri": "שישי", "sat": "שבת"}
 DEFAULT_CALENDAR = {

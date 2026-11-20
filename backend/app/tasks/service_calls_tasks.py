@@ -63,6 +63,8 @@ async def _run(force_full: bool) -> str:
     async with AsyncSessionLocal() as db:
         if not module_enabled(await get_module_settings(db), "service_calls"):
             return "module off"
+        from app.services.service_calls import routes
+        await routes.return_stale_visits(db, routes.today_il())     # a past day's visits without an outcome → back to the pool
         row = await sync.get_or_create(db)
         if not row.monitor_from:
             return "no monitor_from"
