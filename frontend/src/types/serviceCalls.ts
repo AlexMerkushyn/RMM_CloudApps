@@ -18,6 +18,7 @@ export interface SvcSettings {
     daily_call_limit: number | null;
     calendar: SvcCalendar;
     status_map: Record<string, string>;
+    rules: SvcRules;
     states: Record<string, string>;
     work_time_now: boolean;
     last_sync: SvcLastSync;
@@ -29,15 +30,16 @@ export interface SvcSettings {
     calls_today: number;
     connection: { configured: boolean; mock: boolean };
 }
-export type SvcSettingsIn = Partial<Pick<SvcSettings, 'auto_sync' | 'monitor_from' | 'interval_work_s' | 'interval_off_s' | 'full_minutes' | 'daily_call_limit' | 'calendar' | 'status_map'>>;
+export interface SvcRules { vip_statuses: string[]; vip_call_types: string[]; unassigned_logins: string[] }
+export type SvcSettingsIn = Partial<Pick<SvcSettings, 'auto_sync' | 'monitor_from' | 'interval_work_s' | 'interval_off_s' | 'full_minutes' | 'daily_call_limit' | 'calendar' | 'status_map' | 'rules'>>;
 export interface SvcTechnicians {
     users: { id: string; username: string; full_name: string | null; priority_login: string | null }[];
-    logins_seen: { login: string; tickets: number; linked: boolean }[];
+    logins_seen: { login: string; tickets: number; linked: boolean; means_unassigned: boolean }[];
 }
 export interface SvcTicketRow {
     docno: string; company_id: string | null; company: string | null; custname: string | null; cust_des: string | null;
     contact_name: string | null; details: string | null; started_at: string | null; prio_status: string | null;
-    prio_status_at: string | null; prio_active: boolean; prio_technician: string | null; technician_user: string | null;
+    prio_status_at: string | null; prio_active: boolean; prio_technician: string | null; technician_user: string | null; technician_assigned: boolean;
     prio_priority: number | null; state: string; state_label: string; state_since: string | null; owner: string | null;
     vip: boolean; synced_at: string | null;
 }
@@ -50,4 +52,4 @@ export interface SvcTicketCard extends SvcTicketRow {
     service_type: string | null; contract_no: string | null; serial_no: string | null; vip_source: string | null; version: number;
     events: { kind: string; text: string; source: string; data: Record<string, unknown>; at: string }[];
 }
-export interface SvcTicketQuery { q?: string; state?: string; active?: boolean; vip?: boolean; company_id?: string; technician?: string; page?: number; page_size?: number }
+export interface SvcTicketQuery { q?: string; state?: string; active?: boolean; vip?: boolean; company_id?: string; technician?: string; no_technician?: boolean; page?: number; page_size?: number }

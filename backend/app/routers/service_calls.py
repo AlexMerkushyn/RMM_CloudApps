@@ -103,9 +103,10 @@ async def technicians(db: AsyncSession = Depends(get_db), _u: User = Depends(set
     seen = (await db.execute(select(SvcTicket.prio_technician, func.count()).where(SvcTicket.prio_technician.isnot(None))
                              .group_by(SvcTicket.prio_technician).order_by(func.count().desc()))).all()
     linked = {v for v in links.values() if v}
+    nobody = set(cfg.normalize_rules((await sync.get_or_create(db)).rules)["unassigned_logins"])
     return {
         "users": [{"id": str(u.id), "username": u.username, "full_name": u.full_name, "priority_login": links.get(u.id)} for u in users],
-        "logins_seen": [{"login": login, "tickets": n, "linked": login in linked} for login, n in seen],
+        "logins_seen": [{"login": login, "tickets": n, "linked": login in linked, "means_unassigned": login in nobody} for login, n in seen],
     }
 
 
@@ -137,12 +138,14 @@ async def set_technician(user_id: UUID, body: TechIn, request: Request, db: Asyn
 
 # ---------- the queue ----------
 
-def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: Optional[str]) -> dict:
+def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: Optional[str], rules: Optional[dict] = None) -> dict:
+    rules = rules or cfg.normalize_rules(None)
     return {
         "docno": t.docno, "company_id": str(t.company_id) if t.company_id else None, "company": company,
         "custname": t.custname, "cust_des": t.cust_des, "contact_name": t.contact_name, "details": t.details,
         "started_at": _iso(t.started_at), "prio_status": t.prio_status, "prio_status_at": _iso(t.prio_status_at),
         "prio_active": t.prio_active, "prio_technician": t.prio_technician, "technician_user": tech_user,
+        "technician_assigned": cfg.technician_of(t.prio_technician, rules) is not None,
         "prio_priority": t.prio_priority, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
         "state_since": _iso(t.state_since), "owner": owner, "vip": t.vip, "synced_at": _iso(t.synced_at),
     }
@@ -156,6 +159,7 @@ async def tickets(
     vip: Optional[bool] = None,
     company_id: Optional[UUID] = None,
     technician: Optional[str] = Query(None, max_length=32),
+    no_technician: bool = False,
     page: int = Query(0, ge=0),
     page_size: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
@@ -168,8 +172,12 @@ async def tickets(
         conds.append(SvcTicket.vip.is_(vip))
     if company_id:
         conds.append(SvcTicket.company_id == company_id)
+    row = await sync.get_or_create(db)
+    rules = cfg.normalize_rules(row.rules)
     if technician:
         conds.append(SvcTicket.prio_technician == technician)
+    if no_technician:
+        conds.append(or_(SvcTicket.prio_technician.is_(None), SvcTicket.prio_technician.in_(rules["unassigned_logins"] or [""])))
     if q and q.strip():
         like = f"%{q.strip()}%"
         conds.append(or_(SvcTicket.docno.ilike(like), SvcTicket.details.ilike(like), SvcTicket.cust_des.ilike(like),
@@ -187,8 +195,7 @@ async def tickets(
                              .offset(page * page_size).limit(page_size))).all()
     by_state = dict((await db.execute(select(SvcTicket.state, func.count()).where(SvcTicket.prio_active.is_(active))
                                       .group_by(SvcTicket.state))).all())
-    row = await sync.get_or_create(db)
-    return {"total": total, "page": page, "page_size": page_size, "rows": [_row(*r) for r in rows],
+    return {"total": total, "page": page, "page_size": page_size, "rows": [_row(*r, rules) for r in rows],
             "by_state": by_state, "states": cfg.STATES,
             "synced_at": (row.last_sync or {}).get("at"), "sync_ok": (row.last_sync or {}).get("ok"),
             "monitor_from": row.monitor_from.isoformat() if row.monitor_from else None}
@@ -203,9 +210,10 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), _u: User = Depe
     owner = await db.get(User, t.owner_id) if t.owner_id else None
     tech = (await db.execute(select(User.username).join(SvcTechnician, SvcTechnician.user_id == User.id)
                              .where(SvcTechnician.priority_login == t.prio_technician))).scalar() if t.prio_technician else None
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
     events = (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == t.id).order_by(SvcEvent.at.desc(), SvcEvent.id.desc()).limit(500))).scalars().all()
     return {
-        **_row(t, company.name if company else None, owner.username if owner else None, tech),
+        **_row(t, company.name if company else None, owner.username if owner else None, tech, rules),
         "contact_phone": t.contact_phone, "prio_technicians": t.prio_technicians or [], "prio_opened_by": t.prio_opened_by,
         "call_type": t.call_type, "service_type": t.service_type, "contract_no": t.contract_no, "serial_no": t.serial_no,
         "vip_source": t.vip_source, "version": t.version,

@@ -67,7 +67,7 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void }> = ({ docno, o
                 <Field label="איש קשר" value={t.contact_name} />
                 <Field label="טלפון" value={t.contact_phone && <bdi dir="ltr">{t.contact_phone}</bdi>} />
                 <Field label="נפתחה" value={dt(t.started_at)} />
-                <Field label="טכנאי ב-Priority" value={t.prio_technician && <>{t.prio_technician}{t.technician_user ? ` (${t.technician_user})` : ''}</>} />
+                <Field label="טכנאי ב-Priority" value={t.prio_technician && <>{t.prio_technician}{t.technician_user ? ` (${t.technician_user})` : ''}{!t.technician_assigned ? ' — לא שובץ' : ''}</>} />
                 <Field label="סטטוס עודכן" value={dt(t.prio_status_at)} />
                 <Field label="סוג שירות" value={t.service_type} />
                 <Field label="חוזה ב-Priority" value={t.contract_no && <bdi dir="ltr">{t.contract_no}</bdi>} />
@@ -99,18 +99,19 @@ const ServiceCallsPage: React.FC = () => {
     const [state, setState] = useState<string>('');
     const [active, setActive] = useState(true);
     const [vip, setVip] = useState(false);
+    const [noTech, setNoTech] = useState(false);
     const [page, setPage] = useState<GridPaginationModel>({ page: 0, pageSize: 50 });
     const open = params.get('t');
     const canSettings = checkPermission(user, 'service_calls.settings', 'read');
 
     useEffect(() => { const h = setTimeout(() => setQuery(q.trim()), 350); return () => clearTimeout(h); }, [q]);
-    useEffect(() => { setPage(p => ({ ...p, page: 0 })); }, [query, state, active, vip]);
+    useEffect(() => { setPage(p => ({ ...p, page: 0 })); }, [query, state, active, vip, noTech]);
     const load = useCallback(async () => {
         setLoading(true);
         try {
-            setData(await api.svcTickets({ q: query || undefined, state: state || undefined, active, vip: vip || undefined, page: page.page, page_size: page.pageSize }));
+            setData(await api.svcTickets({ q: query || undefined, state: state || undefined, active, vip: vip || undefined, no_technician: noTech || undefined, page: page.page, page_size: page.pageSize }));
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את הקריאות'), { variant: 'error' }); } finally { setLoading(false); }
-    }, [query, state, active, vip, page, enqueueSnackbar]);
+    }, [query, state, active, vip, noTech, page, enqueueSnackbar]);
     useEffect(() => { load(); }, [load]);
     useEffect(() => { const h = setInterval(load, 60000); return () => clearInterval(h); }, [load]);
 
@@ -122,7 +123,7 @@ const ServiceCallsPage: React.FC = () => {
         { field: 'contact_name', headerName: 'איש קשר', width: 140, sortable: false },
         { field: 'state', headerName: 'מצב', width: 140, sortable: false, renderCell: p => <Chip size="small" color={STATE_COLOR[p.row.state] || 'default'} label={p.row.state_label} /> },
         { field: 'prio_status', headerName: 'סטטוס ב-Priority', width: 140, sortable: false },
-        { field: 'prio_technician', headerName: 'טכנאי', width: 130, sortable: false, valueGetter: (_v, r) => r.technician_user || r.prio_technician },
+        { field: 'prio_technician', headerName: 'טכנאי', width: 130, sortable: false, valueGetter: (_v, r) => (r.technician_assigned ? r.technician_user || r.prio_technician : 'לא שובץ') },
         { field: 'started_at', headerName: 'נפתחה', width: 140, sortable: false, valueGetter: (_v, r) => dt(r.started_at) },
     ], []);
 
@@ -147,6 +148,7 @@ const ServiceCallsPage: React.FC = () => {
                         <ToggleButton value="closed">סגורות</ToggleButton>
                     </ToggleButtonGroup>
                     <Chip icon={vip ? <StarIcon /> : <StarBorderIcon />} label="VIP" color={vip ? 'warning' : 'default'} variant={vip ? 'filled' : 'outlined'} onClick={() => setVip(!vip)} />
+                    <Chip label="ללא טכנאי" color={noTech ? 'primary' : 'default'} variant={noTech ? 'filled' : 'outlined'} onClick={() => setNoTech(!noTech)} data-testid="svc-no-tech" />
                 </Box>
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5 }} data-testid="svc-states">
                     <Chip label={`הכול${data ? ` · ${Object.values(data.by_state).reduce((a, b) => a + b, 0)}` : ''}`} color={!state ? 'primary' : 'default'} onClick={() => setState('')} />

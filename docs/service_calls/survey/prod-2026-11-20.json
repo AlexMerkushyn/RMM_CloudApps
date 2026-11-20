@@ -1,0 +1,360 @@
+{
+ "generated_at": "2026-11-20T21:34:22Z",
+ "window_days": 60,
+ "statuses": [
+  {
+   "CODE": "אין מענה",
+   "INITSTATFLAG": null,
+   "ACTIVEFLAG": "Y",
+   "FINAL": null,
+   "CANCEL": null,
+   "CALLSTATUS": 8
+  },
+  {
+   "CODE": "ביטול מהלקוח",
+   "INITSTATFLAG": null,
+   "ACTIVEFLAG": null,
+   "FINAL": null,
+   "CANCEL": null,
+   "CALLSTATUS": 6
+  },
+  {
+   "CODE": "החזרה לשיבוץ",
+   "INITSTATFLAG": null,
+   "ACTIVEFLAG": "Y",
+   "FINAL": null,
+   "CANCEL": null,
+   "CALLSTATUS": 5
+  },
+  {
+   "CODE": "הקפאה",
+   "INITSTATFLAG": null,
+   "ACTIVEFLAG": "Y",
+   "FINAL": null,
+   "CANCEL": null,
+   "CALLSTATUS": 4
+  },
+  {
+   "CODE": "ללא חיוב",
+   "INITSTATFLAG": null,
+   "ACTIVEFLAG": null,
+   "FINAL": "Y",
+   "CANCEL": null,
+   "CALLSTATUS": 3
+  },
+  {
+   "CODE": "מאושר לחיוב",
+   "INITSTATFLAG": null,
+   "ACTIVEFLAG": null,
+   "FINAL": "Y",
+   "CANCEL": null,
+   "CALLSTATUS": 1
+  },
+  {
+   "CODE": "ממתין ללקוח",
+   "INITSTATFLAG": null,
+   "ACTIVEFLAG": "Y",
+   "FINAL": null,
+   "CANCEL": null,
+   "CALLSTATUS": 9
+  },
+  {
+   "CODE": "נסגרה",
+   "INITSTATFLAG": null,
+   "ACTIVEFLAG": null,
+   "FINAL": null,
+   "CANCEL": null,
+   "CALLSTATUS": 7
+  },
+  {
+   "CODE": "תחילת טיפול",
+   "INITSTATFLAG": null,
+   "ACTIVEFLAG": "Y",
+   "FINAL": null,
+   "CANCEL": null,
+   "CALLSTATUS": 2
+  },
+  {
+   "CODE": "שיבוץ טכנאי",
+   "INITSTATFLAG": "Y",
+   "ACTIVEFLAG": "Y",
+   "FINAL": null,
+   "CANCEL": null,
+   "CALLSTATUS": -1
+  },
+  {
+   "CODE": "לביצוע",
+   "INITSTATFLAG": null,
+   "ACTIVEFLAG": "Y",
+   "FINAL": null,
+   "CANCEL": null,
+   "CALLSTATUS": -2
+  },
+  {
+   "CODE": "סופית",
+   "INITSTATFLAG": null,
+   "ACTIVEFLAG": null,
+   "FINAL": "Y",
+   "CANCEL": null,
+   "CALLSTATUS": -3
+  },
+  {
+   "CODE": "מבוטלת",
+   "INITSTATFLAG": null,
+   "ACTIVEFLAG": null,
+   "FINAL": null,
+   "CANCEL": "Y",
+   "CALLSTATUS": -4
+  },
+  {
+   "CODE": "FAQ",
+   "INITSTATFLAG": null,
+   "ACTIVEFLAG": null,
+   "FINAL": null,
+   "CANCEL": null,
+   "CALLSTATUS": -5
+  }
+ ],
+ "active": {
+  "total": 87,
+  "by_status": {
+   "שיבוץ טכנאי": 50,
+   "תחילת טיפול": 30,
+   "החזרה לשיבוץ": 3,
+   "הקפאה": 2,
+   "ממתין ללקוח": 1,
+   "אין מענה": 1
+  },
+  "by_start_year": {
+   "2026": 87
+  },
+  "by_age_since_last_status": {
+   "30-90d": 6,
+   "90d-1y": 2,
+   "7-30d": 17,
+   "3-7d": 38,
+   "1-3d": 24
+  },
+  "technician_logins": {
+   "מעבדה": 52,
+   "דימה": 10,
+   "אייל": 8,
+   "אבי": 8,
+   "תומר": 4,
+   "אריה": 3,
+   "רון": 1,
+   "דודי": 1
+  },
+  "with_second_technician": 0,
+  "opened_by_logins": {
+   "ODATA": 83,
+   "דימה": 4
+  },
+  "priority_values": {
+   "—": 82,
+   "5": 5
+  },
+  "distinct_customers": 25,
+  "filled": {
+   "CONTNUM": 12,
+   "SLAFLAG": 0,
+   "RESPONSETIME": 0,
+   "CALLTYPECODE": 38,
+   "SERVTCODE": 87,
+   "ZONECODE": 0,
+   "REQEDATE": 0,
+   "BRANCHNAME": 0
+  },
+  "call_types": {
+   "—": 49,
+   "בטיפול": 30,
+   "ממתין ללקוח": 3,
+   "סגורה": 3,
+   "VIP": 1,
+   "לשיבוץ": 1
+  },
+  "service_types": {
+   "001": 75,
+   "117": 12
+  }
+ },
+ "created": {
+  "total": 693,
+  "per_day_avg": 11.6,
+  "per_day_max": 66,
+  "by_weekday": {
+   "Tue": 122,
+   "Wed": 149,
+   "Thu": 151,
+   "Sun": 150,
+   "Mon": 113,
+   "Fri": 4,
+   "Sat": 4
+  },
+  "by_hour": {
+   "6": 1,
+   "7": 28,
+   "8": 54,
+   "9": 99,
+   "10": 103,
+   "11": 79,
+   "12": 75,
+   "13": 60,
+   "14": 70,
+   "15": 53,
+   "16": 31,
+   "17": 15,
+   "18": 5,
+   "19": 7,
+   "20": 5,
+   "21": 4,
+   "22": 1,
+   "23": 3
+  },
+  "still_active": 84,
+  "status_now": {
+   "נסגרה": 596,
+   "שיבוץ טכנאי": 50,
+   "תחילת טיפול": 29,
+   "ביטול מהלקוח": 9,
+   "מבוטלת": 3,
+   "החזרה לשיבוץ": 3,
+   "ללא חיוב": 1,
+   "ממתין ללקוח": 1,
+   "אין מענה": 1
+  },
+  "opened_by_logins": {
+   "ODATA": 665,
+   "דימה": 21,
+   "אבי": 3,
+   "תומר": 2,
+   "אלכס": 1,
+   "אריה": 1
+  }
+ },
+ "closed": {
+  "total": 0,
+  "by_status": {},
+  "hours_start_to_last_status_median": null
+ },
+ "text": {
+  "sampled": 25,
+  "chars_avg": 733,
+  "chars_max": 2180,
+  "header_lines_per_ticket": [
+   0,
+   0,
+   0,
+   0,
+   1,
+   2,
+   0,
+   2,
+   0,
+   3,
+   1,
+   2,
+   2,
+   0,
+   1,
+   0,
+   2,
+   6,
+   3,
+   0,
+   0,
+   4,
+   5,
+   2,
+   0
+  ],
+  "header_shapes_top": [
+   [
+    "999-9999999",
+    8
+   ],
+   [
+    "a,aa,aa {aa:9aa;aa-aa:99.9aa;aa-aa:'aa';}aa > aa > a {aa: aa-aa;}אא 99:99 99/99/99",
+    6
+   ],
+   [
+    "אא – 999-9999999",
+    6
+   ],
+   [
+    "aa: aa, 99 aa 9999 aa 99:99",
+    4
+   ],
+   [
+    "------------------------- אא אא אא 99/99/9999 99:99:99 -------------------------",
+    2
+   ],
+   [
+    "------------------------- אא אא 99/99/9999 99:99:99 -------------------------",
+    2
+   ],
+   [
+    "99-999-9999",
+    2
+   ],
+   [
+    "[99:99] אא אא",
+    1
+   ],
+   [
+    "[99:99] אא אא אא אא אא אא aa אא אא אא אא אא אא",
+    1
+   ],
+   [
+    "[99:99] אא",
+    1
+   ],
+   [
+    "99-999-9999 | אא:",
+    1
+   ],
+   [
+    "aa aa: 99-999-9999 | aa aa:",
+    1
+   ],
+   [
+    "אא 9+999-99-9999999",
+    1
+   ]
+  ]
+ },
+ "internal_dialog": {
+  "sampled": 25,
+  "with_text": 0
+ },
+ "changes_log": {
+  "sampled": 25,
+  "tickets_with_entries": 23,
+  "fields": {
+   "סוג קריאה": 27,
+   "לטיפול": 20,
+   "מחסן חלקי חילוף": 3,
+   "ת. שיבוץ": 1,
+   "משעה": 1,
+   "עד תאריך": 1,
+   "עד שעה": 1,
+   "פרטים": 1
+  }
+ },
+ "last_changed_subform": {
+  "sampled": 25,
+  "udate_differs_from_start": 23
+ },
+ "service_contracts": {
+  "error": "HTTP 400: לא ניתן להפעיל API למסך זה."
+ },
+ "work_reports": {
+  "rows_in_window": 16,
+  "technicians": {
+   "דימה": 15,
+   "אריה": 1
+  }
+ },
+ "calls": 10,
+ "seconds": 13.1
+}

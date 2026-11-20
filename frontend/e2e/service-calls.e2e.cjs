@@ -64,6 +64,13 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         const vipTotal = (await api('/service-calls/tickets?vip=true')).json.total;
         check('VIP filter', (await page.locator('.MuiDataGrid-row').count()) === Math.min(vipTotal, 50), `vip ${vipTotal}`);
         await page.getByText('VIP', { exact: true }).first().click();
+        // «ללא טכנאי»: the bots' «מעבדה» = nobody assigned yet (production survey 2026-11-20)
+        await page.getByTestId('svc-no-tech').click();
+        await page.waitForTimeout(1200);
+        const noTech = (await api('/service-calls/tickets?no_technician=true')).json.total;
+        const cells = noTech ? await page.locator('.MuiDataGrid-row [data-field="prio_technician"]').allInnerTexts() : [];
+        check('«ללא טכנאי» shows «לא שובץ»', cells.every(t => t === 'לא שובץ'), `${noTech} tickets`);
+        await page.getByTestId('svc-no-tech').click();
         await page.getByRole('button', { name: 'סגורות' }).click();
         await page.waitForTimeout(1200);
         check('«סגורות» loads', errors.length === 0);
@@ -80,6 +87,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByRole('tab', { name: 'סטטוסים' }).click();
         await page.getByTestId('svc-status-map').waitFor();
         check('status map lists «תחילת טיפול»', (await page.getByTestId('svc-status-map').innerText()).includes('תחילת טיפול'));
+        check('rules: VIP by call type and «עוד לא שובץ»', (await page.getByTestId('svc-rules').innerText()).includes('מעבדה'));
         await page.getByRole('tab', { name: 'טכנאים' }).click();
         await page.getByTestId('svc-technicians').waitFor();
         check('technicians: users and the logins seen', (await page.getByTestId('svc-technicians').innerText()).includes('שם המשתמש ב-Priority'));

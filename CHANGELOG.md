@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- «קריאות שירות»: **production survey (stage 0.3).** The agent's report was checked (sha256 OK, 10 calls, no personal data). A copy is in `docs/service_calls/survey/` and the results are in `PRIORITY_FIELDS.md` §5. Changes:
+  - The default status map now also has production's codes: «שיבוץ טכנאי» → «ממתינה להקצאה», and «אין מענה» / «ממתין ללקוח» → «ממתינה».
+  - New setting `svc_settings.rules` (migration `j9l1n3p5r7t9`, edited in the «סטטוסים» tab):
+    - VIP is marked by the call type `CALLTYPECODE = VIP` (production has no «שירות VIP» status) or by a status;
+    - the technician logins «מעבדה» / «ODATA» mean «nobody assigned yet», because our bots open every ticket with «מעבדה». The queue shows them as «לא שובץ» and has a «ללא טכנאי» filter.
+  - When the last full list had fewer than 1000 active tickets (production has 87), every scheduled read is a full one. It costs the same single call and also catches technician and call-type changes, which do not move `STATUSDATE` and are the most frequent changes in the production change log.
+  - `priority_tickets_survey.py` now counts closed tickets by the codes of the inactive statuses, because their `ACTIVEFLAG` is null rather than 'N'.
+  - Help articles updated. Tests: `test_production_codes_and_rules`, plus additions to `test_due`, `test_sync_full_and_delta` and `test_api`.
 - **«קריאות שירות» — stage 1, part A** (`docs/service_calls/CONCEPT.md` §17). New module `service_calls`, off by default, with a hub card in the Priority group, the permissions `service_calls.work` / `service_calls.settings` and the menu item «קריאות שירות».
   - Tables `svc_settings`, `svc_tickets`, `svc_events` and `svc_technicians` (migration `i8k0m2o4q6s8`).
   - Settings: «מעקב מתאריך», the automatic sync switch, intervals inside and outside working hours, the full-refresh interval and an optional daily Priority call limit (none by default).

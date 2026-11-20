@@ -29,8 +29,12 @@ STATES = {
     "final": "סגורה סופית",
     "cancelled": "בוטלה",
 }
+# Codes of both companies: production (survey 2026-11-20, docs/service_calls/PRIORITY_FIELDS.md §5) and test
 DEFAULT_STATUS_MAP = {
-    "שיבוץ לטכנאי": "unassigned",
+    "שיבוץ טכנאי": "unassigned",     # production's initial status
+    "אין מענה": "waiting",           # production: the customer does not answer
+    "ממתין ללקוח": "waiting",        # production
+    "שיבוץ לטכנאי": "unassigned",    # the test company's initial status
     "החזרה לשיבוץ": "unassigned",
     "שירות VIP": "unassigned",      # VIP is a mark, not a state (§5.3) — sync sets ticket.vip
     "לביצוע": "assigned",
@@ -44,7 +48,9 @@ DEFAULT_STATUS_MAP = {
     "ללא חיוב": "final",
     "סופית": "final",
 }
-VIP_STATUSES = ("שירות VIP",)
+# production marks VIP by the call type (CALLTYPECODE «VIP»), and the bots open every ticket with the technician «מעבדה» —
+# on production that login means «nobody assigned yet», not the workshop (PRIORITY_FIELDS.md §5)
+DEFAULT_RULES = {"vip_statuses": ["שירות VIP"], "vip_call_types": ["VIP"], "unassigned_logins": ["מעבדה", "ODATA"]}
 DAYS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
 DAY_LABELS = {"sun": "ראשון", "mon": "שני", "tue": "שלישי", "wed": "רביעי", "thu": "חמישי", "fri": "שישי", "sat": "שבת"}
 DEFAULT_CALENDAR = {
@@ -116,6 +122,29 @@ def normalize_status_map(raw: Optional[dict]) -> dict:
     return out
 
 
+def _codes(v, n=20) -> list:
+    out = []
+    for x in (v if isinstance(v, (list, tuple)) else []):
+        x = str(x).strip()[:32]
+        if x and x not in out:
+            out.append(x)
+    return out[:n]
+
+
+def normalize_rules(raw: Optional[dict]) -> dict:
+    raw = raw or {}
+    return {k: (_codes(raw[k]) if k in raw else list(v)) for k, v in DEFAULT_RULES.items()}
+
+
+def is_vip(status: Optional[str], call_type: Optional[str], rules: dict) -> bool:
+    return bool((status and status in rules["vip_statuses"]) or (call_type and call_type in rules["vip_call_types"]))
+
+
+def technician_of(login: Optional[str], rules: dict) -> Optional[str]:
+    """The real technician: None for the logins that mean «nobody assigned yet»."""
+    return None if not login or login in rules["unassigned_logins"] else login
+
+
 def state_for(status: Optional[str], status_map: dict, active: bool = True) -> str:
     if status and status in status_map:
         return status_map[status]
@@ -180,6 +209,10 @@ def validate_update(body: dict) -> dict:
         cal = normalize_calendar(body["calendar"] or {}, strict=True)
         cal["saved"] = True
         out["calendar"] = cal
+    if "rules" in body:
+        if not isinstance(body["rules"], dict):
+            raise SettingsError("כללים לא תקינים")
+        out["rules"] = normalize_rules({**normalize_rules(None), **{k: v for k, v in body["rules"].items() if k in DEFAULT_RULES}})
     if "status_map" in body:
         bad = [s for s in (body["status_map"] or {}).values() if s not in STATES]
         if bad:
@@ -196,6 +229,7 @@ def public(row: Any) -> dict:
         "daily_call_limit": row.daily_call_limit,
         "calendar": normalize_calendar(row.calendar),
         "status_map": normalize_status_map(row.status_map),
+        "rules": normalize_rules(row.rules),
         "states": STATES,
         "work_time_now": is_work_time(normalize_calendar(row.calendar)),
         "last_sync": row.last_sync or {},

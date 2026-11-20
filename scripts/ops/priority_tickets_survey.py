@@ -163,8 +163,11 @@ def main() -> None:
                       "still_active": sum(1 for r in created if r.get("ACTIVEFLAG") == "Y"), "status_now": dist(created, "CALLSTATUSCODE"),
                       "opened_by_logins": dist(created, "SUSERLOGIN")}
 
-    # 4. closed / finished in the window (not active, status changed in the window)
-    closed = paged(c, "DOCUMENTS_Q", {"$select": "DOCNO,TYPE,CALLSTATUSCODE,STATUSDATE,STARTDATE", "$filter": f"ACTIVEFLAG eq 'N' and STATUSDATE ge {iso(since)}", "$orderby": "DOC"})
+    # 4. closed / finished in the window: the statuses that are not active (their ACTIVEFLAG is null, not 'N' — the production
+    #    survey of 2026-11-20 got 0 with «ACTIVEFLAG eq 'N'»)
+    done = [s["CODE"] for s in rep["statuses"] if s.get("ACTIVEFLAG") != "Y" and s.get("CODE")]
+    by_status = " or ".join("CALLSTATUSCODE eq '" + code.replace("'", "''") + "'" for code in done) or "CALLSTATUSCODE eq ''"
+    closed = paged(c, "DOCUMENTS_Q", {"$select": "DOCNO,TYPE,CALLSTATUSCODE,STATUSDATE,STARTDATE", "$filter": f"({by_status}) and STATUSDATE ge {iso(since)}", "$orderby": "DOC"})
     durations = sorted((datetime.fromisoformat(r["STATUSDATE"]) - datetime.fromisoformat(r["STARTDATE"])).total_seconds() / 3600
                        for r in closed if r.get("STATUSDATE") and r.get("STARTDATE"))
     rep["closed"] = {"total": len(closed), "by_status": dist(closed, "CALLSTATUSCODE"),

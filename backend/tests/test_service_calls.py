@@ -60,6 +60,19 @@ def test_validate_update_and_status_map():
     assert cfg.validate_update({"status_map": {"נסגרה": "closed", "X": "lab"}})["status_map"] == {"X": "lab"}
 
 
+def test_production_codes_and_rules():
+    """Production (survey 2026-11-20): «שיבוץ טכנאי» / «אין מענה» / «ממתין ללקוח», VIP by the call type, «מעבדה» = nobody yet."""
+    m = cfg.normalize_status_map(None)
+    assert m["שיבוץ טכנאי"] == "unassigned" and m["אין מענה"] == "waiting" and m["ממתין ללקוח"] == "waiting" and m["שיבוץ לטכנאי"] == "unassigned"
+    r = cfg.normalize_rules(None)
+    assert cfg.is_vip("שיבוץ טכנאי", "VIP", r) and cfg.is_vip("שירות VIP", None, r) and not cfg.is_vip("לביצוע", "בטיפול", r)
+    assert cfg.technician_of("מעבדה", r) is None and cfg.technician_of("ODATA", r) is None and cfg.technician_of("דימה", r) == "דימה"
+    r2 = cfg.validate_update({"rules": {"vip_call_types": ["VIP", " VIP ", "זהב"], "unassigned_logins": []}})["rules"]
+    assert r2 == {"vip_statuses": ["שירות VIP"], "vip_call_types": ["VIP", "זהב"], "unassigned_logins": []}
+    with pytest.raises(cfg.SettingsError):
+        cfg.validate_update({"rules": "x"})
+
+
 def test_due():
     now = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)                         # Sunday 10:00 Israel — working time
     row = SimpleNamespace(monitor_from=None, full_minutes=60, daily_call_limit=None, last_full_at=None, last_sync={},
@@ -74,6 +87,10 @@ def test_due():
     night = datetime(2026, 11, 22, 20, 0, tzinfo=timezone.utc)                       # 22:00 — outside: every 15 minutes
     row.last_full_at, row.last_sync = night - timedelta(minutes=10), {"at": (night - timedelta(minutes=5)).isoformat()}
     assert sync.due(row, night, 0) is None
+    row.last_sync = {"at": (now - timedelta(seconds=61)).isoformat(), "kind": "full", "counts": {"active": 87}}
+    assert sync.due(row, now, 0) == "full"                                           # a short list: every read is a full one
+    row.last_sync = {"at": (now - timedelta(seconds=61)).isoformat(), "kind": "full", "counts": {"active": 1655}}
+    assert sync.due(row, now, 0) == "delta"
     row.daily_call_limit = 100                                                       # the limit reached: no deltas
     row.last_sync = {"at": (now - timedelta(minutes=5)).isoformat()}
     assert sync.due(row, now, 100) is None and sync.due(row, now, 99) == "delta"
@@ -200,12 +217,17 @@ def test_sync_full_and_delta(env):
     fake.put("SVT26000001", STARTDATE=_t(now - timedelta(days=2)), STATUSDATE=_t(now - timedelta(days=2)))
     fake.put("SVT26000003", STARTDATE=_t(now - timedelta(days=1)), STATUSDATE=_t(now - timedelta(days=1)), CALLSTATUSCODE="שירות VIP", CUSTNAME="SVT999")
     fake.put("SVT26000004", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), CALLSTATUSCODE="לביצוע", TECHNICIANLOGIN="אלכס")
+    # production: the initial status «שיבוץ טכנאי», VIP by the call type, the bots' technician «מעבדה»
+    fake.put("SVT26000005", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), CALLSTATUSCODE="שיבוץ טכנאי",
+             CALLTYPECODE="VIP", TECHNICIANLOGIN="מעבדה")
     # older than «monitor_from»: never imported
     fake.put("SVT26000002", STARTDATE="2025-03-01T10:00:00+02:00", STATUSDATE="2025-03-02T10:00:00+02:00")
 
     res, ops = c.portal.call(_run, "full", fake, now)
     # (other tickets already in this database are «missing» from the fake list and re-read by number — svc_get)
-    assert res["ok"] and res["counts"]["new"] == 3 and ops[0] == "svc_list" and set(fake.methods) == {"GET"}
+    assert res["ok"] and res["counts"]["new"] == 4 and res["counts"]["active"] == 4 and ops[0] == "svc_list" and set(fake.methods) == {"GET"}
+    t5, _ = c.portal.call(_ticket, "SVT26000005")
+    assert t5.state == "unassigned" and t5.vip and t5.call_type == "VIP" and t5.prio_technician == "מעבדה"
     t1, ev1 = c.portal.call(_ticket, "SVT26000001")
     assert t1.state == "unassigned" and str(t1.company_id) == env.cid and ev1 == ["new"] and t1.contact_name == "דנה"
     t3, _ = c.portal.call(_ticket, "SVT26000003")
@@ -280,13 +302,15 @@ def test_api(env, monkeypatch):
     now = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)
     fake = FakeClient()
     fake.put("SVT26000011", STARTDATE=_t(now), STATUSDATE=_t(now), TECHNICIANLOGIN="svtlogin")
-    fake.put("SVT26000012", STARTDATE=_t(now), STATUSDATE=_t(now), CALLSTATUSCODE="שירות VIP")
+    fake.put("SVT26000012", STARTDATE=_t(now), STATUSDATE=_t(now), CALLSTATUSCODE="שירות VIP", TECHNICIANLOGIN="מעבדה")
     c.portal.call(_run, "full", fake, now)
     assert c.get("/api/service-calls/tickets", headers=h["none"]).status_code == 403
     q = c.get("/api/service-calls/tickets", headers=h["tech"], params={"q": "SVT2600001"}).json()
     assert [r["docno"] for r in q["rows"]] == ["SVT26000012", "SVT26000011"]          # VIP first
     assert q["rows"][1]["company"] == PREFIX + " Alpha" and q["rows"][1]["state_label"] == "ממתינה להקצאה"
     assert c.get("/api/service-calls/tickets", headers=h["tech"], params={"q": "SVT2600001", "vip": True}).json()["total"] == 1
+    nobody = c.get("/api/service-calls/tickets", headers=h["tech"], params={"q": "SVT2600001", "no_technician": True}).json()
+    assert [r["docno"] for r in nobody["rows"]] == ["SVT26000012"] and nobody["rows"][0]["technician_assigned"] is False
     card = c.get("/api/service-calls/tickets/svt26000011", headers=h["tech"]).json()
     assert card["docno"] == "SVT26000011" and card["events"][0]["text"] == "הקריאה נקלטה מ-Priority" and card["technician_user"] is None
     assert c.get("/api/service-calls/tickets/SVT00000000", headers=h["tech"]).status_code == 404

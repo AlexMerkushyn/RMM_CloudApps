@@ -11,7 +11,7 @@ import {
 import { Add as AddIcon, DeleteOutline as DeleteIcon, Sync as SyncIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
-import type { SvcCalendar, SvcPeriod, SvcSettings, SvcSettingsIn, SvcTechnicians } from '../../types/serviceCalls';
+import type { SvcCalendar, SvcPeriod, SvcRules, SvcSettings, SvcSettingsIn, SvcTechnicians } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 
 const DAYS: [keyof SvcCalendar['days'], string][] = [['sun', 'ראשון'], ['mon', 'שני'], ['tue', 'שלישי'], ['wed', 'רביעי'], ['thu', 'חמישי'], ['fri', 'שישי'], ['sat', 'שבת']];
@@ -228,6 +228,31 @@ export const SvcStatusMapPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
     );
 };
 
+const RULES: [keyof SvcRules, string, string][] = [
+    ['vip_call_types', 'סוגי קריאה שמסמנים VIP', 'ב-Priority של הארגון VIP מסומן בשדה «סוג קריאה» (CALLTYPECODE)'],
+    ['vip_statuses', 'סטטוסים שמסמנים VIP', 'למשל «שירות VIP», אם הוא קיים ב-Priority'],
+    ['unassigned_logins', 'שמות טכנאי שמשמעותם «עוד לא שובץ»', 'הבוטים פותחים כל קריאה עם הטכנאי «מעבדה» — קריאה כזו עוד לא שובצה לאף אחד'],
+];
+
+/** VIP markers and the «nobody assigned yet» logins (production survey 2026-11-20) */
+export const SvcRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { s, save } = useSvcSettings();
+    const [edit, setRules] = useState<SvcRules | null>(null);
+    if (!s) return null;
+    const rules = edit ?? s.rules;
+    const dirty = JSON.stringify(rules) !== JSON.stringify(s.rules);
+    return (
+        <Panel title="VIP ו«עוד לא שובץ»" testid="svc-rules">
+            {RULES.map(([k, label, help]) => (
+                <Autocomplete key={k} multiple freeSolo options={[]} value={rules[k]} disabled={!canWrite} sx={{ mb: 2 }}
+                    onChange={(_, v) => setRules({ ...rules, [k]: v.map(x => String(x).trim()).filter(Boolean) })}
+                    renderInput={p => <TextField {...p} label={label} helperText={`${help}. Enter מוסיף ערך.`} />} />
+            ))}
+            {canWrite && <Button variant="contained" disabled={!dirty} onClick={async () => { if (await save({ rules })) setRules(null); }}>שמירה</Button>}
+        </Panel>
+    );
+};
+
 /** «טכנאים»: every portal user can be a technician; their Priority login (TECHNICIANLOGIN) */
 export const SvcTechniciansPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const { enqueueSnackbar } = useSnackbar();
@@ -275,7 +300,8 @@ export const SvcTechniciansPanel: React.FC<{ canWrite: boolean }> = ({ canWrite 
             <Panel title="שמות ב-Priority בלי משתמש בפורטל">
                 {free.length === 0 ? <Typography variant="body2" color="text.secondary">כל השמות שמופיעים בקריאות משויכים.</Typography> : (
                     <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                        {free.map(l => <Tooltip key={l.login} title={`${l.tickets} קריאות`}><Chip label={`${l.login} · ${l.tickets}`} variant="outlined" /></Tooltip>)}
+                        {free.map(l => <Tooltip key={l.login} title={l.means_unassigned ? `${l.tickets} קריאות — השם הזה מסמן «עוד לא שובץ» (הגדרה בלשונית «סטטוסים»)` : `${l.tickets} קריאות`}>
+                            <Chip label={`${l.login} · ${l.tickets}${l.means_unassigned ? ' · לא שובץ' : ''}`} variant="outlined" /></Tooltip>)}
                     </Box>
                 )}
             </Panel>

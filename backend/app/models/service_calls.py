@@ -28,6 +28,7 @@ class SvcSettings(Base):
     daily_call_limit = Column(Integer, nullable=True)        # None = no limit (owner 2026-11-20)
     calendar = Column(JSONB, nullable=False, default=dict, server_default="{}")             # settings.normalize_calendar
     status_map = Column(JSONB, nullable=False, default=dict, server_default="{}")           # settings.normalize_status_map
+    rules = Column(JSONB, nullable=False, default=dict, server_default="{}")                # settings.normalize_rules: VIP markers, «nobody yet» logins
     last_list_at = Column(DateTime(timezone=True), nullable=True)   # the newest STATUSDATE / STARTDATE already read
     last_full_at = Column(DateTime(timezone=True), nullable=True)
     last_sync = Column(JSONB, nullable=False, default=dict, server_default="{}")            # kind, at, ok, counts, error, calls

@@ -39,7 +39,7 @@ EVENT_TEXT = {
     "technician": "הטכנאי ב-Priority השתנה",
     "closed": "הקריאה נסגרה ב-Priority",
     "reopened": "הקריאה נפתחה מחדש ב-Priority",
-    "vip": "סומנה VIP (סטטוס «שירות VIP» ב-Priority)",
+    "vip": "סומנה VIP לפי Priority (סטטוס או סוג קריאה)",
 }
 
 
@@ -147,8 +147,16 @@ def due(row: SvcSettings, now: Optional[datetime] = None, used_today: Optional[i
         return "full"
     last = _when((row.last_sync or {}).get("at"))
     if not last or (now - last).total_seconds() >= cfg.interval_s(row, now):
-        return "delta"
+        # a short monitored list (production: ~90 active) fits one page: a full read costs the same one call as a delta and
+        # also sees what does not move STATUSDATE — the technician («לטיפול») and the call type, the most frequent changes
+        return "full" if 0 <= _active_last(row) < PAGE else "delta"
     return None
+
+
+def _active_last(row: SvcSettings) -> int:
+    """How many active tickets the last successful full read returned (-1: unknown)."""
+    c = (row.last_sync or {}).get("counts") or {}
+    return int(c["active"]) if isinstance(c.get("active"), int) else -1
 
 
 async def _company_map(db: AsyncSession) -> dict[str, Any]:
@@ -167,8 +175,9 @@ def _event(db: AsyncSession, t: SvcTicket, kind: str, data: Optional[dict] = Non
 
 
 async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, companies: dict, now: datetime,
-                     monitor_from: date) -> dict:
+                     monitor_from: date, rules: Optional[dict] = None) -> dict:
     """Upsert the rows read from Priority; returns counts."""
+    rules = rules or cfg.normalize_rules(None)
     counts = {"read": len(rows), "new": 0, "changed": 0, "closed": 0, "skipped_old": 0}
     border = cfg.day_start(monitor_from)
     docnos = [r.get("DOCNO") for r in rows if r.get("DOCNO")]
@@ -187,7 +196,7 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
                 continue
             t = SvcTicket(docno=docno, **f, prio_hash=h, synced_at=now, company_id=companies.get((f["custname"] or "").upper()),
                           state=cfg.state_for(f["prio_status"], status_map, f["prio_active"]), state_since=now, version=1)
-            if f["prio_status"] in cfg.VIP_STATUSES:
+            if cfg.is_vip(f["prio_status"], f["call_type"], rules):
                 t.vip, t.vip_source = True, "priority"
             db.add(t)
             await db.flush()
@@ -204,9 +213,9 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
             new_state = cfg.state_for(f["prio_status"], status_map, f["prio_active"])
             if new_state != t.state:
                 t.state, t.state_since = new_state, now
-            if f["prio_status"] in cfg.VIP_STATUSES and not t.vip:
-                t.vip, t.vip_source = True, "priority"
-                _event(db, t, "vip", {}, now)
+        if not t.vip and cfg.is_vip(f["prio_status"], f["call_type"], rules):
+            t.vip, t.vip_source = True, "priority"
+            _event(db, t, "vip", {}, now)
         if f["prio_technician"] != t.prio_technician:
             _event(db, t, "technician", {"before": t.prio_technician, "after": f["prio_technician"]}, now)
         if t.prio_active and not f["prio_active"]:
@@ -237,6 +246,7 @@ async def run(db: AsyncSession, reader: Reader, kind: str, now: Optional[datetim
         if kind == "full":
             b = _odata_time(border)
             rows = reader.rows(f"ACTIVEFLAG eq 'Y' and (STATUSDATE ge {b} or STARTDATE ge {b})")
+            active_read = len(rows)
             seen = {r.get("DOCNO") for r in rows}
             # only tickets inside the border: after «מעקב מתאריך» moved later, older ones are no longer re-read every hour
             inside = or_(SvcTicket.started_at >= border, SvcTicket.prio_status_at >= border)
@@ -247,7 +257,9 @@ async def run(db: AsyncSession, reader: Reader, kind: str, now: Optional[datetim
             since = max(border, (row.last_list_at or border) - MARGIN)
             s = _odata_time(since)
             rows = reader.rows(f"STATUSDATE ge {s} or STARTDATE ge {s}")
-        counts = await apply_rows(db, rows, status_map, companies, now, row.monitor_from)
+        counts = await apply_rows(db, rows, status_map, companies, now, row.monitor_from, cfg.normalize_rules(row.rules))
+        if kind == "full":
+            counts["active"] = active_read
         row.last_list_at = now
         if kind == "full":
             row.last_full_at = now
