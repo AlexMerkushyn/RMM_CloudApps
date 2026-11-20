@@ -10,9 +10,13 @@ POST /service-calls/sync                service_calls.settings:write — queue a
 GET  /service-calls/technicians         service_calls.settings:read — portal users ↔ Priority logins + logins seen in tickets
 PUT  /service-calls/technicians/{id}    service_calls.settings:write (audited)
 GET  /service-calls/tickets             service_calls.work:read — the queue (filters, counts per state)
-GET  /service-calls/tickets/{docno}     service_calls.work:read — one ticket with its timeline
+GET  /service-calls/tickets/{docno}     service_calls.work:read — one ticket with its timeline and its writes to Priority
+POST /service-calls/tickets/{docno}/take                  service_calls.work:write — «קח אליי» (version check)
+POST /service-calls/tickets/{docno}/state                 service_calls.work:write — a move: in_progress / waiting / closed
+POST /service-calls/tickets/{docno}/outbox/{id}/retry     service_calls.work:write — a failed / conflicting write again
+POST /service-calls/tickets/{docno}/outbox/{id}/cancel    service_calls.work:write — drop a waiting / failed write
 """
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 
@@ -24,16 +28,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_db
 from app.dependencies import check_permission, client_ip
 from app.models.company import Company
-from app.models.service_calls import SvcEvent, SvcTechnician, SvcTicket
+from app.models.service_calls import SvcEvent, SvcOutbox, SvcTechnician, SvcTicket
 from app.models.user import User
 from app.services.service_calls import settings as cfg
-from app.services.service_calls import sync
+from app.services.service_calls import actions, sync
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/service-calls", tags=["service-calls"])
 settings_read = check_permission("service_calls.settings", "read")
 settings_write = check_permission("service_calls.settings", "write")
 work_read = check_permission("service_calls.work", "read")
+work_write = check_permission("service_calls.work", "write")
 
 
 def _iso(d: Optional[datetime]) -> Optional[str]:
@@ -77,7 +82,8 @@ async def put_settings(request: Request, body: dict = Body(...), db: AsyncSessio
     await db.commit()
     await db.refresh(row)
     await _audit(request, user, "SERVICE_CALLS_SETTINGS", {"changed": sorted(changes),
-                 **({"monitor_from": str(changes["monitor_from"])} if "monitor_from" in changes else {})})
+                 **({"monitor_from": str(changes["monitor_from"])} if "monitor_from" in changes else {}),
+                 **({"writes_enabled": changes["writes_enabled"]} if "writes_enabled" in changes else {})})
     return await get_settings(db, user)
 
 
@@ -147,7 +153,8 @@ def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: 
         "prio_active": t.prio_active, "prio_technician": t.prio_technician, "technician_user": tech_user,
         "technician_assigned": cfg.technician_of(t.prio_technician, rules) is not None,
         "prio_priority": t.prio_priority, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
-        "state_since": _iso(t.state_since), "owner": owner, "vip": t.vip, "synced_at": _iso(t.synced_at),
+        "state_since": _iso(t.state_since), "owner": owner, "owner_id": str(t.owner_id) if t.owner_id else None, "vip": t.vip,
+        "synced_at": _iso(t.synced_at), "version": t.version,
     }
 
 
@@ -160,12 +167,15 @@ async def tickets(
     company_id: Optional[UUID] = None,
     technician: Optional[str] = Query(None, max_length=32),
     no_technician: bool = False,
+    mine: bool = False,
     page: int = Query(0, ge=0),
     page_size: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
-    _u: User = Depends(work_read),
+    me: User = Depends(work_read),
 ):
     conds = [SvcTicket.prio_active.is_(active)]
+    if mine:
+        conds.append(SvcTicket.owner_id == me.id)
     if state:
         conds.append(SvcTicket.state == state)
     if vip is not None:
@@ -201,22 +211,126 @@ async def tickets(
             "monitor_from": row.monitor_from.isoformat() if row.monitor_from else None}
 
 
-@router.get("/tickets/{docno}")
-async def ticket(docno: str, db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+async def _get(db: AsyncSession, docno: str) -> SvcTicket:
     t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno.strip().upper()[:16]))).scalars().first()
     if not t:
         raise HTTPException(status_code=404, detail="הקריאה לא נמצאה")
+    return t
+
+
+OUTBOX_STATE = {"pending": "ממתין", "sent": "נשלח", "failed": "נכשל", "conflict": "התנגשות", "cancelled": "בוטל"}
+
+
+@router.get("/tickets/{docno}")
+async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    from app.dependencies import user_can
+    t = await _get(db, docno)
     company = await db.get(Company, t.company_id) if t.company_id else None
     owner = await db.get(User, t.owner_id) if t.owner_id else None
     tech = (await db.execute(select(User.username).join(SvcTechnician, SvcTechnician.user_id == User.id)
                              .where(SvcTechnician.priority_login == t.prio_technician))).scalar() if t.prio_technician else None
-    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    srow = await sync.get_or_create(db)
+    rules = cfg.normalize_rules(srow.rules)
+    outbox = (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id).order_by(SvcOutbox.id.desc()).limit(50))).scalars().all()
     events = (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == t.id).order_by(SvcEvent.at.desc(), SvcEvent.id.desc()).limit(500))).scalars().all()
     return {
         **_row(t, company.name if company else None, owner.username if owner else None, tech, rules),
         "contact_phone": t.contact_phone, "prio_technicians": t.prio_technicians or [], "prio_opened_by": t.prio_opened_by,
         "call_type": t.call_type, "service_type": t.service_type, "contract_no": t.contract_no, "serial_no": t.serial_no,
-        "vip_source": t.vip_source, "version": t.version,
-        "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind, e.kind), "source": e.source, "data": e.data or {},
-                    "at": _iso(e.at)} for e in events],
+        "vip_source": t.vip_source,
+        "wait_reason": t.wait_reason, "wait_reason_label": cfg.WAIT_REASONS.get(t.wait_reason or ""), "follow_up_at": _iso(t.follow_up_at),
+        "close_code": t.close_code, "close_label": cfg.CLOSE_CODES.get(t.close_code or ""), "closed_at": _iso(t.closed_at),
+        "mine": t.owner_id == me.id, "can_work": user_can(me, "service_calls.work", "write"),
+        "moves": sorted(cfg.PERSON_MOVES.get(t.state, set())) if t.owner_id == me.id else [],
+        "writes_enabled": bool(srow.writes_enabled),
+        "wait_reasons": cfg.WAIT_REASONS, "close_codes": cfg.CLOSE_CODES,
+        "outbox": [{"id": o.id, "payload": o.payload or {}, "state": o.state, "state_label": OUTBOX_STATE.get(o.state, o.state),
+                    "error": o.error, "attempts": o.attempts, "created_at": _iso(o.created_at), "sent_at": _iso(o.sent_at)} for o in outbox],
+        "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind) or actions.EVENT_TEXT.get(e.kind, e.kind), "source": e.source,
+                    "data": e.data or {}, "at": _iso(e.at)} for e in events],
     }
+
+
+# ---------- working on a ticket (stage 1B) ----------
+
+def _queue_push() -> None:
+    try:
+        from app.tasks.service_calls_tasks import service_calls_push
+        service_calls_push.delay()
+    except Exception:   # noqa: BLE001 — no broker: the next tick sends it
+        pass
+
+
+class TakeIn(BaseModel):
+    version: int
+
+
+class MoveIn(BaseModel):
+    version: int
+    state: str = Field(..., max_length=24)
+    wait_reason: Optional[str] = Field(None, max_length=32)
+    follow_up_at: Optional[datetime] = None
+    close_code: Optional[str] = Field(None, max_length=32)
+
+
+async def _act(db: AsyncSession, fn, *args, **kw):
+    try:
+        out = await fn(*args, **kw)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    row = await sync.get_or_create(db)
+    if out is not None and row.writes_enabled:
+        _queue_push()
+    return out
+
+
+@router.post("/tickets/{docno}/take")
+async def take(docno: str, body: TakeIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    await _act(db, actions.take, db, t, me, body.version, rules)
+    return await ticket(docno, db, me)
+
+
+@router.post("/tickets/{docno}/state")
+async def move(docno: str, body: MoveIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    until = body.follow_up_at.replace(tzinfo=body.follow_up_at.tzinfo or cfg.TZ) if body.follow_up_at else None
+    await _act(db, actions.move, db, t, me, body.version, body.state, rules, body.wait_reason, until, body.close_code)
+    return await ticket(docno, db, me)
+
+
+async def _outbox_row(db: AsyncSession, docno: str, oid: int) -> SvcOutbox:
+    t = await _get(db, docno)
+    o = await db.get(SvcOutbox, oid)
+    if not o or o.ticket_id != t.id:
+        raise HTTPException(status_code=404, detail="העדכון לא נמצא")
+    return o
+
+
+@router.post("/tickets/{docno}/outbox/{oid}/retry")
+async def outbox_retry(docno: str, oid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    o = await _outbox_row(db, docno, oid)
+    if o.state not in ("failed", "conflict"):
+        raise HTTPException(status_code=409, detail="אפשר לנסות שוב רק עדכון שנכשל")
+    t = await db.get(SvcTicket, o.ticket_id)
+    # a conflict is retried against what Priority has now (the person looked again)
+    o.state, o.attempts, o.error, o.next_at = "pending", 0, None, datetime.now(timezone.utc)
+    if o.expect_status is not None:
+        o.expect_status = t.prio_status
+    db.add(SvcEvent(ticket_id=t.id, kind="state", source="portal", user_id=me.id, data={"note": "ניסיון חוזר לעדכון ב-Priority"}))
+    await db.commit()
+    if (await sync.get_or_create(db)).writes_enabled:
+        _queue_push()
+    return await ticket(docno, db, me)
+
+
+@router.post("/tickets/{docno}/outbox/{oid}/cancel")
+async def outbox_cancel(docno: str, oid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    o = await _outbox_row(db, docno, oid)
+    if o.state not in ("pending", "failed", "conflict"):
+        raise HTTPException(status_code=409, detail="העדכון כבר נשלח")
+    o.state, o.error = "cancelled", f"בוטל ע״י {me.username}"
+    await db.commit()
+    return await ticket(docno, db, me)

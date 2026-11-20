@@ -7,6 +7,27 @@
  */
 const { chromium } = require('playwright-core');
 const { signIn } = require('./helpers/session.cjs');
+const { execFileSync } = require('child_process');
+const path = require('path');
+const BACKEND = path.resolve(__dirname, '../../backend');
+// a temporary ticket only in the portal's copy (never in Priority): «קח אליי» and the moves are tried on it, then it is removed
+const PY = `
+import asyncio, sys
+from datetime import datetime, timezone
+from sqlalchemy import delete
+from app.db.session import AsyncSessionLocal
+from app.models.service_calls import SvcTicket
+async def main(op):
+    async with AsyncSessionLocal() as db:
+        await db.execute(delete(SvcTicket).where(SvcTicket.docno == 'SVE2E00001'))
+        if op == 'add':
+            now = datetime.now(timezone.utc)
+            db.add(SvcTicket(docno='SVE2E00001', details='e2e — בדיקה', cust_des='e2e', started_at=now, prio_status='שיבוץ טכנאי', prio_status_at=now,
+                             prio_active=True, prio_technician='מעבדה', state='unassigned', state_since=now, version=1))
+        await db.commit()
+asyncio.run(main(sys.argv[1]))
+`;
+const ticket = op => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c', PY, op], { cwd: BACKEND, env: { ...process.env, PYTHONPATH: BACKEND }, stdio: 'pipe' });
 const BASE = process.env.E2E_BASE || 'http://127.0.0.1';
 const TOKEN = process.env.E2E_TOKEN;
 const SHOTS = process.env.E2E_SHOTS;
@@ -75,6 +96,35 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.waitForTimeout(1200);
         check('«סגורות» loads', errors.length === 0);
 
+        // stage 1B on the temporary ticket: «קח אליי», «תחילת טיפול», «המתנה», «נסגרה» — only while «כתיבה ל-Priority» is off
+        const st = (await api('/service-calls/settings')).json;
+        if (st && st.writes_enabled) {
+            check('«כתיבה ל-Priority» is ON — the action steps are skipped (they would write to Priority)', true);
+        } else {
+            ticket('add');
+            writes.length = 0;
+            await page.goto(`${BASE}/service-calls?t=SVE2E00001`);
+            await page.getByTestId('svc-take').waitFor();
+            await page.getByTestId('svc-take').click();
+            await page.getByTestId('svc-outbox').waitFor();
+            const out = await page.getByTestId('svc-outbox').innerText();
+            check('take: the write waits («ממתין», writing to Priority is off)', out.includes('ממתין') && out.includes('סטטוס ← לביצוע') && out.includes('הכתיבה ל-Priority כבויה'), out.slice(0, 120).replace(/\n/g, ' '));
+            await page.getByTestId('svc-move-in_progress').click();
+            await page.getByTestId('svc-card').getByText('בטיפול', { exact: true }).first().waitFor();
+            await page.getByTestId('svc-move-waiting').click();
+            await page.getByRole('button', { name: 'שמירה' }).click();
+            await page.getByTestId('svc-actions').getByText(/ממתינה: ממתין ללקוח/).waitFor();
+            check('waiting with a reason and a time', true);
+            await page.getByTestId('svc-move-closed').click();
+            await page.getByRole('button', { name: 'סגירת הקריאה' }).click();
+            await page.getByTestId('svc-actions').getByText(/נסגרה: נפתר/).waitFor();
+            const card = await page.getByTestId('svc-card').innerText();
+            check('closed; the timeline has the steps', card.includes('נלקחה לטיפול') && card.includes('המצב השתנה'), '');
+            check('actions went through the API (POST take / state)', writes.filter(w => w.startsWith('POST')).length === 4, writes.join(' | ').slice(0, 200));
+            await shot('actions');
+            writes.length = 0;
+        }
+
         // the settings in the modules hub (looked at, never saved)
         await page.goto(`${BASE}/admin/modules/service_calls`);
         await page.getByTestId('svc-sync').waitFor({ timeout: 20000 });
@@ -95,9 +145,11 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('nothing was written', writes.length === 0, writes.join(' | '));
         check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));
     } catch (e) {
+        try { ticket('del'); } catch { /* best effort */ }
         if (String(e) !== 'Error: module off') check('unexpected error', false, String(e));
         await shot('error');
     } finally {
+        try { ticket('del'); } catch { /* best effort */ }
         await browser.close();
         console.log(`${results.filter(Boolean).length}/${results.length} passed`);
         process.exit(results.every(Boolean) ? 0 : 1);

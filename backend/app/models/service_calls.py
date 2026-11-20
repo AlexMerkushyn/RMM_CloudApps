@@ -9,6 +9,7 @@ svc_tickets      one Priority ticket (DOCUMENTS_Q, key DOCNO): the copy of its P
 svc_events       everything that happened to a ticket (new, status / technician changed in Priority, closed…) —
                  the timeline and, later, the statistics; never deleted (owner 2026-11-20: keep everything forever)
 svc_technicians  a portal user ↔ their Priority login (TECHNICIANLOGIN); every active portal user is a technician
+svc_outbox       the writes to Priority (status + technician), one row per action, idempotent, visible as ממתין / נכשל
 """
 from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -21,6 +22,7 @@ class SvcSettings(Base):
 
     id = Column(Integer, primary_key=True)
     auto_sync = Column(Boolean, nullable=False, default=True, server_default="true")
+    writes_enabled = Column(Boolean, nullable=False, default=False, server_default="false")   # «כתיבה ל-Priority» — off: actions stay in the portal
     monitor_from = Column(Date, nullable=True)               # tickets opened / changed from this day on (owner 2026-11-20)
     interval_work_s = Column(Integer, nullable=False, default=60, server_default="60")      # inside working hours
     interval_off_s = Column(Integer, nullable=False, default=900, server_default="900")     # outside them
@@ -69,6 +71,10 @@ class SvcTicket(Base):
     owner_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     vip = Column(Boolean, nullable=False, default=False, server_default="false")
     vip_source = Column(String(16), nullable=True)           # priority / company / contact / ticket
+    wait_reason = Column(String(32), nullable=True)          # settings.WAIT_REASONS (state «waiting»)
+    follow_up_at = Column(DateTime(timezone=True), nullable=True)
+    close_code = Column(String(32), nullable=True)           # settings.CLOSE_CODES
+    closed_at = Column(DateTime(timezone=True), nullable=True)
     version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -84,6 +90,25 @@ class SvcEvent(Base):
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     data = Column(JSONB, nullable=False, default=dict, server_default="{}")   # before / after
     at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+
+
+class SvcOutbox(Base):
+    """One write to Priority (status + technician in one PATCH, later text / file), sent by Celery `service_calls_push`."""
+    __tablename__ = "svc_outbox"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    action = Column(String(16), nullable=False)              # status (CALLSTATUSCODE and / or TECHNICIANLOGIN)
+    payload = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    expect_status = Column(String(32), nullable=True)        # the Priority status the person saw — otherwise «conflict»
+    idem_key = Column(String(64), nullable=False, unique=True)
+    state = Column(String(12), nullable=False, default="pending", server_default="pending", index=True)   # pending / sent / failed / conflict / cancelled
+    attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    next_at = Column(DateTime(timezone=True), nullable=True)
+    error = Column(Text, nullable=True)                      # Priority's own text (Hebrew) when it refused
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    sent_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class SvcTechnician(Base):

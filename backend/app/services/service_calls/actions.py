@@ -1,0 +1,132 @@
+"""
+A person's work on a ticket (stage 1B, docs/service_calls/CONCEPT.md §8–§9): «קח אליי» and the moves between the working
+states. Everything happens in the portal at once; what Priority must know (status + TECHNICIANLOGIN, one PATCH) goes to
+svc_outbox and is sent by Celery (services/service_calls/outbox.py) — never from the request itself.
+
+* No overwrite (§2.4): every change carries the version the person saw; a stale one is 409 with who changed it.
+* Only the owner moves a ticket (another technician takes it first, or — later — a manager reassigns it).
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.service_calls import SvcEvent, SvcOutbox, SvcTechnician, SvcTicket
+from app.models.user import User
+from app.services.service_calls import settings as cfg
+
+CLOSED = ("closed", "final", "cancelled")
+EVENT_TEXT = {
+    "taken": "נלקחה לטיפול",
+    "state": "המצב השתנה",
+    "priority_written": "עודכן ב-Priority",
+    "priority_failed": "העדכון ב-Priority נכשל",
+    "priority_conflict": "לא עודכן ב-Priority: הסטטוס שם השתנה בינתיים",
+}
+
+
+class ActionError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status, self.message = status, message
+
+
+async def login_of(db: AsyncSession, user_id) -> Optional[str]:
+    return (await db.execute(select(SvcTechnician.priority_login).where(SvcTechnician.user_id == user_id))).scalar()
+
+
+async def _bump(db: AsyncSession, t: SvcTicket, version: int, **values) -> None:
+    """Atomic «only if nobody changed it since the person looked» (409 otherwise)."""
+    tid = t.id                       # read before a rollback expires the object
+    res = await db.execute(update(SvcTicket).where(SvcTicket.id == tid, SvcTicket.version == version)
+                           .values(version=version + 1, updated_at=datetime.now(timezone.utc), **values))
+    if res.rowcount != 1:
+        await db.rollback()
+        fresh = await db.get(SvcTicket, tid, populate_existing=True)
+        who = await db.get(User, fresh.owner_id) if fresh.owner_id else None
+        raise ActionError(409, "הקריאה עודכנה בינתיים" + (f" — היא אצל {who.username}" if who else "") + ". רעננו ונסו שוב")
+
+
+async def _expected(db: AsyncSession, t: SvcTicket) -> tuple[Optional[str], Optional[str]]:
+    """(status, technician) Priority will have when the writes still waiting are sent — the next write compares to these."""
+    status, tech = t.prio_status, t.prio_technician
+    for o in (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id, SvcOutbox.state == "pending")
+                               .order_by(SvcOutbox.id))).scalars().all():
+        status = (o.payload or {}).get("CALLSTATUSCODE", status)
+        tech = (o.payload or {}).get("TECHNICIANLOGIN", tech)
+    return status, tech
+
+
+async def _enqueue(db: AsyncSession, t: SvcTicket, user: User, status: Optional[str], technician: Optional[str]) -> Optional[SvcOutbox]:
+    exp_status, exp_tech = await _expected(db, t)
+    payload = {}
+    if status and status != exp_status:
+        payload["CALLSTATUSCODE"] = status
+    if technician and technician != exp_tech:
+        payload["TECHNICIANLOGIN"] = technician
+    if not payload:
+        return None
+    row = SvcOutbox(ticket_id=t.id, action="status", payload=payload, expect_status=exp_status,
+                    idem_key=uuid.uuid4().hex, state="pending", created_by=user.id, next_at=datetime.now(timezone.utc))
+    db.add(row)
+    return row
+
+
+def _event(db: AsyncSession, t: SvcTicket, user: User, kind: str, data: dict) -> None:
+    db.add(SvcEvent(ticket_id=t.id, kind=kind, source="portal", user_id=user.id, data=data, at=datetime.now(timezone.utc)))
+
+
+async def take(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: dict) -> Optional[SvcOutbox]:
+    if t.state in CLOSED or not t.prio_active:
+        raise ActionError(409, "הקריאה סגורה")
+    if t.owner_id and t.owner_id != user.id:
+        who = await db.get(User, t.owner_id)
+        raise ActionError(409, f"הקריאה כבר נלקחה ע״י {who.username if who else 'משתמש אחר'}")
+    new_state = "assigned" if t.state == "unassigned" else t.state
+    before = t.state
+    await _bump(db, t, version, owner_id=user.id, state=new_state, state_since=datetime.now(timezone.utc) if new_state != before else t.state_since)
+    await db.refresh(t)
+    login = await login_of(db, user.id)
+    status = rules["write_status"].get("assigned") if before == "unassigned" else None
+    out = await _enqueue(db, t, user, status, login)
+    _event(db, t, user, "taken", {"user": user.username, "before": cfg.STATES.get(before), "after": cfg.STATES.get(new_state),
+                                  **({} if login else {"note": "למשתמש אין שם ב-Priority — הטכנאי ב-Priority לא ישתנה"})})
+    await db.commit()
+    return out
+
+
+async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: str, rules: dict,
+               wait_reason: Optional[str] = None, follow_up_at: Optional[datetime] = None, close_code: Optional[str] = None) -> Optional[SvcOutbox]:
+    if t.owner_id != user.id:
+        raise ActionError(409, "קודם לוקחים את הקריאה («קח אליי»)")
+    if state not in cfg.PERSON_MOVES.get(t.state, set()):
+        raise ActionError(422, f"אי אפשר לעבור מ«{cfg.STATES.get(t.state, t.state)}» ל«{cfg.STATES.get(state, state)}»")
+    values: dict = {"state": state, "state_since": datetime.now(timezone.utc), "wait_reason": None, "follow_up_at": None}
+    if state == "waiting":
+        if wait_reason not in cfg.WAIT_REASONS:
+            raise ActionError(422, "בוחרים סיבת המתנה")
+        if not follow_up_at:
+            raise ActionError(422, "קובעים עד מתי ממתינים")
+        if follow_up_at <= datetime.now(timezone.utc):
+            raise ActionError(422, "מועד החזרה לטיפול כבר עבר")
+        values.update(wait_reason=wait_reason, follow_up_at=follow_up_at)
+    if state == "closed":
+        if close_code not in cfg.CLOSE_CODES:
+            raise ActionError(422, "בוחרים איך הקריאה נסגרה")
+        values.update(close_code=close_code, closed_at=datetime.now(timezone.utc))
+    before = t.state
+    await _bump(db, t, version, **values)
+    await db.refresh(t)
+    out = await _enqueue(db, t, user, rules["write_status"].get(state) or None, await login_of(db, user.id))
+    data = {"before": cfg.STATES.get(before), "after": cfg.STATES.get(state)}
+    if wait_reason:
+        data.update(reason=cfg.WAIT_REASONS[wait_reason], until=follow_up_at.isoformat())
+    if close_code:
+        data.update(code=cfg.CLOSE_CODES[close_code])
+    _event(db, t, user, "state", data)
+    await db.commit()
+    return out

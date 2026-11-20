@@ -68,7 +68,10 @@ def test_production_codes_and_rules():
     assert cfg.is_vip("שיבוץ טכנאי", "VIP", r) and cfg.is_vip("שירות VIP", None, r) and not cfg.is_vip("לביצוע", "בטיפול", r)
     assert cfg.technician_of("מעבדה", r) is None and cfg.technician_of("ODATA", r) is None and cfg.technician_of("דימה", r) == "דימה"
     r2 = cfg.validate_update({"rules": {"vip_call_types": ["VIP", " VIP ", "זהב"], "unassigned_logins": []}})["rules"]
-    assert r2 == {"vip_statuses": ["שירות VIP"], "vip_call_types": ["VIP", "זהב"], "unassigned_logins": []}
+    assert {k: r2[k] for k in ("vip_statuses", "vip_call_types", "unassigned_logins")} == {"vip_statuses": ["שירות VIP"], "vip_call_types": ["VIP", "זהב"], "unassigned_logins": []}
+    assert r2["write_status"]["waiting"] == "הקפאה"
+    r3 = cfg.validate_update({"rules": {"write_status": {"waiting": "ממתין ללקוח", "lab": None}}})["rules"]["write_status"]
+    assert r3["waiting"] == "ממתין ללקוח" and r3["lab"] == "" and r3["assigned"] == "לביצוע"
     with pytest.raises(cfg.SettingsError):
         cfg.validate_update({"rules": "x"})
 
@@ -106,6 +109,7 @@ class FakeClient:
     def __init__(self):
         self.rows: dict[str, dict] = {}
         self.methods = []
+        self.patches = []
 
     def put(self, docno, **f):
         base = {"DOCNO": docno, "TYPE": "Q", "DOC": int(re.sub(r"\D", "", docno)), "CUSTNAME": "SVT001", "CDES": "svctest customer",
@@ -113,8 +117,26 @@ class FakeClient:
                 "TECHNICIANLOGIN": "ODATA", "SUSERLOGIN": "ODATA", "PRIORITY": 0}
         self.rows[docno] = {**base, **self.rows.get(docno, {}), **f}
 
-    def _request(self, method, path, params=None, **kw):
+    refuse: dict = {}            # status → Priority's refusal text (a business error, 400)
+    transient = 0                # the next N PATCHes fail with a 5xx
+
+    def _request(self, method, path, params=None, body=None, **kw):
         self.methods.append(method)
+        if path.startswith("DOCUMENTS_Q(DOCNO="):
+            from app.services.mail2priority.priority_client import PriorityError
+            docno = re.search(r"DOCNO='([^']+)'", path).group(1)
+            r = self.rows[docno]
+            if method == "GET":
+                return dict(r)
+            assert method == "PATCH" and set(body) <= {"CALLSTATUSCODE", "TECHNICIANLOGIN"}
+            if self.transient:
+                self.transient -= 1
+                raise PriorityError("HTTP 503: busy", status=503, transient=True)
+            if body.get("CALLSTATUSCODE") in self.refuse:
+                raise PriorityError(f"HTTP 400: {self.refuse[body['CALLSTATUSCODE']]}", status=400)
+            self.patches.append((docno, dict(body)))
+            r.update(body, STATUSDATE=datetime.now(TZ).isoformat())
+            return dict(r)
         assert method == "GET" and path == "DOCUMENTS_Q"
         flt = params["$filter"]
         if "DOCNO eq" in flt:
@@ -164,7 +186,8 @@ def env(app_client):
             db.add(co)
             tokens, users = {}, {}
             for n, perms in {"admin": {"service_calls.settings": "write", "service_calls.work": "read"},
-                             "tech": {"service_calls.work": "read"}, "none": {"documents": "read"}}.items():
+                             "tech": {"service_calls.work": "read"}, "none": {"documents": "read"},
+                             "worker": {"service_calls.work": "write"}, "other": {"service_calls.work": "write"}}.items():
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()
@@ -355,3 +378,116 @@ def test_full_rereads_only_inside_the_border(env):
     fake._request = lambda m, p, params=None, **kw: (asked.append(params["$filter"]) or orig(m, p, params=params, **kw))
     res, _ = c.portal.call(_run, "full", fake, now + timedelta(hours=1))
     assert res["ok"] and not any("SVT26000021" in f for f in asked)
+
+
+
+# ------------------------------------------------------------------ stage 1B: working on a ticket, writes to Priority
+
+async def _push(fake, docnos):
+    from app.services.service_calls import outbox
+    async with AsyncSessionLocal() as db:
+        ids = {i for (i,) in (await db.execute(select(SvcTicket.id).where(SvcTicket.docno.in_(docnos)))).all()}
+        return await outbox.push(db, fake, lambda op: None, ticket_ids=ids)
+
+
+def test_take_move_and_push(env, monkeypatch):
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    for n in ("31", "32"):
+        fake.put(f"SVT260000{n}", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), TECHNICIANLOGIN="מעבדה")
+    c.portal.call(_run, "full", fake, now)
+    assert c.put(f"/api/service-calls/technicians/{env.users['worker']}", headers=h["admin"], json={"priority_login": "svtw"}).status_code == 200
+    card = c.get("/api/service-calls/tickets/SVT26000031", headers=h["worker"]).json()
+    v = card["version"]
+    assert card["moves"] == [] and card["can_work"] and card["writes_enabled"] is False
+    # read-only users cannot act
+    assert c.post("/api/service-calls/tickets/SVT26000031/take", headers=h["tech"], json={"version": v}).status_code == 403
+    # «קח אליי»
+    r = c.post("/api/service-calls/tickets/SVT26000031/take", headers=h["worker"], json={"version": v})
+    assert r.status_code == 200, r.text
+    card = r.json()
+    assert card["state"] == "assigned" and card["mine"] and card["moves"] == ["closed", "in_progress", "waiting"]
+    assert card["outbox"][0]["payload"] == {"CALLSTATUSCODE": "לביצוע", "TECHNICIANLOGIN": "svtw"} and card["outbox"][0]["state_label"] == "ממתין"
+    assert card["events"][0]["text"] == "נלקחה לטיפול"
+    # someone else, or a stale version: 409 with a clear text
+    r = c.post("/api/service-calls/tickets/SVT26000031/take", headers=h["other"], json={"version": card["version"]})
+    assert r.status_code == 409 and "נלקחה" in r.json()["detail"] and f"{PREFIX}_worker" in r.json()["detail"]
+    r = c.post("/api/service-calls/tickets/SVT26000031/state", headers=h["worker"], json={"version": v, "state": "in_progress"})
+    assert r.status_code == 409 and "עודכנה בינתיים" in r.json()["detail"]
+    assert c.post("/api/service-calls/tickets/SVT26000031/state", headers=h["other"], json={"version": card["version"], "state": "in_progress"}).status_code == 409
+    # waiting needs a reason and a time in the future
+    v = card["version"]
+    r = c.post("/api/service-calls/tickets/SVT26000031/state", headers=h["worker"], json={"version": v, "state": "waiting"})
+    assert r.status_code == 422 and "סיבת" in r.json()["detail"]
+    until = (now + timedelta(days=1)).isoformat()
+    r = c.post("/api/service-calls/tickets/SVT26000031/state", headers=h["worker"], json={"version": v, "state": "waiting", "wait_reason": "customer", "follow_up_at": until})
+    card = r.json()
+    assert r.status_code == 200 and card["state"] == "waiting" and card["wait_reason_label"] == "ממתין ללקוח"
+    assert card["outbox"][0]["payload"] == {"CALLSTATUSCODE": "הקפאה"}           # the technician is already in the first write
+    # nothing goes while «כתיבה ל-Priority» is off — the rows wait; the task says «writes off»
+    from app.tasks import service_calls_tasks as tasks
+    assert c.portal.call(tasks._push) == "writes off"
+    # sending (the switch is the caller's business): both, in order
+    res = c.portal.call(_push, fake, ["SVT26000031"])
+    assert res == {"sent": 2, "failed": 0, "conflict": 0, "retry": 0}
+    assert fake.patches == [("SVT26000031", {"CALLSTATUSCODE": "לביצוע", "TECHNICIANLOGIN": "svtw"}), ("SVT26000031", {"CALLSTATUSCODE": "הקפאה"})]
+    card = c.get("/api/service-calls/tickets/SVT26000031", headers=h["worker"]).json()
+    assert card["prio_status"] == "הקפאה" and card["prio_technician"] == "svtw" and card["technician_assigned"] and card["state"] == "waiting"
+    assert [o["state"] for o in card["outbox"]] == ["sent", "sent"] and card["events"][0]["text"] == "עודכן ב-Priority"
+    # the next read of Priority brings our own change back without events and keeps the portal's state
+    n_events = len(card["events"])
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=5))
+    card = c.get("/api/service-calls/tickets/SVT26000031", headers=h["worker"]).json()
+    assert card["state"] == "waiting" and len(card["events"]) == n_events
+
+    # a conflict: the office changed the status in Priority meanwhile → nothing is sent
+    fake.put("SVT26000031", CALLSTATUSCODE="החזרה לשיבוץ")
+    r = c.post("/api/service-calls/tickets/SVT26000031/state", headers=h["worker"], json={"version": card["version"], "state": "in_progress"})
+    assert r.status_code == 200
+    n_patches = len(fake.patches)
+    assert c.portal.call(_push, fake, ["SVT26000031"])["conflict"] == 1 and len(fake.patches) == n_patches
+    card = c.get("/api/service-calls/tickets/SVT26000031", headers=h["worker"]).json()
+    o = card["outbox"][0]
+    assert o["state"] == "conflict" and "החזרה לשיבוץ" in o["error"]
+    # after the read brought Priority's status, «שוב» goes
+    fake.put("SVT26000031", STATUSDATE=_t(datetime.now(timezone.utc)))
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=10))
+    assert c.post(f"/api/service-calls/tickets/SVT26000031/outbox/{o['id']}/retry", headers=h["worker"]).status_code == 200
+    assert c.portal.call(_push, fake, ["SVT26000031"])["sent"] == 1 and fake.patches[-1] == ("SVT26000031", {"CALLSTATUSCODE": "תחילת טיפול"})
+
+    # «נסגרה» refused by the Priority workflow: «נכשל» with Priority's own text, no retries
+    fake.refuse = {"נסגרה": "שורה 1- לא ניתן להעביר את התעודה לסטטוס נסגרה, עקב מגבלות שהוגדרו בתהליך העבודה."}
+    card = c.get("/api/service-calls/tickets/SVT26000031", headers=h["worker"]).json()
+    assert c.post("/api/service-calls/tickets/SVT26000031/state", headers=h["worker"], json={"version": card["version"], "state": "closed"}).status_code == 422
+    r = c.post("/api/service-calls/tickets/SVT26000031/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "solved"})
+    assert r.status_code == 200 and r.json()["state"] == "closed" and r.json()["close_label"] == "נפתר"
+    assert c.portal.call(_push, fake, ["SVT26000031"])["failed"] == 1
+    card = c.get("/api/service-calls/tickets/SVT26000031", headers=h["worker"]).json()
+    assert card["outbox"][0]["state"] == "failed" and "מגבלות שהוגדרו בתהליך העבודה" in card["outbox"][0]["error"]
+    assert "העדכון ב-Priority נכשל" in [e["text"] for e in card["events"]] and card["moves"] == []
+    # cancel it
+    oid = card["outbox"][0]["id"]
+    assert c.post(f"/api/service-calls/tickets/SVT26000031/outbox/{oid}/cancel", headers=h["worker"]).json()["outbox"][0]["state"] == "cancelled"
+    assert c.post(f"/api/service-calls/tickets/SVT26000031/outbox/{oid}/retry", headers=h["worker"]).status_code == 409
+
+    # a temporary error: tried again later, then sent; a user without a Priority login changes only the status
+    fake.transient = 1
+    card = c.get("/api/service-calls/tickets/SVT26000032", headers=h["other"]).json()
+    r = c.post("/api/service-calls/tickets/SVT26000032/take", headers=h["other"], json={"version": card["version"]})
+    assert r.json()["outbox"][0]["payload"] == {"CALLSTATUSCODE": "לביצוע"} and "אין שם ב-Priority" in r.json()["events"][0]["data"]["note"]
+    assert c.portal.call(_push, fake, ["SVT26000032"])["retry"] == 1
+    assert c.portal.call(_push, fake, ["SVT26000032"])["sent"] == 0          # not yet due
+    async def due_now():
+        from app.models.service_calls import SvcOutbox
+        async with AsyncSessionLocal() as db:
+            for o in (await db.execute(select(SvcOutbox).join(SvcTicket, SvcTicket.id == SvcOutbox.ticket_id).where(SvcTicket.docno == "SVT26000032"))).scalars().all():
+                o.next_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            await db.commit()
+    c.portal.call(due_now)
+    assert c.portal.call(_push, fake, ["SVT26000032"])["sent"] == 1
+    # «הקריאות שלי»
+    mine = c.get("/api/service-calls/tickets", headers=h["other"], params={"mine": True, "q": "SVT"}).json()
+    assert [r["docno"] for r in mine["rows"]] == ["SVT26000032"]

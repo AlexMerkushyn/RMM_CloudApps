@@ -3,6 +3,8 @@
 - service_calls_tick (beat, every minute): what `sync.due` says — a full list every `full_minutes`, in between the changed
   tickets every `interval_work_s` inside working hours / `interval_off_s` outside — only while «סנכרון אוטומטי» is on
 - service_calls_sync_now: «סנכרון עכשיו» (a full list) — also while the automatic sync is off
+- service_calls_push: send the waiting writes (svc_outbox → Priority) — queued right after a person's action; the tick also
+  sends what is due (retries). Only while «כתיבה ל-Priority» is on (services/service_calls/outbox.py)
 One read at a time (Redis lock `svc:sync`); nothing runs while the module is off, the Priority connection is MOCK / missing
 or no «מעקב מתאריך» date is set. Tests never queue these tasks — they call `sync.run` with a fake reader.
 """
@@ -28,6 +30,27 @@ def is_running() -> bool:
         return bool(_redis().exists(LOCK))
     except Exception:
         return False
+
+
+async def _push() -> str:
+    from app.core.permissions import module_enabled
+    from app.db.session import AsyncSessionLocal
+    from app.dependencies import get_module_settings
+    from app.services.priority_sync.port import SyncError, count, port_for
+    from app.services.service_calls import outbox, sync
+
+    async with AsyncSessionLocal() as db:
+        if not module_enabled(await get_module_settings(db), "service_calls"):
+            return "module off"
+        if not (await sync.get_or_create(db)).writes_enabled:
+            return "writes off"
+        try:
+            port = await port_for(db)
+        except SyncError as e:
+            return f"no connection: {e}"
+        if port.client.is_mock:
+            return "priority is MOCK"
+        return f"push: {await outbox.push(db, port.client, count)}"
 
 
 async def _run(force_full: bool) -> str:
@@ -73,7 +96,12 @@ def _locked(fn):
 
 @celery_app.task(name="service_calls_tick")
 def service_calls_tick():
-    return _locked(lambda: run_async(_run(False)))
+    return _locked(lambda: f"{run_async(_run(False))}; {run_async(_push())}")
+
+
+@celery_app.task(name="service_calls_push")
+def service_calls_push():
+    return _locked(lambda: run_async(_push()))
 
 
 @celery_app.task(name="service_calls_sync_now")

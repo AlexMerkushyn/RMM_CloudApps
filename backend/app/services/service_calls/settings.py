@@ -51,6 +51,16 @@ DEFAULT_STATUS_MAP = {
 # production marks VIP by the call type (CALLTYPECODE «VIP»), and the bots open every ticket with the technician «מעבדה» —
 # on production that login means «nobody assigned yet», not the workshop (PRIORITY_FIELDS.md §5)
 DEFAULT_RULES = {"vip_statuses": ["שירות VIP"], "vip_call_types": ["VIP"], "unassigned_logins": ["מעבדה", "ODATA"]}
+# what the portal writes to Priority when a person moves a ticket (state → CALLSTATUSCODE; "" = do not change the status).
+# Codes that exist in both companies; production also has «ממתין ללקוח» — the owner may choose it for «waiting».
+DEFAULT_WRITE_STATUS = {"assigned": "לביצוע", "in_progress": "תחילת טיפול", "waiting": "הקפאה", "closed": "נסגרה",
+                        "onsite": "", "quote": "", "lab": ""}
+WAIT_REASONS = {"customer": "ממתין ללקוח", "part": "ממתין לחלק / לציוד", "agreed_date": "מועד מוסכם", "other": "אחר"}
+CLOSE_CODES = {"solved": "נפתר", "workaround": "פתרון זמני", "not_reproduced": "לא משתחזר", "quote_declined": "הצעה נדחתה",
+               "cancelled_by_customer": "בוטל ע״י הלקוח", "duplicate": "כפילות", "other": "אחר"}
+# the portal's own moves of a ticket (stage 1B): from → allowed targets; «take» is separate
+PERSON_MOVES = {"assigned": {"in_progress", "waiting", "closed"}, "in_progress": {"waiting", "closed"},
+                "waiting": {"in_progress", "closed"}}
 DAYS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
 DAY_LABELS = {"sun": "ראשון", "mon": "שני", "tue": "שלישי", "wed": "רביעי", "thu": "חמישי", "fri": "שישי", "sat": "שבת"}
 DEFAULT_CALENDAR = {
@@ -133,7 +143,10 @@ def _codes(v, n=20) -> list:
 
 def normalize_rules(raw: Optional[dict]) -> dict:
     raw = raw or {}
-    return {k: (_codes(raw[k]) if k in raw else list(v)) for k, v in DEFAULT_RULES.items()}
+    out = {k: (_codes(raw[k]) if k in raw else list(v)) for k, v in DEFAULT_RULES.items()}
+    ws = raw.get("write_status") if isinstance(raw.get("write_status"), dict) else {}
+    out["write_status"] = {st: (str(ws[st]).strip()[:32] if st in ws and ws[st] is not None else code) for st, code in DEFAULT_WRITE_STATUS.items()}
+    return out
 
 
 def is_vip(status: Optional[str], call_type: Optional[str], rules: dict) -> bool:
@@ -170,6 +183,8 @@ def validate_update(body: dict) -> dict:
     out: dict = {}
     if "auto_sync" in body:
         out["auto_sync"] = bool(body["auto_sync"])
+    if "writes_enabled" in body:
+        out["writes_enabled"] = bool(body["writes_enabled"])
     if "monitor_from" in body:
         v = body["monitor_from"]
         if v in (None, ""):
@@ -212,7 +227,8 @@ def validate_update(body: dict) -> dict:
     if "rules" in body:
         if not isinstance(body["rules"], dict):
             raise SettingsError("כללים לא תקינים")
-        out["rules"] = normalize_rules({**normalize_rules(None), **{k: v for k, v in body["rules"].items() if k in DEFAULT_RULES}})
+        keys = set(DEFAULT_RULES) | {"write_status"}
+        out["rules"] = normalize_rules({**normalize_rules(None), **{k: v for k, v in body["rules"].items() if k in keys}})
     if "status_map" in body:
         bad = [s for s in (body["status_map"] or {}).values() if s not in STATES]
         if bad:
@@ -224,6 +240,8 @@ def validate_update(body: dict) -> dict:
 def public(row: Any) -> dict:
     return {
         "auto_sync": bool(row.auto_sync),
+        "writes_enabled": bool(row.writes_enabled),
+        "wait_reasons": WAIT_REASONS, "close_codes": CLOSE_CODES,
         "monitor_from": row.monitor_from.isoformat() if row.monitor_from else None,
         "interval_work_s": row.interval_work_s, "interval_off_s": row.interval_off_s, "full_minutes": row.full_minutes,
         "daily_call_limit": row.daily_call_limit,

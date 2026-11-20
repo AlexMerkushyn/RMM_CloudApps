@@ -66,6 +66,18 @@ export const SvcSyncPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
         <Box data-testid="svc-sync">
             {!s.connection.configured && <Alert severity="warning" sx={{ mb: 2 }}>החיבור המשותף ל-Priority לא הוגדר («חיבור ל-Priority» במודולים).</Alert>}
             {s.connection.mock && <Alert severity="info" sx={{ mb: 2 }}>החיבור ל-Priority במצב MOCK — הסנכרון לא קורא דבר.</Alert>}
+            <Panel title="כתיבה ל-Priority" testid="svc-writes" actions={
+                <FormControlLabel disabled={!canWrite} data-testid="svc-writes-switch" control={<Switch checked={s.writes_enabled} color="warning" onChange={async e => {
+                    const on = e.target.checked;
+                    if (on && !window.confirm('להפעיל כתיבה ל-Priority? מעכשיו «קח אליי» ומעבר בין מצבים ישנו את הסטטוס והטכנאי של הקריאה ב-Priority.')) return;
+                    await save({ writes_enabled: on });
+                }} />} label={s.writes_enabled ? 'פעילה' : 'כבויה'} />}>
+                <Typography variant="body2" color="text.secondary">
+                    כשהכתיבה פעילה, «קח אליי» ומעבר בין מצבים בכרטיס הקריאה משנים ב-Priority את הסטטוס ואת הטכנאי (קריאה אחת לכל פעולה, דרך תור עם ניסיונות חוזרים).
+                    כשהיא כבויה — הכול נשמר בפורטל, והעדכונים ממתינים בתור. לפני כל שליחה הפורטל בודק שהסטטוס ב-Priority לא השתנה בינתיים; אם השתנה — לא שולח («התנגשות»).
+                    המעבר ל«נסגרה» ייכשל עד שמנהל Priority יאפשר אותו למשתמש ה-API.
+                </Typography>
+            </Panel>
             <Panel title="מעקב וסנכרון" actions={<>
                 <Chip size="small" color={s.work_time_now ? 'success' : 'default'} label={s.work_time_now ? 'עכשיו: שעות עבודה' : 'עכשיו: מחוץ לשעות העבודה'} />
                 <FormControlLabel disabled={!canWrite} control={<Switch checked={form.auto_sync} onChange={e => setForm({ ...form, auto_sync: e.target.checked })} />}
@@ -228,7 +240,7 @@ export const SvcStatusMapPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
     );
 };
 
-const RULES: [keyof SvcRules, string, string][] = [
+const RULES: [Exclude<keyof SvcRules, 'write_status'>, string, string][] = [
     ['vip_call_types', 'סוגי קריאה שמסמנים VIP', 'ב-Priority של הארגון VIP מסומן בשדה «סוג קריאה» (CALLTYPECODE)'],
     ['vip_statuses', 'סטטוסים שמסמנים VIP', 'למשל «שירות VIP», אם הוא קיים ב-Priority'],
     ['unassigned_logins', 'שמות טכנאי שמשמעותם «עוד לא שובץ»', 'הבוטים פותחים כל קריאה עם הטכנאי «מעבדה» — קריאה כזו עוד לא שובצה לאף אחד'],
@@ -248,6 +260,18 @@ export const SvcRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
                     onChange={(_, v) => setRules({ ...rules, [k]: v.map(x => String(x).trim()).filter(Boolean) })}
                     renderInput={p => <TextField {...p} label={label} helperText={`${help}. Enter מוסיף ערך.`} />} />
             ))}
+            <Typography variant="subtitle2" fontWeight={700} sx={{ mt: 1, mb: 1 }}>מה נכתב ל-Priority כשמעבירים קריאה בפורטל</Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                הסטטוס שנשלח ל-Priority לכל מצב (ריק = לא לשנות את הסטטוס). הקוד חייב להיות קיים ב-Priority — למשל ב-Priority של הארגון יש «ממתין ללקוח».
+                «הגעה ללקוח», «הצעת מחיר» ו«מעבדה» — ריק: הם מצבים של הפורטל בלבד (החלטת הבעלים).
+            </Typography>
+            <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, mb: 2 }}>
+                {Object.entries(rules.write_status).map(([st, code]) => (
+                    <Autocomplete key={st} freeSolo size="small" options={Object.keys(s.status_map)} value={code} disabled={!canWrite}
+                        onInputChange={(_, v) => setRules({ ...rules, write_status: { ...rules.write_status, [st]: v } })}
+                        renderInput={p => <TextField {...p} label={s.states[st] || st} />} />
+                ))}
+            </Box>
             {canWrite && <Button variant="contained" disabled={!dirty} onClick={async () => { if (await save({ rules })) setRules(null); }}>שמירה</Button>}
         </Panel>
     );

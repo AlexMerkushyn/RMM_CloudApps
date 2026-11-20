@@ -64,7 +64,7 @@ CATALOG: List[Dict[str, Any]] = [
         "key": "service_calls", "label": "קריאות שירות (Priority)",
         "permissions": [
             {"key": "service_calls.work", "label": "עבודה על קריאות", "module": "service_calls",
-             "description": "צפייה: תור הקריאות וכרטיס הקריאה (מ-Priority); עריכה: עבודה על קריאה — בשלבים הבאים של המודול"},
+             "description": "צפייה: תור הקריאות וכרטיס הקריאה (מ-Priority); עריכה: «קח אליי», מעבר בין מצבים ועדכון הסטטוס והטכנאי ב-Priority"},
             {"key": "service_calls.settings", "label": "הגדרות קריאות שירות", "module": "service_calls",
              "description": "צפייה: מצב הסנכרון וההגדרות; עריכה: מאיזה תאריך לעקוב, שעות עבודה, מרווחי סנכרון, מגבלת קריאות ל-Priority, מיפוי סטטוסים, טכנאים ו«סנכרון עכשיו»"},
         ],

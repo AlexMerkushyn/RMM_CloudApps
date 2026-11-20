@@ -1647,6 +1647,11 @@ export const api = {
         client.put<{ id: string; priority_login: string | null }>(`/service-calls/technicians/${userId}`, { priority_login }).then(r => r.data),
     svcTickets: (params: SvcTicketQuery) => client.get<SvcTicketList>('/service-calls/tickets', { params }).then(r => r.data),
     svcTicket: (docno: string) => client.get<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}`).then(r => r.data),
+    svcTake: (docno: string, version: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/take`, { version }).then(r => r.data),
+    svcMove: (docno: string, data: { version: number; state: string; wait_reason?: string; follow_up_at?: string; close_code?: string }) =>
+        client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/state`, data).then(r => r.data),
+    svcOutboxRetry: (docno: string, id: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/outbox/${id}/retry`).then(r => r.data),
+    svcOutboxCancel: (docno: string, id: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/outbox/${id}/cancel`).then(r => r.data),
     scSettings: () => client.get<ScSettings>('/screenconnect/settings').then(r => r.data),
     scSaveSettings: (body: ScSettingsIn) => client.put<ScSettings>('/screenconnect/settings', body).then(r => r.data),
     scCheck: (body: { base_url: string; connect_ip: string; secret?: string; verify_tls: boolean }) =>

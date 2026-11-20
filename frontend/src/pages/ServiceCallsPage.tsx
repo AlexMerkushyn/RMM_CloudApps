@@ -1,12 +1,13 @@
 /**
- * «קריאות שירות» — the queue of the Priority tickets (docs/service_calls/CONCEPT.md §9, stage 1 part A: read-only).
+ * «קריאות שירות» — the queue of the Priority tickets (docs/service_calls/CONCEPT.md §9; stage 1B: «קח אליי», the moves and
+ * the writes to Priority in the card).
  * The tickets are read from Priority by Celery (routers/service_calls.py, services/service_calls/sync.py); this page
  * only reads our copy. Click a row → the card on the side with the ticket's timeline. ?t=<DOCNO> opens a card directly.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-    Alert, Box, Chip, CircularProgress, Divider, Drawer, IconButton, InputAdornment, Paper, TextField, ToggleButton, ToggleButtonGroup,
+    Alert, Box, Button, Chip, CircularProgress, Divider, Drawer, IconButton, InputAdornment, MenuItem, Paper, TextField, ToggleButton, ToggleButtonGroup,
     Tooltip, Typography,
 } from '@mui/material';
 import { DataGrid, type GridColDef, type GridPaginationModel } from '@mui/x-data-grid';
@@ -39,17 +40,109 @@ const Field: React.FC<{ label: string; value?: React.ReactNode }> = ({ label, va
     </Box>
 );
 
-const TicketCard: React.FC<{ docno: string; onClose: () => void }> = ({ docno, onClose }) => {
+const MOVE_LABEL: Record<string, string> = { in_progress: 'תחילת טיפול', waiting: 'המתנה…', closed: 'נסגרה…' };
+const OUT_COLOR: Record<string, 'default' | 'warning' | 'success' | 'error'> = { pending: 'warning', sent: 'success', failed: 'error', conflict: 'error', cancelled: 'default' };
+const payloadText = (p: Record<string, string>) => [p.CALLSTATUSCODE && `סטטוס ← ${p.CALLSTATUSCODE}`, p.TECHNICIANLOGIN && `טכנאי ← ${p.TECHNICIANLOGIN}`].filter(Boolean).join(' · ');
+const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+
+/** «קח אליי» and the moves (stage 1B): the portal changes at once, Priority gets the status / technician through the outbox */
+const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void; reload: () => void }> = ({ t, onCard, reload }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [busy, setBusy] = useState(false);
+    const [form, setForm] = useState<'' | 'waiting' | 'closed'>('');
+    const [reason, setReason] = useState('customer');
+    const [until, setUntil] = useState(() => localInput(new Date(Date.now() + 24 * 3600 * 1000)));
+    const [code, setCode] = useState('solved');
+    const run = async (fn: () => Promise<SvcTicketCard>, ok: string) => {
+        setBusy(true);
+        try { onCard(await fn()); setForm(''); enqueueSnackbar(ok, { variant: 'success' }); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error', autoHideDuration: 8000 }); reload(); }
+        finally { setBusy(false); }
+    };
+    if (!t.can_work) return null;
+    const closedState = ['closed', 'final', 'cancelled'].includes(t.state) || !t.prio_active;
+    return (
+        <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, mb: 1.5 }} data-testid="svc-actions">
+            {t.state === 'waiting' && t.wait_reason_label && <Typography variant="body2" sx={{ mb: 1 }}>ממתינה: {t.wait_reason_label} · עד {dt(t.follow_up_at)}</Typography>}
+            {t.close_label && <Typography variant="body2" sx={{ mb: 1 }}>נסגרה: {t.close_label} · {dt(t.closed_at)}</Typography>}
+            <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
+                {!t.mine && !t.owner && !closedState && <Button variant="contained" size="small" disabled={busy} data-testid="svc-take"
+                    onClick={() => run(() => api.svcTake(t.docno, t.version), 'הקריאה אצלך')}>קח אליי</Button>}
+                {!t.mine && t.owner && <Typography variant="body2" color="text.secondary">בטיפול של {t.owner}</Typography>}
+                {t.mine && t.moves.map(m => (
+                    <Button key={m} size="small" variant={m === 'in_progress' ? 'contained' : 'outlined'} disabled={busy} data-testid={`svc-move-${m}`}
+                        onClick={() => (m === 'in_progress' ? run(() => api.svcMove(t.docno, { version: t.version, state: m }), 'בטיפול') : setForm(m as 'waiting' | 'closed'))}>
+                        {MOVE_LABEL[m] || m}
+                    </Button>
+                ))}
+                {t.mine && t.moves.length === 0 && <Typography variant="body2" color="text.secondary">הקריאה אצלך</Typography>}
+            </Box>
+            {form === 'waiting' && (
+                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5, alignItems: 'center' }}>
+                    <TextField select size="small" label="ממתינים ל" value={reason} onChange={e => setReason(e.target.value)} sx={{ minWidth: 170 }}>
+                        {Object.entries(t.wait_reasons).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
+                    </TextField>
+                    <TextField type="datetime-local" size="small" label="חוזרים לטיפול עד" value={until} onChange={e => setUntil(e.target.value)} InputLabelProps={{ shrink: true }} />
+                    <Button size="small" variant="contained" disabled={busy || !until}
+                        onClick={() => run(() => api.svcMove(t.docno, { version: t.version, state: 'waiting', wait_reason: reason, follow_up_at: new Date(until).toISOString() }), 'הקריאה ממתינה')}>שמירה</Button>
+                    <Button size="small" onClick={() => setForm('')}>ביטול</Button>
+                </Box>
+            )}
+            {form === 'closed' && (
+                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5, alignItems: 'center' }}>
+                    <TextField select size="small" label="איך נסגרה" value={code} onChange={e => setCode(e.target.value)} sx={{ minWidth: 170 }}>
+                        {Object.entries(t.close_codes).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
+                    </TextField>
+                    <Button size="small" variant="contained" color="success" disabled={busy}
+                        onClick={() => run(() => api.svcMove(t.docno, { version: t.version, state: 'closed', close_code: code }), 'הקריאה נסגרה')}>סגירת הקריאה</Button>
+                    <Button size="small" onClick={() => setForm('')}>ביטול</Button>
+                </Box>
+            )}
+        </Paper>
+    );
+};
+
+const OutboxList: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void }> = ({ t, onCard }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    if (!t.outbox.length) return null;
+    const act = async (fn: () => Promise<SvcTicketCard>) => {
+        try { onCard(await fn()); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); }
+    };
+    return (
+        <Box sx={{ mb: 1.5 }} data-testid="svc-outbox">
+            <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 0.5 }}>עדכונים ל-Priority</Typography>
+            {!t.writes_enabled && t.outbox.some(o => o.state === 'pending') && (
+                <Alert severity="info" sx={{ mb: 1 }}>הכתיבה ל-Priority כבויה (בהגדרות המודול) — העדכונים ממתינים ויישלחו כשהיא תופעל.</Alert>
+            )}
+            {t.outbox.map(o => (
+                <Box key={o.id} sx={{ py: 0.75, borderBottom: 1, borderColor: 'divider' }}>
+                    <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <Chip size="small" color={OUT_COLOR[o.state]} label={o.state_label} />
+                        <Typography variant="body2" sx={{ flex: 1 }}>{payloadText(o.payload)}</Typography>
+                        {(o.state === 'failed' || o.state === 'conflict') && t.can_work && <Button size="small" onClick={() => act(() => api.svcOutboxRetry(t.docno, o.id))}>שוב</Button>}
+                        {['pending', 'failed', 'conflict'].includes(o.state) && t.can_work && <Button size="small" color="inherit" onClick={() => act(() => api.svcOutboxCancel(t.docno, o.id))}>ביטול</Button>}
+                    </Box>
+                    {o.error && <Typography variant="caption" color={o.state === 'pending' ? 'text.secondary' : 'error'} display="block">{o.error}</Typography>}
+                    <Typography variant="caption" color="text.secondary">{dt(o.sent_at || o.created_at)}</Typography>
+                </Box>
+            ))}
+        </Box>
+    );
+};
+
+const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () => void }> = ({ docno, onClose, onChanged }) => {
     const [t, setT] = useState<SvcTicketCard | null>(null);
     const [err, setErr] = useState('');
+    const [tick, setTick] = useState(0);
     useEffect(() => {
         let alive = true;
         api.svcTicket(docno).then(r => { if (alive) { setT(r); setErr(''); } })
             .catch(e => { if (alive) setErr(apiErrorText(e, 'לא ניתן לטעון את הקריאה')); });
         return () => { alive = false; };
-    }, [docno]);
+    }, [docno, tick]);
+    const onCard = (c: SvcTicketCard) => { setT(c); onChanged(); };
     return (
-        <Box sx={{ width: { xs: '100vw', sm: 460 }, p: 2 }} data-testid="svc-card">
+        <Box sx={{ width: { xs: '100vw', sm: 480 }, p: 2 }} data-testid="svc-card">
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
                 <Typography variant="h6" fontWeight={700} sx={{ flex: 1 }}><bdi dir="ltr">{docno}</bdi></Typography>
                 <IconButton aria-label="סגירה" onClick={onClose}><CloseIcon /></IconButton>
@@ -60,8 +153,11 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void }> = ({ docno, o
                     <Chip size="small" variant="outlined" label={`Priority: ${t.prio_status || '—'}`} />
                     {t.vip && <Chip size="small" color="warning" icon={<StarIcon />} label="VIP" />}
                     {!t.prio_active && <Chip size="small" label="לא פעילה ב-Priority" />}
+                    {t.owner && <Chip size="small" variant="outlined" label={`אצל ${t.owner}`} />}
                 </Box>
                 <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 1 }}>{t.details || '—'}</Typography>
+                <TicketActions t={t} onCard={onCard} reload={() => setTick(x => x + 1)} />
+                <OutboxList t={t} onCard={onCard} />
                 <Field label="לקוח" value={t.company || <>{t.cust_des} <Chip size="small" variant="outlined" label="לקוח לא מקושר" /></>} />
                 <Field label="מספר לקוח" value={<bdi dir="ltr">{t.custname}</bdi>} />
                 <Field label="איש קשר" value={t.contact_name} />
@@ -79,10 +175,12 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void }> = ({ docno, o
                         <Typography variant="body2" fontWeight={500}>{e.text}</Typography>
                         <Typography variant="caption" color="text.secondary">
                             {dt(e.at)}{'before' in e.data || 'after' in e.data ? ` · ${String(e.data.before ?? '—')} ← ${String(e.data.after ?? '—')}` : ''}
+                            {typeof e.data.reason === 'string' ? ` · ${e.data.reason}` : ''}{typeof e.data.code === 'string' ? ` · ${e.data.code}` : ''}
+                            {typeof e.data.error === 'string' ? ` · ${e.data.error}` : ''}{typeof e.data.note === 'string' ? ` · ${e.data.note}` : ''}
                         </Typography>
                     </Box>
                 ))}
-                <Alert severity="info" sx={{ mt: 2 }}>בשלב הזה הקריאות מוצגות לקריאה בלבד. העבודה על הקריאה (לקיחה, טיימר, תשובה ללקוח) תתווסף בשלבים הבאים.</Alert>
+                <Alert severity="info" sx={{ mt: 2 }}>טיימר, הערות פנימיות ותשובה ללקוח יתווספו בשלב הבא.</Alert>
             </>}
         </Box>
     );
@@ -100,18 +198,19 @@ const ServiceCallsPage: React.FC = () => {
     const [active, setActive] = useState(true);
     const [vip, setVip] = useState(false);
     const [noTech, setNoTech] = useState(false);
+    const [mine, setMine] = useState(false);
     const [page, setPage] = useState<GridPaginationModel>({ page: 0, pageSize: 50 });
     const open = params.get('t');
     const canSettings = checkPermission(user, 'service_calls.settings', 'read');
 
     useEffect(() => { const h = setTimeout(() => setQuery(q.trim()), 350); return () => clearTimeout(h); }, [q]);
-    useEffect(() => { setPage(p => ({ ...p, page: 0 })); }, [query, state, active, vip, noTech]);
+    useEffect(() => { setPage(p => ({ ...p, page: 0 })); }, [query, state, active, vip, noTech, mine]);
     const load = useCallback(async () => {
         setLoading(true);
         try {
-            setData(await api.svcTickets({ q: query || undefined, state: state || undefined, active, vip: vip || undefined, no_technician: noTech || undefined, page: page.page, page_size: page.pageSize }));
+            setData(await api.svcTickets({ q: query || undefined, state: state || undefined, active, vip: vip || undefined, no_technician: noTech || undefined, mine: mine || undefined, page: page.page, page_size: page.pageSize }));
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את הקריאות'), { variant: 'error' }); } finally { setLoading(false); }
-    }, [query, state, active, vip, noTech, page, enqueueSnackbar]);
+    }, [query, state, active, vip, noTech, mine, page, enqueueSnackbar]);
     useEffect(() => { load(); }, [load]);
     useEffect(() => { const h = setInterval(load, 60000); return () => clearInterval(h); }, [load]);
 
@@ -123,6 +222,7 @@ const ServiceCallsPage: React.FC = () => {
         { field: 'contact_name', headerName: 'איש קשר', width: 140, sortable: false },
         { field: 'state', headerName: 'מצב', width: 140, sortable: false, renderCell: p => <Chip size="small" color={STATE_COLOR[p.row.state] || 'default'} label={p.row.state_label} /> },
         { field: 'prio_status', headerName: 'סטטוס ב-Priority', width: 140, sortable: false },
+        { field: 'owner', headerName: 'אצל', width: 110, sortable: false },
         { field: 'prio_technician', headerName: 'טכנאי', width: 130, sortable: false, valueGetter: (_v, r) => (r.technician_assigned ? r.technician_user || r.prio_technician : 'לא שובץ') },
         { field: 'started_at', headerName: 'נפתחה', width: 140, sortable: false, valueGetter: (_v, r) => dt(r.started_at) },
     ], []);
@@ -148,6 +248,7 @@ const ServiceCallsPage: React.FC = () => {
                         <ToggleButton value="closed">סגורות</ToggleButton>
                     </ToggleButtonGroup>
                     <Chip icon={vip ? <StarIcon /> : <StarBorderIcon />} label="VIP" color={vip ? 'warning' : 'default'} variant={vip ? 'filled' : 'outlined'} onClick={() => setVip(!vip)} />
+                    <Chip label="הקריאות שלי" color={mine ? 'primary' : 'default'} variant={mine ? 'filled' : 'outlined'} onClick={() => setMine(!mine)} data-testid="svc-mine" />
                     <Chip label="ללא טכנאי" color={noTech ? 'primary' : 'default'} variant={noTech ? 'filled' : 'outlined'} onClick={() => setNoTech(!noTech)} data-testid="svc-no-tech" />
                 </Box>
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5 }} data-testid="svc-states">
@@ -165,7 +266,7 @@ const ServiceCallsPage: React.FC = () => {
                     localeText={heIL.components.MuiDataGrid.defaultProps.localeText} sx={{ border: 0, '& .MuiDataGrid-row': { cursor: 'pointer' } }} />
             </Paper>
             <Drawer anchor="left" open={!!open} onClose={() => setParams({})}>
-                {open && <TicketCard docno={open} onClose={() => setParams({})} />}
+                {open && <TicketCard docno={open} onClose={() => setParams({})} onChanged={load} />}
             </Drawer>
         </Box>
     );

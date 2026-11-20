@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 1B1: working on a ticket.** The card now has «קח אליי», «תחילת טיפול», «המתנה…» (a reason and «חוזרים לטיפול עד») and «נסגרה…» (how it was closed, «סגירת הקריאה»). There is no overwrite: a stale version gets 409 «הקריאה עודכנה בינתיים…», and only the owner moves a ticket.
+  - The portal changes at once. Priority gets the status and the technician (the user's Priority login) in one PATCH through `svc_outbox` (migration `k0m2o4q6s8u0`), sent by Celery `service_calls_push`.
+  - Before each PATCH one GET checks the current status. If someone changed it meanwhile → «התנגשות» and nothing is sent.
+  - A 4xx → «נכשל» with Priority's own Hebrew text. For example, «נסגרה» fails until the Priority admin allows it.
+  - A 5xx → retried. The card offers «שוב» / «ביטול».
+  - The new switch **«כתיבה ל-Priority» is off by default**; while it is off, the writes wait.
+  - The state → Priority status map is a setting (`rules.write_status`). In the lab nothing is written (owner).
+  - The queue gets «הקריאות שלי» and an «אצל» column.
+  - Help updated. Tests: `test_take_move_and_push` with a fake Priority covering the conflict, refusal, retry, cancel and ordering cases; mutation-checked on the version guard and the conflict check. E2E: 22/22, with the actions on a temporary portal-only ticket and only while writing to Priority is off. Backend: 1464 passed; the one failure is the known AMI-secret test on dev.
 - «קריאות שירות»: **production survey (stage 0.3).** The agent's report was checked (sha256 OK, 10 calls, no personal data). A copy is in `docs/service_calls/survey/` and the results are in `PRIORITY_FIELDS.md` §5. Changes:
   - The default status map now also has production's codes: «שיבוץ טכנאי» → «ממתינה להקצאה», and «אין מענה» / «ממתין ללקוח» → «ממתינה».
   - New setting `svc_settings.rules` (migration `j9l1n3p5r7t9`, edited in the «סטטוסים» tab):
