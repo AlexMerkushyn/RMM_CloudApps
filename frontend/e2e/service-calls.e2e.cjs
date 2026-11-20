@@ -72,7 +72,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         // the card
         await page.locator('.MuiDataGrid-row').first().click();
         await page.getByTestId('svc-card').waitFor();
-        await page.getByTestId('svc-card').getByText('ציר זמן').waitFor();
+        await page.getByRole('tab', { name: 'ציר זמן' }).click();
+        await page.getByTestId('svc-card').getByText('הקריאה נקלטה מ-Priority').first().waitFor();
         const card = await page.getByTestId('svc-card').innerText();
         check('the card: number, Priority status and timeline', card.includes(docno) && card.includes('Priority:') && card.includes('הקריאה נקלטה מ-Priority'), card.slice(0, 120).replace(/\n/g, ' '));
         check('the card is in the address (?t=)', page.url().includes(`t=${docno}`));
@@ -115,12 +116,27 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByRole('button', { name: 'שמירה' }).click();
             await page.getByTestId('svc-actions').getByText(/ממתינה: ממתין ללקוח/).waitFor();
             check('waiting with a reason and a time', true);
+            // a reply to the customer (waits: writing to Priority is off) and an internal note
+            page.once('dialog', d => d.accept());
+            await page.getByTestId('svc-reply-text').fill('שלום, בודקים את התקלה');
+            await page.getByTestId('svc-reply-send').click();
+            await page.getByTestId('svc-msg-reply').first().waitFor();
+            check('reply: shown as «טכנאי», «ממתין»', (await page.getByTestId('svc-msg-reply').first().innerText()).includes('ממתין'));
+            await page.getByRole('tab', { name: 'עבודה פנימית' }).click();
+            await page.getByTestId('svc-note-text').fill('לבדוק ספק כוח');
+            await page.getByTestId('svc-note-send').click();
+            await page.getByTestId('svc-msg-internal').first().waitFor();
+            check('internal note: «פנימי בלבד», not in the writes to Priority',
+                (await page.getByTestId('svc-msg-internal').first().innerText()).includes('פנימי בלבד') && !(await page.getByTestId('svc-outbox').innerText()).includes('ספק כוח'));
+            await page.getByRole('tab', { name: 'התכתבות עם הלקוח' }).click();
             await page.getByTestId('svc-move-closed').click();
             await page.getByRole('button', { name: 'סגירת הקריאה' }).click();
             await page.getByTestId('svc-actions').getByText(/נסגרה: נפתר/).waitFor();
+            await page.getByRole('tab', { name: 'ציר זמן' }).click();
+            await page.getByTestId('svc-card').getByText('נלקחה לטיפול').first().waitFor();
             const card = await page.getByTestId('svc-card').innerText();
             check('closed; the timeline has the steps', card.includes('נלקחה לטיפול') && card.includes('המצב השתנה'), '');
-            check('actions went through the API (POST take / state)', writes.filter(w => w.startsWith('POST')).length === 4, writes.join(' | ').slice(0, 200));
+            check('actions went through the API (POST take / state / reply / notes)', writes.filter(w => w.startsWith('POST')).length === 6, writes.join(' | ').slice(0, 200));
             await shot('actions');
             writes.length = 0;
         }

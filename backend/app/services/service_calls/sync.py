@@ -9,7 +9,9 @@ Priority has no «modified» date on DOCUMENTS_Q, so:
   after the last read (minus a margin) — active or not, so closings are seen too.
 Every call is counted (`priority_sync.port.count`, ops `svc_list` / `svc_get`). With a daily limit set and reached, only a
 full list once in a while runs (the card says so). Each change becomes an svc_events row («priority» source).
-The body text (DOCTEXT_Q_2_SUBFORM) is not read here yet — stage 1, part B.
+After the list, the BODY (DOCTEXT_Q_2_SUBFORM) of up to BODY_MAX tickets is read in batches by number (op `svc_text`):
+tickets people work on or have open now («hot»), tickets never read, then those not read for `body_minutes`. New entries
+become svc_messages (services/service_calls/body.py); our own replies are recognized by their header line.
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ from typing import Any, Callable, Iterable, Optional
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.service_calls import SvcEvent, SvcSettings, SvcTicket
+from app.models.service_calls import SvcBodySnapshot, SvcEvent, SvcMessage, SvcSettings, SvcTicket
 from app.services.service_calls import settings as cfg
 
 log = logging.getLogger(__name__)
@@ -40,7 +42,15 @@ EVENT_TEXT = {
     "closed": "הקריאה נסגרה ב-Priority",
     "reopened": "הקריאה נפתחה מחדש ב-Priority",
     "vip": "סומנה VIP לפי Priority (סטטוס או סוג קריאה)",
+    "customer_message": "הודעה חדשה בקריאה",
+    "body_edited": "הטקסט של הקריאה שונה ב-Priority (לא רק נוסף) — הטקסט המלא בלשונית «טקסט מלא»",
 }
+
+
+BODY_BATCH = 40
+BODY_MAX = 80
+HOT_KEY = "svc:hot"            # Redis sorted set: docno → until (epoch) — cards open in a browser
+WORK_STATES = ("assigned", "in_progress", "waiting")
 
 
 class Reader:
@@ -73,6 +83,41 @@ class Reader:
             flt = " or ".join("DOCNO eq '" + d.replace("'", "''") + "'" for d in part)
             out += self.get("svc_get", "DOCUMENTS_Q", {"$select": FIELDS, "$filter": flt}).get("value", [])
         return out
+
+
+    def bodies(self, docnos: Iterable[str]) -> dict[str, str]:
+        """DOCNO → the body HTML, one call per BODY_BATCH tickets (TYPE must be in $select with $expand)."""
+        docnos, out = list(docnos), {}
+        for i in range(0, len(docnos), BODY_BATCH):
+            part = docnos[i:i + BODY_BATCH]
+            flt = " or ".join("DOCNO eq '" + d.replace("'", "''") + "'" for d in part)
+            for r in self.get("svc_text", "DOCUMENTS_Q", {"$select": "DOCNO,TYPE", "$filter": flt, "$expand": "DOCTEXT_Q_2_SUBFORM"}).get("value", []):
+                out[r.get("DOCNO")] = ((r.get("DOCTEXT_Q_2_SUBFORM") or {}).get("TEXT")) or ""
+        return out
+
+
+def mark_hot(docno: str, minutes: int = 10) -> None:
+    """A card is open in a browser: its body is read on the next run (the API never calls Priority itself)."""
+    try:
+        import redis
+        import time
+        from app.core.config import settings
+        r = redis.from_url(settings.REDIS_URL, socket_timeout=2)
+        r.zadd(HOT_KEY, {docno: time.time() + minutes * 60})
+        r.zremrangebyscore(HOT_KEY, "-inf", time.time())
+    except Exception:
+        pass
+
+
+def hot_now() -> set[str]:
+    try:
+        import redis
+        import time
+        from app.core.config import settings
+        r = redis.from_url(settings.REDIS_URL, socket_timeout=2, decode_responses=True)
+        return set(r.zrangebyscore(HOT_KEY, time.time(), "+inf"))
+    except Exception:
+        return set()
 
 
 def _odata_time(dt: datetime) -> str:
@@ -263,6 +308,8 @@ async def run(db: AsyncSession, reader: Reader, kind: str, now: Optional[datetim
         row.last_list_at = now
         if kind == "full":
             row.last_full_at = now
+        await db.commit()
+        counts["bodies"] = await read_bodies(db, reader, now, row.body_minutes or 60)
         result.update(ok=True, counts=counts, calls=reader.calls)
     except Exception as exc:   # noqa: BLE001 — the text goes to the card; Priority's own Hebrew error when it is one
         await db.rollback()
@@ -272,3 +319,84 @@ async def run(db: AsyncSession, reader: Reader, kind: str, now: Optional[datetim
     row.last_sync = result
     await db.commit()
     return result
+
+
+# ---------------------------------------------------------------- the body → messages
+
+async def _people(db: AsyncSession) -> set[str]:
+    """Names a technician signs with in Priority: portal users' full names and the mapped Priority logins."""
+    from app.models.service_calls import SvcTechnician
+    from app.models.user import User
+    names = {n for (n,) in (await db.execute(select(User.full_name).where(User.full_name.isnot(None)))).all() if n}
+    names |= {n for (n,) in (await db.execute(select(SvcTechnician.priority_login).where(SvcTechnician.priority_login.isnot(None)))).all() if n}
+    return {n.strip() for n in names}
+
+
+async def read_bodies(db: AsyncSession, reader: Reader, now: datetime, body_minutes: int, hot: Optional[set] = None) -> dict:
+    hot = hot_now() if hot is None else hot
+    old = now - timedelta(minutes=body_minutes)
+    tickets = (await db.execute(select(SvcTicket).where(SvcTicket.prio_active.is_(True)))).scalars().all()
+
+    def rank(t: SvcTicket):
+        is_hot = t.docno in hot or (t.owner_id is not None and t.state in WORK_STATES)
+        if is_hot:
+            return (0, (t.body_read_at or datetime.min.replace(tzinfo=timezone.utc)).timestamp())
+        if t.body_read_at is None:      # never read: the newest first (a first sync can bring hundreds of old tickets)
+            return (1, -(t.started_at or now).timestamp())
+        if t.body_read_at < old:
+            return (2, t.body_read_at.timestamp())
+        return None
+    ranked = [(r, t) for t in tickets if (r := rank(t)) is not None]
+    ranked.sort(key=lambda x: x[0])
+    due_tickets = [t for _, t in ranked[:BODY_MAX]]
+    if not due_tickets:
+        return {"read": 0, "new": 0}
+    texts = reader.bodies(t.docno for t in due_tickets)
+    people = await _people(db)
+    counts = {"read": len(texts), "new": 0}
+    for t in due_tickets:
+        if t.docno in texts:
+            counts["new"] += await apply_body(db, t, texts[t.docno], now, people)
+    await db.commit()
+    return counts
+
+
+async def apply_body(db: AsyncSession, t: SvcTicket, html_text: str, now: datetime, people: set[str]) -> int:
+    """One ticket's body read now; returns how many new messages it brought."""
+    from app.services.service_calls import body as bd
+    text = bd.plain(html_text)
+    t.body_read_at = now
+    snap = await db.get(SvcBodySnapshot, t.id)
+    h = bd.digest(text)
+    if snap is not None and snap.hash == h:
+        snap.read_at = now
+        return 0
+    first = snap is None
+    part = text if first else bd.new_part(snap.text, text)
+    if snap is None:
+        snap = SvcBodySnapshot(ticket_id=t.id, text=text, hash=h, read_at=now)
+        db.add(snap)
+    else:
+        snap.text, snap.hash, snap.read_at = text, h, now
+    if part is None:
+        _event(db, t, "body_edited", {}, now)
+        return 0
+    n = 0
+    for e in reversed(bd.split(part)):            # oldest first
+        if e.header:
+            mine = (await db.execute(select(SvcMessage).where(SvcMessage.ticket_id == t.id, SvcMessage.header_key == e.header))).scalars().first()
+            if mine is not None:                  # our own reply (or an entry already known): it reached Priority
+                continue
+        if e.kind == "unknown":
+            kind, source = "unknown", "unknown"
+        elif e.kind == "priority" and e.author in people:
+            kind, source = "reply", "priority"
+        else:
+            kind, source = "customer", ("bots" if e.kind == "ours" else "priority")
+        db.add(SvcMessage(ticket_id=t.id, kind=kind, source=source, author=(e.author or None) and e.author[:120], text=e.text[:20000],
+                          header_key=(e.header or None) and e.header[:255], history=first, at=e.at or now))
+        n += 1
+        if not first and kind == "customer":
+            t.last_customer_at = now
+            _event(db, t, "customer_message", {"author": e.author}, now)
+    return n

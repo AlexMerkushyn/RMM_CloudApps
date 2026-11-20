@@ -47,7 +47,7 @@ const Panel: React.FC<{ title: string; actions?: React.ReactNode; children: Reac
     </Paper>
 );
 
-type SyncForm = { monitor_from: string; auto_sync: boolean; interval_work_s: number; interval_off_s: number; full_minutes: number; daily_call_limit: string };
+type SyncForm = { monitor_from: string; auto_sync: boolean; interval_work_s: number; interval_off_s: number; full_minutes: number; body_minutes: number; daily_call_limit: string };
 
 /** «סנכרון»: the monitoring date, the automatic sync, intervals, the daily limit, «סנכרון עכשיו» and the last read */
 export const SvcSyncPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
@@ -57,10 +57,10 @@ export const SvcSyncPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const [busy, setBusy] = useState('');
     if (!s) return <Box textAlign="center" py={4}><CircularProgress /></Box>;
     const form: SyncForm = edit ?? { monitor_from: s.monitor_from || '', auto_sync: s.auto_sync, interval_work_s: s.interval_work_s, interval_off_s: s.interval_off_s,
-        full_minutes: s.full_minutes, daily_call_limit: s.daily_call_limit ? String(s.daily_call_limit) : '' };
+        full_minutes: s.full_minutes, body_minutes: s.body_minutes, daily_call_limit: s.daily_call_limit ? String(s.daily_call_limit) : '' };
     const dirty = form.monitor_from !== (s.monitor_from || '') || form.auto_sync !== s.auto_sync || form.interval_work_s !== s.interval_work_s
-        || form.interval_off_s !== s.interval_off_s || form.full_minutes !== s.full_minutes || form.daily_call_limit !== (s.daily_call_limit ? String(s.daily_call_limit) : '');
-    const num = (k: 'interval_work_s' | 'interval_off_s' | 'full_minutes') => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: Number(e.target.value) });
+        || form.interval_off_s !== s.interval_off_s || form.full_minutes !== s.full_minutes || form.body_minutes !== s.body_minutes || form.daily_call_limit !== (s.daily_call_limit ? String(s.daily_call_limit) : '');
+    const num = (k: 'interval_work_s' | 'interval_off_s' | 'full_minutes' | 'body_minutes') => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: Number(e.target.value) });
     const last = s.last_sync || {};
     return (
         <Box data-testid="svc-sync">
@@ -97,13 +97,15 @@ export const SvcSyncPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                         helperText="ברירת מחדל 900 (רבע שעה)" />
                     <TextField label="רענון מלא (דקות)" type="number" size="small" value={form.full_minutes} onChange={num('full_minutes')} disabled={!canWrite}
                         helperText="כל הקריאות הפתוחות מחדש — כך גם שינויים בלי שינוי סטטוס נקלטים. ברירת מחדל 60" />
+                    <TextField label="קריאת הטקסט של קריאה (דקות)" type="number" size="small" value={form.body_minutes} onChange={num('body_minutes')} disabled={!canWrite}
+                        helperText="הטקסט של קריאה שאף אחד לא עובד עליה נקרא מחדש פעם בכך. קריאה שבטיפול או פתוחה בכרטיס — בכל בדיקה. ברירת מחדל 60" />
                 </Box>
                 {canWrite && (
                     <Box sx={{ display: 'flex', gap: 1, mt: 2, flexWrap: 'wrap' }}>
                         <Button variant="contained" disabled={!dirty || !form.monitor_from || !!busy} data-testid="svc-sync-save" onClick={async () => {
                             setBusy('save');
                             if (await save({ monitor_from: form.monitor_from || null, auto_sync: form.auto_sync, interval_work_s: form.interval_work_s,
-                                interval_off_s: form.interval_off_s, full_minutes: form.full_minutes, daily_call_limit: form.daily_call_limit ? Number(form.daily_call_limit) : null })) setForm(null);
+                                interval_off_s: form.interval_off_s, full_minutes: form.full_minutes, body_minutes: form.body_minutes, daily_call_limit: form.daily_call_limit ? Number(form.daily_call_limit) : null })) setForm(null);
                             setBusy('');
                         }}>שמירה</Button>
                         <Button variant="outlined" startIcon={busy === 'sync' || s.running ? <CircularProgress size={14} /> : <SyncIcon />}

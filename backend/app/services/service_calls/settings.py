@@ -199,7 +199,8 @@ def validate_update(body: dict) -> dict:
             out["monitor_from"] = d
     for key, lo, hi, label in (("interval_work_s", INTERVAL_MIN_S, INTERVAL_MAX_S, "מרווח בשעות העבודה"),
                                ("interval_off_s", INTERVAL_MIN_S, INTERVAL_MAX_S * 4, "מרווח מחוץ לשעות העבודה"),
-                               ("full_minutes", FULL_MIN, FULL_MAX, "רענון מלא")):
+                               ("full_minutes", FULL_MIN, FULL_MAX, "רענון מלא"),
+                               ("body_minutes", 5, FULL_MAX, "קריאת הטקסט של קריאות שאף אחד לא עובד עליהן")):
         if key in body:
             try:
                 n = int(body[key])
@@ -243,7 +244,7 @@ def public(row: Any) -> dict:
         "writes_enabled": bool(row.writes_enabled),
         "wait_reasons": WAIT_REASONS, "close_codes": CLOSE_CODES,
         "monitor_from": row.monitor_from.isoformat() if row.monitor_from else None,
-        "interval_work_s": row.interval_work_s, "interval_off_s": row.interval_off_s, "full_minutes": row.full_minutes,
+        "interval_work_s": row.interval_work_s, "interval_off_s": row.interval_off_s, "full_minutes": row.full_minutes, "body_minutes": row.body_minutes,
         "daily_call_limit": row.daily_call_limit,
         "calendar": normalize_calendar(row.calendar),
         "status_map": normalize_status_map(row.status_map),

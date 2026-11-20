@@ -118,6 +118,7 @@ class FakeClient:
         self.rows[docno] = {**base, **self.rows.get(docno, {}), **f}
 
     refuse: dict = {}            # status → Priority's refusal text (a business error, 400)
+    lose_answer = 0              # the next N APPENDs go through, but the answer is lost (a timeout)
     transient = 0                # the next N PATCHes fail with a 5xx
 
     def _request(self, method, path, params=None, body=None, **kw):
@@ -126,8 +127,18 @@ class FakeClient:
             from app.services.mail2priority.priority_client import PriorityError
             docno = re.search(r"DOCNO='([^']+)'", path).group(1)
             r = self.rows[docno]
+            if path.endswith("/DOCTEXT_Q_2_SUBFORM"):
+                if method == "GET":
+                    return {"TEXT": r.get("_body", "")}
+                assert method == "PATCH" and body["APPEND"] is True
+                r["_body"] = body["TEXT"] + r.get("_body", "")       # APPEND puts new text on top
+                self.patches.append((docno, {"APPEND": True}))
+                if self.lose_answer:
+                    self.lose_answer -= 1
+                    raise PriorityError("ReadTimeout", transient=True)
+                return {"TEXT": r["_body"]}
             if method == "GET":
-                return dict(r)
+                return {k: v for k, v in r.items() if not k.startswith("_")}
             assert method == "PATCH" and set(body) <= {"CALLSTATUSCODE", "TECHNICIANLOGIN"}
             if self.transient:
                 self.transient -= 1
@@ -141,6 +152,9 @@ class FakeClient:
         flt = params["$filter"]
         if "DOCNO eq" in flt:
             want = set(re.findall(r"DOCNO eq '([^']+)'", flt))
+            if params.get("$expand") == "DOCTEXT_Q_2_SUBFORM":
+                assert "TYPE" in params["$select"]
+                return {"value": [{"DOCNO": d, "TYPE": "Q", "DOCTEXT_Q_2_SUBFORM": {"TEXT": r.get("_body", "")}} for d, r in self.rows.items() if d in want]}
             return {"value": [r for d, r in self.rows.items() if d in want]}
         since = datetime.fromisoformat(re.search(r"ge (\S+?Z)", flt).group(1).replace("Z", "+00:00"))
         only_active = "ACTIVEFLAG eq 'Y'" in flt
@@ -491,3 +505,87 @@ def test_take_move_and_push(env, monkeypatch):
     # «הקריאות שלי»
     mine = c.get("/api/service-calls/tickets", headers=h["other"], params={"mine": True, "q": "SVT"}).json()
     assert [r["docno"] for r in mine["rows"]] == ["SVT26000032"]
+
+
+
+# ------------------------------------------------------------------ stage 1B2: the body, replies, notes
+
+from app.services.service_calls import body as bd   # noqa: E402
+
+ENTRY = ("<div style=\"color: #ff0000;\"><p>------------------------- {name} {when} -------------------------</p>"
+         "<p>{text}</p><p>___________________________</p></div>")
+WEB = "<style>p{{margin:0}} div > p {{x: y}}</style><p dir=rtl>{name} {hm} {dmy}</p><p>{text}</p>"
+
+
+def test_body_parsing():
+    html = WEB.format(name="דנה", hm="10:05", dmy="21/11/26", text="תודה, עובד") + ENTRY.format(name="דנה כהן", when="20/11/2026 09:55:58", text="המחשב לא נדלק<br>דחוף") + "<p>טקסט ישן בלי כותרת</p>"
+    text = bd.plain(html)
+    assert "margin" not in text and "<" not in text
+    es = bd.split(text)
+    assert [e.kind for e in es] == ["priority", "ours", "unknown"]
+    assert es[0].author == "דנה" and es[0].text == "תודה, עובד" and es[0].at.hour == 10
+    assert es[1].author == "דנה כהן" and es[1].text == "המחשב לא נדלק\nדחוף" and es[1].at.second == 58
+    assert es[2].text == "טקסט ישן בלי כותרת"
+    assert bd.new_part("", "abc") == "abc" and bd.new_part("abc", "abc") == "" and bd.new_part("abc", "new\nabc") == "new" and bd.new_part("abc", "abx") is None
+    assert bd.plain("<p>a &amp; b&nbsp;c</p><script>alert(1)</script>") == "a & b c"
+
+
+def test_body_reply_and_notes(env, monkeypatch):
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    monkeypatch.setattr(sync, "hot_now", lambda: {"SVT26000041"})     # its card is open (other tickets of this database wait)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000041", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), TECHNICIANLOGIN="מעבדה",
+             _body=ENTRY.format(name="דנה כהן", when="20/11/2026 09:55:58", text="המחשב לא נדלק"))
+    res, ops = c.portal.call(_run, "full", fake, now)
+    assert res["ok"] and "svc_text" in ops and res["counts"]["bodies"]["new"] >= 1
+    card = c.get("/api/service-calls/tickets/SVT26000041", headers=h["worker"]).json()
+    assert [(m["kind"], m["source"], m["history"]) for m in card["messages"]] == [("customer", "bots", True)]
+    assert card["messages"][0]["text"] == "המחשב לא נדלק" and "המחשב לא נדלק" in card["full_text"] and not card["replied"]
+    # a reply needs the ticket
+    assert c.post("/api/service-calls/tickets/SVT26000041/reply", headers=h["worker"], json={"text": "שלום"}).status_code == 409
+    card = c.post("/api/service-calls/tickets/SVT26000041/take", headers=h["worker"], json={"version": card["version"]}).json()
+    assert c.post("/api/service-calls/tickets/SVT26000041/reply", headers=h["worker"], json={"text": "  "}).status_code == 422
+    card = c.post("/api/service-calls/tickets/SVT26000041/reply", headers=h["worker"], json={"text": "שלום, בודקים"}).json()
+    rep = card["messages"][0]
+    assert rep["kind"] == "reply" and rep["source"] == "portal" and rep["send_state"] == "ממתין"
+    app_row = [o for o in card["outbox"] if "TEXT" in o["payload"]][0]
+    assert "בודקים" in app_row["payload"]["TEXT"] and app_row["payload"]["header"].startswith("-" * 25)
+    # an internal note never goes anywhere
+    card = c.post("/api/service-calls/tickets/SVT26000041/notes", headers=h["worker"], json={"text": "לבדוק ספק כוח"}).json()
+    assert card["messages"][0]["kind"] == "internal" and all("לבדוק ספק כוח" not in str(o["payload"]) for o in card["outbox"])
+    assert c.post("/api/service-calls/tickets/SVT26000041/notes", headers=h["tech"], json={"text": "x"}).status_code == 403
+    # sending: the answer of the first APPEND is lost — the retry finds our header in the body and does not append twice
+    fake.lose_answer = 1
+    res = c.portal.call(_push, fake, ["SVT26000041"])
+    assert res["sent"] == 1 and res["retry"] == 1           # the status write went, the APPEND waits
+    async def due_now():
+        async with AsyncSessionLocal() as db:
+            from app.models.service_calls import SvcOutbox
+            for o in (await db.execute(select(SvcOutbox).join(SvcTicket, SvcTicket.id == SvcOutbox.ticket_id).where(SvcTicket.docno == "SVT26000041"))).scalars().all():
+                o.next_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            await db.commit()
+    c.portal.call(due_now)
+    assert c.portal.call(_push, fake, ["SVT26000041"])["sent"] == 1
+    assert fake.rows["SVT26000041"]["_body"].count("שלום, בודקים") == 1 and sum(1 for p in fake.patches if p == ("SVT26000041", {"APPEND": True})) == 1
+    card = c.get("/api/service-calls/tickets/SVT26000041", headers=h["worker"]).json()
+    assert [m for m in card["messages"] if m["kind"] == "reply"][0]["send_state"] == "נשלח"
+    # the next read recognizes our own reply (no new message); the customer then answers from the web
+    before = len(card["messages"])
+    c.portal.call(_run, "full", fake, datetime.now(timezone.utc) + timedelta(minutes=1))
+    card = c.get("/api/service-calls/tickets/SVT26000041", headers=h["worker"]).json()
+    assert len(card["messages"]) == before and not card["replied"]
+    fake.rows["SVT26000041"]["_body"] = WEB.format(name="דנה", hm="10:05", dmy="21/11/26", text="תודה, עכשיו עובד") + fake.rows["SVT26000041"]["_body"]
+    c.portal.call(_run, "full", fake, datetime.now(timezone.utc) + timedelta(minutes=2))
+    card = c.get("/api/service-calls/tickets/SVT26000041", headers=h["worker"]).json()
+    new = card["messages"][0]
+    assert (new["kind"], new["source"], new["author"], new["text"], new["history"]) == ("customer", "priority", "דנה", "תודה, עכשיו עובד", False)
+    assert card["replied"] and "הודעה חדשה בקריאה" in [e["text"] for e in card["events"]]
+    assert [r["docno"] for r in c.get("/api/service-calls/tickets", headers=h["worker"], params={"replied": True, "q": "SVT"}).json()["rows"]] == ["SVT26000041"]
+    # the office rewrote the body in Priority: no guessing — an event, the full text kept
+    fake.rows["SVT26000041"]["_body"] = "<p>נוסח חדש לגמרי</p>"
+    c.portal.call(_run, "full", fake, datetime.now(timezone.utc) + timedelta(minutes=3))
+    card = c.get("/api/service-calls/tickets/SVT26000041", headers=h["worker"]).json()
+    assert any("שונה ב-Priority" in e["text"] for e in card["events"]) and card["full_text"] == "נוסח חדש לגמרי"

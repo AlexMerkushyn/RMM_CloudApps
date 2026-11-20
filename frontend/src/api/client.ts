@@ -1651,6 +1651,8 @@ export const api = {
     svcMove: (docno: string, data: { version: number; state: string; wait_reason?: string; follow_up_at?: string; close_code?: string }) =>
         client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/state`, data).then(r => r.data),
     svcOutboxRetry: (docno: string, id: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/outbox/${id}/retry`).then(r => r.data),
+    svcReply: (docno: string, text: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/reply`, { text }).then(r => r.data),
+    svcNote: (docno: string, text: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/notes`, { text }).then(r => r.data),
     svcOutboxCancel: (docno: string, id: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/outbox/${id}/cancel`).then(r => r.data),
     scSettings: () => client.get<ScSettings>('/screenconnect/settings').then(r => r.data),
     scSaveSettings: (body: ScSettingsIn) => client.put<ScSettings>('/screenconnect/settings', body).then(r => r.data),

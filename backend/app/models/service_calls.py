@@ -27,6 +27,7 @@ class SvcSettings(Base):
     interval_work_s = Column(Integer, nullable=False, default=60, server_default="60")      # inside working hours
     interval_off_s = Column(Integer, nullable=False, default=900, server_default="900")     # outside them
     full_minutes = Column(Integer, nullable=False, default=60, server_default="60")         # the whole monitored list
+    body_minutes = Column(Integer, nullable=False, default=60, server_default="60")         # the text of a ticket nobody works on
     daily_call_limit = Column(Integer, nullable=True)        # None = no limit (owner 2026-11-20)
     calendar = Column(JSONB, nullable=False, default=dict, server_default="{}")             # settings.normalize_calendar
     status_map = Column(JSONB, nullable=False, default=dict, server_default="{}")           # settings.normalize_status_map
@@ -75,6 +76,9 @@ class SvcTicket(Base):
     follow_up_at = Column(DateTime(timezone=True), nullable=True)
     close_code = Column(String(32), nullable=True)           # settings.CLOSE_CODES
     closed_at = Column(DateTime(timezone=True), nullable=True)
+    body_read_at = Column(DateTime(timezone=True), nullable=True)       # the last read of DOCTEXT_Q_2_SUBFORM
+    last_customer_at = Column(DateTime(timezone=True), nullable=True)   # a new message not from a technician
+    last_tech_at = Column(DateTime(timezone=True), nullable=True)       # the last thing a technician did in the portal
     version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -90,6 +94,34 @@ class SvcEvent(Base):
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     data = Column(JSONB, nullable=False, default=dict, server_default="{}")   # before / after
     at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+
+
+class SvcMessage(Base):
+    """The correspondence of a ticket: entries of the Priority body (the customer sees it) and internal notes (never sent)."""
+    __tablename__ = "svc_messages"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(12), nullable=False)        # customer / reply / internal / unknown
+    source = Column(String(16), nullable=False)      # bots / priority / portal / internal / unknown
+    author = Column(String(120), nullable=True)
+    text = Column(Text, nullable=False, default="")  # plain text (never HTML from outside)
+    header_key = Column(String(255), nullable=True, index=True)   # the entry's header line — how our own reply is recognized
+    history = Column(Boolean, nullable=False, default=False, server_default="false")   # found on the first read of the body
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    outbox_id = Column(BigInteger, nullable=True)
+    at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcBodySnapshot(Base):
+    """The last text of DOCTEXT_Q_2_SUBFORM that was read (plain) — what is new is the part before it."""
+    __tablename__ = "svc_body_snapshots"
+
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), primary_key=True)
+    text = Column(Text, nullable=False, default="")
+    hash = Column(String(64), nullable=False)
+    read_at = Column(DateTime(timezone=True), nullable=False)
 
 
 class SvcOutbox(Base):

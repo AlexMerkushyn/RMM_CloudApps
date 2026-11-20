@@ -15,7 +15,7 @@ from typing import Optional
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.service_calls import SvcEvent, SvcOutbox, SvcTechnician, SvcTicket
+from app.models.service_calls import SvcEvent, SvcMessage, SvcOutbox, SvcTechnician, SvcTicket
 from app.models.user import User
 from app.services.service_calls import settings as cfg
 
@@ -26,7 +26,10 @@ EVENT_TEXT = {
     "priority_written": "עודכן ב-Priority",
     "priority_failed": "העדכון ב-Priority נכשל",
     "priority_conflict": "לא עודכן ב-Priority: הסטטוס שם השתנה בינתיים",
+    "reply": "נשלחה תשובה ללקוח",
+    "note": "נוספה הערה פנימית",
 }
+MAX_TEXT = 8000
 
 
 class ActionError(Exception):
@@ -88,7 +91,8 @@ async def take(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: 
         raise ActionError(409, f"הקריאה כבר נלקחה ע״י {who.username if who else 'משתמש אחר'}")
     new_state = "assigned" if t.state == "unassigned" else t.state
     before = t.state
-    await _bump(db, t, version, owner_id=user.id, state=new_state, state_since=datetime.now(timezone.utc) if new_state != before else t.state_since)
+    await _bump(db, t, version, owner_id=user.id, state=new_state, last_tech_at=datetime.now(timezone.utc),
+                state_since=datetime.now(timezone.utc) if new_state != before else t.state_since)
     await db.refresh(t)
     login = await login_of(db, user.id)
     status = rules["write_status"].get("assigned") if before == "unassigned" else None
@@ -105,7 +109,8 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
         raise ActionError(409, "קודם לוקחים את הקריאה («קח אליי»)")
     if state not in cfg.PERSON_MOVES.get(t.state, set()):
         raise ActionError(422, f"אי אפשר לעבור מ«{cfg.STATES.get(t.state, t.state)}» ל«{cfg.STATES.get(state, state)}»")
-    values: dict = {"state": state, "state_since": datetime.now(timezone.utc), "wait_reason": None, "follow_up_at": None}
+    values: dict = {"state": state, "state_since": datetime.now(timezone.utc), "wait_reason": None, "follow_up_at": None,
+                    "last_tech_at": datetime.now(timezone.utc)}
     if state == "waiting":
         if wait_reason not in cfg.WAIT_REASONS:
             raise ActionError(422, "בוחרים סיבת המתנה")
@@ -130,3 +135,52 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
     _event(db, t, user, "state", data)
     await db.commit()
     return out
+
+
+def display_name(user: User) -> str:
+    return (user.full_name or user.username or "").strip()[:60]
+
+
+async def reply(db: AsyncSession, t: SvcTicket, user: User, text: str) -> SvcMessage:
+    """A reply to the customer: kept at once, appended to the Priority body through the outbox (owner's answer: right away)."""
+    from app.services.mail2priority.body_extractor import format_ticket_entry
+    from app.services.service_calls import body as bd
+    text = (text or "").strip()
+    if not text:
+        raise ActionError(422, "התשובה ריקה")
+    if len(text) > MAX_TEXT:
+        raise ActionError(422, f"התשובה ארוכה מדי (עד {MAX_TEXT} תווים)")
+    if t.owner_id != user.id:
+        raise ActionError(409, "קודם לוקחים את הקריאה («קח אליי»)")
+    if not t.prio_active:
+        raise ActionError(409, "הקריאה לא פעילה ב-Priority")
+    now = datetime.now(timezone.utc)
+    html = format_ticket_entry(display_name(user), now.astimezone(cfg.TZ), text)
+    header = bd.plain(html).splitlines()[0]
+    out = SvcOutbox(ticket_id=t.id, action="append", payload={"TEXT": html, "header": header}, expect_status=None,
+                    idem_key=uuid.uuid4().hex, state="pending", created_by=user.id, next_at=now)
+    db.add(out)
+    await db.flush()
+    msg = SvcMessage(ticket_id=t.id, kind="reply", source="portal", author=display_name(user), text=text, header_key=header,
+                     user_id=user.id, outbox_id=out.id, at=now)
+    db.add(msg)
+    t.last_tech_at = now
+    _event(db, t, user, "reply", {})
+    await db.commit()
+    return msg
+
+
+async def note(db: AsyncSession, t: SvcTicket, user: User, text: str) -> SvcMessage:
+    """An internal note: only in the portal, never sent anywhere."""
+    text = (text or "").strip()
+    if not text:
+        raise ActionError(422, "ההערה ריקה")
+    if len(text) > MAX_TEXT:
+        raise ActionError(422, f"ההערה ארוכה מדי (עד {MAX_TEXT} תווים)")
+    now = datetime.now(timezone.utc)
+    msg = SvcMessage(ticket_id=t.id, kind="internal", source="internal", author=display_name(user), text=text, user_id=user.id, at=now)
+    db.add(msg)
+    t.last_tech_at = now
+    _event(db, t, user, "note", {})
+    await db.commit()
+    return msg

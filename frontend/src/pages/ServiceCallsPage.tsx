@@ -7,7 +7,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-    Alert, Box, Button, Chip, CircularProgress, Divider, Drawer, IconButton, InputAdornment, MenuItem, Paper, TextField, ToggleButton, ToggleButtonGroup,
+    Alert, Box, Button, Chip, CircularProgress, Divider, Drawer, IconButton, InputAdornment, MenuItem, Paper, Tab, Tabs, TextField, ToggleButton, ToggleButtonGroup,
     Tooltip, Typography,
 } from '@mui/material';
 import { DataGrid, type GridColDef, type GridPaginationModel } from '@mui/x-data-grid';
@@ -15,7 +15,7 @@ import { heIL } from '@mui/x-data-grid/locales';
 import { Close as CloseIcon, Search as SearchIcon, Star as StarIcon, StarBorder as StarBorderIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
-import type { SvcTicketCard, SvcTicketList, SvcTicketRow } from '../types/serviceCalls';
+import type { SvcMessage, SvcTicketCard, SvcTicketList, SvcTicketRow } from '../types/serviceCalls';
 import { apiErrorText } from '../utils/passwords';
 import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 import { useAuth } from '../contexts/AuthContext';
@@ -130,6 +130,49 @@ const OutboxList: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => voi
     );
 };
 
+const MSG_STYLE: Record<string, { bg: string; label: string }> = {
+    customer: { bg: 'action.hover', label: 'לקוח' },
+    reply: { bg: 'rgba(25,118,210,0.08)', label: 'טכנאי' },
+    unknown: { bg: 'action.hover', label: 'לא מזוהה' },
+    internal: { bg: 'rgba(237,108,2,0.10)', label: 'פנימי בלבד' },
+};
+const SOURCE: Record<string, string> = { bots: 'מייל / WhatsApp / עוזר קולי', priority: 'Priority', portal: 'הפורטל', internal: 'הפורטל', unknown: '' };
+
+const MessageList: React.FC<{ items: SvcMessage[]; empty: string }> = ({ items, empty }) => (
+    <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        {items.length === 0 && <Typography variant="body2" color="text.secondary">{empty}</Typography>}
+        {items.map(m => (
+            <Box key={m.id} sx={{ p: 1.25, borderRadius: 2, bgcolor: MSG_STYLE[m.kind]?.bg }} data-testid={`svc-msg-${m.kind}`}>
+                <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap', mb: 0.5 }}>
+                    <Typography variant="body2" fontWeight={600}>{m.author || MSG_STYLE[m.kind]?.label}</Typography>
+                    <Chip size="small" variant="outlined" label={MSG_STYLE[m.kind]?.label} color={m.kind === 'internal' ? 'warning' : 'default'} />
+                    {m.send_state && <Chip size="small" label={m.send_state} color={m.send_state === 'נשלח' ? 'success' : m.send_state === 'ממתין' ? 'warning' : 'error'} />}
+                    <Typography variant="caption" color="text.secondary" sx={{ flex: 1, textAlign: 'left' }}>{dt(m.at)}{SOURCE[m.source] ? ` · ${SOURCE[m.source]}` : ''}</Typography>
+                </Box>
+                <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{m.text}</Typography>
+                {m.send_error && <Typography variant="caption" color="error" display="block">{m.send_error}</Typography>}
+            </Box>
+        ))}
+    </Box>
+);
+
+const Composer: React.FC<{ label: string; button: string; testid: string; confirm?: string; onSend: (text: string) => Promise<boolean> }> = ({ label, button, testid, confirm, onSend }) => {
+    const [text, setText] = useState('');
+    const [busy, setBusy] = useState(false);
+    return (
+        <Box sx={{ mb: 1.5 }}>
+            <TextField fullWidth multiline minRows={2} maxRows={10} size="small" label={label} value={text} onChange={e => setText(e.target.value)} inputProps={{ 'data-testid': `${testid}-text`, maxLength: 8000 }} />
+            <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 1 }}>
+                <Button size="small" variant="contained" disabled={busy || !text.trim()} data-testid={`${testid}-send`} onClick={async () => {
+                    if (confirm && !window.confirm(confirm)) return;
+                    setBusy(true);
+                    try { if (await onSend(text.trim())) setText(''); } finally { setBusy(false); }
+                }}>{button}</Button>
+            </Box>
+        </Box>
+    );
+};
+
 const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () => void }> = ({ docno, onClose, onChanged }) => {
     const [t, setT] = useState<SvcTicketCard | null>(null);
     const [err, setErr] = useState('');
@@ -140,7 +183,13 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
             .catch(e => { if (alive) setErr(apiErrorText(e, 'לא ניתן לטעון את הקריאה')); });
         return () => { alive = false; };
     }, [docno, tick]);
+    const { enqueueSnackbar } = useSnackbar();
+    const [tab, setTab] = useState('chat');
     const onCard = (c: SvcTicketCard) => { setT(c); onChanged(); };
+    const send = async (fn: () => Promise<SvcTicketCard>, ok: string) => {
+        try { onCard(await fn()); enqueueSnackbar(ok, { variant: 'success' }); return true; }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error', autoHideDuration: 8000 }); return false; }
+    };
     return (
         <Box sx={{ width: { xs: '100vw', sm: 480 }, p: 2 }} data-testid="svc-card">
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
@@ -169,8 +218,26 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                 <Field label="חוזה ב-Priority" value={t.contract_no && <bdi dir="ltr">{t.contract_no}</bdi>} />
                 <Field label="מספר סידורי" value={t.serial_no && <bdi dir="ltr">{t.serial_no}</bdi>} />
                 <Divider sx={{ my: 1.5 }} />
-                <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>ציר זמן</Typography>
-                {t.events.map((e, i) => (
+                <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="fullWidth"
+                    sx={{ mb: 1.5, minHeight: 36, '& .MuiTab-root': { minHeight: 36, minWidth: 0, px: 0.5, fontSize: 13 } }}>
+                    <Tab value="chat" label="התכתבות עם הלקוח" />
+                    <Tab value="internal" label="עבודה פנימית" />
+                    <Tab value="timeline" label="ציר זמן" />
+                    <Tab value="full" label="טקסט מלא" />
+                </Tabs>
+                {tab === 'chat' && <Box data-testid="svc-chat">
+                    {t.mine && t.prio_active && <Composer label="תשובה ללקוח" button="שליחה ללקוח" testid="svc-reply"
+                        confirm="לשלוח ללקוח? התשובה תתווסף לטקסט הקריאה ב-Priority, והלקוח יראה אותה."
+                        onSend={text => send(() => api.svcReply(t.docno, text), 'התשובה נשמרה ותישלח ל-Priority')} />}
+                    <MessageList items={t.messages.filter(m => m.kind !== 'internal')} empty={t.body_read_at ? 'אין הודעות.' : 'הטקסט של הקריאה עוד לא נקרא מ-Priority — הוא ייקרא בבדיקה הבאה.'} />
+                    {t.body_read_at && <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>הטקסט נקרא מ-Priority {dt(t.body_read_at)}</Typography>}
+                </Box>}
+                {tab === 'internal' && <Box data-testid="svc-internal">
+                    {t.can_work && <Composer label="הערה פנימית (לא נשלחת ללקוח)" button="הוספת הערה" testid="svc-note"
+                        onSend={text => send(() => api.svcNote(t.docno, text), 'ההערה נוספה')} />}
+                    <MessageList items={t.messages.filter(m => m.kind === 'internal')} empty="אין הערות פנימיות." />
+                </Box>}
+                {tab === 'timeline' && t.events.map((e, i) => (
                     <Box key={i} sx={{ py: 0.75, borderBottom: 1, borderColor: 'divider' }}>
                         <Typography variant="body2" fontWeight={500}>{e.text}</Typography>
                         <Typography variant="caption" color="text.secondary">
@@ -180,7 +247,9 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                         </Typography>
                     </Box>
                 ))}
-                <Alert severity="info" sx={{ mt: 2 }}>טיימר, הערות פנימיות ותשובה ללקוח יתווספו בשלב הבא.</Alert>
+                {tab === 'full' && (t.full_text
+                    ? <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }} data-testid="svc-full">{t.full_text}</Typography>
+                    : <Typography variant="body2" color="text.secondary">הטקסט עוד לא נקרא מ-Priority.</Typography>)}
             </>}
         </Box>
     );
@@ -199,24 +268,25 @@ const ServiceCallsPage: React.FC = () => {
     const [vip, setVip] = useState(false);
     const [noTech, setNoTech] = useState(false);
     const [mine, setMine] = useState(false);
+    const [replied, setReplied] = useState(false);
     const [page, setPage] = useState<GridPaginationModel>({ page: 0, pageSize: 50 });
     const open = params.get('t');
     const canSettings = checkPermission(user, 'service_calls.settings', 'read');
 
     useEffect(() => { const h = setTimeout(() => setQuery(q.trim()), 350); return () => clearTimeout(h); }, [q]);
-    useEffect(() => { setPage(p => ({ ...p, page: 0 })); }, [query, state, active, vip, noTech, mine]);
+    useEffect(() => { setPage(p => ({ ...p, page: 0 })); }, [query, state, active, vip, noTech, mine, replied]);
     const load = useCallback(async () => {
         setLoading(true);
         try {
-            setData(await api.svcTickets({ q: query || undefined, state: state || undefined, active, vip: vip || undefined, no_technician: noTech || undefined, mine: mine || undefined, page: page.page, page_size: page.pageSize }));
+            setData(await api.svcTickets({ q: query || undefined, state: state || undefined, active, vip: vip || undefined, no_technician: noTech || undefined, mine: mine || undefined, replied: replied || undefined, page: page.page, page_size: page.pageSize }));
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את הקריאות'), { variant: 'error' }); } finally { setLoading(false); }
-    }, [query, state, active, vip, noTech, mine, page, enqueueSnackbar]);
+    }, [query, state, active, vip, noTech, mine, replied, page, enqueueSnackbar]);
     useEffect(() => { load(); }, [load]);
     useEffect(() => { const h = setInterval(load, 60000); return () => clearInterval(h); }, [load]);
 
     const columns = useMemo<GridColDef<SvcTicketRow>[]>(() => [
         { field: 'vip', headerName: '', width: 44, sortable: false, renderCell: p => (p.row.vip ? <Tooltip title="VIP"><StarIcon color="warning" fontSize="small" /></Tooltip> : null) },
-        { field: 'docno', headerName: 'מספר', width: 120, sortable: false, renderCell: p => <bdi dir="ltr">{p.row.docno}</bdi> },
+        { field: 'docno', headerName: 'מספר', width: 140, sortable: false, renderCell: p => <>{p.row.replied && <Tooltip title="הלקוח השיב"><Box component="span" sx={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', bgcolor: 'error.main', mr: 0.75 }} aria-label="הלקוח השיב" /></Tooltip>}<bdi dir="ltr">{p.row.docno}</bdi></> },
         { field: 'company', headerName: 'לקוח', flex: 1, minWidth: 160, sortable: false, valueGetter: (_v, r) => r.company || r.cust_des || r.custname },
         { field: 'details', headerName: 'נושא', flex: 1, minWidth: 160, sortable: false },
         { field: 'contact_name', headerName: 'איש קשר', width: 140, sortable: false },
@@ -248,6 +318,7 @@ const ServiceCallsPage: React.FC = () => {
                         <ToggleButton value="closed">סגורות</ToggleButton>
                     </ToggleButtonGroup>
                     <Chip icon={vip ? <StarIcon /> : <StarBorderIcon />} label="VIP" color={vip ? 'warning' : 'default'} variant={vip ? 'filled' : 'outlined'} onClick={() => setVip(!vip)} />
+                    <Chip label="הלקוח השיב" color={replied ? 'primary' : 'default'} variant={replied ? 'filled' : 'outlined'} onClick={() => setReplied(!replied)} data-testid="svc-replied" />
                     <Chip label="הקריאות שלי" color={mine ? 'primary' : 'default'} variant={mine ? 'filled' : 'outlined'} onClick={() => setMine(!mine)} data-testid="svc-mine" />
                     <Chip label="ללא טכנאי" color={noTech ? 'primary' : 'default'} variant={noTech ? 'filled' : 'outlined'} onClick={() => setNoTech(!noTech)} data-testid="svc-no-tech" />
                 </Box>

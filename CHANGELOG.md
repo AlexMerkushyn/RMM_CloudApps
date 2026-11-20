@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 1B2a: the correspondence.**
+  - **Reading the body.** The Priority ticket body (`DOCTEXT_Q_2_SUBFORM`) is read in the sync: tickets being worked on or open in a card every run, unread tickets newest first, the rest every `body_minutes` (default 60). That is up to 80 tickets per run, 40 per call.
+  - **Splitting into messages.** The body is split by the headers found on production: ours, written by every bot and by portal replies, and the Priority web line. Anything without a known header stays one «לא מזוהה» block, with no guessing. Only plain text is kept.
+    - If the existing text was edited in Priority, an event is recorded and the full text is kept («טקסט מלא»).
+    - A new customer message raises «הלקוח השיב»: a queue filter, plus a red dot on the row.
+  - **«תשובה ללקוח».** Owner only, with a confirmation. It is APPENDed through `svc_outbox` with the technician's name and time, as `format_ticket_entry`.
+    - After a lost answer the body is read first, so the text is never appended twice.
+    - The next read recognizes our own reply by its header.
+  - **«הערה פנימית».** Kept only in the portal and never sent.
+  - **Card tabs:** «התכתבות עם הלקוח», «עבודה פנימית», «ציר זמן», «טקסט מלא». The setting «קריאת הטקסט של קריאה (דקות)» controls `body_minutes`.
+  - Migration `m3p5r7t9v1x3` (its first id collided with an existing work-procedures migration and was renamed before it was committed). Unread bodies are read newest first; the first version would have read the oldest 80 of the dev test company's 1655 tickets first.
+  - Help updated. Tests: `test_body_parsing`, and `test_body_reply_and_notes`, mutation-checked on own-reply recognition. E2E: 24/24. Backend: 1468 passed; the one failure is the known AMI-secret test on dev.
 - **«קריאות שירות» — stage 1B1: working on a ticket.** The card now has «קח אליי», «תחילת טיפול», «המתנה…» (a reason and «חוזרים לטיפול עד») and «נסגרה…» (how it was closed, «סגירת הקריאה»). There is no overwrite: a stale version gets 409 «הקריאה עודכנה בינתיים…», and only the owner moves a ticket.
   - The portal changes at once. Priority gets the status and the technician (the user's Priority login) in one PATCH through `svc_outbox` (migration `k0m2o4q6s8u0`), sent by Celery `service_calls_push`.
   - Before each PATCH one GET checks the current status. If someone changed it meanwhile → «התנגשות» and nothing is sent.

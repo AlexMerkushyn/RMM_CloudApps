@@ -15,6 +15,8 @@ POST /service-calls/tickets/{docno}/take                  service_calls.work:wri
 POST /service-calls/tickets/{docno}/state                 service_calls.work:write — a move: in_progress / waiting / closed
 POST /service-calls/tickets/{docno}/outbox/{id}/retry     service_calls.work:write — a failed / conflicting write again
 POST /service-calls/tickets/{docno}/outbox/{id}/cancel    service_calls.work:write — drop a waiting / failed write
+POST /service-calls/tickets/{docno}/reply                 service_calls.work:write — a reply to the customer (→ the Priority body)
+POST /service-calls/tickets/{docno}/notes                 service_calls.work:write — an internal note (never sent)
 """
 from datetime import datetime, timezone
 from typing import Optional
@@ -28,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_db
 from app.dependencies import check_permission, client_ip
 from app.models.company import Company
-from app.models.service_calls import SvcEvent, SvcOutbox, SvcTechnician, SvcTicket
+from app.models.service_calls import SvcBodySnapshot, SvcEvent, SvcMessage, SvcOutbox, SvcTechnician, SvcTicket
 from app.models.user import User
 from app.services.service_calls import settings as cfg
 from app.services.service_calls import actions, sync
@@ -155,6 +157,7 @@ def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: 
         "prio_priority": t.prio_priority, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
         "state_since": _iso(t.state_since), "owner": owner, "owner_id": str(t.owner_id) if t.owner_id else None, "vip": t.vip,
         "synced_at": _iso(t.synced_at), "version": t.version,
+        "replied": bool(t.last_customer_at and (not t.last_tech_at or t.last_customer_at > t.last_tech_at)),
     }
 
 
@@ -168,6 +171,7 @@ async def tickets(
     technician: Optional[str] = Query(None, max_length=32),
     no_technician: bool = False,
     mine: bool = False,
+    replied: bool = False,
     page: int = Query(0, ge=0),
     page_size: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
@@ -176,6 +180,9 @@ async def tickets(
     conds = [SvcTicket.prio_active.is_(active)]
     if mine:
         conds.append(SvcTicket.owner_id == me.id)
+    if replied:   # a new customer message after the last thing a technician did in the portal
+        conds.append(SvcTicket.last_customer_at.isnot(None))
+        conds.append(or_(SvcTicket.last_tech_at.is_(None), SvcTicket.last_customer_at > SvcTicket.last_tech_at))
     if state:
         conds.append(SvcTicket.state == state)
     if vip is not None:
@@ -225,6 +232,7 @@ OUTBOX_STATE = {"pending": "ממתין", "sent": "נשלח", "failed": "נכשל
 async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
     from app.dependencies import user_can
     t = await _get(db, docno)
+    sync.mark_hot(t.docno)            # its body is read on the next run (the API never calls Priority)
     company = await db.get(Company, t.company_id) if t.company_id else None
     owner = await db.get(User, t.owner_id) if t.owner_id else None
     tech = (await db.execute(select(User.username).join(SvcTechnician, SvcTechnician.user_id == User.id)
@@ -232,6 +240,9 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
     srow = await sync.get_or_create(db)
     rules = cfg.normalize_rules(srow.rules)
     outbox = (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id).order_by(SvcOutbox.id.desc()).limit(50))).scalars().all()
+    msgs = (await db.execute(select(SvcMessage).where(SvcMessage.ticket_id == t.id).order_by(SvcMessage.at.desc(), SvcMessage.id.desc()).limit(500))).scalars().all()
+    out_state = {o.id: o for o in outbox}
+    snap = await db.get(SvcBodySnapshot, t.id)
     events = (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == t.id).order_by(SvcEvent.at.desc(), SvcEvent.id.desc()).limit(500))).scalars().all()
     return {
         **_row(t, company.name if company else None, owner.username if owner else None, tech, rules),
@@ -244,6 +255,11 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "moves": sorted(cfg.PERSON_MOVES.get(t.state, set())) if t.owner_id == me.id else [],
         "writes_enabled": bool(srow.writes_enabled),
         "wait_reasons": cfg.WAIT_REASONS, "close_codes": cfg.CLOSE_CODES,
+        "body_read_at": _iso(t.body_read_at), "last_customer_at": _iso(t.last_customer_at), "last_tech_at": _iso(t.last_tech_at),
+        "full_text": snap.text if snap else None,
+        "messages": [{"id": m.id, "kind": m.kind, "source": m.source, "author": m.author, "text": m.text, "at": _iso(m.at), "history": m.history,
+                      "send_state": (OUTBOX_STATE.get(out_state[m.outbox_id].state) if m.outbox_id in out_state else None),
+                      "send_error": (out_state[m.outbox_id].error if m.outbox_id in out_state else None)} for m in msgs],
         "outbox": [{"id": o.id, "payload": o.payload or {}, "state": o.state, "state_label": OUTBOX_STATE.get(o.state, o.state),
                     "error": o.error, "attempts": o.attempts, "created_at": _iso(o.created_at), "sent_at": _iso(o.sent_at)} for o in outbox],
         "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind) or actions.EVENT_TEXT.get(e.kind, e.kind), "source": e.source,
@@ -333,4 +349,26 @@ async def outbox_cancel(docno: str, oid: int, db: AsyncSession = Depends(get_db)
         raise HTTPException(status_code=409, detail="העדכון כבר נשלח")
     o.state, o.error = "cancelled", f"בוטל ע״י {me.username}"
     await db.commit()
+    return await ticket(docno, db, me)
+
+
+
+class TextIn(BaseModel):
+    text: str = Field(..., max_length=8000)
+
+
+@router.post("/tickets/{docno}/reply")
+async def reply(docno: str, body: TextIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    await _act(db, actions.reply, db, t, me, body.text)
+    return await ticket(docno, db, me)
+
+
+@router.post("/tickets/{docno}/notes")
+async def add_note(docno: str, body: TextIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    try:
+        await actions.note(db, t, me, body.text)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
     return await ticket(docno, db, me)

@@ -43,6 +43,24 @@ def _event(db: AsyncSession, row: SvcOutbox, kind: str, data: dict, now: datetim
     db.add(SvcEvent(ticket_id=row.ticket_id, kind=kind, source="system", user_id=row.created_by, data=data, at=now))
 
 
+async def _append(db: AsyncSession, client: Any, counter: Callable[[str], None], row: SvcOutbox, t: SvcTicket, now: datetime) -> None:
+    """A reply to the customer → APPEND to the body. After a failed attempt the body is read first: if our header is already
+    there (the earlier PATCH went through but its answer was lost), it is not appended twice."""
+    from app.services.service_calls import body as bd
+    header = (row.payload or {}).get("header") or ""
+    if row.attempts > 0 and header:
+        counter("svc_text_get")
+        cur = client._request("GET", _key(t.docno) + "/DOCTEXT_Q_2_SUBFORM", ok_404=True) or {}
+        if header in bd.plain(cur.get("TEXT") or ""):
+            row.state, row.sent_at, row.error = "sent", now, None
+            _event(db, row, "priority_written", {"append": True, "found": True}, now)
+            return
+    counter("svc_append")
+    client._request("PATCH", _key(t.docno) + "/DOCTEXT_Q_2_SUBFORM", body={"TEXT": (row.payload or {}).get("TEXT") or "", "APPEND": True})
+    row.state, row.sent_at, row.error, row.attempts = "sent", now, None, row.attempts + 1
+    _event(db, row, "priority_written", {"append": True}, now)
+
+
 async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], now: Optional[datetime] = None,
                ticket_ids: Optional[set] = None) -> dict:
     """Send what is due; returns counts. The caller checked the module and the switch. `ticket_ids` limits it (tests)."""
@@ -64,6 +82,10 @@ async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], no
             row.state, row.error = "cancelled", "הקריאה לא קיימת"
             continue
         try:
+            if row.action == "append":
+                await _append(db, client, counter, row, t, now)
+                counts["sent"] += 1
+                continue
             counter("svc_status_get")
             cur = client._request("GET", _key(t.docno), params={"$select": "DOCNO,TYPE,CALLSTATUSCODE,TECHNICIANLOGIN,STATUSDATE"})
             if row.expect_status is not None and cur.get("CALLSTATUSCODE") != row.expect_status:
