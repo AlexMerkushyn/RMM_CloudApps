@@ -13,6 +13,7 @@ import { ChangePasswordDialog } from './ChangePasswordDialog';
 import { ProfileDialog } from './Users/ProfileDialog';
 import { UserAvatar } from './Users/avatars';
 import { NotificationsBell } from './NotificationsBell';
+import { MyTimerChip } from './ServiceCalls/SvcTime';
 
 import logo from '../assets/logo.png';
 
@@ -170,6 +171,7 @@ export const Header = () => {
                             <IconButton component="a" href={`/help?from=${encodeURIComponent(path)}`} target="_blank" rel="noopener" aria-label="מרכז הידע"
                                 sx={{ color: '#FFFFFF' }} data-testid="help-link"><HelpOutlineIcon /></IconButton>
                         </Tooltip>
+                        <MyTimerChip />
                         <NotificationsBell userId={user.id} />
                         {isPhone ? (
                             <IconButton aria-label="account of current user" aria-controls="menu-appbar" aria-haspopup="true"

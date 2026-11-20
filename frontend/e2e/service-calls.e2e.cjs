@@ -112,10 +112,17 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             check('take: the write waits («ממתין», writing to Priority is off)', out.includes('ממתין') && out.includes('סטטוס ← לביצוע') && out.includes('הכתיבה ל-Priority כבויה'), out.slice(0, 120).replace(/\n/g, ' '));
             await page.getByTestId('svc-move-in_progress').click();
             await page.getByTestId('svc-card').getByText('בטיפול', { exact: true }).first().waitFor();
+            // «תחילת טיפול» starts my timer: «השעון שלי» in the header, «רץ עכשיו» in «זמנים»
+            await page.getByTestId('svc-my-timer').waitFor({ timeout: 10000 });
+            check('timer: «השעון שלי» in the header', (await page.getByTestId('svc-my-timer').innerText()).includes('SVE2E00001'));
+            await page.getByRole('tab', { name: 'זמנים' }).click();
+            await page.getByTestId('svc-time').getByText('רץ עכשיו').waitFor();
+            await page.getByRole('tab', { name: 'התכתבות עם הלקוח' }).click();
             await page.getByTestId('svc-move-waiting').click();
             await page.getByRole('button', { name: 'שמירה' }).click();
             await page.getByTestId('svc-actions').getByText(/ממתינה: ממתין ללקוח/).waitFor();
             check('waiting with a reason and a time', true);
+            await page.getByTestId('svc-my-timer').waitFor({ state: 'detached', timeout: 10000 }).then(() => check('waiting stopped the timer', true), () => check('waiting stopped the timer', false));
             // a reply to the customer (waits: writing to Priority is off) and an internal note
             page.once('dialog', d => d.accept());
             await page.getByTestId('svc-reply-text').fill('שלום, בודקים את התקלה');

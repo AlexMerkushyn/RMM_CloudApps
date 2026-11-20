@@ -51,10 +51,12 @@ DEFAULT_STATUS_MAP = {
 # production marks VIP by the call type (CALLTYPECODE «VIP»), and the bots open every ticket with the technician «מעבדה» —
 # on production that login means «nobody assigned yet», not the workshop (PRIORITY_FIELDS.md §5)
 DEFAULT_RULES = {"vip_statuses": ["שירות VIP"], "vip_call_types": ["VIP"], "unassigned_logins": ["מעבדה", "ODATA"]}
-# what the portal writes to Priority when a person moves a ticket (state → CALLSTATUSCODE; "" = do not change the status).
+# what the portal writes to Priority when a person moves a ticket (state → CALLSTATUSCODE; "" = do not change the status);
+# «unassigned» = «שחרור» (the ticket goes back to the pool; the technician goes back to the first «nobody yet» login).
 # Codes that exist in both companies; production also has «ממתין ללקוח» — the owner may choose it for «waiting».
-DEFAULT_WRITE_STATUS = {"assigned": "לביצוע", "in_progress": "תחילת טיפול", "waiting": "הקפאה", "closed": "נסגרה",
+DEFAULT_WRITE_STATUS = {"unassigned": "החזרה לשיבוץ", "assigned": "לביצוע", "in_progress": "תחילת טיפול", "waiting": "הקפאה", "closed": "נסגרה",
                         "onsite": "", "quote": "", "lab": ""}
+WORK_KINDS = {"remote": "מרחוק", "onsite": "באתר", "travel": "נסיעה", "lab": "מעבדה", "phone": "טלפון", "other": "אחר"}
 WAIT_REASONS = {"customer": "ממתין ללקוח", "part": "ממתין לחלק / לציוד", "agreed_date": "מועד מוסכם", "other": "אחר"}
 CLOSE_CODES = {"solved": "נפתר", "workaround": "פתרון זמני", "not_reproduced": "לא משתחזר", "quote_declined": "הצעה נדחתה",
                "cancelled_by_customer": "בוטל ע״י הלקוח", "duplicate": "כפילות", "other": "אחר"}
@@ -242,7 +244,7 @@ def public(row: Any) -> dict:
     return {
         "auto_sync": bool(row.auto_sync),
         "writes_enabled": bool(row.writes_enabled),
-        "wait_reasons": WAIT_REASONS, "close_codes": CLOSE_CODES,
+        "wait_reasons": WAIT_REASONS, "close_codes": CLOSE_CODES, "work_kinds": WORK_KINDS,
         "monitor_from": row.monitor_from.isoformat() if row.monitor_from else None,
         "interval_work_s": row.interval_work_s, "interval_off_s": row.interval_off_s, "full_minutes": row.full_minutes, "body_minutes": row.body_minutes,
         "daily_call_limit": row.daily_call_limit,

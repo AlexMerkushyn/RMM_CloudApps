@@ -5,7 +5,7 @@
  * only reads our copy. Click a row → the card on the side with the ticket's timeline. ?t=<DOCNO> opens a card directly.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link as RouterLink, useSearchParams } from 'react-router-dom';
 import {
     Alert, Box, Button, Chip, CircularProgress, Divider, Drawer, IconButton, InputAdornment, MenuItem, Paper, Tab, Tabs, TextField, ToggleButton, ToggleButtonGroup,
     Tooltip, Typography,
@@ -20,6 +20,7 @@ import { apiErrorText } from '../utils/passwords';
 import { ModuleSettingsLink } from '../components/Modules/ModuleSettingsLink';
 import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
+import { TimeTab } from '../components/ServiceCalls/SvcTime';
 
 const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
 const ago = (v?: string | null) => {
@@ -49,13 +50,16 @@ const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6
 const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void; reload: () => void }> = ({ t, onCard, reload }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [busy, setBusy] = useState(false);
-    const [form, setForm] = useState<'' | 'waiting' | 'closed'>('');
+    const [form, setForm] = useState<'' | 'waiting' | 'closed' | 'transfer'>('');
+    const [people, setPeople] = useState<{ id: string; name: string; username: string }[]>([]);
+    const [to, setTo] = useState('');
+    const [note, setNote] = useState('');
     const [reason, setReason] = useState('customer');
     const [until, setUntil] = useState(() => localInput(new Date(Date.now() + 24 * 3600 * 1000)));
     const [code, setCode] = useState('solved');
     const run = async (fn: () => Promise<SvcTicketCard>, ok: string) => {
         setBusy(true);
-        try { onCard(await fn()); setForm(''); enqueueSnackbar(ok, { variant: 'success' }); }
+        try { onCard(await fn()); setForm(''); enqueueSnackbar(ok, { variant: 'success' }); window.dispatchEvent(new Event('svc-timer')); }
         catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error', autoHideDuration: 8000 }); reload(); }
         finally { setBusy(false); }
     };
@@ -76,7 +80,28 @@ const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => 
                     </Button>
                 ))}
                 {t.mine && t.moves.length === 0 && <Typography variant="body2" color="text.secondary">הקריאה אצלך</Typography>}
+                {t.mine && !closedState && <>
+                    <Button size="small" color="inherit" disabled={busy} data-testid="svc-release" onClick={() => {
+                        const reason = window.prompt('לשחרר את הקריאה? היא תחזור ל«ממתינה להקצאה». סיבה (לא חובה):', '');
+                        if (reason !== null) run(() => api.svcRelease(t.docno, t.version, reason), 'הקריאה שוחררה');
+                    }}>שחרור</Button>
+                    <Button size="small" color="inherit" disabled={busy} data-testid="svc-transfer" onClick={async () => {
+                        setForm('transfer');
+                        if (!people.length) { try { setPeople(await api.svcPeople()); } catch { /* shown empty */ } }
+                    }}>העברה…</Button>
+                </>}
             </Box>
+            {form === 'transfer' && (
+                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5, alignItems: 'center' }}>
+                    <TextField select size="small" label="למי" value={to} onChange={e => setTo(e.target.value)} sx={{ minWidth: 170 }}>
+                        {people.filter(p => p.username !== t.owner).map(p => <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>)}
+                    </TextField>
+                    <TextField size="small" label="מה כבר נבדק / הערה" value={note} onChange={e => setNote(e.target.value)} sx={{ flex: 1, minWidth: 160 }} />
+                    <Button size="small" variant="contained" disabled={busy || !to}
+                        onClick={() => run(() => api.svcTransfer(t.docno, t.version, to, note), 'הקריאה הועברה')}>העברה</Button>
+                    <Button size="small" onClick={() => setForm('')}>ביטול</Button>
+                </Box>
+            )}
             {form === 'waiting' && (
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5, alignItems: 'center' }}>
                     <TextField select size="small" label="ממתינים ל" value={reason} onChange={e => setReason(e.target.value)} sx={{ minWidth: 170 }}>
@@ -209,7 +234,9 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                 <OutboxList t={t} onCard={onCard} />
                 <Field label="לקוח" value={t.company || <>{t.cust_des} <Chip size="small" variant="outlined" label="לקוח לא מקושר" /></>} />
                 <Field label="מספר לקוח" value={<bdi dir="ltr">{t.custname}</bdi>} />
-                <Field label="איש קשר" value={t.contact_name} />
+                <Field label="איש קשר" value={t.employee && t.company_id
+                    ? <><RouterLink to={`/portfolio/${t.company_id}/employees`}>{t.employee.name}</RouterLink>{t.contact_name && t.contact_name !== t.employee.name ? ` (${t.contact_name})` : ''}</>
+                    : t.contact_name} />
                 <Field label="טלפון" value={t.contact_phone && <bdi dir="ltr">{t.contact_phone}</bdi>} />
                 <Field label="נפתחה" value={dt(t.started_at)} />
                 <Field label="טכנאי ב-Priority" value={t.prio_technician && <>{t.prio_technician}{t.technician_user ? ` (${t.technician_user})` : ''}{!t.technician_assigned ? ' — לא שובץ' : ''}</>} />
@@ -222,6 +249,7 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                     sx={{ mb: 1.5, minHeight: 36, '& .MuiTab-root': { minHeight: 36, minWidth: 0, px: 0.5, fontSize: 13 } }}>
                     <Tab value="chat" label="התכתבות עם הלקוח" />
                     <Tab value="internal" label="עבודה פנימית" />
+                    <Tab value="time" label="זמנים" />
                     <Tab value="timeline" label="ציר זמן" />
                     <Tab value="full" label="טקסט מלא" />
                 </Tabs>
@@ -247,6 +275,7 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                         </Typography>
                     </Box>
                 ))}
+                {tab === 'time' && <TimeTab t={t} onCard={c => { onCard(c); window.dispatchEvent(new Event('svc-timer')); }} />}
                 {tab === 'full' && (t.full_text
                     ? <Typography variant="body2" sx={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', bgcolor: 'action.hover', p: 1.5, borderRadius: 2 }} data-testid="svc-full">{t.full_text}</Typography>
                     : <Typography variant="body2" color="text.secondary">הטקסט עוד לא נקרא מ-Priority.</Typography>)}

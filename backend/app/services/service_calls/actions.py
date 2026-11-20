@@ -28,6 +28,13 @@ EVENT_TEXT = {
     "priority_conflict": "לא עודכן ב-Priority: הסטטוס שם השתנה בינתיים",
     "reply": "נשלחה תשובה ללקוח",
     "note": "נוספה הערה פנימית",
+    "released": "הקריאה שוחררה — חזרה ל«ממתינה להקצאה»",
+    "transferred": "הקריאה הועברה",
+    "timer_start": "הטיימר התחיל",
+    "timer_stop": "הטיימר נעצר",
+    "time_manual": "נרשם זמן ידנית",
+    "time_edit": "רשומת זמן תוקנה",
+    "time_delete": "רשומת זמן נמחקה",
 }
 MAX_TEXT = 8000
 
@@ -126,6 +133,12 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
     before = t.state
     await _bump(db, t, version, **values)
     await db.refresh(t)
+    from app.services.service_calls import timer
+    if state == "in_progress":
+        if (await timer.running_of(db, user.id)) is None:      # a timer elsewhere keeps running — the card offers «השהה ועבור»
+            await timer.start(db, t, user, commit=False)
+    else:
+        await timer.stop_on_ticket(db, t, user)
     out = await _enqueue(db, t, user, rules["write_status"].get(state) or None, await login_of(db, user.id))
     data = {"before": cfg.STATES.get(before), "after": cfg.STATES.get(state)}
     if wait_reason:
@@ -184,3 +197,41 @@ async def note(db: AsyncSession, t: SvcTicket, user: User, text: str) -> SvcMess
     _event(db, t, user, "note", {})
     await db.commit()
     return msg
+
+
+async def release(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: dict, reason: str = "") -> Optional[SvcOutbox]:
+    """«שחרור»: the ticket goes back to the pool — no owner, «ממתינה להקצאה»; in Priority the status of «unassigned» and the
+    first «nobody yet» login (the bots' «מעבדה»)."""
+    if t.owner_id != user.id:
+        raise ActionError(409, "רק מי שהקריאה אצלו משחרר אותה")
+    if t.state in CLOSED:
+        raise ActionError(409, "הקריאה סגורה")
+    before = t.state
+    await _bump(db, t, version, owner_id=None, state="unassigned", state_since=datetime.now(timezone.utc), wait_reason=None, follow_up_at=None,
+                last_tech_at=datetime.now(timezone.utc))
+    await db.refresh(t)
+    from app.services.service_calls import timer
+    await timer.stop_on_ticket(db, t, user)
+    nobody = (rules.get("unassigned_logins") or [None])[0]
+    out = await _enqueue(db, t, user, rules["write_status"].get("unassigned") or None, nobody)
+    _event(db, t, user, "released", {"before": cfg.STATES.get(before), **({"reason": reason.strip()[:300]} if reason.strip() else {})})
+    await db.commit()
+    return out
+
+
+async def transfer(db: AsyncSession, t: SvcTicket, user: User, version: int, to_user: User, note: str = "") -> Optional[SvcOutbox]:
+    """Hand the ticket to another technician at once (acceptance comes with the manager's tools, stage 2)."""
+    if t.owner_id != user.id:
+        raise ActionError(409, "רק מי שהקריאה אצלו מעביר אותה")
+    if to_user.id == user.id or not to_user.is_active:
+        raise ActionError(422, "בוחרים משתמש פעיל אחר")
+    if t.state in CLOSED:
+        raise ActionError(409, "הקריאה סגורה")
+    await _bump(db, t, version, owner_id=to_user.id, last_tech_at=datetime.now(timezone.utc))
+    await db.refresh(t)
+    from app.services.service_calls import timer
+    await timer.stop_on_ticket(db, t, user)
+    out = await _enqueue(db, t, user, None, await login_of(db, to_user.id))
+    _event(db, t, user, "transferred", {"before": user.username, "after": to_user.username, **({"note": note.strip()[:500]} if note.strip() else {})})
+    await db.commit()
+    return out

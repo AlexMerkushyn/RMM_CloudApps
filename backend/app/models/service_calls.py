@@ -51,6 +51,7 @@ class SvcTicket(Base):
     company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True, index=True)
     contact_name = Column(String(64), nullable=True)
     contact_phone = Column(String(32), nullable=True)
+    employee_id = Column(UUID(as_uuid=True), ForeignKey("employees.id", ondelete="SET NULL"), nullable=True)   # the contact on «עובדים» (sync.match_contacts)
     details = Column(String(64), nullable=True)
     started_at = Column(DateTime(timezone=True), nullable=True, index=True)
     prio_status = Column(String(32), nullable=True)
@@ -122,6 +123,25 @@ class SvcBodySnapshot(Base):
     text = Column(Text, nullable=False, default="")
     hash = Column(String(64), nullable=False)
     read_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class SvcTimeEntry(Base):
+    """Time a technician worked on a ticket (CONCEPT.md §10): a timer segment or a manual entry. ended_at NULL = the
+    running timer — at most one per technician (a partial unique index). Stays in the portal (owner 2026-11-20)."""
+    __tablename__ = "svc_time_entries"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    started_at = Column(DateTime(timezone=True), nullable=False)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
+    kind = Column(String(16), nullable=False, default="remote", server_default="remote")   # settings.WORK_KINDS
+    description = Column(Text, nullable=True)
+    source = Column(String(12), nullable=False, default="timer", server_default="timer")   # timer / manual
+    edited_by = Column(String(255), nullable=True)
+    edit_reason = Column(Text, nullable=True)
+    before = Column(JSONB, nullable=True)                     # the values before the last edit
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class SvcOutbox(Base):

@@ -42,6 +42,7 @@ EVENT_TEXT = {
     "closed": "הקריאה נסגרה ב-Priority",
     "reopened": "הקריאה נפתחה מחדש ב-Priority",
     "vip": "סומנה VIP לפי Priority (סטטוס או סוג קריאה)",
+    "vip_contact": "סומנה VIP: איש הקשר מסומן VIP ב«עובדים»",
     "customer_message": "הודעה חדשה בקריאה",
     "body_edited": "הטקסט של הקריאה שונה ב-Priority (לא רק נוסף) — הטקסט המלא בלשונית «טקסט מלא»",
 }
@@ -224,6 +225,7 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
     """Upsert the rows read from Priority; returns counts."""
     rules = rules or cfg.normalize_rules(None)
     counts = {"read": len(rows), "new": 0, "changed": 0, "closed": 0, "skipped_old": 0}
+    touched: list[SvcTicket] = []
     border = cfg.day_start(monitor_from)
     docnos = [r.get("DOCNO") for r in rows if r.get("DOCNO")]
     have = {t.docno: t for t in (await db.execute(select(SvcTicket).where(SvcTicket.docno.in_(docnos)))).scalars().all()} if docnos else {}
@@ -248,6 +250,7 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
             _event(db, t, "new", {"status": f["prio_status"], "technician": f["prio_technician"]}, now)
             counts["new"] += 1
             have[docno] = t
+            touched.append(t)
             continue
         t.synced_at = now
         if t.prio_hash == h:
@@ -274,7 +277,43 @@ async def apply_rows(db: AsyncSession, rows: list[dict], status_map: dict, compa
             t.company_id = companies.get(f["custname"].upper())
         t.prio_hash = h
         t.version = (t.version or 1) + 1
+        touched.append(t)
+    counts["contacts"] = await match_contacts(db, [t for t in touched if t.company_id], now)
     return counts
+
+
+async def match_contacts(db: AsyncSession, tickets: list[SvcTicket], now: datetime) -> int:
+    """The ticket's contact (NAME / PHONENUM) → ONE employee of the same company on «עובדים», by phone, else by name (word
+    order ignored) — never a guess: several or none = no link. A VIP employee («קוד תפקיד» VIP) makes the ticket VIP."""
+    if not tickets:
+        return 0
+    from app.models.employee import Employee
+    from app.services.mail2priority.priority_client import phone_keys
+    from app.services.priority_sync.columns import VIP_COLUMN, VIP_VALUE
+    from app.services.priority_sync.engine import canon
+    emps = (await db.execute(select(Employee).where(Employee.company_id.in_({t.company_id for t in tickets}), Employee.hidden_at.is_(None)))).scalars().all()
+    by_co: dict = {}
+    for e in emps:
+        by_co.setdefault(e.company_id, []).append(e)
+    n = 0
+    for t in tickets:
+        people = by_co.get(t.company_id, [])
+        found = None
+        keys = phone_keys(t.contact_phone) if t.contact_phone else set()
+        if keys:
+            hits = [e for e in people if keys & (phone_keys(e.work_phone) | phone_keys(e.mobile_phone))]
+            found = hits[0] if len(hits) == 1 else None
+        if found is None and t.contact_name:
+            want = canon("NAME", t.contact_name)
+            hits = [e for e in people if canon("NAME", e.full_name) == want]
+            found = hits[0] if len(hits) == 1 else None
+        if found is not None and found.id != t.employee_id:
+            t.employee_id = found.id
+            n += 1
+        if found is not None and not t.vip and str((found.priority_fields or {}).get(VIP_COLUMN) or "").strip().upper() == VIP_VALUE:
+            t.vip, t.vip_source = True, "contact"
+            _event(db, t, "vip_contact", {"employee": found.full_name}, now)
+    return n
 
 
 async def run(db: AsyncSession, reader: Reader, kind: str, now: Optional[datetime] = None) -> dict:

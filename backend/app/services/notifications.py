@@ -11,6 +11,10 @@ Computed on request from our DB (services/module_status.py, the firewall copy) �
   employees  employees already on «עובדים» that the M365 / AD sync changed and that wait for «סנכרון ... ל-Priority»
              (owner 2026-10-18; one item per company → its «עובדים»); portfolio.employees, the priority_sync module on
 
+  service_calls  «קריאות שירות» (stage 1B2b): on MY tickets — a customer answered after my last action, the follow-up
+             time of a waiting ticket came, a write to Priority failed / conflicted; for everyone who works on tickets — a VIP
+             ticket nobody took for VIP_UNTAKEN_MIN minutes. service_calls.work, the module on
+
 Each item: {key, kind, severity warn|error, title, text, link, at}. `key` changes when the condition changes (another
 day, another message), so the page can tell new ones from those already seen (kept per browser).
 """
@@ -93,6 +97,8 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                 out.append({"key": f"empsug:{cid}:{n}", "kind": "employees", "severity": "warn", "title": "הצעות קישור לעובדים",
                             "text": f"{names.get(cid, '')} · {n} עובדים / אנשי קשר שנראים כמו אותו אדם — ממתינים להחלטה".strip(" ·"),
                             "link": f"/portfolio/{cid}/employees?suggestions=1", "at": at.isoformat() if at else None})
+    if module_enabled(ms, "service_calls") and user_can(user, "service_calls.work", "read"):
+        out += await _service_calls(db, user)
     if user_can(user, "portfolio.work_procedures", "read"):
         # «נהלי עבודה» waiting for my approval (routers/work_procedures.py, 2026-10-21) — one item per company
         from app.models.company import Company as _Co
@@ -259,4 +265,44 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"mod:{key}:{m.get('state')}:{m.get('message')}", "kind": "module", "module": key, "severity": m["state"],
                         "title": MODULE_TITLES.get(key, key), "text": m.get("message") or "", "link": f"/admin/modules/{key}", "at": m.get("last_activity")})
     out.sort(key=lambda i: (i["severity"] != "error", i["kind"] != "firewall"))
+    return out
+
+
+VIP_UNTAKEN_MIN = 15
+
+
+async def _service_calls(db: AsyncSession, user) -> list[dict]:
+    from sqlalchemy import or_
+    from app.models.service_calls import SvcOutbox, SvcTicket
+    now = datetime.now(timezone.utc)
+    out: list[dict] = []
+    mine = (await db.execute(select(SvcTicket).where(SvcTicket.owner_id == user.id, SvcTicket.prio_active.is_(True)))).scalars().all()
+    for t in mine:
+        link = f"/service-calls?t={t.docno}"
+        if t.last_customer_at and (not t.last_tech_at or t.last_customer_at > t.last_tech_at):
+            out.append({"key": f"svc:reply:{t.docno}:{t.last_customer_at.isoformat()}", "kind": "service_calls", "severity": "warn",
+                        "title": f"הלקוח השיב בקריאה {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
+                        "link": link, "at": t.last_customer_at.isoformat()})
+        if t.state == "waiting" and t.follow_up_at and t.follow_up_at <= now:
+            out.append({"key": f"svc:due:{t.docno}:{t.follow_up_at.isoformat()}", "kind": "service_calls", "severity": "warn",
+                        "title": f"מועד המעקב הגיע: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
+                        "link": link, "at": t.follow_up_at.isoformat()})
+    if mine:
+        bad = (await db.execute(select(SvcOutbox.ticket_id, func.count(), func.max(SvcOutbox.created_at))
+                                .where(SvcOutbox.ticket_id.in_([t.id for t in mine]), SvcOutbox.state.in_(("failed", "conflict")))
+                                .group_by(SvcOutbox.ticket_id))).all()
+        by_id = {t.id: t for t in mine}
+        for tid, n, at in bad:
+            t = by_id[tid]
+            out.append({"key": f"svc:out:{t.docno}:{n}:{at.isoformat() if at else ''}", "kind": "service_calls", "severity": "error",
+                        "title": f"עדכון ל-Priority לא עבר: {t.docno}", "text": "לפרטים — «עדכונים ל-Priority» בכרטיס הקריאה",
+                        "link": f"/service-calls?t={t.docno}", "at": at.isoformat() if at else None})
+    vip = (await db.execute(select(SvcTicket).where(SvcTicket.prio_active.is_(True), SvcTicket.vip.is_(True), SvcTicket.owner_id.is_(None),
+                                                    SvcTicket.state == "unassigned",
+                                                    or_(SvcTicket.started_at.is_(None), SvcTicket.started_at <= now - timedelta(minutes=VIP_UNTAKEN_MIN)),
+                                                    SvcTicket.started_at >= now - timedelta(days=30)))).scalars().all()
+    for t in vip:
+        out.append({"key": f"svc:vip:{t.docno}", "kind": "service_calls", "severity": "error",
+                    "title": f"קריאת VIP בלי מטפל: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
+                    "link": f"/service-calls?t={t.docno}", "at": t.started_at.isoformat() if t.started_at else None})
     return out

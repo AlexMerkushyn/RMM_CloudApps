@@ -17,6 +17,11 @@ POST /service-calls/tickets/{docno}/outbox/{id}/retry     service_calls.work:wri
 POST /service-calls/tickets/{docno}/outbox/{id}/cancel    service_calls.work:write — drop a waiting / failed write
 POST /service-calls/tickets/{docno}/reply                 service_calls.work:write — a reply to the customer (→ the Priority body)
 POST /service-calls/tickets/{docno}/notes                 service_calls.work:write — an internal note (never sent)
+POST /service-calls/tickets/{docno}/release|transfer      service_calls.work:write — «שחרור» / hand over (owner)
+POST /service-calls/tickets/{docno}/timer/start           service_calls.work:write — start (or «השהה ועבור» with switch)
+GET  /service-calls/timer, POST /service-calls/timer/stop service_calls.work — my running timer
+POST /service-calls/tickets/{docno}/time, PUT|DELETE /service-calls/time/{id}  service_calls.work:write — manual / fix (own, reason)
+GET  /service-calls/people                                service_calls.work:read — active users to hand a ticket to
 """
 from datetime import datetime, timezone
 from typing import Optional
@@ -30,10 +35,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_db
 from app.dependencies import check_permission, client_ip
 from app.models.company import Company
-from app.models.service_calls import SvcBodySnapshot, SvcEvent, SvcMessage, SvcOutbox, SvcTechnician, SvcTicket
+from app.models.employee import Employee
+from app.models.service_calls import SvcBodySnapshot, SvcEvent, SvcMessage, SvcOutbox, SvcTechnician, SvcTicket, SvcTimeEntry
 from app.models.user import User
 from app.services.service_calls import settings as cfg
-from app.services.service_calls import actions, sync
+from app.services.service_calls import actions, sync, timer
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/service-calls", tags=["service-calls"])
@@ -243,6 +249,8 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
     msgs = (await db.execute(select(SvcMessage).where(SvcMessage.ticket_id == t.id).order_by(SvcMessage.at.desc(), SvcMessage.id.desc()).limit(500))).scalars().all()
     out_state = {o.id: o for o in outbox}
     snap = await db.get(SvcBodySnapshot, t.id)
+    entries = (await db.execute(select(SvcTimeEntry, User.username).join(User, User.id == SvcTimeEntry.user_id)
+                                .where(SvcTimeEntry.ticket_id == t.id).order_by(SvcTimeEntry.started_at.desc()))).all()
     events = (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == t.id).order_by(SvcEvent.at.desc(), SvcEvent.id.desc()).limit(500))).scalars().all()
     return {
         **_row(t, company.name if company else None, owner.username if owner else None, tech, rules),
@@ -257,6 +265,10 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "wait_reasons": cfg.WAIT_REASONS, "close_codes": cfg.CLOSE_CODES,
         "body_read_at": _iso(t.body_read_at), "last_customer_at": _iso(t.last_customer_at), "last_tech_at": _iso(t.last_tech_at),
         "full_text": snap.text if snap else None,
+        "work_kinds": cfg.WORK_KINDS,
+        "employee": ({"id": str(emp.id), "name": emp.full_name} if (emp := (await db.get(Employee, t.employee_id)) if t.employee_id else None) else None),
+        "time": [_time_row(e, name, me) for e, name in entries],
+        "time_total_min": sum(timer.minutes(e) for e, _ in entries),
         "messages": [{"id": m.id, "kind": m.kind, "source": m.source, "author": m.author, "text": m.text, "at": _iso(m.at), "history": m.history,
                       "send_state": (OUTBOX_STATE.get(out_state[m.outbox_id].state) if m.outbox_id in out_state else None),
                       "send_error": (out_state[m.outbox_id].error if m.outbox_id in out_state else None)} for m in msgs],
@@ -372,3 +384,136 @@ async def add_note(docno: str, body: TextIn, db: AsyncSession = Depends(get_db),
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     return await ticket(docno, db, me)
+
+
+
+def _time_row(e: SvcTimeEntry, name: str, me: User) -> dict:
+    return {"id": e.id, "user": name, "mine": e.user_id == me.id, "started_at": _iso(e.started_at), "ended_at": _iso(e.ended_at),
+            "minutes": timer.minutes(e), "kind": e.kind, "kind_label": cfg.WORK_KINDS.get(e.kind, e.kind), "description": e.description,
+            "source": e.source, "edit_reason": e.edit_reason, "running": e.ended_at is None}
+
+
+class ReleaseIn(BaseModel):
+    version: int
+    reason: Optional[str] = Field(None, max_length=300)
+
+
+class TransferIn(BaseModel):
+    version: int
+    user_id: UUID
+    note: Optional[str] = Field(None, max_length=500)
+
+
+@router.post("/tickets/{docno}/release")
+async def release(docno: str, body: ReleaseIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    await _act(db, actions.release, db, t, me, body.version, rules, body.reason or "")
+    return await ticket(docno, db, me)
+
+
+@router.post("/tickets/{docno}/transfer")
+async def transfer(docno: str, body: TransferIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    to = await db.get(User, body.user_id)
+    if not to:
+        raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
+    await _act(db, actions.transfer, db, t, me, body.version, to, body.note or "")
+    return await ticket(docno, db, me)
+
+
+@router.get("/people")
+async def people(db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+    users = (await db.execute(select(User).where(User.is_active.is_(True)).order_by(func.lower(User.username)))).scalars().all()
+    return [{"id": str(u.id), "name": u.full_name or u.username, "username": u.username} for u in users]
+
+
+# ---------- time ----------
+
+class StartIn(BaseModel):
+    switch: bool = False
+
+
+@router.post("/tickets/{docno}/timer/start")
+async def timer_start(docno: str, body: StartIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    try:
+        await timer.start(db, t, me, switch=body.switch)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+async def _my_timer(db: AsyncSession, me: User) -> dict:
+    run = await timer.running_of(db, me.id)
+    if run is None:
+        return {"running": False}
+    t = await db.get(SvcTicket, run.ticket_id)
+    return {"running": True, "docno": t.docno if t else None, "details": t.details if t else None, "started_at": _iso(run.started_at), "id": run.id}
+
+
+@router.get("/timer")
+async def my_timer(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    return await _my_timer(db, me)
+
+
+class StopIn(BaseModel):
+    description: Optional[str] = Field(None, max_length=2000)
+    kind: Optional[str] = Field(None, max_length=16)
+
+
+@router.post("/timer/stop")
+async def timer_stop(body: StopIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    await timer.stop(db, me, description=body.description, kind=body.kind)
+    return await _my_timer(db, me)
+
+
+class TimeIn(BaseModel):
+    started_at: datetime
+    ended_at: Optional[datetime] = None
+    kind: str = Field("remote", max_length=16)
+    description: Optional[str] = Field(None, max_length=2000)
+    reason: str = Field("", max_length=500)
+
+
+def _aware(d: Optional[datetime]) -> Optional[datetime]:
+    return d.replace(tzinfo=cfg.TZ) if d is not None and d.tzinfo is None else d
+
+
+@router.post("/tickets/{docno}/time")
+async def time_add(docno: str, body: TimeIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    if body.ended_at is None:
+        raise HTTPException(status_code=422, detail="חסרה שעת סיום")
+    try:
+        _, warn = await timer.add_manual(db, t, me, _aware(body.started_at), _aware(body.ended_at), body.kind, body.description or "", body.reason)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return {**(await ticket(docno, db, me)), "warnings": warn}
+
+
+async def _entry(db: AsyncSession, eid: int) -> tuple[SvcTimeEntry, SvcTicket]:
+    e = await db.get(SvcTimeEntry, eid)
+    if not e:
+        raise HTTPException(status_code=404, detail="הרשומה לא נמצאה")
+    return e, await db.get(SvcTicket, e.ticket_id)
+
+
+@router.put("/time/{eid}")
+async def time_edit(eid: int, body: TimeIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    e, t = await _entry(db, eid)
+    try:
+        warn = await timer.edit(db, e, me, _aware(body.started_at), _aware(body.ended_at), body.kind, body.description or "", body.reason)
+    except actions.ActionError as err:
+        raise HTTPException(status_code=err.status, detail=err.message)
+    return {**(await ticket(t.docno, db, me)), "warnings": warn}
+
+
+@router.delete("/time/{eid}")
+async def time_delete(eid: int, reason: str = Query("", max_length=500), db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    e, t = await _entry(db, eid)
+    try:
+        await timer.remove(db, e, me, reason)
+    except actions.ActionError as err:
+        raise HTTPException(status_code=err.status, detail=err.message)
+    return await ticket(t.docno, db, me)

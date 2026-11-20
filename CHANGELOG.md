@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 1B2b: time, «שחרור» / «העברה…», the bell, contacts.**
+  - **Time** (`svc_time_entries`, migration `n4q6s8u0w2y4`):
+    - one running timer per technician, enforced by a partial unique index;
+    - «תחילת טיפול» starts it and leaving «בטיפול» stops it;
+    - starting on another ticket asks «השהה ועבור»;
+    - stopping takes a work kind and «מה נעשה»;
+    - «רישום ידני» needs a reason; you can only fix or delete your own entries, with a reason;
+    - overlaps and segments over 10 h are warnings;
+    - «השעון שלי: hh:mm:ss · DOCNO» shows in the header. Time stays in the portal.
+  - **«שחרור»** returns the ticket to the pool. In Priority it writes «החזרה לשיבוץ» and the bots' «מעבדה» (configurable).
+  - **«העברה…»** hands the ticket over at once. Priority gets the receiver's login. Acceptance comes with the manager tools.
+  - **Bell** items on my tickets: «הלקוח השיב», «מועד המעקב הגיע», «עדכון ל-Priority לא עבר». For everyone who works tickets: «קריאת VIP בלי מטפל» after 15 minutes.
+  - **Contacts:** a ticket's contact is linked to one employee of its company on «עובדים», by phone, else by name in any word order. Several matches are not linked (migration `o5r7t9v1x3z5`). A VIP employee makes the ticket VIP.
+  - Help updated. Tests: `test_timer_release_transfer_and_bell` and `test_contacts_and_vip_contact`, mutation-checked on the no-guess rule. E2E: 26/26. Backend: 1479 passed; the one failure is the known AMI-secret test on dev.
 - **«קריאות שירות» — stage 1B2a: the correspondence.**
   - **Reading the body.** The Priority ticket body (`DOCTEXT_Q_2_SUBFORM`) is read in the sync: tickets being worked on or open in a card every run, unread tickets newest first, the rest every `body_minutes` (default 60). That is up to 80 tickets per run, 40 per call.
   - **Splitting into messages.** The body is split by the headers found on production: ours, written by every bot and by portal replies, and the Priority web line. Anything without a known header stays one «לא מזוהה» block, with no guessing. Only plain text is kept.
