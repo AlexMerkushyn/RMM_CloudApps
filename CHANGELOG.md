@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 2b: «מנהל תורן» and «לוח המנהל».**
+  - **The manager of the day** (`svc_duty`, migration `q7t9v1x3z5b7`): one per day, and any portal user can be it (owner).
+    - «אני מנהל/ת תורן/ית היום» sets yourself, for today only, while the setting allows it. «שיבוץ וניהול» (`service_calls.assign`) sets anyone for any day.
+    - On their day the server lets them use «שיבוץ ל…» (give any ticket to anyone, also as a forced transfer, with the version check; Priority gets «לביצוע» and the receiver's login) and plan trips for others, without the permission being granted to their group.
+  - **«לוח המנהל»** (`/service-calls/dashboard`): tiles, «דורש החלטה» (untaken tickets of the last month with VIP first, follow-ups due, failed writes), the team (open tickets by state, today's time, a running timer) and the busiest customers. Our copy only.
+  - **Bell:** the manager of the day gets «N קריאות בלי מטפל יותר מ-X דקות» (X is a setting, default 60). With no manager, everyone with «שיבוץ וניהול» gets it, plus «לא הוגדר מנהל תורן להיום» during working hours.
+  - New settings tab «מנהל תורן». Help: new article `service-calls/manager`; the `service_calls.assign` description is updated in the catalog and the help.
+  - Tests: `test_duty_assign_and_dashboard`; it puts back any real duty rows of today and tomorrow. E2E: 33/33; the duty step runs only when nobody is set today, and is undone. Backend: 1498 passed; the AMI-secret test failed as usual on dev, and `test_telephony.py::test_monitor_api_tick_and_bell` failed once — it expects an empty phone-monitor list while dev's live worker runs. Telephony was not touched, and two reruns of that file passed 34/34.
 - **«קריאות שירות» — stage 2a: the special routes** (migration `p6s8u0w2y4a6`). «נדרשת הגעה…», «הצעת מחיר…» and «קבלה למעבדה…» are entered from the card by the owner, with a form. Nothing is written to Priority for them. New board page `/service-calls/boards`.
   - **«הגעה ללקוח»:**
     - a pool of visits, VIP first, searchable by address, with no regions (owner);

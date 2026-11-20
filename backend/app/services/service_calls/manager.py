@@ -1,0 +1,154 @@
+"""
+«מנהל תורן» and the manager's tools (CONCEPT.md §12, stage 2b). The manager changes daily and may be any portal user (owner
+2026-11-20): on their day the server lets them do what `service_calls.assign` allows — assign a ticket to anyone, plan trips
+for others — without the permission being given to their group. A day's manager is set by someone with
+`service_calls.assign`, or by the person themselves («אני מנהל/ת תורן/ית היום») while `svc_settings.duty_self` is on.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from typing import Optional
+
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.service_calls import SvcDuty, SvcEvent, SvcLabJob, SvcOutbox, SvcQuote, SvcTicket, SvcTimeEntry, SvcVisit
+from app.models.user import User
+from app.services.service_calls import settings as cfg
+from app.services.service_calls.actions import ActionError, _enqueue, login_of
+from app.services.service_calls.routes import today_il
+
+OPEN_STATES = ("unassigned", "assigned", "in_progress", "waiting", "onsite", "quote", "lab")
+UNASSIGNED_DAYS = 30      # «בלי מטפל» counts / lists only tickets opened in the last month (= the bell)
+
+
+async def duty_of(db: AsyncSession, day: Optional[date] = None) -> Optional[User]:
+    row = await db.get(SvcDuty, day or today_il())
+    return await db.get(User, row.user_id) if row else None
+
+
+async def is_manager(db: AsyncSession, user: User) -> bool:
+    from app.dependencies import user_can
+    if user_can(user, "service_calls.assign", "write"):
+        return True
+    row = await db.get(SvcDuty, today_il())
+    return bool(row and row.user_id == user.id)
+
+
+async def set_duty(db: AsyncSession, actor: User, target: User, day: date, self_allowed: bool) -> SvcDuty:
+    from app.dependencies import user_can
+    holder = user_can(actor, "service_calls.assign", "write")
+    if not holder:
+        if target.id != actor.id or not self_allowed:
+            raise ActionError(403, "קביעת מנהל תורן — בהרשאה «שיבוץ וניהול» (או «אני מנהל/ת תורן/ית היום» אם מותר בהגדרות)")
+        if day != today_il():
+            raise ActionError(403, "אפשר להכריז על עצמך רק להיום")
+    if day < today_il():
+        raise ActionError(422, "התאריך כבר עבר")
+    if not target.is_active:
+        raise ActionError(422, "המשתמש לא פעיל")
+    row = await db.get(SvcDuty, day)
+    if row is None:
+        row = SvcDuty(day=day, user_id=target.id)
+        db.add(row)
+    row.user_id, row.set_by, row.set_at = target.id, actor.username, datetime.now(timezone.utc)
+    await db.commit()
+    return row
+
+
+async def clear_duty(db: AsyncSession, actor: User, day: date) -> None:
+    from app.dependencies import user_can
+    row = await db.get(SvcDuty, day)
+    if row is None:
+        return
+    if not user_can(actor, "service_calls.assign", "write") and row.user_id != actor.id:
+        raise ActionError(403, "רק בהרשאה «שיבוץ וניהול» או המנהל התורן עצמו")
+    await db.delete(row)
+    await db.commit()
+
+
+async def assign(db: AsyncSession, t: SvcTicket, actor: User, version: int, to: User, rules: dict, note: str = ""):
+    """The manager gives the ticket to someone (also a ticket somebody else has — a forced transfer), at once."""
+    if not await is_manager(db, actor):
+        raise ActionError(403, "שיבוץ לאחרים — למנהל התורן או בהרשאה «שיבוץ וניהול»")
+    if not to.is_active:
+        raise ActionError(422, "המשתמש לא פעיל")
+    if t.state in ("closed", "final", "cancelled") or not t.prio_active:
+        raise ActionError(409, "הקריאה סגורה")
+    before_owner = await db.get(User, t.owner_id) if t.owner_id else None
+    new_state = "assigned" if t.state == "unassigned" else t.state
+    res = await db.execute(update(SvcTicket).where(SvcTicket.id == t.id, SvcTicket.version == version)
+                           .values(owner_id=to.id, state=new_state, version=version + 1, updated_at=datetime.now(timezone.utc)))
+    if res.rowcount != 1:
+        await db.rollback()
+        raise ActionError(409, "הקריאה עודכנה בינתיים. רעננו ונסו שוב")
+    await db.refresh(t)
+    if before_owner is not None and before_owner.id != to.id:
+        from app.services.service_calls import timer
+        await timer.stop(db, before_owner, commit=False, only_ticket=t.id, note="הקריאה הועברה ע״י המנהל")
+    status = rules["write_status"].get("assigned") if new_state == "assigned" and t.prio_status != rules["write_status"].get("assigned") else None
+    out = await _enqueue(db, t, actor, status, await login_of(db, to.id))
+    db.add(SvcEvent(ticket_id=t.id, kind="assigned", source="portal", user_id=actor.id, at=datetime.now(timezone.utc),
+                    data={"before": before_owner.username if before_owner else None, "after": to.username, **({"note": note.strip()[:300]} if note.strip() else {})}))
+    await db.commit()
+    return out
+
+
+async def dashboard(db: AsyncSession, now: Optional[datetime] = None) -> dict:
+    """Our copy only — never a Priority call."""
+    now = now or datetime.now(timezone.utc)
+    act = SvcTicket.prio_active.is_(True)
+    async def cnt(*conds) -> int:
+        return (await db.execute(select(func.count()).select_from(SvcTicket).where(act, *conds))).scalar() or 0
+    recent = SvcTicket.started_at >= now - timedelta(days=365)
+    fresh = SvcTicket.started_at >= now - timedelta(days=UNASSIGNED_DAYS)
+    replied = (SvcTicket.last_customer_at.isnot(None)) & or_(SvcTicket.last_tech_at.is_(None), SvcTicket.last_customer_at > SvcTicket.last_tech_at)
+    tiles = {
+        "open": await cnt(SvcTicket.state.in_(OPEN_STATES)),
+        "unassigned": await cnt(SvcTicket.owner_id.is_(None), SvcTicket.state == "unassigned", fresh),
+        "vip_unassigned": await cnt(SvcTicket.vip.is_(True), SvcTicket.owner_id.is_(None), SvcTicket.state == "unassigned", fresh),
+        "in_progress": await cnt(SvcTicket.state == "in_progress"),
+        "replied": await cnt(replied, SvcTicket.owner_id.isnot(None)),
+        "follow_up_due": await cnt(SvcTicket.state == "waiting", SvcTicket.follow_up_at <= now),
+        "onsite_pool": (await db.execute(select(func.count()).select_from(SvcVisit).where(SvcVisit.status == "pool"))).scalar() or 0,
+        "lab": (await db.execute(select(func.count()).select_from(SvcLabJob).where(SvcLabJob.step != "returned"))).scalar() or 0,
+        "quotes_open": (await db.execute(select(func.count()).select_from(SvcQuote).where(SvcQuote.step.in_(("prepare", "sent"))))).scalar() or 0,
+        "writes_failed": (await db.execute(select(func.count()).select_from(SvcOutbox).where(SvcOutbox.state.in_(("failed", "conflict"))))).scalar() or 0,
+    }
+    # load per technician: their open tickets by state, today's minutes, a running timer
+    day_start = datetime.combine(today_il(), datetime.min.time(), cfg.TZ)
+    users = {u.id: u for u in (await db.execute(select(User).where(User.is_active.is_(True)))).scalars().all()}
+    per: dict = {}
+    for owner, state, n in (await db.execute(select(SvcTicket.owner_id, SvcTicket.state, func.count()).where(act, SvcTicket.owner_id.isnot(None))
+                                             .group_by(SvcTicket.owner_id, SvcTicket.state))).all():
+        per.setdefault(owner, {"states": {}, "today_min": 0, "running": None})["states"][state] = n
+    for e in (await db.execute(select(SvcTimeEntry).where(or_(SvcTimeEntry.ended_at.is_(None), SvcTimeEntry.ended_at >= day_start)))).scalars().all():
+        p = per.setdefault(e.user_id, {"states": {}, "today_min": 0, "running": None})
+        start = max(e.started_at, day_start)
+        p["today_min"] += max(0, int(((e.ended_at or now) - start).total_seconds() // 60))
+        if e.ended_at is None:
+            t = await db.get(SvcTicket, e.ticket_id)
+            p["running"] = t.docno if t else None
+    techs = [{"user_id": str(uid), "name": (users[uid].full_name or users[uid].username), "open": sum(p["states"].values()),
+              "states": p["states"], "today_min": p["today_min"], "running": p["running"]} for uid, p in per.items() if uid in users]
+    techs.sort(key=lambda x: (-x["open"], x["name"]))
+    from app.models.company import Company
+    companies = [{"company_id": str(cid) if cid else None, "name": name or cust, "open": n} for cid, name, cust, n in (await db.execute(
+        select(SvcTicket.company_id, Company.name, func.min(SvcTicket.cust_des), func.count()).outerjoin(Company, Company.id == SvcTicket.company_id)
+        .where(act, SvcTicket.state.in_(OPEN_STATES), recent).group_by(SvcTicket.company_id, Company.name).order_by(func.count().desc()).limit(10))).all()]
+    # «דורש החלטה»: VIP without an owner, follow-ups due, failed writes, unassigned for long
+    def brief(t: SvcTicket, why: str) -> dict:
+        return {"docno": t.docno, "company": t.cust_des, "details": t.details, "vip": t.vip, "why": why,
+                "owner": (users[t.owner_id].full_name or users[t.owner_id].username) if t.owner_id in users else None}
+    decide = []
+    for t in (await db.execute(select(SvcTicket).where(act, SvcTicket.owner_id.is_(None), SvcTicket.state == "unassigned", fresh)
+                               .order_by(SvcTicket.vip.desc(), SvcTicket.started_at).limit(15))).scalars().all():
+        decide.append(brief(t, "VIP בלי מטפל" if t.vip else "בלי מטפל"))
+    for t in (await db.execute(select(SvcTicket).where(act, SvcTicket.state == "waiting", SvcTicket.follow_up_at <= now).limit(10))).scalars().all():
+        decide.append(brief(t, "מועד המעקב הגיע"))
+    for t in (await db.execute(select(SvcTicket).join(SvcOutbox, SvcOutbox.ticket_id == SvcTicket.id)
+                               .where(SvcOutbox.state.in_(("failed", "conflict"))).distinct().limit(10))).scalars().all():
+        decide.append(brief(t, "עדכון ל-Priority לא עבר"))
+    duty = await duty_of(db)
+    return {"tiles": tiles, "technicians": techs, "companies": companies, "decide": decide,
+            "duty": {"user_id": str(duty.id), "name": duty.full_name or duty.username} if duty else None, "day": today_il().isoformat()}

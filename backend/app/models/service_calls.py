@@ -23,6 +23,8 @@ class SvcSettings(Base):
     id = Column(Integer, primary_key=True)
     auto_sync = Column(Boolean, nullable=False, default=True, server_default="true")
     writes_enabled = Column(Boolean, nullable=False, default=False, server_default="false")   # «כתיבה ל-Priority» — off: actions stay in the portal
+    duty_self = Column(Boolean, nullable=False, default=True, server_default="true")   # anyone who works on tickets may say «I am today's manager»
+    unassigned_alert_min = Column(Integer, nullable=False, default=60, server_default="60")   # a ticket without an owner this long → the manager of the day
     monitor_from = Column(Date, nullable=True)               # tickets opened / changed from this day on (owner 2026-11-20)
     interval_work_s = Column(Integer, nullable=False, default=60, server_default="60")      # inside working hours
     interval_off_s = Column(Integer, nullable=False, default=900, server_default="900")     # outside them
@@ -225,6 +227,16 @@ class SvcLabJob(Base):
     returned_to = Column(String(120), nullable=True)
     returned_at = Column(DateTime(timezone=True), nullable=True)
     step_since = Column(DateTime(timezone=True), nullable=True)
+
+
+class SvcDuty(Base):
+    """«מנהל תורן» (CONCEPT.md §12): the manager of a day — one per day, any portal user (owner 2026-11-20)."""
+    __tablename__ = "svc_duty"
+
+    day = Column(Date, primary_key=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    set_by = Column(String(255), nullable=True)
+    set_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class SvcOutbox(Base):

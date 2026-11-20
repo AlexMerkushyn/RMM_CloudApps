@@ -12,6 +12,8 @@ export interface SvcLastSync {
 export interface SvcSettings {
     auto_sync: boolean;
     writes_enabled: boolean;
+    duty_self: boolean;
+    unassigned_alert_min: number;
     wait_reasons: Record<string, string>;
     close_codes: Record<string, string>;
     monitor_from: string | null;
@@ -35,7 +37,7 @@ export interface SvcSettings {
     connection: { configured: boolean; mock: boolean };
 }
 export interface SvcRules { vip_statuses: string[]; vip_call_types: string[]; unassigned_logins: string[]; write_status: Record<string, string> }
-export type SvcSettingsIn = Partial<Pick<SvcSettings, 'auto_sync' | 'writes_enabled' | 'monitor_from' | 'interval_work_s' | 'interval_off_s' | 'full_minutes' | 'body_minutes' | 'daily_call_limit' | 'calendar' | 'status_map' | 'rules'>>;
+export type SvcSettingsIn = Partial<Pick<SvcSettings, 'auto_sync' | 'writes_enabled' | 'duty_self' | 'unassigned_alert_min' | 'monitor_from' | 'interval_work_s' | 'interval_off_s' | 'full_minutes' | 'body_minutes' | 'daily_call_limit' | 'calendar' | 'status_map' | 'rules'>>;
 export interface SvcTechnicians {
     users: { id: string; username: string; full_name: string | null; priority_login: string | null }[];
     logins_seen: { login: string; tickets: number; linked: boolean; means_unassigned: boolean }[];
@@ -57,7 +59,7 @@ export interface SvcTicketCard extends SvcTicketRow {
     contact_phone: string | null; prio_technicians: string[]; prio_opened_by: string | null; call_type: string | null;
     service_type: string | null; contract_no: string | null; serial_no: string | null; vip_source: string | null;
     wait_reason: string | null; wait_reason_label: string | null; follow_up_at: string | null; close_code: string | null; close_label: string | null; closed_at: string | null;
-    mine: boolean; can_work: boolean; moves: string[]; writes_enabled: boolean; outbox: SvcOutboxRow[];
+    mine: boolean; can_work: boolean; can_assign: boolean; moves: string[]; writes_enabled: boolean; outbox: SvcOutboxRow[];
     wait_reasons: Record<string, string>; close_codes: Record<string, string>;
     visit: SvcVisit | null; quote: SvcQuote | null; lab: SvcLab | null; default_address: string | null;
     visit_outcomes: Record<string, string>; quote_steps: Record<string, string>; lab_steps: Record<string, string>;
@@ -70,5 +72,12 @@ export interface SvcTicketBrief { docno: string; company: string | null; details
 export interface SvcVisit { id: number; status: string; address: string | null; what: string | null; bring: string | null; duration_min: number | null; window: string | null; due_date: string | null; trip_date: string | null; technician: string | null; technician_id: string | null; order_no: number | null; arrived_at: string | null; left_at: string | null; outcome: string | null; outcome_label: string | null; outcome_note: string | null; ticket?: SvcTicketBrief }
 export interface SvcQuote { id: number; step: string; step_label: string; description: string | null; amount: number | null; preparer: string | null; due_date: string | null; prio_number: string | null; valid_until: string | null; sent_at: string | null; answered_at: string | null; answer_by: string | null; answer_how: string | null; decline_reason: string | null; next: string[]; ticket?: SvcTicketBrief }
 export interface SvcLab { id: number; step: string; step_label: string; step_since: string | null; device: { kind: string | null; model: string | null; serial: string | null; name: string | null } | null; received_items: string | null; condition: string | null; complaint: string | null; how_arrived: string | null; received_by: string | null; received_at: string | null; part: string | null; part_eta: string | null; return_how: string | null; returned_to: string | null; returned_at: string | null; ticket?: SvcTicketBrief }
+export interface SvcDuty { today: string; duty_self: boolean; can_set: boolean; is_manager: boolean; days: { day: string; user_id: string; name: string; set_by: string | null }[] }
+export interface SvcDashboard {
+    tiles: Record<string, number>; day: string; is_manager: boolean; duty: { user_id: string; name: string } | null;
+    technicians: { user_id: string; name: string; open: number; states: Record<string, number>; today_min: number; running: string | null }[];
+    companies: { company_id: string | null; name: string | null; open: number }[];
+    decide: { docno: string; company: string | null; details: string | null; vip: boolean; why: string; owner: string | null }[];
+}
 export interface SvcMyTimer { running: boolean; docno?: string | null; details?: string | null; started_at?: string; id?: number }
 export interface SvcTicketQuery { q?: string; state?: string; active?: boolean; vip?: boolean; company_id?: string; technician?: string; no_technician?: boolean; mine?: boolean; replied?: boolean; page?: number; page_size?: number }

@@ -26,6 +26,9 @@ POST /service-calls/tickets/{docno}/onsite|quote|lab      service_calls.work:wri
 GET  /service-calls/field, POST /service-calls/field/plan service_calls.work (planning for someone else: service_calls.assign)
 GET  /service-calls/field/my; POST /service-calls/visits/{id}/arrive|leave|outcome   the technician of the visit
 GET  /service-calls/lab, POST /service-calls/lab/{id}/step; GET /service-calls/quotes, POST /service-calls/quotes/{id}
+GET  /service-calls/duty, PUT|DELETE /service-calls/duty  «מנהל תורן» (service_calls.assign, or oneself today if allowed)
+POST /service-calls/tickets/{docno}/assign                the manager of the day / service_calls.assign — give to anyone
+GET  /service-calls/dashboard                             service_calls.work:read — the manager's board (our copy only)
 """
 from datetime import date, datetime, timezone
 from typing import Optional
@@ -44,7 +47,7 @@ from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLa
                                      SvcTicket, SvcTimeEntry, SvcVisit)
 from app.models.user import User
 from app.services.service_calls import settings as cfg
-from app.services.service_calls import actions, routes, sync, timer
+from app.services.service_calls import actions, manager, routes, sync, timer
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/service-calls", tags=["service-calls"])
@@ -265,6 +268,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "wait_reason": t.wait_reason, "wait_reason_label": cfg.WAIT_REASONS.get(t.wait_reason or ""), "follow_up_at": _iso(t.follow_up_at),
         "close_code": t.close_code, "close_label": cfg.CLOSE_CODES.get(t.close_code or ""), "closed_at": _iso(t.closed_at),
         "mine": t.owner_id == me.id, "can_work": user_can(me, "service_calls.work", "write"),
+        "can_assign": await manager.is_manager(db, me),
         "moves": sorted(cfg.PERSON_MOVES.get(t.state, set())) if t.owner_id == me.id else [],
         "writes_enabled": bool(srow.writes_enabled),
         "wait_reasons": cfg.WAIT_REASONS, "close_codes": cfg.CLOSE_CODES,
@@ -647,7 +651,6 @@ async def _with_tickets(db: AsyncSession, rows: list, tid_of) -> dict:
 @router.get("/field")
 async def field(day: Optional[date] = None, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
     """The pool of visits (VIP first, then the due date, then age) and the planned trips of `day` (default today)."""
-    from app.dependencies import user_can
     day = day or routes.today_il()
     names = await _names(db)
     pool = (await db.execute(select(SvcVisit).where(SvcVisit.status == "pool"))).scalars().all()
@@ -657,7 +660,7 @@ async def field(day: Optional[date] = None, db: AsyncSession = Depends(get_db), 
     def pool_key(v):
         tk = tickets.get(v.ticket_id) or {}
         return (not tk.get("vip"), v.due_date or date.max, v.created_at)
-    return {"day": day.isoformat(), "can_plan_others": user_can(me, "service_calls.assign", "write"),
+    return {"day": day.isoformat(), "can_plan_others": await manager.is_manager(db, me),
             "pool": [{**_visit_row(v, names), "ticket": tickets.get(v.ticket_id)} for v in sorted(pool, key=pool_key)],
             "planned": [{**_visit_row(v, names), "ticket": tickets.get(v.ticket_id)} for v in planned]}
 
@@ -670,9 +673,8 @@ class PlanIn(BaseModel):
 
 @router.post("/field/plan")
 async def plan(body: PlanIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
-    from app.dependencies import user_can
-    if body.user_id != me.id and not user_can(me, "service_calls.assign", "write"):
-        raise HTTPException(status_code=403, detail="תכנון יציאה לטכנאי אחר — בהרשאה «שיבוץ וניהול»")
+    if body.user_id != me.id and not await manager.is_manager(db, me):
+        raise HTTPException(status_code=403, detail="תכנון יציאה לטכנאי אחר — למנהל התורן או בהרשאה «שיבוץ וניהול»")
     if body.day < routes.today_il():
         raise HTTPException(status_code=422, detail="התאריך כבר עבר")
     tech = await db.get(User, body.user_id)
@@ -779,3 +781,72 @@ async def quote_step(qid: int, body: QuoteStepIn, db: AsyncSession = Depends(get
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     return _quote_row(q, await _names(db))
+
+
+
+# ---------- the manager of the day (stage 2b) ----------
+
+class DutyIn(BaseModel):
+    user_id: UUID
+    day: Optional[date] = None
+
+
+@router.get("/duty")
+async def get_duty(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    from app.dependencies import user_can
+    srow = await sync.get_or_create(db)
+    today = routes.today_il()
+    rows = (await db.execute(select(manager.SvcDuty).where(manager.SvcDuty.day >= today).order_by(manager.SvcDuty.day).limit(14))).scalars().all()
+    names = await _names(db)
+    return {"today": today.isoformat(), "duty_self": bool(srow.duty_self), "can_set": user_can(me, "service_calls.assign", "write"),
+            "is_manager": await manager.is_manager(db, me),
+            "days": [{"day": r.day.isoformat(), "user_id": str(r.user_id), "name": names.get(r.user_id), "set_by": r.set_by} for r in rows]}
+
+
+@router.put("/duty")
+async def set_duty(body: DutyIn, request: Request, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    target = await db.get(User, body.user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
+    day = body.day or routes.today_il()
+    try:
+        await manager.set_duty(db, me, target, day, bool((await sync.get_or_create(db)).duty_self))
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_DUTY", module="service_calls.work", status=200,
+                          ip_address=client_ip(request), details={"day": day.isoformat(), "user": target.username})
+    return await get_duty(db, me)
+
+
+@router.delete("/duty")
+async def clear_duty(request: Request, day: Optional[date] = None, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    day = day or routes.today_il()
+    try:
+        await manager.clear_duty(db, me, day)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_DUTY_CLEAR", module="service_calls.work", status=200,
+                          ip_address=client_ip(request), details={"day": day.isoformat()})
+    return await get_duty(db, me)
+
+
+class AssignIn(BaseModel):
+    version: int
+    user_id: UUID
+    note: Optional[str] = Field(None, max_length=300)
+
+
+@router.post("/tickets/{docno}/assign")
+async def assign(docno: str, body: AssignIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    to = await db.get(User, body.user_id)
+    if not to:
+        raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    await _act(db, manager.assign, db, t, me, body.version, to, rules, body.note or "")
+    return await ticket(docno, db, me)
+
+
+@router.get("/dashboard")
+async def dashboard(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    return {**(await manager.dashboard(db)), "is_manager": await manager.is_manager(db, me)}

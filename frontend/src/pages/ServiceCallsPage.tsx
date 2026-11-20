@@ -51,7 +51,7 @@ const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 6
 const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void; reload: () => void }> = ({ t, onCard, reload }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [busy, setBusy] = useState(false);
-    const [form, setForm] = useState<'' | 'waiting' | 'closed' | 'transfer'>('');
+    const [form, setForm] = useState<'' | 'waiting' | 'closed' | 'transfer' | 'assign'>('');
     const [people, setPeople] = useState<{ id: string; name: string; username: string }[]>([]);
     const [to, setTo] = useState('');
     const [note, setNote] = useState('');
@@ -74,6 +74,10 @@ const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => 
                 {!t.mine && !t.owner && !closedState && <Button variant="contained" size="small" disabled={busy} data-testid="svc-take"
                     onClick={() => run(() => api.svcTake(t.docno, t.version), 'הקריאה אצלך')}>קח אליי</Button>}
                 {!t.mine && t.owner && <Typography variant="body2" color="text.secondary">בטיפול של {t.owner}</Typography>}
+                {t.can_assign && !closedState && <Button size="small" color="inherit" disabled={busy} data-testid="svc-assign" onClick={async () => {
+                    setForm('assign');
+                    if (!people.length) { try { setPeople(await api.svcPeople()); } catch { /* shown empty */ } }
+                }}>שיבוץ ל…</Button>}
                 {t.mine && t.moves.map(m => (
                     <Button key={m} size="small" variant={m === 'in_progress' ? 'contained' : 'outlined'} disabled={busy} data-testid={`svc-move-${m}`}
                         onClick={() => (m === 'in_progress' ? run(() => api.svcMove(t.docno, { version: t.version, state: m }), 'בטיפול') : setForm(m as 'waiting' | 'closed'))}>
@@ -92,6 +96,16 @@ const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => 
                     }}>העברה…</Button>
                 </>}
             </Box>
+            {form === 'assign' && (
+                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5, alignItems: 'center' }}>
+                    <TextField select size="small" label="לשבץ ל" value={to} onChange={e => setTo(e.target.value)} sx={{ minWidth: 170 }}>
+                        {people.map(p => <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>)}
+                    </TextField>
+                    <TextField size="small" label="הערה" value={note} onChange={e => setNote(e.target.value)} sx={{ flex: 1, minWidth: 140 }} />
+                    <Button size="small" variant="contained" disabled={busy || !to} onClick={() => run(() => api.svcAssign(t.docno, t.version, to, note), 'שובץ')}>שיבוץ</Button>
+                    <Button size="small" onClick={() => setForm('')}>ביטול</Button>
+                </Box>
+            )}
             {form === 'transfer' && (
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5, alignItems: 'center' }}>
                     <TextField select size="small" label="למי" value={to} onChange={e => setTo(e.target.value)} sx={{ minWidth: 170 }}>
@@ -336,6 +350,7 @@ const ServiceCallsPage: React.FC = () => {
                 <Typography variant="h5" fontWeight={700} sx={{ flex: 1 }}>קריאות שירות</Typography>
                 {data && <Chip size="small" color={data.sync_ok === false ? 'error' : 'default'} variant="outlined"
                     label={data.sync_ok === false ? 'הסנכרון האחרון נכשל' : `עודכן מ-Priority ${ago(data.synced_at)}`} data-testid="svc-freshness" />}
+                <Button component={RouterLink} to="/service-calls/dashboard" variant="outlined" size="small" data-testid="svc-dashboard-link">לוח המנהל</Button>
                 <Button component={RouterLink} to="/service-calls/boards" variant="outlined" size="small" data-testid="svc-boards-link">יציאות, מעבדה והצעות</Button>
                 {canSettings && <ModuleSettingsLink module="service_calls" />}
             </Box>

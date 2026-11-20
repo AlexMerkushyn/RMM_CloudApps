@@ -181,6 +181,21 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             writes.length = 0;
         }
 
+        // «לוח המנהל» (stage 2b): tiles, team, «דורש החלטה»; «אני מנהל/ת תורן/ית היום» and back — only when nobody is set today
+        await page.goto(`${BASE}/service-calls/dashboard`);
+        await page.getByTestId('svc-tiles').waitFor({ timeout: 20000 });
+        check('dashboard: tiles, team and «דורש החלטה»', await page.getByTestId('svc-team').count() === 1 && await page.getByTestId('svc-decide').count() === 1);
+        const dutyNow = (await api('/service-calls/duty')).json;
+        if (dutyNow && !dutyNow.days.some(x => x.day === dutyNow.today) && dutyNow.duty_self) {
+            await page.getByTestId('svc-duty-me').click();
+            await page.getByTestId('svc-duty').getByText(/מנהל תורן היום: (?!לא הוגדר)/).waitFor();
+            check('«אני מנהל/ת תורן/ית היום»', true);
+            await page.getByTestId('svc-duty').getByRole('button', { name: 'ביטול' }).click();
+            await page.getByTestId('svc-duty').getByText('לא הוגדר').waitFor();
+            check('the duty cleared again', true);
+        }
+        writes.length = 0;
+
         // the settings in the modules hub (looked at, never saved)
         await page.goto(`${BASE}/admin/modules/service_calls`);
         await page.getByTestId('svc-sync').waitFor({ timeout: 20000 });

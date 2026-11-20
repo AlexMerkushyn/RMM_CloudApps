@@ -827,3 +827,72 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
         async with AsyncSessionLocal() as db:
             return len((await db.execute(select(SvcAsset).where(SvcAsset.serial == "SVT-SN-1"))).scalars().all())
     assert c.portal.call(assets) == 1
+
+
+# ------------------------------------------------------------------ stage 2b: «מנהל תורן», assigning, the dashboard
+
+def test_duty_assign_and_dashboard(env, monkeypatch):
+    from app.models.service_calls import SvcDuty
+    from app.routers import service_calls as router
+    from app.services.service_calls import routes
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    today, tomorrow = routes.today_il(), routes.today_il() + timedelta(days=1)
+
+    async def stash():
+        async with AsyncSessionLocal() as db:
+            rows = {r.day: (r.user_id, r.set_by) for r in (await db.execute(select(SvcDuty).where(SvcDuty.day.in_((today, tomorrow))))).scalars().all()}
+            await db.execute(delete(SvcDuty).where(SvcDuty.day.in_((today, tomorrow))))
+            await db.commit()
+            return rows
+
+    async def restore(rows):
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(SvcDuty).where(SvcDuty.day.in_((today, tomorrow))))
+            for d, (uid, by) in rows.items():
+                db.add(SvcDuty(day=d, user_id=uid, set_by=by))
+            await db.commit()
+    saved = c.portal.call(stash)
+    try:
+        now = datetime.now(timezone.utc)
+        fake = FakeClient()
+        fake.put("SVT26000081", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), TECHNICIANLOGIN="מעבדה")
+        c.portal.call(_run, "full", fake, now)
+        c.put(f"/api/service-calls/technicians/{env.users['other']}", headers=h["admin"], json={"priority_login": "svto"})
+        card = c.get("/api/service-calls/tickets/SVT26000081", headers=h["worker"]).json()
+        # not a manager yet
+        assert not card["can_assign"]
+        assert c.post("/api/service-calls/tickets/SVT26000081/assign", headers=h["worker"], json={"version": card["version"], "user_id": env.users["other"]}).status_code == 403
+        # «אני מנהל/ת תורן/ית היום» — only oneself, only today
+        assert c.put("/api/service-calls/duty", headers=h["worker"], json={"user_id": env.users["other"]}).status_code == 403
+        assert c.put("/api/service-calls/duty", headers=h["worker"], json={"user_id": env.users["worker"], "day": tomorrow.isoformat()}).status_code == 403
+        d = c.put("/api/service-calls/duty", headers=h["worker"], json={"user_id": env.users["worker"]}).json()
+        assert d["is_manager"] and d["days"][0]["name"] == f"{PREFIX}_worker"
+        # the manager of the day assigns to anyone (Priority: the receiver's login), with the version check
+        card = c.get("/api/service-calls/tickets/SVT26000081", headers=h["worker"]).json()
+        assert card["can_assign"]
+        assert c.post("/api/service-calls/tickets/SVT26000081/assign", headers=h["worker"], json={"version": card["version"] - 1, "user_id": env.users["other"]}).status_code == 409
+        card = c.post("/api/service-calls/tickets/SVT26000081/assign", headers=h["worker"], json={"version": card["version"], "user_id": env.users["other"], "note": "דחוף"}).json()
+        assert card["owner"] == f"{PREFIX}_other" and card["state"] == "assigned"
+        assert card["outbox"][0]["payload"] == {"CALLSTATUSCODE": "לביצוע", "TECHNICIANLOGIN": "svto"}
+        assert card["events"][0]["text"] == "שובצה ע״י המנהל"
+        # «שיבוץ וניהול» sets another day's manager; the self switch off stops self-claims
+        assert c.put("/api/service-calls/duty", headers=h["lead"], json={"user_id": env.users["other"], "day": tomorrow.isoformat()}).status_code == 200
+        c.put("/api/service-calls/settings", headers=h["admin"], json={"duty_self": False})
+        assert c.put("/api/service-calls/duty", headers=h["other"], json={"user_id": env.users["other"]}).status_code == 403
+        # the dashboard
+        dash = c.get("/api/service-calls/dashboard", headers=h["tech"]).json()
+        assert set(dash["tiles"]) >= {"open", "unassigned", "vip_unassigned", "in_progress", "replied", "lab", "quotes_open", "writes_failed"}
+        assert dash["duty"]["name"] == f"{PREFIX}_worker" and not dash["is_manager"]
+        assert any(t["name"] == f"{PREFIX}_other" and t["open"] >= 1 for t in dash["technicians"]), dash["technicians"]
+        # the bell of the manager of the day: tickets nobody took for an hour
+        fake.put("SVT26000082", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), TECHNICIANLOGIN="מעבדה")
+        c.portal.call(_run, "full", fake, now + timedelta(minutes=1))
+        items = [i for i in c.get("/api/notifications", headers=h["worker"]).json()["items"] if i["kind"] == "service_calls"]
+        assert any("בלי מטפל יותר מ-60 דקות" in i["title"] for i in items)
+        assert not any("בלי מטפל יותר מ" in i["title"] for i in c.get("/api/notifications", headers=h["lead"]).json()["items"])  # a manager is set
+        assert any(x["why"] in ("בלי מטפל", "VIP בלי מטפל") and x["docno"] == "SVT26000082" for x in c.get("/api/service-calls/dashboard", headers=h["tech"]).json()["decide"])
+        assert c.delete("/api/service-calls/duty", headers=h["other"]).status_code == 403
+        assert c.delete("/api/service-calls/duty", headers=h["worker"]).status_code == 200
+    finally:
+        c.portal.call(restore, saved)

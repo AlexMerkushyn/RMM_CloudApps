@@ -279,6 +279,28 @@ export const SvcRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
     );
 };
 
+/** «מנהל תורן»: may anyone declare themselves today's manager; when a ticket without an owner reaches the manager */
+export const SvcDutyPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { s, save } = useSvcSettings();
+    const [mins, setMins] = useState<string | null>(null);
+    if (!s) return null;
+    const value = mins ?? String(s.unassigned_alert_min);
+    return (
+        <Panel title="מנהל תורן" testid="svc-duty-settings">
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                המנהל משתנה מיום ליום ויכול להיות כל משתמש בפורטל. ביום שלו הוא יכול לשבץ קריאות לכל אחד ולתכנן יציאות לאחרים, ומקבל בפעמון את הקריאות שאף אחד לא לקח.
+                בלי מנהל תורן — את ההתראות מקבל כל מי שיש לו «שיבוץ וניהול». את המנהל קובעים ב«לוח המנהל».
+            </Typography>
+            <FormControlLabel disabled={!canWrite} control={<Switch checked={s.duty_self} onChange={e => save({ duty_self: e.target.checked })} />}
+                label="כל מי שעובד על קריאות יכול ללחוץ «אני מנהל/ת תורן/ית היום»" />
+            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mt: 1.5, flexWrap: 'wrap' }}>
+                <TextField size="small" type="number" label="קריאה בלי מטפל — התראה למנהל אחרי (דקות)" value={value} disabled={!canWrite} onChange={e => setMins(e.target.value)} sx={{ minWidth: 300 }} />
+                {canWrite && <Button variant="contained" size="small" disabled={value === String(s.unassigned_alert_min)} onClick={async () => { if (await save({ unassigned_alert_min: Number(value) })) setMins(null); }}>שמירה</Button>}
+            </Box>
+        </Panel>
+    );
+};
+
 /** «טכנאים»: every portal user can be a technician; their Priority login (TECHNICIANLOGIN) */
 export const SvcTechniciansPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const { enqueueSnackbar } = useSnackbar();

@@ -319,6 +319,25 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"svc:labstuck:{j.id}:{j.step}", "kind": "service_calls", "severity": "warn",
                         "title": f"מכשיר במעבדה בלי התקדמות: {t.docno}", "text": f"«{svc_cfg.LAB_STEPS.get(j.step)}» כבר {(now - j.step_since).days} ימים",
                         "link": f"/service-calls?t={t.docno}", "at": j.step_since.isoformat()})
+    # the manager of the day (stage 2b): tickets nobody took for `unassigned_alert_min`; with no manager today — those with
+    # «שיבוץ וניהול», plus a reminder to set one during working hours
+    from app.dependencies import user_can as _can
+    from app.models.service_calls import SvcDuty, SvcSettings
+    duty = await db.get(SvcDuty, today)
+    srow = await db.get(SvcSettings, 1)
+    holder = _can(user, "service_calls.assign", "write")
+    if (duty and duty.user_id == user.id) or (duty is None and holder):
+        mins = (srow.unassigned_alert_min if srow else 60) or 60
+        n, oldest = (await db.execute(select(func.count(), func.min(SvcTicket.started_at)).where(
+            SvcTicket.prio_active.is_(True), SvcTicket.owner_id.is_(None), SvcTicket.state == "unassigned",
+            SvcTicket.started_at <= now - timedelta(minutes=mins), SvcTicket.started_at >= now - timedelta(days=30)))).one()
+        if n:
+            out.append({"key": f"svc:unassigned:{today.isoformat()}:{n}", "kind": "service_calls", "severity": "warn",
+                        "title": f"{n} קריאות בלי מטפל יותר מ-{mins} דקות", "text": "לשבץ מ«לוח המנהל»",
+                        "link": "/service-calls/dashboard", "at": oldest.isoformat() if oldest else None})
+    if duty is None and holder and srow and svc_cfg.is_work_time(svc_cfg.normalize_calendar(srow.calendar)):
+        out.append({"key": f"svc:noduty:{today.isoformat()}", "kind": "service_calls", "severity": "warn", "title": "לא הוגדר מנהל תורן להיום",
+                    "text": "ההתראות של המנהל מגיעות לכל מי שיש לו «שיבוץ וניהול»", "link": "/service-calls/dashboard", "at": None})
     vip = (await db.execute(select(SvcTicket).where(SvcTicket.prio_active.is_(True), SvcTicket.vip.is_(True), SvcTicket.owner_id.is_(None),
                                                     SvcTicket.state == "unassigned",
                                                     or_(SvcTicket.started_at.is_(None), SvcTicket.started_at <= now - timedelta(minutes=VIP_UNTAKEN_MIN)),
