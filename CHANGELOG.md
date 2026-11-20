@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 2c: templates, tasks, «היום שלי»** (migration `r8u0w2y4a6c8`).
+  - **Reply templates** (settings tab «תבניות»). Placeholders: {customer}, {contact}, {docno}, {details}, {technician}; unknown ones are refused. The «תבנית» picker in «תשובה ללקוח» fills the text, and the technician edits it before sending.
+  - **Tasks inside a ticket** (on «עבודה פנימית»): «מה לעשות», «למי», «עד», «חובה לפני סגירה».
+    - An open required task blocks «נסגרה» and «נפתר במקום».
+    - The assignee gets «משימה: …» in the bell once the time has passed.
+    - A task can be deleted by its creator, its assignee or a manager.
+  - **«היום שלי»** (`/service-calls/my-day`): my time today, with gaps of 30 minutes or more, plus my open tickets, my tasks and my visits.
+  - Help updated (`overview`, `settings`). Tests: `test_templates_tasks_my_day`. E2E: 35/35. Backend: 1508 passed; the one failure is the known AMI-secret test on dev.
 - **«קריאות שירות» — stage 2b: «מנהל תורן» and «לוח המנהל».**
   - **The manager of the day** (`svc_duty`, migration `q7t9v1x3z5b7`): one per day, and any portal user can be it (owner).
     - «אני מנהל/ת תורן/ית היום» sets yourself, for today only, while the setting allows it. «שיבוץ וניהול» (`service_calls.assign`) sets anyone for any day.

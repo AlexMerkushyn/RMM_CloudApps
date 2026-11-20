@@ -239,6 +239,34 @@ class SvcDuty(Base):
     set_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+class SvcTemplate(Base):
+    """A reply template (CONCEPT.md §8 Т30): text with {placeholders} (settings.TEMPLATE_VARS), filled in the card, edited before sending."""
+    __tablename__ = "svc_templates"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    title = Column(String(120), nullable=False)
+    body = Column(Text, nullable=False)
+    active = Column(Boolean, nullable=False, default=True, server_default="true")
+    updated_by = Column(String(255), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class SvcTask(Base):
+    """A task inside a ticket (CONCEPT.md §8 Т15): who, until when; a required open task blocks «נסגרה»."""
+    __tablename__ = "svc_tasks"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    title = Column(String(300), nullable=False)
+    assignee_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    due_at = Column(DateTime(timezone=True), nullable=True)
+    required = Column(Boolean, nullable=False, default=False, server_default="false")
+    done_at = Column(DateTime(timezone=True), nullable=True)
+    done_by = Column(String(255), nullable=True)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
 class SvcOutbox(Base):
     """One write to Priority (status + technician in one PATCH, later text / file), sent by Celery `service_calls_push`."""
     __tablename__ = "svc_outbox"

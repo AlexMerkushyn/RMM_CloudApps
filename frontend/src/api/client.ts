@@ -81,7 +81,7 @@ import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendRe
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { TpCall, TpMyDevices, TpNumberInfo, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpLines, TpSecurityEvent, TpRestrictions, TpChangeOp, TpChangePreview, TpChangeApplied, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
-import type { SvcDashboard, SvcDuty, SvcLab, SvcMyTimer, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
+import type { SvcDashboard, SvcDuty, SvcLab, SvcMyDay, SvcMyTimer, SvcTemplateRow, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
     CdMarketplace, CdOperationRow, CdOpResult, CdOverview, CdPlans, CdPreview, CdProduct, CdReportDef, CdReportResult, CdRequestRow, CdSettings, CdSettingsIn, CdSub, CdSubFull, CdUnused,
@@ -1679,6 +1679,14 @@ export const api = {
     svcClearDuty: (day?: string) => client.delete<SvcDuty>('/service-calls/duty', { params: { day } }).then(r => r.data),
     svcAssign: (docno: string, version: number, user_id: string, note?: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/assign`, { version, user_id, note }).then(r => r.data),
     svcDashboard: () => client.get<SvcDashboard>('/service-calls/dashboard').then(r => r.data),
+    svcTemplates: () => client.get<{ vars: Record<string, string>; templates: SvcTemplateRow[] }>('/service-calls/templates').then(r => r.data),
+    svcTemplateSave: (data: { title: string; body: string; active: boolean }, id?: number) =>
+        (id ? client.put<{ vars: Record<string, string>; templates: SvcTemplateRow[] }>(`/service-calls/templates/${id}`, data) : client.post<{ vars: Record<string, string>; templates: SvcTemplateRow[] }>('/service-calls/templates', data)).then(r => r.data),
+    svcTemplateDelete: (id: number) => client.delete<{ vars: Record<string, string>; templates: SvcTemplateRow[] }>(`/service-calls/templates/${id}`).then(r => r.data),
+    svcTaskAdd: (docno: string, data: { title: string; assignee_id?: string; due_at?: string; required?: boolean }) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/tasks`, data).then(r => r.data),
+    svcTaskDone: (id: number, done: boolean) => client.post<SvcTicketCard>(`/service-calls/tasks/${id}/done`, { done }).then(r => r.data),
+    svcTaskDelete: (id: number) => client.delete<SvcTicketCard>(`/service-calls/tasks/${id}`).then(r => r.data),
+    svcMyDay: () => client.get<SvcMyDay>('/service-calls/my-day').then(r => r.data),
     svcOutboxCancel: (docno: string, id: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/outbox/${id}/cancel`).then(r => r.data),
     scSettings: () => client.get<ScSettings>('/screenconnect/settings').then(r => r.data),
     scSaveSettings: (body: ScSettingsIn) => client.put<ScSettings>('/screenconnect/settings', body).then(r => r.data),

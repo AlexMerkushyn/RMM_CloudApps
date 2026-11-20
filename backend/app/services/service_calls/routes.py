@@ -161,6 +161,11 @@ async def outcome(db: AsyncSession, vid: int, user: User, what: str, note: str, 
         raise ActionError(409, "הביקור לא מתוכנן")
     if what in ("not_done", "again") and not (note or "").strip():
         raise ActionError(422, "כותבים למה")
+    if what == "solved":
+        from app.services.service_calls.work import open_required
+        req = await open_required(db, t.id)
+        if req is not None:
+            raise ActionError(422, f"יש משימת חובה פתוחה: «{req.title[:80]}»")
     await timer.stop(db, user, commit=False, only_ticket=t.id, kind="onsite")
     v.outcome, v.outcome_note = what, _s(note, 2000)
     _event(db, t, user, "visit_outcome", {"outcome": cfg.VISIT_OUTCOMES[what], **({"note": note.strip()[:300]} if (note or "").strip() else {})})

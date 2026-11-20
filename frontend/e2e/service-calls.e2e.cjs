@@ -136,6 +136,12 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByTestId('svc-msg-internal').first().waitFor();
             check('internal note: «פנימי בלבד», not in the writes to Priority',
                 (await page.getByTestId('svc-msg-internal').first().innerText()).includes('פנימי בלבד') && !(await page.getByTestId('svc-outbox').innerText()).includes('ספק כוח'));
+            // a task (stage 2c) on the same tab
+            await page.getByTestId('svc-tasks').getByRole('button', { name: 'משימה' }).click();
+            await page.getByTestId('svc-task-title').fill('לבדוק גיבוי');
+            await page.getByTestId('svc-task-add').click();
+            await page.getByTestId('svc-tasks').getByText('לבדוק גיבוי').waitFor();
+            check('task added on «עבודה פנימית»', true);
             await page.getByRole('tab', { name: 'התכתבות עם הלקוח' }).click();
             await page.getByTestId('svc-move-closed').click();
             await page.getByRole('button', { name: 'סגירת הקריאה' }).click();
@@ -144,7 +150,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByTestId('svc-card').getByText('נלקחה לטיפול').first().waitFor();
             const card = await page.getByTestId('svc-card').innerText();
             check('closed; the timeline has the steps', card.includes('נלקחה לטיפול') && card.includes('המצב השתנה'), '');
-            check('actions went through the API (POST take / state / reply / notes)', writes.filter(w => w.startsWith('POST')).length === 6, writes.join(' | ').slice(0, 200));
+            check('actions went through the API (POST take / state / reply / notes / task)', writes.filter(w => w.startsWith('POST')).length === 7, writes.join(' | ').slice(0, 200));
             await shot('actions');
             // stage 2a: «נדרשת הגעה…» → the pool → plan my trip today → «היציאה שלי» → «הגעתי» → «נפתר במקום»
             await page.goto(`${BASE}/service-calls?t=SVE2E00002`);
@@ -181,6 +187,10 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             writes.length = 0;
         }
 
+        // «היום שלי» (stage 2c)
+        await page.goto(`${BASE}/service-calls/my-day`);
+        await page.getByTestId('svc-myday-time').waitFor({ timeout: 20000 });
+        check('«היום שלי»: time, tickets, tasks, visits', await page.getByTestId('svc-myday-tickets').count() === 1 && await page.getByTestId('svc-myday-tasks').count() === 1);
         // «לוח המנהל» (stage 2b): tiles, team, «דורש החלטה»; «אני מנהל/ת תורן/ית היום» and back — only when nobody is set today
         await page.goto(`${BASE}/service-calls/dashboard`);
         await page.getByTestId('svc-tiles').waitFor({ timeout: 20000 });

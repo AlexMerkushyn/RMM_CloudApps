@@ -11,7 +11,7 @@ import {
 import { Add as AddIcon, DeleteOutline as DeleteIcon, Sync as SyncIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
-import type { SvcCalendar, SvcPeriod, SvcRules, SvcSettings, SvcSettingsIn, SvcTechnicians } from '../../types/serviceCalls';
+import type { SvcCalendar, SvcPeriod, SvcRules, SvcSettings, SvcSettingsIn, SvcTechnicians, SvcTemplateRow } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 
 const DAYS: [keyof SvcCalendar['days'], string][] = [['sun', 'ראשון'], ['mon', 'שני'], ['tue', 'שלישי'], ['wed', 'רביעי'], ['thu', 'חמישי'], ['fri', 'שישי'], ['sat', 'שבת']];
@@ -275,6 +275,54 @@ export const SvcRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => 
                 ))}
             </Box>
             {canWrite && <Button variant="contained" disabled={!dirty} onClick={async () => { if (await save({ rules })) setRules(null); }}>שמירה</Button>}
+        </Panel>
+    );
+};
+
+/** «תבניות»: reply templates with {placeholders}; filled in the card and edited before «שליחה ללקוח» */
+export const SvcTemplatesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [data, setData] = useState<{ vars: Record<string, string>; templates: SvcTemplateRow[] } | null>(null);
+    const [edit, setEdit] = useState<{ id?: number; title: string; body: string; active: boolean } | null>(null);
+    useEffect(() => {
+        let alive = true;
+        api.svcTemplates().then(d => { if (alive) setData(d); }).catch(e => enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון'), { variant: 'error' }));
+        return () => { alive = false; };
+    }, [enqueueSnackbar]);
+    if (!data) return null;
+    return (
+        <Panel title="תבניות לתשובה ללקוח" testid="svc-templates" actions={canWrite ? <Button size="small" startIcon={<AddIcon />} onClick={() => setEdit({ title: '', body: '', active: true })}>תבנית</Button> : undefined}>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                בכרטיס הקריאה, ב«תשובה ללקוח», בוחרים תבנית — והטקסט נכנס לתיבה, עם הפרטים של הקריאה, לפני השליחה. משתנים:{' '}
+                {Object.entries(data.vars).map(([k, l]) => <Chip key={k} size="small" variant="outlined" label={`{${k}} — ${l}`} sx={{ mr: 0.5, mb: 0.5 }} />)}
+            </Typography>
+            {edit && (
+                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mb: 2 }}>
+                    <TextField size="small" label="שם" value={edit.title} onChange={e => setEdit({ ...edit, title: e.target.value })} />
+                    <TextField size="small" label="טקסט" multiline minRows={3} value={edit.body} onChange={e => setEdit({ ...edit, body: e.target.value })} />
+                    <FormControlLabel control={<Switch checked={edit.active} onChange={e => setEdit({ ...edit, active: e.target.checked })} />} label="פעילה" />
+                    <Box sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end' }}>
+                        <Button size="small" onClick={() => setEdit(null)}>ביטול</Button>
+                        <Button size="small" variant="contained" onClick={async () => {
+                            try { setData(await api.svcTemplateSave({ title: edit.title, body: edit.body, active: edit.active }, edit.id)); setEdit(null); }
+                            catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+                        }}>שמירה</Button>
+                    </Box>
+                </Box>
+            )}
+            {data.templates.length === 0 && <Typography variant="body2" color="text.secondary">אין תבניות.</Typography>}
+            {data.templates.map(t => (
+                <Box key={t.id} sx={{ py: 0.75, borderBottom: 1, borderColor: 'divider', display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+                    <Box sx={{ flex: 1 }}>
+                        <Typography variant="body2" fontWeight={600}>{t.title}{!t.active && <Chip size="small" label="לא פעילה" sx={{ ml: 1 }} />}</Typography>
+                        <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'pre-wrap' }}>{t.body}</Typography>
+                    </Box>
+                    {canWrite && <>
+                        <Button size="small" onClick={() => setEdit({ id: t.id, title: t.title, body: t.body, active: t.active })}>עריכה</Button>
+                        <IconButton size="small" aria-label={`מחיקת ${t.title}`} onClick={async () => { if (window.confirm(`למחוק את «${t.title}»?`)) setData(await api.svcTemplateDelete(t.id)); }}><DeleteIcon fontSize="small" /></IconButton>
+                    </>}
+                </Box>
+            ))}
         </Panel>
     );
 };

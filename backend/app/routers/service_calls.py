@@ -29,6 +29,9 @@ GET  /service-calls/lab, POST /service-calls/lab/{id}/step; GET /service-calls/q
 GET  /service-calls/duty, PUT|DELETE /service-calls/duty  «מנהל תורן» (service_calls.assign, or oneself today if allowed)
 POST /service-calls/tickets/{docno}/assign                the manager of the day / service_calls.assign — give to anyone
 GET  /service-calls/dashboard                             service_calls.work:read — the manager's board (our copy only)
+GET  /service-calls/templates (work:read), POST|PUT|DELETE /service-calls/templates[/{id}] (settings:write) — reply templates
+POST /service-calls/tickets/{docno}/tasks, POST /service-calls/tasks/{id}/done, DELETE /service-calls/tasks/{id}  service_calls.work:write
+GET  /service-calls/my-day                                service_calls.work:read — «היום שלי»
 """
 from datetime import date, datetime, timezone
 from typing import Optional
@@ -43,11 +46,11 @@ from app.db.session import get_db
 from app.dependencies import check_permission, client_ip
 from app.models.company import Company
 from app.models.employee import Employee
-from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLabJob, SvcMessage, SvcOutbox, SvcQuote, SvcTechnician,
-                                     SvcTicket, SvcTimeEntry, SvcVisit)
+from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLabJob, SvcMessage, SvcOutbox, SvcQuote, SvcTask, SvcTechnician,
+                                     SvcTemplate, SvcTicket, SvcTimeEntry, SvcVisit)
 from app.models.user import User
 from app.services.service_calls import settings as cfg
-from app.services.service_calls import actions, manager, routes, sync, timer
+from app.services.service_calls import actions, manager, routes, sync, timer, work
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/service-calls", tags=["service-calls"])
@@ -269,6 +272,9 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "close_code": t.close_code, "close_label": cfg.CLOSE_CODES.get(t.close_code or ""), "closed_at": _iso(t.closed_at),
         "mine": t.owner_id == me.id, "can_work": user_can(me, "service_calls.work", "write"),
         "can_assign": await manager.is_manager(db, me),
+        "tasks": await _tasks_of(db, t.id, me),
+        "templates": [{"id": tp.id, "title": tp.title, "text": work.render(tp.body, t, company.name if company else None, me)}
+                      for tp in (await db.execute(select(SvcTemplate).where(SvcTemplate.active.is_(True)).order_by(SvcTemplate.title))).scalars().all()],
         "moves": sorted(cfg.PERSON_MOVES.get(t.state, set())) if t.owner_id == me.id else [],
         "writes_enabled": bool(srow.writes_enabled),
         "wait_reasons": cfg.WAIT_REASONS, "close_codes": cfg.CLOSE_CODES,
@@ -850,3 +856,113 @@ async def assign(docno: str, body: AssignIn, db: AsyncSession = Depends(get_db),
 @router.get("/dashboard")
 async def dashboard(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
     return {**(await manager.dashboard(db)), "is_manager": await manager.is_manager(db, me)}
+
+
+
+# ---------- templates, tasks, «היום שלי» (stage 2c) ----------
+
+async def _tasks_of(db: AsyncSession, tid: int, me: User) -> list[dict]:
+    names = await _names(db)
+    now = datetime.now(timezone.utc)
+    rows = (await db.execute(select(SvcTask).where(SvcTask.ticket_id == tid).order_by(SvcTask.done_at.isnot(None), SvcTask.due_at.nullslast(), SvcTask.id))).scalars().all()
+    return [{"id": k.id, "title": k.title, "assignee": names.get(k.assignee_id), "mine": k.assignee_id == me.id, "due_at": _iso(k.due_at),
+             "required": k.required, "done_at": _iso(k.done_at), "done_by": k.done_by, "late": bool(k.due_at and not k.done_at and k.due_at < now)} for k in rows]
+
+
+class TemplateIn(BaseModel):
+    title: str = Field(..., max_length=120)
+    body: str = Field(..., max_length=8000)
+    active: bool = True
+
+
+@router.get("/templates")
+async def templates(db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+    rows = (await db.execute(select(SvcTemplate).order_by(SvcTemplate.title))).scalars().all()
+    return {"vars": cfg.TEMPLATE_VARS, "templates": [{"id": t.id, "title": t.title, "body": t.body, "active": t.active, "updated_by": t.updated_by} for t in rows]}
+
+
+@router.post("/templates")
+async def template_add(body: TemplateIn, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    try:
+        work.check_template(body.title, body.body)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    db.add(SvcTemplate(title=body.title.strip(), body=body.body.strip(), active=body.active, updated_by=me.username))
+    await db.commit()
+    return await templates(db, me)
+
+
+@router.put("/templates/{tid}")
+async def template_edit(tid: int, body: TemplateIn, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    tp = await db.get(SvcTemplate, tid)
+    if not tp:
+        raise HTTPException(status_code=404, detail="התבנית לא נמצאה")
+    try:
+        work.check_template(body.title, body.body)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    tp.title, tp.body, tp.active, tp.updated_by = body.title.strip(), body.body.strip(), body.active, me.username
+    await db.commit()
+    return await templates(db, me)
+
+
+@router.delete("/templates/{tid}")
+async def template_delete(tid: int, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    tp = await db.get(SvcTemplate, tid)
+    if tp:
+        await db.delete(tp)
+        await db.commit()
+    return await templates(db, me)
+
+
+class TaskIn(BaseModel):
+    title: str = Field(..., max_length=300)
+    assignee_id: Optional[UUID] = None
+    due_at: Optional[datetime] = None
+    required: bool = False
+
+
+@router.post("/tickets/{docno}/tasks")
+async def task_add(docno: str, body: TaskIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    who = await db.get(User, body.assignee_id) if body.assignee_id else None
+    if body.assignee_id and not who:
+        raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
+    try:
+        await work.add_task(db, t, me, body.title, who, _aware(body.due_at), body.required)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+class DoneIn(BaseModel):
+    done: bool = True
+
+
+async def _task(db: AsyncSession, kid: int) -> tuple[SvcTask, SvcTicket]:
+    k = await db.get(SvcTask, kid)
+    if not k:
+        raise HTTPException(status_code=404, detail="המשימה לא נמצאה")
+    return k, await db.get(SvcTicket, k.ticket_id)
+
+
+@router.post("/tasks/{kid}/done")
+async def task_done(kid: int, body: DoneIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    k, t = await _task(db, kid)
+    await work.set_done(db, k, me, body.done)
+    return await ticket(t.docno, db, me)
+
+
+@router.delete("/tasks/{kid}")
+async def task_delete(kid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    k, t = await _task(db, kid)
+    try:
+        await work.remove_task(db, k, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(t.docno, db, me)
+
+
+@router.get("/my-day")
+async def my_day(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    return await work.my_day(db, me)

@@ -30,6 +30,10 @@ EVENT_TEXT = {
     "note": "נוספה הערה פנימית",
     "released": "הקריאה שוחררה — חזרה ל«ממתינה להקצאה»",
     "assigned": "שובצה ע״י המנהל",
+    "task_add": "נוספה משימה",
+    "task_done": "משימה בוצעה",
+    "task_undone": "משימה נפתחה מחדש",
+    "task_delete": "משימה נמחקה",
     "transferred": "הקריאה הועברה",
     "timer_start": "הטיימר התחיל",
     "timer_stop": "הטיימר נעצר",
@@ -117,6 +121,11 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
         raise ActionError(409, "קודם לוקחים את הקריאה («קח אליי»)")
     if state in ("onsite", "quote", "lab"):
         raise ActionError(422, "למצב הזה עוברים דרך הטופס שלו")
+    if state == "closed":
+        from app.services.service_calls.work import open_required
+        req = await open_required(db, t.id)
+        if req is not None:
+            raise ActionError(422, f"יש משימת חובה פתוחה: «{req.title[:80]}»")
     if state == "closed" and t.state == "lab":
         from app.services.service_calls.routes import open_lab_job
         if await open_lab_job(db, t.id):

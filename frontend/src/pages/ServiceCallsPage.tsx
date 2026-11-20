@@ -22,6 +22,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { checkPermission } from '../components/PermissionGuard';
 import { TimeTab } from '../components/ServiceCalls/SvcTime';
 import { RouteButtons, RoutePanels } from '../components/ServiceCalls/SvcRoutes';
+import { TaskList } from '../components/ServiceCalls/SvcTasks';
 
 const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
 const ago = (v?: string | null) => {
@@ -196,11 +197,17 @@ const MessageList: React.FC<{ items: SvcMessage[]; empty: string }> = ({ items, 
     </Box>
 );
 
-const Composer: React.FC<{ label: string; button: string; testid: string; confirm?: string; onSend: (text: string) => Promise<boolean> }> = ({ label, button, testid, confirm, onSend }) => {
+const Composer: React.FC<{ label: string; button: string; testid: string; confirm?: string; onSend: (text: string) => Promise<boolean>; templates?: { id: number; title: string; text: string }[] }> = ({ label, button, testid, confirm, onSend, templates }) => {
     const [text, setText] = useState('');
     const [busy, setBusy] = useState(false);
     return (
         <Box sx={{ mb: 1.5 }}>
+            {!!templates?.length && (
+                <TextField select size="small" label="תבנית" value="" onChange={e => { const tp = templates.find(x => String(x.id) === e.target.value); if (tp) setText(tp.text); }}
+                    sx={{ mb: 1, minWidth: 200 }} inputProps={{ 'data-testid': `${testid}-template` }}>
+                    {templates.map(tp => <MenuItem key={tp.id} value={String(tp.id)}>{tp.title}</MenuItem>)}
+                </TextField>
+            )}
             <TextField fullWidth multiline minRows={2} maxRows={10} size="small" label={label} value={text} onChange={e => setText(e.target.value)} inputProps={{ 'data-testid': `${testid}-text`, maxLength: 8000 }} />
             <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 1 }}>
                 <Button size="small" variant="contained" disabled={busy || !text.trim()} data-testid={`${testid}-send`} onClick={async () => {
@@ -273,11 +280,12 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                 {tab === 'chat' && <Box data-testid="svc-chat">
                     {t.mine && t.prio_active && <Composer label="תשובה ללקוח" button="שליחה ללקוח" testid="svc-reply"
                         confirm="לשלוח ללקוח? התשובה תתווסף לטקסט הקריאה ב-Priority, והלקוח יראה אותה."
-                        onSend={text => send(() => api.svcReply(t.docno, text), 'התשובה נשמרה ותישלח ל-Priority')} />}
+                        templates={t.templates} onSend={text => send(() => api.svcReply(t.docno, text), 'התשובה נשמרה ותישלח ל-Priority')} />}
                     <MessageList items={t.messages.filter(m => m.kind !== 'internal')} empty={t.body_read_at ? 'אין הודעות.' : 'הטקסט של הקריאה עוד לא נקרא מ-Priority — הוא ייקרא בבדיקה הבאה.'} />
                     {t.body_read_at && <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>הטקסט נקרא מ-Priority {dt(t.body_read_at)}</Typography>}
                 </Box>}
                 {tab === 'internal' && <Box data-testid="svc-internal">
+                    <TaskList t={t} onCard={onCard} />
                     {t.can_work && <Composer label="הערה פנימית (לא נשלחת ללקוח)" button="הוספת הערה" testid="svc-note"
                         onSend={text => send(() => api.svcNote(t.docno, text), 'ההערה נוספה')} />}
                     <MessageList items={t.messages.filter(m => m.kind === 'internal')} empty="אין הערות פנימיות." />
@@ -350,6 +358,7 @@ const ServiceCallsPage: React.FC = () => {
                 <Typography variant="h5" fontWeight={700} sx={{ flex: 1 }}>קריאות שירות</Typography>
                 {data && <Chip size="small" color={data.sync_ok === false ? 'error' : 'default'} variant="outlined"
                     label={data.sync_ok === false ? 'הסנכרון האחרון נכשל' : `עודכן מ-Priority ${ago(data.synced_at)}`} data-testid="svc-freshness" />}
+                <Button component={RouterLink} to="/service-calls/my-day" variant="outlined" size="small" data-testid="svc-myday-link">היום שלי</Button>
                 <Button component={RouterLink} to="/service-calls/dashboard" variant="outlined" size="small" data-testid="svc-dashboard-link">לוח המנהל</Button>
                 <Button component={RouterLink} to="/service-calls/boards" variant="outlined" size="small" data-testid="svc-boards-link">יציאות, מעבדה והצעות</Button>
                 {canSettings && <ModuleSettingsLink module="service_calls" />}

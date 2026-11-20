@@ -319,6 +319,12 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"svc:labstuck:{j.id}:{j.step}", "kind": "service_calls", "severity": "warn",
                         "title": f"מכשיר במעבדה בלי התקדמות: {t.docno}", "text": f"«{svc_cfg.LAB_STEPS.get(j.step)}» כבר {(now - j.step_since).days} ימים",
                         "link": f"/service-calls?t={t.docno}", "at": j.step_since.isoformat()})
+    # my tasks whose time came (stage 2c)
+    from app.models.service_calls import SvcTask
+    for k, t in (await db.execute(select(SvcTask, SvcTicket).join(SvcTicket, SvcTicket.id == SvcTask.ticket_id)
+                                  .where(SvcTask.assignee_id == user.id, SvcTask.done_at.is_(None), SvcTask.due_at <= now))).all():
+        out.append({"key": f"svc:task:{k.id}", "kind": "service_calls", "severity": "warn", "title": f"משימה: {k.title[:60]}",
+                    "text": f"קריאה {t.docno} · הזמן עבר", "link": f"/service-calls?t={t.docno}", "at": k.due_at.isoformat()})
     # the manager of the day (stage 2b): tickets nobody took for `unassigned_alert_min`; with no manager today — those with
     # «שיבוץ וניהול», plus a reminder to set one during working hours
     from app.dependencies import user_can as _can

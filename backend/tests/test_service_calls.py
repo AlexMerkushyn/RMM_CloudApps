@@ -178,6 +178,8 @@ def env(app_client):
             ids = select(SvcTicket.id).where(SvcTicket.docno.like("SVT%"))
             await db.execute(delete(SvcEvent).where(SvcEvent.ticket_id.in_(ids)))
             await db.execute(delete(SvcTicket).where(SvcTicket.docno.like("SVT%")))
+            from app.models.service_calls import SvcTemplate
+            await db.execute(delete(SvcTemplate).where(SvcTemplate.title.like("SVT%")))
             from app.models.service_calls import SvcAsset
             await db.execute(delete(SvcAsset).where(SvcAsset.serial.like("SVT-%")))
             uids = select(User.id).where(User.username.like(PREFIX + "%"))
@@ -896,3 +898,49 @@ def test_duty_assign_and_dashboard(env, monkeypatch):
         assert c.delete("/api/service-calls/duty", headers=h["worker"]).status_code == 200
     finally:
         c.portal.call(restore, saved)
+
+
+
+# ------------------------------------------------------------------ stage 2c: templates, tasks, «היום שלי»
+
+def test_templates_tasks_my_day(env, monkeypatch):
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000091", STARTDATE=_t(now), STATUSDATE=_t(now), TECHNICIANLOGIN="מעבדה", NAME="דנה כהן", DETAILS="מדפסת")
+    c.portal.call(_run, "full", fake, now)
+    # templates: settings write only, known placeholders only
+    body = {"title": "SVT שלום", "body": "שלום {contact}, לגבי קריאה {docno} ({details}) — {technician}"}
+    assert c.post("/api/service-calls/templates", headers=h["worker"], json=body).status_code == 403
+    assert c.post("/api/service-calls/templates", headers=h["admin"], json={**body, "body": "שלום {nope}"}).status_code == 422
+    lst = c.post("/api/service-calls/templates", headers=h["admin"], json=body).json()
+    assert any(t["title"] == "SVT שלום" for t in lst["templates"]) and "contact" in lst["vars"]
+    card = c.get("/api/service-calls/tickets/SVT26000091", headers=h["worker"]).json()
+    tp = [t for t in card["templates"] if t["title"] == "SVT שלום"][0]
+    assert tp["text"] == f"שלום דנה כהן, לגבי קריאה SVT26000091 (מדפסת) — {PREFIX}_worker"
+    # tasks: a required open one blocks «נסגרה»
+    card = c.post("/api/service-calls/tickets/SVT26000091/take", headers=h["worker"], json={"version": card["version"]}).json()
+    assert c.post("/api/service-calls/tickets/SVT26000091/tasks", headers=h["worker"], json={"title": " "}).status_code == 422
+    card = c.post("/api/service-calls/tickets/SVT26000091/tasks", headers=h["worker"], json={"title": "להזמין טונר", "required": True,
+                  "assignee_id": env.users["other"], "due_at": (now - timedelta(minutes=5)).isoformat()}).json()
+    task = card["tasks"][0]
+    assert task["title"] == "להזמין טונר" and task["required"] and task["assignee"] == f"{PREFIX}_other" and task["late"]
+    assert any(i["title"] == "משימה: להזמין טונר" for i in c.get("/api/notifications", headers=h["other"]).json()["items"])
+    r = c.post("/api/service-calls/tickets/SVT26000091/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "solved"})
+    assert r.status_code == 422 and "משימת חובה" in r.json()["detail"]
+    # «היום שלי» of the assignee
+    md = c.get("/api/service-calls/my-day", headers=h["other"]).json()
+    assert any(k["title"] == "להזמין טונר" and k["late"] for k in md["tasks"]) and "total_min" in md
+    card = c.post(f"/api/service-calls/tasks/{task['id']}/done", headers=h["other"], json={"done": True}).json()
+    assert card["tasks"][0]["done_by"] == f"{PREFIX}_other"
+    assert not any(i["title"] == "משימה: להזמין טונר" for i in c.get("/api/notifications", headers=h["other"]).json()["items"])
+    assert c.post("/api/service-calls/tickets/SVT26000091/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "solved"}).status_code == 200
+    # delete: the creator, the assignee or a manager — not anyone
+    card = c.post("/api/service-calls/tickets/SVT26000091/tasks", headers=h["worker"], json={"title": "עוד"}).json()
+    kid = [k for k in card["tasks"] if k["title"] == "עוד"][0]["id"]
+    assert c.delete(f"/api/service-calls/tasks/{kid}", headers=h["other"]).status_code == 403
+    assert c.delete(f"/api/service-calls/tasks/{kid}", headers=h["worker"]).status_code == 200
+    md = c.get("/api/service-calls/my-day", headers=h["worker"]).json()
+    assert all(t["docno"] != "SVT26000091" for t in md["tickets"])          # closed — not in my open tickets

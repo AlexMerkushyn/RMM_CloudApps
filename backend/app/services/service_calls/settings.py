@@ -70,6 +70,7 @@ VISIT_OUTCOMES = {"solved": "נפתר במקום", "again": "נדרשת הגעה
 QUOTE_STEPS = {"prepare": "להכנה", "sent": "נשלחה", "approved": "אושרה", "declined": "נדחתה", "expired": "פג תוקף"}
 LAB_STEPS = {"received": "התקבל", "diagnosis": "באבחון", "waiting_parts": "ממתין לחלקים", "repair": "בתיקון", "ready": "מוכן להחזרה",
              "returned": "הוחזר ללקוח"}
+TEMPLATE_VARS = {"customer": "שם הלקוח", "contact": "איש הקשר", "docno": "מספר הקריאה", "details": "נושא הקריאה", "technician": "השם שלי"}
 QUOTE_NO_ANSWER_DAYS = 3
 LAB_STUCK_DAYS = 3
 DAYS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
