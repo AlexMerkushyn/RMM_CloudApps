@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Docs (owner 2026-11-20): **concept of the «קריאות שירות» module** — `docs/service_calls/CONCEPT.md`: Priority tickets (`DOCUMENTS_Q`) read into a technicians' workplace; only status changes and customer messages (`DOCTEXT_Q_2_SUBFORM`, `APPEND`) go back to Priority; two-layer statuses, body-as-chat parsing, write outbox, sync budget, time, SLA, presence, statistics, permissions, data model, 11 questions for the owner, a plan in stages 0–5 and acceptance scenarios. The owner's source document (Hebrew text + 6 mock-ups) is in `docs/service_calls/source/`. No code yet.
+
 ## [2.41.0] - 2026-11-19
 
 Deploy notes: no migrations, no new dependencies; the ordinary auto-deploy restarts api / worker / beat / pbx / voice. Nothing to do on the PBX: helper v9 and CallerID Lookup are already installed (PBX agent, 2026-11-19).
