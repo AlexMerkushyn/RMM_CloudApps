@@ -17,6 +17,8 @@ from app.main import app  # noqa: E402
 # The MFA second step runs before a session exists; it is bound to the one-time mfa_token / Duo state
 # from a correct password (app/routers/mfa.py) and rate-limited.
 PUBLIC = {("POST", "/api/auth/token"), ("GET", "/"),
+          # uptime check: only ok / fail and which part (db | redis | worker), no data, 30/minute (routers/health.py)
+          ("GET", "/api/health"),
           # «שכחתי סיסמה»: tells the recipients / Creators, the same answer for any input, 3/minute (routers/auth.py)
           ("POST", "/api/auth/forgot-password"),
           ("POST", "/api/auth/mfa/duo/callback"), ("POST", "/api/auth/mfa/duo/retry"),

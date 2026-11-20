@@ -13,6 +13,7 @@ export interface DiagDatabase {
     cache_hit_pct: number | null; deadlocks: number; started_at: string | null; longest_query_s: number; idle_in_tx: number;
     tables: { name: string; size_h: string; rows: number; dead: number }[];
     migration: { current: string[]; heads: string[]; ok: boolean | null; error?: string };
+    extensions?: { name: string; version: string }[];
 }
 export interface DiagRedis { version: string; latency_ms: number; used_memory_h: string; clients: number; uptime_s: number; keys: number; celery_queue: number; evicted: number }
 export interface DiagApp {

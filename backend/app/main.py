@@ -7,7 +7,7 @@ from app.db.session import engine
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi import Request, Response
 
-from app.routers import companies, smtp_config, forms, tickets, employees, knowledge, auth, users, company_notes, article_attachments, domains, domain_settings, domain_recipients, domain_integrations, network_topology, infrastructure_diagram, internal_kms, feedback, mfa, tls, mail2priority, mail_templates, whatsapp, wa_relay, firewall, acronis, acronis_data, portfolio_home, m365, acronis_billing, acronis_finance, priority_sync, ad_sync, priority_connection, employee_site, employee_view_templates, notifications, diagnostics, screenconnect, work_procedures, cdata, documents, employee_mail, telephony, voice_ai
+from app.routers import companies, smtp_config, forms, tickets, employees, knowledge, auth, users, company_notes, article_attachments, domains, domain_settings, domain_recipients, domain_integrations, network_topology, infrastructure_diagram, internal_kms, feedback, mfa, tls, mail2priority, mail_templates, whatsapp, wa_relay, firewall, acronis, acronis_data, portfolio_home, m365, acronis_billing, acronis_finance, priority_sync, ad_sync, priority_connection, employee_site, employee_view_templates, notifications, diagnostics, screenconnect, work_procedures, cdata, documents, employee_mail, telephony, voice_ai, health
 from fastapi.staticfiles import StaticFiles
 import os
 
@@ -30,6 +30,24 @@ app = FastAPI(
 )
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+SERVER_ERROR_TEXT = "שגיאת שרת. נסו שוב, ואם זה חוזר — פנו למנהל המערכת"
+DB_DOWN_TEXT = "השרת אינו זמין כרגע: אין חיבור למסד הנתונים. פנו למנהל המערכת"
+
+
+@app.exception_handler(Exception)
+async def _unhandled_error(request: Request, exc: Exception):
+    """
+    An error no endpoint handled (incident 2026-11-20, docs/ops/PROD_UPDATES_AND_TIMESCALEDB.md): the answer says what it is
+    in Hebrew — 503 when the database is unreachable, else 500 — so the page never shows its own text for the action
+    instead (the login screen said «שם משתמש או סיסמה שגויים» for 19 hours while the database was down). The error is
+    still logged by the server as before; nothing of it goes to the client.
+    """
+    from fastapi.responses import JSONResponse
+    from app.services import health
+    if await health.db_down():
+        return JSONResponse({"detail": DB_DOWN_TEXT, "code": "db_unavailable"}, status_code=503)
+    return JSONResponse({"detail": SERVER_ERROR_TEXT, "code": "server_error"}, status_code=500)
 
 # Configure CORS
 origins = [
@@ -152,6 +170,7 @@ app.include_router(employee_mail.router, prefix="/api")
 app.include_router(employee_view_templates.router, prefix="/api")
 app.include_router(notifications.router, prefix="/api")
 app.include_router(diagnostics.router, prefix="/api")
+app.include_router(health.router, prefix="/api")
 app.include_router(screenconnect.router, prefix="/api")
 app.include_router(telephony.router, prefix="/api")
 app.include_router(voice_ai.router, prefix="/api")

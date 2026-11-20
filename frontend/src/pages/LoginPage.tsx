@@ -86,7 +86,15 @@ export const LoginPage = () => {
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        run(async () => handleResponse(await api.login(username.trim(), password)), 'שם משתמש או סיסמה שגויים');
+        run(async () => {
+            try {
+                await handleResponse(await api.login(username.trim(), password));
+            } catch (err) {
+                // only a 401 means a wrong name / password (the API says it in English); a server failure says what it is (apiErrorText)
+                if ((err as { response?: { status?: number } })?.response?.status === 401) throw new Error('שם משתמש או סיסמה שגויים');
+                throw err;
+            }
+        }, 'הכניסה נכשלה');
     };
 
     const retryDuo = () => run(async () => handleResponse(await api.duoRetry(mfa!.mfa_token!)), 'Duo עדיין אינו זמין');

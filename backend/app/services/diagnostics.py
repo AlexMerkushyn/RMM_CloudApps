@@ -216,7 +216,15 @@ async def _database(db: AsyncSession) -> dict:
         "SELECT relname, pg_total_relation_size(relid), n_live_tup, n_dead_tup FROM pg_stat_user_tables ORDER BY 2 DESC LIMIT 8"))).all()
     out["tables"] = [{"name": n, "size_h": _human(s), "rows": live, "dead": dead} for n, s, live, dead in tables]
     out["migration"] = _migration_state((await db.execute(text("SELECT version_num FROM alembic_version"))).scalars().all())
+    out["extensions"] = [{"name": n, "version": v} for n, v in (await db.execute(text(
+        "SELECT extname, extversion FROM pg_extension ORDER BY extname"))).all()]
     return out
+
+
+# The PostgreSQL extensions the portal needs. Any other one is a leftover that can stop the portal: on 2026-11-20 a package
+# update removed the library of the TimescaleDB version the database still named (unused since 2.0.0) and every connection
+# failed for 19 hours (docs/ops/PROD_UPDATES_AND_TIMESCALEDB.md). A migration that adds an extension adds it here.
+USED_EXTENSIONS = {"plpgsql"}
 
 
 _HEADS: list = []
@@ -323,6 +331,10 @@ def _warnings(d: dict) -> list[dict]:
             add("long_query", "warn", f"שאילתה רצה כבר {int(dbi['longest_query_s'] // 60)} דקות")
         if dbi.get("idle_in_tx"):
             add("idle_tx", "warn", f"{dbi['idle_in_tx']} חיבורים תקועים בטרנזקציה פתוחה")
+        for ext in dbi.get("extensions") or []:
+            if ext["name"] not in USED_EXTENSIONS:
+                add(f"ext:{ext['name']}", "warn", f"במסד הנתונים מותקן התוסף «{ext['name']}» ({ext['version']}), והפורטל אינו משתמש בו",
+                    "עדכון של החבילה שלו בשרת עלול להשבית את הפורטל. כדאי להסיר אותו (docs/ops/PROD_UPDATES_AND_TIMESCALEDB.md)")
     rd = d.get("redis") or {}
     if rd.get("error"):
         add("redis", "error", "אין חיבור ל-Redis", rd["error"])
