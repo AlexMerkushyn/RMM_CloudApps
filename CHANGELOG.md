@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Docs (production incident 2026-11-20): `docs/ops/INCIDENT_2026-11-20_TIMESCALEDB.md` is a copy of the production agent's report. The portal was down for ~19 h: a GUI «Software Updater» run upgraded `postgresql-17-timescaledb` 2.29.1 → 2.32.0, the package removed the old library, and the database still recorded 2.29.1. The fix on production was `ALTER EXTENSION timescaledb UPDATE`. `docs/ops/PROD_UPDATES_AND_TIMESCALEDB.md` holds the analysis (the extension has been unused since 2.0.0; there was no monitoring; a 500 at login showed «שם משתמש או סיסמה שגויים»), a step-by-step instruction for the production agent to remove TimescaleDB, a proposed server update policy, and proposed portal changes (`/api/health`, 503 on database failure, an external monitor). It waits for the owner's decision. No code changes.
 - Docs (owner 2026-11-20): **concept of the «קריאות שירות» module** — `docs/service_calls/CONCEPT.md`: Priority tickets (`DOCUMENTS_Q`) read into a technicians' workplace; only status changes and customer messages (`DOCTEXT_Q_2_SUBFORM`, `APPEND`) go back to Priority; two-layer statuses, body-as-chat parsing, write outbox, sync budget, time, SLA, presence, statistics, permissions, data model, 11 questions for the owner, a plan in stages 0–5 and acceptance scenarios. The owner's source document (Hebrew text + 6 mock-ups) is in `docs/service_calls/source/`. No code yet.
 
 ## [2.41.0] - 2026-11-19
