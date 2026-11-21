@@ -28,6 +28,7 @@ import { ActionButton } from '../components/ServiceCalls/SvcKits';
 import { SlaChip, SlaPanel } from '../components/ServiceCalls/SvcSla';
 import { CallsBlock, CallTicketsDialog } from '../components/ServiceCalls/SvcCalls';
 import { DevicesBlock } from '../components/ServiceCalls/SvcDevices';
+import { KmsButton } from '../components/ServiceCalls/SvcKnowledge';
 import type { SvcViewQuery } from '../types/serviceCalls';
 
 const NO_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
@@ -298,6 +299,7 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                 <RoutePanels t={t} reload={() => { setTick(x => x + 1); onChanged(); }} />
                 <CallsBlock t={t} onCard={onCard} />
                 <DevicesBlock t={t} onCard={onCard} />
+                {t.kms_on && t.can_work && <Box sx={{ display: 'flex', justifyContent: 'flex-end', mb: 1 }}><KmsButton t={t} onSaved={() => setTick(x => x + 1)} /></Box>}
                 <OutboxList t={t} onCard={onCard} />
                 <Field label="לקוח" value={t.company || <>{t.cust_des} <Chip size="small" variant="outlined" label="לקוח לא מקושר" /></>} />
                 <Field label="מספר לקוח" value={<bdi dir="ltr">{t.custname}</bdi>} />

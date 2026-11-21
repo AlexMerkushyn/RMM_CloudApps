@@ -323,6 +323,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "sla_card": await sla.card(db, t),
         "calls": await svc_calls.card(db, t, me),
         "devices": await svc_assets.card(db, t, me),
+        "kms_on": await _kms_on(db),
         "can_explain": t.owner_id == me.id or await manager.is_manager(db, me) or user_can(me, "service_calls.agreements", "write"),
         "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind) or actions.EVENT_TEXT.get(e.kind) or routes.EVENT_TEXT.get(e.kind, e.kind), "source": e.source,
                     "data": e.data or {}, "at": _iso(e.at)} for e in events],
@@ -1826,3 +1827,40 @@ async def device_history(docno: str, link_id: int, db: AsyncSession = Depends(ge
     rows = await svc_assets.device_tickets(db, link_id)
     return {"tickets": [{"docno": x.docno, "details": x.details, "state_label": cfg.STATES.get(x.state, x.state), "started_at": _iso(x.started_at),
                          "current": x.id == t.id} for x in rows]}
+
+
+# ---------- an article of «מאגר מידע פנימי» from a ticket (stage 4c) ----------
+
+async def _kms_on(db: AsyncSession) -> bool:
+    from app.core.permissions import module_enabled
+    from app.dependencies import get_module_settings
+    return module_enabled(await get_module_settings(db), "internal_kms")
+
+
+@router.post("/tickets/{docno}/kms/draft")
+async def kms_draft(docno: str, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """The scrubbed draft (nothing is saved)."""
+    from app.services.service_calls import knowledge
+    if not await _kms_on(db):
+        raise HTTPException(status_code=409, detail="המודול «מאגר מידע פנימי» כבוי")
+    return await knowledge.draft(db, await _get(db, docno))
+
+
+class KmsIn(BaseModel):
+    title: str = Field(..., max_length=300)
+    text: str = Field(..., max_length=30000)
+    checked: bool = False
+
+
+@router.post("/tickets/{docno}/kms")
+async def kms_save(docno: str, body: KmsIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """A personal article of mine — scrubbed once more on the server; to the general zone only through the KMS approval request."""
+    from app.services.service_calls import knowledge
+    if not await _kms_on(db):
+        raise HTTPException(status_code=409, detail="המודול «מאגר מידע פנימי» כבוי")
+    t = await _get(db, docno)
+    try:
+        aid, removed = await knowledge.save(db, t, me, body.title, body.text, body.checked)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return {"article_id": str(aid), "link": f"/internal-kms?open={aid}", "removed": removed}

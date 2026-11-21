@@ -44,6 +44,7 @@ EVENT_TEXT = {
     "sla_breach": "חריגה מיעד SLA",
     "call_linked": "שיחה קושרה לקריאה",
     "device_linked": "מכשיר קושר לקריאה",
+    "kms_created": "נוצר מאמר ב«מאגר מידע פנימי» (אישי, אחרי בדיקה)",
     "device_unlinked": "קישור המכשיר בוטל",
     "call_unlinked": "קישור השיחה בוטל",
     "time_call": "שיחה נרשמה כזמן «טלפון»",

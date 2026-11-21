@@ -1826,3 +1826,62 @@ def test_devices_in_tickets(env, monkeypatch):
     assert c.get(f"/api/service-calls/tickets/SVT26000181/devices/{dev['id']}/tickets", headers=h["worker"]).status_code == 404   # not this ticket's
     card = c.delete(f"/api/service-calls/tickets/SVT26000182/devices/{dev['id']}", headers=h["worker"]).json()
     assert card["devices"]["linked"] == []
+
+
+def test_scrub_customer_data_and_secrets():
+    from app.services.service_calls.knowledge import scrub
+    text = ("דנה כהן מחברת Alpha Ltd התקשרה מ-052-123-4567, מייל dana@alpha.co.il. השרת 10.0.0.5, https://alpha.example/admin "
+            "סיסמה: Qwerty123! password=abc ו-token AbCdEfGhIjKlMnOpQrStUvWxYz012345 בקריאה SVT26000999. דנה אישרה.")
+    out, counts = scrub(text, ["Alpha Ltd", "דנה כהן", "דנה"], "SVT26000999")
+    for bad in ("דנה", "Alpha Ltd", "052-123-4567", "dana@alpha", "10.0.0.5", "alpha.example", "Qwerty123", "abc ", "AbCdEfGh", "SVT26000999"):
+        assert bad not in out, bad
+    assert counts["names"] == 3 and counts["phones"] == 1 and counts["emails"] == 1 and counts["ips"] == 1 and counts["secrets"] == 2
+    assert counts["urls"] == 1 and counts["tokens"] == 1 and counts["docno"] == 1 and "השרת" in out and "התקשרה" in out
+
+
+def test_kms_article_from_ticket(env, monkeypatch):
+    from app.models.kms_article import KmsArticle
+    from app.models.service_calls import SvcMessage
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+
+    async def setup():
+        from app.routers.backup import get_or_create_settings
+        async with AsyncSessionLocal() as db:
+            ss = await get_or_create_settings(db)
+            ss.module_settings = {**(ss.module_settings or {}), "internal_kms": True}      # put back by the fixture
+            await db.commit()
+    c.portal.call(setup)
+    fake = FakeClient()
+    fake.put("SVT26000191", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), NAME="דנה לוי", DETAILS="Outlook לא נפתח אצל דנה לוי")
+    c.portal.call(_run, "full", fake, now)
+
+    async def msgs():
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000191"))).scalars().first()
+            db.add(SvcMessage(ticket_id=t.id, kind="customer", source="priority", author="דנה לוי", text="שלום, זו דנה לוי, הטלפון שלי 054-7654321", at=now - timedelta(hours=2)))
+            db.add(SvcMessage(ticket_id=t.id, kind="internal", source="internal", author="tech", text="התחברתי ל-192.168.1.20, סיסמת admin: Sup3rS3cret, תיקנתי פרופיל. דנה אישרה", at=now - timedelta(hours=1)))
+            await db.commit()
+    c.portal.call(msgs)
+    assert c.post("/api/service-calls/tickets/SVT26000191/kms/draft", headers=h["tech"]).status_code == 403     # work write only
+    d = c.post("/api/service-calls/tickets/SVT26000191/kms/draft", headers=h["worker"]).json()
+    for bad in ("דנה", "לוי", "054-7654321", "192.168.1.20", "Sup3rS3cret", "SVT26000191", "svctest customer"):
+        assert bad not in d["text"] and bad not in d["title"], bad
+    assert "תיקנתי פרופיל" in d["text"] and "Outlook" in d["title"] and {r["key"] for r in d["removed"]} >= {"names", "phones", "ips", "secrets"}
+    # save: only after «בדקתי»; scrubbed again on the server; a PERSONAL article of mine
+    url = "/api/service-calls/tickets/SVT26000191/kms"
+    assert c.post(url, headers=h["worker"], json={"title": d["title"], "text": d["text"]}).status_code == 422
+    r = c.post(url, headers=h["worker"], json={"title": d["title"], "text": d["text"] + "\nהוספתי: הטלפון של דנה לוי 050-1112233", "checked": True}).json()
+    assert r["link"].startswith("/internal-kms?open=") and r["removed"].get("phones") == 1
+
+    async def article(aid):
+        async with AsyncSessionLocal() as db:
+            a = await db.get(KmsArticle, uuid_of(aid))
+            return a.zone, str(a.owner_id), a.content, a.tags
+    zone, owner, content, tags = c.portal.call(article, r["article_id"])
+    assert zone == "personal" and owner == env.users["worker"] and tags == ["קריאות שירות"]
+    assert "050-1112233" not in content and "דנה" not in content and "<h2>" in content
+    card = c.get("/api/service-calls/tickets/SVT26000191", headers=h["worker"]).json()
+    assert card["kms_on"] and any(e["kind"] == "kms_created" for e in card["events"])

@@ -1689,6 +1689,9 @@ export const api = {
     svcDeviceUnlink: (docno: string, id: number) => client.delete<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/devices/${id}`).then(r => r.data),
     svcDeviceHistory: (docno: string, id: number) =>
         client.get<{ tickets: { docno: string; details: string | null; state_label: string; started_at: string | null; current: boolean }[] }>(`/service-calls/tickets/${encodeURIComponent(docno)}/devices/${id}/tickets`).then(r => r.data.tickets),
+    svcKmsDraft: (docno: string) => client.post<{ title: string; text: string; removed: { key: string; label: string; count: number }[] }>(`/service-calls/tickets/${encodeURIComponent(docno)}/kms/draft`).then(r => r.data),
+    svcKmsSave: (docno: string, data: { title: string; text: string; checked: boolean }) =>
+        client.post<{ article_id: string; link: string; removed: Record<string, number> }>(`/service-calls/tickets/${encodeURIComponent(docno)}/kms`, data).then(r => r.data),
     svcHealth: () => client.get<SvcHealth>('/service-calls/health').then(r => r.data),
     svcHistoryStart: (months: number) => client.post<SvcHealth>('/service-calls/history/start', { months }).then(r => r.data),
     svcHistoryCancel: () => client.post<SvcHealth>('/service-calls/history/cancel').then(r => r.data),

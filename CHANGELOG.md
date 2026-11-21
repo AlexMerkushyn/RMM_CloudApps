@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 4c: «מאמר למאגר»** — a «מאגר מידע פנימי» article from a ticket, checked by a person (no migration).
+  - **The draft** (`POST /tickets/{docno}/kms/draft`, work write) builds the problem / what was done / the solution from the ticket. Its sources are the details, the customer's first message, the technicians' replies and internal notes (the last 15), and the close code.
+    - It is scrubbed first (`knowledge.scrub`). Removed: the company's / customer's names, the contact (also the first name alone), the company's employees, the ticket number, phones, e-mails, IPs, URLs, passwords after «סיסמה / password / pass / pwd / pin / קוד», and token-like strings (24+ characters).
+    - The person sees what was removed, by type.
+  - **Saving** (`POST /tickets/{docno}/kms`) needs «בדקתי שאין במאמר פרטי לקוח, סיסמאות או מידע רגיש».
+    - The server scrubs the edited text again.
+    - It creates a **personal** KMS article of that person (tag «קריאות שירות»). The article reaches the general zone only through the KMS approval request.
+    - It adds the event «נוצר מאמר ב«מאגר מידע פנימי»».
+  - Shown only while the «מאגר מידע פנימי» module is on (`kms_on` in the card).
+  - **Tests.** `test_scrub_customer_data_and_secrets`, `test_kms_article_from_ticket`. E2E: 44 checks; the draft is opened and never saved.
+
 - **«קריאות שירות» — stage 4b: customer devices in tickets** (migration `z6c8e0g2i4k6`: `svc_ticket_assets`).
   - **«ציוד» in the card.** Devices tied to the ticket, with a snapshot of name / model / serial.
     - «הוספת מכשיר» searches the company's devices from the portal's local copies only:
