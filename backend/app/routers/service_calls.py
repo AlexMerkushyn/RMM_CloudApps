@@ -61,6 +61,7 @@ from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLa
                                      SvcTemplate, SvcTicket, SvcTimeEntry, SvcVisit)
 from app.models.user import User
 from app.services.service_calls import settings as cfg
+from app.services.service_calls import assets as svc_assets
 from app.services.service_calls import calls as svc_calls
 from app.services.service_calls import actions, agreements, kits, manager, presence, queue, routes, rules, sla, sync, timer, transfers, work
 from app.utils.audit_logger import log_audit_event
@@ -321,6 +322,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
                     "error": o.error, "attempts": o.attempts, "created_at": _iso(o.created_at), "sent_at": _iso(o.sent_at)} for o in outbox],
         "sla_card": await sla.card(db, t),
         "calls": await svc_calls.card(db, t, me),
+        "devices": await svc_assets.card(db, t, me),
         "can_explain": t.owner_id == me.id or await manager.is_manager(db, me) or user_can(me, "service_calls.agreements", "write"),
         "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind) or actions.EVENT_TEXT.get(e.kind) or routes.EVENT_TEXT.get(e.kind, e.kind), "source": e.source,
                     "data": e.data or {}, "at": _iso(e.at)} for e in events],
@@ -1776,3 +1778,51 @@ async def call_tickets(call_id: UUID, db: AsyncSession = Depends(get_db), me: Us
     linked = set((await db.execute(select(svc_calls.SvcCallLink.ticket_id).where(svc_calls.SvcCallLink.call_id == c.id))).scalars())
     return {"tickets": [{"docno": t.docno, "details": t.details, "state_label": cfg.STATES.get(t.state, t.state), "vip": t.vip,
                          "started_at": _iso(t.started_at), "contact_name": t.contact_name, "linked": t.id in linked} for t in rows]}
+
+
+# ---------- «ציוד לקוח» in a ticket (stage 4b) — local copies only ----------
+
+@router.get("/tickets/{docno}/devices/search")
+async def device_search(docno: str, q: str = Query("", max_length=80), db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    t = await _get(db, docno)
+    if t.company_id is None:
+        return {"devices": [], "no_company": True}
+    rows = await svc_assets.company_devices(db, t.company_id, await svc_assets.allowed_sources(db, me), q)
+    tied = {(r.source, r.key) for r in (await db.execute(select(svc_assets.SvcTicketAsset).where(svc_assets.SvcTicketAsset.ticket_id == t.id))).scalars()}
+    return {"devices": [{**d, "linked": (d["source"], d["key"]) in tied} for d in rows[:200]], "no_company": False}
+
+
+class DeviceIn(BaseModel):
+    source: str = Field(..., max_length=12)
+    key: str = Field(..., max_length=80)
+
+
+@router.post("/tickets/{docno}/devices")
+async def device_link(docno: str, body: DeviceIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    try:
+        await svc_assets.link(db, t, me, body.source, body.key)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.delete("/tickets/{docno}/devices/{link_id}")
+async def device_unlink(docno: str, link_id: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    try:
+        await svc_assets.unlink(db, t, me, link_id)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.get("/tickets/{docno}/devices/{link_id}/tickets")
+async def device_history(docno: str, link_id: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    t = await _get(db, docno)
+    row = await db.get(svc_assets.SvcTicketAsset, link_id)
+    if row is None or row.ticket_id != t.id:
+        raise HTTPException(status_code=404, detail="המכשיר לא מקושר לקריאה")
+    rows = await svc_assets.device_tickets(db, link_id)
+    return {"tickets": [{"docno": x.docno, "details": x.details, "state_label": cfg.STATES.get(x.state, x.state), "started_at": _iso(x.started_at),
+                         "current": x.id == t.id} for x in rows]}

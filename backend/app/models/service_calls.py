@@ -503,3 +503,22 @@ class SvcCallLink(Base):
     call_id = Column(UUID(as_uuid=True), ForeignKey("pbx_calls.id", ondelete="CASCADE"), nullable=False, index=True)   # gone with the call (12 months)
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcTicketAsset(Base):
+    """A customer device a person tied to a ticket (stage 4b): from «ציוד לקוח» (svc_assets) or the local copy of ScreenConnect /
+    Acronis / FortiGate / Microsoft 365 — `source` + `key`; `label` is what it was then (name, model, serial), kept if the source drops it."""
+    __tablename__ = "svc_ticket_assets"
+    __table_args__ = (UniqueConstraint("ticket_id", "source", "key", name="uq_svc_ticket_asset"),)
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    source = Column(String(12), nullable=False)               # portal / sc / acronis / fortigate / m365
+    key = Column(String(80), nullable=False)
+    serial = Column(String(120), nullable=True, index=True)
+    label = Column(JSONB, nullable=False, default=dict, server_default="{}")
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+Index("ix_svc_ticket_assets_source_key", SvcTicketAsset.source, SvcTicketAsset.key)

@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 4b: customer devices in tickets** (migration `z6c8e0g2i4k6`: `svc_ticket_assets`).
+  - **«ציוד» in the card.** Devices tied to the ticket, with a snapshot of name / model / serial.
+    - «הוספת מכשיר» searches the company's devices from the portal's local copies only:
+      - «ציוד לקוח» (`svc_assets`);
+      - ScreenConnect (machines of the groups linked to the company);
+      - Acronis (devices of the linked customers);
+      - FortiGate;
+      - Microsoft 365 (devices of all the company's tenants).
+    - Each source is shown only with its own «תיק לקוח» / module view permission and module switch.
+    - A device with the ticket's Priority serial (SERNUM) is suggested.
+    - «קריאות קודמות» lists the device's other tickets, matched by device or by serial.
+    - «חוזרת» marks another ticket on the device within 30 days (Т40).
+  - **Lab intake.** The device received into the lab is tied to the ticket by itself.
+  - **Backend.**
+    - New module `services/service_calls/assets.py`.
+    - Endpoints: `GET /tickets/{docno}/devices/search`, `POST /tickets/{docno}/devices`, `DELETE /tickets/{docno}/devices/{id}`, `GET /tickets/{docno}/devices/{id}/tickets`.
+    - New events: `device_linked`, `device_unlinked`.
+  - **Tests.** `test_devices_in_tickets`, with mutation checks on the source permission and the company scope of ScreenConnect groups. The fixture removes its `svt-*` machines and groups. E2E: 43 checks.
+
 - **«קריאות שירות» — stage 4a: calls of the company PBX in tickets** (migration `y5b7d9f1h3j5`: `svc_call_links`, `svc_time_entries.call_id`, `svc_tasks.call_id`). It reads only the portal's own journal `pbx_calls`: nothing is sent to the PBX and there is no click-to-call from a ticket.
   - **Who sees what.** Who sees a call is exactly «טלפוניה»'s rule (`calls.visible_cond`): `telephony.calls_all`, or `telephony.calls_own` and the call is on my internal number. A caller's number alone never shows tickets (Т31).
   - **«שיחות» in the card.**

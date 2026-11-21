@@ -286,6 +286,12 @@ async def to_lab(db: AsyncSession, t: SvcTicket, user: User, version: int, rules
                     condition=_s(f.get("condition"), 2000), complaint=_s(f.get("complaint"), 2000) or t.details, how_arrived=_s(f.get("how_arrived"), 40),
                     received_by=user.id, step_since=_now())
     db.add(job)
+    if asset is not None:                 # the device is tied to the ticket (stage 4b) — its history gathers by itself
+        from app.models.service_calls import SvcTicketAsset
+        if not (await db.execute(select(SvcTicketAsset.id).where(SvcTicketAsset.ticket_id == t.id, SvcTicketAsset.source == "portal",
+                                                                SvcTicketAsset.key == str(asset.id)))).scalar():
+            db.add(SvcTicketAsset(ticket_id=t.id, source="portal", key=str(asset.id), serial=asset.serial, user_id=user.id,
+                                  label={"name": asset.name or asset.model or "—", "model": asset.model, "user": None, "os": asset.kind}))
     _event(db, t, user, "lab", {"device": " ".join(x for x in (asset.kind, asset.model, asset.serial) if x) if asset else None})
     await db.commit()
     return job

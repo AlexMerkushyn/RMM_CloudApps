@@ -43,6 +43,8 @@ EVENT_TEXT = {
     "rule": "כלל אוטומטי",
     "sla_breach": "חריגה מיעד SLA",
     "call_linked": "שיחה קושרה לקריאה",
+    "device_linked": "מכשיר קושר לקריאה",
+    "device_unlinked": "קישור המכשיר בוטל",
     "call_unlinked": "קישור השיחה בוטל",
     "time_call": "שיחה נרשמה כזמן «טלפון»",
     "call_missed_task": "שיחה שלא נענתה — נוספה משימה «לחזור»",

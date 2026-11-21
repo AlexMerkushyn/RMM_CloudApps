@@ -195,6 +195,9 @@ def env(app_client):
             await db.execute(delete(SvcAsset).where(SvcAsset.serial.like("SVT-%")))
             from app.models.pbx import PbxCall
             await db.execute(delete(PbxCall).where(PbxCall.linkedid.like("svt-%")))
+            from app.models.screenconnect import ScGroupLink, ScMachine
+            await db.execute(delete(ScMachine).where(ScMachine.session_id.like("svt-%")))
+            await db.execute(delete(ScGroupLink).where(ScGroupLink.group_key.like("svtgroup%")))
             uids = select(User.id).where(User.username.like(PREFIX + "%"))
             await db.execute(delete(SvcTechnician).where(SvcTechnician.user_id.in_(uids)))
             await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
@@ -237,7 +240,8 @@ def env(app_client):
                              "folio": {"portfolio.service_calls": "read"},
                              "reporter": {"service_calls.reports": "read"},
                              "phone": {"service_calls.work": "write", "telephony.calls_own": "read"},
-                             "phone2": {"service_calls.work": "write", "telephony.calls_own": "read"}}.items():
+                             "phone2": {"service_calls.work": "write", "telephony.calls_own": "read"},
+                             "devs": {"service_calls.work": "write", "portfolio.screenconnect": "read"}}.items():
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()
@@ -855,6 +859,7 @@ def test_routes_onsite_quote_lab(env, monkeypatch):
     assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["worker"], json={"step": "waiting_parts", "part": "מסך 14", "part_eta": eta}).json()["part"] == "מסך 14"
     assert "הגיע מועד החלק: SVT26000073" in [i["title"] for i in c.get("/api/notifications", headers=h["worker"]).json()["items"]]
     assert any(j["id"] == jid for j in c.get("/api/service-calls/lab", headers=h["tech"]).json()["jobs"])
+    assert c.get("/api/service-calls/tickets/SVT26000073", headers=h["worker"]).json()["devices"]["linked"][0]["source"] == "portal"   # the device is tied (4b)
     card = get("SVT26000073")
     r = c.post("/api/service-calls/tickets/SVT26000073/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "solved"})
     assert r.status_code == 422 and "עוד במעבדה" in r.json()["detail"]
@@ -1773,3 +1778,51 @@ def test_calls_in_tickets(env, monkeypatch):
     assert c.portal.call(tick)[0][1]                          # done by itself
     card = c.get("/api/service-calls/tickets/SVT26000172", headers=h["phone"]).json()
     assert any(e["kind"] == "call_missed_task" for e in card["events"])
+
+
+def test_devices_in_tickets(env, monkeypatch):
+    from app.models.screenconnect import ScGroupLink, ScMachine
+    from app.models.service_calls import SvcAsset
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+
+    async def setup():
+        from app.routers.backup import get_or_create_settings
+        async with AsyncSessionLocal() as db:
+            ss = await get_or_create_settings(db)
+            ss.module_settings = {**(ss.module_settings or {}), "screenconnect": True}      # put back by the fixture
+            db.add(SvcAsset(company_id=uuid_of(env.cid), kind="מחשב נייד", model="Latitude", serial="SVT-SER-1", name="PC-SVT-1"))
+            db.add(ScGroupLink(group_key="svtgroup-alpha", company_id=uuid_of(env.cid), linked_by="test"))
+            db.add(ScMachine(session_id="svt-sess-1", group_key="svtgroup-alpha", machine_name="SVT-LAPTOP", serial="SVT-SER-2", user_name="ALPHA\\dana", status="online"))
+            db.add(ScMachine(session_id="svt-sess-9", group_key="svtgroup-other", machine_name="SVT-FOREIGN", serial="SVT-SER-9", status="online"))
+            await db.commit()
+    c.portal.call(setup)
+    fake = FakeClient()
+    fake.put("SVT26000181", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), SERNUM="SVT-SER-1")
+    fake.put("SVT26000182", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)))
+    c.portal.call(_run, "full", fake, now)
+    # suggested by the ticket's serial (SERNUM); each source only with its own permission
+    card = c.get("/api/service-calls/tickets/SVT26000181", headers=h["worker"]).json()
+    assert [d["name"] for d in card["devices"]["suggested"]] == ["PC-SVT-1"] and card["devices"]["sources"] == ["portal"]
+    w = c.get("/api/service-calls/tickets/SVT26000181/devices/search", headers=h["worker"]).json()["devices"]
+    d = c.get("/api/service-calls/tickets/SVT26000181/devices/search", headers=h["devs"]).json()["devices"]
+    assert {x["source"] for x in w} == {"portal"} and {x["name"] for x in d} == {"PC-SVT-1", "SVT-LAPTOP"}   # never another company's group
+    portal = [x for x in d if x["source"] == "portal"][0]
+    # tie: once; a source without the right is refused; another company's device is not found
+    card = c.post("/api/service-calls/tickets/SVT26000181/devices", headers=h["worker"], json={"source": "portal", "key": portal["key"]}).json()
+    assert card["devices"]["linked"][0]["name"] == "PC-SVT-1" and card["devices"]["suggested"] == [] and any(e["kind"] == "device_linked" for e in card["events"])
+    assert c.post("/api/service-calls/tickets/SVT26000181/devices", headers=h["worker"], json={"source": "portal", "key": portal["key"]}).status_code == 409
+    assert c.post("/api/service-calls/tickets/SVT26000181/devices", headers=h["worker"], json={"source": "sc", "key": "svt-sess-1"}).status_code == 403
+    assert c.post("/api/service-calls/tickets/SVT26000181/devices", headers=h["devs"], json={"source": "sc", "key": "svt-sess-9"}).status_code == 404
+    assert c.post("/api/service-calls/tickets/SVT26000181/devices", headers=h["devs"], json={"source": "sc", "key": "svt-sess-1"}).status_code == 200
+    # the same device on another ticket: its history and «חוזרת» (another ticket within 30 days)
+    card = c.post("/api/service-calls/tickets/SVT26000182/devices", headers=h["worker"], json={"source": "portal", "key": portal["key"]}).json()
+    dev = card["devices"]["linked"][0]
+    assert dev["history"] == {"total": 1, "recent": 1} and dev["repeat"]
+    hist = c.get(f"/api/service-calls/tickets/SVT26000182/devices/{dev['id']}/tickets", headers=h["worker"]).json()["tickets"]
+    assert {x["docno"] for x in hist} == {"SVT26000181", "SVT26000182"}
+    assert c.get(f"/api/service-calls/tickets/SVT26000181/devices/{dev['id']}/tickets", headers=h["worker"]).status_code == 404   # not this ticket's
+    card = c.delete(f"/api/service-calls/tickets/SVT26000182/devices/{dev['id']}", headers=h["worker"]).json()
+    assert card["devices"]["linked"] == []

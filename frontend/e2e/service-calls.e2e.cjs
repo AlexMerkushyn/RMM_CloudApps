@@ -79,6 +79,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         const card = await page.getByTestId('svc-card').innerText();
         check('the card: number, Priority status and timeline', card.includes(docno) && card.includes('Priority:') && card.includes('הקריאה נקלטה מ-Priority'), card.slice(0, 120).replace(/\n/g, ' '));
         check('the card is in the address (?t=)', page.url().includes(`t=${docno}`));
+        check('the card: «ציוד» (devices, stage 4b)', await page.getByTestId('svc-devices').count() === 1);
         await shot('card');
         await page.getByTestId('svc-card').getByRole('button', { name: 'סגירה' }).click();
         await page.getByTestId('svc-search').fill('');

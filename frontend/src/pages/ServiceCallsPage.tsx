@@ -27,6 +27,7 @@ import { BulkBar, ViewsMenu } from '../components/ServiceCalls/SvcQueueTools';
 import { ActionButton } from '../components/ServiceCalls/SvcKits';
 import { SlaChip, SlaPanel } from '../components/ServiceCalls/SvcSla';
 import { CallsBlock, CallTicketsDialog } from '../components/ServiceCalls/SvcCalls';
+import { DevicesBlock } from '../components/ServiceCalls/SvcDevices';
 import type { SvcViewQuery } from '../types/serviceCalls';
 
 const NO_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
@@ -296,6 +297,7 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                 <RouteButtons t={t} onCard={onCard} />
                 <RoutePanels t={t} reload={() => { setTick(x => x + 1); onChanged(); }} />
                 <CallsBlock t={t} onCard={onCard} />
+                <DevicesBlock t={t} onCard={onCard} />
                 <OutboxList t={t} onCard={onCard} />
                 <Field label="לקוח" value={t.company || <>{t.cust_des} <Chip size="small" variant="outlined" label="לקוח לא מקושר" /></>} />
                 <Field label="מספר לקוח" value={<bdi dir="ltr">{t.custname}</bdi>} />
