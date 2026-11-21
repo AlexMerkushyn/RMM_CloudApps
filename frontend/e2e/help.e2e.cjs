@@ -1,7 +1,7 @@
 /*
  * End-to-end test of «מרכז הידע» (pages/HelpPortal.tsx, src/help/*, docs/PROJECT_STATE.md §5.27). Read-only.
  *   E2E_TOKEN=<JWT of any user> E2E_BASE=http://127.0.0.1 node e2e/help.e2e.cjs     (optional E2E_CHROME, E2E_SHOTS)
- * Checks: the home page and its 15 categories, the search (exact phrase, a prefix + niqqud variant, no result), an
+ * Checks: the home page and its 16 categories, the search (exact phrase, a prefix + niqqud variant, no result), an
  * article with its outline and an inner link, the context article behind the «?» address (`?from=`), a missing article,
  * and that EVERY article renders (a title, a body, no page error).
  */
@@ -24,7 +24,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
     // home
     await page.goto(`${BASE}/help`);
     await page.getByTestId('help-home').waitFor({ timeout: 20000 });
-    check('home: 15 categories', await page.getByTestId('help-category-card').count() === 15, String(await page.getByTestId('help-category-card').count()));
+    check('home: 16 categories', await page.getByTestId('help-category-card').count() === 16, String(await page.getByTestId('help-category-card').count()));
     await shot('home');
 
     // search: exact phrase

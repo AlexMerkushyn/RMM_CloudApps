@@ -56,7 +56,8 @@ async def _append(db: AsyncSession, client: Any, counter: Callable[[str], None],
             _event(db, row, "priority_written", {"append": True, "found": True}, now)
             return
     counter("svc_append")
-    client._request("PATCH", _key(t.docno) + "/DOCTEXT_Q_2_SUBFORM", body={"TEXT": (row.payload or {}).get("TEXT") or "", "APPEND": True})
+    # retries=1: the client must never repeat an APPEND by itself — a lost answer is checked by the header on the next attempt
+    client._request("PATCH", _key(t.docno) + "/DOCTEXT_Q_2_SUBFORM", body={"TEXT": (row.payload or {}).get("TEXT") or "", "APPEND": True}, retries=1)
     row.state, row.sent_at, row.error, row.attempts = "sent", now, None, row.attempts + 1
     _event(db, row, "priority_written", {"append": True}, now)
 
@@ -96,7 +97,7 @@ async def push(db: AsyncSession, client: Any, counter: Callable[[str], None], no
                 stuck.add(row.ticket_id)
                 continue
             counter("svc_status")
-            res = client._request("PATCH", _key(t.docno), body=dict(row.payload or {})) or {}
+            res = client._request("PATCH", _key(t.docno), body=dict(row.payload or {}), retries=1) or {}   # one attempt; the outbox retries after a fresh GET
             row.state, row.sent_at, row.error, row.attempts = "sent", now, None, row.attempts + 1
             t.prio_status = res.get("CALLSTATUSCODE", (row.payload or {}).get("CALLSTATUSCODE", t.prio_status))
             t.prio_technician = res.get("TECHNICIANLOGIN", (row.payload or {}).get("TECHNICIANLOGIN", t.prio_technician))

@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.43.0] - 2026-11-21
+
+**«קריאות שירות» — the new module (stages 0–4), and the old «פתיחת קריאה» module removed.** The module is off by default (ניהול → מודולים ואינטגרציות), and «כתיבה ל-Priority» is off by default.
+
+- **Migrations (19, up to `a7d9f1h3j5l7`):**
+  - `h7j9l1n3p5r7` drops the old «פתיחת קריאה» tables (`tickets`, `form_schemas`, per-company SMTP rows) — the owner's decision of 2026-11-20;
+  - `i8k0m2o4q6s8` … `a7d9f1h3j5l7` add the `svc_*` tables and columns.
+- **After the deploy:**
+  - check `alembic current` = `a7d9f1h3j5l7`, the services' start times and the version in the footer;
+  - give the new permissions to groups as needed: «עבודה על קריאות», «שיבוץ וניהול», «מסך טלוויזיה», «הגדרות קריאות שירות», «הסכמי שירות ו-SLA», «דוחות קריאות שירות», «קריאות שירות של החברה»;
+  - to start: switch the module on, then in its settings set «מעקב מתאריך», the working hours («הוספת חגים לשנה»), the status map and the technicians' Priority logins;
+  - «כתיבה ל-Priority» only after the Priority admin allows «נסגרה» and fixes the workflow refusal seen on SC26000050;
+  - the release mail goes out by itself once.
+- **Release review fixes:**
+  - the outbox's PATCHes to Priority (the APPEND of a reply, the status + technician) now go with `retries=1`. Before, the shared Priority client repeated a PATCH by itself after a 5xx / network error, which could append a reply twice when the first answer was lost. A lost answer is still checked by the header on the outbox's next attempt. `FakeClient` refuses a PATCH without `retries=1`;
+  - the model `SvcTimeEntry` declares the partial unique index `uq_svc_time_running` that the migration already creates;
+  - PROJECT_STATE's migrations head and the e2e header are brought up to date.
+
 - **«קריאות שירות» — stage 4d: «תקלה כללית»** — one problem behind tickets of several customers (migration `a7d9f1h3j5l7`: `svc_incidents`, `svc_incident_tickets`, `svc_incident_updates`).
   - **Managing.** Only a manager (`manager.is_manager`) opens one, from «לוח המנהל» or the queue's mass action «תקלה כללית…». A manager adds / removes tickets, sends updates and closes it. A ticket is in at most one open incident.
   - **«עדכון ללקוחות».** One base text goes to each open ticket separately, as a reply through the outbox, rendered with that ticket's own fields ({customer}, {contact}…).

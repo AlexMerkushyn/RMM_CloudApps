@@ -142,6 +142,7 @@ class SvcTimeEntry(Base):
     """Time a technician worked on a ticket (CONCEPT.md §10): a timer segment or a manual entry. ended_at NULL = the
     running timer — at most one per technician (a partial unique index). Stays in the portal (owner 2026-11-20)."""
     __tablename__ = "svc_time_entries"
+    __table_args__ = (Index("uq_svc_time_running", "user_id", unique=True, postgresql_where=text("ended_at IS NULL")),)   # migration n4q6s8u0w2y4
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)

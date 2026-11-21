@@ -131,6 +131,7 @@ class FakeClient:
                 if method == "GET":
                     return {"TEXT": r.get("_body", "")}
                 assert method == "PATCH" and body["APPEND"] is True
+                assert kw.get("retries") == 1, "an APPEND is never repeated by the client itself (a blind second APPEND)"
                 r["_body"] = body["TEXT"] + r.get("_body", "")       # APPEND puts new text on top
                 self.patches.append((docno, {"APPEND": True}))
                 if self.lose_answer:
@@ -140,6 +141,7 @@ class FakeClient:
             if method == "GET":
                 return {k: v for k, v in r.items() if not k.startswith("_")}
             assert method == "PATCH" and set(body) <= {"CALLSTATUSCODE", "TECHNICIANLOGIN"}
+            assert kw.get("retries") == 1, "a status PATCH is one attempt — the outbox retries after a fresh GET"
             if self.transient:
                 self.transient -= 1
                 raise PriorityError("HTTP 503: busy", status=503, transient=True)

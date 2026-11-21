@@ -1,7 +1,8 @@
 /*
  * End-to-end test of «קריאות שירות» stage 1A (pages/ServiceCallsPage.tsx, components/ServiceCalls/SvcSettings.tsx,
- * docs/service_calls/CONCEPT.md). READ-ONLY: it looks at the queue, a ticket card and the settings tabs, never saves and
- * never presses «סנכרון עכשיו» (Priority is paid per call). Needs the module on and tickets already read (on dev: the
+ * docs/service_calls/CONCEPT.md). Looks at the queue, a ticket card and the settings tabs; the only changes are on its own temporary
+ * ticket «SVE2E…» (not in Priority, only while «כתיבה ל-Priority» is off) and a saved view it deletes again. It never
+ * presses «סנכרון עכשיו», «ייבוא היסטוריה» or a «שמירה» of an agreement / KMS article / incident (Priority is paid per call). Needs the module on and tickets already read (on dev: the
  * Priority test company, «מעקב מתאריך» 2019-01-01).
  *   E2E_TOKEN=<JWT of a Creator> E2E_BASE=http://127.0.0.1 node e2e/service-calls.e2e.cjs     (optional E2E_CHROME, E2E_SHOTS)
  */
