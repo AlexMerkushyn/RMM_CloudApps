@@ -30,6 +30,7 @@ import { CallsBlock, CallTicketsDialog, DialButton } from '../components/Service
 import { DevicesBlock } from '../components/ServiceCalls/SvcDevices';
 import { KmsButton } from '../components/ServiceCalls/SvcKnowledge';
 import { IncidentBanner } from '../components/ServiceCalls/SvcIncidents';
+import { FollowBar, MentionList, NoteComposer } from '../components/ServiceCalls/SvcTeam';
 import type { SvcViewQuery } from '../types/serviceCalls';
 
 const NO_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
@@ -301,6 +302,7 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                     {t.owner && <Chip size="small" variant="outlined" label={`אצל ${t.owner}`} />}
                 </Box>
                 <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 1 }}>{t.details || '—'}</Typography>
+                <FollowBar t={t} onCard={onCard} />
                 <IncidentBanner t={t} />
                 <SlaPanel t={t} onCard={onCard} />
                 <TicketActions t={t} onCard={onCard} reload={() => setTick(x => x + 1)} />
@@ -340,8 +342,8 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                 </Box>}
                 {tab === 'internal' && <Box data-testid="svc-internal">
                     <TaskList t={t} onCard={onCard} />
-                    {t.can_work && <Composer label="הערה פנימית (לא נשלחת ללקוח)" button="הוספת הערה" testid="svc-note"
-                        onSend={text => send(() => api.svcNote(t.docno, text), 'ההערה נוספה')} />}
+                    <MentionList t={t} onCard={onCard} />
+                    {t.can_work && <NoteComposer t={t} onCard={onCard} />}
                     <MessageList items={t.messages.filter(m => m.kind === 'internal')} empty="אין הערות פנימיות." />
                 </Box>}
                 {tab === 'timeline' && t.events.map((e, i) => (

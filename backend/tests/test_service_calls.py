@@ -2094,3 +2094,65 @@ def test_vip_factor_manager_close_and_lab_parts(env, monkeypatch):
     assert not held["breached"] and held["due_at"]                     # 2 + 4 waited days → not late yet
     plain = c.portal.call(lab, False)
     assert plain["breached"]                                           # counting the waiting days it is late
+
+
+def test_followers_and_mentions(env, monkeypatch):
+    """Т16 (5a-3): a mention in an internal note — «לידיעה» (seen) / «נדרשת תשובה עד» (answered, late → the asker too); «מעקב»: changes by
+    others since the follower last opened the card. Inside the portal only."""
+    from app.models.service_calls import SvcMention
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000231", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)))
+    c.portal.call(_run, "full", fake, now)
+    url = "/api/service-calls/tickets/SVT26000231/notes"
+    soon = (now + timedelta(hours=2)).isoformat()
+    assert c.post(url, headers=h["worker"], json={"text": "x", "mentions": [{"user_id": u["worker"], "kind": "info"}]}).status_code == 422   # not oneself
+    assert c.post(url, headers=h["worker"], json={"text": "x", "mentions": [{"user_id": u["other"], "kind": "answer"}]}).status_code == 422   # a due time
+    card = c.post(url, headers=h["worker"], json={"text": "מי מכיר את הראוטר הזה?", "mentions": [
+        {"user_id": u["other"], "kind": "answer", "due_at": soon}, {"user_id": u["lead"], "kind": "info"}]}).json()
+    assert len(card["team"]["mentions"]) == 2 and any(e["kind"] == "mention" for e in card["events"])
+    bell = lambda who: [i["title"] for i in c.get("/api/notifications", headers=h[who]).json()["items"] if "SVT26000231" in i["title"]]   # noqa: E731
+    assert "נדרשת תשובה ממך: SVT26000231" in bell("other") and "לידיעה: SVT26000231" in bell("lead") and bell("worker") == []
+    other_card = c.get("/api/service-calls/tickets/SVT26000231", headers=h["other"]).json()
+    ask = [m for m in other_card["team"]["mentions"] if m["to_me"]][0]
+    info = [m for m in c.get("/api/service-calls/tickets/SVT26000231", headers=h["lead"]).json()["team"]["mentions"] if m["to_me"]][0]
+    assert c.post(f"/api/service-calls/mentions/{ask['id']}/answer", headers=h["lead"], json={"text": "x"}).status_code == 404     # not his
+    assert c.post(f"/api/service-calls/mentions/{ask['id']}/seen", headers=h["other"]).status_code == 409                         # an answer is answered
+    card = c.post(f"/api/service-calls/mentions/{ask['id']}/answer", headers=h["other"], json={"text": "כן, צריך לאפס"}).json()
+    assert any(m["kind"] == "internal" and m["text"].startswith("↩ תשובה ל-") for m in card["messages"]) and bell("other") == []
+    c.post(f"/api/service-calls/mentions/{info['id']}/seen", headers=h["lead"])
+    assert bell("lead") == []
+    # late: the asker gets it too
+    c.post(url, headers=h["worker"], json={"text": "דחוף", "mentions": [{"user_id": u["other"], "kind": "answer", "due_at": soon}]})
+
+    async def overdue():
+        async with AsyncSessionLocal() as db:
+            m = (await db.execute(select(SvcMention).where(SvcMention.state == "open", SvcMention.to_id == uuid_of(u["other"])))).scalars().first()
+            m.due_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+            await db.commit()
+    c.portal.call(overdue)
+    assert "לא נענית בזמן: SVT26000231" in bell("worker")
+    # «מעקב»: a follower sees changes by others until he opens the card; his own do not count
+    c.post("/api/service-calls/tickets/SVT26000231/follow", headers=h["lead"], json={"on": True})
+    assert not any(x.startswith("עדכון בקריאה שבמעקב") for x in bell("lead"))
+    async def event_by(who):                 # an action without opening the card (a mass action, a rule…)
+        from app.models.service_calls import SvcEvent
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000231"))).scalars().first()
+            db.add(SvcEvent(ticket_id=t.id, kind="note", source="portal", user_id=uuid_of(u[who]), at=datetime.now(timezone.utc) + timedelta(seconds=1), data={}))
+            await db.commit()
+    c.portal.call(event_by, "lead")
+    assert not any(x.startswith("עדכון בקריאה שבמעקב") for x in bell("lead"))       # his own change is not news
+    c.post(url, headers=h["worker"], json={"text": "שינוי של אחר"})
+    assert "עדכון בקריאה שבמעקב: SVT26000231" in bell("lead")
+    card = c.get("/api/service-calls/tickets/SVT26000231", headers=h["lead"]).json()
+    assert card["team"]["following"] and not any(x.startswith("עדכון בקריאה שבמעקב") for x in bell("lead"))
+    # a colleague adds me; only I stop following
+    c.post("/api/service-calls/tickets/SVT26000231/follow", headers=h["worker"], json={"on": True, "user_id": u["other"]})
+    assert c.post("/api/service-calls/tickets/SVT26000231/follow", headers=h["worker"], json={"on": False, "user_id": u["other"]}).status_code == 403
+    c.post("/api/service-calls/tickets/SVT26000231/follow", headers=h["other"], json={"on": False})
+    names = {f["name"] for f in c.get("/api/service-calls/tickets/SVT26000231", headers=h["worker"]).json()["team"]["followers"]}
+    assert f"{PREFIX}_other" not in names and f"{PREFIX}_lead" in names

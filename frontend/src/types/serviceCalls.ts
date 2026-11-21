@@ -75,6 +75,9 @@ export interface SvcTicketCard extends SvcTicketRow {
     events: { kind: string; text: string; source: string; data: Record<string, unknown>; at: string }[];
     sla_card: SvcSlaCard | null; can_explain: boolean; calls: SvcCalls | null; devices: SvcDevices; kms_on: boolean;
     incident: { id: number; title: string; tickets: number; updates: { text: string; at: string; by: string | null }[] } | null;
+    team: { followers: { id: string; name: string }[]; following: boolean;
+            mentions: { id: number; from: string | null; to: string | null; kind: 'info' | 'answer'; kind_label: string; due_at: string | null; state: 'open' | 'done';
+                        answer: string | null; late: boolean; to_me: boolean; at: string }[] };
 }
 export interface SvcTimeRow { id: number; user: string; mine: boolean; started_at: string; ended_at: string | null; minutes: number; kind: string; kind_label: string; description: string | null; source: string; edit_reason: string | null; running: boolean }
 export interface SvcTicketBrief { docno: string; company: string | null; details: string | null; contact_name: string | null; contact_phone: string | null; vip: boolean; state: string; started_at: string | null }

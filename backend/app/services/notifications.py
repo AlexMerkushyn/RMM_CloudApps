@@ -290,6 +290,28 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"svc:due:{t.docno}:{t.follow_up_at.isoformat()}", "kind": "service_calls", "severity": "warn",
                         "title": f"מועד המעקב הגיע: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
                         "link": link, "at": t.follow_up_at.isoformat()})
+    # mentions (stage 5a-3): asked of me; my questions not answered in time
+    from app.models.service_calls import SvcEvent, SvcFollower, SvcMention
+    for m, t in (await db.execute(select(SvcMention, SvcTicket).join(SvcTicket, SvcTicket.id == SvcMention.ticket_id)
+                                  .where(SvcMention.to_id == user.id, SvcMention.state == "open"))).all():
+        late = bool(m.due_at and m.due_at < now)
+        out.append({"key": f"svc:mention:{m.id}", "kind": "service_calls", "severity": "error" if late else "warn",
+                    "title": (f"נדרשת תשובה ממך: {t.docno}" if m.kind == "answer" else f"לידיעה: {t.docno}"),
+                    "text": (f"עד {m.due_at.astimezone(svc_cfg.TZ).strftime('%d/%m %H:%M')}" + (" — עבר המועד" if late else "")) if m.due_at else (t.details or ""),
+                    "link": f"/service-calls?t={t.docno}", "at": m.created_at.isoformat()})
+    for m, t in (await db.execute(select(SvcMention, SvcTicket).join(SvcTicket, SvcTicket.id == SvcMention.ticket_id)
+                                  .where(SvcMention.from_id == user.id, SvcMention.state == "open", SvcMention.kind == "answer", SvcMention.due_at < now))).all():
+        out.append({"key": f"svc:mention-late:{m.id}", "kind": "service_calls", "severity": "warn", "title": f"לא נענית בזמן: {t.docno}",
+                    "text": "השאלה בהערה הפנימית עוד מחכה לתשובה", "link": f"/service-calls?t={t.docno}", "at": m.due_at.isoformat()})
+    # followed tickets: changes by others since I last opened the card
+    for f, t in (await db.execute(select(SvcFollower, SvcTicket).join(SvcTicket, SvcTicket.id == SvcFollower.ticket_id).where(SvcFollower.user_id == user.id))).all():
+        last = (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == t.id, SvcEvent.at > (f.seen_at or f.at),
+                                                        or_(SvcEvent.user_id.is_(None), SvcEvent.user_id != user.id))
+                                 .order_by(SvcEvent.at.desc()).limit(1))).scalars().first()
+        if last is not None:
+            out.append({"key": f"svc:follow:{t.docno}:{last.id}", "kind": "service_calls", "severity": "warn",
+                        "title": f"עדכון בקריאה שבמעקב: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
+                        "link": f"/service-calls?t={t.docno}", "at": last.at.isoformat()})
     # SLA (stage 3a): my tickets past a warning threshold / past the target — the status the tick keeps (never computed here)
     sla_cfg = svc_cfg.normalize_sla(srow.sla if srow else None)
     for t in mine:

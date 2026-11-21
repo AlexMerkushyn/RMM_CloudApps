@@ -1652,7 +1652,11 @@ export const api = {
         client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/state`, data).then(r => r.data),
     svcOutboxRetry: (docno: string, id: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/outbox/${id}/retry`).then(r => r.data),
     svcReply: (docno: string, text: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/reply`, { text }).then(r => r.data),
-    svcNote: (docno: string, text: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/notes`, { text }).then(r => r.data),
+    svcNote: (docno: string, text: string, mentions: { user_id: string; kind: 'info' | 'answer'; due_at?: string }[] = []) =>
+        client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/notes`, { text, mentions }).then(r => r.data),
+    svcFollow: (docno: string, on: boolean, userId?: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/follow`, { on, user_id: userId || null }).then(r => r.data),
+    svcMentionAnswer: (id: number, text: string) => client.post<SvcTicketCard>(`/service-calls/mentions/${id}/answer`, { text }).then(r => r.data),
+    svcMentionSeen: (id: number) => client.post<SvcTicketCard>(`/service-calls/mentions/${id}/seen`).then(r => r.data),
     svcRelease: (docno: string, version: number, reason?: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/release`, { version, reason }).then(r => r.data),
     svcTransfer: (docno: string, version: number, data: SvcTransferIn) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/transfer`, { version, ...data }).then(r => r.data),
     svcTransferAct: (id: number, act: 'accept' | 'decline' | 'cancel', answer?: string) => client.post<SvcTicketCard>(`/service-calls/transfers/${id}/${act}`, act === 'decline' ? { answer } : {}).then(r => r.data),

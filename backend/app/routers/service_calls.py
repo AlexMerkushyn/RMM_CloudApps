@@ -326,6 +326,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "devices": await svc_assets.card(db, t, me),
         "kms_on": await _kms_on(db),
         "incident": await incidents.card(db, t),
+        "team": await _team_card(db, t, me),
         "can_explain": t.owner_id == me.id or await manager.is_manager(db, me) or user_can(me, "service_calls.agreements", "write"),
         "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind) or actions.EVENT_TEXT.get(e.kind) or routes.EVENT_TEXT.get(e.kind, e.kind), "source": e.source,
                     "data": e.data or {}, "at": _iso(e.at)} for e in events],
@@ -430,11 +431,25 @@ async def reply(docno: str, body: TextIn, db: AsyncSession = Depends(get_db), me
     return await ticket(docno, db, me)
 
 
+class MentionIn(BaseModel):
+    user_id: str = Field(..., max_length=64)
+    kind: str = Field("info", pattern="^(info|answer)$")
+    due_at: Optional[datetime] = None
+
+
+class NoteIn(BaseModel):
+    text: str = Field(..., max_length=8000)
+    mentions: list[MentionIn] = Field(default_factory=list, max_length=10)
+
+
 @router.post("/tickets/{docno}/notes")
-async def add_note(docno: str, body: TextIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+async def add_note(docno: str, body: NoteIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """An internal note; its mentions («לידיעה» / «נדרשת תשובה עד», stage 5a-3) go to the colleagues' bell."""
+    from app.services.service_calls import mentions
     t = await _get(db, docno)
     try:
-        await actions.note(db, t, me, body.text)
+        ms = [{"user_id": m.user_id, "kind": m.kind, "due_at": (m.due_at.replace(tzinfo=m.due_at.tzinfo or cfg.TZ) if m.due_at else None)} for m in body.mentions]
+        await mentions.note(db, t, me, body.text, ms)
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     return await ticket(docno, db, me)
@@ -2062,3 +2077,51 @@ async def lab_receipt(job_id: int, request: Request, db: AsyncSession = Depends(
             "device": {"kind": a.kind, "model": a.model, "serial": a.serial, "name": a.name} if a else None,
             "received_items": j.received_items, "condition": j.condition, "complaint": j.complaint, "how_arrived": j.how_arrived,
             "link": link, "qr": _qr_data_url(link)}
+
+
+# ---------- followers and mentions (stage 5a-3) ----------
+
+async def _team_card(db: AsyncSession, t, me: User) -> dict:
+    from app.services.service_calls import mentions
+    await mentions.touch(db, t, me)            # a follower opened the card: what he saw is not new any more
+    return await mentions.card(db, t, me)
+
+
+class FollowIn(BaseModel):
+    on: bool = True
+    user_id: Optional[str] = Field(None, max_length=64)
+
+
+@router.post("/tickets/{docno}/follow")
+async def ticket_follow(docno: str, body: FollowIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    from app.services.service_calls import mentions
+    t = await _get(db, docno)
+    try:
+        await mentions.follow(db, t, me, body.on, body.user_id)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+class AnswerIn(BaseModel):
+    text: str = Field(..., max_length=8000)
+
+
+@router.post("/mentions/{mention_id}/answer")
+async def mention_answer(mention_id: int, body: AnswerIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    from app.services.service_calls import mentions
+    try:
+        t = await mentions.answer(db, mention_id, me, body.text)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(t.docno, db, me)
+
+
+@router.post("/mentions/{mention_id}/seen")
+async def mention_seen(mention_id: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    from app.services.service_calls import mentions
+    try:
+        t = await mentions.seen(db, mention_id, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(t.docno, db, me)

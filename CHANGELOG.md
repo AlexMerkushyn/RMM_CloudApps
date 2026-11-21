@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 5a-3: followers and mentions (Т16)** (migration `b8e0g2i4k6m8`: `svc_followers`, `svc_mentions`). Inside the portal only.
+  - **Mentions.** An internal note may mention colleagues («@ אזכור»).
+    - «לידיעה» is done by «ראיתי».
+    - «נדרשת תשובה עד» has a due time and is done by the answer, which is saved as an internal note «↩ תשובה ל-…».
+    - The mentioned person sees it in the bell (red once late). A late answer also reaches the asker («לא נענית בזמן»).
+  - **«מעקב».** Follow a ticket (yourself, or a colleague adds you; only the follower stops). The bell shows «עדכון בקריאה שבמעקב» for changes made by others since the follower last opened the card.
+  - **Backend.**
+    - New module `services/service_calls/mentions.py`.
+    - `POST /tickets/{docno}/notes` takes `mentions`.
+    - New endpoints: `POST /tickets/{docno}/follow`, `POST /mentions/{id}/answer`, `POST /mentions/{id}/seen`.
+    - The card adds `team` (followers, following, mentions); opening the card marks it seen for a follower.
+    - New events: `mention`, `mention_answered`.
+  - **Frontend.** `components/ServiceCalls/SvcTeam.tsx` (`FollowBar`, `NoteComposer`, `MentionList`).
+  - **Tests.** `test_followers_and_mentions`, with a mutation check on «his own change is not news».
+
 - **«קריאות שירות» — stage 5a-2: «קבלה להדפסה» of the lab** (§6.3, no migration). A print-ready intake receipt from the ticket card and the lab board.
   - **Content:** the ticket number, the customer, the device and what came with it, its condition, the problem, when and who received it, and a QR code that opens the ticket in the portal for the team.
   - **Never** a contact's name / phone or an internal note: the server does not return them.

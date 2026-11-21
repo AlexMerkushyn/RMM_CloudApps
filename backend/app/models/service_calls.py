@@ -559,3 +559,31 @@ class SvcIncidentUpdate(Base):
     skipped = Column(JSONB, nullable=False, default=list, server_default="[]")   # [{docno, why}]
     by = Column(String(255), nullable=True)
     at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcFollower(Base):
+    """«מעקב» (CONCEPT.md Т16, stage 5a-3): a person who follows a ticket gets its changes in the bell (since `seen_at`)."""
+    __tablename__ = "svc_followers"
+
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)
+    added_by = Column(String(255), nullable=True)
+    at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    seen_at = Column(DateTime(timezone=True), nullable=True)     # the follower opened the card
+
+
+class SvcMention(Base):
+    """A mention in an internal note (Т16): «לידיעה» (info — done when seen) or «נדרשת תשובה עד» (answer — done when answered)."""
+    __tablename__ = "svc_mentions"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    message_id = Column(BigInteger, ForeignKey("svc_messages.id", ondelete="SET NULL"), nullable=True)
+    from_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    to_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(8), nullable=False)                    # info / answer
+    due_at = Column(DateTime(timezone=True), nullable=True)
+    state = Column(String(8), nullable=False, default="open", server_default="open", index=True)   # open / done
+    answer = Column(Text, nullable=True)
+    done_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
