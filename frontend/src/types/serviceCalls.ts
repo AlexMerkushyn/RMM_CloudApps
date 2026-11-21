@@ -14,6 +14,7 @@ export interface SvcSettings {
     writes_enabled: boolean;
     duty_self: boolean;
     unassigned_alert_min: number;
+    onsite_alert_min: number;
     wait_reasons: Record<string, string>;
     close_codes: Record<string, string>;
     monitor_from: string | null;
@@ -37,7 +38,7 @@ export interface SvcSettings {
     connection: { configured: boolean; mock: boolean };
 }
 export interface SvcRules { vip_statuses: string[]; vip_call_types: string[]; unassigned_logins: string[]; write_status: Record<string, string> }
-export type SvcSettingsIn = Partial<Pick<SvcSettings, 'auto_sync' | 'writes_enabled' | 'duty_self' | 'unassigned_alert_min' | 'monitor_from' | 'interval_work_s' | 'interval_off_s' | 'full_minutes' | 'body_minutes' | 'daily_call_limit' | 'calendar' | 'status_map' | 'rules'>>;
+export type SvcSettingsIn = Partial<Pick<SvcSettings, 'auto_sync' | 'writes_enabled' | 'duty_self' | 'unassigned_alert_min' | 'onsite_alert_min' | 'monitor_from' | 'interval_work_s' | 'interval_off_s' | 'full_minutes' | 'body_minutes' | 'daily_call_limit' | 'calendar' | 'status_map' | 'rules'>>;
 export interface SvcTechnicians {
     users: { id: string; username: string; full_name: string | null; priority_login: string | null }[];
     logins_seen: { login: string; tickets: number; linked: boolean; means_unassigned: boolean }[];
@@ -79,6 +80,21 @@ export interface SvcDashboard {
     technicians: { user_id: string; name: string; open: number; states: Record<string, number>; today_min: number; running: string | null }[];
     companies: { company_id: string | null; name: string | null; open: number }[];
     decide: { docno: string; company: string | null; details: string | null; vip: boolean; why: string; owner: string | null }[];
+    presence: SvcPresence[];
+}
+/** presence of a technician (stage 2d) */
+export interface SvcPresence {
+    user_id: string; name: string; on_shift: boolean; shift_started_at: string | null; status: string | null; status_label: string;
+    place: string | null; place_label: string | null; since: string | null; note: string | null; connection: 'online' | 'idle' | 'offline';
+    stale_shift: boolean; onsite_long: boolean;
+}
+export interface SvcPresenceTeam { me: SvcPresence; team: SvcPresence[]; statuses: Record<string, string>; places: Record<string, string>; is_manager: boolean }
+export interface SvcPresenceIn { shift?: 'start' | 'end'; status?: string; place?: string; note?: string; reason?: string }
+export interface SvcPresenceEvent { at: string; kind: string; before: string | null; after: string | null; source: string; by: string | null; reason: string | null }
+export interface SvcTv {
+    tiles: Record<string, number>; day: string; at: string; duty: string | null;
+    queue: { docno: string; company: string | null; details: string; vip: boolean; age_min: number | null }[];
+    team: { name: string; status: string | null; status_label: string; place_label: string | null; since: string | null; on_shift: boolean; onsite_long: boolean; open: number; running: string | null }[];
 }
 export interface SvcTaskRow { id: number; title: string; assignee: string | null; mine: boolean; due_at: string | null; required: boolean; done_at: string | null; done_by: string | null; late: boolean }
 export interface SvcTemplateRow { id: number; title: string; body: string; active: boolean; updated_by: string | null }

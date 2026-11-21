@@ -25,6 +25,7 @@ class SvcSettings(Base):
     writes_enabled = Column(Boolean, nullable=False, default=False, server_default="false")   # «כתיבה ל-Priority» — off: actions stay in the portal
     duty_self = Column(Boolean, nullable=False, default=True, server_default="true")   # anyone who works on tickets may say «I am today's manager»
     unassigned_alert_min = Column(Integer, nullable=False, default=60, server_default="60")   # a ticket without an owner this long → the manager of the day
+    onsite_alert_min = Column(Integer, nullable=False, default=180, server_default="180")     # «אצל לקוח» this long → a reminder (stage 2d)
     monitor_from = Column(Date, nullable=True)               # tickets opened / changed from this day on (owner 2026-11-20)
     interval_work_s = Column(Integer, nullable=False, default=60, server_default="60")      # inside working hours
     interval_off_s = Column(Integer, nullable=False, default=900, server_default="900")     # outside them
@@ -294,3 +295,35 @@ class SvcTechnician(Base):
     note = Column(Text, nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     updated_by = Column(String(255), nullable=True)
+
+
+class SvcPresence(Base):
+    """One row per technician (CONCEPT.md §12): the shift, where today, the availability and the last sign of the portal open.
+    A reload, a second browser or a phone never make a second shift — there is one row."""
+    __tablename__ = "svc_presence"
+
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    shift_started_at = Column(DateTime(timezone=True), nullable=True)   # «התחלת יום»
+    shift_ended_at = Column(DateTime(timezone=True), nullable=True)     # «סיום יום»
+    place = Column(String(12), nullable=True)                            # presence.PLACES
+    status = Column(String(16), nullable=True)                           # presence.STATUSES
+    status_since = Column(DateTime(timezone=True), nullable=True)
+    note = Column(String(200), nullable=True)
+    seen_at = Column(DateTime(timezone=True), nullable=True)            # the portal's heartbeat (a technical mark only)
+    updated_by = Column(String(255), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class SvcPresenceEvent(Base):
+    """Every change of a technician's presence — who changed it and why (the manager's fix needs a reason). Never deleted."""
+    __tablename__ = "svc_presence_events"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+    kind = Column(String(16), nullable=False)          # shift_start / shift_end / place / status
+    before = Column(String(16), nullable=True)
+    after = Column(String(16), nullable=True)
+    source = Column(String(16), nullable=False, default="person", server_default="person")   # person / manager / visit / auto
+    by_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    reason = Column(Text, nullable=True)

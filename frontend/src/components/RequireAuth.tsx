@@ -80,6 +80,8 @@ export const HomeRedirect = () => {
         : (isModuleEnabled('domain_tracking') && can(['domains'])) ? '/domains'
         : (isModuleEnabled('mail2priority') && can(['mail2priority'])) ? '/mail2priority'
         : (isModuleEnabled('whatsapp') && can(['whatsapp'])) ? '/whatsapp'
+        : (isModuleEnabled('service_calls') && can(['service_calls.work'])) ? '/service-calls'
+        : (isModuleEnabled('service_calls') && can(['service_calls.tv'])) ? '/service-calls/tv'     // the office TV's own user
         : isModuleEnabled('internal_kms') ? '/internal-kms'
         : null;
     if (!target) return <NoAccess message="לא הוגדרו לך הרשאות במערכת. פנו למנהל המערכת." />;

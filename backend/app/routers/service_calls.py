@@ -32,6 +32,10 @@ GET  /service-calls/dashboard                             service_calls.work:rea
 GET  /service-calls/templates (work:read), POST|PUT|DELETE /service-calls/templates[/{id}] (settings:write) — reply templates
 POST /service-calls/tickets/{docno}/tasks, POST /service-calls/tasks/{id}/done, DELETE /service-calls/tasks/{id}  service_calls.work:write
 GET  /service-calls/my-day                                service_calls.work:read — «היום שלי»
+POST /service-calls/presence/heartbeat (work:read), GET /service-calls/presence (work:read) — my presence / the team
+PUT  /service-calls/presence/me (work:write); PUT /service-calls/presence/{user_id} — a manager's fix with a reason
+GET  /service-calls/presence/{user_id}/history            own, or a manager — the day's changes
+GET  /service-calls/tv                                    service_calls.tv or service_calls.work (read) — «מסך טלוויזיה»
 """
 from datetime import date, datetime, timezone
 from typing import Optional
@@ -43,14 +47,14 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from app.dependencies import check_permission, client_ip
+from app.dependencies import check_any_permission, check_permission, client_ip
 from app.models.company import Company
 from app.models.employee import Employee
 from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLabJob, SvcMessage, SvcOutbox, SvcQuote, SvcTask, SvcTechnician,
                                      SvcTemplate, SvcTicket, SvcTimeEntry, SvcVisit)
 from app.models.user import User
 from app.services.service_calls import settings as cfg
-from app.services.service_calls import actions, manager, routes, sync, timer, work
+from app.services.service_calls import actions, manager, presence, routes, sync, timer, work
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/service-calls", tags=["service-calls"])
@@ -58,6 +62,7 @@ settings_read = check_permission("service_calls.settings", "read")
 settings_write = check_permission("service_calls.settings", "write")
 work_read = check_permission("service_calls.work", "read")
 work_write = check_permission("service_calls.work", "write")
+tv_read = check_any_permission(["service_calls.tv", "service_calls.work"], "read")
 
 
 def _iso(d: Optional[datetime]) -> Optional[str]:
@@ -966,3 +971,69 @@ async def task_delete(kid: int, db: AsyncSession = Depends(get_db), me: User = D
 @router.get("/my-day")
 async def my_day(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
     return await work.my_day(db, me)
+
+
+
+# ---------- presence and the TV screen (stage 2d) ----------
+
+async def _alert_min(db: AsyncSession) -> int:
+    return (await sync.get_or_create(db)).onsite_alert_min or 180
+
+
+@router.post("/presence/heartbeat")
+async def presence_heartbeat(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    p = await presence.heartbeat(db, me)
+    return presence.view(p, me, onsite_alert_min=await _alert_min(db))
+
+
+@router.get("/presence")
+async def presence_team(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    mins = await _alert_min(db)
+    return {"me": presence.view(await db.get(presence.SvcPresence, me.id), me, onsite_alert_min=mins),
+            "team": await presence.team(db, mins), "statuses": presence.STATUSES, "places": presence.PLACES,
+            "is_manager": await manager.is_manager(db, me)}
+
+
+class PresenceIn(BaseModel):
+    shift: Optional[str] = Field(None, max_length=8)        # start / end
+    status: Optional[str] = Field(None, max_length=16)
+    place: Optional[str] = Field(None, max_length=12)       # "" = clear
+    note: Optional[str] = Field(None, max_length=200)
+    reason: Optional[str] = Field(None, max_length=500)     # required for a manager's fix
+
+
+async def _presence_change(db: AsyncSession, target: User, me: User, body: PresenceIn) -> dict:
+    try:
+        p = await presence.change(db, target, me, shift=body.shift, status=body.status, place=body.place, note=body.note, reason=body.reason or "")
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return presence.view(p, target, onsite_alert_min=await _alert_min(db))
+
+
+@router.put("/presence/me")
+async def presence_mine(body: PresenceIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    return await _presence_change(db, me, me, body)
+
+
+@router.put("/presence/{user_id}")
+async def presence_fix(user_id: UUID, body: PresenceIn, request: Request, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    target = await db.get(User, user_id)
+    if not target or not target.is_active:
+        raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
+    out = await _presence_change(db, target, me, body)
+    if target.id != me.id:
+        await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_PRESENCE_FIX", module="service_calls.work", status=200,
+                              ip_address=client_ip(request), details={"user": target.username, **{k: v for k, v in body.model_dump().items() if v not in (None, "") and k != "note"}})
+    return out
+
+
+@router.get("/presence/{user_id}/history")
+async def presence_history(user_id: UUID, day: Optional[date] = None, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    if user_id != me.id and not await manager.is_manager(db, me):
+        raise HTTPException(status_code=403, detail="היסטוריית הנוכחות של מישהו אחר — למנהל התורן או בהרשאה «שיבוץ וניהול»")
+    return {"events": await presence.history(db, user_id, day or routes.today_il())}
+
+
+@router.get("/tv")
+async def tv(db: AsyncSession = Depends(get_db), _u: User = Depends(tv_read)):
+    return await manager.tv(db)

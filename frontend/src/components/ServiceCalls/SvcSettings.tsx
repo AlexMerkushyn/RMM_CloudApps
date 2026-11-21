@@ -331,8 +331,10 @@ export const SvcTemplatesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
 export const SvcDutyPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const { s, save } = useSvcSettings();
     const [mins, setMins] = useState<string | null>(null);
+    const [onsite, setOnsite] = useState<string | null>(null);
     if (!s) return null;
     const value = mins ?? String(s.unassigned_alert_min);
+    const onsiteValue = onsite ?? String(s.onsite_alert_min);
     return (
         <Panel title="מנהל תורן" testid="svc-duty-settings">
             <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
@@ -344,6 +346,11 @@ export const SvcDutyPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
             <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mt: 1.5, flexWrap: 'wrap' }}>
                 <TextField size="small" type="number" label="קריאה בלי מטפל — התראה למנהל אחרי (דקות)" value={value} disabled={!canWrite} onChange={e => setMins(e.target.value)} sx={{ minWidth: 300 }} />
                 {canWrite && <Button variant="contained" size="small" disabled={value === String(s.unassigned_alert_min)} onClick={async () => { if (await save({ unassigned_alert_min: Number(value) })) setMins(null); }}>שמירה</Button>}
+            </Box>
+            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mt: 1.5, flexWrap: 'wrap' }}>
+                <TextField size="small" type="number" label="«אצל לקוח» שנשכח — תזכורת לטכנאי ולמנהל אחרי (דקות)" value={onsiteValue} disabled={!canWrite}
+                    onChange={e => setOnsite(e.target.value)} sx={{ minWidth: 300 }} inputProps={{ 'data-testid': 'svc-onsite-alert' }} />
+                {canWrite && <Button variant="contained" size="small" disabled={onsiteValue === String(s.onsite_alert_min)} onClick={async () => { if (await save({ onsite_alert_min: Number(onsiteValue) })) setOnsite(null); }}>שמירה</Button>}
             </Box>
         </Panel>
     );

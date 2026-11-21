@@ -44,7 +44,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     const writes = [];
-    page.on('request', r => { if (r.url().includes('/api/service-calls') && r.method() !== 'GET') writes.push(`${r.method()} ${r.url()}`); });
+    // the presence heartbeat (stage 2d) is a POST of every open page — not a change of anything
+    page.on('request', r => { if (r.url().includes('/api/service-calls') && r.method() !== 'GET' && !r.url().includes('/presence/heartbeat')) writes.push(`${r.method()} ${r.url()}`); });
     const shot = async n => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/svc-${n}.png`, fullPage: true }); };
     const api = async p => page.evaluate(async u => { const r = await fetch(u, { headers: { 'X-Portal-Client': 'web' } }); return { status: r.status, json: r.ok ? await r.json() : null }; }, `${BASE}/api${p}`);
     try {
@@ -195,6 +196,13 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.goto(`${BASE}/service-calls/dashboard`);
         await page.getByTestId('svc-tiles').waitFor({ timeout: 20000 });
         check('dashboard: tiles, team and «דורש החלטה»', await page.getByTestId('svc-team').count() === 1 && await page.getByTestId('svc-decide').count() === 1);
+        // presence (stage 2d): the team on the board, the chip in the header and its menu — looked at, never changed
+        check('dashboard: «נוכחות היום»', await page.getByTestId('svc-presence-panel').count() === 1);
+        await page.getByTestId('svc-presence').click();
+        const menu = await page.getByTestId('svc-presence-menu').innerText();
+        check('presence menu: start the day or the availability / place / «סיום יום»', menu.includes('התחלת יום') || (menu.includes('איפה אני היום') && menu.includes('סיום יום')), menu.replace(/\n/g, ' ').slice(0, 120));
+        await page.keyboard.press('Escape');
+        await page.getByTestId('svc-presence-menu').waitFor({ state: 'hidden' });
         const dutyNow = (await api('/service-calls/duty')).json;
         if (dutyNow && !dutyNow.days.some(x => x.day === dutyNow.today) && dutyNow.duty_self) {
             await page.getByTestId('svc-duty-me').click();
@@ -205,6 +213,12 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             check('the duty cleared again', true);
         }
         writes.length = 0;
+
+        // «מסך טלוויזיה» (stage 2d): a screen of its own, without the portal's menus
+        await page.goto(`${BASE}/service-calls/tv`);
+        await page.getByTestId('svc-tv-unassigned').waitFor({ timeout: 20000 });
+        check('TV screen: tiles, no portal header', await page.getByTestId('help-link').count() === 0 && (await page.getByTestId('svc-tv').innerText()).includes('מחכות למטפל'));
+        await shot('tv');
 
         // the settings in the modules hub (looked at, never saved)
         await page.goto(`${BASE}/admin/modules/service_calls`);

@@ -137,6 +137,8 @@ async def arrive(db: AsyncSession, vid: int, user: User) -> SvcVisit:
         raise ActionError(409, "הביקור לא מתוכנן")
     v.arrived_at = _now()
     await timer.start(db, t, user, switch=True, kind="onsite", commit=False)
+    from app.services.service_calls import presence
+    await presence.at_customer(db, user)          # «אצל לקוח» (stage 2d); back to «זמין למענה» only by the person
     _event(db, t, user, "visit_arrived", {})
     await db.commit()
     return v

@@ -208,7 +208,8 @@ def env(app_client):
             for n, perms in {"admin": {"service_calls.settings": "write", "service_calls.work": "read"},
                              "tech": {"service_calls.work": "read"}, "none": {"documents": "read"},
                              "worker": {"service_calls.work": "write"}, "other": {"service_calls.work": "write"},
-                             "lead": {"service_calls.work": "write", "service_calls.assign": "write"}}.items():
+                             "lead": {"service_calls.work": "write", "service_calls.assign": "write"},
+                             "tv": {"service_calls.tv": "read"}}.items():
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()
@@ -944,3 +945,92 @@ def test_templates_tasks_my_day(env, monkeypatch):
     assert c.delete(f"/api/service-calls/tasks/{kid}", headers=h["worker"]).status_code == 200
     md = c.get("/api/service-calls/my-day", headers=h["worker"]).json()
     assert all(t["docno"] != "SVT26000091" for t in md["tickets"])          # closed — not in my open tickets
+
+
+
+# ------------------------------------------------------------------ stage 2d: presence, the TV screen
+
+def test_presence_and_tv(env, monkeypatch):
+    from app.models.service_calls import SvcDuty, SvcPresence
+    from app.services.service_calls import presence, routes
+    c, h, u = env.client, env.h, env.users
+    today = routes.today_il()
+
+    async def stash():
+        async with AsyncSessionLocal() as db:
+            row = await db.get(SvcDuty, today)
+            saved = (row.user_id, row.set_by) if row else None
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today))
+            await db.commit()
+            return saved
+
+    async def restore(saved):
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today))
+            if saved:
+                db.add(SvcDuty(day=today, user_id=saved[0], set_by=saved[1]))
+            await db.commit()
+    saved = c.portal.call(stash)
+    try:
+        me = c.post("/api/service-calls/presence/heartbeat", headers=h["worker"]).json()
+        assert me["connection"] == "online" and not me["on_shift"] and me["status_label"] == "לא התחיל/ה יום"
+        assert c.put("/api/service-calls/presence/me", headers=h["worker"], json={"place": "office"}).status_code == 409
+        assert c.put("/api/service-calls/presence/me", headers=h["tech"], json={"shift": "start"}).status_code == 403     # read only
+        me = c.put("/api/service-calls/presence/me", headers=h["worker"], json={"shift": "start"}).json()
+        assert me["on_shift"] and me["status"] == "available"
+        assert c.put("/api/service-calls/presence/me", headers=h["worker"], json={"shift": "start"}).status_code == 409   # one shift
+        me = c.put("/api/service-calls/presence/me", headers=h["worker"], json={"place": "field", "status": "break"}).json()
+        assert me["place_label"] == "שטח" and me["status_label"] == "בהפסקה"
+        assert c.put("/api/service-calls/presence/me", headers=h["worker"], json={"status": "nope"}).status_code == 422
+        # someone else's presence: only a manager, only with a reason
+        assert c.put(f"/api/service-calls/presence/{u['worker']}", headers=h["other"], json={"status": "available", "reason": "x"}).status_code == 403
+        assert c.put(f"/api/service-calls/presence/{u['worker']}", headers=h["lead"], json={"status": "unavailable"}).status_code == 422
+        fixed = c.put(f"/api/service-calls/presence/{u['worker']}", headers=h["lead"], json={"status": "unavailable", "reason": "חולה"}).json()
+        assert fixed["status"] == "unavailable"
+        hist = c.get(f"/api/service-calls/presence/{u['worker']}/history", headers=h["worker"]).json()["events"]
+        assert [e["kind"] for e in hist] == ["shift_start", "status", "place", "status"]
+        assert hist[-1]["source"] == "manager" and hist[-1]["reason"] == "חולה" and hist[-1]["by"] == f"{PREFIX}_lead" and hist[-1]["after"] == "לא זמין"
+        assert c.get(f"/api/service-calls/presence/{u['worker']}/history", headers=h["other"]).status_code == 403
+        # «הגעתי» → «אצל לקוח» (the day starts by itself); a forgotten one reminds the technician and the manager
+        async def arrive_other():
+            async with AsyncSessionLocal() as db:
+                who = await db.get(User, uuid_of(u["other"]))
+                await presence.at_customer(db, who)
+                await db.commit()
+                p = await db.get(SvcPresence, who.id)
+                p.status_since = datetime.now(timezone.utc) - timedelta(hours=4)
+                await db.commit()
+        c.portal.call(arrive_other)
+        team = c.get("/api/service-calls/presence", headers=h["tech"]).json()
+        oth = [x for x in team["team"] if x["user_id"] == u["other"]][0]
+        assert oth["status"] == "onsite" and oth["place"] == "field" and oth["onsite_long"] and oth["on_shift"]
+        assert any(i["title"].startswith("עדיין «אצל לקוח»") for i in c.get("/api/notifications", headers=h["other"]).json()["items"])
+        assert any("«אצל לקוח» כבר" in i["title"] for i in c.get("/api/notifications", headers=h["lead"]).json()["items"])   # no manager today → «שיבוץ וניהול»
+        assert not any("«אצל לקוח» כבר" in i["title"] for i in c.get("/api/notifications", headers=h["worker"]).json()["items"])
+        back = c.put("/api/service-calls/presence/me", headers=h["other"], json={"status": "available"}).json()
+        assert back["status"] == "available" and not back["onsite_long"]
+        # «סיום יום»
+        me = c.put("/api/service-calls/presence/me", headers=h["worker"], json={"status": "done"}).json()
+        assert not me["on_shift"] and me["status"] == "done"
+        assert c.put("/api/service-calls/presence/me", headers=h["worker"], json={"shift": "end"}).status_code == 409
+        # the dashboard shows the team
+        dash = c.get("/api/service-calls/dashboard", headers=h["tech"]).json()
+        assert any(p["user_id"] == u["other"] and p["status"] == "available" for p in dash["presence"])
+        # «מסך טלוויזיה»: its own permission, nothing else; no contact data in the queue
+        assert c.get("/api/service-calls/tv", headers=h["none"]).status_code == 403
+        assert c.get("/api/service-calls/tickets", headers=h["tv"]).status_code == 403
+        assert c.post("/api/service-calls/presence/heartbeat", headers=h["tv"]).status_code == 403
+        now = datetime.now(timezone.utc)
+        fake = FakeClient()
+        fake.put("SVT26000095", STARTDATE=_t(now - timedelta(minutes=20)), STATUSDATE=_t(now), TECHNICIANLOGIN="מעבדה", NAME="דנה כהן",
+                 PHONENUM="050-1234567", DETAILS="מדפסת")
+        c.portal.call(_run, "full", fake, now)
+        tv = c.get("/api/service-calls/tv", headers=h["tv"]).json()
+        assert {"open", "unassigned", "in_progress"} <= set(tv["tiles"])
+        row = [q for q in tv["queue"] if q["docno"] == "SVT26000095"][0]
+        assert set(row) == {"docno", "company", "details", "vip", "age_min"} and row["age_min"] >= 19
+        assert "דנה כהן" not in str(row) and "050" not in str(row)
+        assert any(t["name"] == f"{PREFIX}_other" and t["status_label"] == "זמין למענה" for t in tv["team"])
+        assert c.get("/api/service-calls/tv", headers=h["worker"]).status_code == 200
+    finally:
+        c.portal.call(restore, saved)

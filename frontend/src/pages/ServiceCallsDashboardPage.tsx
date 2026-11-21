@@ -13,6 +13,7 @@ import { api } from '../api/client';
 import type { SvcDashboard, SvcDuty } from '../types/serviceCalls';
 import { apiErrorText } from '../utils/passwords';
 import { useAuth } from '../contexts/AuthContext';
+import { PresencePanel } from '../components/ServiceCalls/SvcPresence';
 
 const TILES: [string, string, string][] = [
     ['open', 'פתוחות', '/service-calls'], ['unassigned', 'בלי מטפל', '/service-calls'], ['vip_unassigned', 'VIP בלי מטפל', '/service-calls'],
@@ -79,6 +80,7 @@ const ServiceCallsDashboardPage: React.FC = () => {
         <Box sx={{ p: { xs: 1.5, md: 3 } }} data-testid="svc-dashboard">
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, flexWrap: 'wrap' }}>
                 <Typography variant="h5" fontWeight={700} sx={{ flex: 1 }}>קריאות שירות — לוח המנהל</Typography>
+                <Button component={RouterLink} to="/service-calls/tv" target="_blank" size="small" color="inherit">מסך טלוויזיה</Button>
                 <Button component={RouterLink} to="/service-calls" size="small" variant="outlined">לתור הקריאות</Button>
             </Box>
             <DutyBox onChange={load} />
@@ -91,6 +93,7 @@ const ServiceCallsDashboardPage: React.FC = () => {
                         </Paper>
                     ))}
                 </Box>
+                <PresencePanel rows={data.presence} isManager={data.is_manager} onChange={load} />
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
                     <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }} data-testid="svc-decide">
                         <Typography variant="h6" fontWeight={700} gutterBottom>דורש החלטה</Typography>

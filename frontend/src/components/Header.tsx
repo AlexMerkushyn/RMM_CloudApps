@@ -14,6 +14,7 @@ import { ProfileDialog } from './Users/ProfileDialog';
 import { UserAvatar } from './Users/avatars';
 import { NotificationsBell } from './NotificationsBell';
 import { MyTimerChip } from './ServiceCalls/SvcTime';
+import { PresenceChip } from './ServiceCalls/SvcPresence';
 
 import logo from '../assets/logo.png';
 
@@ -171,6 +172,7 @@ export const Header = () => {
                             <IconButton component="a" href={`/help?from=${encodeURIComponent(path)}`} target="_blank" rel="noopener" aria-label="מרכז הידע"
                                 sx={{ color: '#FFFFFF' }} data-testid="help-link"><HelpOutlineIcon /></IconButton>
                         </Tooltip>
+                        {!isPhone && <PresenceChip />}
                         <MyTimerChip />
                         <NotificationsBell userId={user.id} />
                         {isPhone ? (

@@ -344,6 +344,28 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
     if duty is None and holder and srow and svc_cfg.is_work_time(svc_cfg.normalize_calendar(srow.calendar)):
         out.append({"key": f"svc:noduty:{today.isoformat()}", "kind": "service_calls", "severity": "warn", "title": "לא הוגדר מנהל תורן להיום",
                     "text": "ההתראות של המנהל מגיעות לכל מי שיש לו «שיבוץ וניהול»", "link": "/service-calls/dashboard", "at": None})
+    # a forgotten «אצל לקוח» (stage 2d): to the technician, and to the manager of the day (no manager — «שיבוץ וניהול»)
+    from app.models.service_calls import SvcPresence
+    from app.models.user import User
+    from app.services.service_calls import presence as svc_presence
+    omin = (srow.onsite_alert_min if srow else 180) or 180
+    is_mgr = (duty and duty.user_id == user.id) or (duty is None and holder)
+    for p in (await db.execute(select(SvcPresence).where(SvcPresence.status == "onsite", SvcPresence.status_since <= now - timedelta(minutes=omin),
+                                                         *([] if is_mgr else [SvcPresence.user_id == user.id])))).scalars().all():
+        if not svc_presence.on_shift(p, now):
+            continue
+        hours = f"{(now - p.status_since).total_seconds() / 3600:.1f}"
+        if p.user_id == user.id:
+            out.append({"key": f"svc:onsite:{p.status_since.isoformat()}", "kind": "service_calls", "severity": "warn",
+                        "title": f"עדיין «אצל לקוח» — {hours} שעות", "text": "אם חזרת — «חזרתי למענה» בתפריט הנוכחות למעלה",
+                        "link": "/service-calls/my-day", "at": p.status_since.isoformat()})
+        else:
+            who = await db.get(User, p.user_id)
+            if who is None or not who.is_active:
+                continue
+            out.append({"key": f"svc:onsite:{p.user_id}:{p.status_since.isoformat()}", "kind": "service_calls", "severity": "warn",
+                        "title": f"{who.full_name or who.username} «אצל לקוח» כבר {hours} שעות", "text": "לבדוק — אפשר לתקן את הנוכחות מ«לוח המנהל»",
+                        "link": "/service-calls/dashboard", "at": p.status_since.isoformat()})
     vip = (await db.execute(select(SvcTicket).where(SvcTicket.prio_active.is_(True), SvcTicket.vip.is_(True), SvcTicket.owner_id.is_(None),
                                                     SvcTicket.state == "unassigned",
                                                     or_(SvcTicket.started_at.is_(None), SvcTicket.started_at <= now - timedelta(minutes=VIP_UNTAKEN_MIN)),

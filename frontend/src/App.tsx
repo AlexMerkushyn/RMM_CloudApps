@@ -36,6 +36,7 @@ const ServiceCallsPage = React.lazy(() => import('./pages/ServiceCallsPage'));
 const ServiceCallsBoardsPage = React.lazy(() => import('./pages/ServiceCallsBoardsPage'));
 const ServiceCallsDashboardPage = React.lazy(() => import('./pages/ServiceCallsDashboardPage'));
 const ServiceCallsMyDayPage = React.lazy(() => import('./pages/ServiceCallsMyDayPage'));
+const ServiceCallsTvPage = React.lazy(() => import('./pages/ServiceCallsTvPage'));
 const CdataPage = React.lazy(() => import('./pages/CdataPage'));
 const M365Page = React.lazy(() => import('./pages/M365Page'));
 const M365ConsentPage = React.lazy(() => import('./pages/M365ConsentPage'));
@@ -62,6 +63,14 @@ const ForceChangeHandler = () => {
 /** «מרכז הידע» (/help) is a portal of its own — opened in a new window, without the portal's menus (pages/HelpPortal.tsx) */
 const HelpGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { pathname } = useLocation();
+  if (pathname === '/service-calls/tv') {
+    // «מסך טלוויזיה» of «קריאות שירות» — a full screen of its own, without the portal's menus (pages/ServiceCallsTvPage.tsx)
+    return (
+      <React.Suspense fallback={<Box display="flex" justifyContent="center" mt={6}><CircularProgress /></Box>}>
+        <Routes><Route path="/service-calls/tv" element={<RequireAuth permission={['service_calls.tv', 'service_calls.work']} module="service_calls"><ServiceCallsTvPage /></RequireAuth>} /></Routes>
+      </React.Suspense>
+    );
+  }
   if (pathname !== '/help' && !pathname.startsWith('/help/')) return <>{children}</>;
   return (
     <>

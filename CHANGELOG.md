@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 2d: presence and the TV screen** (migration `s9v1x3z5b7d9`).
+  - **Presence** (`svc_presence`, journal `svc_presence_events`): «התחלת יום» / «סיום יום», where today («משרד», «שטח», «מעבדה», «מהבית») and the availability («זמין למענה», «בטיפול», «אצל לקוח», «בהפסקה», «לא זמין»).
+    - One shift per technician: a reload, a second browser or a phone never open a second one. A shift of an earlier day that nobody ended is closed by the next «התחלת יום».
+    - The chip sits in the portal header (and on «היום שלי» for phones). A heartbeat every minute gives the connection mark («מחובר/ת לפורטל» and the like); it is technical only.
+    - «הגעתי» on a visit sets «אצל לקוח» (and starts the day). Back to «זמין למענה» only by the person («חזרתי למענה»).
+    - A forgotten «אצל לקוח» (setting «אצל לקוח» שנשכח, default 180 minutes) reminds the technician and the manager of the day (no manager — the holders of «שיבוץ וניהול»).
+    - «נוכחות היום» on «לוח המנהל». The manager's «תיקון» needs a reason, shows the day's changes and is audited (`SERVICE_CALLS_PRESENCE_FIX`).
+  - **«מסך טלוויזיה»** (`/service-calls/tv`): a full screen without the portal's menus that refreshes every 30 s. It shows the numbers, «מחכות למטפל» (number, customer, subject, age) and the team. It never shows a contact's name, phone or e-mail, a note or an action.
+    - New permission «מסך טלוויזיה» (`service_calls.tv`, none / read) for the office TV's own user, who lands straight on the screen.
+  - Help: new article `service-calls/presence`; `manager`, `overview`, `settings` and the permissions reference updated. Tests: `test_presence_and_tv` (17/17 in the module). E2E: 26/26.
+    - The owner turned «כתיבה ל-Priority» on on dev on 2026-11-21, so the e2e action steps are skipped.
+
 - **«קריאות שירות» — stage 2c: templates, tasks, «היום שלי»** (migration `r8u0w2y4a6c8`).
   - **Reply templates** (settings tab «תבניות»). Placeholders: {customer}, {contact}, {docno}, {details}, {technician}; unknown ones are refused. The «תבנית» picker in «תשובה ללקוח» fills the text, and the technician edits it before sending.
   - **Tasks inside a ticket** (on «עבודה פנימית»): «מה לעשות», «למי», «עד», «חובה לפני סגירה».

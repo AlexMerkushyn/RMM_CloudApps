@@ -150,5 +150,31 @@ async def dashboard(db: AsyncSession, now: Optional[datetime] = None) -> dict:
                                .where(SvcOutbox.state.in_(("failed", "conflict"))).distinct().limit(10))).scalars().all():
         decide.append(brief(t, "עדכון ל-Priority לא עבר"))
     duty = await duty_of(db)
-    return {"tiles": tiles, "technicians": techs, "companies": companies, "decide": decide,
+    from app.models.service_calls import SvcSettings
+    from app.services.service_calls import presence
+    srow = await db.get(SvcSettings, 1)
+    team = await presence.team(db, (srow.onsite_alert_min if srow else 180) or 180, now)
+    return {"tiles": tiles, "technicians": techs, "companies": companies, "decide": decide, "presence": team,
             "duty": {"user_id": str(duty.id), "name": duty.full_name or duty.username} if duty else None, "day": today_il().isoformat()}
+
+
+TV_QUEUE = 12
+
+
+async def tv(db: AsyncSession, now: Optional[datetime] = None) -> dict:
+    """«מסך טלוויזיה» (CONCEPT.md §13, screen 01): numbers, the tickets nobody took and who is available — read-only, never a
+    contact's name / phone / e-mail, never a note; our copy only."""
+    now = now or datetime.now(timezone.utc)
+    d = await dashboard(db, now)
+    fresh = SvcTicket.started_at >= now - timedelta(days=UNASSIGNED_DAYS)
+    queue = [{"docno": t.docno, "company": t.cust_des, "details": (t.details or "")[:80], "vip": t.vip,
+              "age_min": int((now - t.started_at).total_seconds() // 60) if t.started_at else None}
+             for t in (await db.execute(select(SvcTicket).where(SvcTicket.prio_active.is_(True), SvcTicket.owner_id.is_(None),
+                                                                SvcTicket.state == "unassigned", fresh)
+                                        .order_by(SvcTicket.vip.desc(), SvcTicket.started_at).limit(TV_QUEUE))).scalars().all()]
+    work = {x["user_id"]: x for x in d["technicians"]}
+    team = [{"name": p["name"], "status": p["status"], "status_label": p["status_label"], "place_label": p["place_label"],
+             "since": p["since"], "on_shift": p["on_shift"], "onsite_long": p["onsite_long"],
+             "open": work.get(p["user_id"], {}).get("open", 0), "running": work.get(p["user_id"], {}).get("running")} for p in d["presence"]]
+    return {"tiles": d["tiles"], "queue": queue, "team": team, "duty": d["duty"]["name"] if d["duty"] else None,
+            "at": now.isoformat(), "day": d["day"]}

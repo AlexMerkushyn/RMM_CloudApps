@@ -10,6 +10,7 @@ import { useSnackbar } from 'notistack';
 import { api } from '../api/client';
 import type { SvcMyDay } from '../types/serviceCalls';
 import { apiErrorText } from '../utils/passwords';
+import { PresenceChip } from '../components/ServiceCalls/SvcPresence';
 
 const tm = (v?: string | null) => (v ? new Date(v).toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' }) : '');
 const hm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
@@ -34,6 +35,7 @@ const ServiceCallsMyDayPage: React.FC = () => {
         <Box sx={{ p: { xs: 1.5, md: 3 } }} data-testid="svc-myday">
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2, flexWrap: 'wrap' }}>
                 <Typography variant="h5" fontWeight={700} sx={{ flex: 1 }}>היום שלי</Typography>
+                <PresenceChip onPage />
                 <Button component={RouterLink} to="/service-calls" size="small" variant="outlined">לתור הקריאות</Button>
             </Box>
             {!d ? <Box textAlign="center" py={4}><CircularProgress /></Box> : (
