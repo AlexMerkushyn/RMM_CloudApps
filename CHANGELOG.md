@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
   - Both have a drill-down (metrics `channel` / `repeat`).
   - **Excel.** `GET /reports/export?format=xlsx` (RTL sheet, cells through `safe_row`, audited with the format). Buttons «קריאות (Excel)» / «זמן עבודה (Excel)», and «Excel» in the drill-down.
   - **Tests.** `test_reports` extended. Its fixture removes its `svt-%` Mail2Priority rows.
+  - **E2E fix.** The service-calls e2e waits for the grid's filtered row count instead of a fixed pause. The «VIP» and «חריגה מ-SLA» checks were flaky on the busy dev server; 3 runs in a row now pass.
 
 - **«קריאות שירות» — stage 5a-3: followers and mentions (Т16)** (migration `b8e0g2i4k6m8`: `svc_followers`, `svc_mentions`). Inside the portal only.
   - **Mentions.** An internal note may mention colleagues («@ אזכור»).

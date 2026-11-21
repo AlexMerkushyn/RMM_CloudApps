@@ -68,7 +68,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('the queue has tickets', list && list.total > 0, String(list && list.total));
         const docno = list.rows[0].docno;
         await page.getByTestId('svc-search').fill(docno);
-        await page.waitForTimeout(1200);
+        await page.waitForFunction(() => document.querySelectorAll('.MuiDataGrid-row').length === 1, null, { timeout: 15000 }).catch(() => undefined);
         const rows = await page.locator('.MuiDataGrid-row').count();
         check('search by number', rows === 1, `${rows} rows for ${docno}`);
         await shot('queue');
@@ -93,9 +93,11 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('svc-search').fill('');
         // VIP and «סגורות»
         await page.getByText('VIP', { exact: true }).first().click();
-        await page.waitForTimeout(1200);
         const vipTotal = (await api('/service-calls/tickets?vip=true')).json.total;
-        check('VIP filter', (await page.locator('.MuiDataGrid-row').count()) === Math.min(vipTotal, 50), `vip ${vipTotal}`);
+        const vipWant = Math.min(vipTotal, 50);
+        // wait for the grid to show the filtered rows (a fixed pause was flaky on a busy dev server)
+        await page.waitForFunction(n => document.querySelectorAll('.MuiDataGrid-row').length === n, vipWant, { timeout: 15000 }).catch(() => undefined);
+        check('VIP filter', (await page.locator('.MuiDataGrid-row').count()) === vipWant, `vip ${vipTotal}`);
         await page.getByText('VIP', { exact: true }).first().click();
         // «ללא טכנאי»: the bots' «מעבדה» = nobody assigned yet (production survey 2026-11-20)
         await page.getByTestId('svc-no-tech').click();
@@ -258,8 +260,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.locator('.MuiDataGrid-row').first().waitFor({ timeout: 20000 });
         check('queue: the SLA column', (await page.locator('.MuiDataGrid-columnHeaders').innerText()).includes('SLA'));
         await page.getByTestId('svc-sla-breached').click();
-        await page.waitForTimeout(1500);
         const slaTotal = (await api('/service-calls/tickets?sla=breached')).json.total;
+        await page.waitForFunction(n => document.querySelectorAll('.MuiDataGrid-row').length === n, Math.min(slaTotal, 50), { timeout: 15000 }).catch(() => undefined);
         check('«חריגה מ-SLA» filter', (await page.locator('.MuiDataGrid-row').count()) === Math.min(slaTotal, 50), `breached ${slaTotal}`);
         // «הסכמי שירות»: the page and the form (opened, never saved — an agreement is never deleted)
         await page.getByTestId('svc-agreements-link').click();
