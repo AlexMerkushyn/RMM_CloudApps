@@ -62,6 +62,7 @@ from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLa
 from app.models.user import User
 from app.services.service_calls import settings as cfg
 from app.services.service_calls import assets as svc_assets
+from app.services.service_calls import incidents
 from app.services.service_calls import calls as svc_calls
 from app.services.service_calls import actions, agreements, kits, manager, presence, queue, routes, rules, sla, sync, timer, transfers, work
 from app.utils.audit_logger import log_audit_event
@@ -324,6 +325,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "calls": await svc_calls.card(db, t, me),
         "devices": await svc_assets.card(db, t, me),
         "kms_on": await _kms_on(db),
+        "incident": await incidents.card(db, t),
         "can_explain": t.owner_id == me.id or await manager.is_manager(db, me) or user_can(me, "service_calls.agreements", "write"),
         "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind) or actions.EVENT_TEXT.get(e.kind) or routes.EVENT_TEXT.get(e.kind, e.kind), "source": e.source,
                     "data": e.data or {}, "at": _iso(e.at)} for e in events],
@@ -1864,3 +1866,107 @@ async def kms_save(docno: str, body: KmsIn, db: AsyncSession = Depends(get_db), 
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     return {"article_id": str(aid), "link": f"/internal-kms?open={aid}", "removed": removed}
+
+
+# ---------- «תקלה כללית» (stage 4d) ----------
+
+class IncidentIn(BaseModel):
+    title: str = Field(..., max_length=200)
+    notes: str = Field("", max_length=4000)
+    docnos: list[str] = Field(default_factory=list, max_length=500)
+
+
+class IncidentTicketsIn(BaseModel):
+    docnos: list[str] = Field(..., max_length=500)
+
+
+class IncidentUpdateIn(BaseModel):
+    text: str = Field(..., max_length=8000)
+    dry_run: bool = True
+
+
+async def _incident(db: AsyncSession, incident_id: int):
+    from app.models.service_calls import SvcIncident
+    inc = await db.get(SvcIncident, incident_id)
+    if inc is None:
+        raise HTTPException(status_code=404, detail="התקלה לא נמצאה")
+    return inc
+
+
+async def _manage(db: AsyncSession, me: User) -> None:
+    try:
+        await incidents.must_manage(db, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+
+
+@router.get("/incidents")
+async def incident_list(state: Optional[str] = Query(None, pattern="^(open|closed)$"), db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    return {"incidents": await incidents.listing(db, state), "can_manage": await manager.is_manager(db, me)}
+
+
+@router.post("/incidents")
+async def incident_create(request: Request, body: IncidentIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    try:
+        inc, res = await incidents.create(db, me, body.title, body.notes, body.docnos)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_INCIDENT", module="service_calls.work", status=200,
+                          ip_address=client_ip(request), details={"action": "create", "incident_id": inc.id, "tickets": len(res["added"])})
+    return {**await incidents.detail(db, inc), "result": res}
+
+
+@router.get("/incidents/{incident_id}")
+async def incident_get(incident_id: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    return {**await incidents.detail(db, await _incident(db, incident_id)), "can_manage": await manager.is_manager(db, me)}
+
+
+@router.post("/incidents/{incident_id}/tickets")
+async def incident_add(incident_id: int, body: IncidentTicketsIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    inc = await _incident(db, incident_id)
+    await _manage(db, me)
+    try:
+        res = await incidents.add_tickets(db, inc, me, body.docnos)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return {**await incidents.detail(db, inc), "result": res}
+
+
+@router.delete("/incidents/{incident_id}/tickets/{docno}")
+async def incident_remove(incident_id: int, docno: str, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    inc = await _incident(db, incident_id)
+    await _manage(db, me)
+    try:
+        await incidents.remove_ticket(db, inc, me, await _get(db, docno))
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await incidents.detail(db, inc)
+
+
+@router.post("/incidents/{incident_id}/update")
+async def incident_update(incident_id: int, request: Request, body: IncidentUpdateIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """dry_run first (what goes to each ticket); then one reply per open ticket through the outbox."""
+    inc = await _incident(db, incident_id)
+    await _manage(db, me)
+    try:
+        res = await incidents.post_update(db, inc, me, body.text, body.dry_run)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    if not body.dry_run:
+        _queue_push()
+        await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_INCIDENT", module="service_calls.work", status=200,
+                              ip_address=client_ip(request), details={"action": "update", "incident_id": inc.id, "sent": res["send"]})
+    return res
+
+
+@router.post("/incidents/{incident_id}/close")
+async def incident_close(incident_id: int, request: Request, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    inc = await _incident(db, incident_id)
+    await _manage(db, me)
+    try:
+        await incidents.close(db, inc, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_INCIDENT", module="service_calls.work", status=200,
+                          ip_address=client_ip(request), details={"action": "close", "incident_id": inc.id})
+    return await incidents.detail(db, inc)

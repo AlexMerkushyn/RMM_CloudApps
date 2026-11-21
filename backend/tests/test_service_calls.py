@@ -188,6 +188,8 @@ def env(app_client):
             from app.models.service_calls import SvcActionTemplate, SvcChecklist
             await db.execute(delete(SvcActionTemplate).where(SvcActionTemplate.title.like("SVT%")))
             await db.execute(delete(SvcChecklist).where(SvcChecklist.title.like("SVT%")))
+            from app.models.service_calls import SvcIncident
+            await db.execute(delete(SvcIncident).where(SvcIncident.title.like("SVT%")))
             from app.models.service_calls import SvcAgreement, SvcPlan
             await db.execute(delete(SvcAgreement).where(SvcAgreement.company_id.in_(select(Company.id).where(Company.name.like(PREFIX + "%")))))
             await db.execute(delete(SvcPlan).where(SvcPlan.name.like("SVT%")))
@@ -1885,3 +1887,68 @@ def test_kms_article_from_ticket(env, monkeypatch):
     assert "050-1112233" not in content and "דנה" not in content and "<h2>" in content
     card = c.get("/api/service-calls/tickets/SVT26000191", headers=h["worker"]).json()
     assert card["kms_on"] and any(e["kind"] == "kms_created" for e in card["events"])
+
+
+def test_incidents(env, monkeypatch):
+    from app.models.service_calls import SvcMessage, SvcOutbox
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000201", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), NAME="דנה")
+    fake.put("SVT26000202", CUSTNAME="SVT999", CDES="Beta Corp", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), NAME="רון")
+    fake.put("SVT26000203", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), NAME="מיכל")
+    c.portal.call(_run, "full", fake, now)
+
+    async def close_203():
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000203"))).scalars().first()
+            t.state = "closed"
+            await db.commit()
+    c.portal.call(close_203)
+    body = {"title": "SVT נפילת ספק אינטרנט", "notes": "פנימי: הספק X", "docnos": ["SVT26000201", "svt26000202", "SVT26000203", "NOPE1"]}
+    assert c.post("/api/service-calls/incidents", headers=h["worker"], json=body).status_code == 403      # a manager only
+    d = c.post("/api/service-calls/incidents", headers=h["lead"], json=body).json()
+    inc = d["id"]
+    assert sorted(d["result"]["added"]) == ["SVT26000201", "SVT26000202", "SVT26000203"] and d["result"]["skipped"][0]["docno"] == "NOPE1"
+    d2 = c.post("/api/service-calls/incidents", headers=h["lead"], json={"title": "SVT another", "docnos": ["SVT26000201"]}).json()
+    assert d2["result"]["skipped"][0]["why"].startswith("כבר בתקלה")                                       # one open incident per ticket
+    up = f"/api/service-calls/incidents/{inc}/update"
+    # no customer may be named in the base text — everybody gets it
+    r = c.post(up, headers=h["lead"], json={"text": "התקלה אצל Beta Corp תוקנה", "dry_run": True})
+    assert r.status_code == 422 and "Beta Corp" in r.json()["detail"]
+    assert c.post(up, headers=h["worker"], json={"text": "x", "dry_run": True}).status_code == 403
+    text = "שלום {contact}, יש תקלה אצל ספק האינטרנט ואנחנו מטפלים בה."
+    pre = c.post(up, headers=h["lead"], json={"text": text, "dry_run": True}).json()
+    assert pre["send"] == 2 and pre["skipped"] == [{"docno": "SVT26000203", "why": "הקריאה סגורה"}]
+    texts = {p["docno"]: p["text"] for p in pre["preview"]}
+    assert texts["SVT26000201"].startswith("שלום דנה") and texts["SVT26000202"].startswith("שלום רון")
+
+    async def outbox_count():
+        async with AsyncSessionLocal() as db:
+            return (await db.execute(select(func.count()).select_from(SvcOutbox).join(SvcTicket, SvcTicket.id == SvcOutbox.ticket_id).where(SvcTicket.docno.like("SVT260002%")))).scalar()
+    from sqlalchemy import func
+    assert c.portal.call(outbox_count) == 0                                                               # the preview sends nothing
+    res = c.post(up, headers=h["lead"], json={"text": text, "dry_run": False}).json()
+    assert res["send"] == 2 and c.portal.call(outbox_count) == 2
+
+    async def replies():
+        async with AsyncSessionLocal() as db:
+            rows = (await db.execute(select(SvcTicket.docno, SvcMessage.text).join(SvcMessage, SvcMessage.ticket_id == SvcTicket.id)
+                                     .where(SvcTicket.docno.like("SVT260002%"), SvcMessage.kind == "reply"))).all()
+            return dict(rows)
+    rep = c.portal.call(replies)
+    assert set(rep) == {"SVT26000201", "SVT26000202"} and "רון" not in rep["SVT26000201"] and "דנה" not in rep["SVT26000202"]
+    card = c.get("/api/service-calls/tickets/SVT26000201", headers=h["worker"]).json()
+    assert card["incident"]["title"].startswith("SVT") and card["incident"]["updates"][0]["text"] == text
+    assert any(e["kind"] == "incident_update" for e in card["events"]) and "פנימי" not in str(card["incident"])
+    det = c.get(f"/api/service-calls/incidents/{inc}", headers=h["tech"]).json()
+    assert det["updates"][0]["sent"] == 2 and not det["can_manage"]
+    # remove a ticket; close; no update after closing; the tickets stay open
+    c.delete(f"/api/service-calls/incidents/{inc}/tickets/SVT26000203", headers=h["lead"])
+    assert len(c.get(f"/api/service-calls/incidents/{inc}", headers=h["tech"]).json()["tickets"]) == 2
+    c.post(f"/api/service-calls/incidents/{inc}/close", headers=h["lead"])
+    assert c.post(up, headers=h["lead"], json={"text": text, "dry_run": True}).status_code == 409
+    assert c.get("/api/service-calls/tickets/SVT26000201", headers=h["worker"]).json()["incident"] is None
+    assert c.portal.call(_ticket, "SVT26000201")[0].state == "unassigned"

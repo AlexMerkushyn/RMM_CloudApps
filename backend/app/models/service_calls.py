@@ -522,3 +522,39 @@ class SvcTicketAsset(Base):
 
 
 Index("ix_svc_ticket_assets_source_key", SvcTicketAsset.source, SvcTicketAsset.key)
+
+
+class SvcIncident(Base):
+    """«תקלה כללית» (CONCEPT.md Т37, stage 4d): one problem behind several tickets (several customers). An update is sent to
+    each ticket separately, rendered with that ticket's own fields — no customer ever sees another one."""
+    __tablename__ = "svc_incidents"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    title = Column(String(200), nullable=False)
+    notes = Column(Text, nullable=True)                        # internal — never sent
+    state = Column(String(8), nullable=False, default="open", server_default="open", index=True)   # open / closed
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    closed_by = Column(String(255), nullable=True)
+    closed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class SvcIncidentTicket(Base):
+    __tablename__ = "svc_incident_tickets"
+
+    incident_id = Column(Integer, ForeignKey("svc_incidents.id", ondelete="CASCADE"), primary_key=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), primary_key=True, index=True)
+    added_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    added_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcIncidentUpdate(Base):
+    __tablename__ = "svc_incident_updates"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    incident_id = Column(Integer, ForeignKey("svc_incidents.id", ondelete="CASCADE"), nullable=False, index=True)
+    text = Column(Text, nullable=False)                        # the base text (with {customer} / {contact}…)
+    sent = Column(Integer, nullable=False, default=0, server_default="0")
+    skipped = Column(JSONB, nullable=False, default=list, server_default="[]")   # [{docno, why}]
+    by = Column(String(255), nullable=True)
+    at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

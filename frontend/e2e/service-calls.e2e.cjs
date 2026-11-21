@@ -232,6 +232,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('dashboard: tiles, team and «דורש החלטה»', await page.getByTestId('svc-team').count() === 1 && await page.getByTestId('svc-decide').count() === 1);
         // presence (stage 2d): the team on the board, the chip in the header and its menu — looked at, never changed
         check('dashboard: «נוכחות היום»', await page.getByTestId('svc-presence-panel').count() === 1);
+        await page.getByTestId('svc-incidents').waitFor({ timeout: 20000 });
+        check('dashboard: «תקלות כלליות» (stage 4d; nothing is created here)', await page.getByTestId('svc-incidents').count() === 1);
         check('dashboard: «יומן כללים»', await page.getByTestId('svc-journal').count() === 1);
         await page.getByTestId('svc-presence').click();
         const menu = await page.getByTestId('svc-presence-menu').innerText();

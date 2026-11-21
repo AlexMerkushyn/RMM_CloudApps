@@ -12,6 +12,7 @@ import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
 import type { SvcBulkResult, SvcViewQuery, SvcViews } from '../../types/serviceCalls';
+import { IncidentBulkButton } from './SvcIncidents';
 
 /** «תצוגות»: apply a saved view, save the current filters, delete one's own */
 export const ViewsMenu: React.FC<{ current: SvcViewQuery; onApply: (q: SvcViewQuery) => void }> = ({ current, onApply }) => {
@@ -94,6 +95,7 @@ export const BulkBar: React.FC<{ docnos: string[]; canAssign: boolean; onDone: (
                 <Button size="small" variant="outlined" disabled={busy || !to} onClick={() => go('assign', true)} data-testid="svc-bulk-assign">שיבוץ ל…</Button>
             </>}
             <Button size="small" variant="outlined" color="inherit" disabled={busy} onClick={() => go('release', true)} data-testid="svc-bulk-release">שחרור</Button>
+            {canAssign && <IncidentBulkButton docnos={docnos} onDone={onDone} />}
             <Button size="small" onClick={onClear}>ניקוי הסימון</Button>
             <Dialog open={!!res} onClose={() => setRes(null)} maxWidth="sm" fullWidth>
                 <DialogTitle>{action === 'assign' ? 'שיבוץ ל…' : 'שחרור'} — {res?.dry_run ? 'מה יקרה' : 'התוצאה'}</DialogTitle>

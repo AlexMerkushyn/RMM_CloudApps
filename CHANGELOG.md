@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 4d: «תקלה כללית»** — one problem behind tickets of several customers (migration `a7d9f1h3j5l7`: `svc_incidents`, `svc_incident_tickets`, `svc_incident_updates`).
+  - **Managing.** Only a manager (`manager.is_manager`) opens one, from «לוח המנהל» or the queue's mass action «תקלה כללית…». A manager adds / removes tickets, sends updates and closes it. A ticket is in at most one open incident.
+  - **«עדכון ללקוחות».** One base text goes to each open ticket separately, as a reply through the outbox, rendered with that ticket's own fields ({customer}, {contact}…).
+    - A text that names one of the incident's customers (portal company / Priority name) is refused.
+    - Always a preview first: how many get it, which are skipped (closed) and what a few of them will read.
+    - Sending is audited as `SERVICE_CALLS_INCIDENT`. Internal notes are never sent.
+  - **Closing the incident does not close the tickets.** The card of a ticket in an open incident shows «חלק מתקלה כללית» with the last update.
+  - **Backend.**
+    - `actions.reply` is split: `append_reply` is now the one writer of replies (the owner check stays in `reply`; incidents check the manager).
+    - New module `services/service_calls/incidents.py`.
+    - Endpoints: `/incidents` (GET / POST), `/incidents/{id}` (GET), `/incidents/{id}/tickets` (POST / DELETE), `/incidents/{id}/update`, `/incidents/{id}/close`.
+  - **Tests.** `test_incidents`, with a mutation check on the leak guard. E2E: 45 checks; nothing is created.
+  - **Stage 4 is closed.**
+
 - **«קריאות שירות» — stage 4c: «מאמר למאגר»** — a «מאגר מידע פנימי» article from a ticket, checked by a person (no migration).
   - **The draft** (`POST /tickets/{docno}/kms/draft`, work write) builds the problem / what was done / the solution from the ticket. Its sources are the details, the customer's first message, the technicians' replies and internal notes (the last 15), and the close code.
     - It is scrubbed first (`knowledge.scrub`). Removed: the company's / customer's names, the contact (also the first name alone), the company's employees, the ticket number, phones, e-mails, IPs, URLs, passwords after «סיסמה / password / pass / pwd / pin / קוד», and token-like strings (24+ characters).

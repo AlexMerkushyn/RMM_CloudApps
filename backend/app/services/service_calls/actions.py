@@ -44,6 +44,9 @@ EVENT_TEXT = {
     "sla_breach": "חריגה מיעד SLA",
     "call_linked": "שיחה קושרה לקריאה",
     "device_linked": "מכשיר קושר לקריאה",
+    "incident_added": "צורפה לתקלה כללית",
+    "incident_removed": "הוצאה מתקלה כללית",
+    "incident_update": "נשלח עדכון של תקלה כללית ללקוח",
     "kms_created": "נוצר מאמר ב«מאגר מידע פנימי» (אישי, אחרי בדיקה)",
     "device_unlinked": "קישור המכשיר בוטל",
     "call_unlinked": "קישור השיחה בוטל",
@@ -200,6 +203,19 @@ async def reply(db: AsyncSession, t: SvcTicket, user: User, text: str) -> SvcMes
         raise ActionError(422, f"התשובה ארוכה מדי (עד {MAX_TEXT} תווים)")
     if t.owner_id != user.id:
         raise ActionError(409, "קודם לוקחים את הקריאה («קח אליי»)")
+    return await append_reply(db, t, user, text)
+
+
+async def append_reply(db: AsyncSession, t: SvcTicket, user: User, text: str, event: str = "reply", commit: bool = True) -> SvcMessage:
+    """The one writer of a reply to the customer (the outbox APPEND + the message). Callers check who may send it:
+    `reply` — the owner; `incidents.post_update` — the manager, per ticket."""
+    from app.services.mail2priority.body_extractor import format_ticket_entry
+    from app.services.service_calls import body as bd
+    text = (text or "").strip()
+    if not text:
+        raise ActionError(422, "התשובה ריקה")
+    if len(text) > MAX_TEXT:
+        raise ActionError(422, f"התשובה ארוכה מדי (עד {MAX_TEXT} תווים)")
     if not t.prio_active:
         raise ActionError(409, "הקריאה לא פעילה ב-Priority")
     now = datetime.now(timezone.utc)
@@ -213,8 +229,9 @@ async def reply(db: AsyncSession, t: SvcTicket, user: User, text: str) -> SvcMes
                      user_id=user.id, outbox_id=out.id, at=now)
     db.add(msg)
     t.last_tech_at = now
-    _event(db, t, user, "reply", {})
-    await db.commit()
+    _event(db, t, user, event, {})
+    if commit:
+        await db.commit()
     return msg
 
 

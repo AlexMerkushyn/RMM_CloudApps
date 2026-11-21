@@ -14,6 +14,7 @@ import type { SvcDashboard, SvcDuty } from '../types/serviceCalls';
 import { apiErrorText } from '../utils/passwords';
 import { useAuth } from '../contexts/AuthContext';
 import { PresencePanel } from '../components/ServiceCalls/SvcPresence';
+import { IncidentsPanel } from '../components/ServiceCalls/SvcIncidents';
 
 const TILES: [string, string, string][] = [
     ['open', 'פתוחות', '/service-calls'], ['unassigned', 'בלי מטפל', '/service-calls'], ['vip_unassigned', 'VIP בלי מטפל', '/service-calls'],
@@ -95,6 +96,7 @@ const ServiceCallsDashboardPage: React.FC = () => {
                         </Paper>
                     ))}
                 </Box>
+                <IncidentsPanel />
                 <PresencePanel rows={data.presence} isManager={data.is_manager} onChange={load} />
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
                     <Paper variant="outlined" sx={{ p: 2, borderRadius: 3 }} data-testid="svc-decide">

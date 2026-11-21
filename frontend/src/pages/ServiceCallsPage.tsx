@@ -29,6 +29,7 @@ import { SlaChip, SlaPanel } from '../components/ServiceCalls/SvcSla';
 import { CallsBlock, CallTicketsDialog } from '../components/ServiceCalls/SvcCalls';
 import { DevicesBlock } from '../components/ServiceCalls/SvcDevices';
 import { KmsButton } from '../components/ServiceCalls/SvcKnowledge';
+import { IncidentBanner } from '../components/ServiceCalls/SvcIncidents';
 import type { SvcViewQuery } from '../types/serviceCalls';
 
 const NO_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
@@ -293,6 +294,7 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                     {t.owner && <Chip size="small" variant="outlined" label={`אצל ${t.owner}`} />}
                 </Box>
                 <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 1 }}>{t.details || '—'}</Typography>
+                <IncidentBanner t={t} />
                 <SlaPanel t={t} onCard={onCard} />
                 <TicketActions t={t} onCard={onCard} reload={() => setTick(x => x + 1)} />
                 <RouteButtons t={t} onCard={onCard} />
