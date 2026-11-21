@@ -589,3 +589,25 @@ class SvcMention(Base):
     answer = Column(Text, nullable=True)
     done_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcFile(Base):
+    """A file kept by the portal (stage 5b-1, CONCEPT.md §6.2 / §11 / §13): an internal file of a ticket («עבודה פנימית»), the quote's PDF
+    («נשלחה») or the customer's approval («אושרה»), or a signed service agreement. Never sent to Priority or the customer. Stored under
+    `files.STORE` with a random name; served only through the API with the owner object's permission. Never deleted — «הסרה» only hides it."""
+    __tablename__ = "svc_files"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    kind = Column(String(12), nullable=False, index=True)       # files.KINDS: internal / quote / quote_ok / agreement
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=True, index=True)
+    quote_id = Column(BigInteger, ForeignKey("svc_quotes.id", ondelete="CASCADE"), nullable=True, index=True)
+    agreement_id = Column(Integer, ForeignKey("svc_agreements.id", ondelete="CASCADE"), nullable=True, index=True)
+    filename = Column(String(255), nullable=False)
+    stored = Column(String(64), nullable=False, unique=True)
+    size = Column(BigInteger, nullable=False)
+    mime = Column(String(100), nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    uploaded_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    removed_at = Column(DateTime(timezone=True), nullable=True)
+    removed_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)

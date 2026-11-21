@@ -14,6 +14,8 @@ import { Add as AddIcon, PauseCircleOutline as PauseIcon } from '@mui/icons-mate
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { apiErrorText } from '../../utils/passwords';
+import { FileList, UploadButton } from './SvcFiles';
+import { AGREEMENT_ACCEPT } from './svcFileTypes';
 import type {
     SvcAgreementIn, SvcAgreementRow, SvcAgreements, SvcAgreementVersion, SvcPlanRow, SvcSettings, SvcSlaBrief, SvcSlaLevel, SvcSlaTarget,
     SvcTerms, SvcTicketCard,
@@ -374,6 +376,7 @@ export const SvcAgreementsPanel: React.FC<{ companyId?: string }> = ({ companyId
         api.svcAgreements(companyId).then(d => { if (alive) setData(d); }).catch(e => enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את ההסכמים'), { variant: 'error' }));
         return () => { alive = false; };
     }, [companyId, enqueueSnackbar]);
+    const reload = () => api.svcAgreements(companyId).then(setData).catch(e => enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את ההסכמים'), { variant: 'error' }));
     if (!data) return <Box textAlign="center" py={4}><CircularProgress /></Box>;
     const rows = companyId ? data.agreements.filter(a => a.company_id === companyId) : data.agreements;
     return (
@@ -386,7 +389,7 @@ export const SvcAgreementsPanel: React.FC<{ companyId?: string }> = ({ companyId
                 {rows.length === 0 ? <Typography variant="body2" color="text.secondary">אין עדיין הסכמי שירות. לקוח בלי הסכם מקבל את מדיניות ברירת המחדל.</Typography> : (
                     <Box sx={{ overflowX: 'auto' }}>
                         <Table size="small">
-                            <TableHead><TableRow><TableCell>חברה</TableCell><TableCell>תוכנית</TableCell><TableCell>תוקף</TableCell><TableCell>יעדים</TableCell><TableCell>מצב</TableCell><TableCell /></TableRow></TableHead>
+                            <TableHead><TableRow><TableCell>חברה</TableCell><TableCell>תוכנית</TableCell><TableCell>תוקף</TableCell><TableCell>יעדים</TableCell><TableCell>מצב</TableCell><TableCell>ההסכם החתום</TableCell><TableCell /></TableRow></TableHead>
                             <TableBody>
                                 {rows.map(a => (
                                     <TableRow key={a.id} hover>
@@ -395,6 +398,10 @@ export const SvcAgreementsPanel: React.FC<{ companyId?: string }> = ({ companyId
                                         <TableCell><bdi>{a.valid_from}</bdi> – <bdi>{a.valid_to || '…'}</bdi></TableCell>
                                         <TableCell>{goals(a.terms)}{a.terms.hours === '24x7' ? ' · 24/7' : ''}</TableCell>
                                         <TableCell><Chip size="small" color={a.status === 'active' ? 'success' : 'default'} variant="outlined" label={a.status_label} /></TableCell>
+                                        <TableCell>
+                                            <FileList files={a.files || []} canRemove={() => data.can_write} onChanged={reload} />
+                                            {data.can_write && <UploadButton label="קובץ" accept={AGREEMENT_ACCEPT} testId="svc-agreement-file" upload={async f => setData(await api.svcAgreementFileUpload(a.id, f))} />}
+                                        </TableCell>
                                         <TableCell sx={{ whiteSpace: 'nowrap' }}>
                                             <Button size="small" onClick={async () => setVersions({ ag: a, rows: await api.svcAgreementVersions(a.id) })}>גרסאות ({a.version})</Button>
                                             {data.can_write && <Button size="small" onClick={() => setEdit(a)}>עריכה</Button>}

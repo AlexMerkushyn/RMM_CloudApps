@@ -48,13 +48,13 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
-from app.dependencies import check_any_permission, check_permission, client_ip
+from app.dependencies import check_any_permission, check_permission, client_ip, get_current_user
 from app.models.company import Company
 from app.models.employee import Employee
 from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLabJob, SvcMessage, SvcOutbox, SvcQuote, SvcTask, SvcTechnician,
@@ -64,6 +64,7 @@ from app.services.service_calls import settings as cfg
 from app.services.service_calls import assets as svc_assets
 from app.services.service_calls import incidents
 from app.services.service_calls import labels as svc_labels
+from app.services.service_calls import files as svc_files
 from app.services.service_calls import calls as svc_calls
 from app.services.service_calls import actions, agreements, kits, manager, presence, queue, routes, rules, sla, sync, timer, transfers, work
 from app.utils.audit_logger import log_audit_event
@@ -315,7 +316,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "body_read_at": _iso(t.body_read_at), "last_customer_at": _iso(t.last_customer_at), "last_tech_at": _iso(t.last_tech_at),
         "full_text": snap.text if snap else None,
         "work_kinds": cfg.WORK_KINDS,
-        "visit": await _visit_of(db, t.id), "quote": await _quote_of(db, t.id), "lab": await _lab_of(db, t.id),
+        "visit": await _visit_of(db, t.id), "quote": await _quote_of(db, t.id, me), "lab": await _lab_of(db, t.id),
         "visit_outcomes": cfg.VISIT_OUTCOMES, "quote_steps": cfg.QUOTE_STEPS, "lab_steps": cfg.LAB_STEPS,
         "default_address": await routes.default_address(db, t.company_id) if t.state in cfg.ROUTE_FROM else None,
         "employee": ({"id": str(emp.id), "name": emp.full_name} if (emp := (await db.get(Employee, t.employee_id)) if t.employee_id else None) else None),
@@ -328,6 +329,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
                     "error": o.error, "attempts": o.attempts, "created_at": _iso(o.created_at), "sent_at": _iso(o.sent_at)} for o in outbox],
         "sla_card": await sla.card(db, t),
         "calls": await svc_calls.card(db, t, me),
+        "files": await _files_of(db, me, ticket_id=t.id, kinds=("internal",)),
         "devices": await svc_assets.card(db, t, me),
         "kms_on": await _kms_on(db),
         "incident": await incidents.card(db, t),
@@ -631,9 +633,18 @@ def _quote_row(q: SvcQuote, names: dict) -> dict:
             "answer_by": q.answer_by, "answer_how": q.answer_how, "decline_reason": q.decline_reason, "next": sorted(routes.QUOTE_NEXT.get(q.step, set()))}
 
 
-async def _quote_of(db: AsyncSession, tid: int) -> Optional[dict]:
+async def _quote_of(db: AsyncSession, tid: int, me: Optional[User] = None) -> Optional[dict]:
     q = (await db.execute(select(SvcQuote).where(SvcQuote.ticket_id == tid).order_by(SvcQuote.id.desc()).limit(1))).scalars().first()
-    return _quote_row(q, await _names(db)) if q else None
+    if not q:
+        return None
+    return {**_quote_row(q, await _names(db)), "files": await _files_of(db, me, quote_id=q.id) if me else []}
+
+
+async def _files_of(db: AsyncSession, me: User, **where) -> list[dict]:
+    """The visible files of a ticket / quote, each with `can_remove` (the uploader or the manager — stage 5b-1)."""
+    rows = await svc_files.of(db, await _names(db), **where)
+    mgr = await manager.is_manager(db, me) if rows else False
+    return [{**r, "can_remove": mgr or r["by_id"] == str(me.id)} for r in rows]
 
 
 def _lab_row(j: SvcLabJob, a: Optional[SvcAsset], names: dict) -> dict:
@@ -1483,7 +1494,17 @@ async def agreements_list(company_id: Optional[UUID] = None, db: AsyncSession = 
     from app.models.service_calls import SvcPlan
     plans = (await db.execute(select(SvcPlan).order_by(SvcPlan.name))).scalars().all()
     companies = [{"id": str(i), "name": n} for i, n in (await db.execute(select(Company.id, Company.name).order_by(Company.name))).all()]
-    return {"agreements": await agreements.listing(db, _today(), company_id), "plans": [agreements.plan_row(p) for p in plans],
+    rows = await agreements.listing(db, _today(), company_id)
+    if rows:
+        from app.models.service_calls import SvcFile
+        names = await _names(db)
+        by_ag: dict = {}
+        for f in (await db.execute(select(SvcFile).where(SvcFile.agreement_id.in_([r["id"] for r in rows]), SvcFile.removed_at.is_(None))
+                                   .order_by(SvcFile.id))).scalars().all():
+            by_ag.setdefault(f.agreement_id, []).append(svc_files.row(f, names))
+        for r in rows:
+            r["files"] = by_ag.get(r["id"], [])
+    return {"agreements": rows, "plans": [agreements.plan_row(p) for p in plans],
             "companies": companies, "can_write": user_can(me, "service_calls.agreements", "write"),
             "labels": {"levels": cfg.SLA_LEVELS, "stops": cfg.SLA_STOPS, "hours": cfg.SLA_HOURS, "bank_periods": cfg.BANK_PERIODS,
                        "status": agreements.STATUS_LABELS}}
@@ -2189,3 +2210,107 @@ async def ticket_due(docno: str, body: DueIn, db: AsyncSession = Depends(get_db)
 @router.get("/tags")
 async def tags_in_use(db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
     return {"tags": await svc_labels.popular(db)}
+
+
+# ---------- files (stage 5b-1): internal ticket files, the quote's PDF / approval, signed agreements — never to Priority ----------
+
+async def _upload_bytes(file: UploadFile) -> tuple[str, bytes]:
+    try:
+        data = await file.read(svc_files.MAX_BYTES + 1)
+    finally:
+        await file.close()
+    return file.filename or "", data
+
+
+async def _file_audit(request: Request, user: User, action: str, f) -> None:
+    await log_audit_event(user_id=user.id, user_name=user.username, action=action, module="service_calls", status=200,
+                          ip_address=client_ip(request),
+                          details={"file_id": f.id, "kind": f.kind, "name": f.filename, "size": f.size, "ticket_id": f.ticket_id,
+                                   "quote_id": f.quote_id, "agreement_id": f.agreement_id})
+
+
+@router.post("/tickets/{docno}/files")
+async def ticket_file_upload(docno: str, request: Request, file: UploadFile = File(...), db: AsyncSession = Depends(get_db),
+                             me: User = Depends(work_write)):
+    """An internal file of the ticket («עבודה פנימית») — stays in the portal, like an internal note."""
+    t = await _get(db, docno)
+    name, data = await _upload_bytes(file)
+    try:
+        f = await svc_files.save(db, me, "internal", name, data, ticket_id=t.id)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await _file_audit(request, me, "SERVICE_CALLS_FILE", f)
+    return await ticket(docno, db, me)
+
+
+@router.post("/quotes/{quote_id}/files")
+async def quote_file_upload(quote_id: int, request: Request, kind: str = Form(...), file: UploadFile = File(...),
+                            db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """The quote's PDF made in Priority («quote», step «נשלחה») or the customer's approval («quote_ok», step «אושרה»)."""
+    q = await db.get(SvcQuote, quote_id)
+    if q is None:
+        raise HTTPException(status_code=404, detail="ההצעה לא נמצאה")
+    if kind not in ("quote", "quote_ok"):
+        raise HTTPException(status_code=422, detail="סוג קובץ לא מוכר")
+    name, data = await _upload_bytes(file)
+    try:
+        f = await svc_files.save(db, me, kind, name, data, ticket_id=q.ticket_id, quote_id=q.id)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await _file_audit(request, me, "SERVICE_CALLS_FILE", f)
+    t = await db.get(SvcTicket, q.ticket_id)
+    return await ticket(t.docno, db, me)
+
+
+@router.post("/agreements/{agreement_id}/files")
+async def agreement_file_upload(agreement_id: int, request: Request, file: UploadFile = File(...), db: AsyncSession = Depends(get_db),
+                                user: User = Depends(agreements_write)):
+    ag = await _agreement(db, agreement_id)
+    name, data = await _upload_bytes(file)
+    try:
+        f = await svc_files.save(db, user, "agreement", name, data, agreement_id=ag.id)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await _file_audit(request, user, "SERVICE_CALLS_FILE", f)
+    return await agreements_list(None, db, user)
+
+
+async def _file_for(db: AsyncSession, file_id: int, user: User, write: bool):
+    """The file and whether this user may act on it: a ticket's file under «service_calls.work», an agreement under
+    «service_calls.agreements»; removing a ticket's file — its uploader or the manager. 404 for a hidden file or no right."""
+    from app.dependencies import user_can
+    from app.models.service_calls import SvcFile
+    f = await db.get(SvcFile, file_id)
+    if f is None or f.removed_at is not None:
+        raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+    level = "write" if write else "read"
+    if f.kind == "agreement":
+        if not user_can(user, "service_calls.agreements", level):
+            raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+    else:
+        if not user_can(user, "service_calls.work", level):
+            raise HTTPException(status_code=404, detail="הקובץ לא נמצא")
+        if write and f.uploaded_by != user.id and not await manager.is_manager(db, user):
+            raise HTTPException(status_code=403, detail="רק מי שהעלה את הקובץ או המנהל התורן")
+    return f
+
+
+@router.get("/files/{file_id}")
+async def file_download(file_id: int, db: AsyncSession = Depends(get_db), me: User = Depends(get_current_user)):
+    from urllib.parse import quote as _q
+    from fastapi.responses import FileResponse
+    f = await _file_for(db, file_id, me, write=False)
+    path = svc_files.path_of(f)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="הקובץ לא נמצא בשרת")
+    return FileResponse(path, media_type=f.mime, headers={
+        "Content-Disposition": f"attachment; filename=file.{svc_files.ext_of(f.filename)}; filename*=UTF-8''{_q(f.filename)}",
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"})
+
+
+@router.delete("/files/{file_id}")
+async def file_remove(file_id: int, request: Request, db: AsyncSession = Depends(get_db), me: User = Depends(get_current_user)):
+    f = await _file_for(db, file_id, me, write=True)
+    await svc_files.remove(db, me, f)
+    await _file_audit(request, me, "SERVICE_CALLS_FILE_REMOVE", f)
+    return {"ok": True}

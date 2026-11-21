@@ -32,6 +32,8 @@ import { KmsButton } from '../components/ServiceCalls/SvcKnowledge';
 import { IncidentBanner } from '../components/ServiceCalls/SvcIncidents';
 import { FollowBar, MentionList, NoteComposer } from '../components/ServiceCalls/SvcTeam';
 import { LabelsBar } from '../components/ServiceCalls/SvcLabels';
+import { FileList, UploadButton } from '../components/ServiceCalls/SvcFiles';
+import { INTERNAL_ACCEPT } from '../components/ServiceCalls/svcFileTypes';
 import type { SvcViewQuery } from '../types/serviceCalls';
 
 const NO_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
@@ -346,6 +348,11 @@ const TicketCard: React.FC<{ docno: string; canWrite: boolean; onClose: () => vo
                     <TaskList t={t} onCard={onCard} />
                     <MentionList t={t} onCard={onCard} />
                     {t.can_work && <NoteComposer t={t} onCard={onCard} />}
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 1 }}>
+                        <Typography variant="subtitle2" fontWeight={700} sx={{ flex: 1 }}>קבצים פנימיים</Typography>
+                        {t.can_work && <UploadButton label="קובץ פנימי" accept={INTERNAL_ACCEPT} testId="svc-file-upload" upload={async f => onCard(await api.svcFileUpload(t.docno, f))} />}
+                    </Box>
+                    <FileList files={t.files} onChanged={() => setTick(x => x + 1)} />
                     <MessageList items={t.messages.filter(m => m.kind === 'internal')} empty="אין הערות פנימיות." />
                 </Box>}
                 {tab === 'timeline' && t.events.map((e, i) => (

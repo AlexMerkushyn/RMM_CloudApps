@@ -81,6 +81,11 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('the card: number, Priority status and timeline', card.includes(docno) && card.includes('Priority:') && card.includes('הקריאה נקלטה מ-Priority'), card.slice(0, 120).replace(/\n/g, ' '));
         check('the card is in the address (?t=)', page.url().includes(`t=${docno}`));
         check('the card: «ציוד» (devices, stage 4b)', await page.getByTestId('svc-devices').count() === 1);
+        check('the card: labels / «מועד יעד» bar (stage 5a-5)', await page.getByTestId('svc-labels').count() === 1);
+        await page.getByRole('tab', { name: 'עבודה פנימית' }).click();
+        await page.getByTestId('svc-internal').getByText('קבצים פנימיים').waitFor();
+        check('«עבודה פנימית»: «קבצים פנימיים» (stage 5b-1, read-only look)', true);
+        await page.getByRole('tab', { name: 'ציר זמן' }).click();
         if (await page.getByTestId('svc-kms').count()) {          // «מאמר למאגר» (stage 4c): the draft opens; never saved here
             await page.getByTestId('svc-kms').click();
             await page.getByTestId('svc-kms-text').waitFor({ timeout: 20000 });

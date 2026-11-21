@@ -6,6 +6,8 @@
 import React, { useState } from 'react';
 import { Box, Button, Chip, MenuItem, Paper, TextField, Typography } from '@mui/material';
 import { useSnackbar } from 'notistack';
+import { FileList, UploadButton } from './SvcFiles';
+import { QUOTE_OK_ACCEPT } from './svcFileTypes';
 import { api } from '../../api/client';
 import { ReceiptButton } from './SvcReceipt';
 import type { SvcLab, SvcQuote, SvcTicketCard } from '../../types/serviceCalls';
@@ -168,6 +170,11 @@ export const RoutePanels: React.FC<{ t: SvcTicketCard; reload: () => void }> = (
                 <Row label="מה מציעים" value={q.description} /><Row label="סכום" value={q.amount != null ? `₪${q.amount.toLocaleString('he-IL')}` : null} />
                 <Row label="מספר ב-Priority" value={q.prio_number} /><Row label="בתוקף עד" value={q.valid_until && d(q.valid_until)} />
                 <Row label="תשובה" value={q.answer_by && `${q.answer_by}${q.answer_how ? ` (${q.answer_how})` : ''}`} /><Row label="סיבת דחייה" value={q.decline_reason} />
+                <FileList files={q.files || []} onChanged={reload} showKind />
+                {t.can_work && q.step !== 'prepare' && <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', my: 0.5 }}>
+                    <UploadButton label="PDF ההצעה" accept=".pdf" testId="svc-quote-pdf" upload={async f => { await api.svcQuoteFileUpload(q.id, 'quote', f); reload(); }} />
+                    {q.step === 'approved' && <UploadButton label="אישור הלקוח" accept={QUOTE_OK_ACCEPT} upload={async f => { await api.svcQuoteFileUpload(q.id, 'quote_ok', f); reload(); }} />}
+                </Box>}
                 {t.can_work && <QuoteSteps q={q} steps={t.quote_steps} onDone={reload} />}
             </Paper>}
             {j && <Paper variant="outlined" sx={{ p: 1.25, borderRadius: 2 }}>

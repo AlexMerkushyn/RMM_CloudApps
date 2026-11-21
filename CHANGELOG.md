@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 5b-1: files kept by the portal** (migration `d0g2i4k6m8o0`: `svc_files`). Nothing is sent to Priority or the customer.
+  - **«קובץ פנימי»** on the «עבודה פנימית» tab: a screenshot, log or document (PDF, images, Word / Excel, ZIP, text, e-mail; up to 25MB).
+    - Anyone who sees tickets can download it.
+    - Only the uploader or the manager of the day can remove it.
+  - **Quote files.** «PDF ההצעה» after «נשלחה» (PDF only) and «אישור הלקוח» after «אושרה».
+  - **«ההסכם החתום».** The signed agreement on «הסכמי שירות». Download needs `service_calls.agreements` read; attach and remove need write.
+  - **Safety.**
+    - The type is checked by extension AND by the first bytes; HTML / SVG / scripts / programs are never accepted.
+    - Files are stored under `backend/data/service_calls_files/`, outside `data/uploads`, which nginx serves as `/static` without a sign-in. Names are random and permissions 0600.
+    - Files are served only through `GET /service-calls/files/{id}` as an attachment, with the type from our list and after the permission of the object the file belongs to.
+    - «הסרה» hides a file; the bytes stay. Uploads and removals are audited (`SERVICE_CALLS_FILE` / `SERVICE_CALLS_FILE_REMOVE`), and a ticket's files appear in its timeline.
+    - The portal backup covers the database only: back up the files folder at the server level.
+  - **Backend.**
+    - New module `services/service_calls/files.py`.
+    - New endpoints: `POST /tickets/{docno}/files`, `POST /quotes/{id}/files`, `POST /agreements/{id}/files`, `GET /files/{id}`, `DELETE /files/{id}`.
+    - The card gets `files`, the quote gets `files`, and agreements get `files`.
+  - **Tests.** New `test_files_internal_quote_agreement`; every new guard was mutation-checked. The `nosniff` header is also set globally, so removing it from this endpoint changes nothing.
+  - **Help.** `service-calls/overview`, `service-calls/routes` and `service-calls/sla`.
+
 - **«קריאות שירות» — stage 5a-5: labels and «מועד יעד»** (migration `c9f1h3j5l7n9`: `svc_tickets.tags`, `svc_tickets.due_at`). The portal's own; nothing goes to Priority.
   - **Labels.** Anyone who works on tickets adds and removes them in the card («+ תווית», up to 10 per ticket, 30 characters each; suggestions from the labels in use). The queue gets a «תוויות» column: clicking a label filters the queue by it («תווית: …» chip), and saved views keep the label.
   - **«מועד יעד».** An internal target date, separate from SLA. Only the ticket's owner or the manager of the day sets, changes or removes it. Once it passes while the ticket is open, the chip turns red and the owner's bell shows «עבר מועד היעד: …». The queue gets a «מועד יעד» column.

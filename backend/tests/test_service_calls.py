@@ -2239,3 +2239,69 @@ def test_tags_due_and_bulk(env, monkeypatch):
     assert r["ok"] == 2 and c.get("/api/service-calls/tickets/SVT26000242", headers=h["tech"]).json()["due_at"]
     r = c.post("/api/service-calls/bulk", headers=h["other"], json={"action": "tag_remove", "docnos": docs, "tag": "SVT-מבצע", "dry_run": False}).json()
     assert r["ok"] == 2
+
+
+def test_files_internal_quote_agreement(env, monkeypatch, tmp_path):
+    """5b-1: files kept by the portal — an internal file (anyone who works on tickets; removed only by the uploader or the manager,
+    hidden, never deleted), the quote's PDF / approval, a signed agreement (its own permission). Type checked by extension AND
+    content; served only as an attachment with the object's permission."""
+    from app.routers import service_calls as router
+    from app.services.service_calls import files as svc_files
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    assert "uploads" not in svc_files.STORE.parts          # never under data/uploads — nginx serves it as /static without a sign-in
+    monkeypatch.setattr(svc_files, "STORE", tmp_path)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000251", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)))
+    c.portal.call(_run, "full", fake, now)
+    pdf = b"%PDF-1.4\n%test\n"
+    up = lambda who, name, data, url="/api/service-calls/tickets/SVT26000251/files", **form: c.post(url, headers=h[who], files={"file": (name, data)}, data=form)
+    # an internal file
+    assert up("tech", "a.pdf", pdf).status_code == 403
+    assert up("worker", "page.html", b"<html></html>").status_code == 422
+    assert up("worker", "fake.pdf", b"<html><script>x</script>").status_code == 422          # extension says PDF, content does not
+    assert up("worker", "notes.txt", b"<svg onload=alert(1)>").status_code == 422
+    assert up("worker", "empty.txt", b"").status_code == 422
+    monkeypatch.setattr(svc_files, "MAX_BYTES", 10)
+    assert up("worker", "big.pdf", pdf).status_code == 413
+    monkeypatch.setattr(svc_files, "MAX_BYTES", 25 * 1024 * 1024)
+    card = up("worker", "../../etc/דוח בדיקה.pdf", pdf).json()
+    f = card["files"][0]
+    assert f["name"] == "דוח בדיקה.pdf" and f["kind"] == "internal" and f["can_remove"] and any(e["kind"] == "file" for e in card["events"])
+    assert len(list(tmp_path.iterdir())) == 1 and oct(next(tmp_path.iterdir()).stat().st_mode & 0o777) == "0o600"
+    r = c.get(f"/api/service-calls/files/{f['id']}", headers=h["tech"])
+    assert r.status_code == 200 and r.content == pdf and r.headers["content-disposition"].startswith("attachment")
+    assert r.headers["x-content-type-options"] == "nosniff" and r.headers["content-type"].startswith("application/pdf")
+    assert c.get(f"/api/service-calls/files/{f['id']}", headers=h["none"]).status_code == 404
+    assert c.get(f"/api/service-calls/files/{f['id']}", headers=h["contract"]).status_code == 200    # service_calls.work read
+    assert c.get("/api/service-calls/tickets/SVT26000251", headers=h["other"]).json()["files"][0]["can_remove"] is False
+    assert c.delete(f"/api/service-calls/files/{f['id']}", headers=h["other"]).status_code == 403
+    assert c.delete(f"/api/service-calls/files/{f['id']}", headers=h["tech"]).status_code == 404
+    assert c.delete(f"/api/service-calls/files/{f['id']}", headers=h["lead"]).json()["ok"]              # the manager may
+    card = c.get("/api/service-calls/tickets/SVT26000251", headers=h["worker"]).json()
+    assert card["files"] == [] and any(e["kind"] == "file_removed" for e in card["events"])
+    assert len(list(tmp_path.iterdir())) == 1                                                        # hidden, never deleted
+    assert c.get(f"/api/service-calls/files/{f['id']}", headers=h["worker"]).status_code == 404
+    # the quote's PDF and the approval
+    card = c.post("/api/service-calls/tickets/SVT26000251/take", headers=h["worker"], json={"version": card["version"]}).json()
+    card = c.post("/api/service-calls/tickets/SVT26000251/quote", headers=h["worker"], json={"version": card["version"], "description": "SVT"}).json()
+    qid = card["quote"]["id"]
+    qurl = f"/api/service-calls/quotes/{qid}/files"
+    assert up("worker", "q.png", b"\x89PNG\r\n\x1a\n...", qurl, kind="quote").status_code == 422        # the quote itself: PDF only
+    assert up("worker", "q.pdf", pdf, qurl, kind="internal").status_code == 422
+    card = up("worker", "PQ26000123.pdf", pdf, qurl, kind="quote").json()
+    card = up("other", "ok.png", b"\x89PNG\r\n\x1a\nxx", qurl, kind="quote_ok").json()
+    assert [x["kind"] for x in card["quote"]["files"]] == ["quote", "quote_ok"] and card["files"] == []
+    # a signed agreement: only «service_calls.agreements»
+    terms = {"hours": "24x7", "targets": {"normal": {"response_min": 120, "resolve_min": 1200}}}
+    d = c.post("/api/service-calls/agreements", headers=h["contract"], json={"company_id": env.cid, "valid_from": "2026-11-01", "terms": terms}).json()
+    ag = [a for a in d["agreements"] if a["company_id"] == env.cid][-1]
+    aurl = f"/api/service-calls/agreements/{ag['id']}/files"
+    assert up("worker", "signed.pdf", pdf, aurl).status_code == 403
+    assert up("contract", "signed.zip", b"PK\x03\x04", aurl).status_code == 422
+    d = up("contract", "signed.pdf", pdf, aurl).json()
+    af = [a for a in d["agreements"] if a["id"] == ag["id"]][0]["files"][0]
+    assert c.get(f"/api/service-calls/files/{af['id']}", headers=h["worker"]).status_code == 404        # work rights do not open an agreement
+    assert c.get(f"/api/service-calls/files/{af['id']}", headers=h["contract"]).content == pdf
+    assert c.delete(f"/api/service-calls/files/{af['id']}", headers=h["contract"]).json()["ok"]

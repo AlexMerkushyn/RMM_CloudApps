@@ -1733,6 +1733,19 @@ export const api = {
     svcBulk: (data: { action: 'assign' | 'release' | 'tag_add' | 'tag_remove' | 'due'; docnos: string[]; user_id?: string; note?: string; tag?: string; due_at?: string | null; dry_run: boolean }) => client.post<SvcBulkResult>('/service-calls/bulk', data).then(r => r.data),
     svcTags: (docno: string, data: { add?: string[]; remove?: string[] }) => client.put<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/tags`, data).then(r => r.data),
     svcDue: (docno: string, due_at: string | null) => client.put<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/due`, { due_at }).then(r => r.data),
+    svcFileUpload: (docno: string, file: File) => { const fd = new FormData(); fd.append('file', file); return client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/files`, fd).then(r => r.data); },
+    svcQuoteFileUpload: (quoteId: number, kind: 'quote' | 'quote_ok', file: File) => { const fd = new FormData(); fd.append('file', file); fd.append('kind', kind); return client.post<SvcTicketCard>(`/service-calls/quotes/${quoteId}/files`, fd).then(r => r.data); },
+    svcAgreementFileUpload: (agreementId: number, file: File) => { const fd = new FormData(); fd.append('file', file); return client.post<SvcAgreements>(`/service-calls/agreements/${agreementId}/files`, fd).then(r => r.data); },
+    svcFileRemove: (id: number) => client.delete(`/service-calls/files/${id}`).then(r => r.data),
+    svcFileDownload: async (id: number, name: string) => {
+        const r = await client.get(`/service-calls/files/${id}`, { responseType: 'blob' });
+        const url = window.URL.createObjectURL(r.data as Blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        a.click();
+        window.URL.revokeObjectURL(url);
+    },
     svcTagsInUse: () => client.get<{ tags: string[] }>('/service-calls/tags').then(r => r.data),
     svcPeople: () => client.get<{ id: string; name: string; username: string }[]>('/service-calls/people').then(r => r.data),
     svcTimerStart: (docno: string, sw = false) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/timer/start`, { switch: sw }).then(r => r.data),
