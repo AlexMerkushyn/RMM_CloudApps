@@ -81,7 +81,7 @@ import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendRe
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { TpCall, TpMyDevices, TpNumberInfo, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpLines, TpSecurityEvent, TpRestrictions, TpChangeOp, TpChangePreview, TpChangeApplied, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
-import type { SvcActionTpl, SvcActionTpls, SvcChecklistItem, SvcChecklistRow, SvcRunAction, SvcBulkResult, SvcTransferIn, SvcViewQuery, SvcViews, SvcDashboard, SvcDuty, SvcPresence, SvcPresenceEvent, SvcPresenceIn, SvcPresenceTeam, SvcTv, SvcLab, SvcMyDay, SvcMyTimer, SvcTemplateRow, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
+import type { SvcAgreementIn, SvcAgreements, SvcAgreementVersion, SvcTerms, SvcActionTpl, SvcActionTpls, SvcChecklistItem, SvcChecklistRow, SvcRunAction, SvcBulkResult, SvcTransferIn, SvcViewQuery, SvcViews, SvcDashboard, SvcDuty, SvcPresence, SvcPresenceEvent, SvcPresenceIn, SvcPresenceTeam, SvcTv, SvcLab, SvcMyDay, SvcMyTimer, SvcTemplateRow, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
     CdMarketplace, CdOperationRow, CdOpResult, CdOverview, CdPlans, CdPreview, CdProduct, CdReportDef, CdReportResult, CdRequestRow, CdSettings, CdSettingsIn, CdSub, CdSubFull, CdUnused,
@@ -1656,6 +1656,17 @@ export const api = {
     svcRelease: (docno: string, version: number, reason?: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/release`, { version, reason }).then(r => r.data),
     svcTransfer: (docno: string, version: number, data: SvcTransferIn) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/transfer`, { version, ...data }).then(r => r.data),
     svcTransferAct: (id: number, act: 'accept' | 'decline' | 'cancel', answer?: string) => client.post<SvcTicketCard>(`/service-calls/transfers/${id}/${act}`, act === 'decline' ? { answer } : {}).then(r => r.data),
+    svcAgreements: (companyId?: string) => client.get<SvcAgreements>('/service-calls/agreements', { params: companyId ? { company_id: companyId } : {} }).then(r => r.data),
+    svcAgreementSave: (data: SvcAgreementIn, id?: number) =>
+        (id ? client.put<SvcAgreements>(`/service-calls/agreements/${id}`, data) : client.post<SvcAgreements>('/service-calls/agreements', data)).then(r => r.data),
+    svcAgreementVersions: (id: number) => client.get<{ versions: SvcAgreementVersion[] }>(`/service-calls/agreements/${id}/versions`).then(r => r.data.versions),
+    svcAgreementContacts: (companyId: string) => client.get<{ id: string; name: string }[]>(`/service-calls/agreements/contacts/${companyId}`).then(r => r.data),
+    svcPlanSave: (data: { name: string; terms: SvcTerms; active: boolean }, id?: number) =>
+        (id ? client.put<SvcAgreements>(`/service-calls/plans/${id}`, data) : client.post<SvcAgreements>('/service-calls/plans', data)).then(r => r.data),
+    svcSlaReapply: () => client.post<{ tickets: number }>('/service-calls/settings/sla/reapply').then(r => r.data),
+    svcHolidays: (year: number) => client.post<{ added: number; settings: SvcSettings }>('/service-calls/settings/holidays', { year }).then(r => r.data),
+    svcSlaExplain: (docno: string, markId: number, text: string) =>
+        client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/sla/${markId}/explain`, { text }).then(r => r.data),
     svcChecklists: () => client.get<{ checklists: SvcChecklistRow[] }>('/service-calls/checklists').then(r => r.data),
     svcChecklistSave: (data: { title: string; items: SvcChecklistItem[]; active: boolean }, id?: number) =>
         (id ? client.put<{ checklists: SvcChecklistRow[] }>(`/service-calls/checklists/${id}`, data) : client.post<{ checklists: SvcChecklistRow[] }>('/service-calls/checklists', data)).then(r => r.data),

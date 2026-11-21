@@ -241,6 +241,25 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         }
         writes.length = 0;
 
+        // SLA (stage 3a): the column and «חריגה מ-SLA» (the count the server gives)
+        await page.goto(`${BASE}/service-calls`);
+        await page.getByTestId('svc-page').waitFor();
+        await page.locator('.MuiDataGrid-row').first().waitFor({ timeout: 20000 });
+        check('queue: the SLA column', (await page.locator('.MuiDataGrid-columnHeaders').innerText()).includes('SLA'));
+        await page.getByTestId('svc-sla-breached').click();
+        await page.waitForTimeout(1500);
+        const slaTotal = (await api('/service-calls/tickets?sla=breached')).json.total;
+        check('«חריגה מ-SLA» filter', (await page.locator('.MuiDataGrid-row').count()) === Math.min(slaTotal, 50), `breached ${slaTotal}`);
+        // «הסכמי שירות»: the page and the form (opened, never saved — an agreement is never deleted)
+        await page.getByTestId('svc-agreements-link').click();
+        await page.getByTestId('svc-agreements').waitFor({ timeout: 20000 });
+        check('agreements page: agreements and plans', (await page.getByTestId('svc-agreements').innerText()).includes('תוכניות'));
+        await page.getByTestId('svc-agreement-new').click();
+        await page.getByTestId('svc-agreement-form').waitFor();
+        check('agreement form: plan, dates, targets per level', await page.getByTestId('svc-terms-critical-response').count() === 1 && (await page.getByTestId('svc-agreement-form').innerText()).includes('בתוקף מ'));
+        await page.getByRole('button', { name: 'ביטול' }).click();
+        await shot('agreements');
+
         // «מסך טלוויזיה» (stage 2d): a screen of its own, without the portal's menus
         await page.goto(`${BASE}/service-calls/tv`);
         await page.getByTestId('svc-tv-unassigned').waitFor({ timeout: 20000 });
@@ -256,6 +275,10 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByRole('tab', { name: 'שעות עבודה' }).click();
         await page.getByTestId('svc-calendar').waitFor();
         check('calendar: seven days', await page.locator('[data-testid^="svc-day-"]').count() === 7);
+        check('calendar: «הוספת חגים לשנה» (not pressed)', await page.getByTestId('svc-holidays-add').count() === 1);
+        await page.getByRole('tab', { name: 'SLA', exact: true }).click();
+        await page.getByTestId('svc-sla-settings').waitFor();
+        check('settings: «SLA» — the default and VIP policies', await page.getByTestId('svc-sla-policy-default').count() === 1 && await page.getByTestId('svc-sla-policy-vip').count() === 1);
         await page.getByRole('tab', { name: 'סטטוסים' }).click();
         await page.getByTestId('svc-status-map').waitFor();
         check('status map lists «תחילת טיפול»', (await page.getByTestId('svc-status-map').innerText()).includes('תחילת טיפול'));

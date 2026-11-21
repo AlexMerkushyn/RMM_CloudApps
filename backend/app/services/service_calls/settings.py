@@ -223,6 +223,100 @@ def normalize_auto_rules(raw: Any, strict: bool = False) -> dict:
     return out
 
 
+# SLA (stage 3a, CONCEPT.md §11): the terms of an agreement / a plan / a default policy, the Priority PRIORITY → level map,
+# the first-response formula and the warning thresholds. An empty target is «אין יעד» — never an invented value (Т25).
+SLA_LEVELS = {"critical": "קריטי", "high": "גבוה", "normal": "רגיל", "low": "נמוך"}
+SLA_TARGETS = {"response": "תגובה ראשונה", "resolve": "פתרון", "visit": "הגעה ללקוח", "lab": "מעבדה"}
+SLA_STOPS = {**WAIT_REASONS, "quote": "הצעת מחיר"}          # what may stop the clock: a wait reason or «הצעת מחיר»
+SLA_DEFAULT_STOPS = ["customer", "part", "agreed_date", "quote"]
+SLA_HOURS = {"calendar": "שעות העבודה של הפורטל", "24x7": "24/7"}
+SLA_FORMULAS = {"message": "ההודעה הראשונה של טכנאי ללקוח", "take": "המעבר הראשון מ«ממתינה להקצאה» לעבודה"}
+SLA_MINUTES_MAX = 60 * 24 * 60          # 60 days of working minutes
+SLA_DAYS_MAX = 60
+BANK_PERIODS = {"month": "חודש", "quarter": "רבעון"}
+DEFAULT_SLA = {"priority_map": {}, "default_level": "normal", "response_formula": "message", "warn_pct": [50, 80], "vip_warn_pct": [30, 60],
+               "policies": {"default": None, "vip": None}}
+
+
+def _num(v, lo: int, hi: int, label: str, strict: bool) -> Optional[int]:
+    if v in (None, ""):
+        return None
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        if strict:
+            raise SettingsError(f"{label}: מספר לא תקין")
+        return None
+    if not lo <= n <= hi:
+        if strict:
+            raise SettingsError(f"{label}: בין {lo} ל-{hi}")
+        return None
+    return n
+
+
+def normalize_terms(raw: Any, strict: bool = False) -> dict:
+    """{"hours": calendar|24x7, "targets": {level: {"response_min", "resolve_min"}}, "visit_days", "lab_days", "stops": [...],
+    "bank_hours", "bank_period", "services"} — minutes are working minutes of `hours`, days are working days."""
+    raw = raw if isinstance(raw, dict) else {}
+    hours = raw.get("hours") if raw.get("hours") in SLA_HOURS else "calendar"
+    if strict and raw.get("hours") not in (None, "") and raw.get("hours") not in SLA_HOURS:
+        raise SettingsError("שעות השירות לא מוכרות")
+    tg = raw.get("targets") if isinstance(raw.get("targets"), dict) else {}
+    targets = {}
+    for lvl, label in SLA_LEVELS.items():
+        row = tg.get(lvl) if isinstance(tg.get(lvl), dict) else {}
+        targets[lvl] = {"response_min": _num(row.get("response_min"), 1, SLA_MINUTES_MAX, f"תגובה ראשונה ({label})", strict),
+                        "resolve_min": _num(row.get("resolve_min"), 1, SLA_MINUTES_MAX, f"פתרון ({label})", strict)}
+    stops_raw = raw.get("stops") if isinstance(raw.get("stops"), list) else (None if "stops" not in raw else [])
+    if strict and stops_raw and any(x not in SLA_STOPS for x in stops_raw):
+        raise SettingsError("עצירת שעון לא מוכרת")
+    stops = list(SLA_DEFAULT_STOPS) if stops_raw is None else [x for x in SLA_STOPS if x in stops_raw]
+    period = raw.get("bank_period") if raw.get("bank_period") in BANK_PERIODS else "month"
+    return {"hours": hours, "targets": targets,
+            "visit_days": _num(raw.get("visit_days"), 1, SLA_DAYS_MAX, "הגעה ללקוח (ימי עבודה)", strict),
+            "lab_days": _num(raw.get("lab_days"), 1, SLA_DAYS_MAX, "מעבדה (ימי עבודה)", strict),
+            "stops": stops, "bank_hours": _num(raw.get("bank_hours"), 1, 10000, "בנק שעות", strict), "bank_period": period,
+            "services": str(raw.get("services") or "").strip()[:2000]}
+
+
+def terms_empty(terms: dict) -> bool:
+    return not (terms["visit_days"] or terms["lab_days"] or any(v for row in terms["targets"].values() for v in row.values()))
+
+
+def _pcts(v, strict: bool, label: str) -> list:
+    out = []
+    for x in (v if isinstance(v, list) else []):
+        n = _num(x, 1, 99, label, strict)
+        if n is not None and n not in out:
+            out.append(n)
+    return sorted(out)[:3]
+
+
+def normalize_sla(raw: Any, strict: bool = False) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    pm = {}
+    for code, lvl in (raw.get("priority_map") or {}).items() if isinstance(raw.get("priority_map"), dict) else []:
+        code = str(code).strip()[:8]
+        if code and lvl in SLA_LEVELS:
+            pm[code] = lvl
+        elif strict and code:
+            raise SettingsError(f"רמת דחיפות לא מוכרת לקוד {code}")
+    out = {"priority_map": pm,
+           "default_level": raw.get("default_level") if raw.get("default_level") in SLA_LEVELS else "normal",
+           "response_formula": raw.get("response_formula") if raw.get("response_formula") in SLA_FORMULAS else "message",
+           "warn_pct": _pcts(raw["warn_pct"], strict, "אחוז התראה") if "warn_pct" in raw else list(DEFAULT_SLA["warn_pct"]),
+           "vip_warn_pct": _pcts(raw["vip_warn_pct"], strict, "אחוז התראה ל-VIP") if "vip_warn_pct" in raw else list(DEFAULT_SLA["vip_warn_pct"]),
+           "policies": {}}
+    pol = raw.get("policies") if isinstance(raw.get("policies"), dict) else {}
+    for k in ("default", "vip"):
+        out["policies"][k] = normalize_terms(pol.get(k), strict) if isinstance(pol.get(k), dict) else normalize_terms({})
+    return out
+
+
+def level_of(prio_priority: Optional[int], sla: dict) -> str:
+    return sla["priority_map"].get(str(prio_priority), sla["default_level"]) if prio_priority is not None else sla["default_level"]
+
+
 def validate_update(body: dict) -> dict:
     """A person's change of the settings → the columns to set (raises SettingsError with a Hebrew text)."""
     out: dict = {}
@@ -284,6 +378,10 @@ def validate_update(body: dict) -> dict:
         if not isinstance(body["auto_rules"], dict):
             raise SettingsError("כללים אוטומטיים לא תקינים")
         out["auto_rules"] = normalize_auto_rules(body["auto_rules"], strict=True)
+    if "sla" in body:
+        if not isinstance(body["sla"], dict):
+            raise SettingsError("הגדרות SLA לא תקינות")
+        out["sla"] = normalize_sla(body["sla"], strict=True)
     if "status_map" in body:
         bad = [s for s in (body["status_map"] or {}).values() if s not in STATES]
         if bad:
@@ -305,6 +403,8 @@ def public(row: Any) -> dict:
         "status_map": normalize_status_map(row.status_map),
         "rules": normalize_rules(row.rules),
         "auto_rules": normalize_auto_rules(row.auto_rules), "auto_rule_labels": RULES_AUTO,
+        "sla": normalize_sla(row.sla), "sla_labels": {"levels": SLA_LEVELS, "targets": SLA_TARGETS, "stops": SLA_STOPS, "hours": SLA_HOURS,
+                                                      "formulas": SLA_FORMULAS, "bank_periods": BANK_PERIODS},
         "states": STATES,
         "work_time_now": is_work_time(normalize_calendar(row.calendar)),
         "last_sync": row.last_sync or {},

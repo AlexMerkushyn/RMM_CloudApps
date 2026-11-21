@@ -2,6 +2,7 @@
 «קריאות שירות» — reading the Priority tickets (services/service_calls/sync.py, docs/service_calls/PRIORITY_FIELDS.md §3).
 - service_calls_tick (beat, every minute): what `sync.due` says — a full list every `full_minutes`, in between the changed
   tickets every `interval_work_s` inside working hours / `interval_off_s` outside — only while «סנכרון אוטומטי» is on
+- service_calls_tick also runs `_sla` every minute (services/service_calls/sla.evaluate: terms, pauses, statuses, warnings — records only)
 - service_calls_sync_now: «סנכרון עכשיו» (a full list) — also while the automatic sync is off
 - service_calls_push: send the waiting writes (svc_outbox → Priority) — queued right after a person's action; the tick also
   sends what is due (retries). Only while «כתיבה ל-Priority» is on (services/service_calls/outbox.py)
@@ -88,6 +89,18 @@ async def _run(force_full: bool) -> str:
         return f"{kind}: {res.get('counts') or res.get('error')}"
 
 
+async def _sla() -> str:
+    """SLA every tick (the clock moves even when nothing is read): terms, pauses, statuses, warnings — records only."""
+    from app.core.permissions import module_enabled
+    from app.db.session import AsyncSessionLocal
+    from app.dependencies import get_module_settings
+    from app.services.service_calls import sla
+    async with AsyncSessionLocal() as db:
+        if not module_enabled(await get_module_settings(db), "service_calls"):
+            return "sla: module off"
+        return f"sla: {await sla.evaluate(db)}"
+
+
 def _locked(fn):
     r = _redis()
     if not r.set(LOCK, "1", nx=True, ex=900):
@@ -100,7 +113,7 @@ def _locked(fn):
 
 @celery_app.task(name="service_calls_tick")
 def service_calls_tick():
-    return _locked(lambda: f"{run_async(_run(False))}; {run_async(_push())}")
+    return _locked(lambda: f"{run_async(_run(False))}; {run_async(_sla())}; {run_async(_push())}")
 
 
 @celery_app.task(name="service_calls_push")

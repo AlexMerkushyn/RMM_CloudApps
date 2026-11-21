@@ -4,6 +4,41 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 3a: SLA and service agreements** (migration `w3z5b7d9f1h3`; everything in the portal, nothing written to Priority).
+  - **Terms of a ticket.** Taken once when the ticket arrives (`svc_tickets.sla`), with the agreement's version, and never rewritten. They come from the company's agreement valid on the opening day; without one, from the default policy («מדיניות VIP» for a VIP ticket, «מדיניות ברירת מחדל» otherwise). A ticket closed before it got terms is not measured.
+  - **Targets.** «תגובה ראשונה» and «פתרון» per urgency level (Priority PRIORITY → «קריטי / גבוה / רגיל / נמוך», a setting), counted in working minutes of the portal calendar or 24/7. «הגעה ללקוח» and «מעבדה» are counted in working days. An empty target means «אין יעד».
+  - **What counts as a first response.** A technician's message that reached Priority (an automatic reply does not count, and neither does a portal reply that was never sent), or, as a setting, the first move out of «ממתינה להקצאה».
+  - **Clock stops.** The wait reasons chosen in the terms and «הצעת מחיר» stop the clock. The tick rebuilds the stretches from the ticket's state (`svc_sla_pauses`), so a wait started by a person, a route or Priority counts the same way. A hand-over never resets the clock.
+  - **Warnings and breaches** (`svc_sla_marks`, once each, never deleted).
+    - Warnings at 50 / 80 % (VIP 30 / 60 %, settings) go to the owner's bell.
+    - A breach is red in the owner's bell; the manager of the day sees «N קריאות בחריגה מ-SLA».
+    - A breach adds the event «חריגה מיעד SLA» with the ticket's state at that moment.
+    - «הסבר חריגה» is open to the owner, the manager or whoever manages agreements; the breach itself stays.
+  - **Agreements** (new permission «הסכמי שירות ו-SLA» `service_calls.agreements`, page `/service-calls/agreements`; `svc_agreements` + `svc_agreement_versions`).
+    - Fields: company, plan, valid from / to, «החברה VIP» (marks the company's open tickets VIP), targets, clock stops, bank of hours, included services, escalation contacts from «עובדים», notes.
+    - Every save needs a reason and is kept as a version. An agreement is never deleted; it ends with «בתוקף עד».
+    - Plans (`svc_plans`) are ready-made terms that fill in a new agreement.
+  - **Settings tab «SLA»** (`svc_settings.sla`, `settings.normalize_sla` / `normalize_terms`): the urgency map, the first-response formula, the warning thresholds and the two default policies. The button «החלת היעדים על קריאות פתוחות בלי יעד» gives terms only to open tickets that had no target at all.
+  - **«הוספת חגים לשנה»** (tab «שעות עבודה») adds Israel's holidays from the Hebrew calendar, computed in code (`services/service_calls/holidays.py`) with no outside call.
+  - **Queue, card, dashboard.**
+    - The queue gets an «SLA» column and the filters «חריגה מ-SLA» / «בסיכון SLA», which can be saved in «תצוגות» and opened by URL `?sla=`.
+    - The card gets an SLA panel: where the terms came from, the urgency, a bar per target and the breaches.
+    - «לוח המנהל» gets the tiles «חריגה מ-SLA» / «בסיכון SLA».
+  - **Backend.**
+    - New modules `services/service_calls/sla.py` (the calendar arithmetic and the tick `evaluate`) and `agreements.py`.
+    - The tick `service_calls_tick` now also runs `_sla` every minute, even when no Priority read is due.
+    - New endpoints:
+      - `/agreements*`, `/plans*` (audited `SERVICE_CALLS_AGREEMENT` / `SERVICE_CALLS_PLAN`);
+      - `POST /settings/holidays`;
+      - `POST /settings/sla/reapply` (audited);
+      - `POST /tickets/{docno}/sla/{mark_id}/explain`.
+    - The card's key is `sla_card`; the row's key is `sla` (a brief).
+  - **Tests.**
+    - New: `test_sla_calendar_math_and_holidays` and `test_sla_agreements`, with mutation checks on the clock stops, the frozen terms and the sent-only first response.
+    - `sla.evaluate(only=…)` limits a test to its own tickets. A first version of the test stamped the dev server's real tickets; those rows were removed the same hour.
+    - Fixed a time bomb in `test_body_reply_and_notes`: the customer's message was hard-coded at 10:05 today.
+    - E2E: 38 checks; the agreement form is opened and never saved.
+
 - **«קריאות שירות» — stage 2g: automatic rules with a journal** (migration `v2y4a6c8e0g2`).
   - **Rules** (settings tab «כללים אוטומטיים», `svc_settings.auto_rules`; each has a switch and a threshold). They run every tick in Celery, over our copy only:
     - «קריאה בלי מטפל זמן רב»;

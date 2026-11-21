@@ -16,6 +16,7 @@ export interface SvcSettings {
     unassigned_alert_min: number;
     transfer_accept_min: number;
     auto_rules: SvcAutoRules; auto_rule_labels: Record<string, string>;
+    sla: SvcSlaSettings; sla_labels: SvcSlaLabels;
     onsite_alert_min: number;
     wait_reasons: Record<string, string>;
     close_codes: Record<string, string>;
@@ -40,7 +41,7 @@ export interface SvcSettings {
     connection: { configured: boolean; mock: boolean };
 }
 export interface SvcRules { vip_statuses: string[]; vip_call_types: string[]; unassigned_logins: string[]; write_status: Record<string, string> }
-export type SvcSettingsIn = Partial<Pick<SvcSettings, 'auto_sync' | 'writes_enabled' | 'duty_self' | 'unassigned_alert_min' | 'onsite_alert_min' | 'transfer_accept_min' | 'auto_rules' | 'monitor_from' | 'interval_work_s' | 'interval_off_s' | 'full_minutes' | 'body_minutes' | 'daily_call_limit' | 'calendar' | 'status_map' | 'rules'>>;
+export type SvcSettingsIn = Partial<Pick<SvcSettings, 'auto_sync' | 'writes_enabled' | 'duty_self' | 'unassigned_alert_min' | 'onsite_alert_min' | 'transfer_accept_min' | 'auto_rules' | 'sla' | 'monitor_from' | 'interval_work_s' | 'interval_off_s' | 'full_minutes' | 'body_minutes' | 'daily_call_limit' | 'calendar' | 'status_map' | 'rules'>>;
 export interface SvcTechnicians {
     users: { id: string; username: string; full_name: string | null; priority_login: string | null }[];
     logins_seen: { login: string; tickets: number; linked: boolean; means_unassigned: boolean }[];
@@ -51,6 +52,7 @@ export interface SvcTicketRow {
     prio_status_at: string | null; prio_active: boolean; prio_technician: string | null; technician_user: string | null; technician_assigned: boolean;
     prio_priority: number | null; state: string; state_label: string; state_since: string | null; owner: string | null;
     vip: boolean; synced_at: string | null; owner_id: string | null; version: number; replied: boolean;
+    sla: SvcSlaBrief | null;
 }
 export interface SvcMessage { id: number; kind: 'customer' | 'reply' | 'internal' | 'unknown'; source: string; author: string | null; text: string; at: string; history: boolean; send_state: string | null; send_error: string | null }
 export interface SvcOutboxRow { id: number; payload: Record<string, string>; state: 'pending' | 'sent' | 'failed' | 'conflict' | 'cancelled'; state_label: string; error: string | null; attempts: number; created_at: string; sent_at: string | null }
@@ -71,6 +73,7 @@ export interface SvcTicketCard extends SvcTicketRow {
     work_kinds: Record<string, string>; time: SvcTimeRow[]; time_total_min: number; employee: { id: string; name: string } | null;
     body_read_at: string | null; last_customer_at: string | null; last_tech_at: string | null; full_text: string | null; messages: SvcMessage[];
     events: { kind: string; text: string; source: string; data: Record<string, unknown>; at: string }[];
+    sla_card: SvcSlaCard | null; can_explain: boolean;
 }
 export interface SvcTimeRow { id: number; user: string; mine: boolean; started_at: string; ended_at: string | null; minutes: number; kind: string; kind_label: string; description: string | null; source: string; edit_reason: string | null; running: boolean }
 export interface SvcTicketBrief { docno: string; company: string | null; details: string | null; contact_name: string | null; contact_phone: string | null; vip: boolean; state: string; started_at: string | null }
@@ -114,14 +117,14 @@ export interface SvcMyDay {
     transfers: { id: number; docno: string; details: string | null; company: string | null; from: string | null; reason: string }[];
 }
 export interface SvcMyTimer { running: boolean; docno?: string | null; details?: string | null; started_at?: string; id?: number }
-export interface SvcTicketQuery { q?: string; state?: string; active?: boolean; vip?: boolean; company_id?: string; technician?: string; no_technician?: boolean; mine?: boolean; replied?: boolean; page?: number; page_size?: number }
+export interface SvcTicketQuery { q?: string; state?: string; sla?: string; active?: boolean; vip?: boolean; company_id?: string; technician?: string; no_technician?: boolean; mine?: boolean; replied?: boolean; page?: number; page_size?: number }
 /** a hand-over with acceptance (stage 2e) */
 export interface SvcTransferRow {
     id: number; from: string | null; to: string | null; reason: string; checked: string | null; next_step: string | null; customer_due: string | null;
     state: string; created_at: string | null; answer: string | null; can_accept: boolean; can_cancel: boolean;
 }
 export interface SvcTransferIn { user_id: string; reason: string; checked?: string; next_step?: string; customer_due?: string }
-export interface SvcViewQuery { q?: string; state?: string; active?: boolean; vip?: boolean; mine?: boolean; replied?: boolean; no_technician?: boolean }
+export interface SvcViewQuery { q?: string; state?: string; sla?: string; active?: boolean; vip?: boolean; mine?: boolean; replied?: boolean; no_technician?: boolean }
 export interface SvcViews { can_share: boolean; views: { id: number; name: string; query: SvcViewQuery; shared: boolean; mine: boolean; by: string | null; can_delete: boolean }[] }
 export interface SvcBulkResult { action: string; dry_run: boolean; ok: number; skipped: number; rows: { docno: string; ok: boolean; text: string }[] }
 /** checklists and «פעולות מוכנות» (stage 2f) */
@@ -140,3 +143,43 @@ export interface SvcRunAction {
     version: number; template_id?: number; reply?: string; wait_reason?: string; follow_up_at?: string; task_title?: string; task_due_at?: string;
     checklist_id?: number; checklist_items?: SvcChecklistItem[];
 }
+
+/** SLA and service agreements (stage 3a) */
+export type SvcSlaLevel = 'critical' | 'high' | 'normal' | 'low';
+export interface SvcTerms {
+    hours: 'calendar' | '24x7';
+    targets: Record<SvcSlaLevel, { response_min: number | null; resolve_min: number | null }>;
+    visit_days: number | null; lab_days: number | null; stops: string[];
+    bank_hours: number | null; bank_period: 'month' | 'quarter'; services: string;
+}
+export interface SvcSlaSettings {
+    priority_map: Record<string, SvcSlaLevel>; default_level: SvcSlaLevel; response_formula: 'message' | 'take';
+    warn_pct: number[]; vip_warn_pct: number[]; policies: { default: SvcTerms; vip: SvcTerms };
+}
+export interface SvcSlaLabels {
+    levels: Record<string, string>; targets: Record<string, string>; stops: Record<string, string>; hours: Record<string, string>;
+    formulas: Record<string, string>; bank_periods: Record<string, string>;
+}
+export interface SvcSlaTarget { target: number; unit: 'min' | 'days'; elapsed?: number; pct: number; due_at: string | null; met_at: string | null; breached: boolean; paused: boolean; final: boolean }
+export interface SvcSlaBrief { pct: number | null; breached: boolean; open_breach: boolean; due_at: string | null; paused: boolean; done: boolean }
+export interface SvcSlaCard {
+    snapshot: { source: 'agreement' | 'policy'; name: string; version?: number; policy?: string; level: string; level_label: string; hours: string; hours_label: string | null;
+                stops: string[]; stop_labels: string[]; at: string; targets: Record<string, number | null> };
+    status: Record<string, SvcSlaTarget | boolean>; labels: Record<string, string>;
+    breaches: { id: number; target: string; label: string; at: string; data: Record<string, unknown>; explanation: string | null; explained_by: string | null; explained_at: string | null }[];
+}
+export interface SvcPlanRow { id: number; name: string; terms: SvcTerms; active: boolean; updated_by: string | null }
+export interface SvcAgreementRow {
+    id: number; company_id: string; company: string | null; plan_id: number | null; plan: string | null; title: string | null;
+    valid_from: string; valid_to: string | null; vip: boolean; terms: SvcTerms; escalation: string[]; notes: string | null; version: number;
+    status: 'active' | 'future' | 'ended'; status_label: string; updated_by: string | null; updated_at: string | null;
+}
+export interface SvcAgreements {
+    agreements: SvcAgreementRow[]; plans: SvcPlanRow[]; companies: { id: string; name: string }[]; can_write: boolean;
+    labels: { levels: Record<string, string>; stops: Record<string, string>; hours: Record<string, string>; bank_periods: Record<string, string>; status: Record<string, string> };
+}
+export interface SvcAgreementIn {
+    company_id?: string; plan_id: number | null; title: string; valid_from: string; valid_to: string | null; vip: boolean; terms: SvcTerms;
+    escalation: string[]; notes: string; version?: number; reason?: string;
+}
+export interface SvcAgreementVersion { version: number; reason: string | null; by: string | null; at: string; data: Record<string, unknown> }

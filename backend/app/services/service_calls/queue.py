@@ -23,6 +23,9 @@ BULK_MAX = 100
 BULK_ACTIONS = {"assign": "שיבוץ ל…", "release": "שחרור"}
 
 
+SLA_FILTERS = {"breached": "חריגה מ-SLA", "risk": "בסיכון SLA"}
+
+
 def normalize_view(q: Optional[dict]) -> dict:
     q = q if isinstance(q, dict) else {}
     out: dict = {}
@@ -31,6 +34,8 @@ def normalize_view(q: Optional[dict]) -> dict:
         out["q"] = text
     if q.get("state") in cfg.STATES:
         out["state"] = q["state"]
+    if q.get("sla") in SLA_FILTERS:
+        out["sla"] = q["sla"]
     for k in VIEW_BOOLS:
         if k in q and q[k] is not None:
             out[k] = bool(q[k])

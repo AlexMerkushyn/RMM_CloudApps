@@ -20,6 +20,7 @@ const TILES: [string, string, string][] = [
     ['in_progress', 'בטיפול', '/service-calls'], ['replied', 'הלקוח השיב', '/service-calls'], ['follow_up_due', 'מועד מעקב הגיע', '/service-calls'],
     ['onsite_pool', 'ממתינות להגעה', '/service-calls/boards?tab=field'], ['lab', 'במעבדה', '/service-calls/boards?tab=lab'],
     ['quotes_open', 'הצעות פתוחות', '/service-calls/boards?tab=quotes'], ['writes_failed', 'עדכונים שלא עברו', '/service-calls'],
+    ['sla_breached', 'חריגה מ-SLA', '/service-calls?sla=breached'], ['sla_risk', 'בסיכון SLA', '/service-calls?sla=risk'],
     ['stale', 'בלי תנועה', '#svc-journal'],
 ];
 const STATE: Record<string, string> = { assigned: 'משויכות', in_progress: 'בטיפול', waiting: 'ממתינות', onsite: 'הגעה', quote: 'הצעה', lab: 'מעבדה' };

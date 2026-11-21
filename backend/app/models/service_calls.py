@@ -28,6 +28,7 @@ class SvcSettings(Base):
     onsite_alert_min = Column(Integer, nullable=False, default=180, server_default="180")     # «אצל לקוח» this long → a reminder (stage 2d)
     transfer_accept_min = Column(Integer, nullable=False, default=30, server_default="30")    # a hand-over nobody accepted this long → the manager (stage 2e)
     auto_rules = Column(JSONB, nullable=False, default=dict, server_default="{}")             # settings.normalize_auto_rules (stage 2g)
+    sla = Column(JSONB, nullable=False, default=dict, server_default="{}")                    # settings.normalize_sla (stage 3a)
     monitor_from = Column(Date, nullable=True)               # tickets opened / changed from this day on (owner 2026-11-20)
     interval_work_s = Column(Integer, nullable=False, default=60, server_default="60")      # inside working hours
     interval_off_s = Column(Integer, nullable=False, default=900, server_default="900")     # outside them
@@ -85,6 +86,11 @@ class SvcTicket(Base):
     body_read_at = Column(DateTime(timezone=True), nullable=True)       # the last read of DOCTEXT_Q_2_SUBFORM
     last_customer_at = Column(DateTime(timezone=True), nullable=True)   # a new message not from a technician
     last_tech_at = Column(DateTime(timezone=True), nullable=True)       # the last thing a technician did in the portal
+    # --- SLA (stage 3a, services/service_calls/sla.py) ---
+    sla = Column(JSONB, nullable=True)                       # the terms taken when the ticket arrived (agreement / policy, version) — never rewritten
+    sla_status = Column(JSONB, nullable=True)                # per target: elapsed, pct, due, met, breached — refreshed by the tick
+    sla_due_at = Column(DateTime(timezone=True), nullable=True, index=True)   # the nearest unmet due moment (queue order)
+    first_response_at = Column(DateTime(timezone=True), nullable=True)
     version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -406,3 +412,78 @@ class SvcRuleHit(Base):
     fp = Column(String(64), nullable=False)
     at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
     data = Column(JSONB, nullable=False, default=dict, server_default="{}")
+
+
+class SvcPlan(Base):
+    """A service plan («Basic», «Premium»…): named default terms an agreement starts from (stage 3a)."""
+    __tablename__ = "svc_plans"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(80), nullable=False, unique=True)
+    terms = Column(JSONB, nullable=False, default=dict, server_default="{}")     # settings.normalize_terms
+    active = Column(Boolean, nullable=False, default=True, server_default="true")
+    updated_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class SvcAgreement(Base):
+    """A company's service agreement (CONCEPT.md §11). Never deleted — it ends by `valid_to`; every save is a new version
+    (`svc_agreement_versions`), and a ticket keeps the version it arrived under (`svc_tickets.sla`)."""
+    __tablename__ = "svc_agreements"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id", ondelete="CASCADE"), nullable=False, index=True)
+    plan_id = Column(Integer, ForeignKey("svc_plans.id", ondelete="SET NULL"), nullable=True)
+    title = Column(String(120), nullable=True)
+    valid_from = Column(Date, nullable=False)
+    valid_to = Column(Date, nullable=True)
+    vip = Column(Boolean, nullable=False, default=False, server_default="false")   # the whole company is VIP (§5.3)
+    terms = Column(JSONB, nullable=False, default=dict, server_default="{}")       # settings.normalize_terms
+    escalation = Column(JSONB, nullable=False, default=list, server_default="[]")  # employee ids of the customer's escalation contacts
+    notes = Column(Text, nullable=True)
+    version = Column(Integer, nullable=False, default=1, server_default="1")
+    created_by = Column(String(255), nullable=True)
+    updated_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class SvcAgreementVersion(Base):
+    __tablename__ = "svc_agreement_versions"
+    __table_args__ = (UniqueConstraint("agreement_id", "version", name="uq_svc_agreement_version"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    agreement_id = Column(Integer, ForeignKey("svc_agreements.id", ondelete="CASCADE"), nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    data = Column(JSONB, nullable=False)                      # the whole agreement as it was saved
+    reason = Column(Text, nullable=True)
+    by = Column(String(255), nullable=True)
+    at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcSlaPause(Base):
+    """A stretch when the ticket waited (a wait reason or «הצעת מחיר») — whether it stops the clock is the ticket's own terms."""
+    __tablename__ = "svc_sla_pauses"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    reason = Column(String(32), nullable=False)               # settings.SLA_STOPS
+    started_at = Column(DateTime(timezone=True), nullable=False)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class SvcSlaMark(Base):
+    """A warning (pct < 100) or a breach (100) of one target of a ticket — once each, never deleted; a breach may be explained."""
+    __tablename__ = "svc_sla_marks"
+    __table_args__ = (UniqueConstraint("ticket_id", "target", "pct", name="uq_svc_sla_mark"),)
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    target = Column(String(16), nullable=False)               # settings.SLA_TARGETS
+    pct = Column(Integer, nullable=False)
+    at = Column(DateTime(timezone=True), nullable=False)
+    data = Column(JSONB, nullable=False, default=dict, server_default="{}")   # what it was at that moment: state, owner, wait reason
+    explanation = Column(Text, nullable=True)
+    explained_by = Column(String(255), nullable=True)
+    explained_at = Column(DateTime(timezone=True), nullable=True)

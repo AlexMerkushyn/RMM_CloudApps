@@ -138,9 +138,11 @@ export const SvcSyncPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
 
 /** «שעות עבודה»: periods per weekday and holidays (owner 2026-11-20: a setting, not code) */
 export const SvcCalendarPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
-    const { s, save } = useSvcSettings();
+    const { s, save, load } = useSvcSettings();
+    const { enqueueSnackbar } = useSnackbar();
     const [edit, setCal] = useState<SvcCalendar | null>(null);
     const [busy, setBusy] = useState(false);
+    const [year, setYear] = useState(new Date().getFullYear());
     if (!s) return <Box textAlign="center" py={4}><CircularProgress /></Box>;
     const cal: SvcCalendar = edit ?? s.calendar;
     const dirty = JSON.stringify(cal) !== JSON.stringify(s.calendar);
@@ -153,7 +155,7 @@ export const SvcCalendarPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) 
             {!s.calendar.saved && <Alert severity="warning" sx={{ mb: 2 }}>שעות העבודה עוד לא נקבעו. עד השמירה הראשונה המודול פועל לפי ברירת המחדל: ראשון–חמישי 08:00–17:00.</Alert>}
             <Panel title="ימים ושעות עבודה" actions={<Chip size="small" label="שעון ישראל" />}>
                 <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
-                    בשעות העבודה הסנכרון בודק שינויים לפי «מרווח בשעות העבודה»; מחוץ להן — לפי «מרווח מחוץ לשעות העבודה». בהמשך אותן שעות ישמשו את חישוב ה-SLA.
+                    בשעות העבודה הסנכרון בודק שינויים לפי «מרווח בשעות העבודה»; מחוץ להן — לפי «מרווח מחוץ לשעות העבודה». אותן שעות משמשות גם את חישוב ה-SLA.
                 </Typography>
                 <Table size="small">
                     <TableBody>
@@ -181,7 +183,19 @@ export const SvcCalendarPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) 
                     </TableBody>
                 </Table>
             </Panel>
-            <Panel title="חגים וימי סגירה" actions={canWrite ? <Button size="small" startIcon={<AddIcon />} onClick={() => setCal({ ...cal, holidays: [...cal.holidays, { date: '', name: '' }] })}>יום</Button> : undefined}>
+            <Panel title="חגים וימי סגירה" actions={canWrite ? <>
+                <TextField select size="small" value={year} onChange={e => setYear(Number(e.target.value))} sx={{ width: 100 }} inputProps={{ 'aria-label': 'שנה' }}>
+                    {[0, 1, 2].map(d => new Date().getFullYear() + d).map(y => <MenuItem key={y} value={y}>{y}</MenuItem>)}
+                </TextField>
+                <Tooltip title={dirty ? 'קודם שומרים או מבטלים את השינויים' : 'חגי ישראל של השנה לפי הלוח העברי — ימים שכבר ברשימה נשארים'}><span>
+                    <Button size="small" variant="outlined" disabled={dirty || busy} data-testid="svc-holidays-add" onClick={async () => {
+                        setBusy(true);
+                        try { const r = await api.svcHolidays(year); enqueueSnackbar(r.added ? `נוספו ${r.added} חגים` : 'כל החגים של השנה כבר ברשימה', { variant: 'success' }); setCal(null); await load(); }
+                        catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
+                    }}>הוספת חגים לשנה</Button>
+                </span></Tooltip>
+                <Button size="small" startIcon={<AddIcon />} onClick={() => setCal({ ...cal, holidays: [...cal.holidays, { date: '', name: '' }] })}>יום</Button>
+            </> : undefined}>
                 {cal.holidays.length === 0 && <Typography variant="body2" color="text.secondary">אין ימים מיוחדים.</Typography>}
                 {cal.holidays.map((h, i) => (
                     <Box key={i} sx={{ display: 'flex', gap: 1, mb: 1, alignItems: 'center', flexWrap: 'wrap' }}>

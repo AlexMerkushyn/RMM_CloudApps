@@ -25,6 +25,7 @@ import { TpSettingsPanel } from '../Telephony/TpSettings';
 import { TpMonitorPanel } from '../Telephony/TpMonitor';
 import { TpCertCard } from '../Telephony/TpCert';
 import { VaSettingsPanel } from '../VoiceAi/VaSettings';
+import { SvcSlaPanel } from '../ServiceCalls/SvcSla';
 import { SvcCalendarPanel, SvcDutyPanel, SvcRulesPanel, SvcStatusMapPanel, SvcSyncPanel, SvcTechniciansPanel, SvcTemplatesPanel, SvcChecklistsPanel, SvcActionsPanel, SvcAutoRulesPanel } from '../ServiceCalls/SvcSettings';
 import { CdRequestsLog, CdSettingsPanel, CdWritesSwitch } from '../Cdata/CdSettings';
 import { M365SettingsTab } from '../M365/M365Settings';
@@ -538,6 +539,7 @@ const serviceCalls: ModuleDef = {
     tabs: [
         { key: 'sync', label: 'מעקב וסנכרון', render: ({ canWrite }) => <SvcSyncPanel canWrite={canWrite} /> },
         { key: 'calendar', label: 'שעות עבודה', render: ({ canWrite }) => <SvcCalendarPanel canWrite={canWrite} /> },
+        { key: 'sla', label: 'SLA', render: ({ canWrite }) => <SvcSlaPanel canWrite={canWrite} /> },
         { key: 'statuses', label: 'סטטוסים', render: ({ canWrite }) => <><SvcStatusMapPanel canWrite={canWrite} /><SvcRulesPanel canWrite={canWrite} /></> },
         { key: 'technicians', label: 'טכנאים', render: ({ canWrite }) => <SvcTechniciansPanel canWrite={canWrite} /> },
         { key: 'duty', label: 'מנהל תורן', render: ({ canWrite }) => <SvcDutyPanel canWrite={canWrite} /> },

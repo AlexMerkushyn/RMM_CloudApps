@@ -12,7 +12,7 @@ from typing import Optional
 from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.service_calls import SvcDuty, SvcEvent, SvcLabJob, SvcOutbox, SvcQuote, SvcTicket, SvcTimeEntry, SvcVisit
+from app.models.service_calls import SvcDuty, SvcEvent, SvcLabJob, SvcOutbox, SvcQuote, SvcSettings, SvcTicket, SvcTimeEntry, SvcVisit
 from app.models.user import User
 from app.services.service_calls import settings as cfg
 from app.services.service_calls.actions import ActionError, _enqueue, login_of
@@ -117,6 +117,11 @@ async def dashboard(db: AsyncSession, now: Optional[datetime] = None) -> dict:
         "quotes_open": (await db.execute(select(func.count()).select_from(SvcQuote).where(SvcQuote.step.in_(("prepare", "sent"))))).scalar() or 0,
         "writes_failed": (await db.execute(select(func.count()).select_from(SvcOutbox).where(SvcOutbox.state.in_(("failed", "conflict"))))).scalar() or 0,
     }
+    from app.services.service_calls import sla                 # stage 3a: from the status the tick keeps
+    srow = await db.get(SvcSettings, 1)
+    warn = cfg.normalize_sla(srow.sla if srow else None)["warn_pct"]
+    tiles["sla_breached"] = await cnt(sla.queue_cond("breached"))
+    tiles["sla_risk"] = await cnt(sla.queue_cond("risk", warn[-1] if warn else 80))
     # load per technician: their open tickets by state, today's minutes, a running timer
     day_start = datetime.combine(today_il(), datetime.min.time(), cfg.TZ)
     users = {u.id: u for u in (await db.execute(select(User).where(User.is_active.is_(True)))).scalars().all()}
@@ -152,7 +157,6 @@ async def dashboard(db: AsyncSession, now: Optional[datetime] = None) -> dict:
                                .where(SvcOutbox.state.in_(("failed", "conflict"))).distinct().limit(10))).scalars().all():
         decide.append(brief(t, "עדכון ל-Priority לא עבר"))
     duty = await duty_of(db)
-    from app.models.service_calls import SvcSettings
     from app.services.service_calls import presence
     srow = await db.get(SvcSettings, 1)
     team = await presence.team(db, (srow.onsite_alert_min if srow else 180) or 180, now)

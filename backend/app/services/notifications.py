@@ -290,6 +290,23 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"svc:due:{t.docno}:{t.follow_up_at.isoformat()}", "kind": "service_calls", "severity": "warn",
                         "title": f"מועד המעקב הגיע: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
                         "link": link, "at": t.follow_up_at.isoformat()})
+    # SLA (stage 3a): my tickets past a warning threshold / past the target — the status the tick keeps (never computed here)
+    sla_cfg = svc_cfg.normalize_sla(srow.sla if srow else None)
+    for t in mine:
+        warn = sla_cfg["vip_warn_pct"] if t.vip else sla_cfg["warn_pct"]
+        for key, st in (t.sla_status or {}).items():
+            if not isinstance(st, dict) or st.get("met_at") or st.get("final"):
+                continue
+            label = svc_cfg.SLA_TARGETS.get(key, key)
+            if st.get("breached"):
+                out.append({"key": f"svc:sla:{t.docno}:{key}:100", "kind": "service_calls", "severity": "error",
+                            "title": f"חריגה מ-SLA ({label}): {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
+                            "link": f"/service-calls?t={t.docno}", "at": None})
+            elif passed := [p for p in warn if st.get("pct", 0) >= p]:
+                out.append({"key": f"svc:sla:{t.docno}:{key}:{passed[-1]}", "kind": "service_calls", "severity": "warn",
+                            "title": f"SLA: {st['pct']}% מיעד «{label}» — {t.docno}",
+                            "text": (f"עד {datetime.fromisoformat(st['due_at']).astimezone(svc_cfg.TZ).strftime('%d/%m %H:%M')}" if st.get("due_at") else ""),
+                            "link": f"/service-calls?t={t.docno}", "at": None})
     if mine:
         bad = (await db.execute(select(SvcOutbox.ticket_id, func.count(), func.max(SvcOutbox.created_at))
                                 .where(SvcOutbox.ticket_id.in_([t.id for t in mine]), SvcOutbox.state.in_(("failed", "conflict")))
@@ -343,6 +360,12 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"svc:unassigned:{today.isoformat()}:{n}", "kind": "service_calls", "severity": "warn",
                         "title": f"{n} קריאות בלי מטפל יותר מ-{mins} דקות", "text": "לשבץ מ«לוח המנהל»",
                         "link": "/service-calls/dashboard", "at": oldest.isoformat() if oldest else None})
+    if (duty and duty.user_id == user.id) or (duty is None and holder):          # open breaches of SLA — the manager of the day
+        from app.services.service_calls import sla as svc_sla
+        n = (await db.execute(select(func.count()).where(SvcTicket.prio_active.is_(True), svc_sla.queue_cond("breached")))).scalar() or 0
+        if n:
+            out.append({"key": f"svc:slab:{today.isoformat()}:{n}", "kind": "service_calls", "severity": "error",
+                        "title": f"{n} קריאות בחריגה מ-SLA", "text": "הרשימה בתור — «חריגה מ-SLA»", "link": "/service-calls?sla=breached", "at": None})
     if duty is None and holder and srow and svc_cfg.is_work_time(svc_cfg.normalize_calendar(srow.calendar)):
         out.append({"key": f"svc:noduty:{today.isoformat()}", "kind": "service_calls", "severity": "warn", "title": "לא הוגדר מנהל תורן להיום",
                     "text": "ההתראות של המנהל מגיעות לכל מי שיש לו «שיבוץ וניהול»", "link": "/service-calls/dashboard", "at": None})

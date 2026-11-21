@@ -61,7 +61,7 @@ from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLa
                                      SvcTemplate, SvcTicket, SvcTimeEntry, SvcVisit)
 from app.models.user import User
 from app.services.service_calls import settings as cfg
-from app.services.service_calls import actions, kits, manager, presence, queue, routes, rules, sync, timer, transfers, work
+from app.services.service_calls import actions, agreements, kits, manager, presence, queue, routes, rules, sla, sync, timer, transfers, work
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/service-calls", tags=["service-calls"])
@@ -70,6 +70,8 @@ settings_write = check_permission("service_calls.settings", "write")
 work_read = check_permission("service_calls.work", "read")
 work_write = check_permission("service_calls.work", "write")
 tv_read = check_any_permission(["service_calls.tv", "service_calls.work"], "read")
+agreements_read = check_permission("service_calls.agreements", "read")
+agreements_write = check_permission("service_calls.agreements", "write")
 
 
 def _iso(d: Optional[datetime]) -> Optional[str]:
@@ -187,6 +189,7 @@ def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: 
         "state_since": _iso(t.state_since), "owner": owner, "owner_id": str(t.owner_id) if t.owner_id else None, "vip": t.vip,
         "synced_at": _iso(t.synced_at), "version": t.version,
         "replied": bool(t.last_customer_at and (not t.last_tech_at or t.last_customer_at > t.last_tech_at)),
+        "sla": sla.brief(t.sla_status),
     }
 
 
@@ -201,6 +204,7 @@ async def tickets(
     no_technician: bool = False,
     mine: bool = False,
     replied: bool = False,
+    sla_filter: Optional[str] = Query(None, alias="sla", max_length=12),
     page: int = Query(0, ge=0),
     page_size: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
@@ -214,6 +218,9 @@ async def tickets(
         conds.append(or_(SvcTicket.last_tech_at.is_(None), SvcTicket.last_customer_at > SvcTicket.last_tech_at))
     if state:
         conds.append(SvcTicket.state == state)
+    if sla_filter in queue.SLA_FILTERS:
+        warn = cfg.normalize_sla((await sync.get_or_create(db)).sla)["warn_pct"]
+        conds.append(sla.queue_cond(sla_filter, warn[-1] if warn else 80))
     if vip is not None:
         conds.append(SvcTicket.vip.is_(vip))
     if company_id:
@@ -309,6 +316,8 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
                       "send_error": (out_state[m.outbox_id].error if m.outbox_id in out_state else None)} for m in msgs],
         "outbox": [{"id": o.id, "payload": o.payload or {}, "state": o.state, "state_label": OUTBOX_STATE.get(o.state, o.state),
                     "error": o.error, "attempts": o.attempts, "created_at": _iso(o.created_at), "sent_at": _iso(o.sent_at)} for o in outbox],
+        "sla_card": await sla.card(db, t),
+        "can_explain": t.owner_id == me.id or await manager.is_manager(db, me) or user_can(me, "service_calls.agreements", "write"),
         "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind) or actions.EVENT_TEXT.get(e.kind) or routes.EVENT_TEXT.get(e.kind, e.kind), "source": e.source,
                     "data": e.data or {}, "at": _iso(e.at)} for e in events],
     }
@@ -1377,3 +1386,144 @@ async def ticket_action(docno: str, body: RunActionIn, db: AsyncSession = Depend
 async def rules_journal(rule: Optional[str] = Query(None, max_length=24), limit: int = Query(100, ge=1, le=500),
                         db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
     return {"labels": cfg.RULES_AUTO, "hits": await rules.journal(db, limit, rule or None)}
+
+
+# ---------- SLA and agreements (stage 3a) ----------
+
+class ExplainIn(BaseModel):
+    text: str = Field(..., max_length=2000)
+
+
+@router.post("/tickets/{docno}/sla/{mark_id}/explain")
+async def sla_explain(docno: str, mark_id: int, body: ExplainIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    from app.dependencies import user_can
+    from app.models.service_calls import SvcSlaMark
+    t = await _get(db, docno)
+    mark = await db.get(SvcSlaMark, mark_id)
+    if mark is None or mark.ticket_id != t.id:
+        raise HTTPException(status_code=404, detail="החריגה לא נמצאה")
+    if not (t.owner_id == me.id or await manager.is_manager(db, me) or user_can(me, "service_calls.agreements", "write")):
+        raise HTTPException(status_code=403, detail="מסביר חריגה: מי שהקריאה אצלו, המנהל התורן או מי שמנהל הסכמים")
+    try:
+        await sla.explain(db, mark, t, me, body.text)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+class HolidaysIn(BaseModel):
+    year: int = Field(..., ge=2020, le=2100)
+
+
+@router.post("/settings/holidays")
+async def add_holidays(request: Request, body: HolidaysIn, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    """«הוספת חגים לשנה»: Israel's holidays of the year from the Hebrew calendar in code (no outside call) — existing dates stay."""
+    from app.services.service_calls import holidays
+    row = await sync.get_or_create(db)
+    cal = cfg.normalize_calendar(row.calendar)
+    have = {h["date"] for h in cal["holidays"]}
+    new = [h for h in holidays.for_year(body.year) if h["date"] not in have]
+    cal["holidays"] = sorted(cal["holidays"] + new, key=lambda h: h["date"])
+    cal["saved"] = True
+    row.calendar, row.updated_by = cfg.normalize_calendar(cal), user.username
+    await db.commit()
+    await db.refresh(row)
+    await _audit(request, user, "SERVICE_CALLS_SETTINGS", {"changed": ["calendar"], "holidays_year": body.year, "added": len(new)})
+    return {"added": len(new), "settings": await get_settings(db, user)}
+
+
+@router.post("/settings/sla/reapply")
+async def sla_reapply(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    n = await sla.reapply_empty(db)
+    await _audit(request, user, "SERVICE_CALLS_SLA_REAPPLY", {"tickets": n})
+    return {"tickets": n}
+
+
+def _today() -> date:
+    return routes.today_il()
+
+
+@router.get("/agreements")
+async def agreements_list(company_id: Optional[UUID] = None, db: AsyncSession = Depends(get_db), me: User = Depends(agreements_read)):
+    from app.dependencies import user_can
+    from app.models.service_calls import SvcPlan
+    plans = (await db.execute(select(SvcPlan).order_by(SvcPlan.name))).scalars().all()
+    companies = [{"id": str(i), "name": n} for i, n in (await db.execute(select(Company.id, Company.name).order_by(Company.name))).all()]
+    return {"agreements": await agreements.listing(db, _today(), company_id), "plans": [agreements.plan_row(p) for p in plans],
+            "companies": companies, "can_write": user_can(me, "service_calls.agreements", "write"),
+            "labels": {"levels": cfg.SLA_LEVELS, "stops": cfg.SLA_STOPS, "hours": cfg.SLA_HOURS, "bank_periods": cfg.BANK_PERIODS,
+                       "status": agreements.STATUS_LABELS}}
+
+
+async def _agreement(db: AsyncSession, agreement_id: int):
+    from app.models.service_calls import SvcAgreement
+    ag = await db.get(SvcAgreement, agreement_id)
+    if ag is None:
+        raise HTTPException(status_code=404, detail="ההסכם לא נמצא")
+    return ag
+
+
+async def _agreement_audit(request: Request, user: User, action: str, ag) -> None:
+    await log_audit_event(user_id=user.id, user_name=user.username, action=action, module="service_calls.agreements", status=200,
+                          ip_address=client_ip(request), details={"agreement_id": ag.id, "company_id": str(ag.company_id), "version": ag.version})
+
+
+@router.post("/agreements")
+async def agreement_create(request: Request, body: dict = Body(...), db: AsyncSession = Depends(get_db), user: User = Depends(agreements_write)):
+    try:
+        ag = await agreements.create(db, user, body or {})
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await _agreement_audit(request, user, "SERVICE_CALLS_AGREEMENT", ag)
+    return await agreements_list(None, db, user)
+
+
+@router.put("/agreements/{agreement_id}")
+async def agreement_update(agreement_id: int, request: Request, body: dict = Body(...), db: AsyncSession = Depends(get_db),
+                           user: User = Depends(agreements_write)):
+    ag = await _agreement(db, agreement_id)
+    try:
+        await agreements.update(db, ag, user, body or {})
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await _agreement_audit(request, user, "SERVICE_CALLS_AGREEMENT", ag)
+    return await agreements_list(None, db, user)
+
+
+@router.get("/agreements/{agreement_id}/versions")
+async def agreement_versions(agreement_id: int, db: AsyncSession = Depends(get_db), _u: User = Depends(agreements_read)):
+    return {"versions": await agreements.versions(db, await _agreement(db, agreement_id))}
+
+
+@router.get("/agreements/contacts/{company_id}")
+async def agreement_contacts(company_id: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(agreements_read)):
+    """Who may be an escalation contact: the company's employees on «עובדים» (names only, hidden ones left out)."""
+    rows = (await db.execute(select(Employee.id, Employee.full_name).where(Employee.company_id == company_id, Employee.hidden_at.is_(None))
+                             .order_by(Employee.full_name))).all()
+    return [{"id": str(i), "name": n} for i, n in rows]
+
+
+@router.post("/plans")
+async def plan_create(request: Request, body: dict = Body(...), db: AsyncSession = Depends(get_db), user: User = Depends(agreements_write)):
+    try:
+        p = await agreements.save_plan(db, user, body or {})
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=user.id, user_name=user.username, action="SERVICE_CALLS_PLAN", module="service_calls.agreements", status=200,
+                          ip_address=client_ip(request), details={"plan_id": p.id, "name": p.name})
+    return await agreements_list(None, db, user)
+
+
+@router.put("/plans/{plan_id}")
+async def plan_update(plan_id: int, request: Request, body: dict = Body(...), db: AsyncSession = Depends(get_db), user: User = Depends(agreements_write)):
+    from app.models.service_calls import SvcPlan
+    p = await db.get(SvcPlan, plan_id)
+    if p is None:
+        raise HTTPException(status_code=404, detail="התוכנית לא נמצאה")
+    try:
+        await agreements.save_plan(db, user, body or {}, p)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=user.id, user_name=user.username, action="SERVICE_CALLS_PLAN", module="service_calls.agreements", status=200,
+                          ip_address=client_ip(request), details={"plan_id": p.id, "name": p.name})
+    return await agreements_list(None, db, user)

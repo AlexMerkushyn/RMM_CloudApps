@@ -25,6 +25,7 @@ import { RouteButtons, RoutePanels } from '../components/ServiceCalls/SvcRoutes'
 import { TaskList } from '../components/ServiceCalls/SvcTasks';
 import { BulkBar, ViewsMenu } from '../components/ServiceCalls/SvcQueueTools';
 import { ActionButton } from '../components/ServiceCalls/SvcKits';
+import { SlaChip, SlaPanel } from '../components/ServiceCalls/SvcSla';
 import type { SvcViewQuery } from '../types/serviceCalls';
 
 const NO_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
@@ -289,6 +290,7 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                     {t.owner && <Chip size="small" variant="outlined" label={`אצל ${t.owner}`} />}
                 </Box>
                 <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 1 }}>{t.details || '—'}</Typography>
+                <SlaPanel t={t} onCard={onCard} />
                 <TicketActions t={t} onCard={onCard} reload={() => setTick(x => x + 1)} />
                 <RouteButtons t={t} onCard={onCard} />
                 <RoutePanels t={t} reload={() => { setTick(x => x + 1); onChanged(); }} />
@@ -360,10 +362,12 @@ const ServiceCallsPage: React.FC = () => {
     const [noTech, setNoTech] = useState(false);
     const [mine, setMine] = useState(false);
     const [replied, setReplied] = useState(false);
+    const [sla, setSla] = useState<string>(() => params.get('sla') || '');
     const [page, setPage] = useState<GridPaginationModel>({ page: 0, pageSize: 50 });
     const open = params.get('t');
     const canSettings = checkPermission(user, 'service_calls.settings', 'read');
     const canWrite = checkPermission(user, 'service_calls.work', 'write');
+    const canAgreements = checkPermission(user, 'service_calls.agreements', 'read');
     const [selection, setSelection] = useState<GridRowSelectionModel>(NO_SELECTION);
     const [isManager, setIsManager] = useState(false);
     useEffect(() => {
@@ -371,22 +375,22 @@ const ServiceCallsPage: React.FC = () => {
         api.svcDuty().then(d => { if (alive) setIsManager(d.is_manager); }).catch(() => undefined);
         return () => { alive = false; };
     }, []);
-    const current: SvcViewQuery = { q: query || undefined, state: state || undefined, active, vip, mine, replied, no_technician: noTech };
+    const current: SvcViewQuery = { q: query || undefined, state: state || undefined, sla: sla || undefined, active, vip, mine, replied, no_technician: noTech };
     const applyView = (v: SvcViewQuery) => {
-        setQ(v.q || ''); setQuery(v.q || ''); setState(v.state || ''); setActive(v.active ?? true);
+        setQ(v.q || ''); setQuery(v.q || ''); setState(v.state || ''); setSla(v.sla || ''); setActive(v.active ?? true);
         setVip(!!v.vip); setMine(!!v.mine); setReplied(!!v.replied); setNoTech(!!v.no_technician);
     };
     const selected = selection.type === 'include' ? Array.from(selection.ids).map(String)
         : (data?.rows || []).map(r => r.docno).filter(d => !selection.ids.has(d));
 
     useEffect(() => { const h = setTimeout(() => setQuery(q.trim()), 350); return () => clearTimeout(h); }, [q]);
-    useEffect(() => { setPage(p => ({ ...p, page: 0 })); setSelection(NO_SELECTION); }, [query, state, active, vip, noTech, mine, replied]);
+    useEffect(() => { setPage(p => ({ ...p, page: 0 })); setSelection(NO_SELECTION); }, [query, state, sla, active, vip, noTech, mine, replied]);
     const load = useCallback(async () => {
         setLoading(true);
         try {
-            setData(await api.svcTickets({ q: query || undefined, state: state || undefined, active, vip: vip || undefined, no_technician: noTech || undefined, mine: mine || undefined, replied: replied || undefined, page: page.page, page_size: page.pageSize }));
+            setData(await api.svcTickets({ q: query || undefined, state: state || undefined, sla: sla || undefined, active, vip: vip || undefined, no_technician: noTech || undefined, mine: mine || undefined, replied: replied || undefined, page: page.page, page_size: page.pageSize }));
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את הקריאות'), { variant: 'error' }); } finally { setLoading(false); }
-    }, [query, state, active, vip, noTech, mine, replied, page, enqueueSnackbar]);
+    }, [query, state, sla, active, vip, noTech, mine, replied, page, enqueueSnackbar]);
     useEffect(() => { load(); }, [load]);
     useEffect(() => { const h = setInterval(load, 60000); return () => clearInterval(h); }, [load]);
 
@@ -400,6 +404,7 @@ const ServiceCallsPage: React.FC = () => {
         { field: 'prio_status', headerName: 'סטטוס ב-Priority', width: 140, sortable: false },
         { field: 'owner', headerName: 'אצל', width: 110, sortable: false },
         { field: 'prio_technician', headerName: 'טכנאי', width: 130, sortable: false, valueGetter: (_v, r) => (r.technician_assigned ? r.technician_user || r.prio_technician : 'לא שובץ') },
+        { field: 'sla', headerName: 'SLA', width: 90, sortable: false, renderCell: p => <SlaChip sla={p.row.sla} /> },
         { field: 'started_at', headerName: 'נפתחה', width: 140, sortable: false, valueGetter: (_v, r) => dt(r.started_at) },
     ], []);
 
@@ -413,6 +418,7 @@ const ServiceCallsPage: React.FC = () => {
                 <Button component={RouterLink} to="/service-calls/my-day" variant="outlined" size="small" data-testid="svc-myday-link">היום שלי</Button>
                 <Button component={RouterLink} to="/service-calls/dashboard" variant="outlined" size="small" data-testid="svc-dashboard-link">לוח המנהל</Button>
                 <Button component={RouterLink} to="/service-calls/boards" variant="outlined" size="small" data-testid="svc-boards-link">יציאות, מעבדה והצעות</Button>
+                {canAgreements && <Button component={RouterLink} to="/service-calls/agreements" variant="outlined" size="small" data-testid="svc-agreements-link">הסכמי שירות</Button>}
                 {canSettings && <ModuleSettingsLink module="service_calls" />}
             </Box>
             {data && !data.monitor_from && (
@@ -430,6 +436,8 @@ const ServiceCallsPage: React.FC = () => {
                     <Chip label="הלקוח השיב" color={replied ? 'primary' : 'default'} variant={replied ? 'filled' : 'outlined'} onClick={() => setReplied(!replied)} data-testid="svc-replied" />
                     <Chip label="הקריאות שלי" color={mine ? 'primary' : 'default'} variant={mine ? 'filled' : 'outlined'} onClick={() => setMine(!mine)} data-testid="svc-mine" />
                     <Chip label="ללא טכנאי" color={noTech ? 'primary' : 'default'} variant={noTech ? 'filled' : 'outlined'} onClick={() => setNoTech(!noTech)} data-testid="svc-no-tech" />
+                    <Chip label="חריגה מ-SLA" color={sla === 'breached' ? 'error' : 'default'} variant={sla === 'breached' ? 'filled' : 'outlined'} onClick={() => setSla(sla === 'breached' ? '' : 'breached')} data-testid="svc-sla-breached" />
+                    <Chip label="בסיכון SLA" color={sla === 'risk' ? 'warning' : 'default'} variant={sla === 'risk' ? 'filled' : 'outlined'} onClick={() => setSla(sla === 'risk' ? '' : 'risk')} />
                     <ViewsMenu current={current} onApply={applyView} />
                 </Box>
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5 }} data-testid="svc-states">
