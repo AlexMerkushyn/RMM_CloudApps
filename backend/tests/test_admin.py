@@ -16,12 +16,11 @@ from app.db.session import AsyncSessionLocal
 from app.models.company import Company
 from app.models.employee import Employee
 from app.models.smtp import SmtpConfig
-from app.models.ticket import Ticket
 from app.models.user import User
 from app.models.user_group import UserGroup
 from app.routers import smtp_config as smtp_router
 from app.services import domain_email_service as des
-from app.services import notification_service, system_mail
+from app.services import system_mail
 
 PREFIX = "admtest"
 
@@ -80,13 +79,6 @@ def test_params_from_config():
     assert system_mail.split_recipients("a@x.com; b@x.com,, ") == ["a@x.com", "b@x.com"]
 
 
-def test_ticket_mail_html():
-    t = Ticket(id=uuid.uuid4(), company_id=uuid.uuid4(), ticket_type="תקלה", form_data={"name": "<b>דנה</b>", "urgent": True})
-    subject, body = notification_service.build_ticket_mail(t, "חברה", {"properties": {"name": {"title": "שם"}}})
-    assert subject == "קריאת שירות חדשה — חברה — תקלה"
-    assert 'dir="rtl"' in body and "&lt;b&gt;דנה" in body and ">שם<" in body and ">כן<" in body
-
-
 # ---------- API ----------
 
 @pytest.fixture(scope="module")
@@ -105,7 +97,6 @@ def ctx(app_client):
     async def cleanup():
         async with AsyncSessionLocal() as db:
             ids = select(Company.id).where(Company.name.like(PREFIX + "%"))
-            await db.execute(delete(Ticket).where(Ticket.company_id.in_(ids)))
             await db.execute(delete(Employee).where(Employee.company_id.in_(ids)))
             await db.execute(delete(SmtpConfig).where(SmtpConfig.company_id.in_(ids)))
             await db.execute(Company.__table__.update().where(Company.name.like(PREFIX + "%")).values(parent_id=None))
@@ -118,7 +109,7 @@ def ctx(app_client):
     async def setup():
         async with AsyncSessionLocal() as db:
             admin = UserGroup(name=PREFIX + "_a", permissions=normalize_permissions({"companies": "write", "system.smtp": "write"}))
-            reader = UserGroup(name=PREFIX + "_r", permissions=normalize_permissions({"portfolio.home": "read"}))   # not tickets.submit: its module switch (open_ticket) is off on some servers
+            reader = UserGroup(name=PREFIX + "_r", permissions=normalize_permissions({"portfolio.home": "read"}))
             db.add_all([admin, reader])
             await db.flush()
             tokens = {}
@@ -151,7 +142,6 @@ def outbox(monkeypatch):
         return True, None
 
     monkeypatch.setattr(smtp_router, "send_html", fake_send)
-    monkeypatch.setattr(notification_service, "send_html", fake_send)
     return sent
 
 
@@ -193,7 +183,8 @@ def test_system_smtp_crud_and_test(ctx, outbox):
     assert not r.json()["is_password_set"]
     assert client.get("/api/smtp/global", headers=h["r"]).status_code == 403
     ov = client.get("/api/smtp/overview", headers=h["a"]).json()
-    assert ov["system"]["configured"] and {u["key"] for u in ov["usage"]} >= {"user_mail", "tickets", "domains", "mail2priority"}
+    assert ov["system"]["configured"] and {u["key"] for u in ov["usage"]} >= {"user_mail", "domains", "mail2priority"}
+    assert "tickets" not in {u["key"] for u in ov["usage"]} and "companies" not in ov   # «פתיחת קריאה» removed 2026-11-20
 
 
 async def _clear_system():
@@ -207,37 +198,24 @@ async def _resolve_any():
         return await des.resolve_any_smtp(db)
 
 
-def test_company_mail_and_ticket_notification(ctx, outbox):
+def test_open_ticket_module_removed(ctx):
+    """«פתיחת קריאה» was removed completely (owner 2026-11-20): no forms / tickets / per-company mail routes, no permission keys,
+    no module switch; the system recipients stay — «עוזר קולי» sends to them."""
+    from app.core.permissions import PERMISSIONS
+    from app.routers.system import TOGGLE_KEYS
+    from app.services.voice_ai import actions as va_actions
     client, h = ctx
+    paths = {getattr(r, "path", "") for r in client.app.routes}
+    assert not any(p.startswith(("/api/tickets", "/api/forms")) or p.endswith("/smtp") and p.startswith("/api/companies") for p in paths)
+    assert not any(k.startswith("tickets.") for k in PERMISSIONS) and "open_ticket" not in TOGGLE_KEYS
+    assert "open_ticket" not in client.get("/api/system/modules", headers=h["a"]).json()
     client.put("/api/smtp/global", headers=h["a"], json={"host": "sys.example.com", "port": 587, "security": "starttls",
                                                          "username": "", "sender_email": "sys@example.com", "recipients": "all@example.com"})
-    c = client.post("/api/companies/", headers=h["a"], json={"name": PREFIX + " Mail"}).json()
-    cid = c["id"]
-    assert client.get(f"/api/companies/{cid}/smtp", headers=h["a"]).json()["configured"] is False
-    r = client.put(f"/api/companies/{cid}/smtp", headers=h["a"], json={"recipients": "boss@example.com"})
-    assert r.status_code == 200 and r.json()["recipients"] == "boss@example.com" and not r.json()["own_server"]
 
-    async def ticket():
+    async def recipients():
         async with AsyncSessionLocal() as db:
-            t = Ticket(company_id=uuid.UUID(cid), ticket_type="תקלה", form_data={"x": 1})
-            db.add(t)
-            await db.commit()
-            return str(t.id)
-
-    tid = client.portal.call(ticket)
-    client.portal.call(notification_service.NotificationService.send_ticket_notification, tid)
-    assert outbox[-1]["to"] == ["boss@example.com"] and outbox[-1]["params"].host == "sys.example.com"
-    # own server of the company
-    r = client.put(f"/api/companies/{cid}/smtp", headers=h["a"], json={"recipients": "boss@example.com", "own_server": True,
-                   "server": {"host": "own.example.com", "port": 25, "security": "none", "sender_email": "c@example.com"}})
-    assert r.json()["own_server"]
-    client.portal.call(notification_service.NotificationService.send_ticket_notification, tid)
-    assert outbox[-1]["params"].host == "own.example.com"
-    rows = client.get("/api/smtp/overview", headers=h["a"]).json()["companies"]
-    assert any(x["company_id"] == cid and x["own_server"] for x in rows)
-    assert client.delete(f"/api/companies/{cid}/smtp", headers=h["a"]).status_code == 200
-    client.portal.call(notification_service.NotificationService.send_ticket_notification, tid)
-    assert outbox[-1]["to"] == ["all@example.com"]
+            return await va_actions.mail_recipients(db, {"ticket": {"email_to": []}})
+    assert client.portal.call(recipients) == ["all@example.com"]
 
 
 def test_company_slug_parent_and_delete(ctx):
@@ -259,15 +237,14 @@ def test_company_slug_parent_and_delete(ctx):
     assert r.json()["is_active"] is False
     names = [c["name"] for c in client.get("/api/companies/?active_only=true", headers=h["r"]).json()]
     assert f"{PREFIX} Alpha" in names and f"{PREFIX} Beta" not in names
-    # usage + delete with employees and tickets (no DB cascade); the child becomes top-level
+    # usage + delete with employees (no DB cascade); the child becomes top-level
     async def add_data():
         async with AsyncSessionLocal() as db:
             db.add(Employee(company_id=uuid.UUID(a["id"]), full_name="x y"))
-            db.add(Ticket(company_id=uuid.UUID(a["id"]), ticket_type="t", form_data={}))
             await db.commit()
     client.portal.call(add_data)
     u = client.get(f"/api/companies/{a['id']}/usage", headers=h["a"]).json()
-    assert u["employees"] == 1 and u["tickets"] == 1 and u["children"] == 1
+    assert u["employees"] == 1 and u["children"] == 1 and "tickets" not in u
     stats = {s["company_id"]: s for s in client.get("/api/companies/stats", headers=h["a"]).json()}
     assert stats[a["id"]]["employees"] == 1
     assert client.delete(f"/api/companies/{a['id']}", headers=h["r"]).status_code == 403

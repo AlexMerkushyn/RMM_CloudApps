@@ -4,6 +4,315 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [2.43.0] - 2026-11-21
+
+**«קריאות שירות» — the new module (stages 0–4), and the old «פתיחת קריאה» module removed.** The module is off by default (ניהול → מודולים ואינטגרציות), and «כתיבה ל-Priority» is off by default.
+
+- **Migrations (19, up to `a7d9f1h3j5l7`):**
+  - `h7j9l1n3p5r7` drops the old «פתיחת קריאה» tables (`tickets`, `form_schemas`, per-company SMTP rows) — the owner's decision of 2026-11-20;
+  - `i8k0m2o4q6s8` … `a7d9f1h3j5l7` add the `svc_*` tables and columns.
+- **After the deploy:**
+  - check `alembic current` = `a7d9f1h3j5l7`, the services' start times and the version in the footer;
+  - give the new permissions to groups as needed: «עבודה על קריאות», «שיבוץ וניהול», «מסך טלוויזיה», «הגדרות קריאות שירות», «הסכמי שירות ו-SLA», «דוחות קריאות שירות», «קריאות שירות של החברה»;
+  - to start: switch the module on, then in its settings set «מעקב מתאריך», the working hours («הוספת חגים לשנה»), the status map and the technicians' Priority logins;
+  - «כתיבה ל-Priority» only after the Priority admin allows «נסגרה» and fixes the workflow refusal seen on SC26000050;
+  - the release mail goes out by itself once.
+- **Release review fixes:**
+  - the outbox's PATCHes to Priority (the APPEND of a reply, the status + technician) now go with `retries=1`. Before, the shared Priority client repeated a PATCH by itself after a 5xx / network error, which could append a reply twice when the first answer was lost. A lost answer is still checked by the header on the outbox's next attempt. `FakeClient` refuses a PATCH without `retries=1`;
+  - the model `SvcTimeEntry` declares the partial unique index `uq_svc_time_running` that the migration already creates;
+  - PROJECT_STATE's migrations head and the e2e header are brought up to date.
+
+- **«קריאות שירות» — stage 4d: «תקלה כללית»** — one problem behind tickets of several customers (migration `a7d9f1h3j5l7`: `svc_incidents`, `svc_incident_tickets`, `svc_incident_updates`).
+  - **Managing.** Only a manager (`manager.is_manager`) opens one, from «לוח המנהל» or the queue's mass action «תקלה כללית…». A manager adds / removes tickets, sends updates and closes it. A ticket is in at most one open incident.
+  - **«עדכון ללקוחות».** One base text goes to each open ticket separately, as a reply through the outbox, rendered with that ticket's own fields ({customer}, {contact}…).
+    - A text that names one of the incident's customers (portal company / Priority name) is refused.
+    - Always a preview first: how many get it, which are skipped (closed) and what a few of them will read.
+    - Sending is audited as `SERVICE_CALLS_INCIDENT`. Internal notes are never sent.
+  - **Closing the incident does not close the tickets.** The card of a ticket in an open incident shows «חלק מתקלה כללית» with the last update.
+  - **Backend.**
+    - `actions.reply` is split: `append_reply` is now the one writer of replies (the owner check stays in `reply`; incidents check the manager).
+    - New module `services/service_calls/incidents.py`.
+    - Endpoints: `/incidents` (GET / POST), `/incidents/{id}` (GET), `/incidents/{id}/tickets` (POST / DELETE), `/incidents/{id}/update`, `/incidents/{id}/close`.
+  - **Tests.** `test_incidents`, with a mutation check on the leak guard. E2E: 45 checks; nothing is created.
+  - **Stage 4 is closed.**
+
+- **«קריאות שירות» — stage 4c: «מאמר למאגר»** — a «מאגר מידע פנימי» article from a ticket, checked by a person (no migration).
+  - **The draft** (`POST /tickets/{docno}/kms/draft`, work write) builds the problem / what was done / the solution from the ticket. Its sources are the details, the customer's first message, the technicians' replies and internal notes (the last 15), and the close code.
+    - It is scrubbed first (`knowledge.scrub`). Removed: the company's / customer's names, the contact (also the first name alone), the company's employees, the ticket number, phones, e-mails, IPs, URLs, passwords after «סיסמה / password / pass / pwd / pin / קוד», and token-like strings (24+ characters).
+    - The person sees what was removed, by type.
+  - **Saving** (`POST /tickets/{docno}/kms`) needs «בדקתי שאין במאמר פרטי לקוח, סיסמאות או מידע רגיש».
+    - The server scrubs the edited text again.
+    - It creates a **personal** KMS article of that person (tag «קריאות שירות»). The article reaches the general zone only through the KMS approval request.
+    - It adds the event «נוצר מאמר ב«מאגר מידע פנימי»».
+  - Shown only while the «מאגר מידע פנימי» module is on (`kms_on` in the card).
+  - **Tests.** `test_scrub_customer_data_and_secrets`, `test_kms_article_from_ticket`. E2E: 44 checks; the draft is opened and never saved.
+
+- **«קריאות שירות» — stage 4b: customer devices in tickets** (migration `z6c8e0g2i4k6`: `svc_ticket_assets`).
+  - **«ציוד» in the card.** Devices tied to the ticket, with a snapshot of name / model / serial.
+    - «הוספת מכשיר» searches the company's devices from the portal's local copies only:
+      - «ציוד לקוח» (`svc_assets`);
+      - ScreenConnect (machines of the groups linked to the company);
+      - Acronis (devices of the linked customers);
+      - FortiGate;
+      - Microsoft 365 (devices of all the company's tenants).
+    - Each source is shown only with its own «תיק לקוח» / module view permission and module switch.
+    - A device with the ticket's Priority serial (SERNUM) is suggested.
+    - «קריאות קודמות» lists the device's other tickets, matched by device or by serial.
+    - «חוזרת» marks another ticket on the device within 30 days (Т40).
+  - **Lab intake.** The device received into the lab is tied to the ticket by itself.
+  - **Backend.**
+    - New module `services/service_calls/assets.py`.
+    - Endpoints: `GET /tickets/{docno}/devices/search`, `POST /tickets/{docno}/devices`, `DELETE /tickets/{docno}/devices/{id}`, `GET /tickets/{docno}/devices/{id}/tickets`.
+    - New events: `device_linked`, `device_unlinked`.
+  - **Tests.** `test_devices_in_tickets`, with mutation checks on the source permission and the company scope of ScreenConnect groups. The fixture removes its `svt-*` machines and groups. E2E: 43 checks.
+
+- **«קריאות שירות» — stage 4a: calls of the company PBX in tickets** (migration `y5b7d9f1h3j5`: `svc_call_links`, `svc_time_entries.call_id`, `svc_tasks.call_id`). It reads only the portal's own journal `pbx_calls`: nothing is sent to the PBX and there is no click-to-call from a ticket.
+  - **Who sees what.** Who sees a call is exactly «טלפוניה»'s rule (`calls.visible_cond`): `telephony.calls_all`, or `telephony.calls_own` and the call is on my internal number. A caller's number alone never shows tickets (Т31).
+  - **«שיחות» in the card.**
+    - Tied calls, plus suggestions: calls of the contact's number (the ticket's phone, the employee's work / mobile phones) since a day before the ticket opened, offered for «קישור».
+    - «רישום כזמן» turns a tied answered call into a «טלפון» time entry. Only who talked can do it, once per call, and never over time already counted: overlapping timer / entries are refused (Т31).
+    - «ביטול קישור» works while no time was taken from the call.
+    - The phone field gets a plain `tel:` link «התקשרות».
+  - **From a call** (journal row «קריאות», incoming-call card «קריאות פתוחות» → `/service-calls?call=<id>`): the open tickets of the call's company and of tickets whose contact has that number, with «קישור».
+  - **Missed call → task.** A missed call (`pbx.calls.missed_cond`, not called back) from the contact of exactly one open ticket adds the task «לחזור ל…» for the ticket's owner, once per call. The task is done by itself when «חזרנו ללקוח» is marked in «טלפוניה». This runs in `service_calls_tick` while the telephony module is on.
+  - **Backend.**
+    - New module `services/service_calls/calls.py`.
+    - Endpoints: `POST/DELETE /tickets/{docno}/calls/{call_id}`, `POST /tickets/{docno}/calls/{call_id}/time`, `GET /calls/{call_id}/tickets`.
+    - New events: `call_linked`, `call_unlinked`, `time_call`, `call_missed_task`.
+  - **Tests.** `test_calls_in_tickets`, with mutation checks on the no-double-count rule, the visibility of calls and the number → tickets match. The fixture deletes its `svt-*` calls.
+
+- **«קריאות שירות» — stage 3d: «בריאות הסנכרון» and the history import** (migration `x4a6c8e0g2i4`: `svc_settings.history`, `svc_tickets.imported`).
+  - **Settings tab «בריאות הסנכרון»** (`services/service_calls/health.py`, `GET /service-calls/health`, `service_calls.settings`). It is computed from our own state only, with no Priority call. Each check is green / blue / orange / red.
+    - Checks: the connection, «מעקב מתאריך», automatic sync, the last read (its time and error, and whether it is late for the interval), the full list, open tickets not refreshed in three full lists, bodies never read, the write queue (pending / oldest / failed / conflicts, «כתיבה ל-Priority» off), API calls today against the limit, and the history import.
+    - Also shows API calls per day for 7 days (the Redis counters).
+  - **«ייבוא היסטוריה»** (`services/service_calls/history.py`).
+    - Imports Priority's closed tickets (`ACTIVEFLAG eq 'N'`) from N months (12 by default, at most 36) before «מעקב מתאריך» up to it.
+    - A person only queues it (`POST /history/start`, `/history/cancel`, audited `SERVICE_CALLS_HISTORY`). The tick reads `PAGES_PER_TICK` = 3 pages of 1000 a minute through `sync.Reader` (GET only, counted as `svc_history`, under `svc:sync`). It waits while the daily limit is reached or «סנכרון אוטומטי» is off.
+    - An existing ticket is never touched. A new one gets `imported = true`: Priority fields and the state by the status map since STATUSDATE, VIP by the rules, the event «נקלטה מההיסטוריה של Priority». It gets no body, no time and no SLA.
+    - Reports count imported tickets in «נפתחו» / «נסגרו».
+  - **Tests.** `test_history_import_and_health`: the cursor across ticks, the border dates, closed only, existing tickets untouched, the daily limit, cancel, GET only. `FakeClient` understands the import's filter. E2E: 42 checks; the import is never pressed.
+
+- **«קריאות שירות» — stage 3c: reports** (no migration).
+  - **Page «דוחות»** (`/service-calls/reports`, new permission «דוחות קריאות שירות» `service_calls.reports`).
+    - Filters: period (Israel's dates, up to a year), customer, technician, VIP only.
+    - Numbers: «נפתחו» / «נסגרו» (by the closing moment) / «בוטלו», by day; open now by age and state.
+    - Response and resolve times in working hours (median and P90; resolve uses the SLA clock when the ticket has one), and time spent waiting, by reason.
+    - SLA compliance per target, for tickets opened in the period.
+    - Worked time by technician (open / closed / time — load, not a rating), by kind and by customer.
+    - Visits, lab, quotes (amounts), hand-overs.
+  - **Drill-down.** Every number opens the tickets behind it, by the same definition (`reports.tickets`, at most 500).
+  - **Export.** CSV of tickets and of worked time, every cell through `utils/spreadsheet.safe_row`. A contact's name only for who may see contacts. Audited as `SERVICE_CALLS_EXPORT`.
+  - **«נתונים חלקיים»** shows when the period starts before «מעקב מתאריך» or the last sync failed.
+  - **Backend.**
+    - New module `services/service_calls/reports.py`, which also holds the definitions.
+    - Endpoints: `GET /service-calls/reports/summary`, `/reports/tickets`, `/reports/export`.
+  - **Tests.**
+    - New `test_reports`, with mutation checks on hiding contacts and on «נסגרו» counting by the closing moment.
+    - The fixture now sets today's real «מנהל תורן» aside and puts it back afterwards. The owner had set one on dev, and the bell tests expect none.
+    - E2E: 41 checks; nothing is exported.
+
+- **«קריאות שירות» — stage 3b: tabs in «תיק לקוח»** (no migration).
+  - **«קריאות שירות»** (tab `/portfolio/:id/service-calls`).
+    - Tiles: «פתוחות», «VIP פתוחות», «בחריגה מ-SLA», «נסגרו ב-30 יום».
+    - «עמידה ביעדים — 90 יום»: per target, on time vs late.
+    - «זמן עבודה» for the current month / quarter, set by the active agreement's bank period, measured against the bank of hours. Over the bank shows in red.
+    - A summary of the agreement and the company's tickets (open / closed / all) with their SLA.
+  - **«הסכם שירות»** (tab `/portfolio/:id/agreement`). With `service_calls.agreements` this is the agreement editor with the company already chosen; for everyone else, a read-only summary and the list of agreements.
+  - **New permission «קריאות שירות של החברה»** (`portfolio.service_calls`, read only) opens just these tabs, not the queue.
+    - A contact's name is shown only with `service_calls.work` or `portfolio.employees`.
+    - A ticket number opens the card only with `service_calls.work`.
+  - **Backend.**
+    - `GET /service-calls/company/{company_id}` (`portfolio.service_calls` or `service_calls.work`) serves one company only, from our copy.
+    - New helper `agreements.period_start`.
+  - **Tests.** `test_company_tab`, with mutation checks on counting only this company's time and on hiding contacts. E2E: 40 checks.
+
+- **«קריאות שירות» — stage 3a: SLA and service agreements** (migration `w3z5b7d9f1h3`; everything in the portal, nothing written to Priority).
+  - **Terms of a ticket.** Taken once when the ticket arrives (`svc_tickets.sla`), with the agreement's version, and never rewritten. They come from the company's agreement valid on the opening day; without one, from the default policy («מדיניות VIP» for a VIP ticket, «מדיניות ברירת מחדל» otherwise). A ticket closed before it got terms is not measured.
+  - **Targets.** «תגובה ראשונה» and «פתרון» per urgency level (Priority PRIORITY → «קריטי / גבוה / רגיל / נמוך», a setting), counted in working minutes of the portal calendar or 24/7. «הגעה ללקוח» and «מעבדה» are counted in working days. An empty target means «אין יעד».
+  - **What counts as a first response.** A technician's message that reached Priority (an automatic reply does not count, and neither does a portal reply that was never sent), or, as a setting, the first move out of «ממתינה להקצאה».
+  - **Clock stops.** The wait reasons chosen in the terms and «הצעת מחיר» stop the clock. The tick rebuilds the stretches from the ticket's state (`svc_sla_pauses`), so a wait started by a person, a route or Priority counts the same way. A hand-over never resets the clock.
+  - **Warnings and breaches** (`svc_sla_marks`, once each, never deleted).
+    - Warnings at 50 / 80 % (VIP 30 / 60 %, settings) go to the owner's bell.
+    - A breach is red in the owner's bell; the manager of the day sees «N קריאות בחריגה מ-SLA».
+    - A breach adds the event «חריגה מיעד SLA» with the ticket's state at that moment.
+    - «הסבר חריגה» is open to the owner, the manager or whoever manages agreements; the breach itself stays.
+  - **Agreements** (new permission «הסכמי שירות ו-SLA» `service_calls.agreements`, page `/service-calls/agreements`; `svc_agreements` + `svc_agreement_versions`).
+    - Fields: company, plan, valid from / to, «החברה VIP» (marks the company's open tickets VIP), targets, clock stops, bank of hours, included services, escalation contacts from «עובדים», notes.
+    - Every save needs a reason and is kept as a version. An agreement is never deleted; it ends with «בתוקף עד».
+    - Plans (`svc_plans`) are ready-made terms that fill in a new agreement.
+  - **Settings tab «SLA»** (`svc_settings.sla`, `settings.normalize_sla` / `normalize_terms`): the urgency map, the first-response formula, the warning thresholds and the two default policies. The button «החלת היעדים על קריאות פתוחות בלי יעד» gives terms only to open tickets that had no target at all.
+  - **«הוספת חגים לשנה»** (tab «שעות עבודה») adds Israel's holidays from the Hebrew calendar, computed in code (`services/service_calls/holidays.py`) with no outside call.
+  - **Queue, card, dashboard.**
+    - The queue gets an «SLA» column and the filters «חריגה מ-SLA» / «בסיכון SLA», which can be saved in «תצוגות» and opened by URL `?sla=`.
+    - The card gets an SLA panel: where the terms came from, the urgency, a bar per target and the breaches.
+    - «לוח המנהל» gets the tiles «חריגה מ-SLA» / «בסיכון SLA».
+  - **Backend.**
+    - New modules `services/service_calls/sla.py` (the calendar arithmetic and the tick `evaluate`) and `agreements.py`.
+    - The tick `service_calls_tick` now also runs `_sla` every minute, even when no Priority read is due.
+    - New endpoints:
+      - `/agreements*`, `/plans*` (audited `SERVICE_CALLS_AGREEMENT` / `SERVICE_CALLS_PLAN`);
+      - `POST /settings/holidays`;
+      - `POST /settings/sla/reapply` (audited);
+      - `POST /tickets/{docno}/sla/{mark_id}/explain`.
+    - The card's key is `sla_card`; the row's key is `sla` (a brief).
+  - **Tests.**
+    - New: `test_sla_calendar_math_and_holidays` and `test_sla_agreements`, with mutation checks on the clock stops, the frozen terms and the sent-only first response.
+    - `sla.evaluate(only=…)` limits a test to its own tickets. A first version of the test stamped the dev server's real tickets; those rows were removed the same hour.
+    - Fixed a time bomb in `test_body_reply_and_notes`: the customer's message was hard-coded at 10:05 today.
+    - E2E: 38 checks; the agreement form is opened and never saved.
+
+- **«קריאות שירות» — stage 2g: automatic rules with a journal** (migration `v2y4a6c8e0g2`).
+  - **Rules** (settings tab «כללים אוטומטיים», `svc_settings.auto_rules`; each has a switch and a threshold). They run every tick in Celery, over our copy only:
+    - «קריאה בלי מטפל זמן רב»;
+    - «קריאת VIP שאף אחד לא לקח» (the threshold is now a setting; it was hard-coded at 15 minutes);
+    - «מועד המעקב הגיע»;
+    - **«קריאה בלי תנועה»** (new): «משויכת» / «בטיפול» with an owner, no state change or technician action for `stale_hours` (24), no timer running;
+    - «ממתינה להגעה ימים רבים».
+  - **Journal** (`svc_rule_hits`, never deleted): one row per occurrence, plus the event «כלל אוטומטי» in the ticket's timeline. «לוח המנהל» shows «יומן כללים» and the tile «בלי תנועה»; there is also `GET /service-calls/rules/journal`.
+    - A rule only records and notifies. It never changes a ticket, never assigns it and never writes to Priority.
+    - A switched-off rule neither records nor notifies.
+  - Bell: «קריאה בלי תנועה X+ שעות: …» to the owner, «N קריאות בלי תנועה» to the manager of the day.
+  - **Test safety fix:** the fixture now deletes the test rows before it puts the owner's «כתיבה ל-Priority» back. Before, a dev worker tick in that window could see a test outbox row: one tick hit `StaleDataError` on an already-deleted row and made no Priority call.
+  - Help: `settings` (rules) and `manager` (journal, bell) updated. Tests: `test_auto_rules_journal` (20/20). E2E: 32/32.
+
+- **«קריאות שירות» — stage 2f: checklists, «נהלי עבודה» in the ticket, «פעולות מוכנות»** (migration `u1x3z5b7d9f1`).
+  - **Checklists** (settings tab «צ'ק-ליסטים», `svc_checklists`): one item per line, «!» marks a required one. In the card («עבודה פנימית» → «צ'ק-ליסט») the person picks which items to add and which are required. The items become tasks, so a required one blocks «נסגרה».
+  - **Procedures of the customer:** the same menu lists the ticket's company's «נהלי עבודה». Their list items (`<li>`) become the items; a procedure without a list gives one task «לעבור על הנוהל». Shown only to holders of «נהלי עבודה» read, and only for the ticket's own company.
+  - **«פעולות מוכנות»** (settings tab, `svc_action_templates`): a reply (with the template placeholders), a wait (reason + hours), a task (+ hours) and a checklist. «פעולה מוכנה…» on my ticket opens the form filled in, every part editable. Only «ביצוע» runs it, in this order:
+    - the wait first (the version check — nothing at all runs if it fails);
+    - then the reply (outbox);
+    - then the task and the items.
+  - Help: `overview` and `settings` updated. Tests: `test_checklists_procedures_actions` (19/19). E2E: 30/30.
+
+- **«קריאות שירות» — stage 2e: hand-over with acceptance, saved views, mass actions** (migration `t0w2y4a6c8e0`).
+  - **«העברה…» now waits for acceptance** (`svc_transfers`): «למה מעבירים» is required; «מה כבר נבדק», «הצעד הבא» and «מה הובטח ללקוח» are optional.
+    - The ticket stays with the sender (still responsible) until the receiver presses «קבלה». The sender's timer stops at once. Priority gets the receiver's login only on acceptance.
+    - «דחייה» needs an answer, which reaches the sender in the bell. «ביטול ההעברה» is for the sender or a manager.
+    - One waiting hand-over per ticket. «שחרור», the manager's «שיבוץ ל…» (the forced one) and «נסגרה» cancel it. An offer for a ticket that changed meanwhile (for example, closed in Priority) can't be accepted.
+    - Bell: «הועברה אליך קריאה — לקבל?» to the receiver, «ההעברה נדחתה» to the sender, «העברה לא התקבלה X+ דקות» to the manager of the day (setting `transfer_accept_min`, 30). «היום שלי» lists the waiting ones.
+  - **Saved views** («תצוגות», `svc_views`): the queue's filters under a name. Only known filters are kept. Shared views can be made only with «שיבוץ וניהול» or «הגדרות קריאות שירות».
+  - **Mass actions** (marked rows, up to 100): «שיבוץ ל…» (manager) and «שחרור» (own tickets). A preview shows a reason per ticket, then the result per ticket. Each ticket goes through the same single action (version check, outbox). Audited as `SERVICE_CALLS_BULK`.
+  - **Test safety:** the test fixture now turns «כתיבה ל-Priority» and «סנכרון אוטומטי» off while it runs and puts the owner's values back. The owner turned both on on dev, and the real worker must not touch the test rows.
+  - Help: `overview` (views, «פעולה על כמה קריאות», hand-over) and `manager` updated. Tests: `test_transfers_views_bulk` plus the updated 1B2b test (18/18). E2E: 29/29.
+
+- **«קריאות שירות» — stage 2d: presence and the TV screen** (migration `s9v1x3z5b7d9`).
+  - **Presence** (`svc_presence`, journal `svc_presence_events`): «התחלת יום» / «סיום יום», where today («משרד», «שטח», «מעבדה», «מהבית») and the availability («זמין למענה», «בטיפול», «אצל לקוח», «בהפסקה», «לא זמין»).
+    - One shift per technician: a reload, a second browser or a phone never open a second one. A shift of an earlier day that nobody ended is closed by the next «התחלת יום».
+    - The chip sits in the portal header (and on «היום שלי» for phones). A heartbeat every minute gives the connection mark («מחובר/ת לפורטל» and the like); it is technical only.
+    - «הגעתי» on a visit sets «אצל לקוח» (and starts the day). Back to «זמין למענה» only by the person («חזרתי למענה»).
+    - A forgotten «אצל לקוח» (setting «אצל לקוח» שנשכח, default 180 minutes) reminds the technician and the manager of the day (no manager — the holders of «שיבוץ וניהול»).
+    - «נוכחות היום» on «לוח המנהל». The manager's «תיקון» needs a reason, shows the day's changes and is audited (`SERVICE_CALLS_PRESENCE_FIX`).
+  - **«מסך טלוויזיה»** (`/service-calls/tv`): a full screen without the portal's menus that refreshes every 30 s. It shows the numbers, «מחכות למטפל» (number, customer, subject, age) and the team. It never shows a contact's name, phone or e-mail, a note or an action.
+    - New permission «מסך טלוויזיה» (`service_calls.tv`, none / read) for the office TV's own user, who lands straight on the screen.
+  - Help: new article `service-calls/presence`; `manager`, `overview`, `settings` and the permissions reference updated. Tests: `test_presence_and_tv` (17/17 in the module). E2E: 26/26.
+    - The owner turned «כתיבה ל-Priority» on on dev on 2026-11-21, so the e2e action steps are skipped.
+
+- **«קריאות שירות» — stage 2c: templates, tasks, «היום שלי»** (migration `r8u0w2y4a6c8`).
+  - **Reply templates** (settings tab «תבניות»). Placeholders: {customer}, {contact}, {docno}, {details}, {technician}; unknown ones are refused. The «תבנית» picker in «תשובה ללקוח» fills the text, and the technician edits it before sending.
+  - **Tasks inside a ticket** (on «עבודה פנימית»): «מה לעשות», «למי», «עד», «חובה לפני סגירה».
+    - An open required task blocks «נסגרה» and «נפתר במקום».
+    - The assignee gets «משימה: …» in the bell once the time has passed.
+    - A task can be deleted by its creator, its assignee or a manager.
+  - **«היום שלי»** (`/service-calls/my-day`): my time today, with gaps of 30 minutes or more, plus my open tickets, my tasks and my visits.
+  - Help updated (`overview`, `settings`). Tests: `test_templates_tasks_my_day`. E2E: 35/35. Backend: 1508 passed; the one failure is the known AMI-secret test on dev.
+- **«קריאות שירות» — stage 2b: «מנהל תורן» and «לוח המנהל».**
+  - **The manager of the day** (`svc_duty`, migration `q7t9v1x3z5b7`): one per day, and any portal user can be it (owner).
+    - «אני מנהל/ת תורן/ית היום» sets yourself, for today only, while the setting allows it. «שיבוץ וניהול» (`service_calls.assign`) sets anyone for any day.
+    - On their day the server lets them use «שיבוץ ל…» (give any ticket to anyone, also as a forced transfer, with the version check; Priority gets «לביצוע» and the receiver's login) and plan trips for others, without the permission being granted to their group.
+  - **«לוח המנהל»** (`/service-calls/dashboard`): tiles, «דורש החלטה» (untaken tickets of the last month with VIP first, follow-ups due, failed writes), the team (open tickets by state, today's time, a running timer) and the busiest customers. Our copy only.
+  - **Bell:** the manager of the day gets «N קריאות בלי מטפל יותר מ-X דקות» (X is a setting, default 60). With no manager, everyone with «שיבוץ וניהול» gets it, plus «לא הוגדר מנהל תורן להיום» during working hours.
+  - New settings tab «מנהל תורן». Help: new article `service-calls/manager`; the `service_calls.assign` description is updated in the catalog and the help.
+  - Tests: `test_duty_assign_and_dashboard`; it puts back any real duty rows of today and tomorrow. E2E: 33/33; the duty step runs only when nobody is set today, and is undone. Backend: 1498 passed; the AMI-secret test failed as usual on dev, and `test_telephony.py::test_monitor_api_tick_and_bell` failed once — it expects an empty phone-monitor list while dev's live worker runs. Telephony was not touched, and two reruns of that file passed 34/34.
+- **«קריאות שירות» — stage 2a: the special routes** (migration `p6s8u0w2y4a6`). «נדרשת הגעה…», «הצעת מחיר…» and «קבלה למעבדה…» are entered from the card by the owner, with a form. Nothing is written to Priority for them. New board page `/service-calls/boards`.
+  - **«הגעה ללקוח»:**
+    - a pool of visits, VIP first, searchable by address, with no regions (owner);
+    - «תכנון יציאה» takes a date and the technician; the visit order is the order you tick them. The tickets go to that technician, and their Priority login goes through the outbox. Planning for someone else needs the new permission «שיבוץ וניהול» (`service_calls.assign`).
+    - «היציאה שלי» shows Waze, phone, «הגעתי» / «יצאתי» (the «באתר» timer) and «סיכום הביקור…»;
+    - a past day's visits without an outcome go back to the pool.
+  - **«מעבדה»:**
+    - intake records the device in «ציוד לקוח» (the same serial number = the same device); no device password is stored;
+    - steps: «התקבל», «באבחון», «ממתין לחלקים» (part and ETA), «בתיקון», «מוכן להחזרה», «הוחזר ללקוח»;
+    - the ticket closes only after the device is returned.
+  - **«הצעת מחיר»:**
+    - the quote itself is made in Priority and sent as a PDF, as today; the portal tracks it;
+    - steps: «להכנה» → «נשלחה» (the Priority number is required) → «אושרה» / «נדחתה» / «פג תוקף»;
+    - the answer returns the ticket to its owner, or to the lab if the device is there.
+  - **Bell:** a quote not sent in time, no answer for 3 days, a part's ETA, a device stuck for 3 days.
+  - Fixed before commit: the trip date defaulted to the browser's day. Near midnight that is a day behind Israel, and the server refused the plan. The default now comes from the server.
+  - Help: new article `service-calls/routes`, plus `permissions-reference`. Tests: `test_routes_onsite_quote_lab`, mutation-checked on the lab-close guard. E2E: 30/30. Backend: 1493 passed; the one failure is the known AMI-secret test on dev.
+- **«קריאות שירות» — stage 1B2b: time, «שחרור» / «העברה…», the bell, contacts.**
+  - **Time** (`svc_time_entries`, migration `n4q6s8u0w2y4`):
+    - one running timer per technician, enforced by a partial unique index;
+    - «תחילת טיפול» starts it and leaving «בטיפול» stops it;
+    - starting on another ticket asks «השהה ועבור»;
+    - stopping takes a work kind and «מה נעשה»;
+    - «רישום ידני» needs a reason; you can only fix or delete your own entries, with a reason;
+    - overlaps and segments over 10 h are warnings;
+    - «השעון שלי: hh:mm:ss · DOCNO» shows in the header. Time stays in the portal.
+  - **«שחרור»** returns the ticket to the pool. In Priority it writes «החזרה לשיבוץ» and the bots' «מעבדה» (configurable).
+  - **«העברה…»** hands the ticket over at once. Priority gets the receiver's login. Acceptance comes with the manager tools.
+  - **Bell** items on my tickets: «הלקוח השיב», «מועד המעקב הגיע», «עדכון ל-Priority לא עבר». For everyone who works tickets: «קריאת VIP בלי מטפל» after 15 minutes.
+  - **Contacts:** a ticket's contact is linked to one employee of its company on «עובדים», by phone, else by name in any word order. Several matches are not linked (migration `o5r7t9v1x3z5`). A VIP employee makes the ticket VIP.
+  - Help updated. Tests: `test_timer_release_transfer_and_bell` and `test_contacts_and_vip_contact`, mutation-checked on the no-guess rule. E2E: 26/26. Backend: 1479 passed; the one failure is the known AMI-secret test on dev.
+- **«קריאות שירות» — stage 1B2a: the correspondence.**
+  - **Reading the body.** The Priority ticket body (`DOCTEXT_Q_2_SUBFORM`) is read in the sync: tickets being worked on or open in a card every run, unread tickets newest first, the rest every `body_minutes` (default 60). That is up to 80 tickets per run, 40 per call.
+  - **Splitting into messages.** The body is split by the headers found on production: ours, written by every bot and by portal replies, and the Priority web line. Anything without a known header stays one «לא מזוהה» block, with no guessing. Only plain text is kept.
+    - If the existing text was edited in Priority, an event is recorded and the full text is kept («טקסט מלא»).
+    - A new customer message raises «הלקוח השיב»: a queue filter, plus a red dot on the row.
+  - **«תשובה ללקוח».** Owner only, with a confirmation. It is APPENDed through `svc_outbox` with the technician's name and time, as `format_ticket_entry`.
+    - After a lost answer the body is read first, so the text is never appended twice.
+    - The next read recognizes our own reply by its header.
+  - **«הערה פנימית».** Kept only in the portal and never sent.
+  - **Card tabs:** «התכתבות עם הלקוח», «עבודה פנימית», «ציר זמן», «טקסט מלא». The setting «קריאת הטקסט של קריאה (דקות)» controls `body_minutes`.
+  - Migration `m3p5r7t9v1x3` (its first id collided with an existing work-procedures migration and was renamed before it was committed). Unread bodies are read newest first; the first version would have read the oldest 80 of the dev test company's 1655 tickets first.
+  - Help updated. Tests: `test_body_parsing`, and `test_body_reply_and_notes`, mutation-checked on own-reply recognition. E2E: 24/24. Backend: 1468 passed; the one failure is the known AMI-secret test on dev.
+- **«קריאות שירות» — stage 1B1: working on a ticket.** The card now has «קח אליי», «תחילת טיפול», «המתנה…» (a reason and «חוזרים לטיפול עד») and «נסגרה…» (how it was closed, «סגירת הקריאה»). There is no overwrite: a stale version gets 409 «הקריאה עודכנה בינתיים…», and only the owner moves a ticket.
+  - The portal changes at once. Priority gets the status and the technician (the user's Priority login) in one PATCH through `svc_outbox` (migration `k0m2o4q6s8u0`), sent by Celery `service_calls_push`.
+  - Before each PATCH one GET checks the current status. If someone changed it meanwhile → «התנגשות» and nothing is sent.
+  - A 4xx → «נכשל» with Priority's own Hebrew text. For example, «נסגרה» fails until the Priority admin allows it.
+  - A 5xx → retried. The card offers «שוב» / «ביטול».
+  - The new switch **«כתיבה ל-Priority» is off by default**; while it is off, the writes wait.
+  - The state → Priority status map is a setting (`rules.write_status`). In the lab nothing is written (owner).
+  - The queue gets «הקריאות שלי» and an «אצל» column.
+  - Help updated. Tests: `test_take_move_and_push` with a fake Priority covering the conflict, refusal, retry, cancel and ordering cases; mutation-checked on the version guard and the conflict check. E2E: 22/22, with the actions on a temporary portal-only ticket and only while writing to Priority is off. Backend: 1464 passed; the one failure is the known AMI-secret test on dev.
+- «קריאות שירות»: **production survey (stage 0.3).** The agent's report was checked (sha256 OK, 10 calls, no personal data). A copy is in `docs/service_calls/survey/` and the results are in `PRIORITY_FIELDS.md` §5. Changes:
+  - The default status map now also has production's codes: «שיבוץ טכנאי» → «ממתינה להקצאה», and «אין מענה» / «ממתין ללקוח» → «ממתינה».
+  - New setting `svc_settings.rules` (migration `j9l1n3p5r7t9`, edited in the «סטטוסים» tab):
+    - VIP is marked by the call type `CALLTYPECODE = VIP` (production has no «שירות VIP» status) or by a status;
+    - the technician logins «מעבדה» / «ODATA» mean «nobody assigned yet», because our bots open every ticket with «מעבדה». The queue shows them as «לא שובץ» and has a «ללא טכנאי» filter.
+  - When the last full list had fewer than 1000 active tickets (production has 87), every scheduled read is a full one. It costs the same single call and also catches technician and call-type changes, which do not move `STATUSDATE` and are the most frequent changes in the production change log.
+  - `priority_tickets_survey.py` now counts closed tickets by the codes of the inactive statuses, because their `ACTIVEFLAG` is null rather than 'N'.
+  - Help articles updated. Tests: `test_production_codes_and_rules`, plus additions to `test_due`, `test_sync_full_and_delta` and `test_api`.
+- **«קריאות שירות» — stage 1, part A** (`docs/service_calls/CONCEPT.md` §17). New module `service_calls`, off by default, with a hub card in the Priority group, the permissions `service_calls.work` / `service_calls.settings` and the menu item «קריאות שירות».
+  - Tables `svc_settings`, `svc_tickets`, `svc_events` and `svc_technicians` (migration `i8k0m2o4q6s8`).
+  - Settings: «מעקב מתאריך», the automatic sync switch, intervals inside and outside working hours, the full-refresh interval and an optional daily Priority call limit (none by default).
+  - Working days, hours and holidays are configurable (owner 2026-11-20), as are the Priority status → portal state map and each portal user's Priority login.
+  - Priority is read in Celery (`service_calls_tick`, every minute through `sync.due`), GET only, and every call is counted.
+    - A full read takes the active tickets changed or opened since «מעקב מתאריך»; tickets missing from it are re-read by number, but only those still inside the date, so moving «מעקב מתאריך» later does not cost calls every hour (`test_full_rereads_only_inside_the_border`).
+    - A delta read takes the tickets changed since the last read: every minute inside working hours, every 15 minutes outside.
+    - Each change adds a timeline event: new, status, technician, closed, reopened or VIP. Customers are mapped to companies through «מספר לקוח ב-Priority».
+  - Queue `/service-calls`: state chips with counts, VIP, open / closed, search, and a side card with the timeline. It is read-only for now: nothing is written to Priority yet.
+  - Help: `service-calls/overview` and `service-calls/settings`, plus updates to `admin/modules` and `users/permissions-reference`. Tests: `tests/test_service_calls.py` (fake Priority, 7 tests). Backend total: 1457 passed; the one failure is the known AMI-secret test on dev. E2E: `e2e/service-calls.e2e.cjs` (16/16, read-only).
+  - On dev, «מעקב מתאריך» is 2019-01-01, so the test company's 1655 tickets are there for testing (owner's choice). The automatic sync is off there to save calls.
+- Concept v4: the owner's answers. Nothing changes in Priority when a device enters the lab. Production gets its start date from the «מעקב מתאריך» setting. `CONTNUM` is shown as a hint. Closing as «נסגרה» through the API waits for the Priority admin.
+- «קריאות שירות», stage 0.2 (owner's go-ahead 2026-11-20). I probed the Priority **test** company: about 30 calls (op `svc_probe` / `svc_survey`), and wrote only to my own test tickets SC26000040 / SC26000041. Results are in `docs/service_calls/PRIORITY_FIELDS.md`.
+  - `DOCUMENTS_Q` has no modified-date field, and an `APPEND` changes neither `STATUSDATE` nor the change log. Sync will therefore read the list by `STATUSDATE` / `STARTDATE` (an `and (… or …)` filter works) plus a «hot set» of bodies in batches (`DOCNO eq … or …` with `$expand=DOCTEXT_Q_2_SUBFORM`).
+  - Status and technician go in one `PATCH`. «נסגרה» is still refused by the workflow.
+  - `TECHNICIANS` and `SERVCONT` are closed to the API, but `CONTNUM` is on most tickets.
+  - On test, 96 % of the «active» tickets are from 2019–2021, and there is a technician login «מעבדה». Three new questions for the owner are in concept §16.3.
+- Stage 0.3: `scripts/ops/priority_tickets_survey.py` is a read-only survey of the production Priority tickets. It sends GET only and refuses any other method. It prints aggregates only: ticket text is masked to א / a / 9, and no customer data is printed. It was tried on test: 11 calls, 23 s. Test: `tests/test_priority_survey.py`. Instructions for the production agent: `docs/service_calls/PROMPT_PROD_AGENT_SURVEY.md`.
+- **Removed: the old «פתיחת קריאה» module (`open_ticket`)** — owner's decision 2026-11-20, stage 0.1 of `docs/service_calls/CONCEPT.md`. It made way for the new «קריאות שירות» module.
+  - Backend: removed the per-company ticket forms (`routers/forms.py`, `form_schemas`) and ticket submission with its e-mail and Excel export (`routers/tickets.py`, `tickets`, `notification_service`, `excel_service`, `schema_service`). Also removed: the `tickets.submit` / `tickets.forms` permissions, the module switch and hub card, the per-company recipients / own SMTP for those e-mails (`/companies/{id}/smtp`, company rows of `smtp_configs`, the «התראות על קריאות לפי חברה» section of «דואר יוצא») and `jsonschema`.
+  - Frontend: removed `/new-ticket` and `/companies/:id/form` with their pages, the menu item, and the companies list's «קריאות» column and «טופס קריאה» / «התראות במייל» actions. Removed the npm packages `@rjsf/*`, `@ginkgo-bioworks/react-json-schema-form-builder` and `react-select`.
+  - The system recipients stay. They are renamed «נמעני התראות», because «עוזר קולי» still sends a call by e-mail to them when its own address list is empty.
+  - Migration `h7j9l1n3p5r7` drops the tables, the company SMTP rows, the groups' `tickets.*` keys and the `open_ticket` switch. Before that, if any of these rows exist, it writes them to `backend/data/archive/open_ticket-<time>.json` (0600, no SMTP passwords) and stops if it cannot. The dev tables were empty.
+  - Help: removed the articles `tickets/new-ticket`, `tickets/form-builder` and their category; updated `admin/mail`, `admin/companies`, `admin/overview`, `admin/modules`, `start/welcome`, `start/interface`, `faq/general`, `users/permissions-reference`, `telephony/voice-ai` and `bots/mail2priority`.
+  - Tests: `test_admin.py::test_open_ticket_module_removed`.
+  - E2E: `modules.e2e.cjs` now flips «ספריית מסמכים». It also puts the switch back when it started on (before, only the `finally` did), and expects 18 cards (it still expected 15). `admin.e2e.cjs` checks that the per-company mail section is gone and that the field is «נמעני התראות». Results: modules 23/23, admin 32/32, help 13/13. Backend: 1441 passed; the one failure is the known AMI-secret test on dev.
+- Docs: «קריאות שירות» concept v3 with the owner's answers to О1–О4. A quote is made in Priority and its PDF is e-mailed; the portal tracks the steps and keeps the number and the PDF. No device passwords. No new Priority statuses. No regions for on-site visits. Working days and hours are a module setting.
+- Docs (owner 2026-11-20): **«קריאות שירות» concept v2** (`docs/service_calls/CONCEPT.md`) with the owner's answers. The old `open_ticket` module («פתיחת קריאה») will be removed completely in stage 0.1, which lists what to remove; the system «דואר יוצא» recipients stay because «עוזר קולי» uses them. Suppliers are out of the module: there is only customer and internal correspondence. VIP is a mark (company, contact, ticket). New portal states with their own records and boards: «הגעה ללקוח» (on-site pool by region, trip planning, «היציאה שלי»), «הצעת מחיר» and «מעבדה» (workshop steps, light «ציוד לקוח» register). The closed state is «נסגרה» and is written to Priority together with `TECHNICIANLOGIN`. Replies are appended immediately. Sync runs every minute in working hours and every 15 minutes outside them; the call limit is a setting, off by default. Technicians are all portal users, plus a manager of the day. SLA and service agreements are built fully in the portal, and data is kept forever. Tables are renamed `svc_*` because `sc_*` is ScreenConnect's prefix. Open questions are О1–О4. No code yet.
+- Ops (production agent's report 2026-11-20, copy `docs/ops/PROD_UPDATES_DONE_2026-11-20.md`): **TimescaleDB is removed on production and the update policy is set** (sections 3–4). Follow-ups are in `docs/ops/PROD_UPDATES_AND_TIMESCALEDB.md`. Section 4 is corrected: keep `"${distro_id}:${distro_codename}"` in the unattended-upgrades origins. The release pocket never changes and only supplies dependencies of security updates; the first version of the instruction wrongly removed it. New section 6: `servicedesk-api` took 90 s to stop and was SIGKILLed, because uvicorn waits forever for the open telephony SSE stream. A systemd drop-in sets `UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN=10` and `TimeoutStopSec=30`. It is done on dev and is a step for the production agent. Checked with a test app: without the limit, an open stream keeps uvicorn alive for more than 20 s; with 3 s it stops in 4 s.
+
 ## [2.42.0] - 2026-11-20
 
 Deploy notes: no migrations, no new dependencies. The ordinary auto-deploy restarts api / worker / beat / pbx / voice; beat picks up the new `portal_heartbeat` task, and `/api/health` answers 200 about a minute after the restart. On the server, after the deploy: the production agent runs sections 3 (remove TimescaleDB) and 4 (update policy) of `docs/ops/PROD_UPDATES_AND_TIMESCALEDB.md`, then `sudo bash /opt/servicedesk/scripts/ops/post-update-check.sh`. Until TimescaleDB is removed, «אבחון מערכת» shows a warning about it, as it should.

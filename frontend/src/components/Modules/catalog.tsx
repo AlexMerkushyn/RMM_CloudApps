@@ -25,6 +25,9 @@ import { TpSettingsPanel } from '../Telephony/TpSettings';
 import { TpMonitorPanel } from '../Telephony/TpMonitor';
 import { TpCertCard } from '../Telephony/TpCert';
 import { VaSettingsPanel } from '../VoiceAi/VaSettings';
+import { SvcSlaPanel } from '../ServiceCalls/SvcSla';
+import { SvcHealthPanel } from '../ServiceCalls/SvcHealth';
+import { SvcCalendarPanel, SvcDutyPanel, SvcRulesPanel, SvcStatusMapPanel, SvcSyncPanel, SvcTechniciansPanel, SvcTemplatesPanel, SvcChecklistsPanel, SvcActionsPanel, SvcAutoRulesPanel } from '../ServiceCalls/SvcSettings';
 import { CdRequestsLog, CdSettingsPanel, CdWritesSwitch } from '../Cdata/CdSettings';
 import { M365SettingsTab } from '../M365/M365Settings';
 import { ConnectionTab, SyncPanel } from '../Acronis/AcrSettings';
@@ -34,7 +37,7 @@ import IntegrationsDialog from '../Domains/IntegrationsDialog';
 import { PrioritySyncSection } from '../Admin/PrioritySyncSection';
 import { Lead, Steps, Tip } from './guide';
 import { HostingIpNotice } from './HostingIpNotice';
-import { AdCompanies, Info, M365Redirect, PortfolioParts, TicketForms, WaWebhook } from './ModuleParts';
+import { AdCompanies, Info, M365Redirect, PortfolioParts, WaWebhook } from './ModuleParts';
 import { PriorityConnectionForm } from './PriorityConnection';
 
 export type ModuleGroup = 'shared' | 'priority' | 'cloud' | 'work';
@@ -523,12 +526,30 @@ const domains: ModuleDef = {
     ],
 };
 
-const ticket: ModuleDef = {
-    key: 'open_ticket', title: 'פתיחת קריאה', group: 'work', icon: <TicketIcon />, color: '#f57c00', open: '/new-ticket', settings: 'tickets.forms',
-    short: 'טופס פתיחת קריאה לכל חברה',
-    about: ['טופס פתיחת קריאה לכל חברה, עם שדות לפי החברה', 'הקריאה נשלחת במייל לפי הגדרות החברה'],
-    prepare: [], offEffects: ['«פתיחת קריאה» נעלם מהתפריט ולא ניתן לשלוח קריאות', 'הטפסים נשמרים'],
-    tabs: [{ key: 'forms', label: 'טפסים', render: () => <TicketForms /> }],
+const serviceCalls: ModuleDef = {
+    key: 'service_calls', title: 'קריאות שירות', group: 'priority', icon: <TicketIcon />, color: '#f57c00', open: '/service-calls', settings: 'service_calls.settings',
+    short: 'עמדת העבודה של הטכנאים לקריאות השירות שב-Priority',
+    about: ['הפורטל קורא מ-Priority את קריאות השירות הפתוחות (DOCUMENTS_Q): לקוח, איש קשר, נושא, סטטוס, טכנאי',
+        'כל קריאה מקבלת מצב עבודה בפורטל (ממתינה להקצאה, משויכת, בטיפול, ממתינה, נסגרה…) לפי מיפוי הסטטוסים',
+        'בשלב הזה — קריאה בלבד: התור, כרטיס הקריאה וציר הזמן. העבודה על הקריאה (לקיחה, טיימר, תשובה ללקוח, סטטוס ב-Priority) — בשלבים הבאים',
+        'הפורטל לא פותח קריאות: Mail2Priority, WhatsApp, העוזר הקולי והתוכנה של הלקוחות פותחים אותן ב-Priority',
+        'Priority מחויב לפי קריאת API: בשעות העבודה בדיקה פעם בדקה, מחוץ להן פעם ברבע שעה; אפשר לקבוע מגבלה יומית'],
+    prepare: ['חיבור משותף ל-Priority (אם עוד לא הוגדר)', 'מאיזה תאריך לעקוב אחרי קריאות', 'ימים ושעות עבודה'],
+    minutes: 5,
+    offEffects: ['הקריאה מ-Priority נעצרת', 'המודול נעלם מהתפריט', 'הקריאות, ציר הזמן וההגדרות נשמרים'],
+    tabs: [
+        { key: 'sync', label: 'מעקב וסנכרון', render: ({ canWrite }) => <SvcSyncPanel canWrite={canWrite} /> },
+        { key: 'health', label: 'בריאות הסנכרון', render: ({ canWrite }) => <SvcHealthPanel canWrite={canWrite} /> },
+        { key: 'calendar', label: 'שעות עבודה', render: ({ canWrite }) => <SvcCalendarPanel canWrite={canWrite} /> },
+        { key: 'sla', label: 'SLA', render: ({ canWrite }) => <SvcSlaPanel canWrite={canWrite} /> },
+        { key: 'statuses', label: 'סטטוסים', render: ({ canWrite }) => <><SvcStatusMapPanel canWrite={canWrite} /><SvcRulesPanel canWrite={canWrite} /></> },
+        { key: 'technicians', label: 'טכנאים', render: ({ canWrite }) => <SvcTechniciansPanel canWrite={canWrite} /> },
+        { key: 'duty', label: 'מנהל תורן', render: ({ canWrite }) => <SvcDutyPanel canWrite={canWrite} /> },
+        { key: 'templates', label: 'תבניות', render: ({ canWrite }) => <SvcTemplatesPanel canWrite={canWrite} /> },
+        { key: 'checklists', label: "צ'ק-ליסטים", render: ({ canWrite }) => <SvcChecklistsPanel canWrite={canWrite} /> },
+        { key: 'actions', label: 'פעולות מוכנות', render: ({ canWrite }) => <SvcActionsPanel canWrite={canWrite} /> },
+        { key: 'auto_rules', label: 'כללים אוטומטיים', render: ({ canWrite }) => <SvcAutoRulesPanel canWrite={canWrite} /> },
+    ],
 };
 
 const kms: ModuleDef = {
@@ -590,7 +611,7 @@ const smtp: ModuleDef = {
     about: ['מיילים למשתמשים, התראות, דוחות של Acronis, התראות דומיינים, קודי כניסה'], prepare: [], offEffects: [], tabs: [],
 };
 
-export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, m365, cdata, acronis, firewall, screenconnect, telephony, voiceAi, ad, domains, ticket, kms, documents, portfolio];
+export const MODULES: ModuleDef[] = [priority, smtp, m2p, wa, waRelay, prioritySync, serviceCalls, m365, cdata, acronis, firewall, screenconnect, telephony, voiceAi, ad, domains, kms, documents, portfolio];
 // modules without own settings get the «what it does» card
 for (const m of MODULES) if (!m.tabs.length) m.tabs.push({ key: 'about', label: 'על המודול', render: () => <Info def={m} /> });
 

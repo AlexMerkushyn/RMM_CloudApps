@@ -13,6 +13,8 @@ import { ChangePasswordDialog } from './ChangePasswordDialog';
 import { ProfileDialog } from './Users/ProfileDialog';
 import { UserAvatar } from './Users/avatars';
 import { NotificationsBell } from './NotificationsBell';
+import { MyTimerChip } from './ServiceCalls/SvcTime';
+import { PresenceChip } from './ServiceCalls/SvcPresence';
 
 import logo from '../assets/logo.png';
 
@@ -31,8 +33,8 @@ export const Header = () => {
     const [navOpen, setNavOpen] = React.useState(false);
     const path = location.pathname;
     const navItems = [
-        { to: '/new-ticket', label: 'פתיחת קריאה', active: path === '/new-ticket', show: isModuleEnabled('open_ticket') && checkPermission(user, 'tickets.submit', 'read') },
         { to: '/admin', label: 'ניהול', active: path.startsWith('/admin') || path.startsWith('/companies'), show: !!user && checkAnyPermission(user, MANAGEMENT_KEYS, 'read') },
+        { to: '/service-calls', label: 'קריאות שירות', active: path.startsWith('/service-calls'), show: !!user && isModuleEnabled('service_calls') && checkPermission(user, 'service_calls.work', 'read') },
         { to: '/portfolio', label: 'תיק לקוח', active: path.startsWith('/portfolio'), show: !!user && isModuleEnabled('portfolio') && hasPortfolioRead },
         { to: '/users', label: 'משתמשים', active: path === '/users', show: !!user && checkAnyPermission(user, ['users', 'users.groups', 'users.audit'], 'read') },
         { to: '/domains', label: 'מעקב דומיינים', active: path.startsWith('/domains'), show: !!user && isModuleEnabled('domain_tracking') && checkPermission(user, 'domains', 'read') },
@@ -170,6 +172,8 @@ export const Header = () => {
                             <IconButton component="a" href={`/help?from=${encodeURIComponent(path)}`} target="_blank" rel="noopener" aria-label="מרכז הידע"
                                 sx={{ color: '#FFFFFF' }} data-testid="help-link"><HelpOutlineIcon /></IconButton>
                         </Tooltip>
+                        {!isPhone && <PresenceChip />}
+                        <MyTimerChip />
                         <NotificationsBell userId={user.id} />
                         {isPhone ? (
                             <IconButton aria-label="account of current user" aria-controls="menu-appbar" aria-haspopup="true"

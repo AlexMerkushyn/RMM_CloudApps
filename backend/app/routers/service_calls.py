@@ -1,0 +1,1972 @@
+"""
+«קריאות שירות» (docs/service_calls/CONCEPT.md) — stage 1, part A: the settings, the technicians' Priority logins and the
+read-only queue / card of the tickets read from Priority. Nothing here calls Priority: reads run in Celery
+(tasks/service_calls_tasks.py); «סנכרון עכשיו» only queues one. Module switch `service_calls` (off by default) — every key
+of the catalog carries the module, so a switched-off module answers 403 everywhere.
+
+GET  /service-calls/settings            service_calls.settings:read
+PUT  /service-calls/settings            service_calls.settings:write (audited)
+POST /service-calls/sync                service_calls.settings:write — queue a full read
+GET  /service-calls/technicians         service_calls.settings:read — portal users ↔ Priority logins + logins seen in tickets
+PUT  /service-calls/technicians/{id}    service_calls.settings:write (audited)
+GET  /service-calls/tickets             service_calls.work:read — the queue (filters, counts per state)
+GET  /service-calls/tickets/{docno}     service_calls.work:read — one ticket with its timeline and its writes to Priority
+POST /service-calls/tickets/{docno}/take                  service_calls.work:write — «קח אליי» (version check)
+POST /service-calls/tickets/{docno}/state                 service_calls.work:write — a move: in_progress / waiting / closed
+POST /service-calls/tickets/{docno}/outbox/{id}/retry     service_calls.work:write — a failed / conflicting write again
+POST /service-calls/tickets/{docno}/outbox/{id}/cancel    service_calls.work:write — drop a waiting / failed write
+POST /service-calls/tickets/{docno}/reply                 service_calls.work:write — a reply to the customer (→ the Priority body)
+POST /service-calls/tickets/{docno}/notes                 service_calls.work:write — an internal note (never sent)
+POST /service-calls/tickets/{docno}/release|transfer      service_calls.work:write — «שחרור» / hand over (owner)
+POST /service-calls/tickets/{docno}/timer/start           service_calls.work:write — start (or «השהה ועבור» with switch)
+GET  /service-calls/timer, POST /service-calls/timer/stop service_calls.work — my running timer
+POST /service-calls/tickets/{docno}/time, PUT|DELETE /service-calls/time/{id}  service_calls.work:write — manual / fix (own, reason)
+GET  /service-calls/people                                service_calls.work:read — active users to hand a ticket to
+POST /service-calls/tickets/{docno}/onsite|quote|lab      service_calls.work:write — enter a special route (owner, with its form)
+GET  /service-calls/field, POST /service-calls/field/plan service_calls.work (planning for someone else: service_calls.assign)
+GET  /service-calls/field/my; POST /service-calls/visits/{id}/arrive|leave|outcome   the technician of the visit
+GET  /service-calls/lab, POST /service-calls/lab/{id}/step; GET /service-calls/quotes, POST /service-calls/quotes/{id}
+GET  /service-calls/duty, PUT|DELETE /service-calls/duty  «מנהל תורן» (service_calls.assign, or oneself today if allowed)
+POST /service-calls/tickets/{docno}/assign                the manager of the day / service_calls.assign — give to anyone
+GET  /service-calls/dashboard                             service_calls.work:read — the manager's board (our copy only)
+GET  /service-calls/templates (work:read), POST|PUT|DELETE /service-calls/templates[/{id}] (settings:write) — reply templates
+POST /service-calls/tickets/{docno}/tasks, POST /service-calls/tasks/{id}/done, DELETE /service-calls/tasks/{id}  service_calls.work:write
+GET  /service-calls/my-day                                service_calls.work:read — «היום שלי»
+POST /service-calls/presence/heartbeat (work:read), GET /service-calls/presence (work:read) — my presence / the team
+PUT  /service-calls/presence/me (work:write); PUT /service-calls/presence/{user_id} — a manager's fix with a reason
+GET  /service-calls/presence/{user_id}/history            own, or a manager — the day's changes
+GET  /service-calls/tv                                    service_calls.tv or service_calls.work (read) — «מסך טלוויזיה»
+POST /service-calls/transfers/{id}/accept|decline|cancel   the receiver / the sender or a manager — a hand-over with acceptance
+GET|POST /service-calls/views, DELETE /service-calls/views/{id}   saved queue views (own; shared — «שיבוץ וניהול» / settings)
+POST /service-calls/bulk                                  service_calls.work:write — «שיבוץ ל…» (a manager) / «שחרור» (own), preview first
+GET /service-calls/checklists|action-templates (work:read), POST|PUT|DELETE …/{id} (settings:write) — checklists, «פעולות מוכנות»
+POST /service-calls/tickets/{docno}/checklist             service_calls.work:write — items → tasks (a checklist or a «נהלי עבודה» procedure)
+POST /service-calls/tickets/{docno}/action                service_calls.work:write — run an edited «פעולה מוכנה» (owner)
+GET  /service-calls/rules/journal                         service_calls.work:read — «יומן כללים» (automatic rules: record + notify only)
+"""
+from datetime import date, datetime, timedelta, timezone
+from typing import Optional
+from uuid import UUID
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.session import get_db
+from app.dependencies import check_any_permission, check_permission, client_ip
+from app.models.company import Company
+from app.models.employee import Employee
+from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLabJob, SvcMessage, SvcOutbox, SvcQuote, SvcTask, SvcTechnician,
+                                     SvcTemplate, SvcTicket, SvcTimeEntry, SvcVisit)
+from app.models.user import User
+from app.services.service_calls import settings as cfg
+from app.services.service_calls import assets as svc_assets
+from app.services.service_calls import incidents
+from app.services.service_calls import calls as svc_calls
+from app.services.service_calls import actions, agreements, kits, manager, presence, queue, routes, rules, sla, sync, timer, transfers, work
+from app.utils.audit_logger import log_audit_event
+
+router = APIRouter(prefix="/service-calls", tags=["service-calls"])
+settings_read = check_permission("service_calls.settings", "read")
+settings_write = check_permission("service_calls.settings", "write")
+work_read = check_permission("service_calls.work", "read")
+work_write = check_permission("service_calls.work", "write")
+tv_read = check_any_permission(["service_calls.tv", "service_calls.work"], "read")
+agreements_read = check_permission("service_calls.agreements", "read")
+company_read = check_any_permission(["portfolio.service_calls", "service_calls.work"], "read")
+reports_read = check_permission("service_calls.reports", "read")
+agreements_write = check_permission("service_calls.agreements", "write")
+
+
+def _iso(d: Optional[datetime]) -> Optional[str]:
+    return d.isoformat() if d else None
+
+
+async def _audit(request: Request, user: User, action: str, details: dict) -> None:
+    await log_audit_event(user_id=user.id, user_name=user.username, action=action, module="service_calls.settings",
+                          status=200, ip_address=client_ip(request), details=details)
+
+
+# ---------- settings ----------
+
+async def _connection(db: AsyncSession) -> dict:
+    from app.services.mail2priority.settings_store import get_settings, snapshot_of
+    row = await get_settings(db)
+    s = snapshot_of(row) if row else {}
+    return {"configured": bool(s.get("priority_base_url")) or bool(s.get("is_mock_mode")), "mock": bool(s.get("is_mock_mode"))}
+
+
+@router.get("/settings")
+async def get_settings(db: AsyncSession = Depends(get_db), _u: User = Depends(settings_read)):
+    from app.tasks.service_calls_tasks import is_running
+    row = await sync.get_or_create(db)
+    return {**cfg.public(row), "running": is_running(), "calls_today": sync.calls_today(), "connection": await _connection(db)}
+
+
+@router.put("/settings")
+async def put_settings(request: Request, body: dict = Body(...), db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    try:
+        changes = cfg.validate_update(body or {})
+    except cfg.SettingsError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    row = await sync.get_or_create(db)
+    before = {k: getattr(row, k) for k in changes}
+    for k, v in changes.items():
+        setattr(row, k, v)
+    if "monitor_from" in changes and changes["monitor_from"] != before.get("monitor_from"):
+        row.last_full_at = None          # a new border: the next read is a full one
+    row.updated_by = user.username
+    await db.commit()
+    await db.refresh(row)
+    await _audit(request, user, "SERVICE_CALLS_SETTINGS", {"changed": sorted(changes),
+                 **({"monitor_from": str(changes["monitor_from"])} if "monitor_from" in changes else {}),
+                 **({"writes_enabled": changes["writes_enabled"]} if "writes_enabled" in changes else {})})
+    return await get_settings(db, user)
+
+
+@router.post("/sync")
+async def sync_now(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    from app.tasks.service_calls_tasks import is_running, service_calls_sync_now
+    row = await sync.get_or_create(db)
+    if not row.monitor_from:
+        raise HTTPException(status_code=409, detail="קודם קובעים «מעקב מתאריך»")
+    if is_running():
+        raise HTTPException(status_code=409, detail="סנכרון כבר רץ — נסו שוב בעוד דקה")
+    service_calls_sync_now.delay(user.username)
+    await _audit(request, user, "SERVICE_CALLS_SYNC_NOW", {})
+    return {"queued": True}
+
+
+# ---------- technicians ----------
+
+@router.get("/technicians")
+async def technicians(db: AsyncSession = Depends(get_db), _u: User = Depends(settings_read)):
+    users = (await db.execute(select(User).where(User.is_active.is_(True)).order_by(func.lower(User.username)))).scalars().all()
+    links = {t.user_id: t.priority_login for t in (await db.execute(select(SvcTechnician))).scalars().all()}
+    seen = (await db.execute(select(SvcTicket.prio_technician, func.count()).where(SvcTicket.prio_technician.isnot(None))
+                             .group_by(SvcTicket.prio_technician).order_by(func.count().desc()))).all()
+    linked = {v for v in links.values() if v}
+    nobody = set(cfg.normalize_rules((await sync.get_or_create(db)).rules)["unassigned_logins"])
+    return {
+        "users": [{"id": str(u.id), "username": u.username, "full_name": u.full_name, "priority_login": links.get(u.id)} for u in users],
+        "logins_seen": [{"login": login, "tickets": n, "linked": login in linked, "means_unassigned": login in nobody} for login, n in seen],
+    }
+
+
+class TechIn(BaseModel):
+    priority_login: Optional[str] = Field(None, max_length=32)
+
+
+@router.put("/technicians/{user_id}")
+async def set_technician(user_id: UUID, body: TechIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    target = await db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
+    login = (body.priority_login or "").strip() or None
+    if login:
+        taken = (await db.execute(select(SvcTechnician).where(SvcTechnician.priority_login == login, SvcTechnician.user_id != user_id))).scalars().first()
+        if taken:
+            other = await db.get(User, taken.user_id)
+            raise HTTPException(status_code=409, detail=f"השם «{login}» כבר משויך ל-{other.username if other else 'משתמש אחר'}")
+    row = await db.get(SvcTechnician, user_id)
+    if row is None:
+        row = SvcTechnician(user_id=user_id)
+        db.add(row)
+    before = row.priority_login
+    row.priority_login, row.updated_by = login, user.username
+    await db.commit()
+    await _audit(request, user, "SERVICE_CALLS_TECHNICIAN", {"user": target.username, "before": before, "after": login})
+    return {"id": str(user_id), "priority_login": login}
+
+
+# ---------- the queue ----------
+
+def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: Optional[str], rules: Optional[dict] = None) -> dict:
+    rules = rules or cfg.normalize_rules(None)
+    return {
+        "docno": t.docno, "company_id": str(t.company_id) if t.company_id else None, "company": company,
+        "custname": t.custname, "cust_des": t.cust_des, "contact_name": t.contact_name, "details": t.details,
+        "started_at": _iso(t.started_at), "prio_status": t.prio_status, "prio_status_at": _iso(t.prio_status_at),
+        "prio_active": t.prio_active, "prio_technician": t.prio_technician, "technician_user": tech_user,
+        "technician_assigned": cfg.technician_of(t.prio_technician, rules) is not None,
+        "prio_priority": t.prio_priority, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
+        "state_since": _iso(t.state_since), "owner": owner, "owner_id": str(t.owner_id) if t.owner_id else None, "vip": t.vip,
+        "synced_at": _iso(t.synced_at), "version": t.version,
+        "replied": bool(t.last_customer_at and (not t.last_tech_at or t.last_customer_at > t.last_tech_at)),
+        "sla": sla.brief(t.sla_status),
+    }
+
+
+@router.get("/tickets")
+async def tickets(
+    q: Optional[str] = Query(None, max_length=100),
+    state: Optional[str] = Query(None, max_length=24),
+    active: bool = True,
+    vip: Optional[bool] = None,
+    company_id: Optional[UUID] = None,
+    technician: Optional[str] = Query(None, max_length=32),
+    no_technician: bool = False,
+    mine: bool = False,
+    replied: bool = False,
+    sla_filter: Optional[str] = Query(None, alias="sla", max_length=12),
+    page: int = Query(0, ge=0),
+    page_size: int = Query(50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+    me: User = Depends(work_read),
+):
+    conds = [SvcTicket.prio_active.is_(active)]
+    if mine:
+        conds.append(SvcTicket.owner_id == me.id)
+    if replied:   # a new customer message after the last thing a technician did in the portal
+        conds.append(SvcTicket.last_customer_at.isnot(None))
+        conds.append(or_(SvcTicket.last_tech_at.is_(None), SvcTicket.last_customer_at > SvcTicket.last_tech_at))
+    if state:
+        conds.append(SvcTicket.state == state)
+    if sla_filter in queue.SLA_FILTERS:
+        warn = cfg.normalize_sla((await sync.get_or_create(db)).sla)["warn_pct"]
+        conds.append(sla.queue_cond(sla_filter, warn[-1] if warn else 80))
+    if vip is not None:
+        conds.append(SvcTicket.vip.is_(vip))
+    if company_id:
+        conds.append(SvcTicket.company_id == company_id)
+    row = await sync.get_or_create(db)
+    rules = cfg.normalize_rules(row.rules)
+    if technician:
+        conds.append(SvcTicket.prio_technician == technician)
+    if no_technician:
+        conds.append(or_(SvcTicket.prio_technician.is_(None), SvcTicket.prio_technician.in_(rules["unassigned_logins"] or [""])))
+    if q and q.strip():
+        like = f"%{q.strip()}%"
+        conds.append(or_(SvcTicket.docno.ilike(like), SvcTicket.details.ilike(like), SvcTicket.cust_des.ilike(like),
+                         SvcTicket.custname.ilike(like), SvcTicket.contact_name.ilike(like), SvcTicket.contact_phone.ilike(like),
+                         Company.name.ilike(like)))
+    owner = User.__table__.alias("owner")
+    tech = select(SvcTechnician.priority_login, User.username).join(User, User.id == SvcTechnician.user_id).subquery()
+    base = (select(SvcTicket, Company.name, owner.c.username, tech.c.username)
+            .outerjoin(Company, Company.id == SvcTicket.company_id)
+            .outerjoin(owner, owner.c.id == SvcTicket.owner_id)
+            .outerjoin(tech, tech.c.priority_login == SvcTicket.prio_technician)
+            .where(and_(*conds)))
+    total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar() or 0
+    rows = (await db.execute(base.order_by(SvcTicket.vip.desc(), SvcTicket.started_at.desc().nullslast())
+                             .offset(page * page_size).limit(page_size))).all()
+    by_state = dict((await db.execute(select(SvcTicket.state, func.count()).where(SvcTicket.prio_active.is_(active))
+                                      .group_by(SvcTicket.state))).all())
+    return {"total": total, "page": page, "page_size": page_size, "rows": [_row(*r, rules) for r in rows],
+            "by_state": by_state, "states": cfg.STATES,
+            "synced_at": (row.last_sync or {}).get("at"), "sync_ok": (row.last_sync or {}).get("ok"),
+            "monitor_from": row.monitor_from.isoformat() if row.monitor_from else None}
+
+
+async def _get(db: AsyncSession, docno: str) -> SvcTicket:
+    t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno.strip().upper()[:16]))).scalars().first()
+    if not t:
+        raise HTTPException(status_code=404, detail="הקריאה לא נמצאה")
+    return t
+
+
+OUTBOX_STATE = {"pending": "ממתין", "sent": "נשלח", "failed": "נכשל", "conflict": "התנגשות", "cancelled": "בוטל"}
+
+
+@router.get("/tickets/{docno}")
+async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    from app.dependencies import user_can
+    t = await _get(db, docno)
+    sync.mark_hot(t.docno)            # its body is read on the next run (the API never calls Priority)
+    company = await db.get(Company, t.company_id) if t.company_id else None
+    owner = await db.get(User, t.owner_id) if t.owner_id else None
+    tech = (await db.execute(select(User.username).join(SvcTechnician, SvcTechnician.user_id == User.id)
+                             .where(SvcTechnician.priority_login == t.prio_technician))).scalar() if t.prio_technician else None
+    srow = await sync.get_or_create(db)
+    rules = cfg.normalize_rules(srow.rules)
+    outbox = (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id).order_by(SvcOutbox.id.desc()).limit(50))).scalars().all()
+    msgs = (await db.execute(select(SvcMessage).where(SvcMessage.ticket_id == t.id).order_by(SvcMessage.at.desc(), SvcMessage.id.desc()).limit(500))).scalars().all()
+    out_state = {o.id: o for o in outbox}
+    snap = await db.get(SvcBodySnapshot, t.id)
+    entries = (await db.execute(select(SvcTimeEntry, User.username).join(User, User.id == SvcTimeEntry.user_id)
+                                .where(SvcTimeEntry.ticket_id == t.id).order_by(SvcTimeEntry.started_at.desc()))).all()
+    events = (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == t.id).order_by(SvcEvent.at.desc(), SvcEvent.id.desc()).limit(500))).scalars().all()
+    return {
+        **_row(t, company.name if company else None, owner.username if owner else None, tech, rules),
+        "contact_phone": t.contact_phone, "prio_technicians": t.prio_technicians or [], "prio_opened_by": t.prio_opened_by,
+        "call_type": t.call_type, "service_type": t.service_type, "contract_no": t.contract_no, "serial_no": t.serial_no,
+        "vip_source": t.vip_source,
+        "wait_reason": t.wait_reason, "wait_reason_label": cfg.WAIT_REASONS.get(t.wait_reason or ""), "follow_up_at": _iso(t.follow_up_at),
+        "close_code": t.close_code, "close_label": cfg.CLOSE_CODES.get(t.close_code or ""), "closed_at": _iso(t.closed_at),
+        "mine": t.owner_id == me.id, "can_work": user_can(me, "service_calls.work", "write"),
+        "can_assign": await manager.is_manager(db, me),
+        "transfer": (transfers.row(tr, await _names(db), me, await manager.is_manager(db, me)) if (tr := await transfers.pending_of(db, t.id)) else None),
+        "tasks": await _tasks_of(db, t.id, me),
+        "checklists": [{"id": c.id, "title": c.title, "items": kits.normalize_items(c.items)}
+                       for c in (await db.execute(select(kits.SvcChecklist).where(kits.SvcChecklist.active.is_(True)).order_by(kits.SvcChecklist.title))).scalars().all()],
+        "procedures": await _procedures(db, t, me),
+        "actions": await kits.prepared(db, t, company.name if company else None, me),
+        "templates": [{"id": tp.id, "title": tp.title, "text": work.render(tp.body, t, company.name if company else None, me)}
+                      for tp in (await db.execute(select(SvcTemplate).where(SvcTemplate.active.is_(True)).order_by(SvcTemplate.title))).scalars().all()],
+        "moves": sorted(cfg.PERSON_MOVES.get(t.state, set())) if t.owner_id == me.id else [],
+        "writes_enabled": bool(srow.writes_enabled),
+        "wait_reasons": cfg.WAIT_REASONS, "close_codes": cfg.CLOSE_CODES,
+        "body_read_at": _iso(t.body_read_at), "last_customer_at": _iso(t.last_customer_at), "last_tech_at": _iso(t.last_tech_at),
+        "full_text": snap.text if snap else None,
+        "work_kinds": cfg.WORK_KINDS,
+        "visit": await _visit_of(db, t.id), "quote": await _quote_of(db, t.id), "lab": await _lab_of(db, t.id),
+        "visit_outcomes": cfg.VISIT_OUTCOMES, "quote_steps": cfg.QUOTE_STEPS, "lab_steps": cfg.LAB_STEPS,
+        "default_address": await routes.default_address(db, t.company_id) if t.state in cfg.ROUTE_FROM else None,
+        "employee": ({"id": str(emp.id), "name": emp.full_name} if (emp := (await db.get(Employee, t.employee_id)) if t.employee_id else None) else None),
+        "time": [_time_row(e, name, me) for e, name in entries],
+        "time_total_min": sum(timer.minutes(e) for e, _ in entries),
+        "messages": [{"id": m.id, "kind": m.kind, "source": m.source, "author": m.author, "text": m.text, "at": _iso(m.at), "history": m.history,
+                      "send_state": (OUTBOX_STATE.get(out_state[m.outbox_id].state) if m.outbox_id in out_state else None),
+                      "send_error": (out_state[m.outbox_id].error if m.outbox_id in out_state else None)} for m in msgs],
+        "outbox": [{"id": o.id, "payload": o.payload or {}, "state": o.state, "state_label": OUTBOX_STATE.get(o.state, o.state),
+                    "error": o.error, "attempts": o.attempts, "created_at": _iso(o.created_at), "sent_at": _iso(o.sent_at)} for o in outbox],
+        "sla_card": await sla.card(db, t),
+        "calls": await svc_calls.card(db, t, me),
+        "devices": await svc_assets.card(db, t, me),
+        "kms_on": await _kms_on(db),
+        "incident": await incidents.card(db, t),
+        "can_explain": t.owner_id == me.id or await manager.is_manager(db, me) or user_can(me, "service_calls.agreements", "write"),
+        "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind) or actions.EVENT_TEXT.get(e.kind) or routes.EVENT_TEXT.get(e.kind, e.kind), "source": e.source,
+                    "data": e.data or {}, "at": _iso(e.at)} for e in events],
+    }
+
+
+# ---------- working on a ticket (stage 1B) ----------
+
+def _queue_push() -> None:
+    try:
+        from app.tasks.service_calls_tasks import service_calls_push
+        service_calls_push.delay()
+    except Exception:   # noqa: BLE001 — no broker: the next tick sends it
+        pass
+
+
+class TakeIn(BaseModel):
+    version: int
+
+
+class MoveIn(BaseModel):
+    version: int
+    state: str = Field(..., max_length=24)
+    wait_reason: Optional[str] = Field(None, max_length=32)
+    follow_up_at: Optional[datetime] = None
+    close_code: Optional[str] = Field(None, max_length=32)
+
+
+async def _act(db: AsyncSession, fn, *args, **kw):
+    try:
+        out = await fn(*args, **kw)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    row = await sync.get_or_create(db)
+    if out is not None and row.writes_enabled:
+        _queue_push()
+    return out
+
+
+@router.post("/tickets/{docno}/take")
+async def take(docno: str, body: TakeIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    await _act(db, actions.take, db, t, me, body.version, rules)
+    return await ticket(docno, db, me)
+
+
+@router.post("/tickets/{docno}/state")
+async def move(docno: str, body: MoveIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    until = body.follow_up_at.replace(tzinfo=body.follow_up_at.tzinfo or cfg.TZ) if body.follow_up_at else None
+    await _act(db, actions.move, db, t, me, body.version, body.state, rules, body.wait_reason, until, body.close_code)
+    return await ticket(docno, db, me)
+
+
+async def _outbox_row(db: AsyncSession, docno: str, oid: int) -> SvcOutbox:
+    t = await _get(db, docno)
+    o = await db.get(SvcOutbox, oid)
+    if not o or o.ticket_id != t.id:
+        raise HTTPException(status_code=404, detail="העדכון לא נמצא")
+    return o
+
+
+@router.post("/tickets/{docno}/outbox/{oid}/retry")
+async def outbox_retry(docno: str, oid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    o = await _outbox_row(db, docno, oid)
+    if o.state not in ("failed", "conflict"):
+        raise HTTPException(status_code=409, detail="אפשר לנסות שוב רק עדכון שנכשל")
+    t = await db.get(SvcTicket, o.ticket_id)
+    # a conflict is retried against what Priority has now (the person looked again)
+    o.state, o.attempts, o.error, o.next_at = "pending", 0, None, datetime.now(timezone.utc)
+    if o.expect_status is not None:
+        o.expect_status = t.prio_status
+    db.add(SvcEvent(ticket_id=t.id, kind="state", source="portal", user_id=me.id, data={"note": "ניסיון חוזר לעדכון ב-Priority"}))
+    await db.commit()
+    if (await sync.get_or_create(db)).writes_enabled:
+        _queue_push()
+    return await ticket(docno, db, me)
+
+
+@router.post("/tickets/{docno}/outbox/{oid}/cancel")
+async def outbox_cancel(docno: str, oid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    o = await _outbox_row(db, docno, oid)
+    if o.state not in ("pending", "failed", "conflict"):
+        raise HTTPException(status_code=409, detail="העדכון כבר נשלח")
+    o.state, o.error = "cancelled", f"בוטל ע״י {me.username}"
+    await db.commit()
+    return await ticket(docno, db, me)
+
+
+
+class TextIn(BaseModel):
+    text: str = Field(..., max_length=8000)
+
+
+@router.post("/tickets/{docno}/reply")
+async def reply(docno: str, body: TextIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    await _act(db, actions.reply, db, t, me, body.text)
+    return await ticket(docno, db, me)
+
+
+@router.post("/tickets/{docno}/notes")
+async def add_note(docno: str, body: TextIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    try:
+        await actions.note(db, t, me, body.text)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+
+def _time_row(e: SvcTimeEntry, name: str, me: User) -> dict:
+    return {"id": e.id, "user": name, "mine": e.user_id == me.id, "started_at": _iso(e.started_at), "ended_at": _iso(e.ended_at),
+            "minutes": timer.minutes(e), "kind": e.kind, "kind_label": cfg.WORK_KINDS.get(e.kind, e.kind), "description": e.description,
+            "source": e.source, "edit_reason": e.edit_reason, "running": e.ended_at is None}
+
+
+class ReleaseIn(BaseModel):
+    version: int
+    reason: Optional[str] = Field(None, max_length=300)
+
+
+class TransferIn(BaseModel):
+    version: int
+    user_id: UUID
+    reason: Optional[str] = Field(None, max_length=2000)       # why (required; `note` is the old name)
+    note: Optional[str] = Field(None, max_length=2000)
+    checked: Optional[str] = Field(None, max_length=2000)
+    next_step: Optional[str] = Field(None, max_length=2000)
+    customer_due: Optional[datetime] = None
+
+
+@router.post("/tickets/{docno}/release")
+async def release(docno: str, body: ReleaseIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    await _act(db, actions.release, db, t, me, body.version, rules, body.reason or "")
+    return await ticket(docno, db, me)
+
+
+@router.post("/tickets/{docno}/transfer")
+async def transfer(docno: str, body: TransferIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    to = await db.get(User, body.user_id)
+    if not to:
+        raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
+    try:
+        await transfers.offer(db, t, me, body.version, to, body.reason or body.note or "", body.checked or "", body.next_step or "", _aware(body.customer_due))
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.get("/people")
+async def people(db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+    users = (await db.execute(select(User).where(User.is_active.is_(True)).order_by(func.lower(User.username)))).scalars().all()
+    return [{"id": str(u.id), "name": u.full_name or u.username, "username": u.username} for u in users]
+
+
+# ---------- time ----------
+
+class StartIn(BaseModel):
+    switch: bool = False
+
+
+@router.post("/tickets/{docno}/timer/start")
+async def timer_start(docno: str, body: StartIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    try:
+        await timer.start(db, t, me, switch=body.switch)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+async def _my_timer(db: AsyncSession, me: User) -> dict:
+    run = await timer.running_of(db, me.id)
+    if run is None:
+        return {"running": False}
+    t = await db.get(SvcTicket, run.ticket_id)
+    return {"running": True, "docno": t.docno if t else None, "details": t.details if t else None, "started_at": _iso(run.started_at), "id": run.id}
+
+
+@router.get("/timer")
+async def my_timer(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    return await _my_timer(db, me)
+
+
+class StopIn(BaseModel):
+    description: Optional[str] = Field(None, max_length=2000)
+    kind: Optional[str] = Field(None, max_length=16)
+
+
+@router.post("/timer/stop")
+async def timer_stop(body: StopIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    await timer.stop(db, me, description=body.description, kind=body.kind)
+    return await _my_timer(db, me)
+
+
+class TimeIn(BaseModel):
+    started_at: datetime
+    ended_at: Optional[datetime] = None
+    kind: str = Field("remote", max_length=16)
+    description: Optional[str] = Field(None, max_length=2000)
+    reason: str = Field("", max_length=500)
+
+
+def _aware(d: Optional[datetime]) -> Optional[datetime]:
+    return d.replace(tzinfo=cfg.TZ) if d is not None and d.tzinfo is None else d
+
+
+@router.post("/tickets/{docno}/time")
+async def time_add(docno: str, body: TimeIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    if body.ended_at is None:
+        raise HTTPException(status_code=422, detail="חסרה שעת סיום")
+    try:
+        _, warn = await timer.add_manual(db, t, me, _aware(body.started_at), _aware(body.ended_at), body.kind, body.description or "", body.reason)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return {**(await ticket(docno, db, me)), "warnings": warn}
+
+
+async def _entry(db: AsyncSession, eid: int) -> tuple[SvcTimeEntry, SvcTicket]:
+    e = await db.get(SvcTimeEntry, eid)
+    if not e:
+        raise HTTPException(status_code=404, detail="הרשומה לא נמצאה")
+    return e, await db.get(SvcTicket, e.ticket_id)
+
+
+@router.put("/time/{eid}")
+async def time_edit(eid: int, body: TimeIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    e, t = await _entry(db, eid)
+    try:
+        warn = await timer.edit(db, e, me, _aware(body.started_at), _aware(body.ended_at), body.kind, body.description or "", body.reason)
+    except actions.ActionError as err:
+        raise HTTPException(status_code=err.status, detail=err.message)
+    return {**(await ticket(t.docno, db, me)), "warnings": warn}
+
+
+@router.delete("/time/{eid}")
+async def time_delete(eid: int, reason: str = Query("", max_length=500), db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    e, t = await _entry(db, eid)
+    try:
+        await timer.remove(db, e, me, reason)
+    except actions.ActionError as err:
+        raise HTTPException(status_code=err.status, detail=err.message)
+    return await ticket(t.docno, db, me)
+
+
+
+# ---------- the special routes (stage 2a) ----------
+
+def _d(v) -> Optional[str]:
+    return v.isoformat() if v else None
+
+
+def _visit_row(v: SvcVisit, names: dict) -> dict:
+    return {"id": v.id, "status": v.status, "address": v.address, "what": v.what, "bring": v.bring, "duration_min": v.duration_min,
+            "window": v.window, "due_date": _d(v.due_date), "trip_date": _d(v.trip_date), "technician": names.get(v.technician_id),
+            "technician_id": str(v.technician_id) if v.technician_id else None, "order_no": v.order_no, "arrived_at": _iso(v.arrived_at),
+            "left_at": _iso(v.left_at), "outcome": v.outcome, "outcome_label": cfg.VISIT_OUTCOMES.get(v.outcome or ""), "outcome_note": v.outcome_note}
+
+
+async def _names(db: AsyncSession) -> dict:
+    return {u.id: (u.full_name or u.username) for u in (await db.execute(select(User))).scalars().all()}
+
+
+async def _visit_of(db: AsyncSession, tid: int) -> Optional[dict]:
+    v = (await db.execute(select(SvcVisit).where(SvcVisit.ticket_id == tid, SvcVisit.status != "cancelled").order_by(SvcVisit.id.desc()).limit(1))).scalars().first()
+    return _visit_row(v, await _names(db)) if v else None
+
+
+def _quote_row(q: SvcQuote, names: dict) -> dict:
+    return {"id": q.id, "step": q.step, "step_label": cfg.QUOTE_STEPS.get(q.step), "description": q.description,
+            "amount": float(q.amount) if q.amount is not None else None, "preparer": names.get(q.preparer_id), "due_date": _d(q.due_date),
+            "prio_number": q.prio_number, "valid_until": _d(q.valid_until), "sent_at": _iso(q.sent_at), "answered_at": _iso(q.answered_at),
+            "answer_by": q.answer_by, "answer_how": q.answer_how, "decline_reason": q.decline_reason, "next": sorted(routes.QUOTE_NEXT.get(q.step, set()))}
+
+
+async def _quote_of(db: AsyncSession, tid: int) -> Optional[dict]:
+    q = (await db.execute(select(SvcQuote).where(SvcQuote.ticket_id == tid).order_by(SvcQuote.id.desc()).limit(1))).scalars().first()
+    return _quote_row(q, await _names(db)) if q else None
+
+
+def _lab_row(j: SvcLabJob, a: Optional[SvcAsset], names: dict) -> dict:
+    return {"id": j.id, "step": j.step, "step_label": cfg.LAB_STEPS.get(j.step), "step_since": _iso(j.step_since),
+            "device": {"kind": a.kind, "model": a.model, "serial": a.serial, "name": a.name} if a else None,
+            "received_items": j.received_items, "condition": j.condition, "complaint": j.complaint, "how_arrived": j.how_arrived,
+            "received_by": names.get(j.received_by), "received_at": _iso(j.received_at), "part": j.part, "part_eta": _d(j.part_eta),
+            "return_how": j.return_how, "returned_to": j.returned_to, "returned_at": _iso(j.returned_at)}
+
+
+async def _lab_of(db: AsyncSession, tid: int) -> Optional[dict]:
+    j = (await db.execute(select(SvcLabJob).where(SvcLabJob.ticket_id == tid).order_by(SvcLabJob.id.desc()).limit(1))).scalars().first()
+    return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, await _names(db)) if j else None
+
+
+class OnsiteIn(BaseModel):
+    version: int
+    address: Optional[str] = Field(None, max_length=300)
+    what: str = Field(..., max_length=2000)
+    bring: Optional[str] = Field(None, max_length=2000)
+    duration_min: Optional[int] = Field(None, ge=0, le=24 * 60)
+    window: Optional[str] = Field(None, max_length=200)
+    due_date: Optional[date] = None
+
+
+class QuoteIn(BaseModel):
+    version: int
+    description: str = Field(..., max_length=4000)
+    amount: Optional[str] = Field(None, max_length=20)
+    preparer_id: Optional[UUID] = None
+    due_date: Optional[date] = None
+
+
+class LabIn(BaseModel):
+    version: int
+    kind: Optional[str] = Field(None, max_length=40)
+    model: Optional[str] = Field(None, max_length=120)
+    serial: Optional[str] = Field(None, max_length=80)
+    name: Optional[str] = Field(None, max_length=120)
+    received_items: Optional[str] = Field(None, max_length=2000)
+    condition: Optional[str] = Field(None, max_length=2000)
+    complaint: Optional[str] = Field(None, max_length=2000)
+    how_arrived: Optional[str] = Field(None, max_length=40)
+
+
+async def _route(db: AsyncSession, docno: str, me: User, fn, body: BaseModel):
+    t = await _get(db, docno)
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    data = body.model_dump()
+    try:
+        await fn(db, t, me, data.pop("version"), rules, data)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.post("/tickets/{docno}/onsite")
+async def to_onsite(docno: str, body: OnsiteIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    return await _route(db, docno, me, routes.to_onsite, body)
+
+
+@router.post("/tickets/{docno}/quote")
+async def to_quote(docno: str, body: QuoteIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    return await _route(db, docno, me, routes.to_quote, body)
+
+
+@router.post("/tickets/{docno}/lab")
+async def to_lab(docno: str, body: LabIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    return await _route(db, docno, me, routes.to_lab, body)
+
+
+def _ticket_brief(t: SvcTicket, company: Optional[str]) -> dict:
+    return {"docno": t.docno, "company": company or t.cust_des, "details": t.details, "contact_name": t.contact_name,
+            "contact_phone": t.contact_phone, "vip": t.vip, "state": t.state, "started_at": _iso(t.started_at)}
+
+
+async def _with_tickets(db: AsyncSession, rows: list, tid_of) -> dict:
+    ids = {tid_of(r) for r in rows}
+    if not ids:
+        return {}
+    res = (await db.execute(select(SvcTicket, Company.name).outerjoin(Company, Company.id == SvcTicket.company_id).where(SvcTicket.id.in_(ids)))).all()
+    return {t.id: _ticket_brief(t, name) for t, name in res}
+
+
+@router.get("/field")
+async def field(day: Optional[date] = None, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """The pool of visits (VIP first, then the due date, then age) and the planned trips of `day` (default today)."""
+    day = day or routes.today_il()
+    names = await _names(db)
+    pool = (await db.execute(select(SvcVisit).where(SvcVisit.status == "pool"))).scalars().all()
+    planned = (await db.execute(select(SvcVisit).where(SvcVisit.status.in_(("planned", "done")), SvcVisit.trip_date == day)
+                                .order_by(SvcVisit.technician_id, SvcVisit.order_no))).scalars().all()
+    tickets = await _with_tickets(db, list(pool) + list(planned), lambda v: v.ticket_id)
+    def pool_key(v):
+        tk = tickets.get(v.ticket_id) or {}
+        return (not tk.get("vip"), v.due_date or date.max, v.created_at)
+    return {"day": day.isoformat(), "can_plan_others": await manager.is_manager(db, me),
+            "pool": [{**_visit_row(v, names), "ticket": tickets.get(v.ticket_id)} for v in sorted(pool, key=pool_key)],
+            "planned": [{**_visit_row(v, names), "ticket": tickets.get(v.ticket_id)} for v in planned]}
+
+
+class PlanIn(BaseModel):
+    day: date
+    user_id: UUID
+    visit_ids: list[int] = Field(..., max_length=50)
+
+
+@router.post("/field/plan")
+async def plan(body: PlanIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    if body.user_id != me.id and not await manager.is_manager(db, me):
+        raise HTTPException(status_code=403, detail="תכנון יציאה לטכנאי אחר — למנהל התורן או בהרשאה «שיבוץ וניהול»")
+    if body.day < routes.today_il():
+        raise HTTPException(status_code=422, detail="התאריך כבר עבר")
+    tech = await db.get(User, body.user_id)
+    if not tech or not tech.is_active:
+        raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
+    try:
+        n = await routes.plan_trip(db, me, body.day, tech, body.visit_ids)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    if (await sync.get_or_create(db)).writes_enabled:
+        _queue_push()
+    return {"planned": n}
+
+
+@router.get("/field/my")
+async def my_field(day: Optional[date] = None, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    day = day or routes.today_il()
+    rows = (await db.execute(select(SvcVisit).where(SvcVisit.technician_id == me.id, SvcVisit.trip_date == day,
+                                                    SvcVisit.status.in_(("planned", "done"))).order_by(SvcVisit.order_no))).scalars().all()
+    tickets = await _with_tickets(db, rows, lambda v: v.ticket_id)
+    names = await _names(db)
+    return {"day": day.isoformat(), "visits": [{**_visit_row(v, names), "ticket": tickets.get(v.ticket_id)} for v in rows],
+            "outcomes": cfg.VISIT_OUTCOMES}
+
+
+class OutcomeIn(BaseModel):
+    outcome: str = Field(..., max_length=16)
+    note: Optional[str] = Field(None, max_length=2000)
+
+
+async def _visit_act(db: AsyncSession, fn, *args):
+    try:
+        v = await fn(db, *args)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    if (await sync.get_or_create(db)).writes_enabled:
+        _queue_push()
+    return _visit_row(v, await _names(db))
+
+
+@router.post("/visits/{vid}/arrive")
+async def visit_arrive(vid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    return await _visit_act(db, routes.arrive, vid, me)
+
+
+@router.post("/visits/{vid}/leave")
+async def visit_leave(vid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    return await _visit_act(db, routes.leave, vid, me)
+
+
+@router.post("/visits/{vid}/outcome")
+async def visit_outcome(vid: int, body: OutcomeIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    return await _visit_act(db, routes.outcome, vid, me, body.outcome, body.note or "", rules)
+
+
+@router.get("/lab")
+async def lab_board(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    jobs = (await db.execute(select(SvcLabJob).where(SvcLabJob.step != "returned").order_by(SvcLabJob.received_at))).scalars().all()
+    assets = {a.id: a for a in (await db.execute(select(SvcAsset).where(SvcAsset.id.in_({j.asset_id for j in jobs if j.asset_id} or {0})))).scalars().all()}
+    tickets = await _with_tickets(db, jobs, lambda j: j.ticket_id)
+    names = await _names(db)
+    return {"steps": cfg.LAB_STEPS, "jobs": [{**_lab_row(j, assets.get(j.asset_id), names), "ticket": tickets.get(j.ticket_id)} for j in jobs]}
+
+
+class LabStepIn(BaseModel):
+    step: str = Field(..., max_length=16)
+    part: Optional[str] = Field(None, max_length=2000)
+    part_eta: Optional[date] = None
+    return_how: Optional[str] = Field(None, max_length=40)
+    returned_to: Optional[str] = Field(None, max_length=120)
+
+
+@router.post("/lab/{jid}/step")
+async def lab_step(jid: int, body: LabStepIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    try:
+        j = await routes.lab_step(db, jid, me, body.step, body.model_dump())
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return _lab_row(j, await db.get(SvcAsset, j.asset_id) if j.asset_id else None, await _names(db))
+
+
+@router.get("/quotes")
+async def quotes_board(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    rows = (await db.execute(select(SvcQuote).where(SvcQuote.step.in_(("prepare", "sent", "expired"))).order_by(SvcQuote.created_at))).scalars().all()
+    tickets = await _with_tickets(db, rows, lambda q: q.ticket_id)
+    names = await _names(db)
+    return {"steps": cfg.QUOTE_STEPS, "quotes": [{**_quote_row(q, names), "ticket": tickets.get(q.ticket_id)} for q in rows]}
+
+
+class QuoteStepIn(BaseModel):
+    step: str = Field(..., max_length=12)
+    prio_number: Optional[str] = Field(None, max_length=32)
+    valid_until: Optional[date] = None
+    answer_by: Optional[str] = Field(None, max_length=120)
+    answer_how: Optional[str] = Field(None, max_length=60)
+    decline_reason: Optional[str] = Field(None, max_length=2000)
+
+
+@router.post("/quotes/{qid}")
+async def quote_step(qid: int, body: QuoteStepIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    try:
+        q = await routes.quote_step(db, qid, me, body.step, body.model_dump())
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return _quote_row(q, await _names(db))
+
+
+
+# ---------- the manager of the day (stage 2b) ----------
+
+class DutyIn(BaseModel):
+    user_id: UUID
+    day: Optional[date] = None
+
+
+@router.get("/duty")
+async def get_duty(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    from app.dependencies import user_can
+    srow = await sync.get_or_create(db)
+    today = routes.today_il()
+    rows = (await db.execute(select(manager.SvcDuty).where(manager.SvcDuty.day >= today).order_by(manager.SvcDuty.day).limit(14))).scalars().all()
+    names = await _names(db)
+    return {"today": today.isoformat(), "duty_self": bool(srow.duty_self), "can_set": user_can(me, "service_calls.assign", "write"),
+            "is_manager": await manager.is_manager(db, me),
+            "days": [{"day": r.day.isoformat(), "user_id": str(r.user_id), "name": names.get(r.user_id), "set_by": r.set_by} for r in rows]}
+
+
+@router.put("/duty")
+async def set_duty(body: DutyIn, request: Request, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    target = await db.get(User, body.user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
+    day = body.day or routes.today_il()
+    try:
+        await manager.set_duty(db, me, target, day, bool((await sync.get_or_create(db)).duty_self))
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_DUTY", module="service_calls.work", status=200,
+                          ip_address=client_ip(request), details={"day": day.isoformat(), "user": target.username})
+    return await get_duty(db, me)
+
+
+@router.delete("/duty")
+async def clear_duty(request: Request, day: Optional[date] = None, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    day = day or routes.today_il()
+    try:
+        await manager.clear_duty(db, me, day)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_DUTY_CLEAR", module="service_calls.work", status=200,
+                          ip_address=client_ip(request), details={"day": day.isoformat()})
+    return await get_duty(db, me)
+
+
+class AssignIn(BaseModel):
+    version: int
+    user_id: UUID
+    note: Optional[str] = Field(None, max_length=300)
+
+
+@router.post("/tickets/{docno}/assign")
+async def assign(docno: str, body: AssignIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    to = await db.get(User, body.user_id)
+    if not to:
+        raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    await _act(db, manager.assign, db, t, me, body.version, to, rules, body.note or "")
+    return await ticket(docno, db, me)
+
+
+@router.get("/dashboard")
+async def dashboard(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    return {**(await manager.dashboard(db)), "is_manager": await manager.is_manager(db, me)}
+
+
+
+# ---------- templates, tasks, «היום שלי» (stage 2c) ----------
+
+async def _tasks_of(db: AsyncSession, tid: int, me: User) -> list[dict]:
+    names = await _names(db)
+    now = datetime.now(timezone.utc)
+    rows = (await db.execute(select(SvcTask).where(SvcTask.ticket_id == tid).order_by(SvcTask.done_at.isnot(None), SvcTask.due_at.nullslast(), SvcTask.id))).scalars().all()
+    return [{"id": k.id, "title": k.title, "assignee": names.get(k.assignee_id), "mine": k.assignee_id == me.id, "due_at": _iso(k.due_at),
+             "required": k.required, "done_at": _iso(k.done_at), "done_by": k.done_by, "late": bool(k.due_at and not k.done_at and k.due_at < now)} for k in rows]
+
+
+class TemplateIn(BaseModel):
+    title: str = Field(..., max_length=120)
+    body: str = Field(..., max_length=8000)
+    active: bool = True
+
+
+@router.get("/templates")
+async def templates(db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+    rows = (await db.execute(select(SvcTemplate).order_by(SvcTemplate.title))).scalars().all()
+    return {"vars": cfg.TEMPLATE_VARS, "templates": [{"id": t.id, "title": t.title, "body": t.body, "active": t.active, "updated_by": t.updated_by} for t in rows]}
+
+
+@router.post("/templates")
+async def template_add(body: TemplateIn, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    try:
+        work.check_template(body.title, body.body)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    db.add(SvcTemplate(title=body.title.strip(), body=body.body.strip(), active=body.active, updated_by=me.username))
+    await db.commit()
+    return await templates(db, me)
+
+
+@router.put("/templates/{tid}")
+async def template_edit(tid: int, body: TemplateIn, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    tp = await db.get(SvcTemplate, tid)
+    if not tp:
+        raise HTTPException(status_code=404, detail="התבנית לא נמצאה")
+    try:
+        work.check_template(body.title, body.body)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    tp.title, tp.body, tp.active, tp.updated_by = body.title.strip(), body.body.strip(), body.active, me.username
+    await db.commit()
+    return await templates(db, me)
+
+
+@router.delete("/templates/{tid}")
+async def template_delete(tid: int, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    tp = await db.get(SvcTemplate, tid)
+    if tp:
+        await db.delete(tp)
+        await db.commit()
+    return await templates(db, me)
+
+
+class TaskIn(BaseModel):
+    title: str = Field(..., max_length=300)
+    assignee_id: Optional[UUID] = None
+    due_at: Optional[datetime] = None
+    required: bool = False
+
+
+@router.post("/tickets/{docno}/tasks")
+async def task_add(docno: str, body: TaskIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    who = await db.get(User, body.assignee_id) if body.assignee_id else None
+    if body.assignee_id and not who:
+        raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
+    try:
+        await work.add_task(db, t, me, body.title, who, _aware(body.due_at), body.required)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+class DoneIn(BaseModel):
+    done: bool = True
+
+
+async def _task(db: AsyncSession, kid: int) -> tuple[SvcTask, SvcTicket]:
+    k = await db.get(SvcTask, kid)
+    if not k:
+        raise HTTPException(status_code=404, detail="המשימה לא נמצאה")
+    return k, await db.get(SvcTicket, k.ticket_id)
+
+
+@router.post("/tasks/{kid}/done")
+async def task_done(kid: int, body: DoneIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    k, t = await _task(db, kid)
+    await work.set_done(db, k, me, body.done)
+    return await ticket(t.docno, db, me)
+
+
+@router.delete("/tasks/{kid}")
+async def task_delete(kid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    k, t = await _task(db, kid)
+    try:
+        await work.remove_task(db, k, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(t.docno, db, me)
+
+
+@router.get("/my-day")
+async def my_day(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    out = await work.my_day(db, me)
+    names = await _names(db)
+    out["transfers"] = [{"id": tr.id, "docno": t.docno, "details": t.details, "company": t.cust_des, "from": names.get(tr.from_id), "reason": tr.reason}
+                        for tr, t in (await db.execute(select(transfers.SvcTransfer, SvcTicket).join(SvcTicket, SvcTicket.id == transfers.SvcTransfer.ticket_id)
+                                                       .where(transfers.SvcTransfer.to_id == me.id, transfers.SvcTransfer.state == "pending")
+                                                       .order_by(transfers.SvcTransfer.created_at))).all()]
+    return out
+
+
+
+# ---------- presence and the TV screen (stage 2d) ----------
+
+async def _alert_min(db: AsyncSession) -> int:
+    return (await sync.get_or_create(db)).onsite_alert_min or 180
+
+
+@router.post("/presence/heartbeat")
+async def presence_heartbeat(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    p = await presence.heartbeat(db, me)
+    return presence.view(p, me, onsite_alert_min=await _alert_min(db))
+
+
+@router.get("/presence")
+async def presence_team(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    mins = await _alert_min(db)
+    return {"me": presence.view(await db.get(presence.SvcPresence, me.id), me, onsite_alert_min=mins),
+            "team": await presence.team(db, mins), "statuses": presence.STATUSES, "places": presence.PLACES,
+            "is_manager": await manager.is_manager(db, me)}
+
+
+class PresenceIn(BaseModel):
+    shift: Optional[str] = Field(None, max_length=8)        # start / end
+    status: Optional[str] = Field(None, max_length=16)
+    place: Optional[str] = Field(None, max_length=12)       # "" = clear
+    note: Optional[str] = Field(None, max_length=200)
+    reason: Optional[str] = Field(None, max_length=500)     # required for a manager's fix
+
+
+async def _presence_change(db: AsyncSession, target: User, me: User, body: PresenceIn) -> dict:
+    try:
+        p = await presence.change(db, target, me, shift=body.shift, status=body.status, place=body.place, note=body.note, reason=body.reason or "")
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return presence.view(p, target, onsite_alert_min=await _alert_min(db))
+
+
+@router.put("/presence/me")
+async def presence_mine(body: PresenceIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    return await _presence_change(db, me, me, body)
+
+
+@router.put("/presence/{user_id}")
+async def presence_fix(user_id: UUID, body: PresenceIn, request: Request, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    target = await db.get(User, user_id)
+    if not target or not target.is_active:
+        raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
+    out = await _presence_change(db, target, me, body)
+    if target.id != me.id:
+        await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_PRESENCE_FIX", module="service_calls.work", status=200,
+                              ip_address=client_ip(request), details={"user": target.username, **{k: v for k, v in body.model_dump().items() if v not in (None, "") and k != "note"}})
+    return out
+
+
+@router.get("/presence/{user_id}/history")
+async def presence_history(user_id: UUID, day: Optional[date] = None, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    if user_id != me.id and not await manager.is_manager(db, me):
+        raise HTTPException(status_code=403, detail="היסטוריית הנוכחות של מישהו אחר — למנהל התורן או בהרשאה «שיבוץ וניהול»")
+    return {"events": await presence.history(db, user_id, day or routes.today_il())}
+
+
+@router.get("/tv")
+async def tv(db: AsyncSession = Depends(get_db), _u: User = Depends(tv_read)):
+    return await manager.tv(db)
+
+
+
+# ---------- hand-over with acceptance, saved views, mass actions (stage 2e) ----------
+
+class AnswerIn(BaseModel):
+    answer: Optional[str] = Field(None, max_length=2000)
+
+
+async def _transfer(db: AsyncSession, tid: int) -> transfers.SvcTransfer:
+    tr = await db.get(transfers.SvcTransfer, tid)
+    if not tr:
+        raise HTTPException(status_code=404, detail="ההעברה לא נמצאה")
+    return tr
+
+
+@router.post("/transfers/{tid}/accept")
+async def transfer_accept(tid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    tr = await _transfer(db, tid)
+    t = await db.get(SvcTicket, tr.ticket_id)
+    await _act(db, transfers.accept, db, tr, me)
+    return await ticket(t.docno, db, me)
+
+
+@router.post("/transfers/{tid}/decline")
+async def transfer_decline(tid: int, body: AnswerIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    tr = await _transfer(db, tid)
+    t = await db.get(SvcTicket, tr.ticket_id)
+    await _act(db, transfers.decline, db, tr, me, body.answer or "")
+    return await ticket(t.docno, db, me)
+
+
+@router.post("/transfers/{tid}/cancel")
+async def transfer_cancel(tid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    tr = await _transfer(db, tid)
+    t = await db.get(SvcTicket, tr.ticket_id)
+    await _act(db, transfers.cancel, db, tr, me)
+    return await ticket(t.docno, db, me)
+
+
+async def _views(db: AsyncSession, me: User) -> dict:
+    from app.models.service_calls import SvcView
+    rows = (await db.execute(select(SvcView).where(or_(SvcView.user_id == me.id, SvcView.shared.is_(True))).order_by(SvcView.shared, func.lower(SvcView.name)))).scalars().all()
+    names = await _names(db)
+    share = queue.can_share(me)
+    return {"can_share": share, "views": [{"id": v.id, "name": v.name, "query": queue.normalize_view(v.query), "shared": v.shared,
+                                           "mine": v.user_id == me.id, "by": names.get(v.user_id),
+                                           "can_delete": v.user_id == me.id or (v.shared and share)} for v in rows]}
+
+
+class ViewIn(BaseModel):
+    name: str = Field(..., max_length=80)
+    query: dict = Field(default_factory=dict)
+    shared: bool = False
+
+
+@router.get("/views")
+async def views(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    return await _views(db, me)
+
+
+@router.post("/views")
+async def view_save(body: ViewIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    from app.models.service_calls import SvcView
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="נותנים שם לתצוגה")
+    if body.shared and not queue.can_share(me):
+        raise HTTPException(status_code=403, detail="תצוגה משותפת — בהרשאה «שיבוץ וניהול» או «הגדרות קריאות שירות»")
+    same = (await db.execute(select(SvcView).where(SvcView.user_id == me.id, func.lower(SvcView.name) == name.lower()))).scalars().first()
+    if same is None:
+        if ((await db.execute(select(func.count()).select_from(SvcView).where(SvcView.user_id == me.id))).scalar() or 0) >= queue.VIEWS_PER_USER:
+            raise HTTPException(status_code=422, detail=f"עד {queue.VIEWS_PER_USER} תצוגות למשתמש")
+        same = SvcView(user_id=me.id, name=name)
+        db.add(same)
+    same.query, same.shared = queue.normalize_view(body.query), body.shared
+    await db.commit()
+    return await _views(db, me)
+
+
+@router.delete("/views/{vid}")
+async def view_delete(vid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    from app.models.service_calls import SvcView
+    v = await db.get(SvcView, vid)
+    if v is not None:
+        if v.user_id != me.id and not (v.shared and queue.can_share(me)):
+            raise HTTPException(status_code=403, detail="רק מי שיצר את התצוגה (או מי שמנהל תצוגות משותפות) מוחק אותה")
+        await db.delete(v)
+        await db.commit()
+    return await _views(db, me)
+
+
+class BulkIn(BaseModel):
+    action: str = Field(..., max_length=16)
+    docnos: list[str] = Field(..., max_length=queue.BULK_MAX)
+    user_id: Optional[UUID] = None
+    note: Optional[str] = Field(None, max_length=300)
+    dry_run: bool = True
+
+
+@router.post("/bulk")
+async def bulk(body: BulkIn, request: Request, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    to = await db.get(User, body.user_id) if body.user_id else None
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    try:
+        out = await queue.bulk(db, me, body.action, body.docnos, to, rules, body.dry_run, body.note or "")
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    if not body.dry_run:
+        if out["queued"] and (await sync.get_or_create(db)).writes_enabled:
+            _queue_push()
+        await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_BULK", module="service_calls.work", status=200,
+                              ip_address=client_ip(request), details={"action": body.action, "to": to.username if to else None,
+                                                                       "done": [r["docno"] for r in out["rows"] if r["ok"]][:100], "skipped": out["skipped"]})
+    return out
+
+
+
+# ---------- checklists, «נהלי עבודה» items, «פעולות מוכנות» (stage 2f) ----------
+
+async def _procedures(db: AsyncSession, t: SvcTicket, me: User) -> list[dict]:
+    """The ticket's own company's «נהלי עבודה» — only for who may read them (portfolio.work_procedures)."""
+    from app.dependencies import user_can
+    from app.models.work_procedure import WorkProcedure
+    if not t.company_id or not user_can(me, "portfolio.work_procedures", "read"):
+        return []
+    rows = (await db.execute(select(WorkProcedure).where(WorkProcedure.company_id == t.company_id).order_by(WorkProcedure.order, WorkProcedure.title))).scalars().all()
+    return [{"id": str(p.id), "title": p.title, "items": kits.procedure_items(p.content)} for p in rows]
+
+
+class ChecklistIn(BaseModel):
+    title: str = Field(..., max_length=120)
+    items: list = Field(default_factory=list, max_length=kits.MAX_ITEMS)
+    active: bool = True
+
+
+async def _checklists(db: AsyncSession) -> dict:
+    rows = (await db.execute(select(kits.SvcChecklist).order_by(kits.SvcChecklist.title))).scalars().all()
+    return {"checklists": [{"id": c.id, "title": c.title, "items": kits.normalize_items(c.items), "active": c.active, "updated_by": c.updated_by} for c in rows]}
+
+
+@router.get("/checklists")
+async def checklists(db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+    return await _checklists(db)
+
+
+@router.post("/checklists")
+async def checklist_add(body: ChecklistIn, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    try:
+        items = kits.check_checklist(body.title, body.items)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    db.add(kits.SvcChecklist(title=body.title.strip(), items=items, active=body.active, updated_by=me.username))
+    await db.commit()
+    return await _checklists(db)
+
+
+@router.put("/checklists/{cid}")
+async def checklist_edit(cid: int, body: ChecklistIn, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    c = await db.get(kits.SvcChecklist, cid)
+    if not c:
+        raise HTTPException(status_code=404, detail="הצ'ק-ליסט לא נמצא")
+    try:
+        items = kits.check_checklist(body.title, body.items)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    c.title, c.items, c.active, c.updated_by = body.title.strip(), items, body.active, me.username
+    await db.commit()
+    return await _checklists(db)
+
+
+@router.delete("/checklists/{cid}")
+async def checklist_delete(cid: int, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    c = await db.get(kits.SvcChecklist, cid)
+    if c:
+        await db.delete(c)
+        await db.commit()
+    return await _checklists(db)
+
+
+class ActionTplIn(BaseModel):
+    title: str = Field(..., max_length=120)
+    reply: Optional[str] = Field(None, max_length=8000)
+    wait_reason: Optional[str] = Field(None, max_length=32)
+    wait_hours: Optional[int] = None
+    task_title: Optional[str] = Field(None, max_length=300)
+    task_hours: Optional[int] = None
+    checklist_id: Optional[int] = None
+    active: bool = True
+
+
+async def _action_tpls(db: AsyncSession) -> dict:
+    rows = (await db.execute(select(kits.SvcActionTemplate).order_by(kits.SvcActionTemplate.title))).scalars().all()
+    return {"wait_reasons": cfg.WAIT_REASONS, "vars": cfg.TEMPLATE_VARS,
+            "actions": [{"id": a.id, "title": a.title, "reply": a.reply, "wait_reason": a.wait_reason, "wait_hours": a.wait_hours, "task_title": a.task_title,
+                         "task_hours": a.task_hours, "checklist_id": a.checklist_id, "active": a.active, "updated_by": a.updated_by} for a in rows]}
+
+
+async def _action_body(db: AsyncSession, body: ActionTplIn) -> dict:
+    try:
+        out = kits.check_action(body.model_dump())
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    if out["checklist_id"] and not await db.get(kits.SvcChecklist, out["checklist_id"]):
+        raise HTTPException(status_code=422, detail="הצ'ק-ליסט לא נמצא")
+    return out
+
+
+@router.get("/action-templates")
+async def action_templates(db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+    return await _action_tpls(db)
+
+
+@router.post("/action-templates")
+async def action_template_add(body: ActionTplIn, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    db.add(kits.SvcActionTemplate(**await _action_body(db, body), updated_by=me.username))
+    await db.commit()
+    return await _action_tpls(db)
+
+
+@router.put("/action-templates/{aid}")
+async def action_template_edit(aid: int, body: ActionTplIn, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    a = await db.get(kits.SvcActionTemplate, aid)
+    if not a:
+        raise HTTPException(status_code=404, detail="הפעולה לא נמצאה")
+    for k, v in (await _action_body(db, body)).items():
+        setattr(a, k, v)
+    a.updated_by = me.username
+    await db.commit()
+    return await _action_tpls(db)
+
+
+@router.delete("/action-templates/{aid}")
+async def action_template_delete(aid: int, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    a = await db.get(kits.SvcActionTemplate, aid)
+    if a:
+        await db.delete(a)
+        await db.commit()
+    return await _action_tpls(db)
+
+
+class TicketChecklistIn(BaseModel):
+    checklist_id: Optional[int] = None
+    procedure_id: Optional[UUID] = None
+    items: Optional[list] = Field(None, max_length=kits.MAX_ITEMS)     # the person's choice (texts / {text, required}); None = all
+    assignee_id: Optional[UUID] = None
+
+
+@router.post("/tickets/{docno}/checklist")
+async def ticket_checklist(docno: str, body: TicketChecklistIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    from app.dependencies import user_can
+    from app.models.work_procedure import WorkProcedure
+    t = await _get(db, docno)
+    if body.checklist_id:
+        c = await db.get(kits.SvcChecklist, body.checklist_id)
+        if not c or not c.active:
+            raise HTTPException(status_code=404, detail="הצ'ק-ליסט לא נמצא")
+        title, items = c.title, kits.normalize_items(c.items)
+    elif body.procedure_id:
+        p = await db.get(WorkProcedure, body.procedure_id)
+        if not p or p.company_id != t.company_id or not user_can(me, "portfolio.work_procedures", "read"):
+            raise HTTPException(status_code=404, detail="הנוהל לא נמצא")
+        title = f"נוהל: {p.title}"
+        items = [{"text": x, "required": False} for x in kits.procedure_items(p.content)] or [{"text": f"לעבור על הנוהל «{p.title[:200]}»", "required": False}]
+    else:
+        raise HTTPException(status_code=422, detail="בוחרים צ'ק-ליסט או נוהל")
+    if body.items is not None:          # the person's selection — only items of the source (a required mark may be added)
+        allowed = {i["text"] for i in items}
+        items = [i for i in kits.normalize_items(body.items) if i["text"] in allowed]
+    who = await db.get(User, body.assignee_id) if body.assignee_id else None
+    try:
+        await kits.add_checklist(db, t, me, title, items, who)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+class RunActionIn(BaseModel):
+    version: int
+    template_id: Optional[int] = None
+    reply: Optional[str] = Field(None, max_length=8000)
+    wait_reason: Optional[str] = Field(None, max_length=32)
+    follow_up_at: Optional[datetime] = None
+    task_title: Optional[str] = Field(None, max_length=300)
+    task_due_at: Optional[datetime] = None
+    checklist_id: Optional[int] = None
+    checklist_items: Optional[list] = Field(None, max_length=kits.MAX_ITEMS)
+
+
+@router.post("/tickets/{docno}/action")
+async def ticket_action(docno: str, body: RunActionIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    tpl = await db.get(kits.SvcActionTemplate, body.template_id) if body.template_id else None
+    c_title, c_items = "", None
+    if body.checklist_id:
+        c = await db.get(kits.SvcChecklist, body.checklist_id)
+        if not c:
+            raise HTTPException(status_code=404, detail="הצ'ק-ליסט לא נמצא")
+        allowed = {i["text"] for i in kits.normalize_items(c.items)}
+        c_title = c.title
+        c_items = [i for i in kits.normalize_items(body.checklist_items if body.checklist_items is not None else c.items) if i["text"] in allowed]
+    outs = await _act(db, kits.apply, db, t, me, body.version, rules, reply=body.reply or "", wait_reason=body.wait_reason or None,
+                      follow_up_at=_aware(body.follow_up_at), task_title=body.task_title or "", task_due_at=_aware(body.task_due_at),
+                      checklist_title=c_title, checklist_items=c_items, title=tpl.title if tpl else "")
+    return await ticket(docno, db, me)
+
+
+
+# ---------- automatic rules (stage 2g) ----------
+
+@router.get("/rules/journal")
+async def rules_journal(rule: Optional[str] = Query(None, max_length=24), limit: int = Query(100, ge=1, le=500),
+                        db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+    return {"labels": cfg.RULES_AUTO, "hits": await rules.journal(db, limit, rule or None)}
+
+
+# ---------- SLA and agreements (stage 3a) ----------
+
+class ExplainIn(BaseModel):
+    text: str = Field(..., max_length=2000)
+
+
+@router.post("/tickets/{docno}/sla/{mark_id}/explain")
+async def sla_explain(docno: str, mark_id: int, body: ExplainIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    from app.dependencies import user_can
+    from app.models.service_calls import SvcSlaMark
+    t = await _get(db, docno)
+    mark = await db.get(SvcSlaMark, mark_id)
+    if mark is None or mark.ticket_id != t.id:
+        raise HTTPException(status_code=404, detail="החריגה לא נמצאה")
+    if not (t.owner_id == me.id or await manager.is_manager(db, me) or user_can(me, "service_calls.agreements", "write")):
+        raise HTTPException(status_code=403, detail="מסביר חריגה: מי שהקריאה אצלו, המנהל התורן או מי שמנהל הסכמים")
+    try:
+        await sla.explain(db, mark, t, me, body.text)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+class HolidaysIn(BaseModel):
+    year: int = Field(..., ge=2020, le=2100)
+
+
+@router.post("/settings/holidays")
+async def add_holidays(request: Request, body: HolidaysIn, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    """«הוספת חגים לשנה»: Israel's holidays of the year from the Hebrew calendar in code (no outside call) — existing dates stay."""
+    from app.services.service_calls import holidays
+    row = await sync.get_or_create(db)
+    cal = cfg.normalize_calendar(row.calendar)
+    have = {h["date"] for h in cal["holidays"]}
+    new = [h for h in holidays.for_year(body.year) if h["date"] not in have]
+    cal["holidays"] = sorted(cal["holidays"] + new, key=lambda h: h["date"])
+    cal["saved"] = True
+    row.calendar, row.updated_by = cfg.normalize_calendar(cal), user.username
+    await db.commit()
+    await db.refresh(row)
+    await _audit(request, user, "SERVICE_CALLS_SETTINGS", {"changed": ["calendar"], "holidays_year": body.year, "added": len(new)})
+    return {"added": len(new), "settings": await get_settings(db, user)}
+
+
+@router.post("/settings/sla/reapply")
+async def sla_reapply(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    n = await sla.reapply_empty(db)
+    await _audit(request, user, "SERVICE_CALLS_SLA_REAPPLY", {"tickets": n})
+    return {"tickets": n}
+
+
+def _today() -> date:
+    return routes.today_il()
+
+
+@router.get("/agreements")
+async def agreements_list(company_id: Optional[UUID] = None, db: AsyncSession = Depends(get_db), me: User = Depends(agreements_read)):
+    from app.dependencies import user_can
+    from app.models.service_calls import SvcPlan
+    plans = (await db.execute(select(SvcPlan).order_by(SvcPlan.name))).scalars().all()
+    companies = [{"id": str(i), "name": n} for i, n in (await db.execute(select(Company.id, Company.name).order_by(Company.name))).all()]
+    return {"agreements": await agreements.listing(db, _today(), company_id), "plans": [agreements.plan_row(p) for p in plans],
+            "companies": companies, "can_write": user_can(me, "service_calls.agreements", "write"),
+            "labels": {"levels": cfg.SLA_LEVELS, "stops": cfg.SLA_STOPS, "hours": cfg.SLA_HOURS, "bank_periods": cfg.BANK_PERIODS,
+                       "status": agreements.STATUS_LABELS}}
+
+
+async def _agreement(db: AsyncSession, agreement_id: int):
+    from app.models.service_calls import SvcAgreement
+    ag = await db.get(SvcAgreement, agreement_id)
+    if ag is None:
+        raise HTTPException(status_code=404, detail="ההסכם לא נמצא")
+    return ag
+
+
+async def _agreement_audit(request: Request, user: User, action: str, ag) -> None:
+    await log_audit_event(user_id=user.id, user_name=user.username, action=action, module="service_calls.agreements", status=200,
+                          ip_address=client_ip(request), details={"agreement_id": ag.id, "company_id": str(ag.company_id), "version": ag.version})
+
+
+@router.post("/agreements")
+async def agreement_create(request: Request, body: dict = Body(...), db: AsyncSession = Depends(get_db), user: User = Depends(agreements_write)):
+    try:
+        ag = await agreements.create(db, user, body or {})
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await _agreement_audit(request, user, "SERVICE_CALLS_AGREEMENT", ag)
+    return await agreements_list(None, db, user)
+
+
+@router.put("/agreements/{agreement_id}")
+async def agreement_update(agreement_id: int, request: Request, body: dict = Body(...), db: AsyncSession = Depends(get_db),
+                           user: User = Depends(agreements_write)):
+    ag = await _agreement(db, agreement_id)
+    try:
+        await agreements.update(db, ag, user, body or {})
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await _agreement_audit(request, user, "SERVICE_CALLS_AGREEMENT", ag)
+    return await agreements_list(None, db, user)
+
+
+@router.get("/agreements/{agreement_id}/versions")
+async def agreement_versions(agreement_id: int, db: AsyncSession = Depends(get_db), _u: User = Depends(agreements_read)):
+    return {"versions": await agreements.versions(db, await _agreement(db, agreement_id))}
+
+
+@router.get("/agreements/contacts/{company_id}")
+async def agreement_contacts(company_id: UUID, db: AsyncSession = Depends(get_db), _u: User = Depends(agreements_read)):
+    """Who may be an escalation contact: the company's employees on «עובדים» (names only, hidden ones left out)."""
+    rows = (await db.execute(select(Employee.id, Employee.full_name).where(Employee.company_id == company_id, Employee.hidden_at.is_(None))
+                             .order_by(Employee.full_name))).all()
+    return [{"id": str(i), "name": n} for i, n in rows]
+
+
+@router.post("/plans")
+async def plan_create(request: Request, body: dict = Body(...), db: AsyncSession = Depends(get_db), user: User = Depends(agreements_write)):
+    try:
+        p = await agreements.save_plan(db, user, body or {})
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=user.id, user_name=user.username, action="SERVICE_CALLS_PLAN", module="service_calls.agreements", status=200,
+                          ip_address=client_ip(request), details={"plan_id": p.id, "name": p.name})
+    return await agreements_list(None, db, user)
+
+
+@router.put("/plans/{plan_id}")
+async def plan_update(plan_id: int, request: Request, body: dict = Body(...), db: AsyncSession = Depends(get_db), user: User = Depends(agreements_write)):
+    from app.models.service_calls import SvcPlan
+    p = await db.get(SvcPlan, plan_id)
+    if p is None:
+        raise HTTPException(status_code=404, detail="התוכנית לא נמצאה")
+    try:
+        await agreements.save_plan(db, user, body or {}, p)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=user.id, user_name=user.username, action="SERVICE_CALLS_PLAN", module="service_calls.agreements", status=200,
+                          ip_address=client_ip(request), details={"plan_id": p.id, "name": p.name})
+    return await agreements_list(None, db, user)
+
+
+# ---------- «תיק לקוח»: «קריאות שירות» / «הסכם שירות» (stage 3b) ----------
+
+@router.get("/company/{company_id}")
+async def company_view(company_id: UUID, active: Optional[bool] = None, page: int = Query(0, ge=0), page_size: int = Query(50, ge=1, le=200),
+                       db: AsyncSession = Depends(get_db), me: User = Depends(company_read)):
+    """One company only — its tickets, SLA over 90 days, worked time against the bank of hours, its agreements. Our copy only.
+    A contact's name only for who may see contacts (service_calls.work / portfolio.employees, CONCEPT.md §15)."""
+    from app.dependencies import user_can
+    company = await db.get(Company, company_id)
+    if company is None:
+        raise HTTPException(status_code=404, detail="החברה לא נמצאה")
+    now = datetime.now(timezone.utc)
+    today = _today()
+    contacts = user_can(me, "service_calls.work", "read") or user_can(me, "portfolio.employees", "read")
+    mine = SvcTicket.company_id == company_id
+    open_q = and_(mine, SvcTicket.prio_active.is_(True), SvcTicket.state.not_in(actions.CLOSED))
+
+    async def cnt(*conds) -> int:
+        return (await db.execute(select(func.count()).select_from(SvcTicket).where(*conds))).scalar() or 0
+    tiles = {"open": await cnt(open_q), "vip_open": await cnt(open_q, SvcTicket.vip.is_(True)),
+             "breached_open": await cnt(open_q, sla.queue_cond("breached")),
+             "closed_30d": await cnt(mine, SvcTicket.state.in_(actions.CLOSED), SvcTicket.state_since >= now - timedelta(days=30))}
+    # SLA over 90 days: per target, tickets that reached an outcome (met / late / not met at close)
+    compliance: dict = {k: {"label": v, "met": 0, "late": 0} for k, v in cfg.SLA_TARGETS.items()}
+    for (st,) in (await db.execute(select(SvcTicket.sla_status).where(mine, SvcTicket.started_at >= now - timedelta(days=90), SvcTicket.sla_status.isnot(None)))).all():
+        for k, v in (st or {}).items():
+            if isinstance(v, dict) and k in compliance and (v.get("met_at") or v.get("final")):
+                compliance[k]["late" if v.get("breached") else "met"] += 1
+    # worked time in the current bank period (the active agreement's period, else the month)
+    rows_ag = await agreements.listing(db, today, company_id)
+    current = next((a for a in rows_ag if a["status"] == "active"), None)
+    period = current["terms"]["bank_period"] if current else "month"
+    since = cfg.day_start(agreements.period_start(period, today))
+    entries = (await db.execute(select(SvcTimeEntry).join(SvcTicket, SvcTicket.id == SvcTimeEntry.ticket_id)
+                                .where(mine, SvcTimeEntry.started_at >= since))).scalars().all()
+    worked = sum(timer.minutes(e) for e in entries)
+    # the tickets
+    conds = [mine]
+    if active is not None:
+        conds.append(open_q if active else or_(SvcTicket.prio_active.is_(False), SvcTicket.state.in_(actions.CLOSED)))
+    owner = User.__table__.alias("owner")
+    total = await cnt(*conds)
+    rows = (await db.execute(select(SvcTicket, owner.c.username).outerjoin(owner, owner.c.id == SvcTicket.owner_id).where(*conds)
+                             .order_by(SvcTicket.started_at.desc().nullslast()).offset(page * page_size).limit(page_size))).all()
+    return {
+        "company": {"id": str(company.id), "name": company.name},
+        "tiles": tiles, "sla_90d": compliance,
+        "time": {"period": period, "period_label": cfg.BANK_PERIODS[period], "since": since.date().isoformat(), "worked_min": worked,
+                 "bank_hours": current["terms"]["bank_hours"] if current else None},
+        "agreement": current, "agreements": rows_ag,
+        "can_open": user_can(me, "service_calls.work", "read"), "can_agreements": user_can(me, "service_calls.agreements", "read"),
+        "total": total, "page": page, "page_size": page_size,
+        "rows": [{"docno": t.docno, "details": t.details, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state), "vip": t.vip,
+                  "started_at": _iso(t.started_at), "state_since": _iso(t.state_since), "owner": o, "prio_status": t.prio_status,
+                  "contact_name": t.contact_name if contacts else None, "sla": sla.brief(t.sla_status)} for t, o in rows],
+    }
+
+
+# ---------- reports (stage 3c) ----------
+
+def _report_filters(date_from: Optional[date], date_to: Optional[date], company_id: Optional[UUID], owner_id: Optional[UUID], vip: bool):
+    from app.services.service_calls import reports
+    try:
+        return reports.make_filters(date_from, date_to, company_id, owner_id, vip, today=_today())
+    except reports.ReportError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.get("/reports/summary")
+async def report_summary(date_from: Optional[date] = None, date_to: Optional[date] = None, company_id: Optional[UUID] = None,
+                         owner_id: Optional[UUID] = None, vip: bool = False, db: AsyncSession = Depends(get_db), _u: User = Depends(reports_read)):
+    from app.services.service_calls import reports
+    f = _report_filters(date_from, date_to, company_id, owner_id, vip)
+    data = await reports.summary(db, f)
+    data["choices"] = {
+        "companies": [{"id": str(i), "name": n} for i, n in (await db.execute(select(Company.id, Company.name).where(
+            Company.id.in_(select(SvcTicket.company_id).where(SvcTicket.company_id.isnot(None)).distinct())).order_by(Company.name))).all()],
+        "technicians": [{"id": str(u.id), "name": u.full_name or u.username} for u in (await db.execute(
+            select(User).where(User.is_active.is_(True)).order_by(User.username))).scalars()]}
+    return data
+
+
+def _report_row(t: SvcTicket, company: Optional[str], owner: Optional[str], contacts: bool) -> dict:
+    snap = t.sla or {}
+    return {"docno": t.docno, "company": company or t.cust_des, "details": t.details, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
+            "vip": t.vip, "owner": owner, "started_at": _iso(t.started_at), "closed_at": _iso(t.closed_at or (t.state_since if t.state in ("closed", "final") else None)),
+            "first_response_at": _iso(t.first_response_at), "level": cfg.SLA_LEVELS.get(snap.get("level")) if snap else None,
+            "contact_name": t.contact_name if contacts else None, "sla": sla.brief(t.sla_status)}
+
+
+async def _drill(db: AsyncSession, me: User, f, metric: str, key: Optional[str]) -> list[dict]:
+    from app.dependencies import user_can
+    from app.services.service_calls import reports
+    try:
+        rows = await reports.tickets(db, f, metric, key)
+    except reports.ReportError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    contacts = user_can(me, "service_calls.work", "read") or user_can(me, "portfolio.employees", "read")
+    names = {c.id: c.name for c in (await db.execute(select(Company).where(Company.id.in_({t.company_id for t in rows if t.company_id})))).scalars()} if rows else {}
+    users = {u.id: u.username for u in (await db.execute(select(User).where(User.id.in_({t.owner_id for t in rows if t.owner_id})))).scalars()} if rows else {}
+    return [_report_row(t, names.get(t.company_id), users.get(t.owner_id), contacts) for t in rows]
+
+
+@router.get("/reports/tickets")
+async def report_tickets(metric: str = Query(..., max_length=20), key: Optional[str] = Query(None, max_length=64), date_from: Optional[date] = None,
+                         date_to: Optional[date] = None, company_id: Optional[UUID] = None, owner_id: Optional[UUID] = None, vip: bool = False,
+                         db: AsyncSession = Depends(get_db), me: User = Depends(reports_read)):
+    from app.dependencies import user_can
+    from app.services.service_calls import reports
+    f = _report_filters(date_from, date_to, company_id, owner_id, vip)
+    rows = await _drill(db, me, f, metric, key)
+    return {"metric": metric, "label": reports.METRICS.get(metric), "rows": rows, "limit": reports.DRILL_LIMIT,
+            "can_open": user_can(me, "service_calls.work", "read")}
+
+
+@router.get("/reports/export")
+async def report_export(request: Request, kind: str = Query("tickets", pattern="^(tickets|time)$"), metric: str = Query("received", max_length=20),
+                        key: Optional[str] = Query(None, max_length=64), date_from: Optional[date] = None, date_to: Optional[date] = None,
+                        company_id: Optional[UUID] = None, owner_id: Optional[UUID] = None, vip: bool = False,
+                        db: AsyncSession = Depends(get_db), me: User = Depends(reports_read)):
+    """CSV (every cell through utils/spreadsheet.safe_row); a contact's name only for who may see contacts; audited."""
+    import csv
+    import io
+
+    from fastapi.responses import Response
+
+    from app.services.service_calls import reports
+    from app.utils.spreadsheet import safe_row, safe_rows
+    f = _report_filters(date_from, date_to, company_id, owner_id, vip)
+    il = lambda d: d.astimezone(cfg.TZ).strftime("%d/%m/%Y %H:%M") if d else ""      # noqa: E731
+    if kind == "time":
+        headers = ["תאריך", "טכנאי", "קריאה", "לקוח", "נושא", "סוג", "דקות", "תיאור", "מקור"]
+        rows = [[il(e.started_at), who, t.docno, comp or t.cust_des or "", t.details or "", cfg.WORK_KINDS.get(e.kind, e.kind), timer.minutes(e),
+                 e.description or "", "ידני" if e.source == "manual" else "טיימר"] for e, t, comp, who in await reports.time_rows(db, f)]
+    else:
+        data = await _drill(db, me, f, metric, key)
+        headers = ["מספר", "לקוח", "נושא", "מצב", "VIP", "אצל", "דחיפות", "נפתחה", "תגובה ראשונה", "נסגרה", "SLA", "איש קשר"]
+        fmt = lambda v: il(datetime.fromisoformat(v)) if v else ""      # noqa: E731
+        rows = [[r["docno"], r["company"] or "", r["details"] or "", r["state_label"], "כן" if r["vip"] else "", r["owner"] or "", r["level"] or "",
+                 fmt(r["started_at"]), fmt(r["first_response_at"]), fmt(r["closed_at"]),
+                 ("חריגה" if (r["sla"] or {}).get("breached") else f"{r['sla']['pct']}%" if r["sla"] and r["sla"].get("pct") is not None else ""),
+                 r["contact_name"] or ""] for r in data]
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(safe_row(headers))
+    w.writerows(safe_rows(rows))
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_EXPORT", module="service_calls.reports", status=200,
+                          ip_address=client_ip(request), details={"kind": kind, "metric": metric if kind == "tickets" else None, "rows": len(rows),
+                                                                  "from": f.date_from.isoformat(), "to": f.date_to.isoformat()})
+    name = f"service-calls-{kind}-{f.date_from.isoformat()}-{f.date_to.isoformat()}.csv"
+    return Response(content="\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f"attachment; filename={name}"})
+
+
+# ---------- «בריאות הסנכרון» and the history import (stage 3d) ----------
+
+@router.get("/health")
+async def sync_health(db: AsyncSession = Depends(get_db), _u: User = Depends(settings_read)):
+    from app.services.service_calls import health
+    from app.tasks.service_calls_tasks import is_running
+    return await health.report(db, await _connection(db), is_running())
+
+
+class HistoryIn(BaseModel):
+    months: int = Field(12, ge=1, le=36)
+
+
+@router.post("/history/start")
+async def history_start(request: Request, body: HistoryIn, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    """Only queues the import — the tick reads Priority (GET, counted, a few pages a minute, within the daily limit)."""
+    from app.services.service_calls import history
+    row = await sync.get_or_create(db)
+    try:
+        h = history.start(row, body.months, user.username)
+    except history.HistoryError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    await db.commit()
+    await _audit(request, user, "SERVICE_CALLS_HISTORY", {"action": "start", "months": body.months, "from": h["from"], "to": h["to"]})
+    return await sync_health(db, user)
+
+
+@router.post("/history/cancel")
+async def history_cancel(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    from app.services.service_calls import history
+    row = await sync.get_or_create(db)
+    try:
+        history.cancel(row)
+    except history.HistoryError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    await db.commit()
+    await _audit(request, user, "SERVICE_CALLS_HISTORY", {"action": "cancel"})
+    return await sync_health(db, user)
+
+
+# ---------- calls of the PBX (stage 4a) — the portal's journal only, never the PBX ----------
+
+async def _call(db: AsyncSession, call_id: UUID, me: User):
+    try:
+        return await svc_calls.visible_call(db, call_id, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+
+
+@router.post("/tickets/{docno}/calls/{call_id}")
+async def call_link(docno: str, call_id: UUID, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    c = await _call(db, call_id, me)
+    try:
+        await svc_calls.link(db, t, c, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.delete("/tickets/{docno}/calls/{call_id}")
+async def call_unlink(docno: str, call_id: UUID, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    c = await _call(db, call_id, me)
+    try:
+        await svc_calls.unlink(db, t, c, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.post("/tickets/{docno}/calls/{call_id}/time")
+async def call_time(docno: str, call_id: UUID, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    c = await _call(db, call_id, me)
+    try:
+        await svc_calls.to_time(db, t, c, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.get("/calls/{call_id}/tickets")
+async def call_tickets(call_id: UUID, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """The card of a call in «טלפוניה»: the open tickets of its company / of its number — only for a call I may see there."""
+    c = await _call(db, call_id, me)
+    rows = await svc_calls.tickets_for_call(db, c)
+    linked = set((await db.execute(select(svc_calls.SvcCallLink.ticket_id).where(svc_calls.SvcCallLink.call_id == c.id))).scalars())
+    return {"tickets": [{"docno": t.docno, "details": t.details, "state_label": cfg.STATES.get(t.state, t.state), "vip": t.vip,
+                         "started_at": _iso(t.started_at), "contact_name": t.contact_name, "linked": t.id in linked} for t in rows]}
+
+
+# ---------- «ציוד לקוח» in a ticket (stage 4b) — local copies only ----------
+
+@router.get("/tickets/{docno}/devices/search")
+async def device_search(docno: str, q: str = Query("", max_length=80), db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    t = await _get(db, docno)
+    if t.company_id is None:
+        return {"devices": [], "no_company": True}
+    rows = await svc_assets.company_devices(db, t.company_id, await svc_assets.allowed_sources(db, me), q)
+    tied = {(r.source, r.key) for r in (await db.execute(select(svc_assets.SvcTicketAsset).where(svc_assets.SvcTicketAsset.ticket_id == t.id))).scalars()}
+    return {"devices": [{**d, "linked": (d["source"], d["key"]) in tied} for d in rows[:200]], "no_company": False}
+
+
+class DeviceIn(BaseModel):
+    source: str = Field(..., max_length=12)
+    key: str = Field(..., max_length=80)
+
+
+@router.post("/tickets/{docno}/devices")
+async def device_link(docno: str, body: DeviceIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    try:
+        await svc_assets.link(db, t, me, body.source, body.key)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.delete("/tickets/{docno}/devices/{link_id}")
+async def device_unlink(docno: str, link_id: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    try:
+        await svc_assets.unlink(db, t, me, link_id)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.get("/tickets/{docno}/devices/{link_id}/tickets")
+async def device_history(docno: str, link_id: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    t = await _get(db, docno)
+    row = await db.get(svc_assets.SvcTicketAsset, link_id)
+    if row is None or row.ticket_id != t.id:
+        raise HTTPException(status_code=404, detail="המכשיר לא מקושר לקריאה")
+    rows = await svc_assets.device_tickets(db, link_id)
+    return {"tickets": [{"docno": x.docno, "details": x.details, "state_label": cfg.STATES.get(x.state, x.state), "started_at": _iso(x.started_at),
+                         "current": x.id == t.id} for x in rows]}
+
+
+# ---------- an article of «מאגר מידע פנימי» from a ticket (stage 4c) ----------
+
+async def _kms_on(db: AsyncSession) -> bool:
+    from app.core.permissions import module_enabled
+    from app.dependencies import get_module_settings
+    return module_enabled(await get_module_settings(db), "internal_kms")
+
+
+@router.post("/tickets/{docno}/kms/draft")
+async def kms_draft(docno: str, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """The scrubbed draft (nothing is saved)."""
+    from app.services.service_calls import knowledge
+    if not await _kms_on(db):
+        raise HTTPException(status_code=409, detail="המודול «מאגר מידע פנימי» כבוי")
+    return await knowledge.draft(db, await _get(db, docno))
+
+
+class KmsIn(BaseModel):
+    title: str = Field(..., max_length=300)
+    text: str = Field(..., max_length=30000)
+    checked: bool = False
+
+
+@router.post("/tickets/{docno}/kms")
+async def kms_save(docno: str, body: KmsIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """A personal article of mine — scrubbed once more on the server; to the general zone only through the KMS approval request."""
+    from app.services.service_calls import knowledge
+    if not await _kms_on(db):
+        raise HTTPException(status_code=409, detail="המודול «מאגר מידע פנימי» כבוי")
+    t = await _get(db, docno)
+    try:
+        aid, removed = await knowledge.save(db, t, me, body.title, body.text, body.checked)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return {"article_id": str(aid), "link": f"/internal-kms?open={aid}", "removed": removed}
+
+
+# ---------- «תקלה כללית» (stage 4d) ----------
+
+class IncidentIn(BaseModel):
+    title: str = Field(..., max_length=200)
+    notes: str = Field("", max_length=4000)
+    docnos: list[str] = Field(default_factory=list, max_length=500)
+
+
+class IncidentTicketsIn(BaseModel):
+    docnos: list[str] = Field(..., max_length=500)
+
+
+class IncidentUpdateIn(BaseModel):
+    text: str = Field(..., max_length=8000)
+    dry_run: bool = True
+
+
+async def _incident(db: AsyncSession, incident_id: int):
+    from app.models.service_calls import SvcIncident
+    inc = await db.get(SvcIncident, incident_id)
+    if inc is None:
+        raise HTTPException(status_code=404, detail="התקלה לא נמצאה")
+    return inc
+
+
+async def _manage(db: AsyncSession, me: User) -> None:
+    try:
+        await incidents.must_manage(db, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+
+
+@router.get("/incidents")
+async def incident_list(state: Optional[str] = Query(None, pattern="^(open|closed)$"), db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    return {"incidents": await incidents.listing(db, state), "can_manage": await manager.is_manager(db, me)}
+
+
+@router.post("/incidents")
+async def incident_create(request: Request, body: IncidentIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    try:
+        inc, res = await incidents.create(db, me, body.title, body.notes, body.docnos)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_INCIDENT", module="service_calls.work", status=200,
+                          ip_address=client_ip(request), details={"action": "create", "incident_id": inc.id, "tickets": len(res["added"])})
+    return {**await incidents.detail(db, inc), "result": res}
+
+
+@router.get("/incidents/{incident_id}")
+async def incident_get(incident_id: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    return {**await incidents.detail(db, await _incident(db, incident_id)), "can_manage": await manager.is_manager(db, me)}
+
+
+@router.post("/incidents/{incident_id}/tickets")
+async def incident_add(incident_id: int, body: IncidentTicketsIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    inc = await _incident(db, incident_id)
+    await _manage(db, me)
+    try:
+        res = await incidents.add_tickets(db, inc, me, body.docnos)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return {**await incidents.detail(db, inc), "result": res}
+
+
+@router.delete("/incidents/{incident_id}/tickets/{docno}")
+async def incident_remove(incident_id: int, docno: str, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    inc = await _incident(db, incident_id)
+    await _manage(db, me)
+    try:
+        await incidents.remove_ticket(db, inc, me, await _get(db, docno))
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await incidents.detail(db, inc)
+
+
+@router.post("/incidents/{incident_id}/update")
+async def incident_update(incident_id: int, request: Request, body: IncidentUpdateIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    """dry_run first (what goes to each ticket); then one reply per open ticket through the outbox."""
+    inc = await _incident(db, incident_id)
+    await _manage(db, me)
+    try:
+        res = await incidents.post_update(db, inc, me, body.text, body.dry_run)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    if not body.dry_run:
+        _queue_push()
+        await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_INCIDENT", module="service_calls.work", status=200,
+                              ip_address=client_ip(request), details={"action": "update", "incident_id": inc.id, "sent": res["send"]})
+    return res
+
+
+@router.post("/incidents/{incident_id}/close")
+async def incident_close(incident_id: int, request: Request, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    inc = await _incident(db, incident_id)
+    await _manage(db, me)
+    try:
+        await incidents.close(db, inc, me)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_INCIDENT", module="service_calls.work", status=200,
+                          ip_address=client_ip(request), details={"action": "close", "incident_id": inc.id})
+    return await incidents.detail(db, inc)

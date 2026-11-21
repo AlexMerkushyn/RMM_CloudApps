@@ -81,6 +81,7 @@ import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendRe
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { TpCall, TpMyDevices, TpNumberInfo, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpLines, TpSecurityEvent, TpRestrictions, TpChangeOp, TpChangePreview, TpChangeApplied, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
+import type { SvcIncident, SvcIncidentPlan, SvcIncidentRow, SvcDevice, SvcCallTicket, SvcHealth, SvcReport, SvcReportQuery, SvcReportRow, SvcCompanyView, SvcAgreementIn, SvcAgreements, SvcAgreementVersion, SvcTerms, SvcActionTpl, SvcActionTpls, SvcChecklistItem, SvcChecklistRow, SvcRunAction, SvcBulkResult, SvcTransferIn, SvcViewQuery, SvcViews, SvcDashboard, SvcDuty, SvcPresence, SvcPresenceEvent, SvcPresenceIn, SvcPresenceTeam, SvcTv, SvcLab, SvcMyDay, SvcMyTimer, SvcTemplateRow, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
     CdMarketplace, CdOperationRow, CdOpResult, CdOverview, CdPlans, CdPreview, CdProduct, CdReportDef, CdReportResult, CdRequestRow, CdSettings, CdSettingsIn, CdSub, CdSubFull, CdUnused,
@@ -148,7 +149,6 @@ export interface User {
 export interface ProfileIn { full_name?: string; email?: string; phone?: string; city?: string; address?: string; gender?: string; avatar?: string }
 
 export interface ModuleSettings {
-    open_ticket: boolean;
     domain_tracking: boolean;
     internal_kms: boolean;
     mail2priority: boolean;
@@ -161,6 +161,7 @@ export interface ModuleSettings {
     ad?: boolean;              // local Active Directory push (2026-10-08)
     screenconnect?: boolean;   // the computers from ScreenConnect, read-only (2026-10-17)
     telephony?: boolean;       // the company PBX provisioning (2026-11-08), off by default
+    service_calls?: boolean;   // «קריאות שירות» — the Priority tickets (2026-11-20), off by default
     voice_ai?: boolean;        // «עוזר קולי» — the AI instead of Shidurit (2026-11-14), off by default
     cdata?: boolean;           // C-Data — Microsoft licences, the live purchasing account (2026-10-22)
     documents?: boolean;       // «ספריית מסמכים» (2026-10-27)
@@ -362,7 +363,6 @@ export interface SmtpServer {
     sender_email?: string | null;
     sender_name?: string | null;
     recipients?: string | null;
-    own_server: boolean;
 }
 
 export interface SmtpServerIn {
@@ -380,13 +380,12 @@ export interface SmtpServerIn {
 
 export interface MailOverview {
     system: SmtpServer;
-    companies: { company_id: string; company_name: string; recipients?: string | null; own_server: boolean; host?: string | null }[];
-    usage: { key: string; label: string; source: 'system' | 'system_or_company' | 'domain_module' | 'own' }[];
+    usage: { key: string; label: string; source: 'system' | 'domain_module' | 'own' }[];
 }
 
 export interface CompanyUsage {
-    employees: number; tickets: number; forms: number; articles: number; kb_folders: number;
-    notes: number; topologies: number; diagrams: number; smtp: number; children: number;
+    employees: number; articles: number; kb_folders: number;
+    notes: number; topologies: number; diagrams: number; children: number;
 }
 
 /** Excel import of companies (backend services/company_import.py, docs/PORTFOLIO_HOME.md § Импорт) */
@@ -420,22 +419,6 @@ export interface SystemOverview {
     remote?: { enabled: boolean; sso_enabled: boolean; tunnel_url: string };
     redis: boolean;
     is_superuser: boolean;
-}
-
-export interface ExcelExportRule {
-    filename: string;
-    trigger_field?: string;
-    trigger_value?: string;
-    mapping: { form_field: string; excel_header: string }[];
-}
-
-export interface FormSchema {
-    id: string;
-    schema_type: string;
-    json_schema: any;
-    ui_schema: any;
-    excel_export_config?: ExcelExportRule[];
-    version: number;
 }
 
 /** a column-view template: portable column references (b = built-in key, p = Priority column, l = field label) */
@@ -683,12 +666,6 @@ export const api = {
 
     // Outgoing mail («ניהול» → «דואר יוצא»)
     getMailOverview: () => client.get<MailOverview>('/smtp/overview').then(r => r.data),
-    getCompanySmtp: (companyId: string) => client.get<SmtpServer>(`/companies/${companyId}/smtp`).then(r => r.data),
-    saveCompanySmtp: (companyId: string, data: { recipients?: string | null; own_server: boolean; server?: SmtpServerIn | null }) =>
-        client.put<SmtpServer>(`/companies/${companyId}/smtp`, data).then(r => r.data),
-    deleteCompanySmtp: (companyId: string) => client.delete(`/companies/${companyId}/smtp`).then(r => r.data),
-    testCompanySmtp: (companyId: string, data: { server?: SmtpServerIn | null; to?: string | null }) =>
-        client.post<{ ok: boolean; to: string; message: string }>(`/companies/${companyId}/smtp/test`, data).then(r => r.data),
     getSystemOverview: () => client.get<SystemOverview>('/system/overview').then(r => r.data),
 
     // Global SMTP
@@ -914,11 +891,6 @@ export const api = {
         window.URL.revokeObjectURL(url);
     },
 
-    // Forms
-    getSchema: (companyId: string) => client.get<FormSchema>(`/forms/schema/${companyId}`).then(r => r.data),
-    saveSchema: (companyId: string, data: any) => client.put<FormSchema>(`/forms/schema/${companyId}`, data).then(r => r.data),
-    copySchema: (targetCompanyId: string, sourceCompanyId: string) => client.post<FormSchema>(`/forms/schema/${targetCompanyId}/copy`, { source_company_id: sourceCompanyId }).then(r => r.data),
-
     // Knowledge Base
     getArticles: async (companyId: string) => {
         const response = await client.get<KnowledgeArticle[]>(`/companies/${companyId}/articles`);
@@ -1036,8 +1008,6 @@ export const api = {
         window.URL.revokeObjectURL(url);
     },
 
-    // Tickets
-    submitTicket: (data: any) => client.post('/tickets/', data).then(r => r.data),
 
     // Auth
     login: (username: string, password: string) => {
@@ -1668,6 +1638,128 @@ export const api = {
     tpQrLink: (ext: string) => client.post<{ qr: string; link: string }>('/telephony/provision/qr', { ext, format: 'json' }).then(r => r.data),
     tpSearch: (q: string) => client.get<TpSearchRow[]>('/telephony/search', { params: { q } }).then(r => r.data),
     // ScreenConnect — the computers of the customers, read-only (routers/screenconnect.py)
+    // «קריאות שירות» — the Priority tickets (routers/service_calls.py)
+    svcSettings: () => client.get<SvcSettings>('/service-calls/settings').then(r => r.data),
+    svcSaveSettings: (data: SvcSettingsIn) => client.put<SvcSettings>('/service-calls/settings', data).then(r => r.data),
+    svcSyncNow: () => client.post<{ queued: boolean }>('/service-calls/sync').then(r => r.data),
+    svcTechnicians: () => client.get<SvcTechnicians>('/service-calls/technicians').then(r => r.data),
+    svcSetTechnician: (userId: string, priority_login: string | null) =>
+        client.put<{ id: string; priority_login: string | null }>(`/service-calls/technicians/${userId}`, { priority_login }).then(r => r.data),
+    svcTickets: (params: SvcTicketQuery) => client.get<SvcTicketList>('/service-calls/tickets', { params }).then(r => r.data),
+    svcTicket: (docno: string) => client.get<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}`).then(r => r.data),
+    svcTake: (docno: string, version: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/take`, { version }).then(r => r.data),
+    svcMove: (docno: string, data: { version: number; state: string; wait_reason?: string; follow_up_at?: string; close_code?: string }) =>
+        client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/state`, data).then(r => r.data),
+    svcOutboxRetry: (docno: string, id: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/outbox/${id}/retry`).then(r => r.data),
+    svcReply: (docno: string, text: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/reply`, { text }).then(r => r.data),
+    svcNote: (docno: string, text: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/notes`, { text }).then(r => r.data),
+    svcRelease: (docno: string, version: number, reason?: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/release`, { version, reason }).then(r => r.data),
+    svcTransfer: (docno: string, version: number, data: SvcTransferIn) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/transfer`, { version, ...data }).then(r => r.data),
+    svcTransferAct: (id: number, act: 'accept' | 'decline' | 'cancel', answer?: string) => client.post<SvcTicketCard>(`/service-calls/transfers/${id}/${act}`, act === 'decline' ? { answer } : {}).then(r => r.data),
+    svcAgreements: (companyId?: string) => client.get<SvcAgreements>('/service-calls/agreements', { params: companyId ? { company_id: companyId } : {} }).then(r => r.data),
+    svcAgreementSave: (data: SvcAgreementIn, id?: number) =>
+        (id ? client.put<SvcAgreements>(`/service-calls/agreements/${id}`, data) : client.post<SvcAgreements>('/service-calls/agreements', data)).then(r => r.data),
+    svcAgreementVersions: (id: number) => client.get<{ versions: SvcAgreementVersion[] }>(`/service-calls/agreements/${id}/versions`).then(r => r.data.versions),
+    svcAgreementContacts: (companyId: string) => client.get<{ id: string; name: string }[]>(`/service-calls/agreements/contacts/${companyId}`).then(r => r.data),
+    svcPlanSave: (data: { name: string; terms: SvcTerms; active: boolean }, id?: number) =>
+        (id ? client.put<SvcAgreements>(`/service-calls/plans/${id}`, data) : client.post<SvcAgreements>('/service-calls/plans', data)).then(r => r.data),
+    svcCompany: (companyId: string, params: { active?: boolean; page?: number; page_size?: number }) =>
+        client.get<SvcCompanyView>(`/service-calls/company/${companyId}`, { params }).then(r => r.data),
+    svcReport: (params: SvcReportQuery) => client.get<SvcReport>('/service-calls/reports/summary', { params }).then(r => r.data),
+    svcReportTickets: (params: SvcReportQuery & { metric: string; key?: string }) =>
+        client.get<{ metric: string; label: string; rows: SvcReportRow[]; limit: number; can_open: boolean }>('/service-calls/reports/tickets', { params }).then(r => r.data),
+    svcReportExport: async (params: SvcReportQuery & { kind: 'tickets' | 'time'; metric?: string; key?: string }) => {
+        const r = await client.get('/service-calls/reports/export', { params, responseType: 'blob' });
+        const url = window.URL.createObjectURL(new Blob([r.data], { type: 'text/csv' }));
+        const name = /filename=([^;]+)/.exec(String(r.headers['content-disposition'] || ''))?.[1]?.replace(/"/g, '').trim();
+        const a = document.createElement('a');
+        a.href = url;
+        a.setAttribute('download', name || 'service-calls.csv');
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+    },
+    svcCallLink: (docno: string, callId: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/calls/${callId}`).then(r => r.data),
+    svcCallUnlink: (docno: string, callId: string) => client.delete<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/calls/${callId}`).then(r => r.data),
+    svcCallTime: (docno: string, callId: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/calls/${callId}/time`).then(r => r.data),
+    svcCallTickets: (callId: string) => client.get<{ tickets: SvcCallTicket[] }>(`/service-calls/calls/${callId}/tickets`).then(r => r.data.tickets),
+    svcDeviceSearch: (docno: string, q: string) => client.get<{ devices: SvcDevice[]; no_company: boolean }>(`/service-calls/tickets/${encodeURIComponent(docno)}/devices/search`, { params: { q } }).then(r => r.data),
+    svcDeviceLink: (docno: string, source: string, key: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/devices`, { source, key }).then(r => r.data),
+    svcDeviceUnlink: (docno: string, id: number) => client.delete<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/devices/${id}`).then(r => r.data),
+    svcDeviceHistory: (docno: string, id: number) =>
+        client.get<{ tickets: { docno: string; details: string | null; state_label: string; started_at: string | null; current: boolean }[] }>(`/service-calls/tickets/${encodeURIComponent(docno)}/devices/${id}/tickets`).then(r => r.data.tickets),
+    svcKmsDraft: (docno: string) => client.post<{ title: string; text: string; removed: { key: string; label: string; count: number }[] }>(`/service-calls/tickets/${encodeURIComponent(docno)}/kms/draft`).then(r => r.data),
+    svcKmsSave: (docno: string, data: { title: string; text: string; checked: boolean }) =>
+        client.post<{ article_id: string; link: string; removed: Record<string, number> }>(`/service-calls/tickets/${encodeURIComponent(docno)}/kms`, data).then(r => r.data),
+    svcIncidents: (state?: 'open' | 'closed') => client.get<{ incidents: SvcIncidentRow[]; can_manage: boolean }>('/service-calls/incidents', { params: state ? { state } : {} }).then(r => r.data),
+    svcIncident: (id: number) => client.get<SvcIncident>(`/service-calls/incidents/${id}`).then(r => r.data),
+    svcIncidentCreate: (data: { title: string; notes: string; docnos: string[] }) => client.post<SvcIncident>('/service-calls/incidents', data).then(r => r.data),
+    svcIncidentAdd: (id: number, docnos: string[]) => client.post<SvcIncident>(`/service-calls/incidents/${id}/tickets`, { docnos }).then(r => r.data),
+    svcIncidentRemove: (id: number, docno: string) => client.delete<SvcIncident>(`/service-calls/incidents/${id}/tickets/${encodeURIComponent(docno)}`).then(r => r.data),
+    svcIncidentUpdate: (id: number, text: string, dry_run: boolean) => client.post<SvcIncidentPlan>(`/service-calls/incidents/${id}/update`, { text, dry_run }).then(r => r.data),
+    svcIncidentClose: (id: number) => client.post<SvcIncident>(`/service-calls/incidents/${id}/close`).then(r => r.data),
+    svcHealth: () => client.get<SvcHealth>('/service-calls/health').then(r => r.data),
+    svcHistoryStart: (months: number) => client.post<SvcHealth>('/service-calls/history/start', { months }).then(r => r.data),
+    svcHistoryCancel: () => client.post<SvcHealth>('/service-calls/history/cancel').then(r => r.data),
+    svcSlaReapply: () => client.post<{ tickets: number }>('/service-calls/settings/sla/reapply').then(r => r.data),
+    svcHolidays: (year: number) => client.post<{ added: number; settings: SvcSettings }>('/service-calls/settings/holidays', { year }).then(r => r.data),
+    svcSlaExplain: (docno: string, markId: number, text: string) =>
+        client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/sla/${markId}/explain`, { text }).then(r => r.data),
+    svcChecklists: () => client.get<{ checklists: SvcChecklistRow[] }>('/service-calls/checklists').then(r => r.data),
+    svcChecklistSave: (data: { title: string; items: SvcChecklistItem[]; active: boolean }, id?: number) =>
+        (id ? client.put<{ checklists: SvcChecklistRow[] }>(`/service-calls/checklists/${id}`, data) : client.post<{ checklists: SvcChecklistRow[] }>('/service-calls/checklists', data)).then(r => r.data),
+    svcChecklistDelete: (id: number) => client.delete<{ checklists: SvcChecklistRow[] }>(`/service-calls/checklists/${id}`).then(r => r.data),
+    svcActionTpls: () => client.get<SvcActionTpls>('/service-calls/action-templates').then(r => r.data),
+    svcActionTplSave: (data: SvcActionTpl, id?: number) =>
+        (id ? client.put<SvcActionTpls>(`/service-calls/action-templates/${id}`, data) : client.post<SvcActionTpls>('/service-calls/action-templates', data)).then(r => r.data),
+    svcActionTplDelete: (id: number) => client.delete<SvcActionTpls>(`/service-calls/action-templates/${id}`).then(r => r.data),
+    svcTicketChecklist: (docno: string, data: { checklist_id?: number; procedure_id?: string; items?: SvcChecklistItem[]; assignee_id?: string }) =>
+        client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/checklist`, data).then(r => r.data),
+    svcRunAction: (docno: string, data: SvcRunAction) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/action`, data).then(r => r.data),
+    svcViews: () => client.get<SvcViews>('/service-calls/views').then(r => r.data),
+    svcViewSave: (name: string, query: SvcViewQuery, shared = false) => client.post<SvcViews>('/service-calls/views', { name, query, shared }).then(r => r.data),
+    svcViewDelete: (id: number) => client.delete<SvcViews>(`/service-calls/views/${id}`).then(r => r.data),
+    svcBulk: (data: { action: 'assign' | 'release'; docnos: string[]; user_id?: string; note?: string; dry_run: boolean }) => client.post<SvcBulkResult>('/service-calls/bulk', data).then(r => r.data),
+    svcPeople: () => client.get<{ id: string; name: string; username: string }[]>('/service-calls/people').then(r => r.data),
+    svcTimerStart: (docno: string, sw = false) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/timer/start`, { switch: sw }).then(r => r.data),
+    svcTimerStop: (data: { description?: string; kind?: string }) => client.post<SvcMyTimer>('/service-calls/timer/stop', data).then(r => r.data),
+    svcMyTimer: () => client.get<SvcMyTimer>('/service-calls/timer').then(r => r.data),
+    svcTimeAdd: (docno: string, data: { started_at: string; ended_at: string; kind: string; description?: string; reason: string }) =>
+        client.post<SvcTicketCard & { warnings: string[] }>(`/service-calls/tickets/${encodeURIComponent(docno)}/time`, data).then(r => r.data),
+    svcTimeDelete: (id: number, reason: string) => client.delete<SvcTicketCard>(`/service-calls/time/${id}`, { params: { reason } }).then(r => r.data),
+    svcToOnsite: (docno: string, data: Record<string, unknown>) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/onsite`, data).then(r => r.data),
+    svcToQuote: (docno: string, data: Record<string, unknown>) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/quote`, data).then(r => r.data),
+    svcToLab: (docno: string, data: Record<string, unknown>) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/lab`, data).then(r => r.data),
+    svcField: (day?: string) => client.get<{ day: string; can_plan_others: boolean; pool: SvcVisit[]; planned: SvcVisit[] }>('/service-calls/field', { params: { day } }).then(r => r.data),
+    svcPlan: (data: { day: string; user_id: string; visit_ids: number[] }) => client.post<{ planned: number }>('/service-calls/field/plan', data).then(r => r.data),
+    svcMyField: (day?: string) => client.get<{ day: string; visits: SvcVisit[]; outcomes: Record<string, string> }>('/service-calls/field/my', { params: { day } }).then(r => r.data),
+    svcVisit: (id: number, act: 'arrive' | 'leave') => client.post<SvcVisit>(`/service-calls/visits/${id}/${act}`).then(r => r.data),
+    svcVisitOutcome: (id: number, outcome: string, note?: string) => client.post<SvcVisit>(`/service-calls/visits/${id}/outcome`, { outcome, note }).then(r => r.data),
+    svcLabBoard: () => client.get<{ steps: Record<string, string>; jobs: SvcLab[] }>('/service-calls/lab').then(r => r.data),
+    svcLabStep: (id: number, data: { step: string; part?: string; part_eta?: string; return_how?: string; returned_to?: string }) => client.post<SvcLab>(`/service-calls/lab/${id}/step`, data).then(r => r.data),
+    svcQuotes: () => client.get<{ steps: Record<string, string>; quotes: SvcQuote[] }>('/service-calls/quotes').then(r => r.data),
+    svcQuoteStep: (id: number, data: { step: string; prio_number?: string; valid_until?: string; answer_by?: string; answer_how?: string; decline_reason?: string }) => client.post<SvcQuote>(`/service-calls/quotes/${id}`, data).then(r => r.data),
+    svcDuty: () => client.get<SvcDuty>('/service-calls/duty').then(r => r.data),
+    svcSetDuty: (user_id: string, day?: string) => client.put<SvcDuty>('/service-calls/duty', { user_id, day }).then(r => r.data),
+    svcClearDuty: (day?: string) => client.delete<SvcDuty>('/service-calls/duty', { params: { day } }).then(r => r.data),
+    svcAssign: (docno: string, version: number, user_id: string, note?: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/assign`, { version, user_id, note }).then(r => r.data),
+    svcDashboard: () => client.get<SvcDashboard>('/service-calls/dashboard').then(r => r.data),
+    svcTemplates: () => client.get<{ vars: Record<string, string>; templates: SvcTemplateRow[] }>('/service-calls/templates').then(r => r.data),
+    svcTemplateSave: (data: { title: string; body: string; active: boolean }, id?: number) =>
+        (id ? client.put<{ vars: Record<string, string>; templates: SvcTemplateRow[] }>(`/service-calls/templates/${id}`, data) : client.post<{ vars: Record<string, string>; templates: SvcTemplateRow[] }>('/service-calls/templates', data)).then(r => r.data),
+    svcTemplateDelete: (id: number) => client.delete<{ vars: Record<string, string>; templates: SvcTemplateRow[] }>(`/service-calls/templates/${id}`).then(r => r.data),
+    svcTaskAdd: (docno: string, data: { title: string; assignee_id?: string; due_at?: string; required?: boolean }) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/tasks`, data).then(r => r.data),
+    svcTaskDone: (id: number, done: boolean) => client.post<SvcTicketCard>(`/service-calls/tasks/${id}/done`, { done }).then(r => r.data),
+    svcTaskDelete: (id: number) => client.delete<SvcTicketCard>(`/service-calls/tasks/${id}`).then(r => r.data),
+    svcMyDay: () => client.get<SvcMyDay>('/service-calls/my-day').then(r => r.data),
+    svcHeartbeat: () => client.post<SvcPresence>('/service-calls/presence/heartbeat').then(r => r.data),
+    svcPresence: () => client.get<SvcPresenceTeam>('/service-calls/presence').then(r => r.data),
+    svcPresenceMine: (data: SvcPresenceIn) => client.put<SvcPresence>('/service-calls/presence/me', data).then(r => r.data),
+    svcPresenceFix: (userId: string, data: SvcPresenceIn) => client.put<SvcPresence>(`/service-calls/presence/${userId}`, data).then(r => r.data),
+    svcPresenceHistory: (userId: string, day?: string) => client.get<{ events: SvcPresenceEvent[] }>(`/service-calls/presence/${userId}/history`, { params: { day } }).then(r => r.data),
+    svcTv: () => client.get<SvcTv>('/service-calls/tv').then(r => r.data),
+    svcOutboxCancel: (docno: string, id: number) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/outbox/${id}/cancel`).then(r => r.data),
     scSettings: () => client.get<ScSettings>('/screenconnect/settings').then(r => r.data),
     scSaveSettings: (body: ScSettingsIn) => client.put<ScSettings>('/screenconnect/settings', body).then(r => r.data),
     scCheck: (body: { base_url: string; connect_ip: string; secret?: string; verify_tls: boolean }) =>

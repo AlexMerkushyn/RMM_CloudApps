@@ -26,7 +26,6 @@ class PortfolioModules(BaseModel):
 
 
 class ModuleSettings(BaseModel):
-    open_ticket: bool = True
     domain_tracking: bool = True
     internal_kms: bool = True
     mail2priority: bool = True
@@ -41,14 +40,15 @@ class ModuleSettings(BaseModel):
     cdata: bool = True             # C-Data — Microsoft licences (2026-10-22); changes only behind its own safety switch
     telephony: bool = False        # the company PBX provisioning (2026-11-08) — off until the owner connects it
     voice_ai: bool = False         # «עוזר קולי» — the AI instead of Shidurit (2026-11-14); has its own «on» switch for calls as well
+    service_calls: bool = False    # «קריאות שירות» — the technicians' workplace for the Priority tickets (2026-11-20), off until set up
     documents: bool = True         # «ספריית מסמכים» — uploaded documents, attachable to mails (2026-10-27)
     portfolio: PortfolioModules = PortfolioModules()
 
 
 # «ניהול» → «מודולים ואינטגרציות» (docs/MODULES_HUB.md): who may open the page — the switches, or any module's settings
 HUB_KEYS = ["system.modules", "system.priority", "system.smtp", "mail2priority.settings", "whatsapp.settings", "wa_relay.settings", "firewall.settings", "priority_sync.settings", "m365.settings",
-            "acronis.settings", "screenconnect.settings", "telephony.settings", "voice_ai.settings", "cdata.settings", "portfolio.ad", "domains", "tickets.forms", "kms.general", "companies"]
-TOGGLE_KEYS = ("open_ticket", "domain_tracking", "internal_kms", "mail2priority", "whatsapp", "wa_relay", "firewall", "acronis", "m365", "priority_sync", "ad", "screenconnect", "telephony", "voice_ai", "cdata", "documents",
+            "acronis.settings", "screenconnect.settings", "telephony.settings", "voice_ai.settings", "service_calls.settings", "cdata.settings", "portfolio.ad", "domains", "kms.general", "companies"]
+TOGGLE_KEYS = ("domain_tracking", "internal_kms", "mail2priority", "whatsapp", "wa_relay", "firewall", "acronis", "m365", "priority_sync", "ad", "screenconnect", "telephony", "voice_ai", "service_calls", "cdata", "documents",
                "portfolio", "portfolio.employees", "portfolio.kb", "portfolio.network_map", "portfolio.diagram")
 
 
@@ -130,7 +130,7 @@ async def toggle_module(key: str, body: ToggleIn, request: Request, db: AsyncSes
 
 # ---------- «ניהול» → «סקירה» ----------
 
-MANAGEMENT_KEYS = ["companies", "tickets.forms", "system.smtp", "system.modules", "system.backup"]
+MANAGEMENT_KEYS = ["companies", "system.smtp", "system.modules", "system.backup"]
 
 
 def _last_backup(path: str):

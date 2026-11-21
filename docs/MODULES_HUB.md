@@ -37,7 +37,7 @@
 ## Модули и переключатели
 
 - Страница модуля открывает вкладку настроек по `?tab=<key>` (`ModulePage`, 2026-10-23; например `/admin/modules/cdata?tab=writes` — «מתג בטיחות» C-Data).
-- Ключи: `mail2priority`, `whatsapp`, `wa_relay` («בוט טכנאים», группа «כלי עבודה», `docs/WA_RELAY.md`), `firewall` (FortiGate, группа «ענן, גיבוי ותשתית», `docs/FIREWALL.md`), `priority_sync`, `m365`, `acronis`, `screenconnect` (компьютеры из ScreenConnect, группа «ענן, גיבוי ותשתית», `docs/screenconnect/README.md`), `cdata` (лицензии Microsoft через C-Data — живой аккаунт закупок, группа «ענן, גיבוי ותשתית», вкладки «חיבור, סנכרון והתראות» / «מתג בטיחות» / «יומן קריאות», `docs/cdata/README.md`), `ad`, `domain_tracking`, `open_ticket`, `internal_kms`, `portfolio`.
+- Ключи: `mail2priority`, `whatsapp`, `wa_relay` («בוט טכנאים», группа «כלי עבודה», `docs/WA_RELAY.md`), `firewall` (FortiGate, группа «ענן, גיבוי ותשתית», `docs/FIREWALL.md`), `priority_sync`, `service_calls` («קריאות שירות», группа Priority, выключен по умолчанию, вкладки «מעקב וסנכרון» / «שעות עבודה» / «סטטוסים» / «טכנאים», `docs/service_calls/CONCEPT.md`), `m365`, `acronis`, `screenconnect` (компьютеры из ScreenConnect, группа «ענן, גיבוי ותשתית», `docs/screenconnect/README.md`), `cdata` (лицензии Microsoft через C-Data — живой аккаунт закупок, группа «ענן, גיבוי ותשתית», вкладки «חיבור, סנכרון והתראות» / «מתג בטיחות» / «יומן קריאות», `docs/cdata/README.md`), `ad`, `domain_tracking`, `internal_kms`, `portfolio` (`open_ticket` — «פתיחת קריאה» — удалён 2026-11-20).
 - Новые с 2026-10-08:
   - **`priority_sync`**:
     - права `priority_sync.*` привязаны к модулю, при выключении — 403;

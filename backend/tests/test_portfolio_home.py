@@ -82,7 +82,7 @@ def ctx(app_client):
                             portfolio_data={"general": [{"label": "טלפון", "value": "03-1234567"}]})
             db.add(child)
             groups = {"admin": {"companies": "write", "portfolio.home": "write", "portfolio.notes": "write"},
-                      "editor": {"portfolio.home": "write"}, "notes": {"portfolio.notes": "read"}, "none": {"tickets.submit": "write"}}
+                      "editor": {"portfolio.home": "write"}, "notes": {"portfolio.notes": "read"}, "none": {"documents": "read"}}
             tokens = {}
             for n, perms in groups.items():
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))

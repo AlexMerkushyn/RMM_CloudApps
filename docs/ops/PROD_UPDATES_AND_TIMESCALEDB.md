@@ -5,8 +5,10 @@
 | Часть | Где | Состояние |
 |---|---|---|
 | Удаление TimescaleDB (раздел 3) | dev | ✅ выполнено 2026-11-20 — репетиция инструкции, см. «Репетиция на dev» |
-| Удаление TimescaleDB (раздел 3) | production | ⏳ владелец передаёт раздел 3 агенту production |
-| Порядок обновлений (раздел 4) | production | ⏳ владелец передаёт раздел 4 агенту production |
+| Удаление TimescaleDB (раздел 3) | production | ✅ выполнено 2026-11-20 20:00–20:10 (Израиль), отчёт — [PROD_UPDATES_DONE_2026-11-20.md](PROD_UPDATES_DONE_2026-11-20.md) |
+| Порядок обновлений (раздел 4) | production | ✅ выполнено 2026-11-20. ⏳ Вернуть основной источник Ubuntu (раздел 4, п. 1 — исправлено); ⏳ ручное окно: 34 пакета и перезагрузка на ядро 6.8.0-151 |
+| Остановка `servicedesk-api` за 90 с (раздел 6) | dev | ✅ 2026-11-20 |
+| Остановка `servicedesk-api` за 90 с (раздел 6) | production | ⏳ владелец передаёт раздел 6 агенту production |
 | `/api/health`, 503 при отказе базы, честные тексты ошибок, «אבחון מערכת», `scripts/ops/post-update-check.sh` (раздел 5) | код | ✅ в `beta`, выйдут со следующим выпуском |
 | Внешний монитор | — | ✖ владелец отказался |
 | Журнал звонков за время простоя | — | не делается, пока владелец не скажет, что эти звонки нужны |
@@ -108,11 +110,12 @@
 
 1. **Автоматически ставить только исправления безопасности Ubuntu.**
    - `apt-get install unattended-upgrades` (обычно уже стоит).
-   - В `/etc/apt/apt.conf.d/50unattended-upgrades` в `Unattended-Upgrade::Allowed-Origins` оставить только `"${distro_id}:${distro_codename}-security"`, `"${distro_id}ESMApps:${distro_codename}-apps-security"` и `"${distro_id}ESM:${distro_codename}-infra-security"`. Строку `-updates` закомментировать.
+   - В `/etc/apt/apt.conf.d/50unattended-upgrades` в `Unattended-Upgrade::Allowed-Origins` оставить `"${distro_id}:${distro_codename}"`, `"${distro_id}:${distro_codename}-security"`, `"${distro_id}ESMApps:${distro_codename}-apps-security"` и `"${distro_id}ESM:${distro_codename}-infra-security"`. Строку `-updates` закомментировать.
+   - **`"${distro_id}:${distro_codename}"` не убирать.** Это исходный выпуск Ubuntu, после выхода он не меняется. Новых версий он не приносит, только зависимости, которые иногда нужны исправлению безопасности. Без него такое исправление не встанет автоматически. Так настроено в Ubuntu по умолчанию. Первая версия этой инструкции требовала его убрать — это была ошибка, на production 2026-11-20 его убрали по ней.
    - Там же: `Unattended-Upgrade::Automatic-Reboot "false";`.
    - `/etc/apt/apt.conf.d/20auto-upgrades`: `APT::Periodic::Update-Package-Lists "1";` и `APT::Periodic::Unattended-Upgrade "1";`.
    - Сторонние репозитории (PGDG, nginx, cloudflared, NodeSource) в разрешённые источники не входят и автоматически не обновляются.
-   - Проверка: `unattended-upgrade --dry-run --debug 2>&1 | grep -iE "allowed origins|packages that will be upgraded"`. В источниках только `-security`.
+   - Проверка: `unattended-upgrade --dry-run --debug 2>&1 | grep -iE "allowed origins|packages that will be upgraded"`. В источниках `a=noble`, `a=noble-security` и два ESM, без `-updates`.
    - Сохранить копии изменённых файлов с суффиксом `.bak-<дата>`.
 2. **Убрать графические напоминания об обновлениях.** На production «Установить» больше не нажимают.
    - Для пользователей рабочего стола на сервере скопировать `/etc/xdg/autostart/update-notifier.desktop` в `~/.config/autostart/` и дописать строку `Hidden=true`.
@@ -152,3 +155,32 @@
    Код выхода 0 или 1.
 6. **Внешний монитор не подключён** (решение владельца). Значит, о падении портала по-прежнему никто не узнает автоматически. `/api/health` готов, если решение изменится.
 7. **Журнал звонков за 19.11 23:58 – 20.11 18:56** не восстановлен. Пути дозагрузки в портале нет.
+
+## 6. Инструкция для агента production: остановка `servicedesk-api` за 90 секунд
+
+**Что происходит** (отчёт агента 2026-11-20).
+- `servicedesk-api` не останавливается за 90 с, и systemd убивает его через SIGKILL. С 19.11 так было 5 раз.
+- Каждый деплой и каждый перезапуск API из-за этого длится на полторы минуты дольше.
+
+**Почему.**
+- Открытая страница «טלפוניה» держит поток живых событий (SSE, `GET /api/telephony/events`).
+- При остановке uvicorn ждёт закрытия всех соединений, и ограничения по времени у него по умолчанию нет.
+- Проверено на dev 2026-11-20: с открытым потоком без ограничения uvicorn не останавливается и за 20 с. С `UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN=3` он останавливается за 4 с.
+- Браузер переподключается к потоку сам, поэтому обрыв его при остановке безвреден.
+
+**Шаги.** Только служба API, без изменения строки запуска.
+1. `systemctl cat servicedesk-api` — посмотреть, как служба запускается. Если `ExecStart` запускает не `uvicorn …` (например, gunicorn), остановиться и прислать вывод.
+2. Создать `/etc/systemd/system/servicedesk-api.service.d/graceful-stop.conf`:
+   ```
+   [Service]
+   Environment=UVICORN_TIMEOUT_GRACEFUL_SHUTDOWN=10
+   TimeoutStopSec=30
+   ```
+3. `systemctl daemon-reload`, затем `systemctl show servicedesk-api -p Environment -p TimeoutStopUSec`. Должна быть переменная и `30s`.
+4. Открыть в браузере портал, страницу «טלפוניה». Затем `time systemctl restart servicedesk-api` — остановка должна занять не больше ~10 с, без `stop-sigterm timed out` в `journalctl -u servicedesk-api`.
+5. Через 2 минуты: `sudo bash /opt/servicedesk/scripts/ops/post-update-check.sh` → `RESULT: OK`.
+6. Отчёт: вывод шагов 3–5.
+
+На dev то же сделано 2026-11-20 (`/etc/systemd/system/servicedesk-api.service.d/graceful-stop.conf`).
+
+**Заодно — раздел 4, п. 1:** вернуть строку `"${distro_id}:${distro_codename}";` в `Unattended-Upgrade::Allowed-Origins` файла `/etc/apt/apt.conf.d/50unattended-upgrades` и повторить проверку `--dry-run`.

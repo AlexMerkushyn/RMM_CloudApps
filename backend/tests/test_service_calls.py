@@ -1,0 +1,1956 @@
+"""
+«קריאות שירות» stage 1A (docs/service_calls/CONCEPT.md, PRIORITY_FIELDS.md): settings, the working calendar, when a read is
+due, reading the Priority tickets into svc_tickets with their events, and the API (permissions, module switch, queue, card,
+technicians). Priority is a fake — no network, nothing written anywhere. Rows of this test: tickets «SVT…», companies /
+users / groups «svctest…»; the settings row and the module switch are put back afterwards.
+"""
+import re
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
+
+import pytest
+from sqlalchemy import delete, select
+
+from app.core import security
+from app.core.permissions import normalize_permissions
+from app.db.session import AsyncSessionLocal
+from app.models.company import Company
+from app.models.service_calls import SvcEvent, SvcSettings, SvcTechnician, SvcTicket
+from app.models.user import User
+from app.models.user_group import UserGroup
+from app.services.service_calls import settings as cfg
+from app.services.service_calls import sync
+
+PREFIX = "svctest"
+TZ = ZoneInfo("Asia/Jerusalem")
+
+
+# ------------------------------------------------------------------ pure parts
+
+def test_calendar_default_and_work_time():
+    cal = cfg.normalize_calendar({})
+    assert cal["saved"] is False and cal["days"]["sun"] == [["08:00", "17:00"]] and cal["days"]["fri"] == []
+    assert cfg.is_work_time(cal, datetime(2026, 11, 22, 10, 0, tzinfo=TZ))          # Sunday 10:00
+    assert not cfg.is_work_time(cal, datetime(2026, 11, 22, 17, 0, tzinfo=TZ))      # the end is not inside
+    assert not cfg.is_work_time(cal, datetime(2026, 11, 20, 10, 0, tzinfo=TZ))      # Friday
+    assert cfg.is_work_time(cal, datetime(2026, 11, 22, 6, 30, tzinfo=timezone.utc))  # 08:30 in Israel
+    cal = cfg.normalize_calendar({"days": {"fri": [["08:00", "13:00"]]}, "holidays": [{"date": "2026-11-22", "name": "חג"}, "bad"]})
+    assert cal["days"]["sun"] == [] and cal["days"]["fri"] == [["08:00", "13:00"]] and cal["holidays"] == [{"date": "2026-11-22", "name": "חג"}]
+    assert cfg.is_work_time(cal, datetime(2026, 11, 20, 12, 0, tzinfo=TZ)) and not cfg.is_work_time(cal, datetime(2026, 11, 22, 10, 0, tzinfo=TZ))
+    for bad in ({"days": {"sun": [["09:00", "08:00"]]}}, {"days": {"sun": [["08:00", "12:00"], ["11:00", "14:00"]]}},
+                {"days": {"sun": [["8", "9"]]}}, {"days": {"sun": []}, "holidays": ["2026-13-40"]}):
+        with pytest.raises(cfg.SettingsError):
+            cfg.normalize_calendar(bad, strict=True)
+
+
+def test_validate_update_and_status_map():
+    out = cfg.validate_update({"monitor_from": "2026-11-01", "interval_work_s": 60, "interval_off_s": 900, "daily_call_limit": "",
+                               "auto_sync": False, "calendar": {"days": {"sun": [["08:00", "18:00"]]}}})
+    assert out["monitor_from"] == date(2026, 11, 1) and out["daily_call_limit"] is None and out["auto_sync"] is False
+    assert out["calendar"]["saved"] is True and out["calendar"]["days"]["sun"] == [["08:00", "18:00"]]
+    for bad in ({"interval_work_s": 5}, {"daily_call_limit": 10}, {"monitor_from": "nope"}, {"status_map": {"X": "nope"}},
+                {"full_minutes": 1}):
+        with pytest.raises(cfg.SettingsError):
+            cfg.validate_update(bad)
+    m = cfg.normalize_status_map({"מעבדה חיצונית": "lab", "שירות VIP": "in_progress", "bad": "nope"})
+    assert m["מעבדה חיצונית"] == "lab" and m["שירות VIP"] == "in_progress" and "bad" not in m and m["נסגרה"] == "closed"
+    assert cfg.state_for("לא קיים", m, True) == "unassigned" and cfg.state_for("לא קיים", m, False) == "closed"
+    # only what differs from the default is stored
+    assert cfg.validate_update({"status_map": {"נסגרה": "closed", "X": "lab"}})["status_map"] == {"X": "lab"}
+
+
+def test_production_codes_and_rules():
+    """Production (survey 2026-11-20): «שיבוץ טכנאי» / «אין מענה» / «ממתין ללקוח», VIP by the call type, «מעבדה» = nobody yet."""
+    m = cfg.normalize_status_map(None)
+    assert m["שיבוץ טכנאי"] == "unassigned" and m["אין מענה"] == "waiting" and m["ממתין ללקוח"] == "waiting" and m["שיבוץ לטכנאי"] == "unassigned"
+    r = cfg.normalize_rules(None)
+    assert cfg.is_vip("שיבוץ טכנאי", "VIP", r) and cfg.is_vip("שירות VIP", None, r) and not cfg.is_vip("לביצוע", "בטיפול", r)
+    assert cfg.technician_of("מעבדה", r) is None and cfg.technician_of("ODATA", r) is None and cfg.technician_of("דימה", r) == "דימה"
+    r2 = cfg.validate_update({"rules": {"vip_call_types": ["VIP", " VIP ", "זהב"], "unassigned_logins": []}})["rules"]
+    assert {k: r2[k] for k in ("vip_statuses", "vip_call_types", "unassigned_logins")} == {"vip_statuses": ["שירות VIP"], "vip_call_types": ["VIP", "זהב"], "unassigned_logins": []}
+    assert r2["write_status"]["waiting"] == "הקפאה"
+    r3 = cfg.validate_update({"rules": {"write_status": {"waiting": "ממתין ללקוח", "lab": None}}})["rules"]["write_status"]
+    assert r3["waiting"] == "ממתין ללקוח" and r3["lab"] == "" and r3["assigned"] == "לביצוע"
+    with pytest.raises(cfg.SettingsError):
+        cfg.validate_update({"rules": "x"})
+
+
+def test_due():
+    now = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)                         # Sunday 10:00 Israel — working time
+    row = SimpleNamespace(monitor_from=None, full_minutes=60, daily_call_limit=None, last_full_at=None, last_sync={},
+                          calendar={}, interval_work_s=60, interval_off_s=900)
+    assert sync.due(row, now, 0) is None                                             # no date — nothing
+    row.monitor_from = date(2026, 11, 1)
+    assert sync.due(row, now, 0) == "full"
+    row.last_full_at, row.last_sync = now - timedelta(minutes=10), {"at": (now - timedelta(seconds=30)).isoformat()}
+    assert sync.due(row, now, 0) is None
+    row.last_sync = {"at": (now - timedelta(seconds=61)).isoformat()}
+    assert sync.due(row, now, 0) == "delta"
+    night = datetime(2026, 11, 22, 20, 0, tzinfo=timezone.utc)                       # 22:00 — outside: every 15 minutes
+    row.last_full_at, row.last_sync = night - timedelta(minutes=10), {"at": (night - timedelta(minutes=5)).isoformat()}
+    assert sync.due(row, night, 0) is None
+    row.last_sync = {"at": (now - timedelta(seconds=61)).isoformat(), "kind": "full", "counts": {"active": 87}}
+    assert sync.due(row, now, 0) == "full"                                           # a short list: every read is a full one
+    row.last_sync = {"at": (now - timedelta(seconds=61)).isoformat(), "kind": "full", "counts": {"active": 1655}}
+    assert sync.due(row, now, 0) == "delta"
+    row.daily_call_limit = 100                                                       # the limit reached: no deltas
+    row.last_sync = {"at": (now - timedelta(minutes=5)).isoformat()}
+    assert sync.due(row, now, 100) is None and sync.due(row, now, 99) == "delta"
+    row.last_full_at = now - timedelta(minutes=61)
+    assert sync.due(row, now, 500) == "full"
+
+
+# ------------------------------------------------------------------ a fake Priority
+
+class FakeClient:
+    """DOCUMENTS_Q by the filters sync.Reader builds; GET only."""
+
+    def __init__(self):
+        self.rows: dict[str, dict] = {}
+        self.methods = []
+        self.patches = []
+
+    def put(self, docno, **f):
+        base = {"DOCNO": docno, "TYPE": "Q", "DOC": int(re.sub(r"\D", "", docno)), "CUSTNAME": "SVT001", "CDES": "svctest customer",
+                "NAME": "דנה", "PHONENUM": "050-0000000", "DETAILS": "מחשב לא עולה", "ACTIVEFLAG": "Y", "CALLSTATUSCODE": "שיבוץ לטכנאי",
+                "TECHNICIANLOGIN": "ODATA", "SUSERLOGIN": "ODATA", "PRIORITY": 0}
+        self.rows[docno] = {**base, **self.rows.get(docno, {}), **f}
+
+    refuse: dict = {}            # status → Priority's refusal text (a business error, 400)
+    lose_answer = 0              # the next N APPENDs go through, but the answer is lost (a timeout)
+    transient = 0                # the next N PATCHes fail with a 5xx
+
+    def _request(self, method, path, params=None, body=None, **kw):
+        self.methods.append(method)
+        if path.startswith("DOCUMENTS_Q(DOCNO="):
+            from app.services.mail2priority.priority_client import PriorityError
+            docno = re.search(r"DOCNO='([^']+)'", path).group(1)
+            r = self.rows[docno]
+            if path.endswith("/DOCTEXT_Q_2_SUBFORM"):
+                if method == "GET":
+                    return {"TEXT": r.get("_body", "")}
+                assert method == "PATCH" and body["APPEND"] is True
+                assert kw.get("retries") == 1, "an APPEND is never repeated by the client itself (a blind second APPEND)"
+                r["_body"] = body["TEXT"] + r.get("_body", "")       # APPEND puts new text on top
+                self.patches.append((docno, {"APPEND": True}))
+                if self.lose_answer:
+                    self.lose_answer -= 1
+                    raise PriorityError("ReadTimeout", transient=True)
+                return {"TEXT": r["_body"]}
+            if method == "GET":
+                return {k: v for k, v in r.items() if not k.startswith("_")}
+            assert method == "PATCH" and set(body) <= {"CALLSTATUSCODE", "TECHNICIANLOGIN"}
+            assert kw.get("retries") == 1, "a status PATCH is one attempt — the outbox retries after a fresh GET"
+            if self.transient:
+                self.transient -= 1
+                raise PriorityError("HTTP 503: busy", status=503, transient=True)
+            if body.get("CALLSTATUSCODE") in self.refuse:
+                raise PriorityError(f"HTTP 400: {self.refuse[body['CALLSTATUSCODE']]}", status=400)
+            self.patches.append((docno, dict(body)))
+            r.update(body, STATUSDATE=datetime.now(TZ).isoformat())
+            return dict(r)
+        assert method == "GET" and path == "DOCUMENTS_Q"
+        flt = params["$filter"]
+        if "DOCNO eq" in flt:
+            want = set(re.findall(r"DOCNO eq '([^']+)'", flt))
+            if params.get("$expand") == "DOCTEXT_Q_2_SUBFORM":
+                assert "TYPE" in params["$select"]
+                return {"value": [{"DOCNO": d, "TYPE": "Q", "DOCTEXT_Q_2_SUBFORM": {"TEXT": r.get("_body", "")}} for d, r in self.rows.items() if d in want]}
+            return {"value": [r for d, r in self.rows.items() if d in want]}
+        since = datetime.fromisoformat(re.search(r"ge (\S+?Z)", flt).group(1).replace("Z", "+00:00"))
+        if "ACTIVEFLAG eq 'N'" in flt:            # the history import: closed, STARTDATE in [ge, lt)
+            until = datetime.fromisoformat(re.search(r"lt (\S+?Z)", flt).group(1).replace("Z", "+00:00"))
+            out = [r for r in self.rows.values() if r["ACTIVEFLAG"] == "N" and since <= datetime.fromisoformat(r["STARTDATE"]) < until]
+            skip, top = int(params.get("$skip", 0)), int(params.get("$top", 1000))
+            return {"value": sorted(out, key=lambda r: r["DOC"])[skip:skip + top]}
+        only_active = "ACTIVEFLAG eq 'Y'" in flt
+        out = [r for r in self.rows.values()
+               if (not only_active or r["ACTIVEFLAG"] == "Y")
+               and any(r.get(k) and datetime.fromisoformat(r[k]) >= since for k in ("STATUSDATE", "STARTDATE"))]
+        skip, top = int(params.get("$skip", 0)), int(params.get("$top", 1000))
+        return {"value": sorted(out, key=lambda r: r["DOC"])[skip:skip + top]}
+
+
+def _t(dt: datetime) -> str:
+    return dt.astimezone(TZ).isoformat()
+
+
+# ------------------------------------------------------------------ database parts
+
+@pytest.fixture()
+def env(app_client):
+    async def cleanup():
+        async with AsyncSessionLocal() as db:
+            ids = select(SvcTicket.id).where(SvcTicket.docno.like("SVT%"))
+            await db.execute(delete(SvcEvent).where(SvcEvent.ticket_id.in_(ids)))
+            await db.execute(delete(SvcTicket).where(SvcTicket.docno.like("SVT%")))
+            from app.models.service_calls import SvcTemplate
+            await db.execute(delete(SvcTemplate).where(SvcTemplate.title.like("SVT%")))
+            from app.models.service_calls import SvcActionTemplate, SvcChecklist
+            await db.execute(delete(SvcActionTemplate).where(SvcActionTemplate.title.like("SVT%")))
+            await db.execute(delete(SvcChecklist).where(SvcChecklist.title.like("SVT%")))
+            from app.models.service_calls import SvcIncident
+            await db.execute(delete(SvcIncident).where(SvcIncident.title.like("SVT%")))
+            from app.models.service_calls import SvcAgreement, SvcPlan
+            await db.execute(delete(SvcAgreement).where(SvcAgreement.company_id.in_(select(Company.id).where(Company.name.like(PREFIX + "%")))))
+            await db.execute(delete(SvcPlan).where(SvcPlan.name.like("SVT%")))
+            from app.models.service_calls import SvcAsset
+            await db.execute(delete(SvcAsset).where(SvcAsset.serial.like("SVT-%")))
+            from app.models.pbx import PbxCall
+            await db.execute(delete(PbxCall).where(PbxCall.linkedid.like("svt-%")))
+            from app.models.screenconnect import ScGroupLink, ScMachine
+            await db.execute(delete(ScMachine).where(ScMachine.session_id.like("svt-%")))
+            await db.execute(delete(ScGroupLink).where(ScGroupLink.group_key.like("svtgroup%")))
+            uids = select(User.id).where(User.username.like(PREFIX + "%"))
+            await db.execute(delete(SvcTechnician).where(SvcTechnician.user_id.in_(uids)))
+            await db.execute(delete(User).where(User.username.like(PREFIX + "%")))
+            await db.execute(delete(UserGroup).where(UserGroup.name.like(PREFIX + "%")))
+            from app.models.employee import Employee
+            await db.execute(delete(Employee).where(Employee.company_id.in_(select(Company.id).where(Company.name.like(PREFIX + "%")))))
+            await db.execute(delete(Company).where(Company.name.like(PREFIX + "%")))
+            await db.commit()
+
+    async def setup():
+        from app.routers.backup import get_or_create_settings
+        from app.services.priority_sync.customers import set_custname
+        async with AsyncSessionLocal() as db:
+            ss = await get_or_create_settings(db)
+            saved_ms = dict(ss.module_settings or {})
+            ss.module_settings = {**saved_ms, "service_calls": True}
+            row = await sync.get_or_create(db)
+            saved = {c.name: getattr(row, c.name) for c in SvcSettings.__table__.columns if c.name not in ("id", "updated_at")}
+            row.monitor_from, row.last_full_at, row.last_list_at, row.last_sync, row.status_map = date(2026, 11, 1), None, None, {}, {}
+            # the dev server's real worker must not sync or push while the test rows exist (the owner may have both on) —
+            # put back with the rest of the row in teardown
+            row.writes_enabled, row.auto_sync = False, False
+            # today's real «מנהל תורן» (the owner may have set one) is set aside and put back in teardown — the bell tests expect none
+            from app.models.service_calls import SvcDuty
+            from app.services.service_calls.routes import today_il
+            d = await db.get(SvcDuty, today_il())
+            saved["_duty"] = {c.name: getattr(d, c.name) for c in SvcDuty.__table__.columns} if d is not None else None
+            if d is not None:
+                await db.delete(d)
+            from app.services.portfolio_home import normalize
+            co = Company(name=PREFIX + " Alpha", slug=PREFIX + "-alpha", portfolio_data=set_custname(normalize({}), "SVT001"))
+            db.add(co)
+            tokens, users = {}, {}
+            for n, perms in {"admin": {"service_calls.settings": "write", "service_calls.work": "read"},
+                             "tech": {"service_calls.work": "read"}, "none": {"documents": "read"},
+                             "worker": {"service_calls.work": "write"}, "other": {"service_calls.work": "write"},
+                             "lead": {"service_calls.work": "write", "service_calls.assign": "write", "portfolio.work_procedures": "read"},
+                             "tv": {"service_calls.tv": "read"},
+                             "contract": {"service_calls.agreements": "write", "service_calls.work": "read"},
+                             "folio": {"portfolio.service_calls": "read"},
+                             "reporter": {"service_calls.reports": "read"},
+                             "phone": {"service_calls.work": "write", "telephony.calls_own": "read"},
+                             "phone2": {"service_calls.work": "write", "telephony.calls_own": "read"},
+                             "devs": {"service_calls.work": "write", "portfolio.screenconnect": "read"}}.items():
+                g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
+                db.add(g)
+                await db.flush()
+                u = User(username=f"{PREFIX}_{n}", email=f"{PREFIX}_{n}@example.com", hashed_password=security.get_password_hash("Temp-Password-2026"), group_id=g.id)
+                db.add(u)
+                await db.flush()
+                tokens[n] = {"Authorization": f"Bearer {security.create_user_token(u)}"}
+                users[n] = str(u.id)
+            await db.commit()
+            return saved_ms, saved, str(co.id), tokens, users
+
+    async def teardown(saved_ms, saved):
+        from app.routers.backup import get_or_create_settings
+        async with AsyncSessionLocal() as db:
+            ss = await get_or_create_settings(db)
+            ss.module_settings = saved_ms
+            row = await sync.get_or_create(db)
+            duty = saved.pop("_duty", None)
+            for k, v in saved.items():
+                setattr(row, k, v)
+            from app.models.service_calls import SvcDuty
+            from app.services.service_calls.routes import today_il
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today_il()))
+            if duty is not None:
+                db.add(SvcDuty(**duty))
+            await db.commit()
+
+    app_client.portal.call(cleanup)
+    try:
+        saved_ms, saved, cid, tokens, users = app_client.portal.call(setup)
+    except Exception as exc:  # pragma: no cover
+        pytest.skip(f"database not available: {exc}")
+    yield SimpleNamespace(client=app_client, cid=cid, h=tokens, users=users)
+    # the test rows go first, then the owner's settings come back («כתיבה ל-Priority» on again must never see an SVT outbox row)
+    app_client.portal.call(cleanup)
+    app_client.portal.call(teardown, saved_ms, saved)
+
+
+async def _run(kind, fake, now):
+    async with AsyncSessionLocal() as db:
+        ops = []
+        res = await sync.run(db, sync.Reader(fake, ops.append), kind, now)
+        return res, ops
+
+
+async def _ticket(docno):
+    async with AsyncSessionLocal() as db:
+        t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().first()
+        ev = [] if t is None else [e.kind for e in (await db.execute(select(SvcEvent).where(SvcEvent.ticket_id == t.id).order_by(SvcEvent.id))).scalars().all()]
+        return t, ev
+
+
+def test_sync_full_and_delta(env):
+    c = env.client
+    now = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000001", STARTDATE=_t(now - timedelta(days=2)), STATUSDATE=_t(now - timedelta(days=2)))
+    fake.put("SVT26000003", STARTDATE=_t(now - timedelta(days=1)), STATUSDATE=_t(now - timedelta(days=1)), CALLSTATUSCODE="שירות VIP", CUSTNAME="SVT999")
+    fake.put("SVT26000004", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), CALLSTATUSCODE="לביצוע", TECHNICIANLOGIN="אלכס")
+    # production: the initial status «שיבוץ טכנאי», VIP by the call type, the bots' technician «מעבדה»
+    fake.put("SVT26000005", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), CALLSTATUSCODE="שיבוץ טכנאי",
+             CALLTYPECODE="VIP", TECHNICIANLOGIN="מעבדה")
+    # older than «monitor_from»: never imported
+    fake.put("SVT26000002", STARTDATE="2025-03-01T10:00:00+02:00", STATUSDATE="2025-03-02T10:00:00+02:00")
+
+    res, ops = c.portal.call(_run, "full", fake, now)
+    # (other tickets already in this database are «missing» from the fake list and re-read by number — svc_get)
+    assert res["ok"] and res["counts"]["new"] == 4 and res["counts"]["active"] == 4 and ops[0] == "svc_list" and set(fake.methods) == {"GET"}
+    t5, _ = c.portal.call(_ticket, "SVT26000005")
+    assert t5.state == "unassigned" and t5.vip and t5.call_type == "VIP" and t5.prio_technician == "מעבדה"
+    t1, ev1 = c.portal.call(_ticket, "SVT26000001")
+    assert t1.state == "unassigned" and str(t1.company_id) == env.cid and ev1 == ["new"] and t1.contact_name == "דנה"
+    t3, _ = c.portal.call(_ticket, "SVT26000003")
+    assert t3.vip and t3.vip_source == "priority" and t3.company_id is None and t3.state == "unassigned"
+    t4, _ = c.portal.call(_ticket, "SVT26000004")
+    assert t4.state == "assigned" and t4.prio_technician == "אלכס"
+    assert c.portal.call(_ticket, "SVT26000002")[0] is None
+
+    # an unchanged second read changes nothing
+    later = now + timedelta(minutes=2)
+    res, _ = c.portal.call(_run, "delta", fake, later)
+    assert res["ok"] and res["counts"]["new"] == 0 and res["counts"]["changed"] == 0
+
+    # in Priority: 0001 taken by a technician, 0004 closed
+    later2 = later + timedelta(minutes=3)
+    fake.put("SVT26000001", CALLSTATUSCODE="תחילת טיפול", TECHNICIANLOGIN="תומר", STATUSDATE=_t(later2 - timedelta(minutes=1)))
+    fake.put("SVT26000004", CALLSTATUSCODE="נסגרה", ACTIVEFLAG="N", STATUSDATE=_t(later2 - timedelta(minutes=1)))
+    res, _ = c.portal.call(_run, "delta", fake, later2)
+    assert res["ok"] and res["counts"]["changed"] == 2 and res["counts"]["closed"] == 1
+    t1, ev1 = c.portal.call(_ticket, "SVT26000001")
+    assert t1.state == "in_progress" and t1.prio_technician == "תומר" and ev1 == ["new", "status", "technician"] and t1.version == 2
+    t4, ev4 = c.portal.call(_ticket, "SVT26000004")
+    assert t4.state == "closed" and not t4.prio_active and ev4 == ["new", "status", "closed"]
+
+    # a full list without 0003 (cancelled in Priority with an old date): read again by its number
+    fake.put("SVT26000003", CALLSTATUSCODE="מבוטלת", ACTIVEFLAG="N", STATUSDATE="2026-10-01T10:00:00+03:00")
+    asked = []
+    orig = fake._request
+    fake._request = lambda m, p, params=None, **kw: (asked.append(params["$filter"]) or orig(m, p, params=params, **kw))
+    res, ops = c.portal.call(_run, "full", fake, later2 + timedelta(hours=1))
+    assert res["ok"] and "svc_get" in ops and any("SVT26000003" in f for f in asked)
+    t3, ev3 = c.portal.call(_ticket, "SVT26000003")
+    assert t3.state == "cancelled" and not t3.prio_active and ev3[-1] == "closed" and t3.vip   # VIP stays
+
+
+def test_sync_error_is_recorded(env):
+    class Broken(FakeClient):
+        def _request(self, *a, **kw):
+            raise RuntimeError("HTTP 500: Priority down")
+    res, _ = env.client.portal.call(_run, "full", Broken(), datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc))
+    assert res["ok"] is False and "Priority down" in res["error"]
+
+    async def last():
+        async with AsyncSessionLocal() as db:
+            row = await sync.get_or_create(db)
+            return row.last_sync, row.last_full_at
+    ls, full = env.client.portal.call(last)
+    assert ls["ok"] is False and full is None
+
+
+def test_api(env, monkeypatch):
+    c, h = env.client, env.h
+    # settings
+    assert c.get("/api/service-calls/settings", headers=h["none"]).status_code == 403
+    assert c.get("/api/service-calls/settings", headers=h["tech"]).status_code == 403
+    s = c.get("/api/service-calls/settings", headers=h["admin"]).json()
+    assert s["monitor_from"] == "2026-11-01" and s["calendar"]["saved"] is False and "unassigned" in s["states"] and "connection" in s
+    r = c.put("/api/service-calls/settings", headers=h["admin"], json={"interval_work_s": 5})
+    assert r.status_code == 422 and "בין" in r.json()["detail"]
+    r = c.put("/api/service-calls/settings", headers=h["admin"], json={"calendar": {"days": {"sun": [["07:30", "16:30"]]}}, "monitor_from": "2026-10-15"})
+    assert r.status_code == 200 and r.json()["calendar"]["saved"] and r.json()["monitor_from"] == "2026-10-15"
+    assert c.put("/api/service-calls/settings", headers=h["tech"], json={"auto_sync": False}).status_code == 403
+    # «סנכרון עכשיו» only queues (never in tests)
+    from app.tasks import service_calls_tasks
+    queued = []
+    monkeypatch.setattr(service_calls_tasks.service_calls_sync_now, "delay", lambda *a: queued.append(a))
+    monkeypatch.setattr(service_calls_tasks, "is_running", lambda: False)
+    assert c.post("/api/service-calls/sync", headers=h["admin"]).json() == {"queued": True} and queued == [(f"{PREFIX}_admin",)]
+    assert c.post("/api/service-calls/sync", headers=h["tech"]).status_code == 403
+
+    # the queue and the card
+    now = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000011", STARTDATE=_t(now), STATUSDATE=_t(now), TECHNICIANLOGIN="svtlogin")
+    fake.put("SVT26000012", STARTDATE=_t(now), STATUSDATE=_t(now), CALLSTATUSCODE="שירות VIP", TECHNICIANLOGIN="מעבדה")
+    c.portal.call(_run, "full", fake, now)
+    assert c.get("/api/service-calls/tickets", headers=h["none"]).status_code == 403
+    q = c.get("/api/service-calls/tickets", headers=h["tech"], params={"q": "SVT2600001"}).json()
+    assert [r["docno"] for r in q["rows"]] == ["SVT26000012", "SVT26000011"]          # VIP first
+    assert q["rows"][1]["company"] == PREFIX + " Alpha" and q["rows"][1]["state_label"] == "ממתינה להקצאה"
+    assert c.get("/api/service-calls/tickets", headers=h["tech"], params={"q": "SVT2600001", "vip": True}).json()["total"] == 1
+    nobody = c.get("/api/service-calls/tickets", headers=h["tech"], params={"q": "SVT2600001", "no_technician": True}).json()
+    assert [r["docno"] for r in nobody["rows"]] == ["SVT26000012"] and nobody["rows"][0]["technician_assigned"] is False
+    card = c.get("/api/service-calls/tickets/svt26000011", headers=h["tech"]).json()
+    assert card["docno"] == "SVT26000011" and card["events"][0]["text"] == "הקריאה נקלטה מ-Priority" and card["technician_user"] is None
+    assert c.get("/api/service-calls/tickets/SVT00000000", headers=h["tech"]).status_code == 404
+
+    # technicians: a login once
+    tech_id = env.users["tech"]
+    assert c.put(f"/api/service-calls/technicians/{tech_id}", headers=h["admin"], json={"priority_login": "svtlogin"}).status_code == 200
+    r = c.put(f"/api/service-calls/technicians/{env.users['admin']}", headers=h["admin"], json={"priority_login": "svtlogin"})
+    assert r.status_code == 409 and "svtlogin" in r.json()["detail"]
+    lst = c.get("/api/service-calls/technicians", headers=h["admin"]).json()
+    assert any(x["login"] == "svtlogin" and x["linked"] for x in lst["logins_seen"])
+    assert c.get("/api/service-calls/tickets/SVT26000011", headers=h["tech"]).json()["technician_user"] == f"{PREFIX}_tech"
+
+    # the module switched off: 403 everywhere
+    async def module(on):
+        from app.routers.backup import get_or_create_settings
+        async with AsyncSessionLocal() as db:
+            ss = await get_or_create_settings(db)
+            ss.module_settings = {**(ss.module_settings or {}), "service_calls": on}
+            await db.commit()
+    c.portal.call(module, False)
+    assert c.get("/api/service-calls/tickets", headers=h["tech"]).status_code == 403
+    assert c.get("/api/service-calls/settings", headers=h["admin"]).status_code == 403
+
+
+def test_full_rereads_only_inside_the_border(env):
+    """«מעקב מתאריך» moved later: an older active ticket is not re-read by number every full pass (paid calls)."""
+    c = env.client
+    now = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000021", STARTDATE=_t(now - timedelta(days=5)), STATUSDATE=_t(now - timedelta(days=5)))
+    c.portal.call(_run, "full", fake, now)
+
+    async def move(d):
+        async with AsyncSessionLocal() as db:
+            row = await sync.get_or_create(db)
+            row.monitor_from = d
+            await db.commit()
+    c.portal.call(move, date(2026, 11, 20))
+    asked = []
+    orig = fake._request
+    fake._request = lambda m, p, params=None, **kw: (asked.append(params["$filter"]) or orig(m, p, params=params, **kw))
+    res, _ = c.portal.call(_run, "full", fake, now + timedelta(hours=1))
+    assert res["ok"] and not any("SVT26000021" in f for f in asked)
+
+
+
+# ------------------------------------------------------------------ stage 1B: working on a ticket, writes to Priority
+
+async def _push(fake, docnos):
+    from app.services.service_calls import outbox
+    async with AsyncSessionLocal() as db:
+        ids = {i for (i,) in (await db.execute(select(SvcTicket.id).where(SvcTicket.docno.in_(docnos)))).all()}
+        return await outbox.push(db, fake, lambda op: None, ticket_ids=ids)
+
+
+def test_take_move_and_push(env, monkeypatch):
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    for n in ("31", "32"):
+        fake.put(f"SVT260000{n}", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), TECHNICIANLOGIN="מעבדה")
+    c.portal.call(_run, "full", fake, now)
+    assert c.put(f"/api/service-calls/technicians/{env.users['worker']}", headers=h["admin"], json={"priority_login": "svtw"}).status_code == 200
+    card = c.get("/api/service-calls/tickets/SVT26000031", headers=h["worker"]).json()
+    v = card["version"]
+    assert card["moves"] == [] and card["can_work"] and card["writes_enabled"] is False
+    # read-only users cannot act
+    assert c.post("/api/service-calls/tickets/SVT26000031/take", headers=h["tech"], json={"version": v}).status_code == 403
+    # «קח אליי»
+    r = c.post("/api/service-calls/tickets/SVT26000031/take", headers=h["worker"], json={"version": v})
+    assert r.status_code == 200, r.text
+    card = r.json()
+    assert card["state"] == "assigned" and card["mine"] and card["moves"] == ["closed", "in_progress", "waiting"]
+    assert card["outbox"][0]["payload"] == {"CALLSTATUSCODE": "לביצוע", "TECHNICIANLOGIN": "svtw"} and card["outbox"][0]["state_label"] == "ממתין"
+    assert card["events"][0]["text"] == "נלקחה לטיפול"
+    # someone else, or a stale version: 409 with a clear text
+    r = c.post("/api/service-calls/tickets/SVT26000031/take", headers=h["other"], json={"version": card["version"]})
+    assert r.status_code == 409 and "נלקחה" in r.json()["detail"] and f"{PREFIX}_worker" in r.json()["detail"]
+    r = c.post("/api/service-calls/tickets/SVT26000031/state", headers=h["worker"], json={"version": v, "state": "in_progress"})
+    assert r.status_code == 409 and "עודכנה בינתיים" in r.json()["detail"]
+    assert c.post("/api/service-calls/tickets/SVT26000031/state", headers=h["other"], json={"version": card["version"], "state": "in_progress"}).status_code == 409
+    # waiting needs a reason and a time in the future
+    v = card["version"]
+    r = c.post("/api/service-calls/tickets/SVT26000031/state", headers=h["worker"], json={"version": v, "state": "waiting"})
+    assert r.status_code == 422 and "סיבת" in r.json()["detail"]
+    until = (now + timedelta(days=1)).isoformat()
+    r = c.post("/api/service-calls/tickets/SVT26000031/state", headers=h["worker"], json={"version": v, "state": "waiting", "wait_reason": "customer", "follow_up_at": until})
+    card = r.json()
+    assert r.status_code == 200 and card["state"] == "waiting" and card["wait_reason_label"] == "ממתין ללקוח"
+    assert card["outbox"][0]["payload"] == {"CALLSTATUSCODE": "הקפאה"}           # the technician is already in the first write
+    # nothing goes while «כתיבה ל-Priority» is off — the rows wait; the task says «writes off»
+    from app.tasks import service_calls_tasks as tasks
+    assert c.portal.call(tasks._push) == "writes off"
+    # sending (the switch is the caller's business): both, in order
+    res = c.portal.call(_push, fake, ["SVT26000031"])
+    assert res == {"sent": 2, "failed": 0, "conflict": 0, "retry": 0}
+    assert fake.patches == [("SVT26000031", {"CALLSTATUSCODE": "לביצוע", "TECHNICIANLOGIN": "svtw"}), ("SVT26000031", {"CALLSTATUSCODE": "הקפאה"})]
+    card = c.get("/api/service-calls/tickets/SVT26000031", headers=h["worker"]).json()
+    assert card["prio_status"] == "הקפאה" and card["prio_technician"] == "svtw" and card["technician_assigned"] and card["state"] == "waiting"
+    assert [o["state"] for o in card["outbox"]] == ["sent", "sent"] and card["events"][0]["text"] == "עודכן ב-Priority"
+    # the next read of Priority brings our own change back without events and keeps the portal's state
+    n_events = len(card["events"])
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=5))
+    card = c.get("/api/service-calls/tickets/SVT26000031", headers=h["worker"]).json()
+    assert card["state"] == "waiting" and len(card["events"]) == n_events
+
+    # a conflict: the office changed the status in Priority meanwhile → nothing is sent
+    fake.put("SVT26000031", CALLSTATUSCODE="החזרה לשיבוץ")
+    r = c.post("/api/service-calls/tickets/SVT26000031/state", headers=h["worker"], json={"version": card["version"], "state": "in_progress"})
+    assert r.status_code == 200
+    n_patches = len(fake.patches)
+    assert c.portal.call(_push, fake, ["SVT26000031"])["conflict"] == 1 and len(fake.patches) == n_patches
+    card = c.get("/api/service-calls/tickets/SVT26000031", headers=h["worker"]).json()
+    o = card["outbox"][0]
+    assert o["state"] == "conflict" and "החזרה לשיבוץ" in o["error"]
+    # after the read brought Priority's status, «שוב» goes
+    fake.put("SVT26000031", STATUSDATE=_t(datetime.now(timezone.utc)))
+    c.portal.call(_run, "full", fake, now + timedelta(minutes=10))
+    assert c.post(f"/api/service-calls/tickets/SVT26000031/outbox/{o['id']}/retry", headers=h["worker"]).status_code == 200
+    assert c.portal.call(_push, fake, ["SVT26000031"])["sent"] == 1 and fake.patches[-1] == ("SVT26000031", {"CALLSTATUSCODE": "תחילת טיפול"})
+
+    # «נסגרה» refused by the Priority workflow: «נכשל» with Priority's own text, no retries
+    fake.refuse = {"נסגרה": "שורה 1- לא ניתן להעביר את התעודה לסטטוס נסגרה, עקב מגבלות שהוגדרו בתהליך העבודה."}
+    card = c.get("/api/service-calls/tickets/SVT26000031", headers=h["worker"]).json()
+    assert c.post("/api/service-calls/tickets/SVT26000031/state", headers=h["worker"], json={"version": card["version"], "state": "closed"}).status_code == 422
+    r = c.post("/api/service-calls/tickets/SVT26000031/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "solved"})
+    assert r.status_code == 200 and r.json()["state"] == "closed" and r.json()["close_label"] == "נפתר"
+    assert c.portal.call(_push, fake, ["SVT26000031"])["failed"] == 1
+    card = c.get("/api/service-calls/tickets/SVT26000031", headers=h["worker"]).json()
+    assert card["outbox"][0]["state"] == "failed" and "מגבלות שהוגדרו בתהליך העבודה" in card["outbox"][0]["error"]
+    assert "העדכון ב-Priority נכשל" in [e["text"] for e in card["events"]] and card["moves"] == []
+    # cancel it
+    oid = card["outbox"][0]["id"]
+    assert c.post(f"/api/service-calls/tickets/SVT26000031/outbox/{oid}/cancel", headers=h["worker"]).json()["outbox"][0]["state"] == "cancelled"
+    assert c.post(f"/api/service-calls/tickets/SVT26000031/outbox/{oid}/retry", headers=h["worker"]).status_code == 409
+
+    # a temporary error: tried again later, then sent; a user without a Priority login changes only the status
+    fake.transient = 1
+    card = c.get("/api/service-calls/tickets/SVT26000032", headers=h["other"]).json()
+    r = c.post("/api/service-calls/tickets/SVT26000032/take", headers=h["other"], json={"version": card["version"]})
+    assert r.json()["outbox"][0]["payload"] == {"CALLSTATUSCODE": "לביצוע"} and "אין שם ב-Priority" in r.json()["events"][0]["data"]["note"]
+    assert c.portal.call(_push, fake, ["SVT26000032"])["retry"] == 1
+    assert c.portal.call(_push, fake, ["SVT26000032"])["sent"] == 0          # not yet due
+    async def due_now():
+        from app.models.service_calls import SvcOutbox
+        async with AsyncSessionLocal() as db:
+            for o in (await db.execute(select(SvcOutbox).join(SvcTicket, SvcTicket.id == SvcOutbox.ticket_id).where(SvcTicket.docno == "SVT26000032"))).scalars().all():
+                o.next_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            await db.commit()
+    c.portal.call(due_now)
+    assert c.portal.call(_push, fake, ["SVT26000032"])["sent"] == 1
+    # «הקריאות שלי»
+    mine = c.get("/api/service-calls/tickets", headers=h["other"], params={"mine": True, "q": "SVT"}).json()
+    assert [r["docno"] for r in mine["rows"]] == ["SVT26000032"]
+
+
+
+# ------------------------------------------------------------------ stage 1B2: the body, replies, notes
+
+from app.services.service_calls import body as bd   # noqa: E402
+
+ENTRY = ("<div style=\"color: #ff0000;\"><p>------------------------- {name} {when} -------------------------</p>"
+         "<p>{text}</p><p>___________________________</p></div>")
+WEB = "<style>p{{margin:0}} div > p {{x: y}}</style><p dir=rtl>{name} {hm} {dmy}</p><p>{text}</p>"
+
+
+def test_body_parsing():
+    html = WEB.format(name="דנה", hm="10:05", dmy="21/11/26", text="תודה, עובד") + ENTRY.format(name="דנה כהן", when="20/11/2026 09:55:58", text="המחשב לא נדלק<br>דחוף") + "<p>טקסט ישן בלי כותרת</p>"
+    text = bd.plain(html)
+    assert "margin" not in text and "<" not in text
+    es = bd.split(text)
+    assert [e.kind for e in es] == ["priority", "ours", "unknown"]
+    assert es[0].author == "דנה" and es[0].text == "תודה, עובד" and es[0].at.hour == 10
+    assert es[1].author == "דנה כהן" and es[1].text == "המחשב לא נדלק\nדחוף" and es[1].at.second == 58
+    assert es[2].text == "טקסט ישן בלי כותרת"
+    assert bd.new_part("", "abc") == "abc" and bd.new_part("abc", "abc") == "" and bd.new_part("abc", "new\nabc") == "new" and bd.new_part("abc", "abx") is None
+    assert bd.plain("<p>a &amp; b&nbsp;c</p><script>alert(1)</script>") == "a & b c"
+
+
+def test_body_reply_and_notes(env, monkeypatch):
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    monkeypatch.setattr(sync, "hot_now", lambda: {"SVT26000041"})     # its card is open (other tickets of this database wait)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000041", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), TECHNICIANLOGIN="מעבדה",
+             _body=ENTRY.format(name="דנה כהן", when="20/11/2026 09:55:58", text="המחשב לא נדלק"))
+    res, ops = c.portal.call(_run, "full", fake, now)
+    assert res["ok"] and "svc_text" in ops and res["counts"]["bodies"]["new"] >= 1
+    card = c.get("/api/service-calls/tickets/SVT26000041", headers=h["worker"]).json()
+    assert [(m["kind"], m["source"], m["history"]) for m in card["messages"]] == [("customer", "bots", True)]
+    assert card["messages"][0]["text"] == "המחשב לא נדלק" and "המחשב לא נדלק" in card["full_text"] and not card["replied"]
+    # a reply needs the ticket
+    assert c.post("/api/service-calls/tickets/SVT26000041/reply", headers=h["worker"], json={"text": "שלום"}).status_code == 409
+    card = c.post("/api/service-calls/tickets/SVT26000041/take", headers=h["worker"], json={"version": card["version"]}).json()
+    assert c.post("/api/service-calls/tickets/SVT26000041/reply", headers=h["worker"], json={"text": "  "}).status_code == 422
+    card = c.post("/api/service-calls/tickets/SVT26000041/reply", headers=h["worker"], json={"text": "שלום, בודקים"}).json()
+    rep = card["messages"][0]
+    assert rep["kind"] == "reply" and rep["source"] == "portal" and rep["send_state"] == "ממתין"
+    app_row = [o for o in card["outbox"] if "TEXT" in o["payload"]][0]
+    assert "בודקים" in app_row["payload"]["TEXT"] and app_row["payload"]["header"].startswith("-" * 25)
+    # an internal note never goes anywhere
+    card = c.post("/api/service-calls/tickets/SVT26000041/notes", headers=h["worker"], json={"text": "לבדוק ספק כוח"}).json()
+    assert card["messages"][0]["kind"] == "internal" and all("לבדוק ספק כוח" not in str(o["payload"]) for o in card["outbox"])
+    assert c.post("/api/service-calls/tickets/SVT26000041/notes", headers=h["tech"], json={"text": "x"}).status_code == 403
+    # sending: the answer of the first APPEND is lost — the retry finds our header in the body and does not append twice
+    fake.lose_answer = 1
+    res = c.portal.call(_push, fake, ["SVT26000041"])
+    assert res["sent"] == 1 and res["retry"] == 1           # the status write went, the APPEND waits
+    async def due_now():
+        async with AsyncSessionLocal() as db:
+            from app.models.service_calls import SvcOutbox
+            for o in (await db.execute(select(SvcOutbox).join(SvcTicket, SvcTicket.id == SvcOutbox.ticket_id).where(SvcTicket.docno == "SVT26000041"))).scalars().all():
+                o.next_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+            await db.commit()
+    c.portal.call(due_now)
+    assert c.portal.call(_push, fake, ["SVT26000041"])["sent"] == 1
+    assert fake.rows["SVT26000041"]["_body"].count("שלום, בודקים") == 1 and sum(1 for p in fake.patches if p == ("SVT26000041", {"APPEND": True})) == 1
+    card = c.get("/api/service-calls/tickets/SVT26000041", headers=h["worker"]).json()
+    assert [m for m in card["messages"] if m["kind"] == "reply"][0]["send_state"] == "נשלח"
+    # the next read recognizes our own reply (no new message); the customer then answers from the web
+    before = len(card["messages"])
+    c.portal.call(_run, "full", fake, datetime.now(timezone.utc) + timedelta(minutes=1))
+    card = c.get("/api/service-calls/tickets/SVT26000041", headers=h["worker"]).json()
+    assert len(card["messages"]) == before and not card["replied"]
+    soon = datetime.now(TZ) + timedelta(minutes=2)          # newer than the note written a moment ago (a fixed hour broke after 10:05)
+    fake.rows["SVT26000041"]["_body"] = WEB.format(name="דנה", hm=soon.strftime("%H:%M"), dmy=soon.strftime("%d/%m/%y"), text="תודה, עכשיו עובד") + fake.rows["SVT26000041"]["_body"]
+    c.portal.call(_run, "full", fake, datetime.now(timezone.utc) + timedelta(minutes=2))
+    card = c.get("/api/service-calls/tickets/SVT26000041", headers=h["worker"]).json()
+    new = card["messages"][0]
+    assert (new["kind"], new["source"], new["author"], new["text"], new["history"]) == ("customer", "priority", "דנה", "תודה, עכשיו עובד", False)
+    assert card["replied"] and "הודעה חדשה בקריאה" in [e["text"] for e in card["events"]]
+    assert [r["docno"] for r in c.get("/api/service-calls/tickets", headers=h["worker"], params={"replied": True, "q": "SVT"}).json()["rows"]] == ["SVT26000041"]
+    # the office rewrote the body in Priority: no guessing — an event, the full text kept
+    fake.rows["SVT26000041"]["_body"] = "<p>נוסח חדש לגמרי</p>"
+    c.portal.call(_run, "full", fake, datetime.now(timezone.utc) + timedelta(minutes=3))
+    card = c.get("/api/service-calls/tickets/SVT26000041", headers=h["worker"]).json()
+    assert any("שונה ב-Priority" in e["text"] for e in card["events"]) and card["full_text"] == "נוסח חדש לגמרי"
+
+
+
+# ------------------------------------------------------------------ stage 1B2b: time, release / transfer, the bell, contacts
+
+def test_timer_release_transfer_and_bell(env, monkeypatch):
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    for n in ("51", "52"):
+        fake.put(f"SVT260000{n}", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), TECHNICIANLOGIN="מעבדה")
+    c.portal.call(_run, "full", fake, now)
+    c.put(f"/api/service-calls/technicians/{env.users['other']}", headers=h["admin"], json={"priority_login": "svto"})
+    get = lambda d, who="worker": c.get(f"/api/service-calls/tickets/{d}", headers=h[who]).json()
+    card = c.post("/api/service-calls/tickets/SVT26000051/take", headers=h["worker"], json={"version": get("SVT26000051")["version"]}).json()
+    # «תחילת טיפול» starts my timer
+    card = c.post("/api/service-calls/tickets/SVT26000051/state", headers=h["worker"], json={"version": card["version"], "state": "in_progress"}).json()
+    assert card["time"][0]["running"] and card["time"][0]["mine"]
+    tm = c.get("/api/service-calls/timer", headers=h["worker"]).json()
+    assert tm["running"] and tm["docno"] == "SVT26000051"
+    # another ticket: refused unless «השהה ועבור»
+    card2 = c.post("/api/service-calls/tickets/SVT26000052/take", headers=h["worker"], json={"version": get("SVT26000052")["version"]}).json()
+    r = c.post("/api/service-calls/tickets/SVT26000052/timer/start", headers=h["worker"], json={})
+    assert r.status_code == 409 and "SVT26000051" in r.json()["detail"]
+    r = c.post("/api/service-calls/tickets/SVT26000052/timer/start", headers=h["worker"], json={"switch": True})
+    assert r.status_code == 200 and r.json()["time"][0]["running"]
+    first = get("SVT26000051")["time"][0]
+    assert not first["running"] and "הושהה" in first["description"]
+    # stop with a description and kind
+    assert c.post("/api/service-calls/timer/stop", headers=h["worker"], json={"description": "בדיקת רשת", "kind": "onsite"}).json() == {"running": False}
+    e = get("SVT26000052")["time"][0]
+    assert e["kind_label"] == "באתר" and e["description"] == "בדיקת רשת"
+    # manual: a reason, not in the future, end after start; an overlap is a warning, not a refusal
+    start, end = (now - timedelta(hours=3)).isoformat(), (now - timedelta(hours=2)).isoformat()
+    assert c.post("/api/service-calls/tickets/SVT26000052/time", headers=h["worker"], json={"started_at": start, "ended_at": end}).status_code == 422
+    assert c.post("/api/service-calls/tickets/SVT26000052/time", headers=h["worker"], json={"started_at": end, "ended_at": start, "reason": "x"}).status_code == 422
+    r = c.post("/api/service-calls/tickets/SVT26000052/time", headers=h["worker"], json={"started_at": start, "ended_at": end, "kind": "phone", "reason": "שיחה שלא נרשמה"})
+    assert r.status_code == 200 and r.json()["warnings"] == []
+    r = c.post("/api/service-calls/tickets/SVT26000052/time", headers=h["worker"], json={"started_at": start, "ended_at": end, "reason": "שוב"})
+    assert "חופף לרשומת זמן אחרת שלך" in r.json()["warnings"]
+    mid = [x for x in r.json()["time"] if x["source"] == "manual"][0]
+    # edit / delete: only mine, with a reason
+    assert c.put(f"/api/service-calls/time/{mid['id']}", headers=h["other"], json={"started_at": start, "ended_at": end, "reason": "x"}).status_code == 403
+    assert c.put(f"/api/service-calls/time/{mid['id']}", headers=h["worker"], json={"started_at": start, "ended_at": end}).status_code == 422
+    r = c.put(f"/api/service-calls/time/{mid['id']}", headers=h["worker"], json={"started_at": start, "ended_at": (now - timedelta(hours=2, minutes=30)).isoformat(), "kind": "other", "reason": "תיקון"})
+    assert r.status_code == 200
+    assert c.delete(f"/api/service-calls/time/{mid['id']}", headers=h["worker"]).status_code == 422
+    assert c.delete(f"/api/service-calls/time/{mid['id']}", headers=h["worker"], params={"reason": "כפול"}).status_code == 200
+    # «שחרור»: back to the pool; in Priority «החזרה לשיבוץ» and the bots' «מעבדה»
+    card2 = get("SVT26000052")
+    assert c.post("/api/service-calls/tickets/SVT26000052/release", headers=h["other"], json={"version": card2["version"]}).status_code == 409
+    card2 = c.post("/api/service-calls/tickets/SVT26000052/release", headers=h["worker"], json={"version": card2["version"], "reason": "לא בתחום שלי"}).json()
+    assert card2["state"] == "unassigned" and card2["owner"] is None and card2["outbox"][0]["payload"] == {"CALLSTATUSCODE": "החזרה לשיבוץ"}
+    assert "הקריאה שוחררה — חזרה ל«ממתינה להקצאה»" in [x["text"] for x in card2["events"]]
+    # transfer (stage 2e: with acceptance): it stays with the sender until the other technician accepts; then Priority gets their login
+    card = get("SVT26000051")
+    r = c.post("/api/service-calls/tickets/SVT26000051/transfer", headers=h["worker"], json={"version": card["version"], "user_id": env.users["worker"], "reason": "x"})
+    assert r.status_code == 422
+    card = c.post("/api/service-calls/tickets/SVT26000051/transfer", headers=h["worker"], json={"version": card["version"], "user_id": env.users["other"], "note": "אתה מכיר את הלקוח"}).json()
+    assert card["owner"] == f"{PREFIX}_worker" and card["transfer"]["to"] == f"{PREFIX}_other" and card["transfer"]["reason"] == "אתה מכיר את הלקוח"
+    card = c.post(f"/api/service-calls/transfers/{card['transfer']['id']}/accept", headers=h["other"]).json()
+    assert card["owner"] == f"{PREFIX}_other" and card["transfer"] is None and card["outbox"][0]["payload"] == {"TECHNICIANLOGIN": "svto"}
+    assert any(p["username"] == f"{PREFIX}_other" for p in c.get("/api/service-calls/people", headers=h["tech"]).json())
+
+    # the bell of «other»: the customer answered, the follow-up time came, a write failed
+    async def setup_bell():
+        from app.models.service_calls import SvcOutbox
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000051"))).scalars().first()
+            t.last_customer_at = datetime.now(timezone.utc)
+            t.state, t.follow_up_at = "waiting", datetime.now(timezone.utc) - timedelta(minutes=1)
+            o = (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id).order_by(SvcOutbox.id.desc()))).scalars().first()
+            o.state, o.error = "failed", "HTTP 400: x"
+            await db.commit()
+    c.portal.call(setup_bell)
+
+    def bell(name):
+        r = c.get("/api/notifications", headers=h[name]).json()
+        items = r["items"] if isinstance(r, dict) else r
+        return [i for i in items if i["kind"] == "service_calls" and "SVT" in i["title"]]
+    items = bell("other")
+    titles = sorted(i["title"] for i in items)
+    assert titles == ["הלקוח השיב בקריאה SVT26000051", "מועד המעקב הגיע: SVT26000051", "עדכון ל-Priority לא עבר: SVT26000051"]
+    assert all(i["link"] == "/service-calls?t=SVT26000051" for i in items)
+    assert bell("worker") == []
+
+
+def test_contacts_and_vip_contact(env):
+    c = env.client
+    now = datetime.now(timezone.utc)
+
+    async def people():
+        from app.models.employee import Employee
+        async with AsyncSessionLocal() as db:
+            cid = uuid_of(env.cid)
+            db.add_all([Employee(company_id=cid, full_name="כהן דנה", mobile_phone="050-1112233"),
+                        Employee(company_id=cid, full_name="לוי משה", work_phone="03-5550000", priority_fields={"POSITIONCODE": "VIP"}),
+                        Employee(company_id=cid, full_name="ישראלי אבי"), Employee(company_id=cid, full_name="ישראלי אבי")])
+            await db.commit()
+    c.portal.call(people)
+    fake = FakeClient()
+    fake.put("SVT26000061", STARTDATE=_t(now), STATUSDATE=_t(now), NAME="דנה כהן", PHONENUM="")                 # by name, word order
+    fake.put("SVT26000062", STARTDATE=_t(now), STATUSDATE=_t(now), NAME="מישהו", PHONENUM="+972-3-555-0000")   # by phone → a VIP
+    fake.put("SVT26000063", STARTDATE=_t(now), STATUSDATE=_t(now), NAME="אבי ישראלי", PHONENUM="")             # two such — no guess
+    c.portal.call(_run, "full", fake, now)
+    t1, _ = c.portal.call(_ticket, "SVT26000061")
+    t2, ev2 = c.portal.call(_ticket, "SVT26000062")
+    t3, _ = c.portal.call(_ticket, "SVT26000063")
+    assert t1.employee_id is not None and not t1.vip
+    assert t2.employee_id is not None and t2.vip and t2.vip_source == "contact" and "vip_contact" in ev2
+    assert t3.employee_id is None
+    card = c.get("/api/service-calls/tickets/SVT26000062", headers=env.h["tech"]).json()
+    assert card["employee"]["name"] == "לוי משה"
+
+
+def uuid_of(s):
+    import uuid
+    return uuid.UUID(s)
+
+
+
+# ------------------------------------------------------------------ stage 2a: «הגעה ללקוח», «הצעת מחיר», «מעבדה»
+
+def test_routes_onsite_quote_lab(env, monkeypatch):
+    from app.routers import service_calls as router
+    from app.services.service_calls import routes
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    for n in ("71", "72", "73"):
+        fake.put(f"SVT260000{n}", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), TECHNICIANLOGIN="מעבדה")
+    c.portal.call(_run, "full", fake, now)
+    c.put(f"/api/service-calls/technicians/{env.users['worker']}", headers=h["admin"], json={"priority_login": "svtw"})
+    get = lambda d: c.get(f"/api/service-calls/tickets/{d}", headers=h["worker"]).json()
+    for d in ("SVT26000071", "SVT26000072", "SVT26000073"):
+        c.post(f"/api/service-calls/tickets/{d}/take", headers=h["worker"], json={"version": get(d)["version"]})
+
+    # ---- «הגעה ללקוח»
+    card = get("SVT26000071")
+    r = c.post("/api/service-calls/tickets/SVT26000071/onsite", headers=h["worker"], json={"version": card["version"], "what": "", "address": "רחוב 1"})
+    assert r.status_code == 422
+    assert c.post("/api/service-calls/tickets/SVT26000071/state", headers=h["worker"], json={"version": card["version"], "state": "onsite"}).status_code == 422
+    card = c.post("/api/service-calls/tickets/SVT26000071/onsite", headers=h["worker"], json={"version": card["version"], "what": "החלפת ספק כוח",
+                  "address": "הרצל 1, חולון", "duration_min": 60, "bring": "ספק כוח"}).json()
+    assert card["state"] == "onsite" and card["visit"]["status"] == "pool" and card["outbox"] == [o for o in card["outbox"] if "CALLSTATUSCODE" not in o["payload"] or o["payload"]["CALLSTATUSCODE"] != ""]
+    pool = c.get("/api/service-calls/field", headers=h["worker"]).json()
+    vid = [v for v in pool["pool"] if v["ticket"]["docno"] == "SVT26000071"][0]["id"]
+    today = routes.today_il().isoformat()
+    # planning for someone else needs «שיבוץ וניהול»
+    assert c.post("/api/service-calls/field/plan", headers=h["other"], json={"day": today, "user_id": env.users["worker"], "visit_ids": [vid]}).status_code == 403
+    assert c.post("/api/service-calls/field/plan", headers=h["lead"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid]}).json() == {"planned": 1}
+    card = c.get("/api/service-calls/tickets/SVT26000071", headers=h["other"]).json()
+    assert card["owner"] == f"{PREFIX}_other" and card["visit"]["status"] == "planned" and card["visit"]["order_no"] == 1
+    my = c.get("/api/service-calls/field/my", headers=h["other"]).json()
+    assert [v["id"] for v in my["visits"]] == [vid] and my["visits"][0]["ticket"]["docno"] == "SVT26000071"
+    assert c.post(f"/api/service-calls/visits/{vid}/arrive", headers=h["worker"]).status_code == 403
+    assert c.post(f"/api/service-calls/visits/{vid}/arrive", headers=h["other"]).json()["arrived_at"]
+    assert c.get("/api/service-calls/timer", headers=h["other"]).json()["docno"] == "SVT26000071"
+    assert c.post(f"/api/service-calls/visits/{vid}/outcome", headers=h["other"], json={"outcome": "not_done"}).status_code == 422
+    # «נדרשת הגעה נוספת»: done + a new visit in the pool; the timer stops
+    r = c.post(f"/api/service-calls/visits/{vid}/outcome", headers=h["other"], json={"outcome": "again", "note": "חסר חלק"}).json()
+    assert r["status"] == "done" and r["outcome_label"] == "נדרשת הגעה נוספת"
+    assert c.get("/api/service-calls/timer", headers=h["other"]).json() == {"running": False}
+    pool = c.get("/api/service-calls/field", headers=h["other"]).json()
+    vid2 = [v for v in pool["pool"] if v["ticket"]["docno"] == "SVT26000071"][0]["id"]
+    # a planned visit of a past day goes back to the pool by itself
+    c.post("/api/service-calls/field/plan", headers=h["other"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid2]})
+    async def yesterday():
+        from app.models.service_calls import SvcVisit
+        async with AsyncSessionLocal() as db:
+            v = await db.get(SvcVisit, vid2)
+            v.trip_date = routes.today_il() - timedelta(days=1)
+            await db.commit()
+            return await routes.return_stale_visits(db, routes.today_il())
+    assert c.portal.call(yesterday) >= 1
+    assert c.get("/api/service-calls/tickets/SVT26000071", headers=h["other"]).json()["visit"]["status"] == "pool"
+    # «נפתר במקום» closes the ticket (Priority: «נסגרה»)
+    c.post("/api/service-calls/field/plan", headers=h["other"], json={"day": today, "user_id": env.users["other"], "visit_ids": [vid2]})
+    c.post(f"/api/service-calls/visits/{vid2}/arrive", headers=h["other"])
+    c.post(f"/api/service-calls/visits/{vid2}/outcome", headers=h["other"], json={"outcome": "solved"})
+    card = c.get("/api/service-calls/tickets/SVT26000071", headers=h["other"]).json()
+    assert card["state"] == "closed" and card["close_label"] == "נפתר" and card["outbox"][0]["payload"].get("CALLSTATUSCODE") == "נסגרה"
+
+    # ---- «הצעת מחיר»
+    card = get("SVT26000072")
+    assert c.post("/api/service-calls/tickets/SVT26000072/quote", headers=h["worker"], json={"version": card["version"], "description": "SSD", "amount": "abc"}).status_code == 422
+    card = c.post("/api/service-calls/tickets/SVT26000072/quote", headers=h["worker"], json={"version": card["version"], "description": "החלפת SSD 1TB",
+                  "amount": "850", "due_date": (routes.today_il() - timedelta(days=1)).isoformat()}).json()
+    assert card["state"] == "quote" and card["quote"]["step"] == "prepare" and card["quote"]["amount"] == 850.0
+    qid = card["quote"]["id"]
+    bell = lambda who: [i["title"] for i in c.get("/api/notifications", headers=h[who]).json()["items"] if i["kind"] == "service_calls" and "SVT26000072" in i["title"]]
+    assert "הצעת מחיר לא נשלחה: SVT26000072" in bell("worker")
+    assert c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "approved"}).status_code == 422
+    assert c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "sent"}).status_code == 422
+    assert c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "sent", "prio_number": "PQ26000123"}).json()["step"] == "sent"
+    async def sent_long_ago():
+        from app.models.service_calls import SvcQuote
+        async with AsyncSessionLocal() as db:
+            q = await db.get(SvcQuote, qid)
+            q.sent_at = datetime.now(timezone.utc) - timedelta(days=4)
+            await db.commit()
+    c.portal.call(sent_long_ago)
+    assert "אין תשובה להצעת מחיר: SVT26000072" in bell("worker")
+    assert any(q["id"] == qid for q in c.get("/api/service-calls/quotes", headers=h["tech"]).json()["quotes"])
+    assert c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "declined"}).status_code == 422
+    r = c.post(f"/api/service-calls/quotes/{qid}", headers=h["worker"], json={"step": "approved", "answer_by": "דנה", "answer_how": "טלפון"}).json()
+    assert r["step"] == "approved" and get("SVT26000072")["state"] == "assigned"
+
+    # ---- «מעבדה»
+    card = get("SVT26000073")
+    card = c.post("/api/service-calls/tickets/SVT26000073/lab", headers=h["worker"], json={"version": card["version"], "kind": "מחשב נייד",
+                  "model": "Lenovo T14", "serial": "SVT-SN-1", "received_items": "מטען", "how_arrived": "הלקוח הביא"}).json()
+    assert card["state"] == "lab" and card["lab"]["step"] == "received" and card["lab"]["device"]["serial"] == "SVT-SN-1"
+    jid = card["lab"]["id"]
+    assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["worker"], json={"step": "waiting_parts"}).status_code == 422
+    eta = routes.today_il().isoformat()
+    assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["worker"], json={"step": "waiting_parts", "part": "מסך 14", "part_eta": eta}).json()["part"] == "מסך 14"
+    assert "הגיע מועד החלק: SVT26000073" in [i["title"] for i in c.get("/api/notifications", headers=h["worker"]).json()["items"]]
+    assert any(j["id"] == jid for j in c.get("/api/service-calls/lab", headers=h["tech"]).json()["jobs"])
+    assert c.get("/api/service-calls/tickets/SVT26000073", headers=h["worker"]).json()["devices"]["linked"][0]["source"] == "portal"   # the device is tied (4b)
+    card = get("SVT26000073")
+    r = c.post("/api/service-calls/tickets/SVT26000073/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "solved"})
+    assert r.status_code == 422 and "עוד במעבדה" in r.json()["detail"]
+    assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["worker"], json={"step": "returned"}).status_code == 422
+    assert c.post(f"/api/service-calls/lab/{jid}/step", headers=h["worker"], json={"step": "returned", "returned_to": "דנה", "return_how": "איסוף"}).json()["step"] == "returned"
+    card = get("SVT26000073")
+    assert c.post("/api/service-calls/tickets/SVT26000073/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "solved"}).status_code == 200
+    # the same serial again → the same device in «ציוד לקוח»
+    async def assets():
+        from app.models.service_calls import SvcAsset
+        async with AsyncSessionLocal() as db:
+            return len((await db.execute(select(SvcAsset).where(SvcAsset.serial == "SVT-SN-1"))).scalars().all())
+    assert c.portal.call(assets) == 1
+
+
+# ------------------------------------------------------------------ stage 2b: «מנהל תורן», assigning, the dashboard
+
+def test_duty_assign_and_dashboard(env, monkeypatch):
+    from app.models.service_calls import SvcDuty
+    from app.routers import service_calls as router
+    from app.services.service_calls import routes
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    today, tomorrow = routes.today_il(), routes.today_il() + timedelta(days=1)
+
+    async def stash():
+        async with AsyncSessionLocal() as db:
+            rows = {r.day: (r.user_id, r.set_by) for r in (await db.execute(select(SvcDuty).where(SvcDuty.day.in_((today, tomorrow))))).scalars().all()}
+            await db.execute(delete(SvcDuty).where(SvcDuty.day.in_((today, tomorrow))))
+            await db.commit()
+            return rows
+
+    async def restore(rows):
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(SvcDuty).where(SvcDuty.day.in_((today, tomorrow))))
+            for d, (uid, by) in rows.items():
+                db.add(SvcDuty(day=d, user_id=uid, set_by=by))
+            await db.commit()
+    saved = c.portal.call(stash)
+    try:
+        now = datetime.now(timezone.utc)
+        fake = FakeClient()
+        fake.put("SVT26000081", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), TECHNICIANLOGIN="מעבדה")
+        c.portal.call(_run, "full", fake, now)
+        c.put(f"/api/service-calls/technicians/{env.users['other']}", headers=h["admin"], json={"priority_login": "svto"})
+        card = c.get("/api/service-calls/tickets/SVT26000081", headers=h["worker"]).json()
+        # not a manager yet
+        assert not card["can_assign"]
+        assert c.post("/api/service-calls/tickets/SVT26000081/assign", headers=h["worker"], json={"version": card["version"], "user_id": env.users["other"]}).status_code == 403
+        # «אני מנהל/ת תורן/ית היום» — only oneself, only today
+        assert c.put("/api/service-calls/duty", headers=h["worker"], json={"user_id": env.users["other"]}).status_code == 403
+        assert c.put("/api/service-calls/duty", headers=h["worker"], json={"user_id": env.users["worker"], "day": tomorrow.isoformat()}).status_code == 403
+        d = c.put("/api/service-calls/duty", headers=h["worker"], json={"user_id": env.users["worker"]}).json()
+        assert d["is_manager"] and d["days"][0]["name"] == f"{PREFIX}_worker"
+        # the manager of the day assigns to anyone (Priority: the receiver's login), with the version check
+        card = c.get("/api/service-calls/tickets/SVT26000081", headers=h["worker"]).json()
+        assert card["can_assign"]
+        assert c.post("/api/service-calls/tickets/SVT26000081/assign", headers=h["worker"], json={"version": card["version"] - 1, "user_id": env.users["other"]}).status_code == 409
+        card = c.post("/api/service-calls/tickets/SVT26000081/assign", headers=h["worker"], json={"version": card["version"], "user_id": env.users["other"], "note": "דחוף"}).json()
+        assert card["owner"] == f"{PREFIX}_other" and card["state"] == "assigned"
+        assert card["outbox"][0]["payload"] == {"CALLSTATUSCODE": "לביצוע", "TECHNICIANLOGIN": "svto"}
+        assert card["events"][0]["text"] == "שובצה ע״י המנהל"
+        # «שיבוץ וניהול» sets another day's manager; the self switch off stops self-claims
+        assert c.put("/api/service-calls/duty", headers=h["lead"], json={"user_id": env.users["other"], "day": tomorrow.isoformat()}).status_code == 200
+        c.put("/api/service-calls/settings", headers=h["admin"], json={"duty_self": False})
+        assert c.put("/api/service-calls/duty", headers=h["other"], json={"user_id": env.users["other"]}).status_code == 403
+        # the dashboard
+        dash = c.get("/api/service-calls/dashboard", headers=h["tech"]).json()
+        assert set(dash["tiles"]) >= {"open", "unassigned", "vip_unassigned", "in_progress", "replied", "lab", "quotes_open", "writes_failed"}
+        assert dash["duty"]["name"] == f"{PREFIX}_worker" and not dash["is_manager"]
+        assert any(t["name"] == f"{PREFIX}_other" and t["open"] >= 1 for t in dash["technicians"]), dash["technicians"]
+        # the bell of the manager of the day: tickets nobody took for an hour
+        fake.put("SVT26000082", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), TECHNICIANLOGIN="מעבדה")
+        c.portal.call(_run, "full", fake, now + timedelta(minutes=1))
+        items = [i for i in c.get("/api/notifications", headers=h["worker"]).json()["items"] if i["kind"] == "service_calls"]
+        assert any("בלי מטפל יותר מ-60 דקות" in i["title"] for i in items)
+        assert not any("בלי מטפל יותר מ" in i["title"] for i in c.get("/api/notifications", headers=h["lead"]).json()["items"])  # a manager is set
+        assert any(x["why"] in ("בלי מטפל", "VIP בלי מטפל") and x["docno"] == "SVT26000082" for x in c.get("/api/service-calls/dashboard", headers=h["tech"]).json()["decide"])
+        assert c.delete("/api/service-calls/duty", headers=h["other"]).status_code == 403
+        assert c.delete("/api/service-calls/duty", headers=h["worker"]).status_code == 200
+    finally:
+        c.portal.call(restore, saved)
+
+
+
+# ------------------------------------------------------------------ stage 2c: templates, tasks, «היום שלי»
+
+def test_templates_tasks_my_day(env, monkeypatch):
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000091", STARTDATE=_t(now), STATUSDATE=_t(now), TECHNICIANLOGIN="מעבדה", NAME="דנה כהן", DETAILS="מדפסת")
+    c.portal.call(_run, "full", fake, now)
+    # templates: settings write only, known placeholders only
+    body = {"title": "SVT שלום", "body": "שלום {contact}, לגבי קריאה {docno} ({details}) — {technician}"}
+    assert c.post("/api/service-calls/templates", headers=h["worker"], json=body).status_code == 403
+    assert c.post("/api/service-calls/templates", headers=h["admin"], json={**body, "body": "שלום {nope}"}).status_code == 422
+    lst = c.post("/api/service-calls/templates", headers=h["admin"], json=body).json()
+    assert any(t["title"] == "SVT שלום" for t in lst["templates"]) and "contact" in lst["vars"]
+    card = c.get("/api/service-calls/tickets/SVT26000091", headers=h["worker"]).json()
+    tp = [t for t in card["templates"] if t["title"] == "SVT שלום"][0]
+    assert tp["text"] == f"שלום דנה כהן, לגבי קריאה SVT26000091 (מדפסת) — {PREFIX}_worker"
+    # tasks: a required open one blocks «נסגרה»
+    card = c.post("/api/service-calls/tickets/SVT26000091/take", headers=h["worker"], json={"version": card["version"]}).json()
+    assert c.post("/api/service-calls/tickets/SVT26000091/tasks", headers=h["worker"], json={"title": " "}).status_code == 422
+    card = c.post("/api/service-calls/tickets/SVT26000091/tasks", headers=h["worker"], json={"title": "להזמין טונר", "required": True,
+                  "assignee_id": env.users["other"], "due_at": (now - timedelta(minutes=5)).isoformat()}).json()
+    task = card["tasks"][0]
+    assert task["title"] == "להזמין טונר" and task["required"] and task["assignee"] == f"{PREFIX}_other" and task["late"]
+    assert any(i["title"] == "משימה: להזמין טונר" for i in c.get("/api/notifications", headers=h["other"]).json()["items"])
+    r = c.post("/api/service-calls/tickets/SVT26000091/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "solved"})
+    assert r.status_code == 422 and "משימת חובה" in r.json()["detail"]
+    # «היום שלי» of the assignee
+    md = c.get("/api/service-calls/my-day", headers=h["other"]).json()
+    assert any(k["title"] == "להזמין טונר" and k["late"] for k in md["tasks"]) and "total_min" in md
+    card = c.post(f"/api/service-calls/tasks/{task['id']}/done", headers=h["other"], json={"done": True}).json()
+    assert card["tasks"][0]["done_by"] == f"{PREFIX}_other"
+    assert not any(i["title"] == "משימה: להזמין טונר" for i in c.get("/api/notifications", headers=h["other"]).json()["items"])
+    assert c.post("/api/service-calls/tickets/SVT26000091/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "solved"}).status_code == 200
+    # delete: the creator, the assignee or a manager — not anyone
+    card = c.post("/api/service-calls/tickets/SVT26000091/tasks", headers=h["worker"], json={"title": "עוד"}).json()
+    kid = [k for k in card["tasks"] if k["title"] == "עוד"][0]["id"]
+    assert c.delete(f"/api/service-calls/tasks/{kid}", headers=h["other"]).status_code == 403
+    assert c.delete(f"/api/service-calls/tasks/{kid}", headers=h["worker"]).status_code == 200
+    md = c.get("/api/service-calls/my-day", headers=h["worker"]).json()
+    assert all(t["docno"] != "SVT26000091" for t in md["tickets"])          # closed — not in my open tickets
+
+
+
+# ------------------------------------------------------------------ stage 2d: presence, the TV screen
+
+def test_presence_and_tv(env, monkeypatch):
+    from app.models.service_calls import SvcDuty, SvcPresence
+    from app.services.service_calls import presence, routes
+    c, h, u = env.client, env.h, env.users
+    today = routes.today_il()
+
+    async def stash():
+        async with AsyncSessionLocal() as db:
+            row = await db.get(SvcDuty, today)
+            saved = (row.user_id, row.set_by) if row else None
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today))
+            await db.commit()
+            return saved
+
+    async def restore(saved):
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today))
+            if saved:
+                db.add(SvcDuty(day=today, user_id=saved[0], set_by=saved[1]))
+            await db.commit()
+    saved = c.portal.call(stash)
+    try:
+        me = c.post("/api/service-calls/presence/heartbeat", headers=h["worker"]).json()
+        assert me["connection"] == "online" and not me["on_shift"] and me["status_label"] == "לא התחיל/ה יום"
+        assert c.put("/api/service-calls/presence/me", headers=h["worker"], json={"place": "office"}).status_code == 409
+        assert c.put("/api/service-calls/presence/me", headers=h["tech"], json={"shift": "start"}).status_code == 403     # read only
+        me = c.put("/api/service-calls/presence/me", headers=h["worker"], json={"shift": "start"}).json()
+        assert me["on_shift"] and me["status"] == "available"
+        assert c.put("/api/service-calls/presence/me", headers=h["worker"], json={"shift": "start"}).status_code == 409   # one shift
+        me = c.put("/api/service-calls/presence/me", headers=h["worker"], json={"place": "field", "status": "break"}).json()
+        assert me["place_label"] == "שטח" and me["status_label"] == "בהפסקה"
+        assert c.put("/api/service-calls/presence/me", headers=h["worker"], json={"status": "nope"}).status_code == 422
+        # someone else's presence: only a manager, only with a reason
+        assert c.put(f"/api/service-calls/presence/{u['worker']}", headers=h["other"], json={"status": "available", "reason": "x"}).status_code == 403
+        assert c.put(f"/api/service-calls/presence/{u['worker']}", headers=h["lead"], json={"status": "unavailable"}).status_code == 422
+        fixed = c.put(f"/api/service-calls/presence/{u['worker']}", headers=h["lead"], json={"status": "unavailable", "reason": "חולה"}).json()
+        assert fixed["status"] == "unavailable"
+        hist = c.get(f"/api/service-calls/presence/{u['worker']}/history", headers=h["worker"]).json()["events"]
+        assert [e["kind"] for e in hist] == ["shift_start", "status", "place", "status"]
+        assert hist[-1]["source"] == "manager" and hist[-1]["reason"] == "חולה" and hist[-1]["by"] == f"{PREFIX}_lead" and hist[-1]["after"] == "לא זמין"
+        assert c.get(f"/api/service-calls/presence/{u['worker']}/history", headers=h["other"]).status_code == 403
+        # «הגעתי» → «אצל לקוח» (the day starts by itself); a forgotten one reminds the technician and the manager
+        async def arrive_other():
+            async with AsyncSessionLocal() as db:
+                who = await db.get(User, uuid_of(u["other"]))
+                await presence.at_customer(db, who)
+                await db.commit()
+                p = await db.get(SvcPresence, who.id)
+                p.status_since = datetime.now(timezone.utc) - timedelta(hours=4)
+                await db.commit()
+        c.portal.call(arrive_other)
+        team = c.get("/api/service-calls/presence", headers=h["tech"]).json()
+        oth = [x for x in team["team"] if x["user_id"] == u["other"]][0]
+        assert oth["status"] == "onsite" and oth["place"] == "field" and oth["onsite_long"] and oth["on_shift"]
+        assert any(i["title"].startswith("עדיין «אצל לקוח»") for i in c.get("/api/notifications", headers=h["other"]).json()["items"])
+        assert any("«אצל לקוח» כבר" in i["title"] for i in c.get("/api/notifications", headers=h["lead"]).json()["items"])   # no manager today → «שיבוץ וניהול»
+        assert not any("«אצל לקוח» כבר" in i["title"] for i in c.get("/api/notifications", headers=h["worker"]).json()["items"])
+        back = c.put("/api/service-calls/presence/me", headers=h["other"], json={"status": "available"}).json()
+        assert back["status"] == "available" and not back["onsite_long"]
+        # «סיום יום»
+        me = c.put("/api/service-calls/presence/me", headers=h["worker"], json={"status": "done"}).json()
+        assert not me["on_shift"] and me["status"] == "done"
+        assert c.put("/api/service-calls/presence/me", headers=h["worker"], json={"shift": "end"}).status_code == 409
+        # the dashboard shows the team
+        dash = c.get("/api/service-calls/dashboard", headers=h["tech"]).json()
+        assert any(p["user_id"] == u["other"] and p["status"] == "available" for p in dash["presence"])
+        # «מסך טלוויזיה»: its own permission, nothing else; no contact data in the queue
+        assert c.get("/api/service-calls/tv", headers=h["none"]).status_code == 403
+        assert c.get("/api/service-calls/tickets", headers=h["tv"]).status_code == 403
+        assert c.post("/api/service-calls/presence/heartbeat", headers=h["tv"]).status_code == 403
+        now = datetime.now(timezone.utc)
+        fake = FakeClient()
+        fake.put("SVT26000095", STARTDATE=_t(now - timedelta(minutes=20)), STATUSDATE=_t(now), TECHNICIANLOGIN="מעבדה", NAME="דנה כהן",
+                 PHONENUM="050-1234567", DETAILS="מדפסת")
+        c.portal.call(_run, "full", fake, now)
+        tv = c.get("/api/service-calls/tv", headers=h["tv"]).json()
+        assert {"open", "unassigned", "in_progress"} <= set(tv["tiles"])
+        row = [q for q in tv["queue"] if q["docno"] == "SVT26000095"][0]
+        assert set(row) == {"docno", "company", "details", "vip", "age_min"} and row["age_min"] >= 19
+        assert "דנה כהן" not in str(row) and "050" not in str(row)
+        assert any(t["name"] == f"{PREFIX}_other" and t["status_label"] == "זמין למענה" for t in tv["team"])
+        assert c.get("/api/service-calls/tv", headers=h["worker"]).status_code == 200
+    finally:
+        c.portal.call(restore, saved)
+
+
+# ------------------------------------------------------------------ stage 2e: hand-over with acceptance, saved views, mass actions
+
+def test_transfers_views_bulk(env, monkeypatch):
+    from app.models.service_calls import SvcDuty, SvcTransfer, SvcView
+    from app.routers import service_calls as router
+    from app.services.service_calls import routes
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    today = routes.today_il()
+
+    async def stash():
+        async with AsyncSessionLocal() as db:
+            row = await db.get(SvcDuty, today)
+            saved = (row.user_id, row.set_by) if row else None
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today))
+            await db.commit()
+            return saved
+
+    async def restore(saved):
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today))
+            if saved:
+                db.add(SvcDuty(day=today, user_id=saved[0], set_by=saved[1]))
+            await db.execute(delete(SvcView).where(SvcView.name.like("SVT%")))
+            await db.commit()
+    saved = c.portal.call(stash)
+    try:
+        now = datetime.now(timezone.utc)
+        fake = FakeClient()
+        for n in ("SVT26000101", "SVT26000102", "SVT26000103", "SVT26000104"):
+            fake.put(n, STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now), TECHNICIANLOGIN="מעבדה")
+        c.portal.call(_run, "full", fake, now)
+        c.put(f"/api/service-calls/technicians/{u['other']}", headers=h["admin"], json={"priority_login": "svto"})
+        get = lambda d, who="worker": c.get(f"/api/service-calls/tickets/{d}", headers=h[who]).json()
+        for d in ("SVT26000101", "SVT26000102", "SVT26000103"):
+            c.post(f"/api/service-calls/tickets/{d}/take", headers=h["worker"], json={"version": get(d)["version"]})
+        # offer: a reason is required; one waiting hand-over per ticket
+        card = get("SVT26000101")
+        assert c.post("/api/service-calls/tickets/SVT26000101/transfer", headers=h["worker"], json={"version": card["version"], "user_id": u["other"]}).status_code == 422
+        card = c.post("/api/service-calls/tickets/SVT26000101/transfer", headers=h["worker"], json={
+            "version": card["version"], "user_id": u["other"], "reason": "לא בתחום שלי", "checked": "הרשת תקינה", "next_step": "לבדוק את המדפסת"}).json()
+        tr = card["transfer"]
+        assert tr["checked"] == "הרשת תקינה" and tr["next_step"] == "לבדוק את המדפסת" and tr["can_cancel"] and not tr["can_accept"]
+        assert c.post("/api/service-calls/tickets/SVT26000101/transfer", headers=h["worker"], json={"version": card["version"], "user_id": u["lead"], "reason": "x"}).status_code == 409
+        assert get("SVT26000101", "other")["transfer"]["can_accept"]
+        assert any(i["title"] == "הועברה אליך קריאה — לקבל? SVT26000101" for i in c.get("/api/notifications", headers=h["other"]).json()["items"])
+        assert any(x["docno"] == "SVT26000101" for x in c.get("/api/service-calls/my-day", headers=h["other"]).json()["transfers"])
+        # only the receiver accepts / declines; a decline needs an answer and reaches the sender
+        assert c.post(f"/api/service-calls/transfers/{tr['id']}/accept", headers=h["worker"]).status_code == 403
+        assert c.post(f"/api/service-calls/transfers/{tr['id']}/decline", headers=h["other"], json={}).status_code == 422
+        card = c.post(f"/api/service-calls/transfers/{tr['id']}/decline", headers=h["other"], json={"answer": "אני בחופש מחר"}).json()
+        assert card["transfer"] is None and card["owner"] == f"{PREFIX}_worker" and "ההעברה נדחתה" in [e["text"] for e in card["events"]]
+        assert any(i["title"] == "ההעברה נדחתה: SVT26000101" and "אני בחופש מחר" in i["text"] for i in c.get("/api/notifications", headers=h["worker"]).json()["items"])
+        # cancel: the sender or a manager, not someone else
+        card = c.post("/api/service-calls/tickets/SVT26000101/transfer", headers=h["worker"], json={"version": get("SVT26000101")["version"], "user_id": u["other"], "reason": "שוב"}).json()
+        assert c.post(f"/api/service-calls/transfers/{card['transfer']['id']}/cancel", headers=h["other"]).status_code == 403
+        assert c.post(f"/api/service-calls/transfers/{card['transfer']['id']}/cancel", headers=h["lead"]).json()["transfer"] is None
+        # not accepted for `transfer_accept_min` → the manager (no manager today → «שיבוץ וניהול»)
+        card = c.post("/api/service-calls/tickets/SVT26000101/transfer", headers=h["worker"], json={"version": get("SVT26000101")["version"], "user_id": u["other"], "reason": "שוב"}).json()
+
+        async def age(tid):
+            async with AsyncSessionLocal() as db:
+                (await db.get(SvcTransfer, tid)).created_at = datetime.now(timezone.utc) - timedelta(hours=1)
+                await db.commit()
+        c.portal.call(age, card["transfer"]["id"])
+        assert any(i["title"] == "העברה לא התקבלה 30+ דקות: SVT26000101" for i in c.get("/api/notifications", headers=h["lead"]).json()["items"])
+        assert not any("העברה לא התקבלה" in i["title"] for i in c.get("/api/notifications", headers=h["worker"]).json()["items"])
+        # «שחרור» cancels the waiting hand-over; an old offer can't be accepted any more
+        old = card["transfer"]["id"]
+        c.post("/api/service-calls/tickets/SVT26000101/release", headers=h["worker"], json={"version": get("SVT26000101")["version"]})
+        assert c.post(f"/api/service-calls/transfers/{old}/accept", headers=h["other"]).status_code == 409
+        # the ticket changed outside the portal (closed in Priority) — accepting is refused and the offer is cancelled
+        card = c.post("/api/service-calls/tickets/SVT26000103/transfer", headers=h["worker"], json={"version": get("SVT26000103")["version"], "user_id": u["other"], "reason": "x"}).json()
+
+        async def close_in_priority(on):
+            async with AsyncSessionLocal() as db:
+                t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000103"))).scalars().first()
+                t.prio_active = on
+                await db.commit()
+        c.portal.call(close_in_priority, False)
+        r = c.post(f"/api/service-calls/transfers/{card['transfer']['id']}/accept", headers=h["other"])
+        assert r.status_code == 409 and "השתנתה" in r.json()["detail"]
+        c.portal.call(close_in_priority, True)
+        assert get("SVT26000103")["transfer"] is None and get("SVT26000103")["owner"] == f"{PREFIX}_worker"
+        # saved views: own, shared only with «שיבוץ וניהול» / settings, unknown filters dropped
+        v = c.post("/api/service-calls/views", headers=h["worker"], json={"name": "SVT שלי", "query": {"mine": True, "state": "assigned", "hack": "x", "q": " מדפסת "}}).json()
+        mine = [x for x in v["views"] if x["name"] == "SVT שלי"][0]
+        assert mine["query"] == {"mine": True, "state": "assigned", "q": "מדפסת", "active": True} and mine["can_delete"] and not v["can_share"]
+        assert c.post("/api/service-calls/views", headers=h["worker"], json={"name": "SVT כולם", "query": {}, "shared": True}).status_code == 403
+        v = c.post("/api/service-calls/views", headers=h["lead"], json={"name": "SVT כולם", "query": {"vip": True}, "shared": True}).json()
+        shared = [x for x in v["views"] if x["name"] == "SVT כולם"][0]
+        seen = c.get("/api/service-calls/views", headers=h["worker"]).json()["views"]
+        assert any(x["name"] == "SVT כולם" and not x["can_delete"] for x in seen) and not any(x["name"] == "SVT שלי" for x in c.get("/api/service-calls/views", headers=h["other"]).json()["views"])
+        assert c.delete(f"/api/service-calls/views/{shared['id']}", headers=h["worker"]).status_code == 403
+        assert c.delete(f"/api/service-calls/views/{mine['id']}", headers=h["worker"]).status_code == 200
+        # mass actions: «שיבוץ ל…» only a manager, preview first, a result per ticket
+        body = {"action": "assign", "docnos": ["SVT26000102", "SVT26000104", "SVT26000999"], "user_id": u["other"]}
+        assert c.post("/api/service-calls/bulk", headers=h["worker"], json=body).status_code == 403
+        pv = c.post("/api/service-calls/bulk", headers=h["lead"], json=body).json()
+        assert pv["dry_run"] and [r["ok"] for r in pv["rows"]] == [True, True, False] and pv["rows"][0]["text"] == f"תשובץ ל-{PREFIX}_other (עכשיו אצל {PREFIX}_worker)"
+        assert get("SVT26000102")["owner"] == f"{PREFIX}_worker"                      # the preview changed nothing
+        res = c.post("/api/service-calls/bulk", headers=h["lead"], json={**body, "dry_run": False}).json()
+        assert res["ok"] == 2 and res["skipped"] == 1 and get("SVT26000104")["owner"] == f"{PREFIX}_other" and get("SVT26000102")["owner"] == f"{PREFIX}_other"
+        # «שחרור» in bulk: only my own tickets
+        res = c.post("/api/service-calls/bulk", headers=h["worker"], json={"action": "release", "docnos": ["SVT26000102", "SVT26000103"], "dry_run": False}).json()
+        assert [(r["docno"], r["ok"], r["text"]) for r in res["rows"]] == [("SVT26000102", False, "לא אצלך"), ("SVT26000103", True, "בוצע")]
+        assert get("SVT26000103")["state"] == "unassigned"
+        assert c.post("/api/service-calls/bulk", headers=h["worker"], json={"action": "nope", "docnos": ["SVT26000103"]}).status_code == 422
+    finally:
+        c.portal.call(restore, saved)
+
+
+
+# ------------------------------------------------------------------ stage 2f: checklists, «נהלי עבודה», «פעולות מוכנות»
+
+def test_checklists_procedures_actions(env, monkeypatch):
+    from app.models.service_calls import SvcMessage
+    from app.models.work_procedure import WorkProcedure
+    from app.routers import service_calls as router
+    from app.services.service_calls import kits
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    assert kits.procedure_items("<p>x</p><ol><li>שלב <b>א</b></li><li> </li><li>שלב&nbsp;ב</li></ol>") == ["שלב א", "שלב ב"]
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000111", STARTDATE=_t(now), STATUSDATE=_t(now), TECHNICIANLOGIN="מעבדה", NAME="דנה כהן", CUSTNAME="SVT001")
+    c.portal.call(_run, "full", fake, now)
+    get = lambda who="worker": c.get("/api/service-calls/tickets/SVT26000111", headers=h[who]).json()
+    # checklists: settings write only, at least one item
+    body = {"title": "SVT מדפסת", "items": [{"text": "לבדוק טונר", "required": True}, "לנקות ראש", " "]}
+    assert c.post("/api/service-calls/checklists", headers=h["worker"], json=body).status_code == 403
+    assert c.post("/api/service-calls/checklists", headers=h["admin"], json={"title": "SVT ריק", "items": [" "]}).status_code == 422
+    cl = [x for x in c.post("/api/service-calls/checklists", headers=h["admin"], json=body).json()["checklists"] if x["title"] == "SVT מדפסת"][0]
+    assert cl["items"] == [{"text": "לבדוק טונר", "required": True}, {"text": "לנקות ראש", "required": False}]
+    card = get()
+    assert any(x["id"] == cl["id"] for x in card["checklists"])
+    # the person's selection: only items of the source
+    card = c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["worker"], json={"checklist_id": cl["id"], "items": [{"text": "לבדוק טונר", "required": True}, "נוסף מבחוץ"]}).json()
+    assert [(k["title"], k["required"]) for k in card["tasks"]] == [("לבדוק טונר", True)] and "נוסף צ'ק-ליסט" in [e["text"] for e in card["events"]]
+    # «נהלי עבודה»: only who may read them, only the ticket's company
+    async def add_proc():
+        async with AsyncSessionLocal() as db:
+            p = WorkProcedure(company_id=uuid_of(env.cid), title="SVT החלפת טונר", content="<ol><li>לכבות</li><li>להחליף</li></ol>")
+            db.add(p)
+            await db.commit()
+            return str(p.id)
+    pid = c.portal.call(add_proc)
+    assert get("worker")["procedures"] == []
+    assert c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["worker"], json={"procedure_id": pid}).status_code == 404
+    procs = get("lead")["procedures"]
+    assert procs == [{"id": pid, "title": "SVT החלפת טונר", "items": ["לכבות", "להחליף"]}]
+    card = c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["lead"], json={"procedure_id": pid}).json()
+    assert {"לכבות", "להחליף"} <= {k["title"] for k in card["tasks"]}
+    # «פעולות מוכנות»: settings write only, at least one part, known reason
+    assert c.post("/api/service-calls/action-templates", headers=h["worker"], json={"title": "SVT x", "task_title": "y"}).status_code == 403
+    assert c.post("/api/service-calls/action-templates", headers=h["admin"], json={"title": "SVT x"}).status_code == 422
+    assert c.post("/api/service-calls/action-templates", headers=h["admin"], json={"title": "SVT x", "wait_reason": "nope", "wait_hours": 2}).status_code == 422
+    assert c.post("/api/service-calls/action-templates", headers=h["admin"], json={"title": "SVT x", "reply": "{nope}"}).status_code == 422
+    tpl = {"title": "SVT ממתין ללקוח", "reply": "שלום {contact}, ממתינים לתשובתך בקריאה {docno}", "wait_reason": "customer", "wait_hours": 48,
+           "task_title": "להתקשר שוב", "task_hours": 24, "checklist_id": cl["id"]}
+    at = [x for x in c.post("/api/service-calls/action-templates", headers=h["admin"], json=tpl).json()["actions"] if x["title"] == "SVT ממתין ללקוח"][0]
+    prep = [x for x in get()["actions"] if x["id"] == at["id"]][0]
+    assert prep["reply"] == "שלום דנה כהן, ממתינים לתשובתך בקריאה SVT26000111" and prep["checklist"]["title"] == "SVT מדפסת"
+    assert 47 <= (datetime.fromisoformat(prep["follow_up_at"]) - now).total_seconds() / 3600 <= 49
+    run = {"template_id": at["id"], "reply": prep["reply"] + " (נערך)", "wait_reason": "customer", "follow_up_at": prep["follow_up_at"],
+           "task_title": "להתקשר שוב", "task_due_at": prep["task_due_at"], "checklist_id": cl["id"], "checklist_items": ["לנקות ראש"]}
+    card = get()
+    assert c.post("/api/service-calls/tickets/SVT26000111/action", headers=h["worker"], json={**run, "version": card["version"]}).status_code == 409   # not taken
+    card = c.post("/api/service-calls/tickets/SVT26000111/take", headers=h["worker"], json={"version": card["version"]}).json()
+    # a stale version: nothing at all is done
+    assert c.post("/api/service-calls/tickets/SVT26000111/action", headers=h["worker"], json={**run, "version": card["version"] - 1}).status_code == 409
+
+    async def counts():
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000111"))).scalars().first()
+            return len((await db.execute(select(SvcMessage).where(SvcMessage.ticket_id == t.id, SvcMessage.kind == "reply"))).scalars().all())
+    assert c.portal.call(counts) == 0 and "להתקשר שוב" not in {k["title"] for k in get()["tasks"]}
+    card = c.post("/api/service-calls/tickets/SVT26000111/action", headers=h["worker"], json={**run, "version": card["version"]}).json()
+    assert card["state"] == "waiting" and card["wait_reason"] == "customer"
+    assert any(m["kind"] == "reply" and m["text"].endswith("(נערך)") for m in card["messages"])
+    titles = [k["title"] for k in card["tasks"]]
+    assert "להתקשר שוב" in titles and titles.count("לנקות ראש") == 1 and "בוצעה פעולה מוכנה" in [e["text"] for e in card["events"]]
+
+
+# ------------------------------------------------------------------ stage 2g: automatic rules with a journal
+
+def test_auto_rules_journal(env, monkeypatch):
+    from app.models.service_calls import SvcRuleHit
+    from app.routers import service_calls as router
+    from app.services.service_calls import rules
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    # settings: switches and thresholds, checked
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"auto_rules": {"stale_hours": 1}}).status_code == 422
+    s = c.put("/api/service-calls/settings", headers=h["admin"], json={"auto_rules": {"stale_hours": 24, "vip_untaken_min": 15, "nope": 1}}).json()
+    assert s["auto_rules"]["stale_hours"] == 24 and "nope" not in s["auto_rules"] and s["auto_rule_labels"]["stale"] == "קריאה בלי תנועה"
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000121", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), TECHNICIANLOGIN="מעבדה")
+    fake.put("SVT26000122", STARTDATE=_t(now - timedelta(minutes=20)), STATUSDATE=_t(now - timedelta(minutes=20)), TECHNICIANLOGIN="מעבדה", CALLTYPECODE="VIP")
+    fake.put("SVT26000123", STARTDATE=_t(now - timedelta(days=2)), STATUSDATE=_t(now - timedelta(days=2)), TECHNICIANLOGIN="מעבדה")
+    c.portal.call(_run, "full", fake, now)
+    card = c.get("/api/service-calls/tickets/SVT26000123", headers=h["worker"]).json()
+    c.post("/api/service-calls/tickets/SVT26000123/take", headers=h["worker"], json={"version": card["version"]})
+
+    async def stop_moving(docno, hours):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().first()
+            t.state_since = t.last_tech_at = datetime.now(timezone.utc) - timedelta(hours=hours)
+            await db.commit()
+            return t.version
+    version = c.portal.call(stop_moving, "SVT26000123", 30)
+
+    async def evaluate():
+        async with AsyncSessionLocal() as db:
+            await rules.evaluate(db)
+            mine = (await db.execute(select(SvcRuleHit.rule, SvcTicket.docno).join(SvcTicket, SvcTicket.id == SvcRuleHit.ticket_id)
+                                     .where(SvcTicket.docno.like("SVT%")))).all()
+            return sorted((r, d) for r, d in mine)
+    hits = c.portal.call(evaluate)
+    assert ("unassigned_long", "SVT26000121") in hits and ("vip_untaken", "SVT26000122") in hits and ("stale", "SVT26000123") in hits
+    assert ("vip_untaken", "SVT26000121") not in hits and ("unassigned_long", "SVT26000122") not in hits     # 20 min < 60
+    assert c.portal.call(evaluate) == hits                                     # once per occurrence
+    # the journal and the timeline; the rule changed nothing on the ticket
+    j = c.get("/api/service-calls/rules/journal", headers=h["tech"], params={"rule": "stale"}).json()
+    assert any(x["docno"] == "SVT26000123" and x["label"] == "קריאה בלי תנועה" and x["data"]["hours"] == 24 for x in j["hits"])
+    card = c.get("/api/service-calls/tickets/SVT26000123", headers=h["worker"]).json()
+    assert card["version"] == version and card["owner"] == f"{PREFIX}_worker" and card["state"] == "assigned"
+    assert any(e["text"] == "כלל אוטומטי" and e["data"].get("reason") == "קריאה בלי תנועה" for e in card["events"])
+    # the bell: the owner; the manager gets the count; the dashboard tile and journal
+    stale = lambda who: [i for i in c.get("/api/notifications", headers=h[who]).json()["items"] if "בלי תנועה" in i["title"]]
+    assert any(i["title"] == "קריאה בלי תנועה 24+ שעות: SVT26000123" for i in stale("worker"))
+    assert any(i["link"] == "/service-calls/dashboard" for i in stale("lead")) and not any("SVT26000123" in i["title"] for i in stale("other"))
+    dash = c.get("/api/service-calls/dashboard", headers=h["tech"]).json()
+    assert dash["tiles"]["stale"] >= 1 and dash["stale_hours"] == 24 and any(x["docno"] == "SVT26000123" for x in dash["journal"])
+    # a movement or a running timer ends it; a switched-off rule neither records nor notifies
+    card = c.post("/api/service-calls/tickets/SVT26000123/timer/start", headers=h["worker"], json={}).json()
+    assert not any("SVT26000123" in i["title"] for i in stale("worker"))
+    c.portal.call(stop_moving, "SVT26000123", 30)                               # a long running timer is work — still not «בלי תנועה»
+    assert not any("SVT26000123" in i["title"] for i in stale("worker"))
+    c.post("/api/service-calls/timer/stop", headers=h["worker"], json={})
+    c.portal.call(stop_moving, "SVT26000123", 30)
+    assert any("SVT26000123" in i["title"] for i in stale("worker"))
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"auto_rules": {"stale": False, "vip_untaken": False}})
+    assert stale("worker") == [] and not any("SVT26000122" in i["title"] for i in c.get("/api/notifications", headers=h["worker"]).json()["items"])
+
+
+def test_sla_calendar_math_and_holidays():
+    from app.services.service_calls import holidays, sla
+    y26 = {h["date"]: h["name"] for h in holidays.for_year(2026)}
+    assert y26["2026-09-12"] == "ראש השנה" and y26["2026-09-21"] == "יום כיפור" and y26["2026-04-02"] == "פסח" and y26["2026-04-22"] == "יום העצמאות"
+    assert {h["date"] for h in holidays.for_year(2025)} >= {"2025-05-01", "2025-06-02", "2025-10-14"}     # 5 Iyar on Friday → Thursday
+    cal = cfg.normalize_calendar(None)                                     # Sun–Thu 08:00–17:00
+    thu = datetime(2026, 11, 26, 16, 0, tzinfo=TZ)                         # a Thursday
+    assert sla.work_minutes(cal, "calendar", thu, datetime(2026, 11, 29, 9, 0, tzinfo=TZ)) == 120        # Fri / Sat are not counted
+    assert sla.add_work_minutes(cal, "calendar", thu, 120) == datetime(2026, 11, 29, 9, 0, tzinfo=TZ)
+    cal["holidays"] = [{"date": "2026-11-29", "name": "x"}]
+    assert sla.add_work_minutes(cal, "calendar", thu, 120) == datetime(2026, 11, 30, 9, 0, tzinfo=TZ)   # the holiday is skipped
+    assert sla.work_minutes(cal, "24x7", thu, thu + timedelta(hours=50)) == 3000
+    assert sla.days_due(cal, "calendar", thu, 1) == datetime(2026, 12, 1, 0, 0, tzinfo=TZ)            # Monday (Sun is a holiday) to its end
+    assert sla.add_work_minutes({"days": {}, "holidays": []}, "calendar", thu, 10) is None              # no working time at all
+    t = cfg.normalize_terms({"targets": {"normal": {"response_min": "60"}}, "stops": ["customer"]})
+    assert t["targets"]["normal"]["response_min"] == 60 and t["targets"]["high"]["resolve_min"] is None and t["stops"] == ["customer"]
+    assert cfg.normalize_terms({})["stops"] == cfg.SLA_DEFAULT_STOPS and cfg.terms_empty(cfg.normalize_terms({}))
+    with pytest.raises(cfg.SettingsError):
+        cfg.normalize_terms({"targets": {"normal": {"response_min": 0}}}, strict=True)
+
+
+def test_sla_agreements(env, monkeypatch):
+    from app.models.service_calls import SvcOutbox, SvcSlaMark, SvcSlaPause
+    from app.routers import service_calls as router
+    from app.services.service_calls import sla
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    # settings: the level map and the default policies (24/7 here — the arithmetic must not depend on the hour the test runs)
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"sla": {"priority_map": {"1": "urgent"}}}).status_code == 422
+    pol = {"hours": "24x7", "targets": {"normal": {"response_min": 60, "resolve_min": 600}}, "stops": ["customer"]}
+    s = c.put("/api/service-calls/settings", headers=h["admin"], json={"sla": {"priority_map": {"1": "critical"}, "policies": {"default": pol}}}).json()
+    assert s["sla"]["policies"]["default"]["targets"]["normal"]["response_min"] == 60 and s["sla"]["policies"]["vip"]["targets"]["normal"]["response_min"] is None
+    # «הוספת חגים לשנה»: from the code, once
+    assert c.post("/api/service-calls/settings/holidays", headers=h["tech"], json={"year": 2026}).status_code == 403
+    r = c.post("/api/service-calls/settings/holidays", headers=h["admin"], json={"year": 2026}).json()
+    assert r["added"] >= 1 and any(x["name"] == "יום כיפור" for x in r["settings"]["calendar"]["holidays"])
+    assert c.post("/api/service-calls/settings/holidays", headers=h["admin"], json={"year": 2026}).json()["added"] == 0
+    # agreements: their own permission
+    assert c.get("/api/service-calls/agreements", headers=h["worker"]).status_code == 403
+    terms = {"hours": "24x7", "targets": {"normal": {"response_min": 120, "resolve_min": 1200}}, "visit_days": 2, "stops": ["customer"]}
+    assert c.post("/api/service-calls/plans", headers=h["admin"], json={"name": "SVT Premium", "terms": terms}).status_code == 403
+    d = c.post("/api/service-calls/plans", headers=h["contract"], json={"name": "SVT Premium", "terms": terms}).json()
+    plan = [p for p in d["plans"] if p["name"] == "SVT Premium"][0]
+    assert c.post("/api/service-calls/plans", headers=h["contract"], json={"name": "SVT Premium", "terms": terms}).status_code == 409
+    base = {"company_id": env.cid, "plan_id": plan["id"], "valid_from": "2026-11-01", "vip": True, "terms": terms}
+    assert c.post("/api/service-calls/agreements", headers=h["contract"], json={**base, "valid_to": "2026-10-01"}).status_code == 422
+    assert c.post("/api/service-calls/agreements", headers=h["contract"], json={**base, "escalation": ["00000000-0000-4000-8000-000000000001"]}).status_code == 422
+    d = c.post("/api/service-calls/agreements", headers=h["contract"], json=base).json()
+    ag = [a for a in d["agreements"] if a["company_id"] == env.cid][0]
+    assert ag["version"] == 1 and ag["status"] == "active" and ag["plan"] == "SVT Premium" and ag["vip"]
+    u = {**base, "version": 1, "notes": "נחתם"}
+    assert c.put(f"/api/service-calls/agreements/{ag['id']}", headers=h["contract"], json=u).status_code == 422          # no reason
+    assert c.put(f"/api/service-calls/agreements/{ag['id']}", headers=h["contract"], json={**u, "version": 7, "reason": "x"}).status_code == 409
+    d = c.put(f"/api/service-calls/agreements/{ag['id']}", headers=h["contract"], json={**u, "reason": "נוספו הערות"}).json()
+    assert [a for a in d["agreements"] if a["id"] == ag["id"]][0]["version"] == 2
+    vs = c.get(f"/api/service-calls/agreements/{ag['id']}/versions", headers=h["contract"]).json()["versions"]
+    assert [v["version"] for v in vs] == [2, 1] and vs[0]["reason"] == "נוספו הערות"
+    # tickets: A — the agreement's company (VIP by the agreement, response 120 min, 3 h old); B / C — no company (the default policy)
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000131", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)))
+    fake.put("SVT26000132", CUSTNAME="SVT999", STARTDATE=_t(now - timedelta(minutes=20)), STATUSDATE=_t(now - timedelta(minutes=20)))
+    fake.put("SVT26000133", CUSTNAME="SVT999", STARTDATE=_t(now - timedelta(hours=5)), STATUSDATE=_t(now - timedelta(hours=5)))
+    fake.put("SVT26000134", CUSTNAME="SVT999", STARTDATE=_t(now - timedelta(hours=5)), STATUSDATE=_t(now - timedelta(hours=5)), ACTIVEFLAG="N", CALLSTATUSCODE="נסגרה")
+    c.portal.call(_run, "full", fake, now)
+
+    async def evaluate():                     # only the test's tickets — never stamp the server's real ones
+        async with AsyncSessionLocal() as db:
+            ids = list((await db.execute(select(SvcTicket.id).where(SvcTicket.docno.like("SVT%")))).scalars())
+            return await sla.evaluate(db, only=ids)
+
+    async def marks(docno):
+        async with AsyncSessionLocal() as db:
+            return sorted((m.target, m.pct) for m in (await db.execute(select(SvcSlaMark).join(SvcTicket, SvcTicket.id == SvcSlaMark.ticket_id)
+                                                                           .where(SvcTicket.docno == docno))).scalars())
+    # C waits for the customer since 4 h ago (a stop of its terms) — set before the first evaluation
+    card = c.get("/api/service-calls/tickets/SVT26000133", headers=h["worker"]).json()
+    card = c.post("/api/service-calls/tickets/SVT26000133/take", headers=h["worker"], json={"version": card["version"]}).json()
+    c.post("/api/service-calls/tickets/SVT26000133/state", headers=h["worker"],
+           json={"version": card["version"], "state": "waiting", "wait_reason": "customer", "follow_up_at": (now + timedelta(days=1)).isoformat()})
+
+    async def waited_since(docno, hours):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().first()
+            t.state_since = datetime.now(timezone.utc) - timedelta(hours=hours)
+            await db.commit()
+    c.portal.call(waited_since, "SVT26000133", 4)
+    c.portal.call(evaluate)
+    a, _ = c.portal.call(_ticket, "SVT26000131")
+    assert a.vip and a.vip_source == "company" and a.sla["source"] == "agreement" and a.sla["version"] == 2 and a.sla["level"] == "normal"
+    assert a.sla_status["response"]["breached"] and a.sla_status["response"]["pct"] >= 140 and a.sla_status["visit"] if "visit" in a.sla_status else True
+    assert c.portal.call(marks, "SVT26000131") == [("response", 30), ("response", 60), ("response", 100)]      # VIP thresholds
+    b, _ = c.portal.call(_ticket, "SVT26000132")
+    assert b.sla["source"] == "policy" and b.sla["policy"] == "default" and b.sla_status["response"]["pct"] < 50 and b.sla_status["response"]["due_at"]
+    assert c.portal.call(marks, "SVT26000132") == []
+    cc, _ = c.portal.call(_ticket, "SVT26000133")
+    assert cc.sla_status["resolve"]["paused"] and cc.sla_status["resolve"]["due_at"] is None
+    assert 50 <= cc.sla_status["resolve"]["elapsed"] <= 70                  # 5 h minus the 4 h wait for the customer
+    d4, _ = c.portal.call(_ticket, "SVT26000134")
+    assert d4 is None or d4.sla is None                                     # closed before it got terms: not measured
+    # the bell: the owner sees his ticket's breach; the manager sees the count; others see nothing
+    bell = lambda who: [i["title"] for i in c.get("/api/notifications", headers=h[who]).json()["items"] if "SLA" in i["title"]]
+    assert "חריגה מ-SLA (תגובה ראשונה): SVT26000133" in bell("worker") and not any("SVT2600013" in x for x in bell("other"))
+    assert any(x.endswith("קריאות בחריגה מ-SLA") for x in bell("lead")) and not any("קריאות בחריגה" in x for x in bell("worker"))
+    c.portal.call(evaluate)
+    assert c.portal.call(marks, "SVT26000131") == [("response", 30), ("response", 60), ("response", 100)]      # once each
+    # a later change of the agreement never rewrites a ticket's terms
+    c.put(f"/api/service-calls/agreements/{ag['id']}", headers=h["contract"], json={**u, "version": 2, "reason": "יעד חדש",
+                                                                                    "terms": {**terms, "targets": {"normal": {"response_min": 999}}}})
+    c.portal.call(evaluate)
+    a, ev = c.portal.call(_ticket, "SVT26000131")
+    assert a.sla["version"] == 2 and a.sla["targets"]["response"] == 120 and ev.count("sla_breach") == 1 and "vip_company" in ev
+    # the card and «הסבר חריגה»: the owner / a manager / who manages agreements; only a breach, with a text
+    card = c.get("/api/service-calls/tickets/SVT26000131", headers=h["worker"]).json()
+    assert card["sla_card"]["snapshot"]["level_label"] == "רגיל" and card["sla_card"]["snapshot"]["name"] == "SVT Premium" and not card["can_explain"]
+    br = card["sla_card"]["breaches"][0]
+    assert br["label"] == "תגובה ראשונה" and br["data"]["state"] == "unassigned"
+    url = f"/api/service-calls/tickets/SVT26000131/sla/{br['id']}/explain"
+    assert c.post(url, headers=h["worker"], json={"text": "x"}).status_code == 403
+    assert c.post(url, headers=h["lead"], json={"text": "  "}).status_code == 422
+    warn_id = c.portal.call(lambda: _mark_id("SVT26000131", 30))
+    assert c.post(f"/api/service-calls/tickets/SVT26000131/sla/{warn_id}/explain", headers=h["lead"], json={"text": "x"}).status_code == 422
+    card = c.post(url, headers=h["lead"], json={"text": "הלקוח לא היה זמין"}).json()
+    assert card["sla_card"]["breaches"][0]["explanation"] == "הלקוח לא היה זמין" and any(e["kind"] == "sla_explained" for e in card["events"])
+    assert c.get("/api/service-calls/dashboard", headers=h["tech"]).json()["tiles"]["sla_breached"] >= 1
+    # the queue: the chip and «חריגה מ-SLA»
+    q = c.get("/api/service-calls/tickets", headers=h["tech"], params={"sla": "breached", "q": "SVT2600013"}).json()
+    rows = {r["docno"]: r for r in q["rows"]}
+    assert "SVT26000131" in rows and "SVT26000132" not in rows and rows["SVT26000131"]["sla"]["open_breach"]
+    # B: a reply counts only once it reached Priority; then the target is met and frozen
+    card = c.get("/api/service-calls/tickets/SVT26000132", headers=h["worker"]).json()
+    card = c.post("/api/service-calls/tickets/SVT26000132/take", headers=h["worker"], json={"version": card["version"]}).json()
+    card = c.post("/api/service-calls/tickets/SVT26000132/reply", headers=h["worker"], json={"text": "בודקים"}).json()
+    c.portal.call(evaluate)
+    b, _ = c.portal.call(_ticket, "SVT26000132")
+    assert b.first_response_at is None and not b.sla_status["response"]["met_at"]
+
+    async def sent(docno):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().first()
+            for o in (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id, SvcOutbox.payload["TEXT"].isnot(None)))).scalars():
+                o.state, o.sent_at = "sent", datetime.now(timezone.utc)
+            await db.commit()
+    c.portal.call(sent, "SVT26000132")
+    c.portal.call(evaluate)
+    b, _ = c.portal.call(_ticket, "SVT26000132")
+    assert b.first_response_at and b.sla_status["response"]["met_at"] and not b.sla_status["response"]["breached"]
+    # closing meets «פתרון» and ends the measuring; the pause of C closes when it stops waiting
+    card = c.get("/api/service-calls/tickets/SVT26000132", headers=h["worker"]).json()
+    c.post("/api/service-calls/tickets/SVT26000132/state", headers=h["worker"], json={"version": card["version"], "state": "closed", "close_code": "solved"})
+    card = c.get("/api/service-calls/tickets/SVT26000133", headers=h["worker"]).json()
+    c.post("/api/service-calls/tickets/SVT26000133/state", headers=h["worker"], json={"version": card["version"], "state": "in_progress"})
+    c.portal.call(evaluate)
+    b, _ = c.portal.call(_ticket, "SVT26000132")
+    assert b.sla_status["done"] and b.sla_status["resolve"]["met_at"] and b.sla_due_at is None
+    cc, _ = c.portal.call(_ticket, "SVT26000133")
+    assert not cc.sla_status["resolve"]["paused"] and cc.sla_status["resolve"]["due_at"]
+
+    # «החלת היעדים…»: only open tickets whose terms had no target (an empty VIP policy) — never one with a target
+    async def empty_terms(docno):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().first()
+            t.sla = {**t.sla, "targets": {"response": None, "resolve": None, "visit": None, "lab": None}}
+            t.sla_status = {"done": False, "empty": True}
+            await db.commit()
+    c.portal.call(empty_terms, "SVT26000133")
+
+    async def reapply():
+        async with AsyncSessionLocal() as db:
+            ids = list((await db.execute(select(SvcTicket.id).where(SvcTicket.docno.like("SVT%")))).scalars())
+            return await sla.reapply_empty(db, only=ids)
+    assert c.portal.call(reapply) == 1
+    c.portal.call(evaluate)
+    cc, _ = c.portal.call(_ticket, "SVT26000133")
+    a, _ = c.portal.call(_ticket, "SVT26000131")
+    assert cc.sla["targets"]["resolve"] == 600 and a.sla["version"] == 2
+    assert c.post("/api/service-calls/settings/sla/reapply", headers=h["tech"]).status_code == 403
+
+    async def pauses(docno):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().first()
+            return [(p.reason, p.ended_at is not None) for p in (await db.execute(select(SvcSlaPause).where(SvcSlaPause.ticket_id == t.id))).scalars()]
+    assert ("customer", True) in c.portal.call(pauses, "SVT26000133")
+
+
+async def _mark_id(docno, pct):
+    from app.models.service_calls import SvcSlaMark
+    async with AsyncSessionLocal() as db:
+        return (await db.execute(select(SvcSlaMark.id).join(SvcTicket, SvcTicket.id == SvcSlaMark.ticket_id)
+                                 .where(SvcTicket.docno == docno, SvcSlaMark.pct == pct))).scalar()
+
+
+def test_company_tab(env, monkeypatch):
+    from app.models.service_calls import SvcTimeEntry
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000141", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), CALLTYPECODE="VIP")
+    fake.put("SVT26000142", STARTDATE=_t(now - timedelta(days=3)), STATUSDATE=_t(now - timedelta(days=1)))
+    fake.put("SVT26000143", CUSTNAME="SVT999", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)))   # another customer
+    c.portal.call(_run, "full", fake, now)
+
+    async def closed_yesterday(docno):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().first()
+            t.state, t.state_since, t.prio_active = "closed", datetime.now(timezone.utc) - timedelta(days=1), False
+            await db.commit()
+    c.portal.call(closed_yesterday, "SVT26000142")
+    terms = {"hours": "24x7", "targets": {"normal": {"response_min": 60}}, "bank_hours": 10, "bank_period": "month"}
+    c.post("/api/service-calls/agreements", headers=h["contract"], json={"company_id": env.cid, "valid_from": "2026-01-01", "terms": terms})
+
+    async def worked(docno, minutes, status):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().first()
+            end = datetime.now(timezone.utc)
+            db.add(SvcTimeEntry(ticket_id=t.id, user_id=uuid_of(env.users["worker"]), started_at=end - timedelta(minutes=minutes), ended_at=end, kind="remote", source="manual"))
+            if status is not None:
+                t.sla_status = status
+            await db.commit()
+    c.portal.call(worked, "SVT26000141", 90, {"response": {"target": 60, "unit": "min", "pct": 120, "met_at": None, "breached": True, "final": False, "paused": False, "due_at": None}, "done": False})
+    c.portal.call(worked, "SVT26000143", 30, None)
+    url = f"/api/service-calls/company/{env.cid}"
+    assert c.get(url, headers=h["none"]).status_code == 403
+    assert c.get("/api/service-calls/tickets", headers=h["folio"]).status_code == 403          # the tab is not the queue
+    d = c.get(url, headers=h["folio"]).json()
+    docs = {r["docno"]: r for r in d["rows"]}
+    assert set(docs) >= {"SVT26000141", "SVT26000142"} and "SVT26000143" not in docs             # only this company
+    assert docs["SVT26000141"]["contact_name"] is None and not d["can_open"] and not d["can_agreements"]   # no contacts without the right
+    assert d["tiles"]["open"] >= 1 and d["tiles"]["vip_open"] >= 1 and d["tiles"]["breached_open"] >= 1 and d["tiles"]["closed_30d"] >= 1
+    assert d["time"]["worked_min"] == 90 and d["time"]["bank_hours"] == 10 and d["time"]["period"] == "month"   # the other company's 30 min not counted
+    assert d["agreement"] and d["agreement"]["terms"]["bank_hours"] == 10
+    w = c.get(url, headers=h["worker"]).json()
+    assert {r["docno"]: r for r in w["rows"]}["SVT26000141"]["contact_name"] == "דנה" and w["can_open"]
+    closed = c.get(url, headers=h["folio"], params={"active": False}).json()
+    assert {r["docno"] for r in closed["rows"]} >= {"SVT26000142"} and "SVT26000141" not in {r["docno"] for r in closed["rows"]}
+    assert c.get(f"/api/service-calls/company/{uuid_of('00000000-0000-4000-8000-000000000009')}", headers=h["folio"]).status_code == 404
+
+
+def test_reports(env, monkeypatch):
+    from app.models.service_calls import SvcTimeEntry
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000151", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="=HYPERLINK(\"x\")", CALLTYPECODE="VIP")
+    fake.put("SVT26000152", STARTDATE=_t(now - timedelta(days=5)), STATUSDATE=_t(now - timedelta(days=5)))
+    fake.put("SVT26000153", STARTDATE=_t(now - timedelta(days=2)), STATUSDATE=_t(now - timedelta(days=2)))
+    c.portal.call(_run, "full", fake, now)
+
+    async def shape():
+        async with AsyncSessionLocal() as db:
+            t = {x.docno: x for x in (await db.execute(select(SvcTicket).where(SvcTicket.docno.like("SVT2600015%")))).scalars()}
+            t["SVT26000153"].state, t["SVT26000153"].state_since = "closed", now - timedelta(days=1)          # closed in the period
+            t["SVT26000152"].started_at = now - timedelta(days=5)
+            t["SVT26000151"].first_response_at = t["SVT26000151"].started_at + timedelta(minutes=30)
+            t["SVT26000151"].sla_status = {"response": {"target": 20, "unit": "min", "pct": 150, "met_at": now.isoformat(), "breached": True, "final": False,
+                                                        "paused": False, "due_at": None}, "done": False}
+            t["SVT26000151"].owner_id = uuid_of(env.users["worker"])
+            db.add(SvcTimeEntry(ticket_id=t["SVT26000151"].id, user_id=uuid_of(env.users["worker"]), started_at=now - timedelta(minutes=50),
+                                ended_at=now - timedelta(minutes=5), kind="remote", source="manual"))
+            await db.commit()
+    c.portal.call(shape)
+    p = {"company_id": env.cid}
+    assert c.get("/api/service-calls/reports/summary", headers=h["worker"], params=p).status_code == 403
+    assert c.get("/api/service-calls/reports/summary", headers=h["reporter"], params={**p, "date_from": "2026-11-20", "date_to": "2026-11-01"}).status_code == 422
+    d = c.get("/api/service-calls/reports/summary", headers=h["reporter"], params=p).json()
+    assert d["totals"]["received"] == 3 and d["totals"]["closed"] == 1 and d["totals"]["open_now"] == 2 and d["totals"]["vip_received"] == 1
+    ages = {a["key"]: a["count"] for a in d["backlog"]["ages"]}
+    assert ages["lt1"] == 1 and ages["d3_7"] == 1
+    assert d["sla"]["response"]["late"] == 1 and d["time"]["total_min"] == 45
+    assert d["technicians"][0]["name"] == f"{PREFIX}_worker" and d["technicians"][0]["worked_min"] == 45 and d["technicians"][0]["open"] == 1
+    assert sum(x["received"] for x in d["by_day"]) == 3 and d["response"]["count"] == 1
+    # «נסגרו» counts by the closing moment: opened before the period, closed inside it
+    y = (datetime.now(TZ) - timedelta(days=1)).date().isoformat()
+    short = c.get("/api/service-calls/reports/summary", headers=h["reporter"], params={**p, "date_from": y}).json()
+    assert short["totals"]["closed"] == 1 and short["totals"]["received"] == 1
+    # every number has its tickets (the same definition)
+    drill = lambda metric, key=None: [r["docno"] for r in c.get("/api/service-calls/reports/tickets", headers=h["reporter"],
+                                                                params={**p, "metric": metric, **({"key": key} if key else {})}).json()["rows"]]
+    assert sorted(drill("received")) == ["SVT26000151", "SVT26000152", "SVT26000153"] and drill("closed") == ["SVT26000153"]
+    assert drill("backlog_age", "d3_7") == ["SVT26000152"] and drill("sla_late", "response") == ["SVT26000151"] and drill("vip") == ["SVT26000151"]
+    assert drill("technician", env.users["worker"]) == ["SVT26000151"]
+    assert c.get("/api/service-calls/reports/tickets", headers=h["reporter"], params={**p, "metric": "nope"}).status_code == 422
+    rows = c.get("/api/service-calls/reports/tickets", headers=h["reporter"], params={**p, "metric": "received"}).json()["rows"]
+    assert all(r["contact_name"] is None for r in rows)                      # reports alone do not show contacts
+    # the export: CSV, cells made safe, contacts hidden, audited
+    r = c.get("/api/service-calls/reports/export", headers=h["reporter"], params={**p, "kind": "tickets", "metric": "received"})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+    body = r.content.decode("utf-8-sig")
+    assert "SVT26000151" in body and "'=HYPERLINK" in body and "דנה" not in body
+    t = c.get("/api/service-calls/reports/export", headers=h["reporter"], params={**p, "kind": "time"}).content.decode("utf-8-sig")
+    assert "SVT26000151" in t and ",45," in t
+
+
+def test_history_import_and_health(env, monkeypatch):
+    from app.services.service_calls import history, sync as svc_sync
+    c, h = env.client, env.h
+    # «בריאות הסנכרון»: settings only, from our own state
+    assert c.get("/api/service-calls/health", headers=h["tech"]).status_code == 403
+    rep = c.get("/api/service-calls/health", headers=h["admin"]).json()
+    keys = {x["key"]: x for x in rep["checks"]}
+    assert {"connection", "monitor", "last", "outbox", "calls"} <= set(keys) and keys["monitor"]["level"] == "ok"
+    assert keys["outbox"]["level"] == "info" and rep["level"] in ("ok", "info", "warn", "error")      # writes are off in the test
+    # the import: only queued by a person (settings write), from «מעקב מתאריך» back
+    assert c.post("/api/service-calls/history/start", headers=h["tech"], json={"months": 3}).status_code == 403
+    d = c.post("/api/service-calls/history/start", headers=h["admin"], json={"months": 3}).json()
+    assert d["history"]["state"] == "queued" and d["history"]["from"] == "2026-08-01" and d["history"]["to"] == "2026-11-01"
+    assert c.post("/api/service-calls/history/start", headers=h["admin"], json={"months": 3}).status_code == 409
+    fake = FakeClient()
+    old = lambda days: _t(datetime(2026, 11, 1, 12, tzinfo=TZ) - timedelta(days=days))
+    fake.put("SVT26000161", STARTDATE=old(10), STATUSDATE=old(9), ACTIVEFLAG="N", CALLSTATUSCODE="נסגרה")
+    fake.put("SVT26000162", STARTDATE=old(40), STATUSDATE=old(38), ACTIVEFLAG="N", CALLSTATUSCODE="ביטול מהלקוח", CALLTYPECODE="VIP")
+    fake.put("SVT26000163", STARTDATE=old(200), STATUSDATE=old(199), ACTIVEFLAG="N", CALLSTATUSCODE="נסגרה")    # before «from»
+    fake.put("SVT26000164", STARTDATE=old(5), STATUSDATE=old(1), ACTIVEFLAG="Y")                                  # open: not the import's
+    monkeypatch.setattr(svc_sync, "PAGE", 1)                 # one ticket a page: the cursor across ticks
+    monkeypatch.setattr(history, "PAGES_PER_TICK", 1)
+
+    async def tick(limit_used=0):
+        async with AsyncSessionLocal() as db:
+            return await history.step(db, svc_sync.Reader(fake, lambda op: None), used_today=limit_used)
+    assert c.portal.call(tick)["imported"] == 1
+    assert c.get("/api/service-calls/health", headers=h["admin"]).json()["history"]["state"] == "running"
+    c.portal.call(tick)
+    c.portal.call(tick)                                      # the third page is empty → done
+    st = c.get("/api/service-calls/health", headers=h["admin"]).json()["history"]
+    assert st["state"] == "done" and st["imported"] == 2 and st["calls"] == 3
+    a, ev = c.portal.call(_ticket, "SVT26000161")
+    b, _ = c.portal.call(_ticket, "SVT26000162")
+    assert a.imported and a.state == "closed" and not a.prio_active and a.sla is None and ev == ["imported"]
+    assert b.state == "cancelled" and b.vip
+    assert c.portal.call(_ticket, "SVT26000163")[0] is None and c.portal.call(_ticket, "SVT26000164")[0] is None
+    assert c.portal.call(tick) is None                       # done: nothing more is read
+    assert all(m == "GET" for m in fake.methods)
+    # an existing ticket is never touched; the daily limit makes it wait; cancel
+    d = c.post("/api/service-calls/history/start", headers=h["admin"], json={"months": 3}).json()
+    assert d["history"]["state"] == "queued"
+
+    async def limited():
+        async with AsyncSessionLocal() as db:
+            row = await svc_sync.get_or_create(db)
+            row.daily_call_limit = 100
+            await db.commit()
+    c.portal.call(limited)
+    assert c.portal.call(tick, 100) == {"waiting": "daily limit"}
+    before = c.portal.call(_ticket, "SVT26000161")[0].version
+    c.portal.call(tick)
+    assert c.portal.call(_ticket, "SVT26000161")[0].version == before
+    assert c.post("/api/service-calls/history/cancel", headers=h["admin"]).json()["history"]["state"] == "cancelled"
+    assert c.post("/api/service-calls/history/cancel", headers=h["admin"]).status_code == 409
+
+
+def test_calls_in_tickets(env, monkeypatch):
+    from app.models.pbx import PbxCall
+    from app.models.service_calls import SvcTask, SvcTimeEntry
+    from app.routers import service_calls as router
+    from app.services.service_calls import calls as svc_calls
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+
+    async def setup():
+        from app.routers.backup import get_or_create_settings
+        async with AsyncSessionLocal() as db:
+            ss = await get_or_create_settings(db)
+            ss.module_settings = {**(ss.module_settings or {}), "telephony": True}     # put back by the fixture
+            for n, ext in (("phone", "98761"), ("phone2", "98762")):
+                u = (await db.execute(select(User).where(User.username == f"{PREFIX}_{n}"))).scalars().first()
+                u.pbx_extension = ext
+            await db.commit()
+    c.portal.call(setup)
+    fake = FakeClient()
+    fake.put("SVT26000171", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), PHONENUM="052-111-2233")
+    fake.put("SVT26000172", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), PHONENUM="052-999-0000")
+    fake.put("SVT26000173", CUSTNAME="SVT999", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), PHONENUM="0521112233")   # no company
+    c.portal.call(_run, "full", fake, now)
+
+    async def calls():
+        async with AsyncSessionLocal() as db:
+            ids = {}
+            for name, ext, ans, dur, num in (("talk", "98761", True, 300, "0521112233"), ("other", "98762", True, 120, "0521112233"),
+                                             ("missed", None, False, None, "+972-52-999-0000")):
+                start = now - timedelta(hours=1) if name != "missed" else now - timedelta(minutes=20)
+                pc = PbxCall(linkedid=f"svt-{name}", direction="in", state="ended", started_at=start,
+                             answered_at=start + timedelta(seconds=5) if ans else None, ended_at=start + timedelta(seconds=(dur or 30) + 5),
+                             duration_s=dur, external_number=num, number_key=svc_calls.pbx_calls.number_key(num), ext=ext,
+                             rang_exts=[ext] if ext else ["98761"], disposition="answered" if ans else "missed", source="sim")
+                db.add(pc)
+                await db.flush()
+                ids[name] = str(pc.id)
+            await db.commit()
+            return ids
+    ids = c.portal.call(calls)
+    # the card: only who may see calls in «טלפוניה», only his own calls (calls_own = his number)
+    assert c.get("/api/service-calls/tickets/SVT26000171", headers=h["worker"]).json()["calls"] is None
+    card = c.get("/api/service-calls/tickets/SVT26000171", headers=h["phone"]).json()
+    assert [x["id"] for x in card["calls"]["suggested"]] == [ids["talk"]]                     # «other» is on another number
+    # tie it; a call I may not see cannot be tied; the number alone never opens tickets (Т31)
+    assert c.post(f"/api/service-calls/tickets/SVT26000171/calls/{ids['other']}", headers=h["phone"]).status_code == 404
+    card = c.post(f"/api/service-calls/tickets/SVT26000171/calls/{ids['talk']}", headers=h["phone"]).json()
+    assert card["calls"]["linked"][0]["id"] == ids["talk"] and card["calls"]["suggested"] == []
+    assert any(e["kind"] == "call_linked" for e in card["events"])
+    assert c.post(f"/api/service-calls/tickets/SVT26000171/calls/{ids['talk']}", headers=h["phone"]).status_code == 409
+    # time: only who talked, not on top of counted time, once
+    assert c.post(f"/api/service-calls/tickets/SVT26000171/calls/{ids['talk']}/time", headers=h["phone2"]).status_code == 404   # not his call
+
+    async def timer_over(on):
+        async with AsyncSessionLocal() as db:
+            u = (await db.execute(select(User).where(User.username == f"{PREFIX}_phone"))).scalars().first()
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000172"))).scalars().first()
+            if on:
+                db.add(SvcTimeEntry(ticket_id=t.id, user_id=u.id, started_at=now - timedelta(hours=2), ended_at=now - timedelta(minutes=30), kind="remote", source="manual"))
+            else:
+                await db.execute(delete(SvcTimeEntry).where(SvcTimeEntry.user_id == u.id))
+            await db.commit()
+    c.portal.call(timer_over, True)
+    r = c.post(f"/api/service-calls/tickets/SVT26000171/calls/{ids['talk']}/time", headers=h["phone"])
+    assert r.status_code == 409 and "פעמיים" in r.json()["detail"]
+    c.portal.call(timer_over, False)
+    card = c.post(f"/api/service-calls/tickets/SVT26000171/calls/{ids['talk']}/time", headers=h["phone"]).json()
+    entry = [e for e in card["time"] if e["kind"] == "phone"][0]
+    assert entry["minutes"] == 5 and card["calls"]["linked"][0]["timed"]
+    assert c.post(f"/api/service-calls/tickets/SVT26000171/calls/{ids['talk']}/time", headers=h["phone"]).status_code == 409
+    assert c.delete(f"/api/service-calls/tickets/SVT26000171/calls/{ids['talk']}", headers=h["phone"]).status_code == 409   # time from it
+    # the card of a call: the open tickets of its number, only for a call I may see
+    tl = c.get(f"/api/service-calls/calls/{ids['talk']}/tickets", headers=h["phone"]).json()["tickets"]
+    assert any(x["docno"] == "SVT26000171" and x["linked"] for x in tl) and any(x["docno"] == "SVT26000173" and not x["linked"] for x in tl)   # by its number
+    assert c.get(f"/api/service-calls/calls/{ids['talk']}/tickets", headers=h["phone2"]).status_code == 404
+    # a missed call of a ticket's contact → «לחזור» for the owner, once; done when called back
+    card = c.get("/api/service-calls/tickets/SVT26000172", headers=h["phone"]).json()
+    c.post("/api/service-calls/tickets/SVT26000172/take", headers=h["phone"], json={"version": card["version"]})
+
+    async def tick():
+        async with AsyncSessionLocal() as db:
+            only = list((await db.execute(select(SvcTicket.id).where(SvcTicket.docno.like("SVT%")))).scalars())
+            await svc_calls.missed_tasks(db, only=only)
+            return [(k.title, k.done_at is not None, str(k.assignee_id)) for k in (await db.execute(select(SvcTask).where(SvcTask.call_id.isnot(None), SvcTask.ticket_id.in_(only)))).scalars()]
+    tasks = c.portal.call(tick)
+    assert len(tasks) == 1 and tasks[0][0].startswith("לחזור ל") and not tasks[0][1] and tasks[0][2] == env.users["phone"]
+    assert c.portal.call(tick) == tasks                      # once per call
+
+    async def called_back():
+        async with AsyncSessionLocal() as db:
+            pc = (await db.execute(select(PbxCall).where(PbxCall.linkedid == "svt-missed"))).scalars().first()
+            pc.callback_at, pc.callback_by = datetime.now(timezone.utc), "svctest_phone"
+            await db.commit()
+    c.portal.call(called_back)
+    assert c.portal.call(tick)[0][1]                          # done by itself
+    card = c.get("/api/service-calls/tickets/SVT26000172", headers=h["phone"]).json()
+    assert any(e["kind"] == "call_missed_task" for e in card["events"])
+
+
+def test_devices_in_tickets(env, monkeypatch):
+    from app.models.screenconnect import ScGroupLink, ScMachine
+    from app.models.service_calls import SvcAsset
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+
+    async def setup():
+        from app.routers.backup import get_or_create_settings
+        async with AsyncSessionLocal() as db:
+            ss = await get_or_create_settings(db)
+            ss.module_settings = {**(ss.module_settings or {}), "screenconnect": True}      # put back by the fixture
+            db.add(SvcAsset(company_id=uuid_of(env.cid), kind="מחשב נייד", model="Latitude", serial="SVT-SER-1", name="PC-SVT-1"))
+            db.add(ScGroupLink(group_key="svtgroup-alpha", company_id=uuid_of(env.cid), linked_by="test"))
+            db.add(ScMachine(session_id="svt-sess-1", group_key="svtgroup-alpha", machine_name="SVT-LAPTOP", serial="SVT-SER-2", user_name="ALPHA\\dana", status="online"))
+            db.add(ScMachine(session_id="svt-sess-9", group_key="svtgroup-other", machine_name="SVT-FOREIGN", serial="SVT-SER-9", status="online"))
+            await db.commit()
+    c.portal.call(setup)
+    fake = FakeClient()
+    fake.put("SVT26000181", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), SERNUM="SVT-SER-1")
+    fake.put("SVT26000182", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)))
+    c.portal.call(_run, "full", fake, now)
+    # suggested by the ticket's serial (SERNUM); each source only with its own permission
+    card = c.get("/api/service-calls/tickets/SVT26000181", headers=h["worker"]).json()
+    assert [d["name"] for d in card["devices"]["suggested"]] == ["PC-SVT-1"] and card["devices"]["sources"] == ["portal"]
+    w = c.get("/api/service-calls/tickets/SVT26000181/devices/search", headers=h["worker"]).json()["devices"]
+    d = c.get("/api/service-calls/tickets/SVT26000181/devices/search", headers=h["devs"]).json()["devices"]
+    assert {x["source"] for x in w} == {"portal"} and {x["name"] for x in d} == {"PC-SVT-1", "SVT-LAPTOP"}   # never another company's group
+    portal = [x for x in d if x["source"] == "portal"][0]
+    # tie: once; a source without the right is refused; another company's device is not found
+    card = c.post("/api/service-calls/tickets/SVT26000181/devices", headers=h["worker"], json={"source": "portal", "key": portal["key"]}).json()
+    assert card["devices"]["linked"][0]["name"] == "PC-SVT-1" and card["devices"]["suggested"] == [] and any(e["kind"] == "device_linked" for e in card["events"])
+    assert c.post("/api/service-calls/tickets/SVT26000181/devices", headers=h["worker"], json={"source": "portal", "key": portal["key"]}).status_code == 409
+    assert c.post("/api/service-calls/tickets/SVT26000181/devices", headers=h["worker"], json={"source": "sc", "key": "svt-sess-1"}).status_code == 403
+    assert c.post("/api/service-calls/tickets/SVT26000181/devices", headers=h["devs"], json={"source": "sc", "key": "svt-sess-9"}).status_code == 404
+    assert c.post("/api/service-calls/tickets/SVT26000181/devices", headers=h["devs"], json={"source": "sc", "key": "svt-sess-1"}).status_code == 200
+    # the same device on another ticket: its history and «חוזרת» (another ticket within 30 days)
+    card = c.post("/api/service-calls/tickets/SVT26000182/devices", headers=h["worker"], json={"source": "portal", "key": portal["key"]}).json()
+    dev = card["devices"]["linked"][0]
+    assert dev["history"] == {"total": 1, "recent": 1} and dev["repeat"]
+    hist = c.get(f"/api/service-calls/tickets/SVT26000182/devices/{dev['id']}/tickets", headers=h["worker"]).json()["tickets"]
+    assert {x["docno"] for x in hist} == {"SVT26000181", "SVT26000182"}
+    assert c.get(f"/api/service-calls/tickets/SVT26000181/devices/{dev['id']}/tickets", headers=h["worker"]).status_code == 404   # not this ticket's
+    card = c.delete(f"/api/service-calls/tickets/SVT26000182/devices/{dev['id']}", headers=h["worker"]).json()
+    assert card["devices"]["linked"] == []
+
+
+def test_scrub_customer_data_and_secrets():
+    from app.services.service_calls.knowledge import scrub
+    text = ("דנה כהן מחברת Alpha Ltd התקשרה מ-052-123-4567, מייל dana@alpha.co.il. השרת 10.0.0.5, https://alpha.example/admin "
+            "סיסמה: Qwerty123! password=abc ו-token AbCdEfGhIjKlMnOpQrStUvWxYz012345 בקריאה SVT26000999. דנה אישרה.")
+    out, counts = scrub(text, ["Alpha Ltd", "דנה כהן", "דנה"], "SVT26000999")
+    for bad in ("דנה", "Alpha Ltd", "052-123-4567", "dana@alpha", "10.0.0.5", "alpha.example", "Qwerty123", "abc ", "AbCdEfGh", "SVT26000999"):
+        assert bad not in out, bad
+    assert counts["names"] == 3 and counts["phones"] == 1 and counts["emails"] == 1 and counts["ips"] == 1 and counts["secrets"] == 2
+    assert counts["urls"] == 1 and counts["tokens"] == 1 and counts["docno"] == 1 and "השרת" in out and "התקשרה" in out
+
+
+def test_kms_article_from_ticket(env, monkeypatch):
+    from app.models.kms_article import KmsArticle
+    from app.models.service_calls import SvcMessage
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+
+    async def setup():
+        from app.routers.backup import get_or_create_settings
+        async with AsyncSessionLocal() as db:
+            ss = await get_or_create_settings(db)
+            ss.module_settings = {**(ss.module_settings or {}), "internal_kms": True}      # put back by the fixture
+            await db.commit()
+    c.portal.call(setup)
+    fake = FakeClient()
+    fake.put("SVT26000191", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), NAME="דנה לוי", DETAILS="Outlook לא נפתח אצל דנה לוי")
+    c.portal.call(_run, "full", fake, now)
+
+    async def msgs():
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000191"))).scalars().first()
+            db.add(SvcMessage(ticket_id=t.id, kind="customer", source="priority", author="דנה לוי", text="שלום, זו דנה לוי, הטלפון שלי 054-7654321", at=now - timedelta(hours=2)))
+            db.add(SvcMessage(ticket_id=t.id, kind="internal", source="internal", author="tech", text="התחברתי ל-192.168.1.20, סיסמת admin: Sup3rS3cret, תיקנתי פרופיל. דנה אישרה", at=now - timedelta(hours=1)))
+            await db.commit()
+    c.portal.call(msgs)
+    assert c.post("/api/service-calls/tickets/SVT26000191/kms/draft", headers=h["tech"]).status_code == 403     # work write only
+    d = c.post("/api/service-calls/tickets/SVT26000191/kms/draft", headers=h["worker"]).json()
+    for bad in ("דנה", "לוי", "054-7654321", "192.168.1.20", "Sup3rS3cret", "SVT26000191", "svctest customer"):
+        assert bad not in d["text"] and bad not in d["title"], bad
+    assert "תיקנתי פרופיל" in d["text"] and "Outlook" in d["title"] and {r["key"] for r in d["removed"]} >= {"names", "phones", "ips", "secrets"}
+    # save: only after «בדקתי»; scrubbed again on the server; a PERSONAL article of mine
+    url = "/api/service-calls/tickets/SVT26000191/kms"
+    assert c.post(url, headers=h["worker"], json={"title": d["title"], "text": d["text"]}).status_code == 422
+    r = c.post(url, headers=h["worker"], json={"title": d["title"], "text": d["text"] + "\nהוספתי: הטלפון של דנה לוי 050-1112233", "checked": True}).json()
+    assert r["link"].startswith("/internal-kms?open=") and r["removed"].get("phones") == 1
+
+    async def article(aid):
+        async with AsyncSessionLocal() as db:
+            a = await db.get(KmsArticle, uuid_of(aid))
+            return a.zone, str(a.owner_id), a.content, a.tags
+    zone, owner, content, tags = c.portal.call(article, r["article_id"])
+    assert zone == "personal" and owner == env.users["worker"] and tags == ["קריאות שירות"]
+    assert "050-1112233" not in content and "דנה" not in content and "<h2>" in content
+    card = c.get("/api/service-calls/tickets/SVT26000191", headers=h["worker"]).json()
+    assert card["kms_on"] and any(e["kind"] == "kms_created" for e in card["events"])
+
+
+def test_incidents(env, monkeypatch):
+    from app.models.service_calls import SvcMessage, SvcOutbox
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000201", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), NAME="דנה")
+    fake.put("SVT26000202", CUSTNAME="SVT999", CDES="Beta Corp", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), NAME="רון")
+    fake.put("SVT26000203", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), NAME="מיכל")
+    c.portal.call(_run, "full", fake, now)
+
+    async def close_203():
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000203"))).scalars().first()
+            t.state = "closed"
+            await db.commit()
+    c.portal.call(close_203)
+    body = {"title": "SVT נפילת ספק אינטרנט", "notes": "פנימי: הספק X", "docnos": ["SVT26000201", "svt26000202", "SVT26000203", "NOPE1"]}
+    assert c.post("/api/service-calls/incidents", headers=h["worker"], json=body).status_code == 403      # a manager only
+    d = c.post("/api/service-calls/incidents", headers=h["lead"], json=body).json()
+    inc = d["id"]
+    assert sorted(d["result"]["added"]) == ["SVT26000201", "SVT26000202", "SVT26000203"] and d["result"]["skipped"][0]["docno"] == "NOPE1"
+    d2 = c.post("/api/service-calls/incidents", headers=h["lead"], json={"title": "SVT another", "docnos": ["SVT26000201"]}).json()
+    assert d2["result"]["skipped"][0]["why"].startswith("כבר בתקלה")                                       # one open incident per ticket
+    up = f"/api/service-calls/incidents/{inc}/update"
+    # no customer may be named in the base text — everybody gets it
+    r = c.post(up, headers=h["lead"], json={"text": "התקלה אצל Beta Corp תוקנה", "dry_run": True})
+    assert r.status_code == 422 and "Beta Corp" in r.json()["detail"]
+    assert c.post(up, headers=h["worker"], json={"text": "x", "dry_run": True}).status_code == 403
+    text = "שלום {contact}, יש תקלה אצל ספק האינטרנט ואנחנו מטפלים בה."
+    pre = c.post(up, headers=h["lead"], json={"text": text, "dry_run": True}).json()
+    assert pre["send"] == 2 and pre["skipped"] == [{"docno": "SVT26000203", "why": "הקריאה סגורה"}]
+    texts = {p["docno"]: p["text"] for p in pre["preview"]}
+    assert texts["SVT26000201"].startswith("שלום דנה") and texts["SVT26000202"].startswith("שלום רון")
+
+    async def outbox_count():
+        async with AsyncSessionLocal() as db:
+            return (await db.execute(select(func.count()).select_from(SvcOutbox).join(SvcTicket, SvcTicket.id == SvcOutbox.ticket_id).where(SvcTicket.docno.like("SVT260002%")))).scalar()
+    from sqlalchemy import func
+    assert c.portal.call(outbox_count) == 0                                                               # the preview sends nothing
+    res = c.post(up, headers=h["lead"], json={"text": text, "dry_run": False}).json()
+    assert res["send"] == 2 and c.portal.call(outbox_count) == 2
+
+    async def replies():
+        async with AsyncSessionLocal() as db:
+            rows = (await db.execute(select(SvcTicket.docno, SvcMessage.text).join(SvcMessage, SvcMessage.ticket_id == SvcTicket.id)
+                                     .where(SvcTicket.docno.like("SVT260002%"), SvcMessage.kind == "reply"))).all()
+            return dict(rows)
+    rep = c.portal.call(replies)
+    assert set(rep) == {"SVT26000201", "SVT26000202"} and "רון" not in rep["SVT26000201"] and "דנה" not in rep["SVT26000202"]
+    card = c.get("/api/service-calls/tickets/SVT26000201", headers=h["worker"]).json()
+    assert card["incident"]["title"].startswith("SVT") and card["incident"]["updates"][0]["text"] == text
+    assert any(e["kind"] == "incident_update" for e in card["events"]) and "פנימי" not in str(card["incident"])
+    det = c.get(f"/api/service-calls/incidents/{inc}", headers=h["tech"]).json()
+    assert det["updates"][0]["sent"] == 2 and not det["can_manage"]
+    # remove a ticket; close; no update after closing; the tickets stay open
+    c.delete(f"/api/service-calls/incidents/{inc}/tickets/SVT26000203", headers=h["lead"])
+    assert len(c.get(f"/api/service-calls/incidents/{inc}", headers=h["tech"]).json()["tickets"]) == 2
+    c.post(f"/api/service-calls/incidents/{inc}/close", headers=h["lead"])
+    assert c.post(up, headers=h["lead"], json={"text": text, "dry_run": True}).status_code == 409
+    assert c.get("/api/service-calls/tickets/SVT26000201", headers=h["worker"]).json()["incident"] is None
+    assert c.portal.call(_ticket, "SVT26000201")[0].state == "unassigned"

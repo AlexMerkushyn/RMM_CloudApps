@@ -112,7 +112,7 @@ def ctx(app_client):
                 {"title": "מידע כללי", "fields": [{"label": "מספר לקוח ב-Priority", "value": "c900", "type": "priority"}]}]})
             c2 = Company(name=PREFIX + " שתיים", slug=PREFIX + "-2")
             db.add_all([c1, c2])
-            groups = {"creator": None, "viewer": {"m365.view": "read"}, "none": {"tickets.submit": "write"},
+            groups = {"creator": None, "viewer": {"m365.view": "read"}, "none": {"documents": "read"},
                       "admin": {"m365.view": "read", "m365.settings": "write", "m365.priority": "write", "portfolio.home": "read", "portfolio.m365": "read",
                                 "portfolio.employee_approve": "write", "portfolio.employees": "read"},
                       "tab": {"portfolio.m365": "read"}}

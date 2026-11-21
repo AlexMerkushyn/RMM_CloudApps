@@ -28,7 +28,7 @@ def ctx(app_client):
     async def setup():
         async with AsyncSessionLocal() as db:
             tokens = {}
-            for n, perms in {"read": {"system.diagnostics": "read"}, "write": {"system.diagnostics": "write"}, "none": {"tickets.submit": "write"}}.items():
+            for n, perms in {"read": {"system.diagnostics": "read"}, "write": {"system.diagnostics": "write"}, "none": {"documents": "read"}}.items():
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()

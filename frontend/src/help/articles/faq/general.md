@@ -47,7 +47,7 @@ tags: שאלות נפוצות, FAQ, איך, למה, מי יכול, איפה, מ�
 
 ## קריאות שירות ובוטים
 
-**איך פותחים קריאה?** מהטופס בפורטל, במייל לתיבת התמיכה (Mail2Priority) או ב-WhatsApp. ← [פתיחת קריאה](/help/tickets/new-ticket)
+**איך פותחים קריאה?** במייל לתיבת התמיכה (Mail2Priority), ב-WhatsApp או בטלפון (העוזר הקולי). הקריאה נפתחת ב-Priority. ← [Mail2Priority](/help/bots/mail2priority)
 
 **שלחתי מייל ולא נפתחה קריאה.** בדקו את הסימון בנושא: `[No client]` (השולח לא ב-Priority), `[Many Companies]` (כמה לקוחות — «בחר לקוח»), `[Error]`. ← [Mail2Priority](/help/bots/mail2priority), [יומן](/help/bots/mail2priority-logs)
 

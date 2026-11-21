@@ -74,13 +74,14 @@ export const HomeRedirect = () => {
     if (!user) return <Navigate to="/login" replace />;
     const can = (keys: string[]) => checkAnyPermission(user, keys, 'read');
     const target =
-        (isModuleEnabled('open_ticket') && can(['tickets.submit'])) ? '/new-ticket'
-        : (isModuleEnabled('portfolio') && can(['portfolio'])) ? '/portfolio'
+        (isModuleEnabled('portfolio') && can(['portfolio'])) ? '/portfolio'
         : can(MANAGEMENT_KEYS) ? '/admin'
         : can(['users', 'users.groups', 'users.audit']) ? '/users'
         : (isModuleEnabled('domain_tracking') && can(['domains'])) ? '/domains'
         : (isModuleEnabled('mail2priority') && can(['mail2priority'])) ? '/mail2priority'
         : (isModuleEnabled('whatsapp') && can(['whatsapp'])) ? '/whatsapp'
+        : (isModuleEnabled('service_calls') && can(['service_calls.work'])) ? '/service-calls'
+        : (isModuleEnabled('service_calls') && can(['service_calls.tv'])) ? '/service-calls/tv'     // the office TV's own user
         : isModuleEnabled('internal_kms') ? '/internal-kms'
         : null;
     if (!target) return <NoAccess message="לא הוגדרו לך הרשאות במערכת. פנו למנהל המערכת." />;

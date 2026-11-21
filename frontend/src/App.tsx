@@ -32,14 +32,19 @@ const FirewallPage = React.lazy(() => import('./pages/FirewallPage'));
 const AcronisPage = React.lazy(() => import('./pages/AcronisPage'));
 const ScreenConnectPage = React.lazy(() => import('./pages/ScreenConnectPage'));
 const TelephonyPage = React.lazy(() => import('./pages/TelephonyPage'));
+const ServiceCallsPage = React.lazy(() => import('./pages/ServiceCallsPage'));
+const ServiceCallsBoardsPage = React.lazy(() => import('./pages/ServiceCallsBoardsPage'));
+const ServiceCallsDashboardPage = React.lazy(() => import('./pages/ServiceCallsDashboardPage'));
+const ServiceCallsMyDayPage = React.lazy(() => import('./pages/ServiceCallsMyDayPage'));
+const ServiceCallsAgreementsPage = React.lazy(() => import('./pages/ServiceCallsAgreementsPage'));
+const ServiceCallsReportsPage = React.lazy(() => import('./pages/ServiceCallsReportsPage'));
+const ServiceCallsTvPage = React.lazy(() => import('./pages/ServiceCallsTvPage'));
 const CdataPage = React.lazy(() => import('./pages/CdataPage'));
 const M365Page = React.lazy(() => import('./pages/M365Page'));
 const M365ConsentPage = React.lazy(() => import('./pages/M365ConsentPage'));
-const FormBuilderPage = React.lazy(() => import('./pages/FormBuilderPage').then(m => ({ default: m.FormBuilderPage })));
 const EmployeesPage = React.lazy(() => import('./pages/EmployeesPage').then(m => ({ default: m.EmployeesPage })));
 const UsersPage = React.lazy(() => import('./pages/UsersPage').then(m => ({ default: m.UsersPage })));
 const PortfolioPage = React.lazy(() => import('./pages/PortfolioPage').then(m => ({ default: m.PortfolioPage })));
-const TicketSubmissionPage = React.lazy(() => import('./pages/TicketSubmissionPage').then(m => ({ default: m.TicketSubmissionPage })));
 const DocumentsPage = React.lazy(() => import('./pages/DocumentsPage').then(m => ({ default: m.DocumentsPage })));
 const InternalKmsPage = React.lazy(() => import('./pages/InternalKmsPage').then(m => ({ default: m.InternalKmsPage })));
 const HelpPortal = React.lazy(() => import('./pages/HelpPortal'));
@@ -60,6 +65,14 @@ const ForceChangeHandler = () => {
 /** «מרכז הידע» (/help) is a portal of its own — opened in a new window, without the portal's menus (pages/HelpPortal.tsx) */
 const HelpGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { pathname } = useLocation();
+  if (pathname === '/service-calls/tv') {
+    // «מסך טלוויזיה» of «קריאות שירות» — a full screen of its own, without the portal's menus (pages/ServiceCallsTvPage.tsx)
+    return (
+      <React.Suspense fallback={<Box display="flex" justifyContent="center" mt={6}><CircularProgress /></Box>}>
+        <Routes><Route path="/service-calls/tv" element={<RequireAuth permission={['service_calls.tv', 'service_calls.work']} module="service_calls"><ServiceCallsTvPage /></RequireAuth>} /></Routes>
+      </React.Suspense>
+    );
+  }
   if (pathname !== '/help' && !pathname.startsWith('/help/')) return <>{children}</>;
   return (
     <>
@@ -103,7 +116,6 @@ function App() {
                       <Route path="/login" element={<LoginPage />} />
                       <Route path="/login/duo-callback" element={<DuoCallbackPage />} />
                       <Route path="/" element={<HomeRedirect />} />
-                      <Route path="/new-ticket" element={<RequireAuth permission="tickets.submit" module="open_ticket"><TicketSubmissionPage /></RequireAuth>} />
 
                       {/* Management */}
                       {/* «ניהול» — every administrative setting of the portal (docs/ADMIN_MODULE.md); old addresses redirect */}
@@ -114,7 +126,6 @@ function App() {
                       <Route path="/global-smtp" element={<Navigate to="/admin/mail" replace />} />
                       <Route path="/companies/:id/smtp" element={<Navigate to="/admin/mail" replace />} />
                       <Route path="/ssl" element={<Navigate to="/admin/ssl" replace />} />
-                      <Route path="/companies/:id/form" element={<RequireAuth permission="tickets.forms" level="write"><FormBuilderPage /></RequireAuth>} />
                       <Route path="/companies/:id/employees" element={<RequireAuth permission="portfolio.employees" module="employees"><EmployeesPage /></RequireAuth>} />
                       <Route path="/users" element={<RequireAuth permission={['users', 'users.groups', 'users.audit']}><UsersPage /></RequireAuth>} />
 
@@ -133,6 +144,8 @@ function App() {
                       <Route path="/portfolio/:id/ad" element={<RequireAuth permission="portfolio.ad" module="ad"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/computers" element={<RequireAuth permission={['portfolio.screenconnect', 'screenconnect.view']} module="screenconnect"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/licenses" element={<RequireAuth permission={['portfolio.licenses', 'cdata.view']} module="cdata"><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/service-calls" element={<RequireAuth permission={['portfolio.service_calls', 'service_calls.work']} module="service_calls"><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/agreement" element={<RequireAuth permission={['portfolio.service_calls', 'service_calls.agreements']} module="service_calls"><PortfolioPage /></RequireAuth>} />
 
                       <Route path="/domains" element={<RequireAuth permission="domains" module="domain_tracking"><DomainsPage /></RequireAuth>} />
                       <Route path="/mail2priority/*" element={<RequireAuth permission="mail2priority" module="mail2priority"><Mail2PriorityPage /></RequireAuth>} />
@@ -140,6 +153,12 @@ function App() {
                       <Route path="/wa-relay/*" element={<RequireAuth permission="wa_relay" module="wa_relay"><WaRelayPage /></RequireAuth>} />
                       <Route path="/firewall/*" element={<RequireAuth permission="firewall" module="firewall"><FirewallPage /></RequireAuth>} />
                       <Route path="/acronis/*" element={<RequireAuth permission="acronis" module="acronis"><AcronisPage /></RequireAuth>} />
+                      <Route path="/service-calls" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsPage /></RequireAuth>} />
+                      <Route path="/service-calls/boards" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsBoardsPage /></RequireAuth>} />
+                      <Route path="/service-calls/dashboard" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsDashboardPage /></RequireAuth>} />
+                      <Route path="/service-calls/my-day" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsMyDayPage /></RequireAuth>} />
+                      <Route path="/service-calls/agreements" element={<RequireAuth permission="service_calls.agreements" module="service_calls"><ServiceCallsAgreementsPage /></RequireAuth>} />
+                      <Route path="/service-calls/reports" element={<RequireAuth permission="service_calls.reports" module="service_calls"><ServiceCallsReportsPage /></RequireAuth>} />
                       <Route path="/telephony" element={<RequireAuth permission={['voice_ai.calls', 'voice_ai.settings', 'telephony.view', 'telephony.settings', 'telephony.phones', 'telephony.assign', 'telephony.template', 'telephony.restrictions', 'telephony.provision_own', 'telephony.provision_any', 'telephony.calls_own', 'telephony.calls_all']} module="telephony"><TelephonyPage /></RequireAuth>} />
                       <Route path="/voice-ai" element={<VoiceAiMoved />} />
                       <Route path="/screenconnect/*" element={<RequireAuth permission={['screenconnect.view', 'screenconnect.settings']} module="screenconnect"><ScreenConnectPage /></RequireAuth>} />

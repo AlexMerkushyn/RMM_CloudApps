@@ -19,8 +19,8 @@ from app.core.permissions import module_enabled
 log = logging.getLogger(__name__)
 
 # key → the switch in system_settings.module_settings (portfolio is a dict with its own «enabled»)
-MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "screenconnect", "telephony", "voice_ai", "cdata", "domain_tracking",
-               "documents", "open_ticket", "internal_kms", "portfolio")
+MODULE_KEYS = ("priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "screenconnect", "telephony", "voice_ai", "service_calls", "cdata", "domain_tracking",
+               "documents", "internal_kms", "portfolio")
 SHARED = ("priority", "smtp")          # shared connections: no switch, used by several modules (2026-10-09)
 PORTFOLIO_SUBMODULES = ("employees", "kb", "network_map", "diagram")
 
@@ -295,6 +295,31 @@ async def _screenconnect(db: AsyncSession) -> dict:
     return _out("ok", "המחשבים של הלקוחות מתעדכנים מ-ScreenConnect (קריאה בלבד)", metrics, **upd)
 
 
+async def _service_calls(db: AsyncSession) -> dict:
+    """«קריאות שירות»: our copy of the Priority tickets (svc_*), never a Priority call."""
+    from app.models.service_calls import SvcSettings, SvcTicket
+    row = await db.get(SvcSettings, 1)
+    upd = {"updated": row.updated_at if row else None, "updated_by": row.updated_by if row else None}
+    if not row or not row.monitor_from:
+        return _out("setup", "עוד לא נקבע מאיזה תאריך לעקוב אחרי קריאות", configured=False,
+                    next_step="לקבוע «מעקב מתאריך» בהגדרות המודול", **upd)
+    active = await _count(db, select(func.count()).select_from(SvcTicket).where(SvcTicket.prio_active.is_(True)))
+    unassigned = await _count(db, select(func.count()).select_from(SvcTicket).where(SvcTicket.prio_active.is_(True), SvcTicket.state == "unassigned"))
+    metrics = [{"label": "קריאות פתוחות", "value": active}, {"label": "ממתינות להקצאה", "value": unassigned}]
+    last = row.last_sync or {}
+    upd["last_activity"] = last.get("at")
+    if last and last.get("ok") is False:
+        return _out("error", f"הסנכרון האחרון נכשל: {str(last.get('error') or '')[:160]}", metrics, **upd)
+    if not row.auto_sync:
+        return _out("idle", "הסנכרון האוטומטי כבוי", metrics, next_step="להפעיל «סנכרון אוטומטי» בהגדרות", **upd)
+    if not (row.calendar or {}).get("saved"):
+        return _out("warn", "שעות העבודה עוד לא נקבעו — פועל לפי ברירת המחדל (א׳–ה׳ 08:00–17:00)", metrics,
+                    next_step="לקבוע שעות עבודה בהגדרות", **upd)
+    if not row.last_full_at or _aware(row.last_full_at) < _now() - timedelta(minutes=3 * (row.full_minutes or 60)):
+        return _out("warn", "אין קריאה מלאה עדכנית מ-Priority", metrics, **upd)
+    return _out("ok", "הקריאות מתעדכנות מ-Priority (קריאה בלבד בשלב זה)", metrics, **upd)
+
+
 async def _cdata(db: AsyncSession) -> dict:
     from app.models.cdata import CdCustomer, CdLink, CdSettings, CdSubscription
     row = await db.get(CdSettings, 1)
@@ -430,14 +455,6 @@ async def _domains(db: AsyncSession) -> dict:
     return _out("ok", "בודק דומיינים ותעודות SSL", metrics)
 
 
-async def _open_ticket(db: AsyncSession) -> dict:
-    from app.models.form_schema import FormSchema
-    from app.models.ticket import Ticket
-    forms = await _count(db, select(func.count()).select_from(FormSchema))
-    week = await _count(db, select(func.count()).select_from(Ticket).where(Ticket.created_at >= _now() - timedelta(days=7)))
-    return _out("ok", "טפסי פתיחת קריאה לחברות", [{"label": "טפסים", "value": forms}, {"label": "קריאות בשבוע", "value": week}])
-
-
 async def _kms(db: AsyncSession) -> dict:
     """«מאגר מידע פנימי» (routers/internal_kms.py): general articles, users with a personal zone, requests waiting."""
     from app.models.kms_article import KmsArticle
@@ -470,7 +487,7 @@ async def _portfolio(db: AsyncSession) -> dict:
 COMPUTE: dict[str, Callable] = {
     "priority": _priority, "smtp": _smtp,
     "mail2priority": _mail2priority, "whatsapp": _whatsapp, "wa_relay": _wa_relay, "firewall": _firewall, "priority_sync": _priority_sync, "m365": _m365, "acronis": _acronis,
-    "ad": _ad, "screenconnect": _screenconnect, "telephony": _telephony, "voice_ai": _voice_ai, "cdata": _cdata, "documents": _documents, "domain_tracking": _domains, "open_ticket": _open_ticket, "internal_kms": _kms, "portfolio": _portfolio,
+    "ad": _ad, "screenconnect": _screenconnect, "telephony": _telephony, "voice_ai": _voice_ai, "service_calls": _service_calls, "cdata": _cdata, "documents": _documents, "domain_tracking": _domains, "internal_kms": _kms, "portfolio": _portfolio,
 }
 
 

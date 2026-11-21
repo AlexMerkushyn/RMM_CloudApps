@@ -28,7 +28,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('module-card-m365').waitFor({ timeout: 20000 });
         await page.locator('[data-testid^="module-card-"] [data-testid^="state-"]').first().waitFor({ timeout: 20000 });
         const cards = await page.locator('[data-testid^="module-card-"]').count();
-        check('hub: every module is a card', cards === 15, String(cards));
+        check('hub: every module is a card', cards === 18, String(cards));   // = MODULES in components/Modules/catalog.tsx
         check('hub: three groups', await page.getByText('ענן, גיבוי ותשתית').count() === 1 && await page.getByText('כלי עבודה בפורטל').count() === 1);
         check('hub: shared connections first, without a switch', await page.getByText('חיבורים משותפים', { exact: true }).count() === 1
             && await page.getByTestId('module-switch-priority').count() === 0);
@@ -83,27 +83,30 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByTestId('module-settings-link').waitFor();
         check('domains: one «הגדרות» link instead of three dialogs', await page.getByRole('button', { name: 'אינטגרציות' }).count() === 0);
 
-        // a switch without a wizard: «פתיחת קריאה» flipped and put back
-        ticketWas = status.modules.open_ticket.enabled;
+        // a switch without a wizard: «ספריית מסמכים» flipped and put back («פתיחת קריאה», the old example, was removed 2026-11-20)
+        ticketWas = status.modules.documents.enabled;
         await page.goto(`${BASE}/admin/modules`);
-        await page.getByTestId('module-switch-open_ticket').waitFor();
-        await page.getByTestId('module-switch-open_ticket').locator('input').click();
+        await page.getByTestId('module-switch-documents').waitFor();
+        await page.getByTestId('module-switch-documents').locator('input').click();
         if (ticketWas) {
             await page.getByTestId('module-off-dialog').waitFor();
             check('switching off asks and says what happens', await page.getByTestId('module-off-dialog').locator('li').count() >= 1);
             await page.getByTestId('module-off-confirm').click();
         }
         await page.waitForTimeout(1500);
-        const after = (await api('GET', '/system/modules/status')).json.modules.open_ticket.enabled;
+        const after = (await api('GET', '/system/modules/status')).json.modules.documents.enabled;
         check('the switch changed the module', after === !ticketWas);
         if (!ticketWas) {     // put it back: through the dialog
-            await page.getByTestId('module-switch-open_ticket').locator('input').click();
+            await page.getByTestId('module-switch-documents').locator('input').click();
             await page.getByTestId('module-off-dialog').waitFor();
             check('switching off asks and says what happens', await page.getByTestId('module-off-dialog').locator('li').count() >= 1);
             await page.getByTestId('module-off-confirm').click();
             await page.waitForTimeout(1500);
+        } else {              // put it back on: a module without a wizard turns on with one click
+            await page.getByTestId('module-switch-documents').locator('input').click();
+            await page.waitForTimeout(1500);
         }
-        check('the switch is back as it was', (await api('GET', '/system/modules/status')).json.modules.open_ticket.enabled === ticketWas);
+        check('the switch is back as it was', (await api('GET', '/system/modules/status')).json.modules.documents.enabled === ticketWas);
         // «גישה מרחוק»: the diagram editor through Cloudflare — on the module page itself, with its live state (owner 2026-10-22)
         await page.goto(`${BASE}/admin/security/remote`);
         await page.getByTestId('ra-editor-panel').first().waitFor({ timeout: 30000 });
@@ -122,7 +125,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('unexpected error', false, String(e));
         await shot('error');
     } finally {
-        if (ticketWas !== null) await api('PATCH', '/system/modules/open_ticket', { enabled: ticketWas }).catch(() => undefined);
+        if (ticketWas !== null) await api('PATCH', '/system/modules/documents', { enabled: ticketWas }).catch(() => undefined);
         await browser.close();
         console.log(`${results.filter(Boolean).length}/${results.length} passed`);
         process.exit(results.every(Boolean) ? 0 : 1);

@@ -21,7 +21,7 @@ celery_app.conf.result_backend_transport_options = {
 }
 
 # Explicitly include the task modules here
-celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.tasks.kms_tasks', 'app.tasks.tls_tasks', 'app.tasks.mail2priority_tasks', 'app.tasks.whatsapp_tasks', 'app.tasks.wa_relay_tasks', 'app.tasks.firewall_tasks', 'app.tasks.acronis_tasks', 'app.tasks.m365_tasks', 'app.tasks.priority_sync_tasks', 'app.tasks.release_tasks', 'app.tasks.diagnostics_tasks', 'app.tasks.screenconnect_tasks', 'app.tasks.remote_access_tasks', 'app.tasks.cdata_tasks', 'app.tasks.pbx_tasks', 'app.tasks.voice_ai_tasks', 'app.worker'])
+celery_app.conf.update(include=['app.tasks.backup_tasks', 'app.tasks.domain_tasks', 'app.tasks.audit_tasks', 'app.tasks.kms_tasks', 'app.tasks.tls_tasks', 'app.tasks.mail2priority_tasks', 'app.tasks.whatsapp_tasks', 'app.tasks.wa_relay_tasks', 'app.tasks.firewall_tasks', 'app.tasks.acronis_tasks', 'app.tasks.m365_tasks', 'app.tasks.priority_sync_tasks', 'app.tasks.release_tasks', 'app.tasks.diagnostics_tasks', 'app.tasks.screenconnect_tasks', 'app.tasks.remote_access_tasks', 'app.tasks.cdata_tasks', 'app.tasks.pbx_tasks', 'app.tasks.voice_ai_tasks', 'app.tasks.service_calls_tasks', 'app.worker'])
 
 from celery.schedules import crontab
 
@@ -41,6 +41,7 @@ celery_app.conf.beat_schedule = {
     'wa-relay-tick': {'task': 'wa_relay_tick', 'schedule': 5.0, 'options': {'expires': 5}},
     'firewall-tick': {'task': 'firewall_tick', 'schedule': 600.0, 'options': {'expires': 300}},
     'screenconnect-tick': {'task': 'screenconnect_tick', 'schedule': 60.0, 'options': {'expires': 60}},
+    'service-calls-tick': {'task': 'service_calls_tick', 'schedule': 60.0, 'options': {'expires': 60}},   # «קריאות שירות»: what sync.due says
     'check-backup-every-hour': {
         'task': 'check_auto_backup',
         'schedule': crontab(minute=0),

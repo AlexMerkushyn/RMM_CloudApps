@@ -1,0 +1,154 @@
+"""
+«ציוד לקוח» in a ticket (CONCEPT.md §17 stage 4, Т09 / Т40; stage 4b) — the devices of the ticket's company from the portal's
+local copies only, never a call to ScreenConnect / Acronis / FortiGate / Microsoft:
+* portal  — `svc_assets` (filled by the lab);
+* sc      — `sc_machines` of the ScreenConnect groups linked to the company (`sc_group_links`), not removed;
+* acronis — `acr_devices` of the Acronis customers linked to the company (`acr_company_links`);
+* fortigate — `fw_devices` of the company;
+* m365    — `m365_devices` of the company's tenants (all of them).
+Each source is offered only with its own permission (the «תיק לקוח» tab or the module's view) and module switch.
+A person ties a device (`svc_ticket_assets`, with a snapshot of name / model / serial). Suggested: devices whose serial is the
+ticket's SERNUM. The device's history: other tickets tied to it (or to its serial); «חוזרת» = another ticket in REPEAT_DAYS.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Optional
+
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.service_calls import SvcAsset, SvcEvent, SvcTicket, SvcTicketAsset
+from app.models.user import User
+from app.services.service_calls.actions import ActionError
+
+SOURCES = {"portal": "ציוד לקוח", "sc": "ScreenConnect", "acronis": "Acronis", "fortigate": "FortiGate", "m365": "Microsoft 365"}
+RIGHTS = {"sc": ("screenconnect", ["portfolio.screenconnect", "screenconnect.view"]), "acronis": ("acronis", ["portfolio.acronis", "acronis.view"]),
+          "fortigate": ("firewall", ["portfolio.firewall", "firewall.view"]), "m365": ("m365", ["portfolio.m365", "m365.view"])}
+REPEAT_DAYS = 30
+LIMIT = 300
+
+
+async def allowed_sources(db: AsyncSession, user: User) -> list[str]:
+    from app.core.permissions import module_enabled
+    from app.dependencies import get_module_settings, user_can
+    ms = await get_module_settings(db)
+    out = ["portal"]
+    for src, (module, perms) in RIGHTS.items():
+        if module_enabled(ms, module) and any(user_can(user, p, "read") for p in perms):
+            out.append(src)
+    return out
+
+
+def _iso(d) -> Optional[str]:
+    return d.isoformat() if d else None
+
+
+def _entry(source: str, key: str, name, model=None, serial=None, user=None, os=None, status=None, seen=None) -> dict:
+    return {"source": source, "source_label": SOURCES[source], "key": str(key), "name": name or "—", "model": model, "serial": serial,
+            "user": user, "os": os, "status": status, "last_seen": _iso(seen)}
+
+
+async def company_devices(db: AsyncSession, company_id, sources: list[str], q: str = "") -> list[dict]:
+    if company_id is None:
+        return []
+    like = f"%{q.strip()}%" if q and q.strip() else None
+    out: list[dict] = []
+    if "portal" in sources:
+        qq = select(SvcAsset).where(SvcAsset.company_id == company_id)
+        if like:
+            qq = qq.where(or_(SvcAsset.name.ilike(like), SvcAsset.serial.ilike(like), SvcAsset.model.ilike(like)))
+        out += [_entry("portal", a.id, a.name or a.model, a.model, a.serial, None, a.kind) for a in (await db.execute(qq.limit(LIMIT))).scalars()]
+    if "sc" in sources:
+        from app.models.screenconnect import ScGroupLink, ScMachine
+        groups = select(ScGroupLink.group_key).where(ScGroupLink.company_id == company_id)
+        qq = select(ScMachine).where(ScMachine.group_key.in_(groups), ScMachine.removed_at.is_(None))
+        if like:
+            qq = qq.where(or_(ScMachine.machine_name.ilike(like), ScMachine.name.ilike(like), ScMachine.serial.ilike(like), ScMachine.user_name.ilike(like)))
+        out += [_entry("sc", m.session_id, m.machine_name or m.name, " ".join(x for x in (m.manufacturer, m.model) if x) or None, m.serial,
+                       m.user_name, m.os_name, m.status, m.last_connected_at) for m in (await db.execute(qq.limit(LIMIT))).scalars()]
+    if "acronis" in sources:
+        from app.models.acronis import AcrCompanyLink, AcrDevice
+        tenants = select(AcrCompanyLink.tenant_uuid).where(AcrCompanyLink.company_id == str(company_id))
+        qq = select(AcrDevice).where(or_(AcrDevice.customer_uuid.in_(tenants), AcrDevice.tenant_uuid.in_(tenants)))
+        if like:
+            qq = qq.where(AcrDevice.name.ilike(like))
+        out += [_entry("acronis", d.resource_id, d.name, None, None, None, d.os_name, d.status, d.last_backup) for d in (await db.execute(qq.limit(LIMIT))).scalars()]
+    if "fortigate" in sources:
+        from app.models.firewall import FwDevice
+        qq = select(FwDevice).where(FwDevice.company_id == company_id)
+        out += [_entry("fortigate", d.id, d.name, d.model, d.serial, None, d.version, None, d.last_status_at) for d in (await db.execute(qq)).scalars()
+                if not like or q.strip().lower() in f"{d.name} {d.serial} {d.model or ''}".lower()]
+    if "m365" in sources:
+        from app.models.m365 import M365Device, M365Tenant
+        tenants = select(M365Tenant.id).where(M365Tenant.company_id == company_id)
+        qq = select(M365Device).where(M365Device.tenant_ref.in_(tenants))
+        if like:
+            qq = qq.where(or_(M365Device.name.ilike(like), M365Device.serial.ilike(like), M365Device.owner_upn.ilike(like)))
+        out += [_entry("m365", d.id, d.name, " ".join(x for x in (d.manufacturer, d.model) if x) or None, d.serial, d.owner_upn,
+                       " ".join(x for x in (d.os, d.os_version) if x) or None, d.compliance, d.last_sync) for d in (await db.execute(qq.limit(LIMIT))).scalars()]
+    return out
+
+
+async def history_counts(db: AsyncSession, rows: list[SvcTicketAsset], ticket_id: int, now: datetime) -> dict:
+    """For each tied device: other tickets with it (the same source + key, or the same serial) — all and within REPEAT_DAYS."""
+    out = {}
+    for r in rows:
+        cond = or_((SvcTicketAsset.source == r.source) & (SvcTicketAsset.key == r.key), *([SvcTicketAsset.serial == r.serial] if r.serial else []))
+        others = (await db.execute(select(SvcTicket.started_at).join(SvcTicketAsset, SvcTicketAsset.ticket_id == SvcTicket.id)
+                                   .where(cond, SvcTicket.id != ticket_id).distinct())).scalars().all()
+        out[r.id] = {"total": len(others), "recent": sum(1 for d in others if d and d >= now - timedelta(days=REPEAT_DAYS))}
+    return out
+
+
+async def card(db: AsyncSession, t: SvcTicket, user: User, now: Optional[datetime] = None) -> dict:
+    now = now or datetime.now(timezone.utc)
+    rows = (await db.execute(select(SvcTicketAsset).where(SvcTicketAsset.ticket_id == t.id).order_by(SvcTicketAsset.at))).scalars().all()
+    hist = await history_counts(db, rows, t.id, now)
+    sources = await allowed_sources(db, user)
+    suggested = []
+    if t.serial_no and t.company_id:
+        tied = {(r.source, r.key) for r in rows}
+        suggested = [d for d in await company_devices(db, t.company_id, sources, t.serial_no)
+                     if (d["serial"] or "").strip().lower() == t.serial_no.strip().lower() and (d["source"], d["key"]) not in tied]
+    return {"linked": [{"id": r.id, "source": r.source, "source_label": SOURCES.get(r.source, r.source), "key": r.key, "serial": r.serial,
+                        **(r.label or {}), "history": hist[r.id], "repeat": hist[r.id]["recent"] > 0} for r in rows],
+            "suggested": suggested, "sources": sources, "repeat_days": REPEAT_DAYS}
+
+
+async def link(db: AsyncSession, t: SvcTicket, user: User, source: str, key: str) -> SvcTicketAsset:
+    if source not in SOURCES:
+        raise ActionError(422, "מקור לא מוכר")
+    if source not in await allowed_sources(db, user):
+        raise ActionError(403, "אין הרשאה לציוד מהמקור הזה")
+    found = next((d for d in await company_devices(db, t.company_id, [source]) if d["key"] == str(key)), None)
+    if found is None:
+        raise ActionError(404, "המכשיר לא נמצא אצל החברה של הקריאה")
+    if (await db.execute(select(SvcTicketAsset.id).where(SvcTicketAsset.ticket_id == t.id, SvcTicketAsset.source == source, SvcTicketAsset.key == str(key)))).scalar():
+        raise ActionError(409, "המכשיר כבר מקושר לקריאה")
+    row = SvcTicketAsset(ticket_id=t.id, source=source, key=str(key)[:80], serial=(found["serial"] or None) and found["serial"][:120], user_id=user.id,
+                         label={k: found[k] for k in ("name", "model", "user", "os")})
+    db.add(row)
+    db.add(SvcEvent(ticket_id=t.id, kind="device_linked", source="portal", user_id=user.id, at=datetime.now(timezone.utc),
+                    data={"source": SOURCES[source], "name": found["name"], "serial": found["serial"]}))
+    await db.commit()
+    return row
+
+
+async def unlink(db: AsyncSession, t: SvcTicket, user: User, link_id: int) -> None:
+    row = await db.get(SvcTicketAsset, link_id)
+    if row is None or row.ticket_id != t.id:
+        raise ActionError(404, "המכשיר לא מקושר לקריאה")
+    await db.delete(row)
+    db.add(SvcEvent(ticket_id=t.id, kind="device_unlinked", source="portal", user_id=user.id, at=datetime.now(timezone.utc),
+                    data={"name": (row.label or {}).get("name")}))
+    await db.commit()
+
+
+async def device_tickets(db: AsyncSession, link_id: int) -> list[SvcTicket]:
+    r = await db.get(SvcTicketAsset, link_id)
+    if r is None:
+        raise ActionError(404, "המכשיר לא נמצא")
+    cond = or_((SvcTicketAsset.source == r.source) & (SvcTicketAsset.key == r.key), *([SvcTicketAsset.serial == r.serial] if r.serial else []))
+    return (await db.execute(select(SvcTicket).join(SvcTicketAsset, SvcTicketAsset.ticket_id == SvcTicket.id).where(cond)
+                             .distinct().order_by(SvcTicket.started_at.desc().nullslast()).limit(100))).scalars().all()

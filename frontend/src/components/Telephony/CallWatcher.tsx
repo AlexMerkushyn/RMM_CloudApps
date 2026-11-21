@@ -11,7 +11,7 @@ import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { useAuth } from '../../contexts/AuthContext';
 import { useSettings } from '../../contexts/SettingsContext';
-import { checkAnyPermission } from '../PermissionGuard';
+import { checkAnyPermission, checkPermission } from '../PermissionGuard';
 import type { TpCall } from '../../types/telephony';
 
 const SEEN_KEY = 'pbx_seen_calls';
@@ -36,6 +36,7 @@ export const CallWatcher: React.FC = () => {
     const { enqueueSnackbar, closeSnackbar } = useSnackbar();
     const on = !!user && !!user.pbx_extension && isModuleEnabled('telephony') && user.pbx_popup_mode !== 'off'
         && checkAnyPermission(user, ['telephony.calls_own', 'telephony.calls_all'], 'read');
+    const svcOn = !!user && isModuleEnabled('service_calls') && checkPermission(user, 'service_calls.work', 'read');   // stage 4a
     const act = useRef<(c: TpCall, mode: string) => void>(() => undefined);
 
     act.current = (c, mode) => {
@@ -52,6 +53,7 @@ export const CallWatcher: React.FC = () => {
                     }}>פתח «בית»</Button>}
                     {!target && c.match !== 'one' && <Button color="inherit" size="small" onClick={() => { open('/telephony'); closeSnackbar(key); }}>ליומן השיחות</Button>}
                     {c.match === 'many' && c.candidates.slice(0, 3).map(p => <Button key={p.employee_id} color="inherit" size="small" onClick={() => { open(`/portfolio/${p.company_id}/home`); closeSnackbar(key); }}>{p.full_name}{p.company_name ? ` · ${p.company_name}` : ''}</Button>)}
+                    {svcOn && c.direction !== 'internal' && <Button color="inherit" size="small" data-testid="call-svc" onClick={() => { open(`/service-calls?call=${c.id}`); closeSnackbar(key); }}>קריאות פתוחות</Button>}
                     <Button color="inherit" size="small" onClick={() => closeSnackbar(key)}>סגירה</Button>
                 </>
             ),

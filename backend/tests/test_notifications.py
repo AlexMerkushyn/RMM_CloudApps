@@ -39,7 +39,7 @@ def ctx(app_client):
             db.add(FwDevice(company_id=c.id, serial="FGTNTF0000002", hostname="ntf-fresh", last_status_at=now - timedelta(hours=2)))
             tokens = {}
             for n, perms in {"fw": {"firewall.view": "read"}, "tab": {"portfolio.firewall": "read"}, "mods": {"system.modules": "write"},
-                             "none": {"tickets.submit": "write"}}.items():
+                             "none": {"documents": "read"}}.items():
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()

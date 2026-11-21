@@ -14,7 +14,6 @@ interface SettingsContextType {
 const SettingsContext = createContext<SettingsContextType | null>(null);
 
 const defaultSettings: ModuleSettings = {
-    open_ticket: true,
     domain_tracking: true,
     internal_kms: true,
     mail2priority: true,
@@ -27,6 +26,7 @@ const defaultSettings: ModuleSettings = {
     ad: true,
     screenconnect: true,
     telephony: false,
+    service_calls: false,
     cdata: true,
     documents: true,
     portfolio: {
@@ -69,7 +69,6 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const isModuleEnabled = (path: string): boolean => {
         if (!settings) return true;
 
-        if (path === 'open_ticket') return settings.open_ticket;
         if (path === 'domain_tracking') return settings.domain_tracking;
         if (path === 'internal_kms') return settings.internal_kms;
         if (path === 'mail2priority') return settings.mail2priority !== false;
@@ -82,6 +81,7 @@ export const SettingsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (path === 'ad') return settings.ad !== false;
         if (path === 'screenconnect') return settings.screenconnect !== false;
         if (path === 'telephony') return settings.telephony === true;
+        if (path === 'service_calls') return settings.service_calls === true;
         if (path === 'voice_ai') return settings.voice_ai === true;
         if (path === 'cdata') return settings.cdata !== false;
         if (path === 'documents') return settings.documents !== false;

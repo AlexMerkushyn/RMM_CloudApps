@@ -11,6 +11,10 @@ Computed on request from our DB (services/module_status.py, the firewall copy) �
   employees  employees already on «עובדים» that the M365 / AD sync changed and that wait for «סנכרון ... ל-Priority»
              (owner 2026-10-18; one item per company → its «עובדים»); portfolio.employees, the priority_sync module on
 
+  service_calls  «קריאות שירות» (stage 1B2b): on MY tickets — a customer answered after my last action, the follow-up
+             time of a waiting ticket came, a write to Priority failed / conflicted; for everyone who works on tickets — a VIP
+             ticket nobody took for `auto_rules.vip_untaken_min` minutes (default 15). service_calls.work, the module on
+
 Each item: {key, kind, severity warn|error, title, text, link, at}. `key` changes when the condition changes (another
 day, another message), so the page can tell new ones from those already seen (kept per browser).
 """
@@ -23,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 MODULE_TITLES = {
     "priority": "חיבור ל-Priority", "smtp": "דואר יוצא (SMTP)", "mail2priority": "Mail2Priority", "whatsapp": "WhatsApp", "wa_relay": "בוט טכנאים",
     "firewall": "פיירוולים (FortiGate)", "priority_sync": "סנכרון עובדים ↔ Priority", "m365": "Microsoft 365", "acronis": "Acronis",
-    "ad": "Active Directory מקומי", "domain_tracking": "מעקב דומיינים", "open_ticket": "פתיחת קריאה", "internal_kms": "מאגר מידע פנימי",
+    "ad": "Active Directory מקומי", "domain_tracking": "מעקב דומיינים", "service_calls": "קריאות שירות", "internal_kms": "מאגר מידע פנימי",
     "portfolio": "תיק לקוח", "cdata": "C-Data — רישיונות Microsoft", "voice_ai": "עוזר קולי",
 }
 OFFLINE_HOURS = 26          # = routers/firewall.ONLINE_HOURS: a daily report a little late is not «offline»
@@ -93,6 +97,8 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
                 out.append({"key": f"empsug:{cid}:{n}", "kind": "employees", "severity": "warn", "title": "הצעות קישור לעובדים",
                             "text": f"{names.get(cid, '')} · {n} עובדים / אנשי קשר שנראים כמו אותו אדם — ממתינים להחלטה".strip(" ·"),
                             "link": f"/portfolio/{cid}/employees?suggestions=1", "at": at.isoformat() if at else None})
+    if module_enabled(ms, "service_calls") and user_can(user, "service_calls.work", "read"):
+        out += await _service_calls(db, user)
     if user_can(user, "portfolio.work_procedures", "read"):
         # «נהלי עבודה» waiting for my approval (routers/work_procedures.py, 2026-10-21) — one item per company
         from app.models.company import Company as _Co
@@ -259,4 +265,173 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"mod:{key}:{m.get('state')}:{m.get('message')}", "kind": "module", "module": key, "severity": m["state"],
                         "title": MODULE_TITLES.get(key, key), "text": m.get("message") or "", "link": f"/admin/modules/{key}", "at": m.get("last_activity")})
     out.sort(key=lambda i: (i["severity"] != "error", i["kind"] != "firewall"))
+    return out
+
+
+
+
+async def _service_calls(db: AsyncSession, user) -> list[dict]:
+    from sqlalchemy import or_
+    from app.models.service_calls import SvcOutbox, SvcTicket
+    from app.models.service_calls import SvcSettings
+    from app.services.service_calls import settings as svc_cfg
+    now = datetime.now(timezone.utc)
+    out: list[dict] = []
+    srow = await db.get(SvcSettings, 1)
+    auto = svc_cfg.normalize_auto_rules(srow.auto_rules if srow else None)     # stage 2g: a switched-off rule does not notify either
+    mine = (await db.execute(select(SvcTicket).where(SvcTicket.owner_id == user.id, SvcTicket.prio_active.is_(True)))).scalars().all()
+    for t in mine:
+        link = f"/service-calls?t={t.docno}"
+        if t.last_customer_at and (not t.last_tech_at or t.last_customer_at > t.last_tech_at):
+            out.append({"key": f"svc:reply:{t.docno}:{t.last_customer_at.isoformat()}", "kind": "service_calls", "severity": "warn",
+                        "title": f"הלקוח השיב בקריאה {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
+                        "link": link, "at": t.last_customer_at.isoformat()})
+        if auto["follow_up_due"] and t.state == "waiting" and t.follow_up_at and t.follow_up_at <= now:
+            out.append({"key": f"svc:due:{t.docno}:{t.follow_up_at.isoformat()}", "kind": "service_calls", "severity": "warn",
+                        "title": f"מועד המעקב הגיע: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
+                        "link": link, "at": t.follow_up_at.isoformat()})
+    # SLA (stage 3a): my tickets past a warning threshold / past the target — the status the tick keeps (never computed here)
+    sla_cfg = svc_cfg.normalize_sla(srow.sla if srow else None)
+    for t in mine:
+        warn = sla_cfg["vip_warn_pct"] if t.vip else sla_cfg["warn_pct"]
+        for key, st in (t.sla_status or {}).items():
+            if not isinstance(st, dict) or st.get("met_at") or st.get("final"):
+                continue
+            label = svc_cfg.SLA_TARGETS.get(key, key)
+            if st.get("breached"):
+                out.append({"key": f"svc:sla:{t.docno}:{key}:100", "kind": "service_calls", "severity": "error",
+                            "title": f"חריגה מ-SLA ({label}): {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
+                            "link": f"/service-calls?t={t.docno}", "at": None})
+            elif passed := [p for p in warn if st.get("pct", 0) >= p]:
+                out.append({"key": f"svc:sla:{t.docno}:{key}:{passed[-1]}", "kind": "service_calls", "severity": "warn",
+                            "title": f"SLA: {st['pct']}% מיעד «{label}» — {t.docno}",
+                            "text": (f"עד {datetime.fromisoformat(st['due_at']).astimezone(svc_cfg.TZ).strftime('%d/%m %H:%M')}" if st.get("due_at") else ""),
+                            "link": f"/service-calls?t={t.docno}", "at": None})
+    if mine:
+        bad = (await db.execute(select(SvcOutbox.ticket_id, func.count(), func.max(SvcOutbox.created_at))
+                                .where(SvcOutbox.ticket_id.in_([t.id for t in mine]), SvcOutbox.state.in_(("failed", "conflict")))
+                                .group_by(SvcOutbox.ticket_id))).all()
+        by_id = {t.id: t for t in mine}
+        for tid, n, at in bad:
+            t = by_id[tid]
+            out.append({"key": f"svc:out:{t.docno}:{n}:{at.isoformat() if at else ''}", "kind": "service_calls", "severity": "error",
+                        "title": f"עדכון ל-Priority לא עבר: {t.docno}", "text": "לפרטים — «עדכונים ל-Priority» בכרטיס הקריאה",
+                        "link": f"/service-calls?t={t.docno}", "at": at.isoformat() if at else None})
+    # «הצעת מחיר» / «מעבדה» reminders (stage 2a)
+    from app.models.service_calls import SvcLabJob, SvcQuote
+    from app.services.service_calls import settings as svc_cfg
+    today = datetime.now(svc_cfg.TZ).date()
+    for q, t in (await db.execute(select(SvcQuote, SvcTicket).join(SvcTicket, SvcTicket.id == SvcQuote.ticket_id)
+                                  .where(SvcQuote.step.in_(("prepare", "sent")), SvcTicket.prio_active.is_(True)))).all():
+        if q.step == "prepare" and q.preparer_id == user.id and q.due_date and q.due_date < today:
+            out.append({"key": f"svc:qprep:{q.id}", "kind": "service_calls", "severity": "warn", "title": f"הצעת מחיר לא נשלחה: {t.docno}",
+                        "text": f"היה צריך לשלוח עד {q.due_date.strftime('%d/%m/%Y')}", "link": f"/service-calls?t={t.docno}", "at": None})
+        if q.step == "sent" and t.owner_id == user.id and q.sent_at and q.sent_at < now - timedelta(days=svc_cfg.QUOTE_NO_ANSWER_DAYS):
+            out.append({"key": f"svc:qwait:{q.id}", "kind": "service_calls", "severity": "warn", "title": f"אין תשובה להצעת מחיר: {t.docno}",
+                        "text": f"נשלחה {q.sent_at.astimezone(svc_cfg.TZ).strftime('%d/%m/%Y')}" + (f" · {q.prio_number}" if q.prio_number else ""),
+                        "link": f"/service-calls?t={t.docno}", "at": q.sent_at.isoformat()})
+    for j, t in (await db.execute(select(SvcLabJob, SvcTicket).join(SvcTicket, SvcTicket.id == SvcLabJob.ticket_id)
+                                  .where(SvcLabJob.step != "returned", SvcTicket.owner_id == user.id))).all():
+        if j.step == "waiting_parts" and j.part_eta and j.part_eta <= today:
+            out.append({"key": f"svc:part:{j.id}:{j.part_eta.isoformat()}", "kind": "service_calls", "severity": "warn",
+                        "title": f"הגיע מועד החלק: {t.docno}", "text": (j.part or "")[:80], "link": f"/service-calls?t={t.docno}", "at": None})
+        elif j.step not in ("waiting_parts", "ready") and j.step_since and j.step_since < now - timedelta(days=svc_cfg.LAB_STUCK_DAYS):
+            out.append({"key": f"svc:labstuck:{j.id}:{j.step}", "kind": "service_calls", "severity": "warn",
+                        "title": f"מכשיר במעבדה בלי התקדמות: {t.docno}", "text": f"«{svc_cfg.LAB_STEPS.get(j.step)}» כבר {(now - j.step_since).days} ימים",
+                        "link": f"/service-calls?t={t.docno}", "at": j.step_since.isoformat()})
+    # my tasks whose time came (stage 2c)
+    from app.models.service_calls import SvcTask
+    for k, t in (await db.execute(select(SvcTask, SvcTicket).join(SvcTicket, SvcTicket.id == SvcTask.ticket_id)
+                                  .where(SvcTask.assignee_id == user.id, SvcTask.done_at.is_(None), SvcTask.due_at <= now))).all():
+        out.append({"key": f"svc:task:{k.id}", "kind": "service_calls", "severity": "warn", "title": f"משימה: {k.title[:60]}",
+                    "text": f"קריאה {t.docno} · הזמן עבר", "link": f"/service-calls?t={t.docno}", "at": k.due_at.isoformat()})
+    # the manager of the day (stage 2b): tickets nobody took for `unassigned_alert_min`; with no manager today — those with
+    # «שיבוץ וניהול», plus a reminder to set one during working hours
+    from app.dependencies import user_can as _can
+    from app.models.service_calls import SvcDuty
+    duty = await db.get(SvcDuty, today)
+    holder = _can(user, "service_calls.assign", "write")
+    if auto["unassigned_long"] and ((duty and duty.user_id == user.id) or (duty is None and holder)):
+        mins = (srow.unassigned_alert_min if srow else 60) or 60
+        n, oldest = (await db.execute(select(func.count(), func.min(SvcTicket.started_at)).where(
+            SvcTicket.prio_active.is_(True), SvcTicket.owner_id.is_(None), SvcTicket.state == "unassigned",
+            SvcTicket.started_at <= now - timedelta(minutes=mins), SvcTicket.started_at >= now - timedelta(days=30)))).one()
+        if n:
+            out.append({"key": f"svc:unassigned:{today.isoformat()}:{n}", "kind": "service_calls", "severity": "warn",
+                        "title": f"{n} קריאות בלי מטפל יותר מ-{mins} דקות", "text": "לשבץ מ«לוח המנהל»",
+                        "link": "/service-calls/dashboard", "at": oldest.isoformat() if oldest else None})
+    if (duty and duty.user_id == user.id) or (duty is None and holder):          # open breaches of SLA — the manager of the day
+        from app.services.service_calls import sla as svc_sla
+        n = (await db.execute(select(func.count()).where(SvcTicket.prio_active.is_(True), svc_sla.queue_cond("breached")))).scalar() or 0
+        if n:
+            out.append({"key": f"svc:slab:{today.isoformat()}:{n}", "kind": "service_calls", "severity": "error",
+                        "title": f"{n} קריאות בחריגה מ-SLA", "text": "הרשימה בתור — «חריגה מ-SLA»", "link": "/service-calls?sla=breached", "at": None})
+    if duty is None and holder and srow and svc_cfg.is_work_time(svc_cfg.normalize_calendar(srow.calendar)):
+        out.append({"key": f"svc:noduty:{today.isoformat()}", "kind": "service_calls", "severity": "warn", "title": "לא הוגדר מנהל תורן להיום",
+                    "text": "ההתראות של המנהל מגיעות לכל מי שיש לו «שיבוץ וניהול»", "link": "/service-calls/dashboard", "at": None})
+    # hand-overs (stage 2e): offered to me; declined (mine, the last day); nobody accepted — the manager of the day
+    from app.models.service_calls import SvcTransfer
+    from app.models.user import User
+    tmin = (srow.transfer_accept_min if srow else 30) or 30
+    for tr, t in (await db.execute(select(SvcTransfer, SvcTicket).join(SvcTicket, SvcTicket.id == SvcTransfer.ticket_id)
+                                   .where(SvcTransfer.state == "pending", SvcTransfer.to_id == user.id))).all():
+        out.append({"key": f"svc:trin:{tr.id}", "kind": "service_calls", "severity": "warn", "title": f"הועברה אליך קריאה — לקבל? {t.docno}",
+                    "text": f"{t.cust_des or ''} · {tr.reason[:80]}".strip(" ·"), "link": f"/service-calls?t={t.docno}", "at": tr.created_at.isoformat()})
+    for tr, t in (await db.execute(select(SvcTransfer, SvcTicket).join(SvcTicket, SvcTicket.id == SvcTransfer.ticket_id)
+                                   .where(SvcTransfer.state == "declined", SvcTransfer.from_id == user.id,
+                                          SvcTransfer.decided_at >= now - timedelta(days=1)))).all():
+        out.append({"key": f"svc:trno:{tr.id}", "kind": "service_calls", "severity": "warn", "title": f"ההעברה נדחתה: {t.docno}",
+                    "text": f"{tr.decided_by or ''}: {(tr.answer or '')[:80]}".strip(": "), "link": f"/service-calls?t={t.docno}", "at": tr.decided_at.isoformat()})
+    if (duty and duty.user_id == user.id) or (duty is None and holder):
+        for tr, t in (await db.execute(select(SvcTransfer, SvcTicket).join(SvcTicket, SvcTicket.id == SvcTransfer.ticket_id)
+                                       .where(SvcTransfer.state == "pending", SvcTransfer.created_at <= now - timedelta(minutes=tmin)))).all():
+            who = {u.id: (u.full_name or u.username) for u in (await db.execute(select(User).where(User.id.in_([x for x in (tr.from_id, tr.to_id) if x])))).scalars()}
+            out.append({"key": f"svc:trlate:{tr.id}", "kind": "service_calls", "severity": "warn", "title": f"העברה לא התקבלה {tmin}+ דקות: {t.docno}",
+                        "text": f"{who.get(tr.from_id, '?')} ← {who.get(tr.to_id, '?')}", "link": f"/service-calls?t={t.docno}", "at": tr.created_at.isoformat()})
+    # a forgotten «אצל לקוח» (stage 2d): to the technician, and to the manager of the day (no manager — «שיבוץ וניהול»)
+    from app.models.service_calls import SvcPresence
+    from app.services.service_calls import presence as svc_presence
+    omin = (srow.onsite_alert_min if srow else 180) or 180
+    is_mgr = (duty and duty.user_id == user.id) or (duty is None and holder)
+    for p in (await db.execute(select(SvcPresence).where(SvcPresence.status == "onsite", SvcPresence.status_since <= now - timedelta(minutes=omin),
+                                                         *([] if is_mgr else [SvcPresence.user_id == user.id])))).scalars().all():
+        if not svc_presence.on_shift(p, now):
+            continue
+        hours = f"{(now - p.status_since).total_seconds() / 3600:.1f}"
+        if p.user_id == user.id:
+            out.append({"key": f"svc:onsite:{p.status_since.isoformat()}", "kind": "service_calls", "severity": "warn",
+                        "title": f"עדיין «אצל לקוח» — {hours} שעות", "text": "אם חזרת — «חזרתי למענה» בתפריט הנוכחות למעלה",
+                        "link": "/service-calls/my-day", "at": p.status_since.isoformat()})
+        else:
+            who = await db.get(User, p.user_id)
+            if who is None or not who.is_active:
+                continue
+            out.append({"key": f"svc:onsite:{p.user_id}:{p.status_since.isoformat()}", "kind": "service_calls", "severity": "warn",
+                        "title": f"{who.full_name or who.username} «אצל לקוח» כבר {hours} שעות", "text": "לבדוק — אפשר לתקן את הנוכחות מ«לוח המנהל»",
+                        "link": "/service-calls/dashboard", "at": p.status_since.isoformat()})
+    # automatic rules (stage 2g): thresholds / switches from the settings; «בלי תנועה» — the owner, and a count to the manager
+    from app.services.service_calls import rules as svc_rules
+    if auto["stale"]:
+        hours = auto["stale_hours"]
+        for t, at in (await db.execute(svc_rules.stale_query(now, hours).where(SvcTicket.owner_id == user.id))).all():
+            out.append({"key": f"svc:stale:{t.docno}:{at.isoformat()}", "kind": "service_calls", "severity": "warn",
+                        "title": f"קריאה בלי תנועה {hours}+ שעות: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
+                        "link": f"/service-calls?t={t.docno}", "at": at.isoformat()})
+        if is_mgr:
+            n = (await db.execute(select(func.count()).select_from(svc_rules.stale_query(now, hours).subquery()))).scalar() or 0
+            if n:
+                out.append({"key": f"svc:stale-all:{today.isoformat()}:{n}", "kind": "service_calls", "severity": "warn",
+                            "title": f"{n} קריאות בלי תנועה {hours}+ שעות", "text": "«יומן כללים» ב«לוח המנהל»",
+                            "link": "/service-calls/dashboard", "at": None})
+    if auto["vip_untaken"]:
+        vip_rows = (await db.execute(select(SvcTicket).where(SvcTicket.prio_active.is_(True), SvcTicket.vip.is_(True), SvcTicket.owner_id.is_(None),
+                                                    SvcTicket.state == "unassigned",
+                                                    or_(SvcTicket.started_at.is_(None), SvcTicket.started_at <= now - timedelta(minutes=auto["vip_untaken_min"])),
+                                                    SvcTicket.started_at >= now - timedelta(days=30)))).scalars().all()
+    else:
+        vip_rows = []
+    for t in vip_rows:
+        out.append({"key": f"svc:vip:{t.docno}", "kind": "service_calls", "severity": "error",
+                    "title": f"קריאת VIP בלי מטפל: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
+                    "link": f"/service-calls?t={t.docno}", "at": t.started_at.isoformat() if t.started_at else None})
     return out

@@ -1,0 +1,274 @@
+"""
+A person's work on a ticket (stage 1B, docs/service_calls/CONCEPT.md §8–§9): «קח אליי» and the moves between the working
+states. Everything happens in the portal at once; what Priority must know (status + TECHNICIANLOGIN, one PATCH) goes to
+svc_outbox and is sent by Celery (services/service_calls/outbox.py) — never from the request itself.
+
+* No overwrite (§2.4): every change carries the version the person saw; a stale one is 409 with who changed it.
+* Only the owner moves a ticket (another technician takes it first, or — later — a manager reassigns it).
+"""
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models.service_calls import SvcEvent, SvcMessage, SvcOutbox, SvcTechnician, SvcTicket
+from app.models.user import User
+from app.services.service_calls import settings as cfg
+
+CLOSED = ("closed", "final", "cancelled")
+EVENT_TEXT = {
+    "taken": "נלקחה לטיפול",
+    "state": "המצב השתנה",
+    "priority_written": "עודכן ב-Priority",
+    "priority_failed": "העדכון ב-Priority נכשל",
+    "priority_conflict": "לא עודכן ב-Priority: הסטטוס שם השתנה בינתיים",
+    "reply": "נשלחה תשובה ללקוח",
+    "note": "נוספה הערה פנימית",
+    "released": "הקריאה שוחררה — חזרה ל«ממתינה להקצאה»",
+    "assigned": "שובצה ע״י המנהל",
+    "task_add": "נוספה משימה",
+    "task_done": "משימה בוצעה",
+    "task_undone": "משימה נפתחה מחדש",
+    "task_delete": "משימה נמחקה",
+    "transferred": "הקריאה הועברה",
+    "transfer_offered": "הוצעה העברה — ממתינה לקבלה",
+    "transfer_declined": "ההעברה נדחתה",
+    "transfer_cancelled": "ההעברה בוטלה",
+    "checklist_add": "נוסף צ'ק-ליסט",
+    "action_template": "בוצעה פעולה מוכנה",
+    "rule": "כלל אוטומטי",
+    "sla_breach": "חריגה מיעד SLA",
+    "call_linked": "שיחה קושרה לקריאה",
+    "device_linked": "מכשיר קושר לקריאה",
+    "incident_added": "צורפה לתקלה כללית",
+    "incident_removed": "הוצאה מתקלה כללית",
+    "incident_update": "נשלח עדכון של תקלה כללית ללקוח",
+    "kms_created": "נוצר מאמר ב«מאגר מידע פנימי» (אישי, אחרי בדיקה)",
+    "device_unlinked": "קישור המכשיר בוטל",
+    "call_unlinked": "קישור השיחה בוטל",
+    "time_call": "שיחה נרשמה כזמן «טלפון»",
+    "call_missed_task": "שיחה שלא נענתה — נוספה משימה «לחזור»",
+    "sla_explained": "נוסף הסבר לחריגה מ-SLA",
+    "vip_company": "סומנה VIP: לחברה הסכם שירות VIP",
+    "timer_start": "הטיימר התחיל",
+    "timer_stop": "הטיימר נעצר",
+    "time_manual": "נרשם זמן ידנית",
+    "time_edit": "רשומת זמן תוקנה",
+    "time_delete": "רשומת זמן נמחקה",
+}
+MAX_TEXT = 8000
+
+
+class ActionError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status, self.message = status, message
+
+
+async def login_of(db: AsyncSession, user_id) -> Optional[str]:
+    return (await db.execute(select(SvcTechnician.priority_login).where(SvcTechnician.user_id == user_id))).scalar()
+
+
+async def _bump(db: AsyncSession, t: SvcTicket, version: int, **values) -> None:
+    """Atomic «only if nobody changed it since the person looked» (409 otherwise)."""
+    tid = t.id                       # read before a rollback expires the object
+    res = await db.execute(update(SvcTicket).where(SvcTicket.id == tid, SvcTicket.version == version)
+                           .values(version=version + 1, updated_at=datetime.now(timezone.utc), **values))
+    if res.rowcount != 1:
+        await db.rollback()
+        fresh = await db.get(SvcTicket, tid, populate_existing=True)
+        who = await db.get(User, fresh.owner_id) if fresh.owner_id else None
+        raise ActionError(409, "הקריאה עודכנה בינתיים" + (f" — היא אצל {who.username}" if who else "") + ". רעננו ונסו שוב")
+
+
+async def _expected(db: AsyncSession, t: SvcTicket) -> tuple[Optional[str], Optional[str]]:
+    """(status, technician) Priority will have when the writes still waiting are sent — the next write compares to these."""
+    status, tech = t.prio_status, t.prio_technician
+    for o in (await db.execute(select(SvcOutbox).where(SvcOutbox.ticket_id == t.id, SvcOutbox.state == "pending")
+                               .order_by(SvcOutbox.id))).scalars().all():
+        status = (o.payload or {}).get("CALLSTATUSCODE", status)
+        tech = (o.payload or {}).get("TECHNICIANLOGIN", tech)
+    return status, tech
+
+
+async def _enqueue(db: AsyncSession, t: SvcTicket, user: User, status: Optional[str], technician: Optional[str]) -> Optional[SvcOutbox]:
+    exp_status, exp_tech = await _expected(db, t)
+    payload = {}
+    if status and status != exp_status:
+        payload["CALLSTATUSCODE"] = status
+    if technician and technician != exp_tech:
+        payload["TECHNICIANLOGIN"] = technician
+    if not payload:
+        return None
+    row = SvcOutbox(ticket_id=t.id, action="status", payload=payload, expect_status=exp_status,
+                    idem_key=uuid.uuid4().hex, state="pending", created_by=user.id, next_at=datetime.now(timezone.utc))
+    db.add(row)
+    return row
+
+
+def _event(db: AsyncSession, t: SvcTicket, user: User, kind: str, data: dict) -> None:
+    db.add(SvcEvent(ticket_id=t.id, kind=kind, source="portal", user_id=user.id, data=data, at=datetime.now(timezone.utc)))
+
+
+async def take(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: dict) -> Optional[SvcOutbox]:
+    if t.state in CLOSED or not t.prio_active:
+        raise ActionError(409, "הקריאה סגורה")
+    if t.owner_id and t.owner_id != user.id:
+        who = await db.get(User, t.owner_id)
+        raise ActionError(409, f"הקריאה כבר נלקחה ע״י {who.username if who else 'משתמש אחר'}")
+    new_state = "assigned" if t.state == "unassigned" else t.state
+    before = t.state
+    await _bump(db, t, version, owner_id=user.id, state=new_state, last_tech_at=datetime.now(timezone.utc),
+                state_since=datetime.now(timezone.utc) if new_state != before else t.state_since)
+    await db.refresh(t)
+    login = await login_of(db, user.id)
+    status = rules["write_status"].get("assigned") if before == "unassigned" else None
+    out = await _enqueue(db, t, user, status, login)
+    _event(db, t, user, "taken", {"user": user.username, "before": cfg.STATES.get(before), "after": cfg.STATES.get(new_state),
+                                  **({} if login else {"note": "למשתמש אין שם ב-Priority — הטכנאי ב-Priority לא ישתנה"})})
+    await db.commit()
+    return out
+
+
+async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: str, rules: dict,
+               wait_reason: Optional[str] = None, follow_up_at: Optional[datetime] = None, close_code: Optional[str] = None) -> Optional[SvcOutbox]:
+    if t.owner_id != user.id:
+        raise ActionError(409, "קודם לוקחים את הקריאה («קח אליי»)")
+    if state in ("onsite", "quote", "lab"):
+        raise ActionError(422, "למצב הזה עוברים דרך הטופס שלו")
+    if state == "closed":
+        from app.services.service_calls.work import open_required
+        req = await open_required(db, t.id)
+        if req is not None:
+            raise ActionError(422, f"יש משימת חובה פתוחה: «{req.title[:80]}»")
+    if state == "closed" and t.state == "lab":
+        from app.services.service_calls.routes import open_lab_job
+        if await open_lab_job(db, t.id):
+            raise ActionError(422, "המכשיר עוד במעבדה — קודם «הוחזר ללקוח»")
+    if state not in cfg.PERSON_MOVES.get(t.state, set()):
+        raise ActionError(422, f"אי אפשר לעבור מ«{cfg.STATES.get(t.state, t.state)}» ל«{cfg.STATES.get(state, state)}»")
+    values: dict = {"state": state, "state_since": datetime.now(timezone.utc), "wait_reason": None, "follow_up_at": None,
+                    "last_tech_at": datetime.now(timezone.utc)}
+    if state == "waiting":
+        if wait_reason not in cfg.WAIT_REASONS:
+            raise ActionError(422, "בוחרים סיבת המתנה")
+        if not follow_up_at:
+            raise ActionError(422, "קובעים עד מתי ממתינים")
+        if follow_up_at <= datetime.now(timezone.utc):
+            raise ActionError(422, "מועד החזרה לטיפול כבר עבר")
+        values.update(wait_reason=wait_reason, follow_up_at=follow_up_at)
+    if state == "closed":
+        if close_code not in cfg.CLOSE_CODES:
+            raise ActionError(422, "בוחרים איך הקריאה נסגרה")
+        values.update(close_code=close_code, closed_at=datetime.now(timezone.utc))
+    before = t.state
+    await _bump(db, t, version, **values)
+    await db.refresh(t)
+    if state == "closed":
+        from app.services.service_calls.transfers import cancel_open
+        await cancel_open(db, t.id, "הקריאה נסגרה")
+    from app.services.service_calls import timer
+    if state == "in_progress":
+        if (await timer.running_of(db, user.id)) is None:      # a timer elsewhere keeps running — the card offers «השהה ועבור»
+            await timer.start(db, t, user, commit=False)
+    else:
+        await timer.stop_on_ticket(db, t, user)
+    out = await _enqueue(db, t, user, rules["write_status"].get(state) or None, await login_of(db, user.id))
+    data = {"before": cfg.STATES.get(before), "after": cfg.STATES.get(state)}
+    if wait_reason:
+        data.update(reason=cfg.WAIT_REASONS[wait_reason], until=follow_up_at.isoformat())
+    if close_code:
+        data.update(code=cfg.CLOSE_CODES[close_code])
+    _event(db, t, user, "state", data)
+    await db.commit()
+    return out
+
+
+def display_name(user: User) -> str:
+    return (user.full_name or user.username or "").strip()[:60]
+
+
+async def reply(db: AsyncSession, t: SvcTicket, user: User, text: str) -> SvcMessage:
+    """A reply to the customer: kept at once, appended to the Priority body through the outbox (owner's answer: right away)."""
+    from app.services.mail2priority.body_extractor import format_ticket_entry
+    from app.services.service_calls import body as bd
+    text = (text or "").strip()
+    if not text:
+        raise ActionError(422, "התשובה ריקה")
+    if len(text) > MAX_TEXT:
+        raise ActionError(422, f"התשובה ארוכה מדי (עד {MAX_TEXT} תווים)")
+    if t.owner_id != user.id:
+        raise ActionError(409, "קודם לוקחים את הקריאה («קח אליי»)")
+    return await append_reply(db, t, user, text)
+
+
+async def append_reply(db: AsyncSession, t: SvcTicket, user: User, text: str, event: str = "reply", commit: bool = True) -> SvcMessage:
+    """The one writer of a reply to the customer (the outbox APPEND + the message). Callers check who may send it:
+    `reply` — the owner; `incidents.post_update` — the manager, per ticket."""
+    from app.services.mail2priority.body_extractor import format_ticket_entry
+    from app.services.service_calls import body as bd
+    text = (text or "").strip()
+    if not text:
+        raise ActionError(422, "התשובה ריקה")
+    if len(text) > MAX_TEXT:
+        raise ActionError(422, f"התשובה ארוכה מדי (עד {MAX_TEXT} תווים)")
+    if not t.prio_active:
+        raise ActionError(409, "הקריאה לא פעילה ב-Priority")
+    now = datetime.now(timezone.utc)
+    html = format_ticket_entry(display_name(user), now.astimezone(cfg.TZ), text)
+    header = bd.plain(html).splitlines()[0]
+    out = SvcOutbox(ticket_id=t.id, action="append", payload={"TEXT": html, "header": header}, expect_status=None,
+                    idem_key=uuid.uuid4().hex, state="pending", created_by=user.id, next_at=now)
+    db.add(out)
+    await db.flush()
+    msg = SvcMessage(ticket_id=t.id, kind="reply", source="portal", author=display_name(user), text=text, header_key=header,
+                     user_id=user.id, outbox_id=out.id, at=now)
+    db.add(msg)
+    t.last_tech_at = now
+    _event(db, t, user, event, {})
+    if commit:
+        await db.commit()
+    return msg
+
+
+async def note(db: AsyncSession, t: SvcTicket, user: User, text: str) -> SvcMessage:
+    """An internal note: only in the portal, never sent anywhere."""
+    text = (text or "").strip()
+    if not text:
+        raise ActionError(422, "ההערה ריקה")
+    if len(text) > MAX_TEXT:
+        raise ActionError(422, f"ההערה ארוכה מדי (עד {MAX_TEXT} תווים)")
+    now = datetime.now(timezone.utc)
+    msg = SvcMessage(ticket_id=t.id, kind="internal", source="internal", author=display_name(user), text=text, user_id=user.id, at=now)
+    db.add(msg)
+    t.last_tech_at = now
+    _event(db, t, user, "note", {})
+    await db.commit()
+    return msg
+
+
+async def release(db: AsyncSession, t: SvcTicket, user: User, version: int, rules: dict, reason: str = "") -> Optional[SvcOutbox]:
+    """«שחרור»: the ticket goes back to the pool — no owner, «ממתינה להקצאה»; in Priority the status of «unassigned» and the
+    first «nobody yet» login (the bots' «מעבדה»)."""
+    if t.owner_id != user.id:
+        raise ActionError(409, "רק מי שהקריאה אצלו משחרר אותה")
+    if t.state in CLOSED:
+        raise ActionError(409, "הקריאה סגורה")
+    before = t.state
+    await _bump(db, t, version, owner_id=None, state="unassigned", state_since=datetime.now(timezone.utc), wait_reason=None, follow_up_at=None,
+                last_tech_at=datetime.now(timezone.utc))
+    await db.refresh(t)
+    from app.services.service_calls.transfers import cancel_open
+    await cancel_open(db, t.id, "הקריאה שוחררה")
+    from app.services.service_calls import timer
+    await timer.stop_on_ticket(db, t, user)
+    nobody = (rules.get("unassigned_logins") or [None])[0]
+    out = await _enqueue(db, t, user, rules["write_status"].get("unassigned") or None, nobody)
+    _event(db, t, user, "released", {"before": cfg.STATES.get(before), **({"reason": reason.strip()[:300]} if reason.strip() else {})})
+    await db.commit()
+    return out
+

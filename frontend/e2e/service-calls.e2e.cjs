@@ -1,0 +1,359 @@
+/*
+ * End-to-end test of «קריאות שירות» stage 1A (pages/ServiceCallsPage.tsx, components/ServiceCalls/SvcSettings.tsx,
+ * docs/service_calls/CONCEPT.md). Looks at the queue, a ticket card and the settings tabs; the only changes are on its own temporary
+ * ticket «SVE2E…» (not in Priority, only while «כתיבה ל-Priority» is off) and a saved view it deletes again. It never
+ * presses «סנכרון עכשיו», «ייבוא היסטוריה» or a «שמירה» of an agreement / KMS article / incident (Priority is paid per call). Needs the module on and tickets already read (on dev: the
+ * Priority test company, «מעקב מתאריך» 2019-01-01).
+ *   E2E_TOKEN=<JWT of a Creator> E2E_BASE=http://127.0.0.1 node e2e/service-calls.e2e.cjs     (optional E2E_CHROME, E2E_SHOTS)
+ */
+const { chromium } = require('playwright-core');
+const { signIn } = require('./helpers/session.cjs');
+const { execFileSync } = require('child_process');
+const path = require('path');
+const BACKEND = path.resolve(__dirname, '../../backend');
+// a temporary ticket only in the portal's copy (never in Priority): «קח אליי» and the moves are tried on it, then it is removed
+const PY = `
+import asyncio, sys
+from datetime import datetime, timezone
+from sqlalchemy import delete
+from app.db.session import AsyncSessionLocal
+from app.models.service_calls import SvcTicket
+async def main(op):
+    async with AsyncSessionLocal() as db:
+        await db.execute(delete(SvcTicket).where(SvcTicket.docno.in_(('SVE2E00001', 'SVE2E00002'))))
+        if op == 'add':
+            now = datetime.now(timezone.utc)
+            for d in ('SVE2E00001', 'SVE2E00002'):
+                db.add(SvcTicket(docno=d, details='e2e — בדיקה', cust_des='e2e', started_at=now, prio_status='שיבוץ טכנאי', prio_status_at=now,
+                                 prio_active=True, prio_technician='מעבדה', state='unassigned', state_since=now, version=1))
+        await db.commit()
+asyncio.run(main(sys.argv[1]))
+`;
+const ticket = op => execFileSync(path.join(BACKEND, 'venv/bin/python'), ['-c', PY, op], { cwd: BACKEND, env: { ...process.env, PYTHONPATH: BACKEND }, stdio: 'pipe' });
+const BASE = process.env.E2E_BASE || 'http://127.0.0.1';
+const TOKEN = process.env.E2E_TOKEN;
+const SHOTS = process.env.E2E_SHOTS;
+if (!TOKEN) { console.error('E2E_TOKEN is required'); process.exit(2); }
+const results = [];
+const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${extra ? ` — ${extra}` : ''}`); };
+
+(async () => {
+    const browser = await chromium.launch({ executablePath: process.env.E2E_CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+    const ctx = await browser.newContext({ viewport: { width: 1400, height: 900 }, locale: 'he-IL' });
+    await signIn(ctx, TOKEN);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', e => errors.push(String(e)));
+    const writes = [];
+    // the presence heartbeat (stage 2d) is a POST of every open page — not a change of anything
+    page.on('request', r => { if (r.url().includes('/api/service-calls') && r.method() !== 'GET' && !r.url().includes('/presence/heartbeat')) writes.push(`${r.method()} ${r.url()}`); });
+    const shot = async n => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/svc-${n}.png`, fullPage: true }); };
+    const api = async p => page.evaluate(async u => { const r = await fetch(u, { headers: { 'X-Portal-Client': 'web' } }); return { status: r.status, json: r.ok ? await r.json() : null }; }, `${BASE}/api${p}`);
+    try {
+        await page.goto(`${BASE}/`);
+        const ms = await api('/system/modules');
+        if (!ms.json || ms.json.service_calls !== true) {
+            check('module «קריאות שירות» is on (switch it on to run this test)', false);
+            throw new Error('module off');
+        }
+        // the queue
+        await page.goto(`${BASE}/service-calls`);
+        await page.getByTestId('svc-page').waitFor();
+        await page.locator('.MuiDataGrid-row').first().waitFor({ timeout: 20000 });
+        check('menu item «קריאות שירות»', await page.getByRole('link', { name: 'קריאות שירות' }).count() >= 1);
+        check('freshness chip', /עודכן מ-Priority|הסנכרון האחרון נכשל/.test(await page.getByTestId('svc-freshness').innerText()));
+        const chips = await page.getByTestId('svc-states').innerText();
+        check('state chips with counts', /הכול · \d+/.test(chips) && /ממתינה להקצאה · \d+/.test(chips), chips.replace(/\n/g, ' ').slice(0, 120));
+        const list = (await api('/service-calls/tickets?page_size=5')).json;
+        check('the queue has tickets', list && list.total > 0, String(list && list.total));
+        const docno = list.rows[0].docno;
+        await page.getByTestId('svc-search').fill(docno);
+        await page.waitForTimeout(1200);
+        const rows = await page.locator('.MuiDataGrid-row').count();
+        check('search by number', rows === 1, `${rows} rows for ${docno}`);
+        await shot('queue');
+        // the card
+        await page.locator('.MuiDataGrid-row').first().click();
+        await page.getByTestId('svc-card').waitFor();
+        await page.getByRole('tab', { name: 'ציר זמן' }).click();
+        await page.getByTestId('svc-card').getByText('הקריאה נקלטה מ-Priority').first().waitFor();
+        const card = await page.getByTestId('svc-card').innerText();
+        check('the card: number, Priority status and timeline', card.includes(docno) && card.includes('Priority:') && card.includes('הקריאה נקלטה מ-Priority'), card.slice(0, 120).replace(/\n/g, ' '));
+        check('the card is in the address (?t=)', page.url().includes(`t=${docno}`));
+        check('the card: «ציוד» (devices, stage 4b)', await page.getByTestId('svc-devices').count() === 1);
+        if (await page.getByTestId('svc-kms').count()) {          // «מאמר למאגר» (stage 4c): the draft opens; never saved here
+            await page.getByTestId('svc-kms').click();
+            await page.getByTestId('svc-kms-text').waitFor({ timeout: 20000 });
+            const draft = await page.getByTestId('svc-kms-text').inputValue();
+            check('«מאמר למאגר»: a draft without the ticket number', draft.includes('הבעיה') && !draft.includes(docno));
+            await page.getByRole('button', { name: 'ביטול' }).click();
+        }
+        await shot('card');
+        await page.getByTestId('svc-card').getByRole('button', { name: 'סגירה' }).click();
+        await page.getByTestId('svc-search').fill('');
+        // VIP and «סגורות»
+        await page.getByText('VIP', { exact: true }).first().click();
+        await page.waitForTimeout(1200);
+        const vipTotal = (await api('/service-calls/tickets?vip=true')).json.total;
+        check('VIP filter', (await page.locator('.MuiDataGrid-row').count()) === Math.min(vipTotal, 50), `vip ${vipTotal}`);
+        await page.getByText('VIP', { exact: true }).first().click();
+        // «ללא טכנאי»: the bots' «מעבדה» = nobody assigned yet (production survey 2026-11-20)
+        await page.getByTestId('svc-no-tech').click();
+        await page.waitForTimeout(1200);
+        const noTech = (await api('/service-calls/tickets?no_technician=true')).json.total;
+        const cells = noTech ? await page.locator('.MuiDataGrid-row [data-field="prio_technician"]').allInnerTexts() : [];
+        check('«ללא טכנאי» shows «לא שובץ»', cells.every(t => t === 'לא שובץ'), `${noTech} tickets`);
+        await page.getByTestId('svc-no-tech').click();
+        await page.getByRole('button', { name: 'סגורות' }).click();
+        await page.waitForTimeout(1200);
+        check('«סגורות» loads', errors.length === 0);
+        await page.getByRole('button', { name: 'פתוחות' }).click();
+
+        // stage 2e: a saved view (saved, applied, deleted — portal only) and a mass action's preview (a dry run, nothing changes)
+        await page.getByTestId('svc-views').click();
+        await page.getByTestId('svc-view-save').click();
+        await page.getByTestId('svc-view-name').fill('e2e תצוגה');
+        await page.getByRole('button', { name: 'שמירה' }).click();
+        await page.getByText('התצוגה נשמרה').waitFor();
+        await page.getByTestId('svc-views').click();
+        const viewItem = page.getByTestId('svc-views-menu').getByRole('menuitem', { name: /e2e תצוגה/ });
+        check('saved view is listed', await viewItem.count() === 1);
+        page.once('dialog', d => d.accept());
+        await viewItem.getByRole('button', { name: 'מחיקת e2e תצוגה' }).click();
+        await page.getByTestId('svc-views-menu').getByRole('menuitem', { name: /e2e תצוגה/ }).waitFor({ state: 'detached' });
+        check('saved view deleted', true);
+        await page.keyboard.press('Escape');
+        await page.locator('.MuiDataGrid-row').first().waitFor();
+        await page.locator('.MuiDataGrid-row').first().locator('.MuiDataGrid-cellCheckbox input').check();
+        await page.getByTestId('svc-bulk').waitFor();
+        await page.getByTestId('svc-bulk-release').click();
+        await page.getByTestId('svc-bulk-result').waitFor();
+        check('mass «שחרור»: a preview per ticket', (await page.getByTestId('svc-bulk-result').innerText()).length > 0);
+        await page.getByRole('button', { name: 'ביטול' }).click();
+        await page.getByRole('button', { name: 'ניקוי הסימון' }).click();
+        await page.getByTestId('svc-bulk').waitFor({ state: 'detached' });
+        writes.length = 0;
+
+        // stage 1B on the temporary ticket: «קח אליי», «תחילת טיפול», «המתנה», «נסגרה» — only while «כתיבה ל-Priority» is off
+        const st = (await api('/service-calls/settings')).json;
+        if (st && st.writes_enabled) {
+            check('«כתיבה ל-Priority» is ON — the action steps are skipped (they would write to Priority)', true);
+        } else {
+            ticket('add');
+            writes.length = 0;
+            await page.goto(`${BASE}/service-calls?t=SVE2E00001`);
+            await page.getByTestId('svc-take').waitFor();
+            await page.getByTestId('svc-take').click();
+            await page.getByTestId('svc-outbox').waitFor();
+            const out = await page.getByTestId('svc-outbox').innerText();
+            check('take: the write waits («ממתין», writing to Priority is off)', out.includes('ממתין') && out.includes('סטטוס ← לביצוע') && out.includes('הכתיבה ל-Priority כבויה'), out.slice(0, 120).replace(/\n/g, ' '));
+            await page.getByTestId('svc-move-in_progress').click();
+            await page.getByTestId('svc-card').getByText('בטיפול', { exact: true }).first().waitFor();
+            // «תחילת טיפול» starts my timer: «השעון שלי» in the header, «רץ עכשיו» in «זמנים»
+            await page.getByTestId('svc-my-timer').waitFor({ timeout: 10000 });
+            check('timer: «השעון שלי» in the header', (await page.getByTestId('svc-my-timer').innerText()).includes('SVE2E00001'));
+            await page.getByRole('tab', { name: 'זמנים' }).click();
+            await page.getByTestId('svc-time').getByText('רץ עכשיו').waitFor();
+            await page.getByRole('tab', { name: 'התכתבות עם הלקוח' }).click();
+            await page.getByTestId('svc-move-waiting').click();
+            await page.getByRole('button', { name: 'שמירה' }).click();
+            await page.getByTestId('svc-actions').getByText(/ממתינה: ממתין ללקוח/).waitFor();
+            check('waiting with a reason and a time', true);
+            await page.getByTestId('svc-my-timer').waitFor({ state: 'detached', timeout: 10000 }).then(() => check('waiting stopped the timer', true), () => check('waiting stopped the timer', false));
+            // a reply to the customer (waits: writing to Priority is off) and an internal note
+            page.once('dialog', d => d.accept());
+            await page.getByTestId('svc-reply-text').fill('שלום, בודקים את התקלה');
+            await page.getByTestId('svc-reply-send').click();
+            await page.getByTestId('svc-msg-reply').first().waitFor();
+            check('reply: shown as «טכנאי», «ממתין»', (await page.getByTestId('svc-msg-reply').first().innerText()).includes('ממתין'));
+            await page.getByRole('tab', { name: 'עבודה פנימית' }).click();
+            await page.getByTestId('svc-note-text').fill('לבדוק ספק כוח');
+            await page.getByTestId('svc-note-send').click();
+            await page.getByTestId('svc-msg-internal').first().waitFor();
+            check('internal note: «פנימי בלבד», not in the writes to Priority',
+                (await page.getByTestId('svc-msg-internal').first().innerText()).includes('פנימי בלבד') && !(await page.getByTestId('svc-outbox').innerText()).includes('ספק כוח'));
+            // a task (stage 2c) on the same tab
+            await page.getByTestId('svc-tasks').getByRole('button', { name: 'משימה' }).click();
+            await page.getByTestId('svc-task-title').fill('לבדוק גיבוי');
+            await page.getByTestId('svc-task-add').click();
+            await page.getByTestId('svc-tasks').getByText('לבדוק גיבוי').waitFor();
+            check('task added on «עבודה פנימית»', true);
+            await page.getByRole('tab', { name: 'התכתבות עם הלקוח' }).click();
+            await page.getByTestId('svc-move-closed').click();
+            await page.getByRole('button', { name: 'סגירת הקריאה' }).click();
+            await page.getByTestId('svc-actions').getByText(/נסגרה: נפתר/).waitFor();
+            await page.getByRole('tab', { name: 'ציר זמן' }).click();
+            await page.getByTestId('svc-card').getByText('נלקחה לטיפול').first().waitFor();
+            const card = await page.getByTestId('svc-card').innerText();
+            check('closed; the timeline has the steps', card.includes('נלקחה לטיפול') && card.includes('המצב השתנה'), '');
+            check('actions went through the API (POST take / state / reply / notes / task)', writes.filter(w => w.startsWith('POST')).length === 7, writes.join(' | ').slice(0, 200));
+            await shot('actions');
+            // stage 2a: «נדרשת הגעה…» → the pool → plan my trip today → «היציאה שלי» → «הגעתי» → «נפתר במקום»
+            await page.goto(`${BASE}/service-calls?t=SVE2E00002`);
+            await page.getByTestId('svc-take').click();
+            await page.getByTestId('svc-to-onsite').click();
+            await page.getByLabel('כתובת').fill('הרצל 1, חולון');
+            await page.getByTestId('svc-onsite-what').fill('בדיקת e2e');
+            await page.getByTestId('svc-route-save').click();
+            await page.getByTestId('svc-route-panels').getByText('ממתינה ליציאה').waitFor();
+            check('onsite: the ticket waits for a trip', (await page.getByTestId('svc-card').innerText()).includes('הגעה ללקוח'));
+            await page.goto(`${BASE}/service-calls/boards`);
+            await page.getByTestId('svc-field').waitFor();
+            const item = page.getByTestId('svc-pool-item').filter({ hasText: 'SVE2E00002' });
+            await item.getByRole('checkbox').check();
+            await page.getByTestId('svc-plan').click();
+            await page.getByText(/תוכננו 1 ביקורים/).waitFor();
+            await page.getByRole('tab', { name: 'היציאה שלי' }).click();
+            const my = page.getByTestId('svc-my-day');
+            await my.getByText('SVE2E00002').waitFor();
+            check('«היציאה שלי»: the visit with navigation', (await my.innerText()).includes('ניווט'));
+            await my.getByRole('button', { name: 'הגעתי' }).first().click();
+            await page.getByTestId('svc-my-timer').waitFor({ timeout: 10000 });
+            await my.getByRole('button', { name: 'סיכום הביקור…' }).first().click();
+            await my.getByRole('button', { name: 'שמירה' }).click();
+            await my.getByText('נפתר במקום').waitFor();
+            check('visit outcome «נפתר במקום»; the timer stopped',
+                await page.getByTestId('svc-my-timer').waitFor({ state: 'detached', timeout: 10000 }).then(() => true, () => false));
+            await page.getByRole('tab', { name: 'מעבדה' }).click();
+            await page.getByTestId('svc-lab').waitFor();
+            await page.getByRole('tab', { name: 'הצעות מחיר' }).click();
+            await page.getByTestId('svc-quotes').waitFor();
+            check('boards «מעבדה» and «הצעות מחיר» open', true);
+            await shot('boards');
+            writes.length = 0;
+        }
+
+        // «היום שלי» (stage 2c)
+        await page.goto(`${BASE}/service-calls/my-day`);
+        await page.getByTestId('svc-myday-time').waitFor({ timeout: 20000 });
+        check('«היום שלי»: time, tickets, tasks, visits', await page.getByTestId('svc-myday-tickets').count() === 1 && await page.getByTestId('svc-myday-tasks').count() === 1);
+        // «לוח המנהל» (stage 2b): tiles, team, «דורש החלטה»; «אני מנהל/ת תורן/ית היום» and back — only when nobody is set today
+        await page.goto(`${BASE}/service-calls/dashboard`);
+        await page.getByTestId('svc-tiles').waitFor({ timeout: 20000 });
+        check('dashboard: tiles, team and «דורש החלטה»', await page.getByTestId('svc-team').count() === 1 && await page.getByTestId('svc-decide').count() === 1);
+        // presence (stage 2d): the team on the board, the chip in the header and its menu — looked at, never changed
+        check('dashboard: «נוכחות היום»', await page.getByTestId('svc-presence-panel').count() === 1);
+        await page.getByTestId('svc-incidents').waitFor({ timeout: 20000 });
+        check('dashboard: «תקלות כלליות» (stage 4d; nothing is created here)', await page.getByTestId('svc-incidents').count() === 1);
+        check('dashboard: «יומן כללים»', await page.getByTestId('svc-journal').count() === 1);
+        await page.getByTestId('svc-presence').click();
+        const menu = await page.getByTestId('svc-presence-menu').innerText();
+        check('presence menu: start the day or the availability / place / «סיום יום»', menu.includes('התחלת יום') || (menu.includes('איפה אני היום') && menu.includes('סיום יום')), menu.replace(/\n/g, ' ').slice(0, 120));
+        await page.keyboard.press('Escape');
+        await page.getByTestId('svc-presence-menu').waitFor({ state: 'hidden' });
+        const dutyNow = (await api('/service-calls/duty')).json;
+        if (dutyNow && !dutyNow.days.some(x => x.day === dutyNow.today) && dutyNow.duty_self) {
+            await page.getByTestId('svc-duty-me').click();
+            await page.getByTestId('svc-duty').getByText(/מנהל תורן היום: (?!לא הוגדר)/).waitFor();
+            check('«אני מנהל/ת תורן/ית היום»', true);
+            await page.getByTestId('svc-duty').getByRole('button', { name: 'ביטול' }).click();
+            await page.getByTestId('svc-duty').getByText('לא הוגדר').waitFor();
+            check('the duty cleared again', true);
+        }
+        writes.length = 0;
+
+        // SLA (stage 3a): the column and «חריגה מ-SLA» (the count the server gives)
+        await page.goto(`${BASE}/service-calls`);
+        await page.getByTestId('svc-page').waitFor();
+        await page.locator('.MuiDataGrid-row').first().waitFor({ timeout: 20000 });
+        check('queue: the SLA column', (await page.locator('.MuiDataGrid-columnHeaders').innerText()).includes('SLA'));
+        await page.getByTestId('svc-sla-breached').click();
+        await page.waitForTimeout(1500);
+        const slaTotal = (await api('/service-calls/tickets?sla=breached')).json.total;
+        check('«חריגה מ-SLA» filter', (await page.locator('.MuiDataGrid-row').count()) === Math.min(slaTotal, 50), `breached ${slaTotal}`);
+        // «הסכמי שירות»: the page and the form (opened, never saved — an agreement is never deleted)
+        await page.getByTestId('svc-agreements-link').click();
+        await page.getByTestId('svc-agreements').waitFor({ timeout: 20000 });
+        check('agreements page: agreements and plans', (await page.getByTestId('svc-agreements').innerText()).includes('תוכניות'));
+        await page.getByTestId('svc-agreement-new').click();
+        await page.getByTestId('svc-agreement-form').waitFor();
+        check('agreement form: plan, dates, targets per level', await page.getByTestId('svc-terms-critical-response').count() === 1 && (await page.getByTestId('svc-agreement-form').innerText()).includes('בתוקף מ'));
+        await page.getByRole('button', { name: 'ביטול' }).click();
+        await shot('agreements');
+        // «דוחות» (stage 3c): the numbers and the tickets behind one of them (no export — it is audited)
+        await page.goto(`${BASE}/service-calls/reports`);
+        await page.getByTestId('svc-report-received').waitFor({ timeout: 30000 });
+        const rep = (await api('/service-calls/reports/summary')).json;
+        check('reports: «נפתחו» as the server counts', (await page.getByTestId('svc-report-received').innerText()).includes(String(rep.totals.received)), String(rep.totals.received));
+        check('reports: backlog, SLA and technicians sections', await page.getByTestId('svc-report-backlog').count() === 1 && await page.getByTestId('svc-report-sla').count() === 1 && await page.getByTestId('svc-report-technicians').count() === 1);
+        await page.getByTestId('svc-report-received').click();
+        await page.getByTestId('svc-report-drill').waitFor();
+        await page.waitForFunction(() => !document.querySelector('[data-testid="svc-report-drill"] .MuiCircularProgress-root'), null, { timeout: 30000 });
+        const drillRows = await page.getByTestId('svc-report-drill').locator('tbody tr').count();
+        check('reports: «נפתחו» opens its tickets', drillRows === Math.min(rep.totals.received, 500) || (rep.totals.received === 0 && drillRows === 0), `${drillRows} rows / ${rep.totals.received}`);
+        await page.getByRole('button', { name: 'סגירה' }).click();
+        await shot('reports');
+        // a call of the journal → its open tickets (stage 4a): only when the dev journal has a call I may see (read only — no «קישור»)
+        const tpCall = ((await api('/telephony/calls?scope=all&page_size=5')).json?.items || []).find(x => x.direction !== 'internal');
+        if (tpCall) {
+            await page.goto(`${BASE}/service-calls?call=${tpCall.id}`);
+            await page.getByTestId('svc-call-tickets').waitFor({ timeout: 20000 });
+            await page.waitForFunction(() => !document.querySelector('[data-testid="svc-call-tickets"] .MuiCircularProgress-root'), null, { timeout: 20000 });
+            check('a call → «קריאות פתוחות לשיחה»', (await page.getByTestId('svc-call-tickets').innerText()).length > 0);
+            await page.getByRole('button', { name: 'סגירה' }).click();
+        }
+        // «תיק לקוח» → «קריאות שירות» / «הסכם שירות» (stage 3b): a company that has tickets
+        const withCo = ((await api('/service-calls/tickets?page_size=50&active=true')).json.rows || []).find(r => r.company_id);
+        if (withCo) {
+            await page.goto(`${BASE}/portfolio/${withCo.company_id}/service-calls`);
+            await page.getByTestId('svc-company').waitFor({ timeout: 20000 });
+            const co = await page.getByTestId('svc-company').innerText();
+            check('company tab: tiles, SLA, worked time, tickets', co.includes('פתוחות') && co.includes('עמידה ביעדים') && co.includes('זמן עבודה') && co.includes('הקריאות'));
+            await page.getByRole('tab', { name: 'הסכם שירות' }).click();
+            await page.getByTestId('svc-agreements').waitFor({ timeout: 20000 });
+            check('company «הסכם שירות» tab (no plans list there)', await page.getByTestId('svc-plans').count() === 0);
+            await shot('company');
+        } else check('a ticket linked to a company', false, 'none of the open tickets has a company');
+
+        // «מסך טלוויזיה» (stage 2d): a screen of its own, without the portal's menus
+        await page.goto(`${BASE}/service-calls/tv`);
+        await page.getByTestId('svc-tv-unassigned').waitFor({ timeout: 20000 });
+        check('TV screen: tiles, no portal header', await page.getByTestId('help-link').count() === 0 && (await page.getByTestId('svc-tv').innerText()).includes('מחכות למטפל'));
+        await shot('tv');
+
+        // the settings in the modules hub (looked at, never saved)
+        await page.goto(`${BASE}/admin/modules/service_calls`);
+        await page.getByTestId('svc-sync').waitFor({ timeout: 20000 });
+        const from = await page.getByTestId('svc-monitor-from').inputValue();
+        check('settings: «מעקב מתאריך» is shown', /^\d{4}-\d{2}-\d{2}$/.test(from), from);
+        check('settings: the last read from Priority', (await page.getByTestId('svc-last-sync').innerText()).includes('רשימה מלאה') || (await page.getByTestId('svc-last-sync').innerText()).includes('שינויים'));
+        await page.getByRole('tab', { name: 'בריאות הסנכרון' }).click();
+        await page.getByTestId('svc-health').waitFor();
+        check('«בריאות הסנכרון»: checks and the history import (not pressed — it reads Priority)',
+            await page.getByTestId('svc-health-last').count() === 1 && await page.getByTestId('svc-history').count() === 1);
+        await page.getByRole('tab', { name: 'שעות עבודה' }).click();
+        await page.getByTestId('svc-calendar').waitFor();
+        check('calendar: seven days', await page.locator('[data-testid^="svc-day-"]').count() === 7);
+        check('calendar: «הוספת חגים לשנה» (not pressed)', await page.getByTestId('svc-holidays-add').count() === 1);
+        await page.getByRole('tab', { name: 'SLA', exact: true }).click();
+        await page.getByTestId('svc-sla-settings').waitFor();
+        check('settings: «SLA» — the default and VIP policies', await page.getByTestId('svc-sla-policy-default').count() === 1 && await page.getByTestId('svc-sla-policy-vip').count() === 1);
+        await page.getByRole('tab', { name: 'סטטוסים' }).click();
+        await page.getByTestId('svc-status-map').waitFor();
+        check('status map lists «תחילת טיפול»', (await page.getByTestId('svc-status-map').innerText()).includes('תחילת טיפול'));
+        check('rules: VIP by call type and «עוד לא שובץ»', (await page.getByTestId('svc-rules').innerText()).includes('מעבדה'));
+        await page.getByRole('tab', { name: 'טכנאים' }).click();
+        await page.getByTestId('svc-technicians').waitFor();
+        check('technicians: users and the logins seen', (await page.getByTestId('svc-technicians').innerText()).includes('שם המשתמש ב-Priority'));
+        await page.getByRole('tab', { name: "צ'ק-ליסטים" }).click();
+        await page.getByTestId('svc-checklists').waitFor();
+        await page.getByRole('tab', { name: 'פעולות מוכנות' }).click();
+        await page.getByTestId('svc-actions-settings').waitFor();
+        check("settings: «צ'ק-ליסטים» and «פעולות מוכנות» tabs", true);
+        await page.getByRole('tab', { name: 'כללים אוטומטיים' }).click();
+        await page.getByTestId('svc-auto-rules').waitFor();
+        check('settings: «כללים אוטומטיים» lists the rules', (await page.getByTestId('svc-auto-rules').innerText()).includes('קריאה בלי תנועה'));
+        await shot('settings');
+        check('nothing was written', writes.length === 0, writes.join(' | '));
+        check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));
+    } catch (e) {
+        try { ticket('del'); } catch { /* best effort */ }
+        if (String(e) !== 'Error: module off') check('unexpected error', false, String(e));
+        await shot('error');
+    } finally {
+        try { ticket('del'); } catch { /* best effort */ }
+        await browser.close();
+        console.log(`${results.filter(Boolean).length}/${results.length} passed`);
+        process.exit(results.every(Boolean) ? 0 : 1);
+    }
+})();

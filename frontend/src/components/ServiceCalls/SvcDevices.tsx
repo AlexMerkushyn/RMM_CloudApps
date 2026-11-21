@@ -1,0 +1,110 @@
+/**
+ * «ציוד» in the ticket card (CONCEPT.md Т09 / Т40, stage 4b): the devices tied to the ticket, a suggestion by the ticket's serial
+ * (SERNUM), «הוספת מכשיר» — a search over the company's devices from the portal's local copies (each source only with its own
+ * permission), the device's other tickets and «חוזרת» (another ticket on it within 30 days). Backend: services/service_calls/assets.py.
+ */
+import React, { useEffect, useState } from 'react';
+import { Link as RouterLink } from 'react-router-dom';
+import { Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, TextField, Typography } from '@mui/material';
+import { useSnackbar } from 'notistack';
+import { api } from '../../api/client';
+import { apiErrorText } from '../../utils/passwords';
+import type { SvcDevice, SvcTicketCard } from '../../types/serviceCalls';
+
+const when = (v?: string | null) => (v ? new Date(v).toLocaleDateString('he-IL') : '');
+const sub = (d: { model?: string | null; serial?: string | null; user?: string | null; os?: string | null }) =>
+    [d.model, d.serial && `S/N ${d.serial}`, d.user, d.os].filter(Boolean).join(' · ');
+
+const SearchDialog: React.FC<{ t: SvcTicketCard; open: boolean; onClose: () => void; onCard: (c: SvcTicketCard) => void }> = ({ t, open, onClose, onCard }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [q, setQ] = useState('');
+    const [query, setQuery] = useState('');
+    const [rows, setRows] = useState<SvcDevice[] | null>(null);
+    const [noCompany, setNoCompany] = useState(false);
+    useEffect(() => { const h = setTimeout(() => setQuery(q.trim()), 350); return () => clearTimeout(h); }, [q]);
+    useEffect(() => {
+        if (!open) return undefined;
+        let alive = true;
+        api.svcDeviceSearch(t.docno, query).then(r => { if (alive) { setRows(r.devices); setNoCompany(r.no_company); } })
+            .catch(e => enqueueSnackbar(apiErrorText(e, 'החיפוש נכשל'), { variant: 'error' }));
+        return () => { alive = false; };
+    }, [open, query, t.docno, enqueueSnackbar]);
+    return (
+        <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
+            <DialogTitle>הוספת מכשיר — {t.company || t.cust_des}</DialogTitle>
+            <DialogContent data-testid="svc-device-search">
+                <TextField autoFocus fullWidth size="small" placeholder="שם מחשב, מספר סידורי, משתמש" value={q} onChange={e => setQ(e.target.value)} sx={{ mb: 1, mt: 0.5 }} />
+                {noCompany ? <Typography color="text.secondary">הקריאה לא מקושרת לחברה בפורטל — אין ממה לבחור.</Typography>
+                    : !rows ? <Box textAlign="center" py={3}><CircularProgress /></Box>
+                        : rows.length === 0 ? <Typography color="text.secondary">לא נמצאו מכשירים.</Typography>
+                            : rows.map(d => (
+                                <Box key={`${d.source}:${d.key}`} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.75, borderBottom: 1, borderColor: 'divider' }}>
+                                    <Chip size="small" variant="outlined" label={d.source_label} />
+                                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                                        <Typography variant="body2" fontWeight={600}>{d.name}</Typography>
+                                        <Typography variant="caption" color="text.secondary">{sub(d)}{d.last_seen ? ` · ${when(d.last_seen)}` : ''}</Typography>
+                                    </Box>
+                                    {d.linked ? <Chip size="small" color="success" label="מקושר" /> : <Button size="small" onClick={async () => {
+                                        try { onCard(await api.svcDeviceLink(t.docno, d.source, d.key)); onClose(); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הקישור נכשל'), { variant: 'error' }); }
+                                    }}>קישור</Button>}
+                                </Box>
+                            ))}
+                <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>מהעותקים של הפורטל: ציוד לקוח{t.devices.sources.includes('sc') ? ', ScreenConnect' : ''}{t.devices.sources.includes('acronis') ? ', Acronis' : ''}{t.devices.sources.includes('fortigate') ? ', FortiGate' : ''}{t.devices.sources.includes('m365') ? ', Microsoft 365' : ''}.</Typography>
+            </DialogContent>
+            <DialogActions><Button onClick={onClose}>סגירה</Button></DialogActions>
+        </Dialog>
+    );
+};
+
+export const DevicesBlock: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => void }> = ({ t, onCard }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [search, setSearch] = useState(false);
+    const [hist, setHist] = useState<{ name: string; rows: { docno: string; details: string | null; state_label: string; started_at: string | null; current: boolean }[] } | null>(null);
+    const dv = t.devices;
+    if (!dv || (!t.can_work && dv.linked.length === 0)) return null;
+    const act = async (fn: () => Promise<SvcTicketCard>) => { try { onCard(await fn()); } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); } };
+    return (
+        <Paper variant="outlined" sx={{ p: 1.5, mb: 1.5, borderRadius: 2 }} data-testid="svc-devices">
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                <Typography variant="subtitle2" fontWeight={700} sx={{ flex: 1 }}>ציוד</Typography>
+                {t.can_work && t.company_id && <Button size="small" onClick={() => setSearch(true)} data-testid="svc-device-add">הוספת מכשיר</Button>}
+            </Box>
+            {dv.linked.length === 0 && dv.suggested.length === 0 && <Typography variant="body2" color="text.secondary">לא קושר מכשיר.</Typography>}
+            {dv.linked.map(d => (
+                <Box key={d.id} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5, flexWrap: 'wrap' }}>
+                    <Chip size="small" variant="outlined" label={d.source_label} />
+                    <Box sx={{ flex: 1, minWidth: 140 }}>
+                        <Typography variant="body2" fontWeight={600}>{d.name || '—'}</Typography>
+                        <Typography variant="caption" color="text.secondary">{sub(d)}</Typography>
+                    </Box>
+                    {d.repeat && <Chip size="small" color="warning" label={`חוזרת · ${d.history.recent} ב-${dv.repeat_days} יום`} data-testid="svc-device-repeat" />}
+                    {d.history.total > 0 && <Button size="small" onClick={async () => {
+                        try { setHist({ name: d.name || '', rows: await api.svcDeviceHistory(t.docno, d.id) }); } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון'), { variant: 'error' }); }
+                    }}>קריאות קודמות ({d.history.total})</Button>}
+                    {t.can_work && <Button size="small" color="inherit" onClick={() => act(() => api.svcDeviceUnlink(t.docno, d.id))}>הסרה</Button>}
+                </Box>
+            ))}
+            {t.can_work && dv.suggested.map(d => (
+                <Box key={`${d.source}:${d.key}`} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5 }}>
+                    <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>לפי המספר הסידורי: {d.name} ({d.source_label}) — לקשר?</Typography>
+                    <Button size="small" onClick={() => act(() => api.svcDeviceLink(t.docno, d.source, d.key))} data-testid="svc-device-suggest">קישור</Button>
+                </Box>
+            ))}
+            <SearchDialog t={t} open={search} onClose={() => setSearch(false)} onCard={onCard} />
+            <Dialog open={!!hist} onClose={() => setHist(null)} maxWidth="sm" fullWidth>
+                <DialogTitle>קריאות של {hist?.name}</DialogTitle>
+                <DialogContent>
+                    {hist?.rows.map(r => (
+                        <Box key={r.docno} sx={{ display: 'flex', gap: 1, py: 0.5, alignItems: 'center' }}>
+                            {r.current ? <bdi dir="ltr">{r.docno}</bdi> : <RouterLink to={`/service-calls?t=${r.docno}`} onClick={() => setHist(null)}><bdi dir="ltr">{r.docno}</bdi></RouterLink>}
+                            <Typography variant="body2" sx={{ flex: 1 }}>{r.details || '—'}</Typography>
+                            <Typography variant="caption">{when(r.started_at)}</Typography>
+                            <Chip size="small" variant="outlined" label={r.current ? 'הקריאה הזאת' : r.state_label} />
+                        </Box>
+                    ))}
+                </DialogContent>
+                <DialogActions><Button onClick={() => setHist(null)}>סגירה</Button></DialogActions>
+            </Dialog>
+        </Paper>
+    );
+};

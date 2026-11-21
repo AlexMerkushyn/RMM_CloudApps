@@ -178,7 +178,7 @@ async def _setup():
         perms = {"view": {"cdata.view": "read"}, "orders": {"cdata.view": "read", "cdata.orders": "write"},
                  "admin": {"cdata.view": "read", "cdata.settings": "write", "cdata.admin": "write"}, "tab": {"portfolio.licenses": "read"},
                  "cust": {"cdata.view": "read", "cdata.customers": "write"},
-                 "none": {"tickets.submit": "write"}}
+                 "none": {"documents": "read"}}
         for n, p in perms.items():
             g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(p))
             db.add(g)

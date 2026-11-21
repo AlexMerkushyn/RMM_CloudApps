@@ -17,7 +17,7 @@ import { HelpNotFound } from './HelpHome';
 import { highlighter } from './search';
 
 const MODULE_NAMES: Record<string, string> = {
-    open_ticket: 'פתיחת קריאה', employees: 'עובדים', kb: 'מאגר מידע', internal_kms: 'מאגר מידע פנימי', network_map: 'מפת רשת', diagram: 'דיאגרמת תשתית',
+    employees: 'עובדים', kb: 'מאגר מידע', internal_kms: 'מאגר מידע פנימי', network_map: 'מפת רשת', diagram: 'דיאגרמת תשתית',
     domain_tracking: 'מעקב דומיינים', mail2priority: 'Mail2Priority', whatsapp: 'WhatsApp', wa_relay: 'בוט טכנאים', firewall: 'פיירוולים', acronis: 'Acronis',
     m365: 'Microsoft 365', priority_sync: 'סנכרון עובדים ↔ Priority', ad: 'Active Directory', screenconnect: 'ScreenConnect', cdata: 'C-Data', portfolio: 'תיק לקוח',
 };

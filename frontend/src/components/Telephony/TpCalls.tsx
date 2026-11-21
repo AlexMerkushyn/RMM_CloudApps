@@ -15,6 +15,10 @@ import {
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import { TpNumberDialog } from './TpNumberDialog';
+import { CallTicketsDialog } from '../ServiceCalls/SvcCalls';
+import { useAuth } from '../../contexts/AuthContext';
+import { useSettings } from '../../contexts/SettingsContext';
+import { checkPermission } from '../PermissionGuard';
 import type { TpCall, TpCallsData, TpMyDevice } from '../../types/telephony';
 import { apiErrorText } from '../../utils/passwords';
 
@@ -36,6 +40,11 @@ export const TpCalls: React.FC<{ canAll: boolean; canWrite: boolean; canSimulate
     const [data, setData] = useState<TpCallsData | null>(null);
     const [busy, setBusy] = useState(false);
     const [bind, setBind] = useState<string | null>(null);                             // the number in «קישור המספר»
+    const [tickets, setTickets] = useState<string | null>(null);                       // the call whose open tickets are shown («קריאות שירות», stage 4a)
+    const { user } = useAuth();
+    const { isModuleEnabled } = useSettings();
+    const svcOn = isModuleEnabled('service_calls') && checkPermission(user, 'service_calls.work', 'read');
+    const svcWrite = checkPermission(user, 'service_calls.work', 'write');
     const [sim, setSim] = useState({ number: '', state: 'answered' });
     const [dialing, setDialing] = useState<string | null>(null);                       // the call whose «התקשרות» is being asked
     const [pick, setPick] = useState<{ call: TpCall; devices: TpMyDevice[] } | null>(null);
@@ -116,6 +125,7 @@ export const TpCalls: React.FC<{ canAll: boolean; canWrite: boolean; canSimulate
                                             {dialing === c.id ? <CircularProgress size={18} /> : <DialIcon fontSize="small" />}
                                         </IconButton></span>
                                     </Tooltip>}
+                                    {svcOn && c.direction !== 'internal' && <Button size="small" onClick={() => setTickets(c.id)} data-testid="tp-svc-tickets">קריאות</Button>}
                                     {c.direction === 'in' && c.state === 'ended' && !c.answered_at && (c.callback_at
                                         ? <Chip size="small" color="success" label={`חזרנו (${c.callback_by})`} onDelete={() => callback(c)} />
                                         : <Button size="small" onClick={() => callback(c)} data-testid="tp-callback">חזרנו ללקוח</Button>)}
@@ -154,6 +164,7 @@ export const TpCalls: React.FC<{ canAll: boolean; canWrite: boolean; canSimulate
                 <DialogActions><Button onClick={() => setPick(null)}>ביטול</Button></DialogActions>
             </Dialog>
             <TpNumberDialog number={bind} onClose={() => setBind(null)} onSaved={() => { setBind(null); load(); }} />
+            <CallTicketsDialog callId={tickets} canWrite={svcWrite} onClose={() => setTickets(null)} />
         </Box>
     );
 };

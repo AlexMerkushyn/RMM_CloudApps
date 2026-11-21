@@ -36,14 +36,11 @@ class CompanyRead(CompanyBase):
 class CompanyUsage(BaseModel):
     """What a delete removes (the «delete company» warning)."""
     employees: int = 0
-    tickets: int = 0
-    forms: int = 0
     articles: int = 0
     kb_folders: int = 0
     notes: int = 0
     topologies: int = 0
     diagrams: int = 0
-    smtp: int = 0
     children: int = 0
 
 
@@ -51,4 +48,3 @@ class CompanyStats(BaseModel):
     company_id: UUID
     employees: int = 0
     articles: int = 0
-    tickets: int = 0

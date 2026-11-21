@@ -5,7 +5,7 @@ description: Write or update a «מרכז הידע» (help portal) article in He
 
 # «מרכז הידע» article (frontend/src/help/README.md)
 
-Files: `frontend/src/help/articles/<category>/<slug>.md` (categories: start, employees, portfolio, admin, users, knowledge, domains, firewall, acronis, microsoft, cdata, screenconnect, bots, tickets, faq).
+Files: `frontend/src/help/articles/<category>/<slug>.md` (categories: start, employees, portfolio, admin, users, knowledge, domains, firewall, acronis, microsoft, cdata, screenconnect, bots, faq; the old `tickets` category went with «פתיחת קריאה», 2026-11-20).
 
 1. Find the existing article first (`grep -rl "<UI label>" frontend/src/help/articles`) — update instead of duplicating.
 2. Header (YAML): `title`, `summary` (what the reader gets, one sentence), `order`, `tags` (Hebrew + English + permission keys), `routes` (portal paths the article explains), `permissions` (keys), `modules` (module keys), optional `link`. Missing or wrong fields fail `help-check`.

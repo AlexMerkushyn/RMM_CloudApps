@@ -13,7 +13,7 @@ from app.models.user import User
 from app.models.user_group import UserGroup
 
 PREFIX = "modhubtest"
-KEYS = {"priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "screenconnect", "telephony", "voice_ai", "cdata", "documents", "domain_tracking", "open_ticket", "internal_kms", "portfolio"}
+KEYS = {"priority", "smtp", "mail2priority", "whatsapp", "wa_relay", "firewall", "priority_sync", "m365", "acronis", "ad", "screenconnect", "telephony", "voice_ai", "service_calls", "cdata", "documents", "domain_tracking", "internal_kms", "portfolio"}
 
 
 @pytest.fixture(scope="module")

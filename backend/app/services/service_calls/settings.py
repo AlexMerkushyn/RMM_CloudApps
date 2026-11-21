@@ -1,0 +1,419 @@
+"""
+Settings of «קריאות שירות» (svc_settings, one row) — every rule is read through here, nothing hard-coded elsewhere.
+
+* the working calendar (owner 2026-11-20: working days and hours are a setting): per weekday a list of [from, to] periods
+  (Israel time) + holidays / closed days. The default (Sun–Thu 08:00–17:00) is only so the module works before someone
+  fills it; the hub card says so while it was never saved.
+* the status map: Priority status (CALLSTATUSES.CODE) → the portal's working state (CONCEPT.md §5.2). Statuses missing from
+  the map fall back by their flags (final / cancel → closed, inactive → closed, else «ממתינה להקצאה»).
+"""
+from __future__ import annotations
+
+import re
+from datetime import date, datetime, time, timedelta
+from typing import Any, Optional
+from zoneinfo import ZoneInfo
+
+TZ = ZoneInfo("Asia/Jerusalem")
+
+# the portal's working states (CONCEPT.md §5.2); «onsite», «quote», «lab» are portal-only and set by people later
+STATES = {
+    "unassigned": "ממתינה להקצאה",
+    "assigned": "משויכת",
+    "in_progress": "בטיפול",
+    "waiting": "ממתינה",
+    "onsite": "הגעה ללקוח",
+    "quote": "הצעת מחיר",
+    "lab": "מעבדה",
+    "closed": "נסגרה",
+    "final": "סגורה סופית",
+    "cancelled": "בוטלה",
+}
+# Codes of both companies: production (survey 2026-11-20, docs/service_calls/PRIORITY_FIELDS.md §5) and test
+DEFAULT_STATUS_MAP = {
+    "שיבוץ טכנאי": "unassigned",     # production's initial status
+    "אין מענה": "waiting",           # production: the customer does not answer
+    "ממתין ללקוח": "waiting",        # production
+    "שיבוץ לטכנאי": "unassigned",    # the test company's initial status
+    "החזרה לשיבוץ": "unassigned",
+    "שירות VIP": "unassigned",      # VIP is a mark, not a state (§5.3) — sync sets ticket.vip
+    "לביצוע": "assigned",
+    "תחילת טיפול": "in_progress",
+    "הקפאה": "waiting",
+    "נסגרה": "closed",
+    "FAQ": "closed",
+    "ביטול מהלקוח": "cancelled",
+    "מבוטלת": "cancelled",
+    "מאושר לחיוב": "final",
+    "ללא חיוב": "final",
+    "סופית": "final",
+}
+# production marks VIP by the call type (CALLTYPECODE «VIP»), and the bots open every ticket with the technician «מעבדה» —
+# on production that login means «nobody assigned yet», not the workshop (PRIORITY_FIELDS.md §5)
+DEFAULT_RULES = {"vip_statuses": ["שירות VIP"], "vip_call_types": ["VIP"], "unassigned_logins": ["מעבדה", "ODATA"]}
+# what the portal writes to Priority when a person moves a ticket (state → CALLSTATUSCODE; "" = do not change the status);
+# «unassigned» = «שחרור» (the ticket goes back to the pool; the technician goes back to the first «nobody yet» login).
+# Codes that exist in both companies; production also has «ממתין ללקוח» — the owner may choose it for «waiting».
+DEFAULT_WRITE_STATUS = {"unassigned": "החזרה לשיבוץ", "assigned": "לביצוע", "in_progress": "תחילת טיפול", "waiting": "הקפאה", "closed": "נסגרה",
+                        "onsite": "", "quote": "", "lab": ""}
+WORK_KINDS = {"remote": "מרחוק", "onsite": "באתר", "travel": "נסיעה", "lab": "מעבדה", "phone": "טלפון", "other": "אחר"}
+WAIT_REASONS = {"customer": "ממתין ללקוח", "part": "ממתין לחלק / לציוד", "agreed_date": "מועד מוסכם", "other": "אחר"}
+CLOSE_CODES = {"solved": "נפתר", "workaround": "פתרון זמני", "not_reproduced": "לא משתחזר", "quote_declined": "הצעה נדחתה",
+               "cancelled_by_customer": "בוטל ע״י הלקוח", "duplicate": "כפילות", "other": "אחר"}
+# the portal's own moves of a ticket (stage 1B): from → allowed targets; «take» is separate. «onsite» / «quote» / «lab» are
+# entered only through their forms (services/service_calls/routes.py) — ROUTE_FROM says from where
+PERSON_MOVES = {"assigned": {"in_progress", "waiting", "closed"}, "in_progress": {"waiting", "closed"},
+                "waiting": {"in_progress", "closed"}, "onsite": {"in_progress", "closed"}, "quote": {"in_progress", "closed"},
+                "lab": {"in_progress", "closed"}}
+ROUTE_FROM = {"assigned", "in_progress", "waiting", "onsite", "quote", "lab"}
+VISIT_OUTCOMES = {"solved": "נפתר במקום", "again": "נדרשת הגעה נוספת", "lab": "נלקח למעבדה", "quote": "נדרשת הצעת מחיר", "not_done": "לא בוצע"}
+QUOTE_STEPS = {"prepare": "להכנה", "sent": "נשלחה", "approved": "אושרה", "declined": "נדחתה", "expired": "פג תוקף"}
+LAB_STEPS = {"received": "התקבל", "diagnosis": "באבחון", "waiting_parts": "ממתין לחלקים", "repair": "בתיקון", "ready": "מוכן להחזרה",
+             "returned": "הוחזר ללקוח"}
+TEMPLATE_VARS = {"customer": "שם הלקוח", "contact": "איש הקשר", "docno": "מספר הקריאה", "details": "נושא הקריאה", "technician": "השם שלי"}
+QUOTE_NO_ANSWER_DAYS = 3
+LAB_STUCK_DAYS = 3
+DAYS = ("sun", "mon", "tue", "wed", "thu", "fri", "sat")
+DAY_LABELS = {"sun": "ראשון", "mon": "שני", "tue": "שלישי", "wed": "רביעי", "thu": "חמישי", "fri": "שישי", "sat": "שבת"}
+DEFAULT_CALENDAR = {
+    "days": {"sun": [["08:00", "17:00"]], "mon": [["08:00", "17:00"]], "tue": [["08:00", "17:00"]], "wed": [["08:00", "17:00"]],
+             "thu": [["08:00", "17:00"]], "fri": [], "sat": []},
+    "holidays": [],
+    "saved": False,
+}
+INTERVAL_MIN_S, INTERVAL_MAX_S = 30, 3600
+FULL_MIN, FULL_MAX = 15, 24 * 60
+_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$|^24:00$")
+
+
+class SettingsError(ValueError):
+    pass
+
+
+def _minutes(hhmm: str) -> int:
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def normalize_calendar(raw: Optional[dict], strict: bool = False) -> dict:
+    """{"days": {sun..sat: [[HH:MM, HH:MM], …]}, "holidays": [{"date": YYYY-MM-DD, "name": …}], "saved": bool}.
+    strict (a person's save): a bad value is an error; otherwise (stored data) it is dropped."""
+    raw = raw or {}
+    if not raw.get("days"):
+        out = {"days": {d: [list(p) for p in DEFAULT_CALENDAR["days"][d]] for d in DAYS}, "holidays": [], "saved": False}
+    else:
+        out = {"days": {}, "holidays": [], "saved": bool(raw.get("saved"))}
+        for d in DAYS:
+            periods = []
+            for p in (raw["days"].get(d) or []):
+                ok = isinstance(p, (list, tuple)) and len(p) == 2 and all(isinstance(x, str) and _HHMM.match(x) for x in p) \
+                    and _minutes(p[0]) < _minutes(p[1])
+                if not ok:
+                    if strict:
+                        raise SettingsError(f"שעות לא תקינות ביום {DAY_LABELS[d]}: {p}")
+                    continue
+                periods.append([p[0], p[1]])
+            periods.sort(key=lambda p: _minutes(p[0]))
+            for a, b in zip(periods, periods[1:]):
+                if _minutes(b[0]) < _minutes(a[1]):
+                    if strict:
+                        raise SettingsError(f"שעות חופפות ביום {DAY_LABELS[d]}")
+            out["days"][d] = periods[:4]
+    seen = set()
+    for h in (raw.get("holidays") or [])[:200]:
+        try:
+            day = date.fromisoformat(str(h.get("date") if isinstance(h, dict) else h))
+        except ValueError:
+            if strict:
+                raise SettingsError(f"תאריך חג לא תקין: {h}")
+            continue
+        if day.isoformat() in seen:
+            continue
+        seen.add(day.isoformat())
+        name = (str(h.get("name") or "") if isinstance(h, dict) else "").strip()[:60]
+        out["holidays"].append({"date": day.isoformat(), "name": name})
+    out["holidays"].sort(key=lambda h: h["date"])
+    return out
+
+
+def normalize_status_map(raw: Optional[dict]) -> dict:
+    out = dict(DEFAULT_STATUS_MAP)
+    for code, state in (raw or {}).items():
+        if isinstance(code, str) and code.strip() and state in STATES:
+            out[code.strip()[:32]] = state
+    return out
+
+
+def _codes(v, n=20) -> list:
+    out = []
+    for x in (v if isinstance(v, (list, tuple)) else []):
+        x = str(x).strip()[:32]
+        if x and x not in out:
+            out.append(x)
+    return out[:n]
+
+
+def normalize_rules(raw: Optional[dict]) -> dict:
+    raw = raw or {}
+    out = {k: (_codes(raw[k]) if k in raw else list(v)) for k, v in DEFAULT_RULES.items()}
+    ws = raw.get("write_status") if isinstance(raw.get("write_status"), dict) else {}
+    out["write_status"] = {st: (str(ws[st]).strip()[:32] if st in ws and ws[st] is not None else code) for st, code in DEFAULT_WRITE_STATUS.items()}
+    return out
+
+
+def is_vip(status: Optional[str], call_type: Optional[str], rules: dict) -> bool:
+    return bool((status and status in rules["vip_statuses"]) or (call_type and call_type in rules["vip_call_types"]))
+
+
+def technician_of(login: Optional[str], rules: dict) -> Optional[str]:
+    """The real technician: None for the logins that mean «nobody assigned yet»."""
+    return None if not login or login in rules["unassigned_logins"] else login
+
+
+def state_for(status: Optional[str], status_map: dict, active: bool = True) -> str:
+    if status and status in status_map:
+        return status_map[status]
+    return "unassigned" if active else "closed"
+
+
+def is_work_time(calendar: dict, now: Optional[datetime] = None) -> bool:
+    local = (now or datetime.now(TZ)).astimezone(TZ)
+    if local.date().isoformat() in {h["date"] for h in calendar.get("holidays", [])}:
+        return False
+    minute = local.hour * 60 + local.minute
+    day = DAYS[(local.weekday() + 1) % 7]           # Python: Monday = 0; ours start on Sunday
+    return any(_minutes(a) <= minute < _minutes(b) for a, b in calendar.get("days", {}).get(day, []))
+
+
+def interval_s(row: Any, now: Optional[datetime] = None) -> int:
+    cal = normalize_calendar(row.calendar)
+    return int(row.interval_work_s if is_work_time(cal, now) else row.interval_off_s)
+
+
+# automatic rules (stage 2g, services/service_calls/rules.py): on / off and the thresholds — they only record and notify
+RULES_AUTO = {
+    "unassigned_long": "קריאה בלי מטפל זמן רב",
+    "vip_untaken": "קריאת VIP שאף אחד לא לקח",
+    "follow_up_due": "מועד המעקב הגיע",
+    "stale": "קריאה בלי תנועה",
+    "pool_old": "ממתינה להגעה ימים רבים",
+}
+DEFAULT_AUTO_RULES = {**{k: True for k in RULES_AUTO}, "vip_untaken_min": 15, "stale_hours": 24, "pool_days": 2}
+AUTO_LIMITS = {"vip_untaken_min": (5, 240, "VIP בלי מטפל (דקות)"), "stale_hours": (2, 24 * 14, "בלי תנועה (שעות)"), "pool_days": (1, 30, "ממתינה להגעה (ימים)")}
+
+
+def normalize_auto_rules(raw: Any, strict: bool = False) -> dict:
+    out = dict(DEFAULT_AUTO_RULES)
+    for k, v in (raw if isinstance(raw, dict) else {}).items():
+        if k in RULES_AUTO:
+            out[k] = bool(v)
+        elif k in AUTO_LIMITS:
+            lo, hi, label = AUTO_LIMITS[k]
+            try:
+                n = int(v)
+            except (TypeError, ValueError):
+                if strict:
+                    raise SettingsError(f"{label}: מספר לא תקין")
+                continue
+            if not lo <= n <= hi:
+                if strict:
+                    raise SettingsError(f"{label}: בין {lo} ל-{hi}")
+                continue
+            out[k] = n
+    return out
+
+
+# SLA (stage 3a, CONCEPT.md §11): the terms of an agreement / a plan / a default policy, the Priority PRIORITY → level map,
+# the first-response formula and the warning thresholds. An empty target is «אין יעד» — never an invented value (Т25).
+SLA_LEVELS = {"critical": "קריטי", "high": "גבוה", "normal": "רגיל", "low": "נמוך"}
+SLA_TARGETS = {"response": "תגובה ראשונה", "resolve": "פתרון", "visit": "הגעה ללקוח", "lab": "מעבדה"}
+SLA_STOPS = {**WAIT_REASONS, "quote": "הצעת מחיר"}          # what may stop the clock: a wait reason or «הצעת מחיר»
+SLA_DEFAULT_STOPS = ["customer", "part", "agreed_date", "quote"]
+SLA_HOURS = {"calendar": "שעות העבודה של הפורטל", "24x7": "24/7"}
+SLA_FORMULAS = {"message": "ההודעה הראשונה של טכנאי ללקוח", "take": "המעבר הראשון מ«ממתינה להקצאה» לעבודה"}
+SLA_MINUTES_MAX = 60 * 24 * 60          # 60 days of working minutes
+SLA_DAYS_MAX = 60
+BANK_PERIODS = {"month": "חודש", "quarter": "רבעון"}
+DEFAULT_SLA = {"priority_map": {}, "default_level": "normal", "response_formula": "message", "warn_pct": [50, 80], "vip_warn_pct": [30, 60],
+               "policies": {"default": None, "vip": None}}
+
+
+def _num(v, lo: int, hi: int, label: str, strict: bool) -> Optional[int]:
+    if v in (None, ""):
+        return None
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        if strict:
+            raise SettingsError(f"{label}: מספר לא תקין")
+        return None
+    if not lo <= n <= hi:
+        if strict:
+            raise SettingsError(f"{label}: בין {lo} ל-{hi}")
+        return None
+    return n
+
+
+def normalize_terms(raw: Any, strict: bool = False) -> dict:
+    """{"hours": calendar|24x7, "targets": {level: {"response_min", "resolve_min"}}, "visit_days", "lab_days", "stops": [...],
+    "bank_hours", "bank_period", "services"} — minutes are working minutes of `hours`, days are working days."""
+    raw = raw if isinstance(raw, dict) else {}
+    hours = raw.get("hours") if raw.get("hours") in SLA_HOURS else "calendar"
+    if strict and raw.get("hours") not in (None, "") and raw.get("hours") not in SLA_HOURS:
+        raise SettingsError("שעות השירות לא מוכרות")
+    tg = raw.get("targets") if isinstance(raw.get("targets"), dict) else {}
+    targets = {}
+    for lvl, label in SLA_LEVELS.items():
+        row = tg.get(lvl) if isinstance(tg.get(lvl), dict) else {}
+        targets[lvl] = {"response_min": _num(row.get("response_min"), 1, SLA_MINUTES_MAX, f"תגובה ראשונה ({label})", strict),
+                        "resolve_min": _num(row.get("resolve_min"), 1, SLA_MINUTES_MAX, f"פתרון ({label})", strict)}
+    stops_raw = raw.get("stops") if isinstance(raw.get("stops"), list) else (None if "stops" not in raw else [])
+    if strict and stops_raw and any(x not in SLA_STOPS for x in stops_raw):
+        raise SettingsError("עצירת שעון לא מוכרת")
+    stops = list(SLA_DEFAULT_STOPS) if stops_raw is None else [x for x in SLA_STOPS if x in stops_raw]
+    period = raw.get("bank_period") if raw.get("bank_period") in BANK_PERIODS else "month"
+    return {"hours": hours, "targets": targets,
+            "visit_days": _num(raw.get("visit_days"), 1, SLA_DAYS_MAX, "הגעה ללקוח (ימי עבודה)", strict),
+            "lab_days": _num(raw.get("lab_days"), 1, SLA_DAYS_MAX, "מעבדה (ימי עבודה)", strict),
+            "stops": stops, "bank_hours": _num(raw.get("bank_hours"), 1, 10000, "בנק שעות", strict), "bank_period": period,
+            "services": str(raw.get("services") or "").strip()[:2000]}
+
+
+def terms_empty(terms: dict) -> bool:
+    return not (terms["visit_days"] or terms["lab_days"] or any(v for row in terms["targets"].values() for v in row.values()))
+
+
+def _pcts(v, strict: bool, label: str) -> list:
+    out = []
+    for x in (v if isinstance(v, list) else []):
+        n = _num(x, 1, 99, label, strict)
+        if n is not None and n not in out:
+            out.append(n)
+    return sorted(out)[:3]
+
+
+def normalize_sla(raw: Any, strict: bool = False) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    pm = {}
+    for code, lvl in (raw.get("priority_map") or {}).items() if isinstance(raw.get("priority_map"), dict) else []:
+        code = str(code).strip()[:8]
+        if code and lvl in SLA_LEVELS:
+            pm[code] = lvl
+        elif strict and code:
+            raise SettingsError(f"רמת דחיפות לא מוכרת לקוד {code}")
+    out = {"priority_map": pm,
+           "default_level": raw.get("default_level") if raw.get("default_level") in SLA_LEVELS else "normal",
+           "response_formula": raw.get("response_formula") if raw.get("response_formula") in SLA_FORMULAS else "message",
+           "warn_pct": _pcts(raw["warn_pct"], strict, "אחוז התראה") if "warn_pct" in raw else list(DEFAULT_SLA["warn_pct"]),
+           "vip_warn_pct": _pcts(raw["vip_warn_pct"], strict, "אחוז התראה ל-VIP") if "vip_warn_pct" in raw else list(DEFAULT_SLA["vip_warn_pct"]),
+           "policies": {}}
+    pol = raw.get("policies") if isinstance(raw.get("policies"), dict) else {}
+    for k in ("default", "vip"):
+        out["policies"][k] = normalize_terms(pol.get(k), strict) if isinstance(pol.get(k), dict) else normalize_terms({})
+    return out
+
+
+def level_of(prio_priority: Optional[int], sla: dict) -> str:
+    return sla["priority_map"].get(str(prio_priority), sla["default_level"]) if prio_priority is not None else sla["default_level"]
+
+
+def validate_update(body: dict) -> dict:
+    """A person's change of the settings → the columns to set (raises SettingsError with a Hebrew text)."""
+    out: dict = {}
+    if "auto_sync" in body:
+        out["auto_sync"] = bool(body["auto_sync"])
+    if "writes_enabled" in body:
+        out["writes_enabled"] = bool(body["writes_enabled"])
+    if "duty_self" in body:
+        out["duty_self"] = bool(body["duty_self"])
+    if "monitor_from" in body:
+        v = body["monitor_from"]
+        if v in (None, ""):
+            out["monitor_from"] = None
+        else:
+            try:
+                d = date.fromisoformat(str(v))
+            except ValueError:
+                raise SettingsError("תאריך התחלת המעקב לא תקין")
+            if d > datetime.now(TZ).date() + timedelta(days=366):
+                raise SettingsError("תאריך התחלת המעקב רחוק מדי בעתיד")
+            out["monitor_from"] = d
+    for key, lo, hi, label in (("interval_work_s", INTERVAL_MIN_S, INTERVAL_MAX_S, "מרווח בשעות העבודה"),
+                               ("interval_off_s", INTERVAL_MIN_S, INTERVAL_MAX_S * 4, "מרווח מחוץ לשעות העבודה"),
+                               ("full_minutes", FULL_MIN, FULL_MAX, "רענון מלא"),
+                               ("body_minutes", 5, FULL_MAX, "קריאת הטקסט של קריאות שאף אחד לא עובד עליהן"),
+                               ("unassigned_alert_min", 5, FULL_MAX, "התראה על קריאה בלי מטפל"),
+                               ("onsite_alert_min", 30, 12 * 60, "תזכורת על «אצל לקוח» שנשכח"),
+                               ("transfer_accept_min", 5, 24 * 60, "העברה שלא התקבלה")):
+        if key in body:
+            try:
+                n = int(body[key])
+            except (TypeError, ValueError):
+                raise SettingsError(f"{label}: מספר לא תקין")
+            if not lo <= n <= hi:
+                raise SettingsError(f"{label}: בין {lo} ל-{hi}")
+            out[key] = n
+    if "daily_call_limit" in body:
+        v = body["daily_call_limit"]
+        if v in (None, "", 0):
+            out["daily_call_limit"] = None
+        else:
+            try:
+                n = int(v)
+            except (TypeError, ValueError):
+                raise SettingsError("מגבלת קריאות ביום: מספר לא תקין")
+            if n < 50:
+                raise SettingsError("מגבלת קריאות ביום: לפחות 50 (או ריק = ללא מגבלה)")
+            out["daily_call_limit"] = n
+    if "calendar" in body:
+        cal = normalize_calendar(body["calendar"] or {}, strict=True)
+        cal["saved"] = True
+        out["calendar"] = cal
+    if "rules" in body:
+        if not isinstance(body["rules"], dict):
+            raise SettingsError("כללים לא תקינים")
+        keys = set(DEFAULT_RULES) | {"write_status"}
+        out["rules"] = normalize_rules({**normalize_rules(None), **{k: v for k, v in body["rules"].items() if k in keys}})
+    if "auto_rules" in body:
+        if not isinstance(body["auto_rules"], dict):
+            raise SettingsError("כללים אוטומטיים לא תקינים")
+        out["auto_rules"] = normalize_auto_rules(body["auto_rules"], strict=True)
+    if "sla" in body:
+        if not isinstance(body["sla"], dict):
+            raise SettingsError("הגדרות SLA לא תקינות")
+        out["sla"] = normalize_sla(body["sla"], strict=True)
+    if "status_map" in body:
+        bad = [s for s in (body["status_map"] or {}).values() if s not in STATES]
+        if bad:
+            raise SettingsError(f"מצב לא מוכר: {bad[0]}")
+        out["status_map"] = {k: v for k, v in normalize_status_map(body["status_map"]).items() if DEFAULT_STATUS_MAP.get(k) != v}
+    return out
+
+
+def public(row: Any) -> dict:
+    return {
+        "auto_sync": bool(row.auto_sync),
+        "writes_enabled": bool(row.writes_enabled), "duty_self": bool(row.duty_self), "unassigned_alert_min": row.unassigned_alert_min,
+        "onsite_alert_min": row.onsite_alert_min, "transfer_accept_min": row.transfer_accept_min,
+        "wait_reasons": WAIT_REASONS, "close_codes": CLOSE_CODES, "work_kinds": WORK_KINDS,
+        "monitor_from": row.monitor_from.isoformat() if row.monitor_from else None,
+        "interval_work_s": row.interval_work_s, "interval_off_s": row.interval_off_s, "full_minutes": row.full_minutes, "body_minutes": row.body_minutes,
+        "daily_call_limit": row.daily_call_limit,
+        "calendar": normalize_calendar(row.calendar),
+        "status_map": normalize_status_map(row.status_map),
+        "rules": normalize_rules(row.rules),
+        "auto_rules": normalize_auto_rules(row.auto_rules), "auto_rule_labels": RULES_AUTO,
+        "sla": normalize_sla(row.sla), "sla_labels": {"levels": SLA_LEVELS, "targets": SLA_TARGETS, "stops": SLA_STOPS, "hours": SLA_HOURS,
+                                                      "formulas": SLA_FORMULAS, "bank_periods": BANK_PERIODS},
+        "states": STATES,
+        "work_time_now": is_work_time(normalize_calendar(row.calendar)),
+        "last_sync": row.last_sync or {},
+        "last_list_at": row.last_list_at.isoformat() if row.last_list_at else None,
+        "last_full_at": row.last_full_at.isoformat() if row.last_full_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        "updated_by": row.updated_by,
+    }
+
+
+def day_start(d: date) -> datetime:
+    return datetime.combine(d, time.min, TZ)

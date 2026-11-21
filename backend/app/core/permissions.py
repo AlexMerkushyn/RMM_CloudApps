@@ -56,15 +56,27 @@ CATALOG: List[Dict[str, Any]] = [
              "description": "צפייה: לשונית «רישיונות» בתיק — המנויים של הלקוח ב-C-Data, השוואה למה שבשימוש ב-Microsoft 365, חידושים וחשבוניות"},
             {"key": "portfolio.screenconnect", "label": "מחשבים (ScreenConnect) של החברה", "module": "screenconnect", "levels": ["none", "read"],
              "description": "צפייה: לשונית «מחשבים» בתיק — המחשבים של קבוצות ScreenConnect המשויכות לחברה, לפי אתרים. השיוך — רק בדף «מחשבים» (הגדרות ScreenConnect)"},
+            {"key": "portfolio.service_calls", "label": "קריאות שירות של החברה", "module": "service_calls", "levels": ["none", "read"],
+             "description": "צפייה: הלשוניות «קריאות שירות» ו«הסכם שירות» בתיק — הקריאות של החברה, עמידה ביעדי ה-SLA, זמן עבודה מול בנק השעות והסכם השירות (בלי עריכה)"},
             {"key": "portfolio.m365", "label": "Microsoft 365 של החברה", "module": "m365",
              "description": "צפייה: לשונית Microsoft 365 בתיק — רק הטננט של החברה (משתמשים, רישיונות, אבטחה, דוחות); עריכה: חיבור, סנכרון וניתוק הטננט של החברה"},
         ],
     },
     {
-        "key": "tickets", "label": "קריאות שירות",
+        "key": "service_calls", "label": "קריאות שירות (Priority)",
         "permissions": [
-            {"key": "tickets.submit", "label": "פתיחת קריאה", "module": "open_ticket", "description": "צפייה: טופס הקריאה; עריכה: שליחת קריאה"},
-            {"key": "tickets.forms", "label": "עורך טפסים", "levels": ["none", "write"], "description": "עריכת טופס הקריאה של החברות"},
+            {"key": "service_calls.work", "label": "עבודה על קריאות", "module": "service_calls",
+             "description": "צפייה: תור הקריאות וכרטיס הקריאה (מ-Priority); עריכה: «קח אליי», מעבר בין מצבים ועדכון הסטטוס והטכנאי ב-Priority"},
+            {"key": "service_calls.assign", "label": "שיבוץ וניהול", "module": "service_calls", "levels": ["none", "write"],
+             "description": "קביעת מנהל תורן, שיבוץ קריאה לכל אחד (גם קריאה שאצל מישהו אחר) ותכנון יציאות לאחרים. המנהל התורן מקבל את אותן יכולות ליום שלו בלי ההרשאה"},
+            {"key": "service_calls.agreements", "label": "הסכמי שירות ו-SLA", "module": "service_calls",
+             "description": "צפייה: הסכמי השירות של הלקוחות, התוכניות ויעדי ה-SLA; עריכה: יצירה ועדכון של הסכמים ותוכניות (כל שמירה נשמרת כגרסה)"},
+            {"key": "service_calls.reports", "label": "דוחות קריאות שירות", "module": "service_calls", "levels": ["none", "read"],
+             "description": "הדף «דוחות»: נפתחו / נסגרו, פתוחות לפי גיל ומצב, זמני תגובה ופתרון, עמידה ב-SLA, זמן עבודה לפי טכנאי, סוג ולקוח, יציאות, מעבדה, הצעות והעברות — עם רשימת הקריאות מאחורי כל מספר וייצוא ל-CSV"},
+            {"key": "service_calls.tv", "label": "מסך טלוויזיה", "module": "service_calls", "levels": ["none", "read"],
+             "description": "רק המסך «מסך טלוויזיה» של הקריאות: מספרים, קריאות בלי מטפל ומי זמין — בלי פרטי קשר ובלי פעולות. למשתמש נפרד של המסך במשרד"},
+            {"key": "service_calls.settings", "label": "הגדרות קריאות שירות", "module": "service_calls",
+             "description": "צפייה: מצב הסנכרון וההגדרות; עריכה: מאיזה תאריך לעקוב, שעות עבודה, מרווחי סנכרון, מגבלת קריאות ל-Priority, מיפוי סטטוסים, טכנאים ו«סנכרון עכשיו»"},
         ],
     },
     {
@@ -333,7 +345,7 @@ def exceeding_keys(candidate: Dict[str, Any], ceiling: Dict[str, Any]) -> List[s
 
 
 # modules that are OFF until an administrator switches them on (a missing switch means off): they reach a system that is not ours
-OFF_BY_DEFAULT = ("telephony", "voice_ai")
+OFF_BY_DEFAULT = ("telephony", "voice_ai", "service_calls")
 
 
 def module_enabled(module_settings: Optional[Dict[str, Any]], module: Optional[str]) -> bool:
@@ -400,8 +412,6 @@ _LEGACY_SOURCES = {
     "portfolio.acronis": None,
     "portfolio.m365": None,
     "portfolio.ad": None,
-    "tickets.submit": "open_ticket",
-    "tickets.forms": "management",
     "domains": "domain_tracking",
     "kms.general": "internal_kms",
     "kms.approve": None,
@@ -426,6 +436,7 @@ _LEGACY_SOURCES = {
     "firewall.settings": None,
     "portfolio.firewall": None,
     "portfolio.screenconnect": None,
+    "portfolio.service_calls": None,
     "portfolio.licenses": None,
     "documents": None,
     "cdata.view": None,
@@ -447,6 +458,12 @@ _LEGACY_SOURCES = {
     "telephony.restrictions": None,
     "voice_ai.calls": None,
     "voice_ai.settings": None,
+    "service_calls.work": None,
+    "service_calls.assign": None,
+    "service_calls.agreements": None,
+    "service_calls.reports": None,
+    "service_calls.tv": None,
+    "service_calls.settings": None,
     "portfolio.domains": None,
     "wa_relay.settings": None,
     "acronis.view": None,
