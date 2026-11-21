@@ -229,6 +229,26 @@ def normalize_auto_rules(raw: Any, strict: bool = False) -> dict:
     return out
 
 
+# The stage-5 options (owner 2026-11-21: «делаем как опция») — every one is OFF until an admin turns it on.
+# ai: Claude for a ticket (assist.py) — a summary, a draft reply, similar solved tickets; only suggestions a technician edits.
+AI_MODELS = {"claude-opus-5-5": "Claude Opus 5.5", "claude-sonnet-5-5": "Claude Sonnet 5.5", "claude-haiku-5-5": "Claude Haiku 5.5"}
+DEFAULT_OPTIONS = {"ai": {"enabled": False, "model": "claude-opus-5-5"}}
+
+
+def normalize_options(raw: Any, strict: bool = False) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    out = {k: dict(v) for k, v in DEFAULT_OPTIONS.items()}
+    ai = raw.get("ai") if isinstance(raw.get("ai"), dict) else {}
+    if "enabled" in ai:
+        out["ai"]["enabled"] = bool(ai["enabled"])
+    if "model" in ai:
+        if ai["model"] in AI_MODELS:
+            out["ai"]["model"] = ai["model"]
+        elif strict:
+            raise SettingsError("מודל Claude לא מוכר")
+    return out
+
+
 # SLA (stage 3a, CONCEPT.md §11): the terms of an agreement / a plan / a default policy, the Priority PRIORITY → level map,
 # the first-response formula and the warning thresholds. An empty target is «אין יעד» — never an invented value (Т25).
 SLA_LEVELS = {"critical": "קריטי", "high": "גבוה", "normal": "רגיל", "low": "נמוך"}
@@ -385,6 +405,10 @@ def validate_update(body: dict) -> dict:
         if not isinstance(body["auto_rules"], dict):
             raise SettingsError("כללים אוטומטיים לא תקינים")
         out["auto_rules"] = normalize_auto_rules(body["auto_rules"], strict=True)
+    if "options" in body:
+        if not isinstance(body["options"], dict):
+            raise SettingsError("אפשרויות לא תקינות")
+        out["options"] = normalize_options(body["options"], strict=True)
     if "sla" in body:
         if not isinstance(body["sla"], dict):
             raise SettingsError("הגדרות SLA לא תקינות")
@@ -410,6 +434,7 @@ def public(row: Any) -> dict:
         "status_map": normalize_status_map(row.status_map),
         "rules": normalize_rules(row.rules),
         "auto_rules": normalize_auto_rules(row.auto_rules), "auto_rule_labels": RULES_AUTO,
+        "options": normalize_options(row.options), "ai_models": AI_MODELS,
         "sla": normalize_sla(row.sla), "sla_labels": {"levels": SLA_LEVELS, "targets": SLA_TARGETS, "stops": SLA_STOPS, "hours": SLA_HOURS,
                                                       "formulas": SLA_FORMULAS, "bank_periods": BANK_PERIODS},
         "states": STATES,

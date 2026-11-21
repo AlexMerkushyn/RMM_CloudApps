@@ -61,8 +61,8 @@ def scrub(text: str, names: list[str], docno: Optional[str] = None) -> tuple[str
     s = sub(_TOKEN, "[מחרוזת]", "tokens", s)
     if docno:
         s = sub(re.compile(re.escape(docno), re.I), "[קריאה]", "docno", s)
-    for n in names:
-        s = sub(re.compile(r"(?<!\w)" + re.escape(n) + r"(?!\w)", re.I), "[לקוח]", "names", s)
+    for n in names:      # also with Hebrew prefix letters glued on («שדנה», «לדנה», «וכשדנה») — the prefix stays
+        s = sub(re.compile(r"(?<!\w)([ובכלמשה]{0,3})" + re.escape(n) + r"(?!\w)", re.I), lambda m: m.group(1) + "[לקוח]", "names", s)
     return s, {k: v for k, v in counts.items() if v}
 
 

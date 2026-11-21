@@ -380,6 +380,9 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByRole('tab', { name: 'כללים אוטומטיים' }).click();
         await page.getByTestId('svc-auto-rules').waitFor();
         check('settings: «כללים אוטומטיים» lists the rules', (await page.getByTestId('svc-auto-rules').innerText()).includes('קריאה בלי תנועה'));
+        await page.getByRole('tab', { name: 'אפשרויות' }).click();
+        await page.getByTestId('svc-options-ai').waitFor();
+        check('settings: «אפשרויות» → «Claude בקריאות» (looked at, not switched)', (await page.getByTestId('svc-options-ai').innerText()).includes('הצעה בלבד'));
         await shot('settings');
         check('nothing was written', writes.length === 0, writes.join(' | '));
         check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));

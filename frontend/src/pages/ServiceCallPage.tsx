@@ -28,6 +28,7 @@ import { FileList, UploadButton } from '../components/ServiceCalls/SvcFiles';
 import { INTERNAL_ACCEPT } from '../components/ServiceCalls/svcFileTypes';
 import { Composer, Field, MessageList, OutboxList, TicketActions } from '../components/ServiceCalls/SvcTicketParts';
 import { STATE_COLOR, dt } from '../components/ServiceCalls/svcTicketUtil';
+import { AssistPanel, DraftButton } from '../components/ServiceCalls/SvcAssist';
 
 const Section: React.FC<{ title?: string; children: React.ReactNode; testId?: string }> = ({ title, children, testId }) => (
     <Paper variant="outlined" sx={{ borderRadius: 3, p: { xs: 1.5, md: 2 }, mb: 2 }} data-testid={testId}>
@@ -45,6 +46,7 @@ const ServiceCallPage: React.FC = () => {
     const [err, setErr] = useState('');
     const [tick, setTick] = useState(0);
     const [tab, setTab] = useState('chat');
+    const [draft, setDraft] = useState({ text: '', n: 0 });          // «טיוטה עם Claude» → a fresh reply box with the draft
     useEffect(() => {
         let alive = true;
         api.svcTicket(docno).then(r => { if (alive) { setT(r); setErr(''); } })
@@ -93,7 +95,8 @@ const ServiceCallPage: React.FC = () => {
                                 <Tab value="full" label="טקסט מלא" />
                             </Tabs>
                             {tab === 'chat' && <Box data-testid="svc-chat">
-                                {t.mine && t.prio_active && <Composer label="תשובה ללקוח" button="שליחה ללקוח" testid="svc-reply"
+                                {t.mine && t.prio_active && <DraftButton t={t} onDraft={text => setDraft(d => ({ text, n: d.n + 1 }))} />}
+                                {t.mine && t.prio_active && <Composer key={draft.n} initialText={draft.text} label="תשובה ללקוח" button="שליחה ללקוח" testid="svc-reply"
                                     confirm="לשלוח ללקוח? התשובה תתווסף לטקסט הקריאה ב-Priority, והלקוח יראה אותה."
                                     templates={t.templates} onSend={text => send(() => api.svcReply(t.docno, text), 'התשובה נשמרה ותישלח ל-Priority')} />}
                                 <MessageList items={t.messages.filter(m => m.kind !== 'internal')} empty={t.body_read_at ? 'אין הודעות.' : 'הטקסט של הקריאה עוד לא נקרא מ-Priority — הוא ייקרא בבדיקה הבאה.'} />
@@ -146,6 +149,7 @@ const ServiceCallPage: React.FC = () => {
                             <LabelsBar t={t} canWrite={canWrite} onCard={onCard} />
                             <FollowBar t={t} onCard={onCard} />
                         </Section>
+                        <AssistPanel t={t} />
                         <SlaPanel t={t} onCard={onCard} />
                         <CallsBlock t={t} onCard={onCard} />
                         <DevicesBlock t={t} onCard={onCard} />

@@ -65,6 +65,7 @@ from app.services.service_calls import assets as svc_assets
 from app.services.service_calls import incidents
 from app.services.service_calls import labels as svc_labels
 from app.services.service_calls import files as svc_files
+from app.services.service_calls import assist as svc_assist
 from app.services.service_calls import calls as svc_calls
 from app.services.service_calls import actions, agreements, kits, manager, presence, queue, routes, rules, sla, sync, timer, transfers, work
 from app.utils.audit_logger import log_audit_event
@@ -330,6 +331,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "sla_card": await sla.card(db, t),
         "calls": await svc_calls.card(db, t, me),
         "files": await _files_of(db, me, ticket_id=t.id, kinds=("internal",)),
+        "ai_on": (await svc_assist.options(db))["enabled"],
         "devices": await svc_assets.card(db, t, me),
         "kms_on": await _kms_on(db),
         "incident": await incidents.card(db, t),
@@ -2314,3 +2316,26 @@ async def file_remove(file_id: int, request: Request, db: AsyncSession = Depends
     await svc_files.remove(db, me, f)
     await _file_audit(request, me, "SERVICE_CALLS_FILE_REMOVE", f)
     return {"ok": True}
+
+
+# ---------- Claude for a ticket (stage 5c-2, an option — off by default): suggestions only, nothing stored or sent ----------
+
+class AssistIn(BaseModel):
+    instruction: str = Field("", max_length=500)
+
+
+@router.post("/tickets/{docno}/assist/{kind}")
+async def ticket_assist(docno: str, kind: str, request: Request, body: AssistIn = Body(default_factory=AssistIn),
+                        db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """«סיכום» / «טיוטת תשובה» (only who may write) / «פתרונות דומים». The text leaves scrubbed; the result is only shown."""
+    from app.dependencies import user_can
+    if kind == "draft" and not user_can(me, "service_calls.work", "write"):
+        raise HTTPException(status_code=403, detail="טיוטת תשובה — רק למי שעובד על קריאות")
+    t = await _get(db, docno)
+    try:
+        out = await svc_assist.run(db, t, kind, body.instruction)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_AI", module="service_calls", status=200,
+                          ip_address=client_ip(request), details={"docno": t.docno, "kind": kind, "model": out.get("model"), "usage": out.get("usage")})
+    return out

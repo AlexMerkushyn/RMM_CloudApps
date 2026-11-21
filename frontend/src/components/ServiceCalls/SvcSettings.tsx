@@ -596,3 +596,29 @@ export const SvcAutoRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite })
         </Panel>
     );
 };
+
+
+/** «אפשרויות» (stage 5, owner 2026-11-21: options, each OFF until turned on here). Claude for a ticket — suggestions a technician edits. */
+export const SvcOptionsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { s, save } = useSvcSettings();
+    if (!s) return null;
+    const ai = s.options.ai;
+    return (
+        <Panel title="Claude בקריאות" testid="svc-options-ai">
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                בדף הקריאה: «סיכום», «פתרונות דומים» (קריאות סגורות שהפורטל מצא) ו«טיוטה עם Claude» לתשובה ללקוח. הכול הצעה בלבד —
+                שום דבר לא נשמר ולא נשלח בלי שהטכנאי עורך ולוחץ «שליחה ללקוח». לפני השליחה ל-Anthropic הפורטל מסיר מהטקסט שמות של הלקוח,
+                אנשי הקשר והעובדים, מספר הקריאה, טלפונים, מיילים, כתובות IP, קישורים, סיסמאות ומחרוזות ארוכות. המפתח והחשבון — של «עוזר קולי»;
+                העלות נספרת שם. כל בקשה נרשמת ביומן הפעולות.
+            </Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, flexWrap: 'wrap' }}>
+                <FormControlLabel disabled={!canWrite} control={<Switch checked={ai.enabled} onChange={e => save({ options: { ...s.options, ai: { ...ai, enabled: e.target.checked } } })} />}
+                    label="Claude בקריאות" data-testid="svc-ai-enabled" />
+                <TextField select size="small" label="מודל" value={ai.model} disabled={!canWrite} sx={{ minWidth: 200 }}
+                    onChange={e => save({ options: { ...s.options, ai: { ...ai, model: e.target.value } } })}>
+                    {Object.entries(s.ai_models).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
+                </TextField>
+            </Box>
+        </Panel>
+    );
+};

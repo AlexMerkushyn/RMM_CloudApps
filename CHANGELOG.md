@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 5c-2: Claude for a ticket, an option** (migration `e1h3j5l7n9p1`: `svc_settings.options`; OFF by default).
+  - **Setting.** New settings tab «אפשרויות» → «Claude בקריאות» (on / off and «מודל»).
+  - **On the ticket page:**
+    - «סיכום» — four parts: הבעיה / מה נבדק / מה מעכב / מה עכשיו.
+    - «פתרונות דומים» — the portal finds closed tickets by full-text over its copy, and Claude says which are relevant and how each was solved.
+    - «טיוטה עם Claude» — only for the owner; it fills the reply box and the technician edits and sends it.
+  - **Nothing is stored or sent.** Only suggestions; every request is audited as `SERVICE_CALLS_AI` (without the text).
+  - **Privacy.** Before anything goes to Anthropic it passes `knowledge.scrub`, which removes names, the ticket number, phones, e-mails, IPs, links, passwords and tokens.
+  - **Fix in `knowledge.scrub`.** A name with Hebrew prefix letters glued on («שדנה», «לדנה», «וכשדנה») was not removed; this affected the «מאמר למאגר» drafts too. A case was added to `test_scrub_customer_data_and_secrets`.
+  - **Account and costs.** The Anthropic key and account are the ones of «עוזר קולי». The spend is counted there with the new source «svc». The SDK calls mirror `voice_ai/brain.py`.
+  - **Backend.**
+    - New module `services/service_calls/assist.py`.
+    - New endpoint `POST /tickets/{docno}/assist/{summary|draft|similar}`.
+    - The card gets `ai_on`.
+  - **Tests.** New `test_ai_assist_option` (fake Anthropic client; the credit counters are never touched); every new guard was mutation-checked.
+  - **Help.** `service-calls/settings` and `service-calls/overview`.
+
 - **«קריאות שירות» — stage 5c-1: the ticket page** (owner 2026-11-21; frontend only).
   - **Ticket page.** New page `/service-calls/ticket/:docno`, where the work on a ticket is done.
     - Header: state, Priority status, VIP, owner, SLA, subject.

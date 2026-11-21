@@ -24,7 +24,7 @@ KEY = "voice_ai:credit"
 SPEND = "voice_ai:spend:"
 # USD per million tokens (input, output) — Anthropic's list prices of 2026-11 (Haiku: prompts up to 100K tokens; ours are far below)
 PRICES = {"claude-opus-5-5": (4.0, 20.0), "claude-sonnet-5-5": (2.0, 10.0), "claude-haiku-5-5": (0.10, 0.50)}
-SOURCES = ("call", "sim", "check")
+SOURCES = ("call", "sim", "check", "svc")       # svc: «קריאות שירות» — Claude for a ticket (services/service_calls/assist.py)
 RECHECK_EMPTY = timedelta(minutes=30)
 RECHECK_OK = timedelta(hours=3)
 _last: dict = {"state": None, "at": 0.0}           # this process: «ok» is written at most every 10 minutes

@@ -81,7 +81,7 @@ import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendRe
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { TpCall, TpMyDevices, TpNumberInfo, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpLines, TpSecurityEvent, TpRestrictions, TpChangeOp, TpChangePreview, TpChangeApplied, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
-import type { SvcIncident, SvcIncidentPlan, SvcIncidentRow, SvcDevice, SvcCallTicket, SvcHealth, SvcReport, SvcReportQuery, SvcReportRow, SvcCompanyView, SvcAgreementIn, SvcAgreements, SvcAgreementVersion, SvcTerms, SvcActionTpl, SvcActionTpls, SvcChecklistItem, SvcChecklistRow, SvcRunAction, SvcBulkResult, SvcTransferIn, SvcViewQuery, SvcViews, SvcDashboard, SvcDuty, SvcPresence, SvcPresenceEvent, SvcPresenceIn, SvcPresenceTeam, SvcTv, SvcLab, SvcMyDay, SvcMyTimer, SvcTemplateRow, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
+import type { SvcAssistResult, SvcIncident, SvcIncidentPlan, SvcIncidentRow, SvcDevice, SvcCallTicket, SvcHealth, SvcReport, SvcReportQuery, SvcReportRow, SvcCompanyView, SvcAgreementIn, SvcAgreements, SvcAgreementVersion, SvcTerms, SvcActionTpl, SvcActionTpls, SvcChecklistItem, SvcChecklistRow, SvcRunAction, SvcBulkResult, SvcTransferIn, SvcViewQuery, SvcViews, SvcDashboard, SvcDuty, SvcPresence, SvcPresenceEvent, SvcPresenceIn, SvcPresenceTeam, SvcTv, SvcLab, SvcMyDay, SvcMyTimer, SvcTemplateRow, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
     CdMarketplace, CdOperationRow, CdOpResult, CdOverview, CdPlans, CdPreview, CdProduct, CdReportDef, CdReportResult, CdRequestRow, CdSettings, CdSettingsIn, CdSub, CdSubFull, CdUnused,
@@ -1746,6 +1746,7 @@ export const api = {
         a.click();
         window.URL.revokeObjectURL(url);
     },
+    svcAssist: (docno: string, kind: 'summary' | 'draft' | 'similar', instruction = '') => client.post<SvcAssistResult>(`/service-calls/tickets/${encodeURIComponent(docno)}/assist/${kind}`, { instruction }).then(r => r.data),
     svcTagsInUse: () => client.get<{ tags: string[] }>('/service-calls/tags').then(r => r.data),
     svcPeople: () => client.get<{ id: string; name: string; username: string }[]>('/service-calls/people').then(r => r.data),
     svcTimerStart: (docno: string, sw = false) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/timer/start`, { switch: sw }).then(r => r.data),

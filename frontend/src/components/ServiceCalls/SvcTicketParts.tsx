@@ -206,8 +206,8 @@ export const MessageList: React.FC<{ items: SvcMessage[]; empty: string }> = ({ 
     </Box>
 );
 
-export const Composer: React.FC<{ label: string; button: string; testid: string; confirm?: string; onSend: (text: string) => Promise<boolean>; templates?: { id: number; title: string; text: string }[] }> = ({ label, button, testid, confirm, onSend, templates }) => {
-    const [text, setText] = useState('');
+export const Composer: React.FC<{ label: string; button: string; testid: string; confirm?: string; onSend: (text: string) => Promise<boolean>; templates?: { id: number; title: string; text: string }[]; initialText?: string }> = ({ label, button, testid, confirm, onSend, templates, initialText }) => {
+    const [text, setText] = useState(initialText || '');
     const [busy, setBusy] = useState(false);
     return (
         <Box sx={{ mb: 1.5 }}>

@@ -29,6 +29,7 @@ class SvcSettings(Base):
     transfer_accept_min = Column(Integer, nullable=False, default=30, server_default="30")    # a hand-over nobody accepted this long → the manager (stage 2e)
     auto_rules = Column(JSONB, nullable=False, default=dict, server_default="{}")             # settings.normalize_auto_rules (stage 2g)
     sla = Column(JSONB, nullable=False, default=dict, server_default="{}")                    # settings.normalize_sla (stage 3a)
+    options = Column(JSONB, nullable=False, default=dict, server_default="{}")                # settings.normalize_options: the stage-5 options (Claude, notices, survey)
     history = Column(JSONB, nullable=False, default=dict, server_default="{}")                # the one-time import of closed tickets (stage 3d, history.py)
     monitor_from = Column(Date, nullable=True)               # tickets opened / changed from this day on (owner 2026-11-20)
     interval_work_s = Column(Integer, nullable=False, default=60, server_default="60")      # inside working hours

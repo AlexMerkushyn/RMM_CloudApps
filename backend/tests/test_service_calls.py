@@ -1882,6 +1882,10 @@ def test_scrub_customer_data_and_secrets():
         assert bad not in out, bad
     assert counts["names"] == 3 and counts["phones"] == 1 and counts["emails"] == 1 and counts["ips"] == 1 and counts["secrets"] == 2
     assert counts["urls"] == 1 and counts["tokens"] == 1 and counts["docno"] == 1 and "השרת" in out and "התקשרה" in out
+    # a name with Hebrew prefix letters glued on (5c-2): «שדנה», «לדנה», «וכשדנה כהן» — the prefix stays, the name goes
+    out, counts = scrub("אמרתי שדנה תחזור, נשלח לדנה וכשדנה כהן תגיע. הדנהלה לא שם.", ["דנה כהן", "דנה"])
+    assert "דנה" not in out.replace("הדנהלה", "") and "ש[לקוח]" in out and "ל[לקוח]" in out and "וכש[לקוח]" in out and counts["names"] == 3
+    assert "הדנהלה" in out                                   # a longer word that only contains the name stays
 
 
 def test_kms_article_from_ticket(env, monkeypatch):
@@ -2305,3 +2309,82 @@ def test_files_internal_quote_agreement(env, monkeypatch, tmp_path):
     assert c.get(f"/api/service-calls/files/{af['id']}", headers=h["worker"]).status_code == 404        # work rights do not open an agreement
     assert c.get(f"/api/service-calls/files/{af['id']}", headers=h["contract"]).content == pdf
     assert c.delete(f"/api/service-calls/files/{af['id']}", headers=h["contract"]).json()["ok"]
+
+
+def test_ai_assist_option(env, monkeypatch):
+    """5c-2: Claude for a ticket is an option (off → 409); the text sent is scrubbed (names, phones, e-mails, passwords, the number);
+    a summary / a draft (writers only) / similar closed tickets come back as suggestions — nothing stored or sent; audited."""
+    import json as _json
+    from types import SimpleNamespace as NS
+    from app.routers import service_calls as router
+    from app.services.service_calls import assist
+    from app.services.voice_ai import brain
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    sent: list[dict] = []
+    answers: dict = {}
+
+    class FakeMessages:
+        async def create(self, **kw):
+            sent.append(kw)
+            kind = "summary" if "problem" in kw["output_config"]["format"]["schema"]["properties"] else \
+                   "draft" if "reply" in kw["output_config"]["format"]["schema"]["properties"] else "similar"
+            return NS(content=[NS(type="text", text=_json.dumps(answers[kind], ensure_ascii=False))], stop_reason="end_turn",
+                      usage=NS(input_tokens=100, output_tokens=20), model=kw["model"])
+
+    spent: list = []
+    monkeypatch.setattr(assist, "api_key", lambda: _async("sk-test"))
+    monkeypatch.setattr(brain, "client_for", lambda key, timeout=25.0: NS(messages=FakeMessages()))
+    monkeypatch.setattr(brain, "_answered", lambda model, msg, source, checked=False: _async(spent.append((model, source))))
+    fake = FakeClient()
+    fake.put("SVT26000261", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), DETAILS="מדפסת לא מדפיסה במשרד",
+             NAME="דנה לוי", PHONENUM="050-1234567")
+    fake.put("SVT26000262", STARTDATE=_t(now - timedelta(days=9)), STATUSDATE=_t(now - timedelta(days=8)), DETAILS="מדפסת לא מדפיסה בכלל")
+    c.portal.call(_run, "full", fake, now)
+
+    async def prep():
+        async with AsyncSessionLocal() as db:
+            from app.models.service_calls import SvcMessage
+            t1 = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000261"))).scalars().one()
+            t2 = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000262"))).scalars().one()
+            t2.state, t2.closed_at = "closed", now - timedelta(days=8)
+            db.add(SvcMessage(ticket_id=t1.id, kind="customer", source="bots", text="שלום, זו דנה לוי, 050-1234567, dana@example.com. סיסמה: Secret123! הקריאה SVT26000261",
+                              at=now - timedelta(hours=1)))
+            db.add(SvcMessage(ticket_id=t2.id, kind="reply", source="portal", text="הוחלף הטונר והמדפסת עובדת", at=now - timedelta(days=8)))
+            await db.commit()
+    c.portal.call(prep)
+    url = "/api/service-calls/tickets/SVT26000261/assist/"
+    assert c.post(url + "summary", headers=h["worker"]).status_code == 409                       # off by default
+    assert c.get("/api/service-calls/tickets/SVT26000261", headers=h["worker"]).json()["ai_on"] is False
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"ai": {"enabled": True, "model": "gpt-4"}}}).status_code == 422
+    st = c.put("/api/service-calls/settings", headers=h["admin"], json={"options": {"ai": {"enabled": True, "model": "claude-sonnet-5-5"}}}).json()
+    assert st["options"]["ai"] == {"enabled": True, "model": "claude-sonnet-5-5"}
+    assert c.get("/api/service-calls/tickets/SVT26000261", headers=h["worker"]).json()["ai_on"] is True
+    answers["summary"] = {"problem": "המדפסת לא מדפיסה", "checked": "", "blocking": "", "now": "לבדוק טונר"}
+    r = c.post(url + "summary", headers=h["tech"]).json()
+    assert r["summary"]["problem"] == "המדפסת לא מדפיסה" and r["model"] == "claude-sonnet-5-5" and spent[-1] == ("claude-sonnet-5-5", "svc")
+    text = sent[-1]["messages"][0]["content"]
+    for leak in ("דנה", "050-1234567", "dana@example.com", "Secret123!", "SVT26000261", PREFIX + " Alpha"):
+        assert leak not in text, leak
+    assert "מדפסת" in text
+    # a draft: only who may write; the instruction is scrubbed too; nothing goes to the outbox / messages
+    assert c.post(url + "draft", headers=h["tech"]).status_code == 403
+    answers["draft"] = {"reply": "שלום, נבדוק את הטונר ונחזור אליכם."}
+    r = c.post(url + "draft", headers=h["worker"], json={"instruction": "לציין שדנה לוי תקבל טלפון"}).json()
+    assert r["reply"].startswith("שלום") and "דנה" not in sent[-1]["messages"][0]["content"]
+    card = c.get("/api/service-calls/tickets/SVT26000261", headers=h["worker"]).json()
+    assert card["outbox"] == [] and not any(m["kind"] == "reply" for m in card["messages"])
+    # similar: the portal finds closed tickets; Claude says which are relevant
+    answers["similar"] = {"items": [{"ref": "T1", "relevant": True, "solution": "הוחלף הטונר"}, {"ref": "T9", "relevant": True, "solution": "x"}]}
+    r = c.post(url + "similar", headers=h["tech"]).json()
+    assert [i["docno"] for i in r["items"]] == ["SVT26000262"] and r["items"][0]["solution"] == "הוחלף הטונר"
+    assert "הוחלף הטונר והמדפסת עובדת" in sent[-1]["messages"][0]["content"]
+    answers["similar"] = {"items": [{"ref": "T1", "relevant": False, "solution": "לא קשור"}]}
+    assert c.post(url + "similar", headers=h["tech"]).json()["items"] == []                       # Claude said: not relevant
+    assert c.post(url + "nope", headers=h["worker"]).status_code == 404
+    assert c.post(url + "summary", headers=h["none"]).status_code == 403
+
+
+async def _async(v):
+    return v
