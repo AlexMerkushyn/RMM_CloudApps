@@ -180,6 +180,18 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByTestId('svc-task-add').click();
             await page.getByTestId('svc-tasks').getByText('לבדוק גיבוי').waitFor();
             check('task added on «עבודה פנימית»', true);
+            // stage 5a-5: a label and «מועד יעד» (portal-only, PUT — never in the writes to Priority)
+            await page.getByTestId('svc-tag-open').click();
+            await page.getByTestId('svc-tag-input').fill('בדיקת-e2e');
+            await page.getByTestId('svc-tag-add').click();
+            await page.getByTestId('svc-labels').getByText('בדיקת-e2e').waitFor();
+            await page.getByTestId('svc-due-open').click();
+            const soon = new Date(Date.now() + 86400000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+            await page.getByTestId('svc-due-input').fill(soon);
+            await page.getByTestId('svc-due-save').click();
+            await page.getByTestId('svc-due-chip').waitFor();
+            check('label and «מועד יעד» on the card, nothing waits for Priority',
+                (await page.getByTestId('svc-due-chip').innerText()).includes('מועד יעד') && !(await page.getByTestId('svc-outbox').innerText()).includes('בדיקת-e2e'));
             await page.getByRole('tab', { name: 'התכתבות עם הלקוח' }).click();
             await page.getByTestId('svc-move-closed').click();
             await page.getByRole('button', { name: 'סגירת הקריאה' }).click();

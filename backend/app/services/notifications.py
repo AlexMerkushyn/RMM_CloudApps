@@ -290,6 +290,12 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"svc:due:{t.docno}:{t.follow_up_at.isoformat()}", "kind": "service_calls", "severity": "warn",
                         "title": f"מועד המעקב הגיע: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
                         "link": link, "at": t.follow_up_at.isoformat()})
+    # «מועד יעד» (stage 5a-5): my open tickets whose internal target date passed
+    for t in mine:
+        if t.due_at and t.due_at <= now and t.state not in ("closed", "final", "cancelled"):
+            out.append({"key": f"svc:due-at:{t.docno}:{t.due_at.isoformat()}", "kind": "service_calls", "severity": "warn",
+                        "title": f"עבר מועד היעד: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
+                        "link": f"/service-calls?t={t.docno}", "at": t.due_at.isoformat()})
     # mentions (stage 5a-3): asked of me; my questions not answered in time
     from app.models.service_calls import SvcEvent, SvcFollower, SvcMention
     for m, t in (await db.execute(select(SvcMention, SvcTicket).join(SvcTicket, SvcTicket.id == SvcMention.ticket_id)

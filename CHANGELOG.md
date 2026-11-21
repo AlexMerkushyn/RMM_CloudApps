@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 5a-5: labels and «מועד יעד»** (migration `c9f1h3j5l7n9`: `svc_tickets.tags`, `svc_tickets.due_at`). The portal's own; nothing goes to Priority.
+  - **Labels.** Anyone who works on tickets adds and removes them in the card («+ תווית», up to 10 per ticket, 30 characters each; suggestions from the labels in use). The queue gets a «תוויות» column: clicking a label filters the queue by it («תווית: …» chip), and saved views keep the label.
+  - **«מועד יעד».** An internal target date, separate from SLA. Only the ticket's owner or the manager of the day sets, changes or removes it. Once it passes while the ticket is open, the chip turns red and the owner's bell shows «עבר מועד היעד: …». The queue gets a «מועד יעד» column.
+  - **Mass actions.** «הוספת תווית», «הסרת תווית» and «קביעת מועד יעד» / «ניקוי מועד יעד» in the bar over marked tickets. Each shows a preview first and runs every ticket through the card's own function; a target date applies only to your own tickets unless you are the manager.
+  - **Backend.**
+    - New module `services/service_calls/labels.py`.
+    - New endpoints: `PUT /tickets/{docno}/tags`, `PUT /tickets/{docno}/due`, `GET /tags`.
+    - The queue takes the `tag` filter.
+    - New events: `tags`, `due`.
+  - **Tests.** New `test_tags_due_and_bulk`; every new guard was mutation-checked.
+  - **Help.** `service-calls/overview` and `service-calls/manager`.
+
 - **«קריאות שירות» — stage 5a-4: reports — channels, repeated problems, Excel** (no migration).
   - **«ערוצים».** Where each ticket opened in the period came from, using the portal's own records (`reports.channels_of`):
     - WhatsApp, «מייל» and «עוזר קולי» — the WhatsApp bot, Mail2Priority and the voice assistant keep the ticket number they opened;

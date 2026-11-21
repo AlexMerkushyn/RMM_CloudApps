@@ -62,13 +62,20 @@ export const ViewsMenu: React.FC<{ current: SvcViewQuery; onApply: (q: SvcViewQu
     );
 };
 
-/** a bar over the queue while tickets are marked: «שיבוץ ל…» (a manager) / «שחרור» (my own), preview → result per ticket */
+/** a bar over the queue while tickets are marked: «שיבוץ ל…» (a manager) / «שחרור» (my own) / a label / «מועד יעד» (mine, or a manager),
+ *  preview → result per ticket */
+type BulkAction = 'assign' | 'release' | 'tag_add' | 'tag_remove' | 'due';
+const BULK_TITLE: Record<BulkAction, string> = { assign: 'שיבוץ ל…', release: 'שחרור', tag_add: 'הוספת תווית', tag_remove: 'הסרת תווית', due: 'מועד יעד' };
+
 export const BulkBar: React.FC<{ docnos: string[]; canAssign: boolean; onDone: () => void; onClear: () => void }> = ({ docnos, canAssign, onDone, onClear }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [people, setPeople] = useState<{ id: string; name: string }[]>([]);
     const [to, setTo] = useState('');
     const [res, setRes] = useState<SvcBulkResult | null>(null);
-    const [action, setAction] = useState<'assign' | 'release'>('assign');
+    const [action, setAction] = useState<BulkAction>('assign');
+    const [tag, setTag] = useState('');
+    const [due, setDue] = useState('');
+    const [known, setKnown] = useState<string[]>([]);
     const [busy, setBusy] = useState(false);
     useEffect(() => {
         if (!canAssign) return undefined;
@@ -76,10 +83,19 @@ export const BulkBar: React.FC<{ docnos: string[]; canAssign: boolean; onDone: (
         api.svcPeople().then(x => { if (alive) setPeople(x); }).catch(() => undefined);
         return () => { alive = false; };
     }, [canAssign]);
-    const go = async (act: 'assign' | 'release', dry: boolean) => {
+    useEffect(() => {
+        let alive = true;
+        api.svcTagsInUse().then(x => { if (alive) setKnown(x.tags); }).catch(() => undefined);
+        return () => { alive = false; };
+    }, []);
+    const go = async (act: BulkAction, dry: boolean) => {
         setBusy(true);
         try {
-            const r = await api.svcBulk({ action: act, docnos, user_id: act === 'assign' ? to : undefined, dry_run: dry });
+            const r = await api.svcBulk({
+                action: act, docnos, user_id: act === 'assign' ? to : undefined, dry_run: dry,
+                tag: act === 'tag_add' || act === 'tag_remove' ? tag.trim() : undefined,
+                due_at: act === 'due' ? (due ? new Date(due).toISOString() : null) : undefined,
+            });
             setAction(act);
             setRes(r);
             if (!dry) onDone();
@@ -95,10 +111,18 @@ export const BulkBar: React.FC<{ docnos: string[]; canAssign: boolean; onDone: (
                 <Button size="small" variant="outlined" disabled={busy || !to} onClick={() => go('assign', true)} data-testid="svc-bulk-assign">שיבוץ ל…</Button>
             </>}
             <Button size="small" variant="outlined" color="inherit" disabled={busy} onClick={() => go('release', true)} data-testid="svc-bulk-release">שחרור</Button>
+            <TextField size="small" label="תווית" value={tag} onChange={e => setTag(e.target.value)} sx={{ width: 140 }}
+                       slotProps={{ htmlInput: { list: 'svc-bulk-tags', maxLength: 30, 'data-testid': 'svc-bulk-tag' } }} />
+            <datalist id="svc-bulk-tags">{known.map(t => <option key={t} value={t} />)}</datalist>
+            <Button size="small" variant="outlined" disabled={busy || !tag.trim()} onClick={() => go('tag_add', true)} data-testid="svc-bulk-tag-add">הוספת תווית</Button>
+            <Button size="small" variant="outlined" color="inherit" disabled={busy || !tag.trim()} onClick={() => go('tag_remove', true)}>הסרת תווית</Button>
+            <TextField size="small" type="datetime-local" label="מועד יעד" value={due} onChange={e => setDue(e.target.value)} sx={{ width: 200 }}
+                       slotProps={{ inputLabel: { shrink: true } }} />
+            <Button size="small" variant="outlined" color="inherit" disabled={busy} onClick={() => go('due', true)}>{due ? 'קביעת מועד יעד' : 'ניקוי מועד יעד'}</Button>
             {canAssign && <IncidentBulkButton docnos={docnos} onDone={onDone} />}
             <Button size="small" onClick={onClear}>ניקוי הסימון</Button>
             <Dialog open={!!res} onClose={() => setRes(null)} maxWidth="sm" fullWidth>
-                <DialogTitle>{action === 'assign' ? 'שיבוץ ל…' : 'שחרור'} — {res?.dry_run ? 'מה יקרה' : 'התוצאה'}</DialogTitle>
+                <DialogTitle>{BULK_TITLE[action]} — {res?.dry_run ? 'מה יקרה' : 'התוצאה'}</DialogTitle>
                 <DialogContent data-testid="svc-bulk-result">
                     {res?.rows.map(r => (
                         <Box key={r.docno} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5 }}>

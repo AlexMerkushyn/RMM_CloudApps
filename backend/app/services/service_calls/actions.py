@@ -44,6 +44,8 @@ EVENT_TEXT = {
     "sla_breach": "חריגה מיעד SLA",
     "call_linked": "שיחה קושרה לקריאה",
     "mention": "אזכור בהערה פנימית",
+    "tags": "התוויות השתנו",
+    "due": "מועד היעד השתנה",
     "mention_answered": "נענה אזכור",
     "call_dialed": "התקשרות ללקוח דרך המרכזייה",
     "device_linked": "מכשיר קושר לקריאה",

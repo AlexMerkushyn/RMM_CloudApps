@@ -93,6 +93,8 @@ class SvcTicket(Base):
     sla_due_at = Column(DateTime(timezone=True), nullable=True, index=True)   # the nearest unmet due moment (queue order)
     first_response_at = Column(DateTime(timezone=True), nullable=True)
     imported = Column(Boolean, nullable=False, default=False, server_default="false")   # came from the history import: dates and status only (stage 3d)
+    tags = Column(JSONB, nullable=False, default=list, server_default="[]")   # «תוויות» — free labels of the portal (stage 5a-5, labels.py)
+    due_at = Column(DateTime(timezone=True), nullable=True, index=True)       # «מועד יעד» — an internal target date (stage 5a-5)
     version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

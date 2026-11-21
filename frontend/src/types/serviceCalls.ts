@@ -52,7 +52,7 @@ export interface SvcTicketRow {
     prio_status_at: string | null; prio_active: boolean; prio_technician: string | null; technician_user: string | null; technician_assigned: boolean;
     prio_priority: number | null; state: string; state_label: string; state_since: string | null; owner: string | null;
     vip: boolean; synced_at: string | null; owner_id: string | null; version: number; replied: boolean;
-    sla: SvcSlaBrief | null;
+    sla: SvcSlaBrief | null; tags: string[]; due_at: string | null;
 }
 export interface SvcMessage { id: number; kind: 'customer' | 'reply' | 'internal' | 'unknown'; source: string; author: string | null; text: string; at: string; history: boolean; send_state: string | null; send_error: string | null }
 export interface SvcOutboxRow { id: number; payload: Record<string, string>; state: 'pending' | 'sent' | 'failed' | 'conflict' | 'cancelled'; state_label: string; error: string | null; attempts: number; created_at: string; sent_at: string | null }
@@ -64,7 +64,7 @@ export interface SvcTicketCard extends SvcTicketRow {
     contact_phone: string | null; prio_technicians: string[]; prio_opened_by: string | null; call_type: string | null;
     service_type: string | null; contract_no: string | null; serial_no: string | null; vip_source: string | null;
     wait_reason: string | null; wait_reason_label: string | null; follow_up_at: string | null; close_code: string | null; close_label: string | null; closed_at: string | null;
-    mine: boolean; can_work: boolean; can_assign: boolean; transfer: SvcTransferRow | null;
+    mine: boolean; can_work: boolean; can_assign: boolean; can_due: boolean; transfer: SvcTransferRow | null;
     checklists: SvcChecklistRow[]; procedures: { id: string; title: string; items: string[] }[]; actions: SvcPreparedAction[];
     tasks: SvcTaskRow[]; templates: { id: number; title: string; text: string }[]; moves: string[]; writes_enabled: boolean; outbox: SvcOutboxRow[];
     wait_reasons: Record<string, string>; close_codes: Record<string, string>;
@@ -121,14 +121,14 @@ export interface SvcMyDay {
     transfers: { id: number; docno: string; details: string | null; company: string | null; from: string | null; reason: string }[];
 }
 export interface SvcMyTimer { running: boolean; docno?: string | null; details?: string | null; started_at?: string; id?: number }
-export interface SvcTicketQuery { q?: string; state?: string; sla?: string; active?: boolean; vip?: boolean; company_id?: string; technician?: string; no_technician?: boolean; mine?: boolean; replied?: boolean; page?: number; page_size?: number }
+export interface SvcTicketQuery { q?: string; state?: string; sla?: string; active?: boolean; vip?: boolean; company_id?: string; technician?: string; no_technician?: boolean; mine?: boolean; replied?: boolean; tag?: string; page?: number; page_size?: number }
 /** a hand-over with acceptance (stage 2e) */
 export interface SvcTransferRow {
     id: number; from: string | null; to: string | null; reason: string; checked: string | null; next_step: string | null; customer_due: string | null;
     state: string; created_at: string | null; answer: string | null; can_accept: boolean; can_cancel: boolean;
 }
 export interface SvcTransferIn { user_id: string; reason: string; checked?: string; next_step?: string; customer_due?: string }
-export interface SvcViewQuery { q?: string; state?: string; sla?: string; active?: boolean; vip?: boolean; mine?: boolean; replied?: boolean; no_technician?: boolean }
+export interface SvcViewQuery { q?: string; state?: string; sla?: string; active?: boolean; vip?: boolean; mine?: boolean; replied?: boolean; no_technician?: boolean; tag?: string }
 export interface SvcViews { can_share: boolean; views: { id: number; name: string; query: SvcViewQuery; shared: boolean; mine: boolean; by: string | null; can_delete: boolean }[] }
 export interface SvcBulkResult { action: string; dry_run: boolean; ok: number; skipped: number; rows: { docno: string; ok: boolean; text: string }[] }
 /** checklists and «פעולות מוכנות» (stage 2f) */

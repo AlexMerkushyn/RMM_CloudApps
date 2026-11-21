@@ -2189,3 +2189,53 @@ def test_followers_and_mentions(env, monkeypatch):
     c.post("/api/service-calls/tickets/SVT26000231/follow", headers=h["other"], json={"on": False})
     names = {f["name"] for f in c.get("/api/service-calls/tickets/SVT26000231", headers=h["worker"]).json()["team"]["followers"]}
     assert f"{PREFIX}_other" not in names and f"{PREFIX}_lead" in names
+
+
+def test_tags_due_and_bulk(env, monkeypatch):
+    """5a-5: labels (anyone who works on tickets), «מועד יעד» (the owner / the manager, the owner's bell once passed), both in mass
+    actions — preview first, each ticket through its own function."""
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    for d in ("SVT26000241", "SVT26000242"):
+        fake.put(d, STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)))
+    c.portal.call(_run, "full", fake, now)
+    card = c.get("/api/service-calls/tickets/SVT26000241", headers=h["worker"]).json()
+    c.post("/api/service-calls/tickets/SVT26000241/take", headers=h["worker"], json={"version": card["version"]})
+    # labels
+    card = c.put("/api/service-calls/tickets/SVT26000241/tags", headers=h["other"], json={"add": ["  רשת ", "SVT-דחוף", "רשת"]}).json()
+    assert card["tags"] == ["רשת", "SVT-דחוף"] and any(e["kind"] == "tags" for e in card["events"])
+    card = c.put("/api/service-calls/tickets/SVT26000241/tags", headers=h["other"], json={"remove": ["רשת"]}).json()
+    assert card["tags"] == ["SVT-דחוף"]
+    assert c.put("/api/service-calls/tickets/SVT26000241/tags", headers=h["other"], json={"add": [f"t{i}" for i in range(10)]}).status_code == 422
+    assert c.put("/api/service-calls/tickets/SVT26000241/tags", headers=h["tech"], json={"add": ["x"]}).status_code == 403
+    q = c.get("/api/service-calls/tickets", headers=h["tech"], params={"tag": "SVT-דחוף"}).json()
+    assert [r["docno"] for r in q["rows"]] == ["SVT26000241"] and q["rows"][0]["tags"] == ["SVT-דחוף"]
+    assert "SVT-דחוף" in c.get("/api/service-calls/tags", headers=h["tech"]).json()["tags"]
+    # «מועד יעד»: the owner or the manager; the owner's bell once it passed
+    soon = (now + timedelta(hours=3)).isoformat()
+    assert c.put("/api/service-calls/tickets/SVT26000241/due", headers=h["other"], json={"due_at": soon}).status_code == 403
+    card = c.put("/api/service-calls/tickets/SVT26000241/due", headers=h["worker"], json={"due_at": soon}).json()
+    assert card["due_at"] and card["can_due"]
+    past = (now - timedelta(minutes=5)).isoformat()
+    c.put("/api/service-calls/tickets/SVT26000241/due", headers=h["lead"], json={"due_at": past})
+    bell = [i["title"] for i in c.get("/api/notifications", headers=h["worker"]).json()["items"]]
+    assert "עבר מועד היעד: SVT26000241" in bell
+    # mass actions: a label on both (preview, then run); a target date only on mine / by the manager
+    docs = ["SVT26000241", "SVT26000242"]
+    pre = c.post("/api/service-calls/bulk", headers=h["other"], json={"action": "tag_add", "docnos": docs, "tag": "SVT-מבצע", "dry_run": True}).json()
+    assert pre["ok"] == 2 and all("תתווסף" in r["text"] for r in pre["rows"])
+    assert c.get("/api/service-calls/tickets/SVT26000242", headers=h["tech"]).json()["tags"] == []        # a preview changes nothing
+    c.post("/api/service-calls/bulk", headers=h["other"], json={"action": "tag_add", "docnos": docs, "tag": "SVT-מבצע", "dry_run": False})
+    assert "SVT-מבצע" in c.get("/api/service-calls/tickets/SVT26000242", headers=h["tech"]).json()["tags"]
+    again = c.post("/api/service-calls/bulk", headers=h["other"], json={"action": "tag_add", "docnos": docs, "tag": "SVT-מבצע", "dry_run": True}).json()
+    assert again["ok"] == 0 and all(r["text"] == "כבר יש" for r in again["rows"])
+    assert c.post("/api/service-calls/bulk", headers=h["other"], json={"action": "tag_add", "docnos": docs, "dry_run": True}).status_code == 422
+    r = c.post("/api/service-calls/bulk", headers=h["worker"], json={"action": "due", "docnos": docs, "due_at": soon, "dry_run": False}).json()
+    assert {x["docno"]: x["ok"] for x in r["rows"]} == {"SVT26000241": True, "SVT26000242": False}
+    r = c.post("/api/service-calls/bulk", headers=h["lead"], json={"action": "due", "docnos": docs, "due_at": soon, "dry_run": False}).json()
+    assert r["ok"] == 2 and c.get("/api/service-calls/tickets/SVT26000242", headers=h["tech"]).json()["due_at"]
+    r = c.post("/api/service-calls/bulk", headers=h["other"], json={"action": "tag_remove", "docnos": docs, "tag": "SVT-מבצע", "dry_run": False}).json()
+    assert r["ok"] == 2

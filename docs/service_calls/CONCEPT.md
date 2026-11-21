@@ -834,7 +834,7 @@ VIP означает, что клиенту нужно особое вниман
 `services/service_calls/transfers.py`): кому, причина, что проверено, следующий шаг, обещание клиенту; до «קבלה» ответственен прежний
 владелец, его таймер стоп сразу; «דחייה» с ответом; не принятая за `transfer_accept_min` (30) — менеджеру дня; «שיבוץ ל…» менеджера =
 «העברה כפויה». Сохранённые виды очереди (`svc_views`, личные и общие). Массовые действия «שיבוץ ל…» / «שחרור» с предпросмотром и
-результатом по каждому тикету (`services/service_calls/queue.py`). Метки и срок в массовых действиях — когда появятся метки и SLA.
+результатом по каждому тикету (`services/service_calls/queue.py`). Метки и срок в массовых действиях — сделано в части 5а-5.
 
 **Часть 2е — сделано 2026-11-21 (`beta`):** чек-листы (`svc_checklists`) и пункты процедур «נהלי עבודה» компании тикета → задачи
 (выбор пунктов и «חובה» перед добавлением); «פעולות מוכנות» (`svc_action_templates`, Т20): ответ, ожидание, задача, чек-лист — форма
@@ -962,6 +962,11 @@ VIP означает, что клиенту нужно особое вниман
 - Повторяющиеся проблемы устройства за 30 дней (Т40).
 - Экспорт Excel.
 
+**Часть 5а-5 — сделано 2026-11-21 (`beta`):** метки и «מועד יעד» (`services/service_calls/labels.py`, миграция `c9f1h3j5l7n9`).
+- Метки (`svc_tickets.tags`, ≤ 10 по ≤ 30 символов) ставит и снимает любой, кто работает с тикетами. Фильтр очереди по метке, метка сохраняется в виде.
+- «מועד יעד» (`svc_tickets.due_at`) — внутренний срок, не SLA. Ставит владелец тикета или менеджер дня. Просроченный открытый тикет — в колокольчик владельца.
+- В массовых действиях: «הוספת תווית» / «הסרת תווית» / «מועד יעד» (срок — только свои тикеты, менеджер — любые). В Priority ничего не пишется.
+
 **Этап 4 закрыт.** Не сделано:
 - календарь техника / iCal — по необходимости.
 
@@ -991,7 +996,7 @@ VIP означает, что клиенту нужно особое вниман
 
 | Таблица | Основное |
 |---|---|
-| `svc_tickets` | `docno` (уник.), `doc`, `custname`, `company_id`, `contact_name`, `contact_phone`, `employee_id`, `details`, `prio_status`, `prio_status_at`, `prio_technician`, `prio_priority`, `started_at`, `active`, `prio_hash`, `synced_at`; портал: `state`, `state_since`, `owner_id`, `queue`, `wait_reason`, `wait_owner_id`, `follow_up_at`, `promise_at`, `promise_done_at`, `next_action`, `next_owner_id`, `next_due_at`, `summary` (jsonb: проблема / проверено / мешает / сейчас), `category`, `impact`, `urgency`, `vip`, `vip_source`, `tags`, `version`, `first_response_at`, `first_closed_at`, `closed_at`, `close_code`, `reopen_count`, `last_tech_activity_at`, `last_customer_activity_at`, `sla` (jsonb: договор / политика, версия, цели, остановки) |
+| `svc_tickets` | `docno` (уник.), `doc`, `custname`, `company_id`, `contact_name`, `contact_phone`, `employee_id`, `details`, `prio_status`, `prio_status_at`, `prio_technician`, `prio_priority`, `started_at`, `active`, `prio_hash`, `synced_at`; портал: `state`, `state_since`, `owner_id`, `queue`, `wait_reason`, `wait_owner_id`, `follow_up_at`, `promise_at`, `promise_done_at`, `next_action`, `next_owner_id`, `next_due_at`, `summary` (jsonb: проблема / проверено / мешает / сейчас), `category`, `impact`, `urgency`, `vip`, `vip_source`, `tags` (метки, 5а-5), `due_at` («מועד יעד», 5а-5), `version`, `first_response_at`, `first_closed_at`, `closed_at`, `close_code`, `reopen_count`, `last_tech_activity_at`, `last_customer_activity_at`, `sla` (jsonb: договор / политика, версия, цели, остановки) |
 | `svc_messages` | тикет, `kind` (customer / reply / internal / system), `source` (third_party / mail / whatsapp / voice_ai / portal / priority_office / unknown), автор, html, отпечаток, `outbox_id`, состояние отправки, время |
 | `svc_events` | тикет, тип, кто (пользователь / система / Priority), до / после (jsonb), время — основа ленты и статистики |
 | `svc_body_snapshots` | тикет, хеш, html, прочитан |

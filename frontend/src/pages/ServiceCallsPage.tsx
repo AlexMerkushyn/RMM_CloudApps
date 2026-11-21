@@ -31,6 +31,7 @@ import { DevicesBlock } from '../components/ServiceCalls/SvcDevices';
 import { KmsButton } from '../components/ServiceCalls/SvcKnowledge';
 import { IncidentBanner } from '../components/ServiceCalls/SvcIncidents';
 import { FollowBar, MentionList, NoteComposer } from '../components/ServiceCalls/SvcTeam';
+import { LabelsBar } from '../components/ServiceCalls/SvcLabels';
 import type { SvcViewQuery } from '../types/serviceCalls';
 
 const NO_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
@@ -270,7 +271,7 @@ const Composer: React.FC<{ label: string; button: string; testid: string; confir
     );
 };
 
-const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () => void }> = ({ docno, onClose, onChanged }) => {
+const TicketCard: React.FC<{ docno: string; canWrite: boolean; onClose: () => void; onChanged: () => void }> = ({ docno, canWrite, onClose, onChanged }) => {
     const [t, setT] = useState<SvcTicketCard | null>(null);
     const [err, setErr] = useState('');
     const [tick, setTick] = useState(0);
@@ -302,6 +303,7 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                     {t.owner && <Chip size="small" variant="outlined" label={`אצל ${t.owner}`} />}
                 </Box>
                 <Typography variant="subtitle1" fontWeight={600} sx={{ mb: 1 }}>{t.details || '—'}</Typography>
+                <LabelsBar t={t} canWrite={canWrite} onCard={onCard} />
                 <FollowBar t={t} onCard={onCard} />
                 <IncidentBanner t={t} />
                 <SlaPanel t={t} onCard={onCard} />
@@ -380,6 +382,7 @@ const ServiceCallsPage: React.FC = () => {
     const [mine, setMine] = useState(false);
     const [replied, setReplied] = useState(false);
     const [sla, setSla] = useState<string>(() => params.get('sla') || '');
+    const [tag, setTag] = useState<string>(() => params.get('tag') || '');
     const [page, setPage] = useState<GridPaginationModel>({ page: 0, pageSize: 50 });
     const open = params.get('t');
     const canSettings = checkPermission(user, 'service_calls.settings', 'read');
@@ -393,22 +396,22 @@ const ServiceCallsPage: React.FC = () => {
         api.svcDuty().then(d => { if (alive) setIsManager(d.is_manager); }).catch(() => undefined);
         return () => { alive = false; };
     }, []);
-    const current: SvcViewQuery = { q: query || undefined, state: state || undefined, sla: sla || undefined, active, vip, mine, replied, no_technician: noTech };
+    const current: SvcViewQuery = { q: query || undefined, state: state || undefined, sla: sla || undefined, active, vip, mine, replied, no_technician: noTech, tag: tag || undefined };
     const applyView = (v: SvcViewQuery) => {
         setQ(v.q || ''); setQuery(v.q || ''); setState(v.state || ''); setSla(v.sla || ''); setActive(v.active ?? true);
-        setVip(!!v.vip); setMine(!!v.mine); setReplied(!!v.replied); setNoTech(!!v.no_technician);
+        setVip(!!v.vip); setMine(!!v.mine); setReplied(!!v.replied); setNoTech(!!v.no_technician); setTag(v.tag || '');
     };
     const selected = selection.type === 'include' ? Array.from(selection.ids).map(String)
         : (data?.rows || []).map(r => r.docno).filter(d => !selection.ids.has(d));
 
     useEffect(() => { const h = setTimeout(() => setQuery(q.trim()), 350); return () => clearTimeout(h); }, [q]);
-    useEffect(() => { setPage(p => ({ ...p, page: 0 })); setSelection(NO_SELECTION); }, [query, state, sla, active, vip, noTech, mine, replied]);
+    useEffect(() => { setPage(p => ({ ...p, page: 0 })); setSelection(NO_SELECTION); }, [query, state, sla, active, vip, noTech, mine, replied, tag]);
     const load = useCallback(async () => {
         setLoading(true);
         try {
-            setData(await api.svcTickets({ q: query || undefined, state: state || undefined, sla: sla || undefined, active, vip: vip || undefined, no_technician: noTech || undefined, mine: mine || undefined, replied: replied || undefined, page: page.page, page_size: page.pageSize }));
+            setData(await api.svcTickets({ q: query || undefined, state: state || undefined, sla: sla || undefined, active, vip: vip || undefined, no_technician: noTech || undefined, mine: mine || undefined, replied: replied || undefined, tag: tag || undefined, page: page.page, page_size: page.pageSize }));
         } catch (e) { enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון את הקריאות'), { variant: 'error' }); } finally { setLoading(false); }
-    }, [query, state, sla, active, vip, noTech, mine, replied, page, enqueueSnackbar]);
+    }, [query, state, sla, active, vip, noTech, mine, replied, tag, page, enqueueSnackbar]);
     useEffect(() => { load(); }, [load]);
     useEffect(() => { const h = setInterval(load, 60000); return () => clearInterval(h); }, [load]);
 
@@ -423,6 +426,11 @@ const ServiceCallsPage: React.FC = () => {
         { field: 'owner', headerName: 'אצל', width: 110, sortable: false },
         { field: 'prio_technician', headerName: 'טכנאי', width: 130, sortable: false, valueGetter: (_v, r) => (r.technician_assigned ? r.technician_user || r.prio_technician : 'לא שובץ') },
         { field: 'sla', headerName: 'SLA', width: 90, sortable: false, renderCell: p => <SlaChip sla={p.row.sla} /> },
+        { field: 'tags', headerName: 'תוויות', width: 170, sortable: false, renderCell: p => (
+            <Box sx={{ display: 'flex', gap: 0.5, alignItems: 'center', height: '100%', overflow: 'hidden' }}>
+                {p.row.tags.map(x => <Chip key={x} size="small" variant="outlined" color="secondary" label={x} onClick={e => { e.stopPropagation(); setTag(x); }} />)}
+            </Box>) },
+        { field: 'due_at', headerName: 'מועד יעד', width: 130, sortable: false, valueGetter: (_v, r) => (r.due_at ? dt(r.due_at) : '') },
         { field: 'started_at', headerName: 'נפתחה', width: 140, sortable: false, valueGetter: (_v, r) => dt(r.started_at) },
     ], []);
 
@@ -457,6 +465,7 @@ const ServiceCallsPage: React.FC = () => {
                     <Chip label="ללא טכנאי" color={noTech ? 'primary' : 'default'} variant={noTech ? 'filled' : 'outlined'} onClick={() => setNoTech(!noTech)} data-testid="svc-no-tech" />
                     <Chip label="חריגה מ-SLA" color={sla === 'breached' ? 'error' : 'default'} variant={sla === 'breached' ? 'filled' : 'outlined'} onClick={() => setSla(sla === 'breached' ? '' : 'breached')} data-testid="svc-sla-breached" />
                     <Chip label="בסיכון SLA" color={sla === 'risk' ? 'warning' : 'default'} variant={sla === 'risk' ? 'filled' : 'outlined'} onClick={() => setSla(sla === 'risk' ? '' : 'risk')} />
+                    {tag && <Chip color="secondary" label={`תווית: ${tag}`} onDelete={() => setTag('')} data-testid="svc-tag-filter" />}
                     <ViewsMenu current={current} onApply={applyView} />
                 </Box>
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5 }} data-testid="svc-states">
@@ -480,7 +489,7 @@ const ServiceCallsPage: React.FC = () => {
             </Paper>
             <CallTicketsDialog callId={params.get('call')} canWrite={canWrite} onClose={() => setParams({})} />
             <Drawer anchor="left" open={!!open} onClose={() => setParams({})}>
-                {open && <TicketCard docno={open} onClose={() => setParams({})} onChanged={load} />}
+                {open && <TicketCard docno={open} canWrite={canWrite} onClose={() => setParams({})} onChanged={load} />}
             </Drawer>
         </Box>
     );

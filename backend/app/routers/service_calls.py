@@ -63,6 +63,7 @@ from app.models.user import User
 from app.services.service_calls import settings as cfg
 from app.services.service_calls import assets as svc_assets
 from app.services.service_calls import incidents
+from app.services.service_calls import labels as svc_labels
 from app.services.service_calls import calls as svc_calls
 from app.services.service_calls import actions, agreements, kits, manager, presence, queue, routes, rules, sla, sync, timer, transfers, work
 from app.utils.audit_logger import log_audit_event
@@ -195,6 +196,7 @@ def _row(t: SvcTicket, company: Optional[str], owner: Optional[str], tech_user: 
         "synced_at": _iso(t.synced_at), "version": t.version,
         "replied": bool(t.last_customer_at and (not t.last_tech_at or t.last_customer_at > t.last_tech_at)),
         "sla": sla.brief(t.sla_status),
+        "tags": t.tags or [], "due_at": _iso(t.due_at),
     }
 
 
@@ -210,6 +212,7 @@ async def tickets(
     mine: bool = False,
     replied: bool = False,
     sla_filter: Optional[str] = Query(None, alias="sla", max_length=12),
+    tag: Optional[str] = Query(None, max_length=60),
     page: int = Query(0, ge=0),
     page_size: int = Query(50, ge=1, le=200),
     db: AsyncSession = Depends(get_db),
@@ -223,6 +226,8 @@ async def tickets(
         conds.append(or_(SvcTicket.last_tech_at.is_(None), SvcTicket.last_customer_at > SvcTicket.last_tech_at))
     if state:
         conds.append(SvcTicket.state == state)
+    if tag and tag.strip():
+        conds.append(SvcTicket.tags.contains([tag.strip()[:30]]))
     if sla_filter in queue.SLA_FILTERS:
         warn = cfg.normalize_sla((await sync.get_or_create(db)).sla)["warn_pct"]
         conds.append(sla.queue_cond(sla_filter, warn[-1] if warn else 80))
@@ -327,6 +332,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "kms_on": await _kms_on(db),
         "incident": await incidents.card(db, t),
         "team": await _team_card(db, t, me),
+        "can_due": await svc_labels.can_due(db, t, me),
         "can_explain": t.owner_id == me.id or await manager.is_manager(db, me) or user_can(me, "service_calls.agreements", "write"),
         "events": [{"kind": e.kind, "text": sync.EVENT_TEXT.get(e.kind) or actions.EVENT_TEXT.get(e.kind) or routes.EVENT_TEXT.get(e.kind, e.kind), "source": e.source,
                     "data": e.data or {}, "at": _iso(e.at)} for e in events],
@@ -1193,6 +1199,8 @@ class BulkIn(BaseModel):
     docnos: list[str] = Field(..., max_length=queue.BULK_MAX)
     user_id: Optional[UUID] = None
     note: Optional[str] = Field(None, max_length=300)
+    tag: Optional[str] = Field(None, max_length=60)
+    due_at: Optional[datetime] = None
     dry_run: bool = True
 
 
@@ -1201,7 +1209,8 @@ async def bulk(body: BulkIn, request: Request, db: AsyncSession = Depends(get_db
     to = await db.get(User, body.user_id) if body.user_id else None
     rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
     try:
-        out = await queue.bulk(db, me, body.action, body.docnos, to, rules, body.dry_run, body.note or "")
+        due = body.due_at.replace(tzinfo=body.due_at.tzinfo or cfg.TZ) if body.due_at else None
+        out = await queue.bulk(db, me, body.action, body.docnos, to, rules, body.dry_run, body.note or "", body.tag or "", due)
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     if not body.dry_run:
@@ -2143,3 +2152,40 @@ async def mention_seen(mention_id: int, db: AsyncSession = Depends(get_db), me: 
     except actions.ActionError as e:
         raise HTTPException(status_code=e.status, detail=e.message)
     return await ticket(t.docno, db, me)
+
+
+# ---------- «תוויות» and «מועד יעד» (stage 5a-5) ----------
+
+class TagsIn(BaseModel):
+    add: list[str] = Field(default_factory=list, max_length=10)
+    remove: list[str] = Field(default_factory=list, max_length=10)
+
+
+@router.put("/tickets/{docno}/tags")
+async def ticket_tags(docno: str, body: TagsIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    try:
+        await svc_labels.set_tags(db, t, me, body.add, body.remove)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+class DueIn(BaseModel):
+    due_at: Optional[datetime] = None
+
+
+@router.put("/tickets/{docno}/due")
+async def ticket_due(docno: str, body: DueIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    due = body.due_at.replace(tzinfo=body.due_at.tzinfo or cfg.TZ) if body.due_at else None
+    try:
+        await svc_labels.set_due(db, t, me, due)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+@router.get("/tags")
+async def tags_in_use(db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+    return {"tags": await svc_labels.popular(db)}
