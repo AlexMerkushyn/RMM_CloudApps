@@ -1,0 +1,116 @@
+/**
+ * «קריאות שירות» — the queue's tools (CONCEPT.md §9, stage 2e): saved views («תצוגות», personal or shared) and mass actions on
+ * the marked tickets («שיבוץ ל…» for a manager, «שחרור» of my own) — always a preview first, then a result per ticket.
+ */
+import React, { useEffect, useState } from 'react';
+import {
+    Box, Button, Checkbox, Chip, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, ListItemText, Menu, MenuItem,
+    Paper, TextField, Typography,
+} from '@mui/material';
+import { Bookmark as BookmarkIcon, DeleteOutline as DeleteIcon } from '@mui/icons-material';
+import { useSnackbar } from 'notistack';
+import { api } from '../../api/client';
+import { apiErrorText } from '../../utils/passwords';
+import type { SvcBulkResult, SvcViewQuery, SvcViews } from '../../types/serviceCalls';
+
+/** «תצוגות»: apply a saved view, save the current filters, delete one's own */
+export const ViewsMenu: React.FC<{ current: SvcViewQuery; onApply: (q: SvcViewQuery) => void }> = ({ current, onApply }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [data, setData] = useState<SvcViews | null>(null);
+    const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+    const [saving, setSaving] = useState(false);
+    const [name, setName] = useState('');
+    const [shared, setShared] = useState(false);
+    useEffect(() => {
+        let alive = true;
+        api.svcViews().then(x => { if (alive) setData(x); }).catch(() => undefined);
+        return () => { alive = false; };
+    }, []);
+    const act = async (fn: () => Promise<SvcViews>, ok?: string) => {
+        try { setData(await fn()); if (ok) enqueueSnackbar(ok, { variant: 'success' }); return true; } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); return false; }
+    };
+    return (
+        <>
+            <Button size="small" variant="outlined" startIcon={<BookmarkIcon />} onClick={e => setAnchor(e.currentTarget)} data-testid="svc-views">תצוגות</Button>
+            <Menu anchorEl={anchor} open={!!anchor} onClose={() => setAnchor(null)} data-testid="svc-views-menu">
+                {(data?.views || []).map(v => (
+                    <MenuItem key={v.id} onClick={() => { onApply(v.query); setAnchor(null); }}>
+                        <ListItemText primary={v.name} secondary={v.shared ? `משותפת${v.by ? ` · ${v.by}` : ''}` : undefined} />
+                        {v.can_delete && <IconButton size="small" aria-label={`מחיקת ${v.name}`} sx={{ ml: 1 }} onClick={e => {
+                            e.stopPropagation();
+                            if (window.confirm(`למחוק את התצוגה «${v.name}»?`)) act(() => api.svcViewDelete(v.id));
+                        }}><DeleteIcon fontSize="small" /></IconButton>}
+                    </MenuItem>
+                ))}
+                {data && data.views.length === 0 && <MenuItem disabled>אין עדיין תצוגות שמורות</MenuItem>}
+                <MenuItem onClick={() => { setAnchor(null); setName(''); setShared(false); setSaving(true); }} data-testid="svc-view-save">שמירת המסננים הנוכחיים…</MenuItem>
+            </Menu>
+            <Dialog open={saving} onClose={() => setSaving(false)} maxWidth="xs" fullWidth>
+                <DialogTitle>שמירת תצוגה</DialogTitle>
+                <DialogContent sx={{ pt: '8px !important' }}>
+                    <TextField autoFocus fullWidth size="small" label="שם" value={name} onChange={e => setName(e.target.value)} inputProps={{ 'data-testid': 'svc-view-name', maxLength: 80 }} />
+                    {data?.can_share && <FormControlLabel sx={{ mt: 1 }} control={<Checkbox checked={shared} onChange={e => setShared(e.target.checked)} />} label="משותפת לכל מי שעובד על קריאות" />}
+                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 1 }}>נשמרים: החיפוש, פתוחות / סגורות, המצב, VIP, «הלקוח השיב», «הקריאות שלי», «ללא טכנאי». שם קיים — מתעדכן.</Typography>
+                </DialogContent>
+                <DialogActions>
+                    <Button color="inherit" onClick={() => setSaving(false)}>ביטול</Button>
+                    <Button variant="contained" disabled={!name.trim()} onClick={async () => { if (await act(() => api.svcViewSave(name, current, shared), 'התצוגה נשמרה')) setSaving(false); }}>שמירה</Button>
+                </DialogActions>
+            </Dialog>
+        </>
+    );
+};
+
+/** a bar over the queue while tickets are marked: «שיבוץ ל…» (a manager) / «שחרור» (my own), preview → result per ticket */
+export const BulkBar: React.FC<{ docnos: string[]; canAssign: boolean; onDone: () => void; onClear: () => void }> = ({ docnos, canAssign, onDone, onClear }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [people, setPeople] = useState<{ id: string; name: string }[]>([]);
+    const [to, setTo] = useState('');
+    const [res, setRes] = useState<SvcBulkResult | null>(null);
+    const [action, setAction] = useState<'assign' | 'release'>('assign');
+    const [busy, setBusy] = useState(false);
+    useEffect(() => {
+        if (!canAssign) return undefined;
+        let alive = true;
+        api.svcPeople().then(x => { if (alive) setPeople(x); }).catch(() => undefined);
+        return () => { alive = false; };
+    }, [canAssign]);
+    const go = async (act: 'assign' | 'release', dry: boolean) => {
+        setBusy(true);
+        try {
+            const r = await api.svcBulk({ action: act, docnos, user_id: act === 'assign' ? to : undefined, dry_run: dry });
+            setAction(act);
+            setRes(r);
+            if (!dry) onDone();
+        } catch (e) { enqueueSnackbar(apiErrorText(e, 'הפעולה נכשלה'), { variant: 'error' }); } finally { setBusy(false); }
+    };
+    return (
+        <Paper variant="outlined" sx={{ p: 1, mb: 1, borderRadius: 2, display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }} data-testid="svc-bulk">
+            <Typography variant="body2" fontWeight={700}>{docnos.length} מסומנות</Typography>
+            {canAssign && <>
+                <TextField select size="small" label="לשבץ ל" value={to} onChange={e => setTo(e.target.value)} sx={{ minWidth: 160 }}>
+                    {people.map(p => <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>)}
+                </TextField>
+                <Button size="small" variant="outlined" disabled={busy || !to} onClick={() => go('assign', true)} data-testid="svc-bulk-assign">שיבוץ ל…</Button>
+            </>}
+            <Button size="small" variant="outlined" color="inherit" disabled={busy} onClick={() => go('release', true)} data-testid="svc-bulk-release">שחרור</Button>
+            <Button size="small" onClick={onClear}>ניקוי הסימון</Button>
+            <Dialog open={!!res} onClose={() => setRes(null)} maxWidth="sm" fullWidth>
+                <DialogTitle>{action === 'assign' ? 'שיבוץ ל…' : 'שחרור'} — {res?.dry_run ? 'מה יקרה' : 'התוצאה'}</DialogTitle>
+                <DialogContent data-testid="svc-bulk-result">
+                    {res?.rows.map(r => (
+                        <Box key={r.docno} sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 0.5 }}>
+                            <bdi dir="ltr" style={{ minWidth: 110 }}>{r.docno}</bdi>
+                            <Chip size="small" color={r.ok ? 'success' : 'default'} label={r.ok ? (res.dry_run ? 'יבוצע' : 'בוצע') : 'דילוג'} />
+                            <Typography variant="body2">{r.text}</Typography>
+                        </Box>
+                    ))}
+                </DialogContent>
+                <DialogActions>
+                    <Button color="inherit" onClick={() => setRes(null)}>{res?.dry_run ? 'ביטול' : 'סגירה'}</Button>
+                    {res?.dry_run && <Button variant="contained" disabled={busy || res.ok === 0} data-testid="svc-bulk-run" onClick={() => go(action, false)}>ביצוע ({res.ok})</Button>}
+                </DialogActions>
+            </Dialog>
+        </Paper>
+    );
+};

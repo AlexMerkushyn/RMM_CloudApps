@@ -81,7 +81,7 @@ import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendRe
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { TpCall, TpMyDevices, TpNumberInfo, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpLines, TpSecurityEvent, TpRestrictions, TpChangeOp, TpChangePreview, TpChangeApplied, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
-import type { SvcDashboard, SvcDuty, SvcPresence, SvcPresenceEvent, SvcPresenceIn, SvcPresenceTeam, SvcTv, SvcLab, SvcMyDay, SvcMyTimer, SvcTemplateRow, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
+import type { SvcBulkResult, SvcTransferIn, SvcViewQuery, SvcViews, SvcDashboard, SvcDuty, SvcPresence, SvcPresenceEvent, SvcPresenceIn, SvcPresenceTeam, SvcTv, SvcLab, SvcMyDay, SvcMyTimer, SvcTemplateRow, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
     CdMarketplace, CdOperationRow, CdOpResult, CdOverview, CdPlans, CdPreview, CdProduct, CdReportDef, CdReportResult, CdRequestRow, CdSettings, CdSettingsIn, CdSub, CdSubFull, CdUnused,
@@ -1654,7 +1654,12 @@ export const api = {
     svcReply: (docno: string, text: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/reply`, { text }).then(r => r.data),
     svcNote: (docno: string, text: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/notes`, { text }).then(r => r.data),
     svcRelease: (docno: string, version: number, reason?: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/release`, { version, reason }).then(r => r.data),
-    svcTransfer: (docno: string, version: number, user_id: string, note?: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/transfer`, { version, user_id, note }).then(r => r.data),
+    svcTransfer: (docno: string, version: number, data: SvcTransferIn) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/transfer`, { version, ...data }).then(r => r.data),
+    svcTransferAct: (id: number, act: 'accept' | 'decline' | 'cancel', answer?: string) => client.post<SvcTicketCard>(`/service-calls/transfers/${id}/${act}`, act === 'decline' ? { answer } : {}).then(r => r.data),
+    svcViews: () => client.get<SvcViews>('/service-calls/views').then(r => r.data),
+    svcViewSave: (name: string, query: SvcViewQuery, shared = false) => client.post<SvcViews>('/service-calls/views', { name, query, shared }).then(r => r.data),
+    svcViewDelete: (id: number) => client.delete<SvcViews>(`/service-calls/views/${id}`).then(r => r.data),
+    svcBulk: (data: { action: 'assign' | 'release'; docnos: string[]; user_id?: string; note?: string; dry_run: boolean }) => client.post<SvcBulkResult>('/service-calls/bulk', data).then(r => r.data),
     svcPeople: () => client.get<{ id: string; name: string; username: string }[]>('/service-calls/people').then(r => r.data),
     svcTimerStart: (docno: string, sw = false) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/timer/start`, { switch: sw }).then(r => r.data),
     svcTimerStop: (data: { description?: string; kind?: string }) => client.post<SvcMyTimer>('/service-calls/timer/stop', data).then(r => r.data),

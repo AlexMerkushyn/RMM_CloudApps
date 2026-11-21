@@ -83,6 +83,8 @@ async def assign(db: AsyncSession, t: SvcTicket, actor: User, version: int, to: 
         await db.rollback()
         raise ActionError(409, "הקריאה עודכנה בינתיים. רעננו ונסו שוב")
     await db.refresh(t)
+    from app.services.service_calls.transfers import cancel_open
+    await cancel_open(db, t.id, "המנהל שיבץ את הקריאה")
     if before_owner is not None and before_owner.id != to.id:
         from app.services.service_calls import timer
         await timer.stop(db, before_owner, commit=False, only_ticket=t.id, note="הקריאה הועברה ע״י המנהל")

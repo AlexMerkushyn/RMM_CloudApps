@@ -38,6 +38,17 @@ const ServiceCallsMyDayPage: React.FC = () => {
                 <PresenceChip onPage />
                 <Button component={RouterLink} to="/service-calls" size="small" variant="outlined">לתור הקריאות</Button>
             </Box>
+            {d && d.transfers.length > 0 && (
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mb: 2, borderColor: 'warning.main' }} data-testid="svc-myday-transfers">
+                    <Typography variant="h6" fontWeight={700} gutterBottom>הועברו אליי — ממתינות לקבלה</Typography>
+                    {d.transfers.map(x => (
+                        <Typography key={x.id} variant="body2" sx={{ py: 0.25 }}>
+                            <T d={x.docno} /> · {x.company || ''} · {x.details || ''} · מ{x.from || '?'}: {x.reason}
+                        </Typography>
+                    ))}
+                    <Typography variant="caption" color="text.secondary">«קבלה» או «דחייה» — בכרטיס הקריאה.</Typography>
+                </Paper>
+            )}
             {!d ? <Box textAlign="center" py={4}><CircularProgress /></Box> : (
                 <Box sx={{ display: 'grid', gap: 2, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
                     <Block title={`הזמן שלי היום · ${hm(d.total_min)}`} testid="svc-myday-time">

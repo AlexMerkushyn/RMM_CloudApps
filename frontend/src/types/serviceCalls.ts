@@ -14,6 +14,7 @@ export interface SvcSettings {
     writes_enabled: boolean;
     duty_self: boolean;
     unassigned_alert_min: number;
+    transfer_accept_min: number;
     onsite_alert_min: number;
     wait_reasons: Record<string, string>;
     close_codes: Record<string, string>;
@@ -38,7 +39,7 @@ export interface SvcSettings {
     connection: { configured: boolean; mock: boolean };
 }
 export interface SvcRules { vip_statuses: string[]; vip_call_types: string[]; unassigned_logins: string[]; write_status: Record<string, string> }
-export type SvcSettingsIn = Partial<Pick<SvcSettings, 'auto_sync' | 'writes_enabled' | 'duty_self' | 'unassigned_alert_min' | 'onsite_alert_min' | 'monitor_from' | 'interval_work_s' | 'interval_off_s' | 'full_minutes' | 'body_minutes' | 'daily_call_limit' | 'calendar' | 'status_map' | 'rules'>>;
+export type SvcSettingsIn = Partial<Pick<SvcSettings, 'auto_sync' | 'writes_enabled' | 'duty_self' | 'unassigned_alert_min' | 'onsite_alert_min' | 'transfer_accept_min' | 'monitor_from' | 'interval_work_s' | 'interval_off_s' | 'full_minutes' | 'body_minutes' | 'daily_call_limit' | 'calendar' | 'status_map' | 'rules'>>;
 export interface SvcTechnicians {
     users: { id: string; username: string; full_name: string | null; priority_login: string | null }[];
     logins_seen: { login: string; tickets: number; linked: boolean; means_unassigned: boolean }[];
@@ -60,7 +61,7 @@ export interface SvcTicketCard extends SvcTicketRow {
     contact_phone: string | null; prio_technicians: string[]; prio_opened_by: string | null; call_type: string | null;
     service_type: string | null; contract_no: string | null; serial_no: string | null; vip_source: string | null;
     wait_reason: string | null; wait_reason_label: string | null; follow_up_at: string | null; close_code: string | null; close_label: string | null; closed_at: string | null;
-    mine: boolean; can_work: boolean; can_assign: boolean;
+    mine: boolean; can_work: boolean; can_assign: boolean; transfer: SvcTransferRow | null;
     tasks: SvcTaskRow[]; templates: { id: number; title: string; text: string }[]; moves: string[]; writes_enabled: boolean; outbox: SvcOutboxRow[];
     wait_reasons: Record<string, string>; close_codes: Record<string, string>;
     visit: SvcVisit | null; quote: SvcQuote | null; lab: SvcLab | null; default_address: string | null;
@@ -104,6 +105,16 @@ export interface SvcMyDay {
     tickets: { docno: string; details: string | null; company: string | null; state: string; state_label: string; vip: boolean; replied: boolean; follow_up_at: string | null }[];
     tasks: { id: number; title: string; docno: string; due_at: string | null; required: boolean; late: boolean }[];
     visits: { id: number; docno: string; address: string | null; order_no: number | null; status: string; outcome_label: string | null }[];
+    transfers: { id: number; docno: string; details: string | null; company: string | null; from: string | null; reason: string }[];
 }
 export interface SvcMyTimer { running: boolean; docno?: string | null; details?: string | null; started_at?: string; id?: number }
 export interface SvcTicketQuery { q?: string; state?: string; active?: boolean; vip?: boolean; company_id?: string; technician?: string; no_technician?: boolean; mine?: boolean; replied?: boolean; page?: number; page_size?: number }
+/** a hand-over with acceptance (stage 2e) */
+export interface SvcTransferRow {
+    id: number; from: string | null; to: string | null; reason: string; checked: string | null; next_step: string | null; customer_due: string | null;
+    state: string; created_at: string | null; answer: string | null; can_accept: boolean; can_cancel: boolean;
+}
+export interface SvcTransferIn { user_id: string; reason: string; checked?: string; next_step?: string; customer_due?: string }
+export interface SvcViewQuery { q?: string; state?: string; active?: boolean; vip?: boolean; mine?: boolean; replied?: boolean; no_technician?: boolean }
+export interface SvcViews { can_share: boolean; views: { id: number; name: string; query: SvcViewQuery; shared: boolean; mine: boolean; by: string | null; can_delete: boolean }[] }
+export interface SvcBulkResult { action: string; dry_run: boolean; ok: number; skipped: number; rows: { docno: string; ok: boolean; text: string }[] }

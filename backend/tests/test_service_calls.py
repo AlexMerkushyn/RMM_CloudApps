@@ -201,6 +201,9 @@ def env(app_client):
             row = await sync.get_or_create(db)
             saved = {c.name: getattr(row, c.name) for c in SvcSettings.__table__.columns if c.name not in ("id", "updated_at")}
             row.monitor_from, row.last_full_at, row.last_list_at, row.last_sync, row.status_map = date(2026, 11, 1), None, None, {}, {}
+            # the dev server's real worker must not sync or push while the test rows exist (the owner may have both on) —
+            # put back with the rest of the row in teardown
+            row.writes_enabled, row.auto_sync = False, False
             from app.services.portfolio_home import normalize
             co = Company(name=PREFIX + " Alpha", slug=PREFIX + "-alpha", portfolio_data=set_custname(normalize({}), "SVT001"))
             db.add(co)
@@ -653,12 +656,14 @@ def test_timer_release_transfer_and_bell(env, monkeypatch):
     card2 = c.post("/api/service-calls/tickets/SVT26000052/release", headers=h["worker"], json={"version": card2["version"], "reason": "לא בתחום שלי"}).json()
     assert card2["state"] == "unassigned" and card2["owner"] is None and card2["outbox"][0]["payload"] == {"CALLSTATUSCODE": "החזרה לשיבוץ"}
     assert "הקריאה שוחררה — חזרה ל«ממתינה להקצאה»" in [x["text"] for x in card2["events"]]
-    # transfer: the other technician has it at once; Priority gets their login
+    # transfer (stage 2e: with acceptance): it stays with the sender until the other technician accepts; then Priority gets their login
     card = get("SVT26000051")
-    r = c.post("/api/service-calls/tickets/SVT26000051/transfer", headers=h["worker"], json={"version": card["version"], "user_id": env.users["worker"]})
+    r = c.post("/api/service-calls/tickets/SVT26000051/transfer", headers=h["worker"], json={"version": card["version"], "user_id": env.users["worker"], "reason": "x"})
     assert r.status_code == 422
     card = c.post("/api/service-calls/tickets/SVT26000051/transfer", headers=h["worker"], json={"version": card["version"], "user_id": env.users["other"], "note": "אתה מכיר את הלקוח"}).json()
-    assert card["owner"] == f"{PREFIX}_other" and not card["mine"] and card["outbox"][0]["payload"] == {"TECHNICIANLOGIN": "svto"}
+    assert card["owner"] == f"{PREFIX}_worker" and card["transfer"]["to"] == f"{PREFIX}_other" and card["transfer"]["reason"] == "אתה מכיר את הלקוח"
+    card = c.post(f"/api/service-calls/transfers/{card['transfer']['id']}/accept", headers=h["other"]).json()
+    assert card["owner"] == f"{PREFIX}_other" and card["transfer"] is None and card["outbox"][0]["payload"] == {"TECHNICIANLOGIN": "svto"}
     assert any(p["username"] == f"{PREFIX}_other" for p in c.get("/api/service-calls/people", headers=h["tech"]).json())
 
     # the bell of «other»: the customer answered, the follow-up time came, a write failed
@@ -1032,5 +1037,117 @@ def test_presence_and_tv(env, monkeypatch):
         assert "דנה כהן" not in str(row) and "050" not in str(row)
         assert any(t["name"] == f"{PREFIX}_other" and t["status_label"] == "זמין למענה" for t in tv["team"])
         assert c.get("/api/service-calls/tv", headers=h["worker"]).status_code == 200
+    finally:
+        c.portal.call(restore, saved)
+
+
+# ------------------------------------------------------------------ stage 2e: hand-over with acceptance, saved views, mass actions
+
+def test_transfers_views_bulk(env, monkeypatch):
+    from app.models.service_calls import SvcDuty, SvcTransfer, SvcView
+    from app.routers import service_calls as router
+    from app.services.service_calls import routes
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    today = routes.today_il()
+
+    async def stash():
+        async with AsyncSessionLocal() as db:
+            row = await db.get(SvcDuty, today)
+            saved = (row.user_id, row.set_by) if row else None
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today))
+            await db.commit()
+            return saved
+
+    async def restore(saved):
+        async with AsyncSessionLocal() as db:
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today))
+            if saved:
+                db.add(SvcDuty(day=today, user_id=saved[0], set_by=saved[1]))
+            await db.execute(delete(SvcView).where(SvcView.name.like("SVT%")))
+            await db.commit()
+    saved = c.portal.call(stash)
+    try:
+        now = datetime.now(timezone.utc)
+        fake = FakeClient()
+        for n in ("SVT26000101", "SVT26000102", "SVT26000103", "SVT26000104"):
+            fake.put(n, STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now), TECHNICIANLOGIN="מעבדה")
+        c.portal.call(_run, "full", fake, now)
+        c.put(f"/api/service-calls/technicians/{u['other']}", headers=h["admin"], json={"priority_login": "svto"})
+        get = lambda d, who="worker": c.get(f"/api/service-calls/tickets/{d}", headers=h[who]).json()
+        for d in ("SVT26000101", "SVT26000102", "SVT26000103"):
+            c.post(f"/api/service-calls/tickets/{d}/take", headers=h["worker"], json={"version": get(d)["version"]})
+        # offer: a reason is required; one waiting hand-over per ticket
+        card = get("SVT26000101")
+        assert c.post("/api/service-calls/tickets/SVT26000101/transfer", headers=h["worker"], json={"version": card["version"], "user_id": u["other"]}).status_code == 422
+        card = c.post("/api/service-calls/tickets/SVT26000101/transfer", headers=h["worker"], json={
+            "version": card["version"], "user_id": u["other"], "reason": "לא בתחום שלי", "checked": "הרשת תקינה", "next_step": "לבדוק את המדפסת"}).json()
+        tr = card["transfer"]
+        assert tr["checked"] == "הרשת תקינה" and tr["next_step"] == "לבדוק את המדפסת" and tr["can_cancel"] and not tr["can_accept"]
+        assert c.post("/api/service-calls/tickets/SVT26000101/transfer", headers=h["worker"], json={"version": card["version"], "user_id": u["lead"], "reason": "x"}).status_code == 409
+        assert get("SVT26000101", "other")["transfer"]["can_accept"]
+        assert any(i["title"] == "הועברה אליך קריאה — לקבל? SVT26000101" for i in c.get("/api/notifications", headers=h["other"]).json()["items"])
+        assert any(x["docno"] == "SVT26000101" for x in c.get("/api/service-calls/my-day", headers=h["other"]).json()["transfers"])
+        # only the receiver accepts / declines; a decline needs an answer and reaches the sender
+        assert c.post(f"/api/service-calls/transfers/{tr['id']}/accept", headers=h["worker"]).status_code == 403
+        assert c.post(f"/api/service-calls/transfers/{tr['id']}/decline", headers=h["other"], json={}).status_code == 422
+        card = c.post(f"/api/service-calls/transfers/{tr['id']}/decline", headers=h["other"], json={"answer": "אני בחופש מחר"}).json()
+        assert card["transfer"] is None and card["owner"] == f"{PREFIX}_worker" and "ההעברה נדחתה" in [e["text"] for e in card["events"]]
+        assert any(i["title"] == "ההעברה נדחתה: SVT26000101" and "אני בחופש מחר" in i["text"] for i in c.get("/api/notifications", headers=h["worker"]).json()["items"])
+        # cancel: the sender or a manager, not someone else
+        card = c.post("/api/service-calls/tickets/SVT26000101/transfer", headers=h["worker"], json={"version": get("SVT26000101")["version"], "user_id": u["other"], "reason": "שוב"}).json()
+        assert c.post(f"/api/service-calls/transfers/{card['transfer']['id']}/cancel", headers=h["other"]).status_code == 403
+        assert c.post(f"/api/service-calls/transfers/{card['transfer']['id']}/cancel", headers=h["lead"]).json()["transfer"] is None
+        # not accepted for `transfer_accept_min` → the manager (no manager today → «שיבוץ וניהול»)
+        card = c.post("/api/service-calls/tickets/SVT26000101/transfer", headers=h["worker"], json={"version": get("SVT26000101")["version"], "user_id": u["other"], "reason": "שוב"}).json()
+
+        async def age(tid):
+            async with AsyncSessionLocal() as db:
+                (await db.get(SvcTransfer, tid)).created_at = datetime.now(timezone.utc) - timedelta(hours=1)
+                await db.commit()
+        c.portal.call(age, card["transfer"]["id"])
+        assert any(i["title"] == "העברה לא התקבלה 30+ דקות: SVT26000101" for i in c.get("/api/notifications", headers=h["lead"]).json()["items"])
+        assert not any("העברה לא התקבלה" in i["title"] for i in c.get("/api/notifications", headers=h["worker"]).json()["items"])
+        # «שחרור» cancels the waiting hand-over; an old offer can't be accepted any more
+        old = card["transfer"]["id"]
+        c.post("/api/service-calls/tickets/SVT26000101/release", headers=h["worker"], json={"version": get("SVT26000101")["version"]})
+        assert c.post(f"/api/service-calls/transfers/{old}/accept", headers=h["other"]).status_code == 409
+        # the ticket changed outside the portal (closed in Priority) — accepting is refused and the offer is cancelled
+        card = c.post("/api/service-calls/tickets/SVT26000103/transfer", headers=h["worker"], json={"version": get("SVT26000103")["version"], "user_id": u["other"], "reason": "x"}).json()
+
+        async def close_in_priority(on):
+            async with AsyncSessionLocal() as db:
+                t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000103"))).scalars().first()
+                t.prio_active = on
+                await db.commit()
+        c.portal.call(close_in_priority, False)
+        r = c.post(f"/api/service-calls/transfers/{card['transfer']['id']}/accept", headers=h["other"])
+        assert r.status_code == 409 and "השתנתה" in r.json()["detail"]
+        c.portal.call(close_in_priority, True)
+        assert get("SVT26000103")["transfer"] is None and get("SVT26000103")["owner"] == f"{PREFIX}_worker"
+        # saved views: own, shared only with «שיבוץ וניהול» / settings, unknown filters dropped
+        v = c.post("/api/service-calls/views", headers=h["worker"], json={"name": "SVT שלי", "query": {"mine": True, "state": "assigned", "hack": "x", "q": " מדפסת "}}).json()
+        mine = [x for x in v["views"] if x["name"] == "SVT שלי"][0]
+        assert mine["query"] == {"mine": True, "state": "assigned", "q": "מדפסת", "active": True} and mine["can_delete"] and not v["can_share"]
+        assert c.post("/api/service-calls/views", headers=h["worker"], json={"name": "SVT כולם", "query": {}, "shared": True}).status_code == 403
+        v = c.post("/api/service-calls/views", headers=h["lead"], json={"name": "SVT כולם", "query": {"vip": True}, "shared": True}).json()
+        shared = [x for x in v["views"] if x["name"] == "SVT כולם"][0]
+        seen = c.get("/api/service-calls/views", headers=h["worker"]).json()["views"]
+        assert any(x["name"] == "SVT כולם" and not x["can_delete"] for x in seen) and not any(x["name"] == "SVT שלי" for x in c.get("/api/service-calls/views", headers=h["other"]).json()["views"])
+        assert c.delete(f"/api/service-calls/views/{shared['id']}", headers=h["worker"]).status_code == 403
+        assert c.delete(f"/api/service-calls/views/{mine['id']}", headers=h["worker"]).status_code == 200
+        # mass actions: «שיבוץ ל…» only a manager, preview first, a result per ticket
+        body = {"action": "assign", "docnos": ["SVT26000102", "SVT26000104", "SVT26000999"], "user_id": u["other"]}
+        assert c.post("/api/service-calls/bulk", headers=h["worker"], json=body).status_code == 403
+        pv = c.post("/api/service-calls/bulk", headers=h["lead"], json=body).json()
+        assert pv["dry_run"] and [r["ok"] for r in pv["rows"]] == [True, True, False] and pv["rows"][0]["text"] == f"תשובץ ל-{PREFIX}_other (עכשיו אצל {PREFIX}_worker)"
+        assert get("SVT26000102")["owner"] == f"{PREFIX}_worker"                      # the preview changed nothing
+        res = c.post("/api/service-calls/bulk", headers=h["lead"], json={**body, "dry_run": False}).json()
+        assert res["ok"] == 2 and res["skipped"] == 1 and get("SVT26000104")["owner"] == f"{PREFIX}_other" and get("SVT26000102")["owner"] == f"{PREFIX}_other"
+        # «שחרור» in bulk: only my own tickets
+        res = c.post("/api/service-calls/bulk", headers=h["worker"], json={"action": "release", "docnos": ["SVT26000102", "SVT26000103"], "dry_run": False}).json()
+        assert [(r["docno"], r["ok"], r["text"]) for r in res["rows"]] == [("SVT26000102", False, "לא אצלך"), ("SVT26000103", True, "בוצע")]
+        assert get("SVT26000103")["state"] == "unassigned"
+        assert c.post("/api/service-calls/bulk", headers=h["worker"], json={"action": "nope", "docnos": ["SVT26000103"]}).status_code == 422
     finally:
         c.portal.call(restore, saved)

@@ -10,7 +10,7 @@ import {
     Alert, Box, Button, Chip, CircularProgress, Divider, Drawer, IconButton, InputAdornment, MenuItem, Paper, Tab, Tabs, TextField, ToggleButton, ToggleButtonGroup,
     Tooltip, Typography,
 } from '@mui/material';
-import { DataGrid, type GridColDef, type GridPaginationModel } from '@mui/x-data-grid';
+import { DataGrid, type GridColDef, type GridPaginationModel, type GridRowSelectionModel } from '@mui/x-data-grid';
 import { heIL } from '@mui/x-data-grid/locales';
 import { Close as CloseIcon, Search as SearchIcon, Star as StarIcon, StarBorder as StarBorderIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
@@ -23,6 +23,10 @@ import { checkPermission } from '../components/PermissionGuard';
 import { TimeTab } from '../components/ServiceCalls/SvcTime';
 import { RouteButtons, RoutePanels } from '../components/ServiceCalls/SvcRoutes';
 import { TaskList } from '../components/ServiceCalls/SvcTasks';
+import { BulkBar, ViewsMenu } from '../components/ServiceCalls/SvcQueueTools';
+import type { SvcViewQuery } from '../types/serviceCalls';
+
+const NO_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
 
 const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '—');
 const ago = (v?: string | null) => {
@@ -59,6 +63,9 @@ const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => 
     const [reason, setReason] = useState('customer');
     const [until, setUntil] = useState(() => localInput(new Date(Date.now() + 24 * 3600 * 1000)));
     const [code, setCode] = useState('solved');
+    const [checked, setChecked] = useState('');
+    const [nextStep, setNextStep] = useState('');
+    const [due, setDue] = useState('');
     const run = async (fn: () => Promise<SvcTicketCard>, ok: string) => {
         setBusy(true);
         try { onCard(await fn()); setForm(''); enqueueSnackbar(ok, { variant: 'success' }); window.dispatchEvent(new Event('svc-timer')); }
@@ -71,6 +78,25 @@ const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => 
         <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, mb: 1.5 }} data-testid="svc-actions">
             {t.state === 'waiting' && t.wait_reason_label && <Typography variant="body2" sx={{ mb: 1 }}>ממתינה: {t.wait_reason_label} · עד {dt(t.follow_up_at)}</Typography>}
             {t.close_label && <Typography variant="body2" sx={{ mb: 1 }}>נסגרה: {t.close_label} · {dt(t.closed_at)}</Typography>}
+            {t.transfer && (
+                <Alert severity="info" sx={{ mb: 1 }} data-testid="svc-transfer-pending">
+                    <Typography variant="body2" fontWeight={700}>הועברה ל{t.transfer.to} — ממתינה לקבלה (עד אז הקריאה אצל {t.transfer.from})</Typography>
+                    <Typography variant="body2">למה: {t.transfer.reason}</Typography>
+                    {t.transfer.checked && <Typography variant="body2">מה כבר נבדק: {t.transfer.checked}</Typography>}
+                    {t.transfer.next_step && <Typography variant="body2">הצעד הבא: {t.transfer.next_step}</Typography>}
+                    {t.transfer.customer_due && <Typography variant="body2">הובטח ללקוח עד: {dt(t.transfer.customer_due)}</Typography>}
+                    <Box sx={{ display: 'flex', gap: 1, mt: 1, flexWrap: 'wrap' }}>
+                        {t.transfer.can_accept && <Button size="small" variant="contained" disabled={busy} data-testid="svc-transfer-accept"
+                            onClick={() => run(() => api.svcTransferAct(t.transfer!.id, 'accept'), 'הקריאה אצלך')}>קבלה</Button>}
+                        {t.transfer.can_accept && <Button size="small" color="inherit" disabled={busy} onClick={() => {
+                            const answer = window.prompt('למה לא מקבלים? (חובה — יישלח למי שהעביר)', '');
+                            if (answer && answer.trim()) run(() => api.svcTransferAct(t.transfer!.id, 'decline', answer), 'ההעברה נדחתה');
+                        }}>דחייה</Button>}
+                        {t.transfer.can_cancel && <Button size="small" color="inherit" disabled={busy} data-testid="svc-transfer-cancel"
+                            onClick={() => run(() => api.svcTransferAct(t.transfer!.id, 'cancel'), 'ההעברה בוטלה')}>ביטול ההעברה</Button>}
+                    </Box>
+                </Alert>
+            )}
             <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center' }}>
                 {!t.mine && !t.owner && !closedState && <Button variant="contained" size="small" disabled={busy} data-testid="svc-take"
                     onClick={() => run(() => api.svcTake(t.docno, t.version), 'הקריאה אצלך')}>קח אליי</Button>}
@@ -91,10 +117,10 @@ const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => 
                         const reason = window.prompt('לשחרר את הקריאה? היא תחזור ל«ממתינה להקצאה». סיבה (לא חובה):', '');
                         if (reason !== null) run(() => api.svcRelease(t.docno, t.version, reason), 'הקריאה שוחררה');
                     }}>שחרור</Button>
-                    <Button size="small" color="inherit" disabled={busy} data-testid="svc-transfer" onClick={async () => {
+                    {!t.transfer && <Button size="small" color="inherit" disabled={busy} data-testid="svc-transfer" onClick={async () => {
                         setForm('transfer');
                         if (!people.length) { try { setPeople(await api.svcPeople()); } catch { /* shown empty */ } }
-                    }}>העברה…</Button>
+                    }}>העברה…</Button>}
                 </>}
             </Box>
             {form === 'assign' && (
@@ -108,14 +134,23 @@ const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => 
                 </Box>
             )}
             {form === 'transfer' && (
-                <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5, alignItems: 'center' }}>
-                    <TextField select size="small" label="למי" value={to} onChange={e => setTo(e.target.value)} sx={{ minWidth: 170 }}>
+                <Box sx={{ display: 'grid', gap: 1, mt: 1.5, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }} data-testid="svc-transfer-form">
+                    <TextField select size="small" label="למי" value={to} onChange={e => setTo(e.target.value)}>
                         {people.filter(p => p.username !== t.owner).map(p => <MenuItem key={p.id} value={p.id}>{p.name}</MenuItem>)}
                     </TextField>
-                    <TextField size="small" label="מה כבר נבדק / הערה" value={note} onChange={e => setNote(e.target.value)} sx={{ flex: 1, minWidth: 160 }} />
-                    <Button size="small" variant="contained" disabled={busy || !to}
-                        onClick={() => run(() => api.svcTransfer(t.docno, t.version, to, note), 'הקריאה הועברה')}>העברה</Button>
-                    <Button size="small" onClick={() => setForm('')}>ביטול</Button>
+                    <TextField size="small" label="למה מעבירים (חובה)" value={note} onChange={e => setNote(e.target.value)} />
+                    <TextField size="small" label="מה כבר נבדק" value={checked} onChange={e => setChecked(e.target.value)} />
+                    <TextField size="small" label="הצעד הבא" value={nextStep} onChange={e => setNextStep(e.target.value)} />
+                    <TextField type="datetime-local" size="small" label="מה הובטח ללקוח — עד (לא חובה)" value={due} onChange={e => setDue(e.target.value)} InputLabelProps={{ shrink: true }} />
+                    <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                        <Button size="small" variant="contained" disabled={busy || !to || !note.trim()}
+                            onClick={() => run(() => api.svcTransfer(t.docno, t.version, { user_id: to, reason: note, checked, next_step: nextStep, customer_due: due ? new Date(due).toISOString() : undefined }),
+                                'ההעברה נשלחה — הקריאה אצלך עד שיקבלו אותה')}>העברה</Button>
+                        <Button size="small" onClick={() => setForm('')}>ביטול</Button>
+                    </Box>
+                    <Typography variant="caption" color="text.secondary" sx={{ gridColumn: '1 / -1' }}>
+                        הקריאה נשארת אצלך עד שמי שמקבל אותה לוחץ «קבלה». הטיימר שלך נעצר עכשיו. המנהל התורן יכול לשבץ מיד («שיבוץ ל…»).
+                    </Typography>
                 </Box>
             )}
             {form === 'waiting' && (
@@ -326,9 +361,24 @@ const ServiceCallsPage: React.FC = () => {
     const [page, setPage] = useState<GridPaginationModel>({ page: 0, pageSize: 50 });
     const open = params.get('t');
     const canSettings = checkPermission(user, 'service_calls.settings', 'read');
+    const canWrite = checkPermission(user, 'service_calls.work', 'write');
+    const [selection, setSelection] = useState<GridRowSelectionModel>(NO_SELECTION);
+    const [isManager, setIsManager] = useState(false);
+    useEffect(() => {
+        let alive = true;
+        api.svcDuty().then(d => { if (alive) setIsManager(d.is_manager); }).catch(() => undefined);
+        return () => { alive = false; };
+    }, []);
+    const current: SvcViewQuery = { q: query || undefined, state: state || undefined, active, vip, mine, replied, no_technician: noTech };
+    const applyView = (v: SvcViewQuery) => {
+        setQ(v.q || ''); setQuery(v.q || ''); setState(v.state || ''); setActive(v.active ?? true);
+        setVip(!!v.vip); setMine(!!v.mine); setReplied(!!v.replied); setNoTech(!!v.no_technician);
+    };
+    const selected = selection.type === 'include' ? Array.from(selection.ids).map(String)
+        : (data?.rows || []).map(r => r.docno).filter(d => !selection.ids.has(d));
 
     useEffect(() => { const h = setTimeout(() => setQuery(q.trim()), 350); return () => clearTimeout(h); }, [q]);
-    useEffect(() => { setPage(p => ({ ...p, page: 0 })); }, [query, state, active, vip, noTech, mine, replied]);
+    useEffect(() => { setPage(p => ({ ...p, page: 0 })); setSelection(NO_SELECTION); }, [query, state, active, vip, noTech, mine, replied]);
     const load = useCallback(async () => {
         setLoading(true);
         try {
@@ -378,6 +428,7 @@ const ServiceCallsPage: React.FC = () => {
                     <Chip label="הלקוח השיב" color={replied ? 'primary' : 'default'} variant={replied ? 'filled' : 'outlined'} onClick={() => setReplied(!replied)} data-testid="svc-replied" />
                     <Chip label="הקריאות שלי" color={mine ? 'primary' : 'default'} variant={mine ? 'filled' : 'outlined'} onClick={() => setMine(!mine)} data-testid="svc-mine" />
                     <Chip label="ללא טכנאי" color={noTech ? 'primary' : 'default'} variant={noTech ? 'filled' : 'outlined'} onClick={() => setNoTech(!noTech)} data-testid="svc-no-tech" />
+                    <ViewsMenu current={current} onApply={applyView} />
                 </Box>
                 <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mt: 1.5 }} data-testid="svc-states">
                     <Chip label={`הכול${data ? ` · ${Object.values(data.by_state).reduce((a, b) => a + b, 0)}` : ''}`} color={!state ? 'primary' : 'default'} onClick={() => setState('')} />
@@ -387,10 +438,15 @@ const ServiceCallsPage: React.FC = () => {
                     ))}
                 </Box>
             </Paper>
+            {canWrite && selected.length > 0 && (
+                <BulkBar docnos={selected} canAssign={isManager} onClear={() => setSelection(NO_SELECTION)} onDone={() => { setSelection(NO_SELECTION); load(); }} />
+            )}
             <Paper variant="outlined" sx={{ borderRadius: 3, height: { xs: 520, md: 'calc(100vh - 300px)' }, minHeight: 420 }}>
                 <DataGrid rows={data?.rows || []} columns={columns} getRowId={r => r.docno} loading={loading} rowCount={data?.total || 0}
-                    paginationMode="server" paginationModel={page} onPaginationModelChange={setPage} pageSizeOptions={[25, 50, 100, 200]}
-                    disableColumnMenu disableRowSelectionOnClick density="compact" onRowClick={p => setParams({ t: String(p.id) })}
+                    paginationMode="server" paginationModel={page} onPaginationModelChange={m => { setPage(m); setSelection(NO_SELECTION); }} pageSizeOptions={[25, 50, 100, 200]}
+                    checkboxSelection={canWrite} rowSelectionModel={selection} onRowSelectionModelChange={setSelection}
+                    disableColumnMenu disableRowSelectionOnClick density="compact"
+                    onRowClick={(p, e) => { if (!(e.target as HTMLElement).closest('.MuiDataGrid-cellCheckbox')) setParams({ t: String(p.id) }); }}
                     localeText={heIL.components.MuiDataGrid.defaultProps.localeText} sx={{ border: 0, '& .MuiDataGrid-row': { cursor: 'pointer' } }} />
             </Paper>
             <Drawer anchor="left" open={!!open} onClose={() => setParams({})}>

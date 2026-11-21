@@ -344,9 +344,27 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
     if duty is None and holder and srow and svc_cfg.is_work_time(svc_cfg.normalize_calendar(srow.calendar)):
         out.append({"key": f"svc:noduty:{today.isoformat()}", "kind": "service_calls", "severity": "warn", "title": "לא הוגדר מנהל תורן להיום",
                     "text": "ההתראות של המנהל מגיעות לכל מי שיש לו «שיבוץ וניהול»", "link": "/service-calls/dashboard", "at": None})
+    # hand-overs (stage 2e): offered to me; declined (mine, the last day); nobody accepted — the manager of the day
+    from app.models.service_calls import SvcTransfer
+    from app.models.user import User
+    tmin = (srow.transfer_accept_min if srow else 30) or 30
+    for tr, t in (await db.execute(select(SvcTransfer, SvcTicket).join(SvcTicket, SvcTicket.id == SvcTransfer.ticket_id)
+                                   .where(SvcTransfer.state == "pending", SvcTransfer.to_id == user.id))).all():
+        out.append({"key": f"svc:trin:{tr.id}", "kind": "service_calls", "severity": "warn", "title": f"הועברה אליך קריאה — לקבל? {t.docno}",
+                    "text": f"{t.cust_des or ''} · {tr.reason[:80]}".strip(" ·"), "link": f"/service-calls?t={t.docno}", "at": tr.created_at.isoformat()})
+    for tr, t in (await db.execute(select(SvcTransfer, SvcTicket).join(SvcTicket, SvcTicket.id == SvcTransfer.ticket_id)
+                                   .where(SvcTransfer.state == "declined", SvcTransfer.from_id == user.id,
+                                          SvcTransfer.decided_at >= now - timedelta(days=1)))).all():
+        out.append({"key": f"svc:trno:{tr.id}", "kind": "service_calls", "severity": "warn", "title": f"ההעברה נדחתה: {t.docno}",
+                    "text": f"{tr.decided_by or ''}: {(tr.answer or '')[:80]}".strip(": "), "link": f"/service-calls?t={t.docno}", "at": tr.decided_at.isoformat()})
+    if (duty and duty.user_id == user.id) or (duty is None and holder):
+        for tr, t in (await db.execute(select(SvcTransfer, SvcTicket).join(SvcTicket, SvcTicket.id == SvcTransfer.ticket_id)
+                                       .where(SvcTransfer.state == "pending", SvcTransfer.created_at <= now - timedelta(minutes=tmin)))).all():
+            who = {u.id: (u.full_name or u.username) for u in (await db.execute(select(User).where(User.id.in_([x for x in (tr.from_id, tr.to_id) if x])))).scalars()}
+            out.append({"key": f"svc:trlate:{tr.id}", "kind": "service_calls", "severity": "warn", "title": f"העברה לא התקבלה {tmin}+ דקות: {t.docno}",
+                        "text": f"{who.get(tr.from_id, '?')} ← {who.get(tr.to_id, '?')}", "link": f"/service-calls?t={t.docno}", "at": tr.created_at.isoformat()})
     # a forgotten «אצל לקוח» (stage 2d): to the technician, and to the manager of the day (no manager — «שיבוץ וניהול»)
     from app.models.service_calls import SvcPresence
-    from app.models.user import User
     from app.services.service_calls import presence as svc_presence
     omin = (srow.onsite_alert_min if srow else 180) or 180
     is_mgr = (duty and duty.user_id == user.id) or (duty is None and holder)

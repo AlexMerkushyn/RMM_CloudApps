@@ -36,6 +36,9 @@ POST /service-calls/presence/heartbeat (work:read), GET /service-calls/presence 
 PUT  /service-calls/presence/me (work:write); PUT /service-calls/presence/{user_id} — a manager's fix with a reason
 GET  /service-calls/presence/{user_id}/history            own, or a manager — the day's changes
 GET  /service-calls/tv                                    service_calls.tv or service_calls.work (read) — «מסך טלוויזיה»
+POST /service-calls/transfers/{id}/accept|decline|cancel   the receiver / the sender or a manager — a hand-over with acceptance
+GET|POST /service-calls/views, DELETE /service-calls/views/{id}   saved queue views (own; shared — «שיבוץ וניהול» / settings)
+POST /service-calls/bulk                                  service_calls.work:write — «שיבוץ ל…» (a manager) / «שחרור» (own), preview first
 """
 from datetime import date, datetime, timezone
 from typing import Optional
@@ -54,7 +57,7 @@ from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLa
                                      SvcTemplate, SvcTicket, SvcTimeEntry, SvcVisit)
 from app.models.user import User
 from app.services.service_calls import settings as cfg
-from app.services.service_calls import actions, manager, presence, routes, sync, timer, work
+from app.services.service_calls import actions, manager, presence, queue, routes, sync, timer, transfers, work
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/service-calls", tags=["service-calls"])
@@ -277,6 +280,7 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "close_code": t.close_code, "close_label": cfg.CLOSE_CODES.get(t.close_code or ""), "closed_at": _iso(t.closed_at),
         "mine": t.owner_id == me.id, "can_work": user_can(me, "service_calls.work", "write"),
         "can_assign": await manager.is_manager(db, me),
+        "transfer": (transfers.row(tr, await _names(db), me, await manager.is_manager(db, me)) if (tr := await transfers.pending_of(db, t.id)) else None),
         "tasks": await _tasks_of(db, t.id, me),
         "templates": [{"id": tp.id, "title": tp.title, "text": work.render(tp.body, t, company.name if company else None, me)}
                       for tp in (await db.execute(select(SvcTemplate).where(SvcTemplate.active.is_(True)).order_by(SvcTemplate.title))).scalars().all()],
@@ -424,7 +428,11 @@ class ReleaseIn(BaseModel):
 class TransferIn(BaseModel):
     version: int
     user_id: UUID
-    note: Optional[str] = Field(None, max_length=500)
+    reason: Optional[str] = Field(None, max_length=2000)       # why (required; `note` is the old name)
+    note: Optional[str] = Field(None, max_length=2000)
+    checked: Optional[str] = Field(None, max_length=2000)
+    next_step: Optional[str] = Field(None, max_length=2000)
+    customer_due: Optional[datetime] = None
 
 
 @router.post("/tickets/{docno}/release")
@@ -441,7 +449,10 @@ async def transfer(docno: str, body: TransferIn, db: AsyncSession = Depends(get_
     to = await db.get(User, body.user_id)
     if not to:
         raise HTTPException(status_code=404, detail="המשתמש לא נמצא")
-    await _act(db, actions.transfer, db, t, me, body.version, to, body.note or "")
+    try:
+        await transfers.offer(db, t, me, body.version, to, body.reason or body.note or "", body.checked or "", body.next_step or "", _aware(body.customer_due))
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
     return await ticket(docno, db, me)
 
 
@@ -970,7 +981,13 @@ async def task_delete(kid: int, db: AsyncSession = Depends(get_db), me: User = D
 
 @router.get("/my-day")
 async def my_day(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
-    return await work.my_day(db, me)
+    out = await work.my_day(db, me)
+    names = await _names(db)
+    out["transfers"] = [{"id": tr.id, "docno": t.docno, "details": t.details, "company": t.cust_des, "from": names.get(tr.from_id), "reason": tr.reason}
+                        for tr, t in (await db.execute(select(transfers.SvcTransfer, SvcTicket).join(SvcTicket, SvcTicket.id == transfers.SvcTransfer.ticket_id)
+                                                       .where(transfers.SvcTransfer.to_id == me.id, transfers.SvcTransfer.state == "pending")
+                                                       .order_by(transfers.SvcTransfer.created_at))).all()]
+    return out
 
 
 
@@ -1037,3 +1054,118 @@ async def presence_history(user_id: UUID, day: Optional[date] = None, db: AsyncS
 @router.get("/tv")
 async def tv(db: AsyncSession = Depends(get_db), _u: User = Depends(tv_read)):
     return await manager.tv(db)
+
+
+
+# ---------- hand-over with acceptance, saved views, mass actions (stage 2e) ----------
+
+class AnswerIn(BaseModel):
+    answer: Optional[str] = Field(None, max_length=2000)
+
+
+async def _transfer(db: AsyncSession, tid: int) -> transfers.SvcTransfer:
+    tr = await db.get(transfers.SvcTransfer, tid)
+    if not tr:
+        raise HTTPException(status_code=404, detail="ההעברה לא נמצאה")
+    return tr
+
+
+@router.post("/transfers/{tid}/accept")
+async def transfer_accept(tid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    tr = await _transfer(db, tid)
+    t = await db.get(SvcTicket, tr.ticket_id)
+    await _act(db, transfers.accept, db, tr, me)
+    return await ticket(t.docno, db, me)
+
+
+@router.post("/transfers/{tid}/decline")
+async def transfer_decline(tid: int, body: AnswerIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    tr = await _transfer(db, tid)
+    t = await db.get(SvcTicket, tr.ticket_id)
+    await _act(db, transfers.decline, db, tr, me, body.answer or "")
+    return await ticket(t.docno, db, me)
+
+
+@router.post("/transfers/{tid}/cancel")
+async def transfer_cancel(tid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    tr = await _transfer(db, tid)
+    t = await db.get(SvcTicket, tr.ticket_id)
+    await _act(db, transfers.cancel, db, tr, me)
+    return await ticket(t.docno, db, me)
+
+
+async def _views(db: AsyncSession, me: User) -> dict:
+    from app.models.service_calls import SvcView
+    rows = (await db.execute(select(SvcView).where(or_(SvcView.user_id == me.id, SvcView.shared.is_(True))).order_by(SvcView.shared, func.lower(SvcView.name)))).scalars().all()
+    names = await _names(db)
+    share = queue.can_share(me)
+    return {"can_share": share, "views": [{"id": v.id, "name": v.name, "query": queue.normalize_view(v.query), "shared": v.shared,
+                                           "mine": v.user_id == me.id, "by": names.get(v.user_id),
+                                           "can_delete": v.user_id == me.id or (v.shared and share)} for v in rows]}
+
+
+class ViewIn(BaseModel):
+    name: str = Field(..., max_length=80)
+    query: dict = Field(default_factory=dict)
+    shared: bool = False
+
+
+@router.get("/views")
+async def views(db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    return await _views(db, me)
+
+
+@router.post("/views")
+async def view_save(body: ViewIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    from app.models.service_calls import SvcView
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="נותנים שם לתצוגה")
+    if body.shared and not queue.can_share(me):
+        raise HTTPException(status_code=403, detail="תצוגה משותפת — בהרשאה «שיבוץ וניהול» או «הגדרות קריאות שירות»")
+    same = (await db.execute(select(SvcView).where(SvcView.user_id == me.id, func.lower(SvcView.name) == name.lower()))).scalars().first()
+    if same is None:
+        if ((await db.execute(select(func.count()).select_from(SvcView).where(SvcView.user_id == me.id))).scalar() or 0) >= queue.VIEWS_PER_USER:
+            raise HTTPException(status_code=422, detail=f"עד {queue.VIEWS_PER_USER} תצוגות למשתמש")
+        same = SvcView(user_id=me.id, name=name)
+        db.add(same)
+    same.query, same.shared = queue.normalize_view(body.query), body.shared
+    await db.commit()
+    return await _views(db, me)
+
+
+@router.delete("/views/{vid}")
+async def view_delete(vid: int, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    from app.models.service_calls import SvcView
+    v = await db.get(SvcView, vid)
+    if v is not None:
+        if v.user_id != me.id and not (v.shared and queue.can_share(me)):
+            raise HTTPException(status_code=403, detail="רק מי שיצר את התצוגה (או מי שמנהל תצוגות משותפות) מוחק אותה")
+        await db.delete(v)
+        await db.commit()
+    return await _views(db, me)
+
+
+class BulkIn(BaseModel):
+    action: str = Field(..., max_length=16)
+    docnos: list[str] = Field(..., max_length=queue.BULK_MAX)
+    user_id: Optional[UUID] = None
+    note: Optional[str] = Field(None, max_length=300)
+    dry_run: bool = True
+
+
+@router.post("/bulk")
+async def bulk(body: BulkIn, request: Request, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    to = await db.get(User, body.user_id) if body.user_id else None
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    try:
+        out = await queue.bulk(db, me, body.action, body.docnos, to, rules, body.dry_run, body.note or "")
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    if not body.dry_run:
+        if out["queued"] and (await sync.get_or_create(db)).writes_enabled:
+            _queue_push()
+        await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_BULK", module="service_calls.work", status=200,
+                              ip_address=client_ip(request), details={"action": body.action, "to": to.username if to else None,
+                                                                       "done": [r["docno"] for r in out["rows"] if r["ok"]][:100], "skipped": out["skipped"]})
+    return out

@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 2e: hand-over with acceptance, saved views, mass actions** (migration `t0w2y4a6c8e0`).
+  - **«העברה…» now waits for acceptance** (`svc_transfers`): «למה מעבירים» is required; «מה כבר נבדק», «הצעד הבא» and «מה הובטח ללקוח» are optional.
+    - The ticket stays with the sender (still responsible) until the receiver presses «קבלה». The sender's timer stops at once. Priority gets the receiver's login only on acceptance.
+    - «דחייה» needs an answer, which reaches the sender in the bell. «ביטול ההעברה» is for the sender or a manager.
+    - One waiting hand-over per ticket. «שחרור», the manager's «שיבוץ ל…» (the forced one) and «נסגרה» cancel it. An offer for a ticket that changed meanwhile (for example, closed in Priority) can't be accepted.
+    - Bell: «הועברה אליך קריאה — לקבל?» to the receiver, «ההעברה נדחתה» to the sender, «העברה לא התקבלה X+ דקות» to the manager of the day (setting `transfer_accept_min`, 30). «היום שלי» lists the waiting ones.
+  - **Saved views** («תצוגות», `svc_views`): the queue's filters under a name. Only known filters are kept. Shared views can be made only with «שיבוץ וניהול» or «הגדרות קריאות שירות».
+  - **Mass actions** (marked rows, up to 100): «שיבוץ ל…» (manager) and «שחרור» (own tickets). A preview shows a reason per ticket, then the result per ticket. Each ticket goes through the same single action (version check, outbox). Audited as `SERVICE_CALLS_BULK`.
+  - **Test safety:** the test fixture now turns «כתיבה ל-Priority» and «סנכרון אוטומטי» off while it runs and puts the owner's values back. The owner turned both on on dev, and the real worker must not touch the test rows.
+  - Help: `overview` (views, «פעולה על כמה קריאות», hand-over) and `manager` updated. Tests: `test_transfers_views_bulk` plus the updated 1B2b test (18/18). E2E: 29/29.
+
 - **«קריאות שירות» — stage 2d: presence and the TV screen** (migration `s9v1x3z5b7d9`).
   - **Presence** (`svc_presence`, journal `svc_presence_events`): «התחלת יום» / «סיום יום», where today («משרד», «שטח», «מעבדה», «מהבית») and the availability («זמין למענה», «בטיפול», «אצל לקוח», «בהפסקה», «לא זמין»).
     - One shift per technician: a reload, a second browser or a phone never open a second one. A shift of an earlier day that nobody ended is closed by the next «התחלת יום».

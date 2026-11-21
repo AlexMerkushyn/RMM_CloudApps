@@ -332,7 +332,9 @@ export const SvcDutyPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
     const { s, save } = useSvcSettings();
     const [mins, setMins] = useState<string | null>(null);
     const [onsite, setOnsite] = useState<string | null>(null);
+    const [late, setLate] = useState<string | null>(null);
     if (!s) return null;
+    const lateValue = late ?? String(s.transfer_accept_min);
     const value = mins ?? String(s.unassigned_alert_min);
     const onsiteValue = onsite ?? String(s.onsite_alert_min);
     return (
@@ -351,6 +353,11 @@ export const SvcDutyPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
                 <TextField size="small" type="number" label="«אצל לקוח» שנשכח — תזכורת לטכנאי ולמנהל אחרי (דקות)" value={onsiteValue} disabled={!canWrite}
                     onChange={e => setOnsite(e.target.value)} sx={{ minWidth: 300 }} inputProps={{ 'data-testid': 'svc-onsite-alert' }} />
                 {canWrite && <Button variant="contained" size="small" disabled={onsiteValue === String(s.onsite_alert_min)} onClick={async () => { if (await save({ onsite_alert_min: Number(onsiteValue) })) setOnsite(null); }}>שמירה</Button>}
+            </Box>
+            <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', mt: 1.5, flexWrap: 'wrap' }}>
+                <TextField size="small" type="number" label="העברה שלא התקבלה — התראה למנהל אחרי (דקות)" value={lateValue} disabled={!canWrite}
+                    onChange={e => setLate(e.target.value)} sx={{ minWidth: 300 }} />
+                {canWrite && <Button variant="contained" size="small" disabled={lateValue === String(s.transfer_accept_min)} onClick={async () => { if (await save({ transfer_accept_min: Number(lateValue) })) setLate(null); }}>שמירה</Button>}
             </Box>
         </Panel>
     );

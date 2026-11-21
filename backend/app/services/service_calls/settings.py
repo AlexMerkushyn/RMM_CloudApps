@@ -216,7 +216,8 @@ def validate_update(body: dict) -> dict:
                                ("full_minutes", FULL_MIN, FULL_MAX, "רענון מלא"),
                                ("body_minutes", 5, FULL_MAX, "קריאת הטקסט של קריאות שאף אחד לא עובד עליהן"),
                                ("unassigned_alert_min", 5, FULL_MAX, "התראה על קריאה בלי מטפל"),
-                               ("onsite_alert_min", 30, 12 * 60, "תזכורת על «אצל לקוח» שנשכח")):
+                               ("onsite_alert_min", 30, 12 * 60, "תזכורת על «אצל לקוח» שנשכח"),
+                               ("transfer_accept_min", 5, 24 * 60, "העברה שלא התקבלה")):
         if key in body:
             try:
                 n = int(body[key])
@@ -258,7 +259,7 @@ def public(row: Any) -> dict:
     return {
         "auto_sync": bool(row.auto_sync),
         "writes_enabled": bool(row.writes_enabled), "duty_self": bool(row.duty_self), "unassigned_alert_min": row.unassigned_alert_min,
-        "onsite_alert_min": row.onsite_alert_min,
+        "onsite_alert_min": row.onsite_alert_min, "transfer_accept_min": row.transfer_accept_min,
         "wait_reasons": WAIT_REASONS, "close_codes": CLOSE_CODES, "work_kinds": WORK_KINDS,
         "monitor_from": row.monitor_from.isoformat() if row.monitor_from else None,
         "interval_work_s": row.interval_work_s, "interval_off_s": row.interval_off_s, "full_minutes": row.full_minutes, "body_minutes": row.body_minutes,

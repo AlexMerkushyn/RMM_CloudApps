@@ -11,7 +11,7 @@ svc_events       everything that happened to a ticket (new, status / technician 
 svc_technicians  a portal user ↔ their Priority login (TECHNICIANLOGIN); every active portal user is a technician
 svc_outbox       the writes to Priority (status + technician), one row per action, idempotent, visible as ממתין / נכשל
 """
-from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, func
+from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.models.base import Base
@@ -26,6 +26,7 @@ class SvcSettings(Base):
     duty_self = Column(Boolean, nullable=False, default=True, server_default="true")   # anyone who works on tickets may say «I am today's manager»
     unassigned_alert_min = Column(Integer, nullable=False, default=60, server_default="60")   # a ticket without an owner this long → the manager of the day
     onsite_alert_min = Column(Integer, nullable=False, default=180, server_default="180")     # «אצל לקוח» this long → a reminder (stage 2d)
+    transfer_accept_min = Column(Integer, nullable=False, default=30, server_default="30")    # a hand-over nobody accepted this long → the manager (stage 2e)
     monitor_from = Column(Date, nullable=True)               # tickets opened / changed from this day on (owner 2026-11-20)
     interval_work_s = Column(Integer, nullable=False, default=60, server_default="60")      # inside working hours
     interval_off_s = Column(Integer, nullable=False, default=900, server_default="900")     # outside them
@@ -327,3 +328,36 @@ class SvcPresenceEvent(Base):
     source = Column(String(16), nullable=False, default="person", server_default="person")   # person / manager / visit / auto
     by_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     reason = Column(Text, nullable=True)
+
+
+class SvcTransfer(Base):
+    """A hand-over to another technician (CONCEPT.md §9 Т13, stage 2e): until the receiver accepts, the ticket stays with the
+    one who hands it over; one waiting hand-over per ticket. The manager's «שיבוץ ל…» is the forced one (at once)."""
+    __tablename__ = "svc_transfers"
+    __table_args__ = (Index("uq_svc_transfer_pending", "ticket_id", unique=True, postgresql_where=text("state = 'pending'")),)
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    from_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    to_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    reason = Column(Text, nullable=False)                    # why
+    checked = Column(Text, nullable=True)                    # what was already checked
+    next_step = Column(Text, nullable=True)
+    customer_due = Column(DateTime(timezone=True), nullable=True)   # what the customer was promised
+    state = Column(String(12), nullable=False, default="pending", server_default="pending", index=True)   # pending / accepted / declined / cancelled
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    decided_by = Column(String(255), nullable=True)
+    answer = Column(Text, nullable=True)                     # why it was declined / cancelled
+
+
+class SvcView(Base):
+    """A saved view of the queue (CONCEPT.md §9, stage 2e): the filters, personal or shared with everybody."""
+    __tablename__ = "svc_views"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(80), nullable=False)
+    query = Column(JSONB, nullable=False, default=dict, server_default="{}")   # views.normalize
+    shared = Column(Boolean, nullable=False, default=False, server_default="false")
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())

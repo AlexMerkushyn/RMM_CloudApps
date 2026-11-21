@@ -98,6 +98,32 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByRole('button', { name: 'סגורות' }).click();
         await page.waitForTimeout(1200);
         check('«סגורות» loads', errors.length === 0);
+        await page.getByRole('button', { name: 'פתוחות' }).click();
+
+        // stage 2e: a saved view (saved, applied, deleted — portal only) and a mass action's preview (a dry run, nothing changes)
+        await page.getByTestId('svc-views').click();
+        await page.getByTestId('svc-view-save').click();
+        await page.getByTestId('svc-view-name').fill('e2e תצוגה');
+        await page.getByRole('button', { name: 'שמירה' }).click();
+        await page.getByText('התצוגה נשמרה').waitFor();
+        await page.getByTestId('svc-views').click();
+        const viewItem = page.getByTestId('svc-views-menu').getByRole('menuitem', { name: /e2e תצוגה/ });
+        check('saved view is listed', await viewItem.count() === 1);
+        page.once('dialog', d => d.accept());
+        await viewItem.getByRole('button', { name: 'מחיקת e2e תצוגה' }).click();
+        await page.getByTestId('svc-views-menu').getByRole('menuitem', { name: /e2e תצוגה/ }).waitFor({ state: 'detached' });
+        check('saved view deleted', true);
+        await page.keyboard.press('Escape');
+        await page.locator('.MuiDataGrid-row').first().waitFor();
+        await page.locator('.MuiDataGrid-row').first().locator('.MuiDataGrid-cellCheckbox input').check();
+        await page.getByTestId('svc-bulk').waitFor();
+        await page.getByTestId('svc-bulk-release').click();
+        await page.getByTestId('svc-bulk-result').waitFor();
+        check('mass «שחרור»: a preview per ticket', (await page.getByTestId('svc-bulk-result').innerText()).length > 0);
+        await page.getByRole('button', { name: 'ביטול' }).click();
+        await page.getByRole('button', { name: 'ניקוי הסימון' }).click();
+        await page.getByTestId('svc-bulk').waitFor({ state: 'detached' });
+        writes.length = 0;
 
         // stage 1B on the temporary ticket: «קח אליי», «תחילת טיפול», «המתנה», «נסגרה» — only while «כתיבה ל-Priority» is off
         const st = (await api('/service-calls/settings')).json;

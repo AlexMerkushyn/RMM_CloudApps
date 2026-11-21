@@ -35,6 +35,9 @@ EVENT_TEXT = {
     "task_undone": "משימה נפתחה מחדש",
     "task_delete": "משימה נמחקה",
     "transferred": "הקריאה הועברה",
+    "transfer_offered": "הוצעה העברה — ממתינה לקבלה",
+    "transfer_declined": "ההעברה נדחתה",
+    "transfer_cancelled": "ההעברה בוטלה",
     "timer_start": "הטיימר התחיל",
     "timer_stop": "הטיימר נעצר",
     "time_manual": "נרשם זמן ידנית",
@@ -149,6 +152,9 @@ async def move(db: AsyncSession, t: SvcTicket, user: User, version: int, state: 
     before = t.state
     await _bump(db, t, version, **values)
     await db.refresh(t)
+    if state == "closed":
+        from app.services.service_calls.transfers import cancel_open
+        await cancel_open(db, t.id, "הקריאה נסגרה")
     from app.services.service_calls import timer
     if state == "in_progress":
         if (await timer.running_of(db, user.id)) is None:      # a timer elsewhere keeps running — the card offers «השהה ועבור»
@@ -226,6 +232,8 @@ async def release(db: AsyncSession, t: SvcTicket, user: User, version: int, rule
     await _bump(db, t, version, owner_id=None, state="unassigned", state_since=datetime.now(timezone.utc), wait_reason=None, follow_up_at=None,
                 last_tech_at=datetime.now(timezone.utc))
     await db.refresh(t)
+    from app.services.service_calls.transfers import cancel_open
+    await cancel_open(db, t.id, "הקריאה שוחררה")
     from app.services.service_calls import timer
     await timer.stop_on_ticket(db, t, user)
     nobody = (rules.get("unassigned_logins") or [None])[0]
@@ -234,20 +242,3 @@ async def release(db: AsyncSession, t: SvcTicket, user: User, version: int, rule
     await db.commit()
     return out
 
-
-async def transfer(db: AsyncSession, t: SvcTicket, user: User, version: int, to_user: User, note: str = "") -> Optional[SvcOutbox]:
-    """Hand the ticket to another technician at once (acceptance comes with the manager's tools, stage 2)."""
-    if t.owner_id != user.id:
-        raise ActionError(409, "רק מי שהקריאה אצלו מעביר אותה")
-    if to_user.id == user.id or not to_user.is_active:
-        raise ActionError(422, "בוחרים משתמש פעיל אחר")
-    if t.state in CLOSED:
-        raise ActionError(409, "הקריאה סגורה")
-    await _bump(db, t, version, owner_id=to_user.id, last_tech_at=datetime.now(timezone.utc))
-    await db.refresh(t)
-    from app.services.service_calls import timer
-    await timer.stop_on_ticket(db, t, user)
-    out = await _enqueue(db, t, user, None, await login_of(db, to_user.id))
-    _event(db, t, user, "transferred", {"before": user.username, "after": to_user.username, **({"note": note.strip()[:500]} if note.strip() else {})})
-    await db.commit()
-    return out
