@@ -183,3 +183,15 @@ export interface SvcAgreementIn {
     escalation: string[]; notes: string; version?: number; reason?: string;
 }
 export interface SvcAgreementVersion { version: number; reason: string | null; by: string | null; at: string; data: Record<string, unknown> }
+
+/** «תיק לקוח» → «קריאות שירות» / «הסכם שירות» (stage 3b) */
+export interface SvcCompanyView {
+    company: { id: string; name: string };
+    tiles: { open: number; vip_open: number; breached_open: number; closed_30d: number };
+    sla_90d: Record<string, { label: string; met: number; late: number }>;
+    time: { period: string; period_label: string; since: string; worked_min: number; bank_hours: number | null };
+    agreement: SvcAgreementRow | null; agreements: SvcAgreementRow[]; can_open: boolean; can_agreements: boolean;
+    total: number; page: number; page_size: number;
+    rows: { docno: string; details: string | null; state: string; state_label: string; vip: boolean; started_at: string | null; state_since: string | null;
+            owner: string | null; prio_status: string | null; contact_name: string | null; sla: SvcSlaBrief | null }[];
+}

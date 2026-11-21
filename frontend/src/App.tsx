@@ -143,6 +143,8 @@ function App() {
                       <Route path="/portfolio/:id/ad" element={<RequireAuth permission="portfolio.ad" module="ad"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/computers" element={<RequireAuth permission={['portfolio.screenconnect', 'screenconnect.view']} module="screenconnect"><PortfolioPage /></RequireAuth>} />
                       <Route path="/portfolio/:id/licenses" element={<RequireAuth permission={['portfolio.licenses', 'cdata.view']} module="cdata"><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/service-calls" element={<RequireAuth permission={['portfolio.service_calls', 'service_calls.work']} module="service_calls"><PortfolioPage /></RequireAuth>} />
+                      <Route path="/portfolio/:id/agreement" element={<RequireAuth permission={['portfolio.service_calls', 'service_calls.agreements']} module="service_calls"><PortfolioPage /></RequireAuth>} />
 
                       <Route path="/domains" element={<RequireAuth permission="domains" module="domain_tracking"><DomainsPage /></RequireAuth>} />
                       <Route path="/mail2priority/*" element={<RequireAuth permission="mail2priority" module="mail2priority"><Mail2PriorityPage /></RequireAuth>} />

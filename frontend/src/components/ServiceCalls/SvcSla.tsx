@@ -264,7 +264,7 @@ export const SvcSlaPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jerusalem' }).format(new Date());   // Israel's date (YYYY-MM-DD)
 const blankAgreement = (): SvcAgreementIn => ({ plan_id: null, title: '', valid_from: today(), valid_to: null, vip: false, terms: EMPTY_TERMS, escalation: [], notes: '' });
 
-const AgreementDialog: React.FC<{ data: SvcAgreements; edit: SvcAgreementRow | null; open: boolean; onClose: () => void; onSaved: (d: SvcAgreements) => void }> = ({ data, edit, open, onClose, onSaved }) => {
+const AgreementDialog: React.FC<{ data: SvcAgreements; edit: SvcAgreementRow | null; open: boolean; onClose: () => void; onSaved: (d: SvcAgreements) => void; companyId?: string }> = ({ data, edit, open, onClose, onSaved, companyId }) => {
     const { enqueueSnackbar } = useSnackbar();
     const [f, setF] = useState<SvcAgreementIn>(blankAgreement());
     const [company, setCompany] = useState<string>('');
@@ -274,8 +274,8 @@ const AgreementDialog: React.FC<{ data: SvcAgreements; edit: SvcAgreementRow | n
         if (!open) return;
         const next = edit ? { plan_id: edit.plan_id, title: edit.title || '', valid_from: edit.valid_from, valid_to: edit.valid_to, vip: edit.vip, terms: edit.terms,
             escalation: edit.escalation, notes: edit.notes || '', version: edit.version, reason: '' } : blankAgreement();
-        Promise.resolve().then(() => { setF(next); setCompany(edit?.company_id || ''); });
-    }, [open, edit]);
+        Promise.resolve().then(() => { setF(next); setCompany(edit?.company_id || companyId || ''); });
+    }, [open, edit, companyId]);
     useEffect(() => {
         if (!company) return undefined;
         let alive = true;
@@ -291,7 +291,7 @@ const AgreementDialog: React.FC<{ data: SvcAgreements; edit: SvcAgreementRow | n
         <Dialog open={open} onClose={onClose} maxWidth="md" fullWidth>
             <DialogTitle>{edit ? `הסכם שירות — ${edit.company}` : 'הסכם שירות חדש'}</DialogTitle>
             <DialogContent sx={{ display: 'flex', flexDirection: 'column', gap: 1.5, pt: '8px !important' }} data-testid="svc-agreement-form">
-                {!edit && <Autocomplete options={data.companies} getOptionLabel={o => o.name} value={data.companies.find(c => c.id === company) || null}
+                {!edit && !companyId && <Autocomplete options={data.companies} getOptionLabel={o => o.name} value={data.companies.find(c => c.id === company) || null}
                     onChange={(_, v) => setCompany(v?.id || '')} renderInput={p => <TextField {...p} size="small" label="חברה" inputProps={{ ...p.inputProps, 'data-testid': 'svc-agreement-company' }} />} />}
                 <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
                     <TextField select size="small" label="תוכנית" value={f.plan_id ?? ''} sx={{ minWidth: 180 }} onChange={e => {
@@ -419,7 +419,7 @@ export const SvcAgreementsPanel: React.FC<{ companyId?: string }> = ({ companyId
                     </Box>
                 ))}
             </Paper>}
-            <AgreementDialog data={data} edit={edit ?? null} open={edit !== undefined} onClose={() => setEdit(undefined)} onSaved={setData} />
+            <AgreementDialog data={data} edit={edit ?? null} open={edit !== undefined} onClose={() => setEdit(undefined)} onSaved={setData} companyId={companyId} />
             <PlanDialog data={data} edit={plan ?? null} open={plan !== undefined} onClose={() => setPlan(undefined)} onSaved={setData} />
             <Dialog open={!!versions} onClose={() => setVersions(null)} maxWidth="sm" fullWidth>
                 <DialogTitle>גרסאות — {versions?.ag.company}</DialogTitle>

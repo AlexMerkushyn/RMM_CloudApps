@@ -5,6 +5,7 @@ import { PortfolioAcronis } from '../components/Acronis/AcrMonitor';
 import { FwCompanyView } from '../components/Firewall/FwCompanyView';
 import { ScCompanyView } from '../components/ScreenConnect/ScCompanyView';
 import { CdCompanyView } from '../components/Cdata/CdCompanyView';
+import { SvcCompanyAgreementTab, SvcCompanyTab } from '../components/ServiceCalls/SvcCompany';
 import { CompanyDomains } from '../components/Domains/CompanyDomains';
 import { M365CompanyView } from '../components/M365/M365CompanyView';
 import { AdCompanyView } from '../components/AD/AdCompanyView';
@@ -115,6 +116,8 @@ export const PortfolioPage = () => {
         { label: 'Active Directory', path: 'ad', enabled: isModuleEnabled('ad') && checkPermission(user, 'portfolio.ad', 'read') },
         { label: 'מחשבים', path: 'computers', enabled: isModuleEnabled('screenconnect') && checkAnyPermission(user, ['portfolio.screenconnect', 'screenconnect.view'], 'read') },
         { label: 'רישיונות', path: 'licenses', enabled: isModuleEnabled('cdata') && checkAnyPermission(user, ['portfolio.licenses', 'cdata.view'], 'read') },   // C-Data (2026-10-22)
+        { label: 'קריאות שירות', path: 'service-calls', enabled: isModuleEnabled('service_calls') && checkAnyPermission(user, ['portfolio.service_calls', 'service_calls.work'], 'read') },   // stage 3b
+        { label: 'הסכם שירות', path: 'agreement', enabled: isModuleEnabled('service_calls') && checkAnyPermission(user, ['portfolio.service_calls', 'service_calls.agreements'], 'read') },
     ];
 
     const visibleTabs = allTabs.filter(t => t.enabled);
@@ -375,6 +378,8 @@ export const PortfolioPage = () => {
                                 {currentPath === 'ad' && id && <Box flex={1} overflow="auto"><AdCompanyView key={id} companyId={id} /></Box>}
                                 {currentPath === 'computers' && isModuleEnabled('screenconnect') && id && <Box flex={1} overflow="auto" sx={{ p: { xs: 1, md: 2 } }}><ScCompanyView key={id} companyId={id} /></Box>}
                                 {currentPath === 'licenses' && isModuleEnabled('cdata') && id && <Box flex={1} overflow="auto" sx={{ p: { xs: 1, md: 2 } }}><CdCompanyView key={id} companyId={id} /></Box>}
+                                {currentPath === 'service-calls' && isModuleEnabled('service_calls') && id && <Box flex={1} overflow="auto" sx={{ p: { xs: 1, md: 2 } }}><SvcCompanyTab key={id} companyId={id} /></Box>}
+                                {currentPath === 'agreement' && isModuleEnabled('service_calls') && id && <Box flex={1} overflow="auto" sx={{ p: { xs: 1, md: 2 } }}><SvcCompanyAgreementTab key={id} companyId={id} /></Box>}
                                 {currentPath === 'diagram' && isModuleEnabled('diagram') && (
                                     // DiagramWorkspace / DiagramList handle read-only themselves (draw.io viewer mode)
                                     <Box flex={1} height="100%" display="flex" flexDirection="column" overflow="auto">

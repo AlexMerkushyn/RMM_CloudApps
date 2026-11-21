@@ -219,7 +219,8 @@ def env(app_client):
                              "worker": {"service_calls.work": "write"}, "other": {"service_calls.work": "write"},
                              "lead": {"service_calls.work": "write", "service_calls.assign": "write", "portfolio.work_procedures": "read"},
                              "tv": {"service_calls.tv": "read"},
-                             "contract": {"service_calls.agreements": "write", "service_calls.work": "read"}}.items():
+                             "contract": {"service_calls.agreements": "write", "service_calls.work": "read"},
+                             "folio": {"portfolio.service_calls": "read"}}.items():
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()
@@ -1487,3 +1488,51 @@ async def _mark_id(docno, pct):
     async with AsyncSessionLocal() as db:
         return (await db.execute(select(SvcSlaMark.id).join(SvcTicket, SvcTicket.id == SvcSlaMark.ticket_id)
                                  .where(SvcTicket.docno == docno, SvcSlaMark.pct == pct))).scalar()
+
+
+def test_company_tab(env, monkeypatch):
+    from app.models.service_calls import SvcTimeEntry
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000141", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), CALLTYPECODE="VIP")
+    fake.put("SVT26000142", STARTDATE=_t(now - timedelta(days=3)), STATUSDATE=_t(now - timedelta(days=1)))
+    fake.put("SVT26000143", CUSTNAME="SVT999", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)))   # another customer
+    c.portal.call(_run, "full", fake, now)
+
+    async def closed_yesterday(docno):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().first()
+            t.state, t.state_since, t.prio_active = "closed", datetime.now(timezone.utc) - timedelta(days=1), False
+            await db.commit()
+    c.portal.call(closed_yesterday, "SVT26000142")
+    terms = {"hours": "24x7", "targets": {"normal": {"response_min": 60}}, "bank_hours": 10, "bank_period": "month"}
+    c.post("/api/service-calls/agreements", headers=h["contract"], json={"company_id": env.cid, "valid_from": "2026-01-01", "terms": terms})
+
+    async def worked(docno, minutes, status):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().first()
+            end = datetime.now(timezone.utc)
+            db.add(SvcTimeEntry(ticket_id=t.id, user_id=uuid_of(env.users["worker"]), started_at=end - timedelta(minutes=minutes), ended_at=end, kind="remote", source="manual"))
+            if status is not None:
+                t.sla_status = status
+            await db.commit()
+    c.portal.call(worked, "SVT26000141", 90, {"response": {"target": 60, "unit": "min", "pct": 120, "met_at": None, "breached": True, "final": False, "paused": False, "due_at": None}, "done": False})
+    c.portal.call(worked, "SVT26000143", 30, None)
+    url = f"/api/service-calls/company/{env.cid}"
+    assert c.get(url, headers=h["none"]).status_code == 403
+    assert c.get("/api/service-calls/tickets", headers=h["folio"]).status_code == 403          # the tab is not the queue
+    d = c.get(url, headers=h["folio"]).json()
+    docs = {r["docno"]: r for r in d["rows"]}
+    assert set(docs) >= {"SVT26000141", "SVT26000142"} and "SVT26000143" not in docs             # only this company
+    assert docs["SVT26000141"]["contact_name"] is None and not d["can_open"] and not d["can_agreements"]   # no contacts without the right
+    assert d["tiles"]["open"] >= 1 and d["tiles"]["vip_open"] >= 1 and d["tiles"]["breached_open"] >= 1 and d["tiles"]["closed_30d"] >= 1
+    assert d["time"]["worked_min"] == 90 and d["time"]["bank_hours"] == 10 and d["time"]["period"] == "month"   # the other company's 30 min not counted
+    assert d["agreement"] and d["agreement"]["terms"]["bank_hours"] == 10
+    w = c.get(url, headers=h["worker"]).json()
+    assert {r["docno"]: r for r in w["rows"]}["SVT26000141"]["contact_name"] == "דנה" and w["can_open"]
+    closed = c.get(url, headers=h["folio"], params={"active": False}).json()
+    assert {r["docno"] for r in closed["rows"]} >= {"SVT26000142"} and "SVT26000141" not in {r["docno"] for r in closed["rows"]}
+    assert c.get(f"/api/service-calls/company/{uuid_of('00000000-0000-4000-8000-000000000009')}", headers=h["folio"]).status_code == 404

@@ -163,3 +163,10 @@ async def save_plan(db: AsyncSession, user: User, body: dict, plan: Optional[Svc
 
 def plan_row(p: SvcPlan) -> dict:
     return {"id": p.id, "name": p.name, "terms": cfg.normalize_terms(p.terms), "active": p.active, "updated_by": p.updated_by}
+
+
+def period_start(period: str, today: date) -> date:
+    """The current bank period (Israel's date): the 1st of the month / of the quarter."""
+    if period == "quarter":
+        return date(today.year, 3 * ((today.month - 1) // 3) + 1, 1)
+    return date(today.year, today.month, 1)

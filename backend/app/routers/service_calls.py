@@ -44,7 +44,7 @@ POST /service-calls/tickets/{docno}/checklist             service_calls.work:wri
 POST /service-calls/tickets/{docno}/action                service_calls.work:write — run an edited «פעולה מוכנה» (owner)
 GET  /service-calls/rules/journal                         service_calls.work:read — «יומן כללים» (automatic rules: record + notify only)
 """
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
 
@@ -71,6 +71,7 @@ work_read = check_permission("service_calls.work", "read")
 work_write = check_permission("service_calls.work", "write")
 tv_read = check_any_permission(["service_calls.tv", "service_calls.work"], "read")
 agreements_read = check_permission("service_calls.agreements", "read")
+company_read = check_any_permission(["portfolio.service_calls", "service_calls.work"], "read")
 agreements_write = check_permission("service_calls.agreements", "write")
 
 
@@ -1527,3 +1528,61 @@ async def plan_update(plan_id: int, request: Request, body: dict = Body(...), db
     await log_audit_event(user_id=user.id, user_name=user.username, action="SERVICE_CALLS_PLAN", module="service_calls.agreements", status=200,
                           ip_address=client_ip(request), details={"plan_id": p.id, "name": p.name})
     return await agreements_list(None, db, user)
+
+
+# ---------- «תיק לקוח»: «קריאות שירות» / «הסכם שירות» (stage 3b) ----------
+
+@router.get("/company/{company_id}")
+async def company_view(company_id: UUID, active: Optional[bool] = None, page: int = Query(0, ge=0), page_size: int = Query(50, ge=1, le=200),
+                       db: AsyncSession = Depends(get_db), me: User = Depends(company_read)):
+    """One company only — its tickets, SLA over 90 days, worked time against the bank of hours, its agreements. Our copy only.
+    A contact's name only for who may see contacts (service_calls.work / portfolio.employees, CONCEPT.md §15)."""
+    from app.dependencies import user_can
+    company = await db.get(Company, company_id)
+    if company is None:
+        raise HTTPException(status_code=404, detail="החברה לא נמצאה")
+    now = datetime.now(timezone.utc)
+    today = _today()
+    contacts = user_can(me, "service_calls.work", "read") or user_can(me, "portfolio.employees", "read")
+    mine = SvcTicket.company_id == company_id
+    open_q = and_(mine, SvcTicket.prio_active.is_(True), SvcTicket.state.not_in(actions.CLOSED))
+
+    async def cnt(*conds) -> int:
+        return (await db.execute(select(func.count()).select_from(SvcTicket).where(*conds))).scalar() or 0
+    tiles = {"open": await cnt(open_q), "vip_open": await cnt(open_q, SvcTicket.vip.is_(True)),
+             "breached_open": await cnt(open_q, sla.queue_cond("breached")),
+             "closed_30d": await cnt(mine, SvcTicket.state.in_(actions.CLOSED), SvcTicket.state_since >= now - timedelta(days=30))}
+    # SLA over 90 days: per target, tickets that reached an outcome (met / late / not met at close)
+    compliance: dict = {k: {"label": v, "met": 0, "late": 0} for k, v in cfg.SLA_TARGETS.items()}
+    for (st,) in (await db.execute(select(SvcTicket.sla_status).where(mine, SvcTicket.started_at >= now - timedelta(days=90), SvcTicket.sla_status.isnot(None)))).all():
+        for k, v in (st or {}).items():
+            if isinstance(v, dict) and k in compliance and (v.get("met_at") or v.get("final")):
+                compliance[k]["late" if v.get("breached") else "met"] += 1
+    # worked time in the current bank period (the active agreement's period, else the month)
+    rows_ag = await agreements.listing(db, today, company_id)
+    current = next((a for a in rows_ag if a["status"] == "active"), None)
+    period = current["terms"]["bank_period"] if current else "month"
+    since = cfg.day_start(agreements.period_start(period, today))
+    entries = (await db.execute(select(SvcTimeEntry).join(SvcTicket, SvcTicket.id == SvcTimeEntry.ticket_id)
+                                .where(mine, SvcTimeEntry.started_at >= since))).scalars().all()
+    worked = sum(timer.minutes(e) for e in entries)
+    # the tickets
+    conds = [mine]
+    if active is not None:
+        conds.append(open_q if active else or_(SvcTicket.prio_active.is_(False), SvcTicket.state.in_(actions.CLOSED)))
+    owner = User.__table__.alias("owner")
+    total = await cnt(*conds)
+    rows = (await db.execute(select(SvcTicket, owner.c.username).outerjoin(owner, owner.c.id == SvcTicket.owner_id).where(*conds)
+                             .order_by(SvcTicket.started_at.desc().nullslast()).offset(page * page_size).limit(page_size))).all()
+    return {
+        "company": {"id": str(company.id), "name": company.name},
+        "tiles": tiles, "sla_90d": compliance,
+        "time": {"period": period, "period_label": cfg.BANK_PERIODS[period], "since": since.date().isoformat(), "worked_min": worked,
+                 "bank_hours": current["terms"]["bank_hours"] if current else None},
+        "agreement": current, "agreements": rows_ag,
+        "can_open": user_can(me, "service_calls.work", "read"), "can_agreements": user_can(me, "service_calls.agreements", "read"),
+        "total": total, "page": page, "page_size": page_size,
+        "rows": [{"docno": t.docno, "details": t.details, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state), "vip": t.vip,
+                  "started_at": _iso(t.started_at), "state_since": _iso(t.state_since), "owner": o, "prio_status": t.prio_status,
+                  "contact_name": t.contact_name if contacts else None, "sla": sla.brief(t.sla_status)} for t, o in rows],
+    }

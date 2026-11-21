@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 3b: tabs in «תיק לקוח»** (no migration).
+  - **«קריאות שירות»** (tab `/portfolio/:id/service-calls`).
+    - Tiles: «פתוחות», «VIP פתוחות», «בחריגה מ-SLA», «נסגרו ב-30 יום».
+    - «עמידה ביעדים — 90 יום»: per target, on time vs late.
+    - «זמן עבודה» for the current month / quarter, set by the active agreement's bank period, measured against the bank of hours. Over the bank shows in red.
+    - A summary of the agreement and the company's tickets (open / closed / all) with their SLA.
+  - **«הסכם שירות»** (tab `/portfolio/:id/agreement`). With `service_calls.agreements` this is the agreement editor with the company already chosen; for everyone else, a read-only summary and the list of agreements.
+  - **New permission «קריאות שירות של החברה»** (`portfolio.service_calls`, read only) opens just these tabs, not the queue.
+    - A contact's name is shown only with `service_calls.work` or `portfolio.employees`.
+    - A ticket number opens the card only with `service_calls.work`.
+  - **Backend.**
+    - `GET /service-calls/company/{company_id}` (`portfolio.service_calls` or `service_calls.work`) serves one company only, from our copy.
+    - New helper `agreements.period_start`.
+  - **Tests.** `test_company_tab`, with mutation checks on counting only this company's time and on hiding contacts. E2E: 40 checks.
+
 - **«קריאות שירות» — stage 3a: SLA and service agreements** (migration `w3z5b7d9f1h3`; everything in the portal, nothing written to Priority).
   - **Terms of a ticket.** Taken once when the ticket arrives (`svc_tickets.sla`), with the agreement's version, and never rewritten. They come from the company's agreement valid on the opening day; without one, from the default policy («מדיניות VIP» for a VIP ticket, «מדיניות ברירת מחדל» otherwise). A ticket closed before it got terms is not measured.
   - **Targets.** «תגובה ראשונה» and «פתרון» per urgency level (Priority PRIORITY → «קריטי / גבוה / רגיל / נמוך», a setting), counted in working minutes of the portal calendar or 24/7. «הגעה ללקוח» and «מעבדה» are counted in working days. An empty target means «אין יעד».

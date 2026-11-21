@@ -259,6 +259,18 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('agreement form: plan, dates, targets per level', await page.getByTestId('svc-terms-critical-response').count() === 1 && (await page.getByTestId('svc-agreement-form').innerText()).includes('בתוקף מ'));
         await page.getByRole('button', { name: 'ביטול' }).click();
         await shot('agreements');
+        // «תיק לקוח» → «קריאות שירות» / «הסכם שירות» (stage 3b): a company that has tickets
+        const withCo = ((await api('/service-calls/tickets?page_size=50&active=true')).json.rows || []).find(r => r.company_id);
+        if (withCo) {
+            await page.goto(`${BASE}/portfolio/${withCo.company_id}/service-calls`);
+            await page.getByTestId('svc-company').waitFor({ timeout: 20000 });
+            const co = await page.getByTestId('svc-company').innerText();
+            check('company tab: tiles, SLA, worked time, tickets', co.includes('פתוחות') && co.includes('עמידה ביעדים') && co.includes('זמן עבודה') && co.includes('הקריאות'));
+            await page.getByRole('tab', { name: 'הסכם שירות' }).click();
+            await page.getByTestId('svc-agreements').waitFor({ timeout: 20000 });
+            check('company «הסכם שירות» tab (no plans list there)', await page.getByTestId('svc-plans').count() === 0);
+            await shot('company');
+        } else check('a ticket linked to a company', false, 'none of the open tickets has a company');
 
         // «מסך טלוויזיה» (stage 2d): a screen of its own, without the portal's menus
         await page.goto(`${BASE}/service-calls/tv`);
