@@ -81,7 +81,7 @@ import type { EmployeeMailTemplate, MailBody, MailField, MailPreview, MailSendRe
 import type { FwAdvisory, FwAlertsCfg, FwCli, FwCompany, FwConfigRow, FwDevice, FwDiagnosis, FwOverview, FwPush, FwSettings } from '../types/firewall';
 import type { TpCall, TpMyDevices, TpNumberInfo, TpCallsData, TpCallsQuery, TpStats, TpCompanyReport, TpAdminPwd, TpBlf, TpBlfRow, TpAmi, TpAmiIn, TpLive, TpCert, TpMonitor, TpMonitorSettings, TpSecurity, TpSecuritySettings, TpLines, TpSecurityEvent, TpRestrictions, TpChangeOp, TpChangePreview, TpChangeApplied, TpProvision, TpExtension, TpPhone, TpPhoneIn, TpPhonesData, TpPutResult, TpTemplate, TpTemplatePreview, TpTemplateVersion, TpUnknownData, TpSearchRow, TpSettings, TpSettingsIn, TpStatus, TpUser } from '../types/telephony';
 import type { ScCompany, ScGroup, ScMachine, ScMachineFull, ScOverview, ScSettings, ScSettingsIn, ScSyncStatus } from '../types/screenconnect';
-import type { SvcBulkResult, SvcTransferIn, SvcViewQuery, SvcViews, SvcDashboard, SvcDuty, SvcPresence, SvcPresenceEvent, SvcPresenceIn, SvcPresenceTeam, SvcTv, SvcLab, SvcMyDay, SvcMyTimer, SvcTemplateRow, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
+import type { SvcActionTpl, SvcActionTpls, SvcChecklistItem, SvcChecklistRow, SvcRunAction, SvcBulkResult, SvcTransferIn, SvcViewQuery, SvcViews, SvcDashboard, SvcDuty, SvcPresence, SvcPresenceEvent, SvcPresenceIn, SvcPresenceTeam, SvcTv, SvcLab, SvcMyDay, SvcMyTimer, SvcTemplateRow, SvcQuote, SvcSettings, SvcVisit, SvcSettingsIn, SvcTechnicians, SvcTicketCard, SvcTicketList, SvcTicketQuery } from '../types/serviceCalls';
 import type {
     CdActivityList, CdAlert, CdCatalogRow, CdChangesList, CdCompanyView, CdCustomerFull, CdCustomerLive, CdCustomerRow, CdField, CdForm, CdInvoicePeriod, CdInvoiceRow, CdLastSync,
     CdMarketplace, CdOperationRow, CdOpResult, CdOverview, CdPlans, CdPreview, CdProduct, CdReportDef, CdReportResult, CdRequestRow, CdSettings, CdSettingsIn, CdSub, CdSubFull, CdUnused,
@@ -1656,6 +1656,17 @@ export const api = {
     svcRelease: (docno: string, version: number, reason?: string) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/release`, { version, reason }).then(r => r.data),
     svcTransfer: (docno: string, version: number, data: SvcTransferIn) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/transfer`, { version, ...data }).then(r => r.data),
     svcTransferAct: (id: number, act: 'accept' | 'decline' | 'cancel', answer?: string) => client.post<SvcTicketCard>(`/service-calls/transfers/${id}/${act}`, act === 'decline' ? { answer } : {}).then(r => r.data),
+    svcChecklists: () => client.get<{ checklists: SvcChecklistRow[] }>('/service-calls/checklists').then(r => r.data),
+    svcChecklistSave: (data: { title: string; items: SvcChecklistItem[]; active: boolean }, id?: number) =>
+        (id ? client.put<{ checklists: SvcChecklistRow[] }>(`/service-calls/checklists/${id}`, data) : client.post<{ checklists: SvcChecklistRow[] }>('/service-calls/checklists', data)).then(r => r.data),
+    svcChecklistDelete: (id: number) => client.delete<{ checklists: SvcChecklistRow[] }>(`/service-calls/checklists/${id}`).then(r => r.data),
+    svcActionTpls: () => client.get<SvcActionTpls>('/service-calls/action-templates').then(r => r.data),
+    svcActionTplSave: (data: SvcActionTpl, id?: number) =>
+        (id ? client.put<SvcActionTpls>(`/service-calls/action-templates/${id}`, data) : client.post<SvcActionTpls>('/service-calls/action-templates', data)).then(r => r.data),
+    svcActionTplDelete: (id: number) => client.delete<SvcActionTpls>(`/service-calls/action-templates/${id}`).then(r => r.data),
+    svcTicketChecklist: (docno: string, data: { checklist_id?: number; procedure_id?: string; items?: SvcChecklistItem[]; assignee_id?: string }) =>
+        client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/checklist`, data).then(r => r.data),
+    svcRunAction: (docno: string, data: SvcRunAction) => client.post<SvcTicketCard>(`/service-calls/tickets/${encodeURIComponent(docno)}/action`, data).then(r => r.data),
     svcViews: () => client.get<SvcViews>('/service-calls/views').then(r => r.data),
     svcViewSave: (name: string, query: SvcViewQuery, shared = false) => client.post<SvcViews>('/service-calls/views', { name, query, shared }).then(r => r.data),
     svcViewDelete: (id: number) => client.delete<SvcViews>(`/service-calls/views/${id}`).then(r => r.data),

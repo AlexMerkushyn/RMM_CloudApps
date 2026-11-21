@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 2f: checklists, «נהלי עבודה» in the ticket, «פעולות מוכנות»** (migration `u1x3z5b7d9f1`).
+  - **Checklists** (settings tab «צ'ק-ליסטים», `svc_checklists`): one item per line, «!» marks a required one. In the card («עבודה פנימית» → «צ'ק-ליסט») the person picks which items to add and which are required. The items become tasks, so a required one blocks «נסגרה».
+  - **Procedures of the customer:** the same menu lists the ticket's company's «נהלי עבודה». Their list items (`<li>`) become the items; a procedure without a list gives one task «לעבור על הנוהל». Shown only to holders of «נהלי עבודה» read, and only for the ticket's own company.
+  - **«פעולות מוכנות»** (settings tab, `svc_action_templates`): a reply (with the template placeholders), a wait (reason + hours), a task (+ hours) and a checklist. «פעולה מוכנה…» on my ticket opens the form filled in, every part editable. Only «ביצוע» runs it, in this order:
+    - the wait first (the version check — nothing at all runs if it fails);
+    - then the reply (outbox);
+    - then the task and the items.
+  - Help: `overview` and `settings` updated. Tests: `test_checklists_procedures_actions` (19/19). E2E: 30/30.
+
 - **«קריאות שירות» — stage 2e: hand-over with acceptance, saved views, mass actions** (migration `t0w2y4a6c8e0`).
   - **«העברה…» now waits for acceptance** (`svc_transfers`): «למה מעבירים» is required; «מה כבר נבדק», «הצעד הבא» and «מה הובטח ללקוח» are optional.
     - The ticket stays with the sender (still responsible) until the receiver presses «קבלה». The sender's timer stops at once. Priority gets the receiver's login only on acceptance.

@@ -361,3 +361,33 @@ class SvcView(Base):
     query = Column(JSONB, nullable=False, default=dict, server_default="{}")   # views.normalize
     shared = Column(Boolean, nullable=False, default=False, server_default="false")
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+
+class SvcChecklist(Base):
+    """A checklist template (CONCEPT.md §9 Т15, stage 2f): its items become tasks of a ticket; a required item blocks «נסגרה»."""
+    __tablename__ = "svc_checklists"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    title = Column(String(120), nullable=False)
+    items = Column(JSONB, nullable=False, default=list, server_default="[]")    # kits.normalize_items: [{text, required}]
+    active = Column(Boolean, nullable=False, default=True, server_default="true")
+    updated_by = Column(String(255), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class SvcActionTemplate(Base):
+    """«פעולה מוכנה» (CONCEPT.md §9 Т20, stage 2f): one button prepares a reply, a wait, a task and a checklist — the technician sees
+    everything filled in and edits it before «ביצוע»; nothing runs by itself."""
+    __tablename__ = "svc_action_templates"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    title = Column(String(120), nullable=False)
+    reply = Column(Text, nullable=True)                       # {placeholders} as the reply templates
+    wait_reason = Column(String(32), nullable=True)           # settings.WAIT_REASONS
+    wait_hours = Column(Integer, nullable=True)
+    task_title = Column(String(300), nullable=True)
+    task_hours = Column(Integer, nullable=True)
+    checklist_id = Column(BigInteger, ForeignKey("svc_checklists.id", ondelete="SET NULL"), nullable=True)
+    active = Column(Boolean, nullable=False, default=True, server_default="true")
+    updated_by = Column(String(255), nullable=True)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

@@ -8,6 +8,7 @@ import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
 import type { SvcTicketCard } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
+import { ChecklistButton } from './SvcKits';
 
 const dt = (v?: string | null) => (v ? new Date(v).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' }) : '');
 
@@ -23,6 +24,7 @@ export const TaskList: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) =
         <Box sx={{ mb: 2 }} data-testid="svc-tasks">
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.5 }}>
                 <Typography variant="subtitle2" fontWeight={700} sx={{ flex: 1 }}>משימות</Typography>
+                <ChecklistButton t={t} onCard={onCard} />
                 {t.can_work && <Button size="small" onClick={async () => { setOpen(!open); if (!people.length) { try { setPeople(await api.svcPeople()); } catch { /* empty */ } } }}>משימה</Button>}
             </Box>
             {open && (

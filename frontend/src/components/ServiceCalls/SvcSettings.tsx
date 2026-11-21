@@ -11,7 +11,7 @@ import {
 import { Add as AddIcon, DeleteOutline as DeleteIcon, Sync as SyncIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
-import type { SvcCalendar, SvcPeriod, SvcRules, SvcSettings, SvcSettingsIn, SvcTechnicians, SvcTemplateRow } from '../../types/serviceCalls';
+import type { SvcActionTpl, SvcActionTpls, SvcCalendar, SvcChecklistRow, SvcPeriod, SvcRules, SvcSettings, SvcSettingsIn, SvcTechnicians, SvcTemplateRow } from '../../types/serviceCalls';
 import { apiErrorText } from '../../utils/passwords';
 
 const DAYS: [keyof SvcCalendar['days'], string][] = [['sun', 'ראשון'], ['mon', 'שני'], ['tue', 'שלישי'], ['wed', 'רביעי'], ['thu', 'חמישי'], ['fri', 'שישי'], ['sat', 'שבת']];
@@ -416,5 +416,126 @@ export const SvcTechniciansPanel: React.FC<{ canWrite: boolean }> = ({ canWrite 
                 )}
             </Panel>
         </Box>
+    );
+};
+
+
+/** «צ'ק-ליסטים»: lists of items that become tasks of a ticket (one item per line; «!» at the start = required) */
+export const SvcChecklistsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [rows, setRows] = useState<SvcChecklistRow[] | null>(null);
+    const [edit, setEdit] = useState<{ id?: number; title: string; text: string; active: boolean } | null>(null);
+    useEffect(() => {
+        let alive = true;
+        api.svcChecklists().then(d => { if (alive) setRows(d.checklists); }).catch(e => enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון'), { variant: 'error' }));
+        return () => { alive = false; };
+    }, [enqueueSnackbar]);
+    if (!rows) return null;
+    const toText = (c: SvcChecklistRow) => c.items.map(i => `${i.required ? '!' : ''}${i.text}`).join('\n');
+    const save = async () => {
+        if (!edit) return;
+        const items = edit.text.split('\n').map(l => l.trim()).filter(Boolean).map(l => ({ text: l.replace(/^!\s*/, ''), required: l.startsWith('!') }));
+        try { setRows((await api.svcChecklistSave({ title: edit.title, items, active: edit.active }, edit.id)).checklists); setEdit(null); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+    };
+    return (
+        <Panel title="צ'ק-ליסטים" testid="svc-checklists" actions={canWrite ? <Button size="small" startIcon={<AddIcon />} onClick={() => setEdit({ title: '', text: '', active: true })}>צ'ק-ליסט</Button> : undefined}>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                בכרטיס הקריאה, ב«עבודה פנימית» ← «צ'ק-ליסט», בוחרים רשימה — והסעיפים שמסמנים נהיים משימות. שם מופיעים גם «נהלי עבודה» של הלקוח (הסעיפים של הרשימות שבנוהל), למי שמורשה לראות אותם.
+            </Typography>
+            {edit && (
+                <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, mb: 2 }}>
+                    <TextField size="small" label="שם" value={edit.title} onChange={e => setEdit({ ...edit, title: e.target.value })} />
+                    <TextField size="small" label="סעיפים — סעיף בכל שורה; «!» בתחילת השורה = חובה לפני סגירה" multiline minRows={4} value={edit.text} onChange={e => setEdit({ ...edit, text: e.target.value })} />
+                    <FormControlLabel control={<Switch checked={edit.active} onChange={e => setEdit({ ...edit, active: e.target.checked })} />} label="פעיל" />
+                    <Box sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end' }}>
+                        <Button size="small" onClick={() => setEdit(null)}>ביטול</Button>
+                        <Button size="small" variant="contained" onClick={save}>שמירה</Button>
+                    </Box>
+                </Box>
+            )}
+            {rows.length === 0 && <Typography variant="body2" color="text.secondary">אין צ'ק-ליסטים.</Typography>}
+            {rows.map(c => (
+                <Box key={c.id} sx={{ py: 0.75, borderBottom: 1, borderColor: 'divider', display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+                    <Box sx={{ flex: 1 }}>
+                        <Typography variant="body2" fontWeight={600}>{c.title}{!c.active && <Chip size="small" label="לא פעיל" sx={{ ml: 1 }} />}</Typography>
+                        <Typography variant="caption" color="text.secondary">{c.items.map(i => i.text + (i.required ? ' (חובה)' : '')).join(' · ')}</Typography>
+                    </Box>
+                    {canWrite && <>
+                        <Button size="small" onClick={() => setEdit({ id: c.id, title: c.title, text: toText(c), active: c.active !== false })}>עריכה</Button>
+                        <IconButton size="small" aria-label={`מחיקת ${c.title}`} onClick={async () => { if (window.confirm(`למחוק את «${c.title}»?`)) setRows((await api.svcChecklistDelete(c.id)).checklists); }}><DeleteIcon fontSize="small" /></IconButton>
+                    </>}
+                </Box>
+            ))}
+        </Panel>
+    );
+};
+
+const EMPTY_ACTION: SvcActionTpl = { title: '', reply: '', wait_reason: null, wait_hours: null, task_title: '', task_hours: null, checklist_id: null, active: true };
+
+/** «פעולות מוכנות»: one button in the card fills a reply, a wait, a task and a checklist — the technician edits it before «ביצוע» */
+export const SvcActionsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [data, setData] = useState<SvcActionTpls | null>(null);
+    const [lists, setLists] = useState<SvcChecklistRow[]>([]);
+    const [edit, setEdit] = useState<SvcActionTpl | null>(null);
+    useEffect(() => {
+        let alive = true;
+        api.svcActionTpls().then(d => { if (alive) setData(d); }).catch(e => enqueueSnackbar(apiErrorText(e, 'לא ניתן לטעון'), { variant: 'error' }));
+        api.svcChecklists().then(d => { if (alive) setLists(d.checklists); }).catch(() => undefined);
+        return () => { alive = false; };
+    }, [enqueueSnackbar]);
+    if (!data) return null;
+    const num = (v: string) => (v === '' ? null : Number(v));
+    const save = async () => {
+        if (!edit) return;
+        try { setData(await api.svcActionTplSave(edit, edit.id)); setEdit(null); } catch (e) { enqueueSnackbar(apiErrorText(e, 'השמירה נכשלה'), { variant: 'error' }); }
+    };
+    const describe = (a: SvcActionTpl) => [
+        a.reply && 'תשובה ללקוח', a.wait_reason && `המתנה: ${data.wait_reasons[a.wait_reason] || a.wait_reason} · ${a.wait_hours} שע׳`,
+        a.task_title && `משימה: ${a.task_title}${a.task_hours ? ` · ${a.task_hours} שע׳` : ''}`, a.checklist_id && `צ'ק-ליסט: ${lists.find(l => l.id === a.checklist_id)?.title || a.checklist_id}`,
+    ].filter(Boolean).join(' · ');
+    return (
+        <Panel title="פעולות מוכנות" testid="svc-actions-settings" actions={canWrite ? <Button size="small" startIcon={<AddIcon />} onClick={() => setEdit({ ...EMPTY_ACTION })}>פעולה</Button> : undefined}>
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                בכרטיס קריאה שאצלכם — «פעולה מוכנה…»: התשובה, ההמתנה, המשימה והצ'ק-ליסט ממולאים מראש, ואפשר לשנות כל דבר לפני «ביצוע». בתשובה אפשר את המשתנים של התבניות:{' '}
+                {Object.keys(data.vars).map(k => `{${k}}`).join(' ')}
+            </Typography>
+            {edit && (
+                <Box sx={{ display: 'grid', gap: 1, mb: 2, gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' } }}>
+                    <TextField size="small" label="שם" value={edit.title} onChange={e => setEdit({ ...edit, title: e.target.value })} sx={{ gridColumn: '1 / -1' }} />
+                    <TextField size="small" label="תשובה ללקוח (לא חובה)" multiline minRows={3} value={edit.reply || ''} onChange={e => setEdit({ ...edit, reply: e.target.value })} sx={{ gridColumn: '1 / -1' }} />
+                    <TextField select size="small" label="המתנה" value={edit.wait_reason || ''} onChange={e => setEdit({ ...edit, wait_reason: e.target.value || null })}>
+                        <MenuItem value="">בלי המתנה</MenuItem>
+                        {Object.entries(data.wait_reasons).map(([k, l]) => <MenuItem key={k} value={k}>{l}</MenuItem>)}
+                    </TextField>
+                    <TextField size="small" type="number" label="חוזרים לטיפול אחרי (שעות)" value={edit.wait_hours ?? ''} disabled={!edit.wait_reason} onChange={e => setEdit({ ...edit, wait_hours: num(e.target.value) })} />
+                    <TextField size="small" label="משימה (לא חובה)" value={edit.task_title || ''} onChange={e => setEdit({ ...edit, task_title: e.target.value })} />
+                    <TextField size="small" type="number" label="המשימה עד (שעות)" value={edit.task_hours ?? ''} disabled={!edit.task_title} onChange={e => setEdit({ ...edit, task_hours: num(e.target.value) })} />
+                    <TextField select size="small" label="צ'ק-ליסט" value={edit.checklist_id ?? ''} onChange={e => setEdit({ ...edit, checklist_id: e.target.value === '' ? null : Number(e.target.value) })}>
+                        <MenuItem value="">בלי</MenuItem>
+                        {lists.map(l => <MenuItem key={l.id} value={l.id}>{l.title}</MenuItem>)}
+                    </TextField>
+                    <FormControlLabel control={<Switch checked={edit.active} onChange={e => setEdit({ ...edit, active: e.target.checked })} />} label="פעילה" />
+                    <Box sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end', gridColumn: '1 / -1' }}>
+                        <Button size="small" onClick={() => setEdit(null)}>ביטול</Button>
+                        <Button size="small" variant="contained" onClick={save}>שמירה</Button>
+                    </Box>
+                </Box>
+            )}
+            {data.actions.length === 0 && <Typography variant="body2" color="text.secondary">אין פעולות מוכנות.</Typography>}
+            {data.actions.map(a => (
+                <Box key={a.id} sx={{ py: 0.75, borderBottom: 1, borderColor: 'divider', display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+                    <Box sx={{ flex: 1 }}>
+                        <Typography variant="body2" fontWeight={600}>{a.title}{!a.active && <Chip size="small" label="לא פעילה" sx={{ ml: 1 }} />}</Typography>
+                        <Typography variant="caption" color="text.secondary">{describe(a)}</Typography>
+                    </Box>
+                    {canWrite && <>
+                        <Button size="small" onClick={() => setEdit({ ...a })}>עריכה</Button>
+                        <IconButton size="small" aria-label={`מחיקת ${a.title}`} onClick={async () => { if (window.confirm(`למחוק את «${a.title}»?`)) setData(await api.svcActionTplDelete(a.id as number)); }}><DeleteIcon fontSize="small" /></IconButton>
+                    </>}
+                </Box>
+            ))}
+        </Panel>
     );
 };

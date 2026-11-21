@@ -62,6 +62,7 @@ export interface SvcTicketCard extends SvcTicketRow {
     service_type: string | null; contract_no: string | null; serial_no: string | null; vip_source: string | null;
     wait_reason: string | null; wait_reason_label: string | null; follow_up_at: string | null; close_code: string | null; close_label: string | null; closed_at: string | null;
     mine: boolean; can_work: boolean; can_assign: boolean; transfer: SvcTransferRow | null;
+    checklists: SvcChecklistRow[]; procedures: { id: string; title: string; items: string[] }[]; actions: SvcPreparedAction[];
     tasks: SvcTaskRow[]; templates: { id: number; title: string; text: string }[]; moves: string[]; writes_enabled: boolean; outbox: SvcOutboxRow[];
     wait_reasons: Record<string, string>; close_codes: Record<string, string>;
     visit: SvcVisit | null; quote: SvcQuote | null; lab: SvcLab | null; default_address: string | null;
@@ -118,3 +119,19 @@ export interface SvcTransferIn { user_id: string; reason: string; checked?: stri
 export interface SvcViewQuery { q?: string; state?: string; active?: boolean; vip?: boolean; mine?: boolean; replied?: boolean; no_technician?: boolean }
 export interface SvcViews { can_share: boolean; views: { id: number; name: string; query: SvcViewQuery; shared: boolean; mine: boolean; by: string | null; can_delete: boolean }[] }
 export interface SvcBulkResult { action: string; dry_run: boolean; ok: number; skipped: number; rows: { docno: string; ok: boolean; text: string }[] }
+/** checklists and «פעולות מוכנות» (stage 2f) */
+export interface SvcChecklistItem { text: string; required: boolean }
+export interface SvcChecklistRow { id: number; title: string; items: SvcChecklistItem[]; active?: boolean; updated_by?: string | null }
+export interface SvcPreparedAction {
+    id: number; title: string; reply: string; wait_reason: string | null; follow_up_at: string | null; task_title: string; task_due_at: string | null;
+    checklist: { id: number; title: string; items: SvcChecklistItem[] } | null;
+}
+export interface SvcActionTpl {
+    id?: number; title: string; reply: string | null; wait_reason: string | null; wait_hours: number | null; task_title: string | null;
+    task_hours: number | null; checklist_id: number | null; active: boolean; updated_by?: string | null;
+}
+export interface SvcActionTpls { wait_reasons: Record<string, string>; vars: Record<string, string>; actions: SvcActionTpl[] }
+export interface SvcRunAction {
+    version: number; template_id?: number; reply?: string; wait_reason?: string; follow_up_at?: string; task_title?: string; task_due_at?: string;
+    checklist_id?: number; checklist_items?: SvcChecklistItem[];
+}

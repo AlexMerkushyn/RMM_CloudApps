@@ -39,6 +39,9 @@ GET  /service-calls/tv                                    service_calls.tv or se
 POST /service-calls/transfers/{id}/accept|decline|cancel   the receiver / the sender or a manager — a hand-over with acceptance
 GET|POST /service-calls/views, DELETE /service-calls/views/{id}   saved queue views (own; shared — «שיבוץ וניהול» / settings)
 POST /service-calls/bulk                                  service_calls.work:write — «שיבוץ ל…» (a manager) / «שחרור» (own), preview first
+GET /service-calls/checklists|action-templates (work:read), POST|PUT|DELETE …/{id} (settings:write) — checklists, «פעולות מוכנות»
+POST /service-calls/tickets/{docno}/checklist             service_calls.work:write — items → tasks (a checklist or a «נהלי עבודה» procedure)
+POST /service-calls/tickets/{docno}/action                service_calls.work:write — run an edited «פעולה מוכנה» (owner)
 """
 from datetime import date, datetime, timezone
 from typing import Optional
@@ -57,7 +60,7 @@ from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLa
                                      SvcTemplate, SvcTicket, SvcTimeEntry, SvcVisit)
 from app.models.user import User
 from app.services.service_calls import settings as cfg
-from app.services.service_calls import actions, manager, presence, queue, routes, sync, timer, transfers, work
+from app.services.service_calls import actions, kits, manager, presence, queue, routes, sync, timer, transfers, work
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/service-calls", tags=["service-calls"])
@@ -282,6 +285,10 @@ async def ticket(docno: str, db: AsyncSession = Depends(get_db), me: User = Depe
         "can_assign": await manager.is_manager(db, me),
         "transfer": (transfers.row(tr, await _names(db), me, await manager.is_manager(db, me)) if (tr := await transfers.pending_of(db, t.id)) else None),
         "tasks": await _tasks_of(db, t.id, me),
+        "checklists": [{"id": c.id, "title": c.title, "items": kits.normalize_items(c.items)}
+                       for c in (await db.execute(select(kits.SvcChecklist).where(kits.SvcChecklist.active.is_(True)).order_by(kits.SvcChecklist.title))).scalars().all()],
+        "procedures": await _procedures(db, t, me),
+        "actions": await kits.prepared(db, t, company.name if company else None, me),
         "templates": [{"id": tp.id, "title": tp.title, "text": work.render(tp.body, t, company.name if company else None, me)}
                       for tp in (await db.execute(select(SvcTemplate).where(SvcTemplate.active.is_(True)).order_by(SvcTemplate.title))).scalars().all()],
         "moves": sorted(cfg.PERSON_MOVES.get(t.state, set())) if t.owner_id == me.id else [],
@@ -1169,3 +1176,194 @@ async def bulk(body: BulkIn, request: Request, db: AsyncSession = Depends(get_db
                               ip_address=client_ip(request), details={"action": body.action, "to": to.username if to else None,
                                                                        "done": [r["docno"] for r in out["rows"] if r["ok"]][:100], "skipped": out["skipped"]})
     return out
+
+
+
+# ---------- checklists, «נהלי עבודה» items, «פעולות מוכנות» (stage 2f) ----------
+
+async def _procedures(db: AsyncSession, t: SvcTicket, me: User) -> list[dict]:
+    """The ticket's own company's «נהלי עבודה» — only for who may read them (portfolio.work_procedures)."""
+    from app.dependencies import user_can
+    from app.models.work_procedure import WorkProcedure
+    if not t.company_id or not user_can(me, "portfolio.work_procedures", "read"):
+        return []
+    rows = (await db.execute(select(WorkProcedure).where(WorkProcedure.company_id == t.company_id).order_by(WorkProcedure.order, WorkProcedure.title))).scalars().all()
+    return [{"id": str(p.id), "title": p.title, "items": kits.procedure_items(p.content)} for p in rows]
+
+
+class ChecklistIn(BaseModel):
+    title: str = Field(..., max_length=120)
+    items: list = Field(default_factory=list, max_length=kits.MAX_ITEMS)
+    active: bool = True
+
+
+async def _checklists(db: AsyncSession) -> dict:
+    rows = (await db.execute(select(kits.SvcChecklist).order_by(kits.SvcChecklist.title))).scalars().all()
+    return {"checklists": [{"id": c.id, "title": c.title, "items": kits.normalize_items(c.items), "active": c.active, "updated_by": c.updated_by} for c in rows]}
+
+
+@router.get("/checklists")
+async def checklists(db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+    return await _checklists(db)
+
+
+@router.post("/checklists")
+async def checklist_add(body: ChecklistIn, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    try:
+        items = kits.check_checklist(body.title, body.items)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    db.add(kits.SvcChecklist(title=body.title.strip(), items=items, active=body.active, updated_by=me.username))
+    await db.commit()
+    return await _checklists(db)
+
+
+@router.put("/checklists/{cid}")
+async def checklist_edit(cid: int, body: ChecklistIn, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    c = await db.get(kits.SvcChecklist, cid)
+    if not c:
+        raise HTTPException(status_code=404, detail="הצ'ק-ליסט לא נמצא")
+    try:
+        items = kits.check_checklist(body.title, body.items)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    c.title, c.items, c.active, c.updated_by = body.title.strip(), items, body.active, me.username
+    await db.commit()
+    return await _checklists(db)
+
+
+@router.delete("/checklists/{cid}")
+async def checklist_delete(cid: int, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    c = await db.get(kits.SvcChecklist, cid)
+    if c:
+        await db.delete(c)
+        await db.commit()
+    return await _checklists(db)
+
+
+class ActionTplIn(BaseModel):
+    title: str = Field(..., max_length=120)
+    reply: Optional[str] = Field(None, max_length=8000)
+    wait_reason: Optional[str] = Field(None, max_length=32)
+    wait_hours: Optional[int] = None
+    task_title: Optional[str] = Field(None, max_length=300)
+    task_hours: Optional[int] = None
+    checklist_id: Optional[int] = None
+    active: bool = True
+
+
+async def _action_tpls(db: AsyncSession) -> dict:
+    rows = (await db.execute(select(kits.SvcActionTemplate).order_by(kits.SvcActionTemplate.title))).scalars().all()
+    return {"wait_reasons": cfg.WAIT_REASONS, "vars": cfg.TEMPLATE_VARS,
+            "actions": [{"id": a.id, "title": a.title, "reply": a.reply, "wait_reason": a.wait_reason, "wait_hours": a.wait_hours, "task_title": a.task_title,
+                         "task_hours": a.task_hours, "checklist_id": a.checklist_id, "active": a.active, "updated_by": a.updated_by} for a in rows]}
+
+
+async def _action_body(db: AsyncSession, body: ActionTplIn) -> dict:
+    try:
+        out = kits.check_action(body.model_dump())
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    if out["checklist_id"] and not await db.get(kits.SvcChecklist, out["checklist_id"]):
+        raise HTTPException(status_code=422, detail="הצ'ק-ליסט לא נמצא")
+    return out
+
+
+@router.get("/action-templates")
+async def action_templates(db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+    return await _action_tpls(db)
+
+
+@router.post("/action-templates")
+async def action_template_add(body: ActionTplIn, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    db.add(kits.SvcActionTemplate(**await _action_body(db, body), updated_by=me.username))
+    await db.commit()
+    return await _action_tpls(db)
+
+
+@router.put("/action-templates/{aid}")
+async def action_template_edit(aid: int, body: ActionTplIn, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    a = await db.get(kits.SvcActionTemplate, aid)
+    if not a:
+        raise HTTPException(status_code=404, detail="הפעולה לא נמצאה")
+    for k, v in (await _action_body(db, body)).items():
+        setattr(a, k, v)
+    a.updated_by = me.username
+    await db.commit()
+    return await _action_tpls(db)
+
+
+@router.delete("/action-templates/{aid}")
+async def action_template_delete(aid: int, db: AsyncSession = Depends(get_db), me: User = Depends(settings_write)):
+    a = await db.get(kits.SvcActionTemplate, aid)
+    if a:
+        await db.delete(a)
+        await db.commit()
+    return await _action_tpls(db)
+
+
+class TicketChecklistIn(BaseModel):
+    checklist_id: Optional[int] = None
+    procedure_id: Optional[UUID] = None
+    items: Optional[list] = Field(None, max_length=kits.MAX_ITEMS)     # the person's choice (texts / {text, required}); None = all
+    assignee_id: Optional[UUID] = None
+
+
+@router.post("/tickets/{docno}/checklist")
+async def ticket_checklist(docno: str, body: TicketChecklistIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    from app.dependencies import user_can
+    from app.models.work_procedure import WorkProcedure
+    t = await _get(db, docno)
+    if body.checklist_id:
+        c = await db.get(kits.SvcChecklist, body.checklist_id)
+        if not c or not c.active:
+            raise HTTPException(status_code=404, detail="הצ'ק-ליסט לא נמצא")
+        title, items = c.title, kits.normalize_items(c.items)
+    elif body.procedure_id:
+        p = await db.get(WorkProcedure, body.procedure_id)
+        if not p or p.company_id != t.company_id or not user_can(me, "portfolio.work_procedures", "read"):
+            raise HTTPException(status_code=404, detail="הנוהל לא נמצא")
+        title = f"נוהל: {p.title}"
+        items = [{"text": x, "required": False} for x in kits.procedure_items(p.content)] or [{"text": f"לעבור על הנוהל «{p.title[:200]}»", "required": False}]
+    else:
+        raise HTTPException(status_code=422, detail="בוחרים צ'ק-ליסט או נוהל")
+    if body.items is not None:          # the person's selection — only items of the source (a required mark may be added)
+        allowed = {i["text"] for i in items}
+        items = [i for i in kits.normalize_items(body.items) if i["text"] in allowed]
+    who = await db.get(User, body.assignee_id) if body.assignee_id else None
+    try:
+        await kits.add_checklist(db, t, me, title, items, who)
+    except actions.ActionError as e:
+        raise HTTPException(status_code=e.status, detail=e.message)
+    return await ticket(docno, db, me)
+
+
+class RunActionIn(BaseModel):
+    version: int
+    template_id: Optional[int] = None
+    reply: Optional[str] = Field(None, max_length=8000)
+    wait_reason: Optional[str] = Field(None, max_length=32)
+    follow_up_at: Optional[datetime] = None
+    task_title: Optional[str] = Field(None, max_length=300)
+    task_due_at: Optional[datetime] = None
+    checklist_id: Optional[int] = None
+    checklist_items: Optional[list] = Field(None, max_length=kits.MAX_ITEMS)
+
+
+@router.post("/tickets/{docno}/action")
+async def ticket_action(docno: str, body: RunActionIn, db: AsyncSession = Depends(get_db), me: User = Depends(work_write)):
+    t = await _get(db, docno)
+    rules = cfg.normalize_rules((await sync.get_or_create(db)).rules)
+    tpl = await db.get(kits.SvcActionTemplate, body.template_id) if body.template_id else None
+    c_title, c_items = "", None
+    if body.checklist_id:
+        c = await db.get(kits.SvcChecklist, body.checklist_id)
+        if not c:
+            raise HTTPException(status_code=404, detail="הצ'ק-ליסט לא נמצא")
+        allowed = {i["text"] for i in kits.normalize_items(c.items)}
+        c_title = c.title
+        c_items = [i for i in kits.normalize_items(body.checklist_items if body.checklist_items is not None else c.items) if i["text"] in allowed]
+    outs = await _act(db, kits.apply, db, t, me, body.version, rules, reply=body.reply or "", wait_reason=body.wait_reason or None,
+                      follow_up_at=_aware(body.follow_up_at), task_title=body.task_title or "", task_due_at=_aware(body.task_due_at),
+                      checklist_title=c_title, checklist_items=c_items, title=tpl.title if tpl else "")
+    return await ticket(docno, db, me)

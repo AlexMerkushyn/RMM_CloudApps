@@ -262,6 +262,11 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByRole('tab', { name: 'טכנאים' }).click();
         await page.getByTestId('svc-technicians').waitFor();
         check('technicians: users and the logins seen', (await page.getByTestId('svc-technicians').innerText()).includes('שם המשתמש ב-Priority'));
+        await page.getByRole('tab', { name: "צ'ק-ליסטים" }).click();
+        await page.getByTestId('svc-checklists').waitFor();
+        await page.getByRole('tab', { name: 'פעולות מוכנות' }).click();
+        await page.getByTestId('svc-actions-settings').waitFor();
+        check("settings: «צ'ק-ליסטים» and «פעולות מוכנות» tabs", true);
         await shot('settings');
         check('nothing was written', writes.length === 0, writes.join(' | '));
         check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));

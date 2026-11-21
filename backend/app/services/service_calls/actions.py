@@ -38,6 +38,8 @@ EVENT_TEXT = {
     "transfer_offered": "הוצעה העברה — ממתינה לקבלה",
     "transfer_declined": "ההעברה נדחתה",
     "transfer_cancelled": "ההעברה בוטלה",
+    "checklist_add": "נוסף צ'ק-ליסט",
+    "action_template": "בוצעה פעולה מוכנה",
     "timer_start": "הטיימר התחיל",
     "timer_stop": "הטיימר נעצר",
     "time_manual": "נרשם זמן ידנית",

@@ -180,6 +180,9 @@ def env(app_client):
             await db.execute(delete(SvcTicket).where(SvcTicket.docno.like("SVT%")))
             from app.models.service_calls import SvcTemplate
             await db.execute(delete(SvcTemplate).where(SvcTemplate.title.like("SVT%")))
+            from app.models.service_calls import SvcActionTemplate, SvcChecklist
+            await db.execute(delete(SvcActionTemplate).where(SvcActionTemplate.title.like("SVT%")))
+            await db.execute(delete(SvcChecklist).where(SvcChecklist.title.like("SVT%")))
             from app.models.service_calls import SvcAsset
             await db.execute(delete(SvcAsset).where(SvcAsset.serial.like("SVT-%")))
             uids = select(User.id).where(User.username.like(PREFIX + "%"))
@@ -211,7 +214,7 @@ def env(app_client):
             for n, perms in {"admin": {"service_calls.settings": "write", "service_calls.work": "read"},
                              "tech": {"service_calls.work": "read"}, "none": {"documents": "read"},
                              "worker": {"service_calls.work": "write"}, "other": {"service_calls.work": "write"},
-                             "lead": {"service_calls.work": "write", "service_calls.assign": "write"},
+                             "lead": {"service_calls.work": "write", "service_calls.assign": "write", "portfolio.work_procedures": "read"},
                              "tv": {"service_calls.tv": "read"}}.items():
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
@@ -1151,3 +1154,75 @@ def test_transfers_views_bulk(env, monkeypatch):
         assert c.post("/api/service-calls/bulk", headers=h["worker"], json={"action": "nope", "docnos": ["SVT26000103"]}).status_code == 422
     finally:
         c.portal.call(restore, saved)
+
+
+
+# ------------------------------------------------------------------ stage 2f: checklists, «נהלי עבודה», «פעולות מוכנות»
+
+def test_checklists_procedures_actions(env, monkeypatch):
+    from app.models.service_calls import SvcMessage
+    from app.models.work_procedure import WorkProcedure
+    from app.routers import service_calls as router
+    from app.services.service_calls import kits
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h, u = env.client, env.h, env.users
+    assert kits.procedure_items("<p>x</p><ol><li>שלב <b>א</b></li><li> </li><li>שלב&nbsp;ב</li></ol>") == ["שלב א", "שלב ב"]
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000111", STARTDATE=_t(now), STATUSDATE=_t(now), TECHNICIANLOGIN="מעבדה", NAME="דנה כהן", CUSTNAME="SVT001")
+    c.portal.call(_run, "full", fake, now)
+    get = lambda who="worker": c.get("/api/service-calls/tickets/SVT26000111", headers=h[who]).json()
+    # checklists: settings write only, at least one item
+    body = {"title": "SVT מדפסת", "items": [{"text": "לבדוק טונר", "required": True}, "לנקות ראש", " "]}
+    assert c.post("/api/service-calls/checklists", headers=h["worker"], json=body).status_code == 403
+    assert c.post("/api/service-calls/checklists", headers=h["admin"], json={"title": "SVT ריק", "items": [" "]}).status_code == 422
+    cl = [x for x in c.post("/api/service-calls/checklists", headers=h["admin"], json=body).json()["checklists"] if x["title"] == "SVT מדפסת"][0]
+    assert cl["items"] == [{"text": "לבדוק טונר", "required": True}, {"text": "לנקות ראש", "required": False}]
+    card = get()
+    assert any(x["id"] == cl["id"] for x in card["checklists"])
+    # the person's selection: only items of the source
+    card = c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["worker"], json={"checklist_id": cl["id"], "items": [{"text": "לבדוק טונר", "required": True}, "נוסף מבחוץ"]}).json()
+    assert [(k["title"], k["required"]) for k in card["tasks"]] == [("לבדוק טונר", True)] and "נוסף צ'ק-ליסט" in [e["text"] for e in card["events"]]
+    # «נהלי עבודה»: only who may read them, only the ticket's company
+    async def add_proc():
+        async with AsyncSessionLocal() as db:
+            p = WorkProcedure(company_id=uuid_of(env.cid), title="SVT החלפת טונר", content="<ol><li>לכבות</li><li>להחליף</li></ol>")
+            db.add(p)
+            await db.commit()
+            return str(p.id)
+    pid = c.portal.call(add_proc)
+    assert get("worker")["procedures"] == []
+    assert c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["worker"], json={"procedure_id": pid}).status_code == 404
+    procs = get("lead")["procedures"]
+    assert procs == [{"id": pid, "title": "SVT החלפת טונר", "items": ["לכבות", "להחליף"]}]
+    card = c.post("/api/service-calls/tickets/SVT26000111/checklist", headers=h["lead"], json={"procedure_id": pid}).json()
+    assert {"לכבות", "להחליף"} <= {k["title"] for k in card["tasks"]}
+    # «פעולות מוכנות»: settings write only, at least one part, known reason
+    assert c.post("/api/service-calls/action-templates", headers=h["worker"], json={"title": "SVT x", "task_title": "y"}).status_code == 403
+    assert c.post("/api/service-calls/action-templates", headers=h["admin"], json={"title": "SVT x"}).status_code == 422
+    assert c.post("/api/service-calls/action-templates", headers=h["admin"], json={"title": "SVT x", "wait_reason": "nope", "wait_hours": 2}).status_code == 422
+    assert c.post("/api/service-calls/action-templates", headers=h["admin"], json={"title": "SVT x", "reply": "{nope}"}).status_code == 422
+    tpl = {"title": "SVT ממתין ללקוח", "reply": "שלום {contact}, ממתינים לתשובתך בקריאה {docno}", "wait_reason": "customer", "wait_hours": 48,
+           "task_title": "להתקשר שוב", "task_hours": 24, "checklist_id": cl["id"]}
+    at = [x for x in c.post("/api/service-calls/action-templates", headers=h["admin"], json=tpl).json()["actions"] if x["title"] == "SVT ממתין ללקוח"][0]
+    prep = [x for x in get()["actions"] if x["id"] == at["id"]][0]
+    assert prep["reply"] == "שלום דנה כהן, ממתינים לתשובתך בקריאה SVT26000111" and prep["checklist"]["title"] == "SVT מדפסת"
+    assert 47 <= (datetime.fromisoformat(prep["follow_up_at"]) - now).total_seconds() / 3600 <= 49
+    run = {"template_id": at["id"], "reply": prep["reply"] + " (נערך)", "wait_reason": "customer", "follow_up_at": prep["follow_up_at"],
+           "task_title": "להתקשר שוב", "task_due_at": prep["task_due_at"], "checklist_id": cl["id"], "checklist_items": ["לנקות ראש"]}
+    card = get()
+    assert c.post("/api/service-calls/tickets/SVT26000111/action", headers=h["worker"], json={**run, "version": card["version"]}).status_code == 409   # not taken
+    card = c.post("/api/service-calls/tickets/SVT26000111/take", headers=h["worker"], json={"version": card["version"]}).json()
+    # a stale version: nothing at all is done
+    assert c.post("/api/service-calls/tickets/SVT26000111/action", headers=h["worker"], json={**run, "version": card["version"] - 1}).status_code == 409
+
+    async def counts():
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == "SVT26000111"))).scalars().first()
+            return len((await db.execute(select(SvcMessage).where(SvcMessage.ticket_id == t.id, SvcMessage.kind == "reply"))).scalars().all())
+    assert c.portal.call(counts) == 0 and "להתקשר שוב" not in {k["title"] for k in get()["tasks"]}
+    card = c.post("/api/service-calls/tickets/SVT26000111/action", headers=h["worker"], json={**run, "version": card["version"]}).json()
+    assert card["state"] == "waiting" and card["wait_reason"] == "customer"
+    assert any(m["kind"] == "reply" and m["text"].endswith("(נערך)") for m in card["messages"])
+    titles = [k["title"] for k in card["tasks"]]
+    assert "להתקשר שוב" in titles and titles.count("לנקות ראש") == 1 and "בוצעה פעולה מוכנה" in [e["text"] for e in card["events"]]

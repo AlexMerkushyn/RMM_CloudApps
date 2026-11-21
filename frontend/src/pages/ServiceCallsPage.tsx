@@ -24,6 +24,7 @@ import { TimeTab } from '../components/ServiceCalls/SvcTime';
 import { RouteButtons, RoutePanels } from '../components/ServiceCalls/SvcRoutes';
 import { TaskList } from '../components/ServiceCalls/SvcTasks';
 import { BulkBar, ViewsMenu } from '../components/ServiceCalls/SvcQueueTools';
+import { ActionButton } from '../components/ServiceCalls/SvcKits';
 import type { SvcViewQuery } from '../types/serviceCalls';
 
 const NO_SELECTION: GridRowSelectionModel = { type: 'include', ids: new Set() };
@@ -112,6 +113,7 @@ const TicketActions: React.FC<{ t: SvcTicketCard; onCard: (c: SvcTicketCard) => 
                     </Button>
                 ))}
                 {t.mine && t.moves.length === 0 && <Typography variant="body2" color="text.secondary">הקריאה אצלך</Typography>}
+                {!closedState && <ActionButton t={t} onCard={onCard} />}
                 {t.mine && !closedState && <>
                     <Button size="small" color="inherit" disabled={busy} data-testid="svc-release" onClick={() => {
                         const reason = window.prompt('לשחרר את הקריאה? היא תחזור ל«ממתינה להקצאה». סיבה (לא חובה):', '');
