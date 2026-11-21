@@ -2,6 +2,7 @@
 «קריאות שירות» — reading the Priority tickets (services/service_calls/sync.py, docs/service_calls/PRIORITY_FIELDS.md §3).
 - service_calls_tick (beat, every minute): what `sync.due` says — a full list every `full_minutes`, in between the changed
   tickets every `interval_work_s` inside working hours / `interval_off_s` outside — only while «סנכרון אוטומטי» is on
+- service_calls_tick also runs a batch of the history import once a person queued it (`_history`, services/service_calls/history.py)
 - service_calls_tick also runs `_sla` every minute (services/service_calls/sla.evaluate: terms, pauses, statuses, warnings — records only)
 - service_calls_sync_now: «סנכרון עכשיו» (a full list) — also while the automatic sync is off
 - service_calls_push: send the waiting writes (svc_outbox → Priority) — queued right after a person's action; the tick also
@@ -101,6 +102,30 @@ async def _sla() -> str:
         return f"sla: {await sla.evaluate(db)}"
 
 
+async def _history() -> str:
+    """The one-time history import, a batch per tick (services/service_calls/history.py) — only after a person queued it."""
+    from app.core.permissions import module_enabled
+    from app.db.session import AsyncSessionLocal
+    from app.dependencies import get_module_settings
+    from app.services.priority_sync.port import SyncError, count, port_for
+    from app.services.service_calls import history, sync
+    async with AsyncSessionLocal() as db:
+        if not module_enabled(await get_module_settings(db), "service_calls"):
+            return "history: module off"
+        row = await sync.get_or_create(db)
+        if (row.history or {}).get("state") not in ("queued", "running"):
+            return "history: -"
+        if not row.auto_sync:             # no automatic Priority read while «סנכרון אוטומטי» is off (the test fixture relies on it)
+            return "history: waiting — automatic sync off"
+        try:
+            port = await port_for(db)
+        except SyncError as e:
+            return f"history: no connection: {e}"
+        if port.client.is_mock:
+            return "history: priority is MOCK"
+        return f"history: {await history.step(db, sync.Reader(port.client, count))}"
+
+
 def _locked(fn):
     r = _redis()
     if not r.set(LOCK, "1", nx=True, ex=900):
@@ -113,7 +138,7 @@ def _locked(fn):
 
 @celery_app.task(name="service_calls_tick")
 def service_calls_tick():
-    return _locked(lambda: f"{run_async(_run(False))}; {run_async(_sla())}; {run_async(_push())}")
+    return _locked(lambda: f"{run_async(_run(False))}; {run_async(_history())}; {run_async(_sla())}; {run_async(_push())}")
 
 
 @celery_app.task(name="service_calls_push")

@@ -157,6 +157,11 @@ class FakeClient:
                 return {"value": [{"DOCNO": d, "TYPE": "Q", "DOCTEXT_Q_2_SUBFORM": {"TEXT": r.get("_body", "")}} for d, r in self.rows.items() if d in want]}
             return {"value": [r for d, r in self.rows.items() if d in want]}
         since = datetime.fromisoformat(re.search(r"ge (\S+?Z)", flt).group(1).replace("Z", "+00:00"))
+        if "ACTIVEFLAG eq 'N'" in flt:            # the history import: closed, STARTDATE in [ge, lt)
+            until = datetime.fromisoformat(re.search(r"lt (\S+?Z)", flt).group(1).replace("Z", "+00:00"))
+            out = [r for r in self.rows.values() if r["ACTIVEFLAG"] == "N" and since <= datetime.fromisoformat(r["STARTDATE"]) < until]
+            skip, top = int(params.get("$skip", 0)), int(params.get("$top", 1000))
+            return {"value": sorted(out, key=lambda r: r["DOC"])[skip:skip + top]}
         only_active = "ACTIVEFLAG eq 'Y'" in flt
         out = [r for r in self.rows.values()
                if (not only_active or r["ACTIVEFLAG"] == "Y")
@@ -1607,3 +1612,60 @@ def test_reports(env, monkeypatch):
     assert "SVT26000151" in body and "'=HYPERLINK" in body and "דנה" not in body
     t = c.get("/api/service-calls/reports/export", headers=h["reporter"], params={**p, "kind": "time"}).content.decode("utf-8-sig")
     assert "SVT26000151" in t and ",45," in t
+
+
+def test_history_import_and_health(env, monkeypatch):
+    from app.services.service_calls import history, sync as svc_sync
+    c, h = env.client, env.h
+    # «בריאות הסנכרון»: settings only, from our own state
+    assert c.get("/api/service-calls/health", headers=h["tech"]).status_code == 403
+    rep = c.get("/api/service-calls/health", headers=h["admin"]).json()
+    keys = {x["key"]: x for x in rep["checks"]}
+    assert {"connection", "monitor", "last", "outbox", "calls"} <= set(keys) and keys["monitor"]["level"] == "ok"
+    assert keys["outbox"]["level"] == "info" and rep["level"] in ("ok", "info", "warn", "error")      # writes are off in the test
+    # the import: only queued by a person (settings write), from «מעקב מתאריך» back
+    assert c.post("/api/service-calls/history/start", headers=h["tech"], json={"months": 3}).status_code == 403
+    d = c.post("/api/service-calls/history/start", headers=h["admin"], json={"months": 3}).json()
+    assert d["history"]["state"] == "queued" and d["history"]["from"] == "2026-08-01" and d["history"]["to"] == "2026-11-01"
+    assert c.post("/api/service-calls/history/start", headers=h["admin"], json={"months": 3}).status_code == 409
+    fake = FakeClient()
+    old = lambda days: _t(datetime(2026, 11, 1, 12, tzinfo=TZ) - timedelta(days=days))
+    fake.put("SVT26000161", STARTDATE=old(10), STATUSDATE=old(9), ACTIVEFLAG="N", CALLSTATUSCODE="נסגרה")
+    fake.put("SVT26000162", STARTDATE=old(40), STATUSDATE=old(38), ACTIVEFLAG="N", CALLSTATUSCODE="ביטול מהלקוח", CALLTYPECODE="VIP")
+    fake.put("SVT26000163", STARTDATE=old(200), STATUSDATE=old(199), ACTIVEFLAG="N", CALLSTATUSCODE="נסגרה")    # before «from»
+    fake.put("SVT26000164", STARTDATE=old(5), STATUSDATE=old(1), ACTIVEFLAG="Y")                                  # open: not the import's
+    monkeypatch.setattr(svc_sync, "PAGE", 1)                 # one ticket a page: the cursor across ticks
+    monkeypatch.setattr(history, "PAGES_PER_TICK", 1)
+
+    async def tick(limit_used=0):
+        async with AsyncSessionLocal() as db:
+            return await history.step(db, svc_sync.Reader(fake, lambda op: None), used_today=limit_used)
+    assert c.portal.call(tick)["imported"] == 1
+    assert c.get("/api/service-calls/health", headers=h["admin"]).json()["history"]["state"] == "running"
+    c.portal.call(tick)
+    c.portal.call(tick)                                      # the third page is empty → done
+    st = c.get("/api/service-calls/health", headers=h["admin"]).json()["history"]
+    assert st["state"] == "done" and st["imported"] == 2 and st["calls"] == 3
+    a, ev = c.portal.call(_ticket, "SVT26000161")
+    b, _ = c.portal.call(_ticket, "SVT26000162")
+    assert a.imported and a.state == "closed" and not a.prio_active and a.sla is None and ev == ["imported"]
+    assert b.state == "cancelled" and b.vip
+    assert c.portal.call(_ticket, "SVT26000163")[0] is None and c.portal.call(_ticket, "SVT26000164")[0] is None
+    assert c.portal.call(tick) is None                       # done: nothing more is read
+    assert all(m == "GET" for m in fake.methods)
+    # an existing ticket is never touched; the daily limit makes it wait; cancel
+    d = c.post("/api/service-calls/history/start", headers=h["admin"], json={"months": 3}).json()
+    assert d["history"]["state"] == "queued"
+
+    async def limited():
+        async with AsyncSessionLocal() as db:
+            row = await svc_sync.get_or_create(db)
+            row.daily_call_limit = 100
+            await db.commit()
+    c.portal.call(limited)
+    assert c.portal.call(tick, 100) == {"waiting": "daily limit"}
+    before = c.portal.call(_ticket, "SVT26000161")[0].version
+    c.portal.call(tick)
+    assert c.portal.call(_ticket, "SVT26000161")[0].version == before
+    assert c.post("/api/service-calls/history/cancel", headers=h["admin"]).json()["history"]["state"] == "cancelled"
+    assert c.post("/api/service-calls/history/cancel", headers=h["admin"]).status_code == 409

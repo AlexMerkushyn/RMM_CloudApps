@@ -297,6 +297,10 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         const from = await page.getByTestId('svc-monitor-from').inputValue();
         check('settings: «מעקב מתאריך» is shown', /^\d{4}-\d{2}-\d{2}$/.test(from), from);
         check('settings: the last read from Priority', (await page.getByTestId('svc-last-sync').innerText()).includes('רשימה מלאה') || (await page.getByTestId('svc-last-sync').innerText()).includes('שינויים'));
+        await page.getByRole('tab', { name: 'בריאות הסנכרון' }).click();
+        await page.getByTestId('svc-health').waitFor();
+        check('«בריאות הסנכרון»: checks and the history import (not pressed — it reads Priority)',
+            await page.getByTestId('svc-health-last').count() === 1 && await page.getByTestId('svc-history').count() === 1);
         await page.getByRole('tab', { name: 'שעות עבודה' }).click();
         await page.getByTestId('svc-calendar').waitFor();
         check('calendar: seven days', await page.locator('[data-testid^="svc-day-"]').count() === 7);

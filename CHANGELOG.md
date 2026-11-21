@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 3d: «בריאות הסנכרון» and the history import** (migration `x4a6c8e0g2i4`: `svc_settings.history`, `svc_tickets.imported`).
+  - **Settings tab «בריאות הסנכרון»** (`services/service_calls/health.py`, `GET /service-calls/health`, `service_calls.settings`). It is computed from our own state only, with no Priority call. Each check is green / blue / orange / red.
+    - Checks: the connection, «מעקב מתאריך», automatic sync, the last read (its time and error, and whether it is late for the interval), the full list, open tickets not refreshed in three full lists, bodies never read, the write queue (pending / oldest / failed / conflicts, «כתיבה ל-Priority» off), API calls today against the limit, and the history import.
+    - Also shows API calls per day for 7 days (the Redis counters).
+  - **«ייבוא היסטוריה»** (`services/service_calls/history.py`).
+    - Imports Priority's closed tickets (`ACTIVEFLAG eq 'N'`) from N months (12 by default, at most 36) before «מעקב מתאריך» up to it.
+    - A person only queues it (`POST /history/start`, `/history/cancel`, audited `SERVICE_CALLS_HISTORY`). The tick reads `PAGES_PER_TICK` = 3 pages of 1000 a minute through `sync.Reader` (GET only, counted as `svc_history`, under `svc:sync`). It waits while the daily limit is reached or «סנכרון אוטומטי» is off.
+    - An existing ticket is never touched. A new one gets `imported = true`: Priority fields and the state by the status map since STATUSDATE, VIP by the rules, the event «נקלטה מההיסטוריה של Priority». It gets no body, no time and no SLA.
+    - Reports count imported tickets in «נפתחו» / «נסגרו».
+  - **Tests.** `test_history_import_and_health`: the cursor across ticks, the border dates, closed only, existing tickets untouched, the daily limit, cancel, GET only. `FakeClient` understands the import's filter. E2E: 42 checks; the import is never pressed.
+
 - **«קריאות שירות» — stage 3c: reports** (no migration).
   - **Page «דוחות»** (`/service-calls/reports`, new permission «דוחות קריאות שירות» `service_calls.reports`).
     - Filters: period (Israel's dates, up to a year), customer, technician, VIP only.

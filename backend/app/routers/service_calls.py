@@ -1682,3 +1682,43 @@ async def report_export(request: Request, kind: str = Query("tickets", pattern="
                                                                   "from": f.date_from.isoformat(), "to": f.date_to.isoformat()})
     name = f"service-calls-{kind}-{f.date_from.isoformat()}-{f.date_to.isoformat()}.csv"
     return Response(content="\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f"attachment; filename={name}"})
+
+
+# ---------- «בריאות הסנכרון» and the history import (stage 3d) ----------
+
+@router.get("/health")
+async def sync_health(db: AsyncSession = Depends(get_db), _u: User = Depends(settings_read)):
+    from app.services.service_calls import health
+    from app.tasks.service_calls_tasks import is_running
+    return await health.report(db, await _connection(db), is_running())
+
+
+class HistoryIn(BaseModel):
+    months: int = Field(12, ge=1, le=36)
+
+
+@router.post("/history/start")
+async def history_start(request: Request, body: HistoryIn, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    """Only queues the import — the tick reads Priority (GET, counted, a few pages a minute, within the daily limit)."""
+    from app.services.service_calls import history
+    row = await sync.get_or_create(db)
+    try:
+        h = history.start(row, body.months, user.username)
+    except history.HistoryError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    await db.commit()
+    await _audit(request, user, "SERVICE_CALLS_HISTORY", {"action": "start", "months": body.months, "from": h["from"], "to": h["to"]})
+    return await sync_health(db, user)
+
+
+@router.post("/history/cancel")
+async def history_cancel(request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(settings_write)):
+    from app.services.service_calls import history
+    row = await sync.get_or_create(db)
+    try:
+        history.cancel(row)
+    except history.HistoryError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    await db.commit()
+    await _audit(request, user, "SERVICE_CALLS_HISTORY", {"action": "cancel"})
+    return await sync_health(db, user)

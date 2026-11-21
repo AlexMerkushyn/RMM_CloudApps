@@ -26,6 +26,7 @@ import { TpMonitorPanel } from '../Telephony/TpMonitor';
 import { TpCertCard } from '../Telephony/TpCert';
 import { VaSettingsPanel } from '../VoiceAi/VaSettings';
 import { SvcSlaPanel } from '../ServiceCalls/SvcSla';
+import { SvcHealthPanel } from '../ServiceCalls/SvcHealth';
 import { SvcCalendarPanel, SvcDutyPanel, SvcRulesPanel, SvcStatusMapPanel, SvcSyncPanel, SvcTechniciansPanel, SvcTemplatesPanel, SvcChecklistsPanel, SvcActionsPanel, SvcAutoRulesPanel } from '../ServiceCalls/SvcSettings';
 import { CdRequestsLog, CdSettingsPanel, CdWritesSwitch } from '../Cdata/CdSettings';
 import { M365SettingsTab } from '../M365/M365Settings';
@@ -538,6 +539,7 @@ const serviceCalls: ModuleDef = {
     offEffects: ['הקריאה מ-Priority נעצרת', 'המודול נעלם מהתפריט', 'הקריאות, ציר הזמן וההגדרות נשמרים'],
     tabs: [
         { key: 'sync', label: 'מעקב וסנכרון', render: ({ canWrite }) => <SvcSyncPanel canWrite={canWrite} /> },
+        { key: 'health', label: 'בריאות הסנכרון', render: ({ canWrite }) => <SvcHealthPanel canWrite={canWrite} /> },
         { key: 'calendar', label: 'שעות עבודה', render: ({ canWrite }) => <SvcCalendarPanel canWrite={canWrite} /> },
         { key: 'sla', label: 'SLA', render: ({ canWrite }) => <SvcSlaPanel canWrite={canWrite} /> },
         { key: 'statuses', label: 'סטטוסים', render: ({ canWrite }) => <><SvcStatusMapPanel canWrite={canWrite} /><SvcRulesPanel canWrite={canWrite} /></> },

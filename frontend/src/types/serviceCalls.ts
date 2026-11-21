@@ -222,3 +222,11 @@ export interface SvcReportRow {
     docno: string; company: string | null; details: string | null; state: string; state_label: string; vip: boolean; owner: string | null;
     started_at: string | null; closed_at: string | null; first_response_at: string | null; level: string | null; contact_name: string | null; sla: SvcSlaBrief | null;
 }
+
+/** «בריאות הסנכרון» and the history import (stage 3d) */
+export interface SvcHistory { state: 'idle' | 'queued' | 'running' | 'done' | 'failed' | 'cancelled'; state_label: string; from?: string; to?: string; months?: number;
+    imported?: number; skipped?: number; pages?: number; calls?: number; by?: string; started_at?: string | null; finished_at?: string | null; error?: string | null }
+export interface SvcHealth {
+    level: 'ok' | 'info' | 'warn' | 'error'; checks: { key: string; label: string; level: 'ok' | 'info' | 'warn' | 'error'; text: string }[];
+    calls: { day: string; calls: number; ops: Record<string, number> }[]; running: boolean; history: SvcHistory; outbox: Record<string, number>; at: string;
+}

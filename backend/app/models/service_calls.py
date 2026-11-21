@@ -29,6 +29,7 @@ class SvcSettings(Base):
     transfer_accept_min = Column(Integer, nullable=False, default=30, server_default="30")    # a hand-over nobody accepted this long → the manager (stage 2e)
     auto_rules = Column(JSONB, nullable=False, default=dict, server_default="{}")             # settings.normalize_auto_rules (stage 2g)
     sla = Column(JSONB, nullable=False, default=dict, server_default="{}")                    # settings.normalize_sla (stage 3a)
+    history = Column(JSONB, nullable=False, default=dict, server_default="{}")                # the one-time import of closed tickets (stage 3d, history.py)
     monitor_from = Column(Date, nullable=True)               # tickets opened / changed from this day on (owner 2026-11-20)
     interval_work_s = Column(Integer, nullable=False, default=60, server_default="60")      # inside working hours
     interval_off_s = Column(Integer, nullable=False, default=900, server_default="900")     # outside them
@@ -91,6 +92,7 @@ class SvcTicket(Base):
     sla_status = Column(JSONB, nullable=True)                # per target: elapsed, pct, due, met, breached — refreshed by the tick
     sla_due_at = Column(DateTime(timezone=True), nullable=True, index=True)   # the nearest unmet due moment (queue order)
     first_response_at = Column(DateTime(timezone=True), nullable=True)
+    imported = Column(Boolean, nullable=False, default=False, server_default="false")   # came from the history import: dates and status only (stage 3d)
     version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

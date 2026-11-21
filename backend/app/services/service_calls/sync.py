@@ -37,6 +37,7 @@ MARGIN = timedelta(minutes=10)  # overlap of «delta» reads (Priority keeps min
 MAX_PAGES = 30
 EVENT_TEXT = {
     "new": "הקריאה נקלטה מ-Priority",
+    "imported": "נקלטה מההיסטוריה של Priority (תאריכים וסטטוס בלבד)",
     "status": "הסטטוס ב-Priority השתנה",
     "technician": "הטכנאי ב-Priority השתנה",
     "closed": "הקריאה נסגרה ב-Priority",
