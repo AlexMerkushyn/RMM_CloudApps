@@ -72,14 +72,21 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         const rows = await page.locator('.MuiDataGrid-row').count();
         check('search by number', rows === 1, `${rows} rows for ${docno}`);
         await shot('queue');
-        // the card
+        // the side summary (owner 2026-11-21: main details + «פתיחת דף הקריאה»), then the ticket page
         await page.locator('.MuiDataGrid-row').first().click();
+        await page.getByTestId('svc-peek').getByText('הודעות אחרונות').waitFor();
+        const peek = await page.getByTestId('svc-peek').innerText();
+        check('the summary: number, Priority status, customer', peek.includes(docno) && peek.includes('Priority:') && peek.includes('לקוח'), peek.slice(0, 120).replace(/\n/g, ' '));
+        check('the summary is in the address (?t=)', page.url().includes(`t=${docno}`));
+        check('the summary has no tabs / composer (the work is on the page)', await page.getByTestId('svc-peek').getByRole('tab').count() === 0);
+        await page.getByTestId('svc-open-page').click();
+        await page.waitForURL(u => u.pathname === `/service-calls/ticket/${docno}`);
         await page.getByTestId('svc-card').waitFor();
+        await page.getByTestId('svc-details').waitFor();
         await page.getByRole('tab', { name: 'ציר זמן' }).click();
         await page.getByTestId('svc-card').getByText('הקריאה נקלטה מ-Priority').first().waitFor();
         const card = await page.getByTestId('svc-card').innerText();
-        check('the card: number, Priority status and timeline', card.includes(docno) && card.includes('Priority:') && card.includes('הקריאה נקלטה מ-Priority'), card.slice(0, 120).replace(/\n/g, ' '));
-        check('the card is in the address (?t=)', page.url().includes(`t=${docno}`));
+        check('the ticket page: number, Priority status and timeline', card.includes(docno) && card.includes('Priority:') && card.includes('הקריאה נקלטה מ-Priority'), card.slice(0, 120).replace(/\n/g, ' '));
         check('the card: «ציוד» (devices, stage 4b)', await page.getByTestId('svc-devices').count() === 1);
         check('the card: labels / «מועד יעד» bar (stage 5a-5)', await page.getByTestId('svc-labels').count() === 1);
         await page.getByRole('tab', { name: 'עבודה פנימית' }).click();
@@ -94,7 +101,8 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             await page.getByRole('button', { name: 'ביטול' }).click();
         }
         await shot('card');
-        await page.getByTestId('svc-card').getByRole('button', { name: 'סגירה' }).click();
+        await page.getByTestId('svc-back').click();
+        await page.getByTestId('svc-search').waitFor();
         await page.getByTestId('svc-search').fill('');
         // VIP and «סגורות»
         await page.getByText('VIP', { exact: true }).first().click();
@@ -148,7 +156,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         } else {
             ticket('add');
             writes.length = 0;
-            await page.goto(`${BASE}/service-calls?t=SVE2E00001`);
+            await page.goto(`${BASE}/service-calls/ticket/SVE2E00001`);
             await page.getByTestId('svc-take').waitFor();
             await page.getByTestId('svc-take').click();
             await page.getByTestId('svc-outbox').waitFor();
@@ -208,7 +216,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
             check('actions went through the API (POST take / state / reply / notes / task)', writes.filter(w => w.startsWith('POST')).length === 7, writes.join(' | ').slice(0, 200));
             await shot('actions');
             // stage 2a: «נדרשת הגעה…» → the pool → plan my trip today → «היציאה שלי» → «הגעתי» → «נפתר במקום»
-            await page.goto(`${BASE}/service-calls?t=SVE2E00002`);
+            await page.goto(`${BASE}/service-calls/ticket/SVE2E00002`);
             await page.getByTestId('svc-take').click();
             await page.getByTestId('svc-to-onsite').click();
             await page.getByLabel('כתובת').fill('הרצל 1, חולון');

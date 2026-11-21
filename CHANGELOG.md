@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 5c-1: the ticket page** (owner 2026-11-21; frontend only).
+  - **Ticket page.** New page `/service-calls/ticket/:docno`, where the work on a ticket is done.
+    - Header: state, Priority status, VIP, owner, SLA, subject.
+    - Main column: the actions, the special routes and the tabs (correspondence, internal work, times, timeline, full text).
+    - Side column: «פרטים», «תוויות ומעקב», SLA, calls, devices, «מאמר למאגר», «עדכונים ל-Priority». «לתור» and «רענון» in the header.
+  - **Side summary.** Clicking a row in the queue now opens a summary on the side with «פתיחת דף הקריאה» at the top. The summary shows the state, SLA, subject, labels and «מועד יעד», customer, contact and phone, owner, technician, open tasks and the last three messages, plus «קח אליי» for a ticket nobody took. `?t=<docno>` (the bell links) still opens the summary.
+  - **Code.** The shared parts moved to `components/ServiceCalls/SvcTicketParts.tsx` and `svcTicketUtil.ts`.
+  - **E2E.** Covers row → summary → page; the action steps now run on the page.
+
 - **«קריאות שירות» — stage 5b-1: files kept by the portal** (migration `d0g2i4k6m8o0`: `svc_files`). Nothing is sent to Priority or the customer.
   - **«קובץ פנימי»** on the «עבודה פנימית» tab: a screenshot, log or document (PDF, images, Word / Excel, ZIP, text, e-mail; up to 25MB).
     - Anyone who sees tickets can download it.

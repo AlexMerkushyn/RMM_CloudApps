@@ -38,6 +38,7 @@ const ServiceCallsDashboardPage = React.lazy(() => import('./pages/ServiceCallsD
 const ServiceCallsMyDayPage = React.lazy(() => import('./pages/ServiceCallsMyDayPage'));
 const ServiceCallsAgreementsPage = React.lazy(() => import('./pages/ServiceCallsAgreementsPage'));
 const ServiceCallsReportsPage = React.lazy(() => import('./pages/ServiceCallsReportsPage'));
+const ServiceCallPage = React.lazy(() => import('./pages/ServiceCallPage'));
 const ServiceCallsTvPage = React.lazy(() => import('./pages/ServiceCallsTvPage'));
 const CdataPage = React.lazy(() => import('./pages/CdataPage'));
 const M365Page = React.lazy(() => import('./pages/M365Page'));
@@ -154,6 +155,7 @@ function App() {
                       <Route path="/firewall/*" element={<RequireAuth permission="firewall" module="firewall"><FirewallPage /></RequireAuth>} />
                       <Route path="/acronis/*" element={<RequireAuth permission="acronis" module="acronis"><AcronisPage /></RequireAuth>} />
                       <Route path="/service-calls" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsPage /></RequireAuth>} />
+                      <Route path="/service-calls/ticket/:docno" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallPage /></RequireAuth>} />
                       <Route path="/service-calls/boards" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsBoardsPage /></RequireAuth>} />
                       <Route path="/service-calls/dashboard" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsDashboardPage /></RequireAuth>} />
                       <Route path="/service-calls/my-day" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsMyDayPage /></RequireAuth>} />
