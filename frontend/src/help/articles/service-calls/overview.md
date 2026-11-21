@@ -23,6 +23,7 @@ link: /service-calls
 - «עבודה על קריאות» (`service_calls.work`): צפייה — התור וכרטיס הקריאה; עריכה — «קח אליי», מעבר בין מצבים, תשובה ללקוח, הערות פנימיות, «שוב» ו«ביטול» של עדכון ל-Priority.
 - «הגדרות קריאות שירות» (`service_calls.settings`) — ההגדרות של המודול, ראו [הגדרות קריאות שירות](/help/service-calls/settings).
 - «הסכמי שירות ו-SLA» (`service_calls.agreements`) — הסכמי השירות והתוכניות, ראו [SLA והסכמי שירות](/help/service-calls/sla).
+- «דוחות קריאות שירות» (`service_calls.reports`) — הדף «דוחות», ראו [דוחות קריאות שירות](/help/service-calls/reports).
 
 המודול כבוי עד שמפעילים אותו ב«ניהול» ← «מודולים ואינטגרציות» ← «קריאות שירות».
 
@@ -161,5 +162,6 @@ link: /service-calls
 - [מנהל תורן ולוח המנהל](/help/service-calls/manager)
 - [נוכחות ומסך טלוויזיה](/help/service-calls/presence)
 - [SLA והסכמי שירות](/help/service-calls/sla)
+- [דוחות קריאות שירות](/help/service-calls/reports)
 - [הגדרות קריאות שירות](/help/service-calls/settings)
 - [Mail2Priority](/help/bots/mail2priority)

@@ -72,6 +72,7 @@ work_write = check_permission("service_calls.work", "write")
 tv_read = check_any_permission(["service_calls.tv", "service_calls.work"], "read")
 agreements_read = check_permission("service_calls.agreements", "read")
 company_read = check_any_permission(["portfolio.service_calls", "service_calls.work"], "read")
+reports_read = check_permission("service_calls.reports", "read")
 agreements_write = check_permission("service_calls.agreements", "write")
 
 
@@ -1586,3 +1587,98 @@ async def company_view(company_id: UUID, active: Optional[bool] = None, page: in
                   "started_at": _iso(t.started_at), "state_since": _iso(t.state_since), "owner": o, "prio_status": t.prio_status,
                   "contact_name": t.contact_name if contacts else None, "sla": sla.brief(t.sla_status)} for t, o in rows],
     }
+
+
+# ---------- reports (stage 3c) ----------
+
+def _report_filters(date_from: Optional[date], date_to: Optional[date], company_id: Optional[UUID], owner_id: Optional[UUID], vip: bool):
+    from app.services.service_calls import reports
+    try:
+        return reports.make_filters(date_from, date_to, company_id, owner_id, vip, today=_today())
+    except reports.ReportError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.get("/reports/summary")
+async def report_summary(date_from: Optional[date] = None, date_to: Optional[date] = None, company_id: Optional[UUID] = None,
+                         owner_id: Optional[UUID] = None, vip: bool = False, db: AsyncSession = Depends(get_db), _u: User = Depends(reports_read)):
+    from app.services.service_calls import reports
+    f = _report_filters(date_from, date_to, company_id, owner_id, vip)
+    data = await reports.summary(db, f)
+    data["choices"] = {
+        "companies": [{"id": str(i), "name": n} for i, n in (await db.execute(select(Company.id, Company.name).where(
+            Company.id.in_(select(SvcTicket.company_id).where(SvcTicket.company_id.isnot(None)).distinct())).order_by(Company.name))).all()],
+        "technicians": [{"id": str(u.id), "name": u.full_name or u.username} for u in (await db.execute(
+            select(User).where(User.is_active.is_(True)).order_by(User.username))).scalars()]}
+    return data
+
+
+def _report_row(t: SvcTicket, company: Optional[str], owner: Optional[str], contacts: bool) -> dict:
+    snap = t.sla or {}
+    return {"docno": t.docno, "company": company or t.cust_des, "details": t.details, "state": t.state, "state_label": cfg.STATES.get(t.state, t.state),
+            "vip": t.vip, "owner": owner, "started_at": _iso(t.started_at), "closed_at": _iso(t.closed_at or (t.state_since if t.state in ("closed", "final") else None)),
+            "first_response_at": _iso(t.first_response_at), "level": cfg.SLA_LEVELS.get(snap.get("level")) if snap else None,
+            "contact_name": t.contact_name if contacts else None, "sla": sla.brief(t.sla_status)}
+
+
+async def _drill(db: AsyncSession, me: User, f, metric: str, key: Optional[str]) -> list[dict]:
+    from app.dependencies import user_can
+    from app.services.service_calls import reports
+    try:
+        rows = await reports.tickets(db, f, metric, key)
+    except reports.ReportError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    contacts = user_can(me, "service_calls.work", "read") or user_can(me, "portfolio.employees", "read")
+    names = {c.id: c.name for c in (await db.execute(select(Company).where(Company.id.in_({t.company_id for t in rows if t.company_id})))).scalars()} if rows else {}
+    users = {u.id: u.username for u in (await db.execute(select(User).where(User.id.in_({t.owner_id for t in rows if t.owner_id})))).scalars()} if rows else {}
+    return [_report_row(t, names.get(t.company_id), users.get(t.owner_id), contacts) for t in rows]
+
+
+@router.get("/reports/tickets")
+async def report_tickets(metric: str = Query(..., max_length=20), key: Optional[str] = Query(None, max_length=64), date_from: Optional[date] = None,
+                         date_to: Optional[date] = None, company_id: Optional[UUID] = None, owner_id: Optional[UUID] = None, vip: bool = False,
+                         db: AsyncSession = Depends(get_db), me: User = Depends(reports_read)):
+    from app.dependencies import user_can
+    from app.services.service_calls import reports
+    f = _report_filters(date_from, date_to, company_id, owner_id, vip)
+    rows = await _drill(db, me, f, metric, key)
+    return {"metric": metric, "label": reports.METRICS.get(metric), "rows": rows, "limit": reports.DRILL_LIMIT,
+            "can_open": user_can(me, "service_calls.work", "read")}
+
+
+@router.get("/reports/export")
+async def report_export(request: Request, kind: str = Query("tickets", pattern="^(tickets|time)$"), metric: str = Query("received", max_length=20),
+                        key: Optional[str] = Query(None, max_length=64), date_from: Optional[date] = None, date_to: Optional[date] = None,
+                        company_id: Optional[UUID] = None, owner_id: Optional[UUID] = None, vip: bool = False,
+                        db: AsyncSession = Depends(get_db), me: User = Depends(reports_read)):
+    """CSV (every cell through utils/spreadsheet.safe_row); a contact's name only for who may see contacts; audited."""
+    import csv
+    import io
+
+    from fastapi.responses import Response
+
+    from app.services.service_calls import reports
+    from app.utils.spreadsheet import safe_row, safe_rows
+    f = _report_filters(date_from, date_to, company_id, owner_id, vip)
+    il = lambda d: d.astimezone(cfg.TZ).strftime("%d/%m/%Y %H:%M") if d else ""      # noqa: E731
+    if kind == "time":
+        headers = ["תאריך", "טכנאי", "קריאה", "לקוח", "נושא", "סוג", "דקות", "תיאור", "מקור"]
+        rows = [[il(e.started_at), who, t.docno, comp or t.cust_des or "", t.details or "", cfg.WORK_KINDS.get(e.kind, e.kind), timer.minutes(e),
+                 e.description or "", "ידני" if e.source == "manual" else "טיימר"] for e, t, comp, who in await reports.time_rows(db, f)]
+    else:
+        data = await _drill(db, me, f, metric, key)
+        headers = ["מספר", "לקוח", "נושא", "מצב", "VIP", "אצל", "דחיפות", "נפתחה", "תגובה ראשונה", "נסגרה", "SLA", "איש קשר"]
+        fmt = lambda v: il(datetime.fromisoformat(v)) if v else ""      # noqa: E731
+        rows = [[r["docno"], r["company"] or "", r["details"] or "", r["state_label"], "כן" if r["vip"] else "", r["owner"] or "", r["level"] or "",
+                 fmt(r["started_at"]), fmt(r["first_response_at"]), fmt(r["closed_at"]),
+                 ("חריגה" if (r["sla"] or {}).get("breached") else f"{r['sla']['pct']}%" if r["sla"] and r["sla"].get("pct") is not None else ""),
+                 r["contact_name"] or ""] for r in data]
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(safe_row(headers))
+    w.writerows(safe_rows(rows))
+    await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_EXPORT", module="service_calls.reports", status=200,
+                          ip_address=client_ip(request), details={"kind": kind, "metric": metric if kind == "tickets" else None, "rows": len(rows),
+                                                                  "from": f.date_from.isoformat(), "to": f.date_to.isoformat()})
+    name = f"service-calls-{kind}-{f.date_from.isoformat()}-{f.date_to.isoformat()}.csv"
+    return Response(content="\ufeff" + out.getvalue(), media_type="text/csv; charset=utf-8", headers={"Content-Disposition": f"attachment; filename={name}"})

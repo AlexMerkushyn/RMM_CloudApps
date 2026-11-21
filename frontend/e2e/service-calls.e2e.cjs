@@ -259,6 +259,19 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('agreement form: plan, dates, targets per level', await page.getByTestId('svc-terms-critical-response').count() === 1 && (await page.getByTestId('svc-agreement-form').innerText()).includes('בתוקף מ'));
         await page.getByRole('button', { name: 'ביטול' }).click();
         await shot('agreements');
+        // «דוחות» (stage 3c): the numbers and the tickets behind one of them (no export — it is audited)
+        await page.goto(`${BASE}/service-calls/reports`);
+        await page.getByTestId('svc-report-received').waitFor({ timeout: 30000 });
+        const rep = (await api('/service-calls/reports/summary')).json;
+        check('reports: «נפתחו» as the server counts', (await page.getByTestId('svc-report-received').innerText()).includes(String(rep.totals.received)), String(rep.totals.received));
+        check('reports: backlog, SLA and technicians sections', await page.getByTestId('svc-report-backlog').count() === 1 && await page.getByTestId('svc-report-sla').count() === 1 && await page.getByTestId('svc-report-technicians').count() === 1);
+        await page.getByTestId('svc-report-received').click();
+        await page.getByTestId('svc-report-drill').waitFor();
+        await page.waitForFunction(() => !document.querySelector('[data-testid="svc-report-drill"] .MuiCircularProgress-root'), null, { timeout: 30000 });
+        const drillRows = await page.getByTestId('svc-report-drill').locator('tbody tr').count();
+        check('reports: «נפתחו» opens its tickets', drillRows === Math.min(rep.totals.received, 500) || (rep.totals.received === 0 && drillRows === 0), `${drillRows} rows / ${rep.totals.received}`);
+        await page.getByRole('button', { name: 'סגירה' }).click();
+        await shot('reports');
         // «תיק לקוח» → «קריאות שירות» / «הסכם שירות» (stage 3b): a company that has tickets
         const withCo = ((await api('/service-calls/tickets?page_size=50&active=true')).json.rows || []).find(r => r.company_id);
         if (withCo) {

@@ -195,3 +195,30 @@ export interface SvcCompanyView {
     rows: { docno: string; details: string | null; state: string; state_label: string; vip: boolean; started_at: string | null; state_since: string | null;
             owner: string | null; prio_status: string | null; contact_name: string | null; sla: SvcSlaBrief | null }[];
 }
+
+/** reports (stage 3c) */
+export interface SvcReportQuery { date_from?: string; date_to?: string; company_id?: string; owner_id?: string; vip?: boolean }
+export interface SvcStat { count: number; median: number | null; p90: number | null }
+export interface SvcReport {
+    filters: SvcReportQuery;
+    totals: { received: number; closed: number; cancelled: number; open_now: number; reopened: number; vip_received: number };
+    by_day: { day: string; received: number; closed: number }[];
+    backlog: { ages: { key: string; label: string; count: number }[]; states: { key: string; label: string; count: number }[] };
+    response: SvcStat; resolve: SvcStat;
+    sla: Record<string, { label: string; met: number; late: number; open_breach: number }>;
+    waits: { key: string; label: string; minutes: number }[];
+    time: { total_min: number; by_kind: { key: string; label: string; minutes: number }[] };
+    technicians: { user_id: string; name: string; open: number; closed: number; worked_min: number }[];
+    companies: { company_id: string | null; name: string; received: number; worked_min: number }[];
+    visits: { created: number; done: number; not_done: number; waiting: number; avg_days_to_arrive: number | null };
+    quotes: { created: number; by_step: Record<string, number>; approved_amount: number; declined_amount: number; step_labels: Record<string, string> };
+    lab: { received: number; returned: number; in_lab: number; avg_days_to_ready: number | null };
+    transfers: { created: number; accepted: number; declined: number; avg_min_to_accept: number | null };
+    freshness: { synced_at: string | null; sync_ok: boolean | null; monitor_from: string | null; partial: boolean };
+    metrics: Record<string, string>;
+    choices: { companies: { id: string; name: string }[]; technicians: { id: string; name: string }[] };
+}
+export interface SvcReportRow {
+    docno: string; company: string | null; details: string | null; state: string; state_label: string; vip: boolean; owner: string | null;
+    started_at: string | null; closed_at: string | null; first_response_at: string | null; level: string | null; contact_name: string | null; sla: SvcSlaBrief | null;
+}

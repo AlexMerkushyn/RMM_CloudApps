@@ -210,6 +210,13 @@ def env(app_client):
             # the dev server's real worker must not sync or push while the test rows exist (the owner may have both on) —
             # put back with the rest of the row in teardown
             row.writes_enabled, row.auto_sync = False, False
+            # today's real «מנהל תורן» (the owner may have set one) is set aside and put back in teardown — the bell tests expect none
+            from app.models.service_calls import SvcDuty
+            from app.services.service_calls.routes import today_il
+            d = await db.get(SvcDuty, today_il())
+            saved["_duty"] = {c.name: getattr(d, c.name) for c in SvcDuty.__table__.columns} if d is not None else None
+            if d is not None:
+                await db.delete(d)
             from app.services.portfolio_home import normalize
             co = Company(name=PREFIX + " Alpha", slug=PREFIX + "-alpha", portfolio_data=set_custname(normalize({}), "SVT001"))
             db.add(co)
@@ -220,7 +227,8 @@ def env(app_client):
                              "lead": {"service_calls.work": "write", "service_calls.assign": "write", "portfolio.work_procedures": "read"},
                              "tv": {"service_calls.tv": "read"},
                              "contract": {"service_calls.agreements": "write", "service_calls.work": "read"},
-                             "folio": {"portfolio.service_calls": "read"}}.items():
+                             "folio": {"portfolio.service_calls": "read"},
+                             "reporter": {"service_calls.reports": "read"}}.items():
                 g = UserGroup(name=f"{PREFIX}_{n}", permissions=normalize_permissions(perms))
                 db.add(g)
                 await db.flush()
@@ -238,8 +246,14 @@ def env(app_client):
             ss = await get_or_create_settings(db)
             ss.module_settings = saved_ms
             row = await sync.get_or_create(db)
+            duty = saved.pop("_duty", None)
             for k, v in saved.items():
                 setattr(row, k, v)
+            from app.models.service_calls import SvcDuty
+            from app.services.service_calls.routes import today_il
+            await db.execute(delete(SvcDuty).where(SvcDuty.day == today_il()))
+            if duty is not None:
+                db.add(SvcDuty(**duty))
             await db.commit()
 
     app_client.portal.call(cleanup)
@@ -1536,3 +1550,60 @@ def test_company_tab(env, monkeypatch):
     closed = c.get(url, headers=h["folio"], params={"active": False}).json()
     assert {r["docno"] for r in closed["rows"]} >= {"SVT26000142"} and "SVT26000141" not in {r["docno"] for r in closed["rows"]}
     assert c.get(f"/api/service-calls/company/{uuid_of('00000000-0000-4000-8000-000000000009')}", headers=h["folio"]).status_code == 404
+
+
+def test_reports(env, monkeypatch):
+    from app.models.service_calls import SvcTimeEntry
+    from app.routers import service_calls as router
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000151", STARTDATE=_t(now - timedelta(hours=3)), STATUSDATE=_t(now - timedelta(hours=3)), DETAILS="=HYPERLINK(\"x\")", CALLTYPECODE="VIP")
+    fake.put("SVT26000152", STARTDATE=_t(now - timedelta(days=5)), STATUSDATE=_t(now - timedelta(days=5)))
+    fake.put("SVT26000153", STARTDATE=_t(now - timedelta(days=2)), STATUSDATE=_t(now - timedelta(days=2)))
+    c.portal.call(_run, "full", fake, now)
+
+    async def shape():
+        async with AsyncSessionLocal() as db:
+            t = {x.docno: x for x in (await db.execute(select(SvcTicket).where(SvcTicket.docno.like("SVT2600015%")))).scalars()}
+            t["SVT26000153"].state, t["SVT26000153"].state_since = "closed", now - timedelta(days=1)          # closed in the period
+            t["SVT26000152"].started_at = now - timedelta(days=5)
+            t["SVT26000151"].first_response_at = t["SVT26000151"].started_at + timedelta(minutes=30)
+            t["SVT26000151"].sla_status = {"response": {"target": 20, "unit": "min", "pct": 150, "met_at": now.isoformat(), "breached": True, "final": False,
+                                                        "paused": False, "due_at": None}, "done": False}
+            t["SVT26000151"].owner_id = uuid_of(env.users["worker"])
+            db.add(SvcTimeEntry(ticket_id=t["SVT26000151"].id, user_id=uuid_of(env.users["worker"]), started_at=now - timedelta(minutes=50),
+                                ended_at=now - timedelta(minutes=5), kind="remote", source="manual"))
+            await db.commit()
+    c.portal.call(shape)
+    p = {"company_id": env.cid}
+    assert c.get("/api/service-calls/reports/summary", headers=h["worker"], params=p).status_code == 403
+    assert c.get("/api/service-calls/reports/summary", headers=h["reporter"], params={**p, "date_from": "2026-11-20", "date_to": "2026-11-01"}).status_code == 422
+    d = c.get("/api/service-calls/reports/summary", headers=h["reporter"], params=p).json()
+    assert d["totals"]["received"] == 3 and d["totals"]["closed"] == 1 and d["totals"]["open_now"] == 2 and d["totals"]["vip_received"] == 1
+    ages = {a["key"]: a["count"] for a in d["backlog"]["ages"]}
+    assert ages["lt1"] == 1 and ages["d3_7"] == 1
+    assert d["sla"]["response"]["late"] == 1 and d["time"]["total_min"] == 45
+    assert d["technicians"][0]["name"] == f"{PREFIX}_worker" and d["technicians"][0]["worked_min"] == 45 and d["technicians"][0]["open"] == 1
+    assert sum(x["received"] for x in d["by_day"]) == 3 and d["response"]["count"] == 1
+    # «נסגרו» counts by the closing moment: opened before the period, closed inside it
+    y = (datetime.now(TZ) - timedelta(days=1)).date().isoformat()
+    short = c.get("/api/service-calls/reports/summary", headers=h["reporter"], params={**p, "date_from": y}).json()
+    assert short["totals"]["closed"] == 1 and short["totals"]["received"] == 1
+    # every number has its tickets (the same definition)
+    drill = lambda metric, key=None: [r["docno"] for r in c.get("/api/service-calls/reports/tickets", headers=h["reporter"],
+                                                                params={**p, "metric": metric, **({"key": key} if key else {})}).json()["rows"]]
+    assert sorted(drill("received")) == ["SVT26000151", "SVT26000152", "SVT26000153"] and drill("closed") == ["SVT26000153"]
+    assert drill("backlog_age", "d3_7") == ["SVT26000152"] and drill("sla_late", "response") == ["SVT26000151"] and drill("vip") == ["SVT26000151"]
+    assert drill("technician", env.users["worker"]) == ["SVT26000151"]
+    assert c.get("/api/service-calls/reports/tickets", headers=h["reporter"], params={**p, "metric": "nope"}).status_code == 422
+    rows = c.get("/api/service-calls/reports/tickets", headers=h["reporter"], params={**p, "metric": "received"}).json()["rows"]
+    assert all(r["contact_name"] is None for r in rows)                      # reports alone do not show contacts
+    # the export: CSV, cells made safe, contacts hidden, audited
+    r = c.get("/api/service-calls/reports/export", headers=h["reporter"], params={**p, "kind": "tickets", "metric": "received"})
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+    body = r.content.decode("utf-8-sig")
+    assert "SVT26000151" in body and "'=HYPERLINK" in body and "דנה" not in body
+    t = c.get("/api/service-calls/reports/export", headers=h["reporter"], params={**p, "kind": "time"}).content.decode("utf-8-sig")
+    assert "SVT26000151" in t and ",45," in t

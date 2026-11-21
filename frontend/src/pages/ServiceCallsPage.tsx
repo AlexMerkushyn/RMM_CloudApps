@@ -368,6 +368,7 @@ const ServiceCallsPage: React.FC = () => {
     const canSettings = checkPermission(user, 'service_calls.settings', 'read');
     const canWrite = checkPermission(user, 'service_calls.work', 'write');
     const canAgreements = checkPermission(user, 'service_calls.agreements', 'read');
+    const canReports = checkPermission(user, 'service_calls.reports', 'read');
     const [selection, setSelection] = useState<GridRowSelectionModel>(NO_SELECTION);
     const [isManager, setIsManager] = useState(false);
     useEffect(() => {
@@ -419,6 +420,7 @@ const ServiceCallsPage: React.FC = () => {
                 <Button component={RouterLink} to="/service-calls/dashboard" variant="outlined" size="small" data-testid="svc-dashboard-link">לוח המנהל</Button>
                 <Button component={RouterLink} to="/service-calls/boards" variant="outlined" size="small" data-testid="svc-boards-link">יציאות, מעבדה והצעות</Button>
                 {canAgreements && <Button component={RouterLink} to="/service-calls/agreements" variant="outlined" size="small" data-testid="svc-agreements-link">הסכמי שירות</Button>}
+                {canReports && <Button component={RouterLink} to="/service-calls/reports" variant="outlined" size="small" data-testid="svc-reports-link">דוחות</Button>}
                 {canSettings && <ModuleSettingsLink module="service_calls" />}
             </Box>
             {data && !data.monitor_from && (

@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 3c: reports** (no migration).
+  - **Page «דוחות»** (`/service-calls/reports`, new permission «דוחות קריאות שירות» `service_calls.reports`).
+    - Filters: period (Israel's dates, up to a year), customer, technician, VIP only.
+    - Numbers: «נפתחו» / «נסגרו» (by the closing moment) / «בוטלו», by day; open now by age and state.
+    - Response and resolve times in working hours (median and P90; resolve uses the SLA clock when the ticket has one), and time spent waiting, by reason.
+    - SLA compliance per target, for tickets opened in the period.
+    - Worked time by technician (open / closed / time — load, not a rating), by kind and by customer.
+    - Visits, lab, quotes (amounts), hand-overs.
+  - **Drill-down.** Every number opens the tickets behind it, by the same definition (`reports.tickets`, at most 500).
+  - **Export.** CSV of tickets and of worked time, every cell through `utils/spreadsheet.safe_row`. A contact's name only for who may see contacts. Audited as `SERVICE_CALLS_EXPORT`.
+  - **«נתונים חלקיים»** shows when the period starts before «מעקב מתאריך» or the last sync failed.
+  - **Backend.**
+    - New module `services/service_calls/reports.py`, which also holds the definitions.
+    - Endpoints: `GET /service-calls/reports/summary`, `/reports/tickets`, `/reports/export`.
+  - **Tests.**
+    - New `test_reports`, with mutation checks on hiding contacts and on «נסגרו» counting by the closing moment.
+    - The fixture now sets today's real «מנהל תורן» aside and puts it back afterwards. The owner had set one on dev, and the bell tests expect none.
+    - E2E: 41 checks; nothing is exported.
+
 - **«קריאות שירות» — stage 3b: tabs in «תיק לקוח»** (no migration).
   - **«קריאות שירות»** (tab `/portfolio/:id/service-calls`).
     - Tiles: «פתוחות», «VIP פתוחות», «בחריגה מ-SLA», «נסגרו ב-30 יום».

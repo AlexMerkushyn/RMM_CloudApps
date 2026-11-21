@@ -37,6 +37,7 @@ const ServiceCallsBoardsPage = React.lazy(() => import('./pages/ServiceCallsBoar
 const ServiceCallsDashboardPage = React.lazy(() => import('./pages/ServiceCallsDashboardPage'));
 const ServiceCallsMyDayPage = React.lazy(() => import('./pages/ServiceCallsMyDayPage'));
 const ServiceCallsAgreementsPage = React.lazy(() => import('./pages/ServiceCallsAgreementsPage'));
+const ServiceCallsReportsPage = React.lazy(() => import('./pages/ServiceCallsReportsPage'));
 const ServiceCallsTvPage = React.lazy(() => import('./pages/ServiceCallsTvPage'));
 const CdataPage = React.lazy(() => import('./pages/CdataPage'));
 const M365Page = React.lazy(() => import('./pages/M365Page'));
@@ -157,6 +158,7 @@ function App() {
                       <Route path="/service-calls/dashboard" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsDashboardPage /></RequireAuth>} />
                       <Route path="/service-calls/my-day" element={<RequireAuth permission="service_calls.work" module="service_calls"><ServiceCallsMyDayPage /></RequireAuth>} />
                       <Route path="/service-calls/agreements" element={<RequireAuth permission="service_calls.agreements" module="service_calls"><ServiceCallsAgreementsPage /></RequireAuth>} />
+                      <Route path="/service-calls/reports" element={<RequireAuth permission="service_calls.reports" module="service_calls"><ServiceCallsReportsPage /></RequireAuth>} />
                       <Route path="/telephony" element={<RequireAuth permission={['voice_ai.calls', 'voice_ai.settings', 'telephony.view', 'telephony.settings', 'telephony.phones', 'telephony.assign', 'telephony.template', 'telephony.restrictions', 'telephony.provision_own', 'telephony.provision_any', 'telephony.calls_own', 'telephony.calls_all']} module="telephony"><TelephonyPage /></RequireAuth>} />
                       <Route path="/voice-ai" element={<VoiceAiMoved />} />
                       <Route path="/screenconnect/*" element={<RequireAuth permission={['screenconnect.view', 'screenconnect.settings']} module="screenconnect"><ScreenConnectPage /></RequireAuth>} />
