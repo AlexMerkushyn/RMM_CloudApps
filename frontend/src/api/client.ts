@@ -1699,6 +1699,9 @@ export const api = {
     svcIncidentRemove: (id: number, docno: string) => client.delete<SvcIncident>(`/service-calls/incidents/${id}/tickets/${encodeURIComponent(docno)}`).then(r => r.data),
     svcIncidentUpdate: (id: number, text: string, dry_run: boolean) => client.post<SvcIncidentPlan>(`/service-calls/incidents/${id}/update`, { text, dry_run }).then(r => r.data),
     svcIncidentClose: (id: number) => client.post<SvcIncident>(`/service-calls/incidents/${id}/close`).then(r => r.data),
+    svcDialOptions: (docno: string) => client.get<{ can: boolean; numbers: { which: string; label: string; number: string }[] }>(`/service-calls/tickets/${encodeURIComponent(docno)}/dial`).then(r => r.data),
+    svcDial: (docno: string, which: string, device?: string | null) =>
+        client.post<{ ext: string; number: string; device: string | null }>(`/service-calls/tickets/${encodeURIComponent(docno)}/dial`, { which, device: device || null }).then(r => r.data),
     svcHealth: () => client.get<SvcHealth>('/service-calls/health').then(r => r.data),
     svcHistoryStart: (months: number) => client.post<SvcHealth>('/service-calls/history/start', { months }).then(r => r.data),
     svcHistoryCancel: () => client.post<SvcHealth>('/service-calls/history/cancel').then(r => r.data),

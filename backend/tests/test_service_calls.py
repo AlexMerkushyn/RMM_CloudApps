@@ -1954,3 +1954,55 @@ def test_incidents(env, monkeypatch):
     assert c.post(up, headers=h["lead"], json={"text": text, "dry_run": True}).status_code == 409
     assert c.get("/api/service-calls/tickets/SVT26000201", headers=h["worker"]).json()["incident"] is None
     assert c.portal.call(_ticket, "SVT26000201")[0].state == "unassigned"
+
+
+def test_dial_from_ticket(env, monkeypatch):
+    """«התקשרות דרך המרכזייה» (owner 2026-11-21): the PBX rings MY phone and dials the ticket's contact — only the ticket's own numbers,
+    the same rules as the journal (telephony rights, my number, no emergency / hidden / abroad), audited, an event on the ticket."""
+    from app.routers import service_calls as router
+    from app.routers import telephony_dial
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    now = datetime.now(timezone.utc)
+    rang = []
+
+    class Pbx:
+        async def call(self, op, args):
+            rang.append((op, dict(args)))
+    async def devices(db, ext):
+        return Pbx(), 9, [{"ip": "10.0.0.50", "port": None}]
+    monkeypatch.setattr(telephony_dial, "_my_devices", devices)
+
+    async def setup():
+        from app.routers.backup import get_or_create_settings
+        async with AsyncSessionLocal() as db:
+            ss = await get_or_create_settings(db)
+            ss.module_settings = {**(ss.module_settings or {}), "telephony": True}      # put back by the fixture
+            u = (await db.execute(select(User).where(User.username == f"{PREFIX}_phone"))).scalars().first()
+            u.pbx_extension = "98761"
+            await db.commit()
+    c.portal.call(setup)
+    fake = FakeClient()
+    fake.put("SVT26000211", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), PHONENUM="+972-52-111-2233")
+    fake.put("SVT26000212", STARTDATE=_t(now - timedelta(hours=1)), STATUSDATE=_t(now - timedelta(hours=1)), PHONENUM="112")
+    c.portal.call(_run, "full", fake, now)
+    opts = c.get("/api/service-calls/tickets/SVT26000211/dial", headers=h["phone"]).json()
+    assert opts["can"] and opts["numbers"][0]["which"] == "contact"
+    assert c.get("/api/service-calls/tickets/SVT26000211/dial", headers=h["worker"]).json()["can"] is False        # no telephony rights
+    assert c.post("/api/service-calls/tickets/SVT26000211/dial", headers=h["worker"], json={}).status_code == 403
+    r = c.post("/api/service-calls/tickets/SVT26000211/dial", headers=h["phone"], json={"which": "contact"})
+    assert r.status_code == 200 and rang[-1] == ("call.originate", {"ext": "98761", "number": "0521112233"})
+    r = c.post("/api/service-calls/tickets/SVT26000211/dial", headers=h["phone"], json={"which": "contact", "device": "10.0.0.50:"})
+    assert r.status_code == 200 and rang[-1][1]["contact"] == {"ip": "10.0.0.50", "port": None}
+    assert c.post("/api/service-calls/tickets/SVT26000211/dial", headers=h["phone"], json={"which": "employee_mobile"}).status_code == 422   # no such number
+    assert c.post("/api/service-calls/tickets/SVT26000212/dial", headers=h["phone"], json={"which": "contact"}).status_code == 422          # emergency
+    assert c.get("/api/service-calls/tickets/SVT26000212/dial", headers=h["phone"]).json()["numbers"] == []
+    assert len(rang) == 2
+    card = c.get("/api/service-calls/tickets/SVT26000211", headers=h["phone"]).json()
+    assert sum(1 for e in card["events"] if e["kind"] == "call_dialed") == 2
+
+    async def audit():
+        from sqlalchemy import text as sql
+        async with AsyncSessionLocal() as db:
+            return (await db.execute(sql("SELECT count(*) FROM audit_logs WHERE action = 'PBX_CALL_DIAL' AND target_id = 'SVT26000211'"))).scalar()
+    assert c.portal.call(audit) >= 2

@@ -7,6 +7,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import { Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Typography } from '@mui/material';
+import type { TpMyDevice } from '../../types/telephony';
 import { CallMade as OutIcon, CallReceived as InIcon, Star as StarIcon } from '@mui/icons-material';
 import { useSnackbar } from 'notistack';
 import { api } from '../../api/client';
@@ -96,5 +97,50 @@ export const CallTicketsDialog: React.FC<{ callId: string | null; canWrite: bool
             </DialogContent>
             <DialogActions><Button onClick={close}>סגירה</Button></DialogActions>
         </Dialog>
+    );
+};
+
+/** «התקשרות דרך המרכזייה» next to the phone (owner 2026-11-21): the PBX rings my phone (one device or all), then dials the ticket's
+ * number — only the ticket's own numbers; the server checks the telephony rights, my internal number and the number itself. */
+export const DialButton: React.FC<{ t: SvcTicketCard; onDone: () => void }> = ({ t, onDone }) => {
+    const { enqueueSnackbar } = useSnackbar();
+    const [opts, setOpts] = useState<{ which: string; label: string; number: string }[] | null>(null);
+    const [pick, setPick] = useState<{ numbers: { which: string; label: string; number: string }[]; devices: TpMyDevice[] } | null>(null);
+    const [which, setWhich] = useState('contact');
+    const [busy, setBusy] = useState(false);
+    useEffect(() => {
+        let alive = true;
+        api.svcDialOptions(t.docno).then(r => { if (alive) setOpts(r.can ? r.numbers : []); }).catch(() => { if (alive) setOpts([]); });
+        return () => { alive = false; };
+    }, [t.docno]);
+    if (!opts || opts.length === 0) return null;
+    const dial = async (w: string, device?: string | null) => {
+        setBusy(true);
+        try { const r = await api.svcDial(t.docno, w, device); enqueueSnackbar(`הטלפון שלך (${r.ext}) מצלצל — כשעונים, המרכזייה מחייגת ל-${r.number}`, { variant: 'success' }); setPick(null); onDone(); }
+        catch (e) { enqueueSnackbar(apiErrorText(e, 'ההתקשרות נכשלה'), { variant: 'error', autoHideDuration: 8000 }); } finally { setBusy(false); }
+    };
+    const start = async () => {
+        let devices: TpMyDevice[] = [];
+        try { const d = await api.tpMyDevices(); if (!d.ready) { enqueueSnackbar(d.reason || 'אי אפשר להתקשר מהפורטל עכשיו', { variant: 'warning' }); return; } devices = d.devices; } catch { /* the server says why */ }
+        if (opts.length === 1 && devices.length <= 1) { dial(opts[0].which); return; }
+        setWhich(opts[0].which); setPick({ numbers: opts, devices });
+    };
+    return (
+        <>
+            <Button size="small" disabled={busy} onClick={start} data-testid="svc-dial">התקשרות דרך המרכזייה</Button>
+            <Dialog open={!!pick} onClose={() => setPick(null)} maxWidth="xs" fullWidth>
+                <DialogTitle>התקשרות דרך המרכזייה</DialogTitle>
+                <DialogContent>
+                    {pick && pick.numbers.length > 1 && <>
+                        <Typography variant="body2" fontWeight={600}>לאיזה מספר</Typography>
+                        {pick.numbers.map(n => <Box key={n.which}><Button size="small" variant={which === n.which ? 'contained' : 'text'} onClick={() => setWhich(n.which)}>{n.label}: <bdi dir="ltr">{n.number}</bdi></Button></Box>)}
+                    </>}
+                    <Typography variant="body2" fontWeight={600} sx={{ mt: 1 }}>מאיזה מכשיר שלי</Typography>
+                    <Box><Button size="small" disabled={busy} onClick={() => dial(which)}>כל המכשירים שלי</Button></Box>
+                    {pick?.devices.map(d => <Box key={d.id}><Button size="small" disabled={busy} onClick={() => dial(which, d.id)}>{d.kind_label} · {d.label}</Button></Box>)}
+                </DialogContent>
+                <DialogActions><Button onClick={() => setPick(null)}>ביטול</Button></DialogActions>
+            </Dialog>
+        </>
     );
 };

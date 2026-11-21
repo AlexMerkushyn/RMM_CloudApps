@@ -581,7 +581,7 @@ npx tsc -p tsconfig.app.json --noEmit   # сейчас проходит без �
       - `missed_tasks(only=…)` — в тике при включённой телефонии; задача только если открыт ровно один тикет с этим номером; закрывается по `callback_at`.
     - Эндпоинты: `POST/DELETE /service-calls/tickets/{docno}/calls/{call_id}`, `POST …/time`, `GET /service-calls/calls/{call_id}/tickets` (work read + видимость звонка).
     - Frontend: `components/ServiceCalls/SvcCalls.tsx` (`CallsBlock` в карточке, `CallTicketsDialog`), кнопка «קריאות» в `TpCalls`, «קריאות פתוחות» в `CallWatcher` (→ `/service-calls?call=`), ссылка `tel:` у телефона.
-    - Click-to-call из тикета не сделан (правило владельца: только номер из журнала).
+    - «התקשרות דרך המרכזייה» из тикета (решение владельца 2026-11-21): `GET/POST /service-calls/tickets/{docno}/dial` → `routers/telephony_dial.originate` (единая функция `call.originate`, через неё идёт и звонок из журнала). Только номера самого тикета (`_ticket_numbers`: контакт, work / mobile сотрудника), права звонков телефонии и свой внутренний номер, аудит `PBX_CALL_DIAL` с target = номер тикета, событие `call_dialed`; `DialButton` в `SvcCalls.tsx`.
   - **Этап 4б (2026-11-21): оборудование клиента в тикетах.** Миграция `z6c8e0g2i4k6`: `svc_ticket_assets` (ticket + source + key уникально, `serial`, `label` — снимок).
     - `services/service_calls/assets.py`, источники `SOURCES`:
       - portal — `svc_assets`;

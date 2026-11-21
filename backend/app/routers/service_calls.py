@@ -1970,3 +1970,56 @@ async def incident_close(incident_id: int, request: Request, db: AsyncSession = 
     await log_audit_event(user_id=me.id, user_name=me.username, action="SERVICE_CALLS_INCIDENT", module="service_calls.work", status=200,
                           ip_address=client_ip(request), details={"action": "close", "incident_id": inc.id})
     return await incidents.detail(db, inc)
+
+
+# ---------- «התקשרות» from a ticket through the PBX (owner 2026-11-21) ----------
+
+class TicketDialIn(BaseModel):
+    which: str = Field("contact", pattern="^(contact|employee_work|employee_mobile)$")
+    device: Optional[str] = Field(None, max_length=64)
+
+
+async def _ticket_numbers(db: AsyncSession, t) -> dict:
+    """The numbers the portal may dial for a ticket — only its own records, never one typed by hand."""
+    from app.routers.telephony_dial import dial_number
+    out = {}
+    if t.contact_phone and dial_number(t.contact_phone):
+        out["contact"] = t.contact_phone
+    if t.employee_id:
+        emp = await db.get(Employee, t.employee_id)
+        if emp is not None:
+            if emp.work_phone and dial_number(emp.work_phone):
+                out["employee_work"] = emp.work_phone
+            if emp.mobile_phone and dial_number(emp.mobile_phone):
+                out["employee_mobile"] = emp.mobile_phone
+    return out
+
+
+@router.get("/tickets/{docno}/dial")
+async def ticket_dial_options(docno: str, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """What «התקשרות דרך המרכזייה» may call: the ticket's numbers (labels), and whether I can (module, rights, my number)."""
+    from app.dependencies import user_can
+    t = await _get(db, docno)
+    ok = await svc_calls.telephony_on(db) and bool(me.pbx_extension) and (user_can(me, "telephony.calls_own", "read") or user_can(me, "telephony.calls_all", "read"))
+    labels = {"contact": "איש הקשר בקריאה", "employee_work": "טלפון בעבודה (עובדים)", "employee_mobile": "נייד (עובדים)"}
+    nums = await _ticket_numbers(db, t) if ok else {}
+    return {"can": ok and bool(nums), "numbers": [{"which": k, "label": labels[k], "number": v} for k, v in nums.items()]}
+
+
+@router.post("/tickets/{docno}/dial")
+async def ticket_dial(docno: str, body: TicketDialIn, request: Request, db: AsyncSession = Depends(get_db), me: User = Depends(work_read)):
+    """The PBX rings my phone, then dials the ticket's contact (helper ≥ 9) — the same rules and audit as «התקשרות» in the journal."""
+    from app.dependencies import user_can
+    from app.routers.telephony_dial import originate
+    if not await svc_calls.telephony_on(db):
+        raise HTTPException(status_code=409, detail="המודול «טלפוניה» כבוי")
+    if not (user_can(me, "telephony.calls_own", "read") or user_can(me, "telephony.calls_all", "read")):
+        raise HTTPException(status_code=403, detail="התקשרות דרך המרכזייה — למי שיש לו «יומן השיחות שלי» או «יומן כל השיחות»")
+    t = await _get(db, docno)
+    number = (await _ticket_numbers(db, t)).get(body.which)
+    if not number:
+        raise HTTPException(status_code=422, detail="אין לקריאה מספר כזה שאפשר להתקשר אליו")
+    res = await originate(db, me, number, body.device, client_ip(request), target_id=t.docno, extra={"source": "service_calls", "which": body.which})
+    db.add(SvcEvent(ticket_id=t.id, kind="call_dialed", source="portal", user_id=me.id, at=datetime.now(timezone.utc), data={"which": body.which}))
+    await db.commit()
+    return res

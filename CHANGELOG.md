@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות»: «התקשרות דרך המרכזייה» from a ticket** (owner's decision 2026-11-21, no migration).
+  - **What it does.** Next to the contact's phone in the card, the PBX rings my phone (all my devices, or one I choose) and dials the ticket's number when I answer. It uses helper ≥ 9, `call.originate`, exactly like «התקשרות» in the call journal.
+  - **Which numbers.** Only the ticket's own: the contact's phone in the ticket, or its employee's work / mobile phone on «עובדים». A typed number is never accepted. Emergency, hidden and abroad numbers are refused.
+  - **Who.** Only users with «יומן השיחות שלי» / «יומן כל השיחות» and an internal number, while the telephony module is on.
+  - **Records.** Audited as `PBX_CALL_DIAL` (target = the ticket number), plus the event «התקשרות ללקוח דרך המרכזייה» on the ticket.
+  - **Backend.**
+    - `routers/telephony_dial.originate` is now the one function that asks the PBX to dial; the journal's `dial` uses it too.
+    - New endpoints `GET/POST /service-calls/tickets/{docno}/dial`.
+  - **Tests.** `test_dial_from_ticket` (a fake PBX).
+
 ## [2.43.0] - 2026-11-21
 
 **«קריאות שירות» — the new module (stages 0–4), and the old «פתיחת קריאה» module removed.** The module is off by default (ניהול → מודולים ואינטגרציות), and «כתיבה ל-Priority» is off by default.

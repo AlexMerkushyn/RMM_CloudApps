@@ -43,6 +43,7 @@ EVENT_TEXT = {
     "rule": "כלל אוטומטי",
     "sla_breach": "חריגה מיעד SLA",
     "call_linked": "שיחה קושרה לקריאה",
+    "call_dialed": "התקשרות ללקוח דרך המרכזייה",
     "device_linked": "מכשיר קושר לקריאה",
     "incident_added": "צורפה לתקלה כללית",
     "incident_removed": "הוצאה מתקלה כללית",

@@ -26,7 +26,7 @@ import { TaskList } from '../components/ServiceCalls/SvcTasks';
 import { BulkBar, ViewsMenu } from '../components/ServiceCalls/SvcQueueTools';
 import { ActionButton } from '../components/ServiceCalls/SvcKits';
 import { SlaChip, SlaPanel } from '../components/ServiceCalls/SvcSla';
-import { CallsBlock, CallTicketsDialog } from '../components/ServiceCalls/SvcCalls';
+import { CallsBlock, CallTicketsDialog, DialButton } from '../components/ServiceCalls/SvcCalls';
 import { DevicesBlock } from '../components/ServiceCalls/SvcDevices';
 import { KmsButton } from '../components/ServiceCalls/SvcKnowledge';
 import { IncidentBanner } from '../components/ServiceCalls/SvcIncidents';
@@ -308,7 +308,7 @@ const TicketCard: React.FC<{ docno: string; onClose: () => void; onChanged: () =
                 <Field label="איש קשר" value={t.employee && t.company_id
                     ? <><RouterLink to={`/portfolio/${t.company_id}/employees`}>{t.employee.name}</RouterLink>{t.contact_name && t.contact_name !== t.employee.name ? ` (${t.contact_name})` : ''}</>
                     : t.contact_name} />
-                <Field label="טלפון" value={t.contact_phone && <><bdi dir="ltr">{t.contact_phone}</bdi>{' '}<a href={`tel:${t.contact_phone.replace(/[^\d+]/g, '')}`} data-testid="svc-tel">התקשרות</a></>} />
+                <Field label="טלפון" value={t.contact_phone && <><bdi dir="ltr">{t.contact_phone}</bdi>{' '}<a href={`tel:${t.contact_phone.replace(/[^\d+]/g, '')}`} data-testid="svc-tel">התקשרות</a>{' '}<DialButton t={t} onDone={() => setTick(x => x + 1)} /></>} />
                 <Field label="נפתחה" value={dt(t.started_at)} />
                 <Field label="טכנאי ב-Priority" value={t.prio_technician && <>{t.prio_technician}{t.technician_user ? ` (${t.technician_user})` : ''}{!t.technician_assigned ? ' — לא שובץ' : ''}</>} />
                 <Field label="סטטוס עודכן" value={dt(t.prio_status_at)} />
