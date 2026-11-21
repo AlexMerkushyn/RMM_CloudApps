@@ -243,8 +243,9 @@ def env(app_client):
     except Exception as exc:  # pragma: no cover
         pytest.skip(f"database not available: {exc}")
     yield SimpleNamespace(client=app_client, cid=cid, h=tokens, users=users)
-    app_client.portal.call(teardown, saved_ms, saved)
+    # the test rows go first, then the owner's settings come back («כתיבה ל-Priority» on again must never see an SVT outbox row)
     app_client.portal.call(cleanup)
+    app_client.portal.call(teardown, saved_ms, saved)
 
 
 async def _run(kind, fake, now):
@@ -1226,3 +1227,66 @@ def test_checklists_procedures_actions(env, monkeypatch):
     assert any(m["kind"] == "reply" and m["text"].endswith("(נערך)") for m in card["messages"])
     titles = [k["title"] for k in card["tasks"]]
     assert "להתקשר שוב" in titles and titles.count("לנקות ראש") == 1 and "בוצעה פעולה מוכנה" in [e["text"] for e in card["events"]]
+
+
+# ------------------------------------------------------------------ stage 2g: automatic rules with a journal
+
+def test_auto_rules_journal(env, monkeypatch):
+    from app.models.service_calls import SvcRuleHit
+    from app.routers import service_calls as router
+    from app.services.service_calls import rules
+    monkeypatch.setattr(router, "_queue_push", lambda: None)
+    c, h = env.client, env.h
+    # settings: switches and thresholds, checked
+    assert c.put("/api/service-calls/settings", headers=h["admin"], json={"auto_rules": {"stale_hours": 1}}).status_code == 422
+    s = c.put("/api/service-calls/settings", headers=h["admin"], json={"auto_rules": {"stale_hours": 24, "vip_untaken_min": 15, "nope": 1}}).json()
+    assert s["auto_rules"]["stale_hours"] == 24 and "nope" not in s["auto_rules"] and s["auto_rule_labels"]["stale"] == "קריאה בלי תנועה"
+    now = datetime.now(timezone.utc)
+    fake = FakeClient()
+    fake.put("SVT26000121", STARTDATE=_t(now - timedelta(hours=2)), STATUSDATE=_t(now - timedelta(hours=2)), TECHNICIANLOGIN="מעבדה")
+    fake.put("SVT26000122", STARTDATE=_t(now - timedelta(minutes=20)), STATUSDATE=_t(now - timedelta(minutes=20)), TECHNICIANLOGIN="מעבדה", CALLTYPECODE="VIP")
+    fake.put("SVT26000123", STARTDATE=_t(now - timedelta(days=2)), STATUSDATE=_t(now - timedelta(days=2)), TECHNICIANLOGIN="מעבדה")
+    c.portal.call(_run, "full", fake, now)
+    card = c.get("/api/service-calls/tickets/SVT26000123", headers=h["worker"]).json()
+    c.post("/api/service-calls/tickets/SVT26000123/take", headers=h["worker"], json={"version": card["version"]})
+
+    async def stop_moving(docno, hours):
+        async with AsyncSessionLocal() as db:
+            t = (await db.execute(select(SvcTicket).where(SvcTicket.docno == docno))).scalars().first()
+            t.state_since = t.last_tech_at = datetime.now(timezone.utc) - timedelta(hours=hours)
+            await db.commit()
+            return t.version
+    version = c.portal.call(stop_moving, "SVT26000123", 30)
+
+    async def evaluate():
+        async with AsyncSessionLocal() as db:
+            await rules.evaluate(db)
+            mine = (await db.execute(select(SvcRuleHit.rule, SvcTicket.docno).join(SvcTicket, SvcTicket.id == SvcRuleHit.ticket_id)
+                                     .where(SvcTicket.docno.like("SVT%")))).all()
+            return sorted((r, d) for r, d in mine)
+    hits = c.portal.call(evaluate)
+    assert ("unassigned_long", "SVT26000121") in hits and ("vip_untaken", "SVT26000122") in hits and ("stale", "SVT26000123") in hits
+    assert ("vip_untaken", "SVT26000121") not in hits and ("unassigned_long", "SVT26000122") not in hits     # 20 min < 60
+    assert c.portal.call(evaluate) == hits                                     # once per occurrence
+    # the journal and the timeline; the rule changed nothing on the ticket
+    j = c.get("/api/service-calls/rules/journal", headers=h["tech"], params={"rule": "stale"}).json()
+    assert any(x["docno"] == "SVT26000123" and x["label"] == "קריאה בלי תנועה" and x["data"]["hours"] == 24 for x in j["hits"])
+    card = c.get("/api/service-calls/tickets/SVT26000123", headers=h["worker"]).json()
+    assert card["version"] == version and card["owner"] == f"{PREFIX}_worker" and card["state"] == "assigned"
+    assert any(e["text"] == "כלל אוטומטי" and e["data"].get("reason") == "קריאה בלי תנועה" for e in card["events"])
+    # the bell: the owner; the manager gets the count; the dashboard tile and journal
+    stale = lambda who: [i for i in c.get("/api/notifications", headers=h[who]).json()["items"] if "בלי תנועה" in i["title"]]
+    assert any(i["title"] == "קריאה בלי תנועה 24+ שעות: SVT26000123" for i in stale("worker"))
+    assert any(i["link"] == "/service-calls/dashboard" for i in stale("lead")) and not any("SVT26000123" in i["title"] for i in stale("other"))
+    dash = c.get("/api/service-calls/dashboard", headers=h["tech"]).json()
+    assert dash["tiles"]["stale"] >= 1 and dash["stale_hours"] == 24 and any(x["docno"] == "SVT26000123" for x in dash["journal"])
+    # a movement or a running timer ends it; a switched-off rule neither records nor notifies
+    card = c.post("/api/service-calls/tickets/SVT26000123/timer/start", headers=h["worker"], json={}).json()
+    assert not any("SVT26000123" in i["title"] for i in stale("worker"))
+    c.portal.call(stop_moving, "SVT26000123", 30)                               # a long running timer is work — still not «בלי תנועה»
+    assert not any("SVT26000123" in i["title"] for i in stale("worker"))
+    c.post("/api/service-calls/timer/stop", headers=h["worker"], json={})
+    c.portal.call(stop_moving, "SVT26000123", 30)
+    assert any("SVT26000123" in i["title"] for i in stale("worker"))
+    c.put("/api/service-calls/settings", headers=h["admin"], json={"auto_rules": {"stale": False, "vip_untaken": False}})
+    assert stale("worker") == [] and not any("SVT26000122" in i["title"] for i in c.get("/api/notifications", headers=h["worker"]).json()["items"])

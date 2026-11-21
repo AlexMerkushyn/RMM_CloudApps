@@ -11,7 +11,7 @@ svc_events       everything that happened to a ticket (new, status / technician 
 svc_technicians  a portal user ↔ their Priority login (TECHNICIANLOGIN); every active portal user is a technician
 svc_outbox       the writes to Priority (status + technician), one row per action, idempotent, visible as ממתין / נכשל
 """
-from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, func, text
+from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 
 from app.models.base import Base
@@ -27,6 +27,7 @@ class SvcSettings(Base):
     unassigned_alert_min = Column(Integer, nullable=False, default=60, server_default="60")   # a ticket without an owner this long → the manager of the day
     onsite_alert_min = Column(Integer, nullable=False, default=180, server_default="180")     # «אצל לקוח» this long → a reminder (stage 2d)
     transfer_accept_min = Column(Integer, nullable=False, default=30, server_default="30")    # a hand-over nobody accepted this long → the manager (stage 2e)
+    auto_rules = Column(JSONB, nullable=False, default=dict, server_default="{}")             # settings.normalize_auto_rules (stage 2g)
     monitor_from = Column(Date, nullable=True)               # tickets opened / changed from this day on (owner 2026-11-20)
     interval_work_s = Column(Integer, nullable=False, default=60, server_default="60")      # inside working hours
     interval_off_s = Column(Integer, nullable=False, default=900, server_default="900")     # outside them
@@ -391,3 +392,17 @@ class SvcActionTemplate(Base):
     active = Column(Boolean, nullable=False, default=True, server_default="true")
     updated_by = Column(String(255), nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class SvcRuleHit(Base):
+    """«יומן כללים» (CONCEPT.md §9, stage 2g): every time an automatic rule found a ticket — once per occurrence (`fp`, e.g. the
+    moment the ticket stopped moving). The rules only record and notify; they never change a ticket or write to Priority. Never deleted."""
+    __tablename__ = "svc_rule_hits"
+    __table_args__ = (UniqueConstraint("rule", "ticket_id", "fp", name="uq_svc_rule_hit"),)
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    rule = Column(String(24), nullable=False, index=True)
+    ticket_id = Column(BigInteger, ForeignKey("svc_tickets.id", ondelete="CASCADE"), nullable=False, index=True)
+    fp = Column(String(64), nullable=False)
+    at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), index=True)
+    data = Column(JSONB, nullable=False, default=dict, server_default="{}")

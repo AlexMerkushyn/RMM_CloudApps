@@ -15,6 +15,7 @@ export interface SvcSettings {
     duty_self: boolean;
     unassigned_alert_min: number;
     transfer_accept_min: number;
+    auto_rules: SvcAutoRules; auto_rule_labels: Record<string, string>;
     onsite_alert_min: number;
     wait_reasons: Record<string, string>;
     close_codes: Record<string, string>;
@@ -39,7 +40,7 @@ export interface SvcSettings {
     connection: { configured: boolean; mock: boolean };
 }
 export interface SvcRules { vip_statuses: string[]; vip_call_types: string[]; unassigned_logins: string[]; write_status: Record<string, string> }
-export type SvcSettingsIn = Partial<Pick<SvcSettings, 'auto_sync' | 'writes_enabled' | 'duty_self' | 'unassigned_alert_min' | 'onsite_alert_min' | 'transfer_accept_min' | 'monitor_from' | 'interval_work_s' | 'interval_off_s' | 'full_minutes' | 'body_minutes' | 'daily_call_limit' | 'calendar' | 'status_map' | 'rules'>>;
+export type SvcSettingsIn = Partial<Pick<SvcSettings, 'auto_sync' | 'writes_enabled' | 'duty_self' | 'unassigned_alert_min' | 'onsite_alert_min' | 'transfer_accept_min' | 'auto_rules' | 'monitor_from' | 'interval_work_s' | 'interval_off_s' | 'full_minutes' | 'body_minutes' | 'daily_call_limit' | 'calendar' | 'status_map' | 'rules'>>;
 export interface SvcTechnicians {
     users: { id: string; username: string; full_name: string | null; priority_login: string | null }[];
     logins_seen: { login: string; tickets: number; linked: boolean; means_unassigned: boolean }[];
@@ -83,7 +84,11 @@ export interface SvcDashboard {
     companies: { company_id: string | null; name: string | null; open: number }[];
     decide: { docno: string; company: string | null; details: string | null; vip: boolean; why: string; owner: string | null }[];
     presence: SvcPresence[];
+    stale_hours: number; journal: SvcRuleHit[];
 }
+/** automatic rules (stage 2g) */
+export type SvcAutoRules = Record<string, boolean | number> & { vip_untaken_min: number; stale_hours: number; pool_days: number };
+export interface SvcRuleHit { id: number; rule: string; label: string; at: string; docno: string; company: string | null; details: string; vip: boolean; data: Record<string, unknown> }
 /** presence of a technician (stage 2d) */
 export interface SvcPresence {
     user_id: string; name: string; on_shift: boolean; shift_started_at: string | null; status: string | null; status_label: string;

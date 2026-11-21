@@ -13,7 +13,7 @@ Computed on request from our DB (services/module_status.py, the firewall copy) �
 
   service_calls  «קריאות שירות» (stage 1B2b): on MY tickets — a customer answered after my last action, the follow-up
              time of a waiting ticket came, a write to Priority failed / conflicted; for everyone who works on tickets — a VIP
-             ticket nobody took for VIP_UNTAKEN_MIN minutes. service_calls.work, the module on
+             ticket nobody took for `auto_rules.vip_untaken_min` minutes (default 15). service_calls.work, the module on
 
 Each item: {key, kind, severity warn|error, title, text, link, at}. `key` changes when the condition changes (another
 day, another message), so the page can tell new ones from those already seen (kept per browser).
@@ -268,14 +268,17 @@ async def for_user(db: AsyncSession, user) -> list[dict]:
     return out
 
 
-VIP_UNTAKEN_MIN = 15
 
 
 async def _service_calls(db: AsyncSession, user) -> list[dict]:
     from sqlalchemy import or_
     from app.models.service_calls import SvcOutbox, SvcTicket
+    from app.models.service_calls import SvcSettings
+    from app.services.service_calls import settings as svc_cfg
     now = datetime.now(timezone.utc)
     out: list[dict] = []
+    srow = await db.get(SvcSettings, 1)
+    auto = svc_cfg.normalize_auto_rules(srow.auto_rules if srow else None)     # stage 2g: a switched-off rule does not notify either
     mine = (await db.execute(select(SvcTicket).where(SvcTicket.owner_id == user.id, SvcTicket.prio_active.is_(True)))).scalars().all()
     for t in mine:
         link = f"/service-calls?t={t.docno}"
@@ -283,7 +286,7 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"svc:reply:{t.docno}:{t.last_customer_at.isoformat()}", "kind": "service_calls", "severity": "warn",
                         "title": f"הלקוח השיב בקריאה {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
                         "link": link, "at": t.last_customer_at.isoformat()})
-        if t.state == "waiting" and t.follow_up_at and t.follow_up_at <= now:
+        if auto["follow_up_due"] and t.state == "waiting" and t.follow_up_at and t.follow_up_at <= now:
             out.append({"key": f"svc:due:{t.docno}:{t.follow_up_at.isoformat()}", "kind": "service_calls", "severity": "warn",
                         "title": f"מועד המעקב הגיע: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
                         "link": link, "at": t.follow_up_at.isoformat()})
@@ -328,11 +331,10 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
     # the manager of the day (stage 2b): tickets nobody took for `unassigned_alert_min`; with no manager today — those with
     # «שיבוץ וניהול», plus a reminder to set one during working hours
     from app.dependencies import user_can as _can
-    from app.models.service_calls import SvcDuty, SvcSettings
+    from app.models.service_calls import SvcDuty
     duty = await db.get(SvcDuty, today)
-    srow = await db.get(SvcSettings, 1)
     holder = _can(user, "service_calls.assign", "write")
-    if (duty and duty.user_id == user.id) or (duty is None and holder):
+    if auto["unassigned_long"] and ((duty and duty.user_id == user.id) or (duty is None and holder)):
         mins = (srow.unassigned_alert_min if srow else 60) or 60
         n, oldest = (await db.execute(select(func.count(), func.min(SvcTicket.started_at)).where(
             SvcTicket.prio_active.is_(True), SvcTicket.owner_id.is_(None), SvcTicket.state == "unassigned",
@@ -384,11 +386,28 @@ async def _service_calls(db: AsyncSession, user) -> list[dict]:
             out.append({"key": f"svc:onsite:{p.user_id}:{p.status_since.isoformat()}", "kind": "service_calls", "severity": "warn",
                         "title": f"{who.full_name or who.username} «אצל לקוח» כבר {hours} שעות", "text": "לבדוק — אפשר לתקן את הנוכחות מ«לוח המנהל»",
                         "link": "/service-calls/dashboard", "at": p.status_since.isoformat()})
-    vip = (await db.execute(select(SvcTicket).where(SvcTicket.prio_active.is_(True), SvcTicket.vip.is_(True), SvcTicket.owner_id.is_(None),
+    # automatic rules (stage 2g): thresholds / switches from the settings; «בלי תנועה» — the owner, and a count to the manager
+    from app.services.service_calls import rules as svc_rules
+    if auto["stale"]:
+        hours = auto["stale_hours"]
+        for t, at in (await db.execute(svc_rules.stale_query(now, hours).where(SvcTicket.owner_id == user.id))).all():
+            out.append({"key": f"svc:stale:{t.docno}:{at.isoformat()}", "kind": "service_calls", "severity": "warn",
+                        "title": f"קריאה בלי תנועה {hours}+ שעות: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
+                        "link": f"/service-calls?t={t.docno}", "at": at.isoformat()})
+        if is_mgr:
+            n = (await db.execute(select(func.count()).select_from(svc_rules.stale_query(now, hours).subquery()))).scalar() or 0
+            if n:
+                out.append({"key": f"svc:stale-all:{today.isoformat()}:{n}", "kind": "service_calls", "severity": "warn",
+                            "title": f"{n} קריאות בלי תנועה {hours}+ שעות", "text": "«יומן כללים» ב«לוח המנהל»",
+                            "link": "/service-calls/dashboard", "at": None})
+    if auto["vip_untaken"]:
+        vip_rows = (await db.execute(select(SvcTicket).where(SvcTicket.prio_active.is_(True), SvcTicket.vip.is_(True), SvcTicket.owner_id.is_(None),
                                                     SvcTicket.state == "unassigned",
-                                                    or_(SvcTicket.started_at.is_(None), SvcTicket.started_at <= now - timedelta(minutes=VIP_UNTAKEN_MIN)),
+                                                    or_(SvcTicket.started_at.is_(None), SvcTicket.started_at <= now - timedelta(minutes=auto["vip_untaken_min"])),
                                                     SvcTicket.started_at >= now - timedelta(days=30)))).scalars().all()
-    for t in vip:
+    else:
+        vip_rows = []
+    for t in vip_rows:
         out.append({"key": f"svc:vip:{t.docno}", "kind": "service_calls", "severity": "error",
                     "title": f"קריאת VIP בלי מטפל: {t.docno}", "text": f"{t.cust_des or ''} · {t.details or ''}".strip(" ·"),
                     "link": f"/service-calls?t={t.docno}", "at": t.started_at.isoformat() if t.started_at else None})

@@ -40,6 +40,7 @@ EVENT_TEXT = {
     "transfer_cancelled": "ההעברה בוטלה",
     "checklist_add": "נוסף צ'ק-ליסט",
     "action_template": "בוצעה פעולה מוכנה",
+    "rule": "כלל אוטומטי",
     "timer_start": "הטיימר התחיל",
     "timer_stop": "הטיימר נעצר",
     "time_manual": "נרשם זמן ידנית",

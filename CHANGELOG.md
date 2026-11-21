@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- **«קריאות שירות» — stage 2g: automatic rules with a journal** (migration `v2y4a6c8e0g2`).
+  - **Rules** (settings tab «כללים אוטומטיים», `svc_settings.auto_rules`; each has a switch and a threshold). They run every tick in Celery, over our copy only:
+    - «קריאה בלי מטפל זמן רב»;
+    - «קריאת VIP שאף אחד לא לקח» (the threshold is now a setting; it was hard-coded at 15 minutes);
+    - «מועד המעקב הגיע»;
+    - **«קריאה בלי תנועה»** (new): «משויכת» / «בטיפול» with an owner, no state change or technician action for `stale_hours` (24), no timer running;
+    - «ממתינה להגעה ימים רבים».
+  - **Journal** (`svc_rule_hits`, never deleted): one row per occurrence, plus the event «כלל אוטומטי» in the ticket's timeline. «לוח המנהל» shows «יומן כללים» and the tile «בלי תנועה»; there is also `GET /service-calls/rules/journal`.
+    - A rule only records and notifies. It never changes a ticket, never assigns it and never writes to Priority.
+    - A switched-off rule neither records nor notifies.
+  - Bell: «קריאה בלי תנועה X+ שעות: …» to the owner, «N קריאות בלי תנועה» to the manager of the day.
+  - **Test safety fix:** the fixture now deletes the test rows before it puts the owner's «כתיבה ל-Priority» back. Before, a dev worker tick in that window could see a test outbox row: one tick hit `StaleDataError` on an already-deleted row and made no Priority call.
+  - Help: `settings` (rules) and `manager` (journal, bell) updated. Tests: `test_auto_rules_journal` (20/20). E2E: 32/32.
+
 - **«קריאות שירות» — stage 2f: checklists, «נהלי עבודה» in the ticket, «פעולות מוכנות»** (migration `u1x3z5b7d9f1`).
   - **Checklists** (settings tab «צ'ק-ליסטים», `svc_checklists`): one item per line, «!» marks a required one. In the card («עבודה פנימית» → «צ'ק-ליסט») the person picks which items to add and which are required. The items become tasks, so a required one blocks «נסגרה».
   - **Procedures of the customer:** the same menu lists the ticket's company's «נהלי עבודה». Their list items (`<li>`) become the items; a procedure without a list gives one task «לעבור על הנוהל». Shown only to holders of «נהלי עבודה» read, and only for the ticket's own company.

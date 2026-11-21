@@ -42,6 +42,7 @@ POST /service-calls/bulk                                  service_calls.work:wri
 GET /service-calls/checklists|action-templates (work:read), POST|PUT|DELETE …/{id} (settings:write) — checklists, «פעולות מוכנות»
 POST /service-calls/tickets/{docno}/checklist             service_calls.work:write — items → tasks (a checklist or a «נהלי עבודה» procedure)
 POST /service-calls/tickets/{docno}/action                service_calls.work:write — run an edited «פעולה מוכנה» (owner)
+GET  /service-calls/rules/journal                         service_calls.work:read — «יומן כללים» (automatic rules: record + notify only)
 """
 from datetime import date, datetime, timezone
 from typing import Optional
@@ -60,7 +61,7 @@ from app.models.service_calls import (SvcAsset, SvcBodySnapshot, SvcEvent, SvcLa
                                      SvcTemplate, SvcTicket, SvcTimeEntry, SvcVisit)
 from app.models.user import User
 from app.services.service_calls import settings as cfg
-from app.services.service_calls import actions, kits, manager, presence, queue, routes, sync, timer, transfers, work
+from app.services.service_calls import actions, kits, manager, presence, queue, routes, rules, sync, timer, transfers, work
 from app.utils.audit_logger import log_audit_event
 
 router = APIRouter(prefix="/service-calls", tags=["service-calls"])
@@ -1367,3 +1368,12 @@ async def ticket_action(docno: str, body: RunActionIn, db: AsyncSession = Depend
                       follow_up_at=_aware(body.follow_up_at), task_title=body.task_title or "", task_due_at=_aware(body.task_due_at),
                       checklist_title=c_title, checklist_items=c_items, title=tpl.title if tpl else "")
     return await ticket(docno, db, me)
+
+
+
+# ---------- automatic rules (stage 2g) ----------
+
+@router.get("/rules/journal")
+async def rules_journal(rule: Optional[str] = Query(None, max_length=24), limit: int = Query(100, ge=1, le=500),
+                        db: AsyncSession = Depends(get_db), _u: User = Depends(work_read)):
+    return {"labels": cfg.RULES_AUTO, "hits": await rules.journal(db, limit, rule or None)}

@@ -20,6 +20,7 @@ const TILES: [string, string, string][] = [
     ['in_progress', 'בטיפול', '/service-calls'], ['replied', 'הלקוח השיב', '/service-calls'], ['follow_up_due', 'מועד מעקב הגיע', '/service-calls'],
     ['onsite_pool', 'ממתינות להגעה', '/service-calls/boards?tab=field'], ['lab', 'במעבדה', '/service-calls/boards?tab=lab'],
     ['quotes_open', 'הצעות פתוחות', '/service-calls/boards?tab=quotes'], ['writes_failed', 'עדכונים שלא עברו', '/service-calls'],
+    ['stale', 'בלי תנועה', '#svc-journal'],
 ];
 const STATE: Record<string, string> = { assigned: 'משויכות', in_progress: 'בטיפול', waiting: 'ממתינות', onsite: 'הגעה', quote: 'הצעה', lab: 'מעבדה' };
 const hm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
@@ -87,7 +88,7 @@ const ServiceCallsDashboardPage: React.FC = () => {
             {!data ? <Box textAlign="center" py={4}><CircularProgress /></Box> : <>
                 <Box sx={{ display: 'grid', gap: 1.5, gridTemplateColumns: { xs: 'repeat(2, 1fr)', md: 'repeat(5, 1fr)' }, mb: 2 }} data-testid="svc-tiles">
                     {TILES.map(([k, label, to]) => (
-                        <Paper key={k} component={RouterLink} to={to} variant="outlined" sx={{ p: 1.5, borderRadius: 3, textDecoration: 'none', color: 'inherit' }}>
+                        <Paper key={k} component={RouterLink} to={to} variant="outlined" sx={{ p: 1.5, borderRadius: 3, textDecoration: 'none', color: 'inherit' }} title={k === 'stale' ? `משויכות / בטיפול בלי תנועה ${data.stale_hours}+ שעות` : undefined}>
                             <Typography variant="h4" fontWeight={700} color={(k === 'vip_unassigned' || k === 'writes_failed') && data.tiles[k] ? 'error' : 'text.primary'}>{data.tiles[k] ?? 0}</Typography>
                             <Typography variant="body2" color="text.secondary">{label}</Typography>
                         </Paper>
@@ -130,6 +131,20 @@ const ServiceCallsDashboardPage: React.FC = () => {
                         ))}
                     </Paper>
                 </Box>
+                <Paper variant="outlined" sx={{ p: 2, borderRadius: 3, mt: 2 }} id="svc-journal" data-testid="svc-journal">
+                    <Typography variant="h6" fontWeight={700} gutterBottom>יומן כללים</Typography>
+                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1 }}>מה הכללים האוטומטיים מצאו (הם רק רושמים ומתריעים). ההגדרות — «כללים אוטומטיים» בהגדרות המודול.</Typography>
+                    {data.journal.length === 0 && <Typography variant="body2" color="text.secondary">עוד אין רשומות.</Typography>}
+                    {data.journal.map(x => (
+                        <Box key={x.id} sx={{ py: 0.5, borderBottom: 1, borderColor: 'divider', display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
+                            <Typography variant="caption" color="text.secondary" sx={{ minWidth: 110 }}>{new Date(x.at).toLocaleString('he-IL', { dateStyle: 'short', timeStyle: 'short' })}</Typography>
+                            <Chip size="small" label={x.label} color={x.rule === 'vip_untaken' ? 'error' : 'warning'} variant="outlined" />
+                            {x.vip && <StarIcon fontSize="small" color="warning" />}
+                            <Link component={RouterLink} to={`/service-calls?t=${x.docno}`}><bdi dir="ltr">{x.docno}</bdi></Link>
+                            <Typography variant="body2" sx={{ flex: 1 }}>{x.company || ''} · {x.details}</Typography>
+                        </Box>
+                    ))}
+                </Paper>
             </>}
         </Box>
     );

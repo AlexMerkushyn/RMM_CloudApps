@@ -190,6 +190,39 @@ def interval_s(row: Any, now: Optional[datetime] = None) -> int:
     return int(row.interval_work_s if is_work_time(cal, now) else row.interval_off_s)
 
 
+# automatic rules (stage 2g, services/service_calls/rules.py): on / off and the thresholds — they only record and notify
+RULES_AUTO = {
+    "unassigned_long": "קריאה בלי מטפל זמן רב",
+    "vip_untaken": "קריאת VIP שאף אחד לא לקח",
+    "follow_up_due": "מועד המעקב הגיע",
+    "stale": "קריאה בלי תנועה",
+    "pool_old": "ממתינה להגעה ימים רבים",
+}
+DEFAULT_AUTO_RULES = {**{k: True for k in RULES_AUTO}, "vip_untaken_min": 15, "stale_hours": 24, "pool_days": 2}
+AUTO_LIMITS = {"vip_untaken_min": (5, 240, "VIP בלי מטפל (דקות)"), "stale_hours": (2, 24 * 14, "בלי תנועה (שעות)"), "pool_days": (1, 30, "ממתינה להגעה (ימים)")}
+
+
+def normalize_auto_rules(raw: Any, strict: bool = False) -> dict:
+    out = dict(DEFAULT_AUTO_RULES)
+    for k, v in (raw if isinstance(raw, dict) else {}).items():
+        if k in RULES_AUTO:
+            out[k] = bool(v)
+        elif k in AUTO_LIMITS:
+            lo, hi, label = AUTO_LIMITS[k]
+            try:
+                n = int(v)
+            except (TypeError, ValueError):
+                if strict:
+                    raise SettingsError(f"{label}: מספר לא תקין")
+                continue
+            if not lo <= n <= hi:
+                if strict:
+                    raise SettingsError(f"{label}: בין {lo} ל-{hi}")
+                continue
+            out[k] = n
+    return out
+
+
 def validate_update(body: dict) -> dict:
     """A person's change of the settings → the columns to set (raises SettingsError with a Hebrew text)."""
     out: dict = {}
@@ -247,6 +280,10 @@ def validate_update(body: dict) -> dict:
             raise SettingsError("כללים לא תקינים")
         keys = set(DEFAULT_RULES) | {"write_status"}
         out["rules"] = normalize_rules({**normalize_rules(None), **{k: v for k, v in body["rules"].items() if k in keys}})
+    if "auto_rules" in body:
+        if not isinstance(body["auto_rules"], dict):
+            raise SettingsError("כללים אוטומטיים לא תקינים")
+        out["auto_rules"] = normalize_auto_rules(body["auto_rules"], strict=True)
     if "status_map" in body:
         bad = [s for s in (body["status_map"] or {}).values() if s not in STATES]
         if bad:
@@ -267,6 +304,7 @@ def public(row: Any) -> dict:
         "calendar": normalize_calendar(row.calendar),
         "status_map": normalize_status_map(row.status_map),
         "rules": normalize_rules(row.rules),
+        "auto_rules": normalize_auto_rules(row.auto_rules), "auto_rule_labels": RULES_AUTO,
         "states": STATES,
         "work_time_now": is_work_time(normalize_calendar(row.calendar)),
         "last_sync": row.last_sync or {},

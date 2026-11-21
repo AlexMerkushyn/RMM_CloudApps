@@ -65,6 +65,8 @@ async def _run(force_full: bool) -> str:
             return "module off"
         from app.services.service_calls import routes
         await routes.return_stale_visits(db, routes.today_il())     # a past day's visits without an outcome → back to the pool
+        from app.services.service_calls import rules
+        await rules.evaluate(db)                                     # automatic rules: record + notify only (stage 2g)
         row = await sync.get_or_create(db)
         if not row.monitor_from:
             return "no monitor_from"

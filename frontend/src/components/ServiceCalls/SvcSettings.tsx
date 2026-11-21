@@ -539,3 +539,40 @@ export const SvcActionsPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) =
         </Panel>
     );
 };
+
+
+const AUTO_LIMITS: [string, string, string][] = [['vip_untaken_min', 'vip_untaken', 'דקות'], ['stale_hours', 'stale', 'שעות'], ['pool_days', 'pool_old', 'ימים']];
+
+/** «כללים אוטומטיים»: what the rules look for and when — they only record («יומן כללים») and notify; never change a ticket */
+export const SvcAutoRulesPanel: React.FC<{ canWrite: boolean }> = ({ canWrite }) => {
+    const { s, save } = useSvcSettings();
+    const [nums, setNums] = useState<Record<string, string>>({});
+    if (!s) return null;
+    const ar = s.auto_rules;
+    const val = (k: string) => nums[k] ?? String(ar[k]);
+    const dirty = AUTO_LIMITS.some(([k]) => val(k) !== String(ar[k]));
+    return (
+        <Panel title="כללים אוטומטיים" testid="svc-auto-rules">
+            <Typography variant="body2" color="text.secondary" sx={{ mb: 1.5 }}>
+                הכללים בודקים כל דקה את העותק של הפורטל. כשכלל מוצא קריאה — הוא רושם אותה ב«יומן כללים» (ב«לוח המנהל» ובציר הזמן של הקריאה) ומתריע בפעמון.
+                כלל אף פעם לא משנה קריאה, לא משבץ ולא כותב ל-Priority. כלל כבוי — לא נרשם ולא מתריע.
+            </Typography>
+            {Object.entries(s.auto_rule_labels).map(([k, label]) => {
+                const lim = AUTO_LIMITS.find(x => x[1] === k);
+                return (
+                    <Box key={k} sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', py: 0.5 }}>
+                        <FormControlLabel disabled={!canWrite} sx={{ minWidth: 260 }} control={<Switch checked={!!ar[k]} onChange={e => save({ auto_rules: { ...ar, [k]: e.target.checked } })} />} label={label} />
+                        {lim && <TextField size="small" type="number" label={lim[2]} value={val(lim[0])} disabled={!canWrite} sx={{ width: 120 }}
+                            onChange={e => setNums({ ...nums, [lim[0]]: e.target.value })} inputProps={{ 'data-testid': `svc-auto-${lim[0]}` }} />}
+                        {k === 'unassigned_long' && <Typography variant="caption" color="text.secondary">אחרי הזמן שב«מנהל תורן» ({s.unassigned_alert_min} דקות)</Typography>}
+                    </Box>
+                );
+            })}
+            {canWrite && <Box sx={{ mt: 1 }}>
+                <Button size="small" variant="contained" disabled={!dirty} onClick={async () => {
+                    if (await save({ auto_rules: { ...ar, ...Object.fromEntries(AUTO_LIMITS.map(([k]) => [k, Number(val(k))])) } })) setNums({});
+                }}>שמירת הזמנים</Button>
+            </Box>}
+        </Panel>
+    );
+};

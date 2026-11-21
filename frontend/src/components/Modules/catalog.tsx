@@ -25,7 +25,7 @@ import { TpSettingsPanel } from '../Telephony/TpSettings';
 import { TpMonitorPanel } from '../Telephony/TpMonitor';
 import { TpCertCard } from '../Telephony/TpCert';
 import { VaSettingsPanel } from '../VoiceAi/VaSettings';
-import { SvcCalendarPanel, SvcDutyPanel, SvcRulesPanel, SvcStatusMapPanel, SvcSyncPanel, SvcTechniciansPanel, SvcTemplatesPanel, SvcChecklistsPanel, SvcActionsPanel } from '../ServiceCalls/SvcSettings';
+import { SvcCalendarPanel, SvcDutyPanel, SvcRulesPanel, SvcStatusMapPanel, SvcSyncPanel, SvcTechniciansPanel, SvcTemplatesPanel, SvcChecklistsPanel, SvcActionsPanel, SvcAutoRulesPanel } from '../ServiceCalls/SvcSettings';
 import { CdRequestsLog, CdSettingsPanel, CdWritesSwitch } from '../Cdata/CdSettings';
 import { M365SettingsTab } from '../M365/M365Settings';
 import { ConnectionTab, SyncPanel } from '../Acronis/AcrSettings';
@@ -544,6 +544,7 @@ const serviceCalls: ModuleDef = {
         { key: 'templates', label: 'תבניות', render: ({ canWrite }) => <SvcTemplatesPanel canWrite={canWrite} /> },
         { key: 'checklists', label: "צ'ק-ליסטים", render: ({ canWrite }) => <SvcChecklistsPanel canWrite={canWrite} /> },
         { key: 'actions', label: 'פעולות מוכנות', render: ({ canWrite }) => <SvcActionsPanel canWrite={canWrite} /> },
+        { key: 'auto_rules', label: 'כללים אוטומטיים', render: ({ canWrite }) => <SvcAutoRulesPanel canWrite={canWrite} /> },
     ],
 };
 

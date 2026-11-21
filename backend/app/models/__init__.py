@@ -38,7 +38,7 @@ from .m365 import M365Settings, M365Tenant, M365User, M365Sku, M365Subscription,
 from .priority_sync import PrioritySyncSettings, PrioritySyncCompany, PrioritySyncRun, PrioritySyncDeletion, PriorityCustomerLink, PriorityCustomer
 from .ad_sync import AdSyncSource, AdUser
 from .screenconnect import ScSettings, ScMachine, ScGroupLink, ScRequest
-from .service_calls import SvcSettings, SvcTicket, SvcEvent, SvcTechnician, SvcOutbox, SvcMessage, SvcBodySnapshot, SvcTimeEntry, SvcAsset, SvcVisit, SvcQuote, SvcLabJob, SvcDuty, SvcTemplate, SvcTask, SvcPresence, SvcPresenceEvent, SvcTransfer, SvcView, SvcChecklist, SvcActionTemplate
+from .service_calls import SvcSettings, SvcTicket, SvcEvent, SvcTechnician, SvcOutbox, SvcMessage, SvcBodySnapshot, SvcTimeEntry, SvcAsset, SvcVisit, SvcQuote, SvcLabJob, SvcDuty, SvcTemplate, SvcTask, SvcPresence, SvcPresenceEvent, SvcTransfer, SvcView, SvcChecklist, SvcActionTemplate, SvcRuleHit
 from .pbx import PbxSettings, PbxPhone, PbxTemplateVersion, PbxExtState, PbxCall, PbxNumber
 from .work_procedure import WorkProcedure, WorkProcedureConfirmation  # noqa: E402,F401
 from .cdata import CdSettings, CdCustomer, CdLink, CdSubscription, CdInvoice, CdCatalogItem, CdCache, CdOperation, CdRequest, CdAlertLog  # noqa: E402,F401

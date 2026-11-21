@@ -224,6 +224,7 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         check('dashboard: tiles, team and «דורש החלטה»', await page.getByTestId('svc-team').count() === 1 && await page.getByTestId('svc-decide').count() === 1);
         // presence (stage 2d): the team on the board, the chip in the header and its menu — looked at, never changed
         check('dashboard: «נוכחות היום»', await page.getByTestId('svc-presence-panel').count() === 1);
+        check('dashboard: «יומן כללים»', await page.getByTestId('svc-journal').count() === 1);
         await page.getByTestId('svc-presence').click();
         const menu = await page.getByTestId('svc-presence-menu').innerText();
         check('presence menu: start the day or the availability / place / «סיום יום»', menu.includes('התחלת יום') || (menu.includes('איפה אני היום') && menu.includes('סיום יום')), menu.replace(/\n/g, ' ').slice(0, 120));
@@ -267,6 +268,9 @@ const check = (name, ok, extra = '') => { results.push(ok); console.log(`${ok ? 
         await page.getByRole('tab', { name: 'פעולות מוכנות' }).click();
         await page.getByTestId('svc-actions-settings').waitFor();
         check("settings: «צ'ק-ליסטים» and «פעולות מוכנות» tabs", true);
+        await page.getByRole('tab', { name: 'כללים אוטומטיים' }).click();
+        await page.getByTestId('svc-auto-rules').waitFor();
+        check('settings: «כללים אוטומטיים» lists the rules', (await page.getByTestId('svc-auto-rules').innerText()).includes('קריאה בלי תנועה'));
         await shot('settings');
         check('nothing was written', writes.length === 0, writes.join(' | '));
         check('no page errors', errors.length === 0, errors.join(' | ').slice(0, 300));
